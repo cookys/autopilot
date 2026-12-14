@@ -5011,12 +5011,19 @@ esac
 # AUTOPILOT_FLEET_TASK, AUTOPILOT_UPSTREAM_TASK_ID, the [fill] list claim, then the brief's
 # Fleet-Task line — exactly lib/fleet-task-ref.js resolveParentTaskId plus the fill source.
 # AUTOPILOT_FLEET_TASK=none means "resolved, no task" (dispatch_export_attribution) and stops
-# the chain; the lock skips an unresolvable ticket rather than refusing the dispatch.
-# Side effect kept identical to the old two-step: when the [fill] list supplies the ticket,
-# FLEET_TASK_ARG is set to it (pm-check and the ledger read FLEET_TASK_ARG).
+# the chain. A nonempty AUTOPILOT_FLEET_TASK that is neither `none` nor a 26-char ULID is a
+# caller error: die_precondition (exit 2) instead of silently resolving empty and skipping the
+# lock. An explicitly passed --fleet-task is still validated by the parser (26-char ULID).
+# The function assigns FLEET_TASK_RESOLVED in the PARENT shell (called directly, never in a
+# command substitution, so the fill-claim side effect on FLEET_TASK_ARG — which pm-check and
+# the ledger read — survives) and prints nothing.
 _ticket_resolved() {
+  FLEET_TASK_RESOLVED=""
   local v="${FLEET_TASK_ARG:-}"
   [ -n "$v" ] || v="${AUTOPILOT_FLEET_TASK:-}"
+  if [ -n "$v" ] && [ "$v" != none ] && ! [[ "$v" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+    die_precondition "AUTOPILOT_FLEET_TASK must be 'none' or a 26-character ULID (got: $v)"
+  fi
   if [ -z "$v" ] || [ "$v" != none ]; then
     [ -n "$v" ] || v="${AUTOPILOT_UPSTREAM_TASK_ID:-}"
   fi
@@ -5036,9 +5043,9 @@ _ticket_resolved() {
       --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
   fi
   [[ "$v" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || v=""
-  printf '%s' "$v"
+  FLEET_TASK_RESOLVED="$v"
 }
-FLEET_TASK_RESOLVED="$(_ticket_resolved)"
+_ticket_resolved
 # ONE resolution for every consumer: the per-ticket lock above, the [fill] claim (inside
 # _ticket_resolved), fleet-task-ref resolve-parent and the manifest attribution.
 HETERO_FLEET_TASK_ID="$FLEET_TASK_RESOLVED"
@@ -5050,7 +5057,10 @@ unset AUTOPILOT_TICKET_LOCK_PATH
 _ticket_lock_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
 if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEET_READONLY:-0}" -eq 0 ] \
     && ! dispatch_is_review_class && [[ "${_ticket_lock_role,,}" != review* ]] && [[ "${_ticket_lock_role,,}" != readback ]]; then
-  _ticket_lock_path="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/autopilot-ticket-${FLEET_TASK_RESOLVED}.lock"
+  # Shared namespace on purpose: when XDG_RUNTIME_DIR is unset the lock must land in the
+  # SAME /tmp for every launcher, whatever TMPDIR that launcher carries — per-TMPDIR locks
+  # would let two dispatchers of one ticket run concurrently.
+  _ticket_lock_path="${XDG_RUNTIME_DIR:-/tmp}/autopilot-ticket-${FLEET_TASK_RESOLVED}.lock"
   # Serialize lock acquisition and PID publication so a contender never reads
   # the previous owner's PID in the acquisition-to-write interval.
   exec {_ticket_meta_fd}<>"${_ticket_lock_path}.meta" || die_precondition "cannot open ticket lock metadata"

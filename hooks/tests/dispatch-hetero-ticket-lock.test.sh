@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
+# suite-timeout-secs: 300
+# dispatch-hetero-ticket-lock.test.sh — per-ticket implementation lock.
+# Scratch lives under the worktree's .t/ so no fixture lands in the host TMPDIR; HOME stays the
+# lib.sh sandbox. XDG_RUNTIME_DIR is a SHARED dir for every dispatcher of this suite (one lock
+# namespace per ticket across the whole suite).
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_DISPATCH_DEPTH GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 AUTOPILOT_GROK_EFFORT_PROBE=0 WORKER_MOUNT_FORCE_MODE=no_root
-export AUTOPILOT_NONCLAUDE_HOME_DENY=0 TMPDIR=/dev/shm
-export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session" XDG_RUNTIME_DIR="$TEST_TMP/runtime"
-mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$XDG_RUNTIME_DIR" "$TEST_TMP/repo"
+# The suite's own scratch tree under the worktree: HOME (lib.sh sandbox), TMPDIR and the shared
+# lock namespace all stay inside .t/<suite>-XXXX, never the host TMPDIR.
+T_ROOT="$REPO_ROOT/.t/dispatch-hetero-ticket-lock.$$"
+mkdir -p "$T_ROOT"
+trap 'rm -rf "$T_ROOT"' EXIT
+export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"
+export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
+mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/repo"
 git -C "$TEST_TMP/repo" init -q -b develop
 git -C "$TEST_TMP/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 printf 'make change\n' > "$TEST_TMP/prompt"
@@ -52,6 +64,15 @@ check_bypass() {
 }
 check_bypass parallel 2 --allow-parallel
 AUTOPILOT_DISPATCH_ROLE=reviewer check_bypass reviewer 3
+# Invalid AUTOPILOT_FLEET_TASK (nonempty, not `none`, not a 26-char ULID): the resolver must
+# refuse (precondition_failed, exit 2) instead of silently resolving empty and skipping the lock.
+# The gate fires before any worktree exists, so the branch must not appear.
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="not-a-ulid" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/badtask --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/badtask.out" 2> "$TEST_TMP/badtask.err"
+badtask_rc=$?
+[ "$badtask_rc" = 2 ] || { echo "FAIL invalid AUTOPILOT_FLEET_TASK exit $badtask_rc, expected 2" >&2; cat "$TEST_TMP/badtask.out" "$TEST_TMP/badtask.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/badtask.out" \
+  || { echo 'FAIL invalid AUTOPILOT_FLEET_TASK: expected precondition_failed' >&2; cat "$TEST_TMP/badtask.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/badtask; then echo 'FAIL invalid-task dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 # Negative control for the flock-exit classification (finding 2): mutate a copy so ONLY exit 1
 # (genuine contention) is no longer treated as lane_busy. The held lock then makes the contender
 # take the die_precondition path instead of lane_busy — proof the distinct exit code is load-bearing.
@@ -73,6 +94,59 @@ node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
   || { echo 'FAIL neg control: expected precondition_failed' >&2; cat "$TEST_TMP/negctrl.out" >&2; kill "$first" 2>/dev/null || true; rm -f "$neg_copy"; exit 1; }
 rm -f "$neg_copy"
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/negctrl; then echo 'FAIL neg control dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Negative control for the flock-error classification (finding 3): mutate a copy so the injected
+# NON-contention flock failure (exit 70) is treated as contention — i.e. the OLD
+# all-errors-are-busy behaviour. Against the SHIPPED script the same injection must instead be a
+# die_precondition (exit 2, precondition_failed): that assertion is the control — normalizing
+# every flock failure to 1 (or any non-1 code to busy) must fail it.
+neg70_copy="$REPO_ROOT/scripts/.dispatch-hetero-ticket-lock-neg70.$$.sh"
+node -e '
+const fs = require("fs");
+const [src, dst, from, to] = process.argv.slice(1);
+const text = fs.readFileSync(src, "utf8");
+if (!text.includes(from)) { console.error("neg control: pattern missing: " + from); process.exit(1); }
+fs.writeFileSync(dst, text.replace(from, to));
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$neg70_copy" \
+  'flock -n "$_ticket_lock_fd" || _tl_lock_rc=$?' \
+  'if flock -n "$_ticket_lock_fd" 2>/dev/null; then _tl_lock_rc=0; else _tl_lock_rc=70; fi' \
+  || { rm -f "$neg70_copy"; echo 'FAIL ticket-lock neg-70 control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
+# SHIPPED script + injected non-contention exit 70 -> must be precondition_failed, exit 2.
+# The first dispatcher still holds the real lock, so the genuine contention path (exit 1) is NOT
+# taken; the injected 70 is the only failure the classification sees.
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$neg70_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/neg70 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/neg70.out" 2> "$TEST_TMP/neg70.err"
+neg70_rc=$?
+[ "$neg70_rc" = 2 ] || { echo "FAIL neg-70 control: shipped script exit $neg70_rc, expected 2" >&2; cat "$TEST_TMP/neg70.out" "$TEST_TMP/neg70.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$neg70_copy"; exit 1; }
+node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/neg70.out" \
+  || { echo 'FAIL neg-70 control: expected precondition_failed' >&2; cat "$TEST_TMP/neg70.out" >&2; kill "$first" 2>/dev/null || true; rm -f "$neg70_copy"; exit 1; }
+rm -f "$neg70_copy"
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/neg70; then echo 'FAIL neg-70 dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Restore-the-old-behaviour control: the same exit-70 injection, but the copy ALSO normalizes
+# every non-1 flock failure to busy (the old all-errors-busy behaviour). That copy must report
+# lane_busy instead of precondition_failed — proving the assertion above is the one that catches
+# the normalization, not the injection itself.
+old_copy="$REPO_ROOT/scripts/.dispatch-hetero-ticket-lock-old.$$.sh"
+node -e '
+const fs = require("fs");
+const [src, dst] = process.argv.slice(1);
+let text = fs.readFileSync(src, "utf8");
+const from = "flock -n \"$_ticket_lock_fd\" || _tl_lock_rc=$?";
+if (!text.includes(from)) { console.error("old-behaviour control: pattern missing: " + from); process.exit(1); }
+text = text.replace(from, "if flock -n \"$_ticket_lock_fd\" 2>/dev/null; then _tl_lock_rc=0; else _tl_lock_rc=70; fi");
+const gate = "if [ \"$_tl_lock_rc\" -eq 1 ]; then";
+if (!text.includes(gate)) { console.error("old-behaviour control: gate missing: " + gate); process.exit(1); }
+text = text.replace(gate, "if [ \"$_tl_lock_rc\" -ne 0 ]; then");
+fs.writeFileSync(dst, text);
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$old_copy" \
+  || { rm -f "$old_copy"; echo 'FAIL old-behaviour control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$old_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/oldbusy --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/oldbusy.out" 2> "$TEST_TMP/oldbusy.err" &
+old=$!
+for i in {1..100}; do kill -0 "$old" 2>/dev/null || break; sleep .1; done
+if kill -0 "$old" 2>/dev/null; then echo 'FAIL old-behaviour control: copy hung' >&2; kill "$old" "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; fi
+wait "$old" || { echo 'FAIL old-behaviour control: copy did not exit 0' >&2; cat "$TEST_TMP/oldbusy.out" "$TEST_TMP/oldbusy.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; }
+node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy")process.exit(1)' "$TEST_TMP/oldbusy.out" \
+  || { echo 'FAIL old-behaviour control: expected lane_busy (normalization masquerades as contention)' >&2; cat "$TEST_TMP/oldbusy.out" >&2; kill "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; }
+rm -f "$old_copy"
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/oldbusy; then echo 'FAIL old-behaviour dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 kill "$first" 2>/dev/null || true
 wait "$first" 2>/dev/null || true
 printf 'PASS ticket lock\n'

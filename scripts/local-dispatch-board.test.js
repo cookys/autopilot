@@ -530,18 +530,16 @@ test('(c) no gateway URL: the board prints as before with one reason line; a dea
   }
 });
 
-test('(d) an unmapped hash is listed as its own seat under the hash name', async () => {
+test('(d) an unmapped hash is listed separately', async () => {
   const stub = await stubGateway(serveJson(GW_DOC));
   try {
     const dir = seed();
     const mapFile = path.join(dir, 'map.json');
     fs.writeFileSync(mapFile, JSON.stringify({ '0123456789abcdef': 'seatZ' }));
     const out = await boardAsync(['--state-dir', dir, '--gateway-map', mapFile], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
-    // aaaaaaaaabbbbbbbb is in no map and carries no label: its own row, named by the hash.
-    const ghost = cell(out, 'aaaaaaaabbbbbbbb');
-    assert.ok(ghost, `unmapped hash becomes a seat row: ${out.seats.map((s) => s.seat).join(',')}`);
-    assert.strictEqual(ghost.gw_req_1h, 3);
-    assert.strictEqual(ghost.running_local, 0, 'a gateway-only seat has no board lanes');
+    const ghost = out.unregistered.find((s) => s.label === '未登記身分 aaaaaaaa');
+    assert.deepStrictEqual(ghost, { label: '未登記身分 aaaaaaaa', gw_req_1h: 3, gw_out_tok_1h: 300, gw_in_flight: 2 });
+    assert.strictEqual(out.seats.some((s) => s.seat === 'aaaaaaaabbbbbbbb'), false);
     // The mapped one is no longer named by its hash.
     assert.strictEqual(cell(out, 'seatZ').gw_req_1h, 5, 'the mapped hash rides on its seat row');
     assert.strictEqual(out.seats.some((s) => s.seat === '0123456789abcdef'), false);
@@ -562,6 +560,7 @@ test('(e) --json keeps every old field with the gateway read on', () => {
   }
   assert.strictEqual(out.schema, 'local-dispatch-board/1');
   assert.strictEqual(out.total.seat, 'TOTAL');
+  assert.deepStrictEqual(out.unregistered, []);
 });
 
 // ---- round 2: the gateway identity id formula, seat-name resolution and remote map sources ----------------
@@ -728,7 +727,7 @@ test('(j) a broken --gateway-map FILE is reported in map_errors and the board st
   }
 });
 
-test('(k) a label still beats the id formula; a Bearer-style bare-account id matches no seat and rides on its hash', async () => {
+test('(k) a label still beats the id formula; a Bearer-style bare-account id matches no seat and is listed separately', async () => {
   const gw = require('./local-dispatch-board');
   const bareId = gw.gatewayIdentityId('seatB'); // the Bearer account shape: user_id is the bare account name
   const stub = await stubGateway(serveJson({
@@ -756,9 +755,10 @@ test('(k) a label still beats the id formula; a Bearer-style bare-account id mat
     assert.strictEqual(out.gateway.ok, true);
     assert.strictEqual(cell(out, 'seatA').gw_req_1h, 5, 'the label beat the id formula');
     // The id-formula fallback is the lane form only: a Bearer id (bare account name) matches no board seat, so it
-    // rides on its hash name like any unmapped identity — seatB's own row keeps zeroes.
+    // is listed separately like any unmapped identity — seatB's own row keeps zeroes.
     assert.strictEqual(cell(out, 'seatB').gw_req_1h, 0, 'a Bearer identity does not attach by bare account name');
-    assert.strictEqual(cell(out, bareId).gw_req_1h, 2, 'the Bearer identity rides on its hash name');
+    assert.strictEqual(out.seats.some((s) => s.seat === bareId), false);
+    assert.strictEqual(out.unregistered.find((s) => s.label === `未登記身分 ${bareId.slice(0, 8)}`).gw_req_1h, 2);
     // fleet--claude's own row exists (board lane) but the identity went to seatA by label, so no gateway numbers.
     assert.strictEqual(cell(out, 'fleet--claude').gw_req_1h, 0);
     assert.strictEqual(out.seats.some((s) => s.seat === LANE_HASHES['lane:fleet--claude']), false);
@@ -767,15 +767,14 @@ test('(k) a label still beats the id formula; a Bearer-style bare-account id mat
   }
 });
 
-test('(l) an unmapped hash that matches no board seat still rides on its hash name', async () => {
+test('(l) an unmapped hash that matches no board seat is listed separately', async () => {
   const stub = await stubGateway(serveJson(GW_DOC));
   try {
     const dir = seed();
-    // aaaaaaaaabbbbbbbb is in no map and no board seat hashes to it: the old behavior is preserved.
+    // aaaaaaaaabbbbbbbb is in no map and no board seat hashes to it: it is listed separately.
     const out = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
-    const ghost = cell(out, 'aaaaaaaabbbbbbbb');
-    assert.ok(ghost, `unmapped hash still becomes a seat row: ${out.seats.map((s) => s.seat).join(',')}`);
-    assert.strictEqual(ghost.gw_req_1h, 3);
+    assert.strictEqual(out.seats.some((s) => s.seat === 'aaaaaaaabbbbbbbb'), false);
+    assert.strictEqual(out.unregistered.find((s) => s.label === '未登記身分 aaaaaaaa').gw_req_1h, 3);
   } finally {
     await stub.close();
   }
@@ -989,4 +988,40 @@ test('(n) a mapped lane:<member> label joins the board seat with that member and
   assert.strictEqual(r.seats.length, 1);
   assert.strictEqual(r.mismatches.length, 1);
   assert.strictEqual(r.mismatches[0].seat, 'ns/buildhost-seats/autopilot--claude');
+});
+
+
+test('unregistered identities follow the table and do not enter seats or totals', async () => {
+  const stub = await stubGateway(serveJson({ backends: [], identities: [
+    { id: 'aaaaaaaa11111111', in_flight: 1, window_1h: { requests: 3, output_tokens: 30 } },
+    { id: 'bbbbbbbb22222222', in_flight: 2, window_1h: { requests: 4, output_tokens: 40 } },
+    { id: 'cccccccc33333333', label: 'seatA', in_flight: 1, window_1h: { requests: 2, output_tokens: 20 } },
+    { id: 'aaaaaaaa99999999', in_flight: 1, window_1h: { requests: 1, output_tokens: 10 } },
+  ] }));
+  try {
+    const dir = seed([row('only', 'seatA', { status: 'running', started_at: T(300), ended_at: null })]);
+    const env = { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') };
+    const out = await boardAsync(['--state-dir', dir], env);
+    assert.deepStrictEqual(out.seats.map((s) => s.seat), ['seatA']);
+    assert.deepStrictEqual(out.unregistered, [
+      { label: '未登記身分 aaaaaaaa', gw_req_1h: 4, gw_out_tok_1h: 40, gw_in_flight: 2 },
+      { label: '未登記身分 bbbbbbbb', gw_req_1h: 4, gw_out_tok_1h: 40, gw_in_flight: 2 },
+    ]);
+    assert.strictEqual(out.total.gw_req_1h, 2);
+    assert.deepStrictEqual(out.mismatches, []);
+    const plain = await runAsync(['--state-dir', dir], env);
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /未登記身分 2 列（對照表缺列）：\n  未登記身分 aaaaaaaa  gw_req_1h 4  gw_out_tok_1h 40  gw_in_flight 2\n  未登記身分 bbbbbbbb  gw_req_1h 4  gw_out_tok_1h 40  gw_in_flight 2/);
+    assert.ok(plain.stdout.indexOf('TOTAL') < plain.stdout.indexOf('未登記身分 2 列'));
+    assert.strictEqual(plain.stdout.split('未登記身分 2 列')[0].includes('aaaaaaaa'), false);
+  } finally { await stub.close(); }
+});
+
+
+test('a gateway identity without an id is unregistered', () => {
+  const { mergeGateway } = require('./local-dispatch-board');
+  const out = mergeGateway([], [{ in_flight: 2, window_1h: { requests: 3, output_tokens: 4 } }], {}, new Map());
+  assert.deepStrictEqual(out.seats, []);
+  assert.deepStrictEqual(out.mismatches, []);
+  assert.deepStrictEqual(out.unregistered, [{ label: '未登記身分 (無 id)', gw_req_1h: 3, gw_out_tok_1h: 4, gw_in_flight: 2 }]);
 });

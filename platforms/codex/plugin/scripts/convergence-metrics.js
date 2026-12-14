@@ -320,13 +320,12 @@ function gitCommitsForTickets(repo, cutoffMs, skipped, untilMs = Infinity) {
   if (!repo) return [];
   let result;
   try {
-    // Walk every commit: timestamps need not be monotonic along the history. The exact trailer must carry the id
+    // Visit old commits too: timestamps need not be monotonic along the history. The exact trailer must carry the id
     // (a --grep hit alone is not evidence, same rule as ticket-reconcile.js findMerge).
     result = spawnSync('git', [
-      '-C', repo, 'log', '--all', '--format=%H%x00%P%x00%ct%x00%B%x1e',
+      '-C', repo, 'log', '--all', gitFilterSinceArg(cutoffMs), '--format=%H%x00%P%x00%ct%x00%(trailers:key=Fleet-Task,valueonly=false,unfold=true)%x1e',
     ], {
       encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
-      // A week of full commit bodies exceeds spawnSync's 1 MiB default (ENOBUFS on a busy repo).
       maxBuffer: 256 * 1024 * 1024,
     });
   } catch {
@@ -438,6 +437,10 @@ function gitSinceArg(ms) {
   return `--since=${new Date(Math.ceil(ms / 1000) * 1000).toISOString()}`;
 }
 
+function gitFilterSinceArg(ms) {
+  return `--since-as-filter=${new Date(Math.floor(ms / 1000) * 1000).toISOString()}`;
+}
+
 function gitUntilArg(ms) {
   return `--until=${new Date(Math.floor(ms / 1000) * 1000).toISOString()}`;
 }
@@ -450,7 +453,7 @@ function revertCount(repo, cutoffMs, skipped, untilMs = Infinity) {
     // merge is itself one commit), so --merges would find zero. Subject-prefix match on all
     // commits in the window.
     result = spawnSync('git', [
-      '-C', repo, 'log', '--all', '--format=%ct%x00%s',
+      '-C', repo, 'log', '--all', gitFilterSinceArg(cutoffMs), '--format=%ct%x00%s',
     ], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     skipped.git_log += 1;

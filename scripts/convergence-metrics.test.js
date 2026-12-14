@@ -601,6 +601,27 @@ test('metric 3: reopenCount filters reopen_events by both bounds (unit)', () => 
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('metric 3: large old history does not hide an in-window revert', () => {
+  const temp = spawnSync('mktemp', ['-d'], { encoding: 'utf8' });
+  assert.strictEqual(temp.status, 0, temp.stderr);
+  const work = temp.stdout.trim();
+  try {
+    git(['init', '-q', '-b', 'develop', work], work, process.env);
+    const subject = 'x'.repeat(70000);
+    let input = 'commit refs/heads/develop\ncommitter Test <test@example.com> 1577836802 +0000\ndata 13\nRevert change\n\n';
+    for (let i = 0; i < 970; i++) {
+      input += `commit refs/heads/develop\ncommitter Test <test@example.com> 1546300800 +0000\ndata ${subject.length}\n${subject}\n\n`;
+    }
+    const imported = spawnSync('git', ['fast-import', '--quiet'], { cwd: work, input, timeout: 30000 });
+    assert.strictEqual(imported.status, 0, String(imported.stderr));
+    const skipped = { git_log: 0 };
+    assert.strictEqual(revertCount(work, Date.parse('2020-01-01T00:00:00Z'), skipped, Date.parse('2020-01-02T00:00:00Z')), 1);
+    assert.strictEqual(skipped.git_log, 0);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('metric 3: a newer parent is counted behind an older branch tip', () => {
   const temp = spawnSync('mktemp', ['-d'], { encoding: 'utf8' });
   assert.strictEqual(temp.status, 0, temp.stderr);

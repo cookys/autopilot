@@ -18,7 +18,7 @@
 #                   script's own repo. A ticket-derived candidate that is not a directory
 #                   falls through to the next; an explicit --repo-root that is not a directory
 #                   is refused.
-#   --dry-run       print the brief in full and the ticket-run command that WOULD run, start
+#   --dry-run       write the brief and print its path and the ticket-run command that WOULD run, start
 #                   nothing, exit 0.
 #
 # BEHAVIOUR:
@@ -39,7 +39,7 @@
 #   5. a ticket missing done_when or a goal is NOT bounced: the brief gains a leading
 #            「先補齊驗收條件再實作」 section sent to the same implementer path, and the
 #            output line carries needs_spec=true.
-#   6. --dry-run prints the brief and the command, starts nothing, exit 0.
+#   6. --dry-run writes the brief and prints its path and the command, starts nothing, exit 0.
 #   7. real run: ticket-run.sh starts detached in the background; on success ONE JSON line on
 #            stdout {job, ticket, branch, brief, needs_spec}; job is the --out state-file
 #            path (ticket-run's terminal-state document).
@@ -161,8 +161,12 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
     if (!o || typeof o !== "object") process.exit(1);
     const title = String(o.title || "").trim();
     const body = String(o.body || "").trim();
-    const items = Array.isArray(o.done_when_items)
-      ? o.done_when_items.map((it) => (it && typeof it === "object" ? String(it.text || "").trim() : String(it || "").trim())).filter(Boolean)
+    const ticketGoal = String(o.goal || "").trim();
+    const context = [...new Set([ticketGoal, body].filter(Boolean))].join("\n\n");
+    const rawItems = o.done_when ?? o.done_when_items;
+    const list = Array.isArray(rawItems) ? rawItems : rawItems?.items;
+    const items = Array.isArray(list)
+      ? list.map((it) => (it && typeof it === "object" ? String(it.text || "").trim() : String(it || "").trim())).filter(Boolean)
       : [];
     // repo: the project/repo field of the ticket when present; else a "repo: <name>" line in the body.
     let repo = String(o.project || o.repo || "").trim();
@@ -171,7 +175,7 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
       if (m) repo = m[1];
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) repo = "";
-    process.stdout.write(JSON.stringify({ title, body, done_when: items, repo }));
+    process.stdout.write(JSON.stringify({ title, body: context, done_when: items, repo }));
   });')" || {
   echo "dispatch-ticket: fleet task show $TICKET printed no parseable JSON object" >&2
   exit 3
@@ -213,7 +217,7 @@ needs_spec=0
 write_brief() { # <file>
   local f="$1"
   {
-    printf 'Fleet-Task: %s\n\n' "$TICKET"
+    printf 'Fleet-Task: %s\nEngine: %s\nRole: implementer\nLane: autopilot\n\n' "$TICKET" "$impl_model"
     if [ "$needs_spec" -eq 1 ]; then
       printf '## 先補齊驗收條件再實作\n\n'
       printf '這張單缺少可驗收的條件（目標或 done_when 未齊）。先把下面缺的補齊、寫回單上\n'
@@ -269,8 +273,11 @@ ticket_run_cmd() { # prints the ticket-run command this script starts (engine ar
 
 # ---- 5. --dry-run -------------------------------------------------------------------------------------
 if [ "$DRY_RUN" -eq 1 ]; then
-  write_brief /dev/stdout
-  printf '\nwould run:\n  '
+  brief_file="${brief_file}.dry"
+  mkdir -p "$(dirname "$brief_file")" || exit 4
+  write_brief "$brief_file" || exit 4
+  cat "$brief_file"
+  printf 'brief: %s\n\nwould run:\n  ' "$brief_file"
   ticket_run_cmd
   printf '\nneeds_spec=%s\n' "$([ "$needs_spec" -eq 1 ] && echo true || echo false)"
   exit 0

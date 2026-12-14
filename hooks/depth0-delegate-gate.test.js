@@ -504,3 +504,31 @@ test('wait advisory: does not touch the read counter', () => {
   for (let i = 1; i <= 8; i += 1) assert.strictEqual(runHook(payload('Read'), env).stderr.trim(), '');
   assert.strictEqual(readState(env.AUTOPILOT_LIVE_DIR, 'd0-test-session').reads, 8);
 });
+
+// Fleet-Task 01M9SR08N7NMYB1CH2H962ZBD8 (rewrite-outcome-loss): a rewrite that rides along with
+// advisory lines must still record its bash-rewrite/override row — the tally's override count
+// must not disappear when the gate both warns and rewrites in one call.
+test('rewrite alongside advisory lines still logs one bash-rewrite override (combined case)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'd0gate-combined-'));
+  madeDirs.push(home);
+  const log = path.join(home, 'hook-log.jsonl');
+  const env = {
+    ...freshEnv(),
+    AUTOPILOT_HOOK_LOG: log,
+    AUTOPILOT_BASH_GUARD_LS_MODE: 'warn', // bare ls -> advisory line, not deny
+    AUTOPILOT_BASH_GUARD_SHELL: 'zsh',    // unmatched glob -> rewrittenInput
+  };
+  // bare ls (warn) + unmatched zsh glob (rewrite): launchWarns non-empty AND rewrittenInput set.
+  const r = runHook(bashPayload('ls; echo a*.zzq'), env);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.updatedInput.command, "ls; echo 'a*.zzq'");
+  assert.match(r.stderr, /bare-ls/);
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const override = rows.filter((x) => x.rule === 'bash-rewrite' && x.outcome === 'override');
+  assert.strictEqual(override.length, 1, `expected exactly one override row, got ${JSON.stringify(rows)}`);
+  assert.strictEqual(override[0].decision, 'allow');
+  assert.strictEqual(override[0].intercepted, true);
+  // The advisory warn row is preserved alongside it (warnings and gate behaviour unchanged).
+  assert.ok(rows.some((x) => x.rule === 'bash-launch-guard:bare-ls' && x.outcome === 'warn'));
+});

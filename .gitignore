@@ -75,3 +75,10 @@ evals/skill-onoff/results/qs*.cells/
 .affected-suites-scratch-*/
 .affected-fast-scratch-*/
 .release-handin-scratch-*/
+
+# Test/runtime sandbox residue: never commit (astra D0L2 [tracked-runtime-artifacts]).
+# .t/ is the suite's HOME/TMPDIR sandbox (dmg-* HOMEs, suite-oracle lock/owner, fleet
+# read caches); .tmp-guard-sandbox/ is the dispatch-model-guard sandbox HOME. A
+# read-only TMPDIR can force these into the worktree — they are runtime state, not code.
+/.t/
+/.tmp-guard-sandbox/

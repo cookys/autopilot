@@ -156,6 +156,39 @@ test('cross-kind status, digestUnchanged, demotion', () => {
   assert.equal(lc.CAP, 2); // M1b: code cap lowered 5 -> 2
 });
 
+// depth0-R (PM ruling 01M9SS39Q6 item 3): at the cap, a blocking finding whose class is
+// test-coverage shaped is auto-demoted even with a written scenario; a blocking finding with a
+// written reachable scenario (product defect) is NOT demoted and stays blocking.
+// Negative control: remove the coverage-class demotion branch in classifyFindings and the first
+// assertion below turns red (the coverage finding classifies as 'new' and blocks).
+test('depth0-R: coverage-class demotes at the cap, reachable-scenario defect does not', () => {
+  const classify = (generation, partial) => lc.classifyFindings({
+    generation,
+    findings: [finding({ locus_key: 'L', ...partial })],
+    priorBlockers: [],
+    locusChanged: () => true,
+  })[0];
+  const coverage = classify(2, { id: 'c1', class: 'test-coverage', failure_scenario: 'input -> wrong result' });
+  assert.equal(coverage.class, 'demoted');
+  assert.equal(coverage.reason, 'coverage_class');
+  const coverageSpaced = classify(2, { id: 'c2', class: 'Test Coverage', failure_scenario: 'input -> wrong result' });
+  assert.equal(coverageSpaced.class, 'demoted');
+  assert.equal(coverageSpaced.reason, 'coverage_class');
+  const negativeControl = classify(2, { id: 'c3', class: 'negative-control', failure_scenario: 'input -> wrong result' });
+  assert.equal(negativeControl.class, 'demoted');
+  assert.equal(negativeControl.reason, 'coverage_class');
+  // The product defect with a reachable scenario stays blocking at every generation.
+  const defect = classify(2, { id: 'd1', class: 'logic-drift', failure_scenario: 'empty input list -> uncaught TypeError' });
+  assert.equal(defect.class, 'new');
+  assert.equal(defect.reason, null);
+  const defectG3 = classify(3, { id: 'd2', class: 'logic-drift', failure_scenario: 'empty input list -> uncaught TypeError' });
+  assert.equal(defectG3.class, 'new');
+  // Below the cap the coverage rule does not fire: a coverage class is still a note only from
+  // generation 2 on (the same boundary as the no-scenario rule).
+  const earlyCoverage = classify(1, { id: 'c4', class: 'test-coverage', failure_scenario: 'input -> wrong result' });
+  assert.equal(earlyCoverage.class, 'new');
+});
+
 let failed = 0;
 for (const item of cases) {
   try {

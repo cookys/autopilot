@@ -7,7 +7,8 @@
 //
 // Exit 0 ok, 3 refused (one-line reason on stderr: free %, threshold, biggest reclaimable declared
 // artifact dirs). Below the threshold it first runs `sweep` (non-dry) on the repo and re-checks.
-// Threshold: --min-free-pct, else AUTOPILOT_DISK_GUARD_MIN_FREE_PCT, else 20.
+// Disks >= 500 GiB require 100 GiB free; smaller disks use --min-free-pct,
+// else AUTOPILOT_DISK_GUARD_MIN_FREE_PCT, else 20.
 // Test seam: AUTOPILOT_DISK_GUARD_FAKE_STATFS = JSON file {"free_pct":[5,50]} (number or list; one value
 // per statfs call, the last repeats) so no test fills a real disk.
 
@@ -20,15 +21,19 @@ const lib = require('./build-artifacts.js');
 const OCCUPANT_EXCLUDE = ['.claude', '.claude-pools', '.grok'];
 
 let fakeCalls = 0;
-function freePct(dir) {
+function freeSpace(dir) {
   const seam = process.env.AUTOPILOT_DISK_GUARD_FAKE_STATFS;
   if (seam) {
-    const v = JSON.parse(fs.readFileSync(seam, 'utf8')).free_pct;
+    const fake = JSON.parse(fs.readFileSync(seam, 'utf8'));
+    if (Number.isFinite(fake.total_bytes) && Number.isFinite(fake.free_bytes)) {
+      return { total: fake.total_bytes, bytes: fake.free_bytes, pct: 100 * fake.free_bytes / fake.total_bytes };
+    }
+    const v = fake.free_pct;
     const list = Array.isArray(v) ? v : [v];
-    return list[Math.min(fakeCalls++, list.length - 1)];
+    return { pct: list[Math.min(fakeCalls++, list.length - 1)] };
   }
   const s = fs.statfsSync(dir);
-  return s.blocks ? (100 * s.bavail) / s.blocks : 100;
+  return { total: s.blocks * s.bsize, bytes: s.bavail * s.bsize, pct: s.blocks ? (100 * s.bavail) / s.blocks : 100 };
 }
 
 function nearestExisting(p) {
@@ -175,21 +180,24 @@ function main(argv) {
   const dir = nearestExisting(o.path);
   const repo = o.repo || lib.mainCheckoutOf(dir);
 
-  let free = freePct(dir);
-  if (free >= min) return 0;
+  const gib = 1024 ** 3;
+  const enough = (free) => free.total >= 500 * gib ? free.bytes >= 100 * gib : free.pct >= min;
+  let free = freeSpace(dir);
+  if (enough(free)) return 0;
   if (repo) {
     const r = lib.sweep(repo, { dryRun: false });
     lib.audit({ cmd: 'disk-guard-sweep', target: repo, removed: r.removed.length, bytes: r.removed.reduce((n, x) => n + x.bytes, 0) });
   }
-  free = freePct(dir);
-  if (free >= min) return 0;
+  free = freeSpace(dir);
+  if (enough(free)) return 0;
   let hint = 'none declared';
   if (repo) {
     const dry = lib.sweep(repo, { dryRun: true, idleMin: 0 });
     const top = dry.removed.sort((a, b) => b.bytes - a.bytes).slice(0, 3).map((x) => `${x.worktree}/${x.path} ${human(x.bytes)}`);
     if (top.length) hint = top.join(', ');
   }
-  process.stderr.write(`disk-guard: refused: free ${free.toFixed(1)}% < min ${min}% on ${dir}; biggest reclaimable declared artifacts: ${hint}\n`);
+  const reason = free.total >= 500 * gib ? `free ${human(free.bytes)} < min 100G` : `free ${free.pct.toFixed(1)}% < min ${min}%`;
+  process.stderr.write(`disk-guard: refused: ${reason} on ${dir}; biggest reclaimable declared artifacts: ${hint}\n`);
   printOccupants(repo);
   return 3;
 }

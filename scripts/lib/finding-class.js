@@ -34,7 +34,11 @@ function findingList(doc) {
 // Returns { ok:true, findings } or { ok:false, reason }.
 // A document that is not a findings JSON object/array is not this check (ok, findings empty
 // only when the caller already decided it is review JSON).
-function validateReview(doc) {
+// `opts.generationAtCap` (optional, default false): the admission caller passes true when the
+// finding is admitted at or past the code-loop cap, the only point at which a coverage class is
+// demoted (review astra D0R: demoting coverage early weakens the first-round gate). The
+// no-reachable-scenario demotion runs at every admission regardless.
+function validateReview(doc, opts = {}) {
   const list = findingList(doc);
   if (!list) {
     return { ok: false, reason: 'invalid review: findings JSON is missing a findings array' };
@@ -61,7 +65,7 @@ function validateReview(doc) {
       ...finding,
       class: klass,
       class_sites: finding.class_sites.map((site) => site.trim()),
-    }).finding);
+    }, { generationAtCap: opts.generationAtCap === true }).finding);
   }
   return { ok: true, findings };
 }
@@ -144,7 +148,8 @@ function blockComplete(parsed) {
 }
 
 // null when any block lacks class or class_sites. Otherwise the finding list.
-function plainClassFindings(raw) {
+// `opts.generationAtCap` gates the coverage demotion exactly as validateReview's does.
+function plainClassFindings(raw, opts = {}) {
   const lines = raw.split(/\r?\n/);
   const blocks = [];
   let current = [];
@@ -162,7 +167,7 @@ function plainClassFindings(raw) {
     if (!block.trim()) continue;
     const parsed = parseClassBlock(block);
     if (!blockComplete(parsed)) return null;
-    findings.push(demoteNoScenario(parsed).finding);
+    findings.push(demoteNoScenario(parsed, { generationAtCap: opts.generationAtCap === true }).finding);
   }
   return findings.length > 0 ? findings : null;
 }
@@ -170,7 +175,7 @@ function plainClassFindings(raw) {
 // Text from a review block. JSON findings are schema-checked. Plain text that
 // uses the class contract is schema-checked the same way. A mix of JSON and
 // unstructured text is invalid, so a JSON line cannot drop the rest.
-function validateReviewText(text) {
+function validateReviewText(text, opts = {}) {
   const raw = typeof text === 'string' ? text.trim() : '';
   if (!raw || isPlaceholderLine(raw)) {
     return { ok: true, json: false, findings: [] };
@@ -180,7 +185,7 @@ function validateReviewText(text) {
   const otherLines = lines.filter((line) => !isJsonLine(line) && !isPlaceholderLine(line));
   if (jsonLines.length === 0) {
     if (!demandsClass(raw)) return { ok: true, json: false, findings: [] };
-    const findings = plainClassFindings(raw);
+    const findings = plainClassFindings(raw, opts);
     if (!findings) return { ok: false, json: true, reason: 'invalid review: finding lacks class' };
     return { ok: true, json: true, findings };
   }
@@ -200,13 +205,13 @@ function validateReviewText(text) {
     if (!asFindings) {
       return { ok: false, json: true, reason: 'invalid review: finding JSON has no findings' };
     }
-    const checked = validateReview(asFindings);
+    const checked = validateReview(asFindings, opts);
     if (!checked.ok) return { ok: false, json: true, reason: checked.reason };
     collected.push(...checked.findings);
   }
   if (otherLines.length > 0) {
     const otherText = otherLines.join('\n');
-    const extra = plainClassFindings(otherText);
+    const extra = plainClassFindings(otherText, opts);
     if (!extra) {
       return { ok: false, json: true, reason: 'invalid review: mixed JSON and unstructured findings' };
     }
@@ -293,11 +298,15 @@ function escalateTarget(currentEngine, ladder) {
   return next || 'lane-seat';
 }
 
-// Rule 1 (review convergence guards): a blocking severity (Critical/Major) finding counts as a
-// blocker only when it carries an attachable failure scenario — the input or state that leads to
-// the wrong result. One that cannot attach one is demoted to a note: severity "Minor", with the
-// existing no_reachable_scenario vocabulary recorded, so it never enters a fix round. The same
-// rule already governs the plan loop (scripts/lib/plan-review-findings.js demoteNoReachableScenario).
+// Rule 1 (review convergence guards) + depth0-R (PM ruling 01M9SS39Q6 item 3): a blocking severity
+// (Critical/Major) finding counts as a blocker only when it carries an attachable failure scenario
+// AND is not a test/coverage-shaped class. One that fails either test is demoted to a note:
+// severity "Minor", with the existing demotion vocabulary recorded (no_reachable_scenario /
+// coverage_class), so it never enters a fix round. The same no-scenario rule already governs the
+// plan loop (scripts/lib/plan-review-findings.js demoteNoReachableScenario).
+// review astra D0R: the COVERAGE branch is gated on the generation cap (demotionDecision
+// `generationAtCap`) — below the cap a coverage-shaped finding with a written scenario stays
+// blocking; demoting it at admission weakened the first-round gate.
 function isBlockingSeverity(severity) {
   return severity === 'Critical' || severity === 'Major';
 }
@@ -310,10 +319,71 @@ function failureScenarioAttached(finding) {
   return typeof finding.failure_scenario === 'string' && finding.failure_scenario.trim() !== '';
 }
 
+// depth0-R (PM ruling 01M9SS39Q6 item 3): a finding whose class is test/coverage-shaped is a
+// coverage note, never a product defect — from the generation cap on it is auto-demoted like a
+// finding with no reachable scenario. The class vocabulary is normalised (case, space/underscore,
+// dashes) so "test_coverage", "Test Coverage" and "negative control" all match. The match is on
+// COMPLETE normalized terms or recognized class patterns, never an unanchored substring: the old
+// substring form matched "latest-version" (the "test" inside "latest"), silently demoting a
+// reachable product defect (review astra D0R). A term matches only as a whole dash-space token
+// ("test", "coverage"), and the multiword patterns ("negative-control", "negative control")
+// match only as the whole phrase.
+const COVERAGE_TERMS = new Set(['test', 'coverage']);
+// normalizeClass collapses spaces and underscores to dashes, so every spelling of the
+// multiword pattern normalises to this one form.
+const COVERAGE_PHRASES = new Set(['negative-control']);
+
+function isCoverageClass(klass) {
+  const norm = normalizeClass(klass);
+  if (!norm) return false;
+  if (COVERAGE_PHRASES.has(norm)) return true;
+  return norm.split(/[-\s]+/).some((term) => COVERAGE_TERMS.has(term));
+}
+
+// The single demotion precedence rule, shared by every path that decides whether a blocking
+// finding becomes a note (admission in finding-class/hetero-review-loop, the convergence
+// arithmetic in loop-convergence, the cap judgment in hetero-review-loop finalize): a coverage
+// class is checked FIRST, then a missing reachable scenario. Both paths must return the same
+// reason for the same finding — an input that is both coverage-shaped and scenario-less is
+// coverage_class, never two conflicting reasons (review astra D0R demotion-reason-drift).
+//
+// A caller that already holds an ADMISSION-STAMPED finding (demoted_to_note from an earlier
+// admission, e.g. hetero-review-loop's cap judgment re-judging a stamped note at the cap) must
+// re-run this rule with the cap gate: the stamp can predate the cap, and at the cap coverage
+// precedence outranks the stamped no_reachable_scenario reason — convergence assigns
+// coverage_class to the same input, so the two paths must agree (review astra D0R
+// cap-stamp-precedence). The demoteNoScenario result carries the recomputed reason in
+// demotion_reason and keeps the stamped severity.
+//
+// The coverage branch is gated on the configured cap: it demotes ONLY when the caller records
+// that the finding is admitted at or past the cap (`opts.generationAtCap === true`). The
+// convergence arithmetic records that boundary as `opts.atGenerationFloor === true` (its
+// generation >= 2 check), so both paths gate on the cap and never demote coverage early.
+// `opts.blockingSeverity` lets a caller whose findings carry a boolean blocking marker (the
+// convergence arithmetic's severity: 'blocking') route through the SAME precedence rule; the
+// default is the four-level vocabulary check.
+function demotionDecision(finding, opts = {}) {
+  const blocking = typeof opts.blockingSeverity === 'function'
+    ? Boolean(opts.blockingSeverity(finding))
+    : isBlockingSeverity(finding && finding.severity);
+  if (!finding || !blocking) {
+    return { demoted: false, reason: null };
+  }
+  const coverage = isCoverageClass(finding.class)
+    && (opts.generationAtCap === true || opts.atGenerationFloor === true);
+  const noScenario = !failureScenarioAttached(finding);
+  if (!coverage && !noScenario) {
+    return { demoted: false, reason: null };
+  }
+  return { demoted: true, reason: coverage ? 'coverage_class' : 'no_reachable_scenario' };
+}
+
 // Returns { finding, demoted }: the input object, or the same finding at severity "Minor" with
-// demoted_to_note / demotion_reason fields when a blocking severity carried no attachable scenario.
-function demoteNoScenario(finding) {
-  if (!finding || !isBlockingSeverity(finding.severity) || failureScenarioAttached(finding)) {
+// demoted_to_note / demotion_reason fields per demotionDecision's precedence. `opts` (see
+// demotionDecision) carries generationAtCap / atGenerationFloor for the coverage gate.
+function demoteNoScenario(finding, opts = {}) {
+  const decision = demotionDecision(finding, opts);
+  if (!decision.demoted) {
     return { finding, demoted: false };
   }
   return {
@@ -321,7 +391,7 @@ function demoteNoScenario(finding) {
       ...finding,
       severity: 'Minor',
       demoted_to_note: true,
-      demotion_reason: 'no_reachable_scenario',
+      demotion_reason: decision.reason,
     },
     demoted: true,
   };
@@ -482,6 +552,8 @@ module.exports = {
   escalateTarget,
   isBlockingSeverity,
   failureScenarioAttached,
+  isCoverageClass,
+  demotionDecision,
   demoteNoScenario,
 };
 

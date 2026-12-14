@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # cursor-model.sh — resolve a Cursor CLI (`cursor-agent`) family alias
-# (grok46 | codex53) plus autopilot's effort scale to a full model id, and
+# (grok46 | grok47 | codex53) plus autopilot's effort scale to a full model id, and
 # expose the id table as an executable single source of truth for the
 # `--runner cursor` auto-routing guard in dispatch-hetero.sh.
 #
@@ -64,12 +64,12 @@
 _AUTOPILOT_CURSOR_MODEL_SH=1
 
 # Broker implementer contract. The legacy CLI mapper below remains for the
-# review/author consumers; dispatch-hetero uses only these broker entry points.
+# review, author and local implementer consumers.
 cursor_broker_default_model() { printf '%s\n' 'composer-2.5'; }
 cursor_is_broker_model() { [[ "$1" =~ ^composer-[0-9][0-9.]*$ ]]; }
 
 # ---------------------------------------------------------------------------
-# The table. Two families, four genuine effort levels each; `max` clamps to
+# The grok47 family supports low through high without fast. Others clamp max to
 # each family's `xhigh` ceiling (not a distinct table row).
 # ---------------------------------------------------------------------------
 
@@ -95,6 +95,12 @@ _cursor_model_base() {
         *)      return 1 ;;
       esac
       ;;
+    grok47)
+      case "$effort" in
+        low|medium|high) _CURSOR_BASE_OUT="grok-4.7-$effort" ;;
+        *) return 1 ;;
+      esac
+      ;;
     codex53)
       case "$effort" in
         low)    _CURSOR_BASE_OUT='gpt-5.3-codex-low' ;;
@@ -118,7 +124,7 @@ _cursor_model_base() {
 # builtin, no fork. Genuine levels only (excludes `max`, which is a
 # caller-facing alias for `xhigh`, not a distinct id-producing row —
 # including it would double-count xhigh).
-_CURSOR_FAMILIES='grok46 codex53'
+_CURSOR_FAMILIES='grok46 grok47 codex53'
 _CURSOR_EFFORTS='low medium high xhigh'
 
 # cursor_enabled_ids — every id the table can produce, closed under `fast`.
@@ -132,6 +138,7 @@ cursor_enabled_ids() {
     for effort in $_CURSOR_EFFORTS; do
       _cursor_model_base "$family" "$effort" || continue
       printf '%s\n' "$_CURSOR_BASE_OUT"
+      [ "$family" != grok47 ] || continue
       printf '%s-fast\n' "$_CURSOR_BASE_OUT"
     done
   done
@@ -151,6 +158,7 @@ cursor_is_enabled_id() {
     for effort in $_CURSOR_EFFORTS; do
       _cursor_model_base "$family" "$effort" || continue
       [ "$_CURSOR_BASE_OUT" = "$id" ] && return 0
+      [ "$family" != grok47 ] || continue
       [ "${_CURSOR_BASE_OUT}-fast" = "$id" ] && return 0
     done
   done
@@ -252,7 +260,7 @@ cursor_model_for() {
   local base id
 
   if ! _cursor_model_base "$family" "$effort"; then
-    printf 'cursor-model: unknown family "%s" (expected grok46|codex53)\n' "$family" >&2
+    printf 'cursor-model: unknown family "%s" (expected grok46|grok47|codex53)\n' "$family" >&2
     return 2
   fi
   base="$_CURSOR_BASE_OUT"
@@ -260,6 +268,7 @@ cursor_model_for() {
   _cursor_clamp_note "$effort" "cursor-model"
 
   id="$base"
+  [ "$family" != grok47 ] || [ "$fast" != 1 ] || return 1
   [ "$fast" = "1" ] && id="${base}-fast"
 
   if ! _cursor_load_inventory "$bin"; then

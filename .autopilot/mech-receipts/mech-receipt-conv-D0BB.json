@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-D0BB.md@9f83741259c78173841d50387cf84543b5afcc98#conv-D0BB",
+  "plan_base_sha": "9f83741259c78173841d50387cf84543b5afcc98",
+  "trio_artifact": "trio-conv-D0BB.json",
+  "pm_ruling": "01M9SQZWM3K5D71521RGQCK3R3",
+  "note": "PM ruling 01M9SQZWM3K5D71521RGQCK3R3: one single-seat SHIP-AS-IS review (of 84e0ea5b94633f7fa8dabf3dd6df803411ec8e19) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0BB",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "84e0ea5b94633f7fa8dabf3dd6df803411ec8e19",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=recorded commit validation, post-merge suite revalidation, regression tests and Codex mirror; evidence=both implementations require 40 hexadecimal characters and direct tip equality, rerun configured suites after base absorption and reject unavailable required evidence. Added tests assert rejection of hexadecimal tags, abbreviated commits and combined-tree failures for both evidence sources. Static review only; conclusion=the changes preserve existing gates and address the specified reachable failures consistently across both copies. No in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-56Hhfj",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0d26f0abea820fec28254098d46ff3dc724fa48b00aa70752db5237aac4e5acb",
+      "head_sha": "84e0ea5b94633f7fa8dabf3dd6df803411ec8e19"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "efad3002334b360cc9fdf43991fdf5d2adc1b4c2",
+      "after": "4735aa73bc16ad894d7a246d779b7439b290afb8"
+    }
+  ]
+}

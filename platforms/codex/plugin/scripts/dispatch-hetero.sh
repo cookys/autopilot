@@ -10000,6 +10000,7 @@ capture_structured_provider_error() {
   PROVIDER_ERROR_RUNNER=""
   PROVIDER_ERROR_STATUS=""
   PROVIDER_ERROR_FIELD=""
+  PROVIDER_ERROR_MODEL_UNSUPPORTED=0
   [ "${AGENT_EXIT:-0}" -ne 0 ] || return 0
   [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_OPENCODE:-0}" -eq 1 ] || return 0
   local _parsed=""
@@ -10013,6 +10014,7 @@ const isOc = process.argv[5] === '1';
 let runner = '';
 let status = '';
 let field = '';
+let modelUnsupported = false;
 function accept(name, code, fieldName) {
   if (!Number.isInteger(code) || !ALLOW.has(code)) return false;
   runner = name;
@@ -10025,7 +10027,9 @@ if (isCc && envelopePath) {
     const obj = JSON.parse(fs.readFileSync(envelopePath, 'utf8'));
     if (obj && typeof obj === 'object' && !Array.isArray(obj)
         && obj.type === 'result' && obj.is_error === true) {
-      accept('cc-shim', obj.api_error_status, 'api_error_status');
+      if (obj.api_error_status === 404 && typeof obj.result === 'string'
+          && /issue with the selected model/i.test(obj.result)) modelUnsupported = true;
+      else accept('cc-shim', obj.api_error_status, 'api_error_status');
     }
   } catch { /* missing or unparseable envelope: no structured evidence */ }
 } else if (isOc && logPath) {
@@ -10043,12 +10047,13 @@ if (isCc && envelopePath) {
     if (accept('opencode', data.statusCode, 'error.data.statusCode')) break;
   }
 }
-process.stdout.write(runner + '\n' + status + '\n' + field + '\n');
+process.stdout.write(runner + '\n' + status + '\n' + field + '\n' + (modelUnsupported ? '1' : '0') + '\n');
 NODE
 )" || _parsed=""
   PROVIDER_ERROR_RUNNER="$(printf '%s\n' "$_parsed" | sed -n '1p')"
   PROVIDER_ERROR_STATUS="$(printf '%s\n' "$_parsed" | sed -n '2p')"
   PROVIDER_ERROR_FIELD="$(printf '%s\n' "$_parsed" | sed -n '3p')"
+  PROVIDER_ERROR_MODEL_UNSUPPORTED="$(printf '%s\n' "$_parsed" | sed -n '4p')"
 }
 
 # endpoint-backed runs only (--endpoint given): split a local/self-hosted endpoint's death into
@@ -10063,6 +10068,7 @@ NODE
 # rate_limited/overloaded classification is byte-identical.
 _endpoint_error_class() {
   [ -n "${ENDPOINT:-}" ] || return 0
+  [ "${PROVIDER_ERROR_MODEL_UNSUPPORTED:-0}" != 1 ] || return 0
   case "${CLASSIFIED_ERROR:-}" in auth_failed|quota_exhausted|model_unsupported) return 0 ;; esac
   # Structured sources only (never the worker's own output): the cc-shim envelope's result text
   # when it is an api_error result, and lines the claude CLI itself prints starting "API Error".
@@ -10100,18 +10106,11 @@ NODE
   if printf '%s' "$_txt" | grep -Eq 'econnrefused|connection refused|econnreset|connection reset|enotfound|getaddrinfo|name resolution|etimedout|timed out|read timeout|connect timeout|unable to connect|fetch failed|connection error|(api error|http|status)[: =(]{0,4}5[0-9][0-9]([^0-9]|$)'; then
     printf 'endpoint_unreachable'; return 0
   fi
-  # The structured source confirmed an API error (`_txt` is only ever filled from one), it names no
-  # 4xx status and is not auth/quota (returned above): the request never got a usable answer from
-  # the endpoint, so it is unreachable. This catches the CLI's bare "API Error: Connection error."
-  # and its other transport wordings. A 4xx (bad request, not found, ...) stays unclassified.
-  case "${PROVIDER_ERROR_STATUS:-}" in 4[0-9][0-9]) return 0 ;; esac
-  if [ -n "$_txt" ] && ! printf '%s' "$_txt" | grep -Eq '(api error|http|status)[: =(]{0,4}4[0-9][0-9]([^0-9]|$)'; then
-    printf 'endpoint_unreachable'; return 0
-  fi
   return 0
 }
 
 _prefer_structured_classified_error() {
+  if [ "${PROVIDER_ERROR_MODEL_UNSUPPORTED:-0}" = 1 ]; then CLASSIFIED_ERROR="model_unsupported"; return 0; fi
   case "${CLASSIFIED_ERROR:-}" in endpoint_busy|endpoint_unreachable) return 0 ;; esac
   if [ -n "${ENDPOINT:-}" ]; then
     local _epc; _epc="$(_endpoint_error_class)"
@@ -11029,6 +11028,7 @@ passive_capture() {
   case "${PROVIDER_ERROR_STATUS:-}" in
     429|503|529|402) _structured_class="${CLASSIFIED_ERROR:-}" ;;
   esac
+  if [ "${PROVIDER_ERROR_MODEL_UNSUPPORTED:-0}" = 1 ]; then _structured_class="model_unsupported"; fi
   CLASSIFIED_ERROR=""
   if { { [ "$status" = "no_op" ] && [ -n "${BROKER_RUNNER:-}" ]; } || [ "$status" = "question_suspected" ] || [ "$status" = "failure" ] || [ "$status" = "dirty" ] || [ "$status" = "no_verdict" ]; } && [ -n "${LOG:-}" ] && [ -r "${LOG}" ]; then
     # Classify once, outside the recording subshell, so classify_outcome can reuse the result.

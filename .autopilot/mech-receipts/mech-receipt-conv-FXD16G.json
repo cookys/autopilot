@@ -1,0 +1,59 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-FXD16G.md@468987a0d58370ba28d2106dadb59511ae8ee7da#conv-FXD16G",
+  "plan_base_sha": "468987a0d58370ba28d2106dadb59511ae8ee7da",
+  "trio_artifact": "trio-conv-FXD16G.json",
+  "pm_ruling": "01M9SX2R5YMT7FYCQQ1T9T03NR",
+  "note": "PM ruling 01M9SX2R5YMT7FYCQQ1T9T03NR: one single-seat SHIP-AS-IS review (of e2d83099663f38c7e4eb274e989fe23af10b6409) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-FXD16G",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e2d83099663f38c7e4eb274e989fe23af10b6409",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [d16-spawn-lower-bound] CUT/FOLLOW-UP The mirrored spawn checks now accept fewer calls than expected, so a missing probe can escape these assertions. Restore exact counts for deterministic cases in the canonical test and regenerate the mirror. This is test coverage only, excluded from the current convergence gate.\nclass: weakened-spawn-assertion\nclass_sites: [\"platforms/codex/plugin/scripts/fixinv/test_D16.py:274\",\"platforms/codex/plugin/scripts/fixinv/test_D16.py:277\"]",
+      "findings_list": [
+        "🔵 [d16-spawn-lower-bound] CUT/FOLLOW-UP The mirrored spawn checks now accept fewer calls than expected, so a missing probe can escape these assertions. Restore exact counts for deterministic cases in the canonical test and regenerate the mirror. This is test coverage only, excluded from the current convergence gate.\nclass: weakened-spawn-assertion\nclass_sites: [\"platforms/codex/plugin/scripts/fixinv/test_D16.py:274\",\"platforms/codex/plugin/scripts/fixinv/test_D16.py:277\"]"
+      ],
+      "no_finding_proof": "checked=per-run measurement, ambiguity handling, negative control and mirror parity; evidence=both readers derive counts from recorded runs inside the AmbiguousEvidence handler, the injected [2,2,1,2] regression asserts exit 2 with the expected diagnostic and no traceback, and both file pairs have identical resulting Git blob hashes; conclusion=the changed reader handles inconsistent evidence correctly and the remaining test coverage concern is nonblocking under the frozen scope",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-R7qifO",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "929fa668b58786f2b7300c5d244570827db7b4c9edcbe27a0fbd180ea125289d",
+      "head_sha": "e2d83099663f38c7e4eb274e989fe23af10b6409"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-readback.sh",
+      "mode": "100644",
+      "before": "3b89cf2c3d4a1cbc07ac5141bb81e8d191c50a2c",
+      "after": "ad6803881d0e9a16e18d41d3626be947a540ce48"
+    },
+    {
+      "path": "scripts/fixinv/D16.py",
+      "mode": "100644",
+      "before": null,
+      "after": "620b340e2953303e8826dd30258ddaf510cfe3ee"
+    },
+    {
+      "path": "scripts/fixinv/test_D16.py",
+      "mode": "100644",
+      "before": null,
+      "after": "7553a8b2bccbb809677cfd391ad8b7f69b6dc0dd"
+    },
+    {
+      "path": "scripts/lib/readback-loop.js",
+      "mode": "100644",
+      "before": "f7e10d29bb6323f6b7379dd2891f76f577c888d5",
+      "after": "e8c054b119f40105d7ebfbff4d5812e77fa47b1d"
+    }
+  ]
+}

@@ -307,12 +307,12 @@ function readResultTip(file) {
   if (tip === 'no_source' || tip === 'skipped_by_flag') return { ok: true, tip };
   if (tip && typeof tip === 'object' && !Array.isArray(tip) && tip.status === 'pass') {
     const commit = typeof tip.commit === 'string' ? tip.commit.trim() : '';
-    if (!/^[0-9a-f]{7,40}$/i.test(commit)) {
+    if (!/^[0-9a-f]{40}$/i.test(commit)) {
       return { ok: false, reason: `tip_verify pass carries no usable commit (got ${JSON.stringify(tip.commit ?? null)})` };
     }
     return { ok: true, tip, commit };
   }
-  const status = tip && typeof tip === 'object' && typeof tip.status === 'string' ? tip.status : String(tip);
+  const status = tip && typeof tip === 'object' && typeof tip.status === 'string' ? tip.status : JSON.stringify(tip);
   return { ok: false, reason: `tip_verify is not a green pass at the tip (status ${status || JSON.stringify(tip)})` };
 }
 
@@ -328,6 +328,11 @@ function readSuitesResult(file) {
   }
   const lines = raw.split(/\r?\n/).filter((line) => /^rc=\d+\s+\S/.test(line));
   const summary = raw.split(/\r?\n/).find((line) => /^summary: /.test(line)) || null;
+  const match = summary && /^summary: (\d+) run, (\d+) failed$/.exec(summary);
+  const failures = lines.filter((line) => !/^rc=0\s/.test(line)).length;
+  if (!match || Number(match[1]) !== lines.length || Number(match[2]) !== failures) {
+    throw new Error('incomplete suites-result evidence');
+  }
   return { lines, summary, text: lines.join('\n') };
 }
 
@@ -703,6 +708,31 @@ function main() {
     finish({ status: 'not_a_repo', detail: tail(inside.stderr || inside.stdout) }, 1);
   }
 
+  // Adopt the sub-executor's tip green (depth0-B): the acceptance commands already ran
+  // at the committed tip inside the dispatch rail; the mainline does not re-run them.
+  // The result's tip_verify.commit must be the branch tip the merge takes.
+  let verifiedTip = null;
+  if (opts.resultFile) {
+    const tipRef = git(['rev-parse', '--verify', `refs/heads/${branchLabel(opts.branch)}^{commit}`]);
+    if (tipRef.status !== 0) {
+      finish({ status: 'verify_not_green', detail: `branch ref not found for tip_verify: ${tail(tipRef.stderr || tipRef.stdout)}` }, 1);
+    }
+    const tipSha = tipRef.stdout.trim();
+    const adopted = readResultTip(opts.resultFile);
+    if (!adopted.ok) {
+      finish({ status: 'verify_not_green', detail: adopted.reason }, 1);
+    }
+    const resolved = adopted.commit ? git(['rev-parse', '--verify', `${adopted.commit}^{commit}`]) : null;
+    if (adopted.commit && (adopted.commit.toLowerCase() !== tipSha.toLowerCase() || resolved.status !== 0 || resolved.stdout.trim().toLowerCase() !== tipSha.toLowerCase())) {
+      finish({
+        status: 'verify_not_green',
+        detail: `tip_verify passed at ${adopted.commit}, not the branch tip ${tipSha} (stale result: the branch moved after the verify)`,
+      }, 1);
+    }
+    verifiedTip = tipSha;
+    fs.appendFileSync(log.logPath, `tip_verify adopted from ${opts.resultFile}: ${JSON.stringify(adopted.tip)} tip=${tipSha}\n`);
+  }
+
   const fetched = git(['fetch', opts.remote]);
   if (fetched.status !== 0) finish({ status: 'fetch_failed', detail: tail(fetched.stderr || fetched.stdout) }, 1);
 
@@ -720,29 +750,7 @@ function main() {
   const detached = git(['checkout', '--detach', opts.baseRef]);
   if (detached.status !== 0) finish({ status: 'checkout_failed', detail: tail(detached.stderr || detached.stdout) }, 1);
 
-  // Adopt the sub-executor's tip green (depth0-B): the acceptance commands already ran
-  // at the committed tip inside the dispatch rail; the mainline does not re-run them.
-  // The result's tip_verify.commit must be the branch tip the merge takes.
-  if (opts.resultFile) {
-    const tipRef = git(['rev-parse', '--verify', `refs/heads/${branchLabel(opts.branch)}^{commit}`]);
-    if (tipRef.status !== 0) {
-      finish({ status: 'verify_not_green', detail: `branch ref not found for tip_verify: ${tail(tipRef.stderr || tipRef.stdout)}` }, 1);
-    }
-    const tipSha = tipRef.stdout.trim();
-    const adopted = readResultTip(opts.resultFile);
-    if (!adopted.ok) {
-      finish({ status: 'verify_not_green', detail: adopted.reason }, 1);
-    }
-    if (adopted.commit && adopted.commit.toLowerCase() !== tipSha.toLowerCase() && !tipSha.startsWith(adopted.commit.toLowerCase())) {
-      finish({
-        status: 'verify_not_green',
-        detail: `tip_verify passed at ${adopted.commit}, not the branch tip ${tipSha} (stale result: the branch moved after the verify)`,
-      }, 1);
-    }
-    fs.appendFileSync(log.logPath, `tip_verify adopted from ${opts.resultFile}: ${JSON.stringify(adopted.tip)} tip=${tipSha}\n`);
-  }
-
-  const merged = git(['merge', '--no-ff', '--no-commit', opts.branch]);
+  const merged = git(['merge', '--no-ff', '--no-commit', verifiedTip || opts.branch]);
   const inMerge = merging(git);
   let hippoOnlyConflict = false;
   if (inMerge) {
@@ -827,7 +835,14 @@ function main() {
     const moved = mergeMovedBase(git, opts, log.logPath);
     if (moved.status === 'conflict') finish({ status: 'conflict', conflicted: moved.conflicted, checks }, 1);
     if (moved.status === 'merge_failed') finish({ status: 'merge_failed', detail: moved.detail, checks }, 1);
+<<<<<<< HEAD
     if (!opts.suitesResult && !opts.resultFile && opts.suiteCmd) {
+=======
+    if (!opts.suiteCmd && (opts.suitesResult || opts.resultFile) && opts.suites !== 'none') {
+      finish({ status: 'base_moved', detail: 'fresh suite evidence unavailable after absorbing the base', checks }, 1);
+    }
+    if (opts.suiteCmd) {
+>>>>>>> origin/develop
       const suites = run(opts.suiteCmd);
       const failed = failingSuites(suites.stdout);
       let fresh = failed.filter((name) => !opts.known.has(name));
@@ -839,10 +854,15 @@ function main() {
       checks[cmd.key] = result.status;
       if (result.status !== 0) finish({ status: 'check_failed', checks }, 1);
     }
+<<<<<<< HEAD
     ancestor = git(['merge-base', '--is-ancestor', opts.baseRef, 'HEAD']);
   }
   if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);
   if (ancestor.status !== 0) finish({ status: 'base_check_failed', detail: tail(ancestor.stderr || ancestor.stdout), checks }, 1);
+=======
+  } else if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);
+  if (ancestor.status !== 0 && ancestor.status !== 1) finish({ status: 'base_check_failed', detail: tail(ancestor.stderr || ancestor.stdout), checks }, 1);
+>>>>>>> origin/develop
   const pushed = git(['push', opts.remote, 'HEAD:develop']);
   if (pushed.status !== 0) {
     finish({ status: 'push_failed', stderr_tail: tail(pushed.stderr || pushed.stdout), checks }, 1);

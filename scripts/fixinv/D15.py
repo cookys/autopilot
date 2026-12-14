@@ -431,7 +431,9 @@ def main(argv=None) -> int:
             if isinstance(entry, dict) and isinstance(entry.get('seat'), str):
                 advice_by_seat[entry['seat']] = entry.get('advice')
     for lane in report['fresh']:
-        advice_value = advice_by_seat.get(lane['seat'], 'none')
+        # Advice is interpolated verbatim from the report: a multiline verdict would
+        # split one seat record across lines, breaking the one-line-per-seat contract.
+        advice_value = _one_line(advice_by_seat.get(lane['seat'], 'none'))
         print('seat=%s s=%d a_eff=%d f_net=%s advice=%s' % (
             lane['seat'], lane['s'], lane['a_eff'],
             '-' if lane['f_net'] is None else lane['f_net'], advice_value))

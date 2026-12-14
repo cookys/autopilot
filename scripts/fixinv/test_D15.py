@@ -113,9 +113,8 @@ class D15Case(unittest.TestCase):
             cmd += ['--now-ms', str(now_ms)]
         for e in expect:
             cmd += ['--expect', e]
-        # Fixture inputs are test-only reads: the reader is told where they are, and
-        # reports provenance=fixture-file so a fixture run can never satisfy a criterion.
-        # Default: an empty task fixture, so no case ever reaches for the live courier.
+        # Default --tasks-json: an empty task fixture, so no case ever reaches for the
+        # live courier. tasks=None omits the flag entirely (the live courier path).
         if tasks == 'empty':
             tasks = self.write_tasks([])
         if tasks is not None:
@@ -124,6 +123,21 @@ class D15Case(unittest.TestCase):
             cmd += ['--readings-json', readings]
         cmd += list(extra)
         return subprocess.run(cmd, capture_output=True, text=True, env=self.env())
+
+    def seed_live_fleet(self, s=6, a_eff=2):
+        """Establish a live baseline: an over-capacity reading in the state dir (read via
+        the live path) plus a courier returning an empty task list. A live run with the
+        default criterion must exit 1 on over_capacity alone."""
+        # The host clock must be inside the reading's freshness window when D15 reads it
+        # (no --now-ms): date the reading to the current wall clock, not the module-load
+        # constant, so a test that runs minutes after import still reads fresh.
+        now = int(time.time() * 1000)
+        self.write_readings({'seat-a': {'s': s, 'a_eff': a_eff, 'f_net': 0,
+                                        's_at_ms': now, 'at_ms': now}})
+        courier = os.path.join(self.scratch, 'fleet-empty.sh')
+        write(courier, '#!/bin/sh\nprintf \'[]\'\n')
+        os.chmod(courier, 0o755)
+        return courier
 
     # --- the counterexample: over capacity must be seen, not waved through ---
     def test_fresh_seat_over_capacity_is_counted(self):
@@ -386,26 +400,46 @@ class D15Case(unittest.TestCase):
         self.assertIn('duplicate key', r.stderr.lower())
 
     def test_now_ms_cannot_establish_live_provenance(self):
-        """A historical --now-ms on live inputs is a test clock, not a live measurement:
-        the run prints but is never live proof (exit 1 on the criterion)."""
-        self.write_readings({'seat-a': lane('seat-a', s=6, a_eff=2)})
-        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
-        r = self.run_d15(readings=readings_path, now_ms=NOW_MS)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn('provenance=fixture-file', r.stdout + r.stderr)
+        """A supplied --now-ms is a test clock, not a live measurement: on otherwise LIVE
+        inputs (readings read from the state dir, tasks from the courier, advice from the
+        live path) it alone must retain fixture provenance -- the run prints but never
+        proves a criterion (exit 1 on the criterion). Negative control: removing the
+        --now-ms provenance term makes this green, because every other input is live."""
+        courier = self.seed_live_fleet(s=6, a_eff=2)   # over capacity: criterion unmet
+        # The test clock must be >= the seeded reading's date, or the lane reads as
+        # future-dated and is excluded: compute it here, not at module import.
+        r = self.run_d15(tasks=None, expect=(), now_ms=int(time.time() * 1000),
+                         extra=['--no-criterion', '--fleet-bin', courier])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('provenance=fixture-file', r.stdout)
+        # Baseline: the same live inputs WITHOUT the test clock read live and reach the
+        # criterion, failing only on the seeded over-capacity reading (exit 1, no
+        # provenance term).
+        base = self.run_d15(tasks=None, expect=(),
+                            extra=['--fleet-bin', courier])
+        self.assertEqual(base.returncode, 1, base.stdout + base.stderr)
+        self.assertIn('provenance=live', base.stdout)
+        self.assertNotIn('not-live', base.stderr)
 
     def test_advice_fixture_alone_is_not_live_proof(self):
         """An explicit --advice-json fixture is a fixture input even when the readings
-        and tasks come from the live path: it retains fixture provenance on its own."""
+        and tasks come from the live path: it retains fixture provenance on its own.
+        Negative control: removing the advice-fixture provenance term makes this green,
+        because readings, tasks and clock are all live here."""
         advice_path = self.write_advice(
             [{'seat': 'seat-a', 'S_dispatchable': 1, 'A_eff': 5, 'advice': 'fill'}])
-        self.write_readings({'seat-a': lane('seat-a', s=1, a_eff=5)})
-        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
-        r = self.run_d15(readings=readings_path, tasks=None, expect=(),
+        courier = self.seed_live_fleet(s=1, a_eff=5)   # at capacity: criterion satisfiable
+        r = self.run_d15(tasks=None, expect=(),
                          extra=['--advice-json', advice_path,
-                                '--no-criterion', '--now-ms', str(NOW_MS)])
+                                '--no-criterion', '--fleet-bin', courier])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('provenance=fixture-file', r.stdout)
+        # Baseline: the same live inputs WITHOUT the advice fixture read live and reach
+        # the criterion (exit 0).
+        base = self.run_d15(tasks=None, expect=(),
+                            extra=['--no-criterion', '--fleet-bin', courier])
+        self.assertEqual(base.returncode, 0, base.stdout + base.stderr)
+        self.assertIn('provenance=live', base.stdout)
 
     def test_seat_advice_is_emitted(self):
         """The documented per-seat advice field: a fresh advice entry for a measured seat
@@ -426,6 +460,26 @@ class D15Case(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('seat=seat-a s=7 a_eff=2 f_net=0 advice=fill', r.stdout)
         self.assertIn('seat=seat-b s=1 a_eff=4 f_net=0 advice=none', r.stdout)
+
+    def test_multiline_advice_stays_on_one_line(self):
+        """A multiline verdict is interpolated verbatim from the report: the per-seat
+        contract is one line per seat, so it is collapsed onto a single line. Negative
+        control: interpolating the advice without _one_line splits the record and fails
+        the line-count assertion below."""
+        advice_path = self.write_advice(
+            [{'seat': 'seat-a', 'S_dispatchable': 7, 'A_eff': 2,
+              'advice': 'over capacity\nreroute to seat-b'}])
+        self.write_readings({'seat-a': lane('seat-a', s=7, a_eff=2)})
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(readings=readings_path, tasks=None, expect=(),
+                         extra=['--advice-json', advice_path,
+                                '--no-criterion', '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('seat=seat-a s=7 a_eff=2 f_net=0 advice=over capacity reroute to seat-b',
+                      r.stdout)
+        seat_lines = [line for line in r.stdout.splitlines() if line.startswith('seat=')]
+        self.assertEqual(len(seat_lines), 1, 'multiline advice split the seat record:\n%s'
+                         % r.stdout)
 
 
 if __name__ == '__main__':

@@ -21,12 +21,16 @@
 #   --dry-run       write the brief and print its path and the ticket-run command that WOULD run, start
 #                   nothing, exit 0.
 #   --rerun         rerun a ticket whose previous job ended in a FAILED terminal state (anything
-#                   terminal but "merged": impl_failed, review_failed, ...): the finished job's
-#                   files are archived (<job file>.<terminal>.<epoch>{,.log}) and the launch
-#                   proceeds. Without --rerun a finished job is never rerun: a finished run is
+#                   terminal but "merged"): the finished job's files are archived ONLY once a
+#                   real launch has passed its precheck (<job file>.<terminal>.<epoch>{,.log},
+#                   collision-free; a failed move restores the first file and refuses before
+#                   launch) and the launch proceeds. A preview (--dry-run) or a refusal never
+#                   archives. Without --rerun a finished job is never rerun: a finished run is
 #                   reported (exit 1) and a gate-refused run is printed with its guard text
-#                   (exit 5). "merged" is never rerun even with the flag, and a guard-refused
-#                   run stays exit 5 even with the flag — clear the guard condition first.
+#                   (exit 5). "merged" is never rerun even with the flag — the terminal state is
+#                   read from the job file ALONE, so a merged job whose dispatch log was removed
+#                   is still rejected before any log is consulted — and a guard-refused
+#                   run stays exit 5 even with the flag: clear the guard condition first.
 #
 # BEHAVIOUR:
 #   1. read  `fleet task show <id> --json` (warning lines on stderr tolerated; stdout parsed
@@ -157,6 +161,39 @@ out_dir="$(runs_dir)"
 out_file="$out_dir/dispatch-ticket-$TICKET.json"
 dispatch_log="$out_dir/dispatch-ticket-$TICKET.dispatch.log"
 
+# ---- rerun archival: move a finished job's files to collision-free destinations ------------------------
+# Called ONLY on the real-launch path, after the pre-launch precheck has passed (a preview, a
+# bounce and a guard refusal never reach it). Every move's rc is checked; a same-second
+# collision never overwrites an existing archive (the epoch suffix gets a .N counter); if the
+# log move fails the job move is undone (no partial move, no lost evidence) and the launch is
+# refused BEFORE anything starts.
+archive_finished_job() { # <terminal state>
+  local terminal="$1"
+  local epoch job_dest log_dest n
+  epoch="$(date +%s)"
+  job_dest="$out_file.$terminal.$epoch"
+  log_dest="$dispatch_log.$terminal.$epoch"
+  n=1
+  while [ -e "$job_dest" ] || [ -e "$log_dest" ]; do
+    job_dest="$out_file.$terminal.$epoch.$n"
+    log_dest="$dispatch_log.$terminal.$epoch.$n"
+    n=$((n + 1))
+  done
+  if ! mv "$out_file" "$job_dest"; then
+    echo "dispatch-ticket: cannot archive $out_file to $job_dest; aborting before launch" >&2
+    exit 4
+  fi
+  if [ -e "$dispatch_log" ] && ! mv "$dispatch_log" "$log_dest"; then
+    # The log move failed: restore the job move (no partial archival) and refuse before launch.
+    if ! mv "$job_dest" "$out_file"; then
+      echo "dispatch-ticket: archive rollback FAILED: $out_file is at $job_dest — restore it by hand before rerunning" >&2
+    fi
+    echo "dispatch-ticket: cannot archive $dispatch_log to $log_dest; aborting before launch" >&2
+    exit 4
+  fi
+  echo "dispatch-ticket: rerun requested: archived finished terminal=$terminal job ($job_dest)" >&2
+}
+
 # ---- 8 (earlier reading). a previous run of this id already finished: report its terminal state -------
 # The job file is ticket-run's --out document. When it exists and carries a terminal state that
 # is not "running", the run is over. A terminal that is not "merged" with a guard line on the
@@ -165,15 +202,31 @@ dispatch_log="$out_dir/dispatch-ticket-$TICKET.dispatch.log"
 # --rerun overrides this reading for FAILED terminals (anything terminal but "merged"): the
 # finished job's files are ARCHIVED (<file>.<terminal>.<epoch>{,.log}), never deleted, and the
 # launch proceeds. "merged" is a done ticket: never rerun, even with the flag.
-if [ -r "$out_file" ] && [ -r "$dispatch_log" ]; then
-  terminal_state="$(node -e '
+# The terminal state is read from the JOB FILE ALONE — a merged job whose dispatch log was
+# removed is still rejected before any log is consulted (merged-without-log).
+# Archival is DEFERRED to the real-launch path: a preview (--dry-run), a finished-run bounce or
+# a guard refusal never move a finished job's files — the rerun archive only happens once a
+# real launch has passed its precheck.
+previous_terminal=""
+archive_deferred=0
+if [ -e "$out_file" ]; then
+  previous_terminal="$(node -e '
     try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           process.stdout.write(String(j.terminal || "")); } catch { process.stdout.write(""); }
-  ' "$out_file" 2>/dev/null)" || terminal_state=""
-  if [ -n "$terminal_state" ] && [ "$terminal_state" != "running" ]; then
-    guard_text="$(grep -iE 'refus|guard|boundary|precondition|denied|violat|挡|擋|守門' "$dispatch_log" 2>/dev/null | head -5)"
-    if [ "$terminal_state" != "merged" ] && [ -n "$guard_text" ]; then
-      echo "dispatch-ticket: run for $TICKET ended terminal=$terminal_state; guard text from $dispatch_log:" >&2
+  ' "$out_file" 2>/dev/null)" || previous_terminal=""
+  if [ -n "$previous_terminal" ] && [ "$previous_terminal" != "running" ]; then
+    if [ "$previous_terminal" = "merged" ]; then
+      echo "dispatch-ticket: run for $TICKET already finished (terminal=merged); job=$out_file" >&2
+      echo "dispatch-ticket: terminal=merged is a done ticket; --rerun never reruns it" >&2
+      exit 1
+    fi
+    if [ -r "$dispatch_log" ]; then
+      guard_text="$(grep -iE 'refus|guard|boundary|precondition|denied|violat|挡|擋|守門' "$dispatch_log" 2>/dev/null | head -5)"
+    else
+      guard_text=""
+    fi
+    if [ -n "$guard_text" ]; then
+      echo "dispatch-ticket: run for $TICKET ended terminal=$previous_terminal; guard text from $dispatch_log:" >&2
       printf '%s\n' "$guard_text" >&2
       pass_cmd="$(printf '%s' "$guard_text" | grep -oE 'bash [^ ]*ticket-run\.sh.*' | head -1)"
       if [ -n "$pass_cmd" ]; then
@@ -186,16 +239,18 @@ if [ -r "$out_file" ] && [ -r "$dispatch_log" ]; then
       fi
       exit 5
     fi
-    if [ "$terminal_state" != "merged" ] && [ "$RERUN" -eq 1 ]; then
-      archive_epoch="$(date +%s)"
-      mv "$out_file" "$out_file.$terminal_state.$archive_epoch" 2>/dev/null || true
-      mv "$dispatch_log" "$dispatch_log.$terminal_state.$archive_epoch" 2>/dev/null || true
-      echo "dispatch-ticket: rerun requested: archived finished terminal=$terminal_state job ($out_file.$terminal_state.$archive_epoch)" >&2
+    if [ "$RERUN" -eq 1 ]; then
+      # A preview (--dry-run) archives nothing: the finished run stays on disk for the next
+      # real invocation to read. The real launch archives only AFTER its precheck has passed
+      # (the call sits in step 6b) — a refused launch must not lose the finished-run marker.
+      if [ "$DRY_RUN" -eq 1 ]; then
+        echo "dispatch-ticket: rerun requested but this is a preview (--dry-run); nothing archived, nothing launched" >&2
+      else
+        archive_deferred=1
+      fi
     else
-      echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal_state); job=$out_file" >&2
-      [ "$terminal_state" = "merged" ] \
-        && echo "dispatch-ticket: terminal=merged is a done ticket; --rerun never reruns it" >&2 \
-        || echo "dispatch-ticket: rerun a failed terminal with --rerun" >&2
+      echo "dispatch-ticket: run for $TICKET already finished (terminal=$previous_terminal); job=$out_file" >&2
+      echo "dispatch-ticket: rerun a failed terminal with --rerun" >&2
       exit 1
     fi
   fi
@@ -225,10 +280,22 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
     // spec completed (needs_spec), so the foreman path stays the safe default.
     const itemText = (it) => (it && typeof it === "object" ? String(it.text || "").trim() : String(it || "").trim());
     const fromItems = (arr) => (Array.isArray(arr) ? arr.map(itemText).filter(Boolean) : []);
-    let items = [];
-    if (Array.isArray(o.done_when)) items = fromItems(o.done_when);
-    else if (o.done_when && Array.isArray(o.done_when.items)) items = fromItems(o.done_when.items);
-    if (!items.length) items = fromItems(o.done_when_items);
+    // Both candidate fields go through the SAME array-or-{items} extraction: done_when as a
+    // plain text array OR as an object with an .items array, done_when_items likewise.
+    // The previous fallback read done_when_items as a direct array ONLY: a ticket whose texts
+    // lived in done_when_items.items was silently routed to the foreman. The done_when object
+    // keeps its old precedence — .items wins over the counts {total,checked} reading, which
+    // yields no text (so the foreman path stays the safe default for a counts-only ticket).
+    const extractItems = (v) => {
+      if (Array.isArray(v)) return fromItems(v);
+      if (v && typeof v === "object") {
+        if (Array.isArray(v.items)) return fromItems(v.items);
+        if (Array.isArray(v.done_when_items)) return fromItems(v.done_when_items);
+      }
+      return [];
+    };
+    let items = extractItems(o.done_when);
+    if (!items.length) items = extractItems(o.done_when_items);
     // repo: the project/repo field of the ticket when present; else a "repo: <name>" line in the body.
     let repo = String(o.project || o.repo || "").trim();
     if (!repo && body) {
@@ -443,6 +510,14 @@ if [ "$precheck_rc" -ne 0 ]; then
   exit 5
 fi
 rm -f "$precheck_out" "$precheck_err"
+
+# The --rerun archive of a finished job: deferred until here, after the precheck has passed.
+# A refused launch (exit 5 above) never reaches this line, so the finished-run marker survives
+# a refusal; the archive moves (collision-free, checked, restored on failure) happen only on
+# the path that actually launches.
+if [ "$archive_deferred" -eq 1 ]; then
+  archive_finished_job "$previous_terminal"
+fi
 
 wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
 # Serialize the runner and arguments directly with Bash printf '%q' — the lossless form for

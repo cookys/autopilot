@@ -16,6 +16,9 @@ printf '%s\n' '{"model":"test-seat"}'
 STUB
 cat > "$DISPATCH_TICKET_TICKET_RUN" <<'STUB'
 #!/usr/bin/env bash
+# Record EVERY call's arguments so the real-launch case can tell the precheck's --dry-run
+# call apart from the detached launch, and read the launch's --branch value.
+printf '%s\n' "$*" >> "$HOME/runner-args.log"
 touch "$HOME/started"
 STUB
 chmod +x "$AUTOPILOT_FLEET_BIN" "$DISPATCH_TICKET_TICKET_RUN"
@@ -58,12 +61,37 @@ out2="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id2" --dry-run)"
 grep -Fx 'Role: foreman' "$brief2"
 grep -Fx '## 先補齊驗收條件寫回單上，再交本機實作' "$brief2"
 [[ "$out2" == *"--branch foreman/"* ]]
+# nested-items-regression: done_when_items shaped as an object containing an items array
+# (done_when absent) is COMPLETE — the previous direct-array-only fallback routed these
+# previously complete tickets to the foreman. Both candidate fields go through the same
+# array-or-items extraction.
+printf '%s\n' '{"title":"A goal","done_when_items":{"items":["nested first","nested second"]}}' > "$HOME/ticket.json"
+out_nested="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id" --dry-run)"
+[[ "$out_nested" == *'needs_spec=false'* && "$out_nested" == *'role=implementer'* ]]
+grep -Fx -- '- nested first' "$brief"
+grep -Fx -- '- nested second' "$brief"
+! grep -Fx '## 先補齊驗收條件寫回單上，再交本機實作' "$brief"
 # A REAL run (no --dry-run) of the done-when-complete shape must launch: the fake runner
-# touches $HOME/started. Clean the job file and dispatch log first (a real run leaves them; a
-# leftover terminal state would exercise the finished-run reading instead of the launch).
+# records its arguments ($HOME/runner-args.log) and touches $HOME/started. Clean the job
+# file, the dispatch log AND the runner log first (a real run leaves them; a leftover
+# terminal state would exercise the finished-run reading instead of the launch).
 rm -f "$HOME/.autopilot/state/dispatch-ticket/$id.md" \
       "${AUTOPILOT_DISPATCH_RUNS_DIR:-$TMPDIR}/dispatch-ticket-$id.json" \
-      "${AUTOPILOT_DISPATCH_RUNS_DIR:-$TMPDIR}/dispatch-ticket-$id.dispatch.log"
-timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id" > /dev/null
+      "${AUTOPILOT_DISPATCH_RUNS_DIR:-$TMPDIR}/dispatch-ticket-$id.dispatch.log" \
+      "$HOME/runner-args.log"
+# Restore the COUNTS-plus-items fixture (the REAL fleet task show shape) before the real
+# launch: the foreman case above left ticket.json on a done_when:[] shape.
+printf '%s\n' '{"title":"A goal","done_when":{"total":2,"checked":0},"done_when_items":[{"text":"first","seeded_default":true},{"text":"second"}]}' > "$HOME/ticket.json"
+out_real="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id")"
+# The started marker alone cannot distinguish a foreman launch from an implementer launch:
+# assert the ACTUAL launch used the implementer role and the feat branch. The recorded
+# arguments carry both the precheck's --dry-run call and the detached launch; the launch is
+# the last recorded line, and it must name the implementer role, the feat branch and no
+# --dry-run.
+[[ "$out_real" == *'"role":"implementer"'* ]]
+grep -Fx "Engine: test-seat" "$HOME/.autopilot/state/dispatch-ticket/$id.md"
+launch_line="$(tail -1 "$HOME/runner-args.log")"
+[[ "$launch_line" != *"--dry-run"* ]]
+[[ "$launch_line" == *"--branch feat/"* ]]
 [ -e "$HOME/started" ]
 printf 'PASS dispatch-ticket dry-run and done_when\n'

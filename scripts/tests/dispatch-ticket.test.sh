@@ -38,6 +38,14 @@
 #      twice: precheck + launch) and exits 0; terminal=merged is never rerun even with the
 #      flag (exit 1, no archive, nothing dispatched); a guard-refused job stays exit 5 even
 #      with --rerun (the guard condition must be cleared first — hint line present).
+#   5b2. premature-archive: a preview (--dry-run --rerun) and a precheck-REFUSED launch both
+#      preserve the finished job's files (nothing archived, nothing dispatched), and the real
+#      rerun after a refusal still archives and launches (the deferred archive is not lost).
+#   6. nested-items-regression: done_when_items shaped as an object containing an items array
+#      (done_when absent) is COMPLETE — needs_spec=false, the items verbatim, no foreman
+#      header (the previous direct-array-only fallback routed these tickets to the foreman).
+#   7. merged-without-log: a merged job whose dispatch log was removed is still rejected
+#      (exit 1, never rerun) — the terminal check reads the job file alone, before any log.
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -50,6 +58,16 @@
 #   zero items and the foreman path takes over, so the real-shape item assertions go RED.
 #   case 5 — delete the --rerun archive branch: the plain-rerun exit-1 bounce and the
 #   rerun-launch assertions must go RED (the finished job keeps bouncing).
+#   case 5b2 — archive immediately on the earlier reading instead of deferring it to the
+#   post-precheck launch path (the premature-archive shape): the preview and refused-launch
+#   preservation assertions (job file still on disk, nothing archived) must go RED.
+#   case 6 — restrict the fallback to a direct array only (`fromItems(o.done_when_items)`
+#   without the object-with-items extraction): the nested done_when_items shape yields zero
+#   items, needs_spec flips to true and the foreman header reappears — case 6 goes RED.
+#   case 7 — re-require the dispatch log for the terminal reading (`-e "$out_file"` plus
+#   `[ -r "$dispatch_log" ]` gating the whole block): a merged job with no log skips the
+#   terminal check entirely, the rerun launches and case 7's exit-1 / dispatches-nothing
+#   assertions go RED.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -609,7 +627,11 @@ assert_eq "case 5a failed terminal without --rerun exits 1" "1" "$rr_rc"
 assert_contains "case 5a failed terminal reports the finished run" "$(cat "$TMP_ROOT/case5a.err")" "terminal=impl_failed"
 assert_contains "case 5a failed terminal hints the rerun flag" "$(cat "$TMP_ROOT/case5a.err")" "--rerun"
 assert_eq "case 5a failed terminal without --rerun dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
-[ -f "$JOB_FILE" ]  # the finished job is untouched without the flag
+# The finished job is untouched without the flag. Routed through assert_eq: a bare
+# `[ -f ... ]` under set -uo pipefail cannot increment FAIL, so a broken preservation
+# check would be silently discarded and the case would still pass.
+if [ -f "$JOB_FILE" ]; then preservation="kept"; else preservation="missing"; fi
+assert_eq "case 5a finished job preserved without --rerun" "kept" "$preservation"
 
 # (b) the same FAILED terminal WITH --rerun: archived (not deleted), launched again, exit 0.
 : > "$FAKE_TR_LOG"
@@ -628,6 +650,46 @@ sleep 1
 assert_eq "case 5b rerun fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 assert_not_contains "case 5b rerun launch carries no --dry-run" "$(sed -n 2p "$FAKE_TR_LOG")" "--dry-run"
 assert_contains "case 5b rerun stdout is the job JSON line" "$rr_out" '"job":'
+
+# (b2) premature-archive: a PREVIEW (--dry-run) and a REFUSED launch must both preserve the
+# finished job's files. The rerun archive is deferred until a real launch passes its precheck,
+# so neither path may move the job file or the dispatch log. Case (b) archived its own job;
+# re-seed a fresh failed terminal for the shapes below.
+: > "$FAKE_TR_LOG"
+seed_finished_job "impl_failed"
+shopt -s nullglob
+archived_before=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+archived_before_n=${#archived_before[@]}
+shopt -u nullglob
+pv_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --dry-run --rerun 2>"$TMP_ROOT/case5b2-pv.err")"; pv_rc=$?
+assert_eq "case 5b2 preview with --rerun exits 0" "0" "$pv_rc"
+shopt -s nullglob
+pv_archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+assert_eq "case 5b2 preview archives nothing" "$archived_before_n" "${#pv_archived[@]}"
+shopt -u nullglob
+assert_eq "case 5b2 preview preserves the finished job" "1" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
+assert_eq "case 5b2 preview dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+# The same failed terminal, but the precheck REFUSES: exit 5, nothing launched, and the
+# finished job's files still untouched (the archive waited for a launch that never came).
+: > "$FAKE_TR_LOG"
+FAKE_TR_PRECHECK_RC=2 FAKE_TR_PRECHECK_ERR="precheck: some guard refuses" \
+  timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun >"$TMP_ROOT/case5b2-rf.out" 2>"$TMP_ROOT/case5b2-rf.err"
+rf_rc=$?
+assert_eq "case 5b2 refused rerun exits 5" "5" "$rf_rc"
+assert_eq "case 5b2 refused rerun preserves the finished job" "1" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
+shopt -s nullglob
+rf_archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+assert_eq "case 5b2 refused rerun archives nothing" "$archived_before_n" "${#rf_archived[@]}"
+shopt -u nullglob
+# ...and the real rerun AFTER the refusal still archives and launches: the deferred archive
+# is not lost by the refusal.
+: > "$FAKE_TR_LOG"
+rr_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case5b2-rr.err")"; rr_rc=$?
+assert_eq "case 5b2 rerun after refusal exits 0" "0" "$rr_rc"
+shopt -s nullglob
+rr_archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+assert_eq "case 5b2 rerun after refusal archives exactly one more" "$((archived_before_n + 1))" "${#rr_archived[@]}"
+shopt -u nullglob
 
 # (c) terminal=merged is never rerun, even with the flag.
 : > "$FAKE_TR_LOG"
@@ -651,6 +713,43 @@ assert_eq "case 5d guard-refused with --rerun stays exit 5" "5" "$rr_rc"
 assert_contains "case 5d guard-refused prints the guard text" "$(cat "$TMP_ROOT/case5d.err")" "branch already exists"
 assert_contains "case 5d guard-refused hint says clear the guard first" "$(cat "$TMP_ROOT/case5d.err")" "--rerun"
 assert_eq "case 5d guard-refused dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+
+# ---- case 6: nested-items-regression — done_when_items shaped {items:[...]} -------------------------
+# The PREVIOUS parser accepted done_when_items as an object containing an items array when
+# done_when was absent; the direct-array-only fallback silently routed those previously
+# complete tickets to the foreman. Both candidate fields must go through the same
+# array-or-items extraction.
+export FAKE_TICKET_JSON="$TMP_ROOT/ticket-nested.json"
+cat > "$TMP_ROOT/ticket-nested.json" <<EOF
+{
+  "task_id": "$ID_FULL",
+  "title": "嵌套 items 的單",
+  "body": "目標：done_when_items 是含 items 陣列的物件。",
+  "done_when_items": { "items": ["nested first", "nested second"] }
+}
+EOF
+: > "$FAKE_TR_LOG"
+rm -f "$JOB_FILE" "$DISPATCH_LOG"
+out6="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --dry-run 2>"$TMP_ROOT/case6.err")"; rc6=$?
+assert_eq "case 6 nested-items dry-run exits 0" "0" "$rc6"
+assert_contains "case 6 nested done_when_items is complete (needs_spec=false)" "$out6" "needs_spec=false"
+assert_contains "case 6 nested done_when_items keeps the feat branch" "$out6" "--branch feat/"
+brief6="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md.dry")"
+assert_contains "case 6 nested item 1 verbatim" "$brief6" "- nested first"
+assert_contains "case 6 nested item 2 verbatim" "$brief6" "- nested second"
+assert_not_contains "case 6 nested ticket has no foreman header" "$brief6" "先補齊驗收條件寫回單上，再交本機實作"
+
+# ---- case 7: merged-without-log — the terminal check reads the job file alone ------------------------
+# A merged job whose dispatch log was REMOVED must still be rejected before any log is
+# consulted: the old `out_file && dispatch_log` gate skipped the entire terminal check, so
+# the job could be dispatched again with --rerun.
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"merged"}\n' > "$JOB_FILE"
+rm -f "$DISPATCH_LOG"
+out7="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case7.err")"; rc7=$?
+assert_eq "case 7 merged terminal without log exits 1" "1" "$rc7"
+assert_contains "case 7 merged terminal without log says never rerun" "$(cat "$TMP_ROOT/case7.err")" "never reruns"
+assert_eq "case 7 merged terminal without log dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

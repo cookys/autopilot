@@ -474,7 +474,8 @@ function classify(tool, input) {
       for (const l of lines) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: Boolean(rewrittenInput), outcome: 'warn', ...callFields(payload) });
       // outcome 'override': the hook rewrote the command itself (decision stays allow); a false-block
       // ruling reads override+rewrite against warn. 'appeal' is a vocabulary slot no runtime emits yet.
-      if (!lines.length && rewrittenInput) record({ hook: 'depth0-delegate-gate', rule: 'bash-rewrite', decision: 'allow', intercepted: true, outcome: 'override', ...callFields(payload) });
+      // Recorded whenever a rewrite exists — advisory lines do not hide it (rewrite-outcome-loss).
+      if (rewrittenInput) record({ hook: 'depth0-delegate-gate', rule: 'bash-rewrite', decision: 'allow', intercepted: true, outcome: 'override', ...callFields(payload) });
       const advisory = lines.join('\n');
       if (advisory) process.stderr.write(`${advisory}\n`);
       const kept = [];

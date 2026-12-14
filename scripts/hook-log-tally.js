@@ -61,7 +61,13 @@ function parseArgs(argv) {
       i += 1;
       return v;
     };
-    if (a === '--file') { opts.file = value(); }
+    if (a === '--file') {
+      // An explicit but empty/whitespace --file is a usage error (exit 2), NOT a silent fallback
+      // to the default log: reporting unrelated data instead of the asked-for file is worse.
+      const v = value();
+      if (!v.trim()) throw new Error('--file needs a path');
+      opts.file = v;
+    }
     else if (a === '--days') { opts.days = Number(value()); }
     else if (a === '--now') { opts.now = value(); }
     else if (a === '--json') { opts.json = true; }
@@ -73,6 +79,16 @@ function parseArgs(argv) {
   let now = Date.now();
   if (opts.now !== null) {
     if (!/^\d{4}-\d{2}-\d{2}(?:[Tt ].*)?$/.test(opts.now)) throw new Error('--now must be an ISO timestamp');
+    // Calendar validation BEFORE Date.parse: parse normalizes 2026-02-30 to Mar 2, silently
+    // shifting the window although the documented contract is exit 2 on an invalid timestamp.
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(opts.now);
+    if (!m) throw new Error('--now must be an ISO timestamp');
+    const [, y, mo, d, h = '0', mi = '0', s = '0'] = m;
+    const daysInMonth = [31, ((Number(y) % 4 === 0 && Number(y) % 100 !== 0) || Number(y) % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][Number(mo) - 1];
+    if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || d === undefined || daysInMonth === undefined || Number(d) > daysInMonth
+      || Number(h) > 24 || Number(mi) > 59 || Number(s) > 60) {
+      throw new Error('--now must be an ISO timestamp');
+    }
     now = Date.parse(opts.now);
     if (!Number.isFinite(now)) throw new Error('--now must be an ISO timestamp');
   }
@@ -156,11 +172,18 @@ function main(argv) {
   if (!file) { usage(); process.stderr.write('hook-log-tally: the default log is disabled (AUTOPILOT_HOOK_LOG=off); pass --file <path>\n'); return 2; }
   let rows;
   try { rows = readRows(file); } catch { process.stderr.write(`hook-log-tally: cannot read ${'the log file'}\n`); return 2; }
+  // Torn lines (readRows pushes null) are counted before the --hook filter can drop them: the
+  // skipped count must not depend on whether --hook was passed (filtered-torn-count).
+  let tornBeforeFilter = 0;
   if (opts.hooks.length) {
     const keep = new Set(opts.hooks);
+    for (const r of rows) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) tornBeforeFilter += 1;
+    }
     rows = rows.filter((r) => r && typeof r === 'object' && keep.has(r.hook));
   }
   const result = tally(rows, opts);
+  result.skipped += tornBeforeFilter;
   if (opts.json) {
     process.stdout.write(`${JSON.stringify({
       window_days: opts.days,

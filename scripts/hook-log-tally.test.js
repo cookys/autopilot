@@ -156,6 +156,24 @@ test('invalid window inputs exit 2: non-ISO --now, overflowing --days', () => {
   assert.strictEqual(run(['--file', logFile, '--now', iso(NOW), '--days', '10000000', '--json']).status, 0, 'a large-but-finite window still works');
 });
 
+test('invalid-window-date: a non-calendar date exits 2, valid calendar variants still work', () => {
+  // Date.parse normalizes 2026-02-30 to Mar 2 — the window would shift silently. The validator
+  // checks calendar components (month/day bounds, leap year, hour/min/sec) before parse.
+  // Negative control (mutated copy without the calendar block): these three normalize instead of
+  // being refused — mutated exits 0 (red), the real script exits 2 (green).
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-02-30T00:00:00Z', '--json']).status, 2, 'Feb 30 is not a calendar date');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-04-31T00:00:00Z', '--json']).status, 2, 'Apr 31 is not a calendar date');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-02-29T00:00:00Z', '--json']).status, 2, 'non-leap Feb 29 refused');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-13-01T00:00:00Z', '--json']).status, 2, 'month 13 is refused');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T25:00:00Z', '--json']).status, 2, 'hour 25 is refused');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T12:61:00Z', '--json']).status, 2, 'minute 61 is refused');
+  // Leap-year boundary: Feb 29 exists in 2024 (leap) but not 2026.
+  assert.strictEqual(run(['--file', logFile, '--now', '2024-02-29T12:30:45Z', '--json']).status, 0, 'leap day accepted');
+  // Valid variants must keep working: tz offset, date-only, no-zone.
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00+08:00', '--json']).status, 0);
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14', '--json']).status, 0);
+});
+
 test('torn and blank lines are skipped, never fail the tally', () => {
   const f = path.join(sandbox, 'torn.jsonl');
   fs.writeFileSync(f, '{"hook":"h","rule":"r","decision":"warn","intercepted":false,"at":"' + iso(NOW) + '"}\n\nnot json\n{"hook":"h"}\n');
@@ -164,6 +182,21 @@ test('torn and blank lines are skipped, never fail the tally', () => {
   const { rows, skipped } = json(r);
   assert.strictEqual(rows, 1);
   assert.strictEqual(skipped, 2, 'torn line + row without rule/at');
+});
+
+test('filtered-torn-count: --hook keeps the torn-line skipped count (the main fixture)', () => {
+  // The shared fixture carries one torn line ('{torn line'). Unfiltered it is skipped=1; with
+  // --hook the prefilter used to drop the null before tally() could count it, losing the count.
+  // Malformed rows are counted BEFORE the hook filter (filtered-torn-count).
+  const unfiltered = json(run(['--file', logFile, '--now', iso(NOW), '--json']));
+  assert.strictEqual(unfiltered.skipped, 2, 'torn line + out-of-window row');
+  const filtered = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard']));
+  assert.strictEqual(filtered.rows, 1, 'the hook row is kept');
+  assert.strictEqual(filtered.skipped, 1, 'the torn line is still counted with --hook');
+  // A filter that matches nothing keeps the torn count too.
+  const none = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-such-hook']));
+  assert.strictEqual(none.rows, 0);
+  assert.strictEqual(none.skipped, 1);
 });
 
 test('--hook filters; --days and usage errors behave', () => {
@@ -180,6 +213,23 @@ test('--hook filters; --days and usage errors behave', () => {
   const off = spawnSync('node', [SCRIPT], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_HOOK_LOG: 'off' } });
   assert.strictEqual(off.status, 2);
   assert.match(off.stderr, /AUTOPILOT_HOOK_LOG=off/);
+});
+
+test('empty-file-fallback: an explicit empty --file is a usage error, never the default log', () => {
+  // A readable default log exists (AUTOPILOT_HOOK_LOG points at the fixture above, with rows).
+  // `--file ""` must exit 2 with a usage error — NOT silently tally the default log's data.
+  // Negative control (mutated copy with `opts.file || logPath()` fallback): the empty --file
+  // reads the default fixture log and exits 0 (red); the real script exits 2 (green).
+  const empty = run(['--file', '', '--now', iso(NOW), '--json']);
+  assert.strictEqual(empty.status, 2, `empty --file must exit 2, got ${empty.status}: ${empty.stderr}`);
+  assert.match(empty.stderr, /--file/);
+  const blank = run(['--file', '   ', '--now', iso(NOW), '--json']);
+  assert.strictEqual(blank.status, 2, 'whitespace-only --file must exit 2');
+  // The default log itself is still readable without --file (the fallback only applies when
+  // --file is absent, never when it was given an empty value).
+  const dflt = run(['--now', iso(NOW), '--json']);
+  assert.strictEqual(dflt.status, 0, dflt.stderr);
+  assert.strictEqual(json(dflt).rows, 8, 'the default fixture log still tallies 8 rows');
 });
 
 test('negative control: without the window filter the out-of-window row leaks in (red before green)', () => {
@@ -203,6 +253,32 @@ test('negative control: without the window filter the out-of-window row leaks in
   // The real script on the same fixture must NOT count it (green half of the control).
   const real = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'fleet-send-work-order-guard']));
   assert.strictEqual(real.counts.length, 0);
+});
+
+test('negative control: without the torn-count the --hook filter loses the torn line (red before green)', () => {
+  // Mutated copy: the torn-count block is removed (old behaviour), so with --hook the null torn
+  // line is dropped before tally() and skipped goes to 0. Same sibling-mkdtemp pattern as the
+  // window-filter control above.
+  const src = fs.readFileSync(SCRIPT, 'utf8');
+  const start = src.indexOf('  // Torn lines (readRows pushes null)');
+  const end = src.indexOf('  const result = tally(rows, opts);');
+  assert.ok(start >= 0 && end > start, 'mutation anchors must exist in the script');
+  const oldBlock = src.slice(start, end);
+  const plainFilter = "  if (opts.hooks.length) {\n    const keep = new Set(opts.hooks);\n    rows = rows.filter((r) => r && typeof r === 'object' && keep.has(r.hook));\n  }\n";
+  const mutated = (src.slice(0, start) + plainFilter + src.slice(end))
+    .replace('  result.skipped += tornBeforeFilter;\n', '')
+    .replace("require('../hooks/_shared/hook-log')", `require(${JSON.stringify(path.join(__dirname, '..', 'hooks', '_shared', 'hook-log'))})`);
+  assert.notStrictEqual(mutated, src, 'mutation pattern must exist in the script');
+  assert.ok(!mutated.includes('tornBeforeFilter'), 'mutated copy must not carry the torn count');
+  const mutDir = fs.mkdtempSync(path.join(tmpRoot(), 'hook-log-tally-torn-mut-'));
+  test.after(() => { fs.rmSync(mutDir, { recursive: true, force: true }); });
+  const bad = path.join(mutDir, 'hook-log-tally-torn-mutated.js');
+  fs.writeFileSync(bad, mutated);
+  const m = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard'], bad));
+  assert.strictEqual(m.skipped, 0, 'mutated copy loses the torn-line count under --hook');
+  // The real script on the same fixture keeps it (green half of the control).
+  const real = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard']));
+  assert.strictEqual(real.skipped, 1, 'real script counts the torn line under --hook');
 });
 
 test('empty window is a zero tally, exit 0', () => {

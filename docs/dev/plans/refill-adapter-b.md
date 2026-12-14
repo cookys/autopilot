@@ -10,10 +10,13 @@
 
 ## 介面與回報
 
-- 建議入口 `scripts/refill-adapter.sh --task <id> --seat <addr> --lease <id>`；spawn 事件欄位、編碼、確認與重送規則均**待 fleet 段定**。參數驗證後只處理指定票與租約，不掃佇列、不搶 slot；選引擎、生成 brief、開隔離 worktree 並啟動 lane。以 task+lease 關聯日誌與結果；重播不得多開，租約 fencing、原子去重和失敗重試由兩段共同定義並驗證。
-- courier 的事件 handler 非阻塞：將工作交給背景程序，限時的狀態查詢和回報都不阻塞 hook；hook 不開 hub 連線。讀不到 courier 狀態時放行 hook、記錄可診斷原因；不憑未知狀態自行另選票或重複起 lane。啟動失敗記錄並回報，不能報成功。
-- 本機實測 `fleet --help`（此版 help exit 1）列有 `fleet task progress <id> <blocked_human|running> [note...]`、`fleet task result <id> <done|failed|declined|accepted|progress> [text...]`、`fleet task exec-lease acquire|heartbeat|release`；這些不是已證實的本機 spawn/lease 回執，不能假設其本機性或以其取代 lease 協定。
-- 本機 `fleet child --help`（exit 64，印 usage）實有 `fleet child start --seat ... --session ... --child ... --source autopilot --engine ... --task ... --pid ...` 與 `fleet child end ... --status ok|error|killed|timeout --result ...`；usage 明言只送本機 courier socket，exit 0 accepted/duplicate、2 refused、3 unreachable。它能記 PID、結果，但沒有 lease 欄位，**尚未證明能確認 spawn 或完成 lease**。fleet 段須確定受支援的本機回執及 lease 關聯、PID 身分、失敗與重送；定案前不得虛構命令或宣稱可上線。
+- fleet v1 的持久 outbox 在本機 courier；非阻塞本機 hook 指令從本機 socket 取件，交背景 adapter，絕不連 hub。socket 不可用時 hook 放行並記錄原因，不自行挑票；未 ack 的事件由 courier 至少一次重送。
+- 事件包含 `event_id`、`task_id`、`seat`、`lease_id`、`request_id`、`engine_hint`、`brief_source`、`startup_ttl_ms`、`expires_at_ms`、`trigger`、`created_at_ms`；`startup_ttl_ms` 預設 120000。`brief_source` 是帶型別的本機參照，不包含 brief 內容。實作時與 fleet 確認型別編碼及取件／ack 命令，不得自行發明已存在的介面。
+- `brief_source` 的單號型別從本機可用的票資料依 ID 讀完整 brief；檔案型別讀指定本機檔案；內嵌型別解析本機參照所指的內嵌 brief 資料。型別未知、資料缺失或讀取失敗均回報 failed 與原始錯誤，不以單號充當 brief。內嵌資料仍由本機參照取得，不放進事件。
+- `engine_hint` 經明確的 hint→role 映射交 `scripts/resolve-dispatch.sh` 解析 `{model, mode, agent}`，再依結果啟動；未知 hint 或解析失敗回報 failed，不默默換引擎。映射及可接受值與 fleet 聯測固定。
+- adapter 使用 OS 狀態目錄下 `autopilot/refill/events/<event_id>.json`，每個事件一份版本化 JSON，至少含事件 ID、task、seat、lease、狀態、PID、程序啟動身分及 run_id；檔名須安全編碼。以獨佔建立與原子更新防並發，啟動前持久記錄 claim，取得 PID 與可驗證的程序啟動身分後落地並 fsync，再 ack。崩潰發生在啟動與落地之間須以可恢復的啟動標記及程序身分對帳，不得盲目重啟。
+- 啟動後在 `startup_ttl_ms` 內以本機 `RunLeaseReport` RPC 回報 `started`；CLI 為 `fleet run-lease report`，MCP 為 `run_lease_report`。回報含 `event_id`、`task_id`、`seat`、`lease_id`、`pid`、`run_id`、`outcome`；啟動失敗回報 `failed` 並附錯誤原文。回報可冪等重試，暫存未確認回報並在重啟後重試；實際參數編碼依 fleet 介面確認。
+- 啟動前檢查 `expires_at_ms`；過期不啟動並回報失敗。若 lease 過期後的 started 被拒，終止該未登記程序，無法確認終止時隔離並告警，禁止將它視為已登記或重派。重啟時先以記錄的 PID 和啟動身分核對活程序、租約及回報，再處理重送；相同 `event_id` 不起第二路，也不因 PID 重用誤認程序。
 
 ## 刪除、切換與回滾
 
@@ -22,6 +25,8 @@
 - 驗證新事件、PID、結果和無重複後恢復流量；失敗則暫停新 spawn、停新 adapter、處理在途新租約並核對無子程序，再以同一窗口還原兩段及原 unit/hook，確認舊路徑可用後恢復。不可只回滾一段或在兩條入口均啟用時恢復。
 
 ## macOS 與 Windows
+
+- 狀態目錄：Linux 用 `${XDG_STATE_HOME:-$HOME/.local/state}`，macOS 用 `$HOME/Library/Application Support`，Windows 原生用 `%LOCALAPPDATA%`；各自再接 `autopilot/refill/events/`。路徑含空白須安全傳遞；目錄私有且不可寫時回報失敗，不 ack 或啟動。
 
 - 查 `scripts/`、`platforms/` 中 darwin、win32、MINGW、CYGWIN、uname：現有 refill → ticket-run → dispatch-hetero 路徑沒有找到平台分支，不能聲稱已支援原生 macOS 或 Windows。`scripts/dispatch-refill.sh:440-445` 使用 setsid/nohup fallback，`:471` 讀 Linux `/proc`；`scripts/ticket-run.sh:240` 要求 `timeout`。它們需在目標環境實測，不能直接移植假定可用。
 - `scripts/lib/seat-dispatch.js:32-45,168-214` 有 Windows CPU/記憶體 PowerShell 分支，屬容量判斷，不是起 lane；`scripts/lib/autocompact-window.js:79-80` 的 darwin/win32 是設定檔路徑，也不是 launcher。`platforms/CLAUDE.md` 說明 Codex/OpenCode 封裝，不證明 OS 起程序支援。
@@ -34,4 +39,6 @@
 3. 慢啟動及 courier 無回應時 hook 在約定時間內返回，無 hub 連線；負對照：注入無限等待或 hub 連線並確認測試失敗。courier 不可讀時 hook 放行且記錄原因，不重派；負對照：刪掉記錄或改為阻擋須測試失敗。
 4. 並行部署演練核對舊 timer/service/hook 均停、新入口工作且沒有重複；負對照：刻意保留舊入口，部署驗證必須拒絕恢復。中途失敗演練雙段回滾及在途 lease 處理；負對照：僅還原一段必須阻擋。
 5. Linux、真實 macOS、約定的 Windows 環境各跑完整 spawn、PID、終止結果與含空白路徑；負對照：移除依賴或令路徑不可寫，必須報可診斷失敗且不誤報啟動。
-6. 掃描舊引用、生成品與受影響測試，確認無死入口；負對照：在測試副本恢復舊呼叫或 timer，掃描須報錯。所有命令及預期 exit 在實作時固定並留下執行紀錄。
+6. 注入啟動後、落地前及 ack 前的崩潰，重啟對帳與重送只保留一路；負對照：移除持久 claim 或忽略程序啟動身分須測試失敗。重試同一 started／failed 回報須冪等；負對照：重複回報造成第二次狀態轉移須失敗。
+7. 模擬啟動超時與 lease 過期後 started 被拒，驗證終止或隔離及告警；負對照：留下未登記程序且未隔離必須失敗。分別測試單號、檔案、內嵌參照與 hint 映射；負對照：缺資料、未知型別或 hint 不得啟動或回報成功。
+8. 掃描舊引用、生成品與受影響測試，確認無死入口；負對照：在測試副本恢復舊呼叫或 timer，掃描須報錯。所有命令及預期 exit 在實作時固定並留下執行紀錄。

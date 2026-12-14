@@ -37,7 +37,7 @@ and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
   TERRA_MODEL and GROK_MODEL select the Codex and Grok models.
   REVIEWERS lists ordered runner:model pairs separated by commas.
 * REGATE_CMD selects the regate command (default: `deploy/wt-regate.sh`).
-  For autopilot: `REGATE_CMD="node scripts/affected-suites.js --base origin/develop --fast --run"`.
+  For autopilot: `REGATE_CMD='node "$AP/scripts/affected-suites.js" --base origin/develop --fast --run'`.
 * LIVE_PIN points to a symlink whose target basename is the deployed SHA.
   LIVE_SHA overrides it. Unknown deployment needs separate evidence.
 * LANE_TARGET is the quota for owner repairs. Set the hub's ticket-run quota

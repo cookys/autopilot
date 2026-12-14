@@ -80,6 +80,18 @@ printf -v custom_cmd 'bash %q' "$D/gate-success"
 REGATE_CMD="$custom_cmd" bash "$P/pipe4.sh" custom "$wt" T || true
 [[ $(cat "$STATE/command-ran") == "$wt" ]]
 [[ -f $STATE/runs/custom.log ]]
+# Exercise the documented command against conflicting trusted and candidate gates.
+mkdir -p "$wt/scripts"
+cat >"$AP/scripts/affected-suites.js" <<'GATE'
+process.exit(process.cwd() === process.argv.at(-1) ? 1 : 2)
+GATE
+echo 'process.exit(0)' > "$wt/scripts/affected-suites.js"
+documented_cmd=$(sed -n 's/.*For autopilot: `\(REGATE_CMD=.*\)`\./\1/p' "$P/README.md")
+[[ -n $documented_cmd ]]
+eval "$documented_cmd"
+if REGATE_CMD="$REGATE_CMD" bash "$P/pipe4.sh" trusted "$wt" T; then exit 2; fi
+grep -Fx 'trusted REGATE-RED rc=1' "$STATE/pipe.result"
+rm -rf "$wt/scripts"
 if GATE_RC=1 bash "$P/pipe4.sh" test "$wt" T; then exit 2; fi
 grep -Fx 'test REGATE-RED rc=1' "$STATE/pipe.result"
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'

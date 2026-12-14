@@ -12,8 +12,22 @@
 // Negative controls (must be red when the metric is broken):
 //   (NC-p90)  counting every manifest head (no verdict gate) or every git commit (merge-only gate
 //             removed) changes the p90 — asserted by computing with a deliberately wrong round
-//             definition and requiring a DIFFERENT number.
-//   (NC-noop) counting no_op as output (the `status === 'no_op'` branch removed) changes the rate.
+//             definition and requiring a DIFFERENT number. The merge-only NC ticket (metric 1 NC
+//             fixture 2) carries an isolated non-merge commit and NO manifest/job legs, so removing
+//             the merge-only gate flips its round count 0 -> 1 and moves the p90 by itself.
+//   (NC-noop) counting no_op as output (the `status === 'no_op'` branch removed) changes the rate;
+//             the fixture's no_op run carries a NON-NULL commit, so the fallback branch cannot mask
+//             the removed branch and the rate moves by itself.
+//   (window)  an old review step admitted by a recent impl step (review-window leak) and an old
+//             archive step admitted by a fresh canonical step must NOT be counted (per-step cutoff,
+//             per-archive mtime fallback).
+//   (robust)  JSON-null / non-object review or dispatch-ticket documents and a review file
+//             disappearing between read and stat are skipped + counted, never fatal; a statusless
+//             hetero manifest `{}` is skipped before the denominator; a missing-head review
+//             manifest never creates a ticket.
+//   (reopen)  a row carrying BOTH reopened=true and reopen_count=3 counts 3 (explicit count wins
+//             over the boolean); an unreadable --tasks-json makes revert_reopen null (unknown),
+//             distinct from an omitted file (git leg only).
 // Sandbox: temp HOME, temp runs dir, temp git repo; GIT_CONFIG_GLOBAL via lib/test-git-env; the
 // fake fleet binary is never called (reconcile is stubbed via --reconcile-bin).
 const test = require('node:test');
@@ -25,18 +39,22 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, 'convergence-metrics.js');
-const { compute, p90NearestRank, noOutputRate } = require('./convergence-metrics.js');
+const { compute, p90NearestRank, noOutputRate, collectReviewRounds, reopenCount } = require('./convergence-metrics.js');
 
 const T1 = '01M9QPJX0BMPDV05C4341NRA11';
 const T2 = '01M9QPJX0BMPDV05C4341NRA12';
 const T3 = '01M9QPJX0BMPDV05C4341NRA13';
+const T4 = '01M9QPJX0BMPDV05C4341NRA14'; // isolated non-merge ticket (merge-only NC fixture)
+const T5 = '01M9QPJX0BMPDV05C4341NRA15'; // second-round ticket (merge-only NC fixture)
+const T6 = '01M9QPJX0BMPDV05C4341NRA16'; // untimed review step -> own-file mtime fallback
+const T7 = '01M9QPJX0BMPDV05C4341NRA17'; // backdated archive mtime (per-archive fallback)
 
 function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'conv-metrics-home-'));
 }
 
 function writeRuns(dir, name, doc) {
-  fs.writeFileSync(path.join(dir, name), JSON.stringify(doc));
+  fs.writeFileSync(path.join(dir, name), typeof doc === 'string' ? doc : JSON.stringify(doc));
 }
 
 function reviewManifest(runId, task, head, verdict, finalStatus) {
@@ -49,12 +67,14 @@ function reviewManifest(runId, task, head, verdict, finalStatus) {
 }
 
 function heteroManifest(runId, status, commit, opts = {}) {
-  return {
+  const doc = {
     schema: 1, run_id: runId, role: 'implementer',
     final_status: status, commit: commit === undefined ? null : commit,
     started_epoch: Math.floor(Date.now() / 1000),
     fleet_readonly: opts.fleetReadonly === true,
   };
+  if (opts.startedEpoch !== undefined) doc.started_epoch = opts.startedEpoch;
+  return doc;
 }
 
 function git(args, cwd, env) {
@@ -160,12 +180,176 @@ test('metric 1 negative control: a wrong round definition gives a different p90'
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('metric 1 negative control: removing the merge-only gate changes the p90 (isolated non-merge ticket)', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  // Minimal repo: ONE plain (non-merge) commit carrying Fleet-Task: T4 and nothing else — no
+  // merge commit, so the git leg contributes no rounds while the gate is in place.
+  const work = path.join(home, 'repo');
+  fs.mkdirSync(work);
+  git(['init', '-q', '-b', 'develop', work], home, process.env);
+  fs.writeFileSync(path.join(work, 'four.txt'), 'four\n');
+  git(['add', 'four.txt'], work, process.env);
+  git(['commit', '-qm', `plain commit four\n\nFleet-Task: ${T4}\n`], work, process.env);
+
+  // 9 tickets: eight with 1 round each (job file) + T5 with 2 rounds. Sorted [1x8, 2] ->
+  // nearest-rank p90 = ceil(0.9*9) = 9th element = 2.
+  for (let i = 0; i < 8; i += 1) {
+    const id = `01M9QPJX0BMPDV05C4341NRA${String(18 + i).padStart(2, '0')}`;
+    writeRuns(runs, `dispatch-ticket-${id}.json`, {
+      task: id, steps: [
+        { step: 'review', status: 'needs_fix', started_at: new Date().toISOString() },
+      ],
+    });
+  }
+  writeRuns(runs, `dispatch-ticket-${T5}.json`, {
+    task: T5, steps: [
+      { step: 'review', status: 'needs_fix', started_at: new Date().toISOString() },
+      { step: 'review', status: 'rc=1', started_at: new Date().toISOString() },
+    ],
+  });
+  // T4 is ISOLATED: no review manifest and no dispatch-ticket job file — the plain commit is its
+  // only possible leg. With the merge-only gate the git leg excludes it (9 tickets, p90=2). If the
+  // gate is removed, T4 joins with 1 round: 10 tickets, sorted [1x9, 2] -> p90 = ceil(0.9*10) =
+  // 9th element = 1. The p90 moves BY ITSELF because no other round source can mask T4 (it has
+  // none) — this is the fixture the review asked for: removing the gate independently fails here.
+  const out = compute(baseOpts({ runsDir: runs, repo: work }), { HOME: home });
+  assert.strictEqual(out.n.review_rounds_tickets, 9, 'merge-only gate keeps the non-merge ticket out');
+  assert.strictEqual(out.review_rounds_p90, 2);
+  const wrongP90 = 1; // what an ungated git leg produces
+  assert.notStrictEqual(out.review_rounds_p90, wrongP90, 'negative control: ungated git count differs');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 1: review-window cutoff applies per step and per archive (no leak)', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  const now = Date.now();
+  const oldIso = new Date(now - 30 * 86400e3).toISOString(); // outside the 7-day window
+  const recentIso = new Date(now - 86400e3).toISOString();   // inside the window
+
+  // T2: an OLD review step must not be admitted just because a recent IMPL step exists in the
+  // same file. Pre-fix the newest-timestamp check admitted the whole file and counted the old
+  // review step (ticketSteps=1); post-fix the per-step cutoff rejects it and the ticket carries
+  // no in-window round evidence at all.
+  writeRuns(runs, `dispatch-ticket-${T2}.json`, {
+    task: T2, steps: [
+      { step: 'impl', status: 'rc=0', started_at: recentIso },
+      { step: 'review', status: 'needs_fix', started_at: oldIso },
+    ],
+  });
+  // T3: the canonical file is usable but has NO review step; the .prev archive holds an OLD
+  // review step. Archives are consulted only when the canonical file is unreadable/stepless, so
+  // T3's fresh canonical mtime must not pull the old archive step into the window.
+  fs.writeFileSync(path.join(runs, `dispatch-ticket-${T3}.json`), JSON.stringify({
+    task: T3, steps: [
+      { step: 'impl', status: 'rc=0', started_at: recentIso },
+    ],
+  }));
+  fs.writeFileSync(path.join(runs, `dispatch-ticket-${T3}.json.prev.1700000000000`), JSON.stringify({
+    task: T3, steps: [
+      { step: 'review', status: 'needs_fix', started_at: oldIso },
+    ],
+  }));
+  // T6: a review step WITHOUT started_at falls back to its OWN file mtime, which is fresh
+  // (just written) -> counted.
+  writeRuns(runs, `dispatch-ticket-${T6}.json`, {
+    task: T6, steps: [
+      { step: 'review', status: 'needs_fix' },
+    ],
+  });
+  // T7: the canonical file is malformed -> the .prev archives are used. prev1 holds an untimed
+  // review step but its mtime is BACKDATED (old); prev2 is fresh but has no review step. The
+  // mtime fallback must be evaluated PER ARCHIVE: prev1's own old mtime rejects its step, and
+  // prev2's freshness cannot vouch for it. Pre-fix the shared newest-timestamp check let prev2
+  // (fresh) admit prev1's old untimed step.
+  fs.writeFileSync(path.join(runs, `dispatch-ticket-${T7}.json`), 'not json');
+  const prev1 = path.join(runs, `dispatch-ticket-${T7}.json.prev.1600000000000`);
+  const prev2 = path.join(runs, `dispatch-ticket-${T7}.json.prev.1700000000001`);
+  fs.writeFileSync(prev1, JSON.stringify({
+    task: T7, steps: [
+      { step: 'review', status: 'needs_fix' },
+    ],
+  }));
+  fs.writeFileSync(prev2, JSON.stringify({
+    task: T7, steps: [
+      { step: 'impl', status: 'rc=0', started_at: recentIso },
+    ],
+  }));
+  const oldMs = new Date(now - 30 * 86400e3);
+  fs.utimesSync(prev1, oldMs, oldMs);
+  // T1: a FRESH review step is admitted normally (sanity: the cutoff does not reject everything).
+  writeRuns(runs, `dispatch-ticket-${T1}.json`, {
+    task: T1, steps: [
+      { step: 'review', status: 'needs_fix', started_at: recentIso },
+    ],
+  });
+
+  const skipped = { review_manifests: 0, dispatch_tickets: 0, git_log: 0 };
+  const perTicket = collectReviewRounds(runs, null, now - 7 * 86400e3, skipped);
+  assert.strictEqual(perTicket.has(T2), false, 'old review step is not admitted by a recent impl step');
+  assert.strictEqual(perTicket.has(T3), false, 'fresh canonical mtime does not pull an old archive step in');
+  assert.strictEqual(perTicket.get(T6).ticketSteps, 1, 'untimed step counts via its own fresh mtime');
+  assert.strictEqual(perTicket.has(T7), false, 'per-archive mtime fallback: fresh prev2 cannot vouch for old prev1');
+  assert.strictEqual(perTicket.get(T1).ticketSteps, 1, 'a fresh review step counts');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test('metric 1: p90 nearest-rank edge cases', () => {
   assert.strictEqual(p90NearestRank([]), null);
   assert.strictEqual(p90NearestRank([5]), 5);
   // nearest rank: rank = ceil(0.9 * n). n=10 -> ceil(9)=9 -> 9th element = 9.
   assert.strictEqual(p90NearestRank([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 9);
   assert.strictEqual(p90NearestRank([1, 1, 1, 9]), 9); // ceil(0.9*4)=ceil(3.6)=4 -> 4th = 9
+});
+
+test('metric 1 robustness: JSON-null / non-object documents are skipped, not fatal', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  // Valid JSON `null` and a bare string are valid JSON but not manifests/job files.
+  writeRuns(runs, 'review-null.manifest.json', 'null');
+  writeRuns(runs, 'review-str.manifest.json', '"not-an-object"');
+  writeRuns(runs, `dispatch-ticket-${T2}.json`, 'null');
+  writeRuns(runs, `dispatch-ticket-${T3}.json`, '"not-an-object"');
+  const skipped = { review_manifests: 0, dispatch_tickets: 0, git_log: 0 };
+  // Pre-fix these crashed the whole report with an uncaught property access on `null`;
+  // post-fix each is counted and the walk continues.
+  const perTicket = collectReviewRounds(runs, null, Date.now() - 7 * 86400e3, skipped);
+  assert.strictEqual(perTicket.size, 0, 'no ticket is created from a null/non-object document');
+  assert.strictEqual(skipped.review_manifests, 2);
+  assert.strictEqual(skipped.dispatch_tickets, 2);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 1 robustness: a review file vanishing between read and stat is skipped, not fatal', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  writeRuns(runs, 'review-vanish.manifest.json', reviewManifest('review-vanish', T1, 'hA', 'SHIP-AS-IS'));
+  const originalStat = fs.statSync;
+  const target = path.join(runs, 'review-vanish.manifest.json');
+  fs.statSync = function patched(file, ...args) {
+    if (String(file) === target) {
+      const err = new Error('ENOENT: no such file or directory');
+      err.code = 'ENOENT';
+      throw err;
+    }
+    return originalStat.call(this, file, ...args);
+  };
+  const skipped = { review_manifests: 0, dispatch_tickets: 0, git_log: 0 };
+  let perTicket;
+  try {
+    // Pre-fix the bare statSync threw and killed the entire report; post-fix it is a skip.
+    perTicket = collectReviewRounds(runs, null, Date.now() - 7 * 86400e3, skipped);
+  } finally {
+    fs.statSync = originalStat;
+  }
+  assert.strictEqual(perTicket.size, 0, 'the vanished manifest creates no ticket');
+  assert.strictEqual(skipped.review_manifests, 1);
+  fs.rmSync(home, { recursive: true, force: true });
 });
 
 test('metric 2: no-output rate counts no_op and non-committed-without-commit only', () => {
@@ -201,13 +385,52 @@ test('metric 2 negative control: treating no_op as output changes the rate', () 
   const runs = path.join(home, 'runs');
   fs.mkdirSync(runs);
   writeRuns(runs, 'hetero-a.manifest.json', heteroManifest('hetero-a', 'committed', 'sha1'));
-  writeRuns(runs, 'hetero-b.manifest.json', heteroManifest('hetero-b', 'no_op', null));
+  // The no_op run carries a NON-NULL commit: removing the explicit `status === 'no_op'` branch
+  // cannot be masked by the fallback branch (`status !== 'committed' && commit === null`), so
+  // the no_op run would flip from no-output to output and the rate moves by itself.
+  writeRuns(runs, 'hetero-b.manifest.json', heteroManifest('hetero-b', 'no_op', 'sha-b'));
   writeRuns(runs, 'hetero-c.manifest.json', heteroManifest('hetero-c', 'failure', null));
   const skipped = { hetero_manifests: 0 };
   const r = noOutputRate(runs, Date.now() - 7 * 86400e3, skipped);
   assert.strictEqual(r.rate, 2 / 3);
   // Negative control: a definition that counts no_op as output would give 1/3.
   assert.notStrictEqual(r.rate, 1 / 3, 'negative control: no_op-as-output rate differs');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 2: invalid samples are skipped before the denominator, never counted as no-output', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  writeRuns(runs, 'hetero-a.manifest.json', heteroManifest('hetero-a', 'committed', 'sha1'));
+  writeRuns(runs, 'hetero-b.manifest.json', heteroManifest('hetero-b', 'no_op', null));
+  // `{}`: no status at all — an invalid sample. Pre-fix it entered the denominator with an empty
+  // status and voted no-output (rate 2/3); post-fix it is skipped before `total`.
+  writeRuns(runs, 'hetero-statusless.manifest.json', { schema: 1, run_id: 'hetero-statusless' });
+  // Valid JSON `null` is not a manifest: skip + count, never crash.
+  writeRuns(runs, 'hetero-null.manifest.json', 'null');
+  const skipped = { hetero_manifests: 0 };
+  const r = noOutputRate(runs, Date.now() - 7 * 86400e3, skipped);
+  assert.strictEqual(r.n, 2);
+  assert.strictEqual(r.noOutput, 1);
+  assert.strictEqual(r.rate, 0.5);
+  assert.strictEqual(skipped.hetero_manifests, 2, 'statusless {} and JSON-null are both skipped+counted');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 1: a missing-head review manifest does not create a ticket (no p90 zero)', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  // The ONLY evidence for T1 is a review manifest without `head` (e.g. the run crashed before
+  // naming the judged revision). Pre-fix bump() created the ticket before the head check, so the
+  // ticket entered the p90 as a 0-round sample (p90 = 0); post-fix the manifest is skipped
+  // BEFORE any ticket creation and there is no evidence at all.
+  writeRuns(runs, 'review-nohead.manifest.json', reviewManifest('review-nohead', T1, null, 'SHIP-AS-IS'));
+  const skipped = { review_manifests: 0, dispatch_tickets: 0, git_log: 0 };
+  const perTicket = collectReviewRounds(runs, null, Date.now() - 7 * 86400e3, skipped);
+  assert.strictEqual(perTicket.size, 0, 'a head-less manifest never creates a ticket');
+  assert.strictEqual(skipped.review_manifests, 1);
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -232,6 +455,54 @@ test('metric 3: without --tasks-json only the git leg counts (reopen unknown, no
   const repo = fakeRepo(home, process.env);
   const out = compute(baseOpts({ runsDir: path.join(home, 'nonexistent'), repo: repo.work }), { HOME: home });
   assert.strictEqual(out.revert_reopen, 1); // git leg only
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 3: reopen_count wins over the reopened boolean (mixed fields)', () => {
+  const home = tmpHome();
+  const repo = fakeRepo(home, process.env); // contains one Revert "Merge ..." commit
+  const tasks = path.join(home, 'tasks.json');
+  fs.writeFileSync(tasks, JSON.stringify([
+    { task_id: T1, reopened: true, reopen_count: 3 }, // explicit count wins -> 3, not 1
+    { task_id: T2, reopen_count: 2 },                 // -> 2
+    { task_id: T3, reopened: true },                  // boolean fallback -> 1
+  ]));
+  const out = compute(baseOpts({ runsDir: path.join(home, 'nonexistent'), repo: repo.work, tasksJson: tasks }), { HOME: home });
+  // git leg: 1 revert; reopen leg: 3 + 2 + 1 = 6 -> total 7. Pre-fix the boolean won the
+  // conditional chain and the mixed row contributed 1 (reopen leg 4 -> total 5).
+  assert.strictEqual(out.revert_reopen, 7);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 3: an unreadable --tasks-json file makes revert_reopen null (unknown, not 0)', () => {
+  const home = tmpHome();
+  const repo = fakeRepo(home, process.env); // contains one Revert "Merge ..." commit
+  const tasks = path.join(home, 'tasks.json');
+  fs.writeFileSync(tasks, '{ not json');
+  const out = compute(baseOpts({ runsDir: path.join(home, 'nonexistent'), repo: repo.work, tasksJson: tasks }), { HOME: home });
+  // The git leg counted 1 revert, but the reopen leg is UNKNOWN (file supplied, unreadable):
+  // the combined metric must be null, never 1 or 0 pretending the reopen data is complete.
+  // Omitting --tasks-json stays distinct: it counts the git leg alone (previous test -> 1).
+  assert.strictEqual(out.revert_reopen, null);
+  assert.strictEqual(out.skipped.tasks_json, 1);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 3: reopenCount distinguishes omitted input from failed input', () => {
+  const home = tmpHome();
+  const skippedOmitted = { tasks_json: 0 };
+  assert.strictEqual(reopenCount(null, skippedOmitted), undefined, 'omitted file -> undefined');
+  assert.strictEqual(skippedOmitted.tasks_json, 0);
+  const skippedBad = { tasks_json: 0 };
+  const bad = path.join(home, 'bad-tasks.json');
+  fs.writeFileSync(bad, '{ not json');
+  assert.strictEqual(reopenCount(bad, skippedBad), null, 'unreadable file -> null');
+  assert.strictEqual(skippedBad.tasks_json, 1);
+  const skippedSchema = { tasks_json: 0 };
+  const schema = path.join(home, 'schema-tasks.json');
+  fs.writeFileSync(schema, JSON.stringify({ tasks: 'not-an-array' }));
+  assert.strictEqual(reopenCount(schema, skippedSchema), null, 'malformed schema -> null');
+  assert.strictEqual(skippedSchema.tasks_json, 1);
   fs.rmSync(home, { recursive: true, force: true });
 });
 

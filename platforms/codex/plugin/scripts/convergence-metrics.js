@@ -12,26 +12,35 @@
  *   1. review_rounds_p90 — review rounds per ticket, grouped by Fleet-Task id (26-char ULID).
  *      Per ticket the round count is the MAX of:
  *        (a) distinct `head` sha values across review-*.manifest.json manifests whose
- *            `fleet_task` equals the ticket id (a repeated review of the same head is one round);
+ *            `fleet_task` equals the ticket id and whose `final_status` is `reviewed` with a
+ *            parsed verdict `SHIP-AS-IS` / `FIX-THEN-SHIP` (a repeated review of the same head
+ *            is one round; a manifest without `head` or without a usable verdict never counts);
  *        (b) review-family steps (step starts with "review", status not "skipped") across
- *            dispatch-ticket-<id>.json files in the runs dir;
- *        (c) `git log --grep 'Fleet-Task: <id>'` commits in --repo: each merge commit plus each
- *            `[m6] conv-*` receipt commit counts as one round.
+ *            dispatch-ticket-<id>.json files in the runs dir, each step admitted only when its
+ *            own `started_at` falls in the window (a step without `started_at` falls back to
+ *            its own file's mtime);
+ *        (c) `git log --grep 'Fleet-Task: <id>'` commits in --repo: each merge commit carries
+ *            one round (a single-parent receipt commit does not).
  *      The 90th percentile uses nearest-rank: ceil(0.9 * n).
  *   2. no_output_rate — over hetero-*.manifest.json files in the runs dir whose
- *      `fleet_readonly !== true` and `started_epoch` falls in the window: the share that are
+ *      `fleet_readonly !== true` and `started_epoch` falls in the window and whose status
+ *      (`status` or `final_status`) is non-empty: the share that are
  *      `final_status=no_op` or (a status other than `committed` AND `commit` null). The manifest
  *      field is `final_status` (the rail's result JSON calls it `status`; both are read).
  *      Manifests without `started_epoch` fall back to file mtime. `fleet_readonly` runs are
  *      excluded (readback: no_op is the normal result there, same rule as lib/dispatch-strike.js).
  *      A run that produced a commit but failed verification (verify_failed, dirty, ...) is NOT
- *      no-output: it has output.
+ *      no-output: it has output. A manifest without a usable status is an invalid sample and is
+ *      skipped (counted in skipped.hetero_manifests), never counted in the denominator.
  *   3. revert_reopen — merge commits in --repo whose subject starts with `Revert` (the git
  *      revert rail writes `Revert "Merge ..."` / `Revert ...`) plus reopen records read from
  *      --tasks-json. The file may be a JSON array of task rows or an object with a `tasks`
- *      array; a row counts as reopened when `reopened === true`, `reopen_count` is a positive
- *      integer, or `reopen_events` is a non-empty array. Without --tasks-json only the git leg
- *      is counted (reopen: undefined, not 0).
+ *      array; a row's reopen count is the MAX-evidence pick: `reopen_count` when a positive
+ *      integer, else `reopen_events` length when non-empty, else `reopened === true` as 1
+ *      (a row carrying both reopened=true and reopen_count=3 counts 3, not 1). Without
+ *      --tasks-json only the git leg is counted (reopen: undefined, not 0); when --tasks-json
+ *      IS supplied but unreadable/malformed the combined metric is null (unknown, not 0) and
+ *      skipped.tasks_json is set.
  *   4. handin_ready — `node scripts/ticket-reconcile.js --seat <seat> --json [--repo <repo>]
  *      [--live-ref <ref>]`: rows whose rule is not R5 and whose state is `result_reported`
  *      (merged and handed in = ready to hand in). The reconcile script has no explicit
@@ -67,9 +76,9 @@ const RECONCILE_TIMEOUT_MS = 120000;
 const DEFAULT_RUNS_DIR_FALLBACK = '/fast/seats-twgame/tmp/autopilot-dispatch-runs';
 
 const DEFINITIONS = {
-  review_rounds_p90: 'per-ticket review rounds = max(distinct review-manifest head shas with a parsed verdict (SHIP-AS-IS / FIX-THEN-SHIP; no_verdict runs did not reach a verdict and never consumed a round), non-skipped review-family steps in the dispatch-ticket-<id>.json job file, git merge commits carrying Fleet-Task: <id>); p90 = nearest-rank ceil(0.9*n)',
-  no_output_rate: 'share of non-fleet_readonly hetero run manifests in the window whose status is no_op or (status != committed AND commit is null)',
-  revert_reopen: 'commits in --repo whose subject starts with Revert (git revert writes single-parent commits, including Revert "Merge ..."), plus reopen records in --tasks-json (reopened===true, reopen_count>0, or non-empty reopen_events); without --tasks-json only the git leg counts',
+  review_rounds_p90: 'per-ticket review rounds = max(distinct review-manifest head shas with a parsed verdict (SHIP-AS-IS / FIX-THEN-SHIP; no_verdict runs did not reach a verdict and never consumed a round), in-window review-family steps (step started_at within the window; step without started_at falls back to its own file mtime) in the dispatch-ticket-<id>.json job file, git merge commits carrying Fleet-Task: <id>); p90 = nearest-rank ceil(0.9*n)',
+  no_output_rate: 'share of non-fleet_readonly hetero run manifests in the window with a usable status whose status is no_op or (status != committed AND commit is null); statusless manifests are skipped, not counted',
+  revert_reopen: 'commits in --repo whose subject starts with Revert (git revert writes single-parent commits, including Revert "Merge ..."), plus reopen records in --tasks-json (reopen_count>0, else non-empty reopen_events length, else reopened===true as 1; without --tasks-json only the git leg counts; unreadable --tasks-json makes the combined metric null)',
   handin_ready: 'ticket-reconcile rows with rule != R5 and state == result_reported (merged and handed in = ready to hand in; reconcile has no explicit ready field, so merged-and-live-class rows are counted and the definition is printed)',
 };
 
@@ -141,6 +150,12 @@ function readJsonFile(file) {
   }
 }
 
+// A parsed dispatch-ticket job document must be an object carrying a steps array; JSON `null`,
+// strings, arrays and stepless objects are all "not a usable job file" (skip + count).
+function hasSteps(doc) {
+  return doc !== null && typeof doc === 'object' && !Array.isArray(doc) && Array.isArray(doc.steps);
+}
+
 function listDir(dir) {
   try {
     return fs.readdirSync(dir);
@@ -159,6 +174,10 @@ function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
     return perTicket.get(id);
   };
 
+  // A parsed JSON `null` is valid JSON but not a manifest/job document: every shape guard below
+  // must treat it like an unreadable file (skip + count), never let it reach property access.
+  const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
   const names = listDir(runsDir);
   if (names === null) {
     skipped.review_manifests += 1;
@@ -167,32 +186,48 @@ function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
     // (a) review-*.manifest.json with fleet_task attribution
     for (const n of names) {
       if (!/^review-.*\.manifest\.json$/.test(n)) continue;
+      const file = path.join(runsDir, n);
       let m;
       try {
-        m = JSON.parse(fs.readFileSync(path.join(runsDir, n), 'utf8'));
+        m = JSON.parse(fs.readFileSync(file, 'utf8'));
       } catch {
         skipped.review_manifests += 1;
         continue;
       }
-      const st = fs.statSync(path.join(runsDir, n));
-      const started = Date.parse(m.started_at || '');
-      const when = Number.isFinite(started) ? started : st.mtimeMs;
+      if (!isObject(m)) {
+        skipped.review_manifests += 1;
+        continue;
+      }
+      // The file can disappear between read and stat; that is a skip, not a report-killer.
+      let mtimeMs = null;
+      try {
+        mtimeMs = fs.statSync(file).mtimeMs;
+      } catch {
+        skipped.review_manifests += 1;
+        continue;
+      }
+      const started = Date.parse(String(m.started_at || ''));
+      const when = Number.isFinite(started) ? started : mtimeMs;
       if (when < cutoffMs) continue;
       if (!m.fleet_task || !TASK_ID_RE.test(String(m.fleet_task))) {
         skipped.review_manifests += 1;
         continue;
       }
-      const row = bump(String(m.fleet_task));
-      // A round counts only when the review REACHED a verdict: final_status no_verdict /
-      // precondition_failed / aborted runs never judged the head, and counting their heads would
-      // inflate the round count (the same head re-reviewed after a lost run is one round).
+      // A round counts only when the review REACHED a verdict on a head, so head + verdict are
+      // validated BEFORE the ticket is created: a missing-head manifest is skipped without ever
+      // introducing the ticket (otherwise it would enter the p90 as a 0-round ticket), and only a
+      // parsed verdict (SHIP-AS-IS / FIX-THEN-SHIP on a reviewed run) consumes a round —
+      // no_verdict / precondition_failed / aborted runs never judged the head (the same head
+      // re-reviewed after a lost run is one round).
       if (!m.head) {
         skipped.review_manifests += 1;
-      } else if (m.final_status === 'reviewed' && (m.verdict === 'SHIP-AS-IS' || m.verdict === 'FIX-THEN-SHIP')) {
-        row.heads.add(String(m.head));
-      } else {
-        skipped.review_manifests += 1;
+        continue;
       }
+      if (m.final_status !== 'reviewed' || (m.verdict !== 'SHIP-AS-IS' && m.verdict !== 'FIX-THEN-SHIP')) {
+        skipped.review_manifests += 1;
+        continue;
+      }
+      bump(String(m.fleet_task)).heads.add(String(m.head));
     }
     // (b) dispatch-ticket-<id>.json review-family steps. The canonical file is the CURRENT job
     // state; .prev.<epoch> files are archived earlier invocations of the same ticket-run, which
@@ -211,42 +246,45 @@ function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
       if (canonical) entry.canonical = rec;
       else entry.prevs.push(rec);
     }
-    const reviewStepsOf = (doc) => {
-      let steps = 0;
-      for (const s of doc.steps) {
-        if (!s || typeof s !== 'object') { skipped.dispatch_tickets += 1; continue; }
-        const step = String(s.step == null ? '' : s.step);
-        if (!/^review/.test(step)) continue;
-        if (String(s.status == null ? '' : s.status) === 'skipped') continue;
-        steps += 1;
-      }
-      return steps;
-    };
     for (const [id, entry] of ticketFiles) {
-      const usable = entry.canonical && entry.canonical.r.ok && Array.isArray(entry.canonical.r.doc.steps)
+      const usable = entry.canonical && entry.canonical.r.ok && hasSteps(entry.canonical.r.doc)
         ? [entry.canonical]
-        : entry.prevs.filter((p) => p.r.ok && Array.isArray(p.r.doc.steps));
+        : entry.prevs.filter((p) => p.r.ok && hasSteps(p.r.doc));
       if (!usable.length) {
         skipped.dispatch_tickets += 1;
         continue;
       }
       let best = 0;
-      let newest = null;
+      let admitted = false;
       for (const rec of usable) {
-        best = Math.max(best, reviewStepsOf(rec.r.doc));
+        // The cutoff is applied to EACH review step before counting: an old review step is not a
+        // round just because another step (impl, or another archive) is recent. Review steps
+        // without a parseable started_at fall back to THIS archive's own file mtime — a
+        // per-archive fallback, never a timestamp borrowed from another archive.
+        let recCount = 0;
+        let untimed = 0;
         for (const s of rec.r.doc.steps) {
-          const t = s && typeof s === 'object' ? Date.parse(String(s.started_at || '')) : NaN;
-          if (!Number.isFinite(t)) continue;
-          if (newest === null || t > newest) newest = t;
+          if (!s || typeof s !== 'object') { skipped.dispatch_tickets += 1; continue; }
+          if (!/^review/.test(String(s.step == null ? '' : s.step))) continue;
+          if (String(s.status == null ? '' : s.status) === 'skipped') continue;
+          const t = Date.parse(String(s.started_at || ''));
+          if (Number.isFinite(t)) {
+            if (t >= cutoffMs) recCount += 1;
+          } else {
+            untimed += 1;
+          }
         }
-        if (newest === null) {
+        if (untimed > 0) {
           try {
-            const mt = fs.statSync(rec.file).mtimeMs;
-            if (newest === null || mt > newest) newest = mt;
-          } catch { /* leave newest as-is */ }
+            if (fs.statSync(rec.file).mtimeMs >= cutoffMs) recCount += untimed;
+          } catch { /* no time evidence for this archive: its untimed steps stay uncounted */ }
+        }
+        if (recCount > 0) {
+          admitted = true;
+          best = Math.max(best, recCount);
         }
       }
-      if (newest !== null && newest < cutoffMs) continue;
+      if (!admitted) continue;
       bump(id).ticketSteps = Math.max(bump(id).ticketSteps, best);
     }
   }
@@ -292,7 +330,6 @@ function gitCommitsForTickets(repo, cutoffMs, skipped) {
     if (!trimmed) continue;
     const [sha, parents, ct, body] = trimmed.split('\x00');
     if (!sha || !body) continue;
-    const subject = body.split('\n')[0].trim();
     const idLine = body.split('\n').map((l) => l.trim()).find((l) => /^Fleet-Task: [0-9A-HJKMNP-TV-Z]{26}$/.test(l));
     if (!idLine) continue;
     rows.push({
@@ -300,8 +337,6 @@ function gitCommitsForTickets(repo, cutoffMs, skipped) {
       id: idLine.slice('Fleet-Task: '.length),
       ct: Number(ct),
       isMerge: String(parents).trim().split(/\s+/).length > 1,
-      isReceipt: /^\[m6\] conv-/.test(subject),
-      subject,
     });
   }
   return rows;
@@ -325,27 +360,40 @@ function noOutputRate(runsDir, cutoffMs, skipped) {
   let noOutput = 0;
   for (const n of names) {
     if (!/^hetero-.*\.manifest\.json$/.test(n)) continue;
+    const file = path.join(runsDir, n);
     let m;
     try {
-      m = JSON.parse(fs.readFileSync(path.join(runsDir, n), 'utf8'));
+      m = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {
       skipped.hetero_manifests += 1;
       continue;
     }
-    if (m && m.fleet_readonly === true) continue; // readback: no_op is normal (lib/dispatch-strike.js rule)
-    let when = Number.isFinite(m && m.started_epoch) ? m.started_epoch * 1000 : null;
+    // Valid JSON `null` (or any non-object) is not a manifest: skip + count, never crash.
+    if (!m || typeof m !== 'object' || Array.isArray(m)) {
+      skipped.hetero_manifests += 1;
+      continue;
+    }
+    if (m.fleet_readonly === true) continue; // readback: no_op is normal (lib/dispatch-strike.js rule)
+    let when = Number.isFinite(m.started_epoch) ? m.started_epoch * 1000 : null;
     if (when === null) {
       try {
-        when = fs.statSync(path.join(runsDir, n)).mtimeMs;
+        when = fs.statSync(file).mtimeMs;
       } catch {
         skipped.hetero_manifests += 1;
         continue;
       }
     }
     if (when < cutoffMs) continue;
+    // Only manifests with a usable status enter the denominator: a record without `status` /
+    // `final_status` (e.g. `{}`) is an invalid sample — skipping it before `total` keeps a
+    // statusless run from contributing a bogus no-output vote.
+    const status = String(m.status || m.final_status || '');
+    if (!status) {
+      skipped.hetero_manifests += 1;
+      continue;
+    }
     total += 1;
-    const status = String((m && m.status) || (m && m.final_status) || '');
-    const commit = (m && m.commit) || null;
+    const commit = m.commit || null;
     if (status === 'no_op') noOutput += 1;
     else if (status !== 'committed' && commit === null) noOutput += 1;
   }
@@ -379,25 +427,35 @@ function revertCount(repo, cutoffMs, skipped) {
   return count;
 }
 
+// Reopen legs per row: the explicit numeric/event evidence wins — a row carrying BOTH
+// reopened=true and reopen_count=3 was reopened three times, and the boolean must not cap it.
+function rowReopenCount(t) {
+  if (Number.isInteger(t.reopen_count) && t.reopen_count > 0) return t.reopen_count;
+  if (Array.isArray(t.reopen_events) && t.reopen_events.length > 0) return t.reopen_events.length;
+  if (t.reopened === true) return 1;
+  return 0;
+}
+
+// Returns undefined when no --tasks-json was supplied (reopen unknown, git leg only) and null
+// when the file WAS supplied but unreadable/malformed: the combined metric must be null in that
+// case, never a silent 0 that reads as "no reopens".
 function reopenCount(tasksJsonPath, skipped) {
   if (!tasksJsonPath) return undefined;
   const r = readJsonFile(tasksJsonPath);
   if (!r.ok) {
     skipped.tasks_json += 1;
-    return undefined;
+    return null;
   }
   const doc = r.doc;
-  const rows = Array.isArray(doc) ? doc : (doc && Array.isArray(doc.tasks) ? doc.tasks : null);
+  const rows = Array.isArray(doc) ? doc : (doc && typeof doc === 'object' && !Array.isArray(doc) && Array.isArray(doc.tasks) ? doc.tasks : null);
   if (!rows) {
     skipped.tasks_json += 1;
-    return undefined;
+    return null;
   }
   let count = 0;
   for (const t of rows) {
-    if (!t || typeof t !== 'object') { skipped.tasks_json += 1; continue; }
-    if (t.reopened === true) count += 1;
-    else if (Number.isInteger(t.reopen_count) && t.reopen_count > 0) count += t.reopen_count;
-    else if (Array.isArray(t.reopen_events) && t.reopen_events.length > 0) count += t.reopen_events.length;
+    if (!t || typeof t !== 'object' || Array.isArray(t)) { skipped.tasks_json += 1; continue; }
+    count += rowReopenCount(t);
   }
   return count;
 }
@@ -473,8 +531,10 @@ function compute(opts, env) {
 
   const rev = revertCount(repo, cutoffMs, skipped);
   const reopen = reopenCount(opts.tasksJson, skipped);
+  // An unreadable --tasks-json file makes the reopen leg unknown: the combined metric is null
+  // (never a silent 0). Omitted input still counts the git leg alone.
   let revertReopen = null;
-  if (rev !== null) revertReopen = rev + (reopen === undefined ? 0 : reopen);
+  if (rev !== null && reopen !== null) revertReopen = rev + (reopen === undefined ? 0 : reopen);
 
   const handin = handinReady(opts, repo, skipped);
 

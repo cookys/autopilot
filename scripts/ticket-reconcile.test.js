@@ -16,6 +16,10 @@
 //       $XDG_RUNTIME_DIR/autopilot/ticket-reconcile.audit.jsonl.
 //   (7) dry: no state-changing fleet verb is called (the fake fleet logs argv; the log stays
 //       empty). --apply is the only write path.
+//   (7b) R2 liveness legs beyond the manifest: the per-ticket flock (held by a lane.sh /
+//       dispatch-hetero child) and a fresh dispatch-ticket result file without a terminal field
+//       (ticket-run.sh --fleet-task still running) each keep a running ticket out of R2; with
+//       neither signal the ticket is still R2 (negative control).
 // Negative control (8): with the R1 typed check forced to always-true, the R1 case's waiting
 //       ticket with a person: wait would classify R1 — the assertion on R5 is what turns red.
 //       Implemented here by a fixture where the same ticket shape flips: see test (8).
@@ -26,7 +30,7 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, 'ticket-reconcile.js');
 const SEAT = 'tw/courier/member';
@@ -399,6 +403,71 @@ test('(7) dry: no state-changing fleet verb is called (argv log stays empty)', (
   const r = runScript(['--seat', SEAT, '--repo', repo.work, '--live-ref', 'HEAD'], baseEnv);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(!fs.existsSync(fleet.log), `dry called a state verb: ${fs.existsSync(fleet.log) ? fs.readFileSync(fleet.log, 'utf8') : ''}`);
+});
+
+// A live flock hold on <lockDir>/autopilot-ticket-<id>.lock (the lane lock dispatch-hetero.sh
+// takes via util-linux flock). The hold must outlive the spawn: `sleep 60` keeps the fd open
+// across the reconcile run. Returns false when no util-linux flock is on the host.
+function holdTicketLock(dir, taskId) {
+  const lockDir = path.join(dir, 'ticket-locks');
+  fs.mkdirSync(lockDir, { recursive: true });
+  const lockPath = path.join(lockDir, `autopilot-ticket-${taskId}.lock`);
+  const free = spawnSync('flock', ['-n', lockPath, '-c', 'true'], { stdio: 'ignore' });
+  if (free.error) return false;
+  // util-linux semantics: exit 0 on successful acquire of a FREE lock, exit 1 on conflict.
+  assert.strictEqual(free.status, 0, 'flock -n -c true on a free lock file must exit 0 — is this util-linux flock?');
+  // Detached + stdio ignored: spawnSync must NOT wait for the holder (it would outlive the
+  // reconcile run); the lock fd stays open until `sleep 60` exits on its own.
+  const held = spawn('flock', ['-n', lockPath, '-c', 'sleep 60'], { stdio: 'ignore', detached: true });
+  held.unref();
+  return true;
+}
+
+// A dispatch-ticket result file (ticket-run.sh's terminal-state document via --out) with NO
+// terminal field: the run is in flight. maxAgeMs back-dates the mtime (0 = fresh).
+function freshJobFile(runsDir, taskId, maxAgeMs = 0) {
+  fs.mkdirSync(runsDir, { recursive: true });
+  const p = path.join(runsDir, `dispatch-ticket-${taskId}.json`);
+  fs.writeFileSync(p, JSON.stringify({ task: taskId, branch: 'feat/x', steps: [] }));
+  if (maxAgeMs > 0) {
+    const t = new Date(Date.now() - maxAgeMs);
+    fs.utimesSync(p, t, t);
+  }
+  return p;
+}
+
+test('(7b) R2 liveness legs: held ticket lock and fresh terminal-less result file keep the ticket out of R2; neither signal is still R2', () => {
+  // (a) the per-ticket flock held by a lane.sh / dispatch-hetero child: NOT R2.
+  const s1 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 鎖被持有' }] });
+  if (!holdTicketLock(s1.dir, T_R2)) {
+    console.warn('(7b) skipped: no util-linux flock on this host');
+  } else {
+    const env1 = { ...s1.baseEnv, AUTOPILOT_TICKET_LOCK_DIR: path.join(s1.dir, 'ticket-locks') };
+    const d1 = doc(runScript(['--seat', SEAT, '--json'], env1));
+    const row1 = byId(d1, T_R2);
+    assert.strictEqual(row1.rule, 'R5', `held ticket lock must keep the ticket out of R2, got ${row1.rule}: ${row1.detail}`);
+    assert.ok(/鎖/.test(row1.detail || ''), `detail must name the lock leg, got: ${row1.detail}`);
+  }
+
+  // (b) a fresh dispatch-ticket result file with no terminal field (ticket-run in flight): NOT R2.
+  // setup() points AUTOPILOT_DISPATCH_RUNS_DIR at the runs dir it created (runs-empty when no
+  // liveRun fixture is given) — the result file must land THERE, the dir the script reads.
+  const s2 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 結果檔在跑' }] });
+  freshJobFile(s2.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2);
+  const d2 = doc(runScript(['--seat', SEAT, '--json'], s2.baseEnv));
+  const row2 = byId(d2, T_R2);
+  assert.strictEqual(row2.rule, 'R5', `fresh terminal-less result file must keep the ticket out of R2, got ${row2.rule}: ${row2.detail}`);
+  assert.ok(/dispatch-ticket/.test(row2.detail || ''), `detail must name the result-file leg, got: ${row2.detail}`);
+
+  // (c) negative control: no lock, no result file -> still R2 (the fix must not swallow it).
+  const d3 = doc(runScript(['--seat', SEAT, '--json'], setup().baseEnv));
+  assert.strictEqual(byId(d3, T_R2).rule, 'R2', 'without lock/result signals the ticket must still be R2');
+
+  // (d) the freshness window: a result file older than 2h does NOT vouch for liveness.
+  const s4 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 結果檔太舊' }] });
+  freshJobFile(s4.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2, 3 * 60 * 60 * 1000);
+  const d4 = doc(runScript(['--seat', SEAT, '--json'], s4.baseEnv));
+  assert.strictEqual(byId(d4, T_R2).rule, 'R2', 'a result file older than 2h must not keep the ticket out of R2');
 });
 
 test('(8) negative control: an untyped bare seat address is NOT a typed wait (R1 fires); forcing the typed check true would misclassify it', () => {

@@ -1051,6 +1051,93 @@ EOF
   assert_eq "$(git -C "$BARE" log -1 --format=%s develop)" "advance" "absorbed $EVIDENCE_KIND does not push"
 done
 
+# A known-red rc cannot account for another failure reported by the live summary.
+reset_env
+make_repo absorb_incomplete_live
+SIDE="$TEST_TMP/side-incomplete-live"
+git clone -q "$BARE" "$SIDE"
+git -C "$SIDE" checkout -q develop
+ADVANCE="$TEST_TMP/advance-incomplete-live.sh"
+cat > "$ADVANCE" <<EOF
+#!/bin/bash
+if [ ! -e "$TEST_TMP/advanced-incomplete-live" ]; then
+  touch "$TEST_TMP/advanced-incomplete-live"
+  echo advanced > "$SIDE/c.txt"
+  git -C "$SIDE" add c.txt
+  git -C "$SIDE" commit -qm advance
+  git -C "$SIDE" push -q origin develop
+fi
+EOF
+chmod +x "$ADVANCE"
+COMBINED_SUITE="$TEST_TMP/incomplete-live-suite.sh"
+printf '%s\n' '#!/bin/bash' 'if [ -f c.txt ]; then printf "rc=1 known.test.sh\nsummary: 2 run, 2 failed\n"; exit 1; fi' 'printf "rc=0 known.test.sh\nsummary: 1 run, 0 failed\n"' > "$COMBINED_SUITE"
+chmod +x "$COMBINED_SUITE"
+KNOWN="$TEST_TMP/known-incomplete-live.txt"
+printf '%s\n' 'known.test.sh' > "$KNOWN"
+REVIEW="$TEST_TMP/review-incomplete-live.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$(argv_json "$COMBINED_SUITE")"
+LAND_CHECK_CMDS="$(checks_json "$ADVANCE")"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --known-red "$KNOWN" --merge-base-move --push
+assert_neq "$LAND_RC" "0" "incomplete live evidence rejected"
+assert_eq "$(jfield status)" "new_red" "incomplete live evidence is red"
+assert_contains "$(jfield new_red)" "incomplete" "incomplete live evidence identified"
+assert_eq "$(git -C "$BARE" log -1 --format=%s develop)" "advance" "incomplete live evidence not pushed"
+
+# The bypass case: a LATER summary line reports the unaccounted failure. Reading only the
+# first summary let this through (first: 1 run/0 failed hides the second: 2 run/2 failed).
+reset_env
+make_repo absorb_masked_summary
+SIDE="$TEST_TMP/side-incomplete-masked"
+git clone -q "$BARE" "$SIDE"
+git -C "$SIDE" checkout -q develop
+ADVANCE="$TEST_TMP/advance-incomplete-masked.sh"
+cat > "$ADVANCE" <<EOF
+#!/bin/bash
+if [ ! -e "$TEST_TMP/advanced-incomplete-masked" ]; then
+  touch "$TEST_TMP/advanced-incomplete-masked"
+  echo advanced > "$SIDE/c.txt"
+  git -C "$SIDE" add c.txt
+  git -C "$SIDE" commit -qm advance
+  git -C "$SIDE" push -q origin develop
+fi
+EOF
+chmod +x "$ADVANCE"
+MASKED_SUITE="$TEST_TMP/masked-summary-suite.sh"
+printf '%s\n' '#!/bin/bash' 'if [ -f c.txt ]; then printf "summary: 1 run, 0 failed\nrc=1 known.test.sh\nsummary: 2 run, 2 failed\n"; exit 1; fi' 'printf "rc=0 known.test.sh\nsummary: 1 run, 0 failed\n"' > "$MASKED_SUITE"
+chmod +x "$MASKED_SUITE"
+MASKED_KNOWN="$TEST_TMP/known-incomplete-masked.txt"
+printf '%s\n' 'known.test.sh' > "$MASKED_KNOWN"
+REVIEW="$TEST_TMP/review-incomplete-masked.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$(argv_json "$MASKED_SUITE")"
+LAND_CHECK_CMDS="$(checks_json "$ADVANCE")"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --known-red "$MASKED_KNOWN" --merge-base-move --push
+assert_neq "$LAND_RC" "0" "masked later summary rejected"
+assert_eq "$(jfield status)" "new_red" "masked later summary is red"
+assert_contains "$(jfield new_red)" "incomplete" "masked later summary identified"
+assert_eq "$(git -C "$BARE" log -1 --format=%s develop)" "advance" "masked later summary not pushed"
+
+# Same bypass shape on the pre-absorb live run: one rc line, then a first summary that
+# looks green and a second that reports more failures than the rc lines name.
+reset_env
+make_repo masked_summary_live
+MASKED_LIVE_SUITE="$TEST_TMP/masked-summary-live-suite.sh"
+printf '%s\n' '#!/bin/bash' 'printf "summary: 1 run, 0 failed\nrc=1 known.test.sh\nsummary: 2 run, 2 failed\n"; exit 1' > "$MASKED_LIVE_SUITE"
+chmod +x "$MASKED_LIVE_SUITE"
+MASKED_LIVE_KNOWN="$TEST_TMP/known-masked-live.txt"
+printf '%s\n' 'known.test.sh' > "$MASKED_LIVE_KNOWN"
+REVIEW="$TEST_TMP/review-masked-live.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$(argv_json "$MASKED_LIVE_SUITE")"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --known-red "$MASKED_LIVE_KNOWN" --push
+assert_neq "$LAND_RC" "0" "masked live summary rejected"
+assert_eq "$(jfield status)" "new_red" "masked live summary is red"
+assert_contains "$(jfield new_red)" "incomplete" "masked live summary identified"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "masked live summary not pushed"
+
 # --- negative control: --merge-base-move with a conflicting base is conflict, not a silent merge ---
 reset_env
 make_repo absorb_conflict

@@ -634,7 +634,7 @@ function writeFleetDispatchStubRaw(logPath, stdoutText, { rc = 0 } = {}) {
     '#!/usr/bin/env bash',
     // One JSON line per call: the argv the dispatch was made with.
     `printf '%s\\n' "$(node -e 'process.stdout.write(JSON.stringify({argv: process.argv.slice(1)}))' "$@")" >> ${JSON.stringify(logPath)}`,
-    `if [ "${rc}" -eq 0 ]; then printf '%s\\n' ${JSON.stringify(stdoutText)}; exit 0; fi`,
+    `if [ "${rc}" -eq 0 ]; then printf '%b\\n' ${JSON.stringify(stdoutText)}; exit 0; fi`,
     'echo "stub fleet refused the dispatch" >&2',
     `exit ${rc}`,
     '',
@@ -912,6 +912,28 @@ test('(o) cap follow-up: mixed-id output (created: T-42 + parent ULID) and a par
     `a message_id equal to the parent is the parent echoed back: no ticket may be recorded, got ${JSON.stringify(echoed.receipt.cap_followup_ticket_id)}`);
   assert.equal(typeof echoed.receipt.cap_followup_error, 'string',
     `the receipt must record cap_followup_error for the parent-equal message_id, got ${JSON.stringify(echoed.receipt.cap_followup_error)}`);
+});
+
+// review followup-success-selection: a progress JSON line (event=progress, message_id, NO ok field)
+// printed before the success JSON. The pre-fix parser accepts any JSON line carrying a message_id,
+// so it records the progress line's id and ignores the created ticket. Only a j.ok === true object's
+// message_id is the created task id; the progress id must never be recorded.
+// Negative control: drop the `j.ok === true` condition in the parse loop of hetero-review-loop.js
+// (both copies) and this test records the progress id as the follow-up ticket (red). The stub is the
+// fake fleet (AUTOPILOT_FLEET_BIN): the real fleet binary is never called from a test.
+test('(p) cap follow-up: a progress JSON line before the success JSON is never the created ticket', () => {
+  const createdId = '01J9SS60WJ3AHRZ6DMV29GQY5C';
+  const progressId = '01J9SS60WJ3AHRZ6DMV29GQY5D';
+  const { receipt, calls } = runCapFleetCase('p-progress-first', {
+    stdoutText: `${JSON.stringify({ event: 'progress', message_id: progressId })}\n${JSON.stringify({ ok: true, message_id: createdId })}`,
+  });
+  assert.equal(receipt.verdict, 'SHIP-AS-IS', `the demoted case must still converge, got ${receipt.verdict}`);
+  assert.equal(calls.length, 1, `the dispatch was attempted once, got ${calls.length}`);
+  assert.equal(receipt.cap_followup_ticket_id, createdId,
+    `the created ticket id from the ok:true JSON must be recorded, got ${JSON.stringify(receipt.cap_followup_ticket_id)}`);
+  assert.notEqual(receipt.cap_followup_ticket_id, progressId,
+    `a progress line's message_id is never the created ticket, got ${JSON.stringify(receipt.cap_followup_ticket_id)}`);
+  assert.equal(receipt.cap_followup_error, undefined, 'a successful open must not record an error');
 });
 
 test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft; reachable defect still blocks', () => {

@@ -742,9 +742,10 @@ function openCapFollowupTicket({ phase, generation, decisions, flags }) {
     return { error: `fleet dispatch exited ${res.status}${detail ? `: ${detail.split('\n')[0].slice(0, 300)}` : ''}` };
   }
   const out = String(res.stdout || '').trim();
-  // The created-task identifier, read from the success JSON message_id field ONLY. The success
-  // object is located by scanning stdout lines for a JSON object carrying a message_id key (the
-  // fleet may print progress lines around it); no other ULID in stdout is ever the result. A
+  // The created-task identifier, read from the success JSON (ok:true) message_id field ONLY. The
+  // success object is located by scanning stdout lines for a JSON object with ok === true AND a
+  // message_id key (the fleet may print progress lines around it, including a progress JSON line
+  // carrying a message_id — never the result); no other ULID in stdout is ever the result. A
   // non-26-char message_id (e.g. T-42) is not a fleet task id and fails.
   let createdId = '';
   for (const line of out.split('\n')) {
@@ -752,7 +753,7 @@ function openCapFollowupTicket({ phase, generation, decisions, flags }) {
     if (!t.startsWith('{') || !t.endsWith('}')) continue;
     let j;
     try { j = JSON.parse(t); } catch (_e) { continue; }
-    if (j && typeof j.message_id === 'string' && j.message_id.trim()) {
+    if (j && j.ok === true && typeof j.message_id === 'string' && j.message_id.trim()) {
       createdId = j.message_id.trim();
       break;
     }

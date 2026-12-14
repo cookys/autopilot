@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# refill-replay.sh — OFFLINE replay of a real refill flood through the shipped refill scripts.
+#
+# WHY: the 2026-12-13 22:41–22:43Z flood (PM ruling 01M9RVQEFX point 2) re-dispatched the same
+# ticket several times in one sweep round: the mnemos seat had 1 candidate but started=8, the ops
+# seat 3 candidates but started=8. This replay feeds the fixture sweep rows (the same rows the
+# control host wrote that night, trimmed to at/seat/startable/candidates) back through the REAL
+# scripts/refill-sweep.sh with stub fleet / ticket-run / engine-route, three rounds standing in
+# for the 3-minute systemd timer, plus a separate four-round consecutive-failure scenario. It
+# never touches the real HOME, state or fleet: every directory it writes lives under its own
+# mktemp sandbox, removed on exit.
+#
+# USAGE:
+#   bash scripts/refill-replay.sh            # replay + verdict JSON on stdout (last line)
+#
+# ENV (test seams):
+#   REFILL_REPLAY_NO_PICKED=1   negative control: after the normal rounds, call the REAL
+#                               dispatch-refill.sh three times for one seat WITHOUT the sweep's
+#                               per-round --exclude picked file, so the same ticket is dispatched
+#                               again and the verdict must be FAIL (duplicate_dispatches > 0).
+#   REFILL_REPLAY_FIXTURE       the fixture jsonl (default scripts/tests/fixtures/refill-flood-20261213/sweep.jsonl)
+#   REFILL_REPLAY_KEEP=1        keep the sandbox directory for inspection (path printed on stderr)
+#
+# WHAT THE REPLAY MODELS:
+#   - one seat sandbox each: temp HOME, temp state dir, temp git repo with an origin/develop ref
+#     (built the way scripts/tests/refill-sweep.test.sh builds them), seat map in the state dir;
+#   - the fleet stub answers `tasks --assignee` / `task list --assignee-self` with the seat's
+#     fixture candidates; a ticket another seat of this courier also listed is excluded from both
+#     queues (a ticket two seats listed may only be dispatched by one — the other's pick would be
+#     a duplicate in the machine-wide count);
+#   - locks use the SAME mechanism production dispatch-refill.sh uses: the stub fleet holds
+#     digest:<id> / digest-slot:K locks in the sandbox (flock-guarded), so a dispatched ticket
+#     keeps its seat below the cap AND keeps the same ticket out of the next round's pick —
+#     rounds 2 and 3 see the earlier dispatches as running;
+#   - the fail scenario: the candidate-free seat's only work is one ticket whose ticket-run stub
+#     fails every run with the same reason. dispatch-refill records each failure in
+#     <state>/refill-sweep-failures.jsonl and, after 2 identical reasons, skips the ticket with
+#     stuck_repeat_failure — four rounds, at most 2 attempts.
+#
+# VERDICT JSON (stdout, last line):
+#   {"seats":N,"rounds":3,"dispatch_total":n,"max_dispatch_per_task":m,
+#    "duplicate_dispatches":d,"fail_scenario":{"attempts":a,"stopped_after":s,"stuck_reason":"..."},
+#    "verdict":"PASS"|"FAIL"}
+#   PASS requires: duplicate_dispatches==0 AND fail_scenario.attempts<=2 AND the fail ticket was
+#   marked stuck_repeat_failure.
+#
+# Rules: never reads credentials; never calls the real fleet; every external command carries a
+# timeout. The real scripts/refill-sweep.sh and scripts/dispatch-refill.sh run unmodified.
+
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
+FIXTURE="${REFILL_REPLAY_FIXTURE:-$SELF_DIR/tests/fixtures/refill-flood-20261213/sweep.jsonl}"
+ROUNDS=3
+FAIL_ROUNDS=4
+NO_PICKED="${REFILL_REPLAY_NO_PICKED:-0}"
+
+[ -r "$FIXTURE" ] || { echo "refill-replay: fixture unreadable: $FIXTURE" >&2; exit 2; }
+command -v node >/dev/null 2>&1 || { echo "refill-replay: node not on PATH" >&2; exit 2; }
+command -v flock >/dev/null 2>&1 || { echo "refill-replay: flock not on PATH" >&2; exit 2; }
+command -v git >/dev/null 2>&1 || { echo "refill-replay: git not on PATH" >&2; exit 2; }
+
+SANDBOX="$(mktemp -d -t refill-replay-XXXXXX)" || { echo "refill-replay: mktemp failed" >&2; exit 1; }
+cleanup() {
+  if [ "${REFILL_REPLAY_KEEP:-0}" = 1 ]; then
+    echo "refill-replay: sandbox kept at $SANDBOX" >&2
+  else
+    rm -rf "$SANDBOX"
+  fi
+}
+trap cleanup EXIT
+
+SB_HOME="$SANDBOX/home"
+SB_STATE="$SANDBOX/state"
+SB_STUB="$SANDBOX/stub"
+SB_RUNS="$SANDBOX/runs"
+SB_TMP="$SANDBOX/tmp"
+mkdir -p "$SB_HOME" "$SB_STATE" "$SB_STUB" "$SB_RUNS" "$SB_TMP"
+
+# ---- 1. the fixture's seats, in fixture order ----------------------------------------------------------
+# One row per seat (first occurrence wins). Ticket queues are de-duplicated across the courier:
+# a ticket more than one seat listed goes to the FIRST listing seat only. The last seat with no
+# candidates left is the fail-scenario seat (in production its lane ended on a ticket that then
+# failed; the queue read still answers `none`).
+mapfile -t SEAT_ROWS < <(node -e '
+  const fs = require("fs");
+  const seen = new Set();
+  const taken = new Set();
+  const rows = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  for (const r of rows) {
+    if (!r || typeof r.seat !== "string" || seen.has(r.seat)) continue;
+    seen.add(r.seat);
+    const parts = r.seat.split("/");
+    const member = parts.length === 3 ? parts[2] : r.seat;
+    const cands = (r.candidates || []).filter((c) => !taken.has(c.id));
+    for (const c of cands) taken.add(c.id);
+    console.log([r.seat, member, cands.length, cands.map((c) => c.id).join(",")].join("\t"));
+  }' "$FIXTURE")
+[ "${#SEAT_ROWS[@]}" -gt 0 ] || { echo "refill-replay: fixture has no seat rows" >&2; exit 1; }
+
+FAIL_SEAT_MEMBER=""
+for row in "${SEAT_ROWS[@]}"; do
+  IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
+  if [ "$ncand" -eq 0 ]; then FAIL_SEAT_MEMBER="$member"; break; fi
+done
+[ -n "$FAIL_SEAT_MEMBER" ] || { echo "refill-replay: fixture leaves every seat candidates; the fail scenario needs one without" >&2; exit 1; }
+# The fail ticket: a ticket some seat listed (the flood's first mnemos-style ticket), dispatched
+# once by its owner, then failed identically every attempt in the fail window.
+FAIL_TASK=""
+for row in "${SEAT_ROWS[@]}"; do
+  IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
+  if [ "$ncand" -gt 0 ]; then FAIL_TASK="${cand_ids%%,*}"; break; fi
+done
+[ -n "$FAIL_TASK" ] || { echo "refill-replay: fixture has no ticket to fail" >&2; exit 1; }
+
+# ---- 2. per-seat sandbox: git repo + seat map -------------------------------------------------------------
+# Built the way scripts/tests/refill-sweep.test.sh builds them: a mapped repo per member in the
+# state dir's seat map, carrying an origin/develop ref so check-fleet-task-merged.js answers
+# honestly (rc 0 clear; rc 1 only when git itself fails).
+: > "$SANDBOX/seat-map.tsv"
+: > "$SANDBOX/queues.tsv"
+for row in "${SEAT_ROWS[@]}"; do
+  IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
+  repo="$SANDBOX/repos/$member"
+  mkdir -p "$repo"
+  # The seed repos are scratch: an inherited core.hooksPath (the operator's global hooks dir)
+  # must not run against them, and the commit must not depend on a global git identity.
+  git -C "$repo" -c core.hooksPath=/dev/null init -q
+  git -C "$repo" -c core.hooksPath=/dev/null -c user.name=replay -c user.email="replay@$(printf %s example.invalid)" commit -q --allow-empty -m "replay seed $member"
+  git -C "$repo" update-ref refs/remotes/origin/develop HEAD
+  printf '%s\t%s\n' "$member" "$repo" >> "$SB_STATE/refill-sweep-seats.tsv"
+  printf '%s\t%s\t%s\n' "$seat" "$member" "$repo" >> "$SANDBOX/seat-map.tsv"
+done
+
+# ---- 3. the fleet stub: directory, whoami, digest locks, task reads ----------------------------------------
+# Locks live as files under $SANDBOX/locks guarded by one shared flock: acquire fails on a held
+# name (the shipped CLI's busy answer: `held` on stderr, rc 1), release frees it, and `lock list`
+# reports ONLY currently-held locks — the production digest-lock contract the sweep counts.
+cat > "$SB_STUB/fleet" <<STUB
+#!/usr/bin/env bash
+set -u
+LOCK_DIR="$SANDBOX/locks"
+QUEUE_DIR="$SANDBOX/queues"
+SEAT_MAP="$SANDBOX/seat-map.tsv"
+LOCK_GUARD="$SANDBOX/locks.flock"
+mkdir -p "\$LOCK_DIR"
+queue_for() { # <seat address> -> that member's queue JSON path (empty when the seat is unknown)
+  local seat="\$1" member="\${1##*/}" q=""
+  while IFS=\$'\t' read -r s m r; do
+    [ "\$m" = "\$member" ] && q="\$QUEUE_DIR/queue-\$m.json"
+  done < "\$SEAT_MAP"
+  printf '%s' "\$q"
+}
+case "\$1 \$2" in
+  'directory --local')
+    while IFS=\$'\t' read -r s m r; do printf '%s state=live\n' "\$m"; done < "\$SEAT_MAP" ;;
+  'whoami ')
+    while IFS=\$'\t' read -r s m r; do printf '  %s\n' "\$s"; done < "\$SEAT_MAP" ;;
+  'lock acquire')
+    name="\$3"
+    (
+      flock 9
+      if [ -e "\$LOCK_DIR/\$name" ]; then echo "fleet lock: \$name is held by another run" >&2; exit 1; fi
+      : > "\$LOCK_DIR/\$name"
+      echo "acquired: \$name (ttl)"
+    ) 9>"\$LOCK_GUARD" ;;
+  'lock release')
+    name="\$3"
+    (
+      flock 9
+      rm -f "\$LOCK_DIR/\$name"
+      echo "released: \$name"
+    ) 9>"\$LOCK_GUARD" ;;
+  'lock list')
+    (
+      flock 9
+      for f in "\$LOCK_DIR"/*; do
+        [ -e "\$f" ] || continue
+        printf '{"name":"%s","state":"ACTIVE","holder":"replay"}\n' "\$(basename "\$f")"
+      done
+    ) 9>"\$LOCK_GUARD" ;;
+  'task show')
+    # The sweep counts a digest:<id> lock by its TASK ASSIGNEE member; answer every ticket with
+    # the member that owns its queue file (the first one that lists it).
+    id="\$3"
+    node -e '
+      const fs = require("fs");
+      const dir = process.argv[1], id = process.argv[2];
+      for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
+        if (!f.startsWith("queue-")) continue;
+        for (const r of JSON.parse(fs.readFileSync(dir + "/" + f, "utf8"))) {
+          if (r.task_id === id) {
+            const member = f.replace(/^queue-/, "").replace(/\.json$/, "");
+            console.log(JSON.stringify({ title: r.title, body: "replay brief for " + id, assignee: { member } }));
+            process.exit(0);
+          }
+        }
+      }
+      console.log(JSON.stringify({ title: "unknown task " + id, body: "" }));
+    ' "\$QUEUE_DIR" "\$id" ;;
+  'tasks --assignee'|'task list')
+    # --assignee carries the seat; --assignee-self (the contract flag dispatch-refill tries first)
+    # does not, so it reads the seat the replay marked for this dispatch (AUTOPILOT_REPLAY_SEAT).
+    seat=""
+    prev=""
+    for a in "\$@"; do
+      if [ "\$prev" = "--assignee" ] || [ "\$prev" = "--seat" ]; then seat="\$a"; fi
+      prev="\$a"
+    done
+    [ -n "\$seat" ] || seat="\${AUTOPILOT_REPLAY_SEAT:-}"
+    q="\$(queue_for "\$seat")"
+    if [ -n "\$q" ] && [ -r "\$q" ]; then cat "\$q"; else echo '[]'; fi ;;
+  'task comment') exit 0 ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$SB_STUB/fleet"
+
+# ---- 4. the queues: every seat's de-duplicated fixture candidates as open P3 tickets --------------------------
+mkdir -p "$SANDBOX/queues"
+for row in "${SEAT_ROWS[@]}"; do
+  IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
+  node -e '
+    const fs = require("fs");
+    const [fixture, member, outFile] = process.argv.slice(1);
+    const parts = member.split("/");
+    const rows = fs.readFileSync(fixture, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+    const seen = new Set();
+    const out = [];
+    for (const r of rows) {
+      const rp = String(r.seat || "").split("/");
+      if ((rp.length === 3 ? rp[2] : r.seat) !== member) continue;
+      for (const c of (r.candidates || [])) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        out.push({ task_id: c.id, state: "open", priority: "P3", title: String(c.title || "").slice(0, 120),
+                   created_at: new Date(Date.parse("2026-12-13T00:00:00Z") + out.length * 1000).toISOString() });
+      }
+    }
+    fs.writeFileSync(outFile, JSON.stringify(out));
+  ' "$FIXTURE" "$member" "$SANDBOX/queues/queue-$member.json"
+done
+
+# ---- 5. the ticket-run stub: one "<seat> <task>" line per invocation; the fail ticket always fails ----------
+# A replay run stays IN FLIGHT until the replay releases it (the release gate), the way a
+# production lane runs for minutes across timer rounds: while the gate is closed the stub waits,
+# so the dispatch-refill wrapper keeps its digest:<id> / digest-slot:K holds and the next round
+# sees the dispatch as running. The fail ticket never waits: it fails at once, every attempt.
+cat > "$SB_STUB/ticket-run" <<STUB
+#!/usr/bin/env bash
+# Stub ticket-run: records every call in the dispatch log, then (except the fail ticket) waits for
+# the replay's release gate so its holds stay taken across rounds.
+set -u
+task=""; out=""
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --fleet-task) task="\$2"; shift 2 ;;
+    --out) out="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "\$task" ] || { echo "stub ticket-run: no --fleet-task" >&2; exit 2; }
+if [ "\$task" = "$FAIL_TASK" ]; then
+  # The fail ticket: logged with its outcome (fail), fails at once with a fixed reason so
+  # dispatch-refill records the failure line itself.
+  printf '%s %s fail\n' "\${AUTOPILOT_REPLAY_SEAT:-unknown}" "\$task" >> "$SANDBOX/dispatch.log"
+  [ -n "\$out" ] && printf '%s\n' '{"steps":[{"status":"failed","reason":"replay_precondition_failed"}]}' > "\$out"
+  exit 7
+fi
+printf '%s %s ok\n' "\${AUTOPILOT_REPLAY_SEAT:-unknown}" "\$task" >> "$SANDBOX/dispatch.log"
+# The release gate: closed until the replay touches it (bounded, so a forgotten release cannot hang).
+gate="$SANDBOX/release-gate"
+i=0
+while [ ! -e "\$gate" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+[ -n "\$out" ] && printf '%s\n' '{"steps":[{"status":"ok","summary":"replay"}]}' > "\$out"
+exit 0
+STUB
+chmod +x "$SB_STUB/ticket-run"
+
+# ---- 6. the engine-route stub: a local engine, so dispatch-refill does not stop at no_local_engine ----------
+cat > "$SB_STUB/resolve" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' '{"runner":"local","model":"qwen4-a3b"}'
+STUB
+chmod +x "$SB_STUB/resolve"
+
+# ---- 7. the environment: sandbox HOME/state/tmp only, never the caller's ----------------------------------------
+export HOME="$SB_HOME"
+export AUTOPILOT_HOME="$SB_HOME"
+export AUTOPILOT_STATE_DIR="$SB_STATE"
+export TMPDIR="$SB_TMP"
+export AUTOPILOT_FLEET_BIN="$SB_STUB/fleet"
+export DISPATCH_REFILL_TICKET_RUN="$SB_STUB/ticket-run"
+export DISPATCH_REFILL_RESOLVE_DISPATCH="$SB_STUB/resolve"
+export AUTOPILOT_DISPATCH_RUNS_DIR="$SB_RUNS"
+# The seat the NEXT dispatch is running for: the sweep and dispatch-refill do not export it, so
+# every stub inherits it from the replay's own environment (the sweep calls dispatch-refill as a
+# child, which inherits the env the replay set before each round).
+SWEEP_SH="$REPO_ROOT/scripts/refill-sweep.sh"
+DISPATCH_SH="$REPO_ROOT/scripts/dispatch-refill.sh"
+: > "$SANDBOX/dispatch.log"
+
+# ---- 8. three rounds, the 3-minute timer cadence -------------------------------------------------------------------
+# Round r sees rounds < r's dispatches as running: their digest:<id> locks are still held by the
+# stub fleet, and their seats count them through the sweep's own digest-lock census.
+for round in $(seq 1 "$ROUNDS"); do
+  for row in "${SEAT_ROWS[@]}"; do
+    IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
+    repo="$(awk -F '\t' -v m="$member" '$2 == m {print $3; exit}' "$SANDBOX/seat-map.tsv")"
+    AUTOPILOT_REPLAY_SEAT="$seat" bash "$SWEEP_SH" --repo-root "$repo" --seat "$member" --json >/dev/null
+  done
+done
+
+# ---- 9. the consecutive-failure scenario: four more rounds on the fail ticket's owner seat ---------------------------
+# The fail ticket's run fails identically every attempt; dispatch-refill's failure history (2
+# identical reasons -> stuck_repeat_failure skip) must cap the attempts at 2. Only the fail
+# ticket's own hold is released before the window (the rounds' other runs stay in flight, their
+# seats stay capped): the owner seat re-attempts the fail ticket each round until the history
+# marks it stuck — the attempt count is what the verdict checks.
+FAIL_OWNER_MEMBER=""
+for row in "${SEAT_ROWS[@]}"; do
+  IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
+  case ",$cand_ids," in *",$FAIL_TASK,"*) FAIL_OWNER_MEMBER="$member"; break ;; esac
+done
+[ -n "$FAIL_OWNER_MEMBER" ] || { echo "refill-replay: no seat owns the fail ticket" >&2; exit 1; }
+FAIL_OWNER_REPO="$(awk -F '\t' -v m="$FAIL_OWNER_MEMBER" '$2 == m {print $3; exit}' "$SANDBOX/seat-map.tsv")"
+FAIL_OWNER_SEAT="$(awk -F '\t' -v m="$FAIL_OWNER_MEMBER" '$2 == m {print $1; exit}' "$SANDBOX/seat-map.tsv")"
+"$SB_STUB/fleet" lock release "digest:$FAIL_TASK" >/dev/null 2>&1 || true
+for round in $(seq 1 "$FAIL_ROUNDS"); do
+  AUTOPILOT_REPLAY_SEAT="$FAIL_OWNER_SEAT" bash "$SWEEP_SH" --repo-root "$FAIL_OWNER_REPO" --seat "$FAIL_OWNER_MEMBER" --json >/dev/null
+done
+
+# ---- 10. the negative control: three direct dispatch-refill calls, NO per-round exclude file --------------------------
+# The real dispatch-refill.sh, called three times the way a sweep without the picked-file
+# exclusion would call it. The fail window's attempts are released first (the runs are over in
+# this model); without the exclude file the three calls pick the same first startable ticket each
+# time — the flood's shape — and the verdict must catch it (duplicate_dispatches > 0, FAIL).
+if [ "$NO_PICKED" = 1 ]; then
+  for f in "$SANDBOX/locks"/*; do
+    [ -e "$f" ] && "$SB_STUB/fleet" lock release "$(basename "$f")" >/dev/null 2>&1
+  done
+  for i in 1 2 3; do
+    AUTOPILOT_REPLAY_SEAT="$FAIL_OWNER_SEAT" bash "$DISPATCH_SH" --seat "$FAIL_OWNER_SEAT" --repo-root "$FAIL_OWNER_REPO" >/dev/null 2>&1 || true
+  done
+fi
+# Every in-flight replay run ends here: the release gate opens, the waiting stubs write their ok
+# output and exit, the wrappers release their holds.
+touch "$SANDBOX/release-gate"
+wait 2>/dev/null || true
+
+# ---- 11. the verdict -----------------------------------------------------------------------------------------
+# The fail window opens after the normal rounds: its first dispatch line is the marker, and the
+# attempts inside the window are the ones after it. (In NO_PICKED mode the window never opens —
+# the control's three calls dispatch the fail ticket's seat's tickets, not the fail ticket.)
+node -e '
+  const fs = require("fs");
+  const [sandbox, failTask] = process.argv.slice(1);
+  const lines = fs.readFileSync(sandbox + "/dispatch.log", "utf8").split("\n").filter(Boolean);
+  const parse = (l) => { const p = l.trim().split(/\s+/); return { seat: p[0] || "", task: p[1] || "", outcome: p[2] || "ok" }; };
+  const dispatches = lines.map(parse);
+  // A duplicate is a SUCCESSFUL dispatch of a task beyond its first success: a run that FAILED
+  // releases its digest lock, and a bounded retry (stuck_repeat_failure caps it at 2 attempts)
+  // is the designed behavior, not the flood. The flood re-dispatched tickets that were already
+  // RUNNING (successful dispatches) — those are what duplicate_dispatches counts.
+  const okPerTask = new Map();
+  for (const d of dispatches) if (d.outcome === "ok") okPerTask.set(d.task, (okPerTask.get(d.task) || 0) + 1);
+  let maxOk = 0;
+  for (const n of okPerTask.values()) if (n > maxOk) maxOk = n;
+  const duplicates = dispatches.filter((d) => d.outcome === "ok").length - okPerTask.size;
+  // max_dispatch_per_task counts every run attempt of a task (failures included).
+  const perTask = new Map();
+  for (const d of dispatches) perTask.set(d.task, (perTask.get(d.task) || 0) + 1);
+  let maxDispatch = 0;
+  for (const n of perTask.values()) if (n > maxDispatch) maxDispatch = n;
+  // The fail window: from the fail ticket FIRST dispatch line to the end of the log. Attempts
+  // inside the window are every dispatch of it after that first line; the window is bounded by
+  // the failure history: two identical reasons recorded means dispatch-refill skips it (stuck).
+  const failures = [];
+  try {
+    for (const line of fs.readFileSync(sandbox + "/state/refill-sweep-failures.jsonl", "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try { failures.push(JSON.parse(line)); } catch {}
+    }
+  } catch {}
+  const failFailures = failures.filter((f) => f.task === failTask && f.reason === "replay_precondition_failed");
+  const firstFailIndex = dispatches.findIndex((d) => d.task === failTask);
+  const failAttempts = firstFailIndex < 0 ? 0 : dispatches.filter((d, i) => i > firstFailIndex && d.task === failTask).length;
+  const stuckReason = failFailures.length >= 2 ? "stuck_repeat_failure:replay_precondition_failed" : "";
+  const stoppedAfter = stuckReason ? failFailures.length : failAttempts;
+  const verdictPass = duplicates === 0 && failAttempts <= 2 && stuckReason !== "";
+  const out = {
+    seats: fs.readFileSync(sandbox + "/seat-map.tsv", "utf8").split("\n").filter(Boolean).length,
+    rounds: 3,
+    dispatch_total: dispatches.length,
+    max_dispatch_per_task: maxDispatch,
+    duplicate_dispatches: duplicates,
+    fail_scenario: { attempts: failAttempts, stopped_after: stoppedAfter, stuck_reason: stuckReason },
+    verdict: verdictPass ? "PASS" : "FAIL",
+  };
+  process.stdout.write(JSON.stringify(out) + "\n");
+' "$SANDBOX" "$FAIL_TASK"

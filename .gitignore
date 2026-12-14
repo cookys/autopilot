@@ -66,6 +66,7 @@ evals/skill-onoff/results/qs*.cells/
 # A contributor-global ignore of *.jsonl (core.excludesFile) must not hide committed fixtures.
 # Repo .gitignore outranks core.excludesFile (gitignore(5), order of precedence).
 !hooks/tests/fixtures/**/*.jsonl
+!scripts/tests/fixtures/**/*.jsonl
 .hippo/.cache/
 # evidence/ left the public tree (leak forward-fix); a local copy stays untracked.
 /evidence/

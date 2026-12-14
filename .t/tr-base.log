@@ -1,0 +1,5 @@
+FAIL [check-tmp-residue-registry] case1: gate exits 0 on the repo: expected '0', got '1'
+FAIL [check-tmp-residue-registry] case2b: preflight gate step passes on the clean clone: '✓ temp-prefix registry gate' not found in output
+FAIL [check-tmp-residue-registry] 27 passed, 2 failed
+      - case1: gate exits 0 on the repo: expected '0', got '1'
+      - case2b: preflight gate step passes on the clean clone: '✓ temp-prefix registry gate' not found in output

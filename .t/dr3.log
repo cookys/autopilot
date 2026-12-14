@@ -1,0 +1,5 @@
+FAIL [dispatch-refill] only open ticket is pickable: 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' not found in output
+FAIL [dispatch-refill] branch rotated to a free name on re-dispatch: 'branch=feat/auto-aaaaaaaa-r' not found in output
+FAIL [dispatch-refill] 17 passed, 2 failed
+      - only open ticket is pickable: 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' not found in output
+      - branch rotated to a free name on re-dispatch: 'branch=feat/auto-aaaaaaaa-r' not found in output

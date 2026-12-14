@@ -1,0 +1,4 @@
+--- dry-run output ---
+refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa-r703013 slot=digest-slot:1
+refill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/p2/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa-r703013 --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/p2/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/p2/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json
+--- rc=0 ---

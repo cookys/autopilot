@@ -1,0 +1,7 @@
+FAIL [dispatch-refill] only open ticket is pickable: 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' not found in output
+FAIL [dispatch-refill] task_accepted is not re-picked: unexpected 'task=01BBBBBBBBBBBBBBBBBBBBBBBB' in output
+FAIL [dispatch-refill] branch rotated to a free name on re-dispatch: 'branch=feat/auto-aaaaaaaa-r' not found in output
+FAIL [dispatch-refill] 16 passed, 3 failed
+      - only open ticket is pickable: 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' not found in output
+      - task_accepted is not re-picked: unexpected 'task=01BBBBBBBBBBBBBBBBBBBBBBBB' in output
+      - branch rotated to a free name on re-dispatch: 'branch=feat/auto-aaaaaaaa-r' not found in output

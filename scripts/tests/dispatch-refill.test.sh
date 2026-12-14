@@ -105,4 +105,35 @@ now_iso() { :; }
 FLEET_TASK=x BRANCH=x BASE=x REPO_ROOT="$TEST_TMP/repo" IMPL_RUNNER=local IMPL_MODEL=qwen IMPL_ENDPOINT=http://localhost:1234 ROUNDS=2 ALLOW_MERGED=0 TIMEOUT_IMPL=10 HETERO_SCRIPT="$TEST_TMP/impl-stub"
 run_impl "$TEST_TMP/prompt"
 assert_contains "$(cat "$HOME/impl-args")" '--endpoint http://localhost:1234' 'second round preserves implementation endpoint'
+# The run_impl line above sets REPO_ROOT for its own scope and leaves it set; restore the repo
+# root before the cases below, which resolve the script through $REPO_ROOT.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Ask (1): only `open` is pickable. task_accepted (the assignee already owns it) and
+# result_reported (handed in) must never be re-picked, or one ticket gets double-dispatched.
+# `tasks --assignee` is consulted before `task list`, so all rows go on the winning one.
+# The two non-open rows outrank the open one (P0 < P1): were the state filter dropped, the pick
+# would return a non-open row, so both assertions below go red — the filter is load-bearing.
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"task_accepted","priority":"P0"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"result_reported","priority":"P0"}]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: $3" ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
+assert_contains "$out" 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' 'only open ticket is pickable'
+assert_not_contains "$out" 'task=01BBBBBBBBBBBBBBBBBBBBBBBB' 'task_accepted is not re-picked'
+assert_not_contains "$out" 'task=01DDDDDDDDDDDDDDDDDDDDDDDD' 'result_reported is not re-picked'
+# Ask (2): re-dispatching the same ticket must rotate to a free branch when feat/auto-<id8>
+# already exists, so the rail's already-exists precondition (rc 3) is never tripped.
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+git -C "$TEST_TMP/repo" branch feat/auto-aaaaaaaa 2>/dev/null || true
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
+assert_not_contains "$out" 'branch=feat/auto-aaaaaaaa ' 'occupied branch is not reused'
+assert_contains "$out" 'branch=feat/auto-aaaaaaaa-r' 'branch rotated to a free name on re-dispatch'
 finalize_test

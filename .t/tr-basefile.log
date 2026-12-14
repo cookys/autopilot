@@ -1,0 +1,52 @@
+FAIL [check-tmp-residue-registry] case1: gate exits 0 on the repo: expected '0', got '1'
+FAIL [check-tmp-residue-registry] case2: scratch clone created (fatal: repository '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/basechk' does not exist): expected '0', got '128'
+fatal: not a git repository (or any of the parent directories): .git
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+FAIL [check-tmp-residue-registry] case2: clone uses the repo's .githooks: expected '.githooks', got ''
+hooks/tests/check-tmp-residue-registry.test.sh: line 59: /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone/project/plans/_archive/2026/10/2026-10-12-tmp-residue-containment.md: No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+FAIL [check-tmp-residue-registry] case2a: clean change is let through by the real pre-commit: expected '0', got '128'
+hooks/tests/check-tmp-residue-registry.test.sh: line 66: cd: /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone: No such file or directory
+FAIL [check-tmp-residue-registry] case2b: preflight gate step passes on the clean clone: '✓ temp-prefix registry gate' not found in output
+hooks/tests/check-tmp-residue-registry.test.sh: line 71: /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone/scripts/lib/semver.js: No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+FAIL [check-tmp-residue-registry] case2c: real pre-commit rejects the planted file (exit 1): expected '1', got '128'
+FAIL [check-tmp-residue-registry] case2c: rejection comes from the tmp-residue gate: 'tmp-residue gate failed' not found in output
+FAIL [check-tmp-residue-registry] case2c: the message names the planted prefix: 'zz-planted-unregistered-' not found in output
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+FAIL [check-tmp-residue-registry] case2c: nothing was committed: expected 'chore: clean change', got ''
+hooks/tests/check-tmp-residue-registry.test.sh: line 84: cd: /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone: No such file or directory
+FAIL [check-tmp-residue-registry] case2d: preflight gate step fails on the planted clone: '✗ temp-prefix registry gate' not found in output
+FAIL [check-tmp-residue-registry] case2d: preflight output names the planted prefix: 'zz-planted-unregistered-' not found in output
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+hooks/tests/check-tmp-residue-registry.test.sh: line 92: /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone/scripts/lib/semver.js: No such file or directory
+hooks/tests/check-tmp-residue-registry.test.sh: line 93: /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone/scripts/lib/semver.js: No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+hooks/tests/check-tmp-residue-registry.test.sh: line 95: /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone/scripts/lib/semver.js: No such file or directory
+FAIL [check-tmp-residue-registry] case2e: pre-commit rejects a plant that exists only in the index (exit 1): expected '1', got '128'
+FAIL [check-tmp-residue-registry] case2e: the message names the index-only prefix: 'zz-staged-only-' not found in output
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+sed: can't read /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone/hooks/tests/lib/suite-residue-reap.sh: No such file or directory
+fatal: cannot change to '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-check-tmp-residue-registry-lPyAL1/tmp/clone': No such file or directory
+FAIL [check-tmp-residue-registry] case3: reaper-only prefix is blocked by the real pre-commit: expected '1', got '128'
+FAIL [check-tmp-residue-registry] case3: failure is the parity check: 'parity_mismatch' not found in output
+FAIL [check-tmp-residue-registry] 14 passed, 15 failed
+      - case1: gate exits 0 on the repo: expected '0', got '1'
+      - case2: scratch clone created (fatal: repository '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/basechk' does not exist): expected '0', got '128'
+      - case2: clone uses the repo's .githooks: expected '.githooks', got ''
+      - case2a: clean change is let through by the real pre-commit: expected '0', got '128'
+      - case2b: preflight gate step passes on the clean clone: '✓ temp-prefix registry gate' not found in output
+      - case2c: real pre-commit rejects the planted file (exit 1): expected '1', got '128'
+      - case2c: rejection comes from the tmp-residue gate: 'tmp-residue gate failed' not found in output
+      - case2c: the message names the planted prefix: 'zz-planted-unregistered-' not found in output
+      - case2c: nothing was committed: expected 'chore: clean change', got ''
+      - case2d: preflight gate step fails on the planted clone: '✗ temp-prefix registry gate' not found in output
+      - case2d: preflight output names the planted prefix: 'zz-planted-unregistered-' not found in output
+      - case2e: pre-commit rejects a plant that exists only in the index (exit 1): expected '1', got '128'
+      - case2e: the message names the index-only prefix: 'zz-staged-only-' not found in output
+      - case3: reaper-only prefix is blocked by the real pre-commit: expected '1', got '128'
+      - case3: failure is the parity check: 'parity_mismatch' not found in output

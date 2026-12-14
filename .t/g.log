@@ -1,0 +1,2 @@
+scripts/dispatch-ticket.sh:359: unregistered_prefix: prefix "dispatch-ticket-precheck-" is not in tmp-residue-registry.json and has no guaranteed cleanup or allowlist entry: precheck_out="$(mktemp -t dispatch-ticket-precheck-XXXXXX.out)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
+check-tmp-residue-registry: 1 finding(s) in 1037 file(s). Register the prefix in scripts/lib/tmp-residue-registry.json, make the allocation the first statement of a try/finally (shell: trap ... EXIT before mktemp), or add a reasoned entry to scripts/tmp-residue-allowlist.json.

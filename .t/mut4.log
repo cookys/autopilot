@@ -1,0 +1,5 @@
+FAIL [dispatch-refill] occupied branch is not reused: unexpected 'branch=feat/auto-aaaaaaaa ' in output
+FAIL [dispatch-refill] branch rotated to a free name on re-dispatch: 'branch=feat/auto-aaaaaaaa-r' not found in output
+FAIL [dispatch-refill] 17 passed, 2 failed
+      - occupied branch is not reused: unexpected 'branch=feat/auto-aaaaaaaa ' in output
+      - branch rotated to a free name on re-dispatch: 'branch=feat/auto-aaaaaaaa-r' not found in output

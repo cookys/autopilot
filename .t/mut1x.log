@@ -1,0 +1,438 @@
+++ dirname scripts/tests/dispatch-refill.test.sh
++ . scripts/tests/../../hooks/tests/lib.sh
+++ export AUTOPILOT_HOOK_LOG=off
+++ AUTOPILOT_HOOK_LOG=off
+++ export AUTOPILOT_DATA_CLASS_LANE_MODE=off
+++ AUTOPILOT_DATA_CLASS_LANE_MODE=off
+++ export AUTOPILOT_CARD_PREGATE=off
+++ AUTOPILOT_CARD_PREGATE=off
+++ set -uo pipefail
++++ git rev-parse --local-env-vars
+++ __git_local_vars=$'GIT_ALTERNATE_OBJECT_DIRECTORIES\nGIT_CONFIG\nGIT_CONFIG_PARAMETERS\nGIT_CONFIG_COUNT\nGIT_OBJECT_DIRECTORY\nGIT_DIR\nGIT_WORK_TREE\nGIT_IMPLICIT_WORK_TREE\nGIT_GRAFT_FILE\nGIT_INDEX_FILE\nGIT_NO_REPLACE_OBJECTS\nGIT_REPLACE_REF_BASE\nGIT_PREFIX\nGIT_SHALLOW_FILE\nGIT_COMMON_DIR'
+++ '[' -n $'GIT_ALTERNATE_OBJECT_DIRECTORIES\nGIT_CONFIG\nGIT_CONFIG_PARAMETERS\nGIT_CONFIG_COUNT\nGIT_OBJECT_DIRECTORY\nGIT_DIR\nGIT_WORK_TREE\nGIT_IMPLICIT_WORK_TREE\nGIT_GRAFT_FILE\nGIT_INDEX_FILE\nGIT_NO_REPLACE_OBJECTS\nGIT_REPLACE_REF_BASE\nGIT_PREFIX\nGIT_SHALLOW_FILE\nGIT_COMMON_DIR' ']'
+++ unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
+++ unset __git_local_vars
++++ dirname scripts/tests/../../hooks/tests/lib.sh
+++ . scripts/tests/../../hooks/tests/../../scripts/lib/test-git-env.sh
++++++ dirname scripts/tests/../../hooks/tests/../../scripts/lib/test-git-env.sh
+++++ cd scripts/tests/../../hooks/tests/../../scripts/lib/../..
+++++ pwd
++++ __tge_root=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr
+++++ node -p 'require('\''/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/src/status/git-env.js'\'').REPO_SELECTING.join('\'' '\'')'
++++ __tge_names='GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_NAMESPACE GIT_IMPLICIT_WORK_TREE GIT_INTERNAL_SUPER_PREFIX GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE'
++++ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_NAMESPACE GIT_IMPLICIT_WORK_TREE GIT_INTERNAL_SUPER_PREFIX GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE
++++ export GIT_CONFIG_GLOBAL=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/lib/test-gitconfig GIT_CONFIG_NOSYSTEM=1
++++ GIT_CONFIG_GLOBAL=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/lib/test-gitconfig
++++ GIT_CONFIG_NOSYSTEM=1
++++ unset __tge_root __tge_names
+++ __g9_td=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t
+++ '[' -n '' ']'
+++ export GIT_CEILING_DIRECTORIES=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t:/tmp
+++ GIT_CEILING_DIRECTORIES=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t:/tmp
+++ unset __g9_td
+++ export AUTOPILOT_RUNS_WATCH_AUTOSTART=0
+++ AUTOPILOT_RUNS_WATCH_AUTOSTART=0
+++ export AUTOPILOT_REVIEW_SERVER_AUTOSTART=0
+++ AUTOPILOT_REVIEW_SERVER_AUTOSTART=0
+++ export AUTOPILOT_CARD_NOTIFY=off
+++ AUTOPILOT_CARD_NOTIFY=off
+++ export AUTOPILOT_CHECKPOINT_FLEET=off
+++ AUTOPILOT_CHECKPOINT_FLEET=off
+++ export FLEET_BIN=/nonexistent/fleet-not-for-tests
+++ FLEET_BIN=/nonexistent/fleet-not-for-tests
+++++ dirname scripts/tests/../../hooks/tests/lib.sh
++++ cd scripts/tests/../../hooks/tests/../..
++++ pwd
+++ __LIB_REPO_ROOT=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr
+++ '[' '' = 1 ']'
+++ export NO_COLOR=1
+++ NO_COLOR=1
+++ unset FORCE_COLOR
++++ basename scripts/tests/dispatch-refill.test.sh .test.sh
+++ TEST_NAME=dispatch-refill
+++ __TEST_ORIG_TMPDIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t
++++ mktemp -d -t autopilot-test-dispatch-refill-XXXXXX
+++ TEST_TMP=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB
++++ compgen -e
++++ grep '^FLEET_'
+++ for __v in $(compgen -e | grep '^FLEET_' || true)
+++ unset FLEET_BIN
+++ unset __v
+++ FLEET_SENTINEL_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.fleet-sentinel
+++ mkdir -p /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.fleet-sentinel
+++ cat
+++ chmod +x /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.fleet-sentinel/fleet
+++ export PATH=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.fleet-sentinel:/home/seats-twgame/.local/bin:/home/seats-twgame/.cargo/bin:/home/seats-twgame/.local/bin:/usr/local/cuda/bin:/home/seats-twgame/.local/bin:/usr/local/cuda/bin:/home/seats-twgame/.local/bin:/home/seats-twgame/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/home/seats-twgame/projects/autopilot/bin:/snap/bin
+++ PATH=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.fleet-sentinel:/home/seats-twgame/.local/bin:/home/seats-twgame/.cargo/bin:/home/seats-twgame/.local/bin:/usr/local/cuda/bin:/home/seats-twgame/.local/bin:/usr/local/cuda/bin:/home/seats-twgame/.local/bin:/home/seats-twgame/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/home/seats-twgame/projects/autopilot/bin:/snap/bin
+++ '[' -z '' ']'
+++ printf '{"free_pct":50}\n'
+++ export AUTOPILOT_DISK_GUARD_FAKE_STATFS=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/disk-guard-fake-statfs.json
+++ AUTOPILOT_DISK_GUARD_FAKE_STATFS=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/disk-guard-fake-statfs.json
+++ unset AUTOPILOT_TOKEN_SEAT
+++ export AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV
+++ AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV
+++ export AUTOPILOT_FOREMAN_EVIDENCE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/foreman-evidence
+++ AUTOPILOT_FOREMAN_EVIDENCE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/foreman-evidence
+++ '[' '' '!=' 1 ']'
+++ export AUTOPILOT_ACCOUNTS_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/no-accounts
+++ AUTOPILOT_ACCOUNTS_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/no-accounts
+++ '[' '' = 1 ']'
+++ export AUTOPILOT_MANAGED_SETTINGS_FILE=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.no-managed-settings.json
+++ AUTOPILOT_MANAGED_SETTINGS_FILE=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.no-managed-settings.json
+++ unset CLAUDE_CONFIG_DIR
+++ unset AUTOPILOT_TOKEN_SEAT
+++++ dirname scripts/tests/../../hooks/tests/lib.sh
++++ cd scripts/tests/../../hooks/tests/..
++++ pwd
+++ HOOKS_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/hooks
++++ cd /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/hooks/..
++++ pwd
+++ REPO_ROOT=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr
+++ HOOK_HOME=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home
+++ mkdir -p /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home
++++ cut -d: -f6
+++++ id -u
++++ getent passwd 1002
+++ export AUTOPILOT_TEST_REAL_HOME=/home/seats-twgame
+++ AUTOPILOT_TEST_REAL_HOME=/home/seats-twgame
+++ export HOME=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home
+++ HOME=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home
+++ export GOTOOLCHAIN=local
+++ GOTOOLCHAIN=local
+++ case " ${GOFLAGS:-} " in
+++ export GOFLAGS=-modcacherw
+++ GOFLAGS=-modcacherw
+++ HOOK_TMPDIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp
+++ mkdir -p /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp
+++ export TMPDIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp
+++ TMPDIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp
+++ export GIT_CEILING_DIRECTORIES=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t:/tmp:/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp
+++ GIT_CEILING_DIRECTORIES=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t:/tmp:/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp
+++ export AUTOPILOT_CODEFORGE_COLLECT=off
+++ AUTOPILOT_CODEFORGE_COLLECT=off
+++ export AUTOPILOT_RESIDUE_TMP_PRUNE=0
+++ AUTOPILOT_RESIDUE_TMP_PRUNE=0
+++ __TEST_OWN_LIVE_DIR=
+++ '[' -z '' ']'
+++ '[' -d /dev/shm ']'
+++ '[' -w /dev/shm ']'
++++ mktemp -d -p /dev/shm autopilot-test-live-dispatch-refill-XXXXXX
+++ __TEST_OWN_LIVE_DIR=/dev/shm/autopilot-test-live-dispatch-refill-OolFG4
+++ '[' -n /dev/shm/autopilot-test-live-dispatch-refill-OolFG4 ']'
+++ chmod 700 /dev/shm/autopilot-test-live-dispatch-refill-OolFG4
+++ export AUTOPILOT_LIVE_DIR=/dev/shm/autopilot-test-live-dispatch-refill-OolFG4
+++ AUTOPILOT_LIVE_DIR=/dev/shm/autopilot-test-live-dispatch-refill-OolFG4
+++ HOOK_ENGINE_CAPABILITY_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-capability
+++ HOOK_ENGINE_SCORECARD_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-scorecard
+++ mkdir -p /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-capability /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-scorecard
+++ export ENGINE_CAPABILITY_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-capability
+++ ENGINE_CAPABILITY_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-capability
+++ export ENGINE_SCORECARD_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-scorecard
+++ ENGINE_SCORECARD_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/engine-scorecard
+++ export AUTOPILOT_PRICES_FETCH=0
+++ AUTOPILOT_PRICES_FETCH=0
+++ export AUTOPILOT_RUNNER_HOME_FALLBACK=off
+++ AUTOPILOT_RUNNER_HOME_FALLBACK=off
+++ export AUTOPILOT_PRICES_CACHE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/prices-cache
+++ AUTOPILOT_PRICES_CACHE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/prices-cache
+++ export AUTOPILOT_ENDPOINT_PREPROBE=off
+++ AUTOPILOT_ENDPOINT_PREPROBE=off
+++ export AUTOPILOT_SESSION_MODE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/session-mode
+++ AUTOPILOT_SESSION_MODE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/session-mode
+++ mkdir -p /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/.autopilot
+++ export AUTOPILOT_CONFIG_FILE=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/.autopilot/config.json
+++ AUTOPILOT_CONFIG_FILE=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/.autopilot/config.json
+++ '[' -e /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/.autopilot/config.json ']'
+++ printf '{}\n'
+++ __TEST_LIVE_LOCK_PATH=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.autopilot-live.lock
+++ __TEST_LIVE_LOCK_FD=
+++ flock -n 11
+++ __TEST_SHORT_BASE=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t
+++ '[' 61 -le 24 ']'
+++ __TEST_SHORT_BASE=/tmp
++++ mktemp -d /tmp/apt.XXXXXX
+++ TEST_SHORT_TMP=
+++ TEST_SHORT_TMP=
+++ __TEST_SHORT_LOCK_FD=
+++ '[' -n '' ']'
+++ __TEST_TOP_BASHPID=881057
+++ trap cleanup_test_tmp EXIT
+++ __TEST_PASS_COUNT=0
+++ __TEST_FAIL_MSGS=()
+++ _AUTOPILOT_TEST_TIMING_FACTOR_RAW=1
+++ case "$_AUTOPILOT_TEST_TIMING_FACTOR_RAW" in
+++ AUTOPILOT_TEST_TIMING_FACTOR=1
+++ unset _AUTOPILOT_TEST_TIMING_FACTOR_RAW
+++ export AUTOPILOT_RESIDUE_RECENT_HOURS=0
+++ AUTOPILOT_RESIDUE_RECENT_HOURS=0
++ export HOME=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home AUTOPILOT_HOME=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home AUTOPILOT_STATE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state AUTOPILOT_DISPATCH_RUNS_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs
++ HOME=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home
++ AUTOPILOT_HOME=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home
++ AUTOPILOT_STATE_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state
++ AUTOPILOT_DISPATCH_RUNS_DIR=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs
++ mkdir -p /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo
++ export AUTOPILOT_FLEET_BIN=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/fleet DISPATCH_REFILL_TICKET_RUN=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket DISPATCH_REFILL_RESOLVE_DISPATCH=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/resolve
++ AUTOPILOT_FLEET_BIN=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/fleet
++ DISPATCH_REFILL_TICKET_RUN=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket
++ DISPATCH_REFILL_RESOLVE_DISPATCH=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/resolve
++ git -C /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo init -q
++ git -C /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo -c user.name=test -c user.email=test commit -q --allow-empty -m initial
++ git -C /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo update-ref refs/remotes/origin/develop HEAD
++ cat
++ cat
++ cat
++ chmod +x /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/fleet /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/resolve /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket
++ echo '{"runner":"agy","model":"gemini"}'
+++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo
++ out='refill: none reason=no_local_engine'
++ assert_contains 'refill: none reason=no_local_engine' no_local_engine 'cloud route rejected'
++ case "$1" in
++ __TEST_PASS_COUNT=1
++ assert_file_absent /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args 'cloud route not dispatched'
++ '[' '!' -e /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ __TEST_PASS_COUNT=2
++ echo '{"runner":"local","model":"qwen-local","endpoint":"https://cloud.example.com"}'
+++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo
++ out='refill: none reason=no_local_engine'
++ assert_contains 'refill: none reason=no_local_engine' no_local_engine 'local runner with cloud endpoint rejected'
++ case "$1" in
++ __TEST_PASS_COUNT=3
++ assert_file_absent /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args 'cloud endpoint not dispatched'
++ '[' '!' -e /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ __TEST_PASS_COUNT=4
++ echo '{"runner":"local","model":"qwen-local"}'
+++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --dry-run
++ out=$'refill: dry-run seat=alpha task=01CCCCCCCCCCCCCCCCCCCCCCCC branch=feat/auto-cccccccc slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01CCCCCCCCCCCCCCCCCCCCCCCC --branch feat/auto-cccccccc --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01CCCCCCCCCCCCCCCCCCCCCCCC.json'
++ assert_contains $'refill: dry-run seat=alpha task=01CCCCCCCCCCCCCCCCCCCCCCCC branch=feat/auto-cccccccc slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01CCCCCCCCCCCCCCCCCCCCCCCC --branch feat/auto-cccccccc --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01CCCCCCCCCCCCCCCCCCCCCCCC.json' task=01CCCCCCCCCCCCCCCCCCCCCCCC 'explicit seat queue wins over assignee-self'
++ case "$1" in
++ __TEST_PASS_COUNT=5
++ sed -i '/tasks --assignee/d' /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/fleet
++ printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}'
+++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo
++ out=$'refill: skip task=01AAAAAAAAAAAAAAAAAAAAAAAA reason=stuck_repeat_failure:precondition_failed\nrefill: dispatched task=01BBBBBBBBBBBBBBBBBBBBBBBB branch=feat/auto-bbbbbbbb slot=digest-slot:1 out=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01BBBBBBBBBBBBBBBBBBBBBBBB.json'
++ assert_contains $'refill: skip task=01AAAAAAAAAAAAAAAAAAAAAAAA reason=stuck_repeat_failure:precondition_failed\nrefill: dispatched task=01BBBBBBBBBBBBBBBBBBBBBBBB branch=feat/auto-bbbbbbbb slot=digest-slot:1 out=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01BBBBBBBBBBBBBBBBBBBBBBBB.json' stuck_repeat_failure:precondition_failed 'repeated failure skipped'
++ case "$1" in
++ __TEST_PASS_COUNT=6
++ assert_contains $'refill: skip task=01AAAAAAAAAAAAAAAAAAAAAAAA reason=stuck_repeat_failure:precondition_failed\nrefill: dispatched task=01BBBBBBBBBBBBBBBBBBBBBBBB branch=feat/auto-bbbbbbbb slot=digest-slot:1 out=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01BBBBBBBBBBBBBBBBBBBBBBBB.json' task=01BBBBBBBBBBBBBBBBBBBBBBBB 'next task dispatched'
++ case "$1" in
++ __TEST_PASS_COUNT=7
++ wait_nonempty /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args
++ local file=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args i
++ (( i=0 ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args ']'
++ return 0
+++ cat /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/args
++ assert_contains '--brief /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp/dispatch-refill-brief-iNDRhv --fleet-task 01BBBBBBBBBBBBBBBBBBBBBBBB --branch feat/auto-bbbbbbbb --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01BBBBBBBBBBBBBBBBBBBBBBBB.json --impl-runner local --impl-model qwen-local' '--impl-runner local --impl-model qwen-local' 'local engine passed to ticket-run'
++ case "$1" in
++ __TEST_PASS_COUNT=8
++ rm -f /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl
++ cat
++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo
++ wait_nonempty /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl
++ local file=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl i
++ (( i=0 ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ return 0
+++ cat /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl
++ row='{"at":1797238845,"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","seat":"alpha","rc":7,"reason":"precondition_failed"}'
++ assert_contains '{"at":1797238845,"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","seat":"alpha","rc":7,"reason":"precondition_failed"}' '"reason":"precondition_failed"' 'failure reason recorded'
++ case "$1" in
++ __TEST_PASS_COUNT=9
++ assert_contains '{"at":1797238845,"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","seat":"alpha","rc":7,"reason":"precondition_failed"}' '"rc":7' 'failure exit code recorded'
++ case "$1" in
++ __TEST_PASS_COUNT=10
++ rm -f /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl
++ cat
++ cat
++ chmod +x /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/rail-refuse /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket-real
++ export TICKET_RUN_HETERO=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/rail-refuse
++ TICKET_RUN_HETERO=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/rail-refuse
++ DISPATCH_REFILL_TICKET_RUN=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket-real
++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo
++ wait_nonempty /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl
++ local file=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl i
++ (( i=0 ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ sleep 0.1
++ (( i++ ))
++ (( i<100 ))
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl ']'
++ return 0
+++ cat /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl
++ row='{"at":1797238847,"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","seat":"alpha","rc":1,"reason":"umbrella_task"}'
++ assert_contains '{"at":1797238847,"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","seat":"alpha","rc":1,"reason":"umbrella_task"}' '"reason":"umbrella_task"' 'real refusal reason recorded, not skipped'
++ case "$1" in
++ __TEST_PASS_COUNT=11
++ assert_not_contains '{"at":1797238847,"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","seat":"alpha","rc":1,"reason":"umbrella_task"}' '"reason":"skipped"' 'skipped never recorded as the failure reason'
++ case "$1" in
++ __TEST_PASS_COUNT=12
++ assert_contains '{"at":1797238847,"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","seat":"alpha","rc":1,"reason":"umbrella_task"}' '"rc":1' 'ticket-run exit code recorded'
++ case "$1" in
++ __TEST_PASS_COUNT=13
++ unset TICKET_RUN_HETERO
++ cat
+++ sed -n '/^run_impl() {/,/^}/p' /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/ticket-run.sh
++ eval $'run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispatch\n  local prompt_file="$1"; shift\n  IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"\n  IMPL_STARTED="$(now_iso)"\n  local impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"\n                   --prompt-file "$prompt_file" --repo-root "$REPO_ROOT" --no-campaign "$@")\n  [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")\n  [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")\n  [ -n "$IMPL_ENDPOINT" ] && impl_args+=(--endpoint "$IMPL_ENDPOINT")\n  # A ticket that already has a merge commit must still be dispatchable for follow-up\n  # fixes; without this the rail refuses with already_merged.\n  [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)\n  IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"\n  # stdout is the result document; stderr is the log. Never parse stderr.\n  timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"\n  IMPL_RC=$?\n  IMPL_ENDED="$(now_iso)"\n  # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.\n  IMPL_JSON="$(node -e \'\n    const fs = require("fs");\n    const lines = fs.readFileSync(process.argv[1], "utf8").split("\\n");\n    // The object may be pretty-printed over several lines: grow each "{" line until it parses.\n    for (let i = lines.length - 1; i >= 0; i--) {\n      if (!lines[i].trim().startsWith("{")) continue;\n      for (let k = i; k < lines.length; k++) {\n        try { const j = JSON.parse(lines.slice(i, k + 1).join("\\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}\n      }\n    }\n    process.exit(1);\n  \' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""\n  { printf \'\\n--- stdout ---\\n\'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true\n\n  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON=""\n  if [ -n "$IMPL_JSON" ]; then\n    IMPL_STATUS="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    TIP_VERIFY="$(node -e \'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    COMMIT="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    WORKTREE="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    # The rail\'s own refusal reason (e.g. umbrella_task / already_merged from the pre-flight\n    # refusal JSON, status "refused"): carried into the terminal detail as impl_reason so the\n    # refill failure record names the real cause instead of the "skipped" step statuses.\n    IMPL_REASON="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.reason==="string"&&j.reason.trim()?j.reason.trim():"")}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    # The seat this dispatch actually ran on (the rail may re-exec onto another rung): the\n    # second-round resolver excludes it so round 2 never re-picks round 1\'s engine.\n    IMPL_ACTUAL_RUNNER="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    IMPL_ACTUAL_MODEL="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    IMPL_ACTUAL_ENDPOINT="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.endpoint==="string"?j.endpoint:"")}catch{process.stdout.write("")}\' "$IMPL_JSON")"\n    # Copy the rail\'s usage object verbatim into tokens.local: set_tokens_field maps a\n    # missing or non-object "usage" to null (never 0), so "usage":null on the rail side\n    # and an absent field both land as null here.\n    IMPL_USAGE="$(node -e \'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}\' "$IMPL_JSON")" || IMPL_USAGE="null"\n    set_tokens_field local "$IMPL_USAGE"\n  fi\n\n  # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.\n  # verify_timeout is the one non-"committed" status that still moves to review: the\n  # rail already delivered a clean commit and only the verification ran out of time,\n  # so the record says "verify_timeout" (neither ok nor impl_failed) and review reads\n  # the tip itself. A real verify failure stays terminal.\n  IMPL_PROCEEDS=0\n  if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then\n    IMPL_STEP_STATUS="ok"\n    IMPL_PROCEEDS=1\n  elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then\n    IMPL_STEP_STATUS="verify_timeout"\n    IMPL_PROCEEDS=1\n  elif [ "$IMPL_RC" -ne 0 ]; then\n    IMPL_STEP_STATUS="rc=$IMPL_RC"\n  else\n    IMPL_STEP_STATUS="impl_failed"\n  fi\n  return 0\n}'
++ FLEET_TASK=x
++ BRANCH=x
++ BASE=x
++ REPO_ROOT=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo
++ IMPL_RUNNER=local
++ IMPL_MODEL=qwen
++ IMPL_ENDPOINT=http://localhost:1234
++ ROUNDS=2
++ ALLOW_MERGED=0
++ TIMEOUT_IMPL=10
++ HETERO_SCRIPT=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/impl-stub
++ run_impl /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/prompt
++ local prompt_file=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/prompt
++ shift
+++ mktemp -t ticket-run-impl-XXXXXX.log
++ IMPL_LOG=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp/ticket-run-impl-G97ykN.log
+++ now_iso
+++ :
++ IMPL_STARTED=
++ impl_args=('--fleet-task' 'x' '--branch' 'x' '--base' 'x' '--prompt-file' '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/prompt' '--repo-root' '/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo' '--no-campaign')
++ local impl_args
++ '[' -n local ']'
++ impl_args+=(--runner "$IMPL_RUNNER")
++ '[' -n qwen ']'
++ impl_args+=(--model "$IMPL_MODEL")
++ '[' -n http://localhost:1234 ']'
++ impl_args+=(--endpoint "$IMPL_ENDPOINT")
++ '[' 0 -eq 1 ']'
+++ mktemp -t ticket-run-impl-XXXXXX.out
++ IMPL_STDOUT=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp/ticket-run-impl-dJaj5j.out
++ timeout 10 bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/impl-stub --fleet-task x --branch x --base x --prompt-file /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/prompt --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --no-campaign --runner local --model qwen --endpoint http://localhost:1234
++ IMPL_RC=0
+++ now_iso
+++ :
++ IMPL_ENDED=
+++ node -e $'\n    const fs = require("fs");\n    const lines = fs.readFileSync(process.argv[1], "utf8").split("\\n");\n    // The object may be pretty-printed over several lines: grow each "{" line until it parses.\n    for (let i = lines.length - 1; i >= 0; i--) {\n      if (!lines[i].trim().startsWith("{")) continue;\n      for (let k = i; k < lines.length; k++) {\n        try { const j = JSON.parse(lines.slice(i, k + 1).join("\\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}\n      }\n    }\n    process.exit(1);\n  ' /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/tmp/ticket-run-impl-dJaj5j.out
++ IMPL_JSON=
++ IMPL_JSON=
++ IMPL_STATUS=
++ TIP_VERIFY=
++ COMMIT=
++ WORKTREE=
++ IMPL_REASON=
++ '[' -n '' ']'
++ IMPL_PROCEEDS=0
++ '[' 0 -eq 0 ']'
++ '[' '' = committed ']'
++ '[' 0 -eq 0 ']'
++ '[' '' = verify_timeout ']'
++ '[' 0 -ne 0 ']'
++ IMPL_STEP_STATUS=impl_failed
++ return 0
+++ cat /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/home/impl-args
++ assert_contains '--fleet-task x --branch x --base x --prompt-file /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/prompt --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --no-campaign --runner local --model qwen --endpoint http://localhost:1234' '--endpoint http://localhost:1234' 'second round preserves implementation endpoint'
++ case "$1" in
++ __TEST_PASS_COUNT=14
++++ dirname scripts/tests/dispatch-refill.test.sh
+++ cd scripts/tests/../..
+++ pwd
++ REPO_ROOT=/fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr
++ cat
++ chmod +x /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/fleet
+++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --dry-run
++ out=$'refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json'
++ assert_contains $'refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json' task=01AAAAAAAAAAAAAAAAAAAAAAAA 'only open ticket is pickable'
++ case "$1" in
++ __TEST_PASS_COUNT=15
++ assert_not_contains $'refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json' task=01BBBBBBBBBBBBBBBBBBBBBBBB 'task_accepted is not re-picked'
++ case "$1" in
++ __TEST_PASS_COUNT=16
++ assert_not_contains $'refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json' task=01DDDDDDDDDDDDDDDDDDDDDDDD 'result_reported is not re-picked'
++ case "$1" in
++ __TEST_PASS_COUNT=17
++ rm -f /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/state/refill-sweep-failures.jsonl
++ git -C /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo branch feat/auto-aaaaaaaa
+++ bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/scripts/dispatch-refill.sh --seat alpha --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --dry-run
++ out=$'refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa-r917958 slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa-r917958 --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json'
++ assert_not_contains $'refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa-r917958 slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa-r917958 --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json' 'branch=feat/auto-aaaaaaaa ' 'occupied branch is not reused'
++ case "$1" in
++ __TEST_PASS_COUNT=18
++ assert_contains $'refill: dry-run seat=alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA branch=feat/auto-aaaaaaaa-r917958 slot=digest-slot:1\nrefill: dry-run would dispatch: bash /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/ticket --brief <brief-file> --fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA --branch feat/auto-aaaaaaaa-r917958 --repo-root /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/repo --out /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/runs/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json' branch=feat/auto-aaaaaaaa-r 'branch rotated to a free name on re-dispatch'
++ case "$1" in
++ __TEST_PASS_COUNT=19
++ finalize_test
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.mutation-miss ']'
++ '[' -s /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB/.fleet-sentinel/outbound ']'
++ '[' -n '' ']'
++ '[' 0 -eq 0 ']'
++ echo 'PASS [dispatch-refill] 19 assertions'
+PASS [dispatch-refill] 19 assertions
++ exit 0
++ cleanup_test_tmp
++ '[' 881057 = 881057 ']'
++ '[' -n 11 ']'
++ '[' -n '' ']'
++ '[' -n '' ']'
++ '[' -n /dev/shm/autopilot-test-live-dispatch-refill-OolFG4 ']'
++ rm -rf /dev/shm/autopilot-test-live-dispatch-refill-OolFG4
++ chmod -R u+w /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB
++ rm -rf /fast/seats-twgame/tmp/lanewt/hetero-feat-lev-rumb3-wnJfAr/.t/autopilot-test-dispatch-refill-07CCKB

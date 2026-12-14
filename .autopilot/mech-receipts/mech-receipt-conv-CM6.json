@@ -1,0 +1,41 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-CM6.md@04b9e7b13846ab648efe3e4957bcdff144696d4f#conv-CM6",
+  "plan_base_sha": "04b9e7b13846ab648efe3e4957bcdff144696d4f",
+  "trio_artifact": "trio-conv-CM6.json",
+  "pm_ruling": "01M9V5N2TMQYN4KBMDGX1E4KPH",
+  "note": "PM ruling 01M9V5N2TMQYN4KBMDGX1E4KPH: one single-seat SHIP-AS-IS review (of 21f7771384005af290db23a4379997f7e6ae6156) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-CM6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "21f7771384005af290db23a4379997f7e6ae6156",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [git-filter-compatibility] CUT/FOLLOW-UP Git 2.34 rejects --since-as-filter, which would cause both history queries to skip their results. Confirm the supported Git minimum before adding a compatibility fallback. Older Git support is outside the supplied acceptance criteria.\nclass: git-version-compatibility\nclass_sites: [\"scripts/convergence-metrics.js:326\",\"scripts/convergence-metrics.js:441\",\"scripts/convergence-metrics.js:456\",\"platforms/codex/plugin/scripts/convergence-metrics.js:326\",\"platforms/codex/plugin/scripts/convergence-metrics.js:441\",\"platforms/codex/plugin/scripts/convergence-metrics.js:456\"]",
+      "findings_list": [
+        "🔵 [git-filter-compatibility] CUT/FOLLOW-UP Git 2.34 rejects --since-as-filter, which would cause both history queries to skip their results. Confirm the supported Git minimum before adding a compatibility fallback. Older Git support is outside the supplied acceptance criteria.\nclass: git-version-compatibility\nclass_sites: [\"scripts/convergence-metrics.js:326\",\"scripts/convergence-metrics.js:441\",\"scripts/convergence-metrics.js:456\",\"platforms/codex/plugin/scripts/convergence-metrics.js:326\",\"platforms/codex/plugin/scripts/convergence-metrics.js:441\",\"platforms/codex/plugin/scripts/convergence-metrics.js:456\"]"
+      ],
+      "no_finding_proof": "checked=ticket trailer extraction, nonmonotonic history traversal, cutoff rounding, revert counting, regression fixture and mirror consistency; evidence=both queries use traversal-preserving date filtering, the cutoff rounds down, the fixture places an in-window revert behind 67,900,000 bytes of older subjects exceeding the previous 64 MiB buffer, and both production copies match; conclusion=the changed logic derives readings from Git history and preserves the existing gates, with no demonstrated in-scope product failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-exHQJY",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8083db4872558697daa4deba9d7c93fd5918264a4a1eaa91ddcb1c927d278ab6",
+      "head_sha": "21f7771384005af290db23a4379997f7e6ae6156"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/convergence-metrics.js",
+      "mode": "100644",
+      "before": "2a160e327b0490826d99c04c45c494e83cdd6444",
+      "after": "70665868183d5a2e6ba125d1a81042312f21408d"
+    }
+  ]
+}

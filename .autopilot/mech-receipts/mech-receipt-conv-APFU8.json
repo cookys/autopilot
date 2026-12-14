@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-APFU8.md@4d1c8d0d366e7738dcfa188e2c8bb33751a79bf6#conv-APFU8",
+  "plan_base_sha": "4d1c8d0d366e7738dcfa188e2c8bb33751a79bf6",
+  "trio_artifact": "trio-conv-APFU8.json",
+  "pm_ruling": "01M9TB5NG3JW7N756YJ5CN38KR",
+  "note": "PM ruling 01M9TB5NG3JW7N756YJ5CN38KR: one single-seat SHIP-AS-IS review (of 05e211b88d571350cf50c46c75deeb8999ab3751) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-APFU8",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "05e211b88d571350cf50c46c75deeb8999ab3751",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=lock identity during STATE replacement, directory-change failure, lock contention, dry-run behavior and mirror consistency; evidence=both scripts enter STATE before opening queue.lock relative to the working directory, exit on failed cd, retain nonblocking flock with exit 75 and preserve the dry-run exemption; conclusion=directory replacement cannot separate lock acquisition from the entered queue directory, both copies match and no reachable regression remains in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-flfNHi",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d44d73538ef45bb27803e64e31783ab0f9b6093f8d982de144a3a342aeee9dfe",
+      "head_sha": "05e211b88d571350cf50c46c75deeb8999ab3751"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lane-pipe/pipe4.sh",
+      "mode": "100755",
+      "before": "913b9e150f21778629836600917251a2394035fd",
+      "after": "3cbe06e7a55c690ccb84010c2248dc2b1f18265d"
+    },
+    {
+      "path": "scripts/lane-pipe/queue-owner.sh",
+      "mode": "100755",
+      "before": "1eeb8f6f25c3418e92595eba60c30137b84f3fc5",
+      "after": "9b087ee1ab3da57c007b86a08aa3f88e7974d072"
+    }
+  ]
+}

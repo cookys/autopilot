@@ -822,14 +822,17 @@ assert_eq "2" "$REVIEW_CALLS_NV" "the review was sent exactly twice"
 # astra review-first-status: the FIRST attempt answered no_verdict (rc=1) and the re-send
 # shipped. The first attempt's step must carry ITS OWN status (rc=1), never the re-send's
 # ok — one shared REVIEW_STEP_STATUS used to record the unsuccessful attempt as successful.
-assert_neq "$(step_field "$STATE" review status)" "$(step_field "$STATE" review_resend status)" "the first attempt and the re-send record DISTINCT statuses (no_verdict attempt is not recorded as ok)"
-assert_eq "rc=1" "$(step_field "$STATE" review status)" "the no_verdict first attempt records rc=1"
-assert_eq "ok" "$(step_field "$STATE" review_resend status)" "the shipping re-send records ok"
+# step_field <state-json> ... parses its first argument: pass the state FILE CONTENTS,
+# never the filename, or JSON.parse fails and every field reads as "".
+NV_STATE_JSON="$(cat "$STATE")"
+assert_neq "$(step_field "$NV_STATE_JSON" review status)" "$(step_field "$NV_STATE_JSON" review_resend status)" "the first attempt and the re-send record DISTINCT statuses (no_verdict attempt is not recorded as ok)"
+assert_eq "rc=1" "$(step_field "$NV_STATE_JSON" review status)" "the no_verdict first attempt records rc=1"
+assert_eq "ok" "$(step_field "$NV_STATE_JSON" review_resend status)" "the shipping re-send records ok"
 # astra review-resend-log: the re-send must get its OWN log file, never the first attempt's
 # (run_review reassigns REVIEW_LOG, so passing the original in pointed both entries at one
 # log). Each recorded path preserves its own attempt.
-REVIEW_LOG_FIRST="$(step_field "$STATE" review log)"
-REVIEW_LOG_RESEND="$(step_field "$STATE" review_resend log)"
+REVIEW_LOG_FIRST="$(step_field "$NV_STATE_JSON" review log)"
+REVIEW_LOG_RESEND="$(step_field "$NV_STATE_JSON" review_resend log)"
 assert_neq "$REVIEW_LOG_FIRST" "$REVIEW_LOG_RESEND" "the first attempt and the re-send record DISTINCT log paths"
 # the re-send's log is its own file: it holds the re-send's evidence, not the first attempt's
 assert_file_exists "$REVIEW_LOG_RESEND" "the re-send log file exists"
@@ -972,6 +975,13 @@ assert_eq 0 "$TICKET_RC" "both first failures recover during repair"
 assert_eq 3 "$(grep -c -- --prompt-file "$TEST_TMP/fake-args.txt")" "repair retried once"
 assert_eq 3 "$(cat "$MODE_DIR/review-calls")" "repaired review resent once"
 assert_eq 1 "$(sort -u "$MODE_DIR/resends" | wc -l | xargs)" "resend retains checkout and arguments"
+# astra review-first-status negative control: round 2 first attempt answered no_verdict
+# (rc=1); the first attempt must record ITS OWN status with the round-2 suffix, never the
+# re-send status. Reverting the FIRST_R2_STATUS assignment in ticket-run.sh must turn
+# these two RED.
+REPAIR_STATE_JSON="$(cat "$TEST_TMP/repair.json")"
+assert_eq "rc=1" "$(step_field "$REPAIR_STATE_JSON" review_r2 status)" "round-2 first attempt records rc=1, never the re-send status"
+assert_eq "ok_r2" "$(step_field "$REPAIR_STATE_JSON" review_r2_resend status)" "round-2 re-send records ok_r2"
 rm -f "$MODE_DIR/review_r2"
 # END repair
 

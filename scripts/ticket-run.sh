@@ -46,10 +46,13 @@
 #              逾時續派 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the rail preserves the
 #              candidate commit when the watchdog kills the worker (timed_out:true,
 #              candidate_ref = the worktree HEAD). A timeout-killed attempt (or the outer
-#              TIMEOUT_IMPL kill, rc=124) is re-dispatched ONCE on the SAME seat and SAME
-#              brief onto the SAME branch via AUTOPILOT_HETERO_REUSE_BRANCH=1 — the killed
+#              TIMEOUT_IMPL kill, rc=124) is re-dispatched ONCE per eligible dispatch —
+#              round 1, the no_op partner round, and round 2 — on the SAME seat and SAME
+#              brief onto the SAME branch via AUTOPILOT_HETERO_REUSE_BRANCH=1: the killed
 #              attempt's commits are already on the branch, and the rail judges only the
-#              re-dispatch's own delta. Cap: one (TIMEOUT_RETRIED).
+#              re-dispatch's own delta. TIMEOUT_RETRIED is armed before the re-dispatch and
+#              never re-armed: the cap bounds CONSECUTIVE timeouts from ONE attempt, so a
+#              timed-out re-dispatch is terminal (TIMEOUT_IMPL is the outer cut).
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
 #              SHIP-AS-IS; a non-ship verdict starts the second-round ladder above (round 2
@@ -883,7 +886,11 @@ retry_timeout() { # active brief — ONE same-branch re-dispatch after a timeout
   # already ON the branch, so the re-dispatch goes to the SAME branch with
   # AUTOPILOT_HETERO_REUSE_BRANCH=1: the rail attaches without re-creating the branch and
   # judges only this attempt's delta. Same seat, same brief, no engine swap — the seat did
-  # not fail, it ran out of time. The cap is one (TIMEOUT_RETRIED), enforced here.
+  # not fail, it ran out of time. The cap is one (TIMEOUT_RETRIED), enforced here: the flag
+  # is armed before the re-dispatch and never re-armed, so the bound counts CONSECUTIVE
+  # timeouts from ONE attempt — a timed-out re-dispatch is terminal, and TIMEOUT_IMPL is
+  # the outer cut. Every eligible dispatch (round 1, the no_op partner round, round 2)
+  # gets its own timeout retry before the run reads the failure.
   # rc=124 (the OUTER timeout "$TIMEOUT_IMPL" killed the rail itself) has no result JSON,
   # but the branch is the branch: a killed attempt may still have committed onto it, so
   # the re-dispatch reuses it there too.
@@ -910,6 +917,9 @@ else
 
   retry_timeout "$BRIEF"
   retry_noop "$BRIEF"
+  # The no_op re-dispatch is an eligible dispatch of its own: if IT timed out, it gets its
+  # timeout retry before the run reads the failure (timeout-retry-coverage).
+  retry_timeout "$BRIEF"
 
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -1161,7 +1171,12 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   findings_round="$ROUNDS"
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  # Round 2 is an eligible dispatch of its own: a timeout-killed round 2 (or the noop
+  # partner round below) gets the same one-shot timeout retry, same brief, same seat
+  # (timeout-retry-coverage).
+  retry_timeout "$BRIEF2"
   retry_noop "$BRIEF2"
+  retry_timeout "$BRIEF2"
   IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"

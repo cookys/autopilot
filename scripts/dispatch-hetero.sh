@@ -8260,12 +8260,29 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     _wt_lock_fail "branch vanished before --reuse-branch attach: $BRANCH"
   fi
   # Attach WITHOUT -b: the branch ref already exists and must not be re-created.
-  # git itself refuses to check out a branch another worktree holds, which is the
-  # second layer behind the flock (the branch owner never holds a worktree here).
+  # git refuses to check out a branch another worktree holds. When the timed-out
+  # attempt's rail retained its worktree with this branch checked out (the normal
+  # timeout path: worktree kept for inspection), the attach would be refused by
+  # git itself. Release that owned checkout first: detach the retained worktree
+  # from the branch (its commits stay on the branch; the worktree dir is never
+  # removed — it holds the preserved candidate). Only the branch HOLD is released;
+  # the holder is the registered worktree on this branch, resolved from the
+  # registry — a foreign worktree that merely names the branch is never touched.
   if ! git worktree add --quiet "$WT" "$BRANCH"; then
-    exec {REUSE_BRANCH_LOCK_FD}>&- || true
-    REUSE_BRANCH_LOCK_FD=""
-    _wt_lock_fail "git worktree add failed (reuse-branch attach)"
+    _rb_holder="$(git worktree list --porcelain 2>/dev/null | awk -v b="refs/heads/$BRANCH" '
+      $1 == "worktree" { p = $2; next }
+      $1 == "branch" && $2 == b { print p; exit }
+    ' || true)"
+    # Detach, never delete: the dir keeps the candidate; only the checkout moves.
+    if [ -n "${_rb_holder:-}" ] && [ -d "$_rb_holder" ] \
+       && git -C "$_rb_holder" checkout -q --detach 2>/dev/null \
+       && git worktree add --quiet "$WT" "$BRANCH"; then
+      : # the retained owner released the branch; the attach went through
+    else
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "git worktree add failed (reuse-branch attach)"
+    fi
   fi
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
@@ -8299,6 +8316,13 @@ DIFF_BASE_SHA="$BASE_SHA"
 if [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
   DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
 fi
+# The target pre-commit is the ONE gate that must NOT use the per-attempt base: an
+# outer timeout can interrupt the first attempt AFTER its commit but BEFORE this
+# attempt's pre-commit validation ever ran, and the retry adopts that commit as
+# DIFF_BASE_SHA — excluding it from the target range even though the eventual merge
+# carries it. Validate the complete UNVERIFIED range instead (the caller's base, i.e.
+# $BASE_SHA, up to the tip); the per-attempt accounting above stays untouched.
+TARGET_PRECOMMIT_BASE_SHA="$BASE_SHA"
 if [ "$SCRATCH" -eq 1 ]; then
   DIFF_BASE_SHA="$(git hash-object -t tree -w /dev/null)" \
     || _wt_lock_fail "cannot resolve empty tree for scratch diff"
@@ -11475,12 +11499,15 @@ seat_strike_capture() {
 # removal on clean success) EXACTLY as the pre-R1 inline tree did — the existing hetero tests
 # assert the resulting stdout/exit byte-for-byte, guarding this refactor.
 classify_outcome() {
-  # The target pre-commit runs over the round's OWN range: on a --reuse-branch attach
-  # $BASE_SHA is the caller's --base and the previous attempt's commits sit between it
-  # and HEAD, so re-running the hook over that whole range would judge work this round
-  # did not make. $DIFF_BASE_SHA is the round's base on every path (== $BASE_SHA except
-  # the reuse-branch attach).
-  run_target_precommit "$DIFF_BASE_SHA" "$HEAD_SHA"
+  # The target pre-commit runs over the complete UNVERIFIED range — the caller's base
+  # ($TARGET_PRECOMMIT_BASE_SHA, == $BASE_SHA; set next to the DIFF_BASE_SHA choice) up
+  # to HEAD — NOT the round's own $DIFF_BASE_SHA..$HEAD_SHA range: on a --reuse-branch
+  # attach the previous attempt's commits sit between the two, and an outer timeout can
+  # interrupt that attempt AFTER its commit but BEFORE any target validation ran, so
+  # this attempt inherits an unvalidated commit that the eventual merge carries. The
+  # per-attempt accounting (shortstat, dirty/secret scans, tip_verify) keeps judging
+  # only $DIFF_BASE_SHA..$HEAD_SHA; only the target hook spans the inherited range.
+  run_target_precommit "${TARGET_PRECOMMIT_BASE_SHA:-$DIFF_BASE_SHA}" "$HEAD_SHA"
   # Exam canary env NAME in the COMMIT MESSAGE (wrapper-capture path): an edit-only worker
   # leaves its edits uncommitted, compute_artifacts makes the wrapper commit and folds the
   # worker's evidence notes into the message (`-m "$(cat $AUTOPILOT_EVIDENCE_NOTES)"`). A worker

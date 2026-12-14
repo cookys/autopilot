@@ -1,0 +1,41 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-Q3D.md@83e6011f8456b19b77c14bd1f045c9edb25bb54f#conv-Q3D",
+  "plan_base_sha": "83e6011f8456b19b77c14bd1f045c9edb25bb54f",
+  "trio_artifact": "trio-conv-Q3D.json",
+  "pm_ruling": "01M9QPJX0BMPDV05C4341NRERF",
+  "note": "PM ruling 01M9QPJX0BMPDV05C4341NRERF: one single-seat SHIP-AS-IS review (of 1ffe93d5a9cdcf40492917a2ec4b4c6d3fbf2086) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-Q3D",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1ffe93d5a9cdcf40492917a2ec4b4c6d3fbf2086",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [test-timeout-position] CUT/FOLLOW-UP All five node:test calls place timeout options after the callback, so the intended 60-second timeout is ignored. Move the options before the callback. This affects test timing only and is excluded from the current release gate.\nclass: misplaced-test-options\nclass_sites: [\"scripts/lib/fleet-read.test.js:56\",\"scripts/lib/fleet-read.test.js:67\",\"scripts/lib/fleet-read.test.js:77\",\"scripts/lib/fleet-read.test.js:97\",\"scripts/lib/fleet-read.test.js:109\"]",
+      "findings_list": [
+        "🔵 [test-timeout-position] CUT/FOLLOW-UP All five node:test calls place timeout options after the callback, so the intended 60-second timeout is ignored. Move the options before the callback. This affects test timing only and is excluded from the current release gate.\nclass: misplaced-test-options\nclass_sites: [\"scripts/lib/fleet-read.test.js:56\",\"scripts/lib/fleet-read.test.js:67\",\"scripts/lib/fleet-read.test.js:77\",\"scripts/lib/fleet-read.test.js:97\",\"scripts/lib/fleet-read.test.js:109\"]"
+      ],
+      "no_finding_proof": "checked=flat completeness validation, legacy fallback, conflicting envelopes, regression assertions and Codex mirror parity; evidence=both implementations require strict boolean true, allow legacy fallback only when the top-level field is absent, preserve nested rejection and return code 3 on incomplete reads, while the new missing-field and non-boolean assertions would fail against the baseline; conclusion=no reachable product regression or weakened completeness gate remains within the supplied review scope",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PpQuc2",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9ea7ea1e51a2e9a8bb9b799da7fdf7053fa15895e772fafa5f40875d7ba289f2",
+      "head_sha": "1ffe93d5a9cdcf40492917a2ec4b4c6d3fbf2086"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/fleet-read.js",
+      "mode": "100644",
+      "before": "229bcbf68e43764e6d1dc929ce7df3654ce5cbfd",
+      "after": "ff18870e79aa6bf3cd5a4bc0ef66eb04a48d2160"
+    }
+  ]
+}

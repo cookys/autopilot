@@ -573,6 +573,7 @@ function classify(openList, opts, ctx) {
       const resultLive = freshResultFile(ctx.env, taskId);
       if (hasRun || hasKid || hasChild || lockHeld || resultLive) {
         row.rule = 'R5';
+        row.subcategory = 'in_progress';
         row.detail = hasRun ? 'running：有活的派工行程'
           : lockHeld ? 'running：單據鎖被持有（派工行程在跑）'
             : resultLive ? 'running：dispatch-ticket 結果檔無 terminal 且新（派工行程在跑）'
@@ -645,6 +646,8 @@ function classify(openList, opts, ctx) {
 
     row.rule = 'R5';
     row.detail = state === 'waiting' ? 'waiting：具名等待對象仍在' : '無規則命中';
+    if (['open', 'task_accepted', 'queued'].includes(state)) row.subcategory = 'backlog';
+    else if (state === 'waiting') row.subcategory = 'wait_peer';
     rows.push(row);
   }
   for (const row of rows) if (row.rule === 'R5' && !row.subcategory) row.subcategory = 'other';
@@ -711,7 +714,9 @@ function printText(rows, summary, balanceOk) {
     if (row.applied !== undefined) parts.push(row.applied ? 'applied' : `apply_failed:${row.apply_error || ''}`);
     lines.push(parts.join('\t'));
   }
-  lines.push(`R5_sub wait_peer=${summary.R5_sub.wait_peer} wait_release=${summary.R5_sub.wait_release} no_evidence=${summary.R5_sub.no_evidence} other=${summary.R5_sub.other}`);
+  lines.push(`backlog_ids=${JSON.stringify(rows.filter(row => row.subcategory === 'backlog').map(row => row.task_id))}`);
+  lines.push(`other_ratio=${summary.total ? (100 * summary.R5_sub.other / summary.total).toFixed(2) : '0.00'}%`);
+  lines.push(`R5_sub backlog=${summary.R5_sub.backlog} in_progress=${summary.R5_sub.in_progress} wait_peer=${summary.R5_sub.wait_peer} wait_release=${summary.R5_sub.wait_release} no_evidence=${summary.R5_sub.no_evidence} other=${summary.R5_sub.other}`);
   lines.push(`TOTAL=${summary.total} R1=${summary.R1} R2=${summary.R2} R3=${summary.R3} R4=${summary.R4} R5=${summary.R5}`);
   if (!balanceOk) lines.push('BALANCE_ERROR: a+b+c+d+e != TOTAL');
   process.stdout.write(`${lines.join('\n')}\n`);
@@ -732,7 +737,7 @@ function main() {
     audits = applyPass(fleetBin, rows, opts, env);
   }
 
-  const summary = { total: rows.length, R1: 0, R2: 0, R3: 0, R4: 0, R5: 0, R5_sub: { wait_peer: 0, wait_release: 0, no_evidence: 0, other: 0 } };
+  const summary = { total: rows.length, R1: 0, R2: 0, R3: 0, R4: 0, R5: 0, R5_sub: { wait_peer: 0, wait_release: 0, no_evidence: 0, backlog: 0, in_progress: 0, other: 0 } };
   for (const row of rows) {
     summary[row.rule] += 1;
     if (row.rule === 'R5') summary.R5_sub[row.subcategory || 'other'] += 1;

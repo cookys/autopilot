@@ -422,15 +422,21 @@ function fetchGatewayJson(url) {
         res.destroy();
         return reject(new Error(`gateway answered HTTP ${status}`));
       }
+      // A mid-body socket reset lands here, not on req: reject once, fail soft, never throw unhandled.
+      res.on('error', (e) => reject(new Error(`gateway read failed: ${(e && e.message) || e}`)));
       let body = '';
       let overflow = false;
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
         body += chunk;
-        if (body.length > 1024 * 1024) { overflow = true; res.destroy(); }
+        // Overflow rejects IMMEDIATELY, then destroys: a bare res.destroy() (the old code) suppressed 'end' and
+        // the promise never settled, so the CLI hung with empty stdout instead of degrading to 閘道讀不到：.
+        // Rejecting first means the later destroy/error events hit an already-settled promise — harmless — and
+        // the socket is freed at once instead of lingering until the request timeout.
+        if (body.length > 1024 * 1024 && !overflow) { overflow = true; reject(new Error('gateway body exceeded 1 MiB')); res.destroy(); }
       });
       res.on('end', () => {
-        if (overflow) return reject(new Error('gateway body exceeded 1 MiB'));
+        if (overflow) return; // already rejected above
         try {
           resolve(JSON.parse(body));
         } catch (_) {
@@ -562,7 +568,22 @@ function mergeGateway(boardSeats, identities, map, laneById) {
   const gw = new Map();
   for (const id of identities) {
     const d = decodeIdentity(id, map, laneById);
-    gw.set(d.seat, d);
+    // Several identities can resolve to one seat (an X-Lane identity plus a mapped Bearer key, or two mapped
+    // keys for one seat). Overwriting would drop the earlier identity's counts and can fabricate a 不一致
+    // mismatch; accumulate instead.
+    const prev = gw.get(d.seat);
+    if (prev) {
+      prev.gw_req_1h += d.gw_req_1h;
+      prev.gw_out_tok_1h += d.gw_out_tok_1h;
+      prev.gw_in_flight += d.gw_in_flight;
+      if (d._has15m) {
+        if (!prev._has15m) { prev._has15m = true; prev.gw_req_15m = 0; prev._req15m = 0; }
+        prev.gw_req_15m += d.gw_req_15m;
+        prev._req15m += d._req15m;
+      }
+    } else {
+      gw.set(d.seat, d);
+    }
     if (!bySeat.has(d.seat)) {
       bySeat.set(d.seat, { seat: d.seat, running_local: 0, handed_in_today: 0, refills_today: 0 });
     }
@@ -697,19 +718,9 @@ async function main(argv, env) {
   const { seats, total } = buildBoard(o, now, dateStart, rows);
   const date = o.date !== null ? o.date : new Date(dateStart * 1000).toISOString().slice(0, 10);
   // Gateway read: always attempted, never fatal. On failure the board prints unchanged under one reason line.
-  // The gateway merge runs BEFORE the fleet merge so a gateway-only seat (a hash no map names) joins the board
-  // and the fleet merge sees it too; when the read fails, seats pass through untouched. `total` stays the
-  // PRE-merge sum (it is what the fleet mutants below flip to), so the merged total is recomputed separately.
+  // When the read fails, seats pass through untouched. `total` stays the PRE-merge sum (it is what the fleet
+  // mutants below flip to), so the merged total is recomputed separately.
   const gw = await readGateway(o, env);
-  let outSeats = seats;
-  let mismatches = [];
-  let gwLine = null;
-  if (gw.ok) {
-    const mergedGw = mergeGateway(seats, gw.identities, gw.map, laneIndex(seats.map((s) => s.seat)));
-    outSeats = mergedGw.seats;
-    mismatches = mergedGw.mismatches;
-    gwLine = gatewayLine(gw.grouped);
-  }
   let merged = null;
   if (o.fleet) {
     const read = readFleet(env);
@@ -719,10 +730,23 @@ async function main(argv, env) {
       return 3;
     }
     if (!read.ok) warn(read.message);
-    else merged = mergeFleet(outSeats, read.rows.map(decodeFleetRow).filter((r) => r !== null));
+    else merged = mergeFleet(seats, read.rows.map(decodeFleetRow).filter((r) => r !== null));
   }
-  // The printed rows: the fleet merge when it ran, else the (gateway-merged) seats.
-  const tableSeats = merged ? merged.seats : outSeats;
+  // The gateway merge runs AFTER the fleet merge (fleet-gateway-merge-order): a remote fleet seat is already a
+  // board row when the gateway merge looks at it, so its lane:<member> identity resolves through laneIndex
+  // instead of riding on as an orphaned hash row, and mergeGateway never inserts a zero-count copy of a remote
+  // seat whose real fleet counts mergeFleet would then drop (local rows win over prev only when prev is absent).
+  let outSeats = merged ? merged.seats : seats;
+  let mismatches = [];
+  let gwLine = null;
+  if (gw.ok) {
+    const mergedGw = mergeGateway(outSeats, gw.identities, gw.map, laneIndex(outSeats.map((s) => s.seat)));
+    outSeats = mergedGw.seats;
+    mismatches = mergedGw.mismatches;
+    gwLine = gatewayLine(gw.grouped);
+  }
+  // The printed rows: after both merges.
+  const tableSeats = outSeats;
   // `total` stays the PRE-merge sum from buildBoard — `total: merged ? merged.total : total` is the anchor
   // hooks/tests/dispatch-board-fleet.test.sh mutates for its negative controls (a pre-merge total must
   // disagree with the rows on screen), and the gateway columns are summed onto it in place below.
@@ -732,6 +756,14 @@ async function main(argv, env) {
     total.gw_out_tok_1h = sumSeat('gw_out_tok_1h');
     total.gw_in_flight = sumSeat('gw_in_flight');
     if (tableSeats.some((s) => s.gw_req_15m !== undefined)) total.gw_req_15m = sumSeat('gw_req_15m');
+    // fleet-gateway-total-missing: with --fleet the printed rows are merged.seats, so merged.total must carry
+    // the same gw_* sums — `total` keeps its pre-merge-anchor role for the fleet negative controls.
+    if (merged) {
+      merged.total.gw_req_1h = total.gw_req_1h;
+      merged.total.gw_out_tok_1h = total.gw_out_tok_1h;
+      merged.total.gw_in_flight = total.gw_in_flight;
+      if (total.gw_req_15m !== undefined) merged.total.gw_req_15m = total.gw_req_15m;
+    }
   }
   if (o.json) {
     // --fleet prints the merged rows, so the TOTAL row and the JSON total must be the merged sums too

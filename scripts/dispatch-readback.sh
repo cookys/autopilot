@@ -344,13 +344,28 @@ while :; do
         emit_result no_verdict 1 "argv_unreadable: turn ${TURN} decision carried no executable argv"
       fi
       # Exec form, no shell (plan §3.3): `timeout 30 -- <argv...>`.
-      # D16: an identical read the run already holds (fixed reads, or an earlier turn's answer) is
-      # served from the record — same argv slots, same rc — never re-spawned. The recorded argv is
-      # the read identity, so a changed revision (a different argv) is a different read and spawns.
-      dup="$(node "$LOOP_JS" find-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 2>/dev/null)" || dup=""
-      if [ -n "$dup" ]; then
-        out="$dup"
-        rc=0
+      # D16: a read the run already holds is served from the record — but identical argv and rc do
+      # NOT establish revision identity (a task can change revision between turns under a fixed
+      # argv). The reuse key is therefore argv slots + rc + VERIFIED REVISION IDENTITY: the stored
+      # reading's revision must equal the live reading's revision, and the live reading comes from
+      # a live re-probe of the read shape (the probe's output and rc are discarded — it is never
+      # recorded and never fed to the model; commands_run keeps only real executions). A changed
+      # revision (or an unreadable live reading) falls through to a real exec. An empty successful
+      # reading is still a hit ({"found":true,"tail":""}): cache presence is signalled independently
+      # of the payload, so a successful empty read is never re-spawned as an ambiguous miss.
+      live_file="$SCRATCH/live-probe.txt"
+      : > "$live_file"
+      timeout 30 -- "${argv[@]}" > "$live_file" 2>/dev/null || true
+      dup="$(node "$LOOP_JS" find-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 \
+        --live-reading-file "$live_file" 2>/dev/null)" || dup=""
+      dup_found="$(printf '%s' "$dup" | sed -n 's/.*"found":\(true\|false\).*/\1/p')" || dup_found=""
+      if [ "$dup_found" = "true" ]; then
+        out="$(printf '%s' "$dup" | node -e '
+          let s = ""; process.stdin.on("data", (c) => (s += c));
+          process.stdin.on("end", () => {
+            let t = ""; try { t = JSON.parse(s).tail; } catch {}
+            process.stdout.write(String(t == null ? "" : t));
+          });')" || out=""
         continue
       fi
       out="$(timeout 30 -- "${argv[@]}" 2>&1)"; rc=$?

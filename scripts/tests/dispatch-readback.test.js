@@ -294,10 +294,13 @@ test('a convergence-turn request is recorded but not executed', () => {
     assert.strictEqual(out.status, 'no_verdict');
     assert.strictEqual(out.turns, 2);
     assert.match(String(out.error), /convergence_turn_request_not_executed/);
-    // Turn 1's command ran; the convergence turn's did not.
+    // Turn 1's command ran; the convergence turn's did not. The rail's D16 revision probe runs
+    // turn 1's argv once more (side-effect-free: output and rc discarded, never recorded), so the
+    // record carries the exec + the probe; the convergence turn adds neither.
     const revParses = fleetCalls(fx).filter((a) => a.includes('rev-parse'));
-    assert.strictEqual(revParses.length, 2, JSON.stringify(fleetCalls(fx)));
+    assert.strictEqual(revParses.length, 3, JSON.stringify(fleetCalls(fx)));
     assert.deepStrictEqual(revParses[0].slice(-1), ['HEAD']);
+    assert.deepStrictEqual(revParses[1].slice(-1), ['HEAD']);
   } finally {
     stub.stop();
     fs.rmSync(fx.root, { recursive: true, force: true });

@@ -23,6 +23,9 @@
 // Commands:
 //   init       --state-file <f>
 //   record-run --state-file <f> --argv-file <f> | --argv-json <j> --rc <n> --tail-file <f>
+//   find-run   --state-file <f> --argv-file <f> | --argv-json <j> --rc <n>
+//              [--live-reading <s> | --live-reading-file <f>]
+//              prints {"found":true|false,"tail":"…"} — reuse only at a verified identical revision
 //   record-reject --state-file <f> --argv-file <f> --why <s>
 //   prompt     --state-file <f> --task <id> --turn <n> --max-turns <n> --converge <0|1>
 //              --fixed-reads-file <f> --out <f>
@@ -513,17 +516,49 @@ module.exports = {
   findRun,
 };
 
-// An identical read asked for twice inside ONE run is served from the run's own record: same argv
-// array (exact slots, after checkArgv's rewrite) and same rc. The argv is the read identity; the
-// stored record carries the reading, so the caller compares nothing — a repeat of an argv the run
-// already holds IS the same deliverable revision by construction (the argv pins the task and the
-// read shape; a changed revision arrives as a different argv or a different record). Returns the
-// stored record when the run already holds this read, else null.
-function findRun(state, argv, rc) {
+// An identical read asked for twice inside ONE run is served from the run's own record. The key is
+// argv slots + rc + VERIFIED REVISION IDENTITY: identical argv and rc alone do not establish that
+// the reading is the same — a task can change revision between turns while the argv stays fixed,
+// and serving that stale record is a missed delivery. So the caller hands over the CURRENT reading
+// (--live-reading / --live-reading-file, from a live re-probe of the read shape) and reuse is
+// allowed only when the stored record's reading and the live reading carry the same verified
+// revision. A revision readable on both sides must match; an unreadable one falls through to a
+// real exec (a fresh read is always safe, a stale serve never is). The exception is a successful
+// EMPTY record with an empty live reading: rc 0 pins success on both sides, so the hit is signalled
+// (found, tail '') instead of being re-spawned as an ambiguous miss.
+function revisionOf(text) {
+  const s = String(text == null ? '' : text);
+  let m = s.match(/"revision"\s*:\s*"([^"]*)"/);
+  if (m) return m[1];
+  m = s.match(/(?:^|\n)\s*(?:revision|rev)\s*[:=]\s*([^\s,;"']+)/i);
+  return m ? m[1] : null;
+}
+function findRun(state, argv, rc, liveReading) {
+  const liveRev = revisionOf(liveReading);
+  const liveEmpty = String(liveReading == null ? '' : liveReading).trim() === '';
   for (const r of (state && state.commands_run) || []) {
-    if (r && Array.isArray(r.argv) && r.argv.length === argv.length
-        && r.argv.every((x, i) => x === argv[i])
-        && Number(r.rc) === Number(rc)) return r;
+    if (!r || !Array.isArray(r.argv) || r.argv.length !== argv.length) continue;
+    if (!r.argv.every((x, i) => x === argv[i])) continue;
+    if (Number(r.rc) !== Number(rc)) continue;
+    const storedRev = revisionOf(r.tail);
+    const storedEmpty = String(r.tail == null ? '' : r.tail).trim() === '';
+    // The empty-hit case first: rc 0 pins success on both sides, so a successful EMPTY reading is
+    // a verified hit (found, tail '') — cache presence is signalled independently of the payload,
+    // never re-spawned as an ambiguous miss.
+    if (liveEmpty && storedEmpty && Number(rc) === 0) return r;
+    if (liveRev != null && storedRev != null) {
+      if (liveRev === storedRev) return r;
+      continue; // both readable and different: a changed revision never reuses
+    }
+    // A read shape that carries no revision field on either side (e.g. done-when) has no revision
+    // identity to verify: the payload itself is the identity, so reuse requires an EXACT match of
+    // the full readings. A payload that changed is a changed reading and never reuses.
+    if (liveRev == null && storedRev == null) {
+      if (String(r.tail == null ? '' : r.tail) === String(liveReading == null ? '' : liveReading)) return r;
+      continue;
+    }
+    // One side carries a readable revision and the other does not: the readings are not the same
+    // shape of evidence, so never reuse.
   }
   return null;
 }
@@ -547,28 +582,34 @@ function main(argv) {
     const a = argvJson ? JSON.parse(argvJson) : argvFromFile(argFile(argv, 'argv-file'));
     const tailFile = argFile(argv, 'tail-file');
     const tail = tailFile ? tailOf(fs.readFileSync(tailFile, 'utf8')) : '';
-    // D16: record-run is also the write side of the run's read record. An identical read (same
-    // argv slots, same rc) is never stored twice: the run's own record is the reuse key, so a
-    // repeated identical request adds nothing. A changed revision arrives as a different argv and
-    // always lands as its own row.
-    const rcN = Number(arg(argv, 'rc') || 0);
-    if (findRun(state, Array.isArray(a) ? a : [], rcN)) return;
+    // D16 (execution-record-loss): commands_run is the EXECUTION HISTORY — every actual execution
+    // is stored, including a repeat whose argv+rc match an earlier row (two failed attempts with
+    // different diagnostics are two rows; dedupe here would lose the evidence). The dedupe lives
+    // BEFORE the spawn, in the rail's find-run lookup, never in the recorder.
     state.commands_run.push({
       argv: Array.isArray(a) ? a : [],
-      rc: rcN,
+      rc: Number(arg(argv, 'rc') || 0),
       tail,
     });
     writeState(stateFile, state);
     return;
   }
 
-  // D16: find-run answers whether the run already holds this exact read (same argv, same rc).
-  // Prints the stored reading (verbatim) when found, nothing otherwise. The rail serves the record
-  // instead of re-spawning; a miss falls through to a real exec.
+  // D16: find-run answers whether the run already holds this exact read at the SAME revision
+  // (argv slots, rc, and a revision identity verified against the live reading the caller hands
+  // over with --live-reading / --live-reading-file). Prints one JSON object:
+  //   {"found":true,"tail":"…"}  — reuse the stored reading; do NOT re-spawn (an empty tail with
+  //                                found=true is a successful EMPTY read, still a hit)
+  //   {"found":false}            — no verified hit; the caller spawns for real
+  // A non-zero rc argument never reuses: the caller re-spawns and records the fresh attempt.
   if (cmd === 'find-run') {
     const a = argvFromFile(argFile(argv, 'argv-file')) || (arg(argv, 'argv-json') ? JSON.parse(arg(argv, 'argv-json')) : []);
-    const hit = findRun(state, Array.isArray(a) ? a : [], Number(arg(argv, 'rc') || 0));
-    if (hit && String(hit.tail || '') !== '') process.stdout.write(`${hit.tail}\n`);
+    const rcN = Number(arg(argv, 'rc') || 0);
+    const liveFile = argFile(argv, 'live-reading-file');
+    const liveReading = liveFile ? fs.readFileSync(liveFile, 'utf8') : arg(argv, 'live-reading');
+    const hit = rcN === 0 ? findRun(state, Array.isArray(a) ? a : [], rcN, liveReading) : null;
+    process.stdout.write(JSON.stringify(hit ? { found: true, tail: String(hit.tail == null ? '' : hit.tail) } : { found: false }));
+    process.stdout.write('\n');
     return;
   }
 

@@ -22,7 +22,10 @@
 //           else ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl; AUTOPILOT_HOOK_LOG=off
 //           disables ⇒ the default is absent and an explicit --file is required, exit 2 otherwise).
 //   --days  window length in days (positive integer; default 14 — the ticket's window).
-//   --now   end of the window, ISO timestamp (default now; test hook).
+//   --now   end of the window, ISO timestamp (default now; test hook). Anchored ISO 8601: date,
+//           optional [Tt ]HH:MM[:SS[.fraction]], optional Z or ±HH:MM zone. A zone NAME or any
+//           other trailing text ("2026-12-14 00:00:00 PST") is a usage error (exit 2), never a
+//           silently reinterpreted local-time window.
 //   --json  machine output {window_days, from, to, file, rows, skipped, counts:[{hook, rule, outcome, n}]}
 //           instead of the text table; counts sorted hook, rule, outcome.
 //   --hook  keep only rows of this hook id (repeatable).
@@ -42,6 +45,11 @@ const DAY_MS = 86400000;
 const DEFAULT_DAYS = 14;
 const LABEL_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const UNKNOWN = 'unknown';
+// Complete ISO 8601 grammar for --now: date [+ time [seconds [.fraction]] [zone]]. Anchored end to
+// end so nothing can trail the timestamp — Node parses free-form input like "2026-12-14 00:00:00 PST"
+// and would silently shift the window, while the documented contract is exit 2 on an invalid
+// timestamp. A fraction is accepted only with seconds (Node's "HH:MM:SS.fff" needs them).
+const NOW_RE = /^\d{4}-\d{2}-\d{2}(?:[Tt](?:\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?|[Tt])|(?: \d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?))?(?:[Zz]|[+-]\d{2}:\d{2})?$/;
 // Single vocabulary (hooks/_shared/hook-log.js OUTCOMES) decides what is a known outcome; "none"
 // (absent value) sorts last, "unknown" (foreign value) after it.
 const OUTCOME_ORDER = [...OUTCOMES, 'none', UNKNOWN];
@@ -78,7 +86,10 @@ function parseArgs(argv) {
   if (!Number.isSafeInteger(opts.days) || opts.days < 1) throw new Error('--days must be a positive integer');
   let now = Date.now();
   if (opts.now !== null) {
-    if (!/^\d{4}-\d{2}-\d{2}(?:[Tt ].*)?$/.test(opts.now)) throw new Error('--now must be an ISO timestamp');
+    // The whole string must match the ISO grammar (NOW_RE, anchored): a bare prefix match lets
+    // "2026-12-14 00:00:00 PST" through, and Node parses it as local time — a silently shifted
+    // window instead of the documented exit 2.
+    if (!NOW_RE.test(opts.now)) throw new Error('--now must be an ISO timestamp');
     // Calendar validation BEFORE Date.parse: parse normalizes 2026-02-30 to Mar 2, silently
     // shifting the window although the documented contract is exit 2 on an invalid timestamp.
     const m = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(opts.now);
@@ -172,18 +183,22 @@ function main(argv) {
   if (!file) { usage(); process.stderr.write('hook-log-tally: the default log is disabled (AUTOPILOT_HOOK_LOG=off); pass --file <path>\n'); return 2; }
   let rows;
   try { rows = readRows(file); } catch { process.stderr.write(`hook-log-tally: cannot read ${'the log file'}\n`); return 2; }
-  // Torn lines (readRows pushes null) are counted before the --hook filter can drop them: the
-  // skipped count must not depend on whether --hook was passed (filtered-torn-count).
-  let tornBeforeFilter = 0;
+  // Unassignable rows are counted before the --hook filter can drop them: the skipped count must
+  // not depend on whether --hook was passed. That covers torn lines (readRows pushes null) AND
+  // objects without a string hook — `keep.has(r.hook)` is false for every filter value, so such a
+  // row disappears before tally() could count it (filtered-malformed-count). Rows with a string
+  // hook but bad rule/at stay assignable: the filter keeps them when the hook matches and
+  // tally() counts the skip there.
+  let malformedBeforeFilter = 0;
   if (opts.hooks.length) {
     const keep = new Set(opts.hooks);
     for (const r of rows) {
-      if (!r || typeof r !== 'object' || Array.isArray(r)) tornBeforeFilter += 1;
+      if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.hook !== 'string') malformedBeforeFilter += 1;
     }
     rows = rows.filter((r) => r && typeof r === 'object' && keep.has(r.hook));
   }
   const result = tally(rows, opts);
-  result.skipped += tornBeforeFilter;
+  result.skipped += malformedBeforeFilter;
   if (opts.json) {
     process.stdout.write(`${JSON.stringify({
       window_days: opts.days,

@@ -11,6 +11,9 @@
 //     (the out-of-window row leaks in) — red before green
 //   7 foreign outcome ("maybe") buckets as "unknown" and sorts last; missing/option-like
 //     --hook values exit 2; non-ISO --now and an unrepresentable --days window exit 2
+//   8 an object without a string hook is counted as skipped even under --hook (negative control
+//     below drops the count and goes red); a non-ISO --now such as "2026-12-14 00:00:00 PST"
+//     exits 2 with real ISO zones still accepted
 // The sandbox root walks up from the script location to the first writable ancestor because the
 // verify command may run with a read-only /tmp (dispatch sandbox). TMPDIR is set inside it.
 const test = require('node:test');
@@ -260,16 +263,16 @@ test('negative control: without the torn-count the --hook filter loses the torn 
   // line is dropped before tally() and skipped goes to 0. Same sibling-mkdtemp pattern as the
   // window-filter control above.
   const src = fs.readFileSync(SCRIPT, 'utf8');
-  const start = src.indexOf('  // Torn lines (readRows pushes null)');
+  const start = src.indexOf('  // Unassignable rows are counted before the --hook filter');
   const end = src.indexOf('  const result = tally(rows, opts);');
   assert.ok(start >= 0 && end > start, 'mutation anchors must exist in the script');
   const oldBlock = src.slice(start, end);
   const plainFilter = "  if (opts.hooks.length) {\n    const keep = new Set(opts.hooks);\n    rows = rows.filter((r) => r && typeof r === 'object' && keep.has(r.hook));\n  }\n";
   const mutated = (src.slice(0, start) + plainFilter + src.slice(end))
-    .replace('  result.skipped += tornBeforeFilter;\n', '')
+    .replace('  result.skipped += malformedBeforeFilter;\n', '')
     .replace("require('../hooks/_shared/hook-log')", `require(${JSON.stringify(path.join(__dirname, '..', 'hooks', '_shared', 'hook-log'))})`);
   assert.notStrictEqual(mutated, src, 'mutation pattern must exist in the script');
-  assert.ok(!mutated.includes('tornBeforeFilter'), 'mutated copy must not carry the torn count');
+  assert.ok(!mutated.includes('malformedBeforeFilter'), 'mutated copy must not carry the malformed count');
   const mutDir = fs.mkdtempSync(path.join(tmpRoot(), 'hook-log-tally-torn-mut-'));
   test.after(() => { fs.rmSync(mutDir, { recursive: true, force: true }); });
   const bad = path.join(mutDir, 'hook-log-tally-torn-mutated.js');
@@ -279,6 +282,83 @@ test('negative control: without the torn-count the --hook filter loses the torn 
   // The real script on the same fixture keeps it (green half of the control).
   const real = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard']));
   assert.strictEqual(real.skipped, 1, 'real script counts the torn line under --hook');
+});
+
+test('filtered-malformed-count: an object without a string hook is counted before the filter', () => {
+  // `{}` parses to an object, so the torn-line guard (null/non-object/array) lets it through, but
+  // `keep.has(undefined)` is false for every --hook value — the row vanished before tally() could
+  // count it and skipped dropped to 0 while an unfiltered run reported 1.
+  const f = path.join(sandbox, 'malformed-hook.jsonl');
+  fs.writeFileSync(f, [
+    row('h', 'r', 'warn', 1),
+    '{}', // object with no hook field
+    '{"hook":42,"rule":"r","at":"' + iso(NOW) + '"}', // non-string hook
+    '[1,2]', // array, not a row object
+  ].join('\n') + '\n');
+  const unfiltered = json(run(['--file', f, '--now', iso(NOW), '--json']));
+  assert.strictEqual(unfiltered.rows, 1);
+  assert.strictEqual(unfiltered.skipped, 3, 'baseline: {} + non-string hook + array');
+  const filtered = json(run(['--file', f, '--now', iso(NOW), '--json', '--hook', 'h']));
+  assert.strictEqual(filtered.rows, 1, 'the assignable row is kept');
+  assert.strictEqual(filtered.skipped, 3, 'the unassignable rows are counted with --hook');
+  // A filter matching nothing keeps all three too.
+  const none = json(run(['--file', f, '--now', iso(NOW), '--json', '--hook', 'no-such-hook']));
+  assert.strictEqual(none.rows, 0);
+  assert.strictEqual(none.skipped, 3);
+  // A row with a valid hook but a bad rule/at stays assignable: --hook h keeps it and tally()
+  // counts the skip there, so the prefilter must NOT double-count it.
+  const f2 = path.join(sandbox, 'bad-rule.jsonl');
+  fs.writeFileSync(f2, row('h', 'r', 'warn', 1) + '\n{"hook":"h","rule":7,"at":"' + iso(NOW) + '"}\n');
+  const kept = json(run(['--file', f2, '--now', iso(NOW), '--json', '--hook', 'h']));
+  assert.strictEqual(kept.skipped, 1, 'string-hook row skipped once, not twice');
+});
+
+test('negative control: without the malformed count the {} row escapes --hook (red before green)', () => {
+  // Mutated copy: the prefilter counts only torn lines (old behaviour), so `{}` is dropped by the
+  // filter before tally() sees it and skipped falls to 0. Sibling-mkdtemp pattern as above.
+  const src = fs.readFileSync(SCRIPT, 'utf8');
+  const mutated = src
+    .replace("if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.hook !== 'string') malformedBeforeFilter += 1;",
+      "if (!r || typeof r !== 'object' || Array.isArray(r)) malformedBeforeFilter += 1;")
+    .replace("require('../hooks/_shared/hook-log')", `require(${JSON.stringify(path.join(__dirname, '..', 'hooks', '_shared', 'hook-log'))})`);
+  assert.notStrictEqual(mutated, src, 'mutation pattern must exist in the script');
+  const mutDir = fs.mkdtempSync(path.join(tmpRoot(), 'hook-log-tally-malformed-mut-'));
+  test.after(() => { fs.rmSync(mutDir, { recursive: true, force: true }); });
+  const bad = path.join(mutDir, 'hook-log-tally-malformed-mutated.js');
+  fs.writeFileSync(bad, mutated);
+  const f = path.join(sandbox, 'malformed-hook.jsonl');
+  const m = json(run(['--file', f, '--now', iso(NOW), '--json', '--hook', 'h'], bad));
+  assert.strictEqual(m.skipped, 1, 'mutated copy counts only the array, losing {} and hook:42');
+  // The real script on the same fixture keeps all three (green half of the control).
+  const real = json(run(['--file', f, '--now', iso(NOW), '--json', '--hook', 'h']));
+  assert.strictEqual(real.skipped, 3, 'real script counts every unassignable row under --hook');
+});
+
+test('non-iso-window: a trailing timezone name is refused, real ISO zones still work', () => {
+  // "2026-12-14 00:00:00 PST" starts with a valid ISO prefix but Node parses the free-form string
+  // as local time, shifting the window by hours while the contract is exit 2. The grammar is
+  // anchored end to end; only Z / ±HH:MM offsets are zones.
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14 00:00:00 PST', '--json']).status, 2, 'space-separated zone name is refused');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00Z junk', '--json']).status, 2, 'trailing junk after a valid timestamp is refused');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00.1234567890Z', '--json']).status, 2, 'over-long fraction is refused');
+  // Negative control (mutated copy with the unanchored prefix regex): these exit 0 (red).
+  const src = fs.readFileSync(SCRIPT, 'utf8');
+  const mutated = src
+    .replace(/const NOW_RE = \/[^\n]*\//, 'const NOW_RE = /^\\d{4}-\\d{2}-\\d{2}(?:[Tt ].*)?$/')
+    .replace("require('../hooks/_shared/hook-log')", `require(${JSON.stringify(path.join(__dirname, '..', 'hooks', '_shared', 'hook-log'))})`);
+  assert.notStrictEqual(mutated, src, 'mutation pattern must exist in the script');
+  const mutDir = fs.mkdtempSync(path.join(tmpRoot(), 'hook-log-tally-now-mut-'));
+  test.after(() => { fs.rmSync(mutDir, { recursive: true, force: true }); });
+  const bad = path.join(mutDir, 'hook-log-tally-now-mutated.js');
+  fs.writeFileSync(bad, mutated);
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14 00:00:00 PST', '--json'], bad).status, 0,
+    'mutated copy silently accepts the non-ISO window');
+  // Valid zones and forms keep working: Z, ±HH:MM offset, date-only, no seconds, fraction.
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00Z', '--json']).status, 0);
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00-08:00', '--json']).status, 0);
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00.500Z', '--json']).status, 0);
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T12:30', '--json']).status, 0);
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14 12:30:45', '--json']).status, 0, 'space separator with no zone is still ISO-shaped');
 });
 
 test('empty window is a zero tally, exit 0', () => {

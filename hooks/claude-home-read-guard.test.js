@@ -1535,6 +1535,19 @@ test('unreadable config-adjacent dirs still fail closed (depth0-D negative contr
   });
   denied(call('Bash', { command: 'cat /home/*/x/settings.json' }));
   denied(call('Bash', { command: `ls ${opHome}/*` }));
+  // astra g1 (01M9SR0FB3BSVNRP8ZT2NPXARR): the walk descends into exactly a config dir with no
+  // trailing slash. Both prefix comparisons in makeUnrelatedDir miss equality, so the unreadable cfg
+  // looked "unrelated" and its EACCES became an empty listing instead of the fail-closed null. A
+  // tighter mock below makes ONLY opCfg unreadable (opHome readable) and the own-seat env makes
+  // opCfg readable for `ls` (names only), so the walk reaches readGlobEntries(opCfg) through the
+  // wildcard segment before the mock is restored. Removing the dir === cfg check turns this red.
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === opCfg && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: `ls ${opHome}/.cla*/*` }, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'other', HOME: operator }));
   t.mock.restoreAll();
   // A readable dir containing a symlink into the config dir still denies: the walk resolves it.
   const linkDir = path.join(cwd, 'runs-symlink');

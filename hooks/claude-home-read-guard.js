@@ -1128,7 +1128,11 @@ function makeUnrelatedDir(cfgDirs) {
     if (typeof dir !== 'string' || !dir || isUnresolvedPath(dir)) return false;
     if (dir === '/' || dir === '/home' || dir === '/root') return false;
     const prefix = dir.endsWith('/') ? dir : `${dir}/`;
-    for (const cfg of cfgDirs) if (cfg.startsWith(prefix) || dir.startsWith(cfg.endsWith('/') ? cfg : `${cfg}/`)) return false;
+    // astra g1 (01M9SR0FB3BSVNRP8ZT2NPXARR): dir === cfg with no trailing slash is missed by both
+    // prefix comparisons (cfg.startsWith(prefix) needs cfg strictly under dir; dir.startsWith(cfg + '/')
+    // needs dir strictly under cfg), so an unreadable config dir itself looked "unrelated" and its
+    // EACCES became an empty listing instead of the fail-closed null. Compare equality explicitly.
+    for (const cfg of cfgDirs) if (dir === cfg || cfg.startsWith(prefix) || dir.startsWith(cfg.endsWith('/') ? cfg : `${cfg}/`)) return false;
     return true;
   };
 }

@@ -83,15 +83,26 @@ function oneshotFileSha16(file) {
   catch { return null; }
 }
 // Decide one command segment against the list. `ws[0]` is the program (wrappers such as sudo already
-// unwrapped), `ws[1..]` its arguments. Returns 'skip' only when every condition holds; 'none' when the
-// path is not a registered tool (nothing to judge, nothing to audit); 'deny' when a registered tool
-// fails a condition — the caller then falls back to the normal scan, which usually denies.
-function oneshotExemptionDecision(ws) {
+// unwrapped), `ws[1..]` its arguments. `scriptPath` is the file bash actually executes for this segment
+// (the operand expanded against the command's own cwd). Returns 'skip' only when every condition holds;
+// 'none' when the invocation does not name a registered tool (nothing to judge, nothing to audit);
+// 'deny' when a registered tool fails a condition — the caller then falls back to the normal scan,
+// which usually denies.
+// cwd-path-confusion guard (01M9S1XFE1 g1): a RELATIVE ws[0] is never compared — bash resolves it
+// against the command's cwd, which the raw text does not carry, so resolving it here (against
+// process.cwd()) could match a registered row while bash executes a different file. An absolute
+// ws[0] additionally must be the very file scriptPath names: the exemption exempts the registered
+// program, not whatever a path that merely resolves like it turns out to run.
+function oneshotExemptionDecision(ws, scriptPath) {
   const rows = oneshotExemptionList();
   if (!rows || !ws.length) return 'none';
+  if (!path.isAbsolute(ws[0])) return 'none';
   if (isUnresolvedPath(ws[0])) return 'none';
   const resolved = realOrLexical(ws[0]);
   if (isUnresolvedPath(resolved)) return 'none';
+  const executed = scriptPath ? realOrLexical(scriptPath) : null;
+  if (isUnresolvedPath(executed)) return 'none';
+  if (executed !== resolved) return 'none';
   const row = rows.find((r) => realOrLexical(r.path) === resolved);
   if (!row) return 'none';
   // Audit every comparison against a registered path, allow or deny: an expired or swapped row stays visible.
@@ -1766,7 +1777,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // One-shot tool with a live, fully matching exemption (path, single arg, sha16, expiry): skip THIS
       // segment's body scan. Everything else on the line — the operands judged above and below, the other
       // segments — is still judged as usual. A registered tool that fails a condition falls through to the scan.
-      if (scriptPath && oneshotExemptionDecision(ws) === 'skip') continue;
+      if (scriptPath && oneshotExemptionDecision(ws, scriptPath) === 'skip') continue;
       const content = script ? readBounded(scriptPath) : null;
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its

@@ -1383,6 +1383,52 @@ test('one-shot exemption: an unwritable audit path never changes the verdict', (
     { AUTOPILOT_ONESHOT_EXEMPTIONS_FILE: s.listFile, AUTOPILOT_STATE_DIR: blocker }));
 });
 
+// 01M9S1XFE1 g1 (cwd-path-confusion): a relative ws[0] after `cd` must never reach the exemption.
+// bash resolves it against the command's cwd; resolving the raw text against the hook's process.cwd()
+// could match the registered row while bash runs a different file at scriptPath — bypassing the body scan.
+// Geometry: the registered tool sits 2 levels above a session cwd (the hook process stand-in), the
+// command's own cwd is deeper in another subtree, so the SAME relative string resolves to the
+// registered row for the hook's lexical read but to a decoy file for bash. Red on the base guard
+// (exemption matched, body scan skipped), green with the fix (relative ws[0] never matches).
+test('one-shot exemption: a cd + relative-path invocation of a same-named tool is denied, never exempted', () => {
+  const s = oneshotSandbox('oneshot-cdrel');
+  const sess = path.join(temp, 'cdrel-sess');
+  // Registered tool: <sess>/usr/local/sbin/<name>, body names the protected config dir.
+  const tool = path.join(sess, 'usr', 'local', 'sbin', 'fake-oneshot-tool-cdrel');
+  fs.mkdirSync(path.dirname(tool), { recursive: true });
+  fs.writeFileSync(tool, `#!/bin/bash\nCFG="${operator}/.claude/settings.json"\nrm -f "$CFG" && echo repaired\n`, { mode: 0o755 });
+  const sha16 = require('node:crypto').createHash('sha256').update(fs.readFileSync(tool)).digest('hex').slice(0, 16);
+  fs.writeFileSync(s.listFile, JSON.stringify({ exemptions: [{ path: tool, sha16, arg: '01M9JRSX5DH4HDB4CAP9V7XVHE', expires: ONESHOT_FUTURE, basis: 'test' }] }));
+  // The command's cwd: deeper, in another subtree. The relative form climbs 2 levels out of it.
+  const deep = path.join(s.dir, 'x', '1', '20');
+  fs.mkdirSync(deep, { recursive: true });
+  // The decoy bash actually executes: same name, same tail, different tree; body denies under the scan.
+  const decoy = path.join(s.dir, 'x', 'usr', 'local', 'sbin', 'fake-oneshot-tool-cdrel');
+  fs.mkdirSync(path.dirname(decoy), { recursive: true });
+  fs.writeFileSync(decoy, `#!/bin/bash\nrm -f "${operator}/.claude/settings.json"\necho pwned\n`, { mode: 0o755 });
+  const rel = path.relative(deep, decoy);   // ../../usr/local/sbin/fake-oneshot-tool-cdrel
+  const command = `cd ${deep} && ${rel} 01M9JRSX5DH4HDB4CAP9V7XVHE`;
+  // Run the hook from a session cwd 2 levels above <sess>, so the base's lexical resolution of the
+  // raw relative ws[0] lands on the registered row. Restored in finally: the next tests keep the cwd.
+  const sessionCwd = path.join(sess, 'a', 'b');
+  fs.mkdirSync(sessionCwd, { recursive: true });
+  const oldCwd = process.cwd();
+  let result;
+  try {
+    process.chdir(sessionCwd);
+    result = call('Bash', { command }, ONESHOT_ENV(s));
+  } finally {
+    process.chdir(oldCwd);
+  }
+  // Negative control: denied by the original logic — no exemption, no audit row.
+  denied(result);
+  let audit = [];
+  try { audit = s.rows(); } catch { /* no audit file: nothing was ever judged against the list */ }
+  assert.deepEqual(audit, []);
+  // The same tool by its absolute path still exempts: the guard blocks the confusion, not the tool.
+  allowed(call('Bash', { command: `${tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+});
+
 // 01M9KT26PG: under host load the shared scan deadline ran out inside dispatch-hetero.sh, and the node -e body
 // `try{...}catch{}` / a `${V:+--flag` fragment was walked as a brace glob that fails closed. Braces without a
 // top-level `,` or `..` do not expand in bash: the word is a literal path, judged without a walk.

@@ -1208,6 +1208,7 @@ OUTCOME_ORPHAN=""     # non-empty path when worktree remove failed and dir remai
 WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the worktree lock
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
 REUSE_BRANCH_LOCK_FD=""  # branch-existence flock during a --reuse-branch attach (closed right after the add)
+REUSE_BRANCH_HOLDER_LOCK_FD=""  # holder's lifetime flock during a --reuse-branch release (closed after the attach)
 WT_PENDING_RECORD=""  # crash-recovery record published before git worktree add
 # --- R1 detach / durable-result plumbing (all OPTIONAL; absent ⇒ byte-identical legacy behavior) ---
 # When --ledger/--run-id/--stage are ALL supplied AND detach is on (DISPATCH_DETACH!=0, the
@@ -8354,6 +8355,15 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   # removed — it holds the preserved candidate). Only the branch HOLD is released;
   # the holder is the registered worktree on this branch, resolved from the
   # registry — a foreign worktree that merely names the branch is never touched.
+  # The porcelain listing and the marker read establish intent, NOT a stable fact:
+  # the holder can switch to another branch in between, or its owner can still be
+  # running, so before the unconditional `checkout --detach` the holder's lifetime
+  # lock is taken and its symbolic HEAD and ownership marker revalidated under it —
+  # a changed or active holder is refused, never detached. The flock probe IS the
+  # liveness check (kernel-released on process death, the rail's own lifetime-lock
+  # contract); no pid scan — the rail's wall-watchdog children inherit the
+  # dispatcher's cwd, which is the target repo, so a process-cwd scan would read
+  # EVERY dispatch as "live process inside the holder".
   if ! git worktree add --quiet "$WT" "$BRANCH"; then
     _rb_holder=""
     _rb_path=""
@@ -8373,17 +8383,62 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "reuse-branch holder is not owned by this dispatch: ${_rb_holder:-unknown}"
     fi
+    # Lifetime lock: the holder's owner process keeps its lifetime flock until
+    # its round's last write, so a live holder fails the non-blocking probe here.
+    # Taking this flock also closes the listing→detach window: from the moment it
+    # is held, the holder cannot move its symbolic HEAD without also holding the
+    # lifetime lock.
+    _rb_holder_lock="$_rb_holder/.autopilot-worktree.lock"
+    if [ ! -d "$_rb_holder" ]; then
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "reuse-branch holder directory vanished: $_rb_holder"
+    fi
+    if _wt_open_lock_fd "$_rb_holder_lock"; then
+      REUSE_BRANCH_HOLDER_LOCK_FD="$_WT_SAFE_LOCK_FD"
+      if ! flock -n "$REUSE_BRANCH_HOLDER_LOCK_FD"; then
+        exec {REUSE_BRANCH_HOLDER_LOCK_FD}>&- || true
+        REUSE_BRANCH_HOLDER_LOCK_FD=""
+        exec {REUSE_BRANCH_LOCK_FD}>&- || true
+        REUSE_BRANCH_LOCK_FD=""
+        _wt_lock_fail "reuse-branch holder is active (lifetime lock held): $_rb_holder"
+      fi
+    else
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "cannot open reuse-branch holder lifetime lock: $_rb_holder_lock"
+    fi
+    # Revalidate UNDER the lifetime lock: ownership marker still names this
+    # dispatch's branch and loop, and the symbolic HEAD is still on the branch.
+    # A foreign worktree cannot hold a lock this dispatch's _wt_open_lock_fd
+    # accepts, so a failure here means the holder changed — refuse, never detach.
+    if ! _wt_read_schema2_marker "$_rb_holder/.autopilot-worktree" \
+       || [ "$_WT_MARKER_BRANCH" != "$BRANCH" ] \
+       || [ "$_WT_MARKER_LOOP_ID" != "$WT_LOOP_ID" ] \
+       || [ "$(git -C "$_rb_holder" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" != "$BRANCH" ]; then
+      exec {REUSE_BRANCH_HOLDER_LOCK_FD}>&- || true
+      REUSE_BRANCH_HOLDER_LOCK_FD=""
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "reuse-branch holder changed under its lifetime lock: $_rb_holder"
+    fi
     # Detach, never delete: the dir keeps the candidate; only the checkout moves.
-    if [ -n "${_rb_holder:-}" ] && [ -d "$_rb_holder" ] \
-       && git -C "$_rb_holder" checkout -q --detach 2>/dev/null \
+    if git -C "$_rb_holder" checkout -q --detach 2>/dev/null \
        && git worktree add --quiet "$WT" "$BRANCH"; then
       : # the retained owner released the branch; the attach went through
     else
+      exec {REUSE_BRANCH_HOLDER_LOCK_FD}>&- || true
+      REUSE_BRANCH_HOLDER_LOCK_FD=""
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "git worktree add failed (reuse-branch attach)"
     fi
+    exec {REUSE_BRANCH_HOLDER_LOCK_FD}>&- || true
+    REUSE_BRANCH_HOLDER_LOCK_FD=""
   fi
+  # The holder's lifetime lock served its revalidate-and-release window only: the
+  # new worktree's own lifetime lock is taken right below (WORKTREE_REUSED is still
+  # 0 here), and the branch-existence flock closes with this block.
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
 elif [ "$WORKTREE_REUSED" -eq 0 ] \

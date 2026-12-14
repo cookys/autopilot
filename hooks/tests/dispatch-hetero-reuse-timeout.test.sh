@@ -6,6 +6,10 @@
 #   (2) retained-worktree: the timed-out attempt's rail-retained worktree holds the branch, so
 #       a bare `git worktree add <wt> <branch>` is refused; the attach must release the owned
 #       checkout (detach the holder — never delete it) before attaching.
+#   (3) holder-checkout-race: between the porcelain listing and the unconditional detach the
+#       holder can switch to another branch while its marker still names the original one. The
+#       release must take the holder's lifetime lock and revalidate HEAD/ownership under it —
+#       a changed or active holder is refused, never detached.
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 
@@ -101,6 +105,25 @@ run_case() { # <case-name> <pre-created-branch> [extra dispatch flags...]
   [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
   BRANCH="$branch"
 }
+run_case_mut() { # <case-name> <pre-created-branch> <script> [extra dispatch flags...]
+  local name="$1"; shift
+  local branch="$1"; shift
+  local script="$1"; shift
+  local out rc=0
+  # Same isolation as run_case (per-case lock dir, env, flags), but against a mutant
+  # copy of the rail so a negative control never touches the real script.
+  export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$name"
+  mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+  out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+    PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
+    AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
+    timeout 30 "$script" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+    --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
+  OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
+  [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
+  BRANCH="$branch"
+}
+
 check_result() {
   assert_eq "$(printf '%s' "$JSON" | json_field status)" "\"$1\"" "$3 status"
   assert_eq "$(printf '%s' "$JSON" | json_field target_precommit.status)" "\"$2\"" "$3 target_precommit.status"
@@ -210,6 +233,112 @@ MARKER
   assert_contains "$OUT" 'holder is not owned by this dispatch' "$kind foreign holder error"
   assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --short HEAD)" "$kind foreign holder stays attached"
 done
+unset AUTOPILOT_LOOP_ID
+
+# (b2) holder-checkout-race: the release must take the holder's lifetime lock and
+# revalidate HEAD/ownership under it — a changed or active holder is refused, never
+# detached. Deterministic shape: the holder (owned by THIS loop, marker still naming
+# the branch) is ACTIVE — its owner still holds the worktree's lifetime flock — so
+# the pre-fix code runs the unconditional `checkout --detach` and the attach goes
+# through, stealing the branch out from under a live owner; the post-fix code refuses
+# at the non-blocking flock probe and the holder stays attached and untouched.
+# (The switched-HEAD half of the race is the same revalidation gate: the porcelain
+# listing and the marker read establish intent, not a stable fact, so the symbolic
+# HEAD is re-read under the lock — the pre-switched shape is unreachable from
+# outside, because a holder that already moved off the branch lets the plain
+# `git worktree add` succeed and the release block never runs.)
+new_target holder-active
+BRANCH_holder="$(case_branch holder-active)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+git -C "$TARGET" worktree add -q "$TEST_TMP/holder active" "$BRANCH_holder"
+active_holder_tip="$(git -C "$TEST_TMP/holder active" rev-parse HEAD)"
+export AUTOPILOT_LOOP_ID=holder-race-test-loop
+cat > "$TEST_TMP/holder active/.autopilot-worktree" <<MARKER
+created_at=1
+branch=$BRANCH_holder
+base_sha=$(git -C "$TARGET" rev-parse "$BRANCH_holder")
+run_id=holder-race-test-run
+root_run_id=holder-race-test-root
+loop_id=$AUTOPILOT_LOOP_ID
+schema=2
+MARKER
+# The owner is alive: hold the lifetime flock for the whole dispatch. The subshell
+# stays a child of the suite shell until `wait` (the suite has no `set -e`, so a
+# failing poll can never orphan it), and the sleep bounds the hold so a lost
+# cleanup self-heals instead of wedging later cases.
+( exec 9>>"$TEST_TMP/holder active/.autopilot-worktree.lock"; flock -x 9; sleep 30 ) </dev/null >/dev/null 2>&1 &
+holder_lock_pid=$!
+# Wait until the holder's lock is actually held (polarity: succeed only when the
+# probe FAILS), so the refusal is deterministic and not a race against the fork.
+poll_until 5 bash -c 'exec 9>>"$1"; ! flock -n 9' _ "$TEST_TMP/holder active/.autopilot-worktree.lock" \
+  || fail "holder-active: owner never took the lifetime flock"
+BRANCH="$BRANCH_holder" run_case holder-active "$BRANCH_holder" --reuse-branch
+kill "$holder_lock_pid" 2>/dev/null || true
+wait "$holder_lock_pid" 2>/dev/null || true
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"precondition_failed"' "active holder refused"
+assert_contains "$OUT" 'holder is active (lifetime lock held)' "active holder error names the lifetime lock"
+# The live holder was never detached: it still carries its symbolic HEAD and tip.
+assert_eq "$(git -C "$TEST_TMP/holder active" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "$BRANCH_holder" "active holder stays attached to the branch (never detached)"
+assert_eq "$(git -C "$TEST_TMP/holder active" rev-parse HEAD 2>/dev/null)" "$active_holder_tip" "active holder still holds its tip commit"
+unset AUTOPILOT_LOOP_ID
+
+# Negative control: neutralize the fix's refusal in a copy — replace the lifetime-lock
+# refusal `_wt_lock_fail` with `:` so the flock probe no longer refuses an active holder
+# (revalidation still passes: marker + HEAD match) and the unconditional detach runs
+# again — then re-run the SAME fixture. Without the refusal the rail detaches the LIVE
+# holder and the attach succeeds: the pre-fix shape (branch stolen from under an active
+# owner). Renaming the refusal message alone would be a silent no-op: the probe would
+# still refuse, and the mutant would equal the fixed rail.
+# The mutant lives in a symlink tree of the repo root (the rail sources lib/*.sh and
+# reads src/, hooks/, references/ relative to its own dir, so the whole root must be
+# reachable). scripts/ is a symlink farm EXCEPT dispatch-hetero.sh, which is a real
+# mutated copy: sed_mutant writes through a symlink onto the REAL file (cp refuses,
+# same file), so the mutant must be a real file in the farm, never a symlink.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/holder-race-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^        _wt_lock_fail "reuse-branch holder is active (lifetime lock held).*#        :#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "holder-race-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target holder-active-mutant
+BRANCH_holder="$(case_branch holder-active-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+git -C "$TARGET" worktree add -q "$TEST_TMP/holder active mut" "$BRANCH_holder"
+active_mut_tip="$(git -C "$TEST_TMP/holder active mut" rev-parse HEAD)"
+export AUTOPILOT_LOOP_ID=holder-race-test-loop
+cat > "$TEST_TMP/holder active mut/.autopilot-worktree" <<MARKER
+created_at=1
+branch=$BRANCH_holder
+base_sha=$(git -C "$TARGET" rev-parse "$BRANCH_holder")
+run_id=holder-race-test-run
+root_run_id=holder-race-test-root
+loop_id=$AUTOPILOT_LOOP_ID
+schema=2
+MARKER
+( exec 9>>"$TEST_TMP/holder active mut/.autopilot-worktree.lock"; flock -x 9; sleep 30 ) </dev/null >/dev/null 2>&1 &
+holder_lock_pid=$!
+poll_until 5 bash -c 'exec 9>>"$1"; ! flock -n 9' _ "$TEST_TMP/holder active mut/.autopilot-worktree.lock" \
+  || fail "holder-active-mutant: owner never took the lifetime flock"
+BRANCH="$BRANCH_holder" run_case_mut holder-active-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+kill "$holder_lock_pid" 2>/dev/null || true
+wait "$holder_lock_pid" 2>/dev/null || true
+# Pre-fix shape: the attach succeeds (status committed) even though the holder is
+# ACTIVE — the unconditional detach moved the live owner off the branch anyway.
+# The status and detach assertions ARE the red.
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "holder-active-mutant attached (fix reverted)"
+assert_eq "$(git -C "$TEST_TMP/holder active mut" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" 'detached' "holder-active-mutant detached the LIVE holder (negative control red)"
+assert_eq "$(git -C "$TEST_TMP/holder active mut" rev-parse HEAD 2>/dev/null)" "$active_mut_tip" "holder-active-mutant holder kept its tip (detached, never deleted)"
+rm -rf "$MUT_ROOT"
 unset AUTOPILOT_LOOP_ID
 
 # (c) a clean inherited commit passes: the complete-range gate does not break the happy path.

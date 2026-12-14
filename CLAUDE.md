@@ -24,6 +24,7 @@ Stop only at acceptance (global "Done = used"): merged, live pinned to that SHA,
 - 部署類工具不寫死當次值，寫死退件（[細則](docs/dev/how-we-work.md#部署類工具不寫死當次值)）。
 - 隨時保留兩件預檢已過、可直接開工的工作；等 go 時不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。
 - 卡住只向 PM 或 lead 回報一次，附建議；等別人時寫帶型別的 waiting_on。
+- 同一件事失敗兩次，就換方法或換引擎。
 - 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、sleep 迴圈、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。
 - 一件可獨立驗收的交付物一張單；回覆、轉交、查數、席位操作不開單；沒做完沿用原單號；取消前每項未交付內容要有承接單號。
 - 單狀態、未結單處置、禁止事項、開單查同題、KR：見 [`docs/dev/how-we-work.md`](docs/dev/how-we-work.md)。

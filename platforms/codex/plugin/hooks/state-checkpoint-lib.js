@@ -206,11 +206,14 @@ function buildTranscriptTail(turns, { tailN, byteCap } = {}) {
 
 // Drop tool bookkeeping from turns before the tail is cut: the 2026-10-13 restore was mostly
 // `[tool_use: Bash(...)]` lines. A turn that is only placeholders disappears; a mixed turn keeps its text.
+// An empty-thinking-only assistant item also disappears: a `<thinking></thinking>` wrapper with no
+// text carries nothing and must never be emitted (the 2400 B injection fix).
 const TOOL_NOISE = /^\[(?:tool_use|tool_result|image)[^\]]*\]$/;
+const EMPTY_THINKING = /^<thinking>\s*(?:\[\.\.\.thinking truncated\])?<\/thinking>$/;
 function dropToolNoise(turns) {
   const out = [];
   for (const t of turns) {
-    const kept = String(t.text || '').split('\n').filter((l) => !TOOL_NOISE.test(l.trim())).join('\n').trim();
+    const kept = String(t.text || '').split('\n').filter((l) => !TOOL_NOISE.test(l.trim()) && !EMPTY_THINKING.test(l.trim())).join('\n').trim();
     if (kept) out.push({ ...t, text: kept });
   }
   return out;

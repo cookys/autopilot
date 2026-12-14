@@ -77,14 +77,17 @@ test('store: live section as given, full model section, index lists only note-be
   assert.ok(r.text.indexOf('## 即時段') < r.text.indexOf('## 模型段') && r.text.indexOf('## 模型段') < r.text.indexOf('## 索引'));
 });
 
-test('carried: header names the source seq; missing: header says 本席未交模型段 and shows the older note as older', () => {
+test('carried: newest file carries the note, shown as current; missing: an older file with content is picked and marked 較舊的一份', () => {
   const sb = sandbox();
+  // Carried: seq2 (precompact) carries seq1's note — the max-seq content pick lands on seq2, no flag.
   sb.put('pm--claude', [{ seq: 1, body: nv.render(note()) }, { seq: 2, mn: 'carried', carriedFrom: 1, body: nv.render(note()), trigger: 'precompact' }]);
   const c = readHandoff({ seat: 'pm--claude', source: 'compact', now: NOW, env: sb.env });
-  assert.match(c.text, /模型段沿用自序號 1/);
+  assert.ok(!/沿用自|本席未交/.test(c.text), 'the carried note is current, no 沿用/未交 flag');
+  assert.ok(c.text.includes('next_steps'), 'the carried note is shown');
+  // Missing: seq2 (stop) has no note, seq1 does — the pick lands on seq1, marked 較舊的一份.
   sb.put('worker--claude', [{ seq: 1, body: nv.render(note({ intent: undefined })) }, { seq: 2, mn: 'missing', trigger: 'stop' }]);
   const m = readHandoff({ seat: 'worker--claude', source: 'startup', now: NOW, env: sb.env });
-  assert.match(m.text, /本席未交模型段/);
+  assert.ok(!/本席未交模型段/.test(m.text), 'an older file with content exists, so 未交 is not printed');
   assert.match(m.text, /較舊的一份（序號 1/);
   assert.ok(m.text.includes('next_steps'), 'older model section still shown');
   const ok = readHandoff({ seat: 'pm--claude', source: 'clear', now: NOW, env: sandbox().env });

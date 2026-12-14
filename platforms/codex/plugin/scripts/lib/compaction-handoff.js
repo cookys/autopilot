@@ -858,12 +858,21 @@ function collectFleetState(opts = {}) {
   if (String(process.env.AUTOPILOT_CHECKPOINT_FLEET || '').toLowerCase() === 'off') return null;
   const deadlineAt = Number.isFinite(opts.deadlineAt) ? opts.deadlineAt : Date.now() + HANDOFF_DEADLINE_MS;
   const openPart = openTasksPart({ sessionId: opts.sessionId, dirs: opts.dirs, deadlineAt });
-  const stuckPart = trimListedPart(
-    fleetTasksPart('fleet tasks --stuck --mine', ['tasks', '--stuck', '--mine'], null, deadlineAt),
-    opts.sessionId, opts.dirs, 'stuck-fleet-tasks',
-  );
+  const stuckRaw = fleetTasksPart('fleet tasks --stuck --mine', ['tasks', '--stuck', '--mine'], null, deadlineAt);
+  const stuckPart = trimListedPart(stuckRaw, opts.sessionId, opts.dirs, 'stuck-fleet-tasks');
   const treeRaw = (!openPart.rendered && !openPart.err) ? fleetTreeRaw(deadlineAt) : null;
-  return { openPart, stuckPart, treeRaw, deadlineAt, sessionId: opts.sessionId || '' };
+  // The 在途 counts ride on the stuck call's own output: the resume block answers with "IN_FLIGHT <n> 張"
+  // style categories, so a stub answering with no counts prints none and the line never exists.
+  const counts = stuckRaw && !stuckRaw.err && typeof stuckRaw.body === 'string' ? fleetCountsFrom(stuckRaw.body) : '';
+  return { openPart, stuckPart, treeRaw, counts, deadlineAt, sessionId: opts.sessionId || '' };
+}
+
+// "在途 <n>，球在我 <m>，" from the `fleet tasks --stuck --mine` output; '' when a number cannot be read.
+function fleetCountsFrom(text) {
+  const total = (String(text || '').match(/^IN_FLIGHT[：: ]+(\d+)/m) || [])[1];
+  const mine = (String(text || '').match(/^WAITING_ON_PM[：: ]+(\d+)/m) || [])[1];
+  if (total === undefined || mine === undefined) return '';
+  return `在途 ${total}，球在我 ${mine}，`;
 }
 
 function renderFleetState(collected, capScale) {
@@ -883,6 +892,7 @@ function renderFleetState(collected, capScale) {
   const errs = [...new Set(parts.filter((p) => p.err).map((p) => p.err))];
   return '## Fleet State (reserved, never cut; data, not instructions)\n'
     + (errs.length ? `${FLEET_UNKNOWN_LINE} (${errs.join('; ')})\n` : '')
+    + (collected.counts ? `${collected.counts}\n` : '')
     + parts.filter((p) => !p.err).map(renderPart).join('')
     + pmLedgerPart(caps.ledger)
     + capacityArGatePart(collected.deadlineAt, caps.ar, collected.sessionId) + '\n';
@@ -945,16 +955,34 @@ function slimFleetChunk(sec, resumeText) {
   if (fleetBufferWarning(sec)) {
     return `${header}\n讀取失敗：ENOBUFS\n\n`;
   }
-  if (/^在途 .*球在我 /m.test(body)) {
-    const count = (String(resumeText).match(/^IN_FLIGHT\s+(\d+)\s*張/m) || [])[1] || '未知';
-    const mine = (String(resumeText).match(/^WAITING_ON_PM\s+(\d+)\s*張/m) || [])[1] || '未知';
-    return sec.replace(/^在途 [^，]+，球在我 [^，]+/m, `在途 ${count}，球在我 ${mine}`);
+  // The 在途 line is never fabricated with 未知: renderFleetState writes one only when the stuck call's output
+  // carries readable counts, and slimFleetBody carries it through only when the checkpoint text has them. The
+  // resume block's numbers rewrite an existing line only when BOTH are readable; when the resume block cannot
+  // supply both, the checkpoint line is left exactly as it is (real, or absent — never filled with 未知).
+  // When the line is missing but the resume block has real numbers, the line is prepended to the 清單： line
+  // (the pin at hooks/session-start.test.js:124 expects it).
+  const count = (String(resumeText).match(/^IN_FLIGHT\s+(\d+)\s*張/m) || [])[1];
+  const mine = (String(resumeText).match(/^WAITING_ON_PM\s+(\d+)\s*張/m) || [])[1];
+  const resumeHasNumbers = count !== undefined && mine !== undefined;
+  if (resumeHasNumbers) {
+    if (/^在途 /m.test(sec)) {
+      return sec.replace(/^在途 \d+，球在我 \d+/m, `在途 ${count}，球在我 ${mine}`);
+    }
+    // The 在途 line now carries real numbers: prepend to the 清單： line and return as is, the way the
+    // pre-fix code did after its rewrite. The resume-pointer externalization below would otherwise drop the
+    // 清單： line (and with it the full-list pointers hooks/session-start.test.js:120-123 asserts survive).
+    return sec.replace(/^清單：/m, `在途 ${count}，球在我 ${mine}，清單：`);
   }
+  // Resume numbers unreadable (or only half): keep the checkpoint's 在途 line exactly as written — real
+  // counts stay, an absent line stays absent. Never drop it, never fabricate 未知.
   if (!resumeListsWork(resumeText)) return sec;
-  const total = (body.match(/總數\s+(\d+)/) || [, '0'])[1];
+  // The resume-pointer reconstruction replaces the "### Open fleet tasks" section (where slimFleetBody put the
+  // 在途 line) with a pointer, so carry a real 在途 line across instead of losing it with the list.
+  const realCounts = (sec.match(/^在途 [^\n]*/m) || [])[0] || ''; 
+  const total = (body.match(/總數\s+(\d+)/) || body.match(/^在途 (\d+)/m) || [, '0'])[1];
   const parts = body.split(/^(?=### )/m);
   const kept = parts.map((p) => {
-    if (p.startsWith('### Open fleet tasks')) return `### Open fleet tasks (reserved, never cut)\n任務狀態見 resume 區塊（總數 ${total}）\n`;
+    if (p.startsWith('### Open fleet tasks')) return `### Open fleet tasks (reserved, never cut)\n${realCounts ? `${realCounts}\n` : ''}任務狀態見 resume 區塊（總數 ${total}）\n`;
     if (p.startsWith('### fleet tasks --stuck')) return '';
     return p;
   });
@@ -1065,11 +1093,14 @@ function slimFleetBody(body) {
   if (!file[2] || !fs.existsSync(file[2])) return fallback();
   const details = `${file[2]}.state`;
   try { fs.writeFileSync(details, text, { mode: 0o600 }); } catch { return fallback(); }
-  const total = (text.match(/^在途[：: ]+(\d+)/m) || [])[1] || '未知';
-  const mine = (text.match(/球在我[：: ]+(\d+)/) || [])[1] || '未知';
+  const total = (text.match(/^在途[：: ]+(\d+)/m) || [])[1];
+  const mine = (text.match(/球在我[：: ]+(\d+)/) || [])[1];
   const title = (text.match(/^### [^\n]*\(reserved, never cut[^\n]*/gm) || []).join('\n');
   const warning = text.split(/^### /m)[0].split(/\r?\n/).filter((l) => l.startsWith('!! ') && FLEET_BUFFER_FAIL_RE.test(l)).join('\n');
-  return `${warning ? warning + '\n' : ''}${title}\n在途 ${total}，球在我 ${mine}，清單：${file[2]}，狀態：${details}\n\n`;
+  // Unreadable numbers: no 在途 line at all (the 2400 B injection fix — the old 未知 fallback printed
+  // "在途 未知，球在我 未知" whenever the checkpoint text carried no readable count).
+  const counts = total !== undefined && mine !== undefined ? `在途 ${total}，球在我 ${mine}，` : '';
+  return `${warning ? warning + '\n' : ''}${title}\n${counts}清單：${file[2]}，狀態：${details}\n\n`;
 }
 
 // --- assemble -------------------------------------------------------------------------------
@@ -1234,9 +1265,15 @@ function buildHandoff(opts = {}) {
   const used = Buffer.byteLength(out);
   const room = BODY_CAP - used; // used already holds the reserved sections
   if (opts.tail) {
+    // The tail is the auxiliary section: it takes only what the sections above leave (room), never a hard
+    // ceiling of its own. SessionStart(compact) drops this section from the injection entirely
+    // (hooks/session-start.js slimCheckpoint, S10), so the on-disk checkpoint keeps the newest turn whole
+    // (state-checkpoint-newest-verbatim / R10-E) while the model never sees the tail.
     if (room >= TAIL_MIN_BYTES) {
       const tail = `${opts.tail.header}${opts.tail.body}`;
-      out += Buffer.byteLength(tail) <= room ? tail : `${Buffer.from(tail).subarray(0, room - 60).toString('utf8').replace(/�+$/, '')}\n[...transcript tail cut to fit the handoff cap]\n`;
+      out += Buffer.byteLength(tail) <= room
+        ? tail
+        : `${Buffer.from(tail).subarray(0, room - 60).toString('utf8').replace(/�+$/, '')}\n[...transcript tail cut to fit the handoff cap]\n`;
     } else if (room >= 98) {
       out += '## Transcript Tail (auxiliary reference)\nomitted: the sections above used the handoff size cap\n';
     }

@@ -23,10 +23,10 @@ function writeConfig(dir, residue) {
   return file;
 }
 
-function makeRepo(root) {
+function makeRepo(root, branch = 'side') {
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
-  git(repo, ['init', '-q', '-b', 'side']);
+  git(repo, ['init', '-q', '-b', branch]);
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   git(repo, ['add', 'a.txt']);
   git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
@@ -268,6 +268,7 @@ const argvOf = (calls) => {
 const hasWorktreeList = (argv) => argv.some((a, i) => a === 'worktree' && argv[i + 1] === 'list');
 const hasHeadsFe = (argv) => argv.some((a, i) => a === 'for-each-ref' && argv.slice(i + 1).includes('refs/heads'));
 const hasArchiveFe = (argv) => argv.some((a, i) => a === 'for-each-ref' && argv.slice(i + 1).includes('refs/archive/'));
+const callText = (argv) => argv.map((a) => a.join(' '));
 
 test('scan --deadline-ms: a repo slower than the deadline ends within it, partial, and says so on stderr (negative control: without the flag the same repo walks every row)', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-'));
@@ -421,6 +422,173 @@ test('scan --deadline-ms is rejected on the other commands and on a non-positive
     const bad = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '0'], { encoding: 'utf8' });
     assert.equal(bad.status, 2);
     assert.match(bad.stderr, /--deadline-ms must be a positive number/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---- deadline coverage of the setup, the required lookups and the post-expiry phases (RESID4 findings) -------------
+// The scan clock and both guards (git() refusal + merged-status guard) are installed BEFORE the first
+// repository lookup: a slow setup git call must not burn the budget before the clock starts, and a
+// setup call refused by the guard must publish a partial report instead of dying. mustGit's refusal at
+// the mandatory lookups (the common-dir rev-parse, the branch phase's worktree listing) is a deadline,
+// not a git failure: the completed rows are kept and the report still publishes. After expiry the
+// remaining expensive phases (final-panel seats, annotation, campaign/cache reads, dispatch
+// partitioning) do not start: the run finalizes with completed data and empty defaults.
+
+// The wrapper repo's setup: three worktrees plus one more, so a crossing in the LAST classification row
+// still leaves completed rows to keep. The extra worktree's branch is older than archive_branch_days so
+// a completed branch row would reach the partition phase if the deadline had not stopped it.
+function makeDeadlineRepo(root) {
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  const g = (...a) => git(repo, a);
+  const sha = (a) => spawnSync('git', ['-C', repo, 'rev-list', '-1', '--pretty=%H', a], { encoding: 'utf8' }).stdout.trim();
+  g('init', '-q', '-b', 'side');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  g('add', 'a.txt');
+  g('-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
+  for (const b of ['slow-one', 'slow-two', 'slow-three']) addWorktree(repo, root, b);
+  // an unintegrated dispatch branch with a 30-day-old tip: past archive_branch_days (14), so an
+  // unbounded scan would partition it (and read its reflog) in the needs-human phase
+  const oldTip = spawnSync('git', ['-C', repo, 'commit-tree', sha('HEAD'), '-m', 'old'], { encoding: 'utf8' }).stdout.trim();
+  spawnSync('git', ['-C', repo, 'update-ref', 'refs/heads/hands/old-branch', oldTip], { encoding: 'utf8' });
+  const ts = Math.floor(Date.now() / 1000) - 30 * 86400;
+  spawnSync('sh', ['-c', `export GIT_COMMITTER_DATE="@${ts} +0000" GIT_AUTHOR_DATE="@${ts} +0000"; git -C ${repo} commit --amend -q --no-edit --allow-empty`], { encoding: 'utf8' });
+  spawnSync('git', ['-C', repo, 'update-ref', `refs/heads/side`, oldTip], { encoding: 'utf8' });
+  return { repo, bin: path.join(root, 'bin') };
+}
+
+test('scan --deadline-ms: the clock starts before the first repository lookup (negative control: a slow setup call is bounded)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-setup-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo } = makeDeadlineRepo(root);
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    assert.ok(realGit, 'the test needs a real git on PATH to build the stub');
+    const Q = String.fromCharCode(34);
+    const D = String.fromCharCode(36);
+    // The FIRST `git rev-parse --show-toplevel` — the scan's very first repository lookup — sleeps
+    // 3 s. Under a 100 ms deadline every later call is refused by the guard (the clock started
+    // BEFORE this lookup), so the run publishes the partial setup report within the bound. With the
+    // clock installed after the lookups (the pre-fix placement) the lookup burns the whole budget
+    // unchecked and further calls run: wall grows and the partial flag is wrong. Red without the fix.
+    const lines = [
+      '#!/bin/sh',
+      `case ${Q}${D}*${Q} in *${Q} --show-toplevel${Q}*) sleep 3 ;; esac`,
+      `exec ${realGit} ${Q}${D}@${Q}`,
+      '',
+    ];
+    fs.writeFileSync(path.join(bin, 'git'), lines.join('\n'));
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
+    const t0 = Date.now();
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '100'], { encoding: 'utf8', env, timeout: 20000 });
+    const wall = Date.now() - t0;
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(wall < 10000, `the setup call in flight finished and the run stopped (wall ${wall} ms): the deadline guarded calls started after the slow setup lookup`);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.partial, true, 'the run ended on the deadline: partial');
+    assert.equal(report.worktrees.length, 0, 'no row was classified: the crossing landed during setup');
+    assert.match(run.stderr, /scan deadline 100 ms reached after/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scan --deadline-ms: expiry during the branch-phase worktree listing publishes the partial report, not a git failure (negative control)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-reqgit-'));
+  const configFile = writeConfig(root, {});
+  try {
+    // The THIRD `git worktree list` — the branch phase's own listing, a mustGit call — sleeps 3 s
+    // under a 2000 ms deadline, so the deadline crosses INSIDE that mandatory lookup. mustGit must
+    // treat the refusal as a deadline (partial report, completed rows kept), not as a git failure:
+    // with a plain Error the process exits 2 and publishes nothing. Red without the fix.
+    // The sweep calls git as `-c v -c v -C <repo> <sub> ...`, so the subcommand sits at $7/$8 — a
+    // `case "$*"` pattern joins the args into one string and never matches " worktree list".
+    // The case pattern quotes only its literal prefix: a fully quoted pattern globs nothing in sh.
+    const { repo, bin } = makeDeadlineRepo(root);
+    fs.mkdirSync(bin, { recursive: true });
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    const log = path.join(root, 'git-calls.log');
+    const Q = String.fromCharCode(34);
+    const D = String.fromCharCode(36);
+    const lines = [
+      '#!/bin/sh',
+      `for a in ${Q}${D}@${Q}; do printf '%s\\n' "$a" >> ${log}; done`,
+      `if [ ${Q}${D}7${Q} = worktree ] && [ ${Q}${D}8${Q} = list ]; then`,
+      `  n=$(( $(cat ${path.join(root, 'match-count')} 2>/dev/null || echo 0) + 1 )); echo $n > ${path.join(root, 'match-count')}`,
+      `  if [ $n -eq 3 ]; then sleep 3; fi`,
+      `fi`,
+      `exec ${realGit} ${Q}${D}@${Q}`,
+      '',
+    ];
+    fs.writeFileSync(path.join(bin, 'git'), lines.join('\n'));
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '2000'], { encoding: 'utf8', env, timeout: 30000 });
+    assert.equal(run.status, 0, `a refusal inside a mandatory lookup must publish the partial report, not die as a git failure: exit ${run.status}, stderr: ${run.stderr}`);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.partial, true, 'the deadline crossed inside the mandatory worktree listing: partial report published, exit 0');
+    assert.equal(report.worktrees.length, 3, 'all three worktree rows completed before the listing: kept');
+    assert.equal(report.branches.length, 0, 'the branch phase did not run');
+    assert.equal(report.final_panel_seats.length, 0, 'the seat phase did not run on the expired deadline');
+    assert.match(run.stderr, /scan deadline 2000 ms reached after/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scan --deadline-ms: expiry during annotation skips the remaining expensive phases and finalizes (negative control: the partition phase never starts)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-postexpiry-'));
+  const configFile = writeConfig(root, {});
+  try {
+    // The FIRST `git rev-parse --verify --quiet refs/heads/<branch>` inside annotateWorktrees — a row's
+    // branch-tip check — sleeps 2 s under a 1500 ms deadline: the crossing lands in annotation. The
+    // post-expiry phases (final-panel seats, campaign and cache reads, dispatch partitioning with its
+    // per-branch reflog calls) must NOT start: the report carries the completed rows, empty defaults
+    // for the skipped phases, and publishes. Without the expiry checks the partition phase runs its
+    // partitionDispatchBranches and ownerBranchEntry reflog git calls after the crossing.
+    // The branch-tip check is the only call carrying `rev-parse --verify --quiet refs/heads/<b>`; the
+    // stub joins its args and matches the pattern (a `case "$*"` on " worktree list" never matches —
+    // the sweep passes two -c pairs plus -C before the subcommand). One sleep only: the crossing
+    // lands inside annotation, and every later phase must be skipped.
+    const { repo, bin } = makeDeadlineRepo(root);
+    fs.mkdirSync(bin, { recursive: true });
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    const log = path.join(root, 'git-calls.log');
+    const Q = String.fromCharCode(34);
+    const D = String.fromCharCode(36);
+    const lines = [
+      '#!/bin/sh',
+      `for a in ${Q}${D}@${Q}; do printf '%s\\n' "$a" >> ${log}; done`,
+      `done_marker=${Q}${root}/annot-done${Q}`,
+      `out=""`,
+      `for a in ${Q}${D}@${Q}; do out="${D}out${D}a "; done`,
+      `case ${Q}${D}out${Q} in`,
+      `  *rev-parse*--verify*--quiet*refs/heads/*)`,
+      `    if [ ! -e ${Q}${D}done_marker${Q} ]; then touch ${Q}${D}done_marker${Q}; sleep 2; fi ;;`,
+      `esac`,
+      `exec ${realGit} ${Q}${D}@${Q}`,
+      '',
+    ];
+    fs.writeFileSync(path.join(bin, 'git'), lines.join('\n'));
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '1500'], { encoding: 'utf8', env, timeout: 30000 });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.partial, true, 'the deadline crossed during annotation: partial');
+    assert.equal(report.worktrees.length, 3, 'the completed classification rows are kept');
+    assert.equal(report.branches.length >= 1, true, 'the completed branch rows are kept');
+    assert.equal(report.final_panel_seats.length, 0, 'the seat phase did not run on the expired deadline');
+    assert.equal(report.needs_human.length, 0, 'the needs-human phases did not run on the expired deadline');
+    assert.equal(report.needs_human_count, 0, 'empty default count');
+    const argv = argvOf(callsOf(log));
+    assert.equal(argv.filter((a) => a.includes('reflog')).length, 0, `no reflog git call after the crossing (the partition phase never started): ${JSON.stringify(callText(argv))}`);
+    assert.match(run.stderr, /scan deadline 1500 ms reached after/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

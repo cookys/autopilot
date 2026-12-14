@@ -136,9 +136,8 @@
 #                     resolution as lib/fast-tmp.sh: env, else ~/.config/autopilot/fast-root,
 #                     else /fast/<user>); "off" disables the placement entirely
 #   AUTOPILOT_FAST_REVIEW_ROOT  overrides the placement directory itself (tests)
-#   AUTOPILOT_FAST_REVIEW_CWD_CHECK  test seam: non-empty declares the cwd untrusted and
-#                     skips the /fast check, so the placement path runs on hosts where
-#                     every writable temp dir is already under /fast
+#   AUTOPILOT_FAST_REVIEW_CWD_CHECK  test seam: trusted simulates /fast, other
+#                     non-empty values simulate an untrusted cwd
 #
 # OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
 #            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
@@ -808,15 +807,7 @@ escalate_finish() { # detail-json
   finish "escalated" 3 "$1"
 }
 
-# round 1: implement on the original brief
-ROUNDS=1
-NOOP_RETRIED=0
-if [ "$FROM_BRANCH" -eq 1 ]; then
-  IMPL_STDOUT=""
-else
-  run_impl "$BRIEF"
-  record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
-
+retry_noop() { # active brief
   # depth0-E: status=no_op is NOT a failure — the implementer judged the work already done
   # or refused it. One re-dispatch on the partner seat of the local<->terra pair, after one
   # line on the task naming the rail's own no_op_kind. The main line never interprets the
@@ -830,17 +821,23 @@ else
     if [ -n "$NOOP_NEXT" ]; then
       IFS=$'\t' read -r NOOP_RUNNER NOOP_MODEL NOOP_ENDPOINT <<< "$NOOP_NEXT"
       NOOP_RETRIED=1
-      IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL" ; IMPL_ENDPOINT_KEEP="$IMPL_ENDPOINT"
-      IMPL_RUNNER="$NOOP_RUNNER" ; IMPL_MODEL="$NOOP_MODEL" ; IMPL_ENDPOINT="$NOOP_ENDPOINT"
-      NOOP_ARGS=()
-      [ -n "$NOOP_ENDPOINT" ] && NOOP_ARGS+=(--endpoint "$NOOP_ENDPOINT")
-      # The branch may already exist from the no_op run: lift the rail's already-exists
-      # precondition exactly like the second-round ladder does.
-      AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF" "${NOOP_ARGS[@]}"
+      local IMPL_RUNNER="$NOOP_RUNNER" IMPL_MODEL="$NOOP_MODEL" IMPL_ENDPOINT="$NOOP_ENDPOINT"
+      AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
-      IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
     fi
   fi
+}
+
+# round 1: implement on the original brief
+ROUNDS=1
+NOOP_RETRIED=0
+if [ "$FROM_BRANCH" -eq 1 ]; then
+  IMPL_STDOUT=""
+else
+  run_impl "$BRIEF"
+  record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+
+  retry_noop "$BRIEF"
 
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -893,12 +890,12 @@ review_args+=(--timeout "$(( TIMEOUT_REVIEW / 60 - 5 ))m")
 review_cwd_is_fast() {
   local cwd
   cwd="$(pwd -P 2>/dev/null)" || return 1
-  # Test seam: a non-empty value declares the cwd UNTRUSTED without the /fast check, so the
-  # placement path is exercised on hosts where every writable temp dir is already under
-  # /fast (the production check itself is `case /fast/*`).
-  if [ -z "${AUTOPILOT_FAST_REVIEW_CWD_CHECK:-}" ]; then
-    case "$cwd" in /fast/*) return 1 ;; esac
-  fi
+  case "${AUTOPILOT_FAST_REVIEW_CWD_CHECK:-}" in
+    "") ;;
+    trusted) cwd=/fast/fixture ;;
+    *) cwd=/untrusted ;;
+  esac
+  case "$cwd" in /fast/*) return 1 ;; esac
   local root=""
   if [ -n "${AUTOPILOT_FAST_REVIEW_ROOT:-}" ]; then
     root="$AUTOPILOT_FAST_REVIEW_ROOT"
@@ -907,7 +904,8 @@ review_cwd_is_fast() {
     r="${AUTOPILOT_FAST_ROOT:-}"
     cfg="${HOME:-}/.config/autopilot/fast-root"
     if [ -z "$r" ] && [ -r "$cfg" ]; then IFS= read -r r <"$cfg" || true; fi
-    [ "$r" != off ] && [ -n "$r" ] || r="/fast/$(id -un 2>/dev/null)"
+    [ "$r" != off ] || return 1
+    [ -n "$r" ] || r="/fast/$(id -un 2>/dev/null)"
     [ -d "$r" ] && [ -w "$r" ] && root="$r/tmp/lanewt"
   fi
   [ -n "$root" ] || return 1
@@ -923,12 +921,20 @@ review_cwd_is_fast() {
     return 1
   fi
   REVIEW_CWD="$dir"
+  REVIEW_CWD_SHA="$HEAD_SHA"
   printf '%s' "$dir"
 }
 
 run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVIEW_MODEL_ECHO/REVIEW_STATUS
   REVIEW_LOG="$1"
   REVIEW_STARTED="$(now_iso)"
+  # Keep the checkout for a resend, replace it after a repair changes the tip.
+  if [ -n "$REVIEW_CWD" ] && [ "$REVIEW_CWD_SHA" != "$HEAD_SHA" ]; then
+    cleanup_review_cwd
+  fi
+  if [ -z "$REVIEW_CWD" ]; then
+    review_cwd_is_fast >/dev/null 2>&1 || true
+  fi
   local review_stdout="$2"
   local full_args=("${review_args[@]}" --diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
   # stdout is the result document; stderr is the log. A stderr line with no newline
@@ -972,6 +978,39 @@ review_receipt_path() { # <verdict> — "<receipt 路徑>:<verdict>" for the [in
   printf '%s:%s' "${REVIEW_LOG:--}" "${1:--}"
 }
 
+review_passed() {
+  [ "$REVIEW_RC" -eq 0 ] && [ "$REVIEW_STATUS" != no_verdict ] && [ "$VERDICT" = SHIP-AS-IS ]
+}
+
+REVIEW_RESENT=0
+review_with_retry() {
+  local resent=0
+  run_review "$@"
+  # depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,
+  # timeout, unparseable, untrusted workspace) — it is not a judgement about the branch, so
+  # the ladder must not read it as findings. Re-send the SAME review once, same seat, same
+  # diff, same tip. A second no_verdict stays fail-closed: the run continues down the normal
+  # path and ends needs_fix, never SHIP-AS-IS. The main line never interprets the retry.
+  if [ "$REVIEW_STATUS" = "no_verdict" ] && [ "$REVIEW_RESENT" = 0 ]; then
+    REVIEW_RESENT=1
+    { printf '\n--- no_verdict: re-sending the same review once ---\n'; } >>"$REVIEW_LOG" 2>/dev/null || true
+    REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
+    run_review "$REVIEW_LOG" "$REVIEW_STDOUT_NV"
+    resent=1
+  fi
+  # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
+  if review_passed; then
+    REVIEW_STEP_STATUS="ok"
+  elif [ "$REVIEW_RC" -ne 0 ]; then
+    REVIEW_STEP_STATUS="rc=$REVIEW_RC"
+  else
+    REVIEW_STEP_STATUS="needs_fix"
+  fi
+  if [ "$resent" = 1 ]; then
+    record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
+  fi
+}
+
 # round-1 review
 if ! resolve_tip; then
   REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
@@ -985,41 +1024,12 @@ if ! make_diff_file "$REVIEW_LOG"; then
   ')"
 fi
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
-# depth0-E (3): an untrusted cwd (/run/user) makes codex answer status=no_verdict with no
-# verdict at all, so the review is placed under /fast before it is sent. One placement for
-# the whole run: the retry below sends the SAME review, and re-adding a worktree per attempt
-# would stack them. A failure degrades to the current cwd (never blocks the review).
-if [ -z "$REVIEW_CWD" ]; then
-  review_cwd_is_fast >/dev/null 2>&1 || true
-fi
-run_review "$REVIEW_LOG" "$REVIEW_STDOUT"
-# depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,
-# timeout, unparseable, untrusted workspace) — it is not a judgement about the branch, so
-# the ladder must not read it as findings. Re-send the SAME review once, same seat, same
-# diff, same tip. A second no_verdict stays fail-closed: the run continues down the normal
-# path and ends needs_fix, never SHIP-AS-IS. The main line never interprets the retry.
-if [ "$REVIEW_STATUS" = "no_verdict" ]; then
-  REVIEW_LOG_R1="$(mktemp -t ticket-run-review-r1-XXXXXX.log)"
-  cat "$REVIEW_LOG" >>"$REVIEW_LOG_R1" 2>/dev/null || true
-  { printf '\n--- no_verdict: re-sending the same review once ---\n'; } >>"$REVIEW_LOG_R1" 2>/dev/null || true
-  REVIEW_LOG="$REVIEW_LOG_R1"
-  REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
-  run_review "$REVIEW_LOG" "$REVIEW_STDOUT_NV"
-  record_step "review_resend" "$([ "$REVIEW_RC" -eq 0 ] && echo ok || echo "rc=$REVIEW_RC")" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
-fi
-# ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
-if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
-  REVIEW_STEP_STATUS="ok"
-elif [ "$REVIEW_RC" -ne 0 ]; then
-  REVIEW_STEP_STATUS="rc=$REVIEW_RC"
-else
-  REVIEW_STEP_STATUS="needs_fix"
-fi
+review_with_retry "$REVIEW_LOG" "$REVIEW_STDOUT"
 LAST_REVIEW="$(review_receipt_path "$VERDICT")"
 record_step "review" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
 intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
 
-if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
+if review_passed; then
   : # proceed to the suites gate
 else
 # ---- second-round ladder (Q2b): findings into the brief, re-dispatch on the next engine ----
@@ -1043,7 +1053,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     } catch { process.stdout.write(""); }
   ' "${REVIEW_JSON:-\{\}}" 2>/dev/null)" || FINDINGS_TEXT=""
   NEXT_ENGINE="$(resolve_next_engine "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" "${IMPL_ACTUAL_ENDPOINT:-}")" || NEXT_ENGINE=""
-  if [ -z "$FINDINGS_TEXT" ]; then
+  if [ "$REVIEW_STATUS" = no_verdict ] || [ -z "$FINDINGS_TEXT" ]; then
     # Without findings there is nothing to hand back to an implementer.
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -1079,6 +1089,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   findings_round="$ROUNDS"
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  retry_noop "$BRIEF2"
   IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
@@ -1099,8 +1110,8 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     escalate_finish '{"detail":{"reason":"round-2 git diff failed"}}'
   fi
   REVIEW_STDOUT_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.out)"
-  run_review "$REVIEW_LOG_R2" "$REVIEW_STDOUT_R2"
-  if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
+  review_with_retry "$REVIEW_LOG_R2" "$REVIEW_STDOUT_R2"
+  if review_passed; then
     REVIEW_STEP_STATUS="ok_r2"
   elif [ "$REVIEW_RC" -ne 0 ]; then
     REVIEW_STEP_STATUS="rc=$REVIEW_RC"
@@ -1110,7 +1121,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   LAST_REVIEW="$(review_receipt_path "$VERDICT")"
   record_step "review_r$ROUNDS" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG_R2" "$REVIEW_STARTED" "$REVIEW_ENDED"
   intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
-  if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
+  if review_passed; then
     break # shipped: fall through to the suites gate
   fi
   # Still short after the re-dispatch.

@@ -10,7 +10,29 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const GUARD = path.join(__dirname, 'disk-guard.js');
+const GUARD = process.env.DISK_GUARD_TEST_SCRIPT || path.join(__dirname, 'disk-guard.js');
+
+test('large disks use 100 GiB available; smaller disks retain the percentage threshold', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-capacity-'));
+  const seam = path.join(home, 'statfs.json');
+  const gib = 1024 ** 3;
+  try {
+    function check(total, free) {
+      fs.writeFileSync(seam, JSON.stringify({ total_bytes: total * gib, free_bytes: free * gib, free_pct: 100 * free / total }));
+      return spawnSync(process.execPath, [GUARD, 'check', '--path', home], {
+        encoding: 'utf8', timeout: 25000,
+        env: { ...process.env, HOME: home, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+      });
+    }
+    assert.equal(check(2800, 584).status, 0);
+    assert.equal(check(2800, 100).status, 0);
+    assert.equal(check(2800, 99).status, 3);
+    assert.equal(check(400, 79).status, 3);
+    assert.equal(check(400, 80).status, 0);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test('refusal prints occupant lines from a sandbox HOME', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-occ-home-'));

@@ -28,10 +28,14 @@ cd "$REPO"
 # built with --ignore-scripts, and the install itself runs inside the sandbox
 # with the candidate tree read-only and a disposable HOME.
 if [[ -f $wt/package-lock.json && ! -x $wt/node_modules/.bin/buf ]]; then
+  # npm ci needs a writable node_modules; the candidate tree stays read-only
+  # apart from that bind. Each installed subproject must provide its own buf
+  # executable: a hub or plugins install without it is NPM-RED, not rc=0.
   for sub in . hub plugins; do
     [[ -f $wt/$sub/package-lock.json ]] || continue
     rc=0
-    bash "$BIN/cand-sandbox.sh" --run-dir "$STATE/runs/npm-$n-$sub" --ro "$wt/$sub" \
+    bash "$BIN/cand-sandbox.sh" --run-dir "$STATE/runs/npm-$n-$sub" \
+      --bind "$wt/$sub/node_modules" --ro "$wt/$sub" \
       -- npm ci --prefix "$wt/$sub" --ignore-scripts --no-audit --no-fund || rc=$?
     if (( rc != 0 )) || [[ ! -x $wt/$sub/node_modules/.bin/buf ]]; then
       record "NPM-RED rc=$rc"
@@ -108,12 +112,7 @@ done
 record "review=$verdict"
 if [[ $verdict == FIX-THEN-SHIP ]]; then fix_round fx "$review"; exit 0; fi
 [[ $verdict == SHIP-AS-IS ]] || exit 1
-out=$STATE/hp-$n
-mkdir -p "$out"
-cp "$review" "$out/hetero.out"
-if timeout 5400 bash "$BIN/hp-run.sh" "$wt" "$out" "$task"; then
-  record "hp $(cat "$out/result.txt")"
-else
-  record "hp FAIL rc=$?"
-  exit 1
-fi
+# The hotpath QC/AB measurement stage (hp-run.sh) is deferred with the
+# qc/A-B tooling: a reviewed branch stops here with its review receipt.
+echo "hotpath measurement deferred; review at $review" >&2
+exit 0

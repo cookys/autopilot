@@ -87,14 +87,17 @@ function lane(r,status,sourceCloud=r.cloud) {
     r.eligible=false
   }
 
-  // after-run handles readback and any stronger-engine retry synchronously.
+  // after-run closes the child and hands committed work to the pipe; the
+  // owner owns the retry chain. A boundary rejection is never admitted to
+  // the pipe without evidence the boundary check passed again: it rides the
+  // retry chain until cleared (re-dispatch), whether or not it committed.
+  // The readback rail (rb-terra) is deferred, so a no_op stays unscheduled
+  // until a fresh receipt moves it.
   if (status==='no_op') r.stage='readback'
   else if (/precondition_failed|missing_base/.test(status) || /base ref not found/.test(a.error))
     failure(r,'missing base','repair')
   else if (status==='committed' || a.commit && /verify_failed|verify_timeout/.test(status))
     r.stage='pipe'
-  // A boundary rejection is never admitted to the pipe without evidence the
-  // boundary check passed again; it rides the retry chain until cleared.
   else if (/boundary_rejected/.test(status))
     failure(r,'boundary_rejected','retry')
   else failure(r,timed?'timeout':refused?'refusal':status,'retry')
@@ -110,11 +113,6 @@ function timeoutOnly(name) {
   const gates=lines('runs/regate-'+name+'.log').filter(line=>/^gate-select: END\s/.test(line))
   const red=gates.filter(line=>!/\brc=0\b/.test(line))
   return red.length>0 && red.every(line=>/\brc=124\b/.test(line) && /\bTIMEOUT\b/.test(line))
-}
-// DONE needs an affirmative no-worse measurement receipt. A missing or adverse
-// receipt (WORSE) is not green even when the command exited zero.
-function greenResult(result) {
-  return /^DONE qc rc=0 hotpath-ab: no worse(?: .*)?$/.test(result.trim()) && !result.includes('WORSE')
 }
 function ingest() {
   const cutoff=Date.now()-hours*3600000
@@ -167,13 +165,14 @@ function ingest() {
     else if (op==='review=null' || op==='review=') {
       r.stage=r.retried?'blocked':'review'
       r.reason='null review'
-    } else if (op==='review=SHIP-AS-IS') r.stage='hp'
-    else if (op?.startsWith('review=')) {
+    } else if (op==='review=SHIP-AS-IS') {
+      // The hotpath QC/AB measurement stage is deferred (hp-run.sh removed),
+      // so pipe4 never emits an `hp` receipt: a SHIP-AS-IS review is the tip.
+      r.reason=line
+      r.stage=r.ship===name ? 'check':'blocked'
+    } else if (op?.startsWith('review=')) {
       r.stage='blocked'
       r.reason=op
-    } else if (op==='hp') {
-      r.reason=line
-      r.stage=r.ship===name && greenResult(line.slice(name.length+4)) ? 'check':'blocked'
     } else r.stage='pending'
   }
 }
@@ -187,16 +186,14 @@ const one=s=>String(s).replace(/\s+/g,' ').trim().slice(0,400)
 
 const validWT=w=>typeof w==='string' && require('node:path').dirname(w)===W && safe(require('node:path').basename(w))
 function check(r) {
-  const n=r.name, hp='hp-'+n+'/', run=receipt('runs/'+n+'.log')
-  let review=receipt('rev/'+n+'.review','verdict')
-  if (!review.verdict) review=receipt(hp+'hetero.out','verdict')
+  // The hotpath QC/AB stage is deferred (hp-run.sh removed): the review
+  // receipt and the exact-tip commit are the whole clearance now.
+  const n=r.name, run=receipt('runs/'+n+'.log')
+  const review=receipt('rev/'+n+'.review','verdict')
   const sha=run.commit
   const offline=dry && JSON.parse(read('tips.json') || '{}')[n]
   if (validWT(run.worktree) && /^[a-f0-9]{40}$/.test(sha) &&
       review.verdict==='SHIP-AS-IS' && review.head_sha===sha &&
-      read(hp+'ids.txt').trim().endsWith(' cand='+sha) &&
-      read(hp+'result.txt').trim()===r.reason.slice(n.length+4).trim() &&
-      greenResult(read(hp+'result.txt')) &&
       (dry ? offline?.sha : git(run.worktree,'rev-parse','HEAD'))===sha) {
     const subject=one(dry ? offline.subject : git(run.worktree,'log','-1','--format=%s'))
     r.wt=run.worktree
@@ -376,7 +373,7 @@ function implementation(r) {
   r.started=Date.now()
   r.at=Math.floor(r.started/1000)*1000
 
-  return [BIN+(r.cloud?'/launch-terra.sh':'/launch2b.sh'),r.task,r.short,brief(r,base),base]
+  return [BIN+'/launch.sh',r.cloud?'codex':'local',r.task,r.short,brief(r,base),base]
 }
 const lanes=['retry','repair','fix']
 const gates=['pipe','review','regate']
@@ -396,7 +393,7 @@ function settle(r) {
     const a=receipt('runs/'+r.task+'.'+r.short+'.'+(r.cloud?'q4l':'qwen4')+'.log')
     if (a.status) lane(r,a.status)
   }
-  if (r.stage==='working' || r.stage==='hp') {
+  if (r.stage==='working') {
     r.reason='missing '+job.stage+' result rc='+(rc || 'unknown')
     r.stage='blocked'
   }

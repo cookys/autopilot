@@ -27,6 +27,7 @@
 # USAGE:
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
+#       [--allow-parallel]                    # bypass the per-ticket implementation lock
 #                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
 #                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
 #                                             #   Before any worktree: check-fleet-task-merged.js
@@ -881,6 +882,7 @@ WRITERESOLVE_DONE=0  # 1 once run_wrapper_write_scope_check has resolved the sco
 RETENTION_OWNER=""
 FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task gate fills it
 FLEET_TASK_CLI=0       # 1 only when --fleet-task was on the command line (preflight does not follow an inherited id)
+ALLOW_PARALLEL=0
 ALLOW_MERGED=0         # --allow-merged: a task already on origin/develop may still dispatch
 ALLOW_UMBRELLA=0       # --allow-umbrella: a task that already has children may still dispatch
 PREFLIGHT_WARNING=""   # fail-open note for the merged / umbrella checks; empty when both ran clean
@@ -4321,6 +4323,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] \
         || die_precondition "--fleet-task requires a 26-character ULID"
       FLEET_TASK_ARG="$2"; FLEET_TASK_CLI=1; shift 2 ;;
+    --allow-parallel) ALLOW_PARALLEL=1; shift ;;
     --allow-merged) ALLOW_MERGED=1; shift ;;
     --allow-umbrella) ALLOW_UMBRELLA=1; shift ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
@@ -4999,6 +5002,34 @@ esac
 [ -n "$PROMPT_FILE" ] || die_precondition "--prompt-file is required"
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
+# One implementation per explicit ticket across every launcher. Keep the descriptor
+# open across the detached child too; flock is released when the run exits.
+_ticket_lock_task="${FLEET_TASK_ARG:-${AUTOPILOT_FLEET_TASK:-}}"
+unset AUTOPILOT_TICKET_LOCK_PATH
+[ "$_ticket_lock_task" != none ] || _ticket_lock_task=""
+_ticket_lock_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
+if [ -n "$_ticket_lock_task" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEET_READONLY:-0}" -eq 0 ] \
+    && ! dispatch_is_review_class && [[ "${_ticket_lock_role,,}" != review* ]] && [[ "${_ticket_lock_role,,}" != readback ]]; then
+  [[ "$_ticket_lock_task" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || die_precondition "fleet task must be a 26-character ULID"
+  _ticket_lock_path="${XDG_RUNTIME_DIR:-/tmp}/autopilot-ticket-${_ticket_lock_task}.lock"
+  # Serialize lock acquisition and PID publication so a contender never reads
+  # the previous owner's PID in the acquisition-to-write interval.
+  exec {_ticket_meta_fd}<>"${_ticket_lock_path}.meta" || die_precondition "cannot open ticket lock metadata"
+  flock -x "$_ticket_meta_fd" || die_precondition "cannot lock ticket metadata"
+  exec {_ticket_lock_fd}<>"$_ticket_lock_path" || die_precondition "cannot open ticket lock"
+  if ! flock -n "$_ticket_lock_fd"; then
+    _ticket_holder="$(cat "$_ticket_lock_path" 2>/dev/null || true)"
+    [[ "$_ticket_holder" =~ ^[0-9]+$ ]] || _ticket_holder=null
+    flock -u "$_ticket_meta_fd"
+    exec {_ticket_meta_fd}>&-
+    printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\n' "$_ticket_lock_task" "$_ticket_holder"
+    exit 0
+  fi
+  printf '%s\n' "$$" > "$_ticket_lock_path"
+  flock -u "$_ticket_meta_fd"
+  exec {_ticket_meta_fd}>&-
+  export AUTOPILOT_TICKET_LOCK_PATH="$_ticket_lock_path"
+fi
 # [fill] list (backlog digestion): no explicit task anywhere -> take the next listed, unclaimed one.
 _fill_file="${FILL_FILE_ARG:-}"
 if [ -n "$_fill_file" ] && [ -r "$_fill_file" ] && [ -z "${FLEET_TASK_ARG:-}" ] && [ -z "${AUTOPILOT_FLEET_TASK:-}" ] \
@@ -11724,6 +11755,13 @@ heartbeat_loop() {
 # the full lifecycle so a killed caller loses nothing: acquire lease → heartbeat → run engine →
 # wrapper-commit + verify → write outcome JSON atomically to RESULT_FILE → record committed stage.
 detached_main() {
+  if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+    exec {_ticket_meta_fd}<>"${AUTOPILOT_TICKET_LOCK_PATH}.meta"
+    flock -x "$_ticket_meta_fd"
+    printf '%s\n' "$$" > "$AUTOPILOT_TICKET_LOCK_PATH"
+    flock -u "$_ticket_meta_fd"
+    exec {_ticket_meta_fd}>&-
+  fi
   set -uo pipefail
   IN_DETACHED_CHILD=1
   local run_ledger="$SELF_DIR/run-ledger.sh"

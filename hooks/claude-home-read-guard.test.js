@@ -1298,6 +1298,91 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
 });
 
+// One-shot tool exemptions (hooks/lib/oneshot-tool-exemptions.json, PM 01M9S1XFE1; go 01M9S1SSDD).
+// A tool whose body names the protected config dir is denied by the script-body scan; the exemption is a
+// time-limited, single-tool, single-argument carve-out for that one program — never a widening of the
+// config-dir protection. /usr/local/sbin is not writable in a test, so each case builds a fake tool under
+// this test's temp dir and points AUTOPILOT_ONESHOT_EXEMPTIONS_FILE at a list naming it.
+const ONESHOT_FUTURE = '2999-01-01T00:00:00Z';
+function oneshotSandbox(name) {
+  const dir = fs.mkdtempSync(path.join(temp, `${name}-`));
+  const tool = path.join(dir, 'fake-oneshot-tool');
+  // The body names the protected config dir, so the script-body scan would deny it without the exemption.
+  fs.writeFileSync(tool, `#!/bin/bash\nCFG="${operator}/.claude/settings.json"\nrm -f "$CFG" && echo repaired\n`, { mode: 0o755 });
+  const state = path.join(dir, 'state');
+  const listFile = path.join(dir, 'oneshot-tool-exemptions.json');
+  const sha16 = require('node:crypto').createHash('sha256').update(fs.readFileSync(tool)).digest('hex').slice(0, 16);
+  const write = (row) => fs.writeFileSync(listFile, JSON.stringify({ exemptions: [row] }));
+  const rows = () => fs.readFileSync(path.join(state, 'claude-home-oneshot-exemption.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  return { dir, tool, state, listFile, sha16, write, rows,
+    row: (over) => ({ path: tool, sha16, arg: '01M9JRSX5DH4HDB4CAP9V7XVHE', expires: ONESHOT_FUTURE, basis: 'test', ...over }) };
+}
+const ONESHOT_ENV = (s) => ({ AUTOPILOT_ONESHOT_EXEMPTIONS_FILE: s.listFile, AUTOPILOT_STATE_DIR: s.state });
+
+test('one-shot exemption: matching path, sha, arg and a future expiry skip the body scan and audit an allow', () => {
+  const s = oneshotSandbox('oneshot-allow');
+  s.write(s.row());
+  allowed(call('Bash', { command: `${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+  // The program may run under sudo: the tool needs root to repair the machine.
+  allowed(call('Bash', { command: `sudo ${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+  allowed(call('Bash', { command: `sudo -n ${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+  const audit = s.rows();
+  assert.equal(audit.length, 3);
+  for (const row of audit) {
+    assert.equal(row.decision, 'allow');
+    assert.equal(row.reason, 'ok');
+    assert.equal(row.path, s.tool);
+    assert.equal(row.arg, '01M9JRSX5DH4HDB4CAP9V7XVHE');
+    assert.ok(Number.isFinite(Date.parse(row.ts)), 'audit row carries a timestamp');
+  }
+});
+
+test('one-shot exemption: a second or different argument, a changed file, an expiry and a missing list all still deny', () => {
+  // Negative control 1 — the argument is not the one granted: deny, audited arg_mismatch.
+  const a = oneshotSandbox('oneshot-arg');
+  a.write(a.row());
+  denied(call('Bash', { command: `${a.tool} SOME-OTHER-THING` }, ONESHOT_ENV(a)));
+  denied(call('Bash', { command: `${a.tool}` }, ONESHOT_ENV(a)));
+  denied(call('Bash', { command: `${a.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE extra` }, ONESHOT_ENV(a)));
+  assert.deepEqual(a.rows().map((r) => [r.decision, r.reason]),
+    [['deny', 'arg_mismatch'], ['deny', 'arg_mismatch'], ['deny', 'arg_mismatch']]);
+  // Negative control 2 — the file on disk changed since the row was written: sha no longer matches.
+  const b = oneshotSandbox('oneshot-sha');
+  b.write(b.row());
+  fs.writeFileSync(b.tool, '#!/bin/bash\nrm -rf "$HOME/.claude"\n', { mode: 0o755 });
+  denied(call('Bash', { command: `${b.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(b)));
+  assert.deepEqual(b.rows().map((r) => [r.decision, r.reason]), [['deny', 'sha_mismatch']]);
+  // Negative control 3 — the date has passed: the row no longer exempts.
+  const c = oneshotSandbox('oneshot-expired');
+  c.write(c.row({ expires: '2020-01-01T00:00:00Z' }));
+  denied(call('Bash', { command: `${c.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(c)));
+  assert.deepEqual(c.rows().map((r) => [r.decision, r.reason]), [['deny', 'expired']]);
+  // Negative control 4 — no list file at all: no exemption, so the normal scan denies (fail closed).
+  const d = oneshotSandbox('oneshot-nolist');
+  denied(call('Bash', { command: `${d.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(d)));
+  // Negative control 5 — a malformed list is no list.
+  const e = oneshotSandbox('oneshot-badjson');
+  fs.writeFileSync(e.listFile, '{"exemptions": [');
+  denied(call('Bash', { command: `${e.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(e)));
+  // The exemption never reaches the config dir itself: the same tool path with a read of that dir on the
+  // same line still denies, and so does a plain read with the tool not involved at all.
+  const f = oneshotSandbox('oneshot-scope');
+  f.write(f.row());
+  denied(call('Bash', { command: `${f.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE; cat ${operator}/.claude/settings.json` }, ONESHOT_ENV(f)));
+  denied(call('Bash', { command: `cat ${operator}/.claude/settings.json` }, ONESHOT_ENV(f)));
+  denied(call('Bash', { command: `${f.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }));
+});
+
+test('one-shot exemption: an unwritable audit path never changes the verdict', () => {
+  const s = oneshotSandbox('oneshot-auditfail');
+  s.write(s.row());
+  // The state dir is a plain file, so appending the audit row fails. The exemption still holds.
+  const blocker = path.join(s.dir, 'state-is-a-file');
+  fs.writeFileSync(blocker, 'not a directory');
+  allowed(call('Bash', { command: `${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` },
+    { AUTOPILOT_ONESHOT_EXEMPTIONS_FILE: s.listFile, AUTOPILOT_STATE_DIR: blocker }));
+});
+
 // 01M9KT26PG: under host load the shared scan deadline ran out inside dispatch-hetero.sh, and the node -e body
 // `try{...}catch{}` / a `${V:+--flag` fragment was walked as a brace glob that fails closed. Braces without a
 // top-level `,` or `..` do not expand in bash: the word is a literal path, judged without a walk.

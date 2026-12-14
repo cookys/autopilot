@@ -35,6 +35,74 @@ function hangarBinSeatTool(resolved) {
   const binDir = path.dirname(resolved);
   return path.basename(binDir) === 'bin' && path.basename(path.dirname(binDir)) === 'hangar';
 }
+// One-shot repair tools with a time-limited, single-tool exemption (PM 01M9S1XFE1; go 01M9S1SSDD).
+// A tool whose body names the protected config dir is denied by the script-body scan above even when the
+// repair it performs is the intended one. This exempts exactly one program, one argument, until one date.
+// It never widens the protection of the config dir: a read/write naming that dir on this command line is
+// still judged by targetDecision, and any other segment of the same line is judged as usual.
+// Unreadable or malformed list: no exemption, so the scan still denies (fail closed).
+function oneshotExemptionsFile() {
+  return process.env.AUTOPILOT_ONESHOT_EXEMPTIONS_FILE
+    || path.join(__dirname, 'lib', 'oneshot-tool-exemptions.json');
+}
+function oneshotExemptionList() {
+  let rows;
+  try {
+    const json = JSON.parse(fs.readFileSync(oneshotExemptionsFile(), 'utf8'));
+    if (!Array.isArray(json.exemptions)) return null;
+    rows = json.exemptions;
+  } catch { return null; }
+  const out = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    // A path with `..` segments still resolves through realOrLexical, so it is judged where it really points.
+    if (typeof row.path !== 'string' || !path.isAbsolute(row.path)) continue;
+    if (typeof row.sha16 !== 'string' || !/^[0-9a-f]{16}$/.test(row.sha16)) continue;
+    if (typeof row.arg !== 'string' || !row.arg || /[\s'"`$\\;&|<>()]/.test(row.arg)) continue;
+    if (typeof row.expires !== 'string' || !Number.isFinite(Date.parse(row.expires))) continue;
+    out.push(row);
+  }
+  return out;
+}
+// The audit trail of every exemption decision. A failure here never changes the verdict.
+function logOneshotExemption(entry) {
+  let dir;
+  try {
+    dir = process.env.AUTOPILOT_STATE_DIR
+      || path.join(process.env.HOME || require('node:os').homedir(), '.autopilot', 'state');
+  } catch { return; }
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(dir, 'claude-home-oneshot-exemption.jsonl'),
+      `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
+  } catch { /* the audit row is not part of the verdict */ }
+}
+// The sha256 prefix a row pins, computed from the file on disk right now. Unreadable: no digest, so no exemption.
+function oneshotFileSha16(file) {
+  try { return require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 16); }
+  catch { return null; }
+}
+// Decide one command segment against the list. `ws[0]` is the program (wrappers such as sudo already
+// unwrapped), `ws[1..]` its arguments. Returns 'skip' only when every condition holds; 'none' when the
+// path is not a registered tool (nothing to judge, nothing to audit); 'deny' when a registered tool
+// fails a condition — the caller then falls back to the normal scan, which usually denies.
+function oneshotExemptionDecision(ws) {
+  const rows = oneshotExemptionList();
+  if (!rows || !ws.length) return 'none';
+  if (isUnresolvedPath(ws[0])) return 'none';
+  const resolved = realOrLexical(ws[0]);
+  if (isUnresolvedPath(resolved)) return 'none';
+  const row = rows.find((r) => realOrLexical(r.path) === resolved);
+  if (!row) return 'none';
+  // Audit every comparison against a registered path, allow or deny: an expired or swapped row stays visible.
+  const record = (decision, reason) => logOneshotExemption({ path: row.path, arg: ws[1] ?? null, decision, reason });
+  const args = ws.slice(1);
+  if (args.length !== 1 || args[0] !== row.arg) { record('deny', 'arg_mismatch'); return 'deny'; }
+  if (oneshotFileSha16(resolved) !== row.sha16) { record('deny', 'sha_mismatch'); return 'deny'; }
+  if (!(Date.now() < Date.parse(row.expires))) { record('deny', 'expired'); return 'deny'; }
+  record('allow', 'ok');
+  return 'skip';
+}
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
@@ -1695,6 +1763,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const scriptPath = script ? expand(script, cwd) : null;
       // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
       if (scriptPath && hangarBinSeatTool(scriptPath)) continue;
+      // One-shot tool with a live, fully matching exemption (path, single arg, sha16, expiry): skip THIS
+      // segment's body scan. Everything else on the line — the operands judged above and below, the other
+      // segments — is still judged as usual. A registered tool that fails a condition falls through to the scan.
+      if (scriptPath && oneshotExemptionDecision(ws) === 'skip') continue;
       const content = script ? readBounded(scriptPath) : null;
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its

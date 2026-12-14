@@ -1,0 +1,11 @@
+{
+  "exemptions": [
+    {
+      "path": "/usr/local/sbin/hangar-arm-oneshot-repair",
+      "sha16": "f59b3a97de887fc6",
+      "arg": "01M9JRSX5DH4HDB4CAP9V7XVHE",
+      "expires": "2026-12-14T16:00:00Z",
+      "basis": "PM 01M9S1XFE1；go 01M9S1SSDD"
+    }
+  ]
+}

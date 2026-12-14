@@ -585,6 +585,12 @@ const CAP_FOLLOWUP_DRAFT = 'cap-followup-draft.json';
 // note the ruling covers; anything still blocking (a product defect with a written reachable
 // scenario) returns { demoted: false } and keeps blocking. Returns { demoted: false } for anything
 // that is not a demotion candidate, so the verdict logic never sees a demoted blocker as blocking.
+//
+// review astra D0R legacy-scenario-loss: a generation collected BEFORE the failure_scenario field
+// was persisted (pre-depth0-R) can lack the field even though admission verified a reachable
+// defect. A missing failure_scenario is therefore NOT evidence for demotion here — only the
+// admission stamp (demoted_to_note) or a recognized coverage class demotes. Such a legacy finding
+// keeps blocking; the fix is to recollect the generation so the scenario is persisted.
 function capDemoteDecision(finding) {
   if (finding && finding.demoted_to_note === true) {
     const reason = CAP_DEMOTE_REASONS.has(finding.demotion_reason) ? finding.demotion_reason : 'no_reachable_scenario';
@@ -599,8 +605,12 @@ function capDemoteDecision(finding) {
       failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
     };
   }
-  const { finding: demotedFinding, demoted } = findingClass.demoteNoScenario(finding);
-  if (!demoted) return { demoted: false };
+  // Coverage class at the cap: demote even with a scenario written (the ruling's OR). A blocking
+  // severity with a missing failure_scenario is NOT demoted — a legacy generation cannot tell an
+  // unattached blocker from one whose scenario was never persisted (legacy-scenario-loss).
+  const coverage = findingClass.isCoverageClass(finding && finding.class)
+    && findingClass.isBlockingSeverity(finding && finding.severity);
+  if (!coverage) return { demoted: false };
   return {
     demoted: true,
     id: finding.id,
@@ -608,7 +618,7 @@ function capDemoteDecision(finding) {
     klass: finding.class,
     text: finding.text,
     seat: finding.seat,
-    reason: demotedFinding.demotion_reason,
+    reason: 'coverage_class',
     failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
   };
 }
@@ -1665,7 +1675,13 @@ async function handleCollect(flags) {
     const trimmedFindings = findingsStr.trim();
     const lowerFindings = trimmedFindings.toLowerCase();
     const isPlaceholder = lowerFindings === 'none' || lowerFindings === 'n/a' || lowerFindings === 'no findings';
-    const classCheck = findingClass.validateReviewText(findingsStr);
+    // review astra D0R premature-coverage-demotion: admission never demotes a coverage class —
+    // even at the cap generation the collected snapshot keeps the finding as the seat wrote it
+    // (Major), and the cap judgment (finalize, generation >= CODE_CAP) is the only place a
+    // coverage blocker becomes a note. The no-reachable-scenario demotion is unchanged at every
+    // admission. generationAtCap stays false here so the shared helper's coverage branch cannot
+    // fire at admission on any generation.
+    const classCheck = findingClass.validateReviewText(findingsStr, { generationAtCap: false });
     if (classCheck.json && !classCheck.ok) {
       saveChainEntry({
         generation,
@@ -1695,7 +1711,9 @@ async function handleCollect(flags) {
         // gate as an explicit Major and demoted here — not coerced to Major after demotion already
         // ran and skipped it, which would file an unattached blocker and trigger a fix round.
         const effectiveSeverity = SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major';
-        const { finding: admitted } = findingClass.demoteNoScenario({ ...f, severity: effectiveSeverity });
+        // Admission demotes only the no-reachable-scenario case (generationAtCap stays false: a
+        // coverage class is never demoted at admission, review astra D0R).
+        const { finding: admitted } = findingClass.demoteNoScenario({ ...f, severity: effectiveSeverity }, { generationAtCap: false });
         return {
           id,
           severity: SEVERITY_WORDS.has(admitted.severity) ? admitted.severity : 'Major',
@@ -2344,10 +2362,20 @@ async function handleFinalize(flags) {
       if (decision.demoted) capDemotions.push(decision);
     }
     if (capDemotions.length > 0) {
+      const demotedIds = new Set(capDemotions.map((d) => d.id));
       const rewritten = genFindings.map((f) => {
         if (!f || typeof f !== 'object') return f;
-        const { finding: demotedFinding } = findingClass.demoteNoScenario(f);
-        return demotedFinding;
+        // Rewrite only the findings capDemoteDecision demoted: the admission-stamped notes and the
+        // coverage-class blockers. A legacy blocker whose failure_scenario was never persisted is
+        // NOT rewritten (legacy-scenario-loss: a missing field is not evidence for demotion).
+        if (!demotedIds.has(f.id)) return f;
+        const decision = capDemoteDecision(f);
+        return {
+          ...f,
+          severity: 'Minor',
+          demoted_to_note: true,
+          demotion_reason: decision.reason,
+        };
       });
       findingsByGeneration.set(generation, rewritten);
       const rewrittenJson = `${JSON.stringify({ findings: rewritten }, null, 2)}\n`;

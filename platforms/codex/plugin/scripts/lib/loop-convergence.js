@@ -5,7 +5,7 @@
 
 const crypto = require('crypto');
 const repairRecheck = require('./repair-recheck');
-const { isCoverageClass } = require('./finding-class');
+const { demotionDecision } = require('./finding-class');
 
 const POLICY_VERSION = 2;
 // CAP is the code-loop ceiling. Plan receipts pass kind 'plan' (PLAN_CAP). Do not hardcode either number.
@@ -154,19 +154,25 @@ function classifyFindings({ generation, findings, priorBlockers, locusChanged })
     if (blocker.kind === 'refuted' && !refutedAt.has(blocker.locus_key)) refutedAt.set(blocker.locus_key, blocker.id);
   }
   return (findings || []).map((finding) => {
-    const scenario = String(finding.failure_scenario || '');
     const acceptedId = acceptedAt.get(finding.locus_key);
     if (acceptedId !== undefined) {
       return { ...finding, class: 're_raised', reason: 'accepted_blocker_re_raised', joins: acceptedId };
     }
-    if (generation >= 2 && finding.severity === 'blocking' && scenario.trim() === '') {
-      // depth0-R (PM ruling 01M9SS39Q6 item 3): a blocking finding with no written reachable
-      // scenario is auto-demoted; a finding with a reachable scenario stays blocking.
-      return { ...finding, class: 'demoted', reason: 'no_reachable_scenario' };
-    }
-    if (generation >= 2 && finding.severity === 'blocking' && isCoverageClass(finding.class)) {
-      // depth0-R: a test/coverage-shaped class is a coverage note even with a scenario written.
-      return { ...finding, class: 'demoted', reason: 'coverage_class' };
+    if (generation >= 2 && finding.severity === 'blocking') {
+      // depth0-R (PM ruling 01M9SS39Q6 item 3) + review astra D0R: the demotion decision runs
+      // through the ONE shared precedence rule (finding-class demotionDecision — coverage class
+      // first, then a missing reachable scenario), so admission, convergence and the finalized
+      // draft never disagree on the reason for the same finding. `atGenerationFloor: true` marks
+      // this arithmetic's generation >= 2 boundary as the cap gate for the coverage branch (the
+      // same boundary the no-scenario branch has always used), so coverage demotion never fires
+      // below generation 2 here either.
+      const decision = demotionDecision(finding, {
+        atGenerationFloor: true,
+        blockingSeverity: (f) => f.severity === 'blocking',
+      });
+      if (decision.demoted) {
+        return { ...finding, class: 'demoted', reason: decision.reason };
+      }
     }
     if (refutedAt.has(finding.locus_key)) {
       if (!locusChanged(finding.locus_key)) {

@@ -585,17 +585,26 @@ test('(j) Major-default without failure_scenario (omitted or non-canonical sever
 // remaining blockers that are test-coverage shaped or name no reachable scenario are auto-demoted
 // to notes (verdict SHIP-AS-IS, no hands-brief) and a follow-up ticket draft JSON is written; a
 // blocker WITH a written reachable scenario (product defect) still blocks (FIX-THEN-SHIP, draft
-// absent). Negative control: remove the cap-demote block in handleFinalize and the demoted case's
-// verdict flips to FIX-THEN-SHIP (red) and its draft file is missing.
+// absent). review astra D0R premature-coverage-demotion: the coverage finding enters g2 at
+// admission UNDEMOTED (still Major — the coverage demotion is gated on the cap, and admission at
+// g2 IS the cap, but the collected snapshot must show the finding as the seat wrote it), so the
+// cap block — not the admission demotion — is what makes it a note.
+// Negative controls: (1) remove the cap-demote block in handleFinalize and the demoted case's
+// verdict flips to FIX-THEN-SHIP (red) with no draft file; (2) restore the pre-fix admission
+// demotion (coverage demotes at any generation) and the collected-severity assertion turns red.
 test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft; reachable defect still blocks', () => {
   withTempRepo((ctx) => {
     // One full cap case per phase: g1 (Minor note, class gate fed by a class_scan report) -> g2
     // (the cap judgment). Phases are independent chains; generation numbers are never reused.
-    // The coverage case writes a blocking Major with a scenario (validateReviewText passes it, the
-    // cap block demotes it at finalize), so the cap judgment is what flips the verdict — not the
-    // admission demotion. Negative control: remove the cap-demote block in handleFinalize and the
-    // coverage case's verdict stays FIX-THEN-SHIP (red) with no draft file.
-    const runCapCase = (phase, g2Findings, stubVerdict = 'FIX-THEN-SHIP') => {
+    // The coverage case writes a blocking Major with a scenario; the collected g2 snapshot keeps
+    // it Major (admission does not demote coverage before the cap), and the cap block at finalize
+    // demotes it. Negative control: remove the cap-demote block in handleFinalize and the coverage
+    // case's verdict stays FIX-THEN-SHIP (red) with no draft file.
+    // afterCollect(ctx, phase): an optional hook run between the g2 collect and finalize that
+    // rewrites the on-disk g2 findings.json (and re-stamps the chain entry's findings_sha256),
+    // simulating a generation collected by an OLDER code version — the legacy-scenario-loss case
+    // below uses it to strip a persisted failure_scenario the current admission would have kept.
+    const runCapCase = (phase, g2Findings, { stubVerdict = 'FIX-THEN-SHIP', afterCollect = null } = {}) => {
       const g1Findings = [{ class: 'logic-drift', class_sites: ['file.txt:1'], severity: 'Minor', text: 'style note in file.txt' }];
       fs.mkdirSync(path.join(ctx.ledgerDir, `review-${phase}`), { recursive: true });
       fs.writeFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'class-scan.json'), JSON.stringify({
@@ -688,7 +697,9 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
         },
       );
       assert.equal(g2Collect.status, 0, `expected g2 collect exit 0, got ${g2Collect.status}: ${g2Collect.stderr}`);
-      const g2Collected = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'g2', 'findings.json'), 'utf8')).findings;
+      const g2FindingsPath = path.join(ctx.ledgerDir, `review-${phase}`, 'g2', 'findings.json');
+      if (afterCollect) afterCollect(ctx, phase, g2FindingsPath);
+      const g2Collected = JSON.parse(fs.readFileSync(g2FindingsPath, 'utf8')).findings;
       const g2Dispositions = path.join(ctx.dir, `dispositions-${phase}-g2.json`);
       fs.writeFileSync(g2Dispositions, JSON.stringify({
         schema_version: 1,
@@ -711,15 +722,22 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
       );
       assert.equal(fin2.status, 0, `expected g2 finalize exit 0, got ${fin2.status}: ${fin2.stderr}`);
       const receipt = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `receipt-${phase}.json`), 'utf8'));
+      receipt.collectedFindings = g2Collected;
       return receipt;
     };
 
     // Coverage class WITH a written scenario: still demoted at the cap (the ruling's OR) ->
-    // SHIP-AS-IS + draft. The finding enters g2 blocking (a scenario is attached), so the cap
-    // block — not the admission demotion — is what makes it a note.
+    // SHIP-AS-IS + draft. The finding enters g2 blocking (a scenario is attached) and the
+    // collected snapshot keeps it Major (admission does not demote coverage before the cap), so
+    // the cap block — not the admission demotion — is what makes it a note.
     const covNoScenario = runCapCase('k-cov', [
       { class: 'test-coverage', class_sites: ['c.js:1'], severity: 'Major', failure_scenario: 'input X -> wrong result', text: 'coverage gap in c.js' },
     ]);
+    assert.equal(covNoScenario.collectedFindings.length, 1);
+    assert.equal(covNoScenario.collectedFindings[0].severity, 'Major',
+      `the collected coverage finding must stay Major until finalize (review astra D0R premature-coverage-demotion), got ${covNoScenario.collectedFindings[0].severity}`);
+    assert.equal(covNoScenario.collectedFindings[0].demoted_to_note, undefined,
+      'admission must not stamp the coverage finding demoted before the cap');
     assert.equal(covNoScenario.verdict, 'SHIP-AS-IS', `a coverage-class blocker must not block at the cap, got ${covNoScenario.verdict}`);
     const draftPath = path.join(ctx.ledgerDir, 'review-k-cov', 'cap-followup-draft.json');
     assert.equal(fs.existsSync(draftPath), true, 'the follow-up ticket draft must be written');
@@ -736,5 +754,43 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
     assert.equal(defect.verdict, 'FIX-THEN-SHIP', `a reachable-scenario defect must still block at the cap, got ${defect.verdict}`);
     assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-k-defect', 'cap-followup-draft.json')), false, 'no follow-up draft when nothing was demoted');
     assert.equal(defect.open_findings.length, 1, 'the blocking defect rides in open_findings');
+
+    // review astra D0R legacy-scenario-loss: a generation collected before the failure_scenario
+    // field was persisted lacks the field even though admission verified a reachable defect. The
+    // hook simulates exactly that: the finding enters WITH its scenario (current admission keeps
+    // it Major and persists it), then the on-disk g2 findings.json is rewritten into the legacy
+    // shape — the scenario stripped, no admission stamp, ids preserved so the verified
+    // disposition still matches — and the chain entry's findings_sha256 re-stamped, the way an
+    // older code version would have left the ledger. Finalizing that generation must NOT read the
+    // missing field as evidence for demotion — the blocker keeps blocking (FIX-THEN-SHIP, no
+    // draft). Negative control: restore the missing-field demotion branch in capDemoteDecision
+    // and this case's verdict flips to SHIP-AS-IS (red) with a draft written.
+    const stripLegacy = (ctxArg, phaseArg, findingsPathArg) => {
+      const fPath = findingsPathArg || path.join(ctxArg.ledgerDir, `review-${phaseArg}`, 'g2', 'findings.json');
+      const data = JSON.parse(fs.readFileSync(fPath, 'utf8'));
+      data.findings = data.findings.map((f) => ({
+        id: f.id,
+        severity: f.severity,
+        seat: f.seat,
+        text: f.text,
+        class: f.class,
+        class_sites: f.class_sites,
+      }));
+      const content = JSON.stringify(data, null, 2) + '\n';
+      fs.writeFileSync(fPath, content);
+      const chainPath = path.join(ctxArg.ledgerDir, `review-${phaseArg}`, 'chain.json');
+      const chain = JSON.parse(fs.readFileSync(chainPath, 'utf8'));
+      const entry = chain.find((c) => c && c.generation === 2);
+      assert.ok(entry, 'chain entry for generation 2 exists');
+      entry.findings_sha256 = require('node:crypto').createHash('sha256').update(content).digest('hex');
+      fs.writeFileSync(chainPath, JSON.stringify(chain, null, 2) + '\n');
+    };
+    const legacy = runCapCase('k-legacy', [
+      { class: 'logic-drift', class_sites: ['c.js:1'], severity: 'Major', failure_scenario: 'empty input list -> uncaught TypeError', text: 'real defect in c.js with no persisted scenario (legacy generation)' },
+    ], { afterCollect: stripLegacy });
+    assert.equal(legacy.verdict, 'FIX-THEN-SHIP', `a legacy blocker with no persisted failure_scenario must keep blocking, got ${legacy.verdict}`);
+    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-k-legacy', 'cap-followup-draft.json')), false, 'a missing failure_scenario is not evidence for demotion: no draft');
+    assert.equal(legacy.cap_demotions, undefined, 'no cap demotion is recorded for a legacy no-scenario blocker');
+    assert.equal(legacy.open_findings.length, 1, 'the legacy blocker rides in open_findings');
   });
 });

@@ -12,6 +12,14 @@ const user = () => ({ type: 'user', message: { role: 'user', content: 'synthetic
 const assistant = (...content) => ({ type: 'assistant', message: { role: 'assistant', content } });
 const text = (s) => ({ type: 'text', text: s });
 const tool = (name, input = {}) => ({ type: 'tool_use', name, input });
+test('new admissions are recognized in each synthetic transcript turn', () => {
+  const phrases = ['是我的疏漏', '是我的問題', '是我的问题', '我漏掉的', '我的責任', '我的责任', '我自己的漏洞', '這是我拖的', '这是我拖的'];
+  const rows = phrases.flatMap(phrase => [user(), assistant(text(phrase))]);
+  const turns = judge.splitTurns(judge.parse(rows.map(JSON.stringify).join('\n')));
+  assert.equal(turns.length, phrases.length);
+  turns.forEach((turn, i) => assert.equal(judge.judge(turn).phrase, phrases[i]));
+});
+// Known limitation: a negation such as 這不是我的問題 also matches 是我的問題.
 test('bounded tail retains the last complete turn and its excerpt', () => {
   const last = [user(), assistant(text('前文 我漏了 這一步 後文'))];
   const f = setup([user(), assistant(text('x'.repeat(4096))), ...last]);

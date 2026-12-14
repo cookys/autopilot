@@ -833,3 +833,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-15 | [conv-HKCHAIN](../plans/2026-12-15-conv-HKCHAIN.md) | active | — | [plan](../plans/2026-12-15-conv-HKCHAIN.md) |
 | 2026-12-15 | [conv-LPID4](../plans/2026-12-15-conv-LPID4.md) | active | — | [plan](../plans/2026-12-15-conv-LPID4.md) |
 | 2026-12-15 | [conv-CM6](../plans/2026-12-15-conv-CM6.md) | active | — | [plan](../plans/2026-12-15-conv-CM6.md) |
+| 2026-12-15 | [conv-LKFD2](../plans/2026-12-15-conv-LKFD2.md) | active | — | [plan](../plans/2026-12-15-conv-LKFD2.md) |

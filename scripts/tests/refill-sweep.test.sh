@@ -329,6 +329,7 @@ cat > "$FAKE_DIR/queue" <<'QUEUE'
 QUEUE
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":4' 'chat and subagent remain startable'
+assert_contains "$out" '"max_start_per_round":2' 'default round cap is two'
 for reason in no_title escalation_template wait_expired last_fail open_child; do
   assert_contains "$out" "\"reason\":\"$reason\"" "queue exclusion $reason"
 done
@@ -350,12 +351,18 @@ assert_contains "$out" '"max_start_per_round":1' 'round cap follows remaining se
 # Restore candidates for missing-map coverage.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # A missing map can be resolved from the peer's repository.
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: dispatched task=01AAAAAAAAAAAAAAAAAAAAAAAA'
+REFILL
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({members:[{member:"alpha",cwd:process.argv[2]}]}))' "$FAKE_DIR/peers" "$REPO_ROOT"
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_not_contains "$out" 'no_seat_map' 'peer repository resolves missing map'
 assert_contains "$(cat "$FAKE_CALLS")" "--repo-root $REPO_ROOT" 'peer repository passed to refill'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '2' 'default round cap starts two candidates'
 rm -f "$FAKE_DIR/peers"
 # A missing seat map must fail closed before invoking refill.
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"

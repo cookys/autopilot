@@ -760,8 +760,8 @@ RESULT_OK="$TEST_TMP/result-adopt-ok.json"
 node -e 'const fs=require("fs"); const tip=process.argv[1]; fs.writeFileSync(process.argv[2], JSON.stringify({status:"committed", branch:"feat/land", commit:tip, tip_verify:{status:"pass", commit:tip, source:"flag", commands:[{cmd:"true", rc:0, duration_s:0, tail:"ok"}]}}))' "$FEAT_SHA" "$RESULT_OK"
 REVIEW="$TEST_TMP/review-adopt-ok.json"
 write_review "$REVIEW" SHIP-AS-IS
-# No suites command: the adopted tip_verify is the green; the affected-suites step is skipped.
-LAND_NO_SUITES=1
+# A failing command proves the adopted tip skips the live suite.
+LAND_SUITES_CMD="$FAIL_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 BEFORE="$(git -C "$BARE" rev-parse develop)"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_OK" --push
@@ -832,8 +832,8 @@ SUITES_GREEN="$TEST_TMP/suites-green.txt"
 printf '%s\n' 'rc=0 a.test.sh' 'rc=0 b.test.sh' 'summary: 2 run, 0 failed' > "$SUITES_GREEN"
 REVIEW="$TEST_TMP/review-suites-ok.json"
 write_review "$REVIEW" SHIP-AS-IS
-# No suites command at all: the recorded result is the suites outcome.
-LAND_NO_SUITES=1
+# A failing command proves recorded suites skip the live suite.
+LAND_SUITES_CMD="$FAIL_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$SUITES_GREEN" --push
 assert_one_json_line "suites-ok"
@@ -856,6 +856,20 @@ assert_eq "$(jfield status)" "new_red" "suites-red status"
 assert_eq "$(jfield new_red)" '["x.test.sh"]' "suites-red lists x.test.sh"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "suites-red does not push"
 
+# Incomplete recorded evidence must never pass, including when failures are known red.
+for incomplete in empty missing; do
+  reset_env
+  make_repo "suites_$incomplete"
+  EVIDENCE="$TEST_TMP/suites-$incomplete.txt"
+  : > "$EVIDENCE"
+  if [ "$incomplete" = missing ]; then printf '%s\n' 'summary: 1 run, 1 failed' > "$EVIDENCE"; fi
+  REVIEW="$TEST_TMP/review-$incomplete.json"
+  write_review "$REVIEW" SHIP-AS-IS
+  LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+  run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$EVIDENCE" --push
+  assert_eq "$(jfield status)" "new_red" "suites-$incomplete rejected"
+done
+
 # --- --suites-result is usage together with --suites none ---
 reset_env
 make_repo suites_none_conflict
@@ -877,11 +891,13 @@ git -C "$SIDE" checkout -q develop
 printf 'absorbed\n' > "$SIDE/c.txt"
 git -C "$SIDE" add c.txt
 git -C "$SIDE" commit -qm 'absorb me'
-git -C "$SIDE" push -q origin develop
+MOVE_CHECK="$TEST_TMP/move-check.sh"
+printf '%s\n' '#!/bin/bash' "git -C '$SIDE' push -q origin develop" > "$MOVE_CHECK"
+chmod +x "$MOVE_CHECK"
 REVIEW="$TEST_TMP/review-absorb.json"
 write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
-LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+LAND_CHECK_CMDS="$(checks_json "$MOVE_CHECK")"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
 assert_one_json_line "absorb"
 assert_eq "$LAND_RC" "0" "absorb exits 0"
@@ -890,6 +906,47 @@ REMOTE_TIP="$(git -C "$BARE" rev-parse develop)"
 assert_eq "$REMOTE_TIP" "$(git -C "$WORK" rev-parse HEAD)" "absorb remote tip is the pushed merge"
 assert_eq "$(git -C "$BARE" show develop:c.txt)" "absorbed" "absorb keeps the absorbed change"
 assert_eq "$(git -C "$BARE" show develop:b.txt)" "feature" "absorb keeps the feature file"
+assert_eq "$(git -C "$BARE" log -1 --format=%B develop | git interpret-trailers --parse)" "$(printf '%s\n' "QC-Verdict: SHIP-AS-IS (grok-4.7)" "Review-Generation: 1" "Fleet-Task: $FLEET_ID" "$COAUTHOR_LINE")" "absorb remote tip trailers"
+
+# Without the opt-in, the same late base movement must stop the push.
+reset_env
+make_repo absorb_unflagged
+SIDE4="$TEST_TMP/side-absorb-unflagged"
+git clone -q "$BARE" "$SIDE4"
+git -C "$SIDE4" checkout -q develop
+printf 'late\n' > "$SIDE4/c.txt"
+git -C "$SIDE4" add c.txt
+git -C "$SIDE4" commit -qm late
+MOVE_CHECK4="$TEST_TMP/move-check-unflagged.sh"
+printf '%s\n' '#!/bin/bash' "git -C '$SIDE4' push -q origin develop" > "$MOVE_CHECK4"
+chmod +x "$MOVE_CHECK4"
+REVIEW="$TEST_TMP/review-unflagged.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$(checks_json "$MOVE_CHECK4")"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_eq "$(jfield status)" "base_moved" "unflagged late movement rejected"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$(git -C "$SIDE4" rev-parse HEAD)" "unflagged merge not pushed"
+
+# The check passes on the first merge and fails only when the competing tree is absorbed.
+reset_env
+make_repo absorb_combined
+SIDE3="$TEST_TMP/side-absorb-combined"
+git clone -q "$BARE" "$SIDE3"
+git -C "$SIDE3" checkout -q develop
+printf 'combined\n' > "$SIDE3/c.txt"
+git -C "$SIDE3" add c.txt
+git -C "$SIDE3" commit -qm combined
+COMBINED_CHECK="$TEST_TMP/combined-check.sh"
+printf '%s\n' '#!/bin/bash' "git -C '$SIDE3' push -q origin develop" '[ ! -f b.txt ] || [ ! -f c.txt ]' > "$COMBINED_CHECK"
+chmod +x "$COMBINED_CHECK"
+REVIEW="$TEST_TMP/review-combined.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$(checks_json "$COMBINED_CHECK")"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
+assert_eq "$(jfield status)" "check_failed" "absorb combined tree rejected"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$(git -C "$SIDE3" rev-parse HEAD)" "absorb combined tree not pushed"
 
 # --- negative control: --merge-base-move with a conflicting base is conflict, not a silent merge ---
 reset_env
@@ -899,7 +956,9 @@ git clone -q "$BARE" "$SIDE2"
 git -C "$SIDE2" checkout -q develop
 printf 'other\n' > "$SIDE2/a.txt"
 git -C "$SIDE2" commit -qam 'other side'
-git -C "$SIDE2" push -q origin develop
+MOVE_CHECK2="$TEST_TMP/move-check-conflict.sh"
+printf '%s\n' '#!/bin/bash' "git -C '$SIDE2' push -q origin develop" > "$MOVE_CHECK2"
+chmod +x "$MOVE_CHECK2"
 git -C "$WORK" checkout -q feat/land
 printf 'branch-side\n' > "$WORK/a.txt"
 git -C "$WORK" commit -qam 'branch edit'
@@ -907,8 +966,8 @@ git -C "$WORK" checkout -q develop
 REVIEW="$TEST_TMP/review-absorb-conflict.json"
 write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
-LAND_CHECK_CMDS="$OK_CHECKS_JSON"
-BEFORE="$(git -C "$BARE" rev-parse develop)"
+LAND_CHECK_CMDS="$(checks_json "$MOVE_CHECK2")"
+BEFORE="$(git -C "$SIDE2" rev-parse HEAD)"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
 assert_one_json_line "absorb-conflict"
 assert_neq "$LAND_RC" "0" "absorb-conflict exits non-zero"

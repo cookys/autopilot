@@ -78,7 +78,7 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
       # Call 1 (local seat): no_op, so the partner round (terra) starts.
       # The terra partner round: watchdog kill (timed_out:true) — the timeout retry
       # must fire HERE, not only after round 1.
-      [ "$_seat" = terra ] && _kill_this=1
+      [ "$_seat" = terra ] && [ "$_n_impl" -eq 2 ] && _kill_this=1
       ;;
     timeout_both_rounds)
       [ "$_n_impl" -eq 1 ] || [ "$_n_impl" -eq 3 ] && _kill_this=1
@@ -1079,7 +1079,7 @@ assert_eq "3" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/nul
 assert_eq "1" "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the noop-round timeout retry reuses the branch"
 assert_eq "1" "$(sed -n '3p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the noop-round timeout retry's own re-dispatch reuses the branch too"
 FAKE_ARGS_TNOC="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
-assert_contains "$FAKE_ARGS_TNOC" "--runner cc-shim --model qwen4-a3b" "the noop-round timeout retry keeps the same seat"
+assert_contains "$(sed -n '3p' "$TEST_TMP/fake-args.txt")" "--runner codex --model gpt-6.1-terra" "the noop-round timeout retry keeps the partner seat"
 assert_contains "$(fleet_log)" "timeout rc=1" "the noop-round timeout line names the rail's exit code"
 assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the noop-round timeout retry round is recorded as ok"
 

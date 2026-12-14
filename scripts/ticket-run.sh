@@ -893,6 +893,7 @@ retry_noop() { # active brief
       local IMPL_RUNNER="$NOOP_RUNNER" IMPL_MODEL="$NOOP_MODEL" IMPL_ENDPOINT="$NOOP_ENDPOINT"
       AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+      retry_timeout "$1"
     fi
   fi
 }
@@ -939,9 +940,6 @@ else
 
   retry_timeout "$BRIEF"
   retry_noop "$BRIEF"
-  # The no_op re-dispatch is an eligible dispatch of its own: if IT timed out, it gets its
-  # timeout retry before the run reads the failure (timeout-retry-coverage).
-  retry_timeout "$BRIEF"
 
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -1271,7 +1269,6 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # (timeout-retry-coverage).
   retry_timeout "$BRIEF2"
   retry_noop "$BRIEF2"
-  retry_timeout "$BRIEF2"
   IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"

@@ -72,6 +72,13 @@ wait_stubs() {
         [ -z "$state" ] || [ "$state" = Z ] || pending=1
       done < "$file"
     done
+    if [ "$kind" = fail ]; then
+      [ -z "${FAIL_TASK:-}" ] || [ ! -e "$SANDBOX/locks/digest:$FAIL_TASK" ] || pending=1
+    else
+      for file in "$SANDBOX"/locks/*; do
+        [ ! -e "$file" ] || pending=1
+      done
+    fi
     [ "$pending" -eq 0 ] && return 0
     tries=$((tries + 1))
     [ "$tries" -lt 600 ] || { echo "refill-replay: timed out waiting for $kind wrappers" >&2; return 1; }
@@ -337,6 +344,15 @@ done
 bash "$REPLAY_DISPATCH_SH" "${args[@]}" 2>"$err"
 rc=$?
 if [ "${REPLAY_NO_PICKED:-0}" = 1 ]; then
+  for ((n=0; n<600; n++)); do
+    pending=0
+    for file in "$REPLAY_SANDBOX"/locks/*; do
+      [ ! -e "$file" ] || pending=1
+    done
+    [ "$pending" -ne 0 ] || break
+    sleep 0.1
+  done
+  [ "$n" -lt 600 ] || exit 1
   for file in "$REPLAY_SANDBOX"/stub-*.pids; do
     [ -e "$file" ] || continue
     while read -r pid; do
@@ -363,6 +379,19 @@ export REFILL_SWEEP_REFILL_SH="$SB_STUB/dispatch-proxy"
 executed_rounds=0
 : > "$SANDBOX/dispatch.log"
 
+# Completed negative-control runs must not be picked again in later sweeps.
+close_completed() {
+  [ "$NO_PICKED" = 1 ] || return 0
+  node -e '
+    const fs = require("fs");
+    const [log, queue] = process.argv.slice(1);
+    const completed = new Set(fs.readFileSync(log, "utf8").split("\n").map(line => line.trim().split(/\s+/)).filter(parts => parts[2] === "ok").map(parts => parts[1]));
+    const tasks = JSON.parse(fs.readFileSync(queue, "utf8"));
+    for (const task of tasks) if (completed.has(task.task_id)) task.state = "closed";
+    fs.writeFileSync(queue, JSON.stringify(tasks));
+  ' "$SANDBOX/dispatch.log" "$SANDBOX/queues/queue-$1.json"
+}
+
 # ---- 8. three rounds, the 3-minute timer cadence -------------------------------------------------------------------
 # Round r sees rounds < r's dispatches as running: their digest:<id> locks are still held by the
 # stub fleet, and their seats count them through the sweep's own digest-lock census.
@@ -372,6 +401,7 @@ for round in $(seq 1 "$ROUNDS"); do
     repo="$(awk -F '\t' -v m="$member" '$2 == m {print $3; exit}' "$SANDBOX/seat-map.tsv")"
     AUTOPILOT_REPLAY_SEAT="$seat" bash "$SWEEP_SH" --repo-root "$repo" --seat "$member" --json >> "$SANDBOX/sweep.jsonl"
     wait_stubs fail || exit 1
+    close_completed "$member" || exit 1
   done
   executed_rounds=$((executed_rounds + 1))
 done
@@ -392,6 +422,7 @@ FAIL_OWNER_SEAT="$(awk -F '\t' -v m="$FAIL_OWNER_MEMBER" '$2 == m {print $1; exi
 for round in $(seq 1 "$FAIL_ROUNDS"); do
   AUTOPILOT_REPLAY_SEAT="$FAIL_OWNER_SEAT" bash "$SWEEP_SH" --repo-root "$FAIL_OWNER_REPO" --seat "$FAIL_OWNER_MEMBER" --json >> "$SANDBOX/sweep.jsonl"
   wait_stubs fail || exit 1
+  close_completed "$FAIL_OWNER_MEMBER" || exit 1
 done
 
 # The negative control runs in this invocation's fresh sandbox. Its proxy removes only the

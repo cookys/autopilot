@@ -1,1 +1,0 @@
-{"schema":"pace.v1","generated_at":"2026-12-14T09:00:48.067Z","rows":[{"pool":"a","class":"claude","used_pct":100,"status":"ok"},{"pool":"b","class":"claude","used_pct":null,"status":"stale"},{"pool":"rebalance example","class":"claude","used_pct":null,"status":"ok"}],"hetero_reserve":{"pct":50}}

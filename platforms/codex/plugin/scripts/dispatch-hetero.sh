@@ -78,8 +78,11 @@
 #                                              #   Child env sets ENABLE_TOOL_SEARCH=false, does not set
 #                                              #   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, and sets
 #                                              #   ANTHROPIC_CUSTOM_HEADERS to the caller's existing headers
-#                                              #   plus an x-lane line after them (AUTOPILOT_LANE, or autopilot
-#                                              #   when that variable is unset). A lane that is empty, "." or
+#                                              #   plus an x-lane line after them (AUTOPILOT_LANE first; when it
+#                                              #   is unset, a `Lane: <slug>` line in the --prompt-file brief's
+#                                              #   header block — the lines before the first blank one; then the
+#                                              #   seat name; then autopilot when none of those is set). A lane
+#                                              #   that is empty, "." or
 #                                              #   "..", or that contains "/" or any character outside
 #                                              #   [A-Za-z0-9._-] (including CR or LF) is refused (exit 2).
 #                                              #   The check runs once and is reused for the token path and
@@ -4925,14 +4928,83 @@ apply_runner_local() {
     LOCAL_PROGRESS_DEFAULTS=0
   fi
   # One lane check, before the token-file lookup and the x-lane header.
-  # Unset stays "autopilot". A set-but-empty value is refused, as are ".",
-  # "..", "/", and any character outside [A-Za-z0-9._-] (CR/LF included).
+  # Order: AUTOPILOT_LANE, then a `Lane: <slug>` line in the brief's header block
+  # (the lines before the first blank one of --prompt-file), then the seat, then
+  # "autopilot". A set-but-empty value is refused, as are ".", "..", "/", and any
+  # character outside [A-Za-z0-9._-] (CR/LF included).
   # The message does not repeat the lane or any file bytes.
   if [ -n "${AUTOPILOT_LANE+x}" ]; then
     LOCAL_LANE="$AUTOPILOT_LANE"
   else
-    LOCAL_LANE="$(_local_lane_from_seat)"
-    [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
+    LOCAL_LANE=""
+    _brief_pf="${PROMPT_FILE:-}"
+    # Header presence is tracked separately from the value: a `Lane:` line that
+    # is set-but-empty must be refused (exit 2), not read as "no header" and
+    # silently fall back to seat/autopilot. Only spaces and tabs are trimmed
+    # around the value, never [[:space:]]: a CR next to the slug survives
+    # trimming and the validation below refuses it (documented CR/LF rule).
+    _brief_lane_present=0
+    _brief_lane=""
+    if [ -n "$_brief_pf" ] && [ -f "$_brief_pf" ] && [ -r "$_brief_pf" ]; then
+      # First `Lane:` line of the header block only (up to the first blank line).
+      # The raw value goes through the same validation as every other source.
+      # One pass keeps the two states apart: a blank line ends the block,
+      # `Lane:` at column 0 marks presence even when the value is empty.
+      # _brief_read_lf tracks whether read consumed the line's LF terminator.
+      # A CRLF brief's line ends with CR: only an LF-consumed line may have
+      # that CR stripped — a line that ran into EOF keeps it (the documented
+      # CR/LF rule then refuses the value). Normalization runs before the
+      # boundary test so a CRLF blank line still ends the header block.
+      # The loop is an explicit two-step read: in `read || [ -n ]`, $? is the
+      # test's status, not read's, so the read status must be captured
+      # before the boundary test can use it.
+      while true; do
+        if IFS= read -r _brief_line; then
+          _brief_read_lf=1
+        else
+          _brief_read_lf=0
+          [ -n "$_brief_line" ] || break
+        fi
+        _brief_line_norm="$_brief_line"
+        if [ "$_brief_read_lf" -eq 1 ] && [ "${_brief_line_norm: -1}" = $'\r' ]; then
+          _brief_line_norm="${_brief_line_norm%$'\r'}"
+        fi
+        case "$_brief_line_norm" in
+          '') break ;;                              # first blank line ends the header block
+          'Lane:'*)
+            _brief_lane_present=1
+            _brief_lane="${_brief_line_norm#Lane:}"
+            # Trim spaces and tabs only — never [[:space:]]: a CR anywhere
+            # else survives to the validation below (documented CR rule).
+            while [ -n "$_brief_lane" ]; do
+              case "$_brief_lane" in
+                ' '*)  _brief_lane="${_brief_lane# }" ;;
+                $'\t'*) _brief_lane="${_brief_lane#"$'\t'"}" ;;
+                *) break ;;
+              esac
+            done
+            while [ -n "$_brief_lane" ]; do
+              case "$_brief_lane" in
+                *' ')  _brief_lane="${_brief_lane% }" ;;
+                *$'\t') _brief_lane="${_brief_lane%"$'\t'"}" ;;
+                *) break ;;
+              esac
+            done
+            break ;;
+        esac
+      done < "$_brief_pf"
+    fi
+    if [ "$_brief_lane_present" -eq 1 ]; then
+      # Set-but-empty is refused, not silently replaced by seat/autopilot:
+      # skip the fallback so the validation below fires on the empty value.
+      LOCAL_LANE="$_brief_lane"
+    else
+      if [ -z "$LOCAL_LANE" ]; then
+        LOCAL_LANE="$(_local_lane_from_seat)"
+      fi
+      [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
+    fi
+    unset _brief_pf _brief_lane _brief_lane_present _brief_line _brief_read_lf _brief_line_norm
   fi
   case "$LOCAL_LANE" in
     *$'\n'*|*$'\r'*) die_precondition "--runner local refuses AUTOPILOT_LANE that contains a newline" ;;

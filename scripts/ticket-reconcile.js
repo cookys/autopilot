@@ -28,6 +28,14 @@
  *      (`fleet tasks --all --json` rows whose parent_task_id/parent_id is this id and are not in a
  *      terminal state), no matching `fleet child live --json` child, and no fleet watch bound to it. The watch leg has NO read available (fleet
  *      only offers watch --cancel), so it is recorded as "unknowable" and never alone blocks R2.
+ *      Two more liveness legs count as a live dispatch: (a) the per-ticket lane lock
+ *      `<lock dir>/autopilot-ticket-<id>.lock` is currently HELD by any process (a non-blocking
+ *      `flock -n` probe — exit 1 = held, exit 0 = free; lock dir $AUTOPILOT_TICKET_LOCK_DIR, else
+ *      /tmp/autopilot-ticket-locks-<uid>, same resolution dispatch-hetero.sh uses); (b) a
+ *      dispatch-ticket result file `<runs dir>/dispatch-ticket-<id>.json` that exists, has NO
+ *      terminal field yet and whose mtime is within 2 hours (ticket-run.sh --fleet-task still in
+ *      flight; runs dir = the same lib/runtime-paths.js runsDir as the manifests). Both legs are
+ *      positive-only: an error or a missing file never blocks R2.
  *      "判不出" (manifest list unreadable, or --all unreadable WITH no run hit) does not classify
  *      as R2: the ticket falls through to R3..R5. apply: same requeue with
  *      "[reconcile R2] 無活的行程".
@@ -183,6 +191,70 @@ function probeScope(unit) {
   const r = spawnSync('systemctl', ['--user', 'is-active', String(unit)], { stdio: 'ignore', timeout: 5000 });
   if (r.error || typeof r.status !== 'number') return 'n/a';
   return r.status === 0 ? 'active' : 'inactive';
+}
+
+// ---- R2 liveness: the two positive legs beyond the manifest --------------------------------
+
+// A result file that vouches for liveness when it exists, is fresh, and carries NO own
+// `terminal` property: ticket-run.sh writes <runs dir>/dispatch-ticket-<id>.json via --out and
+// every write_state flush writes the `terminal` field (the first flush already "running"), so a
+// doc WITHOUT the property is the pre-flush window OR a non-ticket-run writer — either way an
+// unfinished run. A doc WITH the property (even null/""/42) is past that window, and a JSON
+// primitive or array is not a result document at all: neither vouches. The 2h mtime bound keeps
+// a long-stale file (a run that died before its first flush) from vouching forever. Positive-
+// only: an error or a missing file is false, never a blocker.
+const RESULT_FRESH_MS = 2 * 60 * 60 * 1000;
+
+function freshResultFile(env, taskId) {
+  let dir;
+  try {
+    dir = runtimePaths.runsDir(env);
+  } catch {
+    return false;
+  }
+  try {
+    const p = path.join(dir, `dispatch-ticket-${taskId}.json`);
+    const st = fs.statSync(p);
+    if (!st.isFile()) return false;
+    if (Date.now() - st.mtimeMs > RESULT_FRESH_MS) return false;
+    const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return doc !== null && typeof doc === 'object' && !Array.isArray(doc) && !Object.prototype.hasOwnProperty.call(doc, 'terminal');
+  } catch {
+    return false;
+  }
+}
+
+// Is the per-ticket lane lock <lock dir>/autopilot-ticket-<id>.lock currently HELD by any
+// process? The dir is the same one dispatch-hetero.sh locks in ($AUTOPILOT_TICKET_LOCK_DIR for
+// tests, else /tmp/autopilot-ticket-locks-<uid>, derived from the uid alone). The verdict is read
+// off an INHERITED descriptor: open the EXISTING file read-only WITHOUT O_CREAT (a missing lock
+// file means nothing holds it — and a dry reconcile must never create one; util-linux
+// `flock -n <path> -c true` would create the file as a side effect), hand that fd to a
+// non-blocking util-linux flock via stdio slot 3 (`flock -n 3`: exit 0 = acquired = free, exit 1
+// = conflict = held), then close the fd in a finally block. O_NONBLOCK keeps the open itself from
+// blocking when the path is a FIFO with no writer (a blocking open would hang past the 5 s flock
+// timeout); the descriptor must be REGULAR (fstatSync), anything else = not held. Anything else
+// (no flock binary, an unusable path, no existing file) = false — a probe that cannot answer
+// must never block R2.
+function ticketLockHeld(env, taskId) {
+  const dir = env.AUTOPILOT_TICKET_LOCK_DIR || `/tmp/autopilot-ticket-locks-${typeof process.getuid === 'function' ? process.getuid() : 0}`;
+  const lockPath = path.join(dir, `autopilot-ticket-${taskId}.lock`);
+  let fd;
+  try {
+    // no O_CREAT: ENOENT = not held, never a new file; O_NONBLOCK: never block on a writerless FIFO
+    fd = fs.openSync(lockPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  } catch {
+    return false;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return false; // FIFO/device/socket: not a lane lock, never blocks
+    const r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], timeout: 5000 });
+    if (r.error || typeof r.status !== 'number') return false;
+    return r.status === 1;
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already gone */ }
+  }
 }
 
 // Is a manifest row's run dead, live, or unknowable? `--list` rows carry no liveness verdict, so
@@ -463,9 +535,18 @@ function classify(openList, opts, ctx) {
       const anyUndecided = verdicts.includes('unknowable');
       const hasKid = Array.isArray(kids) && kids.length > 0;
       const hasChild = children && children.some((child) => child && String(child.task_id ?? child.task ?? '') === taskId);
-      if (hasRun || hasKid || hasChild) {
+      // Two positive-only liveness legs beyond the manifest: the lane lock held by a running
+      // dispatcher (lane.sh / dispatch-hetero child) and a fresh dispatch-ticket result file
+      // with no terminal field (ticket-run.sh --fleet-task still in flight). Either keeps the
+      // ticket out of R2; both are false on any error, never 判不出.
+      const lockHeld = ticketLockHeld(ctx.env, taskId);
+      const resultLive = freshResultFile(ctx.env, taskId);
+      if (hasRun || hasKid || hasChild || lockHeld || resultLive) {
         row.rule = 'R5';
-        row.detail = hasRun ? 'running：有活的派工行程' : hasKid ? 'running：有未結子單' : 'running：有活的本機 child';
+        row.detail = hasRun ? 'running：有活的派工行程'
+          : lockHeld ? 'running：單據鎖被持有（派工行程在跑）'
+            : resultLive ? 'running：dispatch-ticket 結果檔無 terminal 且新（派工行程在跑）'
+              : hasKid ? 'running：有未結子單' : 'running：有活的本機 child';
         rows.push(row);
         continue;
       }

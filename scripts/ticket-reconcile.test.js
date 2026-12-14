@@ -16,6 +16,10 @@
 //       $XDG_RUNTIME_DIR/autopilot/ticket-reconcile.audit.jsonl.
 //   (7) dry: no state-changing fleet verb is called (the fake fleet logs argv; the log stays
 //       empty). --apply is the only write path.
+//   (7b) R2 liveness legs beyond the manifest: the per-ticket flock (held by a lane.sh /
+//       dispatch-hetero child) and a fresh dispatch-ticket result file without a terminal field
+//       (ticket-run.sh --fleet-task still running) each keep a running ticket out of R2; with
+//       neither signal the ticket is still R2 (negative control).
 // Negative control (8): with the R1 typed check forced to always-true, the R1 case's waiting
 //       ticket with a person: wait would classify R1 — the assertion on R5 is what turns red.
 //       Implemented here by a fixture where the same ticket shape flips: see test (8).
@@ -26,7 +30,7 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, 'ticket-reconcile.js');
 const SEAT = 'tw/courier/member';
@@ -489,6 +493,188 @@ test('(7) dry: no state-changing fleet verb is called (argv log stays empty)', (
   const r = runScript(['--seat', SEAT, '--repo', repo.work, '--live-ref', 'HEAD'], baseEnv);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(!fs.existsSync(fleet.log), `dry called a state verb: ${fs.existsSync(fleet.log) ? fs.readFileSync(fleet.log, 'utf8') : ''}`);
+});
+
+// A live flock hold on <lockDir>/autopilot-ticket-<id>.lock (the lane lock dispatch-hetero.sh
+// takes via util-linux flock). The hold must outlive the spawn: `sleep 60` keeps the fd open
+// across the reconcile run. Returns false when no util-linux flock is on the host.
+function holdTicketLock(dir, taskId) {
+  const lockDir = path.join(dir, 'ticket-locks');
+  fs.mkdirSync(lockDir, { recursive: true });
+  const lockPath = path.join(lockDir, `autopilot-ticket-${taskId}.lock`);
+  const free = spawnSync('flock', ['-n', lockPath, '-c', 'true'], { stdio: 'ignore' });
+  if (free.error) return false;
+  // util-linux semantics: exit 0 on successful acquire of a FREE lock, exit 1 on conflict.
+  assert.strictEqual(free.status, 0, 'flock -n -c true on a free lock file must exit 0 — is this util-linux flock?');
+  // Detached + stdio ignored: spawnSync must NOT wait for the holder (it would outlive the
+  // reconcile run); the lock fd stays open until `sleep 60` exits on its own.
+  const held = spawn('flock', ['-n', lockPath, '-c', 'sleep 60'], { stdio: 'ignore', detached: true });
+  held.unref();
+  return true;
+}
+
+// A dispatch-ticket result file (ticket-run.sh's terminal-state document via --out) with NO
+// terminal field: the run is in flight. `doc` overrides the written JSON (defaults to the
+// property-less in-flight shape); maxAgeMs back-dates the mtime (0 = fresh).
+function freshJobFile(runsDir, taskId, doc = { task: taskId, branch: 'feat/x', steps: [] }, maxAgeMs = 0) {
+  fs.mkdirSync(runsDir, { recursive: true });
+  const p = path.join(runsDir, `dispatch-ticket-${taskId}.json`);
+  fs.writeFileSync(p, JSON.stringify(doc));
+  if (maxAgeMs > 0) {
+    const t = new Date(Date.now() - maxAgeMs);
+    fs.utimesSync(p, t, t);
+  }
+  return p;
+}
+
+// A held lane lock (dispatch-hetero.sh): <lockDir>/autopilot-ticket-<id>.lock EXISTS, its pid
+// line names THIS live test process, and an external OFD holds the flock on it. The reconcile
+// probe must read HELD off a read-only inherited descriptor without creating anything. The
+// holder is a detached `flock -n <path> -c 'sleep 30'` (util-linux opens the path itself and
+// keeps the OFD locked until sleep exits). Returns false when no util-linux flock is on the host.
+function holdTicketLockExternal(dir, lockDirName, taskId) {
+  const lockDir = path.join(dir, lockDirName);
+  fs.mkdirSync(lockDir, { recursive: true });
+  const lockPath = path.join(lockDir, `autopilot-ticket-${taskId}.lock`);
+  const fd = fs.openSync(lockPath, 'w');
+  try {
+    fs.writeSync(fd, `${process.pid}\n`);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    const holder = spawn('flock', ['-n', lockPath, '-c', 'sleep 30'], { stdio: 'ignore', detached: true });
+    holder.unref();
+    return true;
+  } catch {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    return false;
+  }
+}
+
+test('(7b) R2 liveness legs: held ticket lock and fresh terminal-less result file keep the ticket out of R2; neither signal is still R2', () => {
+  // (a) the per-ticket flock held by a lane.sh / dispatch-hetero child: NOT R2.
+  const s1 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 鎖被持有' }] });
+  if (!holdTicketLock(s1.dir, T_R2)) {
+    console.warn('(7b) skipped: no util-linux flock on this host');
+  } else {
+    const env1 = { ...s1.baseEnv, AUTOPILOT_TICKET_LOCK_DIR: path.join(s1.dir, 'ticket-locks') };
+    const d1 = doc(runScript(['--seat', SEAT, '--json'], env1));
+    const row1 = byId(d1, T_R2);
+    assert.strictEqual(row1.rule, 'R5', `held ticket lock must keep the ticket out of R2, got ${row1.rule}: ${row1.detail}`);
+    assert.ok(/鎖/.test(row1.detail || ''), `detail must name the lock leg, got: ${row1.detail}`);
+  }
+
+  // (b) a fresh dispatch-ticket result file with no terminal field (ticket-run in flight): NOT R2.
+  // setup() points AUTOPILOT_DISPATCH_RUNS_DIR at the runs dir it created (runs-empty when no
+  // liveRun fixture is given) — the result file must land THERE, the dir the script reads.
+  const s2 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 結果檔在跑' }] });
+  freshJobFile(s2.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2);
+  const d2 = doc(runScript(['--seat', SEAT, '--json'], s2.baseEnv));
+  const row2 = byId(d2, T_R2);
+  assert.strictEqual(row2.rule, 'R5', `fresh terminal-less result file must keep the ticket out of R2, got ${row2.rule}: ${row2.detail}`);
+  assert.ok(/dispatch-ticket/.test(row2.detail || ''), `detail must name the result-file leg, got: ${row2.detail}`);
+
+  // (c) negative control: no lock, no result file -> still R2 (the fix must not swallow it).
+  const d3 = doc(runScript(['--seat', SEAT, '--json'], setup().baseEnv));
+  assert.strictEqual(byId(d3, T_R2).rule, 'R2', 'without lock/result signals the ticket must still be R2');
+
+  // (d) the freshness window: a result file older than 2h does NOT vouch for liveness.
+  const s4 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 結果檔太舊' }] });
+  freshJobFile(s4.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2, undefined, 3 * 60 * 60 * 1000);
+  const d4 = doc(runScript(['--seat', SEAT, '--json'], s4.baseEnv));
+  assert.strictEqual(byId(d4, T_R2).rule, 'R2', 'a result file older than 2h must not keep the ticket out of R2');
+
+  // (e) terminal-presence: a fresh file whose doc DOES carry its own `terminal` property —
+  // null, empty string, blank, a non-string (number/bool) — or is a JSON primitive/array, does
+  // NOT vouch for liveness: the ticket is R2, not swallowed into R5. ticket-run.sh's write_state
+  // always writes `terminal` (the first flush already carries "running"), so any doc WITH the
+  // property is past the pre-flush window; a property-less object is the in-flight shape.
+  const terminalCases = [
+    ['terminal: null', { task: T_R2, terminal: null }],
+    ['terminal: empty string', { task: T_R2, terminal: '' }],
+    ['terminal: blank string', { task: T_R2, terminal: '   ' }],
+    ['terminal: number', { task: T_R2, terminal: 42 }],
+    ['terminal: bool', { task: T_R2, terminal: true }],
+  ];
+  for (const [label, doc2] of terminalCases) {
+    const s = setup({ tasks: [{ task_id: T_R2, state: 'running', title: `R2 ${label}` }] });
+    freshJobFile(s.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2, doc2);
+    const d = doc(runScript(['--seat', SEAT, '--json'], s.baseEnv));
+    const row = byId(d, T_R2);
+    assert.strictEqual(row.rule, 'R2', `${label} must NOT keep the ticket out of R2, got ${row.rule}: ${row.detail}`);
+  }
+  // A JSON primitive / array doc is not a result document: it cannot vouch for liveness.
+  const sPrim = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 陣列結果檔' }] });
+  freshJobFile(sPrim.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2, [{ task: T_R2 }]);
+  const dPrim = doc(runScript(['--seat', SEAT, '--json'], sPrim.baseEnv));
+  assert.strictEqual(byId(dPrim, T_R2).rule, 'R2', 'an array result doc must NOT keep the ticket out of R2');
+  // A null doc (JSON `null`) likewise.
+  const sNull = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 null 結果檔' }] });
+  freshJobFile(sNull.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2, null);
+  const dNull = doc(runScript(['--seat', SEAT, '--json'], sNull.baseEnv));
+  assert.strictEqual(byId(dNull, T_R2).rule, 'R2', 'a null result doc must NOT keep the ticket out of R2');
+  // Positive control: the property-less object (ticket-run's pre-first-flush window) still vouches.
+  const sRun = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 無 terminal 屬性的結果檔' }] });
+  freshJobFile(sRun.baseEnv.AUTOPILOT_DISPATCH_RUNS_DIR, T_R2, { task: T_R2, steps: [] });
+  const dRun = doc(runScript(['--seat', SEAT, '--json'], sRun.baseEnv));
+  assert.strictEqual(byId(dRun, T_R2).rule, 'R5', 'a property-less result doc must still keep the ticket out of R2');
+});
+
+// (13) r2-lock-probe-creates-file: the pathname form `flock -n <path> -c true` CREATES the lock
+// file when it is absent, so a dry reconcile left a persistent `autopilot-ticket-<id>.lock` for
+// every running ticket it probed in an otherwise empty lock dir. The probe must open an EXISTING
+// file without creation (ENOENT -> not held), take the verdict off the inherited descriptor, and
+// close it in a finally block.
+test('(13) R2 lock probe: an initially empty lock dir stays empty after a dry reconcile; an externally held lock is still read HELD', () => {
+  // (a) empty lock dir: the dry run must not create the probe file (dry leaves no residue).
+  const s1 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 空鎖目錄' }] });
+  const lockDir = path.join(s1.dir, 'ticket-locks-empty');
+  fs.mkdirSync(lockDir, { recursive: true });
+  const env1 = { ...s1.baseEnv, AUTOPILOT_TICKET_LOCK_DIR: lockDir };
+  const d1 = doc(runScript(['--seat', SEAT, '--json'], env1));
+  const row1 = byId(d1, T_R2);
+  assert.strictEqual(row1.rule, 'R2', `an absent lock file is not held, got ${row1.rule}: ${row1.detail}`);
+  assert.deepStrictEqual(fs.readdirSync(lockDir), [],
+    `dry reconcile must leave the lock dir empty, found: ${fs.readdirSync(lockDir).join(', ')}`);
+
+  // (b) positive control: a lock file that exists and is EXTERNALLY held (pid line + live OFD
+  // flock) reads HELD — the no-creation probe must not lose the held verdict.
+  const s2 = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 鎖被外部持有' }] });
+  const lockDir2 = path.join(s2.dir, 'ticket-locks-held');
+  if (!holdTicketLockExternal(s2.dir, 'ticket-locks-held', T_R2)) {
+    console.warn('(13b) skipped: no util-linux flock on this host');
+  } else {
+    const env2 = { ...s2.baseEnv, AUTOPILOT_TICKET_LOCK_DIR: lockDir2 };
+    const d2 = doc(runScript(['--seat', SEAT, '--json'], env2));
+    const row2 = byId(d2, T_R2);
+    assert.strictEqual(row2.rule, 'R5', `an externally held lock must read HELD, got ${row2.rule}: ${row2.detail}`);
+    assert.ok(/鎖/.test(row2.detail || ''), `detail must name the lock leg, got: ${row2.detail}`);
+    assert.deepStrictEqual(fs.readdirSync(lockDir2), [`autopilot-ticket-${T_R2}.lock`],
+      `the probe must not create extra files, found: ${fs.readdirSync(lockDir2).join(', ')}`);
+  }
+});
+
+// (14) r2-lock-open-blocks: an EXISTING FIFO at the lock path with NO writer — openSync(O_RDONLY)
+// on a writerless FIFO blocks in the kernel forever, before the 5 s flock timeout could apply and
+// hanging reconciliation. The probe must open with O_NONBLOCK (the open returns immediately) and
+// reject non-regular descriptors via fstatSync (not held -> R2). runScript's spawnSync timeout is
+// the anti-hang backstop: before the fix the child never finishes and status is null.
+test('(14) R2: a writerless FIFO at the lock path is not held and reconcile finishes inside 5 s', () => {
+  const s = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 FIFO 鎖' }] });
+  const lockDir = path.join(s.dir, 'ticket-locks-fifo');
+  fs.mkdirSync(lockDir, { recursive: true });
+  const lockPath = path.join(lockDir, `autopilot-ticket-${T_R2}.lock`);
+  const mk = spawnSync('mkfifo', [lockPath], { encoding: 'utf8' });
+  assert.strictEqual(mk.error, undefined, `mkfifo unavailable: ${mk.error || ''}`);
+  assert.strictEqual(mk.status, 0, `mkfifo failed: ${mk.stderr}`);
+  const t0 = Date.now();
+  const r = runScript(['--seat', SEAT, '--json'], { ...s.baseEnv, AUTOPILOT_TICKET_LOCK_DIR: lockDir });
+  const elapsed = Date.now() - t0;
+  assert.notStrictEqual(r.status, null,
+    `reconcile hung on the writerless FIFO (spawnSync timeout hit) — elapsed ${elapsed} ms`);
+  assert.ok(elapsed < 5000, `reconcile must finish inside 5 s, took ${elapsed} ms`);
+  const d = doc(r);
+  const row = byId(d, T_R2);
+  assert.strictEqual(row.rule, 'R2', `a writerless FIFO is not held, got ${row.rule}: ${row.detail}`);
 });
 
 test('(8) negative control: an untyped bare seat address is NOT a typed wait (R1 fires); forcing the typed check true would misclassify it', () => {

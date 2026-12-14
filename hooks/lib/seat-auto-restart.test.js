@@ -194,21 +194,89 @@ test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; n
   }
 });
 
-test('background work defers the request without cooldown and retries after completion', () => {
+test('an in-session subagent defers the request without cooldown and retries after completion', () => {
   const fleet = fakeFleet();
   try {
-    const running = { background_tasks: [{ id: 'shell1', type: 'bash', status: 'running' }] };
+    const running = { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'running' }] };
     const first = call(fleet, { autoRestart: true }, { payload: running });
     assert.equal(first.out.outcome, 'deferred');
-    assert.equal(first.state.autoRestart.reason, 'background_work');
+    assert.equal(first.state.autoRestart.reason, 'background-work');
     assert.equal(first.state.autoRestart.count, 1);
     assert.equal(first.state.autoRestart.deferred, true);
     assert.deepEqual(fleet.argv(), []);
     assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
-    const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'shell1', status: 'completed' }] } });
+    const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'completed' }] } });
     assert.equal(done.out.outcome, 'requested');
     assert.equal(fleet.argv().length, 1);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('a background shell or monitor does NOT defer the handoff (the dispatch rail is its own process)', () => {
+  const fleet = fakeFleet();
+  try {
+    const shells = { background_tasks: [
+      { id: 'sh1', type: 'shell', status: 'running', command: 'sleep 40' },
+      { id: 'mon1', type: 'monitor', status: 'pending', description: 'watch' },
+      { id: 'bash1', type: 'bash', status: 'running' },
+    ] };
+    const r = call(fleet, { autoRestart: true }, { payload: shells });
+    assert.equal(r.out.outcome, 'requested');
+    assert.equal(fleet.argv().length, 1);
+    // negative control: an agent-kind row in the same payload still defers (revert the classification and this goes green-by-accident)
+    const fleet2 = fakeFleet();
+    try {
+      const mixed = { background_tasks: [...shells.background_tasks, { id: 'agent2', type: 'subagent', status: 'running' }] };
+      const d = call(fleet2, { autoRestart: true }, { payload: mixed });
+      assert.equal(d.out.outcome, 'deferred');
+      assert.equal(d.state.autoRestart.count, 1);
+    } finally { fs.rmSync(fleet2.dir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('an unrecognised background task type counts as bound (conservative)', () => {
+  const fleet = fakeFleet();
+  try {
+    const weird = { background_tasks: [{ id: 'w1', type: 'future_kind', status: 'running' }] };
+    const r = call(fleet, { autoRestart: true }, { payload: weird });
+    assert.equal(r.out.outcome, 'deferred');
+    assert.equal(r.state.autoRestart.count, 1);
+    // a row with no type at all is also bound (cannot tell what it is)
+    const bare = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'b1', status: 'running' }] } });
+    assert.equal(bare.out.outcome, 'deferred');
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('the courier argv carries the full address without any @session suffix (negative control: a suffixed address is refused by fleet with rc=2)', () => {
+  const fleet = fakeFleet();
+  // A stub that mimics the real courier: a member argument holding `@` is refused with rc=2.
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fleet-strict-'));
+  const log = path.join(stubDir, 'argv.log');
+  const strict = path.join(stubDir, 'fleet');
+  fs.writeFileSync(strict, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+const a = process.argv.slice(2);
+const member = a[1] === 'restart' ? a[3] : a[1];
+if (member && member.includes('@')) { process.stderr.write('member_not_full_address ... (the full namespace/courier/member address is required)\\n'); process.exit(2); }
+`, { mode: 0o755 });
+  const addr = 'cookys/testhost/worker--claude@gen2';
+  const previous = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  try {
+    const stateDir = path.join(stubDir, 'state'); fs.mkdirSync(stateDir, { recursive: true });
+    const state = {};
+    // ownerAddress() strips the suffix in production; force a suffixed address to model a raw one reaching the argv.
+    const ft = require('../../scripts/lib/fleet-task.js'); const realOwner = ft.ownerAddress; ft.ownerAddress = () => addr;
+    const out = require('./seat-auto-restart.js').requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: strict, FLEET_ADDRESS: addr } });
+    assert.equal(out.outcome, 'requested', `strict courier must accept the argv, got ${JSON.stringify(out)}`);
+    const argv = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(argv.length, 1);
+    assert.ok(!argv[0].some((x) => String(x).includes('@')), `no argv element may carry @: ${JSON.stringify(argv[0])}`);
+    assert.deepEqual(argv[0], ['seat', 'clear', 'cookys/testhost/worker--claude', '--reason', `autopilot handoff-landed t2 fp=${path.join(stateDir, 'fingerprint-s.json')}`]);
+    ft.ownerAddress = realOwner;
+  } finally {
+    if (previous === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = previous;
+    fs.rmSync(stubDir, { recursive: true, force: true });
+  }
 });
 
 test('session agent stamps defer boundary clear until ended, ignoring other sessions', () => {

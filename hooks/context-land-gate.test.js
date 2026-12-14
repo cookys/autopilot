@@ -613,3 +613,44 @@ test('a closed fire timeout cannot force background work when deferral fails ope
     assert.strictEqual(t.read(sid).autoRestart.outcome, 'deferred');
   } finally { rm(t.sb); }
 });
+
+test('a background shell alone does not defer the landed clear; the courier is asked at once', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    const sid = 'bg-shell-only';
+    t.state(sid);
+    // The human spoke 5 s ago (idleS 1): without the background branch this Stop would defer for human input.
+    // A running shell must NOT count as bound work: the clear goes to the courier now.
+    const r = t.stopAt(sid, undefined, { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running', command: 'sleep 40' }] });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(t.argv().length, 1, 'a background shell must not hold the handoff');
+    assert.match(t.argv()[0], /^seat clear /);
+    assert.notStrictEqual(t.read(sid).autoRestart.outcome, 'deferred');
+    // negative control: an agent-kind row in the same payload does defer (revert the classification and this fails)
+    const t2 = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+    try {
+      t2.state('bg-agent-ctl');
+      const r2 = t2.stopAt('bg-agent-ctl', undefined, { background_tasks: [{ id: 'ag1', type: 'subagent', status: 'running' }] });
+      assert.strictEqual(r2.status, 0);
+      assert.strictEqual(t2.argv().length, 0, 'an in-session subagent must hold the handoff');
+      assert.strictEqual(t2.read('bg-agent-ctl').autoRestart.outcome, 'deferred');
+    } finally { rm(t2.sb); }
+  } finally { rm(t.sb); }
+});
+
+test('one background deferral records exactly one auto-restart.log line, spelled background-work', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    const sid = 'bg-one-line';
+    t.state(sid);
+    const r = t.stopAt(sid, undefined, { background_tasks: [{ id: 'ag1', type: 'subagent', status: 'running' }] });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(t.read(sid).autoRestart.outcome, 'deferred');
+    assert.strictEqual(t.read(sid).autoRestart.reason, 'background-work');
+    const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+    const lines = log.split('\n').filter(Boolean);
+    assert.strictEqual(lines.length, 1, `one deferral must log one line, got: ${JSON.stringify(lines)}`);
+    assert.match(lines[0], /skipped: background-work$/);
+    assert.ok(!/background_work/.test(log), 'the underscore spelling must not appear');
+  } finally { rm(t.sb); }
+});

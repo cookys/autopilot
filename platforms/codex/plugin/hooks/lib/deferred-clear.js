@@ -89,7 +89,7 @@ function round(ctx) {
   const background = Number.isFinite(st.clearDefer.backgroundSince);
   const expired = background && Date.now() - st.clearDefer.backgroundSince >= rc.maxS * 1000;
   const busy = background && require('./seat-auto-restart.js').hasRunningBackgroundWork(st.clearDefer.backgroundPayload, sid);
-  const d = busy && !expired ? { defer: true, reason: 'background_work' } : expired ? { defer: false, reason: 'background-timeout' } : R.deferDecision({
+  const d = busy && !expired ? { defer: true, reason: 'background-work' } : expired ? { defer: false, reason: 'background-timeout' } : R.deferDecision({
     now: Date.now(), lastPromptMs: R.lastPromptMs(rollFile), since: st.clearDefer.since,
     idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger,
   });

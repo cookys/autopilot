@@ -52,6 +52,11 @@ function seatIncluded(config, member) {
   return !!m && inc.some((x) => normMember(x) === m);
 }
 
+// The courier requires the full namespace/courier/member address: a `@<session>` suffix is refused
+// (member_not_full_address, exit 2). normMember keeps only the member segment, so the argv address is
+// the full address with the suffix stripped, never normMember's output.
+function fullMemberAddress(x) { return String(x || '').trim().replace(/@.*$/, ''); }
+
 function memberOf(addr) { return normMember(addr); }
 
 // Natural breakpoint (task boundary): a seat closed a fleet task as done and its context is at least
@@ -63,12 +68,24 @@ function boundaryDecision(config, contextTokens) {
   return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };
 }
 
-// Count distinct live task ids from the Stop payload and the session's agent stamps.
+// Work that is genuinely bound to this session and would be lost by a handoff: an in-session subagent
+// (background_tasks row of an agent kind, or a session agent stamp without ended_at). A background shell
+// or monitor is NOT bound — the dispatch rail is its own process and the result lands on the ticket and
+// in the work dir — so it never defers the handoff. An unrecognised row type counts as bound (conservative).
+const BG_DETACHED_TYPES = new Set(['shell', 'bash', 'local_bash', 'monitor', 'command']);
+function isBoundBackgroundRow(row) {
+  if (!row || !row.id) return false;
+  const type = String(row.type || '').trim().toLowerCase();
+  if (!type) return true; // no type: cannot tell, stay conservative
+  return !BG_DETACHED_TYPES.has(type);
+}
+
+// Count the distinct bound works from the Stop payload and the session's agent stamps.
 function hasRunningBackgroundWork(payload, sid, env = process.env) {
   const ids = new Set();
   const done = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
   for (const row of (Array.isArray(payload && payload.background_tasks) ? payload.background_tasks : [])) {
-    if (row && row.id && !done.has(String(row.status || '').toLowerCase())) ids.add(String(row.id));
+    if (row && row.id && isBoundBackgroundRow(row) && !done.has(String(row.status || '').toLowerCase())) ids.add(String(row.id));
   }
   if (sid) {
     try {
@@ -121,11 +138,12 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       if (lastFail && Date.now() - lastFail < Math.min(30 * 60 * 1000, FAIL_BACKOFF_MS * 2 ** Math.max(0, (failures.count || 1) - 1))) return remember(state, tier, action, { outcome: 'skip-backoff' });
     } catch { /* no recent failure */ }
     const count = hasRunningBackgroundWork(payload, sid, env);
-    if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background_work', count });
+    if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background-work', count });
     const fp = fingerprintPath(stateDir, sid);
+    const target = fullMemberAddress(addr);
     const args = action === 'restart'
-      ? ['seat', 'restart', '--member', addr, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
-      : ['seat', 'clear', addr, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
+      ? ['seat', 'restart', '--member', target, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
+      : ['seat', 'clear', target, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
     const r = spawnSync(ft.bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, env });
     const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
     const out = {

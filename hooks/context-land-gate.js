@@ -207,7 +207,7 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
       || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
       || Date.now();
     const d = backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
-      ? { defer: true, reason: 'background_work' }
+      ? { defer: true, reason: 'background-work' }
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
         : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
     if (!d.defer) {
@@ -228,7 +228,7 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     if (backgroundPayload) { cur.backgroundSince = bgSince; cur.backgroundPayload = backgroundPayload; }
     else {
       // No background work on this Stop: a snapshot left by an earlier one would keep deferred-clear.js deferring
-      // for background_work until maxS instead of firing on human idle.
+      // for background-work until maxS instead of firing on human idle.
       delete cur.backgroundSince;
       delete cur.backgroundPayload;
     }
@@ -387,10 +387,12 @@ function main() {
       let backgroundTimedOut = false;
       if (cfg.autoRestart === true && require('./lib/seat-auto-restart.js').hasRunningBackgroundWork(payload, sid)) {
         if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, payload)) {
-          st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background_work' };
+          st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
           fs.writeFileSync(stateFile, JSON.stringify(st));
-          restartLog('deferred: background work');
+          // One spelling, one line: the state row and the log both say background-work; the spool line below
+          // (restartDecision) is the same event, not a second deferral record.
           require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'background-work');
+          restartLog('deferred: background-work');
           return;
         }
         const last = st.clearDeferLast;

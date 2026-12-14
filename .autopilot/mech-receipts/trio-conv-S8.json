@@ -1,4 +1,4 @@
 {
-  "plan_sha256": "8183f5762be3d475406b4ab5f493cd78c3d7bab662ab35802bb84cc6ba99d17d",
-  "note": "Plan base d9e034a2db51ae1e924dee366eba01ba449e6ec1 (A == B, no later plan edit); no trio plan review. PM ruling 01M9NKF97PKXM02FDZVM0NMD4V: one single-seat SHIP-AS-IS review (of e50777496ed4bebb2ebd2e755f0cfd044768e036) counts as implements."
+  "plan_sha256": "545c9a50e9d952d234d81ece3b8a35d00bef3d14ac3c43eaa3fba456e57b29b9",
+  "note": "Plan base add17f4e1339fd9def8492706d9ce8756b28b777 (A == B, no later plan edit); no trio plan review. PM ruling 01M9SHKKBVB7XYZS34C3SB7FHJ: generation 2 of cap 2 adjudicated (follows 01M9NKF97PKXM02FDZVM0NMD4V); review verdict FIX-THEN-SHIP kept as given."
 }

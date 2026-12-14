@@ -1,45 +1,47 @@
 {
-  "plan": "autopilot:project/plans/2026-12-13-conv-S8.md@d9e034a2db51ae1e924dee366eba01ba449e6ec1#conv-S8",
-  "plan_base_sha": "d9e034a2db51ae1e924dee366eba01ba449e6ec1",
+  "plan": "autopilot:project/plans/2026-12-14-conv-S8.md@add17f4e1339fd9def8492706d9ce8756b28b777#conv-S8",
+  "plan_base_sha": "add17f4e1339fd9def8492706d9ce8756b28b777",
   "trio_artifact": "trio-conv-S8.json",
-  "pm_ruling": "01M9NKF97PKXM02FDZVM0NMD4V",
-  "note": "PM ruling 01M9NKF97PKXM02FDZVM0NMD4V: one single-seat SHIP-AS-IS review (of e50777496ed4bebb2ebd2e755f0cfd044768e036) counts as implements.",
+  "pm_ruling": "01M9SHKKBVB7XYZS34C3SB7FHJ",
+  "note": "PM ruling 01M9SHKKBVB7XYZS34C3SB7FHJ: generation 2 of cap 2 adjudicated (follows 01M9NKF97PKXM02FDZVM0NMD4V); review verdict FIX-THEN-SHIP kept as given.",
   "impl_review": {
-    "reviewer": "grok/grok-4.7",
-    "verdict": "implements",
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "FIX-THEN-SHIP",
     "mechanism_id": "conv-S8",
-    "source_verdict": "SHIP-AS-IS",
-    "source_head_sha": "e50777496ed4bebb2ebd2e755f0cfd044768e036",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "17f78b022698ec059f46e19b64e94a2065e90e18",
     "review_verbatim": {
-      "runner": "grok",
-      "model": "grok-4.7",
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
       "status": "reviewed",
-      "verdict": "SHIP-AS-IS",
-      "findings": "none",
-      "findings_list": [],
-      "no_finding_proof": "checked=S8 batch counts and verdict in both convergence-readout.js copies; handoff gate order, --accept exclusivity, reserve-then-write in both finish-triage.js copies; mirror index hashes; negative controls in scripts/convergence-readout.test.js and scripts/tests/finish-triage-handoff.test.js; evidence=verdict is empty/missing/not-merged → 未驗, else countS8(rows) → 未通過, else 通過, with totals taken from the id file and fleet rows, and the new test locks four different computed lines (missing with 無下一步=1 → 未驗, empty → 未驗, merged-with-step → 通過, stage implement → 非merged=1/未驗). Handoff writes only after task_id match, state running, non-empty content, merge-base --is-ancestor, evaluateAccept ok, and live_pin.kind readback, then one O_EXCL 0600 reserve; tests require no write on repair_original, already_reported, unknown_state, task_mismatch, not_merged, and failed reserve, one send each for A and B, readback_required with no log, and off-target sha with no sent file. --handoff with --accept or without --content-file/--merged-ref exits 2. evaluateAccept's body is unchanged. Blob ids match across mirrors (convergence 5594b6ddd2..7e716958b4, finish-triage 206c72b9e6..7d491141c4). Git and fleet use argv spawnSync; a leading-dash mergedRef is rejected; conclusion=S8 figures are computed, mirrors match, existing accept gates stay in place, and handoff fails closed before a fleet result, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dhg0sV",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [push-failed-release-wait] MUST-FIX the merged-stage event is called for the shared handin branch without checking the terminal. A push failure can therefore park the ticket on a release wait for a merge commit that was never pushed. Call the event only when `terminal` is `merged`.\nclass: incorrect-terminal-stage\nclass_sites: [\"scripts/ticket-run.sh:566\", \"platforms/codex/plugin/scripts/ticket-run.sh:566\"]\n🟠 [no-comment-suppresses-wait] MUST-FIX `AUTOPILOT_TICKET_RUN_NO_COMMENT=1` also suppresses the release wait, leaving a successfully merged ticket without the state needed for rollout readback. Suppress the comment separately while retaining the progress update.\nclass: suppressed-release-wait\nclass_sites: [\"scripts/ticket-run.sh:529\", \"platforms/codex/plugin/scripts/ticket-run.sh:529\"]",
+      "findings_list": [
+        "🟠 [push-failed-release-wait] MUST-FIX the merged-stage event is called for the shared handin branch without checking the terminal. A push failure can therefore park the ticket on a release wait for a merge commit that was never pushed. Call the event only when `terminal` is `merged`.\nclass: incorrect-terminal-stage\nclass_sites: [\"scripts/ticket-run.sh:566\", \"platforms/codex/plugin/scripts/ticket-run.sh:566\"]",
+        "🟠 [no-comment-suppresses-wait] MUST-FIX `AUTOPILOT_TICKET_RUN_NO_COMMENT=1` also suppresses the release wait, leaving a successfully merged ticket without the state needed for rollout readback. Suppress the comment separately while retaining the progress update.\nclass: suppressed-release-wait\nclass_sites: [\"scripts/ticket-run.sh:529\", \"platforms/codex/plugin/scripts/ticket-run.sh:529\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Rvihb8",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",
       "claude_home_deny_hits": 0,
-      "diff_sha256": "23c5df091369da214aa60a076713d9bbcc9ad0d5dade0da6cbecc7e128409dcd",
-      "head_sha": "e50777496ed4bebb2ebd2e755f0cfd044768e036"
+      "diff_sha256": "a5f7c5b7fe2580938905d9633927d7c2549796d878814c4a3b8df758467dd384",
+      "head_sha": "17f78b022698ec059f46e19b64e94a2065e90e18"
     },
-    "policy_version": 2
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M9SHKKBVB7XYZS34C3SB7FHJ",
+    "follows_task": "01M9NKF97PKXM02FDZVM0NMD4V"
   },
   "files": [
     {
-      "path": "scripts/convergence-readout.js",
+      "path": "scripts/ticket-run.sh",
       "mode": "100644",
-      "before": "5594b6ddd200b07b5ed420d776ae4980cb442a0e",
-      "after": "7e716958b40f1b9a971722bb7be5742f549a6721"
-    },
-    {
-      "path": "scripts/finish-triage.js",
-      "mode": "100644",
-      "before": "206c72b9e63b95cf340fbf67ce568cce6f800119",
-      "after": "7d491141c4b39d5bee269824987846487cd6d99a"
+      "before": "4b0d0d6ad37644e6b0271bffb0e021308e7f1ac7",
+      "after": "9bb21eeab65302badecb41c0421355f3efb7117f"
     }
   ]
 }

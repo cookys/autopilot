@@ -281,6 +281,18 @@ def require_complete(fx, r, stub, expected_show=1, expected_done=0, label='run')
 
 
 def main():
+    from D16 import duplicate_count, fixed_count, consistent_fixed_count, AmbiguousEvidence
+    assert duplicate_count(2, 2) == 1, "two recorded executions contain a duplicate"
+    assert duplicate_count(3, 1) == 1, "raw spawns beyond the probe allowance are duplicates"
+    rows = [{'argv': show_argv(), 'rc': 0}, {'argv': fixed_done_argv(), 'rc': 0},
+            {'argv': show_argv(), 'rc': 0}]
+    assert fixed_count({'commands_run': rows}) == 2, "fresh revisions do not add fixed read shapes"
+    try:
+        consistent_fixed_count([2, 3])
+    except AmbiguousEvidence:
+        pass
+    else:
+        raise AssertionError('inconsistent fixed counts must fail closed')
     failures = []
     root = tempfile.mkdtemp(prefix='d16-')
     try:

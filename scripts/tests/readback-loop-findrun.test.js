@@ -197,3 +197,8 @@ test('find-run signals presence for an empty successful reading', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+test('done-when embedded revision cannot mask changed completion', () => {
+  const argv = ['fleet', 'task', 'done-when', '01M9RBGATX0000000000000000', 'show'];
+  const row = { argv, rc: 0, tail: '[ ] evidence {"revision":"A"}' };
+  assert.strictEqual(lib.findRun(stateWith([row]), argv, 0, '[x] evidence {"revision":"A"}'), null);
+});

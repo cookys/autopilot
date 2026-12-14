@@ -70,6 +70,20 @@ def recorded_fixed_reads(out, subcommand=None, task=None):
 PROBE_BUDGET_PER_SHAPE = 1
 
 
+def duplicate_count(raw, recorded):
+    return max(max(0, recorded - 1), max(0, raw - 1 - PROBE_BUDGET_PER_SHAPE))
+
+
+def fixed_count(out):
+    return len({tuple(row['argv']) for row in recorded_fixed_reads(out, task=TASK)})
+
+
+def consistent_fixed_count(counts):
+    if not counts or len(set(counts)) != 1:
+        raise AmbiguousEvidence('inconsistent fixed read counts across runs')
+    return counts[0]
+
+
 def main():
     scope = 'D16 readback-reuse measurement'
     time_iso = subprocess.run(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'],
@@ -97,9 +111,9 @@ def main():
             r1 = run_rail(fx, ['--task', TASK, '--repo-root', fx['repo'], '--engine', 'qwen4-a3b', '--max-turns', '4'], port)
             out1, shows1 = completed_run(fx, r1, stub, expected_show=1, label='measure-dup')
             recorded1 = len(recorded_fixed_reads(out1, 'show', TASK))
-            duplicate_reads = max(0, len(shows1) - recorded1 - PROBE_BUDGET_PER_SHAPE)
+            duplicate_reads = duplicate_count(len(shows1), recorded1)
             runs.append({'name': 'duplicate_reads', 'runs': 1,
-                         'fixed_reads_per_run': len(recorded_fixed_reads(out1, task=TASK)),
+                         'fixed_reads_per_run': fixed_count(out1),
                          'observations': len(shows1)})
         finally:
             stub.stop()
@@ -122,7 +136,7 @@ def main():
                 missed += 1
             missed_subscribers = missed
             runs.append({'name': 'missed_subscribers', 'runs': 1,
-                         'fixed_reads_per_run': len(recorded_fixed_reads(out2, task=TASK)),
+                         'fixed_reads_per_run': fixed_count(out2),
                          'observations': len(reqs)})
         finally:
             stub.stop()
@@ -173,7 +187,7 @@ sys.exit(1)
                 raise AmbiguousEvidence('rev2 never reached the model after the mid-run revision flip')
             stale_reuse = 0
             runs.append({'name': 'stale_reuse', 'runs': 1,
-                         'fixed_reads_per_run': len(recorded_fixed_reads(out3, task=TASK)),
+                         'fixed_reads_per_run': fixed_count(out3),
                          'observations': len(shows3)})
         finally:
             stub.stop()
@@ -191,9 +205,9 @@ sys.exit(1)
             r4 = run_rail(fx4, ['--task', TASK, '--repo-root', fx4['repo'], '--engine', 'qwen4-a3b', '--max-turns', '4'], port, show_mode='empty')
             out4, shows4 = completed_run(fx4, r4, stub, expected_show=1, label='measure-empty')
             recorded4 = len(recorded_fixed_reads(out4, 'show', TASK))
-            empty_hit = max(0, len(shows4) - recorded4 - PROBE_BUDGET_PER_SHAPE)
+            empty_hit = duplicate_count(len(shows4), recorded4)
             runs.append({'name': 'empty_hit', 'runs': 1,
-                         'fixed_reads_per_run': len(recorded_fixed_reads(out4, task=TASK)),
+                         'fixed_reads_per_run': fixed_count(out4),
                          'observations': len(shows4)})
         finally:
             stub.stop()
@@ -210,7 +224,7 @@ sys.exit(1)
         # shape summed four hardcoded 2s and reported 8).
         sample_size_runs = sum(r['runs'] for r in runs)
         per_run_counts = [r['fixed_reads_per_run'] for r in runs]
-        sample_size_fixed_reads_per_run = max(per_run_counts) if per_run_counts else 0
+        sample_size_fixed_reads_per_run = consistent_fixed_count(per_run_counts)
         sample_size_observations = sum(r['observations'] for r in runs)
 
         # ---- output: scope, time, inputs, sample sizes, measured values ------------------------------

@@ -595,7 +595,7 @@ let n = 0;
 try { n = fs.readFileSync(${JSON.stringify(fx.calls)}, 'utf8').split('\\n').filter(Boolean)
   .map((l) => JSON.parse(l)).filter((a) => a[0] === 'task' && a[1] === 'show').length; } catch {}
 if (argv[0] === 'task' && argv[1] === 'show') {
-  if (n >= 3) { process.stderr.write('stub show failure\\n'); process.exit(7); }
+  if (n >= 2) { process.stderr.write('stub show failure\\n'); process.exit(7); }
   process.stdout.write('{"task_id":"' + (argv[2] || '') + '","title":"stub card","state":"waiting"}');
   process.exit(0);
 }
@@ -620,7 +620,10 @@ process.exit(1);
       '        timeout 30 -- "${argv[@]}" > "$live_file" 2>/dev/null || probe_rc=$?',
       '        timeout 30 -- "${argv[@]}" > "$live_file" 2>/dev/null || true # MUTANT: discard the probe rc',
     ));
-    const rm = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b', '--max-turns', '3'], { stubPort: stub.port, rail: mutant });
+    fs.writeFileSync(fx.calls, '');
+    const mutantStub = startStub(fx, [decision(['fleet', 'task', 'show', TASK, '--json']), JSON.stringify(verdict())]);
+    const rm = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b', '--max-turns', '3'], { stubPort: mutantStub.port, rail: mutant });
+    mutantStub.stop();
     const mout = parseOut(rm);
     const mRows = ((mout && mout.commands_run) || []).filter((c) => c.argv[0] === 'fleet' && c.argv[1] === 'task' && c.argv[2] === 'show');
     const mLast = mRows[mRows.length - 1];

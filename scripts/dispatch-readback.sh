@@ -398,10 +398,12 @@ while :; do
         # The probe ran and saw a changed revision (or an unreadable live reading): the probe's
         # reading IS the fresh execution — record it once, so the miss never double-spawns and the
         # record's latest row is this reading.
-        out="$(cat "$live_file")"
-        node "$LOOP_JS" record-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 \
-          --tail-file <(printf '%s\n' "$out") >/dev/null 2>&1 || true
-        continue
+        if [ "$probe_rc" -eq 0 ]; then
+          out="$(cat "$live_file")"
+          node "$LOOP_JS" record-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 \
+            --tail-file <(printf '%s\n' "$out") >/dev/null 2>&1 || true
+          continue
+        fi
       fi
       # Not held (or a failed probe): the real exec runs ONCE, its rc captured.
       out="$(timeout 30 -- "${argv[@]}" 2>&1)"; rc=$?

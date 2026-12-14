@@ -571,11 +571,12 @@ function latestRun(state, argv, rc) {
   return latest;
 }
 function findRun(state, argv, rc, liveReading) {
-  const liveRev = taskRevisionOf(liveReading);
+  const isTaskShowJson = argv.length === 5 && argv[0] === 'fleet' && argv[1] === 'task' && argv[2] === 'show' && argv[4] === '--json';
+  const liveRev = isTaskShowJson ? taskRevisionOf(liveReading) : null;
   const liveEmpty = String(liveReading == null ? '' : liveReading).trim() === '';
   const r = latestRun(state, argv, rc);
   if (!r) return null;
-  const storedRev = taskRevisionOf(r.tail);
+  const storedRev = isTaskShowJson ? taskRevisionOf(r.tail) : null;
   const storedEmpty = String(r.tail == null ? '' : r.tail).trim() === '';
   // The empty-hit case first: rc 0 pins success on both sides, so a successful EMPTY reading is
   // a verified hit (found, tail '') — cache presence is signalled independently of the payload,

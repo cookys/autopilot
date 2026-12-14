@@ -346,28 +346,66 @@ while :; do
       # Exec form, no shell (plan §3.3): `timeout 30 -- <argv...>`.
       # D16: a read the run already holds is served from the record — but identical argv and rc do
       # NOT establish revision identity (a task can change revision between turns under a fixed
-      # argv). The reuse key is therefore argv slots + rc + VERIFIED REVISION IDENTITY: the stored
-      # reading's revision must equal the live reading's revision, and the live reading comes from
-      # a live re-probe of the read shape (the probe's output and rc are discarded — it is never
-      # recorded and never fed to the model; commands_run keeps only real executions). A changed
-      # revision (or an unreadable live reading) falls through to a real exec. An empty successful
-      # reading is still a hit ({"found":true,"tail":""}): cache presence is signalled independently
-      # of the payload, so a successful empty read is never re-spawned as an ambiguous miss.
-      live_file="$SCRATCH/live-probe.txt"
-      : > "$live_file"
-      timeout 30 -- "${argv[@]}" > "$live_file" 2>/dev/null || true
-      dup="$(node "$LOOP_JS" find-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 \
-        --live-reading-file "$live_file" 2>/dev/null)" || dup=""
-      dup_found="$(printf '%s' "$dup" | sed -n 's/.*"found":\(true\|false\).*/\1/p')" || dup_found=""
-      if [ "$dup_found" = "true" ]; then
-        out="$(printf '%s' "$dup" | node -e '
-          let s = ""; process.stdin.on("data", (c) => (s += c));
-          process.stdin.on("end", () => {
-            let t = ""; try { t = JSON.parse(s).tail; } catch {}
-            process.stdout.write(String(t == null ? "" : t));
-          });')" || out=""
-        continue
+      # argv). The reuse key is argv slots + rc + VERIFIED REVISION IDENTITY. The revision check is
+      # DISTINCT from the full read (d16-duplicate-spawn): the lookup happens BEFORE any spawn, so
+      # an unchanged repeat spawns nothing at all and every miss executes exactly once.
+      #   1. record-only lookup (no spawn): does the run already hold an rc-0 execution of this argv?
+      #   2. held → one side-effect-free revision probe (d16-probe-status: its rc is KEPT — a
+      #      failed or timed-out probe is never a successful empty reading, so a failed probe
+      #      prohibits reuse and falls through to the real exec, which runs once with its own rc).
+      #      Probe verifies the revision → the stored record is served, the probe is never recorded
+      #      and never fed to the model, and the spawn count stays at the original gates. Probe sees
+      #      a different revision (or an unreadable live reading) → the probe's own reading is
+      #      recorded as the fresh execution, so the miss still executes exactly once and the
+      #      current reading becomes the latest execution (d16-revision-reversion: a reversion
+      #      A→B→A is caught because the probe sees the reversion and the record's latest row is
+      #      the reversion's row, never the historical one).
+      #   3. not held → the real exec runs once, its rc captured, no probe.
+      # An empty successful reading is still a hit ({"found":true,"tail":""}): cache presence is
+      # signalled independently of the payload, so a successful empty read is never re-spawned as
+      # an ambiguous miss.
+      is_fixed_read=0
+      if [ "${#argv[@]}" -eq 5 ] && [ "${argv[0]}" = fleet ] && [ "${argv[1]}" = task ]; then
+        case "${argv[2]}" in
+          show)       [ "${argv[3]}" = "$TASK_ID" ] && [ "${argv[4]}" = "--json" ] && is_fixed_read=1 ;;
+          done-when)  [ "${argv[3]}" = "$TASK_ID" ] && [ "${argv[4]}" = "show" ] && is_fixed_read=1 ;;
+        esac
       fi
+      if [ "$is_fixed_read" -eq 0 ]; then
+        dup_found=""
+      else
+        dup="$(node "$LOOP_JS" find-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 \
+          2>/dev/null)" || dup=""
+        dup_found="$(printf '%s' "$dup" | sed -n 's/.*"found":\(true\|false\).*/\1/p')" || dup_found=""
+      fi
+      if [ "$dup_found" = "true" ]; then
+        live_file="$SCRATCH/live-probe.txt"
+        : > "$live_file"
+        probe_rc=0
+        timeout 30 -- "${argv[@]}" > "$live_file" 2>/dev/null || probe_rc=$?
+        if [ "$probe_rc" -eq 0 ]; then
+          dup="$(node "$LOOP_JS" find-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 \
+            --live-reading-file "$live_file" 2>/dev/null)" || dup=""
+          dup_found="$(printf '%s' "$dup" | sed -n 's/.*"found":\(true\|false\).*/\1/p')" || dup_found=""
+        else
+          # d16-probe-status: the probe failed — its empty output is NEVER a successful empty
+          # reading. Reuse is prohibited; the real exec below runs once with its own rc.
+          dup_found=""
+        fi
+        if [ "$dup_found" = "true" ]; then
+          continue
+        fi
+        # The probe ran and saw a changed revision (or an unreadable live reading): the probe's
+        # reading IS the fresh execution — record it once, so the miss never double-spawns and the
+        # record's latest row is this reading.
+        if [ "$probe_rc" -eq 0 ]; then
+          out="$(cat "$live_file")"
+          node "$LOOP_JS" record-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 \
+            --tail-file <(printf '%s\n' "$out") >/dev/null 2>&1 || true
+          continue
+        fi
+      fi
+      # Not held (or a failed probe): the real exec runs ONCE, its rc captured.
       out="$(timeout 30 -- "${argv[@]}" 2>&1)"; rc=$?
       node "$LOOP_JS" record-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc "$rc" \
         --tail-file <(printf '%s\n' "$out") >/dev/null 2>&1 || true

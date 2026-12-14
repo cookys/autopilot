@@ -4,8 +4,12 @@
 SCRIPT="$REPO_ROOT/scripts/refill-sweep.sh"
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
 assert_eq "${AUTOPILOT_STATE_DIR:-$AUTOPILOT_HOME/state}" "$TEST_TMP/home/state" 'state directory is isolated from the caller'
+# Isolation: the sweep must never read the host's real dispatch manifests or fast-disk runs dir.
 export AUTOPILOT_REFILL_PER_SEAT=8 AUTOPILOT_REFILL_MACHINE_CAP=92
 export FAKE_DIR="$TEST_TMP/fleet" FAKE_CALLS="$TEST_TMP/calls"
+# The documented override name; also honored through the legacy REFILL_DISPATCH_RUN_DIRS.
+export AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$TEST_TMP/runs-empty"
+mkdir -p "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"
 mkdir -p "$FAKE_DIR" "$HOME"
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
@@ -58,7 +62,11 @@ assert_contains "$out" '"title":"first"' 'case3: first candidate'
 assert_contains "$out" '"title":"second"' 'case3: second candidate'
 assert_contains "$out" '"title":"third"' 'case3: third candidate'
 assert_contains "$out" '"reason":"waiting_on"' 'case3: rejected ticket reason'
-assert_contains "$out" '"running_source":"digest_locks"' 'case3: source'
+assert_contains "$out" '"digest_locks":0' 'case3: running source detail (digest locks)'
+assert_contains "$out" '"manifest":0' 'case3: running source detail (manifest)'
+assert_contains "$out" '"worktree":0' 'case3: running source detail (worktree)'
+assert_contains "$out" '"progress":0' 'case3: running source detail (progress)'
+assert_contains "$out" '"skipped_running":[]' 'case3: nothing skipped as running'
 # Negative control: clamp --slots to remaining headroom; the free higher slot disappears.
 make_locks 2
 AUTOPILOT_REFILL_MACHINE_CAP=3 AUTOPILOT_REFILL_SLOTS=3 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json >/dev/null
@@ -115,6 +123,193 @@ REFILL
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"started":1' 'same ticket dispatched only once in one sweep'
+# Cases 8-10: a ticket counts as running when a live dispatch manifest, a recent Fleet-Task
+# worktree commit, or a recent progress comment says so; a dead/ended manifest or a stale signal
+# still dispatches. Negative control: drop the running-signal block from refill-sweep.sh and
+# cases 8-10 go red (the ticket would stay a candidate and never be skipped).
+RUNS="$TEST_TMP/runs-empty"   # same dir AUTOPILOT_REFILL_DISPATCH_RUN_DIRS points at (isolation export above)
+mkdir -p "$RUNS" "$TEST_TMP/wt"
+TICKET=01EEEEEEEEEEEEEEEEEEEEEEEE
+WTREPO="$TEST_TMP/wtrepo"
+git init -q "$WTREPO" 2>/dev/null
+git -C "$WTREPO" -c user.name=t -c user.email=t commit -q --allow-empty -m base 2>/dev/null
+git -C "$WTREPO" update-ref refs/remotes/origin/develop HEAD 2>/dev/null
+git -C "$WTREPO" worktree add -q -b feat/running "$TEST_TMP/wt" 2>/dev/null
+git -C "$TEST_TMP/wt" -c user.name=t -c user.email=t commit -q --allow-empty -m wip -m "Fleet-Task: $TICKET" 2>/dev/null
+node -e '
+  const fs = require("fs");
+  const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "running-signal ticket" });
+  fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
+' "$FAKE_DIR/queue" "$TICKET"
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: none'
+REFILL
+make_locks 0
+# The merged check must be the clear stub again: case6 left it failing (undecidable), which would
+# empty every candidate list the cases below read.
+printf 'process.exit(0);\n' > "$FAKE_DIR/check.js"
+# 8. live manifest (this test process's pid is alive): not a candidate, listed as skipped.
+printf '{"schema":1,"run_id":"r-live","role":"implementer","fleet_task":"%s","pid":%d,"ended_at":null}\n' "$TICKET" "$$" > "$RUNS/r-live.manifest.json"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"manifest"' 'case8: live manifest ticket skipped as running'
+assert_contains "$out" '"manifest":1' 'case8: manifest counted in running_source'
+# The skip detail is the proof; the id also appears in the reasons list, so a whole-row
+# not-contains would false-positive on that. node exits 0 when the id is ABSENT from candidates.
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'case8: live manifest ticket leaves the candidates'
+fi
+# A live manifest alone consumes the seat limit before refill is called.
+: > "$FAKE_CALLS"
+out="$(AUTOPILOT_REFILL_PER_SEAT=1 bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"reason":"per_seat_cap"' 'case8: manifest consumes seat cap before refill'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'case8: full manifest seat never dispatches'
+# A digest lock and manifest for the same ticket are one running task.
+printf '{"name":"digest:%s","state":"ACTIVE","holder":"other-courier"}\n' "$TICKET" > "$FAKE_DIR/locks"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"running":1' 'case8: digest lock and manifest count once'
+assert_contains "$out" '"manifest":0' 'case8: locked manifest is not counted twice'
+make_locks 0
+rm -f "$RUNS/r-live.manifest.json"
+# 9. same manifest with a dead pid, and with ended_at stamped: stays a candidate.
+printf '{"schema":1,"run_id":"r-dead","role":"implementer","fleet_task":"%s","pid":999999999,"ended_at":null}\n' "$TICKET" > "$RUNS/r-dead.manifest.json"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_not_contains "$out" '"manifest":1' 'case9: dead-pid manifest is not running'
+assert_contains "$out" "\"id\":\"$TICKET\"" 'case9: dead-pid manifest ticket stays a candidate'
+rm -f "$RUNS/r-dead.manifest.json"
+printf '{"schema":1,"run_id":"r-ended","role":"implementer","fleet_task":"%s","pid":%d,"ended_at":"2026-12-14T00:00:00Z"}\n' "$TICKET" "$$" > "$RUNS/r-ended.manifest.json"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_not_contains "$out" '"manifest":1' 'case9: ended manifest is not running'
+assert_contains "$out" "\"id\":\"$TICKET\"" 'case9: ended manifest ticket stays a candidate'
+rm -f "$RUNS/r-ended.manifest.json"
+# 10a. worktree: recent Fleet-Task commit ahead of origin/develop -> running; aged out -> candidate.
+printf 'alpha\t%s\n' "$WTREPO" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"worktree"' 'case10: recent worktree ticket skipped as running'
+assert_contains "$out" '"worktree":1' 'case10: worktree counted in running_source'
+GIT_COMMITTER_DATE="$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)" git -C "$TEST_TMP/wt" -c user.name=t -c user.email=t commit -q --amend --allow-empty -m old -m "Fleet-Task: $TICKET" 2>/dev/null
+touch -d '2 hours ago' "$TEST_TMP/wt"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_not_contains "$out" '"worktree":1' 'case10: aged worktree is not running'
+assert_contains "$out" "\"id\":\"$TICKET\"" 'case10: aged worktree ticket stays a candidate'
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+# 10b. progress comment: recent -> running; stale -> candidate. The task-show stub reads $FAKE_DIR/show.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'task show') cat "$FAKE_DIR/show" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '{"assignee":{"member":"alpha"},"comments":[{"text":"[tag:progress] working","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"progress"' 'case10: recent progress comment skipped as running'
+# Every open ticket shares the one stubbed comment, so all four count, not just the new one.
+assert_contains "$out" '"progress":4' 'case10: progress counted in running_source'
+STALE_ISO="$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+printf '{"assignee":{"member":"alpha"},"comments":[{"text":"[tag:progress] working","at":"%s"}]}\n' "$STALE_ISO" > "$FAKE_DIR/show"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_not_contains "$out" '"progress":4' 'case10: stale progress comment is not running'
+assert_contains "$out" "\"id\":\"$TICKET\"" 'case10: stale progress ticket stays a candidate'
+rm -f "$FAKE_DIR/show"
+# 10c. progress predicate is the documented OR: a structured progress tag whose text omits the
+# HIT keywords still counts, and empty tags with keyword text still counts. Negative control:
+# restore the pre-fix text-first-then-tag-reject order in RUNNING_PROGRESS_NODE and these fail.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'task show') cat "$FAKE_DIR/show" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '{"assignee":{"member":"alpha"},"comments":[{"tags":["progress"],"text":"working","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"progress"' 'case10c: structured progress tag without keyword text counts'
+printf '{"assignee":{"member":"alpha"},"comments":[{"tags":[],"text":"the lane finished its pass","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"progress"' 'case10c: empty tags with keyword text counts'
+rm -f "$FAKE_DIR/show"
+# 11. progress-only tickets join refill's --exclude, and a repeat lookup returns the cached verdict
+# (the task-show stub counts its own reads). Negative control: drop the pre-dispatch probe loop and
+# the progress id disappears from --exclude; restore the grep-id-only seen cache and the read count
+# doubles.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'task show') printf 'read\n' >> "$FAKE_DIR/show-reads"; cat "$FAKE_DIR/show" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: none'
+REFILL
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '{"assignee":{"member":"alpha"},"comments":[{"text":"lane progress update","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+printf '{"schema":1,"run_id":"r-mfst","role":"implementer","fleet_task":"%s","pid":%d,"ended_at":null}\n' "$TICKET" "$$" > "$RUNS/r-mfst.manifest.json"
+: > "$FAKE_DIR/show-reads"
+make_locks 0
+printf "%s\n" "--exclude stale" >> "$FAKE_CALLS"
+: > "$FAKE_CALLS"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"progress"' 'case11: progress ticket skipped as running'
+# The seat's live-scan may also carry this repo's own worktree id, so per-id membership is asserted
+# instead of one exact --exclude string.
+exclude_line="$(grep -o -- '--exclude [^ ]*' "$FAKE_CALLS" | head -n 1)"
+assert_contains "$exclude_line" "$TICKET" 'case11: --exclude carries the manifest ticket id'
+for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC; do
+  assert_contains "$exclude_line" "$id" "case11: --exclude carries progress ticket id $id"
+done
+# Three progress-probed reads (the manifest ticket is never progress-probed), not six: the
+# report pass must reuse the pre-dispatch verdict cache.
+assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case11: verdict cache keeps one fleet read per ticket per sweep'
+rm -f "$RUNS/r-mfst.manifest.json" "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
+# Negative control for the temp-file leak: the live and progress-seen files must not exist while a
+# sweep exits early on lock contention (the expected non-failure path) — a pre-flock mktemp leaks
+# them. Hold the lock here; the sweep must print "already running" and leave no temp file behind.
+exec 8>"$AUTOPILOT_STATE_DIR/refill-sweep.lock"
+flock -n 8 || { echo 'could not hold the test lock' >&2; exit 1; }
+tmp_before="$(ls "$TEST_TMP" | wc -l | tr -d ' ')"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" 'already running' 'lock contention exits as a non-failure skip'
+assert_eq "$(ls "$TEST_TMP" | wc -l | tr -d ' ')" "$tmp_before" 'contention exit leaks no temp files'
+exec 8>&-
+rm -f "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
+# Restore the original stubs for the cases below.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
 # A missing seat map must fail closed before invoking refill.
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 make_locks 0

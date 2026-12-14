@@ -526,7 +526,6 @@ run_live_check() {
 emit_merged_stage_event() { # $1 merge sha
   local sha="${1:-}"
   [ -n "$sha" ] || return 0
-  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
   if [ ! -f "$STAGE_EVENT_JS" ]; then
     echo "ticket-run: stage event not written (stage-event missing)" >&2
     return 0
@@ -563,7 +562,7 @@ finish() { # terminal exit_code [extra_json_object]
     intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "$handin_next"
     # S8: the merged terminal also parks the ticket on the typed release wait via the
     # stage event, so the rollout readback (release-handin.js) has something to act on.
-    emit_merged_stage_event "$MERGE_SHA"
+    [ "$terminal" = "merged" ] && emit_merged_stage_event "$MERGE_SHA"
   elif [ "$1" = "escalated" ] || [ "${HANDIN_REWRITE:-0}" = "1" ]; then
     intake_comment "handin" "${HEAD_SHA12:--}" "${LAST_REVIEW:--:-}" "-" "-" "$LAST_READBACK" "ticket" \
       --detail "退回重寫 brief 或換引擎"

@@ -1162,7 +1162,7 @@ printf 'committed\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
 MUT4E_DIR="$TEST_TMP/mutant-scripts-4e"; mkdir -p "$MUT4E_DIR"
-sed 's|^    emit_merged_stage_event "\$MERGE_SHA"$|    : # MUTANT: stage event not wired into the merged terminal|' "$SCRIPT" > "$MUT4E_DIR/ticket-run.sh"
+sed 's|^    \[ "\$terminal" = "merged" \] \&\& emit_merged_stage_event "\$MERGE_SHA"$|    : # MUTANT: stage event not wired into the merged terminal|' "$SCRIPT" > "$MUT4E_DIR/ticket-run.sh"
 if cmp -s "$SCRIPT" "$MUT4E_DIR/ticket-run.sh"; then
   fail "case20: mutant identical to the real script (merged-branch call anchor missed)"
 else

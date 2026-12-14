@@ -288,6 +288,42 @@ assert_eq "$EXIT" "0" "blank-first-line brief dispatch exits 0"
 BLANK_SHA="$(git -C "$SBX" rev-parse feat/lane-blank-first)"
 assert_contains "$(git -C "$SBX" show "${BLANK_SHA}:local-lane-auth.txt")" "x-lane:autopilot" "Lane line after a leading blank line is outside the header block"
 
+# 4. A set-but-empty `Lane:` header is refused (exit 2), not silently replaced
+# by seat/autopilot. Negative control: reverting the presence-vs-value split
+# makes this red — the empty value reads as "no header" and the dispatch exits 0.
+printf 'Lane:\n' > "$TEST_TMP/prompt-empty-lane.txt"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$LANE_RUNS" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
+  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  --model mini --worktree-parent "$LANE_WTS" \
+  --branch feat/lane-empty-brief --prompt-file "$TEST_TMP/prompt-empty-lane.txt" 2>"$TEST_TMP/lane-empty-brief.err")"; EXIT=$?
+[ "$EXIT" -eq 2 ] || printf 'empty-brief diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-empty-brief.err")" >&2
+assert_eq "$EXIT" "2" "set-but-empty brief Lane header is refused with exit 2"
+assert_contains "$OUT" "precondition_failed" "empty brief Lane refusal is precondition_failed"
+
+# 5. A CR next to the slug survives space/tab-only trimming and the documented
+# CR rule refuses it (exit 2). Negative control: reverting to the old
+# [[:space:]] trim makes this red — the CR is stripped and the lane accepted.
+printf 'Lane:\rgpu-lead\r\n' > "$TEST_TMP/prompt-cr-lane.txt"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$LANE_RUNS" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
+  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  --model mini --worktree-parent "$LANE_WTS" \
+  --branch feat/lane-cr-brief --prompt-file "$TEST_TMP/prompt-cr-lane.txt" 2>"$TEST_TMP/lane-cr-brief.err")"; EXIT=$?
+[ "$EXIT" -eq 2 ] || printf 'cr-brief diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-cr-brief.err")" >&2
+assert_eq "$EXIT" "2" "CR next to the brief Lane slug is refused with exit 2"
+assert_contains "$OUT" "precondition_failed" "CR-adjacent Lane refusal is precondition_failed"
+
 set_mode quota
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \

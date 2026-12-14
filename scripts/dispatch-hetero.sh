@@ -4938,17 +4938,61 @@ apply_runner_local() {
   else
     LOCAL_LANE=""
     _brief_pf="${PROMPT_FILE:-}"
+    # Header presence is tracked separately from the value: a `Lane:` line that
+    # is set-but-empty must be refused (exit 2), not read as "no header" and
+    # silently fall back to seat/autopilot. Only spaces and tabs are trimmed
+    # around the value, never [[:space:]]: a CR next to the slug survives
+    # trimming and the validation below refuses it (documented CR/LF rule).
+    _brief_lane_present=0
+    _brief_lane=""
     if [ -n "$_brief_pf" ] && [ -f "$_brief_pf" ] && [ -r "$_brief_pf" ]; then
       # First `Lane:` line of the header block only (up to the first blank line).
       # The raw value goes through the same validation as every other source.
-      _brief_lane="$(awk 'BEGIN{FS=":"} f{exit} /^[[:space:]]*$/{f=1;next} /^Lane:/{v=$0; sub(/^[^:]*:[[:space:]]*/,"",v); sub(/[[:space:]]+$/,"",v); print v; exit}' "$_brief_pf" 2>/dev/null || true)"
-      [ -n "$_brief_lane" ] && LOCAL_LANE="$_brief_lane"
+      # One pass keeps the two states apart: a blank line ends the block,
+      # `Lane:` at column 0 marks presence even when the value is empty.
+      while IFS= read -r _brief_line || [ -n "$_brief_line" ]; do
+        case "$_brief_line" in
+          '') break ;;                              # first blank line ends the header block
+          'Lane:'*)
+            _brief_lane_present=1
+            _brief_lane="${_brief_line#Lane:}"
+            # CRLF briefs: the read leaves the line-ending CR on the line.
+            # Strip exactly one, before any space/tab trimming, so a
+            # space/tab/CR mix around the slug cannot re-expose the CR.
+            case "$_brief_lane" in
+              *$'\r') _brief_lane="${_brief_lane%"$'\r'"}" ;;
+            esac
+            # Trim spaces and tabs only — never [[:space:]]: a CR anywhere
+            # else survives to the validation below (documented CR rule).
+            while [ -n "$_brief_lane" ]; do
+              case "$_brief_lane" in
+                ' '*)  _brief_lane="${_brief_lane# }" ;;
+                $'\t'*) _brief_lane="${_brief_lane#"$'\t'"}" ;;
+                *) break ;;
+              esac
+            done
+            while [ -n "$_brief_lane" ]; do
+              case "$_brief_lane" in
+                *' ')  _brief_lane="${_brief_lane% }" ;;
+                *$'\t') _brief_lane="${_brief_lane%"$'\t'"}" ;;
+                *) break ;;
+              esac
+            done
+            break ;;
+        esac
+      done < "$_brief_pf"
     fi
-    unset _brief_pf _brief_lane
-    if [ -z "$LOCAL_LANE" ]; then
-      LOCAL_LANE="$(_local_lane_from_seat)"
+    if [ "$_brief_lane_present" -eq 1 ]; then
+      # Set-but-empty is refused, not silently replaced by seat/autopilot:
+      # skip the fallback so the validation below fires on the empty value.
+      LOCAL_LANE="$_brief_lane"
+    else
+      if [ -z "$LOCAL_LANE" ]; then
+        LOCAL_LANE="$(_local_lane_from_seat)"
+      fi
+      [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
     fi
-    [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
+    unset _brief_pf _brief_lane _brief_lane_present _brief_line
   fi
   case "$LOCAL_LANE" in
     *$'\n'*|*$'\r'*) die_precondition "--runner local refuses AUTOPILOT_LANE that contains a newline" ;;

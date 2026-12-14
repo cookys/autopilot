@@ -1341,7 +1341,7 @@ test('one-shot exemption: other sudo forms do not exempt the tool', () => {
   s.write(s.row());
   const arg = '01M9JRSX5DH4HDB4CAP9V7XVHE';
   denied(call('Bash', { command: `sudo -u other -n ${s.tool} ${arg}` }, ONESHOT_ENV(s)));
-  denied(call('Bash', { command: `sudo -n ${path.relative(process.cwd(), s.tool)} ${arg}` }, ONESHOT_ENV(s)));
+  denied(call('Bash', { command: `sudo -n ${path.relative(cwd, s.tool)} ${arg}` }, ONESHOT_ENV(s)));
   denied(call('Bash', { command: `sudo -n bash -c '${s.tool} ${arg}'` }, ONESHOT_ENV(s)));
 });
 

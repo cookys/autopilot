@@ -1709,6 +1709,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // A compound-command keyword (`then asg`, `do asg`, `else asg`) leads the first command of its block: judge that command, not the keyword.
     let kw = 0; while (kw < ws.length - 1 && (ws[kw] === 'then' || ws[kw] === 'do' || ws[kw] === 'else')) kw++;
     if (kw) ws = ws.slice(kw);
+    const segWords = ws; // before unwrapping: the one-shot exemption accepts only a bare path or the exact sudo -n prefix
     const parsed = unwrapCommand(ws, depth); let cmd = parsed.cmd;
     if (!cmd) {
       // Fail closed on bare assignments naming a protected config path when a subsequent
@@ -1778,7 +1779,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // One-shot tool with a live, fully matching exemption (path, single arg, sha16, expiry): skip THIS
       // segment's body scan. Everything else on the line — the operands judged above and below, the other
       // segments — is still judged as usual. A registered tool that fails a condition falls through to the scan.
-      if (depth === 0 && scriptPath && oneshotExemptionDecision(ws, scriptPath) === 'skip') continue;
+      if (depth === 0 && scriptPath && oneshotExemptionDecision(segWords, scriptPath) === 'skip') continue;
       const content = script ? readBounded(scriptPath) : null;
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its

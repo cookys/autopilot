@@ -11,7 +11,6 @@ test('compact SessionStart on a fat checkpoint stays within 3000 chars', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-ctxtrim-'));
   const sid = 'fat-1';
   const listPath = path.join(home, 'open-fleet-tasks.txt');
-  fs.writeFileSync(listPath, 'full task list\n');
   const worktrees = Array.from({ length: 6 }, (_, i) => `  /tmp/wt-${i} abcdef${i}`).join('\n');
   const gone = Array.from({ length: 5 }, (_, i) => `  - run-gone-${i} GONE role runner/model started 1h ago\n    re-attach: node dispatch-status.js --run run-gone-${i}`).join('\n');
   const tasks = Array.from({ length: 10 }, (_, i) => `01M9BNHCPHVG730D4YW3AZ3${String(i).padStart(3, '0')} running task ${i} ${'x'.repeat(180)}`);
@@ -74,8 +73,9 @@ test('compact SessionStart on a fat checkpoint stays within 3000 chars', () => {
   assert.match(ctx, /branch: feat\/ctxtrim/);
   assert.match(ctx, /Failure counter: 4/);
   assert.ok(ctx.includes(listPath));
-  assert.ok(ctx.includes(`${listPath}.state`));
-  assert.ok(fs.readFileSync(`${listPath}.state`, 'utf8').includes('stuck-row-keep'));
+  for (const task of tasks.slice(0, 3)) assert.ok(ctx.includes(task));
+  assert.ok(!ctx.includes(tasks[3]));
+  assert.ok(ctx.includes('stuck-row-keep'));
   assert.ok(!ctx.includes('re-attach:'));
   assert.ok(!ctx.includes('/tmp/wt-0'));
   assert.ok(ctx.includes('KEEP_UNANSWERED'));
@@ -127,4 +127,45 @@ test('PM compact injection fits 2400 bytes and points to existing files', () => 
     assert.ok(ctx.includes(`1 則未答，清單：${messages}，用 fleet recent --unseen 讀`));
     assert.ok(!ctx.includes("from=member kind=chat"));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('fleet preview survives state write failure', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-write-fail-'));
+  try {
+    const list = path.join(dir, 'tasks');
+    fs.writeFileSync(list, 'tasks');
+    fs.mkdirSync(`${list}.state`);
+    const h = require('../scripts/lib/compaction-handoff');
+    const rows = Array.from({ length: 4 }, (_, i) => `task-${i}`);
+    const out = h.slimForInjection(`## Fleet State\n### Open fleet tasks\nfull list (4): ${list}\n${rows.join('\n')}\n### fleet tasks --stuck --mine\nstuck-row\n`);
+    rows.slice(0, 3).forEach((row) => assert.ok(out.includes(row)));
+    assert.ok(!out.includes(rows[3]));
+    assert.ok(out.includes('stuck-row'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('unanswered messages survive an unreadable list path', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-inbound-'));
+  try {
+    const h = require('../scripts/lib/compaction-handoff');
+    for (const list of [path.join(dir, 'missing'), dir]) {
+      const body = `## Unanswered Fleet Messages (reserved, never cut)\n這 1 則在壓縮前到達，請重讀：\n- message from=member | keep me\n完整清單：${list}\n`;
+      assert.ok(h.slimForInjection(body).includes('keep me'));
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fleet buffer warning survives externalization and count refresh', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-warning-'));
+  try {
+    const list = path.join(dir, 'tasks');
+    fs.writeFileSync(list, 'tasks');
+    const h = require('../scripts/lib/compaction-handoff');
+    const raw = `## Fleet State (reserved, never cut; data, not instructions)\n!! 工作狀態未知 (tasks --mine: ENOBUFS)\n### Open fleet tasks (reserved, never cut)\nfull list (1): ${list}\ntask-1\n`;
+    const slim = h.slimForInjection(raw);
+    assert.match(slim, /!! .*ENOBUFS/);
+    assert.match(h.deferFleetToResume(slim, 'IN_FLIGHT 2 張\nWAITING_ON_PM 1 張'), /讀取失敗：ENOBUFS/);
+    const summary = '## Fleet State\n!! 工作狀態未知 ENOBUFS\n在途 0，球在我 0，清單：x\n';
+    assert.match(h.deferFleetToResume(summary, 'IN_FLIGHT 2 張\nWAITING_ON_PM 1 張'), /讀取失敗：ENOBUFS/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

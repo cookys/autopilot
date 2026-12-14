@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-REGATEB.md@d7ad253d79ac01a644aa236e97f411c2ea46b131#conv-REGATEB",
+  "plan_base_sha": "d7ad253d79ac01a644aa236e97f411c2ea46b131",
+  "trio_artifact": "trio-conv-REGATEB.json",
+  "pm_ruling": "01M9V46ATWP1XEEW0S4Y22EZSA",
+  "note": "PM ruling 01M9V46ATWP1XEEW0S4Y22EZSA: one single-seat SHIP-AS-IS review (of 48c9db7c17b554521c2d1a097ac444546338fa04) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-REGATEB",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "48c9db7c17b554521c2d1a097ac444546338fa04",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=trusted gate selection, documented command, negative control, existing gate assertions and Codex mirror; evidence=the command resolves the gate through $AP, the candidate stub exits 0 while the trusted stub requires the expected working directory to return 1, the test asserts REGATE-RED rc=1, existing assertions remain intact and both mirrors match; conclusion=the supplied diff establishes the intended gate selection and exposes no reachable product failure requiring correction",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-0eyXqh",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "6e715018e663ae747459ca283bc8727c5d7fa2e254c67becf13e2853bfc5b950",
+      "head_sha": "48c9db7c17b554521c2d1a097ac444546338fa04"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lane-pipe/README.md",
+      "mode": "100644",
+      "before": "57dbd0d80387c95f21c673b4698deebca3690c3b",
+      "after": "39cfb828fc97b1c55ebd61b0e7b5e7cd0de99dda"
+    },
+    {
+      "path": "scripts/lane-pipe/pipe4.sh",
+      "mode": "100755",
+      "before": "3cbe06e7a55c690ccb84010c2248dc2b1f18265d",
+      "after": "79acddba2057ee5e4fee657b683636e6459a87fe"
+    }
+  ]
+}

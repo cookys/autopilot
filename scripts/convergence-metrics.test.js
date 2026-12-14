@@ -30,7 +30,13 @@
 //   (reopen)  a row carrying BOTH reopened=true and reopen_count=3 counts 3 (explicit count wins
 //             over the boolean); an unreadable --tasks-json makes revert_reopen null (unknown),
 //             distinct from an omitted file (git leg only); a nonempty rows array whose entries
-//             are all invalid makes it null too, while a genuinely empty array keeps 0.
+//             are all invalid makes it null too, while a genuinely empty array keeps 0; a
+//             reopen_events entry timestamped OUTSIDE the --since/--until window is excluded
+//             (out-of-window reopen must not inflate revert_reopen), while an untimed entry
+//             still counts.
+//   (gitsec)  a fractional --since rounds UP to the next whole second for the git queries: a
+//             commit at the exact lower-second boundary (00:00:00Z) must NOT count for a window
+//             beginning 00:00:00.500Z (git resolves dates to whole seconds).
 // Sandbox: temp HOME, temp runs dir, temp git repo; GIT_CONFIG_GLOBAL via lib/test-git-env; the
 // fake fleet binary is never called (reconcile is stubbed via --reconcile-bin).
 const test = require('node:test');
@@ -42,7 +48,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, 'convergence-metrics.js');
-const { compute, p90NearestRank, noOutputRate, collectReviewRounds, reopenCount } = require('./convergence-metrics.js');
+const { compute, p90NearestRank, noOutputRate, collectReviewRounds, reopenCount, revertCount, gitSinceArg, gitUntilArg } = require('./convergence-metrics.js');
 
 const T1 = '01M9QPJX0BMPDV05C4341NRA11';
 const T2 = '01M9QPJX0BMPDV05C4341NRA12';
@@ -540,6 +546,150 @@ test('metric 3: reopenCount distinguishes omitted input from failed input', () =
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('metric 3: reopen_events outside the --since/--until window do not inflate revert_reopen', () => {
+  const home = tmpHome();
+  const repo = fakeRepo(home, process.env); // contains one Revert "Merge ..." commit
+  const tasks = path.join(home, 'tasks.json');
+  // Fixed window: [2020-01-02T00:00:00Z, 2020-01-04T00:00:00Z]. Row T1 carries four
+  // reopen_events: two inside the window, one BEFORE --since, one AFTER --until; the git revert
+  // fixture commit is dated now (inside the default window, but this test passes an explicit
+  // window — so pin the git leg too via the repo's single revert).
+  fs.writeFileSync(tasks, JSON.stringify([
+    {
+      task_id: T1,
+      reopen_events: [
+        { at: '2020-01-02T12:00:00Z' }, // inside
+        { at: '2020-01-03T12:00:00Z' }, // inside
+        { at: '2020-01-01T12:00:00Z' }, // before --since -> excluded
+        { at: '2020-01-05T12:00:00Z' }, // after --until -> excluded
+      ],
+    },
+    // Untimed event: no usable timestamp -> still counts (untimed evidence is evidence).
+    { task_id: T2, reopen_events: [{ note: 'untimed' }] },
+  ]));
+  // The fake repo's revert is dated now, OUTSIDE the 2020 window, so the git leg counts 0 here
+  // and the assertion isolates the reopen leg.
+  const out = compute(baseOpts({
+    runsDir: path.join(home, 'nonexistent'), repo: repo.work, tasksJson: tasks,
+    since: Date.parse('2020-01-02T00:00:00Z'), until: Date.parse('2020-01-04T00:00:00Z'),
+  }), { HOME: home });
+  // reopen leg: 2 (in-window) + 1 (untimed) = 3; git leg: 0 (revert is outside the window).
+  // Negative control: pre-fix reopenCount ignored BOTH bounds and counted all 4 events + 1
+  // untimed = 5 — a reopen after --until alone inflates the metric by 1.
+  assert.strictEqual(out.revert_reopen, 3, 'out-of-window reopen events are excluded');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 3: reopenCount filters reopen_events by both bounds (unit)', () => {
+  const home = tmpHome();
+  const tasks = path.join(home, 'tasks.json');
+  fs.writeFileSync(tasks, JSON.stringify([
+    { task_id: T1, reopen_events: [{ at: '2020-01-01T10:00:00Z' }] },          // in window
+    { task_id: T2, reopen_events: [{ at: '2020-01-02T10:00:00Z' }] },          // after until
+    { task_id: T3, reopen_events: [{ at: '2019-12-31T10:00:00Z' }] },          // before since
+    { task_id: T4, reopen_events: [{ at_epoch: 1577876400000 }] },             // 2020-01-01T11:00Z in
+    { task_id: T5, reopen_events: [{ created_at: '2020-01-05T00:00:00Z' }] },  // after until
+    { task_id: T6, reopen_events: [{ opened_at: 1577869200 }] },               // epoch SECONDS, 2020-01-01T09:00Z in
+  ]));
+  const skipped = { tasks_json: 0 };
+  const cutoff = Date.parse('2020-01-01T00:00:00Z');
+  const until = Date.parse('2020-01-02T00:00:00Z');
+  assert.strictEqual(reopenCount(tasks, skipped, cutoff, until), 3, 'in-window events (ISO, ms epoch, s epoch) count; out-of-window do not');
+  assert.strictEqual(skipped.tasks_json, 0);
+  // Unwindowed call keeps counting everything (back-compat).
+  assert.strictEqual(reopenCount(tasks, { tasks_json: 0 }), 6);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 3: large old history does not hide an in-window revert', () => {
+  const temp = spawnSync('mktemp', ['-d'], { encoding: 'utf8' });
+  assert.strictEqual(temp.status, 0, temp.stderr);
+  const work = temp.stdout.trim();
+  try {
+    git(['init', '-q', '-b', 'develop', work], work, process.env);
+    const subject = 'x'.repeat(70000);
+    let input = 'commit refs/heads/develop\ncommitter Test <test@example.com> 1577836802 +0000\ndata 13\nRevert change\n\n';
+    for (let i = 0; i < 970; i++) {
+      input += `commit refs/heads/develop\ncommitter Test <test@example.com> 1546300800 +0000\ndata ${subject.length}\n${subject}\n\n`;
+    }
+    const imported = spawnSync('git', ['fast-import', '--quiet'], { cwd: work, input, timeout: 30000 });
+    assert.strictEqual(imported.status, 0, String(imported.stderr));
+    const skipped = { git_log: 0 };
+    assert.strictEqual(revertCount(work, Date.parse('2020-01-01T00:00:00Z'), skipped, Date.parse('2020-01-02T00:00:00Z')), 1);
+    assert.strictEqual(skipped.git_log, 0);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('metric 3: a newer parent is counted behind an older branch tip', () => {
+  const temp = spawnSync('mktemp', ['-d'], { encoding: 'utf8' });
+  assert.strictEqual(temp.status, 0, temp.stderr);
+  const work = temp.stdout.trim();
+  try {
+    git(['init', '-q', '-b', 'develop', work], work, process.env);
+    for (const [subject, date] of [['Revert "change"', '2020-01-01T00:00:02Z'], ['tip', '2020-01-01T00:00:00Z']]) {
+      git(['commit', '--allow-empty', '-qm', subject], work, { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+    }
+    assert.strictEqual(revertCount(work, Date.parse('2020-01-01T00:00:00.500Z'), { git_log: 0 }, Date.parse('2020-01-01T00:00:03Z')), 1);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('metric 3: git window bounds round to whole seconds (fractional --since / --until)', () => {
+  // Git resolves --since/--until to whole seconds: a fractional bound must never widen the
+  // window. --since rounds UP (a commit at 00:00:00Z must NOT count for a window beginning
+  // 00:00:00.500Z); --until rounds DOWN (a commit at 00:00:01.500Z must NOT admit a commit at
+  // 00:00:01Z... it must still admit one at 00:00:00Z, and drop nothing it truncated away).
+  assert.strictEqual(gitSinceArg(Date.parse('2020-01-01T00:00:00.500Z')), '--since=2020-01-01T00:00:01.000Z');
+  assert.strictEqual(gitSinceArg(Date.parse('2020-01-01T00:00:01.000Z')), '--since=2020-01-01T00:00:01.000Z', 'whole-second bound is unchanged');
+  assert.strictEqual(gitUntilArg(Date.parse('2020-01-01T00:00:01.500Z')), '--until=2020-01-01T00:00:01.000Z');
+  assert.strictEqual(gitUntilArg(Date.parse('2020-01-01T00:00:01.000Z')), '--until=2020-01-01T00:00:01.000Z', 'whole-second bound is unchanged');
+  // End-to-end: commits at two whole-second boundaries, window starting half a second after
+  // the first. Pre-fix `new Date(cutoffMs).toISOString()` kept the .500 fraction, git
+  // truncated it to 00:00:00Z and ADMITTED the boundary commit (lower-bound leak).
+  const home = tmpHome();
+  const work = path.join(home, 'repo');
+  fs.mkdirSync(work);
+  git(['init', '-q', '-b', 'develop', work], home, process.env);
+  const commitAt = (name, iso) => {
+    const env = { ...process.env, GIT_COMMITTER_DATE: iso, GIT_AUTHOR_DATE: iso };
+    fs.writeFileSync(path.join(work, name), `${name}\n`);
+    git(['add', name], work, env);
+    git(['commit', '-qm', name], work, env);
+  };
+  commitAt('boundary.txt', '2020-01-01T00:00:00Z');  // exactly at the window lower second
+  commitAt('inside.txt', '2020-01-01T00:00:02Z');    // clearly inside
+  const window = [Date.parse('2020-01-01T00:00:00.500Z'), Date.parse('2020-01-02T00:00:00Z')];
+  const leaked = walkSubjects(work, window);
+  assert.ok(!leaked.includes('boundary.txt'), 'commit at the exact lower-second boundary is excluded by a fractional --since');
+  assert.ok(leaked.includes('inside.txt'), 'the clearly-in-window commit still counts');
+  git(['commit', '--allow-empty', '-qm', 'Revert boundary'], work, { ...process.env, GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z' });
+  git(['commit', '--allow-empty', '-qm', 'Revert inside'], work, { ...process.env, GIT_AUTHOR_DATE: '2020-01-01T00:00:02Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:02Z' });
+  assert.strictEqual(revertCount(work, window[0], { git_log: 0 }, window[1]), 1, 'fractional lower bound excludes the earlier revert');
+  assert.strictEqual(revertCount(work, window[0], { git_log: 0 }, Date.parse('2020-01-01T00:00:02Z')), 0, 'upper bound is exclusive');
+  // Negative control: the pre-fix invocation (fractional bound passed through verbatim) admits
+  // the boundary commit — that is the leak this fix closes.
+  const { spawnSync } = require('child_process');
+  const preFix = spawnSync('git', ['-C', work, 'log', '--all', '--format=%s', `--since=${new Date(window[0]).toISOString()}`], { encoding: 'utf8', timeout: 30000 });
+  assert.strictEqual(preFix.status, 0, preFix.stderr);
+  assert.ok(String(preFix.stdout).split('\n').includes('boundary.txt'), 'pre-fix fractional --since leaks the boundary commit');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+// Raw walked subjects for a [cutoffMs, untilMs] window using the SAME git arg helpers the
+// script uses (revertCount only counts `Revert` subjects; this counts every commit).
+function walkSubjects(repo, [cutoffMs, untilMs]) {
+  const { spawnSync } = require('child_process');
+  const r = spawnSync('git', [
+    '-C', repo, 'log', '--all', '--format=%s',
+    gitSinceArg(cutoffMs), gitUntilArg(untilMs),
+  ], { encoding: 'utf8', timeout: 30000 });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return String(r.stdout).split('\n').filter((l) => l.trim());
+}
+
 test('metric 3: a nonempty rows array with no valid task object makes revert_reopen null (not a numeric 0)', () => {
   const home = tmpHome();
   const repo = fakeRepo(home, process.env); // contains one Revert "Merge ..." commit
@@ -613,5 +763,20 @@ test('CLI: --json prints the full object; table mode prints metric lines', () =>
   assert.match(tableRun.stdout, /no_output_rate=/);
   assert.match(tableRun.stdout, /revert_reopen=/);
   assert.match(tableRun.stdout, /handin_ready=/);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+test('CLI: explicit ISO window filters both sides and rejects invalid windows', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  for (const [name, date] of [['before', '2020-01-01T00:00:00Z'], ['inside', '2020-01-02T00:00:00Z'], ['after', '2020-01-04T00:00:00Z']]) {
+    writeRuns(runs, `hetero-${name}.manifest.json`, { status: 'no_op', started_epoch: Date.parse(date) / 1000 });
+  }
+  const args = [SCRIPT, '--json', '--runs-dir', runs, '--repo', home, '--since', '2020-01-02T00:00:00Z', '--until', '2020-01-03T00:00:00Z'];
+  const run = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.strictEqual(run.status, 0, run.stderr);
+  assert.strictEqual(JSON.parse(run.stdout).n.no_output_runs, 1);
+  const bad = spawnSync(process.execPath, [SCRIPT, '--since', 'bad'], { encoding: 'utf8' });
+  assert.strictEqual(bad.status, 2);
   fs.rmSync(home, { recursive: true, force: true });
 });

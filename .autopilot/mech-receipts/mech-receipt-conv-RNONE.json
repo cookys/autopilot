@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-RNONE.md@3f29ec4756b89e3c660b7b13cb7713420cd1af91#conv-RNONE",
+  "plan_base_sha": "3f29ec4756b89e3c660b7b13cb7713420cd1af91",
+  "trio_artifact": "trio-conv-RNONE.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of e2b835c979b93229f0fc0a2fe97e18baf89c656b) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "conv-RNONE",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e2b835c979b93229f0fc0a2fe97e18baf89c656b",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=token-backed probing, lease-branch ordering, refill reason reporting, regression tests, and mirrored changes; evidence=the probe loads the endpoint environment and sends both authentication headers, the lease branch remains first, the report extracts the structured reason, and the added assertions would fail if those changes were reverted; both implementation mirrors match in the supplied diff; tests were inspected but not run; conclusion=no concrete in-scope failure remains in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aTO43x",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8df2d51b7ad3b5a049d39be9474d2f43a13e425bae01f6aa7650861305bdcc9d",
+      "head_sha": "e2b835c979b93229f0fc0a2fe97e18baf89c656b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/local-impl-slot.js",
+      "mode": "100644",
+      "before": "2e32cfb1ca39dbb73b152fc03615297fe9d2d87a",
+      "after": "2449fdb54b1acbabdf609f650b764339c35e8d25"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "4b9990759ebe7118f98d039860b04820d0c0e25d",
+      "after": "3c23549208ddadfbf6a2b099b86a8e53631608a6"
+    }
+  ]
+}

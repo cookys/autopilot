@@ -63,6 +63,23 @@ bash "$P/rewt.sh" test impl/test
 wt=$WORKTREE_ROOT/rewt-test
 [[ $(git -C "$wt" rev-parse HEAD) == "$(git rev-parse impl/test)" ]]
 export OWNER_MODE=1
+# Default missing gate preserves the existing receipt.
+mv "$REPO/deploy/wt-regate.sh" "$D/default-gate"
+if bash "$P/pipe4.sh" missing "$wt" T; then exit 2; fi
+grep -Fx 'missing REGATE-RED rc=127' "$STATE/pipe.result"
+mv "$D/default-gate" "$REPO/deploy/wt-regate.sh"
+# Explicit commands run in the candidate worktree with its path as argument.
+if REGATE_CMD=lane-pipe-nonexistent-command bash "$P/pipe4.sh" badcmd "$wt" T; then exit 2; fi
+grep -Fx 'badcmd REGATE_CMD not found: lane-pipe-nonexistent-command' "$STATE/pipe.result"
+cat >"$D/gate-success" <<'GATE'
+#!/usr/bin/env bash
+[[ $PWD == "$1" ]] && printf '%s\n' "$1" > "$STATE/command-ran"
+GATE
+chmod +x "$D/gate-success"
+printf -v custom_cmd 'bash %q' "$D/gate-success"
+REGATE_CMD="$custom_cmd" bash "$P/pipe4.sh" custom "$wt" T || true
+[[ $(cat "$STATE/command-ran") == "$wt" ]]
+[[ -f $STATE/runs/custom.log ]]
 if GATE_RC=1 bash "$P/pipe4.sh" test "$wt" T; then exit 2; fi
 grep -Fx 'test REGATE-RED rc=1' "$STATE/pipe.result"
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'

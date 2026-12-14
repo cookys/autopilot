@@ -26,7 +26,16 @@ fix_round() {
   exec bash "$BIN/launch-terra.sh" "$task" "$next" "$brief" "rs/$next"
 }
 cd "$REPO"
-[[ -f deploy/wt-regate.sh ]] || { record "REGATE-RED rc=127"; exit 1; }
+if [[ -z ${REGATE_CMD:-} ]]; then
+  [[ -f deploy/wt-regate.sh ]] || { record "REGATE-RED rc=127"; exit 1; }
+else
+  # The config is trusted Bash; preserve quoting in command arguments.
+  eval "set -- $REGATE_CMD"
+  if (( $# == 0 )) || ! (cd "$wt" && command -v -- "$1" >/dev/null && { [[ $1 != */* ]] || [[ -f $1 && -x $1 ]]; }); then
+    record "REGATE_CMD not found: $REGATE_CMD"
+    exit 1
+  fi
+fi
 # Candidate lifecycle scripts must never execute with owner privileges: buf is
 # built with --ignore-scripts, and the install itself runs inside the sandbox
 # with the candidate tree read-only and a disposable HOME.
@@ -54,7 +63,11 @@ if [[ -f $wt/package-lock.json && ! -x $wt/node_modules/.bin/buf ]]; then
 fi
 gate=$STATE/runs/regate-$n.log
 rc=0
-bash deploy/wt-regate.sh "$wt" > "$gate" 2>&1 || rc=$?
+if [[ -n ${REGATE_CMD:-} ]]; then
+  (cd "$wt" && "$@" "$wt") > "$gate" 2>&1 || rc=$?
+else
+  bash deploy/wt-regate.sh "$wt" > "$gate" 2>&1 || rc=$?
+fi
 echo "regate rc=$rc" >> "$gate"
 if (( rc != 0 )); then
   record "REGATE-RED rc=$rc"

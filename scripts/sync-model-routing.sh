@@ -43,14 +43,23 @@ esac
 
 [ -f "$CANONICAL" ] || { echo "✗ canonical missing: $CANONICAL" >&2; exit 2; }
 
-# Generate/check Default Routing Table from scripts/lib/routing-table.json cp_types.
-# Role/model/mode rows stay in that JSON for resolve-dispatch; this block is the CP table.
+# Generate/check the Default Routing Table from scripts/lib/routing-table.json:
+#   1. the role table (roles: Role | Model | Mode | Rationale) — the rows
+#      check-routing-table-drift.js compares against resolve-dispatch;
+#   2. the CP table (cp_types: Type | Default | Escalation | Downgrade | Evidence).
+# Rationales are preserved from the existing generated block (hand-written prose).
 TABLE_RESULT=$(node -e '
 const fs = require("fs");
 const tablePath = "scripts/lib/routing-table.json";
 const mdPath = process.argv[1];
 const mode = process.argv[2];
-const cp = JSON.parse(fs.readFileSync(tablePath, "utf8")).cp_types;
+const doc = JSON.parse(fs.readFileSync(tablePath, "utf8"));
+const roles = doc.roles || {};
+const cp = doc.cp_types;
+if (Object.keys(roles).length === 0) {
+  console.error("✗ roles missing in " + tablePath);
+  process.exit(2);
+}
 if (!Array.isArray(cp) || cp.length === 0) {
   console.error("✗ cp_types missing in " + tablePath);
   process.exit(2);
@@ -65,11 +74,23 @@ if (bi < 0 || ei < 0 || ei <= bi) {
   process.exit(2);
 }
 const existingBlock = md.slice(bi + BEGIN.length, ei).trim();
+const rationales = {};
+for (const line of existingBlock.split("\n")) {
+  const m = /^\|\s*\*\*([^*]+)\*\*\s*\|\s*[^|]*\|\s*[^|]*\|\s*(.*?)\s*\|$/.exec(line);
+  if (m) rationales[m[1].trim()] = m[2].trim();
+}
 const cell = (value) => String(value || "").replace(/\|/g, "/");
 const lines = [
-  "| Type | Default | Escalation signal -> engine | Downgrade | Evidence |",
-  "|------|---------|------------------------------|-----------|----------|",
+  "| Role | Model | Mode | Rationale |",
+  "|------|-------|------|-----------|",
 ];
+for (const [role, cfg] of Object.entries(roles)) {
+  const rat = rationales[role] || "";
+  lines.push(`| **${role}** | ${cfg.model} | ${cfg.mode} | ${rat} |`);
+}
+lines.push("", "### CP dispatch defaults", "");
+lines.push("| Type | Default | Escalation signal -> engine | Downgrade | Evidence |",
+  "|------|---------|------------------------------|-----------|----------|");
 for (const row of cp) {
   lines.push("| " + [row.type, row.default, row.escalation, row.downgrade, row.evidence].map(cell).join(" | ") + " |");
 }

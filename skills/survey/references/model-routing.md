@@ -27,15 +27,32 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 
 ## Default Routing Table
 
-CP dispatch defaults (plan 2026-12-04). A more expensive engine than the row's default needs an `Escalation: <signal>` line in the brief. Role name, model, and mode for `resolve-dispatch` stay in `scripts/lib/routing-table.json` (`roles`).
+Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-table.json` (`roles`) and are mirrored into the generated role table below; drift in either direction fails `scripts/check-routing-table-drift.js`. CP dispatch defaults (plan 2026-12-04): a more expensive engine than the row's default needs an `Escalation: <signal>` line in the brief.
 
 <!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->
+| Role | Model | Mode | Rationale |
+|------|-------|------|-----------|
+| **planner** | sonnet | plan |  |
+| **reviewer** | grok-4.7 | plan |  |
+| **debugger** | opus | plan |  |
+| **implementer** | qwen4-a3b | default |  |
+| **foreman** | gpt-6.1-terra | default |  |
+| **deep-reasoner** | opus | plan |  |
+| **fast-worker** | sonnet | default |  |
+| **hands** | haiku | default |  |
+| **test-runner** | haiku | default |  |
+| **researcher** | sonnet | default |  |
+| **think-tank-role** | sonnet | plan |  |
+| **ar-analyst** | haiku | default |  |
+
+### CP dispatch defaults
+
 | Type | Default | Escalation signal -> engine | Downgrade | Evidence |
 |------|---------|------------------------------|-----------|----------|
 | architecture | astra or neon (external pool, two proposals) | both proposals miss compatibility/rollback, or the change crosses >=3 modules, permissions, or a data migration -> fable | keep the existing interface -> sonnet | inference n=3 |
 | plan review | sonnet, one round, with a counterexample | a blocking dispute remains after one round -> fable, at most 2 rounds | missing field -> script; GLM barred | partial |
 | solution search / research | non-private: neon; private or transcript: sonnet | two rounds with no usable conclusion -> fable, read-only | one known source -> local excerpt | inference n=2 |
-| implementation | foreman 用 grok 4.7 low、實作者用本機引擎 | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
+| implementation | foreman 用 gpt-6.1-terra medium（grok 額度用完，12-13 PM 裁定）、實作者用本機引擎 | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
 | code review | sonnet, sha and file list locked | permissions, safety gate, data migration, live pin, or >300 lines -> fable | formatting -> lint; GLM barred | partial |
 | debug | sonnet | two root-cause hypotheses both reproduced and rejected -> astra, then fable | known error code -> local compare | inference n=2 |
 | test writing | local GLM (spec locked) | reviewer catches a false green -> sonnet | same-shape boundary -> parameterized generator | inference |

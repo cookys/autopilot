@@ -16,12 +16,8 @@
 // Usage:
 //   node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file>
 //     --review-generation <n> [--base-ref origin/develop] [--known-red <file>] [--suites affected|none]
-<<<<<<< HEAD
-//     [--push] [--remote origin] [--keep-branch] [--prune-remote]
-//     [--result-file <file>] [--suites-result <file>] [--merge-base-move]
-=======
 //     [--push] [--remote origin] [--keep-branch] [--prune-remote] [--component <name>]
->>>>>>> origin/develop
+//     [--result-file <file>] [--suites-result <file>] [--merge-base-move]
 //
 // After the merge commit is pushed (status landed only), the landed branch is reaped:
 // worktrees checked out on it go through `repo-residue-sweep.js reap --repo <dir> --yes
@@ -134,11 +130,8 @@ function usage(stream) {
   stream.write(
     'Usage: node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n>\n' +
     '  [--base-ref origin/develop] [--known-red <file>] [--suites affected|none] [--push] [--remote origin]\n' +
-<<<<<<< HEAD
-    '  [--keep-branch] [--prune-remote] [--result-file <file>] [--suites-result <file>] [--merge-base-move]\n' +
-=======
     '  [--keep-branch] [--prune-remote] [--component <name>]\n' +
->>>>>>> origin/develop
+    '  [--result-file <file>] [--suites-result <file>] [--merge-base-move]\n' +
     'Stdout is one JSON line: {"status","sha","new_red","checks","log"}.\n' +
     'Exit 0 only for landed or merged_not_pushed.\n',
   );
@@ -153,13 +146,10 @@ function parseArgs(argv) {
     knownRed: null,
     keepBranch: false,
     pruneRemote: false,
-<<<<<<< HEAD
     resultFile: null,
     suitesResult: null,
     mergeBaseMove: false,
-=======
     component: null,
->>>>>>> origin/develop
   };
   const valued = {
     branch: 'branch',
@@ -171,12 +161,9 @@ function parseArgs(argv) {
     'known-red': 'knownRed',
     suites: 'suites',
     remote: 'remote',
-<<<<<<< HEAD
     'result-file': 'resultFile',
     'suites-result': 'suitesResult',
-=======
     component: 'component',
->>>>>>> origin/develop
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];

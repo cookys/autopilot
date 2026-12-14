@@ -753,7 +753,6 @@ assert_eq "$(jfield status)" "commit_failed" "merge-hook-block status commit_fai
 assert_contains "$(jfield detail)" "no_plan" "merge-hook-block reports no_plan"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "merge-hook-block remote unchanged"
 
-<<<<<<< HEAD
 # --- --result-file: tip_verify pass at the branch tip is adopted, suites not re-run ---
 reset_env
 make_repo adopt_ok
@@ -901,7 +900,22 @@ git -C "$SIDE2" checkout -q develop
 printf 'other\n' > "$SIDE2/a.txt"
 git -C "$SIDE2" commit -qam 'other side'
 git -C "$SIDE2" push -q origin develop
-=======
+git -C "$WORK" checkout -q feat/land
+printf 'branch-side\n' > "$WORK/a.txt"
+git -C "$WORK" commit -qam 'branch edit'
+git -C "$WORK" checkout -q develop
+REVIEW="$TEST_TMP/review-absorb-conflict.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
+assert_one_json_line "absorb-conflict"
+assert_neq "$LAND_RC" "0" "absorb-conflict exits non-zero"
+assert_eq "$(jfield status)" "conflict" "absorb-conflict status"
+assert_eq "$(git -C "$WORK" status --porcelain)" "" "absorb-conflict work tree clean"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "absorb-conflict remote unchanged"
+
 # --- fail line: stage-event CLI (fake recorder). Sandbox HOME is already TEST_TMP/home. ---
 FAIL_FAKE="$TEST_TMP/stage-event-fake.js"
 cat > "$FAIL_FAKE" << 'EOF'
@@ -915,24 +929,10 @@ fail_args() { node -e 'const fs=require("fs"); const t=fs.readFileSync(process.a
 # conflict is counted and names the path. Red until land-branch spawns the recorder.
 reset_env
 make_repo fail_conflict
->>>>>>> origin/develop
 git -C "$WORK" checkout -q feat/land
 printf 'branch-side\n' > "$WORK/a.txt"
 git -C "$WORK" commit -qam 'branch edit'
 git -C "$WORK" checkout -q develop
-<<<<<<< HEAD
-REVIEW="$TEST_TMP/review-absorb-conflict.json"
-write_review "$REVIEW" SHIP-AS-IS
-LAND_SUITES_CMD="$OK_SUITES_JSON"
-LAND_CHECK_CMDS="$OK_CHECKS_JSON"
-BEFORE="$(git -C "$BARE" rev-parse develop)"
-run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
-assert_one_json_line "absorb-conflict"
-assert_neq "$LAND_RC" "0" "absorb-conflict exits non-zero"
-assert_eq "$(jfield status)" "conflict" "absorb-conflict status"
-assert_eq "$(git -C "$WORK" status --porcelain)" "" "absorb-conflict work tree clean"
-assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "absorb-conflict remote unchanged"
-=======
 printf 'develop-side\n' > "$WORK/a.txt"
 git -C "$WORK" commit -qam 'develop edit'
 git -C "$WORK" push -q origin develop
@@ -1052,6 +1052,5 @@ assert_eq "$LAND_RC" "1" "fail-off exits 1"
 assert_eq "$(jfield status)" "review_not_ship" "fail-off status"
 assert_file_absent "$FAIL_LOG" "fail-off does not call stage-event"
 unset AUTOPILOT_STAGE_EVENT_JS FAIL_LINE_LOG AUTOPILOT_TASK_FAIL_WRITE
->>>>>>> origin/develop
 
 finalize_test

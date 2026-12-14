@@ -39,23 +39,56 @@ test('foreman selects available rungs and falls through when removed or skipped'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-'));
   const grok = path.join(dir, 'grok');
   const cursor = path.join(dir, 'cursor-agent');
-  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null', AUTOPILOT_FOREMAN_SKIP: '' };
+  const cfg = path.join(dir, 'cfg.json');
+  fs.writeFileSync(cfg, '{}\n');
+  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    AUTOPILOT_FOREMAN_SKIP: '', AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_LOCAL_FIRST: '0' };
   const expect = (runner, model, skip = '') => {
     const got = run(['--role', 'foreman'], { ...env, AUTOPILOT_FOREMAN_SKIP: skip });
     assert.equal(got.runner, runner);
     assert.equal(got.model, model);
+    // The grok default contract (effort low, source default) holds on both grok rungs.
+    if (runner !== 'codex') {
+      assert.equal(got.effort, 'low');
+      assert.equal(got.source, 'default');
+    }
   };
   try {
     fs.writeFileSync(grok, '#!/bin/sh\n', { mode: 0o755 });
     fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o755 });
     expect('grok', 'grok-4.7');
     expect('cursor', 'grok-4.7-low', 'grok');
+    // Combined skip runs while both binaries still exist: ignoring the skip list
+    // must produce a grok (or cursor) rung here, so this case fails without skip handling.
+    expect('codex', 'gpt-6.1-terra', 'grok,cursor');
     fs.unlinkSync(grok);
     expect('cursor', 'grok-4.7-low');
     expect('codex', 'gpt-6.1-terra', 'cursor');
     fs.unlinkSync(cursor);
     expect('codex', 'gpt-6.1-terra');
-    expect('codex', 'gpt-6.1-terra', 'grok,cursor');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('foreman: excluded-but-installed grok falls to the cursor rung, not the table default', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-excl-'));
+  const grok = path.join(dir, 'grok');
+  const cursor = path.join(dir, 'cursor-agent');
+  const cfg = path.join(dir, 'cfg.json');
+  fs.writeFileSync(grok, '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(cfg, JSON.stringify({ dispatch: { engine_exclude: ['grok'] } }) + '\n');
+  try {
+    // Negative control first: without the exclusion the grok rung wins.
+    const plain = run(['--role', 'foreman'], { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor,
+      MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null', AUTOPILOT_FOREMAN_SKIP: '',
+      AUTOPILOT_CONFIG_FILE: path.join(dir, 'missing.json'), AUTOPILOT_LOCAL_FIRST: '0' });
+    assert.equal(plain.runner, 'grok');
+    // With grok excluded and both binaries installed, the cursor rung must be eligible.
+    const got = run(['--role', 'foreman'], { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor,
+      MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null', AUTOPILOT_FOREMAN_SKIP: '',
+      AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_LOCAL_FIRST: '0' });
+    assert.equal(got.runner, 'cursor');
+    assert.equal(got.model, 'grok-4.7-low');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

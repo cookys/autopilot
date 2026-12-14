@@ -374,15 +374,29 @@ if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; th
 fi
 
 # Foreman availability ladder; callers may skip exhausted rungs after a 402.
+# seat_excluded runs on each candidate BEFORE it is selected, so an excluded-but-installed
+# engine falls to the next rung instead of the table default. The check carries the rung's
+# runner name (the engine the exclusion list names), not its model: the cursor rung serves
+# a grok-family model, so a model check would let "grok" retire the cursor rung too.
 if [[ "$ROLE" == "foreman" ]]; then
   _skip=",${AUTOPILOT_FOREMAN_SKIP:-},"
   _foreman_route=""
-  if [[ "$_skip" != *,grok,* ]] && command -v "${GROK_BIN:-grok}" >/dev/null 2>&1; then
-    _foreman_route='{"model":"grok-4.7","mode":"default","agent":"","runner":"grok","effort":"low"}'
-  elif [[ "$_skip" != *,cursor,* ]] && command -v "${CURSOR_AGENT_BIN:-cursor-agent}" >/dev/null 2>&1; then
-    _foreman_route='{"model":"grok-4.7-low","mode":"default","agent":"","runner":"cursor","effort":"low"}'
-  fi
-  if [[ -n "$_foreman_route" ]] && ! seat_excluded --json "$_foreman_route"; then
+  for _rung in 'grok:grok-4.7' 'cursor:grok-4.7-low'; do
+    _rung_runner="${_rung%%:*}"
+    _rung_model="${_rung##*:}"
+    if [[ "$_rung_runner" == grok ]]; then _rung_bin="${GROK_BIN:-grok}"; else _rung_bin="${CURSOR_AGENT_BIN:-cursor-agent}"; fi
+    [[ "$_skip" == *,${_rung_runner},* ]] && continue
+    command -v "$_rung_bin" >/dev/null 2>&1 || continue
+    # Check the rung's runner (engine name), not its model: the model may carry the
+    # excluded engine's prefix (grok-4.7-low) while the runner is a different engine.
+    if seat_excluded --json "{\"runner\":\"${_rung_runner}\"}"; then
+      echo "warning: ${_rung_runner} rung for foreman is on the exclusion list; trying next" >&2
+      continue
+    fi
+    _foreman_route="{\"model\":\"${_rung_model}\",\"mode\":\"default\",\"agent\":\"\",\"runner\":\"${_rung_runner}\",\"effort\":\"low\"}"
+    break
+  done
+  if [[ -n "$_foreman_route" ]]; then
     _foreman_model="$(node -p 'JSON.parse(process.argv[1]).model' "$_foreman_route")"
     finish_ok "$_foreman_model" "${_foreman_route%\}},\"source\":\"default\"}"
   fi

@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 'use strict';
 // check-routing-table-drift.js — verify references/model-routing.md Default Routing Table
-// matches scripts/lib/routing-table.json. Exits 0 on match, 1 on drift.
+// matches scripts/lib/routing-table.json, in BOTH directions:
+//   - every role row in the md table (Role | Model | Mode) agrees with the json `roles`
+//     entry (model AND mode);
+//   - every role defined in the json `roles` has a row in the md table.
+// The generated block also carries the CP dispatch table (Type | Default | ...), which is
+// NOT a role table: its rows are skipped here (scripts/sync-model-routing.sh generates it
+// from `cp_types` and byte-checks it separately).
+// Exits 0 on match, 1 on drift.
 
 const fs = require('fs');
 const path = require('path');
@@ -10,10 +17,15 @@ const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_MD = path.join(ROOT, 'references', 'model-routing.md');
 const DEFAULT_TABLE = path.join(__dirname, 'lib', 'routing-table.json');
 
+// The generated block may hold the role table and the CP table (### CP dispatch defaults).
+// Only rows before the CP heading are role rows.
+const CP_HEADING = /^###\s+CP dispatch defaults\b/;
+
 function parseDefaultTable(mdText) {
   const lines = mdText.split(/\r?\n/);
   let inSection = false;
   let inTable = false;
+  let inCp = false;
   const rows = [];
 
   for (const line of lines) {
@@ -25,6 +37,12 @@ function parseDefaultTable(mdText) {
       break;
     }
     if (!inSection) continue;
+    if (CP_HEADING.test(line)) {
+      inCp = true;
+      inTable = false; // the CP table is not a role table
+      continue;
+    }
+    if (inCp) continue;
 
     if (/^\|/.test(line)) {
       if (!inTable) {
@@ -40,6 +58,9 @@ function parseDefaultTable(mdText) {
         if (role) rows.push({ role, model, mode });
       }
     } else if (inTable && line.trim() === '') {
+      // A blank line ends the role table. In the generated layout the blank line
+      // between the role table and the CP heading also ends the scan of role rows;
+      // the CP_HEADING branch above keeps any later CP table out of the rows.
       break;
     }
   }
@@ -54,9 +75,11 @@ function checkDrift(mdPath = DEFAULT_MD, tablePath = DEFAULT_TABLE) {
 
   const errors = [];
   if (mdRows.length === 0) {
-    errors.push(`No rows found in Default Routing Table of ${mdPath}`);
+    errors.push(`No role rows found in Default Routing Table of ${mdPath}`);
   }
+  const seen = new Set();
   for (const { role, model, mode } of mdRows) {
+    seen.add(role);
     if (!Object.prototype.hasOwnProperty.call(roles, role)) {
       errors.push(`Role "${role}" in ${mdPath} is missing from ${tablePath}`);
       continue;
@@ -66,6 +89,13 @@ function checkDrift(mdPath = DEFAULT_MD, tablePath = DEFAULT_TABLE) {
     }
     if (roles[role].mode !== mode) {
       errors.push(`Drift for role "${role}" mode: md has "${mode}", routing-table.json has "${roles[role].mode}"`);
+    }
+  }
+  // Reverse direction: a role the json defines must have an md row. Without this the
+  // md-only loop below never notices a dropped row (the table simply shrinks).
+  for (const role of Object.keys(roles)) {
+    if (!seen.has(role)) {
+      errors.push(`Role "${role}" is defined in ${tablePath} but has no row in the Default Routing Table of ${mdPath}`);
     }
   }
   return errors;

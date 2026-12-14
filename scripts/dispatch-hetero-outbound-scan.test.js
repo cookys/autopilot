@@ -34,6 +34,19 @@ const HARNESS_BANNER = [
   '',
 ].join('\n');
 
+// Detect whether nested bwrap works in this environment (outer userns sandboxes cannot nest bwrap).
+// Same probe as scripts/dispatch-hetero-env-allowlist.test.js. The grok dispatch here fails closed with
+// nonclaude_home_deny_bwrap_unavailable when the deny sandbox cannot run; these tests assert the
+// outbound scan and prompt sha, not the deny sandbox, so the knob is disabled only when bwrap is absent
+// (sibling fixtures: scripts/dispatch-hetero-diff-secret-scan.test.js, dispatch-hetero-repo-root-branch.test.js).
+const BWRAP_WORKS = (() => {
+  const r = cp.spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'], {
+    stdio: 'ignore',
+    timeout: 5000,
+  });
+  return !r.error && r.status === 0;
+})();
+
 const dirs = [];
 function mk(prefix) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -87,6 +100,7 @@ function railEnv(dir, extra) {
   env.TMPDIR = dir;
   env.AUTOPILOT_DISPATCH_RUNS_DIR = path.join(dir, 'runs');
   env.AUTOPILOT_OUTBOUND_SCAN_ALLOW = path.join(dir, 'no-allow');
+  if (!BWRAP_WORKS) env.AUTOPILOT_NONCLAUDE_HOME_DENY = '0';
   fs.mkdirSync(env.AUTOPILOT_DISPATCH_RUNS_DIR, { recursive: true });
   for (const key of [
     'AUTOPILOT_PARENT_RUN_ID',

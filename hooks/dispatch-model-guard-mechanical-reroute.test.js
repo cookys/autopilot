@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 
 const assert = require('assert');
@@ -20,9 +19,19 @@ const fakeState = path.join(tmpRoot, 'state');
 const logPath = path.join(fakeState, 'mechanical-reroute-shadow.jsonl');
 
 // AUTOPILOT_PARENT_RUN_ID skips the PM Fleet-Task gate: this suite tests the reroute only and must not query the real fleet.
+// The shipped gate-modes.json sets claude-worker-agent-block to block, which would deny these worker-role
+// Agent calls before the reroute is reached. A per-id pin cannot turn it off while the suite forces
+// AUTOPILOT_GATE_ASSUME_BLOCK=1 (gate-mode.js checks that before any pin), so the table is pointed at a
+// file that does not exist and the suite-wide assume-block is dropped: unlisted ids still default to
+// block (hooks/lib/gate-mode.js), keeping the fleet-task-precondition deny this suite asserts, while the
+// pin turns the worker gate off. Sibling suites pin per-id the same way
+// (hooks/tests/dispatch-model-guard-implementer-route.test.js).
+// AUTOPILOT_IDENTITY_CACHE=0: the whoami-retry case below (10d2) needs each hook process to ask the stub
+// again; since f9c41f50ae a failed whoami is memoized cross-process for 60 s (fleet-identity-cache.js),
+// which would silence the retry. Sibling suites disable it the same way (hooks/tests/dispatch-board-fleet.test.sh).
 function baseEnv(extra) {
-  const env = { ...process.env, XDG_RUNTIME_DIR: fakeRuntime, AUTOPILOT_STATE_DIR: fakeState, AUTOPILOT_PACE_FILE: path.join(tmpRoot, 'no-pace.json'), AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'remind', AUTOPILOT_PARENT_RUN_ID: 'test-run', FLEET_BIN: '/bin/false' };
-  for (const k of ['AUTOPILOT_SEAT_ROLE', 'AUTOPILOT_MECHANICAL_REROUTE', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'FLEET_ADDRESS']) delete env[k];
+  const env = { ...process.env, XDG_RUNTIME_DIR: fakeRuntime, AUTOPILOT_STATE_DIR: fakeState, AUTOPILOT_PACE_FILE: path.join(tmpRoot, 'no-pace.json'), AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'remind', AUTOPILOT_PARENT_RUN_ID: 'test-run', FLEET_BIN: '/bin/false', AUTOPILOT_GATE_MODES_FILE: path.join(tmpRoot, 'no-gate-table.json'), AUTOPILOT_GATE_MODE_CLAUDE_WORKER_AGENT_BLOCK: 'off', AUTOPILOT_IDENTITY_CACHE: '0' };
+  for (const k of ['AUTOPILOT_SEAT_ROLE', 'AUTOPILOT_MECHANICAL_REROUTE', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'FLEET_ADDRESS', 'AUTOPILOT_GATE_ASSUME_BLOCK']) delete env[k];
   return { ...env, ...extra };
 }
 function runHook(payload, extraEnv = {}) {

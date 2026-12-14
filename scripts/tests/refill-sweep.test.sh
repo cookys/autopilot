@@ -369,9 +369,12 @@ node -e '
 # 13. unmerged auto branch: this repo already carries feat/auto-<last 8 lowercased> with commits
 # past origin/develop, so a re-dispatch would only collide with the branch precondition. The
 # mapped repo is a scratch bare repo (git init --bare), never the real one: the branch ref exists
-# and the commit sits only on it, so origin/develop..feat/auto-<id8> has exactly one commit.
+# and the commit sits only on it, so refs/remotes/origin/develop..refs/heads/feat/auto-<id8> has
+# exactly one commit. Both sides are spelled as full refs on purpose — a bare branch name also
+# resolves to a tag of the same name, so a tag sitting at origin/develop would read as zero commits
+# ahead and free up a ticket a live lane is still holding (that is the negative control below).
 # Negative control: remove the auto_branch_running call from the pre-source loop in
-# refill-sweep.sh and case 13 goes red.
+# refill-sweep.sh and case 13 goes red; restore the bare ref form and the tag case goes red.
 AUTOBRANCH_TICKET=01M9T2T0YMMERNDPJ6QCYDAZPW
 ID8_LOWER="$(printf '%s' "$AUTOBRANCH_TICKET" | tr 'A-Z' 'a-z' | tail -c 9)"; ID8_LOWER="${ID8_LOWER: -8}"
 BRANCH_REPO="$TEST_TMP/branchrepo.git"
@@ -380,7 +383,10 @@ BRANCH_TREE="$(printf '' | git hash-object -t tree --stdin)"
 BRANCH_BASE="$(git -C "$BRANCH_REPO" -c user.name=t -c user.email=t commit-tree -m base "$BRANCH_TREE" 2>/dev/null)"
 git -C "$BRANCH_REPO" update-ref refs/heads/master "$BRANCH_BASE" 2>/dev/null
 git -C "$BRANCH_REPO" update-ref refs/remotes/origin/develop "$BRANCH_BASE" 2>/dev/null
-BRANCH_LANE="$(git -C "$BRANCH_REPO" -c user.name=t -c user.email=t commit-tree -m lane -m "Fleet-Task: $AUTOBRANCH_TICKET" "$BRANCH_TREE" 2>/dev/null)"
+# The lane commit carries no Fleet-Task trailer: advancing origin/develop to it must activate the
+# existing merged-ticket exclusion, and a whole-output id check would pass off the reasons list even
+# with the candidate absent. Assert membership in the parsed candidates array instead.
+BRANCH_LANE="$(git -C "$BRANCH_REPO" -c user.name=t -c user.email=t commit-tree -m lane "$BRANCH_TREE" 2>/dev/null)"
 git -C "$BRANCH_REPO" update-ref "refs/heads/feat/auto-${ID8_LOWER}" "$BRANCH_LANE" 2>/dev/null
 printf 'alpha\t%s\n' "$BRANCH_REPO" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 node -e '
@@ -402,13 +408,117 @@ fi
 git -C "$BRANCH_REPO" update-ref refs/remotes/origin/develop "$BRANCH_LANE" 2>/dev/null
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_not_contains "$out" '"why":"auto_branch_unmerged"' 'case13: merged auto branch is not running'
-assert_contains "$out" "\"id\":\"$AUTOBRANCH_TICKET\"" 'case13: merged auto branch ticket stays a candidate'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$AUTOBRANCH_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'case13: merged auto branch ticket is a candidate'
+fi
+# 13b. A tag named like the auto branch must not shadow the branch: `git rev-list
+# origin/develop..feat/auto-<id8>` also resolves the tag, and a tag sitting at origin/develop reads
+# as zero commits ahead, freeing a ticket a live lane is still holding. The branch here carries one
+# commit past origin/develop while a tag of the same name sits at origin/develop, so the full-ref
+# form counts 1 and the bare form counts 0. Negative control: restore the bare ref form in
+# auto_branch_running and the first assertion goes red (the ticket becomes a candidate).
+git -C "$BRANCH_REPO" -c user.name=t -c user.email=t tag -a "feat/auto-${ID8_LOWER}" "$BRANCH_BASE" -m "tag shadow" 2>/dev/null
+git -C "$BRANCH_REPO" update-ref "refs/heads/feat/auto-${ID8_LOWER}" "$BRANCH_LANE" 2>/dev/null
+# Case 13 advanced origin/develop to the lane commit; put it back at the base so the branch is one
+# commit ahead again and the tag, not the branch, is what the bare form would resolve to.
+git -C "$BRANCH_REPO" update-ref refs/remotes/origin/develop "$BRANCH_BASE" 2>/dev/null
+printf 'alpha\t%s\n' "$BRANCH_REPO" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+node -e '
+  const fs = require("fs");
+  const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "auto-branch tag-shadow ticket" });
+  fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
+' "$FAKE_DIR/queue" "$AUTOBRANCH_TICKET"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"why":"auto_branch_unmerged"' 'case13b: tag shadow does not free the auto-branch ticket'
+assert_contains "$out" '"auto_branch_unmerged":1' 'case13b: tag shadow still counts as running'
+git -C "$BRANCH_REPO" tag -d "feat/auto-${ID8_LOWER}" 2>/dev/null
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 node -e '
   const fs = require("fs");
   const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).filter(r => r.task_id !== process.argv[2]);
   fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
 ' "$FAKE_DIR/queue" "$AUTOBRANCH_TICKET"
+# 14. Every running signal that is not already a manifest/worktree lock joins the fill's --exclude:
+# a progress-only ticket, a live-child ticket and an unmerged-auto-branch ticket all stay out of the
+# pick even when the seat still has capacity. Negative control: drop the fill_exclude append from
+# the live_child or auto_branch_unmerged case arm and this assertion goes red.
+FLEX_CL=01AAAAAA244444444444444444
+FLEX_AB=01M9T2T0YMMERNDPJ6QCYDAZPW
+FLEX_ID8="$(printf '%s' "$FLEX_AB" | tr 'A-Z' 'a-z' | tail -c 9)"; FLEX_ID8="${FLEX_ID8: -8}"
+FLEX_REPO="$TEST_TMP/flexrepo.git"
+git init -q --bare "$FLEX_REPO" 2>/dev/null
+FLEX_TREE="$(printf '' | git hash-object -t tree --stdin)"
+FLEX_BASE="$(git -C "$FLEX_REPO" -c user.name=t -c user.email=t commit-tree -m base "$FLEX_TREE" 2>/dev/null)"
+git -C "$FLEX_REPO" update-ref refs/heads/master "$FLEX_BASE" 2>/dev/null
+git -C "$FLEX_REPO" update-ref refs/remotes/origin/develop "$FLEX_BASE" 2>/dev/null
+FLEX_LANE="$(git -C "$FLEX_REPO" -c user.name=t -c user.email=t commit-tree -m lane "$FLEX_TREE" 2>/dev/null)"
+git -C "$FLEX_REPO" update-ref "refs/heads/feat/auto-${FLEX_ID8}" "$FLEX_LANE" 2>/dev/null
+printf 'alpha\t%s\n' "$FLEX_REPO" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+printf '{"assignee":{"member":"alpha"},"comments":[{"text":"[tag:progress] working","at":"%s"}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$FAKE_DIR/show"
+printf '{"seats":[{"seat":"ns/box/alpha","live":1,"children":[{"child_id":"lane-x","task_id":"%s","engine":"claude","pid":%d,"started_at":1}]}]}\n' "$FLEX_CL" "$$" > "$FAKE_DIR/child-live"
+node -e '
+  const fs = require("fs");
+  const q = [{ task_id: process.argv[3], state: "open", priority: "P1", title: "fill-exclusion progress" },
+             { task_id: process.argv[2], state: "open", priority: "P1", title: "fill-exclusion child" },
+             { task_id: process.argv[1], state: "open", priority: "P1", title: "fill-exclusion auto branch" }];
+  fs.writeFileSync(process.argv[4], JSON.stringify(q) + "\n");
+' "$FLEX_AB" "$FLEX_CL" 01AAAAAAAAAAAAAAAAAAAAAAAA "$FAKE_DIR/queue"
+make_locks 0
+board_live 0
+: > "$FAKE_CALLS"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+exclude_line="$(grep -o -- '--exclude [^ ]*' "$FAKE_CALLS" | head -n 1)"
+for id in 01AAAAAAAAAAAAAAAAAAAAAAAA "$FLEX_CL" "$FLEX_AB"; do
+  assert_contains "$exclude_line" "$id" "case14: running signal joins --exclude ($id)"
+done
+rm -f "$FAKE_DIR/show" "$FAKE_DIR/child-live"
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P2","title":"second"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P3","title":"third"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","waiting_on":"dependency","title":"blocked"}]' > "$FAKE_DIR/queue"
+# 14b. An empty child list is a real read, not an unread one: the one-read-per-sweep contract holds
+# even when no seat has a live child. Negative control: revert read_live_children to the
+# `[ -z "$live_child_ids" ] || return 0` guard and this goes red (three reads instead of one).
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') printf 'childlive\n' >> "$FAKE_DIR/child-reads"; cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'read\n' >> "$FAKE_DIR/show-reads"; cat "$FAKE_DIR/show" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+rm -f "$FAKE_DIR/child-live" "$FAKE_DIR/show"
+: > "$FAKE_DIR/child-reads"; : > "$FAKE_DIR/show-reads"
+make_locks 0
+board_live 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_eq "$(wc -l < "$FAKE_DIR/child-reads" | tr -d ' ')" '1' 'case14b: empty child list is read once per sweep'
+assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case14b: every eligible ticket still probes progress once'
+# Restore the original stubs for the cases below.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+rm -f "$FAKE_DIR/child-reads" "$FAKE_DIR/show-reads"
 # Negative control for the temp-file leak: the live and progress-seen files must not exist while a
 # sweep exits early on lock contention (the expected non-failure path) — a pre-flock mktemp leaks
 # them. Hold the lock here; the sweep must print "already running" and leave no temp file behind.

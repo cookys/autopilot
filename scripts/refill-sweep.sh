@@ -362,8 +362,13 @@ process.stdin.on("end", () => {
   }
 });'
 live_child_ids=""
+# Read once, and remember that it happened: an empty result is a real read with no hits, not an
+# unread one. Without this flag an empty child list looks like "not read yet", so every ticket
+# re-issued the fleet request (and every 20s timeout) instead of the documented one read per sweep.
+live_child_read=0
 read_live_children() { # once per sweep: every task id with an unfinished child record
-  [ -z "$live_child_ids" ] || return 0
+  [ "$live_child_read" -eq 1 ] && return 0
+  live_child_read=1
   live_child_ids="$(timeout 20 "$FLEET" child live --json 2>/dev/null | node -e "$RUNNING_CHILD_NODE" 2>/dev/null || true)"
 }
 live_child_hit() { # <id> -> 0 when a live child record carries this task id
@@ -380,7 +385,10 @@ auto_branch_running() { # <id> -> 0 when feat/auto-<id8> exists here with commit
   local repo="$1" id8 branch="" ahead=""
   id8="$(printf '%s' "$2" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
   branch="feat/auto-${id8}"
-  ahead="$(timeout 20 git -C "$repo" rev-list --count "origin/develop..$branch" 2>/dev/null)" || ahead=""
+  # Both sides spelled as full refs: a bare `<branch>` also resolves to a tag of the same name, and a
+  # tag sitting at origin/develop would then read as zero commits ahead and free up a ticket that a
+  # live dispatch lane is still holding.
+  ahead="$(timeout 20 git -C "$repo" rev-list --count "refs/remotes/origin/develop..refs/heads/$branch" 2>/dev/null)" || ahead=""
   case "$ahead" in ''|*[!0-9]*) return 1 ;; esac
   [ "$ahead" -gt 0 ]
 }
@@ -544,8 +552,8 @@ sweep_seat() { # <member>
         manifest) run_manifest=$((run_manifest + 1)) ;;
         worktree) run_worktree=$((run_worktree + 1)) ;;
         progress) run_progress=$((run_progress + 1)); fill_exclude="${fill_exclude:+$fill_exclude,}$rid" ;;
-        live_child) run_child=$((run_child + 1)) ;;
-        auto_branch_unmerged) run_auto_branch=$((run_auto_branch + 1)) ;;
+        live_child) run_child=$((run_child + 1)); fill_exclude="${fill_exclude:+$fill_exclude,}$rid" ;;
+        auto_branch_unmerged) run_auto_branch=$((run_auto_branch + 1)); fill_exclude="${fill_exclude:+$fill_exclude,}$rid" ;;
       esac
       running=$((running + 1))
     done <<< "$queue_rows"

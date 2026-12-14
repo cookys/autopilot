@@ -527,19 +527,25 @@ write_brief() { # <file>
 # resolve-dispatch's call). The resolved runner, model AND endpoint pass through as
 # --impl-runner/--impl-model/--impl-endpoint (ticket-run accepts all three); a field the
 # resolver leaves empty is simply not passed.
+# The seat fields are NUL-delimited records read straight into an array — never through a
+# command substitution, which strips NUL bytes. A newline-delimited serialization cannot hold
+# a model that carries an embedded newline: sed -n 2p would cut the model at the newline and
+# shift the endpoint into its place (the launch then carried --impl-endpoint even though the
+# resolver left it empty). NUL records preserve the field boundaries verbatim; the catch-all
+# still emits exactly three empty records so the fields stay empty on an unparseable row.
 impl_runner=""
 impl_model=""
 impl_endpoint=""
-if resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role "$role" 2>/dev/null)" && [ -n "$resolved" ]; then
-  seat_json="$(printf '%s' "$resolved" | node -e '
+resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role "$role" 2>/dev/null)" || resolved=""
+if [ -n "$resolved" ]; then
+  seat_fields=()
+  mapfile -d '' -t seat_fields < <(printf '%s' "$resolved" | node -e '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-      try{const j=JSON.parse(s);process.stdout.write([j.runner||"",j.model||"",j.endpoint||""].join("\n"))}catch{process.stdout.write("\n\n")}
-    });' 2>/dev/null)" || seat_json=""
-  if [ -n "$seat_json" ]; then
-    impl_runner="$(printf '%s\n' "$seat_json" | sed -n 1p)"
-    impl_model="$(printf '%s\n' "$seat_json" | sed -n 2p)"
-    impl_endpoint="$(printf '%s\n' "$seat_json" | sed -n 3p)"
-  fi
+      try{const j=JSON.parse(s);process.stdout.write([j.runner||"",j.model||"",j.endpoint||""].join("\0"))}catch{process.stdout.write("\0\0\0")}
+    });' 2>/dev/null)
+  impl_runner="${seat_fields[0]:-}"
+  impl_model="${seat_fields[1]:-}"
+  impl_endpoint="${seat_fields[2]:-}"
 fi
 
 # The launch arguments as ONE array: the pre-launch precheck, the detached wrapper and the

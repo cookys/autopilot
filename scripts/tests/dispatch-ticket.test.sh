@@ -94,6 +94,12 @@
 #      Negative control: revert build_launch_args to the model-only `LAUNCH_ARGS+=(--impl-
 #      model ...)` line (drop the --impl-runner/--impl-endpoint appends) — this case's
 #      runner/endpoint assertions go RED.
+#   11d. lossy-field-serialization: the seat fields are NUL-delimited records read straight
+#      into an array — a model carrying an embedded newline stays ONE record (the launch's
+#      NUL argv record carries the newline verbatim), and the resolver's empty endpoint is
+#      still not passed. Negative control: restore the newline join + sed -n 1p/2p/3p re-split
+#      — the model record splits at the newline and the endpoint shifts into place, so the
+#      "no --impl-endpoint" and verbatim-model assertions go RED.
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -1330,6 +1336,53 @@ assert_eq "case 11b empty runner/endpoint dry-run exits 0" "0" "$rc11b"
 assert_contains "case 11b empty runner/endpoint still passes the model" "$partial_out" "--impl-model my_model"
 assert_not_contains "case 11b empty runner is not passed" "$partial_out" "--impl-runner"
 assert_not_contains "case 11b empty endpoint is not passed" "$partial_out" "--impl-endpoint"
+# (d) The embedded-newline shape (lossy-field-serialization): a model carrying an embedded
+# newline followed by a word that looks like the resolver's endpoint. The OLD shape
+# newline-joined the seat fields and re-split them with sed -n 1p/2p/3p: the model was cut
+# at its newline and the endpoint shifted into place — this launch carried --impl-endpoint
+# my_ep even though the resolver left it empty. The fixed shape NUL-delimits the records and
+# reads them straight into an array (mapfile -d ''), so the boundary survives verbatim: the
+# endpoint stays empty (not passed) and the model rides as ONE NUL record carrying the
+# newline inside it. Negative control: restore the newline join + sed re-split — the
+# "--impl-endpoint my_ep not passed" and model-record assertions go RED.
+cat > "$TMP_ROOT/bin/resolve-seat-newline-fake.sh" <<'FAKE_RD_SEAT_NL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_RD_LOG"
+printf '{"runner":"local","model":"my_model\\nmy_ep","mode":"default","endpoint":"","source":"default"}\n'
+FAKE_RD_SEAT_NL
+chmod +x "$TMP_ROOT/bin/resolve-seat-newline-fake.sh"
+ID_SEAT_NL="01JQQSPV45SDZMXAA0STQQ20CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.lock"
+DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-newline-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT_NL" >"$TMP_ROOT/case11c.out" 2>"$TMP_ROOT/case11c.err"; rc11c=$?
+assert_eq "case 11c embedded-newline model launch exits 0" "0" "$rc11c"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 11c): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+# Wait for THIS shape's detached launch record before reading the NUL records.
+nl_c_wait=0
+while [ "$nl_c_wait" -lt 100 ]; do
+  [ "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | grep -cxF -- '--impl-model')" -ge 1 ] && break
+  nl_c_wait=$((nl_c_wait + 1))
+  sleep 0.1
+done
+assert_not_contains "case 11c empty endpoint is not passed even with a newline-bearing model" "$FAKE_TR_LOG" "--impl-endpoint"
+mapfile -d '' -t nl_c_records < "$FAKE_TR_ARGS_LAUNCH"
+nl_c_model_record=""
+for ((i = 0; i < ${#nl_c_records[@]} - 1; i++)); do
+  if [ "${nl_c_records[i]}" = "--impl-model" ]; then nl_c_model_record="${nl_c_records[i+1]}"; break; fi
+done
+assert_eq "case 11c model record keeps the newline verbatim" "my_model
+my_ep" "$nl_c_model_record"
+assert_not_contains "case 11c launch carries no --impl-endpoint record" "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")" "--impl-endpoint"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.dispatch.log"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

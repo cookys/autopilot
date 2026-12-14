@@ -39,6 +39,33 @@ const T_R4_A = '01M9QPJX0BMPDV05C4341NRA16';
 const T_R4_B = '01M9QPJX0BMPDV05C4341NRA17';
 const T_DONE = '01M9QPJX0BMPDV05C4341NRA18';
 
+test('local child liveness and unavailable source', () => {
+  const dir = tempDir();
+  try {
+    const fixtures = fixture(dir, [{ task_id: T_R2, state: 'running', title: 'local child' }]);
+    const fleet = fakeFleet(dir, fixtures.fixture, fixtures.allFixture);
+    const childBin = path.join(dir, 'child-source');
+    const payload = path.join(dir, 'children.json');
+    fs.writeFileSync(childBin, '#!/bin/sh\ncat "$CHILD_FIXTURE"\n', { mode: 0o755 });
+    const env = { ...testEnv(dir), FLEET_BIN: fleet.bin, TICKET_RECONCILE_CHILD_BIN: childBin,
+      CHILD_FIXTURE: payload, AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs') };
+    const read = () => byId(doc(runScript(['--seat', SEAT, '--json'], env)), T_R2);
+    fs.writeFileSync(payload, JSON.stringify({ seats: [{ children: [{ task_id: T_R2 }] }] }));
+    assert.strictEqual(read().rule, 'R5');
+    fs.writeFileSync(payload, JSON.stringify({ seats: [] }));
+    assert.strictEqual(read().rule, 'R2');
+    env.TICKET_RECONCILE_CHILD_BIN = path.join(dir, 'missing');
+    const failed = read();
+    assert.strictEqual(failed.rule, 'R2');
+    assert.match(failed.detail, /child: unknowable/);
+    env.TICKET_RECONCILE_CHILD_BIN = childBin;
+    fs.writeFileSync(childBin, '#!/bin/sh\nexit 3\n', { mode: 0o755 });
+    assert.match(read().detail, /child: unknowable/);
+    fs.writeFileSync(childBin, '#!/bin/sh\necho invalid\n', { mode: 0o755 });
+    assert.match(read().detail, /child: unknowable/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tr-test-'));
 }

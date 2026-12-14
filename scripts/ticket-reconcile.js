@@ -26,7 +26,7 @@
  *   R2 running with nothing live: no alive dispatch run for this ticket (dispatch-status.js --list
  *      manifests whose fleet_task matches and are not ended/dead), no unfinished child ticket
  *      (`fleet tasks --all --json` rows whose parent_task_id/parent_id is this id and are not in a
- *      terminal state), and no fleet watch bound to it. The watch leg has NO read available (fleet
+ *      terminal state), no matching `fleet child live --json` child, and no fleet watch bound to it. The watch leg has NO read available (fleet
  *      only offers watch --cancel), so it is recorded as "unknowable" and never alone blocks R2.
  *      "判不出" (manifest list unreadable, or --all unreadable WITH no run hit) does not classify
  *      as R2: the ticket falls through to R3..R5. apply: same requeue with
@@ -263,6 +263,17 @@ function watchBinding(_env, _taskId) {
   return { state: 'unknowable' };
 }
 
+// The binary may be overridden for fixtures; its stdout uses the fleet seats/children shape.
+function liveChildren(fleetBin, env) {
+  const r = spawnSync(env.TICKET_RECONCILE_CHILD_BIN || fleetBin, ['child', 'live', '--json'], {
+    encoding: 'utf8', env, timeout: ALL_TASKS_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024,
+  });
+  if (r.error || r.status !== 0) return null;
+  const doc = parseTasksDoc(r.stdout);
+  if (!doc || !Array.isArray(doc.seats) || doc.seats.some((seat) => !seat || !Array.isArray(seat.children))) return null;
+  return doc.seats.flatMap((seat) => seat.children);
+}
+
 // ---- R3: merge evidence and live ancestry -------------------------------------------------
 
 // The merge commit(s) carrying `Fleet-Task: <id>` in any --repo (first repo wins), via the exact
@@ -400,6 +411,7 @@ function runReadback(taskId, repoRoot) {
 
 function classify(openList, opts, ctx) {
   const rows = [];
+  const children = openList.some((task) => task.state === 'running') ? liveChildren(ctx.fleetBin, ctx.env) : null;
   const tokens = openList.map((t) => ({ task: t, tokens: normTokens(taskTitle(t)) }));
   for (const task of openList) {
     const taskId = String(task.task_id);
@@ -425,9 +437,10 @@ function classify(openList, opts, ctx) {
       const hasRun = verdicts.includes('live');
       const anyUndecided = verdicts.includes('unknowable');
       const hasKid = Array.isArray(kids) && kids.length > 0;
-      if (hasRun || hasKid) {
+      const hasChild = children && children.some((child) => child && String(child.task_id ?? child.task ?? '') === taskId);
+      if (hasRun || hasKid || hasChild) {
         row.rule = 'R5';
-        row.detail = hasRun ? 'running：有活的派工行程' : 'running：有未結子單';
+        row.detail = hasRun ? 'running：有活的派工行程' : hasKid ? 'running：有未結子單' : 'running：有活的本機 child';
         rows.push(row);
         continue;
       }
@@ -444,7 +457,7 @@ function classify(openList, opts, ctx) {
         continue;
       }
       row.rule = 'R2';
-      row.detail = `無活的行程（watch: ${watch.state}）`;
+      row.detail = `無活的行程（watch: ${watch.state}，child: ${children === null ? 'unknowable' : 'none'}）`;
       rows.push(row);
       continue;
     }

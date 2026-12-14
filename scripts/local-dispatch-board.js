@@ -95,7 +95,7 @@ const GATEWAY_CAP = 92;
 // name carrying two tokens lands in the earlier one (glm first, then 27b/quasar, then a3b/qwen4).
 const BACKEND_GROUPS = [
   { label: 'glm', cap: 14, tokens: ['glm'] },
-  { label: '27b', cap: 14, tokens: ['27b', 'quasar'] },
+  { label: '27b', cap: 14, tokens: ['27b', 'quasar', 'qwen-local'] },
   { label: 'Qwen4 A3B', cap: 64, tokens: ['a3b', 'qwen4'] },
 ];
 // The window the published numbers were measured over: the board counts a day, the put says 600 s (the task's
@@ -532,10 +532,11 @@ function decodeIdentity(id, map, laneById) {
   const n = (win, k) => (win && num(win[k]) !== null ? num(win[k]) : 0);
   const inflight = num(id.in_flight);
   const idStr = str(id.id);
-  const seat = str(map[idStr]) || str(id.label) || (idStr && laneById ? laneById.get(idStr) : null)
-    || idStr || '(unknown)';
+  const matched = str(map[idStr]) || str(id.label) || (idStr && laneById ? laneById.get(idStr) : null);
+  const seat = matched || `未登記身分 ${idStr ? idStr.slice(0, 8) : '(無 id)'}`;
   return {
     seat,
+    ...(!matched ? { _unregistered: true } : {}),
     gw_req_1h: n(w1h, 'requests'),
     gw_out_tok_1h: n(w1h, 'output_tokens'),
     gw_in_flight: inflight === null ? 0 : inflight,
@@ -566,8 +567,22 @@ function mergeGateway(boardSeats, identities, map, laneById) {
   const bySeat = new Map();
   for (const s of boardSeats) bySeat.set(s.seat, { ...s });
   const gw = new Map();
+  const unregistered = new Map();
+  // A map or label names a lane as `lane:<member>`; the board keys seats by full address. Join them on member.
+  const byMember = new Map();
+  for (const s of boardSeats) { const m = /\/([^/]+)$/.exec(s.seat); if (m) byMember.set(m[1], s.seat); }
   for (const id of identities) {
     const d = decodeIdentity(id, map, laneById);
+    if (d._unregistered) {
+      const prev = unregistered.get(d.seat) || { label: d.seat, gw_req_1h: 0, gw_out_tok_1h: 0, gw_in_flight: 0 };
+      prev.gw_req_1h += d.gw_req_1h;
+      prev.gw_out_tok_1h += d.gw_out_tok_1h;
+      prev.gw_in_flight += d.gw_in_flight;
+      unregistered.set(d.seat, prev);
+      continue;
+    }
+    const lane = /^lane:(.+)$/.exec(d.seat);
+    if (lane && byMember.has(lane[1])) d.seat = byMember.get(lane[1]);
     // Several identities can resolve to one seat (an X-Lane identity plus a mapped Bearer key, or two mapped
     // keys for one seat). Overwriting would drop the earlier identity's counts and can fabricate a 不一致
     // mismatch; accumulate instead.
@@ -605,7 +620,7 @@ function mergeGateway(boardSeats, identities, map, laneById) {
     const requests = d._has15m ? d._req15m : d.gw_req_1h;
     if (requests === 0) mismatches.push({ seat: s.seat, running_local: s.running_local, gw_requests: 0, window });
   }
-  return { seats, mismatches };
+  return { seats, mismatches, unregistered: [...unregistered.values()] };
 }
 
 // backends[] -> { totalInUse, groups: [{label, used, cap}], other: [{name, used}] } by name token.
@@ -617,9 +632,11 @@ function groupBackends(backends) {
     const used = num(b.in_use);
     if (used === null) continue;
     totalInUse += used;
-    const name = (str(b.name) || '').toLowerCase();
-    const gi = BACKEND_GROUPS.findIndex((g) => g.tokens.some((t) => name.includes(t)));
-    if (gi === -1) other.push({ name: str(b.name) || '(unknown)', used });
+    // The live gateway names a backend by id (and model); fixtures and older builds use name.
+    const label = str(b.name) || str(b.id) || '(unknown)';
+    const key = `${label} ${str(b.model) || ''}`.toLowerCase();
+    const gi = BACKEND_GROUPS.findIndex((g) => g.tokens.some((t) => key.includes(t)));
+    if (gi === -1) other.push({ name: label, used });
     else groups[gi].used += used;
   }
   return { totalInUse, groups, other };
@@ -738,11 +755,13 @@ async function main(argv, env) {
   // seat whose real fleet counts mergeFleet would then drop (local rows win over prev only when prev is absent).
   let outSeats = merged ? merged.seats : seats;
   let mismatches = [];
+  let unregistered = [];
   let gwLine = null;
   if (gw.ok) {
     const mergedGw = mergeGateway(outSeats, gw.identities, gw.map, laneIndex(outSeats.map((s) => s.seat)));
     outSeats = mergedGw.seats;
     mismatches = mergedGw.mismatches;
+    unregistered = mergedGw.unregistered;
     gwLine = gatewayLine(gw.grouped);
   }
   // The printed rows: after both merges.
@@ -778,7 +797,7 @@ async function main(argv, env) {
       skipped_lines: skippedLines, skipped_files: skippedFiles,
       ...(merged ? { fleet_local_used: merged.fleetUsed, fleet_lanes_max: FLEET_LANES_MAX } : {}),
       gateway: gatewayOut,
-      mismatches,
+      mismatches, unregistered,
     })}\n`);
     return 0;
   }
@@ -794,6 +813,10 @@ async function main(argv, env) {
   if (gw.ok && gw.map_errors.length) warn(`gateway map source(s) unreadable: ${gw.map_errors.join('; ')}`);
   process.stdout.write(renderTable({ seats: tableSeats, total: merged ? merged.total : total },
     [head.join('\n'), summary], merged ? merged.fleetUsed : undefined, activeCols(tableSeats)));
+  if (unregistered.length) {
+    process.stdout.write(`未登記身分 ${unregistered.length} 列（對照表缺列）：\n`);
+    for (const u of unregistered) process.stdout.write(`  ${u.label}  gw_req_1h ${u.gw_req_1h}  gw_out_tok_1h ${u.gw_out_tok_1h}  gw_in_flight ${u.gw_in_flight}\n`);
+  }
   return 0;
 }
 

@@ -88,14 +88,27 @@ test('Agent + Role reviewer is allowed', () => {
   assert.doesNotMatch(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
 });
 
-test('Agent + Role ar-analyst alone is denied; with subagent_type autopilot:probe it passes', () => {
-  // No-relaxation: the ar-analyst role-only case must stay denied (claude-worker-agent-block);
-  // only the autopilot:probe subagent_type is an allowed pass.
+test('Agent + Role ar-analyst is allowed (read-only role); a write role still denies with a complete header', () => {
+  // 01M9SR06SA6PV9V5EFM8JR9RHA: read-only roles (ar-analyst included) pass the worker gate on the
+  // Claude Agent tool. The no-relaxation ruling only ever covered worker-role widening.
+  const byRole = runGuard(HOOK, agent({ role: 'ar-analyst' }));
+  assert.equal(byRole.status, 0);
+  assert.notEqual(byRole.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(byRole.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
   const withType = runGuard(HOOK, agent({ role: 'ar-analyst', subagentType: 'autopilot:probe' }));
   assert.equal(withType.status, 0);
   assert.notEqual(withType.json?.hookSpecificOutput?.permissionDecision, 'deny');
-  assert.doesNotMatch(withType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
-  assertDenied(runGuard(HOOK, agent({ role: 'ar-analyst' })), 'ar-analyst role-only');
+  // Negative control: the deny path still fires for a worker role, and now carries a complete
+  // paste-ready header (01M9SR06SA6PV9V5EFM8JR9RHA): every line the sibling checks demands.
+  assertDenied(runGuard(HOOK, agent({ role: 'implementer', model: 'sonnet' })), 'implementer header');
+  const reason = runGuard(HOOK, agent({ role: 'implementer', model: 'sonnet' })).json?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.match(reason, /會過的完整 brief 標頭/);
+  assert.match(reason, /^Engine: sonnet$/m);
+  assert.match(reason, /^Role: implementer$/m);
+  assert.match(reason, /^Lane: autopilot$/m);
+  assert.match(reason, /^Size: S$/m);
+  assert.match(reason, /^Used-by: /m);
+  assert.match(reason, /^Fleet-Task: /m);
 });
 
 test('Agent + Role debugger and subagent_type autopilot:debugger are allowed', () => {

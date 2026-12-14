@@ -169,6 +169,73 @@ test('done task is skipped and audited', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('negative control: closed-state whitelist blocks every non-running state, unknown states included', () => {
+  // 01M9SR06SA6PV9V5EFM8JR9RHA: the redo queue only accepts in-flight states. A task reported
+  // done, handed off (result_reported, merged_awaiting_release), cancelled, or carrying a state
+  // string no one has seen before must never dispatch. This copies the hook, deletes the whole
+  // REDO_STATES check, and shows the same payloads dispatch — the red the whitelist prevents.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-'));
+  try {
+    const states = ['done', 'failed', 'cancelled', 'result_reported', 'merged_awaiting_release', 'brand_new_state'];
+    const transcript = path.join(dir, 'transcript');
+    const fleet = path.join(dir, 'fleet');
+    fs.writeFileSync(fleet, `#!/bin/sh\nprintf '{"task":{"assignee":"seat","state":"%s"}}\\n' "$STATE"\n`, { mode: 0o755 });
+    fs.writeFileSync(transcript, '');
+    const baseEnv = { ...process.env, AUTOPILOT_FLEET_ADDRESS: 'seat', FLEET_BIN: fleet, CALLS: path.join(dir, 'calls') };
+    fs.writeFileSync(path.join(dir, 'redo.js'), "require('fs').appendFileSync(process.env.CALLS, 'dispatch\\n');\n");
+    // One transcript row per state, one run per state: the hook processes one pending item per
+    // run, so a fresh row is appended for each state and each run gets a fresh state dir.
+    const runState = (state, hookPath) => {
+      const t = `01M9QYW4XSG9YYVZ8RDM9Q79Y${states.indexOf(state)}`;
+      fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">reopen ${t}</channel>` } }) + '\n');
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-state-'));
+      try {
+        const env = { ...baseEnv, STATE: state, AUTOPILOT_STATE_DIR: stateDir };
+        const r = spawnSync(process.execPath, [hookPath], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env, encoding: 'utf8' });
+        assert.equal(r.status, 0);
+        return stateDir;
+      } catch (e) { fs.rmSync(stateDir, { recursive: true, force: true }); throw e; }
+    };
+    // Guard: the whitelist keeps every state out of the queue and audits it as not-open.
+    for (const state of states) {
+      const stateDir = runState(state, hook);
+      try {
+        assert.equal(fs.existsSync(path.join(dir, 'calls')), false, `whitelist let a closed state dispatch: ${state}`);
+        const audit = fs.readFileSync(path.join(stateDir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+        assert.equal(audit.length, 1, `no audit row for state ${state}`);
+        assert.equal(audit[0].reason, `not-open:${state}`);
+      } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
+    }
+    // Negative control: strip the REDO_STATES gate from a copy; now the same payloads dispatch.
+    const src = fs.readFileSync(hook, 'utf8');
+    const mutated = src.replace(
+      /    const taskState = String\(task\.state \|\| ''\)\.trim\(\)\.toLowerCase\(\);\n    if \(!REDO_STATES\.has\(taskState\)\) \{\n      skip\(item, `not-open:\$\{taskState \|\| 'unknown'\}`\);\n      continue;\n    \}\n/,
+      '',
+    );
+    assert.notEqual(mutated, src, 'REDO_STATES gate was not found to strip');
+    const copy = path.join(path.dirname(hook), `.redo-on-reject-neg-${process.pid}.js`);
+    fs.writeFileSync(copy, mutated);
+    try {
+      // The mutated hook runs against a state dir whose transcript offset starts fresh, but the
+      // transcript keeps growing: give each state its own transcript line and run the copy once
+      // per state. The stub redo script is the REDO_DISPATCH target, so nothing real is spawned.
+      const stateTranscript = path.join(dir, 'transcript-mut');
+      fs.writeFileSync(stateTranscript, '');
+      for (const state of states) {
+        const t = `01M9QYW4XSG9YYVZ8RDM9Q79Y${states.indexOf(state)}`;
+        fs.appendFileSync(stateTranscript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">reopen ${t}</channel>` } }) + '\n');
+        const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-mut-'));
+        try {
+          const env = { ...baseEnv, STATE: state, AUTOPILOT_STATE_DIR: stateDir, REDO_DISPATCH: path.join(dir, 'redo.js') };
+          const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: stateTranscript, cwd: dir }), env, encoding: 'utf8' });
+          assert.equal(r.status, 0);
+        } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
+      }
+      assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').length, states.length, 'mutated hook did not dispatch the closed states');
+    } finally { fs.rmSync(copy, { force: true }); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('first stop dispatches a recent rejection', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-recent-'));
   try {

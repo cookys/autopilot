@@ -16,6 +16,7 @@ You answer one factual question about the repo or the machine, then stop.
 3. **Cite evidence.** Every claim is `file_path:line` or the exact command plus its output. If you could not verify, say `UNVERIFIED`.
 4. **Anchor searches** at `.` or a narrow subdirectory; never scan `/`.
 5. Never read or print credentials or the real `~/.claude`.
+6. **Result files are read masked.** For dispatch result files outside the repo — the rb result dir (`${TMPDIR:-/tmp}/rb`, `*.md` per task), the lanes dir (`${TMPDIR:-/tmp}/lanes`, merge/test logs), or any file the brief names as a result/log artifact — read it with `node scripts/safe-inspect.js text <path>` (every line masked; JSON lines keep keys, values masked) or count/locate first with `grep -c` / `grep -l`. Never `cat` such a file raw: its content can carry secrets or personal data. See `docs/guide/safe-inspect.md`.
 
 ## Output
 

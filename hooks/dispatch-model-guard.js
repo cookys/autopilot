@@ -358,8 +358,12 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
 }
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
+// Read-only roles on the Claude Agent tool (ar-analyst included): they read and report, they never
+// write, so they pass this gate (01M9SR06SA6PV9V5EFM8JR9RHA). The no-relaxation ruling only ever
+// covered the worker-role widening; these are the read-only roles the gate was built to let through.
 const CLAUDE_WORKER_ALLOW_ROLES = new Set([
   'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
+  'ar-analyst',
 ]);
 const CLAUDE_WORKER_ALLOW_TYPES = new Set([
   'autopilot:probe', 'autopilot:reviewer', 'autopilot:hands', 'autopilot:planner',
@@ -375,6 +379,32 @@ function briefRole(prompt) {
     if (m) return m[1].toLowerCase();
   }
   return '';
+}
+
+// A complete header a re-dispatch can copy and pass: every line this hook and its siblings
+// (subagent-budget Lane rule, fleet-task gate, Size/Used-by/Stages advisory) check for, so the
+// printed block is paste-ready rather than a partial template. Engine/Lane/Size come from the
+// denied brief when it carries them, so the suggestion matches what was attempted; Fleet-Task is
+// copied from the brief when present (the PM gate needs an open task id, not a made-up one).
+function completeBriefHeaderSuggestion(prompt, role, model) {
+  const raw = String(prompt || '');
+  const engine = model || engineTokenFromPrompt(raw) || 'haiku';
+  const lane = laneFromBrief(raw) || 'autopilot';
+  const size = briefSizeFromHead(raw) || 'S';
+  const fleetTask = findTaskId(headLines(raw, BRIEF_HEAD_WINDOW).join('\n')) || '<26 碼單號>';
+  const lines = [
+    `Engine: ${engine}`,
+    `Role: ${role || '<role>'}`,
+    `Lane: ${lane}`,
+    `Size: ${size}`,
+    'Used-by: n/a generated',
+  ];
+  const cost = costLineFor(engine);
+  if (cost) lines.push(cost);
+  const stages = stagesLineForSize(size);
+  if (stages) lines.push(stages);
+  lines.push(`Fleet-Task: ${fleetTask}`);
+  return lines.join('\n');
 }
 
 // Block-mode gate (hooks/gate-modes.json, incident 01M9G8HYGK5QMZEYGHQC4Q681A):
@@ -399,8 +429,13 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
     return;
   }
   // After the two pass lines: read-only work has haiku roles; the main line must not absorb it.
+  // Then the complete header a re-dispatch can copy (01M9SR06SA6PV9V5EFM8JR9RHA): the deny names
+  // what is missing, so it also prints every line that would pass.
+  const model = String(toolInput.model || '').trim();
+  const header = completeBriefHeaderSuggestion(prompt, role, model);
   emitDeny(withPassLine(
-    `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`,
+    `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`
+    + `\n會過的完整 brief 標頭（缺的補上再派）：\n${header}`,
     `${PASS_FOREMAN}\n${PASS_IMPLEMENTER}\n查資料、製表這類唯讀工作可以用 haiku 的唯讀角色（probe、hands），不要改由主線自己做。`,
   ));
   flushDenials();

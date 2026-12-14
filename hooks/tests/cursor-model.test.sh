@@ -8,7 +8,7 @@
 #
 # Contract under test:
 #   cursor_model_for <bin> <family> <effort> <fast> → id on stdout, 0/non-zero
-#   cursor_enabled_ids                                → pure, 16 ids
+#   cursor_enabled_ids                                → pure, 19 ids
 #   cursor_is_enabled_id <id>                          → pure, 0/1
 . "$(dirname "$0")/lib.sh"
 
@@ -149,12 +149,13 @@ cursor_model_for "$STUB_BIN_P15" grok46 low 0 >/dev/null 2>"$TEST_TMP/stderr.8";
 assert_neq "0" "$RC" "P15 regression: removed non-fast id must NOT validate against its -fast sibling"
 
 # ---------------------------------------------------------------------------
-# 9. cursor_enabled_ids emits all 16 fast-closed ids
+# 9. cursor_enabled_ids emits all 19 fast-closed ids
 # ---------------------------------------------------------------------------
 ENABLED="$(cursor_enabled_ids)"
 ENABLED_COUNT="$(printf '%s\n' "$ENABLED" | grep -c .)"
-assert_eq "16" "$ENABLED_COUNT" "cursor_enabled_ids emits exactly 16 ids"
+assert_eq "19" "$ENABLED_COUNT" "cursor_enabled_ids emits exactly 19 ids"
 for id in \
+  grok-4.7-low grok-4.7-medium grok-4.7-high \
   cursor-grok-4.6-low cursor-grok-4.6-low-fast \
   cursor-grok-4.6-medium cursor-grok-4.6-medium-fast \
   cursor-grok-4.6-high cursor-grok-4.6-high-fast \

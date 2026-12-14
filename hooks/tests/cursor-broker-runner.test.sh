@@ -53,11 +53,13 @@ const server = net.createServer(socket => {
 });
 server.listen(process.env.AUTOPILOT_CURSOR_BROKER_SOCK, () => fs.writeFileSync(path.join(root, 'ready'), 'ready'));
 NODE
+if [ "${CURSOR_BROKER_TEST_CASE:-all}" != local ]; then
 node "$TEST_TMP/server.js" "$TEST_TMP" > "$TEST_TMP/server.log" 2>&1 &
 BROKER_PID=$!
 trap 'kill "$BROKER_PID" 2>/dev/null || true; wait "$BROKER_PID" 2>/dev/null || true; cleanup_test_tmp' EXIT
 for ((i=0;i<100;i++)); do [ ! -f "$TEST_TMP/ready" ] || break; sleep 0.02; done
 assert_file_exists "$TEST_TMP/ready" 'stub broker listening'
+fi
 SCRIPT="${CURSOR_BROKER_DISPATCH_SCRIPT:-$REPO_ROOT/scripts/dispatch-hetero.sh}"
 run_dispatch() {
   local label="$1"; shift
@@ -180,5 +182,30 @@ assert.equal(fs.existsSync(path.join(process.env.AUTOPILOT_CURSOR_WORK_ROOT,r.ru
 NODE
     assert_eq "$?" 0 "(f) $verdict mapping and cleanup"
   done
+fi
+if case_enabled local; then
+  export AUTOPILOT_CURSOR_BROKER_SOCK="$TEST_SHORT_TMP/x.sock"
+  unset CURSOR_AGENT_BIN
+  printf 'Create local.txt.\n' > "$TEST_TMP/prompt"
+  cat > "$TEST_TMP/bin/cursor-agent" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ " $* " == *" --model grok-4.7-low "* && -f .git ]]
+grep -F 'Create local.txt.' >/dev/null
+echo delivered > local.txt
+git add local.txt
+git -c user.name=test -c user.email=t@t commit -qm 'test: local cursor'
+STUB
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 run_dispatch local --runner cursor --model grok-4.7-low
+  if [ "$DISPATCH_RC" -ne 0 ]; then cat "$TEST_TMP/local.stderr" "$TEST_TMP/local.json"; fi
+  assert_eq "$DISPATCH_RC" 0 'local cursor exits 0'
+  commit="$(node -p "require(process.argv[1]).commit" "$TEST_TMP/local.json")"
+  assert_eq "$(git -C "$SBX" show "$commit:local.txt")" delivered 'returned commit contains stub file'
+  mv "$TEST_TMP/bin/cursor-agent" "$TEST_TMP/bin/custom-agent"
+  printf '#!/bin/sh\nexit 99\n' > "$TEST_TMP/bin/cursor-agent"
+  chmod +x "$TEST_TMP/bin/cursor-agent"
+  CURSOR_AGENT_BIN="$TEST_TMP/bin/custom-agent" AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+    run_dispatch override --runner cursor --model grok-4.7-low
+  assert_eq "$DISPATCH_RC" 0 "CURSOR_AGENT_BIN overrides PATH"
 fi
 finalize_test

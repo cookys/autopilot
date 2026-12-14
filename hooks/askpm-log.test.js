@@ -279,7 +279,10 @@ test('first Stop blocked by another hook, second Stop with stop_hook_active reco
   const guard = spawnSync(process.execPath, [GUARD], {
     input: JSON.stringify({ hook_event_name: 'Stop', session_id: 's', transcript_path: transcript, cwd: home, stop_hook_active: false }),
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: home, TMPDIR: home },
+    // The gate-modes table ships owner-question-guard as "log" (it records, never blocks); this test
+    // asserts the BLOCK shape, so the table is pointed at a file that does not exist: an unlisted id
+    // stays block (hooks/lib/gate-mode.js). Without it the guard records and exits 0 with empty stdout.
+    env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, AUTOPILOT_GATE_MODES_FILE: path.join(home, 'no-gate-table.json') },
   });
   const second = hostStop(home, state, { hook_event_name: 'Stop', session_id: 's', transcript_path: transcript, cwd: home, stop_hook_active: true });
   const rows = readRows(state);

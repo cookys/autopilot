@@ -966,7 +966,7 @@ function slimFleetChunk(sec, resumeText) {
   const resumeHasNumbers = count !== undefined && mine !== undefined;
   if (resumeHasNumbers) {
     if (/^在途 /m.test(sec)) {
-      return sec.replace(/^在途 [^\n]*$/m, `在途 ${count}，球在我 ${mine}`);
+      return sec.replace(/^在途 \d+，球在我 \d+/m, `在途 ${count}，球在我 ${mine}`);
     }
     // The 在途 line now carries real numbers: prepend to the 清單： line and return as is, the way the
     // pre-fix code did after its rewrite. The resume-pointer externalization below would otherwise drop the
@@ -978,8 +978,8 @@ function slimFleetChunk(sec, resumeText) {
   if (!resumeListsWork(resumeText)) return sec;
   // The resume-pointer reconstruction replaces the "### Open fleet tasks" section (where slimFleetBody put the
   // 在途 line) with a pointer, so carry a real 在途 line across instead of losing it with the list.
-  const realCounts = (sec.match(/^在途 \d+，球在我 \d+，/m) || [])[0] || '';
-  const total = (body.match(/總數\s+(\d+)/) || [, '0'])[1];
+  const realCounts = (sec.match(/^在途 [^\n]*/m) || [])[0] || ''; 
+  const total = (body.match(/總數\s+(\d+)/) || body.match(/^在途 (\d+)/m) || [, '0'])[1];
   const parts = body.split(/^(?=### )/m);
   const kept = parts.map((p) => {
     if (p.startsWith('### Open fleet tasks')) return `### Open fleet tasks (reserved, never cut)\n${realCounts ? `${realCounts}\n` : ''}任務狀態見 resume 區塊（總數 ${total}）\n`;

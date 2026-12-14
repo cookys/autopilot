@@ -32,3 +32,14 @@ test('negative control: no model section anywhere still shrinks to one line', ()
   const text = '<seat-handoff seat="pm--claude" source="compact">⚠ 本席未交模型段\n其他機械段</seat-handoff>';
   assert.strictEqual(h.shrinkNoModelNote(text), '<seat-handoff seat="pm--claude" source="compact">本席未交模型段</seat-handoff>');
 });
+
+
+test('external fleet pointers survive both resume count paths', () => {
+  const line = '在途 7，球在我 3，清單：/tmp/list.json，狀態：/tmp/state.json';
+  const section = `## Fleet State\n### Open fleet tasks\n${line}\n`;
+  const withCounts = h.deferFleetToResume(section, 'IN_FLIGHT 9 張\nWAITING_ON_PM 4 張\nBALL 1 張');
+  assert.ok(withCounts.includes('在途 9，球在我 4，清單：/tmp/list.json，狀態：/tmp/state.json'));
+  const incomplete = h.deferFleetToResume(section, 'IN_FLIGHT 9 張\nBALL 1 張');
+  assert.ok(incomplete.includes(line));
+  assert.ok(incomplete.includes('總數 7'));
+});

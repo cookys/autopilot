@@ -75,7 +75,7 @@ state_file="$state_dir/refill-sweep.jsonl"
 lock_file="$state_dir/refill-sweep.lock"
 
 # ---- running detection beyond the digest locks ----------------------------------------------------------------------
-# A ticket counts as running when any one of four signals says so (PM 01M9RVQEFX ruling 1):
+# A ticket counts as running when any one of six signals says so (PM 01M9RVQEFX ruling 1):
 #   digest_locks — an active digest:<id> fleet lock (counted up front, below);
 #   manifest     — a dispatch-hetero run manifest whose fleet_task is the id, ended_at is absent
 #                  and its pid is still alive (kill -0; EPERM counts alive, the pid belongs to
@@ -86,6 +86,13 @@ lock_file="$state_dir/refill-sweep.lock"
 #   progress     — a recent progress comment on the ticket (tag progress, or text mentioning
 #                  auto commit / lane / dispatch), within the same window. Only the first 16
 #                  candidates are probed per seat, so the fleet call volume stays bounded.
+#   live_child   — an unfinished fleet child record whose task equals the id (one `fleet child
+#                  live --json` read per sweep); a lane registered by lane.sh with
+#                  `fleet child start --seat <seat> --task <id>` shows up here even when its
+#                  dispatch runs from another clone, outside this repo's manifests and worktrees.
+#   auto_branch  — this repo already carries a local branch feat/auto-<last 8 of the id,
+#                  lowercased> with commits beyond origin/develop: the refill's re-dispatch would
+#                  die on the branch precondition, so the ticket is running, not startable.
 # AUTOPILOT_REFILL_DISPATCH_RUN_DIRS overrides the manifest scan (colon-separated directories;
 # tests use it). The defaults are the three places the rails write manifests (dispatch-hetero.sh
 # write_manifest via lib/runtime-paths.js rail-runs-dir):
@@ -332,6 +339,60 @@ progress_running() { # <id> -> progress | "" (one fleet read per ticket per swee
   printf '%s' "$verdict"
 }
 
+# ---- 2d. live fleet children ------------------------------------------------------------------------------------
+# `fleet child live --json` lists per seat the children of agent-events.jsonl that are not ended
+# yet, with each one's task_id: a lane.sh lane registered as `fleet child start --seat <seat>
+# --task <id>` lands here even when its dispatch runs from another clone and its worktree sits
+# outside this repo, so neither the manifest scan nor the worktree list can see it. One read per
+# sweep; unreadable output is no hit (fail open toward dispatching, the other signals still guard).
+RUNNING_CHILD_NODE='
+let s = ""; process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let j; try { j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); } catch { process.exit(0); }
+  const seats = j && Array.isArray(j.seats) ? j.seats : [];
+  // The same unfinished-state set the queue read applies to open_child rows: a record carrying
+  // one of these states is finished and never a running signal.
+  const FINISHED = ["done", "failed", "cancelled", "result_reported"];
+  for (const seat of seats) {
+    for (const c of (seat && Array.isArray(seat.children)) ? seat.children : []) {
+      if (!c || typeof c !== "object") continue;
+      if (c.state !== undefined && c.state !== null && FINISHED.includes(String(c.state))) continue;
+      if (typeof c.task_id === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(c.task_id)) process.stdout.write(c.task_id + "\n");
+    }
+  }
+});'
+live_child_ids=""
+# Read once, and remember that it happened: an empty result is a real read with no hits, not an
+# unread one. Without this flag an empty child list looks like "not read yet", so every ticket
+# re-issued the fleet request (and every 20s timeout) instead of the documented one read per sweep.
+live_child_read=0
+read_live_children() { # once per sweep: every task id with an unfinished child record
+  [ "$live_child_read" -eq 1 ] && return 0
+  live_child_read=1
+  live_child_ids="$(timeout 20 "$FLEET" child live --json 2>/dev/null | node -e "$RUNNING_CHILD_NODE" 2>/dev/null || true)"
+}
+live_child_hit() { # <id> -> 0 when a live child record carries this task id
+  read_live_children
+  printf '%s\n' "$live_child_ids" | grep -Fxq -- "$1"
+}
+
+# ---- 2e. unmerged auto branch ------------------------------------------------------------------------------------
+# The auto-dispatch branch this repo already carries for the ticket (dispatch-refill.sh derives
+# feat/auto-<last 8 of the id, lowercased> before it dispatches): a branch with commits beyond
+# origin/develop means a dispatch lane exists somewhere, so re-dispatching would only collide with
+# the branch precondition. No window, no pid: the branch is the claim.
+auto_branch_running() { # <id> -> 0 when feat/auto-<id8> exists here with commits past origin/develop
+  local repo="$1" id8 branch="" ahead=""
+  id8="$(printf '%s' "$2" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
+  branch="feat/auto-${id8}"
+  # Both sides spelled as full refs: a bare `<branch>` also resolves to a tag of the same name, and a
+  # tag sitting at origin/develop would then read as zero commits ahead and free up a ticket that a
+  # live dispatch lane is still holding.
+  ahead="$(timeout 20 git -C "$repo" rev-list --count "refs/remotes/origin/develop..refs/heads/$branch" 2>/dev/null)" || ahead=""
+  case "$ahead" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$ahead" -gt 0 ]
+}
+
 # ---- 3. the seat's tickets -------------------------------------------------------------------------------------------
 # One node pass: every open/accepted ticket split into what dispatch-refill's pick would take and
 # what it would not. <id>\t<title>\n per line on stream 1, a JSON array of {id, reason} on stream 2.
@@ -444,7 +505,7 @@ sweep_seat() { # <member>
   running="$(running_of "$seat")"
   case "$running" in ''|*[!0-9]*) running=0 ;; esac
   local digest_seat_running="$running"
-  local run_manifest=0 run_worktree=0 run_progress=0 run_state=0 skipped_json="[]"
+  local run_manifest=0 run_worktree=0 run_progress=0 run_child=0 run_auto_branch=0 run_state=0 skipped_json="[]"
 
   # ---- the fill ------------------------------------------------------------------------------------------
   local mapped_repo=""
@@ -484,6 +545,12 @@ sweep_seat() { # <member>
       if printf '%s\n' "$lock_ids" | grep -Fxq -- "$rid"; then continue; fi
       if printf '%s\n' "$pre_sources" | cut -f1 | grep -Fxq -- "$rid"; then continue; fi
       src="$(running_hit_source "$rid")"
+      if [ -z "$src" ]; then
+        # A lane registered with `fleet child start --task <id>` is running even when this repo's
+        # manifests and worktrees cannot see it (dispatch from another clone, worktree outside).
+        if live_child_hit "$rid"; then src="live_child"; fi
+      fi
+      if [ -z "$src" ] && auto_branch_running "$REPO_ROOT" "$rid"; then src="auto_branch_unmerged"; fi
       if [ -z "$src" ] && [ "$probe_n" -lt "$PROGRESS_PROBE_LIMIT" ]; then
         probe_n=$((probe_n + 1))
         [ -n "$(progress_running "$rid")" ] && src="progress"
@@ -494,11 +561,13 @@ sweep_seat() { # <member>
         manifest) run_manifest=$((run_manifest + 1)) ;;
         worktree) run_worktree=$((run_worktree + 1)) ;;
         progress) run_progress=$((run_progress + 1)); fill_exclude="${fill_exclude:+$fill_exclude,}$rid" ;;
+        live_child) run_child=$((run_child + 1)); fill_exclude="${fill_exclude:+$fill_exclude,}$rid" ;;
+        auto_branch_unmerged) run_auto_branch=$((run_auto_branch + 1)); fill_exclude="${fill_exclude:+$fill_exclude,}$rid" ;;
       esac
       running=$((running + 1))
     done <<< "$queue_rows"
   fi
-  local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress))
+  local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress + run_child + run_auto_branch))
   [ "$capacity_live" -ge "$live" ] || capacity_live="$live"
   local max_start_per_round=$((PER_SEAT - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
@@ -570,7 +639,8 @@ sweep_seat() { # <member>
     # Candidates are narrowed by the same merged check dispatch-refill's pick runs, so a ticket
     # whose trailer already landed on origin/develop is reported merged and not counted.
     # A candidate that any running signal says is being worked (live manifest, live worktree with
-    # a recent Fleet-Task commit, recent progress comment) leaves the candidates and counts into
+    # a recent Fleet-Task commit, recent progress comment, a live fleet child record for the task,
+    # or an unmerged local feat/auto branch) leaves the candidates and counts into
     # running instead (PM 01M9RVQEFX ruling 1).
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
@@ -614,15 +684,15 @@ sweep_seat() { # <member>
     reason_json="$(printf '%s' "$reason_json" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:"-",reason:process.argv[1]}); process.stdout.write(JSON.stringify(a));' "$notes")"
   fi
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
-      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), state_running: Number(srcState) },
+      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
       running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
       skipped_running: JSON.parse(skipped),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" \
     2>/dev/null
 }
 

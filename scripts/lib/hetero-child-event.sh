@@ -2,19 +2,28 @@
 # scripts/lib/hetero-child-event.sh — tell fleet when a hetero runner starts and ends, so the
 # fleet console can count the runners that are running (grok, codex, agy, opencode, kimi, ...).
 #
-#   hce_start <runner> [detail]   one `fleet event child start`; launches a detached watcher
+#   hce_start <runner> [detail]   one `fleet child start`; launches a detached watcher
 #   hce_end   <rc>                tells the watcher the run ended with <rc>
 #
-# Contract (fleet task 01M8YBCGKXCDNGZV5ZHHNPTC9E):
-#   fleet event child start --seat <member> --runner <engine> --id "<pid>-<epoch_s>" --task "$AUTOPILOT_FLEET_TASK" --detail "<detail>; pid=<pid>"
-#   fleet event child end   --seat <member> --runner <engine> --id "<same id>" --rc <rc>
+# Contract (fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2; supersedes 01M8YBCGKXCDNGZV5ZHHNPTC9E):
+#   fleet child start --seat <member> --session "<runner>:<id>" --child "<id>" --source external
+#                     --engine "<runner>" --task "<26-id>" --desc "<detail>; pid=<pid>" --pid <pid>
+#   fleet child end   --seat <member> --session "<same session>" --child "<same id>" --source external
+#                     --engine "<runner>" --status ok|error|killed|timeout [--task <26-id>]
+# `fleet event child` is RETIRED on the courier (it answers `{"error":"upgrade_required"}`), so the
+# old verb reached nobody: that is why patrol's serial_queue counted 0 running lanes.
+# `--source external`: the runner is an OS child of the seat, not a tool call inside a Claude turn.
+# `--task` is omitted when AUTOPILOT_FLEET_TASK is empty — the courier refuses `--source autopilot`
+# without one, and an unattributed `external` row is still counted by `fleet child live`.
 # One watcher process sends every event, so start and end are each sent once with the same id:
-#   - hce_end writes the rc; the watcher sends end. The caller's EXIT trap calls hce_end.
-#   - If the owning pid dies without hce_end (SIGTERM, SIGINT, SIGKILL), the watcher sends end rc=143.
+#   - hce_end writes the rc; the watcher maps it to a status. The caller's EXIT trap calls hce_end.
+#   - If the owning pid dies without hce_end (SIGTERM, SIGINT, SIGKILL), the watcher sends
+#     end --status killed. A runner that exited non-zero before dying is `error`, not `killed`.
 #   - Still running after HCE_RESEND_FIRST_S (900), the watcher re-sends start with the same id
 #     every HCE_RESEND_EVERY_S (600).
 # Never blocks or fails the runner: the watcher is a background process with all fds redirected;
-# each fleet call is `timeout 5 ... || true`.
+# each fleet call is `timeout 5 ... || true`, and a courier that cannot be read (missing socket,
+# unreachable, retired verb, exit 3) never blocks or fails the runner it is only reporting on.
 # Test hooks: AUTOPILOT_FLEET_BIN (stub fleet), HCE_POLL_S, HCE_RESEND_FIRST_S, HCE_RESEND_EVERY_S.
 
 _HCE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
@@ -73,7 +82,20 @@ _hce_send() {
     fleet_bin="$(command -v fleet 2>/dev/null || true)"
     [ -n "$fleet_bin" ] || fleet_bin="${HOME:-}/.local/bin/fleet"
   fi
-  timeout 5 "$fleet_bin" event child "$@" >/dev/null 2>&1 || true
+  timeout 5 "$fleet_bin" child "$@" >/dev/null 2>&1 || true
+}
+
+# rc -> the courier's status enum. A signal death is `killed`; a GNU `timeout` death is `timeout`;
+# any other non-zero is `error`. The 128+n shape is how bash reports a killed process (143 = the
+# watcher's own no-trap fallback), and 124 is what `timeout` exits with when it kills the runner.
+_hce_status_of() {
+  local rc="${1:-1}"
+  case "$rc" in
+    0) printf 'ok' ;;
+    124) printf 'timeout' ;;
+    *[!0-9]*) printf 'error' ;;
+    *) [ "$rc" -ge 128 ] && printf 'killed' || printf 'error' ;;
+  esac
 }
 
 _hce_watch() {
@@ -83,7 +105,14 @@ _hce_watch() {
   seat="$(timeout 5 bash -c '. "$1"; _aee_resolve_seat' _ "$_HCE_LIB_DIR/agent-event-emit.sh" 2>/dev/null || true)"
   member="${seat##*/}"
   case "$member" in ''|unknown|*[[:space:]]*) rm -rf "$dir"; return 0 ;; esac   # no real seat: never invent one
-  local start_args=(start --seat "$member" --runner "$runner" --id "$id" --task "${AUTOPILOT_FLEET_TASK:-}" --detail "${detail:+$detail; }pid=$owner")
+  # --session is "<runner>:<id>", per the courier's own upgrade note for the retired verb.
+  local session="${runner}:${id}"
+  local start_args=(start --seat "$member" --session "$session" --child "$id" --source external
+    --engine "$runner" --desc "${detail:+$detail; }pid=$owner" --pid "$owner")
+  # --task is required to be a 26-char id; an empty or short one is dropped, never sent malformed.
+  case "${AUTOPILOT_FLEET_TASK:-}" in
+    ?????????????????????????? ) start_args+=(--task "$AUTOPILOT_FLEET_TASK") ;;
+  esac
   _hce_send "${start_args[@]}"
   next=$(( $(date +%s) + ${HCE_RESEND_FIRST_S:-900} ))
   local rc=""
@@ -101,6 +130,11 @@ _hce_watch() {
     fi
     sleep "${HCE_POLL_S:-1}"
   done
-  _hce_send end --seat "$member" --runner "$runner" --id "$id" --rc "${rc:-1}"
+  local end_args=(end --seat "$member" --session "$session" --child "$id" --source external
+    --engine "$runner" --status "$(_hce_status_of "${rc:-1}")")
+  case "${AUTOPILOT_FLEET_TASK:-}" in
+    ?????????????????????????? ) end_args+=(--task "$AUTOPILOT_FLEET_TASK") ;;
+  esac
+  _hce_send "${end_args[@]}"
   rm -rf "$dir"
 }

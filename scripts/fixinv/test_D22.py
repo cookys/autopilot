@@ -36,6 +36,11 @@ Counterexamples pinned here:
      failed candidates cannot fabricate a streak (invalid-evidence-reuse)
  14. 11:00:00.9999999Z truncates to 11:00:00Z       -> rounding cannot move a run
      into the next second and mis-order the streak (fraction-rounding)
+ 15. attributed non-implementer missing commit      -> skipped before the measurement-
+     field validation (reviewers are out of scope); absent/null role stays exit 2
+     (out-of-scope-validation)
+ 16. a second id carried only by a manifest rejected -> replacement_ids=0: the branch
+     map is built from the timestamp-validated sample (invalid-evidence-reuse)
 """
 
 import json
@@ -420,6 +425,66 @@ class D22Case(unittest.TestCase):
                        role_null=True)
         r = self.run_d22(extra=['--no-criterion'])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('r2', r.stderr)
+
+    # --- round-4 MUST-FIX controls (astra findings FXD22C) --------------------
+    def test_non_implementer_missing_commit_stays_out_of_scope(self):
+        """Regression (counterexample, d22-reviewer-validation): an attributed,
+        non-readonly manifest with a KNOWN non-implementer role (reviewer) is
+        outside the measurement scope, so a measurement field it does not need
+        (here: an absent commit) must not raise. A valid implementer task A plus
+        reviewer task B on the same branch reads exit 0, replacement_ids=0,
+        sample_size=1: B is skipped before the required-field check, not
+        validated against implementer fields. Removing the role-based skip makes
+        this red (exit 2 with an incomplete-evidence line naming r2)."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-11T10:00:00Z', commit='a' * 40,
+                       branch='impl/rev-nocommit')
+        write_manifest(self.runs, 'r2', TASK_B, 'reviewer', 'agy', 'gpt-6.1-terra',
+                       'no_op', '2026-12-12T10:00:00Z', branch='impl/rev-nocommit',
+                       omit=('commit',))
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('replacement_ids=0', r.stdout)
+        self.assertIn('sample_size=1', r.stdout)
+        self.assertNotIn('r2', r.stderr)
+
+    def test_reviewer_with_null_role_stays_out_of_scope(self):
+        """Companion to the absent-role control on the OTHER side of the seat
+        boundary: an attributed reviewer manifest with an EXPLICIT role null is a
+        non-implementer readback -- its missing role must not be read as
+        unclassifiable implementer evidence. It carries no branch, so no reading
+        is computed from it and the run stays exit 0. Making the null-role check
+        unconditional (error on any attributed role-less manifest) makes this
+        red (exit 2)."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-11T10:00:00Z', commit='a' * 40,
+                       branch='impl/rev-nullrole')
+        write_manifest(self.runs, 'r2', TASK_B, None, 'agy', 'gpt-6.1-terra',
+                       'no_op', '2026-12-12T10:00:00Z', role_null=True,
+                       omit=('commit',))
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('replacement_ids=0', r.stdout)
+        self.assertNotIn('r2', r.stderr)
+
+    def test_second_id_from_invalid_timestamp_is_not_a_replacement(self):
+        """Regression (counterexample, d22-invalid-time-branch): two implementer
+        tasks on ONE branch, the second carrying an unusable started_at. The
+        timestamp rejection correctly excludes r2 from the streak sample, but the
+        branch map must be built from that SAME validated sample: r2's id never
+        reaches the map, replacement_ids stays 0 (the reading is still exit 2 --
+        the unusable timestamp is incomplete evidence -- but it fabricates no
+        replacement). Building the map from raw candidates makes this red
+        (replacement_ids=1)."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-11T10:00:00Z', commit='a' * 40,
+                       branch='impl/invalid-ts')
+        write_manifest(self.runs, 'r2', TASK_B, 'implementer', 'local', 'qwen4-a3b',
+                       'no_op', 'invalid', branch='impl/invalid-ts')
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('replacement_ids=0', r.stdout)
         self.assertIn('r2', r.stderr)
 
     def test_unattributed_roleless_run_stays_out_of_scope(self):

@@ -123,6 +123,15 @@ def _seat(manifest) -> str:
     return '%s|%s' % (manifest.get('runner') or '?', manifest.get('model') or '?')
 
 
+def _has_seat_evidence(manifest) -> bool:
+    """Scope test for the role-absent check: a role-less attributed manifest is
+    unclassifiable implementer evidence only when it carries a branch -- the
+    replacement reading's ownership key, the one measurement a role-less manifest
+    would silently corrupt. A role-less manifest without a branch (even with a
+    seat) is an out-of-scope readback: no reading is computed from it."""
+    return bool(manifest.get('branch'))
+
+
 def _validate_sample_manifest(manifest):
     """Every field a measurement is computed from must be PRESENT and USABLE.
     Absence or null is incomplete evidence (the caller turns this into exit 2):
@@ -234,10 +243,19 @@ def measure(args, dirpath: str, live_default: bool):
 
     # Every manifest is classified BEFORE any filtering, and each candidate is
     # validated exactly ONCE:
-    #  - a role-less manifest (absent or null) on an attributed, non-readonly run
-    #    is incomplete evidence, exit 2. The role filters must not discard it
-    #    first -- that would drop a second task id from the replacement reading
-    #    before the required-field check ever saw it (missing-role bypass).
+    #  - only the IMPLEMENTER seat scope is measured. A manifest whose role is a
+    #    known non-implementer (reviewer, ...) is out of scope by the
+    #    dispatch-strike definition, so its fields are NEVER validated against
+    #    measurement requirements: a reviewer manifest missing commit is not
+    #    incomplete evidence, it is a skipped readback. Skipping happens before
+    #    the required-field check, not after (out-of-scope-validation).
+    #  - a role-less manifest (absent or null) on an attributed IMPLEMENTER run
+    #    is incomplete evidence, exit 2: it cannot be classified into the
+    #    measured seat scope, and letting the role filters discard it first would
+    #    drop a second task id from the replacement reading before the
+    #    required-field check ever saw it (missing-role bypass). Role absence is
+    #    judged against the implementer scope only -- an attributed reviewer with
+    #    a null role is still a non-implementer readback.
     #  - unattributed runs (fleet_task null) are out of scope by the dispatch-strike
     #    definition, so their missing role is a scope exclusion, not an error.
     #  - a manifest that fails validation is recorded once and excluded from EVERY
@@ -249,11 +267,13 @@ def measure(args, dirpath: str, live_default: bool):
         if _is_fleet_readonly(m):
             continue  # dispatch-strike skips readonly readbacks entirely
         if m.get('role') is None:
-            if m.get('fleet_task'):
+            if m.get('fleet_task') and _has_seat_evidence(m):
                 incomplete.append(EvidenceError(
                     'incomplete evidence: %s has no role; cannot classify scope '
                     'for an attributed manifest' % m.get('_name', '?')))
             continue
+        if m.get('role') != 'implementer':
+            continue  # non-implementer seat: out of measurement scope, never validated
         if m.get('fleet_task') is None:
             continue  # unattributed: out of the streak sample by scope
         try:
@@ -323,17 +343,17 @@ def measure(args, dirpath: str, live_default: bool):
             crossed += 1
 
     # replacement_ids: a branch carried by more than one fleet-task id. The map is
-    # built from the validated implementer candidates only -- the ladder reuses the
-    # task id on the implementer branch, so a second IMPLEMENTER id is a replacement,
-    # while a reviewer task sharing the branch (review seat handoff) is not
-    # implementer work and never counts. An invalid manifest is already excluded
-    # (measuring it would fabricate an id); an unattributed run (fleet_task null)
-    # carries no id, so it contributes nothing to the map but does not break it
-    # either.
+    # built from the timestamp-validated SAMPLE only -- the ladder reuses the
+    # task id on the implementer branch, so a second IMPLEMENTER id is a
+    # replacement, while a reviewer task sharing the branch (review seat handoff)
+    # is not implementer work and never counts. A candidate rejected for an
+    # unusable timestamp is excluded from the map too: its id was never measured,
+    # and keeping it would fabricate a replacement from evidence the reader
+    # already called unusable (invalid-evidence-reuse). An unattributed run
+    # (fleet_task null) carries no id, so it contributes nothing to the map but
+    # does not break it either.
     by_branch = {}
-    for m in candidates:
-        if m.get('role') != 'implementer':
-            continue
+    for m in sample:
         branch = m.get('branch')
         task = m.get('fleet_task')
         if branch and task:

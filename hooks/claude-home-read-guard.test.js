@@ -1634,25 +1634,26 @@ test('unreadable dirs still owe the directory counter: 300 unreadable siblings f
 });
 
 // astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR) negative control, deadline half: a permission failure
-// completing after the budget deadline must NOT be accepted as an empty listing. One unreadable
-// leaf is the last dir the walk visits, so the walk ends right after its EACCES throw; the clock
-// is spent while that readdir runs (pre-read checks passed, post-read check sees a spent
+// completing after the budget deadline must NOT be accepted as an empty listing. The fixture is
+// a single unreadable leaf, so the walk ends on its EACCES throw regardless of sibling order —
+// no assumption about which directory readdir yields last (astra D0D4 deadline-walk-order). The
+// clock is spent while that readdir runs (pre-read checks passed, post-read check sees a spent
 // deadline). Removing the post-read check after the eligible empty listing turns this red.
 test('permission failure completing after the deadline fails closed, not empty (astra g3)', (t) => {
   const root = path.join(cwd, 'deadline-leaf-g3');
-  for (let i = 0; i < 4; i++) {
-    const d = path.join(root, `dir-${i}`);
-    fs.mkdirSync(d, { recursive: true });
-    fs.writeFileSync(path.join(d, 'leaf.txt'), 'x');
-  }
+  fs.mkdirSync(root, { recursive: true });
+  const leaf = path.join(root, 'dir-0');
+  fs.mkdirSync(leaf, { recursive: true });
+  fs.writeFileSync(path.join(leaf, 'leaf.txt'), 'x');
   const readdir = fs.readdirSync;
-  const unreadable = new Set([path.join(root, 'dir-3')]);
-  let spent = false;
   const realNow = Date.now;
-  t.mock.method(Date, 'now', () => realNow() + (spent ? 2000 : 0));
+  // Advance the clock ONLY once the fixture leaf is actually being read: no permanently flipped
+  // flag can then deny a sibling that happens to be visited before the failing read.
+  t.mock.method(Date, 'now', () => realNow());
   t.mock.method(fs, 'readdirSync', function (dir, options) {
-    if (unreadable.has(dir) && options?.withFileTypes) {
-      spent = true; // the readdir took long enough that the budget deadline passed
+    if (dir === leaf && options?.withFileTypes) {
+      // the readdir took long enough that the budget deadline passed
+      t.mock.method(Date, 'now', () => realNow() + 2000);
       const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
     }
     return readdir.apply(this, arguments);

@@ -351,6 +351,7 @@ test('(1) R1: empty and untyped waits are R1; a typed person: wait is not; done 
   const d = doc(r);
   assert.strictEqual(byId(d, T_R1).rule, 'R1');
   assert.strictEqual(byId(d, T_R1_TYPED).rule, 'R5');
+  assert.strictEqual(byId(d, T_R1_TYPED).subcategory, 'wait_peer');
   assert.strictEqual(d.rows.some((x) => x.task_id === T_DONE), false, 'terminal tickets are not listed');
   assert.ok(!fs.existsSync(fleet.log), 'dry must not call any state verb');
 });
@@ -362,6 +363,7 @@ test('(2) R2: no live run/child/watch is R2; an alive run manifest is R5; unread
   const d = doc(r);
   assert.strictEqual(byId(d, T_R2).rule, 'R2');
   assert.strictEqual(byId(d, T_R2_LIVE).rule, 'R5');
+  assert.strictEqual(byId(d, T_R2_LIVE).subcategory, 'in_progress');
 
   // An open child ticket keeps its parent out of R2.
   const s2 = setup({ children: [{ task_id: '01M9QPJX0BMPDV05C4341NRAB1', state: 'running', parent_task_id: T_R2, title: '子單' }] });
@@ -876,14 +878,18 @@ test('R5 dispositions classify four distinct cases and audit both actions', () =
       { task_id: 'peer', state: 'waiting', waiting_on: 'person:tw/courier/peer', title: 'peer' },
       { task_id: 'release', state: 'waiting', waiting_on: 'release:widget@abc', title: 'release' },
       { task_id: 'missing', state: 'result_reported', done_when_items: [{ text: 'proof', evidence: null }], title: 'missing' },
-      { task_id: 'other', state: 'task_accepted', title: 'other' },
+      { task_id: 'backlog', state: 'task_accepted', title: 'backlog' },
+      { task_id: 'other', state: 'result_reported', title: 'other' },
     ];
     const fixtures = fixture(dir, rows);
     const fleet = fakeFleet(dir, fixtures.fixture, fixtures.allFixture);
     const env = { ...testEnv(dir), FLEET_BIN: fleet.bin };
     const result = doc(runScript(['--seat', SEAT, '--json'], env));
-    assert.deepStrictEqual(result.summary.R5_sub, { wait_peer: 1, wait_release: 1, no_evidence: 1, other: 1 });
-    assert.deepStrictEqual(result.rows.map(r => r.subcategory), ['wait_peer', 'wait_release', 'no_evidence', 'other']);
+    assert.deepStrictEqual(result.summary.R5_sub, { wait_peer: 1, wait_release: 1, no_evidence: 1, backlog: 1, in_progress: 0, other: 1 });
+    assert.deepStrictEqual(result.rows.map(r => r.subcategory), ['wait_peer', 'wait_release', 'no_evidence', 'backlog', 'other']);
+    const output = runScript(['--seat', SEAT], env).stdout;
+    assert.match(output, /backlog_ids=\["backlog"\]/);
+    assert.match(output, /other_ratio=20\.00%/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

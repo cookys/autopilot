@@ -107,3 +107,21 @@ test('both entry points are directly executable', () => {
     assert.equal(r.error,undefined); assert.equal(r.status,1); assert.match(r.stderr,/usage:/);
   }
 });
+
+// Review g1: a nonzero exit never counts as committed, even if stdout says so (red before the fix:
+// the first attempt ended the chain).
+test('nonzero exit with committed JSON falls back', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; console.log(JSON.stringify({status:'committed',commit:'abc123'})); process.exit(n===1?1:0);\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const attempts=JSON.parse(r.stdout).attempts;
+  assert.equal(attempts.length,2); assert.equal(attempts[0].status,'failure'); assert.equal(attempts[0].exit_code,1); assert.equal(attempts[1].status,'committed');
+});
+
+// Review g1: a key/value reason in stderr yields its value, not the key (red before the fix: 'reason').
+test('reason=X in stderr records X', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1){console.error('reason=engine_unavailable detail=pre-probe');process.exit(2)} console.log(JSON.stringify({status:'committed',commit:'abc123'}));\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts[0].reason,'engine_unavailable');
+});

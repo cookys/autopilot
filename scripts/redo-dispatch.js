@@ -44,6 +44,8 @@ function reasonOf(result, run) {
     const s = typeof c === 'string' ? c.trim() : '';
     // A bounded token; a reason-like key/value pair ('no_free_slot', 'reason=engine_unavailable')
     // yields its value when one is present.
+    const kv = s.match(/\breason=([A-Za-z0-9_.-]{1,64})/);
+    if (kv && REASON_TOKEN.test(kv[1])) return kv[1];
     const m = s.match(/(?:^|[\s=:,])([A-Za-z0-9_.-]{1,64})(?:\s|=|:|,|$)/);
     if (m && REASON_TOKEN.test(m[1])) return m[1];
   }
@@ -120,7 +122,8 @@ function main() {
       // Only a committed attempt ends the chain: any other outcome, or a status that is not a
       // string, falls back to the next engine. Record why each attempt failed (exit code,
       // stderr head, parsed reason) so a redo failure is diagnosable from the result file alone.
-      const status = result.status;
+      // committed counts only on a clean exit: a nonzero exit keeps its parsed details but falls back.
+      const status = result.status === 'committed' && run.status !== 0 ? 'failure' : result.status;
       attempts.push({ model, status, commit: result.commit || null,
         exit_code: typeof run.status === 'number' ? run.status : null,
         stderr: (typeof run.stderr === 'string' ? run.stderr : String(run.stderr ?? '')).slice(0, STDERR_LIMIT),

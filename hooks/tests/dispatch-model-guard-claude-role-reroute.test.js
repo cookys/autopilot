@@ -88,6 +88,14 @@ test('Agent + Role reviewer is allowed', () => {
   assert.doesNotMatch(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
 });
 
+test('Agent + Role ar-analyst is allowed', () => {
+  const res = runGuard(HOOK, agent({ role: 'ar-analyst', subagentType: 'autopilot:probe' }));
+  assert.equal(res.status, 0);
+  assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  const byRole = runGuard(HOOK, agent({ role: 'ar-analyst' }));
+  assert.notEqual(byRole.json?.hookSpecificOutput?.permissionDecision, 'deny');
+});
+
 test('Agent + Role debugger and subagent_type autopilot:debugger are allowed', () => {
   const byRole = runGuard(HOOK, agent({ role: 'debugger' }));
   assert.equal(byRole.status, 0);

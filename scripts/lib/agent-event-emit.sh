@@ -272,6 +272,8 @@ agent_event_progress_watch_start() {
     # Drop the worktree lifetime-lock fd: this loop's `sleep` child outlives the kill in watch_stop and would keep the
     # flock held (so a managed reap sees "lifetime_lock_held" and preserves the worktree).
     [ -n "${WT_LOCK_FD:-}" ] && exec {WT_LOCK_FD}>&-
+    [ -z "${_ticket_lock_fd:-}" ] || exec {_ticket_lock_fd}>&-
+    [ -z "${_ticket_meta_fd:-}" ] || exec {_ticket_meta_fd}>&- 2>/dev/null || true
     _aee_progress_loop "$$" "$wt" "$log"
   ) &
   _AEE_WATCH_PID=$!

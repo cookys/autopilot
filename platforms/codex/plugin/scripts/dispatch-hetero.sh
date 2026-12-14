@@ -1380,9 +1380,12 @@ dispatch_residue_closeout() {
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
     local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
     echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
-    setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
-      --integration-ref "$sweep_integ" \
-      >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
+    (
+      [ -z "${_ticket_lock_fd:-}" ] || exec {_ticket_lock_fd}>&-
+      [ -z "${_ticket_meta_fd:-}" ] || exec {_ticket_meta_fd}>&- 2>/dev/null || true
+      exec setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
+        --integration-ref "$sweep_integ"
+    ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
     true
   fi
   return 0
@@ -2406,6 +2409,8 @@ NODE
   # bounds the chain, so the marker does not stop recursion.
   if [ "${AUTOPILOT_AUTO_REFILL:-0}" = "1" ] && [ -r "$SELF_DIR/dispatch-refill.sh" ]; then
     (
+      [ -z "${_ticket_lock_fd:-}" ] || exec {_ticket_lock_fd}>&-
+      [ -z "${_ticket_meta_fd:-}" ] || exec {_ticket_meta_fd}>&- 2>/dev/null || true
       _rf_seat="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-${FLEET_MEMBER:-${FLEET_SEAT:-}}}}"
       [ -n "$_rf_seat" ] || exit 0
       _rf_repo="${IDENTITY_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || true)}"
@@ -8972,6 +8977,7 @@ _arm_worker_watchdog() {
   local reclaim_file=""
   declare -F agent_event_reclaim_file >/dev/null 2>&1 && reclaim_file="$(agent_event_reclaim_file 2>/dev/null || true)"
   (
+    [ -z "${_ticket_lock_fd:-}" ] || exec {_ticket_lock_fd}>&-
     trap 'kill "${sp:-}" 2>/dev/null; exit 0' TERM
     sp=""
     start="$(date +%s)"

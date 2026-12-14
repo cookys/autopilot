@@ -234,6 +234,7 @@ function makeWrapperRepo(root, opts) {
     '',
   ];
   fs.writeFileSync(path.join(bin, 'git'), lines.join('\n'));
+  fs.chmodSync(path.join(bin, 'git'), 0o755); // the stub must be executable or PATH resolution skips it and the scan uses the real git
   fs.mkdirSync(repo);
   const g = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
   g('init', '-q', '-b', 'side');

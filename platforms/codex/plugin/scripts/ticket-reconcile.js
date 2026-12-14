@@ -111,6 +111,7 @@ function parseArgs(argv) {
     }
   }
   if (!opts.seat) fail('--seat is required', 2);
+  if (!/^(?:[^/]+\/){1,2}[^/]+$/.test(opts.seat)) fail('--seat must be courier/member or ns/courier/member', 2);
   return opts;
 }
 
@@ -517,6 +518,35 @@ function classify(openList, opts, ctx) {
     const row = { task_id: taskId, state, title: title.slice(0, 60) };
     const raw = waitingRaw(task);
 
+    // Typed waits have an explicit disposition and must not become duplicate candidates.
+    if (state === 'waiting' && (/^release:.+/.test(raw) ||
+        /^task:.+/.test(raw) || (/^person:.+/.test(raw) && ![opts.seat, opts.seat.split('/').slice(-2).join('/')].includes(raw.slice(7))))) {
+      row.rule = 'R5';
+      row.subcategory = raw.startsWith('release:') ? 'wait_release' : 'wait_peer';
+      row.detail = raw;
+      rows.push(row);
+      continue;
+    }
+    if (state === 'result_reported') {
+      let items = task.done_when_items;
+      if (!Array.isArray(items)) {
+        const shown = fleetRead.readTask(ctx.fleetBin, taskId);
+        if (shown.ok) items = shown.task.done_when_items;
+      }
+      if (Array.isArray(items)) {
+        const missing = items.filter((item) => item && ![item.evidence, item.ref]
+          .some((ref) => typeof ref === 'string' && ref.trim()));
+        if (missing.length) {
+          row.rule = 'R5';
+          row.subcategory = 'no_evidence';
+          row.missing = missing.map((item) => String(item.text || item.id || item));
+          row.detail = `缺少 ref：${row.missing.join('；')}`;
+          rows.push(row);
+          continue;
+        }
+      }
+    }
+
     // R1: waiting with no named (typed) wait target.
     if (state === 'waiting' && !TYPED_WAIT_RE.test(raw)) {
       row.rule = 'R1';
@@ -588,6 +618,10 @@ function classify(openList, opts, ctx) {
       if (!isAncestor(merge.repo, opts.liveRef, merge.sha)) {
         row.rule = 'R5';
         row.detail = `已合併但合并提交不是 ${opts.liveRef} 的祖先`;
+        if (isAncestor(merge.repo, 'origin/develop', merge.sha) || isAncestor(merge.repo, 'develop', merge.sha)) {
+          row.subcategory = 'wait_release';
+          row.release = `release:${path.basename(path.resolve(merge.repo))}@${merge.sha}`;
+        }
         rows.push(row);
         continue;
       }
@@ -613,6 +647,7 @@ function classify(openList, opts, ctx) {
     row.detail = state === 'waiting' ? 'waiting：具名等待對象仍在' : '無規則命中';
     rows.push(row);
   }
+  for (const row of rows) if (row.rule === 'R5' && !row.subcategory) row.subcategory = 'other';
   return rows;
 }
 
@@ -621,11 +656,25 @@ function classify(openList, opts, ctx) {
 function applyPass(fleetBin, rows, opts, env) {
   const audits = [];
   for (const row of rows) {
-    if (row.rule === 'R1' || row.rule === 'R2') {
+    if (row.rule === 'R5' && (row.subcategory === 'no_evidence' || row.release)) {
+      const calls = row.subcategory === 'no_evidence'
+        ? [['task', 'comment', row.task_id, `[reconcile] 缺少 ref：${row.missing.join('；')}`],
+          ['task', 'requeue', row.task_id, '--reason', '[reconcile] 驗收證據不足']]
+        : [['task', 'progress', row.task_id, 'waiting', '--waiting-on', row.release, '[reconcile] 等待上線']];
+      for (const args of calls) {
+        const result = spawnSync(fleetBin, args, { encoding: 'utf8', timeout: APPLY_TIMEOUT_MS });
+        const ok = !result.error && result.status === 0;
+        const entry = { at: new Date().toISOString(), task: row.task_id, rule: 'R5', action: args[1], before: row.state, after: ok ? (args[1] === 'requeue' ? 'queued' : args[1] === 'progress' ? 'waiting' : row.state) : 'unknown', ok };
+        if (!ok) entry.error = result.error ? result.error.message : String(result.stderr || `exit ${result.status}`).trim();
+        audits.push(entry);
+        row.applied = ok;
+        if (!ok) { row.apply_error = entry.error; break; }
+      }
+    } else if (row.rule === 'R1' || row.rule === 'R2') {
       const reason = row.rule === 'R1' ? '[reconcile R1] 無具名等待對象' : '[reconcile R2] 無活的行程';
       const after = 'queued';
       const result = requeue(fleetBin, row.task_id, reason);
-      const entry = { at: new Date().toISOString(), task: row.task_id, rule: row.rule, before: row.state, after, ok: result.ok };
+      const entry = { at: new Date().toISOString(), task: row.task_id, rule: row.rule, before: row.state, after: result.ok ? after : 'unknown', ok: result.ok };
       if (!result.ok) entry.error = result.error;
       audits.push(entry);
       row.applied = result.ok;
@@ -636,6 +685,7 @@ function applyPass(fleetBin, rows, opts, env) {
       const rb = runReadback(row.task_id, repoRoot);
       if (!rb.ok) {
         row.rule = 'R5';
+        row.subcategory = 'other';
         row.detail = rb.error === 'not_all_met'
           ? '讀回未全數符合（not_all_met），歸殘餘'
           : `讀回跑不出來（${rb.error}），歸殘餘`;
@@ -661,6 +711,7 @@ function printText(rows, summary, balanceOk) {
     if (row.applied !== undefined) parts.push(row.applied ? 'applied' : `apply_failed:${row.apply_error || ''}`);
     lines.push(parts.join('\t'));
   }
+  lines.push(`R5_sub wait_peer=${summary.R5_sub.wait_peer} wait_release=${summary.R5_sub.wait_release} no_evidence=${summary.R5_sub.no_evidence} other=${summary.R5_sub.other}`);
   lines.push(`TOTAL=${summary.total} R1=${summary.R1} R2=${summary.R2} R3=${summary.R3} R4=${summary.R4} R5=${summary.R5}`);
   if (!balanceOk) lines.push('BALANCE_ERROR: a+b+c+d+e != TOTAL');
   process.stdout.write(`${lines.join('\n')}\n`);
@@ -681,10 +732,13 @@ function main() {
     audits = applyPass(fleetBin, rows, opts, env);
   }
 
-  const summary = { total: rows.length, R1: 0, R2: 0, R3: 0, R4: 0, R5: 0 };
-  for (const row of rows) summary[row.rule] += 1;
+  const summary = { total: rows.length, R1: 0, R2: 0, R3: 0, R4: 0, R5: 0, R5_sub: { wait_peer: 0, wait_release: 0, no_evidence: 0, other: 0 } };
+  for (const row of rows) {
+    summary[row.rule] += 1;
+    if (row.rule === 'R5') summary.R5_sub[row.subcategory || 'other'] += 1;
+  }
   const sum5 = summary.R1 + summary.R2 + summary.R3 + summary.R4 + summary.R5;
-  const balanceOk = sum5 === summary.total;
+  const balanceOk = sum5 === summary.total && Object.values(summary.R5_sub).reduce((a, b) => a + b, 0) === summary.R5;
 
   if (opts.apply) {
     let auditOk = true;

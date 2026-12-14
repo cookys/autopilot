@@ -145,6 +145,10 @@ PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
 RESOLVE_SCRIPT="${TICKET_RUN_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
 [ -n "${AUTOPILOT_RESOLVE_DISPATCH:-}" ] && RESOLVE_SCRIPT="$AUTOPILOT_RESOLVE_DISPATCH"
 FLEET_TASK_JS="$SELF_DIR/lib/fleet-task.js"
+# The merged-stage stage event (scripts/lib/stage-event.js): one progress line plus the typed
+# release wait the ticket parks on until the rollout goes live. AUTOPILOT_STAGE_EVENT_JS
+# overrides the path (test seam), same precedence as dispatch-hetero.sh / land-branch.js.
+STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
 
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
@@ -514,6 +518,29 @@ run_live_check() {
   intake_comment "readback" "${HEAD_SHA12:--}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "ticket"
 }
 
+# The merged stage event: [stage:merged] plus the typed release wait (S8 — the ticket parks on
+# release:<repo>@<sha10> and carries the next step until the rollout goes live; the readback
+# rail's release-handin.js acts on it afterwards). AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses
+# it with the [intake] comments. A missing script, timeout or non-zero exit is one stderr line
+# and never changes the terminal or the exit code.
+emit_merged_stage_event() { # $1 merge sha
+  local sha="${1:-}"
+  [ -n "$sha" ] || return 0
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  if [ ! -f "$STAGE_EVENT_JS" ]; then
+    echo "ticket-run: stage event not written (stage-event missing)" >&2
+    return 0
+  fi
+  local rc=0
+  AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
+    const [js, task, sha, repoRoot] = process.argv.slice(1);
+    const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot });
+    if (!res.ok && !res.skipped) process.stderr.write(`ticket-run: stage event failed (${res.error || "unknown"})\n`);
+  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] && echo "ticket-run: stage event not written (rc $rc)" >&2
+  return 0
+}
+
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
@@ -534,6 +561,9 @@ finish() { # terminal exit_code [extra_json_object]
     local handin_next="ticket"
     [ "$terminal" = "merged" ] && handin_next="finish-triage"
     intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "$handin_next"
+    # S8: the merged terminal also parks the ticket on the typed release wait via the
+    # stage event, so the rollout readback (release-handin.js) has something to act on.
+    emit_merged_stage_event "$MERGE_SHA"
   elif [ "$1" = "escalated" ] || [ "${HANDIN_REWRITE:-0}" = "1" ]; then
     intake_comment "handin" "${HEAD_SHA12:--}" "${LAST_REVIEW:--:-}" "-" "-" "$LAST_READBACK" "ticket" \
       --detail "退回重寫 brief 或換引擎"

@@ -349,6 +349,12 @@ assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "tests step ok"
 assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "merge step ok"
 MERGE_SHA="$(jfield "$TICKET_OUT" merge_sha)"
 assert_neq "" "$MERGE_SHA" "merge_sha present"
+# S8: the merged terminal parks the ticket on the typed release wait through the stage event
+# (scripts/lib/stage-event.js), so the rollout readback has something to act on.
+assert_contains "$(fleet_log)" "task update $FLEET_ID [stage:merged] $MERGE_SHA" "merged writes the stage line"
+assert_contains "$(fleet_log)" "task progress $FLEET_ID waiting --waiting-on release:" "merged writes the typed release wait"
+assert_contains "$(fleet_log)" "@${MERGE_SHA:0:10}" "release wait names repo at the first 10 sha chars"
+assert_contains "$(fleet_log)" "換版上線後在原單讀回交件 by $(node -e 'process.stdout.write(new Date(Date.now()+24*60*60*1000).toISOString().slice(0,10))')" "merged next step carries the readback date (UTC tomorrow)"
 # the merge commit exists, has two parents, and carries the QC-Verdict + Fleet-Task lines
 assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA" | wc -w | awk '{print $1-1}')" "merge commit has two parents"
 MERGE_MSG="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA")"
@@ -1146,5 +1152,42 @@ assert_eq "$TICKET_RC" "0" "--from-branch dry-run exits 0"
 assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "--from-branch dry-run stays terminal dry_run"
 assert_contains "$TICKET_ERR" "impl:    skipped" "--from-branch dry-run prints the impl skip line"
 assert_not_contains "$TEST_TMP/fake-args.txt" "--prompt-file" "--from-branch dry-run dispatched no impl rail"
+
+# ---- 20. negative control: the merged release wait is decided by the wiring (mutant is RED) ----
+# Mutate the script: finish()'s merged branch no longer calls emit_merged_stage_event. The
+# mutant merges fine but writes no [stage:merged] and parks no release wait; case 2's four
+# assertions go red without it. If the mutation did not apply, this control proves nothing.
+make_repo stage_wired
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+MUT4E_DIR="$TEST_TMP/mutant-scripts-4e"; mkdir -p "$MUT4E_DIR"
+sed 's|^    emit_merged_stage_event "\$MERGE_SHA"$|    : # MUTANT: stage event not wired into the merged terminal|' "$SCRIPT" > "$MUT4E_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT4E_DIR/ticket-run.sh"; then
+  fail "case20: mutant identical to the real script (merged-branch call anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT4E_DIR/lib"
+  : > "$FAKE_FLEET_LOG"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT4E_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-mutant-4e.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run-4e.out" 2>/dev/null
+  MUT4E_RC=$?
+  assert_eq "0" "$MUT4E_RC" "case20: the mutant still merges (exit 0) — the wiring never changed the terminal"
+  assert_eq "merged" "$(jfield "$(cat "$TEST_TMP/ticket-run-4e.out" 2>/dev/null)" terminal)" "case20: the mutant terminal stays merged"
+  assert_not_contains "$(fleet_log)" "task progress $FLEET_ID waiting --waiting-on release:" "case20: RED — mutant writes no typed release wait"
+  assert_not_contains "$(fleet_log)" "[stage:merged]" "case20: RED — mutant writes no [stage:merged] line"
+  assert_not_contains "$(fleet_log)" "換版上線後在原單讀回交件 by" "case20: RED — mutant carries no readback next step"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
 
 finalize_test

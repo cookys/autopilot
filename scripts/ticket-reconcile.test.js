@@ -204,7 +204,7 @@ if [ "$cmd" = "tasks" ] && [ "$sub" = "--all" ]; then
   cat "${allFixture}"
   exit 0
 fi
-if [ "$cmd" = "task" ] && { [ "$sub" = "requeue" ] || [ "$sub" = "close" ]; }; then
+if [ "$cmd" = "task" ] && { [ "$sub" = "requeue" ] || [ "$sub" = "close" ] || [ "$sub" = "comment" ] || [ "$sub" = "progress" ]; }; then
   printf '%s\\n' "$*" >> "${log}"
   if [ "\${FAKE_FLEET_FAIL_STATE:-0}" = "1" ]; then
     echo "fleet: refusing state call" >&2
@@ -867,4 +867,48 @@ exit 0
   assert.ok((row.detail || '').includes('not_all_met'), `detail must name not_all_met, got: ${row.detail}`);
   assert.ok(!/undefined/.test(row.detail || ''), `detail must not contain undefined: ${row.detail}`);
   assert.ok(!/跑不出來/.test(row.detail || ''), `detail must not claim the rail could not run: ${row.detail}`);
+});
+
+test('R5 dispositions classify four distinct cases and audit both actions', () => {
+  const dir = tempDir();
+  try {
+    const rows = [
+      { task_id: 'peer', state: 'waiting', waiting_on: 'person:tw/courier/peer', title: 'peer' },
+      { task_id: 'release', state: 'waiting', waiting_on: 'release:widget@abc', title: 'release' },
+      { task_id: 'missing', state: 'result_reported', done_when_items: [{ text: 'proof', evidence: null }], title: 'missing' },
+      { task_id: 'other', state: 'task_accepted', title: 'other' },
+    ];
+    const fixtures = fixture(dir, rows);
+    const fleet = fakeFleet(dir, fixtures.fixture, fixtures.allFixture);
+    const env = { ...testEnv(dir), FLEET_BIN: fleet.bin };
+    const result = doc(runScript(['--seat', SEAT, '--json'], env));
+    assert.deepStrictEqual(result.summary.R5_sub, { wait_peer: 1, wait_release: 1, no_evidence: 1, other: 1 });
+    assert.deepStrictEqual(result.rows.map(r => r.subcategory), ['wait_peer', 'wait_release', 'no_evidence', 'other']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('R5 apply records missing evidence and release wait actions', () => {
+  const dir = tempDir();
+  try {
+    const env = testEnv(dir);
+    env.XDG_RUNTIME_DIR = path.join(dir, 'xdg');
+    const repo = fakeRepo(dir, env);
+    const fixtures = fixture(dir, [
+      { task_id: T_R3, state: 'task_accepted', title: 'merged' },
+      { task_id: 'missing', state: 'result_reported', title: 'proof', done_when_items: [{ text: 'criterion alpha', evidence: null }] },
+    ]);
+    const fleet = fakeFleet(dir, fixtures.fixture, fixtures.allFixture);
+    env.FLEET_BIN = fleet.bin;
+    const result = doc(runScript(['--seat', SEAT, '--repo', repo.work, '--live-ref', `${repo.mergeSha}^1`, '--apply', '--json'], env));
+    assert.strictEqual(byId(result, T_R3).subcategory, 'wait_release');
+    assert.strictEqual(byId(result, 'missing').subcategory, 'no_evidence');
+    const calls = fs.readFileSync(fleet.log, 'utf8');
+    assert.match(calls, /task progress .*waiting --waiting-on release:widget@/);
+    assert.match(calls, /task comment missing .*criterion alpha/);
+    assert.match(calls, /task requeue missing/);
+    const audit = fs.readFileSync(result.audit_file, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepStrictEqual(audit.map(x => x.action), ['progress', 'comment', 'requeue']);
+    assert.ok(audit.every(x => x.ok));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

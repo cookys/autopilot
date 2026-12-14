@@ -34,9 +34,10 @@
 #      `try:` line from the guard table, exit 5. Shapes: an unknown refusal (fallback try
 #      line), a pre-created branch (the resolve-dispatch --emit-command try line), a dirty
 #      worktree (the ticket-run rerun try line), a space-bearing repo-root path (the try
-<<<<<<< HEAD
-#      line quotes it), stdout noise before the guard (the blocked text stays stderr),
-#      ticket-run exit 126/127 (never converted to success), and empty stderr (fallback).
+#      line quotes it), a branch refusal under a space-bearing HOME (the try line quotes
+#      the resolver AND brief paths — the resolver-quoting negative control), stdout noise
+#      before the guard (the blocked text stays stderr), ticket-run exit 126/127 (never
+#      converted to success), and empty stderr (fallback).
 #   5. the fixed rule (no --rerun): a FAILED-terminal job (impl_failed, no guard line) bounces
 #      a real invocation (exit 1, nothing dispatched, nothing moved); stderr carries the old
 #      job's terminal state AND one copy-pasteable `mv` command moving the job file and its
@@ -86,12 +87,6 @@
 #      serialization. Negative control: restore the silent success (`DISPATCH_LOCK_FD="";
 #      return 0` on open failure) — the invocation launches and the exit-4 /
 #      nothing-dispatched assertions go RED.
-=======
-#      line quotes it), a branch refusal under a space-bearing HOME (the try line quotes
-#      the resolver AND brief paths — the resolver-quoting negative control), stdout noise
-#      before the guard (the blocked text stays stderr), ticket-run exit 126/127 (never
-#      converted to success), and empty stderr (fallback).
->>>>>>> origin/develop
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -102,7 +97,9 @@
 #   case 4 — delete the precheck block (the `timeout ... --dry-run` call and its
 #   non-zero branch): case 4's "nothing dispatched" and blocked/try assertions must go
 #   RED (the fake ticket-run would be launched and exit 0).
-<<<<<<< HEAD
+#   case 4 branch-exists quoting — revert guard_try_cmd's branch-exists printf from
+#   %q to %s: the spaces-in-path branch refusal's resolver-path and brief-path quoting
+#   assertions must go RED (the unquoted paths paste into wrong words).
 #   case 2 (done_when shape) — restore the old `o.done_when ?? o.done_when_items` selection:
 #   the real-shape ticket (done_when {total,checked} counts + done_when_items texts) yields
 #   zero items and the foreman path takes over, so the real-shape item assertions go RED.
@@ -134,11 +131,6 @@
 #   — attempted while the runner is STILL alive on its announced launch hold — bounces
 #   (exit 1) instead of launching, and (2) the runner's own recorded fd table names the
 #   lock file: the wrapper-holds-lock and post-run reacquisition assertions go RED.
-=======
-#   case 4 branch-exists quoting — revert guard_try_cmd's branch-exists printf from
-#   %q to %s: the spaces-in-path branch refusal's resolver-path and brief-path quoting
-#   assertions must go RED (the unquoted paths paste into wrong words).
->>>>>>> origin/develop
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -189,7 +181,6 @@ assert_not_contains() {
     *) PASS=$((PASS + 1)) ;;
   esac
 }
-<<<<<<< HEAD
 # Bounded wait for the detached fake's SECOND recorded call (detached-launch-race): the fake
 # ticket-run runs detached, so its launch record lands asynchronously. A fixed `sleep 1` reads
 # the log whenever the machine feels like it — on a loaded host the launch record is not there
@@ -223,7 +214,7 @@ wait_for_path() { # <max attempts> <path> [""|d] — returns 0 once the path exi
     sleep 0.1
   done
   return 1
-=======
+}
 # Precheck/launch parity: the launch's NUL-delimited argv records must be EXACTLY the
 # precheck's records with exactly one trailing --dry-run removed. A launch-only inspection
 # cannot catch a precheck that approved a DIFFERENT argument array; comparing the two
@@ -243,7 +234,6 @@ parity_check() { # <name> <pre-file> <launch-file>
   [ "$drift" -eq 0 ] && [ "${pre[$i]}" = "--dry-run" ] || drift=1
   PARITY_RC=$drift
   assert_eq "$name" "0" "$drift"
->>>>>>> origin/develop
 }
 
 # ---- sandbox ------------------------------------------------------------------------------------------

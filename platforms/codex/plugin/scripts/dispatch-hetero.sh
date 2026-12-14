@@ -8407,8 +8407,13 @@ DIFF_BASE_SHA="$BASE_SHA"
 # the branch with the previous attempt's commits already on it, and every gate,
 # shortstat and tip_verify must judge only THIS attempt's delta. The worktree HEAD is
 # that tip, so the wrapper commit (HEAD == diff base && dirty) and the dirty/secret
-# scans over $DIFF_BASE_SHA..$HEAD_SHA all measure the round's own work.
-if [ "$REUSE_BRANCH" -eq 1 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
+# scans over $DIFF_BASE_SHA..$HEAD_SHA all measure the round's own work. BOTH activation
+# paths count: --reuse-branch sets REUSE_BRANCH, ticket-run's redispatch exports
+# AUTOPILOT_HETERO_REUSE_BRANCH=1 (BRANCH_REUSE) — checking only the CLI variable left the
+# env path's base at --base, so a timed-out worker's committed retry (HEAD moved past
+# --base to the tip) skipped the wrapper commit and left its edits dirty.
+if [ \( "$REUSE_BRANCH" -eq 1 \) -o \( "$BRANCH_REUSE" -eq 1 \) ] \
+   && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
   DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
 fi
 # The target pre-commit is the ONE gate that must NOT use the per-attempt base: an

@@ -468,7 +468,7 @@ assert_eq "$DUP_WORKTREES_BEFORE" "$(
 #     re-dispatching onto a branch an EARLIER round already created lifts ONLY the
 #     branch-exists refusal (case 5 above is the flag-less negative control). The worktree
 #     is still NEW, attached at the branch's CURRENT tip (no -b); the delivered delta is
-#     still measured from --base, never from the pre-existing tip.
+#     measured from the resolved reuse tip (the per-attempt base), never from --base.
 CONT_BASE="$TEST_TMP/repo-cont-base"
 mkdir -p "$CONT_BASE"
 git -C "$CONT_BASE" init -q -b develop
@@ -509,10 +509,12 @@ CONT_TIP2="$(git -C "$CONT_BASE" rev-parse feat/cont)"
 assert_neq "$CONT_TIP1" "$CONT_TIP2" "5a: round 2 advanced the branch tip (attached at current tip, not reset)"
 assert_eq "round2" "$(git -C "$CONT_BASE" show "feat/cont:round2.txt" 2>/dev/null)" "5a: round-2 edit is on the branch"
 assert_eq "round1" "$(git -C "$CONT_BASE" show "feat/cont:round1.txt" 2>/dev/null)" "5a: round-1 edit survived (attached, not recreated)"
-# The delivered delta is measured from --base, never from the pre-existing tip: the result's
-# files_changed counts BOTH rounds' files (round1.txt + round2.txt), not just round 2's.
+# The delivered delta is measured from the resolved reuse tip (the per-attempt base),
+# not from --base: round 2 attaches at the tip round 1 left, so files_changed counts
+# ONLY round 2's file (round2.txt). The env activation path (AUTOPILOT_HETERO_REUSE_BRANCH=1)
+# now selects the attempt base from the reuse tip like --reuse-branch does.
 CONT_FILES="$(printf '%s' "$OUT" | grep -o '"files_changed": [0-9]*' | grep -o '[0-9]*')"
-assert_eq "2" "$CONT_FILES" "5a: delta measured from --base (both rounds' files), not from the pre-existing tip"
+assert_eq "1" "$CONT_FILES" "5a: delta measured from the resolved reuse tip (round 2's file only), not from --base"
 CONT_WT_COUNT_AFTER="$(git -C "$CONT_BASE" worktree list --porcelain | awk '/^worktree / { c += 1 } END { print c + 0 }')"
 assert_eq "$CONT_WT_COUNT_BEFORE" "$CONT_WT_COUNT_AFTER" "5a: continuation left no stray worktree (auto-removed on success)"
 # Negative control: the SAME pre-existing branch WITHOUT the flag still refuses (case 5's

@@ -229,4 +229,111 @@ chmod +x "$TARGET/.git/hooks/pre-commit"
 BRANCH="$BRANCH_holder" run_case clean-inherit "$BRANCH_holder" --reuse-branch
 check_result committed pass clean-inherit
 
+# (d) env-activation: ticket-run re-dispatches through AUTOPILOT_HETERO_REUSE_BRANCH=1
+# (the env path, no --reuse-branch flag). A timed-out worker may have committed before
+# the kill; the retry attaches at that tip and must measure the round's OWN delta from
+# the resolved reuse tip. An edit-only retry (writes, never commits) then gets its
+# wrapper commit: HEAD != --base (it sits on the inherited tip) must NOT skip capture —
+# pre-fix the base check read only the CLI variable REUSE_BRANCH, so the env path kept
+# DIFF_BASE_SHA at --base and the edits were left dirty.
+new_target env-activate
+BRANCH_holder="$(case_branch env-activate)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'killed attempt edit\n' > "$TARGET/inherited.txt"
+git -C "$TARGET" add inherited.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: inherited"
+git -C "$TARGET" checkout -q develop
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if git diff --cached --name-only -z | xargs -0 -r grep -l FORBIDDEN >/dev/null; then exit 1; fi
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
+# Edit-only worker: writes result.txt, never commits (the timed-out-attempt shape the
+# wrapper commit exists for).
+cat > "$BINDIR/grok-editonly" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--list-models" ]; then
+  printf 'Available models\n\ncursor-grok-4.6-high - Grok 4.6 (high)\n'
+  exit 0
+fi
+if [ "${1:-}" = "--version" ]; then echo stub; exit 0; fi
+cat >/dev/null
+printf '%s\n' "${STUB_CONTENT:-clean edit}" > result.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+STUB
+chmod +x "$BINDIR/grok-editonly"
+run_case_env() { # <case-name> <pre-created-branch> <script> [extra dispatch flags...]
+  local name="$1"; shift
+  local branch="$1"; shift
+  local script="$1"; shift
+  local out rc=0
+  export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$name"
+  mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+  out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+    PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
+    AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" AUTOPILOT_HETERO_REUSE_BRANCH=1 \
+    STUB_CONTENT="${CONTENT:-clean edit}" \
+    timeout 30 "$script" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-editonly" \
+    --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
+  OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
+  [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
+  BRANCH="$branch"
+}
+BRANCH="$BRANCH_holder" run_case_env env-activate "$BRANCH_holder" "$SCRIPT"
+# The env activation lifts the refusal and attaches at the tip; the edit-only retry's
+# delta is measured from the resolved reuse tip, so the wrapper commit captures it.
+check_result committed pass env-activate
+# Pre-fix the base stayed at --base: HEAD (on the inherited tip) != base skipped the
+# wrapper commit, and the uncommitted edit scored dirty with the worktree kept. The
+# post-fix committed result must NOT carry either shape.
+assert_neq '"dirty"' "$(printf '%s' "$JSON" | json_field status)" "env-activate is not dirty (the edit was captured)"
+# files_changed is the ROUND's own delta (DIFF_BASE_SHA..HEAD): the wrapper-captured
+# edit only — the inherited commit is excluded, exactly as on the --reuse-branch path.
+assert_eq '1' "$(printf '%s' "$JSON" | json_field files_changed)" "env-activate counts only the round's own wrapper-captured edit"
+assert_eq '1' "$(printf '%s' "$JSON" | json_field insertions)" "env-activate insertions count only the captured edit"
+# The edit really landed on the branch (the inherited commit plus the wrapper commit).
+assert_eq 'killed attempt edit' "$(git -C "$TARGET" show "$BRANCH_holder:inherited.txt" 2>/dev/null)" "env-activate inherited commit survived"
+assert_eq 'clean edit' "$(git -C "$TARGET" show "$BRANCH_holder:result.txt" 2>/dev/null)" "env-activate wrapper commit captured the edit-only worker's file"
+assert_eq '2' "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" "env-activate branch carries both commits"
+
+# Negative control: revert the fix in a copy (base selection reads only the CLI
+# variable again) and re-run the SAME fixture. The edit-only retry must go dirty with
+# its edit uncommitted — proving the case-(d) assertions above are red without the fix.
+# The mutant lives in a symlink tree of the repo root (the rail sources lib/*.sh and
+# reads src/, hooks/, references/ relative to its own dir, so the whole root must be
+# reachable). scripts/ is a symlink farm EXCEPT dispatch-hetero.sh, which is a real
+# mutated copy: sed_mutant writes through a symlink onto the REAL file (cp refuses,
+# same file), so the mutant must be a real file in the farm, never a symlink.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/env-activate-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's/ -o \\( "$BRANCH_REUSE" -eq 1 \\)//' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "env-activate-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target env-activate-mutant
+BRANCH_holder="$(case_branch env-activate-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'killed attempt edit\n' > "$TARGET/inherited.txt"
+git -C "$TARGET" add inherited.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: inherited"
+git -C "$TARGET" checkout -q develop
+BRANCH="$BRANCH_holder" run_case_env env-activate-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh"
+# Pre-fix shape: the env path keeps DIFF_BASE_SHA at --base, HEAD sits on the inherited
+# tip, the wrapper-commit guard (HEAD == base && dirty) never fires, and the edits stay
+# dirty with the worktree kept (dirty keeps). The status and rc assertions ARE the red.
+assert_eq "$RC" '1' "env-activate-mutant exit code is dirty (1)"
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"dirty"' "env-activate-mutant status dirty (fix reverted)"
+assert_eq "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" '1' "env-activate-mutant branch carries only the inherited commit (the edit was never committed)"
+MUT_WT="$(printf '%s' "$JSON" | json_field worktree | tr -d '"')"
+if [ -n "$MUT_WT" ] && [ -d "$MUT_WT" ]; then
+  assert_file_exists "$MUT_WT/result.txt" "env-activate-mutant worktree kept with the uncommitted edit"
+  assert_contains "$(git -C "$MUT_WT" status --porcelain --ignore-submodules=dirty)" 'result.txt' "env-activate-mutant edit is left dirty (negative control red)"
+else
+  fail "env-activate-mutant: result JSON has no worktree path"
+fi
+rm -rf "$MUT_ROOT"
+
 finalize_test

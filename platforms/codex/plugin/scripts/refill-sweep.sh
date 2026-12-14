@@ -405,8 +405,6 @@ sweep_seat() { # <member>
 
   running="$(running_of "$seat")"
   case "$running" in ''|*[!0-9]*) running=0 ;; esac
-  # The lock count is only the digest_locks share; the manifest/worktree/progress shares are
-  # added once the report has the candidate list (see below).
   local digest_seat_running="$running"
   local run_manifest=0 run_worktree=0 run_progress=0 skipped_json="[]"
 
@@ -424,6 +422,30 @@ sweep_seat() { # <member>
       REPO_ROOT="$mapped_repo"
     fi
   fi
+  # Count each queued running ticket before checking seat headroom.
+  local queue_rows="" pre_sources="" fill_exclude="" rid="" src="" probe_n=0 live_ids=""
+  running_scan_worktrees "$REPO_ROOT"
+  if [ "$queue_ok" -eq 1 ]; then
+    queue_rows="$(seat_queue_rows "$queue_json" 2>/dev/null)"
+    while IFS=$'\t' read -r rid _pre_title; do
+      [ -n "$rid" ] || continue
+      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$rid"; then continue; fi
+      if printf '%s\n' "$pre_sources" | cut -f1 | grep -Fxq -- "$rid"; then continue; fi
+      src="$(running_hit_source "$rid")"
+      if [ -z "$src" ] && [ "$probe_n" -lt "$PROGRESS_PROBE_LIMIT" ]; then
+        probe_n=$((probe_n + 1))
+        [ -n "$(progress_running "$rid")" ] && src="progress"
+      fi
+      [ -n "$src" ] || continue
+      pre_sources="${pre_sources}${rid}"$'\t'"${src}"$'\n'
+      case "$src" in
+        manifest) run_manifest=$((run_manifest + 1)) ;;
+        worktree) run_worktree=$((run_worktree + 1)) ;;
+        progress) run_progress=$((run_progress + 1)); fill_exclude="${fill_exclude:+$fill_exclude,}$rid" ;;
+      esac
+      running=$((running + 1))
+    done <<< "$queue_rows"
+  fi
   while [ -z "$notes" ]; do
     [ "$(wc -l < "$REFILL_SWEEP_PICKED_FILE")" -lt 8 ] || { notes="run_cap"; break; }
     [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || { notes="machine_cap"; break; }
@@ -438,33 +460,12 @@ sweep_seat() { # <member>
     # Bound the slot pool ceiling by machine capacity, not remaining headroom.
     slots="$SLOTS"; [ "$slots" -le "$MACHINE_CAP" ] || slots="$MACHINE_CAP"
     [ "$slots" -gt 0 ] || { notes="slots_full"; break; }
-    # The running signals (live manifest, live worktree, recent progress comment) bound what the
-    # fill may dispatch too: a ticket any of them marks joins --exclude, so refill picks around it
-    # instead of redispatching the ticket already being worked. The scan is cached per repo
-    # (running_scan_worktrees), so this costs one scan per seat, not one per iteration.
-    running_scan_worktrees "$REPO_ROOT"
-    local fill_exclude="" rid="" pre_rows="" pre_probe_n=0 live_ids=""
-    # The contract above also covers progress hits: a ticket that is active solely through a recent
-    # progress comment must join --exclude too, so probe the first PROGRESS_PROBE_LIMIT candidates
-    # before dispatching (the report pass reuses the verdict cache, so each probe reads the fleet
-    # at most once).
-    if [ "$queue_ok" -eq 1 ]; then
-      pre_rows="$(seat_queue_rows "$queue_json" 2>/dev/null)"
-      while IFS=$'\t' read -r rid _pre_title; do
-        [ -n "$rid" ] || continue
-        [ -z "$(running_hit_source "$rid")" ] || continue
-        [ "$pre_probe_n" -lt "$PROGRESS_PROBE_LIMIT" ] || break
-        pre_probe_n=$((pre_probe_n + 1))
-        if [ -n "$(progress_running "$rid")" ]; then
-          fill_exclude="${fill_exclude:+$fill_exclude,}$rid"
-        fi
-      done <<< "$pre_rows"
-    fi
     live_ids="$(cut -f1 "$REFILL_SWEEP_LIVE_FILE" 2>/dev/null)"
-    fill_exclude="$(printf '%s\n%s\n' "$live_ids" "${fill_exclude//$'\n'/}" | tr ',' '\n' | grep -v '^$' | paste -sd, -)"
+    local all_exclude
+    all_exclude="$(printf '%s\n%s\n' "$live_ids" "$fill_exclude" | tr ',' '\n' | grep -v '^$' | paste -sd, -)"
     local exclude_list
     exclude_list="$(paste -sd, "$REFILL_SWEEP_PICKED_FILE")"
-    [ -z "$fill_exclude" ] || exclude_list="${exclude_list:+$exclude_list,}$fill_exclude"
+    [ -z "$all_exclude" ] || exclude_list="${exclude_list:+$exclude_list,}$all_exclude"
     refill_args+=(--slots "$slots" --exclude "$exclude_list")
 
     out="$(cd "$REPO_ROOT" && timeout 300 bash "$REFILL_SH" "${refill_args[@]}" 9>&- 2>&1)"
@@ -508,25 +509,11 @@ sweep_seat() { # <member>
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
     startable=0
-    local probe_n=0 wt_hit="" src=""
-    running_scan_worktrees "$REPO_ROOT"
-    local queue_rows
-    queue_rows="$(seat_queue_rows "$queue_json" 2>/dev/null)"
     while IFS=$'\t' read -r cid _ctitle; do
       [ -n "$cid" ] || continue
-      wt_hit="$(running_hit_source "$cid")"
-      src="$wt_hit"
-      if [ -z "$src" ] && [ "$probe_n" -lt "$PROGRESS_PROBE_LIMIT" ]; then
-        probe_n=$((probe_n + 1))
-        [ -n "$(progress_running "$cid")" ] && src="progress"
-      fi
+      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then continue; fi
+      src="$(printf '%s' "$pre_sources" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
       if [ -n "$src" ]; then
-        case "$src" in
-          manifest) run_manifest=$((run_manifest + 1)) ;;
-          worktree) run_worktree=$((run_worktree + 1)) ;;
-          progress) run_progress=$((run_progress + 1)) ;;
-        esac
-        running=$((running + 1))
         skipped_json="$(printf '%s' "$skipped_json" | node -e '
           let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
             let arr; try { arr = JSON.parse(s); } catch { arr = []; }

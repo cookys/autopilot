@@ -163,6 +163,17 @@ if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(
 else
   fail 'case8: live manifest ticket leaves the candidates'
 fi
+# A live manifest alone consumes the seat limit before refill is called.
+: > "$FAKE_CALLS"
+out="$(AUTOPILOT_REFILL_PER_SEAT=1 bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"reason":"per_seat_cap"' 'case8: manifest consumes seat cap before refill'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'case8: full manifest seat never dispatches'
+# A digest lock and manifest for the same ticket are one running task.
+printf '{"name":"digest:%s","state":"ACTIVE","holder":"other-courier"}\n' "$TICKET" > "$FAKE_DIR/locks"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"running":1' 'case8: digest lock and manifest count once'
+assert_contains "$out" '"manifest":0' 'case8: locked manifest is not counted twice'
+make_locks 0
 rm -f "$RUNS/r-live.manifest.json"
 # 9. same manifest with a dead pid, and with ended_at stamped: stays a candidate.
 printf '{"schema":1,"run_id":"r-dead","role":"implementer","fleet_task":"%s","pid":999999999,"ended_at":null}\n' "$TICKET" > "$RUNS/r-dead.manifest.json"
@@ -260,6 +271,8 @@ printf '{"assignee":{"member":"alpha"},"comments":[{"text":"lane progress update
 printf '{"schema":1,"run_id":"r-mfst","role":"implementer","fleet_task":"%s","pid":%d,"ended_at":null}\n' "$TICKET" "$$" > "$RUNS/r-mfst.manifest.json"
 : > "$FAKE_DIR/show-reads"
 make_locks 0
+printf "%s\n" "--exclude stale" >> "$FAKE_CALLS"
+: > "$FAKE_CALLS"
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"why":"progress"' 'case11: progress ticket skipped as running'
 # The seat's live-scan may also carry this repo's own worktree id, so per-id membership is asserted

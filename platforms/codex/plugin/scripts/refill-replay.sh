@@ -152,13 +152,13 @@ queue_for() { # <seat address> -> that member's queue JSON path (empty when the 
   done < "\$SEAT_MAP"
   printf '%s' "\$q"
 }
-case "\$1 \$2" in
+case "\${1:-} \${2:-}" in
   'directory --local')
     while IFS=\$'\t' read -r s m r; do printf '%s state=live\n' "\$m"; done < "\$SEAT_MAP" ;;
   'whoami ')
     while IFS=\$'\t' read -r s m r; do printf '  %s\n' "\$s"; done < "\$SEAT_MAP" ;;
   'lock acquire')
-    name="\$3"
+    name="\${3:-}"
     (
       flock 9
       if [ -e "\$LOCK_DIR/\$name" ]; then echo "fleet lock: \$name is held by another run" >&2; exit 1; fi
@@ -166,7 +166,7 @@ case "\$1 \$2" in
       echo "acquired: \$name (ttl)"
     ) 9>"\$LOCK_GUARD" ;;
   'lock release')
-    name="\$3"
+    name="\${3:-}"
     (
       flock 9
       rm -f "\$LOCK_DIR/\$name"
@@ -183,7 +183,7 @@ case "\$1 \$2" in
   'task show')
     # The sweep counts a digest:<id> lock by its TASK ASSIGNEE member; answer every ticket with
     # the member that owns its queue file (the first one that lists it).
-    id="\$3"
+    id="\${3:-}"
     node -e '
       const fs = require("fs");
       const dir = process.argv[1], id = process.argv[2];

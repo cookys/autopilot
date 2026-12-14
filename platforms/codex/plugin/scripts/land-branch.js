@@ -835,14 +835,12 @@ function main() {
     const moved = mergeMovedBase(git, opts, log.logPath);
     if (moved.status === 'conflict') finish({ status: 'conflict', conflicted: moved.conflicted, checks }, 1);
     if (moved.status === 'merge_failed') finish({ status: 'merge_failed', detail: moved.detail, checks }, 1);
-<<<<<<< HEAD
-    if (!opts.suitesResult && !opts.resultFile && opts.suiteCmd) {
-=======
+    // Recorded evidence (suites-result/result-file) cannot cover a combined tree after
+    // the base moved, unless the caller explicitly opted out of suites (--suites none).
     if (!opts.suiteCmd && (opts.suitesResult || opts.resultFile) && opts.suites !== 'none') {
       finish({ status: 'base_moved', detail: 'fresh suite evidence unavailable after absorbing the base', checks }, 1);
     }
     if (opts.suiteCmd) {
->>>>>>> origin/develop
       const suites = run(opts.suiteCmd);
       const failed = failingSuites(suites.stdout);
       let fresh = failed.filter((name) => !opts.known.has(name));
@@ -854,15 +852,10 @@ function main() {
       checks[cmd.key] = result.status;
       if (result.status !== 0) finish({ status: 'check_failed', checks }, 1);
     }
-<<<<<<< HEAD
     ancestor = git(['merge-base', '--is-ancestor', opts.baseRef, 'HEAD']);
   }
   if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);
-  if (ancestor.status !== 0) finish({ status: 'base_check_failed', detail: tail(ancestor.stderr || ancestor.stdout), checks }, 1);
-=======
-  } else if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);
   if (ancestor.status !== 0 && ancestor.status !== 1) finish({ status: 'base_check_failed', detail: tail(ancestor.stderr || ancestor.stdout), checks }, 1);
->>>>>>> origin/develop
   const pushed = git(['push', opts.remote, 'HEAD:develop']);
   if (pushed.status !== 0) {
     finish({ status: 'push_failed', stderr_tail: tail(pushed.stderr || pushed.stdout), checks }, 1);

@@ -760,11 +760,8 @@ RESULT_OK="$TEST_TMP/result-adopt-ok.json"
 node -e 'const fs=require("fs"); const tip=process.argv[1]; fs.writeFileSync(process.argv[2], JSON.stringify({status:"committed", branch:"feat/land", commit:tip, tip_verify:{status:"pass", commit:tip, source:"flag", commands:[{cmd:"true", rc:0, duration_s:0, tail:"ok"}]}}))' "$FEAT_SHA" "$RESULT_OK"
 REVIEW="$TEST_TMP/review-adopt-ok.json"
 write_review "$REVIEW" SHIP-AS-IS
-<<<<<<< HEAD
-# A failing command proves the adopted tip skips the live suite.
-=======
 # No suites command: the adopted tip_verify is the green; the affected-suites step is skipped.
->>>>>>> origin/develop
+# A failing command proves the adopted tip skips the live suite.
 LAND_SUITES_CMD="$FAIL_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 BEFORE="$(git -C "$BARE" rev-parse develop)"
@@ -867,11 +864,8 @@ SUITES_GREEN="$TEST_TMP/suites-green.txt"
 printf '%s\n' 'rc=0 a.test.sh' 'rc=0 b.test.sh' 'summary: 2 run, 0 failed' > "$SUITES_GREEN"
 REVIEW="$TEST_TMP/review-suites-ok.json"
 write_review "$REVIEW" SHIP-AS-IS
-<<<<<<< HEAD
-# A failing command proves recorded suites skip the live suite.
-=======
 # No suites command at all: the recorded result is the suites outcome.
->>>>>>> origin/develop
+# A failing command proves recorded suites skip the live suite.
 LAND_SUITES_CMD="$FAIL_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$SUITES_GREEN" --push
@@ -895,21 +889,8 @@ assert_eq "$(jfield status)" "new_red" "suites-red status"
 assert_eq "$(jfield new_red)" '["x.test.sh"]' "suites-red lists x.test.sh"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "suites-red does not push"
 
-<<<<<<< HEAD
-# Incomplete recorded evidence must never pass, including when failures are known red.
-for incomplete in empty missing; do
-  reset_env
-  make_repo "suites_$incomplete"
-  EVIDENCE="$TEST_TMP/suites-$incomplete.txt"
-  : > "$EVIDENCE"
-  if [ "$incomplete" = missing ]; then printf '%s\n' 'summary: 1 run, 1 failed' > "$EVIDENCE"; fi
-  REVIEW="$TEST_TMP/review-$incomplete.json"
-  write_review "$REVIEW" SHIP-AS-IS
-  LAND_CHECK_CMDS="$OK_CHECKS_JSON"
-  run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$EVIDENCE" --push
-  assert_eq "$(jfield status)" "new_red" "suites-$incomplete rejected"
-=======
 # Incomplete and empty evidence cannot establish a green suite run.
+# Incomplete recorded evidence must never pass, including when failures are known red.
 for evidence in missing empty; do
   reset_env
   make_repo "suites_$evidence"
@@ -921,7 +902,6 @@ for evidence in missing empty; do
   run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$INCOMPLETE" --push
   assert_neq "$LAND_RC" "0" "suites-$evidence rejected"
   assert_eq "$(jfield status)" "usage" "suites-$evidence status"
->>>>>>> origin/develop
 done
 
 # --- --suites-result is usage together with --suites none ---
@@ -984,8 +964,8 @@ assert_eq "$(git -C "$BARE" rev-parse develop)" "$(git -C "$SIDE4" rev-parse HEA
 
 # The check passes on the first merge and fails only when the competing tree is absorbed.
 reset_env
-make_repo absorb_combined
-SIDE3="$TEST_TMP/side-absorb-combined"
+make_repo absorb_combined_static
+SIDE3="$TEST_TMP/side-absorb-combined-static"
 git clone -q "$BARE" "$SIDE3"
 git -C "$SIDE3" checkout -q develop
 printf 'combined\n' > "$SIDE3/c.txt"

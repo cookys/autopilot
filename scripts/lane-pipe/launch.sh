@@ -97,7 +97,10 @@ export AUTOPILOT_FLEET_TASK=$task FLEET_GATE_BUDGET_S=900
     "$task" "$dispatch_pid" "${dispatch_start:-null}" "$dispatch_epoch" > "$log"
   if [[ ${OWNER_MODE:-0} == 1 ]]; then echo "$(date -u +%FT%TZ) start $task $short" >> "$STATE/runs/lane.log"; fi
   exec 9>&-
-  exec "$AP/scripts/dispatch-hetero.sh" --fleet-task "$task" --runner "$runner" --model "$selected_model" "${opts[@]}" \
+  # --no-campaign: the lane only runs hub ordinary tickets, so the dispatch
+  # must never demand a sealed campaign projection — on a Mission enforce
+  # host the flagless call dies precondition_failed (rc=2).
+  exec "$AP/scripts/dispatch-hetero.sh" --no-campaign --fleet-task "$task" --runner "$runner" --model "$selected_model" "${opts[@]}" \
     --branch "impl/$prefix-$short" --prompt-file "$brief" --base "$base" --worktree-parent "$WORKTREE_ROOT" \
     --timeout 20m --idle-timeout 10m --hard-timeout 3h >> "$log" 2>&1 </dev/null
 ) &

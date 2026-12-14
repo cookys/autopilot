@@ -195,12 +195,14 @@ function probeScope(unit) {
 
 // ---- R2 liveness: the two positive legs beyond the manifest --------------------------------
 
-// A result file that vouches for liveness when it exists, has NO terminal field and is fresh:
-// ticket-run.sh writes <runs dir>/dispatch-ticket-<id>.json via --out and only fills `terminal`
-// when the run finishes (its first flush already carries terminal "running", so a file without
-// the field is the pre-flush window OR a non-ticket-run writer — either way an unfinished run).
-// The 2h mtime bound keeps a long-stale file (a run that died before its first flush) from
-// vouching forever. Positive-only: an error or a missing file is false, never a blocker.
+// A result file that vouches for liveness when it exists, is fresh, and carries NO own
+// `terminal` property: ticket-run.sh writes <runs dir>/dispatch-ticket-<id>.json via --out and
+// every write_state flush writes the `terminal` field (the first flush already "running"), so a
+// doc WITHOUT the property is the pre-flush window OR a non-ticket-run writer — either way an
+// unfinished run. A doc WITH the property (even null/""/42) is past that window, and a JSON
+// primitive or array is not a result document at all: neither vouches. The 2h mtime bound keeps
+// a long-stale file (a run that died before its first flush) from vouching forever. Positive-
+// only: an error or a missing file is false, never a blocker.
 const RESULT_FRESH_MS = 2 * 60 * 60 * 1000;
 
 function freshResultFile(env, taskId) {
@@ -216,7 +218,7 @@ function freshResultFile(env, taskId) {
     if (!st.isFile()) return false;
     if (Date.now() - st.mtimeMs > RESULT_FRESH_MS) return false;
     const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return !(doc && typeof doc === 'object' && typeof doc.terminal === 'string' && doc.terminal.trim() !== '');
+    return doc !== null && typeof doc === 'object' && !Array.isArray(doc) && !Object.prototype.hasOwnProperty.call(doc, 'terminal');
   } catch {
     return false;
   }
@@ -224,16 +226,29 @@ function freshResultFile(env, taskId) {
 
 // Is the per-ticket lane lock <lock dir>/autopilot-ticket-<id>.lock currently HELD by any
 // process? The dir is the same one dispatch-hetero.sh locks in ($AUTOPILOT_TICKET_LOCK_DIR for
-// tests, else /tmp/autopilot-ticket-locks-<uid>, derived from the uid alone). The probe is the
-// same non-blocking util-linux flock the rail takes: exit 1 = conflict = HELD; exit 0 = acquired
-// (free); anything else (no flock binary, unusable path) = false — a probe that cannot answer
-// must never block R2. `flock -n <file> -c true` touches nothing but the file's advisory lock.
+// tests, else /tmp/autopilot-ticket-locks-<uid>, derived from the uid alone). The verdict is read
+// off an INHERITED descriptor: open the EXISTING file read-only WITHOUT O_CREAT (a missing lock
+// file means nothing holds it — and a dry reconcile must never create one; util-linux
+// `flock -n <path> -c true` would create the file as a side effect), hand that fd to a
+// non-blocking util-linux flock via stdio slot 3 (`flock -n 3`: exit 0 = acquired = free, exit 1
+// = conflict = held), then close the fd in a finally block. Anything else (no flock binary, an
+// unusable path, no existing file) = false — a probe that cannot answer must never block R2.
 function ticketLockHeld(env, taskId) {
   const dir = env.AUTOPILOT_TICKET_LOCK_DIR || `/tmp/autopilot-ticket-locks-${typeof process.getuid === 'function' ? process.getuid() : 0}`;
   const lockPath = path.join(dir, `autopilot-ticket-${taskId}.lock`);
-  const r = spawnSync('flock', ['-n', lockPath, '-c', 'true'], { stdio: 'ignore', timeout: 5000 });
-  if (r.error || typeof r.status !== 'number') return false;
-  return r.status === 1;
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, fs.constants.O_RDONLY); // no O_CREAT: ENOENT = not held, never a new file
+  } catch {
+    return false;
+  }
+  try {
+    const r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], timeout: 5000 });
+    if (r.error || typeof r.status !== 'number') return false;
+    return r.status === 1;
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already gone */ }
+  }
 }
 
 // Is a manifest row's run dead, live, or unknowable? `--list` rows carry no liveness verdict, so

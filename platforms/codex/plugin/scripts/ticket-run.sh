@@ -710,11 +710,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
   { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-<<<<<<< HEAD
-  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON=""
-=======
-  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; NOOP_KIND=""
->>>>>>> origin/develop
+  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND=""
   if [ -n "$IMPL_JSON" ]; then
     IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
     TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"

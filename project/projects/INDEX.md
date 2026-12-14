@@ -835,3 +835,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-15 | [conv-CM6](../plans/2026-12-15-conv-CM6.md) | active | — | [plan](../plans/2026-12-15-conv-CM6.md) |
 | 2026-12-15 | [conv-LKFD2](../plans/2026-12-15-conv-LKFD2.md) | active | — | [plan](../plans/2026-12-15-conv-LKFD2.md) |
 | 2026-12-15 | [conv-Q3R6](../plans/2026-12-15-conv-Q3R6.md) | active | — | [plan](../plans/2026-12-15-conv-Q3R6.md) |
+| 2026-12-15 | [conv-Q3R7](../plans/2026-12-15-conv-Q3R7.md) | active | — | [plan](../plans/2026-12-15-conv-Q3R7.md) |

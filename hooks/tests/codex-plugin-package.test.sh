@@ -137,14 +137,15 @@ function compareTree(rel) {
   // Mirror sync-codex-plugin-skills.sh SCRIPT_EXCLUDES: the Codex payload
   // deliberately omits the OpenCode installer scripts.
   // BL-0383: the directory entry docs (CLAUDE.md, AGENTS.md) are left out of scripts/ and references/.
-  const scriptExcludes = new Set(['install-opencode.sh', 'sync-opencode-plugin.sh', 'CLAUDE.md', 'AGENTS.md',
+  // tests/ is a SCRIPT_EXCLUDES directory entry: the whole dir stays out of the package.
+  const scriptExcludes = new Set(['install-opencode.sh', 'sync-opencode-plugin.sh', 'CLAUDE.md', 'AGENTS.md', 'tests',
     // Claude-only tools the sync leaves out (SCRIPT_EXCLUDES in sync-codex-plugin-skills.sh, 1c86d4f10); matched by basename.
     'ansi-to-html-grid.js', 'pm-auto-handoff.js', 'ticket-claude-usage.js', 'wasted-turns-report.js', 'wasted-turns-classify.js',
     'hook-member-stats.js', 'seat-closeout-counts.js', 'gate-block-stats.js', 'usage-week-collect.js', 'usage-week-export.sh', 'usage-week-report.js']);
   // tests are not shipped in the package; PM 01M7XRRV
   const shippedTest = (file) => /\.test\.(js|sh|mjs)$/.test(file);
   const excluded = (file) => (
-    (rel === 'scripts' && (scriptExcludes.has(path.basename(file)) || shippedTest(file)))
+    (rel === 'scripts' && (scriptExcludes.has(file.split('/')[0]) || scriptExcludes.has(path.basename(file)) || shippedTest(file)))
     || (rel === 'references' && (file === 'CLAUDE.md' || file === 'AGENTS.md'))
     || (rel === 'profiles' && file.startsWith('baselines/'))
   );
@@ -227,6 +228,8 @@ for (const [sourceRel, destinationRel] of [
   ['hooks/askpm-log.js', 'hooks/askpm-log.js'],
   ['hooks/native-msg-record.js', 'hooks/native-msg-record.js'],
   ['hooks/native-msg-flush.js', 'hooks/native-msg-flush.js'],
+  ['hooks/pm-own-fault-gate.js', 'hooks/pm-own-fault-gate.js'],
+  ['hooks/redo-on-reject.js', 'hooks/redo-on-reject.js'],
   ['hooks/stop-aggregator-lib.js', 'hooks/stop-aggregator-lib.js'],
   ['hooks/lane-rule-landing-guard.js', 'hooks/lane-rule-landing-guard.js'],
   ['hooks/transcript-reader-lib.js', 'hooks/transcript-reader-lib.js'],
@@ -260,7 +263,7 @@ const hookEntries = fs.existsSync(path.join(pluginDir, 'hooks'))
   ? fs.readdirSync(path.join(pluginDir, 'hooks')).sort() : [];
 if (JSON.stringify(hookEntries) !== JSON.stringify([
   '_shared', 'ask-decision.js', 'askpm-log.js', 'dirty-protected-paths.js', 'hooks.json', 'lane-rule-landing-guard.js', 'lib', 'live-session-lib.js', 'native-msg-flush.js', 'native-msg-record.js', 'orchestrator-edit-gate-lib.js',
-  'owner-question-guard.js', 'permission-block-lib.js', 'post-compact.js', 'pre-effect.js',
+  'owner-question-guard.js', 'permission-block-lib.js', 'pm-own-fault-gate.js', 'post-compact.js', 'pre-effect.js', 'redo-on-reject.js',
   'state-checkpoint-lib.js', 'stop-aggregator-lib.js', 'transcript-reader-lib.js',
 ])) {
   failures.push(`hooks entries ${hookEntries.join(',')}`);
@@ -337,22 +340,35 @@ assert_contains "$STANDALONE_CORPUS_OUT" '"expected_original_verdict":"fail"' \
   "standalone Codex package pins the original defect verdict"
 assert_contains "$STANDALONE_CORPUS_OUT" '"expected_mutated_verdict":"pass"' \
   "standalone Codex package includes a fail-to-pass defect reversal control"
-STANDALONE_QUALIFY_OUT="$(AUTOPILOT_QUALIFY_NOW="2026-07-26T00:00:00.000Z" \
-  ENGINE_CAPABILITY_DIR="$TEST_TMP/standalone-capability" \
-  node "$STANDALONE_PLUGIN/scripts/engine-qualify.js" reviewer \
-  --engine standalone-review --model standalone-review-exact \
-  --model-version 2026-07-26 --runner standalone-runner --runner-version 1.0.0 \
-  --family test --harness-version standalone-harness-v1 --effort high \
-  --prompt-config-hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
-  --semantic-fingerprint bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
-  --containment-fingerprint cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
-  --task-class code_review --domain repository --language en --tool diff_read \
-  --panel-cmd "/usr/bin/printf '%s\\n' '{\"verdict\":\"pass\",\"findings\":[]}'" \
-  2>&1)"; EXIT=$?
-assert_eq "$EXIT" "1" \
-  "standalone Codex qualifier executes generated cases and rejects an all-pass panel"
-assert_contains "$STANDALONE_QUALIFY_OUT" '"evaluation_passed":false' \
-  "standalone Codex qualifier preserves the strict panel protocol"
+# engine-qualify.js hardcodes /usr/bin/bwrap for its reviewer sandbox; on a host where bwrap
+# cannot start a namespace (kernel.apparmor_restrict_unprivileged_userns=1) the isolation probe
+# fails closed and the qualifier exits 2 at the precondition before any case runs. That is a host
+# restriction, not a wrong package state, so these two assertions SKIP instead of going red —
+# same guard shape as nonclaude-home-deny.test.sh / campaign-dispatch-projection.test.sh. On a
+# bwrap-capable host the assertions run unchanged.
+if ! bwrap --die-with-parent --unshare-pid --unshare-net --ro-bind /usr /usr \
+  --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  --proc /proc --dev /dev --tmpfs /tmp --dir /work --chdir /work --clearenv \
+  /bin/true >/dev/null 2>&1; then
+  echo "SKIP [codex-plugin-package] bwrap cannot create a namespace on this host (standalone qualifier precondition)"
+else
+  STANDALONE_QUALIFY_OUT="$(AUTOPILOT_QUALIFY_NOW="2026-07-26T00:00:00.000Z" \
+    ENGINE_CAPABILITY_DIR="$TEST_TMP/standalone-capability" \
+    node "$STANDALONE_PLUGIN/scripts/engine-qualify.js" reviewer \
+    --engine standalone-review --model standalone-review-exact \
+    --model-version 2026-07-26 --runner standalone-runner --runner-version 1.0.0 \
+    --family test --harness-version standalone-harness-v1 --effort high \
+    --prompt-config-hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+    --semantic-fingerprint bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+    --containment-fingerprint cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
+    --task-class code_review --domain repository --language en --tool diff_read \
+    --panel-cmd "/usr/bin/printf '%s\\n' '{\"verdict\":\"pass\",\"findings\":[]}'" \
+    2>&1)"; EXIT=$?
+  assert_eq "$EXIT" "1" \
+    "standalone Codex qualifier executes generated cases and rejects an all-pass panel"
+  assert_contains "$STANDALONE_QUALIFY_OUT" '"evaluation_passed":false' \
+    "standalone Codex qualifier preserves the strict panel protocol"
+fi
 
 # The codex-payload change-scope triggers moved from a bespoke CODEX_PAYLOAD_TRIGGER_RE
 # in .githooks/pre-commit into the sync-codex-plugin-skills row of scripts/sync-manifest.json
@@ -474,7 +490,7 @@ printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/pre-effect.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/post-compact.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/orchestrator-edit-gate-lib.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/dirty-protected-paths.js"
-for hook_lib in transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js; do
+for hook_lib in transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js; do
   printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/$hook_lib"
   cp "$SYNC_SANDBOX/hooks/$hook_lib" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/$hook_lib"
 done

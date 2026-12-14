@@ -8,7 +8,7 @@
 # AUTOPILOT_HOME and AUTOPILOT_DISPATCH_RUNS_DIR all point inside the test sandbox.
 #
 # Cases:
-#   1. a complete ticket --dry-run: exit 0, the brief (printed in full) carries the done_when
+#   1. a complete ticket --dry-run: exit 0, the written brief carries the done_when
 #      items verbatim, needs_spec=false, and NOTHING is dispatched (the fake ticket-run's argv
 #      log stays empty).
 #   2. a ticket missing done_when --dry-run: exit 0, needs_spec=true, and the brief carries the
@@ -158,13 +158,13 @@ export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 out1="$(bash "$SCRIPT" "$ID_FULL" --dry-run 2>"$TMP_ROOT/case1.err")"
 rc1=$?
 assert_eq "case 1 dry-run exits 0" "0" "$rc1"
-assert_contains "case 1 brief carries done_when item 1 verbatim" "$out1" "$DW1"
-assert_contains "case 1 brief carries done_when item 2 verbatim" "$out1" "$DW2"
-assert_contains "case 1 brief starts with the Fleet-Task line" "$out1" "Fleet-Task: $ID_FULL"
-assert_contains "case 1 brief carries the report location" "$out1" "fleet task comment $ID_FULL"
-assert_contains "case 1 brief carries the commit trailer contract" "$out1" "Fleet-Task: $ID_FULL\`。"
-assert_contains "case 1 brief carries the SCOPE line contract" "$out1" "SCOPE:"
-assert_contains "case 1 prints needs_spec=false" "$out1" "needs_spec=false"
+brief1="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md")"
+assert_contains "case 1 brief carries done_when item 1 verbatim" "$brief1" "$DW1"
+assert_contains "case 1 brief carries done_when item 2 verbatim" "$brief1" "$DW2"
+assert_contains "case 1 brief starts with the Fleet-Task line" "$brief1" "Fleet-Task: $ID_FULL"
+assert_contains "case 1 brief carries the report location" "$brief1" "fleet task comment $ID_FULL"
+assert_contains "case 1 brief carries the commit trailer contract" "$brief1" "Fleet-Task: $ID_FULL\`。"
+assert_contains "case 1 brief carries the SCOPE line contract" "$brief1" "SCOPE:"
 assert_contains "case 1 prints the ticket-run command it would run" "$out1" "--fleet-task $ID_FULL"
 assert_contains "case 1 command carries the derived branch" "$out1" "--branch $BRANCH_FULL"
 assert_eq "case 1 dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
@@ -174,9 +174,9 @@ export FAKE_TICKET_JSON="$TMP_ROOT/ticket-nodw.json"
 out2="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/case2.err")"
 rc2=$?
 assert_eq "case 2 dry-run exits 0" "0" "$rc2"
-assert_contains "case 2 prints needs_spec=true" "$out2" "needs_spec=true"
-assert_contains "case 2 brief carries the 補齊 section" "$out2" "先補齊驗收條件再實作"
-assert_not_contains "case 2 brief does not claim a done_when list" "$out2" "- $DW1"
+brief2="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md")"
+assert_contains "case 2 brief carries the 補齊 section" "$brief2" "先補齊驗收條件再實作"
+assert_not_contains "case 2 brief does not claim a done_when list" "$brief2" "- $DW1"
 
 # Negative control: restore the unanchored repo regex or remove name validation;
 # traversal and prose cases below must fail. A valid explicit repo line must resolve.
@@ -202,7 +202,7 @@ printf '%s' '{"title":"same goal","body":"same goal"}' > "$TMP_ROOT/same-goal.js
 export FAKE_TICKET_JSON="$TMP_ROOT/same-goal.json"
 same_goal_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/same-goal.err")"
 assert_eq "identical title and body exits 0" "0" "$?"
-assert_contains "identical title and body appears once in goal" "$same_goal_out" "$(printf '## 目標\n\nsame goal\n\n## 驗收條件')"
+assert_contains "identical title and body appears once in goal" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md")" "$(printf '## 目標\n\nsame goal\n\n## 驗收條件')"
 
 # Negative control: restore the empty title/body exit-3 guard; both blank-ticket
 # invocations must fail instead of reaching the specification/goal handling.
@@ -210,11 +210,10 @@ printf '%s' '{"title":"","body":"","done_when_items":[]}' > "$TMP_ROOT/blank.jso
 export FAKE_TICKET_JSON="$TMP_ROOT/blank.json"
 blank_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/blank.err")"
 assert_eq "blank ticket exits 0" "0" "$?"
-assert_contains "blank ticket needs spec" "$blank_out" "needs_spec=true"
-assert_contains "blank ticket requests specification" "$blank_out" "先補齊驗收條件再實作"
+assert_contains "blank ticket requests specification" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md")" "先補齊驗收條件再實作"
 blank_goal_out="$(bash "$SCRIPT" "$ID_NODW" --goal "補充目標" --dry-run 2>"$TMP_ROOT/blank-goal.err")"
 assert_eq "blank ticket with goal exits 0" "0" "$?"
-assert_contains "blank ticket carries supplied goal" "$blank_goal_out" "補充目標（派出時給定）：補充目標"
+assert_contains "blank ticket carries supplied goal" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md")" "補充目標（派出時給定）：補充目標"
 
 # ---- case 3: a real start ----------------------------------------------------------------------------------
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"

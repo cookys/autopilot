@@ -273,6 +273,31 @@ test('D3 residue: one clean-integrated + one dirty worktree -> reapable_worktree
   } finally { ctx.cleanup(); }
 });
 
+test('D3 residue: every scan spawn carries --deadline-ms (the sweep soft deadline), and a scanDeadlineMs override is honoured (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW)', async () => {
+  const ctx = mk();
+  try {
+    const argsFile = path.join(ctx.base, 'spawn-args.json');
+    const stub = path.join(ctx.base, 'sweep-args-stub.js');
+    const stubBody = 'require("fs").writeFileSync(' + JSON.stringify(argsFile) + ', JSON.stringify(process.argv.slice(2))); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));';
+    fs.writeFileSync(stub, stubBody);
+    const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    assert.ok(pub.publish({ nowMs: ctx.now }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const args = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
+    const i = args.indexOf('--deadline-ms');
+    assert.ok(i > 0, `the spawn carries --deadline-ms: ${args.join(' ')}`);
+    assert.equal(Number(args[i + 1]), 30000, 'the default soft deadline is 30 s');
+    // an override reaches the child too
+    fs.rmSync(argsFile, { force: true });
+    const { pub: pub2 } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, scanDeadlineMs: 1234 });
+    assert.ok(pub2.publish({ nowMs: ctx.now + 61000 }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const args2 = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
+    const j = args2.indexOf('--deadline-ms');
+    assert.equal(Number(args2[j + 1]), 1234, 'scanDeadlineMs overrides the default');
+  } finally { ctx.cleanup(); }
+});
+
 test('D3 residue: an unchanged repo is not rescanned every throttle window; a ref change or the max age forces one', async () => {
   const ctx = mk();
   try {

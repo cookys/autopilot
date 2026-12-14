@@ -10,7 +10,7 @@
 // peer exported patches by hand and said nothing guaranteed it. This tool is that guarantee.
 //
 // USAGE:
-//   repo-residue-sweep.js scan     --repo <dir> [--integration-ref <ref>] [--sizes] [--json]
+//   repo-residue-sweep.js scan     --repo <dir> [--integration-ref <ref>] [--sizes] [--json] [--deadline-ms <ms>]
 //   repo-residue-sweep.js preserve --repo <dir> --out <dir> [--worktree <path>]... [--json]
 //   repo-residue-sweep.js reap     --repo <dir> --yes [--delete-branches] [--preserve-dir <dir>] [--older-than-days N]
 //                                  [--integration-ref <ref>] [--json]
@@ -93,6 +93,14 @@
 // before every branch deletion, archived or not, and only when deletion is opted in
 // (the archive ref would keep the tip reachable, but anchors may point at commits that are
 // not the tip's ancestors, so the integrated path's guard is reused unchanged).
+// SCAN DEADLINE (`--deadline-ms <ms>`, scan only; Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW): the runs
+// watcher spawns one scan per project on a 60 s throttle, and a repo whose git blocks (a wedged
+// NFS mount, a hung index lock) would otherwise burn a core for ever. A deadline bounds the run:
+// the classification loops check it between rows; once it passes, further worktrees/branches are
+// not classified, one line `repo-residue-sweep: scan deadline <ms> ms reached after <phase>; the
+// report is partial` goes to stderr, `du` sizes are skipped (bytes null) and the report carries
+// `partial: true`. The process ends within the deadline plus the one git call in flight. Without
+// the flag nothing changes.
 // CAMPAIGN SIGNAL (authoritative): a root_run_id is "unresolved" when the campaign journal
 // <git-common-dir>/autopilot/implementation-campaign.jsonl has a non-terminal last event for it
 // (src/engine/final-panel-seat-store.js campaignLastEvents / TERMINAL_EVENT_TYPES — the same
@@ -193,7 +201,7 @@ function usage(msg) {
 }
 
 function parseArgs(argv) {
-  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false };
+  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null };
   const cmd = argv[0];
   if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session (got: ${cmd || ''})`);
   out.cmd = cmd;
@@ -213,6 +221,7 @@ function parseArgs(argv) {
     else if (k === '--preserve-dir') out.preserveDir = need();
     else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
     else if (k === '--json') { /* default */ }
+    else if (k === '--deadline-ms') { out.deadlineMs = Number(need()); if (!Number.isFinite(out.deadlineMs) || out.deadlineMs <= 0) usage('--deadline-ms must be a positive number'); }
     else if (k === '-h' || k === '--help') { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').filter((l) => l.startsWith('//')).join('\n') + '\n'); process.exit(0); }
     else usage(`unknown argument: ${k}`);
   }
@@ -231,6 +240,7 @@ function parseArgs(argv) {
   if (out.tmpdir !== null && !out.auto) usage('--tmpdir belongs to reap --auto');
   if (out.auto && (out.preserveDir !== null || out.olderThanDays !== null)) usage('--auto does not combine with --preserve-dir or --older-than-days');
   if (out.sizes && cmd !== 'scan') usage('--sizes belongs to scan');
+  if (out.deadlineMs !== null && cmd !== 'scan') usage('--deadline-ms belongs to scan');
   return out;
 }
 
@@ -500,13 +510,28 @@ function mergedBranchSkipsRecent(repo, wt, integrationSha) {
   return { skip: false, verdict };
 }
 
-function classifyWorktrees(repo, mainPath, integrationSha) {
+// `processDeadline`: the scan's soft deadline (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). A monotonic
+// clock; `over()` says the deadline has passed. `hit(phase)` logs the one stderr line on the first
+// pass only, so a long run says once which phase swallowed the budget.
+function processDeadline(ms) {
+  if (!(Number.isFinite(ms) && ms > 0)) return null;
+  const t0 = process.hrtime.bigint();
+  let logged = false;
+  return {
+    over: () => Number(process.hrtime.bigint() - t0) / 1e6 > ms,
+    remainingMs: () => Math.max(0, ms - Number(process.hrtime.bigint() - t0) / 1e6),
+    hit: (phase) => { if (!logged) { logged = true; process.stderr.write(`repo-residue-sweep: scan deadline ${ms} ms reached after ${phase}; the report is partial\n`); } },
+  };
+}
+
+function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
   const now = Date.now();
   const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const rows = [];
   for (const wt of listWorktrees(repo)) {
     const p = path.resolve(wt.path);
     if (p === mainPath) continue;
+    if (deadline && deadline.over()) { deadline.hit('classifyWorktrees'); break; }
     const row = { path: p, branch: wt.branch, head: wt.head, class: null, dirty_lines: null, lock_held: null, marker: null, age_days: null, integrated: null, reason: '' };
     if (!fs.existsSync(p)) { row.class = 'missing-dir'; row.reason = wt.prunable || 'directory absent'; rows.push(row); continue; }
     row.expected_gitdir = expectedGitdir(common, p);
@@ -548,7 +573,7 @@ function classifyWorktrees(repo, mainPath, integrationSha) {
   return rows;
 }
 
-function classifyBranches(repo, worktrees, integrationSha, integrationBranch) {
+function classifyBranches(repo, worktrees, integrationSha, integrationBranch, deadline = null) {
   const raw = mustGit(repo, ['for-each-ref', '--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)', 'refs/heads']);
   const checkedOut = new Map();
   for (const w of worktrees) if (w.branch) checkedOut.set(w.branch, w.path);
@@ -557,6 +582,7 @@ function classifyBranches(repo, worktrees, integrationSha, integrationBranch) {
   for (const line of raw ? raw.split('\n') : []) {
     const [name, tip, date] = line.split('\0');
     if (!name) continue;
+    if (deadline && deadline.over()) { deadline.hit('classifyBranches'); break; }
     const row = { branch: name, tip, last_commit_unix: Number(date) || null, class: null, ahead: null, checked_out_in: checkedOut.get(name) || null, integrated: null };
     if (name === mainBranch) { row.class = 'integration-ref'; rows.push(row); continue; }
     assignIntegrated(row, isIntegrated(repo, tip, integrationSha));
@@ -933,11 +959,12 @@ function branchLastActivity(repo, b) {
   return t || null;
 }
 
-function annotateWorktrees(rows, cfg, nowMs, procs, repo) {
+function annotateWorktrees(rows, cfg, nowMs, procs, repo, deadline = null) {
   for (const w of rows) {
     w.marker_valid = null; w.retention_reason = null; w.retention_expires_at = null; w.lease = null; w.lease_expired = null;
     w.detached = false; w.head_is_branch_tip = null; w.cwd_busy = null; w.in_use = null;
     if (w.class === 'missing-dir') continue;
+    if (deadline && deadline.over()) { deadline.hit('annotateWorktrees'); w.cwd_busy = null; break; }
     // cwd_busy keeps its old meaning for the callers: true = in use (any of cwd/exe/maps), null = unknowable, false = free
     const use = worktreeInUse(procs, w.path);
     w.in_use = use;
@@ -965,13 +992,16 @@ function readCachedSizes(common) {
     return m;
   } catch { return new Map(); }
 }
-// du -sk per path under one shared budget; null once it is spent.
-function measureSizes(paths) {
+// du -sk per path under one shared budget; null once it is spent. A deadline (scan only) bounds each du
+// and stops the loop once it passes: bytes stay null instead of burning budget on sizes.
+function measureSizes(paths, deadline = null) {
   const start = Date.now(); const out = new Map();
   for (const p of paths) {
+    if (deadline && deadline.over()) { deadline.hit('measureSizes'); out.set(p, null); continue; }
     const left = SIZE_BUDGET_MS - (Date.now() - start);
-    if (left <= 0) { out.set(p, null); continue; }
-    const r = spawnSync('du', ['-sk', '--', p], { encoding: 'utf8', timeout: left });
+    const budget = deadline ? Math.min(left, deadline.remainingMs()) : left;
+    if (budget <= 0) { out.set(p, null); continue; }
+    const r = spawnSync('du', ['-sk', '--', p], { encoding: 'utf8', timeout: budget });
     const kb = r.status === 0 ? Number(String(r.stdout).split(/\s/)[0]) : NaN;
     out.set(p, Number.isFinite(kb) ? kb * 1024 : null);
   }
@@ -1126,6 +1156,7 @@ function computeNeedsHuman(rows, branches, ctx) {
   const markerBranches = new Map();
   for (const w of rows) if (w.marker_strict && w.marker_strict.valid && fs.existsSync(w.path)) markerBranches.set(w.marker_strict.branch, w);
   for (const w of rows) {
+    if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit('needs_human'); break; }
     if (w.class === 'live' || w.class === 'missing-dir' || w.class === 'busy') continue; // busy: a process uses it, never offered for removal
     // A session worktree with a process in it is in use; a marked rail worktree is judged by its marker and lock.
     if (w.cwd_busy === true && w.path.startsWith(wtRoot) && w.marker_valid !== true) continue;
@@ -1147,6 +1178,7 @@ function computeNeedsHuman(rows, branches, ctx) {
     else if (w.class === 'clean-unintegrated' || w.class === 'clean-integrated') list.push(entry(cmdRemoveSafe(w)));
   }
   for (const b of branches) {
+    if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit('needs_human'); break; }
     if (b.class !== 'unintegrated') continue;
     const dispatch = isDispatchBranch(b.branch, ctx.cfg);
     if (dispatch && !ctx.failedBranches.has(b.branch)) {
@@ -1205,9 +1237,9 @@ function computeNeedsHuman(rows, branches, ctx) {
   return list;
 }
 
-function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes) {
+function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes, deadline = null) {
   const list = computeNeedsHuman(rows, branches, ctx);
-  const sizes = sizeMode === 'measure' ? measureSizes(list.filter((e) => e.kind === 'worktree').map((e) => e.path)) : cachedSizes;
+  const sizes = sizeMode === 'measure' ? measureSizes(list.filter((e) => e.kind === 'worktree').map((e) => e.path), deadline) : cachedSizes;
   for (const e of list) if (e.kind === 'worktree') e.bytes = sizes.has(e.path) ? sizes.get(e.path) : null;
   report.needs_human = list;
   report.needs_human_count = list.length;
@@ -1702,18 +1734,24 @@ function main() {
   }
   if (o.cmd === 'reap' && o.auto) return runAuto(o, mainPath, integrationSha.out, integrationBranch, common);
 
-  const worktrees = classifyWorktrees(mainPath, mainPath, integrationSha.out);
-  const branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch);
+  // The scan deadline (scan only) bounds the whole run: one clock from here on, checked between rows
+  // by the classification and annotation loops, by measureSizes and by attachNeedsHuman.
+  const deadline = o.cmd === 'scan' ? processDeadline(o.deadlineMs) : null;
+  const worktrees = classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline);
+  const branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch, deadline);
   const count = (rows, key) => rows.reduce((acc, r) => { acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
   const seats = classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays);
+  const partial = Boolean(deadline && deadline.over());
   const report = { command: o.cmd, repo: mainPath, integration_ref: reportedRef, integration_sha: integrationSha.out, worktrees, branches, final_panel_seats: seats.rows, summary: { worktrees: count(worktrees, 'class'), branches: count(branches, 'class'), final_panel_seats: count(seats.rows, 'class') } };
+  if (partial) report.partial = true;
 
   if (o.cmd === 'scan') {
     const cfg = loadResidueConfig();
     const nowMs = Date.now();
-    annotateWorktrees(worktrees, cfg, nowMs, readProcUse(), mainPath);
-    const ctx = { mainPath, cfg, nowMs, sig: loadCampaignSignal(common), failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches };
-    attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', readCachedSizes(common));
+    annotateWorktrees(worktrees, cfg, nowMs, readProcUse(), mainPath, deadline);
+    const ctx = { mainPath, cfg, nowMs, sig: loadCampaignSignal(common), failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches, deadline };
+    attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', readCachedSizes(common), deadline);
+    if (deadline && deadline.over()) report.partial = true; // a deadline crossed in annotate/needs_human also marks the report
     writeStdout(`${JSON.stringify(report)}\n`);
     return 0;
   }

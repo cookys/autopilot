@@ -17,7 +17,10 @@
 //
 // The scan (scripts/repo-residue-sweep.js scan --json) can take seconds on a repo with many worktrees, so it is spawned
 // ASYNCHRONOUSLY, never on the tick's critical path, at most once per THROTTLE_S per publisher (= per project), and never
-// two at once. On any failure (spawn error, non-zero exit, unparseable output, timeout) the previous file is left in place
+// two at once. Every spawn also carries `--deadline-ms SCAN_DEADLINE_MS`: the sweep classifies rows under a soft deadline
+// and prints a partial report (`partial: true`, one stderr line) when the repo's git blocks, so a wedged repo bounds the
+// run instead of burning a core for ever (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). On any failure (spawn error, non-zero
+// exit, unparseable output, timeout) the previous file is left in place
 // and one line is logged; the next attempt waits the throttle again. If the main worktree cannot be resolved the publish is skipped the same way
 // (scanning the supplied checkout instead would silently change what is counted).
 
@@ -52,6 +55,9 @@ const THROTTLE_S = 60;
 // but never for longer than MAX_AGE_S (dirty/clean state of a worktree is not part of the fingerprint).
 const MAX_AGE_S = 900;
 const SCAN_TIMEOUT_MS = 45000;
+// The sweep's own soft deadline, passed as --deadline-ms on every spawn: it stops classifying further rows
+// once spent and prints a partial report, so the child ends before SCAN_TIMEOUT_MS even on a repo whose git blocks.
+const SCAN_DEADLINE_MS = 30000;
 const MAX_OUT_BYTES = 8 * 1024 * 1024;
 const AUTO_SCHEMA = 'autopilot.residue-auto/1';
 const AUTO_FILE = 'autopilot-residue-auto.json';
@@ -184,7 +190,7 @@ function readAutoRecord(common) {
 }
 
 // `repo` is a directory or a function returning one (the watcher passes a function: its repository root can change).
-function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {}, now = Date.now, sweep = SWEEP, nodeBin = process.execPath, throttleS = THROTTLE_S, maxAgeS = MAX_AGE_S }) {
+function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {}, now = Date.now, sweep = SWEEP, nodeBin = process.execPath, throttleS = THROTTLE_S, maxAgeS = MAX_AGE_S, scanDeadlineMs = SCAN_DEADLINE_MS }) {
   const file = path.join(runsDir, `${key}.residue.json`);
   let lastStartMs = null;
   let inflight = null; // Promise while a scan runs
@@ -229,7 +235,7 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         if (print !== null && main === lastMain && print === lastPrint && lastScanOkMs !== null && nowMs - lastScanOkMs < maxAgeS * 1000) return false; // nothing changed: no scan
         const common = await commonDirOf(main);
         const printBefore = common ? repoFingerprint(common) : null;
-        const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json'], SCAN_TIMEOUT_MS);
+        const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
         const ok = finish(scanned, readAutoRecord(common));
         if (ok) { lastScanOkMs = nowMs; lastMain = main; lastCommon = common; lastPrint = printBefore; }
         return ok;

@@ -165,3 +165,97 @@ test('integration ref trunk is protected when passed as refs/heads/trunk', () =>
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---- scan --deadline-ms (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW) -------------------------------------------------
+// A scan the watcher spawns must end within its deadline even when the repo makes it slow: the
+// classification loops check the clock between rows, print one stderr line and publish a partial report.
+//
+// The slow repo below is a PATH stub: every git call the sweep makes that is NOT one of the fixed
+// setup calls (show-toplevel, worktree list, the verify/abbrev-ref/path-format rev-parse family,
+// for-each-ref) sleeps before answering, so the per-worktree classification cannot keep up with a
+// tiny deadline and the run must stop between rows instead of walking all of them. The deadline is
+// checked BETWEEN rows: one git call may still be in flight when it passes, so the sleep must stay
+// well under the test's own timeout (the run ends after the row in flight finishes). The real git is
+// reached by absolute path: `command git`/`exec git` would re-resolve through the stubbed PATH.
+// The argument is SECONDS (shell `sleep`), not ms. AUTOPILOT_RESIDUE_RECENT_HOURS=0 is set by the
+// scan env below: a fresh fixture worktree would otherwise be classed `live` by the 24 h
+// recent-activity guard before its status call runs, and the stub would never be hit.
+
+function makeSlowRepo(root, sleepS) {
+  const repo = path.join(root, 'repo');
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'the test needs a real git on PATH to build the stub');
+  const Q = String.fromCharCode(34);
+  const D = String.fromCharCode(36);
+  const arms = [' rev-parse --show-toplevel', ' worktree list', ' rev-parse --verify', ' rev-parse --symbolic-full-name', ' rev-parse --abbrev-ref', ' rev-parse --path-format=absolute', ' for-each-ref'];
+  const lines = ['#!/bin/sh', `case ${Q} ${D}* ${Q} in`];
+  for (const a of arms) lines.push(`  *${Q}${a}${Q}*) exec ${realGit} ${Q}${D}@${Q} ;;`);
+  lines.push(`  *) sleep ${sleepS}; exec ${realGit} ${Q}${D}@${Q} ;;`);
+  lines.push('esac', '');
+  fs.writeFileSync(path.join(bin, 'git'), lines.join('\n'));
+  fs.chmodSync(path.join(bin, 'git'), 0o755);
+  fs.mkdirSync(repo);
+  const g = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
+  g('init', '-q', '-b', 'side');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  g('add', 'a.txt');
+  g('-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
+  for (const b of ['slow-one', 'slow-two', 'slow-three']) addWorktree(repo, root, b);
+  return { repo, bin };
+}
+
+test('scan --deadline-ms: a repo slower than the deadline ends within it, partial, and says so on stderr (negative control: without the flag the same repo walks every row)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo, bin } = makeSlowRepo(root, 2);
+    const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0' };
+    const t0 = Date.now();
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '300'], { encoding: 'utf8', env, timeout: 20000 });
+    const wall = Date.now() - t0;
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(wall < 15000, `the run ended in ${wall} ms: the deadline passed mid-row, the row in flight finished, and no further row was classified (unbounded it walks every row)`);
+    assert.match(run.stderr, /scan deadline 300 ms reached after/);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.partial, true);
+    assert.ok(report.worktrees.length < 3, `classification stopped early (${report.worktrees.length} of 3 worktrees)`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scan without --deadline-ms is unchanged: full report, no partial flag (positive control for the flag)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-nodeadline-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo, bin } = makeSlowRepo(root, 2);
+    const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0' };
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json'], { encoding: 'utf8', env, timeout: 60000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /scan deadline/);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.partial, undefined, 'no partial flag without a deadline');
+    assert.equal(report.worktrees.length, 3, 'every worktree is classified');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scan --deadline-ms is rejected on the other commands and on a non-positive value', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-usage-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const repo = makeRepo(root);
+    const out = path.join(root, 'out');
+    const preserve = spawnSync(process.execPath, [SWEEP, 'preserve', '--repo', repo, '--out', out, '--deadline-ms', '100'], { encoding: 'utf8' });
+    assert.equal(preserve.status, 2);
+    assert.match(preserve.stderr, /--deadline-ms belongs to scan/);
+    const bad = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '0'], { encoding: 'utf8' });
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /--deadline-ms must be a positive number/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

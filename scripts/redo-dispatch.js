@@ -51,6 +51,12 @@ function reasonOf(result, run) {
   }
   return 'dispatch_failed';
 }
+// The probe prints {choose,reason,detail}; its detail (endpoint_not_ready) or reason names the cause.
+function probeReason(probe) {
+  let doc = null; try { doc = parseJson(probe.stdout || ''); } catch (_) { doc = null; }
+  const v = doc && (doc.detail || doc.reason);
+  return typeof v === 'string' && REASON_TOKEN.test(v) ? v : reasonOf({ status: 'failure' }, probe);
+}
 function main() {
   const o = options(process.argv.slice(2));
   const start = Date.now();
@@ -103,7 +109,11 @@ function main() {
     const probe = spawnSync(process.execPath, [slotBin, '--probe-only', '--role', 'implementer'],
       { encoding: 'utf8', timeout: 20000, maxBuffer: 4 * 1024 * 1024 });
     if (probe.status !== 0) {
-      attempts.push({ model: null, status: 'no_local_engine', commit: null, exit_code: null, stderr: '', reason: null });
+      const probeErr = probe.error ? `spawn:${probe.error.code || 'error'}` : '';
+      attempts.push({ model: null, status: 'no_local_engine', commit: null,
+        exit_code: typeof probe.status === 'number' ? probe.status : null,
+        stderr: (probeErr || String(probe.stderr ?? '')).slice(0, STDERR_LIMIT),
+        reason: probeErr ? probeErr.split(':')[0] : probeReason(probe) });
       console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now() }));
       return;
     }
@@ -127,7 +137,7 @@ function main() {
       attempts.push({ model, status, commit: result.commit || null,
         exit_code: typeof run.status === 'number' ? run.status : null,
         stderr: (typeof run.stderr === 'string' ? run.stderr : String(run.stderr ?? '')).slice(0, STDERR_LIMIT),
-        reason: reasonOf(result, run) });
+        reason: reasonOf(status === result.status ? result : { ...result, status: 'failure' }, run) });
       if (status === 'committed') break;
     }
     console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now() }));

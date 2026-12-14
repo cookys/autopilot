@@ -86,7 +86,7 @@ test('unavailable local engine records no_local_engine once and never dispatches
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const r=run({...env,UNAVAILABLE:'1'}); assert.equal(r.status,0,r.stderr);
   const out=JSON.parse(r.stdout); assert.equal(out.attempts.length,1);
-  assert.deepEqual(out.attempts[0],{model:null,status:'no_local_engine',commit:null,exit_code:null,stderr:'',reason:null});
+  assert.equal(out.attempts[0].status,'no_local_engine'); assert.equal(out.attempts[0].model,null); assert.equal(out.attempts[0].exit_code,1);
   assert.ok(!fs.existsSync(path.join(dir,'calls')),'dispatch must not run when the engine is unavailable');
 });
 
@@ -115,7 +115,7 @@ test('nonzero exit with committed JSON falls back', t => {
   fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; console.log(JSON.stringify({status:'committed',commit:'abc123'})); process.exit(n===1?1:0);\n`, {mode:0o755});
   const r=run(env); assert.equal(r.status,0,r.stderr);
   const attempts=JSON.parse(r.stdout).attempts;
-  assert.equal(attempts.length,2); assert.equal(attempts[0].status,'failure'); assert.equal(attempts[0].exit_code,1); assert.equal(attempts[1].status,'committed');
+  assert.equal(attempts.length,2); assert.equal(attempts[0].status,'failure'); assert.equal(attempts[0].exit_code,1); assert.notEqual(attempts[0].reason,'committed'); assert.equal(attempts[1].status,'committed');
 });
 
 // Review g1: a key/value reason in stderr yields its value, not the key (red before the fix: 'reason').
@@ -124,4 +124,12 @@ test('reason=X in stderr records X', t => {
   fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1){console.error('reason=engine_unavailable detail=pre-probe');process.exit(2)} console.log(JSON.stringify({status:'committed',commit:'abc123'}));\n`, {mode:0o755});
   const r=run(env); assert.equal(r.status,0,r.stderr);
   assert.equal(JSON.parse(r.stdout).attempts[0].reason,'engine_unavailable');
+});
+
+// Review g2: a failed probe records its own diagnostics (red before the fix: null/empty/null).
+test('failed probe records its reason', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'resolve'), `#!/usr/bin/env node\nconsole.log(JSON.stringify({choose:false,reason:'no_free_slot',detail:'endpoint_not_ready'}));process.exit(3);\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0]; assert.equal(a.exit_code,3); assert.equal(a.reason,'endpoint_not_ready');
 });

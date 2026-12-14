@@ -38,6 +38,19 @@ echo 'exit ${GATE_RC:-0}' > deploy/wt-regate.sh
 git add .
 git commit -qm base -m "Fleet-Task: fixture"
 git update-ref refs/remotes/origin/develop HEAD
+# rewt.sh re-sources common.sh, which re-reads the config and resets
+# HETERO_CLONE to $D/clone; the clone dir must exist and carry the impl
+# branch for the fallback worktree to be recreated from it.
+mkdir -p "$D/clone"
+git -C "$D/clone" init -q -b develop
+git -C "$D/clone" remote add origin "$REPO"
+# The sandbox denies file transports via GIT_ALLOW_PROTOCOL and
+# GIT_CONFIG_* protocol.allow=never; the fixture fetch needs them unset.
+# Fetch into remote-tracking refs only: rewt.sh fetches refs/heads/<branch>
+# explicitly, and a checked-out branch refuses a direct fetch.
+env -u GIT_ALLOW_PROTOCOL GIT_ALLOW_PROTOCOL=file \
+  git -C "$D/clone" fetch -q origin 'refs/heads/*:refs/remotes/origin/*'
+git -C "$D/clone" update-ref refs/remotes/origin/develop "$(git -C "$REPO" rev-parse develop)"
 HETERO_CLONE="$REPO"
 cd "$HETERO_CLONE"
 git checkout -qb impl/test
@@ -73,7 +86,7 @@ log=$STATE/runs/B.boundary.log
 before=$(wc -l < "$STATE/pipe.result")
 printf '%s\n' '{"status":"boundary_rejected","commit":"0123456789abcdef0123456789abcdef01234567","branch":"impl/test"}' > "$log"
 rc=0
-PATH="$D:$PATH" LANE_READBACK_RETRY=1 bash "$P/after-run.sh" B b "$log" "" local "" "$REPO" 2>"$D/boundary.err" || rc=$?
+PATH="$D:$PATH" OWNER_MODE=0 LANE_READBACK_RETRY=1 bash "$P/after-run.sh" B b "$log" "" local "" "$REPO" 2>"$D/boundary.err" || rc=$?
 if (( rc == 0 )); then
   echo "FAIL boundary_rejected did not stop the external path"
   exit 4
@@ -87,6 +100,70 @@ if [[ $(wc -l < "$STATE/pipe.result") != "$before" ]]; then
   exit 4
 fi
 grep -q 'boundary_rejected' "$STATE/runs/lane.log" || { echo "FAIL boundary event not logged"; exit 4; }
+# Negative control (owner handoff): in OWNER_MODE after-run.sh publishes the
+# end event and hands every transition to the owner. It must never dispatch
+# review or boundary retry synchronously: an owner poll between the event and
+# the resulting receipt would otherwise schedule the same work twice. Remove
+# the owner-mode exit and this case goes green via a synchronous pipe
+# dispatch (a REGATE-RED receipt for short `own`).
+mkdir -p "$STATE/runs"
+faillog=$STATE/runs/B.owner.log
+printf '%s\n' '{"status":"failed","worktree":"'"$wt"'"}' '{"status":"committed","branch":"impl/test"}' > "$faillog"
+before=$(wc -l < "$STATE/pipe.result")
+PATH="$D:$PATH" OWNER_MODE=1 bash "$P/after-run.sh" B own "$faillog" "" local "" "$REPO" 2>/dev/null || true
+if [[ $(wc -l < "$STATE/pipe.result") != "$before" ]]; then
+  echo "FAIL owner mode dispatched pipe4 synchronously"
+  exit 5
+fi
+grep -q ' end B own committed$' "$STATE/runs/lane.log" || { echo "FAIL owner end event not published"; exit 5; }
+# The remaining cases exercise the external (non-owner) path.
+unset OWNER_MODE
+# Negative control (single-record field extraction): fields must come
+# exclusively from the LAST status-bearing JSON record. A per-key scan across
+# records would carry the failed attempt's worktree into the committed
+# receipt. The stale path exists (a directory from an earlier attempt) but is
+# not a git worktree: with the per-key parser pipe4 runs on it and dies, no
+# review receipt. With the single-record parser the committed record omits
+# the worktree, so after-run recreates it from impl/test via rewt.sh and the
+# pipe completes (SHIP-AS-IS). pipe4 is keyed by branch (test), so the
+# receipt is `test review=...`.
+mkdir -p "$WORKTREE_ROOT/rewt-stale"
+mixedlog=$STATE/runs/B.mixed.log
+printf '%s\n' '{"status":"failed","worktree":"'"$WORKTREE_ROOT/rewt-stale"'"}' '{"status":"committed","branch":"impl/test"}' > "$mixedlog"
+before=$(grep -c 'test review=' "$STATE/pipe.result")
+rc=0
+PATH="$D:$PATH" bash "$P/after-run.sh" B mix "$mixedlog" "" local "" "$REPO" 2>"$D/mixed.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL mixed receipt did not complete the pipe (rc=$rc)"; cat "$D/mixed.err"; exit 6; }
+after=$(grep -c 'test review=' "$STATE/pipe.result")
+[[ $after == $((before + 1)) ]] || { echo "FAIL mixed receipt did not record a review (before=$before after=$after)"; cat "$D/mixed.err"; exit 6; }
+grep -Fx 'test review=SHIP-AS-IS' "$STATE/pipe.result" || { echo "FAIL mixed review was not SHIP-AS-IS"; exit 6; }
+# Negative control (per-ticket admission): a second launch for a ticket whose
+# dispatcher is still live must be refused with lane_busy, while a finished
+# run must not block a fresh launch. Remove the lock/live-PID check in
+# launch.sh and the first case goes green (a real dispatch attempt).
+admit=$STATE/runs
+printf 'brief for TT\n' > "$D/brief.md"
+mkdir -p "$D/clone"
+cat > "$admit/TT.live.qwen4.log" <<EOF
+{"task":"TT","dispatch_pid":$$,"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TT second "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TT"* ]] || { echo "FAIL overlapping launch not refused: $out"; exit 7; }
+[[ ! -e "$admit/TT.second.qwen4.log" ]] || { echo "FAIL refused launch still published a dispatcher log"; exit 7; }
+# A finished run closes with rc=; its (possibly recycled) pid must not block.
+# Use a fresh ticket: the live TT log above is still present and correctly
+# blocks, so the finished probe needs its own ticket to be unblocked.
+cat > "$admit/TF.finished.qwen4.log" <<EOF
+{"task":"TF","dispatch_pid":$$,"started_epoch":$(date +%s)}
+rc=0
+EOF
+cat > "$D/dispatch-hetero.sh" <<'DISPATCH'
+exit 0
+DISPATCH
+chmod +x "$D/dispatch-hetero.sh"
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next "$D/brief.md" develop 2>&1) || true
+[[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
+[[ -e "$admit/TF.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
 # Negative control (sandbox refusal): with bwrap unable to run and no operator
 # opt-out, the sandbox must refuse candidate code fail-closed (rc 97). The
 # fixture bwrap fails unconditionally, so the case is host-independent; remove

@@ -42,9 +42,13 @@ and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
   accordingly. Only the hub supplies new tickets.
 
 For each hub ticket-run event, invoke
-`OWNER_MODE=1 ./launch.sh TASK SHORT BRIEF [BASE]` or `launch-terra.sh`
-with the same arguments. Use a unique short name per attempt. Without
-OWNER_MODE the launcher handles review synchronously. after-run.sh closes
+`OWNER_MODE=1 ./launch.sh local TASK SHORT BRIEF [BASE]` or
+`OWNER_MODE=1 ./launch-terra.sh TASK SHORT BRIEF [BASE]` (launch-terra.sh
+supplies the `codex` runner; launch.sh always takes the runner as its first
+argument). Use a unique short name per attempt. Without OWNER_MODE the
+launcher handles review synchronously. launch.sh admits one live dispatch per
+ticket: an overlapping launch for the same ticket exits with `lane_busy`
+while a dispatcher for that ticket is still running. after-run.sh closes
 the child and hands only committed work to the pipe; a boundary_rejected
 receipt rides the retry chain and never reaches the pipe, whether or not it
 carried a commit.
@@ -65,8 +69,9 @@ test creates itself.
 The minimal core drops the qc/A-B and readout tooling. Their files are
 removed and the core paths that referenced them degrade instead of calling:
 
-* readout.sh / runs.js / refill.sh — utilization reporting, the local
-  admission lock and lane refill. launch.sh no longer checks `lane_busy`.
+* readout.sh / runs.js / refill.sh — utilization reporting and lane refill.
+  launch.sh keeps its own per-ticket admission (lock + live-dispatcher
+  check) inline; the runs.js-based reporting and refill stay deferred.
 * rb-terra.sh — the no_op readback chain. A `no_op` receipt parks the row
   in an inert `readback` stage; the owner never schedules it.
 * hp-run.sh — hotpath QC/AB measurement. pipe4.sh stops after a

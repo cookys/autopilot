@@ -792,9 +792,9 @@ function main() {
     // reports failures with no rc line to name them is red (the file is incomplete).
     const failed = failingSuites(opts.suitesResult.text);
     let fresh = failed.filter((name) => !opts.known.has(name));
-    const summaryFailures = Number((/summary: \d+ run, (\d+) failed/.exec(opts.suitesResult.text || '') || [])[1]);
-    if (Number.isFinite(summaryFailures) && summaryFailures > failed.length) {
-      fresh = fresh.length > 0 ? fresh : [`(suites-result summary reports ${summaryFailures} failed, no rc lines)`];
+    const summary = /^summary: (\d+) run, (\d+) failed$/.exec(opts.suitesResult.summary || '');
+    if (!summary || Number(summary[1]) !== opts.suitesResult.lines.length || Number(summary[2]) !== failed.length) {
+      fresh = ['(incomplete suites-result evidence)'];
     }
     if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh }, 1);
   } else if (opts.resultFile) {
@@ -828,13 +828,15 @@ function main() {
 
   const again = git(['fetch', opts.remote]);
   if (again.status !== 0) finish({ status: 'fetch_failed', detail: tail(again.stderr || again.stdout), checks }, 1);
-  const ancestor = git(['merge-base', '--is-ancestor', opts.baseRef, 'HEAD']);
+  let ancestor = git(['merge-base', '--is-ancestor', opts.baseRef, 'HEAD']);
   if (ancestor.status === 1 && opts.mergeBaseMove) {
     // The base moved after the review (depth0-B). Absorb it instead of stopping:
     // merge the (now-moved) base ref into the local merge, then push the new tip.
     const moved = mergeMovedBase(git, opts, log.logPath);
     if (moved.status === 'conflict') finish({ status: 'conflict', conflicted: moved.conflicted, checks }, 1);
     if (moved.status === 'merge_failed') finish({ status: 'merge_failed', detail: moved.detail, checks }, 1);
+    // Recorded evidence (suites-result/result-file) cannot cover a combined tree after
+    // the base moved, unless the caller explicitly opted out of suites (--suites none).
     if (!opts.suiteCmd && (opts.suitesResult || opts.resultFile) && opts.suites !== 'none') {
       finish({ status: 'base_moved', detail: 'fresh suite evidence unavailable after absorbing the base', checks }, 1);
     }
@@ -850,7 +852,9 @@ function main() {
       checks[cmd.key] = result.status;
       if (result.status !== 0) finish({ status: 'check_failed', checks }, 1);
     }
-  } else if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);
+    ancestor = git(['merge-base', '--is-ancestor', opts.baseRef, 'HEAD']);
+  }
+  if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);
   if (ancestor.status !== 0 && ancestor.status !== 1) finish({ status: 'base_check_failed', detail: tail(ancestor.stderr || ancestor.stdout), checks }, 1);
   const pushed = git(['push', opts.remote, 'HEAD:develop']);
   if (pushed.status !== 0) {
@@ -881,12 +885,12 @@ function main() {
 // both the reviewed branch and the new base. Called with HEAD at the local merge commit.
 // Returns {status: 'ok'|'conflict'|'merge_failed', conflicted?, detail?}.
 // A conflict leaves the worktree clean (merge aborted) and names the conflicted paths;
-// nothing is pushed. The absorb commit keeps git's own merge message: the qc-gate trailer
-// paragraph lives on the first merge commit, which the pushed history still contains.
+// nothing is pushed. The absorb commit carries the same QC trailer paragraph.
 function mergeMovedBase(git, opts, logPath) {
   const head = headSha(git);
   if (!head) return { status: 'merge_failed', detail: 'HEAD unknown before absorbing the moved base' };
-  const absorbed = git(['merge', '--no-ff', '--no-edit', opts.baseRef]);
+  const message = commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration);
+  const absorbed = git(['merge', '--no-ff', '-m', message, opts.baseRef]);
   if (absorbed.status !== 0) {
     const paths = conflictPaths(git);
     if (paths.length > 0) {

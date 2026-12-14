@@ -58,10 +58,10 @@
 #   4. engine: a complete ticket resolves `scripts/resolve-dispatch.sh --role implementer`
 #            (the local model seat); a ticket missing done_when or a goal (needs_spec)
 #            resolves `--role foreman` instead — the spec-completion work goes to the
-#            foreman seat, never hardcoded here (the table owns it). Only the resolved
-#            model id passes through as --impl-model; the runner stays ticket-run's own
-#            call. A resolution failure falls back to ticket-run's default with one
-#            stderr line.
+#            foreman seat, never hardcoded here (the table owns it). The resolved runner,
+#            model AND endpoint pass through as --impl-runner/--impl-model/--impl-endpoint
+#            (a field the resolver leaves empty is simply not passed). A resolution failure
+#            falls back to ticket-run's default with one stderr line.
 #   5. a ticket missing done_when or a goal is NOT bounced: the foreman brief's first
 #            content header is 「先補齊驗收條件寫回單上，再交本機實作」 (the foreman completes
 #            the spec and hands implementation to the local implementer seat — it never
@@ -524,14 +524,22 @@ write_brief() { # <file>
 # ---- 4. the engine seat (never hardcoded: resolve-dispatch's row for $role) --------------------------
 # A complete ticket resolves the implementer seat; a needs_spec ticket resolves the foreman
 # seat (the table owns the model — nothing is hardcoded here, and the grok boundary stays
-# resolve-dispatch's call). Only the model id is passed through (--impl-model); the runner
-# stays ticket-run's own call.
+# resolve-dispatch's call). The resolved runner, model AND endpoint pass through as
+# --impl-runner/--impl-model/--impl-endpoint (ticket-run accepts all three); a field the
+# resolver leaves empty is simply not passed.
+impl_runner=""
 impl_model=""
+impl_endpoint=""
 if resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role "$role" 2>/dev/null)" && [ -n "$resolved" ]; then
-  impl_model="$(printf '%s' "$resolved" | node -e '
+  seat_json="$(printf '%s' "$resolved" | node -e '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-      try{const j=JSON.parse(s);process.stdout.write(String(j.model||""))}catch{process.stdout.write("")}
-    });' 2>/dev/null)" || impl_model=""
+      try{const j=JSON.parse(s);process.stdout.write([j.runner||"",j.model||"",j.endpoint||""].join("\n"))}catch{process.stdout.write("\n\n")}
+    });' 2>/dev/null)" || seat_json=""
+  if [ -n "$seat_json" ]; then
+    impl_runner="$(printf '%s\n' "$seat_json" | sed -n 1p)"
+    impl_model="$(printf '%s\n' "$seat_json" | sed -n 2p)"
+    impl_endpoint="$(printf '%s\n' "$seat_json" | sed -n 3p)"
+  fi
 fi
 
 # The launch arguments as ONE array: the pre-launch precheck, the detached wrapper and the
@@ -549,7 +557,9 @@ build_launch_args() {
     --repo-root "$repo_root"
     --out "$out_file"
   )
+  [ -n "$impl_runner" ] && LAUNCH_ARGS+=(--impl-runner "$impl_runner")
   [ -n "$impl_model" ] && LAUNCH_ARGS+=(--impl-model "$impl_model")
+  [ -n "$impl_endpoint" ] && LAUNCH_ARGS+=(--impl-endpoint "$impl_endpoint")
 }
 
 ticket_run_cmd() { # prints the ticket-run command this script starts (engine args included)

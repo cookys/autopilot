@@ -6,7 +6,8 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
+const http = require('node:http');
 
 const CLI = path.join(__dirname, 'local-dispatch-board.js');
 const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ldb-'));
@@ -53,15 +54,45 @@ function seed(lines) {
   return dir;
 }
 
+// Gateway env cleared by default: the ambient host may set LOCAL_GATEWAY_STATUS_URL / LOCAL_GATEWAY_MAP_URL in
+// process.env, and a no-URL or no-map test would then hit live host config. Per-test `env` overrides re-add what
+// a test needs (test-ambient-gateway-env).
+const GW_ENV_CLEAR = { LOCAL_GATEWAY_STATUS_URL: '', LOCAL_GATEWAY_MAP_URL: '' };
+
 function run(args, env) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8', timeout: 30_000,
-    env: Object.assign({}, process.env, { LOCAL_BOARD_NOW: String(NOW) }, env || {}),
+    env: Object.assign({}, process.env, GW_ENV_CLEAR, { LOCAL_BOARD_NOW: String(NOW) }, env || {}),
+  });
+}
+
+// Async spawn: the gateway tests serve a stub over loopback from THIS process, and the board's gateway read is
+// async — a spawnSync here would block the event loop the stub server lives on and deadlock the read. Same
+// interface as run(): { status, stdout, stderr }.
+function runAsync(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      env: Object.assign({}, process.env, GW_ENV_CLEAR, { LOCAL_BOARD_NOW: String(NOW) }, env || {}),
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    const killer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`runAsync timed out: ${args.join(' ')}`)); }, 30_000);
+    child.on('error', (e) => { clearTimeout(killer); reject(e); });
+    child.on('close', (status) => { clearTimeout(killer); resolve({ status, stdout, stderr }); });
   });
 }
 
 const board = (args, env) => {
   const r = run([...args, '--json'], env);
+  assert.strictEqual(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+
+// Async twin of board(): for gateway tests whose stub server lives in this process's event loop.
+const boardAsync = async (args, env) => {
+  const r = await runAsync([...args, '--json'], env);
   assert.strictEqual(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
 };
@@ -229,11 +260,13 @@ test('plain output is a table ending in TOTAL; --json prints exactly one parseab
   const plain = run(['--state-dir', dir]);
   assert.strictEqual(plain.status, 0, plain.stderr);
   const lines = plain.stdout.trimEnd().split('\n');
-  assert.match(lines[0], /^# \d+ seat\(s\); \d+ row\(s\) read; \d+ line\(s\) skipped$/, 'the read summary is the first line');
-  assert.strictEqual(lines[1], '', 'a blank line separates the summary from the table');
-  assert.strictEqual(lines[2], 'seat   running_local  handed_in_today  refills_today', 'header row, seat column left-aligned');
-  assert.match(lines[3], /^-{5}  -+  -+  -+$/, 'rule row, one dash run per column width');
-  assert.strictEqual(lines.length, 7, 'summary + blank + header + rule + 2 seats + TOTAL');
+  // With no gateway URL the reason line is the first line, then the old layout unchanged underneath it.
+  assert.match(lines[0], /^閘道讀不到：/, 'the gateway reason line is the first line');
+  assert.match(lines[1], /^# \d+ seat\(s\); \d+ row\(s\) read; \d+ line\(s\) skipped$/, 'the read summary follows');
+  assert.strictEqual(lines[2], '', 'a blank line separates the summary from the table');
+  assert.strictEqual(lines[3], 'seat   running_local  handed_in_today  refills_today', 'header row, seat column left-aligned');
+  assert.match(lines[4], /^-{5}  -+  -+  -+$/, 'rule row, one dash run per column width');
+  assert.strictEqual(lines.length, 8, 'reason + summary + blank + header + rule + 2 seats + TOTAL');
   assert.strictEqual(lines[lines.length - 1], 'TOTAL              1                6              2', 'the last row is TOTAL');
   const json = run(['--state-dir', dir, '--json']);
   assert.strictEqual(json.stdout.trim().split('\n').length, 1, '--json prints exactly one line');
@@ -274,4 +307,662 @@ test('a run still in flight that started within --refill-secs of the previous en
   const out = board(['--state-dir', dir]);
   assert.strictEqual(cell(out, 'seatC').running_local, 1);
   assert.strictEqual(cell(out, 'seatC').refills_today, 1, '30 s after the previous end, still running -> refill');
+});
+
+// ---- the local gateway read ---------------------------------------------------------------------------
+// A stub gateway on 127.0.0.1 (loopback only, never a real host): serves `doc` on one fixed path, or `hang`
+// (answers nothing, for the timeout path), or closes the connection unread (for the read-failure path).
+function stubGateway(handler) {
+  const server = http.createServer((req, res) => handler(req, res));
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port;
+      resolve({
+        port,
+        url: (p) => `http://127.0.0.1:${port}${p}`,
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
+
+const serveJson = (doc, { status = 200, type = 'application/json' } = {}) => (_req, res) => {
+  res.writeHead(status, { 'content-type': type });
+  res.end(JSON.stringify(doc));
+};
+
+// One identity per backend group plus one unmapped hash. seatA is a board seat with a live run; seatC is
+// board-only (running_local 0) but has gateway traffic; the hash 0123abcd... is in no map and carries no label.
+const GW_DOC = {
+  backends: [
+    { name: 'glm-4.6', in_use: 3, state: 'up' },
+    { name: 'quasar-27b-a', in_use: 2, state: 'up' },
+    { name: 'qwen4-a3b-pool', in_use: 10, state: 'up' },
+    { name: 'odd-backend', in_use: 1, state: 'up' },
+  ],
+  identities: [
+    {
+      id: '0123456789abcdef', label: 'seatA', in_flight: 1, queued: 0,
+      window_1h: { requests: 5, output_tokens: 500, http_429: 0 },
+      window_24h: { requests: 99, output_tokens: 9000, http_429: 1 },
+      window_15m: { requests: 2, output_tokens: 120, http_429: 0 },
+    },
+    {
+      id: 'fedcba9876543210', label: '', in_flight: 0, queued: 1,
+      window_1h: { requests: 7, output_tokens: 700, http_429: 0 },
+      window_24h: { requests: 50, output_tokens: 5000, http_429: 0 },
+    },
+    {
+      id: 'aaaaaaaabbbbbbbb', label: '', in_flight: 2, queued: 0,
+      window_1h: { requests: 3, output_tokens: 300, http_429: 0 },
+      window_24h: { requests: 9, output_tokens: 900, http_429: 0 },
+    },
+  ],
+};
+
+const GW_MAP = { 'fedcba9876543210': 'seatC' };
+
+test('(a) gateway present: every seat carries gw_* fields, the 92-lane split and total are right', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    const mapFile = path.join(dir, 'map.json');
+    fs.writeFileSync(mapFile, JSON.stringify(GW_MAP));
+    const out = await boardAsync(['--state-dir', dir, '--gateway-map', mapFile], { LOCAL_GATEWAY_STATUS_URL: stub.url('/status?format=json') });
+    assert.strictEqual(out.gateway.ok, true);
+    assert.strictEqual(out.gateway.url_source, 'env');
+    assert.strictEqual(out.gateway.cap, 92);
+    assert.strictEqual(out.gateway.total_in_use, 16, '3 + 2 + 10 + 1 across the four backends');
+    assert.deepStrictEqual(
+      out.gateway.backends.map((b) => [b.name, b.in_use, b.state]),
+      GW_DOC.backends.map((b) => [b.name, b.in_use, b.state]),
+      'the backends array is relayed verbatim',
+    );
+    // seatA maps by label; the gw_* columns read its identity's windows.
+    const a = cell(out, 'seatA');
+    assert.strictEqual(a.gw_req_1h, 5);
+    assert.strictEqual(a.gw_out_tok_1h, 500);
+    assert.strictEqual(a.gw_in_flight, 1);
+    assert.strictEqual(a.gw_req_15m, 2, 'window_15m present -> the extra column');
+    // seatC maps by the map file; it has no window_15m, so no gw_req_15m.
+    const c = cell(out, 'seatC');
+    assert.strictEqual(c.gw_req_1h, 7);
+    assert.strictEqual(c.gw_out_tok_1h, 700);
+    assert.strictEqual(c.gw_in_flight, 0);
+    assert.strictEqual('gw_req_15m' in c, false, 'no window_15m -> no gw_req_15m');
+    // seatB is a board seat with no gateway identity at all: zeroes, never null.
+    const b = cell(out, 'seatB');
+    assert.deepStrictEqual({ r: b.gw_req_1h, t: b.gw_out_tok_1h, f: b.gw_in_flight }, { r: 0, t: 0, f: 0 });
+    // The plain output's gateway line comes before the table, whose header still names every column.
+    const plain = await runAsync(['--state-dir', dir, '--gateway-map', mapFile], { LOCAL_GATEWAY_STATUS_URL: stub.url('/status?format=json') });
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    const lines = plain.stdout.trimEnd().split('\n');
+    assert.match(lines[0], /^本機引擎在途 16 \/ 92（glm 3\/14、27b 2\/14、Qwen4 A3B 10\/64/, `gateway line first: ${lines[0]}`);
+    assert.match(lines[0], /其他 1（odd-backend 1）/, 'the uncategorisable backend is listed too');
+    const headerIdx = lines.findIndex((l) => l.startsWith('seat'));
+    assert.ok(headerIdx > 0, 'the table header follows the gateway line');
+    for (const col of ['gw_req_1h', 'gw_out_tok_1h', 'gw_in_flight', 'gw_req_15m']) {
+      assert.ok(lines[headerIdx].includes(col), `header names ${col}: ${lines[headerIdx]}`);
+    }
+    assert.ok(lines.some((l) => /^TOTAL/.test(l)), 'the TOTAL row is still the last row');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(a2) backend name grouping: 27b and quasar join, unclassifiable names count in the total and list separately', async () => {
+  const stub = await stubGateway(serveJson({
+    backends: [
+      { name: 'glm-5', in_use: 1, state: 'up' },
+      { name: 'Qwen4-A3B-x', in_use: 2, state: 'up' },
+      { name: 'mystery', in_use: 4, state: 'degraded' },
+    ],
+    identities: [],
+  }));
+  try {
+    const out = await boardAsync(['--state-dir', seed()], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    assert.strictEqual(out.gateway.total_in_use, 7, 'uncategorised lanes still count toward the total');
+    const plain = await runAsync(['--state-dir', seed()], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    const first = plain.stdout.trimEnd().split('\n')[0];
+    assert.match(first, /在途 7 \/ 92（glm 1\/14、27b 0\/14、Qwen4 A3B 2\/64/, 'the three groups by name');
+    assert.match(first, /其他 4（mystery 4）/, `uncategorised listed: ${first}`);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(b) a seat with board lanes but zero gateway requests is listed first as a mismatch', async () => {
+  const stub = await stubGateway(serveJson({
+    backends: [{ name: 'glm', in_use: 1, state: 'up' }],
+    identities: [
+      {
+        id: 'bbbbbbbbbbbbbbbb', label: 'seatA', in_flight: 0, queued: 0,
+        window_1h: { requests: 0, output_tokens: 0, http_429: 0 },
+        window_24h: { requests: 1, output_tokens: 10, http_429: 0 },
+        window_15m: { requests: 0, output_tokens: 0, http_429: 0 },
+      },
+      {
+        id: 'cccccccccccccccc', label: 'seatC', in_flight: 0, queued: 0,
+        window_1h: { requests: 4, output_tokens: 100, http_429: 0 },
+        window_24h: { requests: 4, output_tokens: 100, http_429: 0 },
+      },
+    ],
+  }));
+  try {
+    const dir = seed();
+    const env = { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') };
+    const out = await boardAsync(['--state-dir', dir], env);
+    assert.deepStrictEqual(
+      out.mismatches,
+      [{ seat: 'seatA', running_local: 1, gw_requests: 0, window: '15m' }],
+      'seatA has a live board run but the gateway 15m window is empty; seatC has no board lanes',
+    );
+    const plain = await runAsync(['--state-dir', dir], env);
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    const lines = plain.stdout.trimEnd().split('\n');
+    assert.match(lines[0], /^⚠ 不一致：seatA 看板 1 路、閘道 0 請求$/, `first line is the mismatch: ${lines[0]}`);
+    // The board itself still prints underneath, unchanged.
+    assert.ok(lines.some((l) => /^TOTAL/.test(l)), 'the TOTAL row still follows');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(b2) the mismatch window falls back to 1h when the gateway reports no window_15m', async () => {
+  const stub = await stubGateway(serveJson({
+    backends: [],
+    identities: [
+      {
+        id: 'dddddddddddddddd', label: 'seatA', in_flight: 1, queued: 0,
+        window_1h: { requests: 0, output_tokens: 0, http_429: 0 },
+        window_24h: { requests: 0, output_tokens: 0, http_429: 0 },
+      },
+    ],
+  }));
+  try {
+    const dir = seed();
+    const env = { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') };
+    const out = await boardAsync(['--state-dir', dir], env);
+    assert.deepStrictEqual(out.mismatches, [{ seat: 'seatA', running_local: 1, gw_requests: 0, window: '1h' }]);
+    const plain = await runAsync(['--state-dir', dir], env);
+    assert.match(plain.stdout.trimEnd().split('\n')[0], /^⚠ 不一致：seatA 看板 1 路、閘道 0 請求$/);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(c) no gateway URL: the board prints as before with one reason line; a dead URL prints its failure and exits 0', async () => {
+  const dir = seed();
+  const plain = run(['--state-dir', dir]);
+  assert.strictEqual(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout.trimEnd().split('\n')[0], /^閘道讀不到：/, 'the reason line is the first line');
+  assert.ok(plain.stdout.includes('TOTAL'), 'the board still prints under the reason line');
+  const json = run(['--state-dir', dir, '--json']);
+  assert.strictEqual(json.status, 0, json.stderr);
+  const out = JSON.parse(json.stdout);
+  assert.strictEqual(out.gateway.ok, false);
+  assert.ok(typeof out.gateway.error === 'string' && out.gateway.error.length > 0, 'the JSON carries the reason');
+  assert.strictEqual(out.total.handed_in_today, 6, 'the board is still complete');
+
+  // A URL that answers nothing times out (5 s) and degrades the same way.
+  const stub = await stubGateway((_req, _res) => { /* hang */ });
+  try {
+    const env = { LOCAL_GATEWAY_STATUS_URL: stub.url('/hang') };
+    const r = await runAsync(['--state-dir', dir], env);
+    assert.strictEqual(r.status, 0, 'a gateway failure is never a board failure');
+    assert.match(r.stdout.trimEnd().split('\n')[0], /^閘道讀不到：/);
+    const j = JSON.parse((await runAsync(['--state-dir', dir, '--json'], env)).stdout);
+    assert.strictEqual(j.gateway.ok, false);
+    assert.match(j.gateway.error, /timeout|timed out|逾時/i, `the error names the timeout: ${j.gateway.error}`);
+  } finally {
+    await stub.close();
+  }
+
+  // A malformed JSON body degrades too.
+  const bad = await stubGateway((_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{not json'); });
+  try {
+    const env = { LOCAL_GATEWAY_STATUS_URL: bad.url('/bad') };
+    const j = JSON.parse((await runAsync(['--state-dir', dir, '--json'], env)).stdout);
+    assert.strictEqual(j.gateway.ok, false);
+    assert.match(j.gateway.error, /JSON|json/, `the error names the broken JSON: ${j.gateway.error}`);
+  } finally {
+    await bad.close();
+  }
+});
+
+test('(d) an unmapped hash is listed as its own seat under the hash name', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    const mapFile = path.join(dir, 'map.json');
+    fs.writeFileSync(mapFile, JSON.stringify({ '0123456789abcdef': 'seatZ' }));
+    const out = await boardAsync(['--state-dir', dir, '--gateway-map', mapFile], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    // aaaaaaaaabbbbbbbb is in no map and carries no label: its own row, named by the hash.
+    const ghost = cell(out, 'aaaaaaaabbbbbbbb');
+    assert.ok(ghost, `unmapped hash becomes a seat row: ${out.seats.map((s) => s.seat).join(',')}`);
+    assert.strictEqual(ghost.gw_req_1h, 3);
+    assert.strictEqual(ghost.running_local, 0, 'a gateway-only seat has no board lanes');
+    // The mapped one is no longer named by its hash.
+    assert.strictEqual(cell(out, 'seatZ').gw_req_1h, 5, 'the mapped hash rides on its seat row');
+    assert.strictEqual(out.seats.some((s) => s.seat === '0123456789abcdef'), false);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(e) --json keeps every old field with the gateway read on', () => {
+  const out = board(['--state-dir', seed()], {});
+  for (const k of ['schema', 'date', 'generated_at', 'now', 'stale_mins', 'refill_secs', 'sources', 'seats', 'total', 'skipped_lines', 'skipped_files']) {
+    assert.ok(k in out, `old field ${k} still present`);
+  }
+  for (const s of out.seats) {
+    for (const k of ['seat', 'running_local', 'handed_in_today', 'refills_today']) {
+      assert.ok(k in s, `old seat field ${k} still present`);
+    }
+  }
+  assert.strictEqual(out.schema, 'local-dispatch-board/1');
+  assert.strictEqual(out.total.seat, 'TOTAL');
+});
+
+// ---- round 2: the gateway identity id formula, seat-name resolution and remote map sources ----------------
+// The gateway hashes an identity's user_id: SHA256("local-llm-gateway/status/v1" + one \0 byte + UTF8(user_id)),
+// first 8 bytes lowercase hex (src/status.rs:268,357-362). X-Lane identities carry "lane:<seat name>", Bearer
+// identities the account name. Three real vectors pin the formula.
+const LANE_HASHES = {
+  'lane:fleet--claude': '3790e9e147ab5005',
+  'lane:autopilot--claude': 'f34762a19251cbe2',
+  'lane:updater--claude': '1a66d003b1655ae1',
+};
+
+test('(f) the identity id formula: the three real vectors hash correctly', () => {
+  const { gatewayIdentityId } = require('./local-dispatch-board');
+  for (const [user, want] of Object.entries(LANE_HASHES)) {
+    assert.strictEqual(gatewayIdentityId(user), want, `${user} -> ${want}`);
+  }
+});
+
+test('(g) no map anywhere: board seat fleet--claude still matches gateway id 3790e9e147ab5005 by seat name', async () => {
+  const stub = await stubGateway(serveJson({
+    backends: [{ name: 'glm-4.6', in_use: 2, state: 'up' }],
+    identities: [
+      {
+        id: LANE_HASHES['lane:fleet--claude'], label: '', in_flight: 1, queued: 0,
+        window_1h: { requests: 4, output_tokens: 400, http_429: 0 },
+        window_24h: { requests: 9, output_tokens: 900, http_429: 0 },
+      },
+      {
+        id: LANE_HASHES['lane:updater--claude'], label: '', in_flight: 0, queued: 0,
+        window_1h: { requests: 1, output_tokens: 100, http_429: 0 },
+        window_24h: { requests: 1, output_tokens: 100, http_429: 0 },
+      },
+    ],
+  }));
+  try {
+    // A throwaway state dir holds only the ledger: no local-gateway-map.json inside, no --gateway-map, no URL env.
+    // LOCAL_GATEWAY_MAP_URL is cleared explicitly: runAsync inherits the parent env, and an ambient value would
+    // add a map source this test asserts does not exist.
+    const dir = seed([
+      row('g-1', 'fleet--claude', { status: 'running', started_at: T(300), ended_at: null }),
+      row('g-2', 'updater--claude', { status: 'committed', started_at: T(1200), ended_at: T(1100) }),
+    ]);
+    const out = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: '' });
+    assert.strictEqual(out.gateway.ok, true);
+    assert.deepStrictEqual(out.gateway.map_errors, [], 'no map sources at all: no error to report');
+    // fleet--claude resolved through the id formula: its row carries the identity's windows, not a hash row.
+    const f = cell(out, 'fleet--claude');
+    assert.ok(f, `fleet--claude row exists: ${out.seats.map((s) => s.seat).join(',')}`);
+    assert.strictEqual(f.gw_req_1h, 4);
+    assert.strictEqual(f.gw_out_tok_1h, 400);
+    assert.strictEqual(f.gw_in_flight, 1);
+    assert.strictEqual(f.running_local, 1, 'the board lane count stays on the resolved seat');
+    // updater--claude likewise.
+    assert.strictEqual(cell(out, 'updater--claude').gw_req_1h, 1);
+    // No hash-named ghost rows: every identity resolved to a seat.
+    assert.strictEqual(out.seats.some((s) => s.seat === LANE_HASHES['lane:fleet--claude']), false);
+    assert.strictEqual(out.seats.some((s) => s.seat === LANE_HASHES['lane:updater--claude']), false);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(h) LOCAL_GATEWAY_MAP_URL: a remote http map source is read and merged; an unreadable one lands in map_errors', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  const mapStub = await stubGateway(serveJson({ [GW_DOC.identities[2].id]: 'seatRemote' }));
+  try {
+    const dir = seed();
+    // No --gateway-map, no state map file: only the URL source names aaaaaaaaabbbbbbbb.
+    const env = { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: mapStub.url('/map.json') };
+    const out = await boardAsync(['--state-dir', dir], env);
+    assert.strictEqual(out.gateway.ok, true);
+    assert.deepStrictEqual(out.gateway.map_errors, [], 'a readable URL source reports no error');
+    assert.strictEqual(cell(out, 'seatRemote').gw_req_1h, 3, 'the remote map names the identity seat');
+    assert.strictEqual(out.seats.some((s) => s.seat === GW_DOC.identities[2].id), false, 'no hash-named ghost row');
+
+    // A second URL that answers 404 is skipped with its reason in gateway.map_errors[]; the good source still merges.
+    const deadUrl = await stubGateway((_req, res) => { res.writeHead(404); res.end(); });
+    try {
+      const out2 = await boardAsync(['--state-dir', dir], {
+        LOCAL_GATEWAY_STATUS_URL: stub.url('/s'),
+        LOCAL_GATEWAY_MAP_URL: `${deadUrl.url('/nope')},${mapStub.url('/map.json')}`,
+      });
+      assert.strictEqual(out2.gateway.ok, true, 'a broken map source never fails the board');
+      assert.strictEqual(cell(out2, 'seatRemote').gw_req_1h, 3, 'the readable source still merges');
+      assert.strictEqual(out2.gateway.map_errors.length, 1, `one error for the dead URL: ${JSON.stringify(out2.gateway.map_errors)}`);
+      assert.match(out2.gateway.map_errors[0], new RegExp(deadUrl.url('/nope').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the error names the source');
+      assert.match(out2.gateway.map_errors[0], /404/);
+    } finally {
+      await deadUrl.close();
+    }
+
+    // A map URL answering broken JSON is skipped with a reason too. (The status URL is set here as well: a
+    // read with no status URL fails before the map sources are consulted at all.)
+    const badStub = await stubGateway((_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{oops'); });
+    try {
+      const out3 = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: badStub.url('/bad') });
+      assert.strictEqual(out3.gateway.ok, true);
+      assert.strictEqual(out3.gateway.map_errors.length, 1);
+      assert.match(out3.gateway.map_errors[0], /JSON|json/);
+    } finally {
+      await badStub.close();
+    }
+  } finally {
+    await stub.close();
+    await mapStub.close();
+  }
+});
+
+test('(i) multiple map sources merge: every --gateway-map FILE, the state file and every URL, first source wins', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    // Two --gateway-map files naming the same hash differently, plus the state-dir default file.
+    const mapA = path.join(mk(), 'map-a.json');
+    const mapB = path.join(mk(), 'map-b.json');
+    fs.writeFileSync(mapA, JSON.stringify({ [GW_DOC.identities[1].id]: 'seatFirst' }));
+    fs.writeFileSync(mapB, JSON.stringify({ [GW_DOC.identities[1].id]: 'seatSecond' }));
+    fs.writeFileSync(path.join(dir, 'local-gateway-map.json'), JSON.stringify({ [GW_DOC.identities[2].id]: 'seatState' }));
+    const out = await boardAsync(
+      ['--state-dir', dir, '--gateway-map', mapA, '--gateway-map', mapB],
+      { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') },
+    );
+    assert.strictEqual(out.gateway.ok, true);
+    assert.strictEqual(cell(out, 'seatFirst').gw_req_1h, 7, 'the first --gateway-map file wins the clash');
+    assert.strictEqual(out.seats.some((s) => s.seat === 'seatSecond'), false, 'the later file loses the clash');
+    assert.strictEqual(cell(out, 'seatState').gw_req_1h, 3, 'the state-dir file merges for a key no flag file names');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(j) a broken --gateway-map FILE is reported in map_errors and the board still prints', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    const broken = path.join(mk(), 'broken.json');
+    fs.writeFileSync(broken, '{not json');
+    const out = await boardAsync(
+      ['--state-dir', dir, '--gateway-map', broken],
+      { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') },
+    );
+    assert.strictEqual(out.gateway.ok, true, 'map errors never fail the gateway read');
+    assert.strictEqual(out.gateway.map_errors.length, 1, `the broken file is named: ${JSON.stringify(out.gateway.map_errors)}`);
+    assert.match(out.gateway.map_errors[0], /broken\.json/);
+    // An --gateway-map file that was explicitly asked for but is absent is reported too (the default state file
+    // is the only optional source: hosts without a map file are the normal case, see test (g)).
+    const missing = path.join(mk(), 'no-such-map.json');
+    const out2 = await boardAsync(
+      ['--state-dir', dir, '--gateway-map', missing],
+      { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') },
+    );
+    assert.strictEqual(out2.gateway.ok, true);
+    assert.strictEqual(out2.gateway.map_errors.length, 1, `the asked-for-but-absent file errors: ${JSON.stringify(out2.gateway.map_errors)}`);
+    assert.match(out2.gateway.map_errors[0], /no-such-map\.json/);
+    // Plain output: the map problem lands as one stderr warn line, stdout keeps its layout contract.
+    const plain = await runAsync(['--state-dir', dir, '--gateway-map', missing], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    assert.ok(!/^local-dispatch-board: warn:/m.test(plain.stdout), 'no warn line on stdout');
+    assert.match(plain.stderr, /^local-dispatch-board: warn: gateway map source\(s\) unreadable: .*no-such-map\.json/m, `the warn names the source on stderr: ${plain.stderr}`);
+    assert.ok(plain.stdout.includes('TOTAL'), 'the table still prints');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(k) a label still beats the id formula; a Bearer-style bare-account id matches no seat and rides on its hash', async () => {
+  const gw = require('./local-dispatch-board');
+  const bareId = gw.gatewayIdentityId('seatB'); // the Bearer account shape: user_id is the bare account name
+  const stub = await stubGateway(serveJson({
+    backends: [],
+    identities: [
+      {
+        id: bareId, label: '', in_flight: 0, queued: 0,
+        window_1h: { requests: 2, output_tokens: 200, http_429: 0 },
+        window_24h: { requests: 2, output_tokens: 200, http_429: 0 },
+      },
+      {
+        // Label wins over the formula: the id is lane:fleet--claude's hash but the label says seatA.
+        id: LANE_HASHES['lane:fleet--claude'], label: 'seatA', in_flight: 1, queued: 0,
+        window_1h: { requests: 5, output_tokens: 500, http_429: 0 },
+        window_24h: { requests: 5, output_tokens: 500, http_429: 0 },
+      },
+    ],
+  }));
+  try {
+    const dir = seed([
+      row('k-1', 'seatB', { status: 'running', started_at: T(300), ended_at: null }),
+      row('k-2', 'fleet--claude', { status: 'running', started_at: T(240), ended_at: null }),
+    ]);
+    const out = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: '' });
+    assert.strictEqual(out.gateway.ok, true);
+    assert.strictEqual(cell(out, 'seatA').gw_req_1h, 5, 'the label beat the id formula');
+    // The id-formula fallback is the lane form only: a Bearer id (bare account name) matches no board seat, so it
+    // rides on its hash name like any unmapped identity — seatB's own row keeps zeroes.
+    assert.strictEqual(cell(out, 'seatB').gw_req_1h, 0, 'a Bearer identity does not attach by bare account name');
+    assert.strictEqual(cell(out, bareId).gw_req_1h, 2, 'the Bearer identity rides on its hash name');
+    // fleet--claude's own row exists (board lane) but the identity went to seatA by label, so no gateway numbers.
+    assert.strictEqual(cell(out, 'fleet--claude').gw_req_1h, 0);
+    assert.strictEqual(out.seats.some((s) => s.seat === LANE_HASHES['lane:fleet--claude']), false);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(l) an unmapped hash that matches no board seat still rides on its hash name', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    // aaaaaaaaabbbbbbbb is in no map and no board seat hashes to it: the old behavior is preserved.
+    const out = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    const ghost = cell(out, 'aaaaaaaabbbbbbbb');
+    assert.ok(ghost, `unmapped hash still becomes a seat row: ${out.seats.map((s) => s.seat).join(',')}`);
+    assert.strictEqual(ghost.gw_req_1h, 3);
+  } finally {
+    await stub.close();
+  }
+});
+
+// ---- round 3: fleet-gateway merge order and totals, stream settling, same-seat identity accumulation -------
+
+// A fake `fleet metrics current` binary: prints $FLEET_ROWS_JSON verbatim. The board's readFleet resolves the
+// binary through AUTOPILOT_FLEET_BIN / FLEET_BIN, so no real fleet is touched.
+function fakeFleet(rowsJson) {
+  const dir = mk();
+  const bin = path.join(dir, 'fleet');
+  fs.writeFileSync(bin, '#!/usr/bin/env bash\ncat <<\'EOF\'\n' + rowsJson + '\nEOF\n');
+  fs.chmodSync(bin, 0o755);
+  return bin;
+}
+
+test('(m) --fleet + gateway: fleet merges first, remote counts survive, gw totals reach merged.total', async () => {
+  // remote-seat is the remote fleet seat whose X-Lane identity the gateway reports by lane hash; local-seat has
+  // real fleet numbers too. Under the old order (gateway merge first) remote-seat was inserted with zero counts
+  // and mergeFleet dropped its real ones; the identity also orphaned onto a hash row and every gw_* total was
+  // missing from the merged TOTAL (fleet-gateway-merge-order, fleet-gateway-total-missing).
+  const { gatewayIdentityId } = require('./local-dispatch-board');
+  const laneHash = gatewayIdentityId('lane:remote-seat'); // the identity the gateway reports for this seat
+  const stub = await stubGateway(serveJson({
+    backends: [{ name: 'glm-4.6', in_use: 2, state: 'up' }],
+    identities: [{
+      id: laneHash, label: '', in_flight: 1, queued: 0,
+      window_1h: { requests: 6, output_tokens: 600, http_429: 0 },
+      window_24h: { requests: 6, output_tokens: 600, http_429: 0 },
+      window_15m: { requests: 6, output_tokens: 600, http_429: 0 },
+    }],
+  }));
+  const bin = fakeFleet(JSON.stringify([
+    { seat: 'local-seat', values: { running: 1, done_today: 2, refills_today: 1 } },
+    { seat: 'remote-seat', values: { running: 4, done_today: 9, refills_today: 2 } },
+  ]));
+  try {
+    const dir = seed([
+      row('m-1', 'local-seat', { status: 'running', started_at: T(300), ended_at: null }),
+    ]);
+    const env = {
+      LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: '',
+      AUTOPILOT_FLEET_BIN: bin,
+    };
+    const out = await boardAsync(['--state-dir', dir, '--fleet'], env);
+    assert.strictEqual(out.gateway.ok, true);
+    // The remote seat keeps its real fleet counts (not the zeroed gateway-insert copy) AND the gateway numbers.
+    const r = cell(out, 'remote-seat');
+    assert.ok(r, `remote-seat row exists: ${out.seats.map((s) => s.seat).join(',')}`);
+    assert.strictEqual(r.running_local, 4, 'the fleet merge kept the remote running count');
+    assert.strictEqual(r.handed_in_today, 9);
+    assert.strictEqual(r.refills_today, 2);
+    assert.strictEqual(r.gw_req_1h, 6, 'the lane identity resolved onto the fleet seat');
+    assert.strictEqual(r.gw_in_flight, 1);
+    assert.strictEqual(r.gw_req_15m, 6);
+    assert.strictEqual(r.source, 'remote');
+    // No orphaned hash row for the lane identity.
+    assert.strictEqual(out.seats.some((s) => s.seat === laneHash), false, 'the identity rides on the seat, not its hash');
+    // local-seat: gateway saw nothing -> zeroes, fleet counts intact.
+    assert.strictEqual(cell(out, 'local-seat').running_local, 1);
+    assert.strictEqual(cell(out, 'local-seat').gw_req_1h, 0);
+    // The merged TOTAL carries BOTH the merged sums and the gw_* sums. Local wins on a both-present seat, so
+    // local-seat keeps its local handed_in/refills (0) and remote-seat brings 9 / 2.
+    assert.deepStrictEqual(
+      { running_local: out.total.running_local, handed_in_today: out.total.handed_in_today, refills_today: out.total.refills_today },
+      { running_local: 5, handed_in_today: 9, refills_today: 2 },
+    );
+    assert.strictEqual(out.total.gw_req_1h, 6, 'gw totals are on merged.total, not only on the pre-merge total');
+    assert.strictEqual(out.total.gw_out_tok_1h, 600);
+    assert.strictEqual(out.total.gw_in_flight, 1);
+    assert.strictEqual(out.total.gw_req_15m, 6);
+    // Plain output: the LAST line is still the fleet-used line over the merged (unundercounted) sum.
+    const plain = await runAsync(['--state-dir', dir, '--fleet'], env);
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    const lines = plain.stdout.trimEnd().split('\n');
+    assert.strictEqual(lines[lines.length - 1], '本機路數 已用 5 / 92', `merged fleet sum: ${lines[lines.length - 1]}`);
+    const totalLine = lines.find((l) => l.startsWith('TOTAL'));
+    assert.ok(/\b6\b/.test(totalLine), `the TOTAL row shows the gw totals: ${totalLine}`);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(n) gateway body over 1 MiB degrades to the reason line; a mid-body reset does not crash the read', async () => {
+  const dir = seed();
+  // Over 1 MiB: the read rejects immediately and the board prints 閘道讀不到： — it must not hang with empty
+  // stdout (a bare res.destroy() suppressed 'end' and the promise never settled).
+  const big = await stubGateway((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"a":"');
+    res.write('x'.repeat(1024 * 1024 + 64));
+    res.end('"}`;'); // never reached if the overflow path rejects and pauses
+  });
+  try {
+    const env = { LOCAL_GATEWAY_STATUS_URL: big.url('/big') };
+    const r = await runAsync(['--state-dir', dir], env);
+    assert.strictEqual(r.status, 0, 'an oversized body is never a board failure');
+    assert.ok(r.stdout.length > 0, 'the board still prints (not a silent empty stdout)');
+    assert.match(r.stdout.trimEnd().split('\n')[0], /^閘道讀不到：/);
+    const j = JSON.parse((await runAsync(['--state-dir', dir, '--json'], env)).stdout);
+    assert.strictEqual(j.gateway.ok, false);
+    assert.match(j.gateway.error, /1 MiB|exceeded/i, `the error names the overflow: ${j.gateway.error}`);
+  } finally {
+    await big.close();
+  }
+  // Mid-body reset: destroy the socket after a partial body — the child must fail soft (exit 0, reason line),
+  // not die on an unhandled 'error' (exit 1).
+  const reset = await stubGateway((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"partial":');
+    setTimeout(() => { try { res.socket.destroy(); } catch (_) { /* already gone */ } }, 50);
+  });
+  try {
+    const env = { LOCAL_GATEWAY_STATUS_URL: reset.url('/reset') };
+    const r = await runAsync(['--state-dir', dir], env);
+    assert.strictEqual(r.status, 0, 'a mid-body reset is a gateway failure, not an unhandled crash');
+    assert.match(r.stdout.trimEnd().split('\n')[0], /^閘道讀不到：/);
+    assert.ok(!/unhandled|ERR_/i.test(r.stderr), `no unhandled error text: ${r.stderr}`);
+  } finally {
+    await reset.close();
+  }
+});
+
+test('(o) two gateway identities resolving to one seat accumulate instead of overwriting', async () => {
+  // The X-Lane identity resolves by the id formula; the mapped Bearer key (a second identity) resolves onto the
+  // SAME seat. The old code's second gw.set() dropped the first identity's counts (and could fabricate a 不一致).
+  const { gatewayIdentityId } = require('./local-dispatch-board');
+  const laneHash = gatewayIdentityId('lane:seatA'); // the identity the gateway reports for this seat
+  const bareId = gatewayIdentityId('acct-bearer');
+  const stub = await stubGateway(serveJson({
+    backends: [],
+    identities: [
+      {
+        id: laneHash, label: '', in_flight: 1, queued: 0,
+        window_1h: { requests: 4, output_tokens: 400, http_429: 0 },
+        window_24h: { requests: 4, output_tokens: 400, http_429: 0 },
+      },
+      {
+        id: bareId, label: '', in_flight: 2, queued: 0,
+        window_1h: { requests: 3, output_tokens: 300, http_429: 0 },
+        window_24h: { requests: 3, output_tokens: 300, http_429: 0 },
+      },
+    ],
+  }));
+  try {
+    const dir = seed([
+      row('o-1', 'seatA', { status: 'running', started_at: T(300), ended_at: null }),
+    ]);
+    // One map file mapping the Bearer hash onto seatA; no LOCAL_GATEWAY_MAP_URL (cleared by default in run()).
+    const mapFile = path.join(mk(), 'map.json');
+    fs.writeFileSync(mapFile, JSON.stringify({ [bareId]: 'seatA' }));
+    const out = await boardAsync(['--state-dir', dir, '--gateway-map', mapFile], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    const a = cell(out, 'seatA');
+    assert.ok(a, `seatA row exists: ${out.seats.map((s) => s.seat).join(',')}`);
+    assert.strictEqual(a.gw_req_1h, 7, '4 + 3: both identities accumulate onto the seat');
+    assert.strictEqual(a.gw_out_tok_1h, 700);
+    assert.strictEqual(a.gw_in_flight, 3, '1 + 2');
+    assert.deepStrictEqual(out.mismatches, [], 'accumulated 15m/1h traffic contradicts nothing');
+    assert.strictEqual(out.seats.some((s) => s.seat === bareId), false, 'the mapped Bearer key rides on seatA');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(p) run()/runAsync() do not inherit an ambient LOCAL_GATEWAY_*_URL from process.env', () => {
+  // test-ambient-gateway-env: point the PARENT env at URLs that fail instantly and run the plain board with no
+  // per-test override. The child must behave as if no URL were set at all (reason: "no status URL"), not fetch
+  // the ambient URL (reason: a connection failure). Under the old helpers the child inherited process.env and
+  // hit the ambient URLs; live-host values would break the no-URL and map-error tests the same way.
+  const prevStatus = process.env.LOCAL_GATEWAY_STATUS_URL;
+  const prevMap = process.env.LOCAL_GATEWAY_MAP_URL;
+  process.env.LOCAL_GATEWAY_STATUS_URL = 'http://127.0.0.1:1/ambient-status';
+  process.env.LOCAL_GATEWAY_MAP_URL = 'http://127.0.0.1:1/ambient-map';
+  try {
+    const dir = seed();
+    const plain = run(['--state-dir', dir]);
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    const first = plain.stdout.trimEnd().split('\n')[0];
+    assert.match(first, /^閘道讀不到：no status URL/, `the child saw no ambient URL: ${first}`);
+    const j = run(['--state-dir', dir, '--json']);
+    assert.strictEqual(j.status, 0, j.stderr);
+    const out = JSON.parse(j.stdout);
+    assert.strictEqual(out.gateway.ok, false);
+    assert.ok(!/ECONNREFUSED|ambient/.test(out.gateway.error), `no ambient fetch happened: ${out.gateway.error}`);
+  } finally {
+    if (prevStatus === undefined) delete process.env.LOCAL_GATEWAY_STATUS_URL; else process.env.LOCAL_GATEWAY_STATUS_URL = prevStatus;
+    if (prevMap === undefined) delete process.env.LOCAL_GATEWAY_MAP_URL; else process.env.LOCAL_GATEWAY_MAP_URL = prevMap;
+  }
 });

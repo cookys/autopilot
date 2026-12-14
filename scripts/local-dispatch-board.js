@@ -2,10 +2,10 @@
 'use strict';
 
 // scripts/local-dispatch-board.js — one board over the dispatch usage ledger: per seat, the local-engine runs still
-// going, the ones handed in today, and today's refill triggers.
+// going, the ones handed in today, today's refill triggers, and the local model gateway's live counts.
 //
 //   node scripts/local-dispatch-board.js [--state-dir DIR]... [--file F]... [--date YYYY-MM-DD]
-//                                        [--stale-mins N] [--refill-secs N] [--fleet] [--json]
+//                                        [--stale-mins N] [--refill-secs N] [--fleet] [--gateway-map FILE]... [--json]
 //
 // Source: the `dispatch_usage/1` ledger (writer scripts/lib/dispatch-usage.js, see references/hetero-dispatch.md §
 // Dispatch usage ledger). --state-dir (repeatable) reads <DIR>/dispatch-usage-YYYYMM.jsonl — lib/state-dir.js resolves
@@ -31,8 +31,25 @@
 // Seats come from row.seat, else requester.member, else `host:<host>`, else `(unknown)`. Rows are grouped by seat
 // BEFORE the local filter, so a seat's row count in `sources` is every row read for it.
 // Unreadable files print one `local-dispatch-board: warn: ...` line on stderr and are skipped; an unparseable or
-// field-less line is skipped silently and counted in skipped_lines. Read-only: no file is written, no network call.
+// field-less line is skipped silently and counted in skipped_lines. Read-only: no file is written.
 // LOCAL_BOARD_NOW (epoch seconds) pins "now" and the default --date for tests. Exit 0; bad arguments exit 2.
+//
+// Gateway read (§ below): the local model gateway's live status is merged by seat. URL from LOCAL_GATEWAY_STATUS_URL
+// or <state>/local-gateway.json {"status_url":...}. Identity -> seat, in precedence order: the map sources — every
+// --gateway-map FILE, <state>/local-gateway-map.json and every LOCAL_GATEWAY_MAP_URL (http, same 5 s timeout),
+// merged in that order (first source wins on a key clash; read failures are skipped and recorded in --json
+// gateway.map_errors[]); then identities[].label; then the gateway id formula SHA256("local-llm-gateway/status/v1"
+// + one \0 byte + UTF8(user_id)) first 8 bytes lowercase hex — a board seat matches when "lane:<member>" hashes
+// to the id, member being the seat's last `/` segment. An identity nothing maps to rides on its hash name.
+// New per-seat columns gw_req_1h / gw_out_tok_1h / gw_in_flight (+ gw_req_15m when window_15m is present); the plain
+// output prints `本機引擎在途 X / 92（glm X/14、27b X/14、Qwen4 A3B X/64）` above the table (X the sum of
+// backends[].in_use, grouped by backend name; uncategorisable names count in the total and are listed as 其他).
+// Board-vs-gateway disagreement (running_local > 0 while the gateway 15m window — or 1h when there is none —
+// shows 0 requests) prints above everything as `⚠ 不一致：<席> 看板 N 路、閘道 0 請求` and lands in --json
+// mismatches[]. When the gateway cannot be read (no URL, connection failure, broken JSON) the board prints
+// unchanged under one `閘道讀不到：<原因>` line, exit 0.
+// --json adds gateway:{ok, url_source, error?, backends, total_in_use, cap}, mismatches[] and the gw_* seat
+// fields; the read is one awaited http request (5 s timeout) inside main(), so --json still prints one line.
 //
 // --fleet: after the local board, `fleet metrics current seat.local_dispatch --json` merges every seat that published
 // (each courier publishes only its own seat's row; see scripts/dispatch-board-publish.js) with the local rows by
@@ -49,6 +66,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { stateDir } = require('./lib/state-dir');
 
@@ -59,6 +79,25 @@ const DEFAULT_STALE_MINS = 30;
 const DEFAULT_REFILL_SECS = 180;
 const FLEET_METRIC = 'seat.local_dispatch';
 const FLEET_LANES_MAX = 92;
+// Gateway read constants. The status URL is never hardcoded: env LOCAL_GATEWAY_STATUS_URL, else the
+// {"status_url": ...} in <state>/local-gateway.json (state-dir lib), else the read counts as "no URL".
+const GATEWAY_ENV_URL = 'LOCAL_GATEWAY_STATUS_URL';
+const GATEWAY_CONFIG_NAME = 'local-gateway.json';
+const GATEWAY_MAP_NAME = 'local-gateway-map.json';
+// Extra map sources beyond --gateway-map / <state>/local-gateway-map.json: a repeatable env var naming http(s)
+// URLs, comma- or whitespace-separated. Fetched with the same 5 s timeout; an unreadable source is skipped and
+// recorded in --json gateway.map_errors[].
+const GATEWAY_MAP_URL_ENV = 'LOCAL_GATEWAY_MAP_URL';
+const GATEWAY_ID_PREFIX = 'local-llm-gateway/status/v1';
+const GATEWAY_TIMEOUT_MS = 5000;
+const GATEWAY_CAP = 92;
+// Backend name -> lane group, by substring (case-insensitive): the first group whose token matches wins, so a
+// name carrying two tokens lands in the earlier one (glm first, then 27b/quasar, then a3b/qwen4).
+const BACKEND_GROUPS = [
+  { label: 'glm', cap: 14, tokens: ['glm'] },
+  { label: '27b', cap: 14, tokens: ['27b', 'quasar'] },
+  { label: 'Qwen4 A3B', cap: 64, tokens: ['a3b', 'qwen4'] },
+];
 // The window the published numbers were measured over: the board counts a day, the put says 600 s (the task's
 // contract with scripts/dispatch-board-publish.js); readers treat anything older than max(3*window, 90 s) as stale.
 
@@ -69,11 +108,11 @@ const epoch = (v) => (Number.isInteger(v) ? v : null);
 function usage() {
   process.stderr.write(
     'usage: node scripts/local-dispatch-board.js [--state-dir DIR]... [--file F]... [--date YYYY-MM-DD]\n' +
-    '                                              [--stale-mins N] [--refill-secs N] [--fleet] [--json]\n');
+    '                                              [--stale-mins N] [--refill-secs N] [--fleet] [--gateway-map FILE]... [--json]\n');
 }
 
 function parseArgs(argv) {
-  const o = { dirs: [], files: [], date: null, staleMins: DEFAULT_STALE_MINS, refillSecs: DEFAULT_REFILL_SECS, json: false, fleet: false };
+  const o = { dirs: [], files: [], date: null, staleMins: DEFAULT_STALE_MINS, refillSecs: DEFAULT_REFILL_SECS, json: false, fleet: false, gatewayMapFiles: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => {
@@ -87,6 +126,7 @@ function parseArgs(argv) {
     else if (a === '--date') o.date = next();
     else if (a === '--stale-mins') o.staleMins = next();
     else if (a === '--refill-secs') o.refillSecs = next();
+    else if (a === '--gateway-map') o.gatewayMapFiles.push(next());
     else if (a === '--json') o.json = true;
     else if (a === '--fleet') o.fleet = true;
     else if (a === '--help' || a === '-h') { usage(); process.exit(0); }
@@ -337,6 +377,289 @@ function mergeFleet(localSeats, fleetRows) {
 
 const usedLine = (used) => `本機路數 已用 ${used} / ${FLEET_LANES_MAX}`;
 
+// ---- the gateway read ------------------------------------------------------------------------------------
+// The local model gateway's live status, merged by seat name. Three steps, all fail-soft: resolve the URL, fetch
+// the JSON (built-in http/https, 5 s timeout), then map identities onto seats. Any failure at any step yields
+// { ok: false, ... } and the board prints unchanged under one `閘道讀不到：<原因>` line — exit stays 0.
+// Gateway JSON shape (parsed leniently, numbers only, never a body):
+//   { backends: [{name, in_use, state}],
+//     identities: [{id (16-char hash), label, in_flight, queued,
+//                   window_1h: {requests, output_tokens, http_429}, window_24h: {...}, window_15m?: {...}}] }
+// Hash -> seat, first hit wins: the merged map sources (each --gateway-map FILE, then
+// <state>/local-gateway-map.json, then every LOCAL_GATEWAY_MAP_URL, `{"<hash>": "<seat member>"}`); then an
+// identity whose own label is a non-empty string; then the id-formula fallback — the gateway's id is
+// SHA256("local-llm-gateway/status/v1" + \0 + user_id) first 8 bytes hex, and a board seat matches when
+// "lane:<member>" hashes to the id; what maps to none of these rides as its own seat named by the
+// hash. An identity that maps onto an existing board seat keeps that seat; a gateway-only name joins.
+
+// The state dir the gateway files live in: --state-dir (first) when given, else the state-dir lib default.
+function gatewayStateDir(o, env) {
+  return o.dirs.length ? o.dirs[0] : stateDir(env);
+}
+
+// URL resolution, in order: LOCAL_GATEWAY_STATUS_URL (env), then {"status_url": ...} in
+// <state>/local-gateway.json. Neither -> { url: null, source: null }. A broken config file is not an error here:
+// it just does not contribute a URL, and the fetch step reports "no URL" when nothing resolved.
+function resolveGatewayUrl(o, env) {
+  const fromEnv = str(env && env[GATEWAY_ENV_URL]);
+  if (fromEnv) return { url: fromEnv, source: 'env' };
+  const file = path.join(gatewayStateDir(o, env), GATEWAY_CONFIG_NAME);
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return { url: null, source: null }; }
+  const url = doc && typeof doc === 'object' ? str(doc.status_url) : null;
+  return url ? { url, source: 'config' } : { url: null, source: null };
+}
+
+// One http(s) GET, whole body, 5 s timeout, max 1 MiB. Resolves the parsed JSON or rejects with a short reason.
+// main() awaits this: the gateway read is the one async step, and --json still prints exactly one line.
+function fetchGatewayJson(url) {
+  return new Promise((resolve, reject) => {
+    let mod;
+    try { mod = url.startsWith('https:') ? https : http; } catch (_) { return reject(new Error(`unsupported URL scheme in gateway status_url`)); }
+    const req = mod.get(url, { timeout: GATEWAY_TIMEOUT_MS }, (res) => {
+      const status = res.statusCode || 0;
+      if (status < 200 || status >= 300) {
+        res.destroy();
+        return reject(new Error(`gateway answered HTTP ${status}`));
+      }
+      // A mid-body socket reset lands here, not on req: reject once, fail soft, never throw unhandled.
+      res.on('error', (e) => reject(new Error(`gateway read failed: ${(e && e.message) || e}`)));
+      let body = '';
+      let overflow = false;
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        body += chunk;
+        // Overflow rejects IMMEDIATELY, then destroys: a bare res.destroy() (the old code) suppressed 'end' and
+        // the promise never settled, so the CLI hung with empty stdout instead of degrading to 閘道讀不到：.
+        // Rejecting first means the later destroy/error events hit an already-settled promise — harmless — and
+        // the socket is freed at once instead of lingering until the request timeout.
+        if (body.length > 1024 * 1024 && !overflow) { overflow = true; reject(new Error('gateway body exceeded 1 MiB')); res.destroy(); }
+      });
+      res.on('end', () => {
+        if (overflow) return; // already rejected above
+        try {
+          resolve(JSON.parse(body));
+        } catch (_) {
+          reject(new Error('gateway did not answer valid JSON'));
+        }
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error(`gateway read timed out after ${GATEWAY_TIMEOUT_MS} ms`)); });
+    req.on('error', (e) => reject(new Error(`gateway read failed: ${(e && e.message) || e}`)));
+  });
+}
+
+// The hash -> seat map: every source merged in precedence order — each --gateway-map FILE (repeat the flag for
+// more), then <state>/local-gateway-map.json, then every LOCAL_GATEWAY_MAP_URL. The first source to set a key
+// wins. A source that was asked for but cannot be read (absent --gateway-map file, broken JSON, dead URL) is
+// skipped and named in map_errors[]; the one exception is the default state file, which is optional: hosts
+// without a map file are the normal case, so its absence is silent while a present-but-broken file is reported.
+async function readGatewayMaps(o, env, mapErrors) {
+  const stateFile = path.join(gatewayStateDir(o, env), GATEWAY_MAP_NAME);
+  const sources = [];
+  for (const f of o.gatewayMapFiles) sources.push({ name: f, read: () => JSON.parse(fs.readFileSync(f, 'utf8')) });
+  sources.push({ name: stateFile, optional: true, read: () => JSON.parse(fs.readFileSync(stateFile, 'utf8')) });
+  for (const url of gatewayMapUrls(env)) {
+    sources.push({ name: url, read: () => fetchGatewayJson(url) });
+  }
+  const map = {};
+  for (const src of sources) {
+    let doc;
+    try {
+      doc = await src.read();
+    } catch (e) {
+      if (src.optional && e && e.code === 'ENOENT') continue; // the default file is absent: the normal case
+      mapErrors.push(`${src.name}: ${(e && e.message) || String(e)}`);
+      continue;
+    }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+      mapErrors.push(`${src.name}: not a JSON object`);
+      continue;
+    }
+    for (const [k, v] of Object.entries(doc)) if (str(k) && str(v) && !(k in map)) map[k] = v; // first source wins
+  }
+  return map;
+}
+
+// LOCAL_GATEWAY_MAP_URL: one or more http(s) URLs, comma- or whitespace-separated. Empty/blank -> [].
+function gatewayMapUrls(env) {
+  const raw = str(env && env[GATEWAY_MAP_URL_ENV]);
+  if (!raw) return [];
+  return raw.split(/[,\s]+/).filter(Boolean);
+}
+
+// The gateway identity id: SHA256("local-llm-gateway/status/v1" + one \0 byte + UTF8(user_id)), first 8 bytes as
+// lowercase hex (16 chars). src/status.rs:268,357-362 of the gateway; verified against three real vectors
+// (lane:fleet--claude -> 3790e9e147ab5005, lane:autopilot--claude -> f34762a19251cbe2, lane:updater--claude ->
+// 1a66d003b1655ae1).
+function gatewayIdentityId(userId) {
+  return crypto.createHash('sha256')
+    .update(Buffer.concat([Buffer.from(GATEWAY_ID_PREFIX, 'utf8'), Buffer.from([0]), Buffer.from(String(userId), 'utf8')]))
+    .digest()
+    .subarray(0, 8)
+    .toString('hex');
+}
+
+// The member part of a seat name: the last `/` segment (the fleet-address convention every seat matcher here uses:
+// dispatch-board-publish.js ownSeatNames, seat-tps.js seatNames). A seat with no `/` is its own member.
+const memberOf = (seat) => {
+  const s = String(seat);
+  return s.includes('/') ? s.split('/').pop() : s;
+};
+
+// The id candidates a board seat could carry at the gateway: "lane:<member>" — the X-Lane identity the local
+// dispatch rail sends (the gateway's user_id for an X-Lane identity is "lane:<seat name>"). Seats that are not
+// fleet members (`host:<host>`, `(unknown)`, an empty member) contribute no candidates. Bearer identities carry
+// the account name as user_id; the id-formula fallback is the lane form only, so a Bearer id matches no seat by
+// name and rides on its hash like any unmapped identity.
+function laneIdCandidates(seat) {
+  const member = memberOf(seat);
+  if (!member || seat.startsWith('host:') || seat === '(unknown)') return [];
+  return [`lane:${member}`];
+}
+
+// One decoded identity -> { seat, gw_* fields, _15m: {present, requests} }. Seat precedence: the merged map, then
+// a non-empty label, then the id-formula fallback (laneById: the hash of a board seat's "lane:<member>" -> seat),
+// then the hash itself as the seat name. A window absent entirely reads as zero requests; a
+// window present keeps whatever numbers it carries (a missing key inside it reads as 0).
+function decodeIdentity(id, map, laneById) {
+  const w = (name) => {
+    const x = id[name];
+    return x && typeof x === 'object' ? x : null;
+  };
+  const w1h = w('window_1h');
+  const w15m = w('window_15m');
+  const n = (win, k) => (win && num(win[k]) !== null ? num(win[k]) : 0);
+  const inflight = num(id.in_flight);
+  const idStr = str(id.id);
+  const seat = str(map[idStr]) || str(id.label) || (idStr && laneById ? laneById.get(idStr) : null)
+    || idStr || '(unknown)';
+  return {
+    seat,
+    gw_req_1h: n(w1h, 'requests'),
+    gw_out_tok_1h: n(w1h, 'output_tokens'),
+    gw_in_flight: inflight === null ? 0 : inflight,
+    ...(w15m ? { gw_req_15m: n(w15m, 'requests') } : {}),
+    _has15m: !!w15m,
+    _req15m: w15m ? n(w15m, 'requests') : 0,
+  };
+}
+
+// The candidate hash -> seat index over the board seats, in seat order (first seat wins on a clash). Built once
+// per merge; decodeIdentity then resolves a gateway id in O(1).
+function laneIndex(seatSeats) {
+  const laneById = new Map();
+  for (const seat of seatSeats) {
+    for (const cand of laneIdCandidates(seat)) {
+      const h = gatewayIdentityId(cand);
+      if (!laneById.has(h)) laneById.set(h, seat);
+    }
+  }
+  return laneById;
+}
+
+// Board seats + gateway identities -> merged rows with gw_* fields, plus the mismatch list.
+// A board seat with no gateway identity gets zeroes (the gateway saw no traffic for it); a gateway-only seat
+// joins with running_local 0. Mismatch: a seat with running_local > 0 whose gateway 15m window — or the 1h
+// window when the gateway reports no 15m — shows 0 requests.
+function mergeGateway(boardSeats, identities, map, laneById) {
+  const bySeat = new Map();
+  for (const s of boardSeats) bySeat.set(s.seat, { ...s });
+  const gw = new Map();
+  for (const id of identities) {
+    const d = decodeIdentity(id, map, laneById);
+    // Several identities can resolve to one seat (an X-Lane identity plus a mapped Bearer key, or two mapped
+    // keys for one seat). Overwriting would drop the earlier identity's counts and can fabricate a 不一致
+    // mismatch; accumulate instead.
+    const prev = gw.get(d.seat);
+    if (prev) {
+      prev.gw_req_1h += d.gw_req_1h;
+      prev.gw_out_tok_1h += d.gw_out_tok_1h;
+      prev.gw_in_flight += d.gw_in_flight;
+      if (d._has15m) {
+        if (!prev._has15m) { prev._has15m = true; prev.gw_req_15m = 0; prev._req15m = 0; }
+        prev.gw_req_15m += d.gw_req_15m;
+        prev._req15m += d._req15m;
+      }
+    } else {
+      gw.set(d.seat, d);
+    }
+    if (!bySeat.has(d.seat)) {
+      bySeat.set(d.seat, { seat: d.seat, running_local: 0, handed_in_today: 0, refills_today: 0 });
+    }
+  }
+  for (const s of bySeat.values()) {
+    const d = gw.get(s.seat);
+    s.gw_req_1h = d ? d.gw_req_1h : 0;
+    s.gw_out_tok_1h = d ? d.gw_out_tok_1h : 0;
+    s.gw_in_flight = d ? d.gw_in_flight : 0;
+    if (d && d._has15m) s.gw_req_15m = d.gw_req_15m;
+  }
+  const seats = [...bySeat.values()].sort((a, b) => (a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0));
+  const mismatches = [];
+  for (const s of seats) {
+    if (!(s.running_local > 0)) continue;
+    const d = gw.get(s.seat);
+    if (!d) continue; // no gateway identity for this seat: nothing to contradict the board
+    const window = d._has15m ? '15m' : '1h';
+    const requests = d._has15m ? d._req15m : d.gw_req_1h;
+    if (requests === 0) mismatches.push({ seat: s.seat, running_local: s.running_local, gw_requests: 0, window });
+  }
+  return { seats, mismatches };
+}
+
+// backends[] -> { totalInUse, groups: [{label, used, cap}], other: [{name, used}] } by name token.
+function groupBackends(backends) {
+  const groups = BACKEND_GROUPS.map((g) => ({ label: g.label, cap: g.cap, used: 0 }));
+  const other = [];
+  let totalInUse = 0;
+  for (const b of backends) {
+    const used = num(b.in_use);
+    if (used === null) continue;
+    totalInUse += used;
+    const name = (str(b.name) || '').toLowerCase();
+    const gi = BACKEND_GROUPS.findIndex((g) => g.tokens.some((t) => name.includes(t)));
+    if (gi === -1) other.push({ name: str(b.name) || '(unknown)', used });
+    else groups[gi].used += used;
+  }
+  return { totalInUse, groups, other };
+}
+
+// The gateway line above the table: `本機引擎在途 X / 92（glm X/14、27b X/14、Qwen4 A3B X/64）`, uncategorisable
+// backends appended as `其他 N（name N、…）`. X is the sum of every backend's in_use, categorized or not.
+function gatewayLine(grouped) {
+  const parts = grouped.groups.map((g) => `${g.label} ${g.used}/${g.cap}`);
+  if (grouped.other.length) {
+    const n = grouped.other.reduce((a, b) => a + b.used, 0);
+    parts.push(`其他 ${n}（${grouped.other.map((o) => `${o.name} ${o.used}`).join('、')}）`);
+  }
+  return `本機引擎在途 ${grouped.totalInUse} / ${GATEWAY_CAP}（${parts.join('、')}）`;
+}
+
+const mismatchLine = (m) => `⚠ 不一致：${m.seat} 看板 ${m.running_local} 路、閘道 ${m.gw_requests} 請求`;
+
+// Full gateway read: resolve URL -> fetch+parse -> decode. Never throws; every failure is { ok: false, error }.
+async function readGateway(o, env) {
+  const { url, source } = resolveGatewayUrl(o, env);
+  if (!url) return { ok: false, url_source: null, error: 'no status URL: LOCAL_GATEWAY_STATUS_URL unset and no status_url in local-gateway.json' };
+  let doc;
+  try {
+    doc = await fetchGatewayJson(url);
+  } catch (e) {
+    return { ok: false, url_source: source, error: (e && e.message) || String(e) };
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { ok: false, url_source: source, error: 'gateway JSON is not an object' };
+  const backends = (Array.isArray(doc.backends) ? doc.backends : []).filter((b) => b && typeof b === 'object');
+  const identities = (Array.isArray(doc.identities) ? doc.identities : []).filter((x) => x && typeof x === 'object' && str(x.id));
+  const mapErrors = [];
+  const map = await readGatewayMaps(o, env, mapErrors);
+  const grouped = groupBackends(backends);
+  return {
+    ok: true, url_source: source, backends, identities, map, map_errors: mapErrors, grouped,
+    total_in_use: grouped.totalInUse, cap: GATEWAY_CAP,
+  };
+}
+
 // ---- output ----------------------------------------------------------------------------------------------
 const COLS = [
   ['seat', (s) => s.seat],
@@ -344,19 +667,44 @@ const COLS = [
   ['handed_in_today', (s) => String(s.handed_in_today)],
   ['refills_today', (s) => String(s.refills_today)],
 ];
+// Added columns, in order, only while at least one row carries the field (gw_req_15m exists only when the
+// gateway reported window_15m). Missing fields render as '-', never as a renamed or dropped old column.
+const GW_COLS = [
+  ['gw_req_1h', (s) => (s.gw_req_1h === undefined ? '-' : String(s.gw_req_1h))],
+  ['gw_out_tok_1h', (s) => (s.gw_out_tok_1h === undefined ? '-' : String(s.gw_out_tok_1h))],
+  ['gw_in_flight', (s) => (s.gw_in_flight === undefined ? '-' : String(s.gw_in_flight))],
+  ['gw_req_15m', (s) => (s.gw_req_15m === undefined ? '-' : String(s.gw_req_15m))],
+];
 
-// A fixed-width table: the seat column left-aligned, the three counts right-aligned, the fleet-used line as the
-// LAST line when --fleet is on (otherwise TOTAL is the last row). The read-summary footnote goes above the table
-// so the last line stays the last line.
-function renderTable(board, head, used) {
-  const widths = COLS.map(([name], i) => Math.max(name.length, ...[...board.seats, board.total].map((s) => String(COLS[i][1](s)).length)));
+// A fixed-width table: the seat column left-aligned, the counts right-aligned, the fleet-used line as the
+// LAST line when --fleet is on (otherwise TOTAL is the last row). `head` is the array of pre-table blocks:
+// each entry is one line or a multi-line block (mismatch + gateway lines), printed in order, then a blank
+// line, then the table — so the summary stays the first line of the old layout and the mismatch/gateway
+// block sits above it. The last line stays the last line.
+function renderTable(board, head, used, cols) {
+  const columns = cols || COLS;
+  const all = [...board.seats, board.total];
+  const widths = columns.map(([name], i) => Math.max(name.length, ...all.map((s) => String(columns[i][1](s)).length)));
   const line = (cells) => cells.map((c, i) => (i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join('  ').trimEnd();
-  const rows = [line(COLS.map(([n]) => n)), line(widths.map((w) => '-'.repeat(w))),
-    ...board.seats.map((s) => line(COLS.map(([, f]) => f(s)))), line(COLS.map(([, f]) => f(board.total)))];
-  return (head ? [head, ''] : []).concat(rows).concat(used !== undefined ? [usedLine(used)] : []).join('\n') + '\n';
+  const rows = [line(columns.map(([n]) => n)), line(widths.map((w) => '-'.repeat(w))),
+    ...board.seats.map((s) => line(columns.map(([, f]) => f(s)))), line(columns.map(([, f]) => f(board.total)))];
+  const pre = [];
+  for (const block of head || []) {
+    if (block === null || block === undefined) continue;
+    pre.push(...String(block).split('\n'));
+  }
+  if (pre.length) pre.push('');
+  return pre.concat(rows).concat(used !== undefined ? [usedLine(used)] : []).join('\n') + '\n';
 }
 
-function main(argv, env) {
+// Columns to print: the fixed four, plus the gw_* columns any row actually carries (gateway read ok).
+function activeCols(seats) {
+  const cols = COLS.slice();
+  for (const c of GW_COLS) if (seats.some((s) => s[c[0]] !== undefined)) cols.push(c);
+  return cols;
+}
+
+async function main(argv, env) {
   let o;
   try { o = parseArgs(argv); } catch (e) { usage(); process.stderr.write(`local-dispatch-board: ${e.message}\n`); return 2; }
   const pinned = env.LOCAL_BOARD_NOW !== undefined && /^\d+$/.test(String(env.LOCAL_BOARD_NOW)) ? Number(env.LOCAL_BOARD_NOW) : null;
@@ -369,6 +717,10 @@ function main(argv, env) {
   const { rows, skippedLines, skippedFiles } = readRows(planFiles(o, dateStart), warn);
   const { seats, total } = buildBoard(o, now, dateStart, rows);
   const date = o.date !== null ? o.date : new Date(dateStart * 1000).toISOString().slice(0, 10);
+  // Gateway read: always attempted, never fatal. On failure the board prints unchanged under one reason line.
+  // When the read fails, seats pass through untouched. `total` stays the PRE-merge sum (it is what the fleet
+  // mutants below flip to), so the merged total is recomputed separately.
+  const gw = await readGateway(o, env);
   let merged = null;
   if (o.fleet) {
     const read = readFleet(env);
@@ -380,28 +732,83 @@ function main(argv, env) {
     if (!read.ok) warn(read.message);
     else merged = mergeFleet(seats, read.rows.map(decodeFleetRow).filter((r) => r !== null));
   }
+  // The gateway merge runs AFTER the fleet merge (fleet-gateway-merge-order): a remote fleet seat is already a
+  // board row when the gateway merge looks at it, so its lane:<member> identity resolves through laneIndex
+  // instead of riding on as an orphaned hash row, and mergeGateway never inserts a zero-count copy of a remote
+  // seat whose real fleet counts mergeFleet would then drop (local rows win over prev only when prev is absent).
+  let outSeats = merged ? merged.seats : seats;
+  let mismatches = [];
+  let gwLine = null;
+  if (gw.ok) {
+    const mergedGw = mergeGateway(outSeats, gw.identities, gw.map, laneIndex(outSeats.map((s) => s.seat)));
+    outSeats = mergedGw.seats;
+    mismatches = mergedGw.mismatches;
+    gwLine = gatewayLine(gw.grouped);
+  }
+  // The printed rows: after both merges.
+  const tableSeats = outSeats;
+  // `total` stays the PRE-merge sum from buildBoard — `total: merged ? merged.total : total` is the anchor
+  // hooks/tests/dispatch-board-fleet.test.sh mutates for its negative controls (a pre-merge total must
+  // disagree with the rows on screen), and the gateway columns are summed onto it in place below.
+  if (gw.ok) {
+    const sumSeat = (key) => tableSeats.reduce((n, s) => n + (s[key] || 0), 0);
+    total.gw_req_1h = sumSeat('gw_req_1h');
+    total.gw_out_tok_1h = sumSeat('gw_out_tok_1h');
+    total.gw_in_flight = sumSeat('gw_in_flight');
+    if (tableSeats.some((s) => s.gw_req_15m !== undefined)) total.gw_req_15m = sumSeat('gw_req_15m');
+    // fleet-gateway-total-missing: with --fleet the printed rows are merged.seats, so merged.total must carry
+    // the same gw_* sums — `total` keeps its pre-merge-anchor role for the fleet negative controls.
+    if (merged) {
+      merged.total.gw_req_1h = total.gw_req_1h;
+      merged.total.gw_out_tok_1h = total.gw_out_tok_1h;
+      merged.total.gw_in_flight = total.gw_in_flight;
+      if (total.gw_req_15m !== undefined) merged.total.gw_req_15m = total.gw_req_15m;
+    }
+  }
   if (o.json) {
-    const outSeats = merged ? merged.seats : seats;
     // --fleet prints the merged rows, so the TOTAL row and the JSON total must be the merged sums too
     // (grok g2 fleet-total-stale: the pre-merge total disagreed with the rows on screen).
     const outTotal = merged ? merged.total : total;
+    const gatewayOut = gw.ok
+      ? { ok: true, url_source: gw.url_source, backends: gw.backends, total_in_use: gw.total_in_use, cap: gw.cap, map_errors: gw.map_errors }
+      : { ok: false, url_source: gw.url_source, error: gw.error };
     process.stdout.write(`${JSON.stringify({
       schema: SCHEMA, date, generated_at: new Date(now * 1000).toISOString(), now,
-      stale_mins: o.staleMins, refill_secs: o.refillSecs, sources: rows.length, seats: outSeats, total: outTotal,
+      stale_mins: o.staleMins, refill_secs: o.refillSecs, sources: rows.length, seats: tableSeats, total: outTotal,
       skipped_lines: skippedLines, skipped_files: skippedFiles,
       ...(merged ? { fleet_local_used: merged.fleetUsed, fleet_lanes_max: FLEET_LANES_MAX } : {}),
+      gateway: gatewayOut,
+      mismatches,
     })}\n`);
     return 0;
   }
-  process.stdout.write(renderTable({ seats: merged ? merged.seats : seats, total: merged ? merged.total : total },
-    `# ${seats.length} seat(s); ${rows.length} row(s) read; ${skippedLines} line(s) skipped`,
-    merged ? merged.fleetUsed : undefined));
+  const summary = `# ${tableSeats.length} seat(s); ${rows.length} row(s) read; ${skippedLines} line(s) skipped`;
+  // Plain output. The old layout is unchanged: summary line first, blank line, table, (fleet line last when
+  // --fleet). Above it, only when there is something to say: mismatch lines first (the very first line of the
+  // output when any), then the gateway line (read ok) or the reason line (read failed).
+  const head = [];
+  if (mismatches.length) head.push(...mismatches.map(mismatchLine));
+  head.push(gw.ok ? gwLine : `閘道讀不到：${gw.error}`);
+  // Map-source problems are recorded in --json gateway.map_errors[] and surface in plain output as one warn
+  // line on stderr — never a stdout line, so the layout contract (reason/gateway line first, table last) holds.
+  if (gw.ok && gw.map_errors.length) warn(`gateway map source(s) unreadable: ${gw.map_errors.join('; ')}`);
+  process.stdout.write(renderTable({ seats: tableSeats, total: merged ? merged.total : total },
+    [head.join('\n'), summary], merged ? merged.fleetUsed : undefined, activeCols(tableSeats)));
   return 0;
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2), process.env).then((code) => { process.exitCode = code; }, (e) => {
+    process.stderr.write(`local-dispatch-board: ${((e && e.message) || e)}\n`);
+    process.exitCode = 1;
+  });
 }
 
 module.exports = {
   SCHEMA, isLocalRow, lastWins, buildBoard, seatOf, ledgerName, main, planFiles, readRows, decodeFleetRow, mergeFleet,
   usedLine, readFleet, fleetBin, FLEET_METRIC, FLEET_LANES_MAX, DEFAULT_STALE_MINS, DEFAULT_REFILL_SECS,
+  resolveGatewayUrl, readGatewayMaps, gatewayMapUrls, decodeIdentity, mergeGateway, groupBackends, gatewayLine, readGateway,
+  fetchGatewayJson, mismatchLine, activeCols, gatewayIdentityId, memberOf, laneIdCandidates, laneIndex,
+  GATEWAY_ENV_URL, GATEWAY_CONFIG_NAME, GATEWAY_MAP_NAME, GATEWAY_MAP_URL_ENV, GATEWAY_ID_PREFIX,
+  GATEWAY_TIMEOUT_MS, GATEWAY_CAP, BACKEND_GROUPS,
 };
-
-if (require.main === module) process.exitCode = main(process.argv.slice(2), process.env);

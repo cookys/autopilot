@@ -5,7 +5,7 @@
  * Fleet task 01M9TXR4T0EH33EPVGK33M28EM (conv-Q3FIX4 campaign). Node >= 20.10, built-ins only.
  *
  * Usage:
- *   node scripts/convergence-metrics.js [--days N] [--runs-dir DIR] [--repo DIR] [--seat SEAT]
+ *   node scripts/convergence-metrics.js [--days N] [--since ISO] [--until ISO] [--runs-dir DIR] [--repo DIR] [--seat SEAT]
  *                                        [--tasks-json FILE] [--json] [--reconcile-bin PATH]
  *
  * Sources (all read-only; unreadable fields are skipped and counted in `skipped`):
@@ -86,7 +86,7 @@ const DEFINITIONS = {
 
 function usage() {
   process.stderr.write(
-    'usage: convergence-metrics.js [--days N] [--runs-dir DIR] [--repo DIR] [--seat SEAT]\n' +
+    'usage: convergence-metrics.js [--days N] [--since ISO] [--until ISO] [--runs-dir DIR] [--repo DIR] [--seat SEAT]\n' +
     '                              [--tasks-json FILE] [--json] [--reconcile-bin PATH]\n'
   );
 }
@@ -98,7 +98,7 @@ function fail(msg, code) {
 
 function parseArgs(argv) {
   const opts = {
-    days: 7, runsDir: null, repo: null, seat: null, tasksJson: null,
+    days: 7, since: null, until: null, runsDir: null, repo: null, seat: null, tasksJson: null,
     json: false, reconcileBin: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -107,6 +107,10 @@ function parseArgs(argv) {
       const v = Number(argv[++i]);
       if (!Number.isFinite(v) || v <= 0) fail('--days requires a positive number', 2);
       opts.days = v;
+    } else if (arg === '--since' || arg === '--until') {
+      const v = argv[++i];
+      if (!v || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(v) || !Number.isFinite(Date.parse(v))) fail(`${arg} requires an ISO timestamp with timezone`, 2);
+      opts[arg.slice(2)] = Date.parse(v);
     } else if (arg === '--runs-dir') {
       opts.runsDir = argv[++i] || null;
     } else if (arg === '--repo') {
@@ -126,6 +130,7 @@ function parseArgs(argv) {
       fail(`unknown argument: ${arg}`, 2);
     }
   }
+  if (opts.since !== null && opts.until !== null && opts.since > opts.until) fail('--since must not be after --until', 2);
   return opts;
 }
 
@@ -168,7 +173,7 @@ function listDir(dir) {
 
 // ---- metric 1: review rounds p90 ---------------------------------------------------------
 
-function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
+function collectReviewRounds(runsDir, repo, cutoffMs, skipped, untilMs = Infinity) {
   // per-ticket -> { heads:Set, ticketSteps:number, gitCommits:number }
   const perTicket = new Map();
   const bump = (id) => {
@@ -210,7 +215,7 @@ function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
       }
       const started = Date.parse(String(m.started_at || ''));
       const when = Number.isFinite(started) ? started : mtimeMs;
-      if (when < cutoffMs) continue;
+      if (when < cutoffMs || when > untilMs) continue;
       if (!m.fleet_task || !TASK_ID_RE.test(String(m.fleet_task))) {
         skipped.review_manifests += 1;
         continue;
@@ -271,14 +276,15 @@ function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
           if (String(s.status == null ? '' : s.status) === 'skipped') continue;
           const t = Date.parse(String(s.started_at || ''));
           if (Number.isFinite(t)) {
-            if (t >= cutoffMs) recCount += 1;
+            if (t >= cutoffMs && t <= untilMs) recCount += 1;
           } else {
             untimed += 1;
           }
         }
         if (untimed > 0) {
           try {
-            if (fs.statSync(rec.file).mtimeMs >= cutoffMs) recCount += untimed;
+            const mtime = fs.statSync(rec.file).mtimeMs;
+            if (mtime >= cutoffMs && mtime <= untilMs) recCount += untimed;
           } catch { /* no time evidence for this archive: its untimed steps stay uncounted */ }
         }
         if (recCount > 0) {
@@ -294,7 +300,7 @@ function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
   // (c) git log: MERGE commits carrying `Fleet-Task: <id>`. An [m6] conv-* receipt commit is
   // single-parent and follows the merge of the same ticket, so counting it too would double-count
   // the ticket's landing; the merge alone is the round boundary the task names.
-  const gitRows = gitCommitsForTickets(repo, cutoffMs, skipped);
+  const gitRows = gitCommitsForTickets(repo, cutoffMs, skipped, untilMs);
   for (const { id, isMerge } of gitRows) {
     if (!isMerge) continue;
     bump(id).gitCommits += 1;
@@ -303,7 +309,7 @@ function collectReviewRounds(runsDir, repo, cutoffMs, skipped) {
   return perTicket;
 }
 
-function gitCommitsForTickets(repo, cutoffMs, skipped) {
+function gitCommitsForTickets(repo, cutoffMs, skipped, untilMs = Infinity) {
   if (!repo) return [];
   let result;
   try {
@@ -331,7 +337,7 @@ function gitCommitsForTickets(repo, cutoffMs, skipped) {
     const trimmed = rec.replace(/^\n+/, '');
     if (!trimmed) continue;
     const [sha, parents, ct, body] = trimmed.split('\x00');
-    if (!sha || !body) continue;
+    if (!sha || !body || Number(ct) * 1000 > untilMs) continue;
     const idLine = body.split('\n').map((l) => l.trim()).find((l) => /^Fleet-Task: [0-9A-HJKMNP-TV-Z]{26}$/.test(l));
     if (!idLine) continue;
     rows.push({
@@ -364,7 +370,7 @@ function usableStatus(m) {
 
 // ---- metric 2: no-output rate --------------------------------------------------------------
 
-function noOutputRate(runsDir, cutoffMs, skipped) {
+function noOutputRate(runsDir, cutoffMs, skipped, untilMs = Infinity) {
   const names = listDir(runsDir);
   if (names === null) {
     skipped.hetero_manifests += 1;
@@ -397,7 +403,7 @@ function noOutputRate(runsDir, cutoffMs, skipped) {
         continue;
       }
     }
-    if (when < cutoffMs) continue;
+    if (when < cutoffMs || when > untilMs) continue;
     // Only manifests with a usable status enter the denominator: a record without a nonempty
     // `status` / `final_status` string (e.g. `{}`) is an invalid sample — skipping it before
     // `total` keeps a statusless run from contributing a bogus no-output vote.
@@ -416,7 +422,7 @@ function noOutputRate(runsDir, cutoffMs, skipped) {
 
 // ---- metric 3: revert + reopen --------------------------------------------------------------
 
-function revertCount(repo, cutoffMs, skipped) {
+function revertCount(repo, cutoffMs, skipped, untilMs = Infinity) {
   if (!repo) return null;
   let result;
   try {
@@ -425,6 +431,7 @@ function revertCount(repo, cutoffMs, skipped) {
     // commits in the window.
     result = spawnSync('git', [
       '-C', repo, 'log', '--all', '--format=%s', `--since=${new Date(cutoffMs).toISOString()}`,
+      ...(Number.isFinite(untilMs) ? [`--until=${new Date(untilMs).toISOString()}`] : []),
     ], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     skipped.git_log += 1;
@@ -533,11 +540,13 @@ function compute(opts, env) {
     hetero_manifests: 0, tasks_json: 0, reconcile: 0,
   };
   const now = Date.now();
-  const cutoffMs = now - opts.days * DAY_MS;
+  const untilMs = opts.until == null ? now : opts.until;
+  const cutoffMs = opts.since == null ? untilMs - opts.days * DAY_MS : opts.since;
+  if (cutoffMs > untilMs) fail('--since must not be after --until', 2);
   const runsDir = resolveRunsDir(opts, env);
   const repo = opts.repo || process.cwd();
 
-  const perTicket = runsDir ? collectReviewRounds(runsDir, repo, cutoffMs, skipped) : new Map();
+  const perTicket = runsDir ? collectReviewRounds(runsDir, repo, cutoffMs, skipped, untilMs) : new Map();
   if (!runsDir) skipped.review_manifests += 1;
   const rounds = [];
   for (const row of perTicket.values()) {
@@ -549,10 +558,10 @@ function compute(opts, env) {
   rounds.sort((x, y) => x - y);
   const reviewP90 = p90NearestRank(rounds);
 
-  const noOut = runsDir ? noOutputRate(runsDir, cutoffMs, skipped) : { rate: null, n: 0 };
+  const noOut = runsDir ? noOutputRate(runsDir, cutoffMs, skipped, untilMs) : { rate: null, n: 0 };
   if (!runsDir) skipped.hetero_manifests += 1;
 
-  const rev = revertCount(repo, cutoffMs, skipped);
+  const rev = revertCount(repo, cutoffMs, skipped, untilMs);
   const reopen = reopenCount(opts.tasksJson, skipped);
   // An unreadable --tasks-json file makes the reopen leg unknown: the combined metric is null
   // (never a silent 0). Omitted input still counts the git leg alone.
@@ -562,7 +571,9 @@ function compute(opts, env) {
   const handin = handinReady(opts, repo, skipped);
 
   return {
-    window_days: opts.days,
+    window_days: (untilMs - cutoffMs) / DAY_MS,
+    window_since: new Date(cutoffMs).toISOString(),
+    window_until: new Date(untilMs).toISOString(),
     review_rounds_p90: reviewP90,
     no_output_rate: noOut.rate,
     revert_reopen: revertReopen,

@@ -30,25 +30,47 @@
 #            report (a `fleet task comment <id>` line on the ticket); the commit contract
 #            (trailer `Fleet-Task: <id>`, last line `SCOPE: <改動檔>`). --goal text is
 #            appended after the goal.
-#   3. branch `feat/<last 8 of the id, lowercased>`; base `origin/develop`.
-#   4. engine: `scripts/resolve-dispatch.sh --role implementer` picks the default seat (for
-#            the implementer role that is the local model). Only the model id is passed
-#            through as --impl-model — never hardcoded here; the runner stays ticket-run's
-#            own call. A resolution failure falls back to ticket-run's default with one
+#   3. branch `feat/<last 8 of the id, lowercased>` (a needs_spec ticket takes
+#      `foreman/<last 8 of the id>` instead — see step 5); base `origin/develop`.
+#   4. engine: a complete ticket resolves `scripts/resolve-dispatch.sh --role implementer`
+#            (the local model seat); a ticket missing done_when or a goal (needs_spec)
+#            resolves `--role foreman` instead — the spec-completion work goes to the
+#            foreman seat, never hardcoded here (the table owns it). Only the resolved
+#            model id passes through as --impl-model; the runner stays ticket-run's own
+#            call. A resolution failure falls back to ticket-run's default with one
 #            stderr line.
-#   5. a ticket missing done_when or a goal is NOT bounced: the brief gains a leading
-#            「先補齊驗收條件再實作」 section sent to the same implementer path, and the
-#            output line carries needs_spec=true.
+#   5. a ticket missing done_when or a goal is NOT bounced: the foreman brief's first
+#            content header is 「先補齊驗收條件寫回單上，再交實作」, the output line
+#            carries role=foreman and needs_spec=true, and the branch is named
+#            `foreman/<last 8 of the id, lowercased>` — a foreman dispatch must not claim
+#            the implementer branch, so a later real run keeps it free.
 #   6. --dry-run writes the brief and prints its path and the command, starts nothing, exit 0.
-#   7. real run: ticket-run.sh starts detached in the background; on success ONE JSON line on
-#            stdout {job, ticket, branch, brief, needs_spec}; job is the --out state-file
+#   7. real run: FIRST a synchronous pre-launch precheck — `ticket-run.sh --dry-run` with
+#            the exact launch arguments (ticket-run's own dry mode runs its argument
+#            validation and prints each step's command, executes nothing). A non-zero
+#            precheck does NOT start anything: `blocked: <the guard's first stderr line,
+#            verbatim>` and `try: <one command that would pass, from the small table below
+#            or 「（無已知可過命令，依上面原文處理）」>` on stderr, exit 5. When the
+#            precheck itself fails open (no timeout binary on the host) that is one
+#            warning line and the launch proceeds. Only then does ticket-run.sh start
+#            detached in the background; on success ONE JSON line on stdout
+#            {job, ticket, branch, brief, role, needs_spec}; job is the --out state-file
 #            path (ticket-run's terminal-state document).
-#   8. a gate refusal (ticket-run / dispatch-hetero exits non-zero with a guard message on
-#            stderr): the guard's own text is printed verbatim on stderr, plus one command
-#            that would pass (copied from the guard message when it gives one), exit 5. The
-#            reading runs on a LATER invocation of this script for the same id (the run is
-#            detached, so this script never waits on it): when the job file already carries a
-#            terminal state that is not "merged" and the dispatch log carries a guard line.
+#   8. the guard table (stderr fragment → one passing command) covers the refusals the
+#            precheck can hit:
+#            - "branch already exists" (ticket-run / dispatch-hetero, 分支已存在): the
+#              launch under a branch-free name — `scripts/resolve-dispatch.sh --role
+#              <role> --emit-command --prompt-file <brief>` picks a free one (the rail's
+#              rule: never pre-create a branch);
+#            - a dirty worktree (dispatch-hetero "retained worktree is dirty") or a
+#              missing Fleet-Task (the rail's Fleet-Task gate): the full ticket-run
+#              command above, rerun once that condition is cleared;
+#            - anything else: `try: （無已知可過命令，依上面原文處理）`.
+#   9. a gate refusal AFTER the detach (a failure inside the background run) is out of
+#            this step's scope; it is read on a LATER invocation of this script for the
+#            same id (the run is detached, so this script never waits on it): when the
+#            job file already carries a terminal state that is not "merged" and the
+#            dispatch log carries a guard line.
 #
 # TEST SEAMS (env):
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN       the fleet binary (default fleet; tests point it at a stub)
@@ -58,8 +80,9 @@
 #   AUTOPILOT_DISPATCH_RUNS_DIR           the runs dir for --out (same knob dispatch-refill.sh uses)
 #
 # EXIT: 0 dispatched or dry-run; 1 the background start failed, or a previous run of this id
-#       already finished without merging; 2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir unusable; 5 the dispatched run was
-#       refused by a gate (guard text printed verbatim).
+#       already finished without merging; 2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir unusable; 5 the launch was refused —
+#       by the synchronous pre-launch precheck (blocked:/try: printed), or by a gate a
+#       LATER invocation reads off a finished run (step 9).
 #
 # RULES: never calls a model itself; never reads credentials; every external command carries
 # a timeout. Mirrored to platforms/codex/plugin/scripts/dispatch-ticket.sh.
@@ -75,6 +98,7 @@ STATE_ROOT="${AUTOPILOT_HOME:-$HOME_DIR/.autopilot}"
 TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
 TIMEOUT_FLEET=20
 TIMEOUT_RESOLVE=60
+TIMEOUT_PRECHECK=120
 
 usage() {
   cat >&2 <<'EOF'
@@ -102,7 +126,6 @@ done
 
 # ---- derived paths ----------------------------------------------------------------------------------
 id8="$(printf '%s' "$TICKET" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
-branch="feat/${id8}"
 base="origin/develop"
 brief_file="$STATE_ROOT/state/dispatch-ticket/$TICKET.md"
 
@@ -214,12 +237,24 @@ needs_spec=0
 { [ -n "$goal" ] || [ -n "$GOAL" ]; } || needs_spec=1
 [ "$n_done" -gt 0 ] || needs_spec=1
 
+# A ticket missing goal or done_when goes to the FOREMAN seat (role=foreman): the foreman
+# completes the acceptance criteria on the ticket first, then hands to implementation. Its
+# branch is `foreman/<id8>` so the spec work never claims the implementer branch; a
+# complete ticket keeps the `feat/<id8>` branch.
+role="implementer"
+branch_prefix="feat"
+if [ "$needs_spec" -eq 1 ]; then
+  role="foreman"
+  branch_prefix="foreman"
+fi
+branch="${branch_prefix}/${id8}"
+
 write_brief() { # <file>
   local f="$1"
   {
-    printf 'Fleet-Task: %s\nEngine: %s\nRole: implementer\nLane: autopilot\n\n' "$TICKET" "$impl_model"
+    printf 'Fleet-Task: %s\nEngine: %s\nRole: %s\nLane: autopilot\n\n' "$TICKET" "$impl_model" "$role"
     if [ "$needs_spec" -eq 1 ]; then
-      printf '## 先補齊驗收條件再實作\n\n'
+      printf '## 先補齊驗收條件寫回單上，再交實作\n\n'
       printf '這張單缺少可驗收的條件（目標或 done_when 未齊）。先把下面缺的補齊、寫回單上\n'
       printf '（`fleet task comment %s` 或 `fleet task extend %s scope-add`），再開始實作：\n\n' "$TICKET" "$TICKET"
       [ -n "$goal" ] || printf -- '- 目標：單上沒有 title/body，需要一句可執行、可驗收目標。\n'
@@ -255,10 +290,13 @@ write_brief() { # <file>
   } > "$f"
 }
 
-# ---- 4. the engine seat (never hardcoded: resolve-dispatch's implementer row) -------------------------
-# Only the model id is passed through (--impl-model); the runner stays ticket-run's own call.
+# ---- 4. the engine seat (never hardcoded: resolve-dispatch's row for $role) --------------------------
+# A complete ticket resolves the implementer seat; a needs_spec ticket resolves the foreman
+# seat (the table owns the model — nothing is hardcoded here, and the grok boundary stays
+# resolve-dispatch's call). Only the model id is passed through (--impl-model); the runner
+# stays ticket-run's own call.
 impl_model=""
-if resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role implementer 2>/dev/null)" && [ -n "$resolved" ]; then
+if resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role "$role" 2>/dev/null)" && [ -n "$resolved" ]; then
   impl_model="$(printf '%s' "$resolved" | node -e '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
       try{const j=JSON.parse(s);process.stdout.write(String(j.model||""))}catch{process.stdout.write("")}
@@ -271,6 +309,25 @@ ticket_run_cmd() { # prints the ticket-run command this script starts (engine ar
   [ -n "$impl_model" ] && printf ' --impl-model %s' "$impl_model"
 }
 
+# ---- 4b. the guard table: stderr fragment → one command that would pass ------------------------------
+# Covers the refusals the synchronous precheck (step 7) can hit:
+#   - branch already exists (ticket-run / dispatch-hetero): the same launch under the
+#     branch-free name resolve-dispatch --emit-command picks (never pre-create a branch);
+#   - retained worktree is dirty / the Fleet-Task gate: the full ticket-run command once
+#     that condition is cleared.
+# Anything else gets the no-known-command line.
+guard_try_cmd() { # <guard text> — prints one line (the `try:` payload, without the prefix)
+  local text="$1"
+  if printf '%s' "$text" | grep -qiE 'branch already exists|分支已存在|already-exists'; then
+    printf 'bash %s --role %s --emit-command --prompt-file %s\n' \
+      "$RESOLVE_SCRIPT" "$role" "$brief_file"
+  elif printf '%s' "$text" | grep -qiE 'worktree is dirty|dirty|髒|Fleet-Task precondition|fleet-task.*missing|缺.*fleet-task'; then
+    ticket_run_cmd
+  else
+    printf '（無已知可過命令，依上面原文處理）\n'
+  fi
+}
+
 # ---- 5. --dry-run -------------------------------------------------------------------------------------
 if [ "$DRY_RUN" -eq 1 ]; then
   brief_file="${brief_file}.dry"
@@ -279,17 +336,48 @@ if [ "$DRY_RUN" -eq 1 ]; then
   cat "$brief_file"
   printf 'brief: %s\n\nwould run:\n  ' "$brief_file"
   ticket_run_cmd
-  printf '\nneeds_spec=%s\n' "$([ "$needs_spec" -eq 1 ] && echo true || echo false)"
+  printf '\nrole=%s needs_spec=%s\n' "$role" "$([ "$needs_spec" -eq 1 ] && echo true || echo false)"
   exit 0
 fi
 
-# ---- 6. real run: write the brief, then start ticket-run detached -------------------------------------
+# ---- 6. real run: write the brief, precheck synchronously, then start ticket-run detached ------------
 if [ -z "$impl_model" ]; then
-  echo "dispatch-ticket: warning: resolve-dispatch could not resolve the implementer seat; using ticket-run's default" >&2
+  echo "dispatch-ticket: warning: resolve-dispatch could not resolve the $role seat; using ticket-run's default" >&2
 fi
 mkdir -p "$(dirname "$brief_file")" 2>/dev/null || { echo "dispatch-ticket: cannot create brief dir: $(dirname "$brief_file")" >&2; exit 4; }
 write_brief "$brief_file" || { echo "dispatch-ticket: cannot write brief: $brief_file" >&2; exit 4; }
 mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-ticket: cannot create runs dir: $out_dir" >&2; exit 4; }
+
+# 6b. synchronous pre-launch precheck: run ticket-run's own --dry-run mode with the exact
+# launch arguments BEFORE any detach. ticket-run's dry mode executes nothing; it validates
+# the arguments (brief readable, repo-root a directory, ULID grammar) and prints the step
+# commands. A non-zero exit is a guard refusal at the launch boundary: print the guard's
+# first stderr line verbatim (`blocked:`) plus one command that would pass (`try:`), start
+# nothing, exit 5. Failures INSIDE the background run are a later invocation's reading
+# (step 9) and stay out of this precheck. When the precheck itself cannot run (no timeout
+# binary on the host) it fails open with one warning line.
+precheck_out="$(mktemp -t dispatch-ticket-precheck-XXXXXX.out)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
+precheck_rc=0
+timeout "$TIMEOUT_PRECHECK" bash "$TICKET_RUN_SCRIPT" \
+  --brief "$brief_file" --fleet-task "$TICKET" --branch "$branch" --base "$base" \
+  --repo-root "$repo_root" --out "$out_file" --dry-run \
+  >"$precheck_out" 2>&1 || precheck_rc=$?
+if [ "$precheck_rc" -eq 127 ] || [ "$precheck_rc" -eq 126 ]; then
+  # The guard could not even start (timeout(1) or bash missing): a host gap, not a
+  # refusal — warn and let the launch proceed rather than block every dispatch.
+  echo "dispatch-ticket: warning: pre-launch precheck could not run (rc $precheck_rc); launching anyway" >&2
+  precheck_rc=0
+fi
+if [ "$precheck_rc" -ne 0 ]; then
+  guard_first="$(head -n 1 "$precheck_out")"
+  [ -n "$guard_first" ] || guard_first="(預檢無輸出，rc=$precheck_rc)"
+  echo "dispatch-ticket: pre-launch precheck refused (rc=$precheck_rc); nothing started" >&2
+  echo "blocked: $guard_first" >&2
+  echo "try: $(guard_try_cmd "$guard_first")" >&2
+  rm -f "$precheck_out"
+  exit 5
+fi
+rm -f "$precheck_out"
 
 wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
 # Single-quote each argument for the wrapper's shell: the values are paths and ids this script
@@ -355,9 +443,9 @@ disown 2>/dev/null || true
 
 # ---- 7. report ----------------------------------------------------------------------------------------
 # One JSON line on stdout. job = the --out state file (ticket-run's terminal-state document);
-# the dispatch log carries ticket-run's stderr for the gate-refusal reading (step 8).
+# the dispatch log carries ticket-run's stderr for the gate-refusal reading (step 9).
 node -e '
-  const [job, ticket, branch, brief, needsSpec] = process.argv.slice(1);
-  process.stdout.write(JSON.stringify({ job, ticket, branch, brief, needs_spec: needsSpec === "1" }) + "\n");
-' "$out_file" "$TICKET" "$branch" "$brief_file" "$needs_spec"
+  const [job, ticket, branch, brief, role, needsSpec] = process.argv.slice(1);
+  process.stdout.write(JSON.stringify({ job, ticket, branch, brief, role, needs_spec: needsSpec === "1" }) + "\n");
+' "$out_file" "$TICKET" "$branch" "$brief_file" "$role" "$needs_spec"
 exit 0

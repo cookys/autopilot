@@ -803,6 +803,12 @@ function main() {
   } else if (opts.suiteCmd) {
     const suites = run(opts.suiteCmd);
     const failed = failingSuites(suites.stdout);
+    // Same rule as the absorb rerun: a summary that reports more failures than the rc
+    // lines can name is incomplete evidence and blocks the push even with --known-red.
+    const summaries = [...String(suites.stdout).matchAll(/^summary: \d+ run, (\d+) failed\b/gm)];
+    if (summaries.some((match) => Number(match[1]) > failed.length)) {
+      finish({ status: 'new_red', new_red: ['(incomplete suites-result evidence)'] }, 1);
+    }
     let fresh = failed.filter((name) => !opts.known.has(name));
     if (suites.status !== 0 && failed.length === 0) fresh = [`(suites exit ${suites.status})`];
     if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh }, 1);
@@ -843,8 +849,10 @@ function main() {
     if (opts.suiteCmd) {
       const suites = run(opts.suiteCmd);
       const failed = failingSuites(suites.stdout);
-      const summary = /^summary: \d+ run, (\d+) failed\b/m.exec(suites.stdout);
-      if (summary && Number(summary[1]) > failed.length) {
+      // Every summary line counts: one that reports more failures than the rc lines can
+      // name makes the evidence incomplete, so an allowlisted known-red cannot mask it.
+      const summaries = [...String(suites.stdout).matchAll(/^summary: \d+ run, (\d+) failed\b/gm)];
+      if (summaries.some((match) => Number(match[1]) > failed.length)) {
         finish({ status: 'new_red', new_red: ['(incomplete suites-result evidence)'], checks }, 1);
       }
       let fresh = failed.filter((name) => !opts.known.has(name));

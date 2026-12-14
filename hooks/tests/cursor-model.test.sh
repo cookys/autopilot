@@ -8,7 +8,7 @@
 #
 # Contract under test:
 #   cursor_model_for <bin> <family> <effort> <fast> → id on stdout, 0/non-zero
-#   cursor_enabled_ids                                → pure, 16 ids
+#   cursor_enabled_ids                                → pure, 19 ids
 #   cursor_is_enabled_id <id>                          → pure, 0/1
 . "$(dirname "$0")/lib.sh"
 
@@ -83,6 +83,32 @@ exit 1
 STUB
 chmod +x "$STUB_BIN_FAIL"
 
+# A stub that ADVERTISES the forbidden id: the grok47 family has no `-fast`
+# variant (header: "The grok47 family supports low through high without fast"),
+# yet a real cursor-agent inventory could plausibly list `grok-4.7-low-fast`
+# someday. Every other stub here omits grok-4.7 ids entirely, so the inventory
+# check alone would reject them — this stub is the one that makes the two
+# grok47-fast guards the ONLY thing standing between a `--fast` request and an
+# emitted id. Removing either guard turns tests 10c/10d red.
+STUB_BIN_G47FAST="$TEST_TMP/cursor-agent-g47fast"
+cat > "$STUB_BIN_G47FAST" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--list-models" ]; then
+  cat <<'EOF'
+Available models
+
+grok-4.7-low - Grok 4.7 (low)
+grok-4.7-low-fast - Grok 4.7 (low, fast)
+grok-4.7-medium-fast - Grok 4.7 (medium, fast)
+grok-4.7-high-fast - Grok 4.7 (high, fast)
+EOF
+  exit 0
+fi
+echo "unexpected invocation: $*" >&2
+exit 1
+STUB
+chmod +x "$STUB_BIN_G47FAST"
+
 # ---------------------------------------------------------------------------
 # 1. max clamps to xhigh, with a clamp note on stderr
 # ---------------------------------------------------------------------------
@@ -149,12 +175,13 @@ cursor_model_for "$STUB_BIN_P15" grok46 low 0 >/dev/null 2>"$TEST_TMP/stderr.8";
 assert_neq "0" "$RC" "P15 regression: removed non-fast id must NOT validate against its -fast sibling"
 
 # ---------------------------------------------------------------------------
-# 9. cursor_enabled_ids emits all 16 fast-closed ids
+# 9. cursor_enabled_ids emits all 19 fast-closed ids
 # ---------------------------------------------------------------------------
 ENABLED="$(cursor_enabled_ids)"
 ENABLED_COUNT="$(printf '%s\n' "$ENABLED" | grep -c .)"
-assert_eq "16" "$ENABLED_COUNT" "cursor_enabled_ids emits exactly 16 ids"
+assert_eq "19" "$ENABLED_COUNT" "cursor_enabled_ids emits exactly 19 ids"
 for id in \
+  grok-4.7-low grok-4.7-medium grok-4.7-high \
   cursor-grok-4.6-low cursor-grok-4.6-low-fast \
   cursor-grok-4.6-medium cursor-grok-4.6-medium-fast \
   cursor-grok-4.6-high cursor-grok-4.6-high-fast \
@@ -187,6 +214,68 @@ if cursor_is_enabled_id "cursor-grok-4.5-high"; then
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
+
+# ---------------------------------------------------------------------------
+# 10c. NEGATIVE CONTROL — the grok47-fast membership guard (cursor-model.sh
+# `[ "$family" != grok47 ] || continue` inside cursor_is_enabled_id).
+#
+# Why this case and not the ones above: every other id here is rejected by
+# cursor_is_enabled_id because it is not in the table AT ALL. A grok-4.7
+# `-fast` id is different — the table's own enumeration SKIPS it via that
+# guard, so the guard is the ONLY thing rejecting it. Delete the guard and
+# `cursor_is_enabled_id "grok-4.7-low-fast"` starts returning 0, which is
+# exactly the fail-open the guard exists to prevent (dispatch-hetero.sh's
+# auto-routing guard calls this predicate on every invocation).
+#
+# Verified red-by-removal: `sed '161d'` on cursor-model.sh turns the three
+# rejections below red ("65 passed, 3 failed"); the three non-fast controls
+# stay green — they were never gated by this line.
+# ---------------------------------------------------------------------------
+for _g47fast in grok-4.7-low-fast grok-4.7-medium-fast grok-4.7-high-fast; do
+  if cursor_is_enabled_id "$_g47fast"; then
+    fail "cursor_is_enabled_id $_g47fast → expected false (grok47 has no fast variant; membership guard)"
+  else
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
+done
+# The non-fast grok47 ids ARE enabled — the guard must not over-reject.
+for _g47 in grok-4.7-low grok-4.7-medium grok-4.7-high; do
+  if cursor_is_enabled_id "$_g47"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "cursor_is_enabled_id $_g47 → expected true (grok47 non-fast ids are in the table)"
+  fi
+done
+
+# ---------------------------------------------------------------------------
+# 10d. NEGATIVE CONTROL — the grok47-fast resolver guard (cursor-model.sh
+# `[ "$family" != grok47 ] || [ "$fast" != 1 ] || return 1` inside
+# cursor_model_for).
+#
+# Same reasoning as 10c, on the resolver side: with the guard removed, a
+# grok47 + fast=1 request builds `grok-4.7-<effort>-fast` and — because
+# $STUB_BIN_G47FAST ADVERTISES those ids — the inventory check passes and the
+# forbidden id is EMITTED with rc=0. That is the fail-open. With the guard,
+# the call returns 1 before the inventory is ever consulted.
+#
+# The stub is load-bearing here: against $STUB_BIN (no grok-4.7 ids at all)
+# the inventory check would reject the id even with the guard gone, so this
+# case would stay green under removal and prove nothing.
+#
+# Verified red-by-removal: `sed '271d'` on cursor-model.sh turns all six
+# assertions below red ("62 passed, 6 failed" — three efforts x {non-zero rc,
+# no id emitted}); the two fast=0 control assertions stay green.
+# ---------------------------------------------------------------------------
+for _g47_eff in low medium high; do
+  OUT_G47="$(cursor_model_for "$STUB_BIN_G47FAST" grok47 "$_g47_eff" 1 2>"$TEST_TMP/stderr.10d")"; RC_G47=$?
+  assert_neq "0" "$RC_G47" "grok47 $_g47_eff fast=1 → non-zero (resolver guard; stub advertises the fast id)"
+  assert_eq "" "$OUT_G47" "grok47 $_g47_eff fast=1 → emits no id"
+done
+# Control on the same stub: fast=0 on grok47 still resolves — the guard must
+# not over-reject the family's legal requests.
+OUT_G47_OK="$(cursor_model_for "$STUB_BIN_G47FAST" grok47 low 0 2>/dev/null)"; RC_G47_OK=$?
+assert_eq "0" "$RC_G47_OK" "grok47 low fast=0 → exit 0 on the same stub"
+assert_eq "grok-4.7-low" "$OUT_G47_OK" "grok47 low fast=0 → the non-fast id"
 
 # ---------------------------------------------------------------------------
 # 10b. cursor_is_family_alias — the vocabulary SSOT the wrappers derive from.

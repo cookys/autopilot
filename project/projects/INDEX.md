@@ -787,3 +787,14 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-14 | [conv-ONE5](../plans/2026-12-14-conv-ONE5.md) | active | — | [plan](../plans/2026-12-14-conv-ONE5.md) |
 | 2026-12-14 | [conv-RNONE](../plans/2026-12-14-conv-RNONE.md) | active | — | [plan](../plans/2026-12-14-conv-RNONE.md) |
 | 2026-12-14 | [conv-AUTORST](../plans/2026-12-14-conv-AUTORST.md) | active | — | [plan](../plans/2026-12-14-conv-AUTORST.md) |
+| 2026-12-14 | [conv-ONE7](../plans/2026-12-14-conv-ONE7.md) | active | — | [plan](../plans/2026-12-14-conv-ONE7.md) |
+| 2026-12-14 | [conv-D0H2](../plans/2026-12-14-conv-D0H2.md) | active | — | [plan](../plans/2026-12-14-conv-D0H2.md) |
+| 2026-12-14 | [conv-D0D6](../plans/2026-12-14-conv-D0D6.md) | active | — | [plan](../plans/2026-12-14-conv-D0D6.md) |
+| 2026-12-14 | [conv-D0P6](../plans/2026-12-14-conv-D0P6.md) | active | — | [plan](../plans/2026-12-14-conv-D0P6.md) |
+| 2026-12-14 | [conv-D0R4](../plans/2026-12-14-conv-D0R4.md) | active | — | [plan](../plans/2026-12-14-conv-D0R4.md) |
+| 2026-12-14 | [conv-FXD15C](../plans/2026-12-14-conv-FXD15C.md) | active | — | [plan](../plans/2026-12-14-conv-FXD15C.md) |
+| 2026-12-14 | [conv-Q3R2](../plans/2026-12-14-conv-Q3R2.md) | active | — | [plan](../plans/2026-12-14-conv-Q3R2.md) |
+| 2026-12-14 | [conv-D0E4](../plans/2026-12-14-conv-D0E4.md) | active | — | [plan](../plans/2026-12-14-conv-D0E4.md) |
+| 2026-12-14 | [conv-ONE14](../plans/2026-12-14-conv-ONE14.md) | active | — | [plan](../plans/2026-12-14-conv-ONE14.md) |
+| 2026-12-14 | [conv-D0F9R](../plans/2026-12-14-conv-D0F9R.md) | active | — | [plan](../plans/2026-12-14-conv-D0F9R.md) |
+| 2026-12-14 | [conv-MUTE8](../plans/2026-12-14-conv-MUTE8.md) | active | — | [plan](../plans/2026-12-14-conv-MUTE8.md) |

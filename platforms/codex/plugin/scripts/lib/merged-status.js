@@ -72,7 +72,14 @@ const { spawnSync } = require('child_process');
 
 const GIT_ENV = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' };
 
+// Process-level "do not start another git call" guard, set by callers that run under a deadline
+// (repo-residue-sweep's scan): a call begun after the deadline would break the one-in-flight bound.
+// Null for every other caller: the guard is a no-op unless a deadline owner installs it.
+let gitGuard = null;
+function setGitGuard(fn) { gitGuard = typeof fn === 'function' ? fn : null; }
+
 function git(repo, args, opts = {}) {
+  if (gitGuard && gitGuard()) return { ok: false, status: null, out: '', err: 'git call refused by the caller guard' };
   const r = spawnSync('git', ['-C', repo, ...args], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, input: opts.input, env: opts.env || GIT_ENV,
   });
@@ -169,7 +176,7 @@ function isMerged(repoRoot, ref, target) {
   return { merged: true, how: 'patch-equivalent' };
 }
 
-module.exports = { integrationTarget, isMerged };
+module.exports = { integrationTarget, isMerged, setGitGuard };
 
 // ---- CLI ---------------------------------------------------------------------------------------------------------------
 

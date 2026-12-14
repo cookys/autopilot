@@ -88,6 +88,16 @@ test('Agent + Role reviewer is allowed', () => {
   assert.doesNotMatch(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
 });
 
+test('Agent + Role ar-analyst alone is denied; with subagent_type autopilot:probe it passes', () => {
+  // No-relaxation: the ar-analyst role-only case must stay denied (claude-worker-agent-block);
+  // only the autopilot:probe subagent_type is an allowed pass.
+  const withType = runGuard(HOOK, agent({ role: 'ar-analyst', subagentType: 'autopilot:probe' }));
+  assert.equal(withType.status, 0);
+  assert.notEqual(withType.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(withType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
+  assertDenied(runGuard(HOOK, agent({ role: 'ar-analyst' })), 'ar-analyst role-only');
+});
+
 test('Agent + Role debugger and subagent_type autopilot:debugger are allowed', () => {
   const byRole = runGuard(HOOK, agent({ role: 'debugger' }));
   assert.equal(byRole.status, 0);

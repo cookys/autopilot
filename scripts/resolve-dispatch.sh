@@ -36,7 +36,7 @@
 # (scripts/lib/pool-mech-route.js route --load); otherwise they stay on the table default.
 # Unset engine: implementer (legacy and --tree) is local qwen4-a3b (cc-shim, qwen4_35b_local, bwrap),
 # gateway model name; Qwen4-35B-A3B remains an accepted alias.
-# fallback qwen-local / qwen_local effort medium; foreman is grok-4.7 effort low on runner grok.
+# fallback qwen-local / qwen_local effort medium; foreman prefers grok, then cursor, then the table default.
 # Reviewer stays off the Claude family (grok-4.7).
 # ar-analyst's default seat is haiku, first of haiku, sonnet, grok, carbon, hydrogen, astra.
 #
@@ -370,6 +370,35 @@ if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; th
   else
     _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
     finish_ok "$_routed_engine" "$routed"
+  fi
+fi
+
+# Foreman availability ladder; callers may skip exhausted rungs after a 402.
+# seat_excluded runs on each candidate BEFORE it is selected, so an excluded-but-installed
+# engine falls to the next rung instead of the table default. The check carries the rung's
+# runner name (the engine the exclusion list names), not its model: the cursor rung serves
+# a grok-family model, so a model check would let "grok" retire the cursor rung too.
+if [[ "$ROLE" == "foreman" ]]; then
+  _skip=",${AUTOPILOT_FOREMAN_SKIP:-},"
+  _foreman_route=""
+  for _rung in 'grok:grok-4.7' 'cursor:grok-4.7-low'; do
+    _rung_runner="${_rung%%:*}"
+    _rung_model="${_rung##*:}"
+    if [[ "$_rung_runner" == grok ]]; then _rung_bin="${GROK_BIN:-grok}"; else _rung_bin="${CURSOR_AGENT_BIN:-cursor-agent}"; fi
+    [[ "$_skip" == *,${_rung_runner},* ]] && continue
+    command -v "$_rung_bin" >/dev/null 2>&1 || continue
+    # Check the rung's runner (engine name), not its model: the model may carry the
+    # excluded engine's prefix (grok-4.7-low) while the runner is a different engine.
+    if seat_excluded --json "{\"runner\":\"${_rung_runner}\"}"; then
+      echo "warning: ${_rung_runner} rung for foreman is on the exclusion list; trying next" >&2
+      continue
+    fi
+    _foreman_route="{\"model\":\"${_rung_model}\",\"mode\":\"default\",\"agent\":\"\",\"runner\":\"${_rung_runner}\",\"effort\":\"low\"}"
+    break
+  done
+  if [[ -n "$_foreman_route" ]]; then
+    _foreman_model="$(node -p 'JSON.parse(process.argv[1]).model' "$_foreman_route")"
+    finish_ok "$_foreman_model" "${_foreman_route%\}},\"source\":\"default\"}"
   fi
 fi
 

@@ -35,11 +35,26 @@
 #              delivered by a local implementer (dispatch-hetero status committed);
 #              the run starts at review. --brief is still required (the brief names
 #              the ticket's work); --impl-runner/--impl-model are refused with it.
+#              depth0-E (1): status=no_op is NOT a failure — the implementer judged the
+#              work already done or refused it. The rail's own no_op_kind (already_
+#              equivalent | refused | unclassified) goes on the task as one line, then the
+#              implementer is re-dispatched ONCE on the partner seat of the literal
+#              local<->terra pair (local qwen4-a3b/cc-shim/qwen4_35b_local <-> terra
+#              codex/gpt-6.1-terra; resolve-dispatch is NOT consulted here — its
+#              implementer row IS the seat being replaced). A second no_op stays terminal
+#              impl_failed: the cap is one.
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
 #              SHIP-AS-IS; a non-ship verdict starts the second-round ladder above (round 2
 #              of this step, then terminal escalated). A "usage" object on the verdict JSON is
 #              copied verbatim into tokens.review (the latest round wins).
+#              depth0-E (2): status=no_verdict is NOT a judgement — no verdict was produced
+#              at all — so the SAME review (same seat, diff, tip) is re-sent ONCE before the
+#              ladder reads the result. A second no_verdict stays fail-closed (needs_fix).
+#              depth0-E (3): codex refuses a workspace it does not trust and /run/user is
+#              judged untrusted, so when the process cwd is not under /fast the review runs
+#              from a detached worktree added under /fast/seats-twgame/tmp/lanewt (removed on
+#              exit; a failure degrades to the current cwd and never blocks the review).
 #   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
 #              checkout failure → terminal red), then node scripts/affected-suites.js
 #              --base <base> --fast --run; non-zero exit → terminal red.
@@ -117,6 +132,13 @@
 #                     engine resolution; AUTOPILOT_RESOLVE_DISPATCH wins when set)
 #   FLEET_BIN           the fleet binary for [intake] task comments (same resolution as
 #                     scripts/lib/fleet-task.js bin()); tests point it at a stub
+#   AUTOPILOT_FAST_ROOT  the fast data disk root for the depth0-E review placement (same
+#                     resolution as lib/fast-tmp.sh: env, else ~/.config/autopilot/fast-root,
+#                     else /fast/<user>); "off" disables the placement entirely
+#   AUTOPILOT_FAST_REVIEW_ROOT  overrides the placement directory itself (tests)
+#   AUTOPILOT_FAST_REVIEW_CWD_CHECK  test seam: non-empty declares the cwd untrusted and
+#                     skips the /fast check, so the placement path runs on hosts where
+#                     every writable temp dir is already under /fast
 #
 # OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
 #            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
@@ -247,7 +269,15 @@ fi
 STATE_TMP="$(mktemp -t ticket-run-state-XXXXXX)"
 DIFF_FILE=""
 MSG_FILE=""
-trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}' EXIT
+REVIEW_CWD=""
+# The review worktree added under /fast for an untrusted cwd (depth0-E 3) is removed on
+# every exit: it is a detached placement, never a branch the ladder still needs.
+cleanup_review_cwd() {
+  [ -n "${REVIEW_CWD:-}" ] || return 0
+  git -C "$REPO_ROOT" worktree remove --force "$REVIEW_CWD" >/dev/null 2>&1 || rm -rf -- "$REVIEW_CWD"
+  REVIEW_CWD=""
+}
+trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${REVIEW_STDOUT_NV:+"$REVIEW_STDOUT_NV"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}; cleanup_review_cwd' EXIT
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
@@ -649,7 +679,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
   { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
+  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; NOOP_KIND=""
   if [ -n "$IMPL_JSON" ]; then
     IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
     TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
@@ -660,6 +690,9 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
     IMPL_ACTUAL_RUNNER="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
     IMPL_ACTUAL_MODEL="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
     IMPL_ACTUAL_ENDPOINT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.endpoint==="string"?j.endpoint:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    # no_op_kind rides only on status=no_op (the rail classifies the worker's own markers);
+    # the no_op re-dispatch line on the task quotes it, so it is read here like the rest.
+    NOOP_KIND="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.no_op_kind==="string"?j.no_op_kind:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
     # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
     # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
     # and an absent field both land as null here.
@@ -731,6 +764,42 @@ resolve_next_engine() { # <from-runner> <from-model> <from-endpoint>
   printf '%s' "$parsed"
 }
 
+# The no_op re-dispatch pair (depth0-E, the operator's wording: 本機換 terra，terra 換本機).
+# A local implementer (qwen4-a3b on the local endpoint) that answers status=no_op has not
+# failed — it judged the work already done or refused it — and the rail already classified
+# why (no_op_kind, dispatch-hetero.sh:2190). Re-dispatching the SAME engine would just ask
+# the same question again, so the seat moves across the family boundary instead:
+# local -> terra (codex gpt-6.1-terra), terra -> the local seat.
+# The pair is LITERAL, not resolved: resolve-dispatch's implementer row IS this local seat
+# (its default answer names the very seat being replaced), so consulting the table would
+# either re-pick it or hand back an unrelated cloud seat the operator did not name. The
+# table stays the second-round ladder's business (resolve_next_engine above); this pair is
+# the no_op lane's own.
+NOOP_PAIR_LOCAL_MODEL="qwen4-a3b"
+NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+NOOP_PAIR_LOCAL_ENDPOINT="qwen4_35b_local"
+NOOP_PAIR_TERRA_RUNNER="codex"
+NOOP_PAIR_TERRA_MODEL="gpt-6.1-terra"
+
+# impl_noop_retry <rail-runner> <rail-model> — print "<runner>\t<model>[\t<endpoint>]" for
+# the no_op re-dispatch seat. Always prints a seat: the pair has two sides and either side
+# has a partner, so there is no "no next engine" case here (unlike the findings ladder).
+# The one-retry cap is enforced by the CALLER (NOOP_RETRIED), not here: a second no_op on
+# the partner seat must stay terminal impl_failed, and this function must not be the thing
+# that decides — the decision belongs to the dispatch loop that saw both no_ops.
+impl_noop_retry() { # <from-runner> <from-model>
+  local from_runner="${1:-}" from_model="${2:-}"
+  from_runner="$(printf '%s' "$from_runner" | tr '[:upper:]' '[:lower:]')"
+  from_model="$(printf '%s' "$from_model" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${from_runner}:${from_model}" == "${NOOP_PAIR_TERRA_RUNNER}:${NOOP_PAIR_TERRA_MODEL}" ]]; then
+    # terra -> the local seat.
+    printf '%s\t%s\t%s' "$NOOP_PAIR_LOCAL_RUNNER" "$NOOP_PAIR_LOCAL_MODEL" "$NOOP_PAIR_LOCAL_ENDPOINT"
+    return 0
+  fi
+  # local -> terra. An unrecognised seat also lands here rather than being re-asked.
+  printf '%s\t%s\t%s' "$NOOP_PAIR_TERRA_RUNNER" "$NOOP_PAIR_TERRA_MODEL" ""
+}
+
 # escalate_finish <detail-json> — terminal escalated: record the handin line on the task
 # (退回重寫 brief 或換引擎), skipped steps, then finish. No further automatic dispatch.
 escalate_finish() { # detail-json
@@ -741,11 +810,37 @@ escalate_finish() { # detail-json
 
 # round 1: implement on the original brief
 ROUNDS=1
+NOOP_RETRIED=0
 if [ "$FROM_BRANCH" -eq 1 ]; then
   IMPL_STDOUT=""
 else
   run_impl "$BRIEF"
   record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+
+  # depth0-E: status=no_op is NOT a failure — the implementer judged the work already done
+  # or refused it. One re-dispatch on the partner seat of the local<->terra pair, after one
+  # line on the task naming the rail's own no_op_kind. The main line never interprets the
+  # no_op: the kind goes on the ticket verbatim and the dispatch decision is this branch.
+  # A second no_op (on the partner seat) stays terminal impl_failed — the re-dispatch cap.
+  if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$IMPL_STATUS" = "no_op" ] && [ "$NOOP_RETRIED" -eq 0 ]; then
+    NOOP_KIND="${NOOP_KIND:-unclassified}"
+    intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \
+      --detail "no_op kind=$NOOP_KIND 換引擎重派一次"
+    NOOP_NEXT="$(impl_noop_retry "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}")" || NOOP_NEXT=""
+    if [ -n "$NOOP_NEXT" ]; then
+      IFS=$'\t' read -r NOOP_RUNNER NOOP_MODEL NOOP_ENDPOINT <<< "$NOOP_NEXT"
+      NOOP_RETRIED=1
+      IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL" ; IMPL_ENDPOINT_KEEP="$IMPL_ENDPOINT"
+      IMPL_RUNNER="$NOOP_RUNNER" ; IMPL_MODEL="$NOOP_MODEL" ; IMPL_ENDPOINT="$NOOP_ENDPOINT"
+      NOOP_ARGS=()
+      [ -n "$NOOP_ENDPOINT" ] && NOOP_ARGS+=(--endpoint "$NOOP_ENDPOINT")
+      # The branch may already exist from the no_op run: lift the rail's already-exists
+      # precondition exactly like the second-round ladder does.
+      AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF" "${NOOP_ARGS[@]}"
+      record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+      IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
+    fi
+  fi
 
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -787,14 +882,63 @@ review_args=()
 [ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
 review_args+=(--timeout "$(( TIMEOUT_REVIEW / 60 - 5 ))m")
 
-run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVIEW_MODEL_ECHO
+# review_cwd_is_fast — is the process cwd under /fast? codex refuses a workspace it does
+# not trust, and /run/user (where XDG_RUNTIME_DIR usually points, and where dispatch-hetero
+# places local worktrees) is judged untrusted, so a review dispatched from there comes back
+# status=no_verdict with no verdict text at all. depth0-E: when the cwd is not under /fast,
+# the review runs from a worktree added under /fast/seats-twgame/tmp/lanewt instead.
+# Sets REVIEW_CWD to the directory to run from and returns 0; returns 1 when the cwd
+# already is under /fast (run as-is) or when no fast root / worktree can be made (degrade:
+# review from here, never block the review on a placement nicety).
+review_cwd_is_fast() {
+  local cwd
+  cwd="$(pwd -P 2>/dev/null)" || return 1
+  # Test seam: a non-empty value declares the cwd UNTRUSTED without the /fast check, so the
+  # placement path is exercised on hosts where every writable temp dir is already under
+  # /fast (the production check itself is `case /fast/*`).
+  if [ -z "${AUTOPILOT_FAST_REVIEW_CWD_CHECK:-}" ]; then
+    case "$cwd" in /fast/*) return 1 ;; esac
+  fi
+  local root=""
+  if [ -n "${AUTOPILOT_FAST_REVIEW_ROOT:-}" ]; then
+    root="$AUTOPILOT_FAST_REVIEW_ROOT"
+  else
+    local r cfg
+    r="${AUTOPILOT_FAST_ROOT:-}"
+    cfg="${HOME:-}/.config/autopilot/fast-root"
+    if [ -z "$r" ] && [ -r "$cfg" ]; then IFS= read -r r <"$cfg" || true; fi
+    [ "$r" != off ] && [ -n "$r" ] || r="/fast/$(id -un 2>/dev/null)"
+    [ -d "$r" ] && [ -w "$r" ] && root="$r/tmp/lanewt"
+  fi
+  [ -n "$root" ] || return 1
+  mkdir -p -- "$root" 2>/dev/null || return 1
+  [ -w "$root" ] || return 1
+  local dir
+  dir="$(mktemp -u -d "$root/ticket-run-review-wt-XXXXXX")" || return 1
+  # The branch's tip, detached: the review reads the checkout only for the head sha and the
+  # Fleet-Task trailer (dispatch-review.sh:376-396 walks up from --diff-file to find a repo
+  # that can resolve --head-sha), so a detached worktree at the reviewed tip is enough and
+  # never contends with the branch ref the ladder is still working on.
+  if ! git_t worktree add --quiet --detach "$dir" "${HEAD_SHA:-HEAD}" >>"${REVIEW_LOG:-/dev/null}" 2>&1; then
+    return 1
+  fi
+  REVIEW_CWD="$dir"
+  printf '%s' "$dir"
+}
+
+run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVIEW_MODEL_ECHO/REVIEW_STATUS
   REVIEW_LOG="$1"
   REVIEW_STARTED="$(now_iso)"
   local review_stdout="$2"
   local full_args=("${review_args[@]}" --diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
   # stdout is the result document; stderr is the log. A stderr line with no newline
-  # must not be concatenated onto the verdict JSON.
-  timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${full_args[@]}" >"$review_stdout" 2>>"$REVIEW_LOG"
+  # must not be concatenated onto the verdict JSON. From REVIEW_CWD when the placement
+  # helper put one there (an untrusted /run/user cwd would make codex answer no_verdict).
+  if [ -n "$REVIEW_CWD" ]; then
+    ( cd "$REVIEW_CWD" && timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${full_args[@]}" ) >"$review_stdout" 2>>"$REVIEW_LOG"
+  else
+    timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${full_args[@]}" >"$review_stdout" 2>>"$REVIEW_LOG"
+  fi
   REVIEW_RC=$?
   REVIEW_ENDED="$(now_iso)"
   REVIEW_JSON="$(node -e '
@@ -811,6 +955,9 @@ run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVI
   ' "$review_stdout" 2>/dev/null)" || REVIEW_JSON=""
   { printf '\n--- stdout ---\n'; cat "$review_stdout"; } >>"$REVIEW_LOG" 2>/dev/null || true
   VERDICT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.verdict??""))}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+  # status is the rail's own classification (reviewed | no_verdict | precondition_failed);
+  # the no_verdict re-send below reads it, never the verdict text.
+  REVIEW_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.status==="string"?j.status:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   # Copy the review's usage object verbatim into tokens.review (same rule as local:
   # missing or non-object → null).
@@ -838,7 +985,28 @@ if ! make_diff_file "$REVIEW_LOG"; then
   ')"
 fi
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
+# depth0-E (3): an untrusted cwd (/run/user) makes codex answer status=no_verdict with no
+# verdict at all, so the review is placed under /fast before it is sent. One placement for
+# the whole run: the retry below sends the SAME review, and re-adding a worktree per attempt
+# would stack them. A failure degrades to the current cwd (never blocks the review).
+if [ -z "$REVIEW_CWD" ]; then
+  review_cwd_is_fast >/dev/null 2>&1 || true
+fi
 run_review "$REVIEW_LOG" "$REVIEW_STDOUT"
+# depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,
+# timeout, unparseable, untrusted workspace) — it is not a judgement about the branch, so
+# the ladder must not read it as findings. Re-send the SAME review once, same seat, same
+# diff, same tip. A second no_verdict stays fail-closed: the run continues down the normal
+# path and ends needs_fix, never SHIP-AS-IS. The main line never interprets the retry.
+if [ "$REVIEW_STATUS" = "no_verdict" ]; then
+  REVIEW_LOG_R1="$(mktemp -t ticket-run-review-r1-XXXXXX.log)"
+  cat "$REVIEW_LOG" >>"$REVIEW_LOG_R1" 2>/dev/null || true
+  { printf '\n--- no_verdict: re-sending the same review once ---\n'; } >>"$REVIEW_LOG_R1" 2>/dev/null || true
+  REVIEW_LOG="$REVIEW_LOG_R1"
+  REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
+  run_review "$REVIEW_LOG" "$REVIEW_STDOUT_NV"
+  record_step "review_resend" "$([ "$REVIEW_RC" -eq 0 ] && echo ok || echo "rc=$REVIEW_RC")" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
+fi
 # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
 if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
   REVIEW_STEP_STATUS="ok"

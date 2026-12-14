@@ -625,6 +625,51 @@ test("--probe-only hands without role_endpoints still probes every endpoint", as
   assert.equal(parsed.endpoint, "glm_local");
   assert.ok(servers.glm && servers.glm.length >= 1, "glm_local was probed");
 });
+
+// Fleet 01M9K9EM79: a token-backed loopback endpoint (the live shape: URL/MODEL in the env,
+// TOKEN only in the endpoints file) must be probed WITH its token and chosen, so
+// resolve-dispatch --role implementer reaches the local seat. RED before the fix: the probe
+// context never loaded the endpoints file, env[tokenEnv] stayed undefined, and the endpoint
+// read endpoint_not_ready (the "補位 started 永遠 0" symptom). Negative control: revert the
+// --probe-only env load and the token reachability probe in local-impl-slot.js and this goes
+// red (choose=false, endpoint_not_ready).
+test('--probe-only picks a token-backed endpoint and authenticates the health probe', async (t) => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ auth: req.headers.authorization, api: req.headers['x-api-key'], url: req.url });
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'fake-qwen' }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-tokenprobe-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // The token lives ONLY in the endpoints file, mirroring live; URL/MODEL in the env.
+  const file = path.join(dir, 'endpoints.env');
+  fs.writeFileSync(file, 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-file-token\n', { mode: 0o600 });
+  const env = readyEnv({
+    AUTOPILOT_ENDPOINTS_ENV: file,
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:' + server.address().port + '/v1',
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL: 'fake-qwen',
+  });
+  delete env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN; // token must come from the file, not the env
+  const { file: tableFile, dir: tableDir } = fakeLocalFirstTable();
+  t.after(() => fs.rmSync(tableDir, { recursive: true, force: true }));
+  const got = await spawnProbe(tableFile, env, 'implementer');
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, 'qwen_local');
+  assert.equal(parsed.model, 'fake-qwen');
+  assert.equal(parsed.local_lease.mode, 'token_reachability');
+  // The probe carried the token as Bearer + x-api-key (endpoint-probe.js shape), and the
+  // token VALUE never appears in the result JSON.
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/v1/models');
+  assert.equal(requests[0].auth, 'Bearer fake-file-token');
+  assert.equal(requests[0].api, 'fake-file-token');
+  assert.equal(got.out.includes('fake-file-token'), false);
+});
+
 test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
   const env = readyEnv();
   const server = http.createServer((req, res) => res.writeHead(503).end('{}'));

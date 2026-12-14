@@ -526,7 +526,17 @@ sweep_seat() { # <member>
     fi
     case "$out" in
       *"refill: slots full"*) notes="slots_full"; break ;;
-      *"refill: none"*)       notes="none";        break ;;
+      *"refill: none"*)
+        # Carry dispatch-refill's structured reason into the notes so the report tells
+        # "no local engine" apart from "no startable ticket" (Fleet 01M9K9EM79). A bare
+        # `refill: none` (no reason=) keeps the plain `none`. The reason token is a
+        # [a-z0-9_] word, never an arbitrary tail.
+        none_reason="$(printf '%s\n' "$out" | sed -n 's/.*refill: none reason=\([a-z0-9_]*\).*/\1/p' | head -n 1)"
+        case "$none_reason" in
+          ''|*[!a-z0-9_]*) notes="none" ;;
+          *) notes="none:$none_reason" ;;
+        esac
+        break ;;
       *"refill: dispatched"*)
         cid="$(printf '%s\n' "$out" | sed -n 's/.*refill: dispatched task=\([0-9A-HJKMNP-TV-Z]\{26\}\).*/\1/p' | head -n 1)"
         [ -n "$cid" ] || { notes="unexpected_answer"; break; }

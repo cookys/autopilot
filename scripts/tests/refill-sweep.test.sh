@@ -113,6 +113,21 @@ bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json >/dev/null
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
 assert_not_contains "$out" 'already running' 'case7: detached refill child does not retain sweep lock'
 while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$FAKE_DIR/sleepers"
+# Fleet 01M9K9EM79: a `refill: none reason=X` answer must carry the reason into the report so
+# "no local engine" is distinguishable from "no startable ticket". RED before the fix: the
+# case collapsed every `refill: none` to the bare notes="none" and the reason was lost.
+# Negative control: revert the reason-carry case in refill-sweep.sh (back to notes="none")
+# and the first assertion fails (the report reads the bare "none").
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: none reason=no_local_engine'
+REFILL
+make_locks 0
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
+assert_contains "$out" '"reason":"none:no_local_engine"' 'case7b: refill none reason is carried into the report'
+assert_not_contains "$out" '"reason":"none"' 'case7b: bare none is not reported when a reason is present'
 cat > "$FAKE_DIR/refill" <<'REFILL'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_CALLS"

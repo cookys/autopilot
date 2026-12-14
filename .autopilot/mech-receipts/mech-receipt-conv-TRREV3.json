@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-TRREV3.md@2dd65dad1967de0c43f10007eda1c4e6b9dab301#conv-TRREV3",
+  "plan_base_sha": "2dd65dad1967de0c43f10007eda1c4e6b9dab301",
+  "trio_artifact": "trio-conv-TRREV3.json",
+  "pm_ruling": "01M9TH43500T3NVNW7517GKB3V",
+  "note": "PM ruling 01M9TH43500T3NVNW7517GKB3V: one single-seat SHIP-AS-IS review (of b1b740fd45b772e1d1fe1ac339d65f1774b01bd1) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-TRREV3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b1b740fd45b772e1d1fe1ac339d65f1774b01bd1",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=live and dry-run review resolution, endpoint isolation, negative controls, round-two fixture, executable modes and Codex mirror; evidence=both implementations preserve explicit models and clear inherited endpoints, regression assertions inspect actual arguments and terminal state, the mutation retains the guard, and the changing fixture produces a genuine delta; conclusion=the supplied diff addresses the targeted failures without weakening existing gates or introducing an identifiable in-scope regression",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-rOwUZB",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8014e6a1bf3a43ab6255ff47efb1933f72086e523fb2cd16a60c2ed23e5038bc",
+      "head_sha": "b1b740fd45b772e1d1fe1ac339d65f1774b01bd1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "c1e67ba07dc8e1d5644cdbca1faad489047a44d5",
+      "after": "24a45e268fa0b1b9ce14494cac33a449c8df311e"
+    }
+  ]
+}

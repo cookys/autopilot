@@ -106,16 +106,24 @@ function poolConflict(name,line) {
   return /rc=4$/.test(line) && lines('runs/regate-'+name+'.log').includes('CODE CONFLICT: deploy/deploy-unit.sh')
 }
 // Classify a red gate from the authoritative records only: a gate-select END
-// line with a red rc, or the runner's own failure-summary line. Arbitrary
-// FAILED / failing diagnostic lines are data: an interrupted gate (rc=137/143)
-// whose output happens to contain an expected negative-control failure must be
-// retried as interrupted, never turned into a code repair.
+// line with a red rc, or a recognized runner failure summary carrying a
+// positive count. Arbitrary FAILED / failing diagnostic lines are data: an
+// interrupted gate (rc=137/143) whose output happens to contain an expected
+// negative-control failure must be retried as interrupted, never turned into
+// a code repair.
 function gateSummary(name) {
   const log=lines('runs/regate-'+name+'.log')
   const endRed=log.some(line=>/^gate-select: END\s+\S+ rc=(?!0\b|124\b|137\b|143\b)\d+/.test(line))
-  // Line-initial runner summary only: a mid-line diagnostic such as
-  // `test another: 3 failing: 2` is data, not a verdict.
-  const failedLine=log.some(line=>/^(FAIL|FAILED)\b/.test(line)||/^\s*\d+ failing\b/.test(line))
+  // Recognized runner summary shapes only, each with a positive count:
+  // `0 failing` and arbitrary line-initial FAILED diagnostics (including the
+  // bare word `FAILED`, and mid-line `test another: 3 failing: 2`) are data.
+  const failedLine=log.some(line=>
+    /^test\s+\S.*\.\.\.\s+FAILED\b/.test(line) ||                     // cargo: `test name ... FAILED`
+    /^\s*[1-9]\d*\s+failing\b/.test(line) ||                          // jest: `1 failing`
+    /^\s*[1-9]\d*\s+failed\b/.test(line) ||                           // pytest/bun: `3 failed`
+    /^\s*[1-9]\d*\s+passed,\s*[1-9]\d*\s+failed\b/.test(line) ||      // `2 passed, 1 failed`
+    /^FAILED\s*\(failures=[1-9]\d*\)/.test(line) ||                   // unittest: `FAILED (failures=1)`
+    /^\s*❌\s*[1-9]\d*\s*\/\s*\d+\s+test files? FAILED:/.test(line))  // `❌ 1 / 3 test files FAILED:`
   return {endRed,failedLine}
 }
 function failedTest(name) {

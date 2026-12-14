@@ -119,7 +119,10 @@ for seat in "${panel[@]}"; do
 done
 [[ $(git rev-parse HEAD) == "$sha" ]] || verdict=null
 record "review=$verdict"
-if [[ $verdict == FIX-THEN-SHIP ]]; then fix_round fx "$review" || exit 1; exit 0; fi
+# Standalone invocation: an `|| exit 1` in an if/then list would disable errexit
+# for the whole fix_round body, so a failed brief write or git fetch would fall
+# through to the repair instead of aborting. fix_round returns 1 at the cap.
+if [[ $verdict == FIX-THEN-SHIP ]]; then fix_round fx "$review"; exit 0; fi
 [[ $verdict == SHIP-AS-IS ]] || exit 1
 # The hotpath QC/AB measurement stage (hp-run.sh) is deferred with the
 # qc/A-B tooling: a reviewed branch stops here with its review receipt.

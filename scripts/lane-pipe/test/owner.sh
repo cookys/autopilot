@@ -111,9 +111,11 @@ if [[ -s "$tmp/watcher.leak" ]]; then
 fi
 # Negative control (watcher fallback): when the watcher command exits 127
 # (inotifywait absent on the host), the owner must fall back to Node fs.watch
-# and keep running instead of dying or restart-looping. Point the watcher at a
-# stub that exits 127, wake the owner through the fs.watch fallback, and
-# require it to stay alive.
+# and keep consuming lane events. Liveness alone does not discriminate: the
+# owner restarts the watcher on its 1s timer, so removing the exit-127
+# fallback leaves the owner alive on that loop. After fallback initialization
+# this case appends a distinct lane event and requires its checkpointed
+# consumption (a row in queue.jsonl) within a bounded wait.
 export LANE_PIPE_WATCH_CMD="$tmp/no-watcher"
 cat >"$tmp/no-watcher" <<'FAKE'
 #!/usr/bin/env bash
@@ -128,15 +130,28 @@ if ! kill -0 "$owner_pid" 2>/dev/null; then
   wait "$owner_pid" 2>/dev/null
   exit 1
 fi
-touch "$tmp/state/runs/lane.log"
-sleep 0.3
-if ! kill -0 "$owner_pid" 2>/dev/null; then
-  echo "FAIL owner died after fallback wake"
-  wait "$owner_pid" 2>/dev/null
-  exit 1
-fi
+# The distinct event: a short no existing row carries. fs.watch on the lane
+# log must wake the owner and checkpoint the row into queue.jsonl.
+printf '%s\n' "$stamp end watch seven committed" >> "$tmp/state/runs/lane.log"
+consumed=""
+for _ in $(seq 1 100); do
+  if grep -Eq '"short":"seven"' "$tmp/state/queue.jsonl" 2>/dev/null; then
+    consumed=yes
+    break
+  fi
+  if ! kill -0 "$owner_pid" 2>/dev/null; then
+    echo "FAIL owner died after fallback wake"
+    wait "$owner_pid" 2>/dev/null
+    exit 1
+  fi
+  sleep 0.1
+done
 kill "$owner_pid" 2>/dev/null
 wait "$owner_pid" 2>/dev/null
+if [[ -z "$consumed" ]]; then
+  echo "FAIL fallback wake never consumed the lane event (checkpoint missing)"
+  exit 1
+fi
 
 # Negative control (boundary gate): a boundary_rejected implementation with a
 # commit must never be admitted to the pipe (the ready path) without evidence
@@ -177,6 +192,7 @@ echo '{"status":"committed","branch":"impl/q-ign","commit":"0123456789abcdef0123
   > "$tmp/state/runs/qo-p1-ign.qwen4.log"
 echo "qo-p1-ign REGATE-RED rc=137" > "$tmp/state/pipe.result"
 printf '%s\n' 'test expected-failure-case FAILED (negative control, expected)' 'test another: 3 failing: 2' \
+  '0 failing' 'FAILED arbitrary diagnostic line' \
   > "$tmp/state/runs/regate-qo-p1-ign.log"
 out=$("$bin/queue-owner.sh" --dry-run)
 if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
@@ -185,6 +201,37 @@ if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
 fi
 if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ regate ' <<<"$out"; then
   echo "FAIL interrupted gate not classified as regate retry"
+  exit 5
+fi
+# The same interrupted classification holds when the log carries only the two
+# false-positive shapes the old matcher accepted: `0 failing` (zero count) and
+# a line-initial FAILED diagnostic. Restore the old /^(FAIL|FAILED)\b/ or
+# /^\s*\d+ failing\b/ matcher and one of these goes green (the row reaches fix).
+printf '%s\n' '0 failing' > "$tmp/state/runs/regate-qo-p1-ign.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
+  echo "FAIL zero-count failing line classified as code repair"
+  exit 5
+fi
+if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ regate ' <<<"$out"; then
+  echo "FAIL zero-count failing line not classified as regate retry"
+  exit 5
+fi
+printf '%s\n' 'FAILED arbitrary diagnostic line' > "$tmp/state/runs/regate-qo-p1-ign.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
+  echo "FAIL arbitrary line-initial FAILED diagnostic classified as code repair"
+  exit 5
+fi
+if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ regate ' <<<"$out"; then
+  echo "FAIL arbitrary FAILED diagnostic not classified as regate retry"
+  exit 5
+fi
+# A recognized positive-count summary IS a code repair.
+printf '%s\n' 'test expected-failure-case ... FAILED' > "$tmp/state/runs/regate-qo-p1-ign.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
+  echo "FAIL positive-count cargo summary not classified as code repair"
   exit 5
 fi
 # An authoritative red gate-select END line IS a code repair.

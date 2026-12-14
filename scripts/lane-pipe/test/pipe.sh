@@ -296,8 +296,8 @@ grep -F 'CANDIDATE_SANDBOX=0' "$D/run/sandbox.log"
 # cap (a name already carrying gf-/fx- repair markers), the pipeline must exit
 # non-zero, never 0 over the outstanding FIX-THEN-SHIP rejection. The owner-
 # managed handoff is a separate path (OWNER_MODE returns 0 in fix_round) and is
-# not exercised here. Revert the fix-cap `return 1` in pipe4.sh or the
-# `|| exit 1` on the FIX-THEN-SHIP branch and this case goes green (rc=0).
+# not exercised here. Revert the fix-cap `return 1` in pipe4.sh and this case
+# goes green (rc=0).
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
 echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"FIX-THEN-SHIP\"}"
 REVIEW
@@ -310,6 +310,27 @@ if (( rc == 0 )); then
 fi
 grep -Fx 'gf-x-fx-x fix-cap reached' "$STATE/pipe.result" || { echo "FAIL fix-cap not recorded"; exit 6; }
 grep -Fx 'gf-x-fx-x review=FIX-THEN-SHIP' "$STATE/pipe.result" || { echo "FAIL cap review receipt missing"; exit 6; }
+# Negative control (fix_round errexit): fix_round must run with errexit ON, so a
+# failed brief write aborts the pipeline instead of falling through to the
+# repair dispatch. Make the briefs dir read-only so the redirect fails; the
+# standalone `fix_round fx` invocation (not an `|| exit 1` list, which would
+# disable errexit for the whole function) must stop the pipeline. The
+# discriminators: a non-zero exit AND no rs/fx-* ref in the dispatch clone —
+# under the `|| exit 1` bug the suppressed write lets the fetch run and create
+# the ref before launch-terra execs. The FIX-THEN-SHIP review stub above is
+# still active; a fresh single-marker name stays below the repair cap.
+chmod a-w "$STATE/briefs"
+rc=0
+env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 GIT_ALLOW_PROTOCOL=file CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" fx-er "$wt" T 2>/dev/null || rc=$?
+chmod u+w "$STATE/briefs"
+if (( rc == 0 )); then
+  echo "FAIL fix_round errexit: failed brief write did not stop the pipeline"
+  exit 6
+fi
+if git -C "$D/clone" show-ref --verify --quiet refs/heads/rs/fx-fx-er 2>/dev/null; then
+  echo "FAIL fix_round errexit: failed brief write still reached the repair fetch"
+  exit 6
+fi
 # Restore the SHIP-AS-IS stub the final case expects.
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
 echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"SHIP-AS-IS\"}"
@@ -319,11 +340,16 @@ REVIEW
 CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" test "$wt" T
 grep -Fx 'test review=SHIP-AS-IS' "$STATE/pipe.result"
 # Negative control (buf install scope): only each install's exit status and
-# the ROOT buf executable decide NPM-RED. Case (1) is the discriminator: the
-# fake npm provides buf only on the root install, so the hub subproject never
-# gets one. Restore the per-subproject `[[ ! -x buf ]]` check in pipe4.sh and
-# this case goes red — the hub iteration records NPM-RED rc=0 and the pipeline
-# never reaches the gate. Case (2) covers install-exit-status propagation.
+# the ROOT buf executable decide NPM-RED. Four cases, in execution order:
+# (1) the scope discriminator: the fake npm provides buf only on the root
+# install, so the hub subproject never gets one and the pipeline still
+# completes; (2) a successful install with no root buf anywhere is still
+# NPM-RED; (3) a successful root install followed by a failing hub install
+# propagates the hub's status; (4) a failing install propagates its real exit
+# status. Restore the per-subproject `[[ ! -x buf ]]` check in pipe4.sh and
+# case (1) goes red — the hub iteration records NPM-RED rc=0 and the pipeline
+# never reaches the gate. Each NPM-RED case also asserts the pipeline stopped
+# before the gate (no regate log, no review receipt).
 bufwt=$WORKTREE_ROOT/rewt-buf
 git -C "$wt" branch -q buf-scope-base
 git worktree add -q --detach "$bufwt" buf-scope-base
@@ -338,9 +364,9 @@ for a in "$@"; do
   [[ $prev == --prefix ]] && prefix="$a"
   prev="$a"
 done
-# Only the root install provides buf; hub and plugins installs succeed without
-# it. pipe4 passes the prefix as <wt>/. for the root subproject, so compare
-# the canonicalized paths.
+# Case (1), the scope discriminator: only the root install provides buf; hub
+# and plugins installs succeed without it. pipe4 passes the prefix as <wt>/.
+# for the root subproject, so compare the canonicalized paths.
 if [[ $(realpath -m -- "${prefix:-/nonexistent}") == "$BUFTARGET" ]]; then
   mkdir -p "$prefix/node_modules/.bin"
   printf '#!/bin/sh\nexit 0\n' > "$prefix/node_modules/.bin/buf"
@@ -357,9 +383,82 @@ if (( rc != 0 )) || ! grep -Fx 'buf-scope review=SHIP-AS-IS' "$STATE/pipe.result
   tail -5 "$D/bufscope.out"
   exit 9
 fi
-# Case (2): a failing install must fail with its real exit status, rc=3. A
-# fresh worktree: case (1) left a root buf, and with one present the install
-# block never runs.
+# Case (2): a successful install that never provides the root buf must still
+# be NPM-RED (rc=0), before any regate: the final root-buf check is the gate.
+# Delete the root buf check in pipe4.sh and this case goes green — the
+# pipeline reaches the gate and records a buf-scope review receipt. The
+# regate log from case (1) is stale state for this name; remove it so the
+# gate-arrival check is a clean signal.
+git worktree remove --force "$bufwt"
+rm -f "$STATE/runs/regate-buf-scope.log"
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+before_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+# Every install succeeds; no buf is provided anywhere.
+exit 0
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope0.out" 2>&1 || rc=$?
+if (( rc == 0 )) || ! grep -Fx 'buf-scope NPM-RED rc=0' "$STATE/pipe.result"; then
+  echo "FAIL buf-scope missing-root-buf not NPM-RED (rc=$rc)"
+  tail -5 "$D/bufscope0.out"
+  exit 9
+fi
+after_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+if [[ -e "$STATE/runs/regate-buf-scope.log" ]] || (( after_reviews > before_reviews )); then
+  echo "FAIL buf-scope missing-root-buf reached the gate"
+  exit 9
+fi
+# Case (3): a successful root install followed by a failing hub install must
+# propagate the hub's real exit status (rc=3), again before any regate. The
+# root buf present must NOT mask the hub failure.
+git worktree remove --force "$bufwt"
+rm -f "$STATE/runs/regate-buf-scope.log"
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+before_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+prev=""
+prefix=""
+for a in "$@"; do
+  [[ $prev == --prefix ]] && prefix="$a"
+  prev="$a"
+done
+# The root install succeeds and provides buf; the hub install fails.
+if [[ $(realpath -m -- "${prefix:-/nonexistent}") == "$BUFTARGET" ]]; then
+  mkdir -p "$prefix/node_modules/.bin"
+  printf '#!/bin/sh\nexit 0\n' > "$prefix/node_modules/.bin/buf"
+  chmod +x "$prefix/node_modules/.bin/buf"
+  exit 0
+fi
+exit 3
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 BUFTARGET="$bufwt" \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope1.out" 2>&1 || rc=$?
+if (( rc == 0 )) || ! grep -Fx 'buf-scope NPM-RED rc=3' "$STATE/pipe.result"; then
+  echo "FAIL buf-scope hub failure not propagated (rc=$rc)"
+  tail -5 "$D/bufscope1.out"
+  exit 9
+fi
+after_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+if [[ -e "$STATE/runs/regate-buf-scope.log" ]] || (( after_reviews > before_reviews )); then
+  echo "FAIL buf-scope hub failure reached the gate"
+  exit 9
+fi
+# Case (4): a failing install must fail with its real exit status, rc=3. A
+# fresh worktree: the previous cases left a root buf, and with one present the
+# install block never runs.
 git worktree remove --force "$bufwt"
 git worktree add -q --detach "$bufwt" buf-scope-base
 echo '{}' > "$bufwt/package-lock.json"

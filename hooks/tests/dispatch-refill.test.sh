@@ -342,6 +342,10 @@ case "$args" in
   *"--branch feat/auto-$id_b8-r"*) : ;;
   *) fail "case1b: branch is not a rotated feat/auto-$id_b8-r… name: $args" ;;
 esac
+git -C "$WORK" branch "feat/auto-$id_b8-r1/topic" || fail "create descendant"
+out="$(run_refill --dry-run)"
+assert_contains "$out" "branch=feat/auto-$id_b8-r2 " "case1b: descendant blocks r1"
+git -C "$WORK" branch -D "feat/auto-$id_b8-r1/topic" >/dev/null
 git -C "$WORK" branch -D "feat/auto-$id_b8" >/dev/null 2>&1 || true
 # Both probes must be bounded. Neither a timeout nor a Git error proves absence.
 setup_fleet
@@ -351,7 +355,7 @@ cat > "$TEST_TMP/probe/timeout" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2 ${!#}" in
   "10 git refs/heads/feat/auto-"*-r1) exit 128 ;;
-  "10 git refs/heads/feat/auto-"*-r*) exit 1 ;;
+  "10 git refs/heads/feat/auto-"*-r*) exit 0 ;;
   "10 git refs/heads/feat/auto-"*) exit 124 ;;
 esac
 exec "$REAL_TIMEOUT" "$@"

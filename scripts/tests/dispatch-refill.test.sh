@@ -136,4 +136,20 @@ git -C "$TEST_TMP/repo" branch feat/auto-aaaaaaaa 2>/dev/null || true
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
 assert_not_contains "$out" 'branch=feat/auto-aaaaaaaa ' 'occupied branch is not reused'
 assert_contains "$out" 'branch=feat/auto-aaaaaaaa-r' 'branch rotated to a free name on re-dispatch'
+# Different tickets share their last eight characters. Delay the first creation
+# beyond detach so a lock released by the parent alone cannot protect it.
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+while [ "$1" != --branch ]; do shift; done
+echo "$2" > "$HOME/$SEQUENCE.pick"
+[ "$SEQUENCE" = first ] && sleep 2
+git -C "$HOME/../repo" branch "$2" && echo "$2" > "$HOME/$SEQUENCE.created"
+STUB
+SEQUENCE=first bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo"
+wait_nonempty "$HOME/first.pick" || fail 'first dispatch never started'
+sed -i 's/01AAAAAAAAAAAAAAAAAAAAAAAA/01BBBBBBBBBBBBBBBBAAAAAAAA/g' "$AUTOPILOT_FLEET_BIN"
+SEQUENCE=second bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat beta --repo-root "$TEST_TMP/repo"
+wait_nonempty "$HOME/second.pick" || fail 'second dispatch never started'
+assert_eq "$(cat "$HOME/second.pick")" 'feat/auto-aaaaaaaa-r2' 'second ticket skips pending r1'
+wait_nonempty "$HOME/first.created" || fail 'first branch creation failed'
+wait_nonempty "$HOME/second.created" || fail 'second branch creation failed'
 finalize_test

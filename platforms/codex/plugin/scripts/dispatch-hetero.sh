@@ -8043,6 +8043,11 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] \
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
 fi
+# Release the refill selector as soon as the new branch is visible.
+if [[ ${AUTOPILOT_REFILL_ROTATION_FD:-} =~ ^[0-9]+$ ]]; then
+  flock -u "$AUTOPILOT_REFILL_ROTATION_FD" || _wt_lock_fail "cannot release refill rotation lock"
+  unset AUTOPILOT_REFILL_ROTATION_FD
+fi
 # A disk-refused row for this task is stale once the dispatch got past the guard and created the
 # worktree (also removes an earlier guard_unreadable row for the same task). Best-effort: never
 # fails the dispatch. Only a named task can be cleared; an empty id clears nothing.

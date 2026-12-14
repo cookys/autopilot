@@ -4,23 +4,34 @@
 # The external world is fake: a fake `fleet` (PATH-prepended stub printing a fixed ticket JSON
 # with warning lines in front, via AUTOPILOT_FLEET_BIN) and a fake ticket-run (records its argv
 # via DISPATCH_TICKET_TICKET_RUN). A fake resolve-dispatch (DISPATCH_TICKET_RESOLVE_DISPATCH)
-# answers the implementer seat. No real fleet, no real engine, no real repo is touched: HOME,
-# AUTOPILOT_HOME and AUTOPILOT_DISPATCH_RUNS_DIR all point inside the test sandbox.
+# answers the seat for whichever --role it is asked (implementer or foreman). No real fleet, no
+# real engine, no real repo is touched: HOME, AUTOPILOT_HOME and AUTOPILOT_DISPATCH_RUNS_DIR
+# all point inside the test sandbox.
 #
 # Cases:
-#   1. a complete ticket --dry-run: exit 0, the written brief carries the done_when
-#      items verbatim, needs_spec=false, and NOTHING is dispatched (the fake ticket-run's argv
-#      log stays empty).
-#   2. a ticket missing done_when --dry-run: exit 0, needs_spec=true, and the brief carries the
-#      「先補齊驗收條件再實作」 section.
-#   3. a real start: the fake ticket-run is called exactly once, its argv carries --fleet-task
-#      and --branch, and the stdout JSON line carries job/ticket/branch/brief/needs_spec.
+#   1. a complete ticket --dry-run: exit 0, the written brief carries the done_when items
+#      verbatim, needs_spec=false, and NOTHING is dispatched (the fake ticket-run's argv log
+#      stays empty).
+#   2. a ticket missing done_when --dry-run: exit 0, needs_spec=true, role=foreman on the
+#      output line, the fake resolver was asked --role foreman, the brief's FIRST content
+#      header is 「先補齊驗收條件寫回單上，再交實作」, and the branch is `foreman/<id8>`.
+#   3. a real start: the fake ticket-run is called exactly once (the synchronous precheck's
+#      own --dry-run call and the detached launch both go through the fake), its argv carries
+#      --fleet-task and --branch, and the stdout JSON line carries job/ticket/branch/brief/
+#      role/needs_spec.
+#   4. a refused pre-launch precheck (the fake ticket-run exits non-zero on its --dry-run
+#      call): NOTHING is dispatched (no second call), stderr carries `blocked:` with the
+#      guard's own first line verbatim plus one `try:` line from the guard table, exit 5.
+#      Three guard shapes: an unknown refusal (fallback try line), a pre-created branch
+#      (the resolve-dispatch --emit-command try line), a dirty worktree (the ticket-run
+#      rerun try line).
 #
-# Negative control (NOT run by this file — the pipeline runs it): delete the done_when section
-# from the brief (the `## 驗收條件（done_when，原文逐條）` block in write_brief); case 1's
-# "brief carries the done_when text verbatim" assertion must then go RED. The assertion is a
-# literal substring of the ticket JSON's done_when item text, so only the brief section can
-# satisfy it.
+# Negative control (NOT run by this file — the pipeline runs it):
+#   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
+#   in the needs_spec block): case 2's Role/branch/resolver-role assertions must go RED.
+#   case 4 — delete the precheck block (the `timeout ... --dry-run` call and its
+#   non-zero branch): case 4's "nothing dispatched" and blocked/try assertions must go
+#   RED (the fake ticket-run would be launched and exit 0).
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -81,8 +92,9 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$TMP_ROOT/runs"
 # Two valid ULIDs (26 chars, Crockford base32).
 ID_FULL="01VMF69A86789ABCDEFGHJKMNP"
 ID_NODW="01HYCFNP66789ABCDEFGHJKMNP"
-# Branch the script derives: feat/<last 8 chars of the id, lowercased>.
+# Branch the script derives: <role>/<last 8 chars of the id, lowercased>.
 BRANCH_FULL="feat/$(printf '%s' "$ID_FULL" | tr 'A-Z' 'a-z' | tail -c 8)"
+BRANCH_NODW="foreman/$(printf '%s' "$ID_NODW" | tr 'A-Z' 'a-z' | tail -c 8)"
 # The done_when item texts case 1 asserts verbatim.
 DW1="dry-run exit 0 且 brief 含 done_when 原文"
 DW2="真派出印 job 編號，並附看門計數讀數"
@@ -122,31 +134,48 @@ cat > "$TMP_ROOT/ticket-nodw.json" <<EOF
 EOF
 
 # ---- fake ticket-run -----------------------------------------------------------------------------------
-# Records one line of its argv per call; writes a terminal-state JSON to --out so the job file
-# exists; exits 0.
+# Records one line of its argv per call; on a --dry-run call exits with $FAKE_TR_PRECHECK_RC
+# (default 0) after printing $FAKE_TR_PRECHECK_ERR to stderr, so a test can make the
+# synchronous pre-launch precheck refuse. On a real call it writes a terminal-state JSON to
+# --out so the job file exists; exits $FAKE_TR_RC (default 0).
 cat > "$TMP_ROOT/bin/ticket-run-fake.sh" <<'FAKE_TR'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_TR_LOG"
+_dry=0
+for _a in "$@"; do [ "$_a" = "--dry-run" ] && _dry=1; done
+if [ "$_dry" = 1 ]; then
+  [ -n "${FAKE_TR_PRECHECK_ERR:-}" ] && printf '%s\n' "$FAKE_TR_PRECHECK_ERR" >&2
+  exit "${FAKE_TR_PRECHECK_RC:-0}"
+fi
 _out=""
 _prev=""
 for _a in "$@"; do
   [ "$_prev" = "--out" ] && _out="$_a"
   _prev="$_a"
 done
-unset _prev _a
+unset _prev _a _dry
 [ -n "$_out" ] && printf '{"terminal":"dry_run"}\n' > "$_out"
-exit 0
+exit "${FAKE_TR_RC:-0}"
 FAKE_TR
 chmod +x "$TMP_ROOT/bin/ticket-run-fake.sh"
 export FAKE_TR_LOG="$TMP_ROOT/tr-log.txt"
 : > "$FAKE_TR_LOG"
 
 # ---- fake resolve-dispatch ----------------------------------------------------------------------------
+# Answers whichever --role it is asked with a distinct model, and records the role so case 2
+# can assert the foreman routing went through the resolver (never a hardcoded model name).
 cat > "$TMP_ROOT/bin/resolve-fake.sh" <<'FAKE_RD'
 #!/usr/bin/env bash
-printf '{"model":"qwen4-a3b","mode":"default","runner":"cc-shim","endpoint":"qwen4_35b_local","source":"default"}\n'
+printf '%s\n' "$*" >> "$FAKE_RD_LOG"
+if [ "$1" = "--role" ] && [ "$2" = "foreman" ]; then
+  printf '{"model":"foreman-seat","mode":"default","runner":"codex","source":"default"}\n'
+else
+  printf '{"model":"qwen4-a3b","mode":"default","runner":"cc-shim","endpoint":"qwen4_35b_local","source":"default"}\n'
+fi
 FAKE_RD
 chmod +x "$TMP_ROOT/bin/resolve-fake.sh"
+export FAKE_RD_LOG="$TMP_ROOT/rd-log.txt"
+: > "$FAKE_RD_LOG"
 
 export AUTOPILOT_FLEET_BIN="$TMP_ROOT/bin/fleet"
 export DISPATCH_TICKET_TICKET_RUN="$TMP_ROOT/bin/ticket-run-fake.sh"
@@ -157,7 +186,7 @@ export FAKE_TICKET_JSON
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 mkdir -p "$AUTOPILOT_HOME/state/dispatch-ticket"
 printf "active job sentinel\n" > "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md"
-out1="$(bash "$SCRIPT" "$ID_FULL" --dry-run 2>"$TMP_ROOT/case1.err")"
+out1="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --dry-run 2>"$TMP_ROOT/case1.err")"
 rc1=$?
 assert_eq "case 1 dry-run exits 0" "0" "$rc1"
 brief1="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md.dry")"
@@ -166,6 +195,7 @@ assert_contains "case 1 command uses dry brief" "$out1" "--brief $AUTOPILOT_HOME
 assert_contains "case 1 brief carries done_when item 1 verbatim" "$brief1" "$DW1"
 assert_contains "case 1 brief carries done_when item 2 verbatim" "$brief1" "$DW2"
 assert_contains "case 1 brief starts with the Fleet-Task line" "$brief1" "Fleet-Task: $ID_FULL"
+assert_contains "case 1 brief carries the implementer role" "$brief1" "Role: implementer"
 assert_contains "case 1 brief carries the report location" "$brief1" "fleet task comment $ID_FULL"
 assert_contains "case 1 brief carries the commit trailer contract" "$brief1" "Fleet-Task: $ID_FULL\`。"
 assert_contains "case 1 brief carries the SCOPE line contract" "$brief1" "SCOPE:"
@@ -175,15 +205,23 @@ assert_contains "case 1 prints the ticket-run command it would run" "$out1" "--f
 assert_contains "case 1 command carries the derived branch" "$out1" "--branch $BRANCH_FULL"
 assert_eq "case 1 dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 
-# ---- case 2: a ticket missing done_when, --dry-run --------------------------------------------------------
+# ---- case 2: a ticket missing done_when goes to the foreman ------------------------------------------------
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-nodw.json"
-out2="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/case2.err")"
+: > "$FAKE_RD_LOG"
+out2="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/case2.err")"
 rc2=$?
 assert_eq "case 2 dry-run exits 0" "0" "$rc2"
 brief2="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")"
-assert_contains "case 2 brief carries the 補齊 section" "$brief2" "先補齊驗收條件再實作"
 assert_contains "case 2 prints the brief" "$out2" "$brief2"
 assert_contains "case 2 prints needs_spec true" "$out2" "needs_spec=true"
+assert_contains "case 2 prints role foreman" "$out2" "role=foreman"
+assert_contains "case 2 brief carries the foreman header" "$brief2" "先補齊驗收條件寫回單上，再交實作"
+# The header is the FIRST content header of the brief (after the four header lines).
+assert_contains "case 2 brief leads with the foreman header" "$brief2" "$(printf 'Lane: autopilot\n\n## 先補齊驗收條件寫回單上，再交實作')"
+assert_contains "case 2 brief carries the foreman role" "$brief2" "Role: foreman"
+assert_contains "case 2 resolver was asked for the foreman role" "$(cat "$FAKE_RD_LOG")" "--role foreman"
+assert_contains "case 2 brief engine is the resolver's foreman seat" "$brief2" "Engine: foreman-seat"
+assert_contains "case 2 branch is the foreman branch" "$out2" "--branch $BRANCH_NODW"
 assert_not_contains "case 2 brief does not claim a done_when list" "$brief2" "- $DW1"
 
 # Negative control: restore the unanchored repo regex or remove name validation;
@@ -198,7 +236,7 @@ for spec in traversal dot slash prose valid; do
     valid) printf '%s' '{"title":"goal","body":"repo: good-repo"}' > "$TMP_ROOT/repo.json" ;;
   esac
   export FAKE_TICKET_JSON="$TMP_ROOT/repo.json"
-  repo_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/repo.err")"
+  repo_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/repo.err")"
   assert_eq "repo $spec exits 0" "0" "$?"
   expected_repo="$REPO_ROOT"
   [ "$spec" = valid ] && expected_repo="$HOME/projects/good-repo"
@@ -208,7 +246,7 @@ done
 # Goal and body are independent: body still supplies context and repo selection.
 printf '%s' '{"title":"ticket title","goal":"specific goal","body":"body context\nrepo: good-repo","done_when":["done"]}' > "$TMP_ROOT/goal-body.json"
 export FAKE_TICKET_JSON="$TMP_ROOT/goal-body.json"
-goal_body_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/goal-body.err")"
+goal_body_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/goal-body.err")"
 assert_eq "goal and body exits 0" "0" "$?"
 assert_contains "goal retained" "$goal_body_out" "specific goal"
 assert_contains "body retained" "$goal_body_out" "body context"
@@ -217,7 +255,7 @@ assert_contains "body repo selected" "$goal_body_out" "--repo-root $HOME/project
 # Identical title and body must appear only once in the goal section.
 printf '%s' '{"title":"same goal","body":"same goal"}' > "$TMP_ROOT/same-goal.json"
 export FAKE_TICKET_JSON="$TMP_ROOT/same-goal.json"
-same_goal_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/same-goal.err")"
+same_goal_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/same-goal.err")"
 assert_eq "identical title and body exits 0" "0" "$?"
 assert_contains "identical title and body appears once in goal" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "$(printf '## 目標\n\nsame goal\n\n## 驗收條件')"
 
@@ -225,37 +263,78 @@ assert_contains "identical title and body appears once in goal" "$(cat "$AUTOPIL
 # invocations must fail instead of reaching the specification/goal handling.
 printf '%s' '{"title":"","body":"","done_when_items":[]}' > "$TMP_ROOT/blank.json"
 export FAKE_TICKET_JSON="$TMP_ROOT/blank.json"
-blank_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/blank.err")"
+blank_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/blank.err")"
 assert_eq "blank ticket exits 0" "0" "$?"
 assert_contains "blank ticket needs spec" "$blank_out" "needs_spec=true"
-assert_contains "blank ticket requests specification" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "先補齊驗收條件再實作"
-blank_goal_out="$(bash "$SCRIPT" "$ID_NODW" --goal "補充目標" --dry-run 2>"$TMP_ROOT/blank-goal.err")"
+assert_contains "blank ticket requests specification" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "先補齊驗收條件寫回單上，再交實作"
+blank_goal_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --goal "補充目標" --dry-run 2>"$TMP_ROOT/blank-goal.err")"
 assert_eq "blank ticket with goal exits 0" "0" "$?"
 assert_contains "blank ticket carries supplied goal" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "補充目標（派出時給定）：補充目標"
 
 # ---- case 3: a real start ----------------------------------------------------------------------------------
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 : > "$FAKE_TR_LOG"
-out3="$(bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case3.err")"
+out3="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case3.err")"
 rc3=$?
 assert_eq "case 3 exits 0" "0" "$rc3"
 # The fake ticket-run runs detached; give the detach a moment to land before reading its log.
 sleep 1
-assert_eq "case 3 fake ticket-run called exactly once" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+# Two calls: the synchronous pre-launch precheck (--dry-run) and the detached launch.
+assert_eq "case 3 fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 tr_args="$(cat "$FAKE_TR_LOG")"
+assert_contains "case 3 precheck call carries --dry-run" "$tr_args" "--dry-run"
 assert_contains "case 3 ticket-run called with --fleet-task" "$tr_args" "--fleet-task $ID_FULL"
 assert_contains "case 3 ticket-run called with --branch" "$tr_args" "--branch $BRANCH_FULL"
 assert_contains "case 3 ticket-run called with --base origin/develop" "$tr_args" "--base origin/develop"
 assert_contains "case 3 ticket-run called with the brief file" "$tr_args" "--brief $AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md"
-# The stdout JSON line: job/ticket/branch/brief/needs_spec.
+# The stdout JSON line: job/ticket/branch/brief/role/needs_spec.
 json_line="$(printf '%s\n' "$out3" | tail -1)"
 assert_contains "case 3 stdout JSON has job" "$json_line" '"job":'
 assert_contains "case 3 stdout JSON has ticket" "$json_line" "\"ticket\":\"$ID_FULL\""
 assert_contains "case 3 stdout JSON has branch" "$json_line" '"branch":"feat/'
 assert_contains "case 3 stdout JSON has brief" "$json_line" '"brief":'
+assert_contains "case 3 stdout JSON has role implementer" "$json_line" '"role":"implementer"'
 assert_contains "case 3 stdout JSON has needs_spec false" "$json_line" '"needs_spec":false'
 # The brief file exists on disk with the same contract as the printed one.
 assert_contains "case 3 brief file carries done_when verbatim" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md" 2>/dev/null)" "$DW1"
+
+# ---- case 4: the synchronous pre-launch precheck refuses ----------------------------------------------------
+# A fake ticket-run whose --dry-run call exits non-zero with a guard message: dispatch-ticket
+# must NOT detach (the fake is called exactly once, the precheck), must print `blocked:` with
+# the guard's own first line verbatim and one `try:` line, and must exit 5.
+export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
+CASE4_RC=0
+run_case4() { # <guard text> — runs one refusal shape; sets CASE4_RC and CASE4_OUT
+  local guard_text="$1"
+  : > "$FAKE_TR_LOG"
+  # A previous case's detached run left the terminal-state job file for this id; the
+  # step-8/9 earlier reading would report THAT finished run instead of prechecking this
+  # one. Remove it (and the stale dispatch log) so case 4 starts from a clean slate.
+  rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
+        "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
+  CASE4_RC=0
+  FAKE_TR_PRECHECK_ERR="$guard_text" FAKE_TR_PRECHECK_RC=2 \
+    timeout 60 timeout 60 bash "$SCRIPT" "$ID_FULL" >"$TMP_ROOT/case4.out" 2>"$TMP_ROOT/case4.err" || CASE4_RC=$?
+  CASE4_OUT="$(cat "$TMP_ROOT/case4.out" "$TMP_ROOT/case4.err" 2>/dev/null)"
+}
+
+run_case4 "precheck: some guard nobody knows"
+assert_eq "case 4 unknown refusal exits 5" "5" "$CASE4_RC"
+assert_eq "case 4 unknown refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 unknown refusal prints blocked with the guard's first line" "$CASE4_OUT" "blocked: precheck: some guard nobody knows"
+assert_contains "case 4 unknown refusal prints the fallback try line" "$CASE4_OUT" "try: （無已知可過命令，依上面原文處理）"
+
+run_case4 "dispatch-hetero: branch already exists: feat/xyz (do not pre-create it)"
+assert_eq "case 4 branch refusal exits 5" "5" "$CASE4_RC"
+assert_eq "case 4 branch refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 branch refusal prints blocked verbatim" "$CASE4_OUT" "blocked: dispatch-hetero: branch already exists: feat/xyz (do not pre-create it)"
+assert_contains "case 4 branch refusal try line names a free-branch resolver" "$CASE4_OUT" "try: bash $TMP_ROOT/bin/resolve-fake.sh --role implementer --emit-command --prompt-file $AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md"
+
+run_case4 "dispatch-hetero: retained worktree is dirty"
+assert_eq "case 4 dirty refusal exits 5" "5" "$CASE4_RC"
+assert_eq "case 4 dirty refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 dirty refusal prints blocked verbatim" "$CASE4_OUT" "blocked: dispatch-hetero: retained worktree is dirty"
+assert_contains "case 4 dirty refusal try line reruns ticket-run" "$CASE4_OUT" "try: bash $TMP_ROOT/bin/ticket-run-fake.sh --brief $AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md --fleet-task $ID_FULL --branch $BRANCH_FULL"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

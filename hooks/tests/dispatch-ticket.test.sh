@@ -33,4 +33,14 @@ printf '%s\n' '{"title":"A goal","done_when":["array item"]}' > "$HOME/ticket.js
 timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id" --dry-run > /dev/null
 grep -Fx -- '- array item' "$brief"
 ! grep -Fx -- '- first' "$brief"
+# Missing done_when → the foreman path: role=foreman on the output line, the foreman
+# brief header, and the foreman branch. (A needs_spec ticket is never bounced.)
+id2=01M9RGEMT45SDZMXAA0STQQ21C
+brief2="$HOME/.autopilot/state/dispatch-ticket/$id2.md.dry"
+printf '%s\n' '{"title":"A goal","done_when":[]}' > "$HOME/ticket.json"
+out2="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id2" --dry-run)"
+[[ "$out2" == *'role=foreman'* && "$out2" == *'needs_spec=true'* ]]
+grep -Fx 'Role: foreman' "$brief2"
+grep -Fx '## 先補齊驗收條件寫回單上，再交實作' "$brief2"
+[[ "$out2" == *"--branch foreman/"* ]]
 printf 'PASS dispatch-ticket dry-run and done_when\n'

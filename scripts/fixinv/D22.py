@@ -123,15 +123,6 @@ def _seat(manifest) -> str:
     return '%s|%s' % (manifest.get('runner') or '?', manifest.get('model') or '?')
 
 
-def _has_seat_evidence(manifest) -> bool:
-    """Scope test for the role-absent check: a role-less attributed manifest is
-    unclassifiable implementer evidence only when it carries a branch -- the
-    replacement reading's ownership key, the one measurement a role-less manifest
-    would silently corrupt. A role-less manifest without a branch (even with a
-    seat) is an out-of-scope readback: no reading is computed from it."""
-    return bool(manifest.get('branch'))
-
-
 def _validate_sample_manifest(manifest):
     """Every field a measurement is computed from must be PRESENT and USABLE.
     Absence or null is incomplete evidence (the caller turns this into exit 2):
@@ -141,7 +132,9 @@ def _validate_sample_manifest(manifest):
     filtering: an attributed, non-readonly manifest whose role is absent or null
     cannot be classified as implementer or reviewer scope, and letting the role
     filters discard it first would silently drop a second task id from the
-    replacement reading (a missing-role bypass). fleet_task is NOT in this list:
+    replacement reading (a missing-role bypass); branch absence is NOT
+    independent evidence of an out-of-scope role (the branchless-role bypass).
+    fleet_task is NOT in this list:
     the writer emits an explicit null for unattributed dispatches, which are out
     of the streak sample by scope (the dispatch-strike definition) -- see the
     sample filter in measure(). Raises once per manifest; the caller records the
@@ -249,13 +242,13 @@ def measure(args, dirpath: str, live_default: bool):
     #    measurement requirements: a reviewer manifest missing commit is not
     #    incomplete evidence, it is a skipped readback. Skipping happens before
     #    the required-field check, not after (out-of-scope-validation).
-    #  - a role-less manifest (absent or null) on an attributed IMPLEMENTER run
-    #    is incomplete evidence, exit 2: it cannot be classified into the
-    #    measured seat scope, and letting the role filters discard it first would
-    #    drop a second task id from the replacement reading before the
-    #    required-field check ever saw it (missing-role bypass). Role absence is
-    #    judged against the implementer scope only -- an attributed reviewer with
-    #    a null role is still a non-implementer readback.
+    #  - a role-less manifest (absent or null) on an attributed run is incomplete
+    #    evidence, exit 2: it cannot be classified into the measured seat scope,
+    #    and letting the role filters discard it first would drop a second task id
+    #    from the replacement reading before the required-field check ever saw it
+    #    (missing-role bypass). Branch absence is NOT independent evidence of an
+    #    out-of-scope role -- only a KNOWN non-implementer role classifies a
+    #    manifest out of scope (branchless-role bypass).
     #  - unattributed runs (fleet_task null) are out of scope by the dispatch-strike
     #    definition, so their missing role is a scope exclusion, not an error.
     #  - a manifest that fails validation is recorded once and excluded from EVERY
@@ -267,7 +260,7 @@ def measure(args, dirpath: str, live_default: bool):
         if _is_fleet_readonly(m):
             continue  # dispatch-strike skips readonly readbacks entirely
         if m.get('role') is None:
-            if m.get('fleet_task') and _has_seat_evidence(m):
+            if m.get('fleet_task'):
                 incomplete.append(EvidenceError(
                     'incomplete evidence: %s has no role; cannot classify scope '
                     'for an attributed manifest' % m.get('_name', '?')))

@@ -41,6 +41,9 @@ Counterexamples pinned here:
      (out-of-scope-validation)
  16. a second id carried only by a manifest rejected -> replacement_ids=0: the branch
      map is built from the timestamp-validated sample (invalid-evidence-reuse)
+ 17. an attributed non-implementer run carrying a branch but no role -> exit 2:
+     branch absence is not reviewer evidence; only a known role classifies scope
+     out (branchless-role-bypass, astra FXD22D)
 """
 
 import json
@@ -449,24 +452,26 @@ class D22Case(unittest.TestCase):
         self.assertIn('sample_size=1', r.stdout)
         self.assertNotIn('r2', r.stderr)
 
-    def test_reviewer_with_null_role_stays_out_of_scope(self):
-        """Companion to the absent-role control on the OTHER side of the seat
-        boundary: an attributed reviewer manifest with an EXPLICIT role null is a
-        non-implementer readback -- its missing role must not be read as
-        unclassifiable implementer evidence. It carries no branch, so no reading
-        is computed from it and the run stays exit 0. Making the null-role check
-        unconditional (error on any attributed role-less manifest) makes this
-        red (exit 2)."""
+    def test_roleless_nonimplementer_with_branch_is_incomplete_evidence(self):
+        """Regression (counterexample, d22-branchless-role-bypass): an attributed,
+        non-readonly manifest with a branch and an EXPLICIT role null must stay
+        unclassifiable -- the run exits 2 and names the manifest. Branch absence
+        cannot establish reviewer status: the previous shape let a second
+        same-runner+model attributed implementer-shaped run (no role, no branch)
+        disappear silently, so --no-criterion returned 0 instead of exit 2 on
+        incomplete evidence. Only a KNOWN role classifies a manifest out of scope
+        (the non-implementer skip above); the null-role error is not conditional
+        on the branch. Removing the unconditional attributed null-role check makes
+        this red (exit 0)."""
         write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
                        'committed', '2026-12-11T10:00:00Z', commit='a' * 40,
                        branch='impl/rev-nullrole')
         write_manifest(self.runs, 'r2', TASK_B, None, 'agy', 'gpt-6.1-terra',
                        'no_op', '2026-12-12T10:00:00Z', role_null=True,
-                       omit=('commit',))
+                       omit=('commit', 'branch'))
         r = self.run_d22(extra=['--no-criterion'])
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('replacement_ids=0', r.stdout)
-        self.assertNotIn('r2', r.stderr)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('r2', r.stderr)
 
     def test_second_id_from_invalid_timestamp_is_not_a_replacement(self):
         """Regression (counterexample, d22-invalid-time-branch): two implementer

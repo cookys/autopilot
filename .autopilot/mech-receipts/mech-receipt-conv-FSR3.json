@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-FSR3.md@f213a25817e1a7ca5f0362538e64d96311ce4942#conv-FSR3",
+  "plan_base_sha": "f213a25817e1a7ca5f0362538e64d96311ce4942",
+  "trio_artifact": "trio-conv-FSR3.json",
+  "pm_ruling": "01M9QVXXHRSNCS7E3H1ZJY4DFB",
+  "note": "PM ruling 01M9QVXXHRSNCS7E3H1ZJY4DFB: one single-seat SHIP-AS-IS review (of b34c4924a4a2d2851edfa113a80579cf3136f98d) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-FSR3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b34c4924a4a2d2851edfa113a80579cf3136f98d",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=baseEnv environment isolation and override precedence; evidence=the added deletion clears inherited AUTOPILOT_GATE_ASSUME_BLOCK before explicit test overrides are applied, leaving existing gate settings and production code unchanged; conclusion=the change isolates the test environment without weakening production gates or introducing a reachable product failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-uxOXkW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "5dc498b098dbd93a1244c1899d66973b14907aa04ad3d33dd2f06998e6862962",
+      "head_sha": "b34c4924a4a2d2851edfa113a80579cf3136f98d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/bash-launch-rules.js",
+      "mode": "100644",
+      "before": "d08729b4bce331157f88ec9c95e63374af7d58bb",
+      "after": "e8000e4c46bc04e24a2a899d2b9bcc5af54ff21c"
+    }
+  ]
+}

@@ -373,11 +373,23 @@ fi
 
 id8="$(printf '%s' "$pick_id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
 branch="feat/auto-${id8}"
+branch_prefix="$branch"
+base="origin/develop"
+suffix=2
+while git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch"; do
+  ahead="$(git -C "$REPO_ROOT" rev-list --count "origin/develop..refs/heads/$branch")" || {
+    echo "dispatch-refill: cannot compare $branch with origin/develop" >&2
+    exit 1
+  }
+  [ "$ahead" -gt 0 ] && base="$branch"
+  branch="${branch_prefix}-${suffix}"
+  suffix=$((suffix + 1))
+done
 run_id="refill-$id8-$$"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "refill: dry-run seat=$SEAT task=$pick_id branch=$branch slot=$claim_slot"
-  echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json"
+  echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --base $base --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json"
   # Nothing is dispatched: the EXIT trap releases both claims this dry run took.
   exit 0
 fi
@@ -424,7 +436,7 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   # fire. Run ticket-run as a child; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1'
   printf ' %q' bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
-    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
+    --branch "$branch" --base "$base" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
   printf '\nrc=$?\n'
   printf 'if [ "$rc" -ne 0 ]; then\n'

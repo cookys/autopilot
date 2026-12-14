@@ -46,14 +46,24 @@ assert_file_absent "$HOME/args" 'cloud endpoint not dispatched'
 echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
 assert_contains "$out" 'task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'explicit seat queue wins over assignee-self'
+git -C "$TEST_TMP/repo" branch feat/auto-cccccccc
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
+assert_contains "$out" 'branch=feat/auto-cccccccc-2' 'existing branch gets next free name'
+git -C "$TEST_TMP/repo" branch feat/auto-cccccccc-2
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
+assert_contains "$out" 'branch=feat/auto-cccccccc-3' 'multiple existing branches get next free name'
 # Restore the legacy fallback for the remaining cases.
 sed -i '/tasks --assignee/d' "$AUTOPILOT_FLEET_BIN"
 printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test commit -q --allow-empty -m earlier-work
+git -C "$TEST_TMP/repo" branch feat/auto-bbbbbbbb
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" 2>&1)"
 assert_contains "$out" 'stuck_repeat_failure:precondition_failed' 'repeated failure skipped'
 assert_contains "$out" 'task=01BBBBBBBBBBBBBBBBBBBBBBBB' 'next task dispatched'
 wait_nonempty "$HOME/args" || echo "timed out waiting for ticket arguments" >&2
 assert_contains "$(cat "$HOME/args" 2>/dev/null)" '--impl-runner local --impl-model qwen-local' 'local engine passed to ticket-run'
+assert_contains "$(cat "$HOME/args" 2>/dev/null)" '--branch feat/auto-bbbbbbbb-2' 'dispatch uses free branch'
+assert_contains "$(cat "$HOME/args" 2>/dev/null)" '--base feat/auto-bbbbbbbb' 'dispatch preserves earlier unmerged work'
 # A failed run writes its structured reason to the shared state directory.
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'

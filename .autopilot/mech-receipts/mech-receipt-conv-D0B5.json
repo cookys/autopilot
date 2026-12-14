@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-D0B5.md@e6da13961fbdde3b9fa91876e98c8b6b25c6a586#conv-D0B5",
+  "plan_base_sha": "e6da13961fbdde3b9fa91876e98c8b6b25c6a586",
+  "trio_artifact": "trio-conv-D0B5.json",
+  "pm_ruling": "01M9SQZWM3K5D71521RGQCK3R3",
+  "note": "PM ruling 01M9SQZWM3K5D71521RGQCK3R3: one single-seat SHIP-AS-IS review (of 1841253dc1226cb8df0a74e327b09066962a3a9f) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0B5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1841253dc1226cb8df0a74e327b09066962a3a9f",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=CLI argument defaults and mappings, conflict test isolation, documentation and Codex mirror consistency; evidence=both CLI option sets survive conflict resolution, the absorption test derives its remote SHA from Git and asserts failure with an unchanged remote and clean worktree, the recorder test retains its separate fixture, and both mirrored file pairs have identical resulting blob hashes; conclusion=the supplied diff resolves the conflicts without weakening existing gates or introducing a reachable product failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JwAgVv",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "816a21bdd051f5c2b2bc5fb4b3a66aa39014ada76f313b94d0a1f8b69592c471",
+      "head_sha": "1841253dc1226cb8df0a74e327b09066962a3a9f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "2db4718c2bf1135dd307ca302dd7ff3e04d75307",
+      "after": "efad3002334b360cc9fdf43991fdf5d2adc1b4c2"
+    }
+  ]
+}

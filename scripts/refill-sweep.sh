@@ -349,6 +349,17 @@ seat_queue_rows() {
         if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
         const state = String(r.state || "");
         if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
+        const title = String(r.title || "").trim();
+        const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
+        const reason = r.task_class === "subagent" ? "class_subagent"
+          : r.task_class === "chat" ? "class_chat"
+          : !title || title.startsWith("--") ? "no_title"
+          : title.startsWith("Escalation:") ? "escalation_template"
+          : r.wait_opened_at_ms != null ? "wait_expired"
+          : String(last?.text || "").startsWith("[fail:") ? "last_fail"
+          : rows.some(child => child && child.parent_task_id === id && !["done", "failed", "cancelled", "result_reported"].includes(child.state)) ? "open_child"
+          : "";
+        if (reason) { reasons.push({ id, reason }); continue; }
         const waiting = r.waiting_on;
         if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") {
           reasons.push({ id, reason: "waiting_on" });
@@ -406,7 +417,7 @@ sweep_seat() { # <member>
   running="$(running_of "$seat")"
   case "$running" in ''|*[!0-9]*) running=0 ;; esac
   local digest_seat_running="$running"
-  local run_manifest=0 run_worktree=0 run_progress=0 skipped_json="[]"
+  local run_manifest=0 run_worktree=0 run_progress=0 run_state=0 skipped_json="[]"
 
   # ---- the fill ------------------------------------------------------------------------------------------
   local mapped_repo=""
@@ -427,6 +438,16 @@ sweep_seat() { # <member>
   running_scan_worktrees "$REPO_ROOT"
   if [ "$queue_ok" -eq 1 ]; then
     queue_rows="$(seat_queue_rows "$queue_json" 2>/dev/null)"
+    local state_ids
+    state_ids="$(printf '%s' "$queue_json" | node -e 'const fs=require("fs"); for (const r of JSON.parse(fs.readFileSync(0,"utf8"))) { const id=r && (r.task_id || r.id); if (r && r.state === "running" && typeof id === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) console.log(id); }')"
+    while IFS= read -r rid; do
+      [ -n "$rid" ] || continue
+      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$rid"; then continue; fi
+      if printf '%s\n' "$pre_sources" | cut -f1 | grep -Fxq -- "$rid"; then continue; fi
+      pre_sources="${pre_sources}${rid}"$'\t'"state_running"$'\n'
+      run_state=$((run_state + 1))
+      running=$((running + 1))
+    done <<< "$state_ids"
     while IFS=$'\t' read -r rid _pre_title; do
       [ -n "$rid" ] || continue
       if printf '%s\n' "$lock_ids" | grep -Fxq -- "$rid"; then continue; fi
@@ -548,15 +569,15 @@ sweep_seat() { # <member>
     reason_json="$(printf '%s' "$reason_json" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:"-",reason:process.argv[1]}); process.stdout.write(JSON.stringify(a));' "$notes")"
   fi
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
-      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress) },
-      running: Number(running), started: Number(started),
+      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), state_running: Number(srcState) },
+      running: Number(running), started: Number(started), per_seat_cap: Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
       skipped_running: JSON.parse(skipped),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$MAX_PER_SEAT" \
     2>/dev/null
 }
 

@@ -20,13 +20,13 @@ test('fleet rejection dispatches only assigned new messages once per ten minutes
     fs.writeFileSync(transcript, '');
     const env = { ...process.env, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/host/seat', FLEET_BIN: fleet, REDO_DISPATCH: redo, CALLS: calls, ASSIGNEE: 'team/host/seat' };
     const append = text => fs.appendFileSync(transcript, JSON.stringify({ type: 'user', message: { content: `<channel source="fleet">${text}</channel>` } }) + '\n');
-    const run = () => { const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript }), env, encoding: 'utf8' }); assert.equal(r.status, 0); assert.equal(r.stdout, ''); };
+    const run = () => { const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env, encoding: 'utf8' }); assert.equal(r.status, 0); assert.equal(r.stdout, ''); };
     const count = () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').length : 0;
     append(`normal ${task}`); run(); assert.equal(count(), 0);
     env.ASSIGNEE = 'team/host/other'; append(`reopened ${task}`); run(); assert.equal(count(), 0);
     env.ASSIGNEE = 'team/host/seat'; run(); assert.equal(count(), 0);
     append(`result_rejected ${task}`); run(); assert.equal(count(), 1);
-    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim()); assert.ok(args.includes(task)); assert.ok(args.includes('--detach')); assert.ok(args.includes('--repo-root'));
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim()); assert.ok(args.includes(task)); assert.ok(args.includes('--detach')); assert.equal(args[args.indexOf('--repo-root') + 1], dir);
     append(`退回 ${task}`); run(); assert.equal(count(), 1);
     run(); assert.equal(count(), 1);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

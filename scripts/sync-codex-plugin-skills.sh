@@ -123,6 +123,7 @@ SCRIPT_EXCLUDES=(
 dir_excludes() {
   case "$1" in
     scripts) printf '%s\n' "${SCRIPT_EXCLUDES[@]}" ;;
+    hooks/_shared|hooks/lib) printf '%s\n' '*.test.js' ;;
     references) printf '%s\n' "CLAUDE.md" "AGENTS.md" ;;
   esac
 }
@@ -199,7 +200,7 @@ CODEX_DIRTY_TREE_DEST="hooks/dirty-protected-paths.js"
 # Same-name mirrors only: this does not register additional Codex hooks.
 # scripts/lane-rule-landing-scan.js needs lane-rule-landing-guard.js.
 # owner-question-guard.js and askpm-log.js need transcript-reader-lib.js, which needs state-checkpoint-lib.js.
-CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js)
+CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js)
 PLUGIN_MANIFEST="$PLUGIN/.codex-plugin/plugin.json"
 
 if [ ! -d "$SRC" ]; then
@@ -393,7 +394,7 @@ check_dir() {
     return 1
   fi
 
-  if [ "$rel" = "scripts" ] || [ "$rel" = "references" ]; then
+  if [ "$rel" = "scripts" ] || [ "$rel" = "references" ] || [ "$rel" = "hooks/_shared" ] || [ "$rel" = "hooks/lib" ]; then
     local args=(-qr)
     local excluded
     local diff_status=0
@@ -648,7 +649,7 @@ check_mirrored_file_list() {
     echo "drift: missing file platforms/codex/plugin/$rel/$path"
     status=1
   done < <(LC_ALL=C comm -23 \
-    <(cd "$src" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) \
+    <(cd "$src" && find . -type f ! -name '*.test.js' -print | sed 's|^\./||' | LC_ALL=C sort) \
     <(cd "$dst" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort))
   while IFS= read -r path; do
     [ -n "$path" ] || continue

@@ -765,6 +765,14 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
       `the admission-stamped coverage note must stay Minor, got ${covStamped.collectedFindings[0].severity}`);
     assert.equal(covStamped.collectedFindings[0].demoted_to_note, true,
       'the no-scenario rule stamps the coverage note at admission');
+    // review astra D0R3 cap-stamp-negative-control: assert the INCOMING demotion_reason the
+    // admission stamped BEFORE finalization — the coverage-class no-scenario input carries
+    // no_reachable_scenario at admission, and only the cap re-decides it to coverage_class.
+    // Negative control: revert the coverage precedence in capDemoteDecision (the stamped finding
+    // keeps its recorded reason) and this assertion turns red (no_reachable_scenario) while the
+    // draft/receipt below still say coverage_class — the drift astra D0R3 names.
+    assert.equal(covStamped.collectedFindings[0].demotion_reason, 'no_reachable_scenario',
+      `admission must stamp the incoming coverage-class no-scenario finding no_reachable_scenario (review astra D0R3 cap-stamp-negative-control), got ${covStamped.collectedFindings[0].demotion_reason}`);
     assert.equal(covStamped.verdict, 'SHIP-AS-IS', `a stamped coverage note must not block at the cap, got ${covStamped.verdict}`);
     const stampedDraftPath = path.join(ctx.ledgerDir, 'review-k-cov-stamped', 'cap-followup-draft.json');
     assert.equal(fs.existsSync(stampedDraftPath), true, 'the follow-up ticket draft must be written for the stamped coverage note');

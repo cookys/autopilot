@@ -410,6 +410,42 @@ test('demoteNoScenario: stamped coverage finding at the cap re-decides to covera
   // The stamp is never undone: the finding stays a note at Minor either way.
   assert.equal(stampedCoverage.finding.severity, 'Minor');
   assert.equal(stampedPlain.finding.severity, 'Minor');
+  // review astra D0R3 cap-stamp-negative-control: the precedence rule is verified through the
+  // STAMPED finding itself — a coverage-class finding already carrying demoted_to_note with
+  // no_reachable_scenario. At the cap the shared precedence outranks the stale stamp (coverage
+  // class FIRST), so the recorded reason flips to coverage_class; the stamp is never undone.
+  // Negative control: make demotionDecision ignore the coverage branch for findings that already
+  // carry demoted_to_note (the precedence reverted) and the assertion below turns red
+  // (no_reachable_scenario) while the cap path in hetero-review-loop.test.js still assigns
+  // coverage_class — the drift astra D0R3 names.
+  const minorStampedCoverage = findingClass.demoteNoScenario({
+    severity: 'Minor', class: 'test-coverage', class_sites: ['a.js:1'], text: 'coverage note stamped at admission',
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: true });
+  // demoteNoScenario does NOT re-decide a non-blocking finding: it keeps the stamp verbatim.
+  // (The cap's re-decision of a stamped Minor is capDemoteDecision's job — the collect-to-finalize
+  // regression in hetero-review-loop.test.js covers that path end to end.)
+  assert.equal(minorStampedCoverage.demoted, false,
+    'demoteNoScenario leaves a stamped Minor coverage finding undemoted (non-blocking severity is not re-decided here)');
+  assert.equal(minorStampedCoverage.finding.demotion_reason, 'no_reachable_scenario',
+    'the admission stamp survives demoteNoScenario untouched');
+  assert.equal(minorStampedCoverage.finding.severity, 'Minor');
+  // The shared precedence rule on the SAME stamped input at BLOCKING severity: coverage wins at
+  // the cap, the stamp is kept below the cap (the blocking path the admission/cap rules share).
+  const blockingStampedDecision = findingClass.demotionDecision({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'],
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: true });
+  assert.equal(blockingStampedDecision.demoted, true);
+  assert.equal(blockingStampedDecision.reason, 'coverage_class',
+    'the shared precedence rule decides coverage_class for the stamped coverage input at the cap');
+  const blockingStampedEarly = findingClass.demotionDecision({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'],
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: false });
+  assert.equal(blockingStampedEarly.demoted, true, 'the no-scenario rule still demotes below the cap');
+  assert.equal(blockingStampedEarly.reason, 'no_reachable_scenario',
+    'below the cap the coverage branch is gated: the stamped reason is kept');
 });
 
 // review astra D0R coverage-substring-match: the coverage-class match is on COMPLETE normalized

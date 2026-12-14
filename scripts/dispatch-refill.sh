@@ -22,7 +22,7 @@
 #      "--assignee  the tasks whose assignee is this seat ... the CLI follows every page");
 #   no JSON array on stdout at all → exit 3, dispatch nothing (never dispatch on a guess).
 #
-# PICK: state open / task_accepted ("accepted"), waiting_on empty, and no commit carrying
+# PICK: state open, waiting_on empty, and no commit carrying
 #   `Fleet-Task: <id>` already on origin/develop (check-fleet-task-merged.js --json, the same
 #   checker dispatch-hetero.sh's pre-flight runs; a checker failure skips the candidate —
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
@@ -55,7 +55,9 @@
 #
 # DISPATCH (detached, setsid+nohup when available):
 #   bash scripts/ticket-run.sh --brief <file> --fleet-task <id>
-#     --branch feat/auto-<last-8-of-id-lowercased> --repo-root <repo-root>
+#     --branch feat/auto-<last-8-of-id-lowercased> (a free -r<pid> suffix when that branch
+#     already exists, so a re-dispatch never trips the rail's already-exists precondition)
+#     --repo-root <repo-root>
 #     --out <runs dir>/refill-<id>.json
 #   The runs dir is the rail's own (AUTOPILOT_DISPATCH_RUNS_DIR, else runtime-paths.js
 #   rail-runs-dir, else TMPDIR). The child env carries AUTOPILOT_REFILL_CHILD=1 so the
@@ -206,7 +208,9 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         continue;
       }
       const state = String(r.state || "");
-      if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
+      // Only `open` is pickable: task_accepted/accepted mean the assignee already owns it
+      // (re-picking would double-dispatch), result_reported means handed in.
+      if (state !== "open") continue;
       // An umbrella ticket (any row carries parent_task_id === id, the check the
       // dispatch-hetero pre-flight makes) never opens a branch: picking it would only earn a
       // refused umbrella_task (rc 3) whose review/tests/merge steps are all recorded "skipped".
@@ -380,6 +384,18 @@ fi
 
 id8="$(printf '%s' "$pick_id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
 branch="feat/auto-${id8}"
+# Re-dispatch of the same ticket: if feat/auto-<id8> already exists locally, the rail's
+# already-exists precondition would refuse the dispatch (rc 3), so rotate to a free name
+# instead. Only local refs/heads/<branch> counts — an unpushed or deleted branch is gone.
+if git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null 2>&1; then
+  rotated="${branch}-r$$"
+  n=2
+  while git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/$rotated" >/dev/null 2>&1; do
+    rotated="${branch}-r$$-$n"
+    n=$((n + 1))
+  done
+  branch="$rotated"
+fi
 run_id="refill-$id8-$$"
 
 if [ "$DRY_RUN" -eq 1 ]; then

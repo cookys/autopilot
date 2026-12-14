@@ -356,7 +356,7 @@ chmod +x "$FAKE_DIR/fleet"
 # Queue exclusions are based on the queue rows, including an unfinished child.
 make_locks 0
 cat > "$FAKE_DIR/queue" <<'QUEUE'
-[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template"},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}]},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child"},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two"},{"task_id":"01LLLLLLLLLLLLLLLLLLLLLLLL","state":"open","title":"umbrella parent"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"done","parent_task_id":"01LLLLLLLLLLLLLLLLLLLLLLLL","title":"umbrella child"}]
+[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template"},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}]},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child"},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two"},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","title":"umbrella parent"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"done","parent_task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","title":"umbrella child"}]
 QUEUE
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":4' 'chat, subagent and normal tickets remain startable'
@@ -364,7 +364,7 @@ assert_contains "$out" '"max_start_per_round":2' 'default round cap is two'
 for reason in no_title escalation_template wait_expired last_fail open_child umbrella; do
   assert_contains "$out" "\"reason\":\"$reason\"" "queue exclusion $reason"
 done
-# The umbrella parent (01LLL…) is named by a child row: dispatch-refill's pick would skip it
+# The umbrella parent (01NNN…) is named by a child row: dispatch-refill's pick would skip it
 # (umbrella tasks never open a branch), so the sweep must report it, not count it startable.
 assert_not_contains "$out" '"startable":5' 'the umbrella parent is not counted startable'
 # Negative control: with the umbrella reason removed, the umbrella parent counts startable —

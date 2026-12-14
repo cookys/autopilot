@@ -6,6 +6,9 @@
 #
 # Cases:
 #   1. a startable ticket exists → ticket-run called once with the right --fleet-task/--branch
+#   1b. a re-dispatch whose feat/auto-<id8> branch already exists rotates to a free branch name
+#   1m. negative control (state-filter): task_accepted / result_reported are never re-picked —
+#      a mutant that re-admits them picks the oldest non-open ticket instead (shown red before green).
 #   2. a ticket with waiting_on is not picked (the next one is)
 #   3. both digest-slots held → `refill: slots full`, nothing dispatched
 #   4. --dry-run → nothing dispatched, claims released
@@ -57,6 +60,8 @@ ID_B="01P9YAFG76789ABCDEFGHJKMNP"
 ID_C="01HYCFNP66789ABCDEFGHJKMNP"
 ID_D="01M9TESTWCFRYB0H3R376TF3PB"   # the umbrella: a child row below names it as parent
 ID_E="01M9TESTJ25TNX8TFX0X0ANPAY"   # the umbrella's child (carries parent_task_id = ID_D)
+ID_F="01M9TESTAAAAAAAAAAAAAAAAAA"   # task_accepted: assignee already owns it, never re-picked
+ID_G="01M9TESTBBBBBBBBBBBBBBBBBB"   # result_reported: handed in, never re-picked
 
 # ---- fake fleet ------------------------------------------------------------------------------------
 # Modes file: $FLEET_MODE_DIR/<name> controls behaviour per invocation group.
@@ -224,11 +229,15 @@ row() { # id state waiting_on priority created_at title — one JSON object line
 write_queue() { # $1 = output file
   {
     printf '[\n'
-    row "$ID_A" task_accepted null P1 2026-12-12T00:00:00Z "already merged" | sed 's/$/,/'
+    row "$ID_A" open null P1 2026-12-12T00:00:00Z "already merged" | sed 's/$/,/'
     row "$ID_B" open null P1 2026-12-12T01:00:00Z "second priority" | sed 's/$/,/'
     row "$ID_C" open '"release:x"' P0 2026-12-11T00:00:00Z "waiting ticket" | sed 's/$/,/'
     row "$ID_D" open null P0 2026-12-10T00:00:00Z "umbrella ticket" | sed 's/$/,/'
-    printf '{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T02:00:00Z","title":"child of the umbrella","parent_task_id":"%s"}\n' "$ID_E" "$ID_D"
+    # P0 and OLDEST — if task_accepted/result_reported ever re-entered the allowlist these two
+    # would sort first and win the pick. The pick must fall to ID_B.
+    row "$ID_F" task_accepted null P0 2026-12-09T00:00:00Z "accepted, not open" | sed 's/$/,/'
+    row "$ID_G" result_reported null P0 2026-12-09T01:00:00Z "handed in, not open" | sed 's/$/,/'
+    printf '{"task_id":"%s","state":"running","waiting_on":null,"priority":"P1","created_at":"2026-12-12T02:00:00Z","title":"child of the umbrella","parent_task_id":"%s"}\n' "$ID_E" "$ID_D"
     printf ']\n'
   } > "$1"
 }
@@ -292,6 +301,47 @@ assert_contains "$(cat "$FLEET_ARGS_FILE")" "task comment $ID_B" "case1: comment
 # Both holds were taken.
 assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest-slot:1 --ttl 6000" "case1: took slot 1 with a ttl"
 assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest:$ID_B --ttl 6000" "case1: claimed the ticket"
+# Task (1): task_accepted (ID_F) and result_reported (ID_G) are both P0 and OLDEST — only `open`
+# is pickable, so they must never be claimed.
+assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "digest:$ID_F" "case1: a task_accepted ticket is never claimed"
+assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "digest:$ID_G" "case1: a result_reported ticket is never claimed"
+
+# RED: a mutant that re-admits task_accepted/result_reported picks ID_F (P0 oldest) instead.
+MUTANT_ST_DIR="$TEST_TMP/mutant-state-scripts"; mkdir -p "$MUTANT_ST_DIR"
+sed 's|if (state !== "open") continue;|if (state !== "open" \&\& state !== "task_accepted" \&\& state !== "accepted" \&\& state !== "result_reported") continue;|' "$SCRIPT" > "$MUTANT_ST_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT_ST_DIR/dispatch-refill.sh"; then
+  fail "case1m: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT_ST_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT_ST_DIR/lib"
+  setup_fleet
+  out_stm="$(bash "$MUTANT_ST_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"
+  assert_contains "$out_stm" "refill: dispatched" "case1m: mutant dispatched (proof the state filter decides the pick)"
+  settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+  assert_contains "$(cat "$TICKET_RUN_ARGS_FILE")" "--fleet-task $ID_F" "case1m: RED — the mutant picked the task_accepted ticket (filter is load-bearing)"
+  # GREEN again: the real script, same queue, never picks it.
+  setup_fleet
+  out_stg="$(run_refill)"; assert_eq "$?" "0" "case1m: real script exit 0"
+  settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+  assert_contains "$(cat "$TICKET_RUN_ARGS_FILE")" "--fleet-task $ID_B" "case1m: GREEN — the real script picked ID_B, not the accepted ticket"
+fi
+
+# ---- case 1b: a re-dispatch whose feat/auto-<id8> branch already exists rotates the branch -------
+# The rail refuses a pre-created branch (already-exists precondition, rc 3). A re-dispatch of the
+# same ticket must therefore pick a FREE branch name instead of tripping the precondition.
+setup_fleet
+git -C "$WORK" branch "feat/auto-$id_b8" >/dev/null 2>&1 || true
+out="$(run_refill)"; rc=$?
+assert_eq "$rc" "0" "case1b: exit 0"
+settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+args="$(cat "$TICKET_RUN_ARGS_FILE")"
+assert_contains "$args" "--fleet-task $ID_B" "case1b: the same ticket is still picked"
+assert_not_contains "$args" "--branch feat/auto-$id_b8 " "case1b: the existing branch name is NOT reused"
+case "$args" in
+  *"--branch feat/auto-$id_b8-r"*) : ;;
+  *) fail "case1b: branch is not a rotated feat/auto-$id_b8-r… name: $args" ;;
+esac
+git -C "$WORK" branch -D "feat/auto-$id_b8" >/dev/null 2>&1 || true
 
 # ---- case 2: waiting_on ticket is not picked -----------------------------------------------------------
 # (Same queue as case 1: ID_C is P0 and oldest, but waiting_on must exclude it; the pick is ID_B.)
@@ -347,7 +397,9 @@ setup_fleet
 printf 'full\n' > "$FLEET_MODE_DIR/slots"
 out="$(run_refill)"; rc=$?
 assert_eq "$rc" "0" "case3: exit 0"
-assert_eq "$out" "refill: slots full" "case3: prints slots full"
+# Compare the RESULT line (last line), not the whole captured output: run_refill merges stderr,
+# and the umbrella skip diagnostic (`refill: skip umbrella task=…`) lands before it.
+assert_eq "$(printf '%s\n' "$out" | tail -n 1)" "refill: slots full" "case3: prints slots full"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case3: ticket-run not called"
 
 # ---- case 4: --dry-run dispatches nothing and releases --------------------------------------------------
@@ -396,8 +448,9 @@ printf '01P9YAFG76789ABCDEFGHJKMNP\n' > "$FLEET_MODE_DIR/claim_fail"   # the pic
 out="$(run_refill)"; rc=$?
 assert_eq "$rc" "0" "case6: exit 0"
 # ID_C is excluded by waiting_on at the CANDIDATE stage, so nothing is startable but ID_B, whose
-# hold failed → refill: none. The merged ID_A is never claimed.
-assert_eq "$out" "refill: none" "case6: no other startable candidate, so none (the merged one is not claimed)"
+# hold failed → refill: none. The merged ID_A is never claimed. Compare the RESULT line (last
+# line), not the whole output: the umbrella skip diagnostic is merged into the capture.
+assert_eq "$(printf '%s\n' "$out" | tail -n 1)" "refill: none" "case6: no other startable candidate, so none (the merged one is not claimed)"
 args6="$(cat "$FLEET_ARGS_FILE")"
 assert_not_contains "$args6" "lock acquire digest:$ID_A" "case6: the merged ticket is never claimed"
 
@@ -756,7 +809,7 @@ printf 'digest-slot:1 digest-slot:2\n' > "$FLEET_MODE_DIR/slots_busy"
 out13b="$(run_refill --slots 2)"; rc13b=$?
 rm -f "$FLEET_MODE_DIR/slots_busy"
 assert_eq "$rc13b" "0" "case13: a cap of 2 with both slots busy exits 0"
-assert_eq "$out13b" "refill: slots full" "case13: ...and says slots full"
+assert_eq "$(printf '%s\n' "$out13b" | tail -n 1)" "refill: slots full" "case13: ...and says slots full"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest-slot:3" "case13: a cap of 2 never asks for slot 3"
 
 # And the env form of the same cap, since the sweep passes it through that way.

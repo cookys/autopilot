@@ -120,7 +120,7 @@ function stemsFromHookBlock(eventMap, problems) {
     for (const matcher of eventMap[event]) {
       for (const h of matcher.hooks || []) {
         let chain = null;
-        try { chain = parseChainCommand(h.command || ''); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); continue; }
+        try { chain = parseChainCommand(unwrapHookCommand(h.command || '')); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); continue; }
         if (chain) {
           let defaults = [];
           try { defaults = chainMembersList(chain.chain, chain.parallel, chain.pre); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); }

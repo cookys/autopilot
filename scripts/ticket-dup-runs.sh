@@ -43,7 +43,9 @@ for (const file of files) {
     try { if (!Number.isInteger(m.pid) || m.pid <= 0) throw new Error('no pid'); process.kill(m.pid, 0); end = now; }
     catch { try { end = fs.statSync(m.log_path).mtimeMs; } catch { continue; } }
   }
-  if (end < start || end <= cutoff || start >= now) continue;
+  // A zero-duration run (end <= start) is not an interval: an end equal to start must not
+  // survive filtering and then be counted as a nested duplicate of the run around it.
+  if (end <= start || end <= cutoff || start >= now) continue;
   const intervals = tickets.get(task) || [];
   intervals.push([Math.max(start, cutoff), Math.min(end, now)]); tickets.set(task, intervals);
 }

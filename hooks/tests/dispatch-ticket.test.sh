@@ -41,6 +41,6 @@ printf '%s\n' '{"title":"A goal","done_when":[]}' > "$HOME/ticket.json"
 out2="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id2" --dry-run)"
 [[ "$out2" == *'role=foreman'* && "$out2" == *'needs_spec=true'* ]]
 grep -Fx 'Role: foreman' "$brief2"
-grep -Fx '## 先補齊驗收條件寫回單上，再交實作' "$brief2"
+grep -Fx '## 先補齊驗收條件寫回單上，再交本機實作' "$brief2"
 [[ "$out2" == *"--branch foreman/"* ]]
 printf 'PASS dispatch-ticket dry-run and done_when\n'

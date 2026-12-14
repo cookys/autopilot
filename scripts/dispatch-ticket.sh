@@ -40,18 +40,21 @@
 #            call. A resolution failure falls back to ticket-run's default with one
 #            stderr line.
 #   5. a ticket missing done_when or a goal is NOT bounced: the foreman brief's first
-#            content header is 「先補齊驗收條件寫回單上，再交實作」, the output line
-#            carries role=foreman and needs_spec=true, and the branch is named
+#            content header is 「先補齊驗收條件寫回單上，再交本機實作」 (the foreman completes
+#            the spec and hands implementation to the local implementer seat — it never
+#            implements itself), the output line carries role=foreman and
+#            needs_spec=true, and the branch is named
 #            `foreman/<last 8 of the id, lowercased>` — a foreman dispatch must not claim
 #            the implementer branch, so a later real run keeps it free.
 #   6. --dry-run writes the brief and prints its path and the command, starts nothing, exit 0.
 #   7. real run: FIRST a synchronous pre-launch precheck — `ticket-run.sh --dry-run` with
-#            the exact launch arguments (ticket-run's own dry mode runs its argument
-#            validation and prints each step's command, executes nothing). A non-zero
-#            precheck does NOT start anything: `blocked: <the guard's first stderr line,
-#            verbatim>` and `try: <one command that would pass, from the small table below
-#            or 「（無已知可過命令，依上面原文處理）」>` on stderr, exit 5. When the
-#            precheck itself fails open (no timeout binary on the host) that is one
+#            the SAME argument array the detached launch uses (only --dry-run added; stdout
+#            and stderr captured separately). A non-zero precheck does NOT start anything:
+#            `blocked: <the guard's first stderr line, verbatim>` and `try: <one command
+#            that would pass, from the small table below or 「（無已知可過命令，依上面原文處理）」>`
+#            on stderr, exit 5. EVERY nonzero exit code is a refusal — 126/127 from
+#            ticket-run itself are never converted to success. When the precheck cannot run
+#            at all (no timeout binary on the host, probed before the call) that is one
 #            warning line and the launch proceeds. Only then does ticket-run.sh start
 #            detached in the background; on success ONE JSON line on stdout
 #            {job, ticket, branch, brief, role, needs_spec}; job is the --out state-file
@@ -254,9 +257,11 @@ write_brief() { # <file>
   {
     printf 'Fleet-Task: %s\nEngine: %s\nRole: %s\nLane: autopilot\n\n' "$TICKET" "$impl_model" "$role"
     if [ "$needs_spec" -eq 1 ]; then
-      printf '## 先補齊驗收條件寫回單上，再交實作\n\n'
-      printf '這張單缺少可驗收的條件（目標或 done_when 未齊）。先把下面缺的補齊、寫回單上\n'
-      printf '（`fleet task comment %s` 或 `fleet task extend %s scope-add`），再開始實作：\n\n' "$TICKET" "$TICKET"
+      printf '## 先補齊驗收條件寫回單上，再交本機實作\n\n'
+      printf '這張單缺少可驗收的條件（目標或 done_when 未齊）。你是工頭：先把下面缺的補齊、\n'
+      printf '寫回單上（`fleet task comment %s` 或 `fleet task extend %s scope-add`），然後交本機實作者繼續；\n' \
+        "$TICKET" "$TICKET"
+      printf '不要自己動手實作。\n\n'
       [ -n "$goal" ] || printf -- '- 目標：單上沒有 title/body，需要一句可執行、可驗收目標。\n'
       if [ "$n_done" -eq 0 ]; then
         printf -- '- 驗收條件：單上沒有 done_when 項目，需要補上至少一條「怎麼算完成」。\n'
@@ -303,10 +308,29 @@ if resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role "$role" 
     });' 2>/dev/null)" || impl_model=""
 fi
 
+# The launch arguments as ONE array: the pre-launch precheck, the detached wrapper and the
+# printed command all derive from it, so the arguments the precheck approves are exactly the
+# arguments dispatched (no drift between precheck and launch). Built FRESH at every call —
+# brief_file carries the `.dry` suffix inside the --dry-run block, and each consumer must
+# see the brief path that is current at its own call (dry print: the dry brief; precheck
+# and wrapper: the real one).
+build_launch_args() {
+  LAUNCH_ARGS=(
+    --brief "$brief_file"
+    --fleet-task "$TICKET"
+    --branch "$branch"
+    --base "$base"
+    --repo-root "$repo_root"
+    --out "$out_file"
+  )
+  [ -n "$impl_model" ] && LAUNCH_ARGS+=(--impl-model "$impl_model")
+}
+
 ticket_run_cmd() { # prints the ticket-run command this script starts (engine args included)
-  printf 'bash %s --brief %s --fleet-task %s --branch %s --base %s --repo-root %s --out %s' \
-    "$TICKET_RUN_SCRIPT" "$brief_file" "$TICKET" "$branch" "$base" "$repo_root" "$out_file"
-  [ -n "$impl_model" ] && printf ' --impl-model %s' "$impl_model"
+  build_launch_args
+  printf 'bash %q' "$TICKET_RUN_SCRIPT"
+  local a
+  for a in "${LAUNCH_ARGS[@]}"; do printf ' %q' "$a"; done
 }
 
 # ---- 4b. the guard table: stderr fragment → one command that would pass ------------------------------
@@ -318,11 +342,14 @@ ticket_run_cmd() { # prints the ticket-run command this script starts (engine ar
 # Anything else gets the no-known-command line.
 guard_try_cmd() { # <guard text> — prints one line (the `try:` payload, without the prefix)
   local text="$1"
+  # Dynamic paths are rendered with printf %q: an installation or state path carrying spaces
+  # stays one word, and shell metacharacters in a pasted command stay inert.
   if printf '%s' "$text" | grep -qiE 'branch already exists|分支已存在|already-exists'; then
-    printf 'bash %s --role %s --emit-command --prompt-file %s\n' \
+    printf 'bash %q --role %q --emit-command --prompt-file %q\n' \
       "$RESOLVE_SCRIPT" "$role" "$brief_file"
   elif printf '%s' "$text" | grep -qiE 'worktree is dirty|dirty|髒|Fleet-Task precondition|fleet-task.*missing|缺.*fleet-task'; then
     ticket_run_cmd
+    printf '\n'
   else
     printf '（無已知可過命令，依上面原文處理）\n'
   fi
@@ -351,33 +378,36 @@ mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-ticket: cannot create runs d
 # 6b. synchronous pre-launch precheck: run ticket-run's own --dry-run mode with the exact
 # launch arguments BEFORE any detach. ticket-run's dry mode executes nothing; it validates
 # the arguments (brief readable, repo-root a directory, ULID grammar) and prints the step
-# commands. A non-zero exit is a guard refusal at the launch boundary: print the guard's
-# first stderr line verbatim (`blocked:`) plus one command that would pass (`try:`), start
-# nothing, exit 5. Failures INSIDE the background run are a later invocation's reading
-# (step 9) and stay out of this precheck. When the precheck itself cannot run (no timeout
-# binary on the host) it fails open with one warning line.
+# commands. The precheck runs the SAME argument array the detached launch uses, with only
+# --dry-run added — the arguments it approves are the arguments dispatched. Stdout and stderr
+# are captured separately: a refusal's blocked text is the guard's FIRST STDERR line (stdout
+# may carry progress lines before the refusal). A non-zero exit is a guard refusal at the
+# launch boundary: print `blocked:` (the guard's first stderr line, verbatim) plus one
+# command that would pass (`try:`), start nothing, exit 5. EVERY nonzero result is a refusal
+# — exit codes 126/127 from ticket-run itself are never converted to success. Failures
+# INSIDE the background run are a later invocation's reading (step 9) and stay out of this
+# precheck. When the precheck cannot run (no timeout binary on the host — probed before the
+# call, never inferred from its exit code) it fails open with one warning line.
 precheck_out="$(mktemp -t dispatch-ticket-precheck-XXXXXX.out)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
+precheck_err="$(mktemp -t dispatch-ticket-precheck-XXXXXX.err)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
 precheck_rc=0
-timeout "$TIMEOUT_PRECHECK" bash "$TICKET_RUN_SCRIPT" \
-  --brief "$brief_file" --fleet-task "$TICKET" --branch "$branch" --base "$base" \
-  --repo-root "$repo_root" --out "$out_file" --dry-run \
-  >"$precheck_out" 2>&1 || precheck_rc=$?
-if [ "$precheck_rc" -eq 127 ] || [ "$precheck_rc" -eq 126 ]; then
-  # The guard could not even start (timeout(1) or bash missing): a host gap, not a
-  # refusal — warn and let the launch proceed rather than block every dispatch.
-  echo "dispatch-ticket: warning: pre-launch precheck could not run (rc $precheck_rc); launching anyway" >&2
-  precheck_rc=0
+build_launch_args
+if command -v timeout >/dev/null 2>&1; then
+  timeout "$TIMEOUT_PRECHECK" bash "$TICKET_RUN_SCRIPT" "${LAUNCH_ARGS[@]}" --dry-run \
+    >"$precheck_out" 2>"$precheck_err" || precheck_rc=$?
+else
+  echo "dispatch-ticket: warning: no timeout binary on the host; pre-launch precheck skipped, launching anyway" >&2
 fi
 if [ "$precheck_rc" -ne 0 ]; then
-  guard_first="$(head -n 1 "$precheck_out")"
-  [ -n "$guard_first" ] || guard_first="(預檢無輸出，rc=$precheck_rc)"
+  guard_first="$(head -n 1 "$precheck_err")"
+  [ -n "$guard_first" ] || guard_first="(預檢無 stderr 輸出，rc=$precheck_rc)"
   echo "dispatch-ticket: pre-launch precheck refused (rc=$precheck_rc); nothing started" >&2
   echo "blocked: $guard_first" >&2
   echo "try: $(guard_try_cmd "$guard_first")" >&2
-  rm -f "$precheck_out"
+  rm -f "$precheck_out" "$precheck_err"
   exit 5
 fi
-rm -f "$precheck_out"
+rm -f "$precheck_out" "$precheck_err"
 
 wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
 # Single-quote each argument for the wrapper's shell: the values are paths and ids this script
@@ -387,22 +417,14 @@ sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 {
   printf '#!/usr/bin/env bash\nset -u\n'
   # NOT exec: the wrapper must outlive ticket-run so the dispatch log stays complete for the
-  # gate reading above.
+  # gate reading above. Same argument array as the precheck: bash <runner> <args...>.
   printf 'bash '
   sq "$TICKET_RUN_SCRIPT"
-  printf ' --brief '
-  sq "$brief_file"
-  printf ' --fleet-task '
-  sq "$TICKET"
-  printf ' --branch '
-  sq "$branch"
-  printf ' --base '
-  sq "$base"
-  printf ' --repo-root '
-  sq "$repo_root"
-  printf ' --out '
-  sq "$out_file"
-  [ -n "$impl_model" ] && { printf ' --impl-model '; sq "$impl_model"; }
+  # NOT named local_*: inside this function `local foo=""` DECLARES foo, shadowing the
+  # assignment, and the loop below would iterate zero times.
+  build_launch_args
+  wrap_a=""
+  for wrap_a in "${LAUNCH_ARGS[@]}"; do printf ' '; sq "$wrap_a"; done
   printf '\n'
 } > "$wrapper_file"
 chmod +x "$wrapper_file"

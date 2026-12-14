@@ -14,17 +14,21 @@
 #      stays empty).
 #   2. a ticket missing done_when --dry-run: exit 0, needs_spec=true, role=foreman on the
 #      output line, the fake resolver was asked --role foreman, the brief's FIRST content
-#      header is 「先補齊驗收條件寫回單上，再交實作」, and the branch is `foreman/<id8>`.
-#   3. a real start: the fake ticket-run is called exactly once (the synchronous precheck's
-#      own --dry-run call and the detached launch both go through the fake), its argv carries
-#      --fleet-task and --branch, and the stdout JSON line carries job/ticket/branch/brief/
-#      role/needs_spec.
+#      header is 「先補齊驗收條件寫回單上，再交本機實作」 (the foreman hands implementation
+#      to the local implementer; the brief never tells it to implement itself), and the
+#      branch is `foreman/<id8>`.
+#   3. a real start: the fake ticket-run is called exactly twice — the FIRST call is the
+#      synchronous precheck's --dry-run, the SECOND the detached launch WITHOUT --dry-run,
+#      its arguments exactly the precheck's minus --dry-run (one argument array feeds both);
+#      the stdout JSON line carries job/ticket/branch/brief/role/needs_spec.
 #   4. a refused pre-launch precheck (the fake ticket-run exits non-zero on its --dry-run
-#      call): NOTHING is dispatched (no second call), stderr carries `blocked:` with the
-#      guard's own first line verbatim plus one `try:` line from the guard table, exit 5.
-#      Three guard shapes: an unknown refusal (fallback try line), a pre-created branch
-#      (the resolve-dispatch --emit-command try line), a dirty worktree (the ticket-run
-#      rerun try line).
+#      call): NOTHING is dispatched (the fake is called exactly once and that call is dry),
+#      stderr carries `blocked:` with the guard's own first STDERR line verbatim plus one
+#      `try:` line from the guard table, exit 5. Shapes: an unknown refusal (fallback try
+#      line), a pre-created branch (the resolve-dispatch --emit-command try line), a dirty
+#      worktree (the ticket-run rerun try line), a space-bearing repo-root path (the try
+#      line quotes it), stdout noise before the guard (the blocked text stays stderr),
+#      ticket-run exit 126/127 (never converted to success), and empty stderr (fallback).
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -144,6 +148,10 @@ printf '%s\n' "$*" >> "$FAKE_TR_LOG"
 _dry=0
 for _a in "$@"; do [ "$_a" = "--dry-run" ] && _dry=1; done
 if [ "$_dry" = 1 ]; then
+  # Optional stdout noise BEFORE any stderr text: dispatch-ticket must read the guard's
+  # blocked text from stderr, not from a combined stream where a stdout progress line
+  # would replace the guard's first stderr line.
+  [ -n "${FAKE_TR_PRECHECK_OUT:-}" ] && printf '%s\n' "$FAKE_TR_PRECHECK_OUT"
   [ -n "${FAKE_TR_PRECHECK_ERR:-}" ] && printf '%s\n' "$FAKE_TR_PRECHECK_ERR" >&2
   exit "${FAKE_TR_PRECHECK_RC:-0}"
 fi
@@ -154,6 +162,18 @@ for _a in "$@"; do
   _prev="$_a"
 done
 unset _prev _a _dry
+# The real launch runs under the wrapper script: its parent process is `bash <wrapper>`.
+# Copy the wrapper into the sandbox so the wrapper-content assertions can read it even
+# after dispatch-ticket cleans the mktemp file up (the fake's own $0 is the fake, not the
+# wrapper; the wrapper is the parent).
+if [ -n "${FAKE_TR_WRAP_SNAPSHOT:-}" ]; then
+  _ppid="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')"
+  if [ -n "$_ppid" ] && [ -r "/proc/$_ppid/cmdline" ]; then
+    _w="$(tr '\0' '\n' < "/proc/$_ppid/cmdline" 2>/dev/null | sed -n 2p)"
+    [ -n "$_w" ] && [ -f "$_w" ] && cp "$_w" "$FAKE_TR_WRAP_SNAPSHOT" 2>/dev/null || true
+  fi
+  unset _ppid _w
+fi
 [ -n "$_out" ] && printf '{"terminal":"dry_run"}\n' > "$_out"
 exit "${FAKE_TR_RC:-0}"
 FAKE_TR
@@ -215,9 +235,13 @@ brief2="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")"
 assert_contains "case 2 prints the brief" "$out2" "$brief2"
 assert_contains "case 2 prints needs_spec true" "$out2" "needs_spec=true"
 assert_contains "case 2 prints role foreman" "$out2" "role=foreman"
-assert_contains "case 2 brief carries the foreman header" "$brief2" "先補齊驗收條件寫回單上，再交實作"
+assert_contains "case 2 brief carries the foreman header" "$brief2" "先補齊驗收條件寫回單上，再交本機實作"
 # The header is the FIRST content header of the brief (after the four header lines).
-assert_contains "case 2 brief leads with the foreman header" "$brief2" "$(printf 'Lane: autopilot\n\n## 先補齊驗收條件寫回單上，再交實作')"
+assert_contains "case 2 brief leads with the foreman header" "$brief2" "$(printf 'Lane: autopilot\n\n## 先補齊驗收條件寫回單上，再交本機實作')"
+# The header hands implementation to the local implementer: the brief must never tell the
+# foreman to start implementing itself (the contradictory old instruction).
+assert_not_contains "case 2 brief does not tell the foreman to implement itself" "$brief2" "再開始實作"
+assert_contains "case 2 brief hands off to the local implementer" "$brief2" "交本機實作者繼續"
 assert_contains "case 2 brief carries the foreman role" "$brief2" "Role: foreman"
 assert_contains "case 2 resolver was asked for the foreman role" "$(cat "$FAKE_RD_LOG")" "--role foreman"
 assert_contains "case 2 brief engine is the resolver's foreman seat" "$brief2" "Engine: foreman-seat"
@@ -266,7 +290,7 @@ export FAKE_TICKET_JSON="$TMP_ROOT/blank.json"
 blank_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/blank.err")"
 assert_eq "blank ticket exits 0" "0" "$?"
 assert_contains "blank ticket needs spec" "$blank_out" "needs_spec=true"
-assert_contains "blank ticket requests specification" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "先補齊驗收條件寫回單上，再交實作"
+assert_contains "blank ticket requests specification" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "先補齊驗收條件寫回單上，再交本機實作"
 blank_goal_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --goal "補充目標" --dry-run 2>"$TMP_ROOT/blank-goal.err")"
 assert_eq "blank ticket with goal exits 0" "0" "$?"
 assert_contains "blank ticket carries supplied goal" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "補充目標（派出時給定）：補充目標"
@@ -274,6 +298,11 @@ assert_contains "blank ticket carries supplied goal" "$(cat "$AUTOPILOT_HOME/sta
 # ---- case 3: a real start ----------------------------------------------------------------------------------
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 : > "$FAKE_TR_LOG"
+# The wrapper file is an mktemp file the script may clean up before the assertions run;
+# the fake ticket-run copies the WRAPPER that launched it (its parent process, read from
+# /proc/<ppid>/cmdline) into the sandbox the moment it starts — deterministic, no race.
+export FAKE_TR_WRAP_SNAPSHOT="$TMP_ROOT/wrap-snapshot.txt"
+: > "$FAKE_TR_WRAP_SNAPSHOT"
 out3="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case3.err")"
 rc3=$?
 assert_eq "case 3 exits 0" "0" "$rc3"
@@ -281,8 +310,25 @@ assert_eq "case 3 exits 0" "0" "$rc3"
 sleep 1
 # Two calls: the synchronous pre-launch precheck (--dry-run) and the detached launch.
 assert_eq "case 3 fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+# The FIRST call is the precheck: it must carry --dry-run. The SECOND call is the real
+# launch: no --dry-run, and its arguments are exactly the precheck's minus --dry-run
+# (one argument array feeds both — no drift between what the precheck approved and what
+# was dispatched). A search over both calls together would let two dry runs or a launch
+# missing required arguments pass.
+call1="$(sed -n 1p "$FAKE_TR_LOG")"
+call2="$(sed -n 2p "$FAKE_TR_LOG")"
+assert_contains "case 3 first call is the dry precheck" "$call1" "--dry-run"
+assert_not_contains "case 3 second call is the real launch (no --dry-run)" "$call2" "--dry-run"
+assert_eq "case 3 second call equals first call minus --dry-run" \
+  "$(printf '%s' "$call1" | sed 's/ --dry-run$//')" "$call2"
+# The detached wrapper carries the same argument array (one argument array feeds the
+# precheck, the wrapper and the printed command). A wrapper that lost its arguments would
+# still log a bare call above — this pins the wrapper's own content; the fake ticket-run
+# snapshots the wrapper (its parent process) into $FAKE_TR_WRAP_SNAPSHOT at launch time.
+wrapper="$(cat "$TMP_ROOT/wrap-snapshot.txt" 2>/dev/null)"
+assert_contains "case 3 detached wrapper carries --fleet-task" "$wrapper" "'--fleet-task' '$ID_FULL'"
+assert_contains "case 3 detached wrapper carries the brief" "$wrapper" "'--brief' '$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md'"
 tr_args="$(cat "$FAKE_TR_LOG")"
-assert_contains "case 3 precheck call carries --dry-run" "$tr_args" "--dry-run"
 assert_contains "case 3 ticket-run called with --fleet-task" "$tr_args" "--fleet-task $ID_FULL"
 assert_contains "case 3 ticket-run called with --branch" "$tr_args" "--branch $BRANCH_FULL"
 assert_contains "case 3 ticket-run called with --base origin/develop" "$tr_args" "--base origin/develop"
@@ -300,8 +346,13 @@ assert_contains "case 3 brief file carries done_when verbatim" "$(cat "$AUTOPILO
 
 # ---- case 4: the synchronous pre-launch precheck refuses ----------------------------------------------------
 # A fake ticket-run whose --dry-run call exits non-zero with a guard message: dispatch-ticket
-# must NOT detach (the fake is called exactly once, the precheck), must print `blocked:` with
-# the guard's own first line verbatim and one `try:` line, and must exit 5.
+# must NOT detach (the fake is called exactly once — the precheck, and that call must be a
+# dry run), must print `blocked:` with the guard's own first STDERR line verbatim and one
+# `try:` line, and must exit 5. Shapes: an unknown refusal (fallback try line), a
+# pre-created branch (the resolve-dispatch --emit-command try line), a dirty worktree (the
+# ticket-run rerun try line), paths carrying spaces (the try line quotes them), stdout
+# noise before the guard (the blocked text still comes from stderr), ticket-run exit 126 and
+# 127 (never converted to success), and a refusal with empty stderr (a documented fallback).
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 CASE4_RC=0
 run_case4() { # <guard text> — runs one refusal shape; sets CASE4_RC and CASE4_OUT
@@ -313,7 +364,7 @@ run_case4() { # <guard text> — runs one refusal shape; sets CASE4_RC and CASE4
   rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
         "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
   CASE4_RC=0
-  FAKE_TR_PRECHECK_ERR="$guard_text" FAKE_TR_PRECHECK_RC=2 \
+  FAKE_TR_PRECHECK_ERR="$guard_text" FAKE_TR_PRECHECK_RC="${CASE4_PRECHECK_RC:-2}" \
     timeout 60 timeout 60 bash "$SCRIPT" "$ID_FULL" >"$TMP_ROOT/case4.out" 2>"$TMP_ROOT/case4.err" || CASE4_RC=$?
   CASE4_OUT="$(cat "$TMP_ROOT/case4.out" "$TMP_ROOT/case4.err" 2>/dev/null)"
 }
@@ -321,20 +372,67 @@ run_case4() { # <guard text> — runs one refusal shape; sets CASE4_RC and CASE4
 run_case4 "precheck: some guard nobody knows"
 assert_eq "case 4 unknown refusal exits 5" "5" "$CASE4_RC"
 assert_eq "case 4 unknown refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 unknown refusal's sole call is the dry precheck" "$(sed -n 1p "$FAKE_TR_LOG")" "--dry-run"
 assert_contains "case 4 unknown refusal prints blocked with the guard's first line" "$CASE4_OUT" "blocked: precheck: some guard nobody knows"
 assert_contains "case 4 unknown refusal prints the fallback try line" "$CASE4_OUT" "try: （無已知可過命令，依上面原文處理）"
 
 run_case4 "dispatch-hetero: branch already exists: feat/xyz (do not pre-create it)"
 assert_eq "case 4 branch refusal exits 5" "5" "$CASE4_RC"
 assert_eq "case 4 branch refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 branch refusal's sole call is the dry precheck" "$(sed -n 1p "$FAKE_TR_LOG")" "--dry-run"
 assert_contains "case 4 branch refusal prints blocked verbatim" "$CASE4_OUT" "blocked: dispatch-hetero: branch already exists: feat/xyz (do not pre-create it)"
 assert_contains "case 4 branch refusal try line names a free-branch resolver" "$CASE4_OUT" "try: bash $TMP_ROOT/bin/resolve-fake.sh --role implementer --emit-command --prompt-file $AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md"
 
 run_case4 "dispatch-hetero: retained worktree is dirty"
 assert_eq "case 4 dirty refusal exits 5" "5" "$CASE4_RC"
 assert_eq "case 4 dirty refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 dirty refusal's sole call is the dry precheck" "$(sed -n 1p "$FAKE_TR_LOG")" "--dry-run"
 assert_contains "case 4 dirty refusal prints blocked verbatim" "$CASE4_OUT" "blocked: dispatch-hetero: retained worktree is dirty"
 assert_contains "case 4 dirty refusal try line reruns ticket-run" "$CASE4_OUT" "try: bash $TMP_ROOT/bin/ticket-run-fake.sh --brief $AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md --fleet-task $ID_FULL --branch $BRANCH_FULL"
+
+# Negative control (revert the %q rendering): a try line with unquoted paths. A repo-root
+# The dirty-worktree shape's try line is the FULL ticket-run command, which carries
+# --repo-root — that is the dynamic argument this shape exercises. With unquoted %s a
+# space-bearing path breaks the pasted command into wrong words; with %q it stays one.
+SPACES_REPO="$TMP_ROOT/space repo"
+mkdir -p "$SPACES_REPO"
+AUTOPILOT_HOME="$TMP_ROOT/home/.autopilot" AUTOPILOT_DISPATCH_RUNS_DIR="$TMP_ROOT/runs" \
+  FAKE_TR_PRECHECK_ERR="dispatch-hetero: retained worktree is dirty" \
+  FAKE_TR_PRECHECK_RC=2 \
+  timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$SPACES_REPO" \
+  >"$TMP_ROOT/case4-spaces.out" 2>"$TMP_ROOT/case4-spaces.err" || CASE4_RC=$?
+assert_eq "case 4 spaces-in-path refusal exits 5" "5" "$CASE4_RC"
+# %q escapes the space in the path as `\ ` — that is the one-word form the finding asks for.
+assert_contains "case 4 spaces-in-path try line quotes the repo-root path" \
+  "$(cat "$TMP_ROOT/case4-spaces.err")" "--repo-root ${SPACES_REPO/ /\\ } "
+assert_contains "case 4 spaces-in-path try line quotes the brief path" \
+  "$(cat "$TMP_ROOT/case4-spaces.err")" "--brief $AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md "
+
+# The guard's blocked text comes from stderr even when stdout carries progress lines first:
+# a combined stream would replace the guard's first stderr line with the stdout noise.
+FAKE_TR_PRECHECK_OUT="precheck: validating arguments (progress line on stdout)" \
+  run_case4 "dispatch-hetero: retained worktree is dirty"
+assert_eq "case 4 stdout-then-stderr refusal exits 5" "5" "$CASE4_RC"
+assert_contains "case 4 blocked text is the stderr line, not the stdout line" "$CASE4_OUT" "blocked: dispatch-hetero: retained worktree is dirty"
+assert_not_contains "case 4 stdout progress line is not the blocked text" "$CASE4_OUT" "blocked: precheck: validating arguments"
+
+# Every nonzero ticket-run exit is a refusal — 126/127 are ticket-run's own codes here,
+# never a host gap to be converted to success (the fail-open path is probed separately).
+CASE4_PRECHECK_RC=126 run_case4 "ticket-run: not executable"
+assert_eq "case 4 ticket-run rc=126 is a refusal, exit 5" "5" "$CASE4_RC"
+assert_eq "case 4 ticket-run rc=126 dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 ticket-run rc=126 prints blocked verbatim" "$CASE4_OUT" "blocked: ticket-run: not executable"
+CASE4_PRECHECK_RC=127 run_case4 "ticket-run: command not found"
+assert_eq "case 4 ticket-run rc=127 is a refusal, exit 5" "5" "$CASE4_RC"
+assert_eq "case 4 ticket-run rc=127 dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 ticket-run rc=127 prints blocked verbatim" "$CASE4_OUT" "blocked: ticket-run: command not found"
+
+# A refusal with empty stderr still blocks (exit 5, nothing dispatched) with a documented
+# fallback line — the blocked text must never come back empty.
+FAKE_TR_PRECHECK_ERR="" run_case4 ""
+assert_eq "case 4 empty-stderr refusal exits 5" "5" "$CASE4_RC"
+assert_eq "case 4 empty-stderr refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 empty-stderr refusal prints a fallback blocked line" "$CASE4_OUT" "blocked: (預檢無 stderr 輸出，rc=2)"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

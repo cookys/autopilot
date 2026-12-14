@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-TH4350B.md@a62241d0b6e679261cfaa3e0fe1b1b4ab4213028#conv-TH4350B",
+  "plan_base_sha": "a62241d0b6e679261cfaa3e0fe1b1b4ab4213028",
+  "trio_artifact": "trio-conv-TH4350B.json",
+  "pm_ruling": "01M9TH43500T3NVNW7517GKB3V",
+  "note": "PM ruling 01M9TH43500T3NVNW7517GKB3V: one single-seat SHIP-AS-IS review (of 751a813b617b7c294cedf1acae646c864e48efdc) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-TH4350B",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "751a813b617b7c294cedf1acae646c864e48efdc",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=dispatch-ticket argument parsing, launch arguments, default gate behavior, Codex mirror, regression test and devnull.sh deletion; evidence=both script copies have identical changes, ALLOW_MERGED defaults to zero, forwarding requires explicit opt-in, and case 14 checks successful dry-run output for the forwarded flag, so removing forwarding loses the expected output. The deletion targets devnull.sh, leaving scripts/dispatch-hetero.sh unchanged. Static review only; conclusion=no concrete in-scope regression or default gate relaxation is evident in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8rsjBb",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 14,
+      "diff_sha256": "4e83213c1caa82fba83da977d7db5fd413e056bd3b543796ff269cddef933fe9",
+      "head_sha": "751a813b617b7c294cedf1acae646c864e48efdc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "4f28d3a6e2f8400d4b54dd0f074821a768df137e",
+      "after": "247a43ef44bcf9960eb7e7eaae6399d2ca03b371"
+    },
+    {
+      "path": "scripts/dispatch-ticket.sh",
+      "mode": "100755",
+      "before": "b84dc4024b0839c246b830bfec255a0a2519e7e7",
+      "after": "d4437ee9f9e5a81652619782a4abe29c03ab8212"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "e5c7c6ab02982ba9dbfb72dd23671a32748a810a",
+      "after": "a9ea6f908710b1664d7b723ec5542e11be819893"
+    }
+  ]
+}

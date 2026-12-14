@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-Q3FIX4.md@d530479bbdcd4f3ce15a41e85cc77489ef30f50f#conv-Q3FIX4",
+  "plan_base_sha": "d530479bbdcd4f3ce15a41e85cc77489ef30f50f",
+  "trio_artifact": "trio-conv-Q3FIX4.json",
+  "pm_ruling": "01M9QPJX0BMPDV05C4341NRERF",
+  "note": "PM ruling 01M9QPJX0BMPDV05C4341NRERF: one single-seat SHIP-AS-IS review (of deaafd40c5dd1e91b5c7cb7cd0c7344d8bf2477b) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-Q3FIX4",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "deaafd40c5dd1e91b5c7cb7cd0c7344d8bf2477b",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the complete incremental diff and deletion of file 3; evidence=the deleted regular file has Git's empty-blob hash e69de29bb2 and the diff changes no product logic, tests, mirrors or gates; conclusion=no reachable product failure or weakened acceptance gate is evident in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-qaKDDn",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9d23fa55dec17cf331c6e1e2c75e0eb6852b68bf482777080a2f729cb543d707",
+      "head_sha": "deaafd40c5dd1e91b5c7cb7cd0c7344d8bf2477b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-reconcile.js",
+      "mode": "100644",
+      "before": "c58aec82188580279f97adb569eedf91f20003f3",
+      "after": "b4fe6e0aaae0ba86dfe9d4c66ff3dce7456f6a9d"
+    }
+  ]
+}

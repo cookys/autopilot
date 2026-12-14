@@ -85,7 +85,7 @@ class D12Case(unittest.TestCase):
         self.repo = os.path.join(self.scratch, 'repo')
         os.makedirs(self.repo)
         for cmd in (['git', 'init', '-q', self.repo],
-                    ['git', '-C', self.repo, 'config', 'user.email', 't@example.invalid'],
+                    ['git', '-C', self.repo, 'config', 'user.email', 't@t'],
                     ['git', '-C', self.repo, 'config', 'user.name', 't']):
             subprocess.run(cmd, capture_output=True, check=True)
 

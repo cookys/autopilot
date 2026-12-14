@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-Q3R7.md@db586f3ce35d09fa4d104e97e92ad00bebdca3e6#conv-Q3R7",
+  "plan_base_sha": "db586f3ce35d09fa4d104e97e92ad00bebdca3e6",
+  "trio_artifact": "trio-conv-Q3R7.json",
+  "pm_ruling": "01M9QPJX0BMPDV05C4341NRERF",
+  "note": "PM ruling 01M9QPJX0BMPDV05C4341NRERF: one single-seat SHIP-AS-IS review (of 3f30e4b09dd4cacc261ad883c99f41dec66d706f) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-Q3R7",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3f30e4b09dd4cacc261ad883c99f41dec66d706f",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=R5 classification, summary counters, backlog IDs, other ratio, regression assertions and Codex mirror; evidence=live running tickets receive in_progress, eligible pending states receive backlog, waiting fallback receives wait_peer, counters are initialized, output derives from classified rows with a zero-total guard, the five-row fixture expects one backlog and 20.00% other, and both implementation diffs match; conclusion=the changes preserve existing rule gates and no reachable in-scope product failure is evident",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-X0iIKY",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3679e86530c354a89a377502abf50c43a23c0d3d23a0d20ad11cad0639ed25a4",
+      "head_sha": "3f30e4b09dd4cacc261ad883c99f41dec66d706f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-reconcile.js",
+      "mode": "100644",
+      "before": "591fe5fc1b22e8e6bf12710ce686c73078b579b4",
+      "after": "f31a5e296a4ffff4b74f6f4addf41f393d518120"
+    }
+  ]
+}

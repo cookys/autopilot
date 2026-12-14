@@ -41,7 +41,7 @@ EOF
 REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
 DRY_RUN=0
 JSON_OUT=0
-MAX_PER_SEAT="$PER_SEAT"
+MAX_PER_SEAT=2
 SEAT_FILTER=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -351,9 +351,7 @@ seat_queue_rows() {
         if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
         const title = String(r.title || "").trim();
         const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
-        const reason = r.task_class === "subagent" ? "class_subagent"
-          : r.task_class === "chat" ? "class_chat"
-          : !title || title.startsWith("--") ? "no_title"
+        const reason = !title || title.startsWith("--") ? "no_title"
           : title.startsWith("Escalation:") ? "escalation_template"
           : r.wait_opened_at_ms != null ? "wait_expired"
           : String(last?.text || "").startsWith("[fail:") ? "last_fail"
@@ -421,18 +419,22 @@ sweep_seat() { # <member>
 
   # ---- the fill ------------------------------------------------------------------------------------------
   local mapped_repo=""
-  if [ ! -f "$state_dir/refill-sweep-seats.tsv" ]; then
-    notes="no_seat_map"
-  else
+  if [ -f "$state_dir/refill-sweep-seats.tsv" ]; then
     mapped_repo="$(awk -F '\t' -v member="$member" '$1 == member {print $2; exit}' "$state_dir/refill-sweep-seats.tsv")"
-    if [ -z "$mapped_repo" ]; then
-      notes="no_repo_mapping"
-    elif [[ "$mapped_repo" != /* ]] || ! git -C "$mapped_repo" rev-parse --git-dir >/dev/null 2>&1; then
-      notes="repo_not_git"
-    else
-      REPO_ROOT="$mapped_repo"
-    fi
   fi
+  if [ -z "$mapped_repo" ]; then
+    mapped_repo="$(timeout 20 "$FLEET" peers --json 2>/dev/null | node -e '
+      let s = ""; process.stdin.on("data", d => s += d); process.stdin.on("end", () => {
+        try { const parsed = JSON.parse(s); const rows = Array.isArray(parsed) ? parsed : parsed.members; if (Array.isArray(rows)) { const row = rows.find(r => r && r.member === process.argv[1]); if (row && typeof row.cwd === "string") process.stdout.write(row.cwd); } } catch {}
+      });' "$member" 2>/dev/null)"
+    if [ -z "$mapped_repo" ] || [[ "$mapped_repo" != /* ]] || ! git -C "$mapped_repo" rev-parse --git-dir >/dev/null 2>&1; then
+      mapped_repo=""
+      notes="no_seat_map"
+    fi
+  elif [[ "$mapped_repo" != /* ]] || ! git -C "$mapped_repo" rev-parse --git-dir >/dev/null 2>&1; then
+    notes="repo_not_git"
+  fi
+  [ -z "$notes" ] && REPO_ROOT="$mapped_repo"
   # Count each queued running ticket before checking seat headroom.
   local queue_rows="" pre_sources="" fill_exclude="" rid="" src="" probe_n=0 live_ids=""
   running_scan_worktrees "$REPO_ROOT"
@@ -467,11 +469,14 @@ sweep_seat() { # <member>
       running=$((running + 1))
     done <<< "$queue_rows"
   fi
+  local max_start_per_round=$((PER_SEAT - running))
+  [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
+  [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"
   while [ -z "$notes" ]; do
     [ "$(wc -l < "$REFILL_SWEEP_PICKED_FILE")" -lt 8 ] || { notes="run_cap"; break; }
     [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || { notes="machine_cap"; break; }
     [ "$running" -lt "$PER_SEAT" ] || { notes="per_seat_cap"; break; }
-    [ "$started" -lt "$MAX_PER_SEAT" ] || break
+    [ "$started" -lt "$max_start_per_round" ] || break
 
     if [ "$DRY_RUN" -eq 1 ]; then
       break
@@ -545,7 +550,7 @@ sweep_seat() { # <member>
         [ -n "$skipped_json" ] || skipped_json="[]"
         continue
       fi
-      m="$(merged_verdict "$cid")"
+      if [ "$notes" = "no_seat_map" ]; then m="clear"; else m="$(merged_verdict "$cid")"; fi
       if [ "$m" = "clear" ]; then
         startable=$((startable + 1))
         if [ "$startable" -le 3 ]; then
@@ -577,7 +582,7 @@ sweep_seat() { # <member>
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
       skipped_running: JSON.parse(skipped),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$MAX_PER_SEAT" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" \
     2>/dev/null
 }
 

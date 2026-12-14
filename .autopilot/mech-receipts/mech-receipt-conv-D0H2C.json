@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-D0H2C.md@bf3249d8e316b829decc0966d4ba05e3765a1351#conv-D0H2C",
+  "plan_base_sha": "bf3249d8e316b829decc0966d4ba05e3765a1351",
+  "trio_artifact": "trio-conv-D0H2C.json",
+  "pm_ruling": "01M9SR04N8KPJG6QNF0NPXWRNR",
+  "note": "PM ruling 01M9SR04N8KPJG6QNF0NPXWRNR: one single-seat SHIP-AS-IS review (of 852fb9b95376a97bcecb66f40874ba3e71ff3339) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0H2C",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "852fb9b95376a97bcecb66f40874ba3e71ff3339",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=timeout retry cap, mutation sensitivity, existing gates, scratch cleanup and mirror scope; evidence=the probe invokes retry_timeout_once twice against seeded timeout state and independently counts logged dispatches for the intact and mutated scripts, expecting two and three respectively. Existing terminal and dispatch-count assertions remain intact. All deletions are confined to .tr-scratch; conclusion=removing the guard breaks the intact-count assertion, no existing gate is weakened, and no production or mirrored implementation changes require synchronization",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kFC7Ui",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1ab6b88d06594622f29992d9484946022139e1c6b943651485ac5a409b9b7ebf",
+      "head_sha": "852fb9b95376a97bcecb66f40874ba3e71ff3339"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "24a45e268fa0b1b9ce14494cac33a449c8df311e",
+      "after": "d6c0de4cece3698dd39e7bbb0e317bd3fedf500a"
+    }
+  ]
+}

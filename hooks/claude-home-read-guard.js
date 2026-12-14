@@ -1097,6 +1097,9 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
       maxVisited: bounded ? GLOB_EXPAND_MAX_ENTRIES * 2 : GLOB_DISJOINT_MAX_VISITED,
       deadline: targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS),
       seen: new Set(),
+      // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
+      // config dir still fails closed; a dir provably unrelated may be treated as empty.
+      unrelatedDir: makeUnrelatedDir(cfgDirs),
     };
     if (globWildReaches(cur, rest, 0, budget, inProtected, matchLeaf)) return true;
   }
@@ -1113,12 +1116,33 @@ const GLOB_DISJOINT_MAX_DIRS = 256;
 const GLOB_DISJOINT_MAX_VISITED = 8192;
 const GLOB_DISJOINT_MAX_SCANNED = 65536;
 const GLOB_EXPAND_TIMEOUT_MS = 1500;
+// depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): a readdir that fails with EACCES/EPERM used to fail the whole
+// glob walk closed, so `cat /tmp/autopilot-dispatch-runs/*.manifest.json` (or a sibling run's private dir)
+// was denied as "真正的 Claude 預設設定目錄" even though the path never touches a config dir. The hook and
+// the judged bash command run as the same uid: a dir the hook cannot readdir also yields no expandable glob
+// and no reachable symlink for the command, so an empty listing is protection-preserving — but only for a
+// dir provably unrelated to every protected config dir. Ancestors of a config dir (/, /home, /root, any
+// <cfg> prefix), config dirs themselves, and unresolved paths keep the fail-closed `null`.
+function makeUnrelatedDir(cfgDirs) {
+  return (dir) => {
+    if (typeof dir !== 'string' || !dir || isUnresolvedPath(dir)) return false;
+    if (dir === '/' || dir === '/home' || dir === '/root') return false;
+    const prefix = dir.endsWith('/') ? dir : `${dir}/`;
+    for (const cfg of cfgDirs) if (cfg.startsWith(prefix) || dir.startsWith(cfg.endsWith('/') ? cfg : `${cfg}/`)) return false;
+    return true;
+  };
+}
 function readGlobEntries(dir, budget, matchSeg) {
   if (Date.now() >= budget.deadline) return null;
   if (budget.dirs >= budget.maxDirs) return null;
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
-  catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? [] : null; }
+  catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return [];
+    // EACCES/EPERM below: empty only when the dir provably cannot reach a config dir.
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && budget.unrelatedDir && budget.unrelatedDir(dir)) return [];
+    return null;
+  }
   if (Date.now() >= budget.deadline) return null;
   if (ents.length > GLOB_READDIR_HARD_CAP) return null;
   budget.dirs += 1;

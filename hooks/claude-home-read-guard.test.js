@@ -1477,3 +1477,78 @@ test('literal braces are not walked as a glob, even past the deadline', () => {
     } finally { delete process.env.AUTOPILOT_GATE_MODE_LOG; }
   } finally { for (const k of Object.keys(env)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 });
+
+// 01M9SR0FB3BSVNRP8ZT2NPXARR (depth0-D): dispatch runs manifest globs under the private TMPDIR and /run/user
+// were misjudged as the Claude config dir. Live repro: an unreadable (EACCES) runs dir failed the glob walk
+// closed even though the dir is provably unrelated to any protected config dir. The hook and the judged bash
+// command run as the same uid, so a dir the hook cannot readdir also yields no glob expansion for the command:
+// treating it as empty is protection-preserving ONLY when the dir cannot reach a config dir.
+test('unreadable dispatch-runs dir does not deny globs unrelated to config dirs (depth0-D)', (t) => {
+  // Ticket-named shape: a dispatch-runs dir under a private TMPDIR with manifests.
+  const runs = path.join(temp, 'fast-tmp', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r1.manifest.json'), '{}');
+  fs.writeFileSync(path.join(runs, 'r2.manifest.json'), '{}');
+  // Readable fixture: the literal read and glob over the manifests must be allowed.
+  allowed(call('Read', { file_path: path.join(runs, 'r1.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  allowed(call('Bash', { command: `ls ${runs}/*` }));
+  // Ticket-named shape: dispatch-runs dirs under the private TMPDIR and /run/user with manifests.
+  // On live hosts these resolve through realOrLexical; here they are plain fixture dirs.
+  const tmpRuns = path.join(temp, 'tmp-alias', 'autopilot-dispatch-runs');
+  const runUserRuns = path.join(temp, 'run-user-alias', 'autopilot-dispatch-runs');
+  fs.mkdirSync(tmpRuns, { recursive: true });
+  fs.mkdirSync(runUserRuns, { recursive: true });
+  fs.writeFileSync(path.join(tmpRuns, 'x.manifest.json'), '{}');
+  fs.writeFileSync(path.join(runUserRuns, 'y.manifest.json'), '{}');
+  allowed(call('Read', { file_path: path.join(tmpRuns, 'x.manifest.json') }));
+  allowed(call('Read', { file_path: path.join(runUserRuns, 'y.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${tmpRuns}/*.manifest.json` }));
+  allowed(call('Bash', { command: `cat ${runUserRuns}/*.manifest.json` }));
+  // Now the same dir is unreadable to the hook (EACCES, e.g. a sibling run's private dir).
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === runs && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  allowed(call('Bash', { command: `ls ${runs}/*` }));
+});
+
+test('unreadable config-adjacent dirs still fail closed (depth0-D negative controls)', (t) => {
+  // An ancestor of a protected config dir (/home in the fixture) stays fail-closed: the walk
+  // cannot prove the glob misses the config dir through it.
+  const homeRoot = path.join(path.sep, 'home');
+  // An unreadable dir that IS a config dir (operator/.claude) stays denied even through a glob.
+  const opCfg = path.join(operator, '.claude');
+  // An unreadable dir one level above a config dir is its ancestor -> fail closed.
+  const opHome = operator;
+  const readdir = fs.readdirSync;
+  const unreadable = new Set([homeRoot, opCfg, opHome]);
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (unreadable.has(dir) && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: 'cat /home/*/x/settings.json' }));
+  denied(call('Bash', { command: `ls ${opHome}/*` }));
+  t.mock.restoreAll();
+  // A readable dir containing a symlink into the config dir still denies: the walk resolves it.
+  const linkDir = path.join(cwd, 'runs-symlink');
+  fs.mkdirSync(linkDir, { recursive: true });
+  fs.symlinkSync(path.join(home, '.claude'), path.join(linkDir, 'evil'));
+  denied(call('Bash', { command: `ls ${linkDir}/*` }));
+  denied(call('Bash', { command: `cat ${linkDir}/*` }));
+  // A real config path and glob still deny with no mocking involved.
+  denied(call('Read', { file_path: path.join(home, '.claude', 'settings.json') }));
+  denied(call('Bash', { command: `cat ${home}/.cl*ude/settings.json` }));
+  // Literal file paths under a runs dir are never denied (no walk).
+  const runs = path.join(temp, 'fast-tmp2', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r.manifest.json'), '{}');
+  allowed(call('Read', { file_path: path.join(runs, 'r.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${runs}/r.manifest.json` }));
+});

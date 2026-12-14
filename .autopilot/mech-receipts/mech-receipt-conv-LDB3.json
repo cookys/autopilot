@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-LDB3.md@8f08bc9ae00b1ff17defd7b7b5d937dc989155de#conv-LDB3",
+  "plan_base_sha": "8f08bc9ae00b1ff17defd7b7b5d937dc989155de",
+  "trio_artifact": "trio-conv-LDB3.json",
+  "pm_ruling": "01M9RV2CCT0277WAK3HBD3VGRN",
+  "note": "PM ruling 01M9RV2CCT0277WAK3HBD3VGRN: one single-seat SHIP-AS-IS review (of 01edc21225b5b9aadc7b6a42ca3d9a4142752eb6) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-LDB3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "01edc21225b5b9aadc7b6a42ca3d9a4142752eb6",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/local-dispatch-board.js, platforms/codex/plugin/scripts/local-dispatch-board.js, scripts/local-dispatch-board.test.js, docs/scripts-inventory.md across LDB3 convergence surfaces (fleet+gateway merge order and TOTAL propagation, stream overflow and mid-body socket reset settling, multi-identity same-seat accumulation, map source precedence/errors, id-formula resolution, ambient env test isolation, mirror parity, and existing test gates); evidence=both script copies match at identical git blob hash 5dde54daf8, main() runs mergeFleet before mergeGateway and copies computed gw_* sums onto merged.total while preserving the pre-merge total anchor for dispatch-board-fleet.test.sh negative controls, fetchGatewayJson rejects immediately before res.destroy() on >1 MiB bodies and attaches res.on('error') for mid-body resets, mergeGateway accumulates multiple identities per seat, run()/runAsync() clear LOCAL_GATEWAY_*_URL by default with regression tests (m)-(p) covering each fix, and existing plain/JSON assertions remain intact with stricter reason-line coverage; conclusion=all in-scope correctness, resilience, mirror consistency, and non-regression requirements are satisfied with no MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-oOGSPG",
+      "error": null,
+      "usage": {
+        "total_tokens": 54269,
+        "input_tokens": 38132,
+        "output_tokens": 16137,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8770f9556df46037f2a10a92d4a024f20552c1dd16d3424272c316119f36226b",
+      "head_sha": "01edc21225b5b9aadc7b6a42ca3d9a4142752eb6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/local-dispatch-board.js",
+      "mode": "100644",
+      "before": "6e237b725102b32adfd259aa4d3c97d482043f12",
+      "after": "5dde54daf852b87bc2da4257a9bdcc969db907ee"
+    }
+  ]
+}

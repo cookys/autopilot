@@ -33,13 +33,15 @@ done
 [[ -n $SEAT && -d $REPO && -d $HETERO_CLONE && -n $WORKTREE_ROOT && -n $STATE &&
    $ENDPOINT =~ ^[a-zA-Z0-9_]+$ && $LANE_TARGET =~ ^[1-9][0-9]*$ ]] || usage
 
-# The hetero clone must carry a git identity (local, global or system) for
-# dispatch commits; check both keys before any config is written.
+# The hetero clone must carry a nonblank git identity (local, global or system)
+# for dispatch commits; check both keys before any config is written. Exit
+# status alone is not enough: git config returns 0 for an explicitly empty
+# value, and a commit then rejects the empty ident name.
 git_identity_missing=0
-git -C "$HETERO_CLONE" config user.name >/dev/null 2>&1 || git_identity_missing=1
-git -C "$HETERO_CLONE" config user.email >/dev/null 2>&1 || git_identity_missing=1
+[[ -n $(git -C "$HETERO_CLONE" config user.name 2>/dev/null) ]] || git_identity_missing=1
+[[ -n $(git -C "$HETERO_CLONE" config user.email 2>/dev/null) ]] || git_identity_missing=1
 if (( git_identity_missing )); then
-  echo "hetero clone 缺 git 身分：git -C $HETERO_CLONE config user.name ...; git -C $HETERO_CLONE config user.email ..." >&2
+  echo "hetero clone 缺 git 身分：git -C $HETERO_CLONE config user.name <name>; git -C $HETERO_CLONE config user.email <email>" >&2
   exit 1
 fi
 echo "git identity ok"

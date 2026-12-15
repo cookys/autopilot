@@ -77,4 +77,48 @@ assert_eq "false" "$(json_field "$OUT2/post-merge.json" new_red_unknown)" \
   "case2: new_red is judged (not unknown) when the base comparison completes"
 assert_eq "" "$(json_field "$OUT2/post-merge.json" base_error)" "case2: no base_error on success"
 
+# ── Case 3 (negative control): run cut at the cap -> not_finished lists the real scheduled suite ──
+# The scratch repo's head changes a file no suite references (full mode); the only entry the
+# full run schedules there is an always-run suite, which sleeps until the cap cuts the run.
+# Without the fix, the bounded selection re-read yields no list in full mode, so not_finished
+# has no real path and this case is red.
+REPO3="$TEST_TMP/repo3"; OUT3="$TEST_TMP/out3"; mkdir -p "$OUT3"
+make_repo "$REPO3"
+printf 'console.log("unreferenced");\n' > "$REPO3/scripts/unref.js"
+printf '#!/bin/sh\nsleep 300\nexit 1\n' > "$REPO3/hooks/tests/check-js-syntax.test.sh"
+git -C "$REPO3" add -A
+git -C "$REPO3" -c user.email=t@t -c user.name=t commit -q -m full
+run_pms "$REPO3" "$OUT3" AUTOPILOT_TEST_POST_MERGE_MAX_S=8
+assert_eq "3" "$PMS_RC" "case3: a run cut at the cap exits 3 (rc=$PMS_RC)"
+assert_eq "true" "$(json_field "$OUT3/post-merge.json" timed_out)" "case3: timed_out is true on a cut run"
+assert_contains "$(json_field "$OUT3/post-merge.json" not_finished)" "hooks/tests/check-js-syntax.test.sh" \
+  "case3: not_finished lists the real scheduled suite left running by the cut"
+assert_not_contains "$(json_field "$OUT3/post-merge.json" not_finished)" "(selection unreadable)" \
+  "case3: not_finished only falls back to (selection unreadable) when no list exists at all"
+
+# ── Case 4 (negative control): suite output that echoes `scheduled:` must not enter not_finished ──
+# JOBS=1 (serial): each suite's stdout streams straight into the run log. One suite prints
+# `scheduled: nightly` and then sleeps past the cap; nightly was never selected, so it must not
+# land in not_finished, while both suites that the cut really left unfinished must. Without the
+# schedule-end marker (affected-suites) and the before-the-marker rule (this parser), nightly is
+# read back as scheduled and this case is red.
+REPO4="$TEST_TMP/repo4"; OUT4="$TEST_TMP/out4"; mkdir -p "$OUT4"
+make_repo "$REPO4"
+# two.test.sh references two.js (textually, like other.test.sh does) so the changed two.js stays
+# selective; without the reference it would flip the run to full mode and nothing would schedule.
+printf 'console.log("two");\n' > "$REPO4/scripts/two.js"
+printf '#!/bin/sh\nnode "$ROOT/scripts/two.js" >/dev/null 2>&1 || true\nsleep 300\nexit 1\n' > "$REPO4/hooks/tests/two.test.sh"
+printf '#!/bin/sh\necho "scheduled: nightly"\nsleep 300\nexit 1\n' > "$REPO4/hooks/tests/other.test.sh"
+printf 'console.log("two-changed");\n' > "$REPO4/scripts/two.js"
+git -C "$REPO4" add -A
+git -C "$REPO4" -c user.email=t@t -c user.name=t commit -q -m sleepy
+run_pms "$REPO4" "$OUT4" AUTOPILOT_POST_MERGE_JOBS=1 AUTOPILOT_TEST_POST_MERGE_MAX_S=8
+assert_eq "3" "$PMS_RC" "case4: a cut serial run exits 3 (rc=$PMS_RC)"
+assert_not_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "nightly" \
+  "case4: a scheduled: line printed by suite output after the marker is not counted"
+assert_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "hooks/tests/other.test.sh" \
+  "case4: not_finished still lists the suite left running by the cut"
+assert_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "hooks/tests/two.test.sh" \
+  "case4: not_finished lists the second suite left running by the cut"
+
 finalize_test "post-merge-suite"

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Verify kimi broker missing-path error message (names every missing path, both env seams and
-# --kimi-bin), the group-unresolvable refusal (no hard-coded group, socket path in the message),
-# and the present-socket unknown-quota fallback.
+# --kimi-bin, including the work root when the socket itself exists), the group-unresolvable
+# refusal (no hard-coded group, socket path in the message; the worker-start one-liner surfaces
+# the client's message, not an uncaught-exception source location), and the
+# present-socket unknown-quota fallback.
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_KIMI_LOCAL_ALLOW
 unset AUTOPILOT_KIMI_BROKER_GROUP
@@ -107,6 +109,21 @@ assert_contains "$FILE_JSON" "kimi broker unavailable (quota status unknown; not
 assert_not_contains "$FILE_JSON" "kimi broker path missing" \
   "negative control: existing file does not claim the broker path is missing"
 
+# Case 2b (negative control): socket exists but the configured work root does not -> the
+# missing-path refusal still fires and names the work root; a present socket alone must not
+# skip the check and fall through to "quota status unknown".
+WR_ABSENT="$TEST_TMP/absent-work-root-2b"
+rm -rf "$WR_ABSENT"
+run_kimi_dispatch file-sock-no-workroot "$FILE_SOCK" AUTOPILOT_KIMI_BROKER_WORK_ROOT="$WR_ABSENT"
+assert_eq "$DISPATCH_RC" 2 "present socket with absent work root keeps precondition exit code 2"
+NO_WR_JSON="$(cat "$TEST_TMP/file-sock-no-workroot.json")"
+assert_contains "$NO_WR_JSON" "$(NEW_PATH_MSG "$WR_ABSENT")" \
+  "absent work root is named on the missing-path refusal when the socket exists"
+assert_not_contains "$NO_WR_JSON" "$FILE_SOCK" \
+  "present socket is not claimed missing"
+assert_not_contains "$NO_WR_JSON" "quota status unknown" \
+  "absent work root is not rephrased as quota status unknown"
+
 # Case 3 (negative control): no group configured and the socket group unreadable (000 dir) ->
 # the refusal names the socket path and AUTOPILOT_KIMI_BROKER_GROUP, never a hard-coded group.
 G_DIR="$SOCK_BASE/g-denied"
@@ -124,6 +141,24 @@ assert_not_contains "$GROUP_JSON" "lanegit" \
   "group refusal carries no hard-coded group name"
 assert_not_contains "$GROUP_JSON" "quota" \
   "group refusal is not rephrased as a quota problem"
+
+# Case 5 (negative control): worker-start group resolution — the socket vanished after the
+# availability check and no group env is set, so brokerGroup throws. The one-liner must
+# surface the client's message (socket path + env seam) as stderr line 1 with a non-zero
+# exit, not an uncaught-exception source location. Run the exact expression from the script.
+BG_LINE="$(grep -F 'brokerGroup(process.argv[2])' "$REPO_ROOT/scripts/dispatch-hetero.sh" | head -1)"
+assert_neq "$BG_LINE" "" "worker-start group one-liner found in dispatch-hetero.sh"
+BG_EXPR="$(printf '%s\n' "$BG_LINE" | sed -n "s/.*node -e '\(.*\)'.*$/\1/p")"
+assert_neq "$BG_EXPR" "" "worker-start group one-liner extracted"
+BG_RC=0
+env -u AUTOPILOT_KIMI_BROKER_GROUP AUTOPILOT_KIMI_BROKER_SOCK="$ABSENT_SOCK" \
+  node -e "$BG_EXPR" "$REPO_ROOT/scripts/lib/cursor-broker-client.js" kimi \
+  >"$TEST_TMP/bg.stdout" 2>"$TEST_TMP/bg.stderr" || BG_RC=$?
+assert_neq "$BG_RC" 0 "unresolvable broker group at worker start exits non-zero"
+BG_FIRST="$(sed -n '1p' "$TEST_TMP/bg.stderr")"
+assert_contains "$BG_FIRST" "$ABSENT_SOCK" "stderr line 1 names the vanished socket path"
+assert_contains "$BG_FIRST" "AUTOPILOT_KIMI_BROKER_GROUP" "stderr line 1 names the env seam that fixes it"
+assert_not_contains "$BG_FIRST" "[eval]" "stderr line 1 is the client message, not an uncaught-exception location"
 
 # Case 4: codex plugin mirror stays byte-identical to scripts/dispatch-hetero.sh
 cmp -s "$REPO_ROOT/scripts/dispatch-hetero.sh" "$REPO_ROOT/platforms/codex/plugin/scripts/dispatch-hetero.sh"

@@ -6588,11 +6588,15 @@ elif [ "$IS_KIMI" -eq 1 ]; then
       _kimi_broker_sock="${AUTOPILOT_KIMI_BROKER_SOCK:-/srv/kimi-broker-team/sock}"
       _kimi_work_root="${AUTOPILOT_KIMI_BROKER_WORK_ROOT:-/srv/kimi-work}"
       _kimi_sock_dir="$(dirname "$_kimi_broker_sock")"
+      # Refuse before any quota is spent or broker contacted: collect every missing path
+      # (the socket keeps its unreadable-dir guard; the work root is checked on its own)
+      # and name them all on one line.
+      _kimi_missing_paths=""
       if [ ! -e "$_kimi_broker_sock" ] && { [ ! -d "$_kimi_sock_dir" ] || [ -x "$_kimi_sock_dir" ]; }; then
-        # Refuse before any quota is spent or broker contacted: name every missing path and
-        # the seams that point at a real deployment or the local CLI.
         _kimi_missing_paths="$_kimi_broker_sock"
-        [ -d "$_kimi_work_root" ] || _kimi_missing_paths="${_kimi_missing_paths} ${_kimi_work_root}"
+      fi
+      [ -d "$_kimi_work_root" ] || _kimi_missing_paths="${_kimi_missing_paths:+${_kimi_missing_paths} }${_kimi_work_root}"
+      if [ -n "$_kimi_missing_paths" ]; then
         die_precondition "kimi broker path missing: ${_kimi_missing_paths} (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, or use --kimi-bin for the local CLI)"
       fi
       _qwc_json="$(node "$SELF_DIR/quota-wait-check.js" --engine kimi --json 2>/dev/null || true)"
@@ -10367,7 +10371,7 @@ NODE
   printf -v broker_group_cmd '%q ' "$(command -v node)" "$SELF_DIR/lib/cursor-broker-run.js" \
     "$WT" "$PROMPT_FILE" "$MODEL" "$BROKER_TIMEOUT_S" "$DISPATCH_RUN_ID" "$BROKER_RESULT" "$BROKER_RUNNER"
   broker_group_err="$(mktemp -t dispatch-hetero-broker-group-XXXXXX)"
-  broker_group="$(node -e 'process.stdout.write(require(process.argv[1]).brokerGroup(process.argv[2]))' "$SELF_DIR/lib/cursor-broker-client.js" "$BROKER_RUNNER" 2>"$broker_group_err")" \
+  broker_group="$(node -e 'try { process.stdout.write(require(process.argv[1]).brokerGroup(process.argv[2])); } catch (err) { process.stderr.write(String(err.message) + "\n"); process.exit(1); }' "$SELF_DIR/lib/cursor-broker-client.js" "$BROKER_RUNNER" 2>"$broker_group_err")" \
     || {
       _broker_group_msg="$(sed -n '1p' "$broker_group_err" 2>/dev/null)"
       rm -f "$broker_group_err"

@@ -8704,8 +8704,12 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # inherits the descriptors git was given, and if they are the caller's stderr
     # PIPE (a capture_output reader) that reader blocks until the orphan exits
     # (D0H4S6 inherited-pipe stall). A regular file stalls no reader; the replay
-    # below happens after git exits, and whatever a still-running orphan writes
-    # after the unlink lands only in the unlinked inode. The HETERO_ORIG_STDERR
+    # below happens after git exits. The file's size is frozen at the moment git
+    # exits (stat -c %s) and the replay emits exactly that many bytes (head -c),
+    # so a still-running orphan writing past that size cannot push the replay toward
+    # EOF — a whole-file cat would block on EOF and hold the lock until the orphan
+    # dies (D0H4S7 whole-file-cat stall). Whatever the orphan writes after the unlink
+    # lands only in the unlinked inode. The HETERO_ORIG_STDERR
     # dup is CLOSED for the duration of the add (re-dupped from fd 2 right after —
     # nothing in this rail re-points fd 2, so fd 2 is still the original stderr):
     # the orphan inherits EVERY open fd, not just 1 and 2, and the dup is the
@@ -8721,8 +8725,9 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
     _rb_wt_rc=0
     git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
+    _rb_gout_size="$(stat -c %s "$_rb_gout" 2>/dev/null || echo 0)"
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
-    [ -s "$_rb_gout" ] && cat "$_rb_gout" >&2
+    [ "$_rb_gout_size" -gt 0 ] && head -c "$_rb_gout_size" "$_rb_gout" >&2
     rm -f "$_rb_gout"
     if [ "$_rb_wt_rc" -ne 0 ]; then
       exec {REUSE_BRANCH_LOCK_FD}>&- || true

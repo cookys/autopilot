@@ -70,6 +70,15 @@
 #       (measured elapsed) while the hook's `sleep 30 &` is still running (the sleeper
 #       being alive at the end is the fixture truth that proves the rail did not wait on
 #       the hook's children).
+#   (cont-hookwrite) the replay of the add's output is SIZE-CAPPED, not a whole-file cat:
+#       a post-checkout hook leaves a background process that KEEPS WRITING to the
+#       inherited stdout (the rail's temp output file). The old whole-file `cat "$_rb_gout"
+#       >&2` chased that growing file and, once it had pushed more than the stderr pipe's
+#       buffer, blocked on the undrained write — the dispatch hung holding the lock (this
+#       case times out red without the fix). The rail instead freezes the file's size at
+#       the moment git exits (stat -c %s) and replays only that many bytes (head -c): the
+#       pre-git-exit size is small, the replay never blocks, and the dispatch exits in
+#       finite time while the orphan is still writing.
 #   (cont-longname) the nonce is only PID + mktemp's random suffix: a 235-byte held segment
 #       keeps the continuation's last segment ≤255 bytes and the continuation succeeds
 #       (the old `hetero-reuse-` prefix pushed it to 265 — git refuses, the dispatch dies).
@@ -1160,6 +1169,88 @@ _sleeppid="$(head -n 1 "$SLEEPPIDS")"
 [ -n "$_sleeppid" ] || fail "cont-hookbg: the post-checkout hook never ran (fixture broken)"
 kill -0 "$_sleeppid" 2>/dev/null || fail "cont-hookbg: the background sleep already exited (the rail waited on the hook's children)"
 while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; done < "$SLEEPPIDS"
+
+# --- (cont-hookwrite) the replay is size-capped, not a whole-file cat --------------------
+# A post-checkout hook that leaves a background process which KEEPS WRITING to the
+# inherited stdout (= the rail's temp output file) must not stall the continuation's
+# replay: the old whole-file `cat "$_rb_gout" >&2` chased the orphan's growing file and,
+# once it had pushed more than the stderr pipe's buffer, blocked on the undrained write —
+# the dispatch hung holding the lock (this case times out red without the fix). The rail
+# instead freezes the file's size at the moment git exits (stat -c %s) and replays only
+# that many bytes (head -c): the pre-git-exit size is small, the replay never blocks, and
+# the dispatch exits in finite time while the orphan is still writing.
+new_target cont-hookwrite
+BRANCH_holder="$(case_branch cont-hookwrite)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-hookwrite "$BRANCH_holder" >/dev/null
+# Fires on the continuation's `git worktree add`: spawn a bounded background WRITER that
+# keeps appending to the inherited stdout (= the rail's temp output file), record its pid,
+# exit at once. ~10 KB/s (1KB per 100ms, 200KB total) keeps the pre-git-exit size small
+# (the size-capped replay stays under the stderr pipe buffer) while out-growing the buffer
+# within a few seconds (what makes a whole-file cat block on the undrained pipe).
+ORPHIDS="$TEST_TMP/cont-hookwrite-orphids"
+: > "$ORPHIDS"
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/post-checkout" <<HOOK
+#!/usr/bin/env bash
+( for _i in \$(seq 1 200); do head -c 1024 /dev/zero; sleep 0.1; done ) &
+printf '%s\n' "\$!" >> $ORPHIDS
+exit 0
+HOOK
+chmod +x "$TARGET/.git/hooks/post-checkout"
+export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-hookwrite"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+STDOUT_FILE="$TEST_TMP/cont-hookwrite.out"
+: > "$STDOUT_FILE"
+rc=0
+t0=$SECONDS
+# The caller's stderr is a PIPE that python deliberately NEVER reads during the run (it
+# only reads it after the process has exited). With the old whole-file `cat` the orphan's
+# growing file pushes past the 64KB pipe buffer and the replay blocks on the write — the
+# dispatch never exits and the timeouts fire (this case is red without the fix). The
+# size-capped replay reads only the small pre-git-exit size, stays under the buffer, and
+# the dispatch exits in a few seconds.
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-hookwrite" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-hookwrite" \
+  SCRIPT_PATH="${CASE_SCRIPT:-$SCRIPT}" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE" \
+  timeout 30 python3 -c '
+import os, signal, subprocess, sys
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+       "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
+       "--grok-bin", os.environ["G_ROK"],
+       "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
+       "--timeout", "15s", "--reuse-branch"]
+with open(os.environ["STDOUT_FILE"], "wb") as so:
+    p = subprocess.Popen(cmd, stdout=so, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        rc = p.wait(timeout=28)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        sys.stderr.write("cont-hookwrite: dispatch still blocked at 28s (whole-file replay never reached EOF)\n")
+        sys.exit(124)
+    p.stderr.read()
+sys.exit(rc)
+' "$BRANCH_holder" 2>"$TEST_TMP/cont-hookwrite.err")" || rc=$?
+_elapsed=$((SECONDS - t0))
+OUT="$(cat "$STDOUT_FILE")"; JSON="$(last_json "$OUT")"
+[ "$rc" -eq 0 ] || fail "cont-hookwrite: the continuation did not exit in finite time (rc=$rc, elapsed=${_elapsed}s, stderr=$(cat "$TEST_TMP/cont-hookwrite.err") — the whole-file replay stalled on the orphan's growing file)"
+[ -n "$JSON" ] || fail "cont-hookwrite: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-hookwrite.err")"
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-hookwrite status"
+echo "PROBE cont-hookwrite rc=$rc elapsed=${_elapsed}s" >&2
+# The writer really ran and is STILL writing (the dispatch ended well before its 20s):
+# the rail provably did not wait on the hook's background process.
+_orphid="$(head -n 1 "$ORPHIDS")"
+[ -n "$_orphid" ] || fail "cont-hookwrite: the post-checkout hook never ran (fixture broken)"
+kill -0 "$_orphid" 2>/dev/null || fail "cont-hookwrite: the background writer already exited (the rail waited on the hook's children)"
+while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; pkill -P "$_p" 2>/dev/null || true; done < "$ORPHIDS"
 
 # --- (cont-longname) the nonce is only PID + mktemp suffix: a 235-byte held segment -----
 # must not push the continuation's last segment past 255 bytes. The old nonce carried the

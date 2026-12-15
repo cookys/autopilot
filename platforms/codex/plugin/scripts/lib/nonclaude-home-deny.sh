@@ -152,7 +152,8 @@ nonclaude_home_deny_cleanup() {
 # Builds NONCLAUDE_HOME_DENY_PREFIX from the prepared deny plan.
 # For codex: outer bwrap owns filesystem isolation (--ro-bind / /), isolates
 # /dev/shm and /run/user with fresh empty tmpfs (blocking user D-Bus / agent
-# sockets), and binds ONLY explicit writable dirs (worktree / throwaway
+# sockets; the single FLEET_READ_ONLY_SOCKET file may be re-bound read-only
+# afterwards, see below), and binds ONLY explicit writable dirs (worktree / throwaway
 # CODEX_HOME / sidecar dir) plus this dispatch's dedicated TMPDIR — never /tmp
 # and never real ~/.codex. Inner codex runs without nested userns
 # (--sandbox danger-full-access / bypass). Deny overlays always follow writable
@@ -243,6 +244,51 @@ nonclaude_home_deny_build_prefix() {
       tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
     fi
 
+    # FLEET_READ_ONLY_SOCKET: the worker's fleet CLI reaches the dispatcher's
+    # read-only entry socket through exactly ONE file bind, because the
+    # --tmpfs /run/user above empties the directory that normally holds it.
+    # Bound only when the variable is set AND names an existing socket file —
+    # never all of /run/user, never the general courier socket; any other case
+    # (unset, missing, regular file, or the general courier socket itself)
+    # leaves the prefix exactly as before. The ro-bind must come after the
+    # tmpfs so it lands on the fresh mount.
+    local -a rosock_args=()
+    local _ros="${FLEET_READ_ONLY_SOCKET:-}"
+    if [ -n "$_ros" ] && [ -S "$_ros" ]; then
+      # Refuse when the read-only socket IS the general courier socket: the
+      # worker's fleet CLI would then route its normal courier traffic through
+      # a read-only bind that the courier refuses (read_only_refused). The
+      # general socket resolves to exactly ONE file per the fleet CLI's
+      # resolution order: $FLEET_COURIER_SOCKET when set, else the first
+      # existing socket in the default order ($XDG_RUNTIME_DIR/fleet/
+      # courier.sock, XDG default /run/user/<uid>, then $XDG_STATE_HOME/
+      # fleet/courier.sock, default ~/.local/state). Only that single file
+      # is compared — with -ef, not string equality (a symlinked or re-rooted
+      # path can still name the same socket file). A DIFFERENT read-only
+      # socket sitting at a lower-priority default path is not the general
+      # socket and is mounted normally.
+      local _ros_cand="" _ros_c="" _ros_general=0
+      if [ -n "${FLEET_COURIER_SOCKET:-}" ]; then
+        _ros_cand="$FLEET_COURIER_SOCKET"
+      else
+        for _ros_c in \
+          "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/fleet/courier.sock" \
+          "${XDG_STATE_HOME:-${HOME:-}/.local/state}/fleet/courier.sock"; do
+          if [ -S "$_ros_c" ]; then _ros_cand="$_ros_c"; break; fi
+        done
+      fi
+      if [ -n "$_ros_cand" ] && [ "$_ros" -ef "$_ros_cand" ]; then _ros_general=1; fi
+      if [ "$_ros_general" -eq 1 ]; then
+        # %q keeps this refusal on exactly one line even for hostile paths
+        # (embedded newline); the one-line stderr contract is test-pinned.
+        local _ros_q=""
+        _ros_q="$(printf '%q' "$_ros")"
+        printf 'autopilot: nonclaude_home_deny_read_only_socket_refused: FLEET_READ_ONLY_SOCKET (%s) is the general courier socket; it is not mounted read-only (worker fleet traffic would hit the read-only entry socket)\n' "$_ros_q" >&2
+      else
+        rosock_args+=(--ro-bind "$_ros" "$_ros")
+      fi
+    fi
+
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
@@ -251,6 +297,7 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
+      "${rosock_args[@]+"${rosock_args[@]}"}"
       "${tmux_args[@]+"${tmux_args[@]}"}"
       "${bind_args[@]+"${bind_args[@]}"}"
       "${env_args[@]}"

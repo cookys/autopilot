@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-RFAFIX1.md@56e782cd9359f487da057a0fe7277eed20ffb83a#conv-RFAFIX1",
+  "plan_base_sha": "56e782cd9359f487da057a0fe7277eed20ffb83a",
+  "trio_artifact": "trio-conv-RFAFIX1.json",
+  "pm_ruling": "01M9SXAA8GA8QRQPYJ9DKDN1CF",
+  "note": "PM ruling 01M9SXAA8GA8QRQPYJ9DKDN1CF: one single-seat SHIP-AS-IS review (of f99b81cbb094639c251e964cb2aaca4dc0b3325b) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-RFAFIX1",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f99b81cbb094639c251e964cb2aaca4dc0b3325b",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [refusal-stub-observability] CUT/FOLLOW-UP The replacement ticket-run stub never writes $HOME/taskargs, so both refusal tests would miss an unintended invocation. Record its arguments before processing --out. This is test hardening, and the exit-code and diagnostic assertions still exercise both fixes.\nclass: ineffective-invocation-assertion\nclass_sites: [\"scripts/tests/dispatch-refill.test.sh:185\",\"scripts/tests/dispatch-refill.test.sh:205\",\"scripts/tests/dispatch-refill.test.sh:227\"]\n🔵 [lease-dotdot-assertion] CUT/FOLLOW-UP The lease value .. would produce refill-adapter/...lock, so checking $AUTOPILOT_STATE_DIR/.lock cannot detect that write. Check the actual derived path. The exit-code assertion already verifies rejection, making this test hardening only.\nclass: incorrect-test-path\nclass_sites: [\"scripts/tests/refill-adapter.test.sh:199\"]",
+      "findings_list": [
+        "🔵 [refusal-stub-observability] CUT/FOLLOW-UP The replacement ticket-run stub never writes $HOME/taskargs, so both refusal tests would miss an unintended invocation. Record its arguments before processing --out. This is test hardening, and the exit-code and diagnostic assertions still exercise both fixes.\nclass: ineffective-invocation-assertion\nclass_sites: [\"scripts/tests/dispatch-refill.test.sh:185\",\"scripts/tests/dispatch-refill.test.sh:205\",\"scripts/tests/dispatch-refill.test.sh:227\"]",
+        "🔵 [lease-dotdot-assertion] CUT/FOLLOW-UP The lease value .. would produce refill-adapter/...lock, so checking $AUTOPILOT_STATE_DIR/.lock cannot detect that write. Check the actual derived path. The exit-code assertion already verifies rejection, making this test hardening only.\nclass: incorrect-test-path\nclass_sites: [\"scripts/tests/refill-adapter.test.sh:199\"]"
+      ],
+      "no_finding_proof": "checked=pinned refusals, queue behavior, foreground failure recording, input validation, JSONL framing, child cleanup, stderr preservation and Codex mirrors; evidence=both pinned refusals exit 1, ledger arguments match their destructuring order, normalized zero timeouts are rejected, telemetry failures end the child and clear the marker, and production changes match their mirrors; conclusion=static review found no reachable product failure introduced by this diff, and the remaining findings concern test strength only",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-rdqzz9",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e3c9745b14c436ab276b3575835738dfe03137c31af76573d21e3cbbc40a72ac",
+      "head_sha": "f99b81cbb094639c251e964cb2aaca4dc0b3325b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "f8319f5b1697ba0f98a110d69b0831d2acb0aa75",
+      "after": "629cdd4f716c43f47cd6ed3dc7d57d16e977d7a9"
+    },
+    {
+      "path": "scripts/refill-adapter.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "f7425a88c935b78361766535e1dca856d40f6fd9"
+    }
+  ]
+}

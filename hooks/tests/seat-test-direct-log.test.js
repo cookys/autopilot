@@ -158,6 +158,42 @@ test('an argv summary is cut at 200 chars', () => {
   assert.ok(row.argv.startsWith('bats a'));
 });
 
+test('env prefix values are masked in the recorded summary, not written', () => {
+  const cases = [
+    ['A_KEY=xxx npm test', 'A_KEY=*** npm test'],
+    ['env TOK=yyy bats x', 'env TOK=*** bats x'],
+    ['timeout 60 A_KEY=xxx bats x', 'timeout 60 A_KEY=*** bats x'],
+  ];
+  for (const [cmd, want] of cases) {
+    const { env } = sandbox();
+    const r = runHook(HOOK, cmd, env);
+    assert.equal(r.status, 0, cmd);
+    const got = rows(env);
+    assert.equal(got.length, 1, cmd);
+    assert.equal(got[0].argv, want, cmd);
+    assert.ok(!got[0].argv.includes('xxx') && !got[0].argv.includes('yyy'), `value leaked: ${got[0].argv}`);
+  }
+});
+
+test('non-object payloads and non-string commands pass through (exit 0, no row)', () => {
+  const { env } = sandbox();
+  const inputs = [
+    'null',
+    '42',
+    '"bats x"',
+    'true',
+    '[]',
+    JSON.stringify({ tool_name: 'Bash', tool_input: { command: { cmd: 'bats x' } } }),
+    JSON.stringify({ tool_name: 'Bash', tool_input: { command: 7 } }),
+    JSON.stringify({ tool_name: 'Bash', tool_input: {} }),
+  ];
+  for (const input of inputs) {
+    const r = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', timeout: 15000, env });
+    assert.equal(r.status, 0, `must exit 0: ${input}`);
+  }
+  assert.equal(rows(env).length, 0, 'no row for malformed payloads');
+});
+
 test('an unwritable audit file still allows (exit 0, no crash)', () => {
   const { dir, env } = sandbox();
   const blocker = path.join(dir, 'blocker');

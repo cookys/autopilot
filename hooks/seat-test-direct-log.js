@@ -20,15 +20,16 @@
  *
  * Hit → one JSON line {at, seat, cwd, argv} in <autopilot state dir>/seat-test-direct.jsonl
  * (stateDir from scripts/lib/state-dir.js; seat via hooks/lib/ask-guard.js
- * seatAddressOf, null when unresolvable; argv is the hit segment, first 200
- * chars). A write failure — or any internal error — still exits 0: an audit
- * row must never block a tool call.
+ * seatAddressOf, null when unresolvable; argv is the hit segment with env
+ * prefix values masked (NAME=value → NAME=***), first 200 chars). A write
+ * failure — or any internal error — still exits 0: an audit row must never
+ * block a tool call.
  */
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
-const { lex, normalize } = require('./lib/bash-lexer.js');
+const { lex, normalize, WRAPPERS, WRAPPER_VALUE, CONTROL } = require('./lib/bash-lexer.js');
 const { stateDir } = require('../scripts/lib/state-dir.js');
 
 const TSV_DEFAULT = '/etc/hangar/gate-exec-tools.tsv';
@@ -63,6 +64,36 @@ function isGateInvocation(words) {
 
 function segText(words) {
   return words.map((w) => w.text).join(' ');
+}
+
+const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// The summary must not carry env values: every word normalize would drop as an
+// env prefix (leading, and after wrappers like `env`) is rewritten NAME=***.
+// The walk mirrors normalize's prefix loop so the masked words are exactly its
+// dropped words.
+function maskEnvSummary(words) {
+  const masked = new Array(words.length).fill(false);
+  let k = 0;
+  for (;;) {
+    while (k < words.length && (CONTROL.has(words[k].text) || /\)$/.test(words[k].text) || words[k].text === 'function')) k += 1;
+    if (k < words.length && words[k].text === 'case') {
+      const e = words.findIndex((x, ix) => ix > k && /\)$/.test(x.text));
+      if (e > k) k = e + 1;
+    }
+    while (k < words.length && ENV_ASSIGN.test(words[k].text)) { masked[k] = true; k += 1; }
+    if (k < words.length && WRAPPERS.has(words[k].text)) {
+      k += 1;
+      while (k < words.length && (words[k].text.startsWith('-') || /^[0-9.]+[smhd]?$/.test(words[k].text))) {
+        k += WRAPPER_VALUE.has(words[k].text) ? 2 : 1;
+      }
+      continue;
+    }
+    break;
+  }
+  return words
+    .map((w, ix) => (masked[ix] ? `${w.text.slice(0, w.text.indexOf('=') + 1)}***` : w.text))
+    .join(' ');
 }
 
 // The first simple command that is a direct test run (the lex seg), or null.
@@ -101,7 +132,7 @@ function recordDirect(env, cwd, seg) {
       at: new Date().toISOString(),
       seat: seatOrNone(env),
       cwd: typeof cwd === 'string' && cwd ? cwd : null,
-      argv: segText(seg.words).slice(0, ARGV_SUMMARY_MAX),
+      argv: maskEnvSummary(seg.words).slice(0, ARGV_SUMMARY_MAX),
     };
     fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(path.join(dir, RECORD_FILE), `${JSON.stringify(row)}\n`);
@@ -124,8 +155,10 @@ function main() {
     if (!raw.trim()) return;
     input = JSON.parse(raw);
   } catch { return; }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return;
   if (input.tool_name && input.tool_name !== 'Bash') return;
-  const command = String((input.tool_input && input.tool_input.command) || '');
+  const command = input.tool_input && input.tool_input.command;
+  if (typeof command !== 'string') return;
   if (!command.trim()) return;
   try {
     if (!isActive(process.env)) return; // absent tsv → complete no-op
@@ -137,6 +170,6 @@ function main() {
   } catch { /* audit must never block a tool call */ }
 }
 
-module.exports = { TSV_DEFAULT, gateExecToolsTsv, isActive, isGateInvocation, findDirectTestSeg, segText, seatOrNone, recordDirect };
+module.exports = { TSV_DEFAULT, gateExecToolsTsv, isActive, isGateInvocation, findDirectTestSeg, segText, maskEnvSummary, seatOrNone, recordDirect };
 
 if (require.main === module) main();

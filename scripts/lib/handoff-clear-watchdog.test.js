@@ -51,7 +51,7 @@ test('seatArg matches the jsonl seat key (full address in, bare member out)', ()
   assert.equal(seatArg(`${ADDR}@gen2`), SEAT);
 });
 
-test('decide: resume when nothing lifted the pause, skip on a later session_read or any resume_ok', () => {
+test('decide: resume when nothing lifted the pause, skip on a later session_read or a post-clear resume_ok', () => {
   // No rows at all: the pause is still held.
   assert.equal(decide([], SEAT, CLEAR_TS), 'resume');
   // session_read BEFORE the clear_sent ts: the reader ran for an older clear, not this one.
@@ -59,8 +59,12 @@ test('decide: resume when nothing lifted the pause, skip on a later session_read
   // session_read at/after the clear_sent ts: the new session lifted the pause.
   assert.equal(decide([{ seat: SEAT, event: 'session_read', ts: CLEAR_TS }], SEAT, CLEAR_TS), 'skip');
   assert.equal(decide([{ seat: SEAT, event: 'session_read', ts: '2026-12-15T06:20:00.000Z' }], SEAT, CLEAR_TS), 'skip');
-  // resume_ok lifts regardless of its ts (a resume already went out).
-  assert.equal(decide([{ seat: SEAT, event: 'resume_ok', ts: '2026-12-15T04:00:00.000Z' }], SEAT, CLEAR_TS), 'skip');
+  // resume_ok BEFORE the clear_sent ts is history: an older cycle's resume says nothing about the
+  // pause this clear created (the review's stale-resume-ok scenario: 04:00 resume_ok + 06:03 clear_sent).
+  assert.equal(decide([{ seat: SEAT, event: 'resume_ok', ts: '2026-12-15T04:00:00.000Z' }], SEAT, CLEAR_TS), 'resume');
+  // resume_ok at/after the clear_sent ts: a resume already went out for THIS clear.
+  assert.equal(decide([{ seat: SEAT, event: 'resume_ok', ts: CLEAR_TS }], SEAT, CLEAR_TS), 'skip');
+  assert.equal(decide([{ seat: SEAT, event: 'resume_ok', ts: '2026-12-15T06:20:00.000Z' }], SEAT, CLEAR_TS), 'skip');
   // Other seats never count.
   assert.equal(decide([{ seat: 'other--claude', event: 'session_read', ts: '2026-12-15T06:20:00.000Z' }], SEAT, CLEAR_TS), 'resume');
   assert.equal(decide([{ seat: 'other--claude', event: 'resume_ok', ts: CLEAR_TS }], SEAT, CLEAR_TS), 'resume');
@@ -121,6 +125,67 @@ test('watch: a resume_ok already in the jsonl lifts the pause -> no resume sent'
     assert.equal(r.action, 'skip');
     assert.deepEqual(fleet.argv(), []);
     assert.deepEqual(rows(stateDir).map((row) => row.event), ['clear_sent', 'resume_ok']);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+// ── review negative controls (01M9W60WKKTE6NMTWYGE2QWKK9) ─────────────────────────────────────────
+
+test('watch: a stale 04:00 resume_ok before the 06:03 clear_sent does NOT suppress the resume', async () => {
+  // Review scenario 1 (stale-resume-ok): an older cycle resumed the seat at 04:00; this clear went
+  // out at 06:03 and no session ever started. The old resume_ok predates this clear and must not
+  // count as a lift: the watchdog resumes.
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'resume_ok', 'sid0', 0, '2026-12-15T04:00:00.000Z');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  try {
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'resume');
+    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.ok(rows(stateDir).some((row) => row.event === 'resume_watchdog'));
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('watch: a newer clear_sent supersedes this watchdog -> no resume, watchdog_superseded logged', async () => {
+  // Review scenario 2 (superseded-watchdog): this worker's clear went out at 06:03; a second clear
+  // for the same seat landed at 06:14 (660 s later) and spawned its own watchdog. When this one's
+  // deadline hits, the newer worker owns the pause: do nothing, log watchdog_superseded.
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // 06:03:33
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, '2026-12-15T06:14:33.000Z'); // 660 s later
+  try {
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'skip');
+    assert.equal(r.reason, 'superseded');
+    assert.deepEqual(fleet.argv(), []); // the newer watchdog, not this one, handles the pause
+    const got = rows(stateDir);
+    assert.ok(got.some((row) => row.event === 'watchdog_superseded'), `watchdog_superseded missing: ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+    assert.ok(!got.some((row) => row.event === 'resume_ok'));
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('watch: an unparseable clear_ts ends without waiting or resuming, watchdog_bad_ts logged', async () => {
+  // Review scenario 3 (invalid-clear-timestamp): empty journal + an illegal ts + a real timeout. A ts
+  // that cannot be parsed can never be compared against the jsonl: waiting then resuming blind could
+  // lift a pause this clear never created. End immediately, log watchdog_bad_ts, send nothing.
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state'); // empty journal: no rows at all
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    const started = Date.now();
+    const r = await watch({ stateDir, member: ADDR, clearTs: 'not-a-timestamp', timeoutSecs: 300, sleepMs: 0, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'skip');
+    assert.equal(r.reason, 'bad-ts');
+    assert.ok(Date.now() - started < 1000, 'must not wait out the deadline before rejecting the ts');
+    assert.deepEqual(fleet.argv(), []); // never a blind resume
+    const got = rows(stateDir);
+    assert.ok(got.some((row) => row.event === 'watchdog_bad_ts'), `watchdog_bad_ts missing: ${JSON.stringify(got.map((x) => x.event))}`);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 

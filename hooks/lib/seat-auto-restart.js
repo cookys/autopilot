@@ -17,14 +17,36 @@ const TIMEOUT_MS = 4000;
 // Handoff-clear watchdog: an accepted clear hands the pause to the new session's SessionStart
 // (pm-resume seatControl('resume')). When no session ever starts the pause would hold the seat until
 // its cap, so dispatch() spawns scripts/lib/handoff-clear-watchdog.js detached right after the accepted
-// clear. AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S overrides the deadline (default 180; 0 disables the spawn).
+// clear. AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S overrides the deadline: integers 1..3600, default 180,
+// 0 disables the spawn. Out-of-range values (2147484 overflows setTimeout's 32-bit ms ceiling) fall
+// back to the default with one telemetry line, never to a spawn that would never fire.
 const WATCHDOG_DEFAULT_SECS = 180;
+const WATCHDOG_MAX_SECS = 3600;
 
-function watchdogSpawnSeconds(env) {
+function watchdogSpawnSeconds(env, stateDir, member) {
   const raw = env && env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
   if (raw === undefined || String(raw).trim() === '') return WATCHDOG_DEFAULT_SECS;
-  if (!Number.isFinite(Number(raw)) || Number(raw) < 0) return WATCHDOG_DEFAULT_SECS;
-  return Number(raw);
+  const n = Number(raw);
+  // Integral only: a fractional deadline would spawn a child whose sleep is silently truncated.
+  if (!Number.isFinite(n) || !Number.isInteger(n)) {
+    watchdogFallback(stateDir, member, `not-an-integer-in-1..${WATCHDOG_MAX_SECS}`, String(raw).slice(0, 60));
+    return WATCHDOG_DEFAULT_SECS;
+  }
+  if (n === 0) return 0; // explicit opt-out: no spawn, no telemetry
+  if (n < 0 || n > WATCHDOG_MAX_SECS) {
+    watchdogFallback(stateDir, member, `outside-1..${WATCHDOG_MAX_SECS}`, String(n));
+    return WATCHDOG_DEFAULT_SECS;
+  }
+  return n;
+}
+
+// One best-effort jsonl row explaining why the override was rejected (the seat's own key, like every
+// other handoff-clear event). Without a stateDir/member there is nowhere to record it: skipped silently.
+function watchdogFallback(stateDir, member, why, value) {
+  try {
+    if (!stateDir || !member) return;
+    appendHandoffEvent(stateDir, seatArg(member), 'watchdog_timeout_out_of_range', undefined, `${value}:${why}`);
+  } catch { /* best effort */ }
 }
 
 // Detached, stdio-ignored, unref'd: never blocks the hook, never inherits its pipes. A spawn failure is
@@ -242,8 +264,9 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
           appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
           // Accepted clear: the pause goes over to the new session's SessionStart. Backstop for the case
           // where no session ever starts (the 06:03 updater leak): a detached watchdog resumes the seat
-          // after the deadline unless session_read / resume_ok already lifted the pause. 0 disables it.
-          const watchdogSecs = watchdogSpawnSeconds(env);
+          // after the deadline unless session_read / resume_ok at or after this clear lifted the pause.
+          // 0 disables it; out-of-range overrides fall back to the default with one telemetry line.
+          const watchdogSecs = watchdogSpawnSeconds(env, stateDir, addr);
           if (watchdogSecs > 0) spawnClearWatchdog({ stateDir, member, ts, timeoutSecs: watchdogSecs, env, sid, spawnImpl });
         }
         try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }

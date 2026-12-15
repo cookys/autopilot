@@ -649,10 +649,37 @@ test('AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S=0 disables the watchdog spawn', () => {
 
 test('watchdogSpawnSeconds: the env override resolves the deadline (45 -> 45, unset/invalid -> 180)', () => {
   assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45' }), 45);
+  assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '3600' }), 3600); // upper bound is valid
   assert.equal(watchdogSpawnSeconds({}), 180); // unset: the default
   assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '' }), 180);
   assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: 'abc' }), 180);
   assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '-5' }), 180);
+});
+
+// Review scenario 4 (watchdog-timer-overflow): 2147484 s * 1000 exceeds setTimeout's 32-bit ms
+// ceiling (~24.9 days), so a spawn with it would never fire — the pause leaks to its cap anyway.
+// Any non-integer or value outside 1..3600 falls back to the default and leaves one telemetry row
+// on the seat's jsonl; 0 stays the explicit off switch. Negative controls: without the range check
+// 2147484 resolves as-is and the row is missing.
+test('watchdogSpawnSeconds: 2147484 overflows the timer ceiling -> default 180 plus one telemetry row', () => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '2147484' }, stateDir, 'worker--claude'), 180);
+    // Fractional seconds are not a valid deadline either: default + row.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45.5' }, stateDir, 'worker--claude'), 180);
+    const got = rowsWithTelemetry(fleet.dir);
+    const bad = got.filter((row) => row.event === 'watchdog_timeout_out_of_range');
+    assert.equal(bad.length, 2, `expected exactly two out-of-range rows, got ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(String(bad[0].rc).includes('2147484'), `rc must carry the rejected value: ${JSON.stringify(bad[0])}`);
+    assert.ok(String(bad[1].rc).includes('45.5'), `rc must carry the rejected value: ${JSON.stringify(bad[1])}`);
+    // A valid override in range resolves without telemetry.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '30' }, stateDir, 'worker--claude'), 30);
+    // 0 stays the explicit off switch: no spawn decision to log.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' }, stateDir, 'worker--claude'), 0);
+    assert.equal(rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_out_of_range').length, 2);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
 test('a throwing spawnImpl only records watchdog_spawn_failed and never changes the return', () => {

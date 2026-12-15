@@ -11,9 +11,10 @@
  * usage: node handoff-clear-watchdog.js <state-dir> <member-address> <clear-sent-ts> <timeout-secs>
  *
  * Behaviour: wait `timeout-secs` (the deadline was already spent by the time dispatch spawned this), then
- * read <state-dir>/handoff-clear.jsonl once. When a `session_read` for the same seat (same seatArg value)
- * is recorded at or after the clear_sent ts, or a `resume_ok` is already recorded, the pause is lifted or
- * already lifted: exit without sending anything. Otherwise send `seat resume <seat>` through
+ * read <state-dir>/handoff-clear.jsonl once. When a `session_read` or `resume_ok` for the same seat
+ * (same seatArg value) is recorded at or after the clear_sent ts, the pause is lifted or already
+ * lifted: exit without sending anything. Rows from before this clear (an older cycle's resume) are
+ * history and never count. Otherwise send `seat resume <seat>` through
  * seat-auto-restart's seatControl (which records resume_ok / resume_failed itself) and append one
  * `resume_watchdog` row to the same jsonl. The jsonl is read back first, so a SessionStart that landed
  * during the wait is honoured. Fail-open: a bad argument, an unreadable jsonl or a throwing seatControl
@@ -41,14 +42,15 @@ function readHandoffRows(stateDir) {
   // seat that was never paused is harmless; a leaked pause holds it until its cap).
 }
 
-// A `session_read` for the same seat at or after the clear_sent ts, or any `resume_ok` for it: the
-// handoff reader ran, or the pause is already lifted.
+// A `session_read` OR `resume_ok` for the same seat at or after the clear_sent ts: the handoff reader
+// ran for THIS clear, or a resume already lifted the pause since it. Rows from before the clear are
+// history — an older cycle's 04:00 resume_ok says nothing about a pause this clear created (a stale
+// resume_ok must never suppress the backstop for a later clear).
 function pauseLifted(rows, seat, clearTs) {
   const clearMs = Date.parse(clearTs);
   return rows.some((row) => {
     if (row.seat !== seat) return false;
-    if (row.event === 'resume_ok') return true;
-    if (row.event !== 'session_read') return false;
+    if (row.event !== 'session_read' && row.event !== 'resume_ok') return false;
     const rowMs = Date.parse(row.ts);
     return Number.isFinite(clearMs) && Number.isFinite(rowMs) && rowMs >= clearMs;
   });
@@ -67,8 +69,23 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
   if (!stateDir || !seat || !clearTs || !Number.isFinite(timeoutSecs) || timeoutSecs < 0) {
     return { action: 'skip', reason: 'bad-args' };
   }
+  // An unparseable clear_ts can never be compared against the jsonl: waiting and then resuming blind
+  // could lift a pause this clear never created. Log one row and end without sending.
+  if (!Number.isFinite(Date.parse(clearTs))) {
+    const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+    appendHandoffEvent(stateDir, seat, 'watchdog_bad_ts', undefined, undefined, clearTs);
+    return { action: 'skip', reason: 'bad-ts' };
+  }
   if (timeoutSecs > 0) await sleep((sleepMs === null ? timeoutSecs * 1000 : sleepMs));
   const rows = readHandoffRows(stateDir);
+  // A newer clear_sent for the same seat means a later dispatch already spawned its own watchdog, which
+  // owns the current pause: this stale worker does nothing and says so (watchdog_superseded).
+  const newer = rows.find((row) => row.seat === seat && row.event === 'clear_sent' && Date.parse(row.ts) > Date.parse(clearTs));
+  if (newer) {
+    const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+    appendHandoffEvent(stateDir, seat, 'watchdog_superseded', undefined, undefined, clearTs);
+    return { action: 'skip', reason: 'superseded' };
+  }
   if (decide(rows, seat, clearTs) === 'skip') return { action: 'skip', reason: 'already-lifted' };
   const { seatControl, appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
   seatControl('resume', env, stateDir, member); // records resume_ok / resume_failed itself

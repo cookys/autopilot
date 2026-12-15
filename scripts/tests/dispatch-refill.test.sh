@@ -102,7 +102,7 @@ printf '%s\n' "$*" > "$HOME/impl-args"
 STUB
 eval "$(sed -n '/^run_impl() {/,/^}/p' "$REPO_ROOT/scripts/ticket-run.sh")"
 now_iso() { :; }
-FLEET_TASK=x BRANCH=x BASE=x REPO_ROOT="$TEST_TMP/repo" IMPL_RUNNER=local IMPL_MODEL=qwen IMPL_ENDPOINT=http://localhost:1234 ROUNDS=2 ALLOW_MERGED=0 TIMEOUT_IMPL=10 HETERO_SCRIPT="$TEST_TMP/impl-stub"
+FLEET_TASK=x BRANCH=x BASE=x REPO_ROOT="$TEST_TMP/repo" IMPL_RUNNER=local IMPL_MODEL=qwen IMPL_ENDPOINT=http://localhost:1234 ROUNDS=2 ALLOW_MERGED=0 TIMEOUT_IMPL=10 HETERO_SCRIPT="$TEST_TMP/impl-stub" WORKTREE_PARENT=
 run_impl "$TEST_TMP/prompt"
 assert_contains "$(cat "$HOME/impl-args")" '--endpoint http://localhost:1234' 'second round preserves implementation endpoint'
 # The run_impl line above sets REPO_ROOT for its own scope and leaves it set; restore the repo
@@ -152,4 +152,31 @@ wait_nonempty "$HOME/second.pick" || fail 'second dispatch never started'
 assert_eq "$(cat "$HOME/second.pick")" 'feat/auto-aaaaaaaa-r2' 'second ticket skips pending r1'
 wait_nonempty "$HOME/first.created" || fail 'first branch creation failed'
 wait_nonempty "$HOME/second.created" || fail 'second branch creation failed'
+# ---- --task: pin the courier's ticket (scripts/refill-adapter.sh passes it) ------------------------
+# A (P0) outranks B (P1) in the queue: without --task the pick would take A. With --task B, only B
+# is dispatched — the queue is not read and no other ticket is ever selected. Removing the --task
+# handling makes the pick fall through to the queue and dispatch A, so both assertions below red.
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P0"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1"}]' ;;
+ 'lock acquire') echo "acquired: $3" ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$HOME/taskargs"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' '--task: the pinned ticket dispatches and returns 0'
+assert_file_exists "$HOME/taskargs" '--task: the pinned ticket reached ticket-run'
+assert_contains "$(cat "$HOME/taskargs" 2>/dev/null)" '--fleet-task 01BBBBBBBBBBBBBBBBBBBBBBBB' '--task: the pinned ticket is the one dispatched'
+assert_not_contains "$(cat "$HOME/taskargs" 2>/dev/null)" '01AAAAAAAAAAAAAAAAAAAAAAAA' '--task: the higher-priority ticket ahead is not dispatched'
 finalize_test

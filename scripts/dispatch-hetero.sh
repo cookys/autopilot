@@ -6822,7 +6822,15 @@ if ! nonclaude_home_deny_prepare "$(current_runner_name)" "$MODEL" "${DISPATCH_R
   die_precondition "$NONCLAUDE_HOME_DENY_ERR"
 fi
 
-git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
+# lev-trgap1 gap 3: BASE is resolved in the repository it names, not wherever this
+# process happens to sit. --repo-root (the consuming clone) wins when given — a base
+# that exists only there (a local branch, a short sha of one of its commits) must
+# resolve against it, never against the caller's cwd or this script's own checkout.
+# Without --repo-root the historical cwd behaviour stands.
+base_repo_git() {
+  if [ -n "$REPO_ROOT" ]; then git -C "$REPO_ROOT" "$@"; else git "$@"; fi
+}
+base_repo_git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
 # Default base only: a stale or diverged local `develop` (behind the remote, or holding unpushed
 # merges) must not seed the worktree or the tip-verify baseline. Fetch once (best effort); when the
 # fetch succeeds the remote is authoritative, else origin/develop is used only if local develop is
@@ -6833,29 +6841,41 @@ git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git re
 # default: an explicit --base and a contract base keep their ref untouched.
 default_base_ref() {
   local sym="" cand=""
-  sym="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  sym="$(base_repo_git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
   sym="${sym#origin/}"
   [ -n "$sym" ] || sym=""
   for cand in "$sym" main master; do
     [ -n "$cand" ] || continue
-    git rev-parse --verify --quiet "${cand}^{commit}" >/dev/null 2>&1 && { printf '%s' "$cand"; return 0; }
+    base_repo_git rev-parse --verify --quiet "${cand}^{commit}" >/dev/null 2>&1 && { printf '%s' "$cand"; return 0; }
   done
   return 0
 }
 if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
-   && git remote get-url origin >/dev/null 2>&1; then
+   && base_repo_git remote get-url origin >/dev/null 2>&1; then
   _base_fetched=0
-  timeout 30 git fetch -q origin develop >/dev/null 2>&1 && _base_fetched=1
-  if git rev-parse --verify --quiet "refs/remotes/origin/develop^{commit}" >/dev/null \
+  # timeout(1) execs an external binary and cannot run the base_repo_git bash function — a
+  # `timeout 30 base_repo_git fetch` no-ops silently (the stderr is /dev/null) and the fetch
+  # never happens, so the default base can start from a stale commit. Call git directly with
+  # the same -C "$REPO_ROOT" selection base_repo_git would have made, so the default-base
+  # fetch actually runs (and stays bounded to 30s). lev-trgap3: the EXPLICIT develop refspec,
+  # not a bare branch fetch — a bare `fetch origin develop` honors remote.origin.fetch, so a
+  # remote whose fetch config tracks only main would leave origin/develop stale (or never
+  # create it) and the default base would silently start from the wrong commit.
+  if [ -n "$REPO_ROOT" ]; then
+    timeout 30 git -C "$REPO_ROOT" fetch origin +refs/heads/develop:refs/remotes/origin/develop >/dev/null 2>&1 && _base_fetched=1
+  else
+    timeout 30 git fetch origin +refs/heads/develop:refs/remotes/origin/develop >/dev/null 2>&1 && _base_fetched=1
+  fi
+  if base_repo_git rev-parse --verify --quiet "refs/remotes/origin/develop^{commit}" >/dev/null \
      && { [ "$_base_fetched" -eq 1 ] \
-          || git merge-base --is-ancestor "refs/heads/develop" "refs/remotes/origin/develop" 2>/dev/null; }; then
+          || base_repo_git merge-base --is-ancestor "refs/heads/develop" "refs/remotes/origin/develop" 2>/dev/null; }; then
     BASE="origin/develop"
   fi
 fi
 # The built-in default names a branch this repo may not have. Fall back to the repo's own default
 # branch instead of dying on a repo whose trunk is main/master.
 if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
-   && ! git rev-parse --verify --quiet "develop^{commit}" >/dev/null 2>&1; then
+   && ! base_repo_git rev-parse --verify --quiet "develop^{commit}" >/dev/null 2>&1; then
   _base_default="$(default_base_ref)"
   [ -n "$_base_default" ] || _base_default=""
   if [ -n "$_base_default" ]; then
@@ -6864,9 +6884,9 @@ if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
   fi
   unset _base_default
 fi
-git rev-parse --verify --quiet "$BASE" >/dev/null \
+base_repo_git rev-parse --verify --quiet "$BASE" >/dev/null \
   || die_precondition "base ref not found: $BASE — hint: pass --base <ref> that exists in this repo (git branch -a), or create develop; the repo has no origin/HEAD, main or master either"
-BASE_SHA="$(git rev-parse "$BASE")"
+BASE_SHA="$(base_repo_git rev-parse "$BASE")"
 
 # Mandatory whenever an active Mission/root work order exists under git-common-dir,
 # or when durable/checkpoint/reconcile inputs are present. Cannot be disabled by

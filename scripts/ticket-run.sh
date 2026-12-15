@@ -197,6 +197,14 @@ TIMEOUT_TESTS=300
 TIMEOUT_GIT=120
 TIMEOUT_LIVE=300
 
+# Lane-busy wait (lev-trgap1 gap 1): a residual dispatch of the SAME ticket may still hold
+# the ticket lane lock when the impl step starts — dispatch-hetero answers
+# {"status":"lane_busy"} and exits 0. Instead of ending the ticket, re-run the SAME dispatch
+# until the lane frees or LANE_BUSY_TIMEOUT (seconds) elapses; only the timeout records
+# impl_failed, and its reason names lane_busy. Env-tunable; tests use a short value.
+LANE_BUSY_TIMEOUT="${TICKET_RUN_LANE_BUSY_TIMEOUT:-600}"
+[[ "$LANE_BUSY_TIMEOUT" =~ ^[0-9]+$ ]] && [ "$LANE_BUSY_TIMEOUT" -ge 1 ] || LANE_BUSY_TIMEOUT=600
+
 # Gap 3 (TMPDIR on the fast disk): an unset/plain /tmp TMPDIR is pointed at the host's fast
 # data disk before the first mktemp (same resolution as lib/fast-tmp.sh: env, else
 # ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). The rails dispatched
@@ -754,6 +762,22 @@ if ! git_t rev-parse --git-dir >/dev/null 2>&1; then
   exit 2
 fi
 
+# lev-trgap1 gap 2: --base may name the commit by a SHORT sha. The impl rail resolves
+# --base in --repo-root, and a bare abbreviation is not a ref name — an unresolvable
+# base dies precondition_failed "base ref not found". Normalize a sha-like --base to
+# the FULL commit sha in $REPO_ROOT before any dispatch: the impl rail, the review
+# diff and the suites all resolve $BASE the same way, and the full sha is a usable
+# ref everywhere. Branch names and refs pass through untouched; a sha-like string
+# that does not resolve stays as-is (the downstream git error still names it, and the
+# dry-run above shows the caller's literal value).
+if [[ "$BASE" =~ ^[0-9a-fA-F]{4,40}$ ]]; then
+  _base_full="$(git_t rev-parse --verify "${BASE}^{commit}" 2>/dev/null)" || _base_full=""
+  if [ -n "$_base_full" ]; then
+    BASE="$_base_full"
+  fi
+  unset _base_full
+fi
+
 # ---- step 1/2 ladder: implement -> review, two rounds max (Q2b) ----
 # Round 1: implement on $BRIEF, review the tip. A first-round needs_fix is NOT terminal:
 # the review findings are appended to a copy of the brief and the implementer runs ONE more
@@ -777,53 +801,98 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   # fixes; without this the rail refuses with already_merged.
   [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
   IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
-  # stdout is the result document; stderr is the log. Never parse stderr.
-  timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
-  IMPL_RC=$?
-  IMPL_ENDED="$(now_iso)"
-  # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
-  IMPL_JSON="$(node -e '
-    const fs = require("fs");
-    const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
-    // The object may be pretty-printed over several lines: grow each "{" line until it parses.
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].trim().startsWith("{")) continue;
-      for (let k = i; k < lines.length; k++) {
-        try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+  # Lane-busy retry (lev-trgap1 gap 1): a residual dispatch of the SAME ticket may still
+  # hold the ticket lane lock — the rail answers {"status":"lane_busy"} and exits 0.
+  # Re-run the SAME dispatch until the lane frees or LANE_BUSY_TIMEOUT elapses; the
+  # re-dispatch is the lock probe (flock -n inside the rail), never a lock-file poll.
+  # Only a timeout exits the loop still lane_busy and records impl_failed with the
+  # reason naming lane_busy.
+  local lane_deadline lane_now lane_wait lane_retried=0
+  # 10# forces decimal: a value like TICKET_RUN_LANE_BUSY_TIMEOUT=08 passes the ^[0-9]+$
+  # validation (the test builtin parses it as decimal 8) but a bare `$(( ... + 08 ))` is
+  # octal and aborts the whole run ("value too great for base"). 10#08 -> 8.
+  lane_deadline=$(( $(date +%s) + 10#$LANE_BUSY_TIMEOUT ))
+  while :; do
+    # lev-trgap2: a retry re-checks the deadline BEFORE launching another dispatch. The
+    # bounded sleep below ends AT the deadline, so waking past it means the lane never freed
+    # in time — and a re-dispatch onto a just-freed lane would be a full implementation. Past
+    # the deadline we must fail lane_busy (the post-loop handler preserves the reason), not
+    # launch. lev-trgap3: that re-check guards the RETRIES only — the FIRST launch is
+    # unconditional (lane_retried=0 until the first retry is armed). An unconditional
+    # pre-dispatch check on the very first attempt could skip the only guaranteed probe when
+    # the clock moves a second between the deadline computation and the check; a run that
+    # never launched its probe is a run that never tried.
+    if [ "$lane_retried" -eq 1 ]; then
+      lane_now="$(date +%s)"
+      [ "$lane_now" -lt "$lane_deadline" ] || break
+    fi
+    # stdout is the result document; stderr is the log. Never parse stderr.
+    timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
+    IMPL_RC=$?
+    IMPL_ENDED="$(now_iso)"
+    # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
+    IMPL_JSON="$(node -e '
+      const fs = require("fs");
+      const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+      // The object may be pretty-printed over several lines: grow each "{" line until it parses.
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].trim().startsWith("{")) continue;
+        for (let k = i; k < lines.length; k++) {
+          try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+        }
       }
-    }
-    process.exit(1);
-  ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
-  { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
+      process.exit(1);
+    ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
+    { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
-  if [ -n "$IMPL_JSON" ]; then
-    IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    # The rail's own refusal reason (e.g. umbrella_task / already_merged from the pre-flight
-    # refusal JSON, status "refused"): carried into the terminal detail as impl_reason so the
-    # refill failure record names the real cause instead of the "skipped" step statuses.
-    IMPL_REASON="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.reason==="string"&&j.reason.trim()?j.reason.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    # The seat this dispatch actually ran on (the rail may re-exec onto another rung): the
-    # second-round resolver excludes it so round 2 never re-picks round 1's engine.
-    IMPL_ACTUAL_RUNNER="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    IMPL_ACTUAL_MODEL="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    IMPL_ACTUAL_ENDPOINT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.endpoint==="string"?j.endpoint:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    # no_op_kind rides only on status=no_op (the rail classifies the worker's own markers);
-    # the no_op re-dispatch line on the task quotes it, so it is read here like the rest.
-    NOOP_KIND="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.no_op_kind==="string"?j.no_op_kind:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    # candidate_ref rides only on a watchdog kill (timed_out:true): the worktree HEAD the
-    # rail preserved when it killed the worker. The timeout re-dispatch below reuses the
-    # branch to pick that candidate back up, so it is read here like the rest.
-    CAND_REF="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.candidate_ref==="string"?j.candidate_ref:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    TIMED_OUT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.timed_out===true?"true":"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
-    # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
-    # and an absent field both land as null here.
-    IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
-    set_tokens_field local "$IMPL_USAGE"
+    IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
+    if [ -n "$IMPL_JSON" ]; then
+      IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      # The rail's own refusal reason (e.g. umbrella_task / already_merged from the pre-flight
+      # refusal JSON, status "refused"): carried into the terminal detail as impl_reason so the
+      # refill failure record names the real cause instead of the "skipped" step statuses.
+      IMPL_REASON="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.reason==="string"&&j.reason.trim()?j.reason.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      # The seat this dispatch actually ran on (the rail may re-exec onto another rung): the
+      # second-round resolver excludes it so round 2 never re-picks round 1's engine.
+      IMPL_ACTUAL_RUNNER="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      IMPL_ACTUAL_MODEL="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      IMPL_ACTUAL_ENDPOINT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.endpoint==="string"?j.endpoint:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      # no_op_kind rides only on status=no_op (the rail classifies the worker's own markers);
+      # the no_op re-dispatch line on the task quotes it, so it is read here like the rest.
+      NOOP_KIND="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.no_op_kind==="string"?j.no_op_kind:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      # candidate_ref rides only on a watchdog kill (timed_out:true): the worktree HEAD the
+      # rail preserved when it killed the worker. The timeout re-dispatch below reuses the
+      # branch to pick that candidate back up, so it is read here like the rest.
+      CAND_REF="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.candidate_ref==="string"?j.candidate_ref:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      TIMED_OUT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.timed_out===true?"true":"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
+      # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
+      # and an absent field both land as null here.
+      IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
+      set_tokens_field local "$IMPL_USAGE"
+    fi
+
+    [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] || break
+    # From here the loop is about to retry: arm the guard so the next pre-dispatch
+    # deadline re-check runs (lev-trgap3). The first launch above never did.
+    lane_retried=1
+    lane_now="$(date +%s)"
+    [ "$lane_now" -lt "$lane_deadline" ] || break
+    lane_wait=$(( lane_deadline - lane_now ))
+    [ "$lane_wait" -gt 5 ] && lane_wait=5
+    [ "$lane_wait" -ge 1 ] || lane_wait=1
+    printf 'ticket-run: lane busy (the ticket lane lock is held by a residual dispatch) — waiting for it to release, retrying in %ss (bound %ss)\n' "$lane_wait" "$LANE_BUSY_TIMEOUT" >&2
+    sleep "$lane_wait"
+  done
+
+  # The loop exited still lane_busy (the wait bound elapsed, not the lane freeing):
+  # terminal impl_failed, and the reason names lane_busy (the rail's JSON carries no
+  # reason field of its own).
+  if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ]; then
+    IMPL_REASON="lane_busy: the ticket lane lock was still held after ${LANE_BUSY_TIMEOUT}s of waiting"
   fi
 
   # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.

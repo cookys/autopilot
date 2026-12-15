@@ -129,6 +129,8 @@ test('wrapped and quoted test runs record: matched is a fixed name, argc counts 
     ['"bats" x', 'bats', 2],
     ['cd a && cargo test', 'cargo test', 2],
     ['npm run test', 'npm run test', 3],
+    ['pnpm run test', 'pnpm test', 3],
+    ['yarn run test', 'yarn test', 3],
   ];
   for (const [cmd, matched, argc] of cases) {
     const { env } = sandbox();
@@ -139,6 +141,34 @@ test('wrapped and quoted test runs record: matched is a fixed name, argc counts 
     assert.equal(got[0].seat, 'ns/build/seat--claude', cmd);
     assert.equal(got[0].matched, matched, cmd);
     assert.equal(got[0].argc, argc, cmd);
+  }
+});
+
+test('every hit records a matched inside the six fixed names', () => {
+  const fixed = new Set(['bats', 'cargo test', 'npm test', 'npm run test', 'pnpm test', 'yarn test']);
+  const cmds = [
+    'bats tests/',
+    'cargo test',
+    'npm test',
+    'npm run test',
+    'pnpm test',
+    'pnpm run test',
+    'yarn test',
+    'yarn run test',
+    'FOO=1 bats x',
+    'env A=b cargo test',
+    'timeout 60 pnpm run test',
+    '"yarn" test',
+    'time npm run test',
+    'cd a && cargo test',
+  ];
+  for (const cmd of cmds) {
+    const { env } = sandbox();
+    const r = runHook(HOOK, cmd, env);
+    assert.equal(r.status, 0, cmd);
+    const got = rows(env);
+    assert.equal(got.length, 1, `one row for: ${cmd}`);
+    assert.ok(fixed.has(got[0].matched), `matched outside the six fixed names: ${got[0].matched} for ${cmd}`);
   }
 });
 

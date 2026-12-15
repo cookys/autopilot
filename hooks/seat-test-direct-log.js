@@ -78,7 +78,11 @@ function matchedName(seg) {
   if (cmd === 'bats') return 'bats';
   if (cmd === 'cargo' && next === 'test') return 'cargo test';
   if (NPM_FAMILY.has(cmd) && next === 'test') return `${cmd} test`;
-  if (NPM_FAMILY.has(cmd) && next === 'run' && next2 === 'test') return `${cmd} run test`;
+  // `run test` collapses to the bare form for pnpm/yarn; npm keeps `npm run
+  // test`, so the line always carries one of the six fixed names.
+  if (NPM_FAMILY.has(cmd) && next === 'run' && next2 === 'test') {
+    return cmd === 'npm' ? 'npm run test' : `${cmd} test`;
+  }
   return null;
 }
 

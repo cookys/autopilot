@@ -12,7 +12,8 @@
 #
 # Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
 # Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
-# lock list or a task cannot be read. AUTOPILOT_REFILL_PER_SEAT defaults to 8.
+# lock list or a task cannot be read. AUTOPILOT_REFILL_PER_SEAT defaults to 8 and
+# AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
 # A dry run prints measured running, up to three candidates and rejection reasons.
 
 set -uo pipefail
@@ -28,6 +29,7 @@ BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 PER_SEAT_DEFAULT=8
 PER_SEAT="${AUTOPILOT_REFILL_PER_SEAT:-$PER_SEAT_DEFAULT}"
+MACHINE_CAP="${AUTOPILOT_REFILL_MACHINE_CAP:-92}"
 
 usage() {
   cat >&2 <<'EOF'
@@ -59,6 +61,9 @@ case "$PER_SEAT" in
 esac
 case "$MAX_PER_SEAT" in
   ''|*[!0-9]*) echo "refill-sweep: --max-per-seat must be a non-negative integer, got: $MAX_PER_SEAT" >&2; exit 2 ;;
+esac
+case "$MACHINE_CAP" in
+  ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_MACHINE_CAP must be a non-negative integer, got: $MACHINE_CAP" >&2; exit 2 ;;
 esac
 
 # A non-dry-run run starts nothing and answers nothing: the courier's 補單: chat plus
@@ -191,9 +196,11 @@ lock_ids="$(printf '%s\n' "$lock_output" | node -e '
   catch { rows = []; for (const line of s.split(/\n/)) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch { process.exit(1); } } }
   for (const row of rows) if (row && /^digest:[0-9A-HJKMNP-TV-Z]{26}$/.test(row.name || "") && (!row.state || row.state === "ACTIVE")) console.log(row.name.slice(7));
 ')" || { echo "refill-sweep: invalid lock list: ${lock_output:0:200}" >&2; exit 3; }
+digest_total=0
 running_counts=""
 while IFS= read -r id; do
   [ -n "$id" ] || continue
+  digest_total=$((digest_total + 1))
   task_json="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || { echo "refill-sweep: task $id unreadable" >&2; exit 3; }
   assignee="$(printf '%s' "$task_json" | node -e '
     const s = require("fs").readFileSync(0, "utf8");
@@ -570,6 +577,11 @@ sweep_seat() { # <member>
   local max_start_per_round=$((PER_SEAT - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
   [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"
+  # The machine cap is fleet-wide: the digest count of every seat (digest_total, counted up
+  # front), not this seat's own running. It precedes the per-seat cap — the same order the
+  # retired fill loop checked — so a dry run at machine cap reports machine_cap even on an
+  # empty seat; started stays 0 here, the pre-rfa2 expression kept intact.
+  [ -n "$notes" ] || [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || notes="machine_cap"
   # The fill itself is gone (the courier's 補單: chat + scripts/refill-adapter.sh starts the
   # dispatch now); a full seat still reports its cap reason so the row tells "no headroom"
   # apart from "no startable ticket".

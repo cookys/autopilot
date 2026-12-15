@@ -9,7 +9,7 @@ SCRIPT="${REFILL_SWEEP_TEST_SCRIPT:-$REPO_ROOT/scripts/refill-sweep.sh}"
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
 assert_eq "${AUTOPILOT_STATE_DIR:-$AUTOPILOT_HOME/state}" "$TEST_TMP/home/state" 'state directory is isolated from the caller'
 # Isolation: the sweep must never read the host's real dispatch manifests or fast-disk runs dir.
-export AUTOPILOT_REFILL_PER_SEAT=8
+export AUTOPILOT_REFILL_PER_SEAT=8 AUTOPILOT_REFILL_MACHINE_CAP=92
 export FAKE_DIR="$TEST_TMP/fleet" FAKE_CALLS="$TEST_TMP/calls"
 # The documented override name; also honored through the legacy REFILL_DISPATCH_RUN_DIRS.
 export AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$TEST_TMP/runs-empty"
@@ -90,7 +90,51 @@ board_live 0
 make_locks 92
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"running":92' 'case2: ninety-two digest locks counted'
-assert_contains "$out" '"reason":"per_seat_cap"' 'case2: full seat reports the cap'
+assert_contains "$out" '"reason":"machine_cap"' 'case2: machine cap reason'
+assert_not_contains "$out" '"reason":"per_seat_cap"' 'case2: machine cap precedes the per-seat cap'
+# case2b. The machine cap is fleet-wide: one digest owned by ANOTHER seat (beta) with a cap of
+# one must report machine_cap on an otherwise empty seat (alpha). Negative control: remove the
+# machine_cap check from the dry-run path (or count only the seat's own digest locks) and the
+# first two assertions go red — without the check the row carries no reason at all.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') case "$3" in 01E1E1E1E1E1E1E1E1E1E1E1E1) printf '{"assignee":{"member":"beta"}}\n' ;; *) printf '{"assignee":{"member":"alpha"}}\n' ;; esac ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+make_locks 0
+printf '{"name":"digest:01E1E1E1E1E1E1E1E1E1E1E1E1","state":"ACTIVE","holder":"other-courier"}\n' > "$FAKE_DIR/locks"
+board_live 0
+out="$(AUTOPILOT_REFILL_MACHINE_CAP=1 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
+assert_contains "$out" '"running":0' 'case2b: another seat digest is not this seat running'
+assert_contains "$out" '"reason":"machine_cap"' 'case2b: fleet-wide digest count hits the machine cap'
+assert_not_contains "$out" '"reason":"per_seat_cap"' 'case2b: the empty seat is blocked by the machine cap, not a seat cap'
+# Restore the default stub for the cases below (case8 locks ticket 01EEE…, which this beta stub
+# would misassign).
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+make_locks 0
 make_locks 0
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"seat":"ns/box/alpha"' 'case3: selected seat'

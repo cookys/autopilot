@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-RED6.md@7953c6d3fe3f36ac2441610d813244e91932a801#conv-RED6",
+  "plan_base_sha": "7953c6d3fe3f36ac2441610d813244e91932a801",
+  "trio_artifact": "trio-conv-RED6.json",
+  "pm_ruling": "01M9X3DBGC1510XSX560NT8N5M",
+  "note": "PM ruling 01M9X3DBGC1510XSX560NT8N5M: one single-seat SHIP-AS-IS review (of 170c59c14a367f2b2ef631ea76e24e841688e609) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-RED6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "170c59c14a367f2b2ef631ea76e24e841688e609",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=schedule emission, timeout parsing, markerless compatibility, Case 4 negative control and Codex mirrors; evidence=both producers emit schedule-end before execution, both parsers exclude subsequent scheduled lines while preserving rc processing and markerless behavior, and Case 4 asserts exit 3, excludes nightly and retains both selected suites; conclusion=the diff prevents suite output from extending the schedule without weakening existing gates, and no reachable in-scope product failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-26GZPo",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "326e93d3ebc468a89374619e64c81e39c32a8cb52c960f4c8b33e36218a28347",
+      "head_sha": "170c59c14a367f2b2ef631ea76e24e841688e609"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/affected-suites.js",
+      "mode": "100755",
+      "before": "852eea24627a56aef860ff0e0b8d8a919f7bbe9b",
+      "after": "843f82cf8a4a64cbed62a694bcd55d0447e467f4"
+    },
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "6a62ab6288e96548f88369e66987ce4abca8e293",
+      "after": "4fcf737c88e9d45791d8f27a55032a9c1993145d"
+    }
+  ]
+}

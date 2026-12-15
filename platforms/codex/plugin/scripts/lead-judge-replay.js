@@ -279,8 +279,10 @@ const DECLINE_PATTERNS = [
 const BOUND_LETTER_RE = /(?:選|採|就|走|用|決定|定)\s*([A-Za-z])(?![A-Za-z0-9_])/g;
 // A numeric option reference (選項 2 / option 2) selects the N-th listed
 // option. The English alternative needs a LEFT identifier boundary: inside
-// `adoption 90` the trailing `option` is part of a word, not a selection.
-const NUMERIC_OPTION_RE = /(?:選項|(?<![A-Za-z])option)\s*(\d+)/gi;
+// `adoption 90` the trailing `option` is part of a word, and inside
+// `max_option 90` the `_option` suffix is an identifier part — neither is a
+// selection.
+const NUMERIC_OPTION_RE = /(?:選項|(?<![A-Za-z0-9_])option)\s*(\d+)/gi;
 
 // Mismatch guard: the ruling references something that is NOT one of the
 // listed options — a decision word bound to a letter outside the option set,
@@ -496,9 +498,12 @@ function isRulingAuthor(author, task) {
 // alongside a real ruling) is still judged normally.
 const CORRECTION_MARK = /(?:【)?更正|\[correction\]|勘誤|修正[:：]|上(?:一)?則|前一則/;
 // The target must be 應為, 應改 or 應是 (or the other target words) — a bare 應
-// inside an ordinary sentence (完成後回應 / 請回應) is not a correction target;
-// 應是 additionally must not sit right after 回 (the ordinary 回應).
-const CORRECTION_TARGET = /應[為改]|(?<!回)應是|改[為成]|打錯|錯字|誤寫|其實|正確是/;
+// inside an ordinary sentence (完成後回應 / 請回應) is not a correction target.
+// Whitelist: 應為/應改/應是 count only right after a sentence start, whitespace,
+// punctuation, or an explicit correction subject (引文/原文/上一則) — ordinary
+// compounds (反應是 / 對應是 / 回應是) never do.
+const CORRECTION_TARGET =
+  /(?:^|(?<=[\s、。．，！？；：（）()《》〈〉【】「」『』“”‘’…—～.,!?;:~-])|(?<=(?:引文|原文|上一則)))應[為改是]|改[為成]|打錯|錯字|誤寫|其實|正確是/;
 function isCorrectionNote(text) {
   const t = String(text || '');
   return CORRECTION_MARK.test(t) && CORRECTION_TARGET.test(t);
@@ -509,9 +514,12 @@ function isCorrectionNote(text) {
 // opens a readback report (讀回/readback/讀數回報). A result report that merely
 // carries the word "ruling" in its body must not pair as a ruling.
 const REPORT_TAGS = new Set(['result', 'progress', 'question', 'fyi']);
-// An optional opening 【 or [ (【讀回】/ [readback]) still opens the report —
-// the expression stays anchored to the first line.
-const READBACK_FIRST_LINE = /^\s*(?:【|\[)?(?:讀回|readback|讀數回報)/i;
+// An opening bracket still opens the report only as a COMPLETE readback tag —
+// 【讀回】/ [readback] / 【讀數回報】 (the bracket holds only that word); a
+// configuration field like 【readback_timeout】 is not one. The unbracketed
+// token keeps matching, anchored to the first line.
+const READBACK_FIRST_LINE =
+  /^\s*(?:【(?:讀回|readback|讀數回報)】|\[(?:讀回|readback|讀數回報)\]|讀回|readback|讀數回報)/i;
 function isReportComment(text) {
   const lines = String(text || '').split('\n');
   for (let i = 0; i < lines.length; i += 1) {

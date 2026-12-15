@@ -1093,12 +1093,37 @@ test('isCorrectionNote: an explicit 應是 is a correction target, ordinary 回�
   assert.ok(!LJ.isCorrectionNote('裁：照上一則建議，完成後回應。'));
 });
 
+test('isCorrectionNote: 應為/應改/應是 only count after a sentence start, whitespace, punctuation or a correction subject (LJPRE7)', () => {
+  // the reviewer's original ruling: 反應是 is the ordinary noun 「反應」(reaction),
+  // not a correction target — it must not skip the genuine ruling
+  assert.ok(!LJ.isCorrectionNote('裁：照上一則建議選 A，使用者的反應是正面的。'));
+  // the other compounds the blacklist could not keep chasing
+  assert.ok(!LJ.isCorrectionNote('上一則對應是 B，照辦。'));
+  assert.ok(!LJ.isCorrectionNote('照上一則建議執行，完成後回應是好的。'));
+  // the whitelist still admits a genuine correction at the named positions
+  assert.ok(LJ.isCorrectionNote('更正：上一則應是「選 A」。'));
+  assert.ok(LJ.isCorrectionNote('更正：原文應為「選 A」。'));
+  assert.ok(LJ.isCorrectionNote('更正：引文應是「選 A」。'));
+});
+
 test('isReportComment: an opening 【 or [ before the readback token is still anchored (LJPRE6)', () => {
   // the reviewer's original report: the quoted decision must not pair ahead of the ruling
   assert.ok(LJ.isReportComment('【讀回】ruling 已記錄。\n裁：選 B。'));
   assert.ok(LJ.isReportComment('[readback] ruling 已記錄。\n裁：選 B。'));
   // still anchored to the opening: brackets mid-sentence do not qualify
   assert.ok(!LJ.isReportComment('裁：照建議，完成後請【讀回】。'));
+});
+
+test('isReportComment: a bracketed field name is not a readback tag (LJPRE7)', () => {
+  // the reviewer's original: 【readback_timeout】 names a configuration field,
+  // so the ruling behind it must not be discarded as a report
+  assert.ok(!LJ.isReportComment('【readback_timeout】\n裁：選 A。'));
+  assert.ok(!LJ.isReportComment('[readback_timeout]\n裁：選 A。'));
+  // the complete tags still open the report, bracketed or not
+  assert.ok(LJ.isReportComment('【readback】ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('[readback] ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('【讀回】ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('讀回：ruling 已記錄。'));
 });
 
 test('isReportComment: a readback word mid-sentence is not a readback report (anchored to the opening)', () => {
@@ -1185,6 +1210,19 @@ test('labelRuling: an English option reference needs a left identifier boundary 
   // the reviewer's original ruling: with the fix, only 選項 1 is a reference —
   // a valid follow decision on the recommended A, not unknown via `option 90`
   assert.strictEqual(LJ.labelRuling('裁：選項 1，目標 adoption 90%。', '照 A 先修', opts), 'follow');
+});
+
+test('labelRuling: an underscore-joined identifier is not an option reference (LJPRE7)', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // the reviewer's original ruling: `max_option 90` is a config value, not a
+  // selection of option 90 — only 選項 1 references the listed options
+  assert.strictEqual(LJ.labelRuling('裁：選項 1，保留設定 max_option 90。', '照 A 先修', opts), 'follow');
+  assert.ok(!LJ.selectionMismatch('裁：選項 1，保留設定 max_option 90。', opts));
+  // a real out-of-range reference still mismatches
+  assert.ok(LJ.selectionMismatch('裁：選項 90。', opts));
 });
 
 test('rowsForTask: a correction note is skipped — the real ruling pairs (negative control)', () => {

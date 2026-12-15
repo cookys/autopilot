@@ -144,15 +144,22 @@ function pmSeats(env) {
   return seats;
 }
 
-// This session's fleet seat address (ns/courier/member, @session stripped), or null. The seat
-// comes from the existing resolver: the FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS env (as
-// _shared/fleet-seat.js reads them) else scripts/lib/fleet-task.js ownerAddress() (the
-// `fleet whoami --session` fallback every seat-gated hook already performs). A seat that is not
-// exactly three segments is unresolvable (fail closed).
+// This session's fleet seat address (ns/courier/member, @session stripped), or null. A set env
+// seat (the FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS env, as _shared/fleet-seat.js reads them)
+// is AUTHORITATIVE: a non-empty value is the seat, and a malformed one is unresolvable (fail
+// closed) — it is never "repaired" by the whoami fallback, so a worker that declared a
+// malformed seat can never be resolved into the PM seat through ownerAddress(). Only when
+// neither env var is set at all does the resolver fall back to scripts/lib/fleet-task.js
+// ownerAddress() (the `fleet whoami --session` fallback every seat-gated hook already performs).
+// A seat that is not exactly three segments is unresolvable (fail closed).
 function thisSeat(env) {
   const e = env || process.env;
-  const fromEnv = String(e.FLEET_ADDRESS || e.AUTOPILOT_FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
-  if (PM_ADDR_RE.test(fromEnv)) return fromEnv;
+  const fromEnv = String(e.FLEET_ADDRESS || e.AUTOPILOT_FLEET_ADDRESS || '');
+  if (fromEnv) {
+    // Set but malformed: the declared seat IS the seat — null, never the ownerAddress() result.
+    const addr = fromEnv.trim().replace(/@.*$/, '');
+    return PM_ADDR_RE.test(addr) ? addr : null;
+  }
   try {
     const addr = ownerAddress();
     if (addr && PM_ADDR_RE.test(addr)) return addr;

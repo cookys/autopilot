@@ -25,7 +25,11 @@
 // root-level key; python3 unavailable (empty PATH) -> not the PM and the hook does not throw;
 // audit unwritable -> blocked; PM seat + note on a red-line rule -> never bypassed and
 // claude-home-read-guard (a red-line guard that never calls pm-seat) still denies a PM seat
-// reading the real ~/.claude with a note.
+// reading the real ~/.claude with a note. A set-but-malformed FLEET_ADDRESS (ns/c/worker+1) is
+// the seat AUTHORITATIVELY: unresolvable, never repaired by the ownerAddress()/whoami fallback
+// (a qualifying note stays blocked even when `fleet whoami --session` resolves the seat to the
+// PM), while FLEET_ADDRESS unset leaves ownerAddress() as the sole seat source (a PM seat still
+// passes as usual).
 // Negative control: hand-writing the TOML scan again (multi-line string state, treating a
 // `[` line as a table header, matching the two keys with a loose whole-line scan) turns the
 // `"""`-comment / multi-line-array / `-backup` cases red (a real key is no longer adopted where
@@ -33,7 +37,8 @@
 // not PM) turns the invalid-TOML / wrong-type / two-segment / no-python3 cases red; dropping the
 // note-source or the structured-subject checks turns the pass and audit-subject assertions red
 // (a block exit / deny JSON where exit 0 is asserted, or a note id in the audit row that must be
-// null).
+// null). Restoring the old ownerAddress() fallback for a set-but-malformed env seat turns the
+// malformed-seat case red (the qualifying note passes as the PM seat the stub whoami resolves).
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -222,6 +227,81 @@ test('lib: isPmSeat reads only the two root-level keys of decisions.toml and fai
     }
   } finally {
     rmScratch(home);
+  }
+});
+
+// A stub `fleet` bin whose `whoami --session` answers the PM seat: ownerAddress() therefore
+// resolves to the PM seat, so any fallback OUT of a set env seat would "repair" it into one.
+// The identity cache is disabled so the spawn is the only answer source, and no cache file is
+// written outside the scratch dirs.
+function stubFleetBin(dir) {
+  const fleetBin = path.join(dir, 'fleet');
+  fs.writeFileSync(fleetBin, '#!/bin/sh\necho ns/c/pm\n');
+  fs.chmodSync(fleetBin, 0o755);
+  return fleetBin;
+}
+
+const WHOAMI_ENV = {
+  FLEET_ADDRESS: undefined, // the in-process resolver must not read an env seat of its own
+  AUTOPILOT_FLEET_ADDRESS: undefined,
+  AUTOPILOT_IDENTITY_CACHE: '0',
+};
+
+test('lib: a set-but-malformed FLEET_ADDRESS is the seat authoritatively — ownerAddress never repairs it', () => {
+  const home = mkScratch('pm-note-malf-');
+  const binDir = mkScratch('pm-note-malf-bin-');
+  try {
+    // The config trusts ns/c/pm and the stub whoami answers ns/c/pm: under the old fallback a
+    // malformed env seat would resolve to the PM seat (the negative control of this fix).
+    writeDecisions(home, 'ns/c/pm', []);
+    const fleetBin = stubFleetBin(binDir);
+    withEnv(Object.assign({}, WHOAMI_ENV, {
+      CLAUDE_CODE_SESSION_ID: 'pm-malf-sid-1',
+      FLEET_BIN: fleetBin,
+    }), () => {
+      const env = {
+        FLEET_ADDRESS: 'ns/c/worker+1', // set but malformed: `+` is outside the seat charset
+        HOME: home,
+        AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state'),
+      };
+      assert.equal(pmSeat.thisSeat(env), null, 'a set-but-malformed env seat is unresolvable, never repaired by ownerAddress');
+      assert.equal(pmSeat.isPmSeat(env), false, 'a set-but-malformed env seat is not the PM even when whoami resolves to the PM seat');
+      assert.deepEqual(
+        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env }),
+        { ok: false, why: 'seat-unresolved' },
+        'a qualifying MCP note does not pass under a malformed seat',
+      );
+      assert.equal(passLines(home).length, 0, 'no audit line for the blocked malformed-seat call');
+    });
+  } finally {
+    rmScratch(home);
+    rmScratch(binDir);
+  }
+});
+
+test('lib: FLEET_ADDRESS unset -> ownerAddress() is the sole seat source (a PM seat passes as usual)', () => {
+  const home = mkScratch('pm-note-owner-');
+  const binDir = mkScratch('pm-note-owner-bin-');
+  try {
+    writeDecisions(home, 'ns/c/pm', []);
+    const fleetBin = stubFleetBin(binDir);
+    withEnv(Object.assign({}, WHOAMI_ENV, {
+      CLAUDE_CODE_SESSION_ID: 'pm-owner-sid-2',
+      FLEET_BIN: fleetBin,
+    }), () => {
+      const env = {
+        HOME: home,
+        AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state'),
+      };
+      assert.equal(pmSeat.thisSeat(env), 'ns/c/pm', 'no env seat: ownerAddress() (the whoami fallback) resolves the seat');
+      const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env });
+      assert.equal(r.ok, true, `the PM seat via ownerAddress passes as usual, got ${JSON.stringify(r)}`);
+      assert.equal(r.record.seat, 'ns/c/pm');
+      assert.equal(passLines(home).length, 1, 'the pass writes one audit line');
+    });
+  } finally {
+    rmScratch(home);
+    rmScratch(binDir);
   }
 });
 

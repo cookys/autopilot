@@ -50,6 +50,7 @@ const { spawnSync } = require('child_process');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 const pmForce = require('./lib/pm-force.js');
+const pmSeat = require('./lib/pm-seat.js');
 
 const GATE_TIMEOUT_MS = 5000;
 const RECENT_TIMEOUT_MS = 3000;
@@ -928,6 +929,25 @@ function main() {
           reason: pf.reason,
         }, process.env);
         process.stderr.write(`pm-intake-c: pm-force 放行（${pf.reason}），已寫稽核。\n`);
+        return;
+      }
+      // Note-based PM force-pass: the note rides the call's own structured `note` field (MCP
+      // tool calls only — a Bash command string never supplies one). The skipped
+      // rule is derived from the deny reason (forbid hit / missing compliance / unreadable ref).
+      // Fail closed: no PM proof, no note, or an unwritable audit keeps the deny.
+      const reason = out.hookSpecificOutput.permissionDecisionReason || '';
+      const np = pmSeat.notePass({
+        toolName: obj.tool_name,
+        toolInput: obj.tool_input,
+        hook: 'pm-intake-c',
+        rule: /禁止模式/.test(reason) ? 'constraint-forbid'
+          : /約束符合行|符合行/.test(reason) ? 'constraint-compliance'
+          : /讀不到/.test(reason) ? 'ref-unreadable'
+          : 'constraint',
+        env: process.env,
+      });
+      if (np.ok) {
+        process.stderr.write(`pm-intake-c: PM 席帶 note 放行（${np.record.reason}），稽核 ${np.file}。\n`);
         return;
       }
       if (pf.notPm) out.hookSpecificOutput.permissionDecisionReason = `${out.hookSpecificOutput.permissionDecisionReason} ${pf.notPmTag}`;

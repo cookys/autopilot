@@ -56,6 +56,7 @@ const { classifyFleetRead } = readback;
 const F = require('../scripts/lib/g6-fleet-fields.js');
 const { lex, normalize, stripHeredocs, commandText, stdoutDiverted, shellScriptBody, matchParen, SHELLS } = require('./lib/bash-lexer.js');
 const pmForce = require('./lib/pm-force.js');
+const pmSeat = require('./lib/pm-seat.js');
 
 const VERBS = new Set(['cancel', 'accept', 'reject']);
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -897,6 +898,17 @@ function main() {
       reason: pf.reason,
     }, env);
     process.stderr.write(`pm-terminal-call-guard: pm-force 放行（${pf.reason}），已寫稽核。\n`);
+    return;
+  }
+  const np = pmSeat.notePass({
+    toolName: input.tool_name,
+    toolInput: input.tool_input,
+    hook: 'pm-terminal-call-guard',
+    rule: 'terminal-call',
+    env,
+  });
+  if (np.ok) {
+    process.stderr.write(`pm-terminal-call-guard: PM 席帶 note 放行（${np.record.reason}），稽核 ${np.file}。\n`);
     return;
   }
   const shown = pf.notPm ? [...problems, pmForce.NOT_PM_TAG] : problems;

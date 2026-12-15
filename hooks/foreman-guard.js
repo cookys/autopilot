@@ -85,6 +85,7 @@ const { headLines } = require('./lib/brief-head.js');
 const { enforceFromReached } = require('./lib/enforce-from.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const pmForce = require('./lib/pm-force.js');
+const pmSeat = require('./lib/pm-seat.js');
 const { execFileSync } = require('child_process');
 
 const DEFAULT_BASH_CAP = 40;
@@ -980,7 +981,7 @@ function finishPollVerdict(payload, cfg, marker, verdict) {
     emitAllowContext(warnLine);
     process.exit(0);
   }
-  emit('deny', verdict.reason);
+  emit('deny', verdict.reason, verdict.rule);
   process.exit(0);
   return true;
 }
@@ -1057,8 +1058,11 @@ function withLock(file, fn) {
 // Set at the top of main() from the parsed payload; emit() consults it so EVERY deny path
 // (bash-poll-loop, poll rules, cap/reserve/ceiling) honours a PM-seat force without the state lock.
 let pmForceState = null;
+// The call under guard ({toolName, toolInput}) for the note-based PM force-pass: emit() is the
+// single choke point, so it decides there with the rule the deny path names.
+let pmNoteCall = null;
 
-function emit(decision, reason) {
+function emit(decision, reason, rule) {
   if (decision === 'deny' && pmForceState) {
     if (pmForceState.bypass) {
       pmForce.audit({
@@ -1069,6 +1073,22 @@ function emit(decision, reason) {
       }, process.env);
       process.stderr.write(`foreman-guard: pm-force 放行（${pmForceState.reason}），已寫稽核。\n`);
       process.exit(0); // allow: the PM seat forced this call through the guard
+    }
+    // Note-based PM force-pass (fleet decisions.toml PM seat + a non-empty note): decided here
+    // so EVERY deny path (poll rules, bash-cap, ceiling, poll-loop) gets the same handling.
+    // Fail closed: an unwritable audit line (or no PM proof) keeps the deny.
+    if (pmNoteCall) {
+      const np = pmSeat.notePass({
+        toolName: pmNoteCall.toolName,
+        toolInput: pmNoteCall.toolInput,
+        hook: 'foreman-guard',
+        rule: rule || 'foreman-guard',
+        env: process.env,
+      });
+      if (np.ok) {
+        process.stderr.write(`foreman-guard: PM 席帶 note 放行（${np.record.reason}），稽核 ${np.file}。\n`);
+        process.exit(0); // allow: the PM seat carried the note through the guard
+      }
     }
     if (pmForceState.notPm) reason = `${reason} ${pmForceState.notPmTag}`;
   }
@@ -1175,10 +1195,11 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
     let payload = {};
     try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { process.exit(0); }
     pmForceState = pmForce.decision((payload && payload.tool_name) || '', (payload && payload.tool_input) || {}, process.env);
+    pmNoteCall = { toolName: (payload && payload.tool_name) || '', toolInput: (payload && payload.tool_input) || {} };
     const marker = readMarker();
     const pollLoopReason = bashPollLoopVerdict(payload || {});
     if (pollLoopReason) {
-      emit('deny', pollLoopReason);
+      emit('deny', pollLoopReason, 'bash-poll-loop');
       process.exit(0);
     }
     // poll_scope=all covers depth-0 (no agent_id). Bash cap and the other
@@ -1274,7 +1295,7 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
       emitAllowContext(advisory.join('\n'));
       process.exit(0);
     }
-    emit('deny', d.reason);
+    emit('deny', d.reason, d.rule);
     process.exit(0);
   } catch {
     process.exit(0); // fail-open: a guard must never wedge a tool call by crashing

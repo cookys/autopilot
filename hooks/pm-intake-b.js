@@ -45,6 +45,7 @@ const path = require('path');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { readTranscriptTail } = require('./lib/read-transcript-tail.js');
 const pmForce = require('./lib/pm-force.js');
+const pmSeat = require('./lib/pm-seat.js');
 
 const VERDICT_RE = /判定：(已經有|部分有|沒有|衝突)/;
 const REF_RE = /[\w./-]+@[0-9a-f]{7,40}/gi;
@@ -299,6 +300,40 @@ function forceCallFromTranscript(input) {
   return null;
 }
 
+// The note-based PM force-pass on a Stop hook: the note rides on the model's MOST RECENT tool
+// call in the just-ended turn (the MCP `note` field only — a Bash command string never
+// supplies one), same turn boundary as forceCallFromTranscript — an earlier turn's note must
+// not disarm this hook on later turns.
+// Only that most recent call can carry the note: the backward scan returns at the FIRST
+// tool_use it meets in reverse order, and when that call lacks a qualifying note the answer is
+// null — an OLDER call's note is stale, not evidence that the latest call has a reason, so the
+// intake block stands.
+function noteCallFromTranscript(input) {
+  const tp = input && input.transcript_path;
+  if (typeof tp !== 'string' || !tp) return null;
+  let tail;
+  try { tail = readTranscriptTail(tp, undefined, tailHasRealUser).text; } catch { return null; }
+  const entries = parseEntries(tail);
+  const userIdx = lastUserIndex(entries);
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    // Reached the current turn's real user boundary (or the start of the window): older entries
+    // belong to earlier turns and must not contribute a note.
+    if (i === userIdx) break;
+    const e = entries[i];
+    if (roleOf(e) !== 'assistant') continue;
+    const content = e.message && e.message.content;
+    if (!Array.isArray(content)) continue;
+    for (let j = content.length - 1; j >= 0; j -= 1) {
+      const b = content[j];
+      if (!b || b.type !== 'tool_use' || !b.name) continue;
+      // The first tool_use in reverse order is the turn's latest call: its note alone can
+      // release the block; without one, return null rather than an older call's note.
+      return pmSeat.noteOf(b.name, b.input) !== '' ? { toolName: b.name, toolInput: b.input } : null;
+    }
+  }
+  return null;
+}
+
 function decide(input) {
   if (resolveFleetSeat(input) !== 'pm') return { action: 'silent' };
   if (input && input.stop_hook_active === true) return { action: 'pass' };
@@ -384,6 +419,22 @@ function main() {
           pmForce.audit({ op: pf.op, target: pf.target, skipped: ['pm-intake-b'], reason: pf.reason }, process.env);
           process.stderr.write(`pm-intake-b: pm-force 放行（${pf.reason}），已寫稽核。\n`);
           return;
+        }
+        // Note-based PM force-pass: the note rides the current turn's most recent tool call.
+        // Fail closed: no PM proof, no note, or an unwritable audit keeps the block.
+        const nc = noteCallFromTranscript(obj);
+        if (nc) {
+          const np = pmSeat.notePass({
+            toolName: nc.toolName,
+            toolInput: nc.toolInput,
+            hook: 'pm-intake-b',
+            rule: 'intake-verdict',
+            env: process.env,
+          });
+          if (np.ok) {
+            process.stderr.write(`pm-intake-b: PM 席帶 note 放行（${np.record.reason}），稽核 ${np.file}。\n`);
+            return;
+          }
         }
         if (pf.notPm) blockResult = { ...result, reason: `${result.reason} ${pf.notPmTag}` };
       }

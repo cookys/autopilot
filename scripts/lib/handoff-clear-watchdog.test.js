@@ -521,6 +521,62 @@ process.exit(0);
   }
 });
 
+// CLEARWD5 finding watchdog-late-probe: both acquisition sites could still run their section AFTER
+// the absolute deadline. A worker descheduled across its 1000 ms budget wakes at 1030, finds the
+// lock (freed by its holder at 1020) free, and resumed the seat: the non-blocking probe's budget is
+// remainMs(), which clamps overdue time to zero, so it cannot tell "at the deadline" from "long past
+// it" — only deadlineAt can. The fix checks deadlineAt the moment the section runs (the moment the
+// lock is actually acquired): past it, the lock is released at once, one watchdog-deferred-lock row,
+// no resume; timely acquisitions and the reserved final non-blocking probe behave exactly as before.
+// Fake clock: Date.now is offset-only, 1:1 with wall time, so the fake 1000 ms deadline sits exactly
+// 1000 ms of real time ahead. The lock is MODELLED inside the stub (no external holder process): it
+// is "freed" at fake 1020 and the descheduled worker's acquisition attempt lands at fake 1030, where
+// the lock is free, so the section RUNS — the absolute-deadline check inside it is what must stand it
+// down. The stub is synchronous (Atomics.wait, like this file's other blocking waits) and the only
+// other party is the test awaiting watch().
+// Negative control: delete the `if (Date.now() > deadlineAt) return DEADLINE_PASSED` line from
+// decideUnderLock in the watchdog and this test goes red — the 1030 ms acquisition resumes the seat
+// (a real `seat resume` lands in the fake fleet argv, resume_watchdog in the jsonl) instead of
+// watchdog-deferred-lock.
+test('watch: worker descheduled to 1030 ms acquires a lock freed at 1020 ms of a 1000 ms budget -> no resume (CLEARWD5 late-probe)', async (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const sarm = require('../../hooks/lib/seat-auto-restart.js');
+  sarm.appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  const realWithHandoffLock = sarm.withHandoffLock;
+  // Fake clock: offset only, 1:1 with real time — the watchdog's fake deadline is exactly 1000 ms of
+  // wall time ahead, the same wall time the stub times the release and the acquisition against.
+  const realNow = Date.now;
+  const realT0 = realNow();
+  const FAKE_OFFSET = 1700000000000;
+  Date.now = () => realT0 + FAKE_OFFSET + (realNow() - realT0);
+  // The stub models the finding's exact race: the holder frees the lock at realT0+1020; the
+  // (descheduled) worker makes its acquisition attempt at realT0+1030, by which time the lock is
+  // free, so fn() RUNS — only the absolute-deadline check inside it can still stand the resume down.
+  sarm.withHandoffLock = (dir, fn, _opts) => {
+    const wakeAt = realT0 + 1030; // the descheduled worker's attempt lands here, past the deadline
+    while (realNow() < wakeAt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    return realNow() - realT0 >= 1020 ? fn() : 'lock-contention'; // freed at 1020 -> free at 1030
+  };
+  try {
+    // Production sleep default (no sleepMs): the initial wait is the ENTIRE 1 s budget, so the
+    // worker reaches the lock at the deadline and is then descheduled 30 ms past it.
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'skip');
+    assert.equal(r.reason, 'lock-contention');
+    assert.deepEqual(fleet.argv(), [], 'a lock acquired 30 ms past the deadline must never resume the seat');
+    const got = rows(stateDir);
+    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-deferred-lock'], `one deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(!got.some((row) => row.event === 'resume_ok'));
+    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+  } finally {
+    sarm.withHandoffLock = realWithHandoffLock;
+    Date.now = realNow;
+  }
+});
+
 test('readHandoffRows tolerates a missing file and torn rows', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-rows-'));
   try {

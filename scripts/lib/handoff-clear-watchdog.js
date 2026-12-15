@@ -84,9 +84,14 @@ function decide(rows, seat, clearTs) {
 // every wait — the initial wait, each retry sleep, each per-attempt lock wait — is capped by the
 // REMAINING budget. At the deadline the last acquisition attempt collapses to lockWaitMs 0, i.e. one
 // NON-BLOCKING probe: the section runs only if the lock is free at that instant (and re-reads inside
-// it), and once the deadline has passed no further acquisition attempt is made.
+// it), and once the deadline has passed no further acquisition attempt is made. An acquisition that
+// LANDS after the deadline (a worker descheduled across it waking to a since-freed lock) is rejected
+// the moment the section runs — the lock is released at once, one watchdog-deferred-lock row, no
+// resume (watchdog-late-probe): remainMs() clamps overdue time to zero, so only the absolute
+// deadlineAt can tell "at the deadline" from "long past it".
 const LOCK_RETRY_MS = 100; // deferred retry cadence while a holder owns the lock
 const LOCK_ATTEMPT_MS = 50; // per-attempt lock wait: short, and always min'ed against the remaining budget in watch()
+const DEADLINE_PASSED = 'deadline-passed'; // the section began AFTER the absolute deadline: released at once, no decision
 
 async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, env = process.env, retryMs = null } = {}) {
   const seat = seatArg(member);
@@ -112,6 +117,12 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
   }
   const { withHandoffLock } = require('../../hooks/lib/seat-auto-restart.js');
   const decideUnderLock = () => {
+    // Absolute deadline, checked the moment the section runs — the moment the lock is actually
+    // acquired (or the fail-open unlocked run): a worker descheduled across its deadline can wake to
+    // a since-freed lock and would otherwise resume on a budget remainMs() has clamped to zero
+    // (watchdog-late-probe). Past deadlineAt the section stands down at once and the lock is
+    // released; exactly at the deadline the reserved final non-blocking probe still acts.
+    if (Date.now() > deadlineAt) return DEADLINE_PASSED;
     // Re-read inside the lock: the rows may have changed since any earlier read, and holding the lock
     // is what keeps a newer clear's pause_ok/clear_sent from interleaving with this decision.
     const rows = readHandoffRows(stateDir);
@@ -149,9 +160,11 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     await sleep(Math.min(retryMs === null ? LOCK_RETRY_MS : retryMs, remainMs()));
     attempt = withHandoffLock(stateDir, decideUnderLock, { lockWaitMs: Math.min(LOCK_ATTEMPT_MS, remainMs()) });
   }
-  if (attempt === 'lock-contention') {
-    // Total deadline expired with a demonstrable holder: the pause stays put, the newer cycle's
-    // watchdog (or the seat's own cap) owns it. One telemetry row, no resume.
+  if (attempt === 'lock-contention' || attempt === DEADLINE_PASSED) {
+    // The section never decided: either the total deadline expired with a demonstrable holder still
+    // owning the lock, or the lock was only acquired AFTER the absolute deadline and the section
+    // released it at once without deciding (watchdog-late-probe). The pause stays put, the newer
+    // cycle's watchdog (or the seat's own cap) owns it. One telemetry row, no resume.
     const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
     appendHandoffEvent(stateDir, seat, 'watchdog-deferred-lock');
     return { action: 'skip', reason: 'lock-contention' };

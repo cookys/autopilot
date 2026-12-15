@@ -107,6 +107,9 @@ function envOf(sb, extra = {}) {
 }
 
 // A preload that redirects every require resolving under scripts/lib or hooks/lib to a mutated copy in dir.
+// The mutants are flat copies, so their OWN relative requires (../../scripts/lib/... from hooks/lib/x.js) would
+// resolve outside the mutant dir and fail; the hook resolves a relative request before any swap, so the preload
+// resolves it from the mutant dir first when it names a mutated lib there.
 function mutantPreload(dir) {
   const file = path.join(dir, 'preload.js');
   fs.writeFileSync(file, `const path = require('path');
@@ -115,11 +118,24 @@ const Module = require('module');
 const orig = Module._load;
 const MUT = ${JSON.stringify(dir)};
 const LIBS = [${JSON.stringify(path.join(REPO, 'scripts', 'lib'))}, ${JSON.stringify(path.join(REPO, 'hooks', 'lib'))}];
+const LIB_DIR_OF = (resolved) => LIBS.find((l) => resolved.startsWith(l));
 Module._load = function (request, parent, isMain) {
+  if (typeof request === 'string' && (request.startsWith('./') || request.startsWith('../'))) {
+    // The parent is a mutant copy when its resolved path lives under MUT: resolve the request there first.
+    let parentFile = null;
+    try { parentFile = parent && parent.filename; } catch { parentFile = null; }
+    if (parentFile && parentFile.startsWith(MUT)) {
+      const cand = path.resolve(path.dirname(parentFile), request);
+      if (LIB_DIR_OF(cand) && fs.existsSync(cand)) {
+        const mut = path.join(MUT, path.basename(cand));
+        if (fs.existsSync(mut)) return orig.call(this, mut, parent, isMain);
+      }
+    }
+  }
   if (typeof request === 'string') {
     let resolved = null;
     try { resolved = Module._resolveFilename(request, parent); } catch { resolved = null; }
-    if (resolved && LIBS.some((l) => resolved.startsWith(l))) {
+    if (resolved && LIB_DIR_OF(resolved)) {
       const mut = path.join(MUT, path.basename(resolved));
       if (fs.existsSync(mut)) request = mut;
     }
@@ -150,13 +166,17 @@ function mutateFile(dir, name, from, to) {
   fs.writeFileSync(p, src.replace(from, to));
 }
 
-// A mutated copy of hooks/session-start.js, written inside hooks/ so its relative requires still resolve.
+// A mutated copy of hooks/session-start.js. Relative requires resolve from the file's location, so the copy must
+// live inside hooks/ itself: it is written as a repo dotfile (hooks/.mut-<name>.js, the checkpoint-pm-table pattern)
+// and removed right after. The unique name keeps concurrent runs apart; removal in finally keeps the repo clean.
 function mutantHook(dir, name, from, to) {
-  fs.mkdirSync(dir, { recursive: true });
+  const rel = `.mut-${name.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+  const file = path.join(REPO, 'hooks', rel);
+  fs.rmSync(file, { force: true });
   const src = fs.readFileSync(path.join(REPO, 'hooks', 'session-start.js'), 'utf8');
   assert.ok(src.includes(from), 'hook needle located');
-  fs.writeFileSync(path.join(dir, 'session-start.js'), src.replace(from, to));
-  return path.join(dir, 'session-start.js');
+  fs.writeFileSync(file, src.replace(from, to));
+  return file;
 }
 
 function freshSeeded() {
@@ -210,7 +230,9 @@ test('rolling-input: only the clear source carries the block, within 800 B, newe
     const rb = rollingBlockOf(ctx);
     assert.ok(rb && rb.bytes <= 800, `rolling block ${rb && rb.bytes} B > 800 B`);
     assert.ok(/餘 \d+ 句略/.test(ctx), 'the tail note must count the omitted sentences (餘 N 句略)');
-    assert.ok(ctx.indexOf('第40句') < ctx.indexOf('第1句'), 'the newest sentence must come first');
+    // Newest first: the two sentences the 800-B cap can hold are 第40句 then 第39句 (older ones are omitted,
+    // so their markers are absent — comparing an absent marker would be vacuous).
+    assert.ok(ctx.indexOf('第40句') >= 0 && ctx.indexOf('第40句') < ctx.indexOf('第39句'), 'the newest sentence must come first');
   } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
 });
 
@@ -226,15 +248,26 @@ test('compact: the 模型段 is capped at 1200 B with the cut note, the 索引 s
   } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
 });
 
-test('negative control: reverting the 800-B rolling cap lets the clear block blow past it (red)', () => {
-  const sb = freshSeeded();
+// Run a check in a child process whose every scripts/lib or hooks/lib require resolves to the mutant copy in dir.
+function withMutantLib(dir, fn, arg) {
+  const preload = mutantPreload(dir);
+  const code = `require(${JSON.stringify(preload)});\n(${fn.toString()})(${arg === undefined ? 'undefined' : JSON.stringify(arg)});`;
+  return spawnSync(process.execPath, ['--require', preload, '-e', code], { encoding: 'utf8', timeout: 30000, env: { ...process.env, INJCMP_MUT: dir } });
+}
+
+test('negative control: reverting the 800-B rolling cap lets formatBlock blow past it (red)', () => {
+  const dir = mutantLibs((d) => mutateFile(d, 'rolling-input.js', 'const BLOCK_MAX_BYTES = 800;', 'const BLOCK_MAX_BYTES = 100000;'));
   try {
-    const dir = mutantLibs((d) => mutateFile(d, 'rolling-input.js', 'const BLOCK_MAX_BYTES = 800;', 'const BLOCK_MAX_BYTES = 100000;'));
-    const ctx = runSs(sb, 'clear', { libDir: dir });
-    const rb = rollingBlockOf(ctx);
-    assert.ok(rb && rb.bytes > 800, `without the cap the block must exceed 800 B, got ${rb && rb.bytes}`);
-    fs.rmSync(dir, { recursive: true, force: true });
-  } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
+    const rows = [];
+    for (let i = 1; i <= 40; i++) rows.push({ ts: Date.now() - (41 - i) * 60000, text: `第${i}句：這是要帶回脈絡的操作員原話內容補述${'字'.repeat(40)}` });
+    const r = withMutantLib(dir, function (rowsArg) {
+      const R = require(path.join(process.env.INJCMP_MUT, 'rolling-input.js'));
+      const bytes = Buffer.byteLength(R.formatBlock(rowsArg), 'utf8');
+      if (bytes <= 800) { console.error('block must exceed 800 B without the cap, got ' + bytes); process.exit(1); }
+      console.error('mutant block bytes: ' + bytes);
+    }, rows);
+    assert.strictEqual(r.status, 0, `mutant formatBlock must exceed 800 B: ${r.stderr}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('negative control: reverting the clear-only rolling gate makes startup carry the block (red)', () => {
@@ -249,32 +282,283 @@ test('negative control: reverting the clear-only rolling gate makes startup carr
 });
 
 test('negative control: reverting the 1200-B model cap removes the cut note and keeps the whole 模型段 (red)', () => {
+  const dir = mutantLibs((d) => mutateFile(d, 'compaction-handoff.js', 'const INJECT_NOTE_CAP_BYTES = 1200;', 'const INJECT_NOTE_CAP_BYTES = 1000000;'));
+  try {
+    const text = `# Autopilot Compaction Checkpoint\n\n## 模型段\n${seededNoteLines().join('\n')}\n`;
+    const r = withMutantLib(dir, function (textArg) {
+      const H = require(path.join(process.env.INJCMP_MUT, 'compaction-handoff.js'));
+      const out = H.capCompactInjection(textArg);
+      if (out.includes('[模型段已截')) { console.error('without the cap the cut note must be absent'); process.exit(1); }
+      if (!out.includes('合成場景合成第30步')) { console.error('the whole 模型段 must ride without the cap'); process.exit(1); }
+    }, text);
+    assert.strictEqual(r.status, 0, `mutant capCompactInjection must keep the whole 模型段: ${r.stderr}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// The budget site neutered: the hook copy emits composed prefix + recovery + resume + rolling whole, with no
+// 2400-B guard at all. Every cap negative control runs against this copy.
+const BUDGET_OFF_NEEDLE = 'const budget = fitInjection({';
+const BUDGET_OFFReplacement = `const budget = {
+      text: dedupeCompactDecisionCards(composedPrefix, resumeBlock, source)
+        + (compactionRecovery && compactionRecovery.body ? compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail : '')
+        + resumeBlock + rollingBlock,
+      kept: [],
+      dropped: [],
+    };
+    const _budgetOff = fitInjection({`;
+function budgetOffHook(dir) {
+  return mutantHook(dir, 'session-start-budgetoff.js', BUDGET_OFF_NEEDLE, BUDGET_OFFReplacement);
+}
+
+test('negative control: reverting the single byte budget lets every source cross 2400 B (red)', () => {
   const sb = freshSeeded();
   try {
     seedState(sb);
-    const dir = mutantLibs((d) => mutateFile(d, 'compaction-handoff.js', 'const INJECT_NOTE_CAP_BYTES = 1200;', 'const INJECT_NOTE_CAP_BYTES = 1000000;'));
-    const ctx = runSs(sb, 'compact', { libDir: dir });
-    assert.ok(ctx.includes(STEP30), 'the 模型段 must ride the compact injection');
-    assert.ok(!ctx.includes(CAP_NOTE), 'without the cap the cut note must be absent');
-    fs.rmSync(dir, { recursive: true, force: true });
+    // A 490-char newest sentence + two rows (review rolling-omit-budget) and a fat resume: with the budget site
+    // off, startup/clear emit the whole composed string; the fixed hook keeps them at or under 2400 B.
+    const rows = [
+      { ts: Date.now() - 300000, text: '第一句短' },
+      { ts: Date.now() - 200000, text: '第二句短' },
+      { ts: Date.now() - 100000, text: 'x'.repeat(490) },
+    ];
+    const dir = path.join(sb.home, '.autopilot', 'rolling');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${SEAT}.jsonl`), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const fatRows = Array.from({ length: 40 }, (_, i) => `IN_FLIGHT_${i} 01M9JGGC86QZG68P7YXQS9DZ8${i % 10} 合成單${i} ${'內'.repeat(60)}`).join('\n');
+    const fatBin = path.join(sb.home, 'fleet-fat');
+    fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) cat <<EOF\n' + fatRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
+    const hook = budgetOffHook(fs.mkdtempSync(path.join(os.tmpdir(), 'injcap-budgetoff-')));
+    for (const source of ['startup', 'resume', 'compact', 'clear']) {
+      const ctx = runSs(sb, source, { hookPath: hook, extraEnv: { FLEET_BIN: fatBin } });
+      const bytes = Buffer.byteLength(ctx, 'utf8');
+      assert.ok(bytes > 2400, `without the budget site ${source} must cross 2400 B, got ${bytes}`);
+    }
   } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
 });
 
-test('negative control: reverting fitCompactBytes lets the compact injection cross 2400 B (red)', () => {
+// The pre-fix hook from git HEAD: composed prefix + recovery + resume + rolling, trimmed by fitCompactBytes, which
+// slices the composed string mid-way and can drop the restored-state closing tag. Used as the negative control for
+// the whole-block rule: the fixed hook must never slice. Like every hook copy it lives inside hooks/ so its
+// relative requires resolve; the test removes it in finally.
+function headHookText() {
+  const { spawnSync } = require('child_process');
+  const r = spawnSync('git', ['show', 'HEAD:hooks/session-start.js'], { cwd: REPO, encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(r.status, 0, `HEAD hook located: ${r.stderr}`);
+  return r.stdout;
+}
+
+test('negative control: the pre-fix slice removes the closing tag / coverage ids the fixed hook keeps (red)', () => {
+  const sb = freshSeeded();
+  const head = path.join(REPO, 'hooks', '.mut-session-start-head.js');
+  try {
+    // A ~1.9 KB CJK recovery body with a cut-over-boundary task id plus a fat resume (review compact-recovery-boundary
+    // + noncompact-byte-budget scenarios): the fixed hook drops/keeps whole blocks and records coverage only for
+    // surviving ids; the pre-fix hook slices the composed string mid-way.
+    const headId = '01M9JGGC86QZG68P7YXQS9DZ80';
+    const tailId = '01M9JGGC86QZG68P7YXQS9DZ89';
+    const noteLines = ['### next_steps', `- 在途 ${headId} 合成單甲`, `- 在途 ${tailId} 合成單乙`, ...seededNoteLines().slice(0, 4), `### 填充`];
+    const fatRows = Array.from({ length: 40 }, (_, i) => `IN_FLIGHT_${i} 合成單${i} ${'內'.repeat(60)}`).join('\n');
+    const fatBin = path.join(sb.home, 'fleet-fat3');
+    fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) cat <<EOF\n' + fatRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
+    const env = { FLEET_BIN: fatBin };
+    const seed = () => fs.writeFileSync(path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`),
+      `# Autopilot Compaction Checkpoint\n\n## Session Marker\nbranch: feat/x\nHEAD: abc1234\nfailure counter: 0\n\n## 模型段\n${noteLines.join('\n')}\n\n## 填充\n${'字'.repeat(430)}\n`);
+
+    // Pre-fix hook first (it consumes the one-shot state file): the old mid-string slice.
+    fs.rmSync(head, { force: true });
+    fs.writeFileSync(head, headHookText());
+    seed();
+    const old = runSs(sb, 'compact', { hookPath: head, extraEnv: env });
+
+    // Fixed hook on an identical seed: whole blocks only, <= 2400 B, coverage record names only surviving ids.
+    seed();
+    const fixed = runSs(sb, 'compact', { extraEnv: env });
+    assert.ok(Buffer.byteLength(fixed, 'utf8') <= 2400, `fixed injection must stay within 2400 B, got ${Buffer.byteLength(fixed, 'utf8')}`);
+    const recFile = coverageRecordFileFor(sb, SESSION);
+    const ids = recFile ? JSON.parse(fs.readFileSync(recFile, 'utf8')).ids : [];
+    assert.ok(!ids.includes(tailId), `a cut-off task id must not be recorded, got ${JSON.stringify(ids)}`);
+    if (ids.includes(headId)) {
+      assert.ok(fixed.includes(headId), 'a surviving task id must appear in the injection');
+    }
+    assert.notStrictEqual(old, fixed, 'the pre-fix slice output must differ from the fixed one');
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+    fs.rmSync(head, { force: true });
+  }
+});
+
+function coverageRecordFileFor(sb, sessionId) {
+  // coverageRecordFile resolves under resolveLiveDir().base/checkpoint-coverage/<sanitized session>.json.
+  const p = path.join(sb.home, 'live', 'checkpoint-coverage', `${sessionId}.json`);
+  return fs.existsSync(p) ? p : null;
+}
+
+// --- review-scenario negative tests (one per MUST-FIX finding; each red when its fix is reverted) -------------
+// a/b: rolling-omit-budget + rolling-order — formatBlock direct calls on the mutant libs.
+// c/d: model-note-budget + index-inline-match — capCompactInjection on a mutant compaction-handoff.js.
+// e/f/g: compact-recovery-boundary + noncompact-byte-budget + coverage-before-cut — hook runs with mutants, and
+//        the budget-off hook copy as the revert of the single budget site.
+
+test('review rolling-omit-budget: 490-char newest + two rows stays within 800 B with the 餘 N 句略 note', () => {
+  const dir = mutantLibs(() => {});
+  try {
+    const rows = [
+      { ts: Date.now() - 300000, text: '第一句短' },
+      { ts: Date.now() - 200000, text: '第二句短' },
+      { ts: Date.now() - 100000, text: 'x'.repeat(490) },
+    ];
+    const r = withMutantLib(dir, function (rowsArg) {
+      const R = require(path.join(process.env.INJCMP_MUT, 'rolling-input.js'));
+      const block = R.formatBlock(rowsArg);
+      const bytes = Buffer.byteLength(block, 'utf8');
+      if (bytes > 800) { console.error('block must stay within 800 B, got ' + bytes); process.exit(1); }
+      if (!/餘 3 句略/.test(block)) { console.error('all three rows are omitted, the note must count them: ' + block.slice(-80)); process.exit(1); }
+      if (block.includes('第一句短') || block.includes('第二句短') || block.includes('xxxx')) { console.error('no row fits under the cap, none may ride'); process.exit(1); }
+      console.error('omit-budget block bytes: ' + bytes);
+    }, rows);
+    assert.strictEqual(r.status, 0, `rolling-omit-budget scenario failed: ${r.stderr}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('review rolling-order: newest-first traversal keeps newest first (unshift mutant goes red)', () => {
+  const dir = mutantLibs((d) => mutateFile(d, 'rolling-input.js', 'lines.push(line);', 'lines.unshift(line);'));
+  try {
+    const rows = [];
+    for (let i = 1; i <= 40; i++) rows.push({ ts: Date.now() - (41 - i) * 60000, text: `第${i}句：這是要帶回脈絡的操作員原話內容補述${'字'.repeat(40)}` });
+    const r = withMutantLib(dir, function (rowsArg) {
+      const R = require(path.join(process.env.INJCMP_MUT, 'rolling-input.js'));
+      const block = R.formatBlock(rowsArg);
+      const i40 = block.indexOf('第40句');
+      const i39 = block.indexOf('第39句');
+      if (i40 < 0 || i39 < 0) { console.error('the two newest sentences must ride'); process.exit(1); }
+      if (i40 > i39) { console.error('with unshift the display order reversed to oldest-first'); process.exit(1); }
+    }, rows);
+    assert.strictEqual(r.status, 1, `the unshift mutant must reverse the display order: ${r.stderr}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('review model-note-budget: one 401-char CJK 模型段 line comes back as a bounded notice', () => {
   const sb = freshSeeded();
   try {
-    seedState(sb);
-    // An oversized resume answer makes composed+resume cross the budget: the fixed hook trims the composed side,
-    // a hook copy with fitCompactBytes neutered keeps it whole.
-    const rows = Array.from({ length: 40 }, (_, i) => `IN_FLIGHT_${i} 01M9JGGC86QZG68P7YXQS9DZ8${i % 10} 合成單${i} ${'內'.repeat(60)}`).join('\n');
-    const bigBin = path.join(sb.home, 'fleet-big');
-    fs.writeFileSync(bigBin, '#!/bin/sh\ncase "$*" in *resume*) cat <<EOF\n' + rows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'injcap-hookmut2-'));
-    const hook = mutantHook(dir, 'session-start-nocap.js',
-      "if (source !== 'compact' || Buffer.byteLength(s, 'utf8') <= COMPACT_INJECT_MAX_BYTES) return s;", 'return s;');
-    const ctx = runSs(sb, 'compact', { hookPath: hook, extraEnv: { FLEET_BIN: bigBin } });
-    const bytes = Buffer.byteLength(ctx, 'utf8');
-    assert.ok(bytes > 2400, `without fitCompactBytes the injection must cross 2400 B, got ${bytes}`);
-    fs.rmSync(dir, { recursive: true, force: true });
+    // A single 401-char CJK line (1203 B) under the 1200-B cap: nothing fits, so the whole answer is the bounded
+    // notice — never the whole body, never a notice that overruns the cap.
+    const line = '模'.repeat(400) + '線';
+    const text = `# Autopilot Compaction Checkpoint\n\n## 模型段\n${line}\n`;
+    const r = withMutantLibDirText(text, (out) => {
+      if (out.includes('模')) { console.error('the 1203-B line must not ride whole'); process.exit(1); }
+      if (!out.includes('[模型段已截')) { console.error('a bounded notice must be the answer, got: ' + out.slice(0, 120)); process.exit(1); }
+      if (Buffer.byteLength(out, 'utf8') > 1200 + 64) { console.error('the notice must stay bounded'); process.exit(1); }
+    });
+    assert.strictEqual(r.status, 0, `model-note-budget scenario failed: ${r.stderr}`);
   } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
 });
+
+test('review index-inline-match: JSON text containing 「更新 ## 索引」 keeps the task and drops the real 索引', () => {
+  const sb = freshSeeded();
+  try {
+    const text = `# Autopilot Compaction Checkpoint\n\n## 模型段\n- 任務說明：{"note":"更新 ## 索引 段落"}\n\n## 索引（含模型段，最新 5 筆）\n- 序號 1 ${new Date().toISOString()} stop 000001-x-stop.md — 合成索引列\n\n## 機械段\n### fleet_resume (status: ok)\n{}\n`;
+    const r = withMutantLibDirText(text, (out) => {
+      if (!out.includes('更新 ## 索引')) { console.error('the task JSON text must survive intact'); process.exit(1); }
+      if (out.includes('合成索引列')) { console.error('the real 索引 section must be dropped'); process.exit(1); }
+      if (!out.includes('機械段')) { console.error('sections after the 索引 must survive'); process.exit(1); }
+    });
+    assert.strictEqual(r.status, 0, `index-inline-match scenario failed: ${r.stderr}`);
+  } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
+});
+
+test('review compact-recovery-boundary: 1900-B CJK recovery + 600-B resume keeps the closing tag whole', () => {
+  const sb = freshSeeded();
+  try {
+    // A ~1900-B CJK 模型段 (475 chars + heading) plus a ~600-B fat resume: the composed prefix + recovery +
+    // resume cross 2400 B, so the recovery block is dropped WHOLE — the closing tag never appears half-cut and
+    // the resume block stays complete.
+    const line = '字'.repeat(470);
+    fs.writeFileSync(path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`),
+      `# Autopilot Compaction Checkpoint\n\n## Session Marker\nbranch: feat/x\nHEAD: abc1234\nfailure counter: 0\n\n## 模型段\n${line}\n`);
+    const fatRows = Array.from({ length: 8 }, (_, i) => `IN_FLIGHT_${i} 合成單${i} ${'內'.repeat(20)}`).join('\n');
+    const fatBin = path.join(sb.home, 'fleet-fat4');
+    fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) cat <<EOF\n' + fatRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
+    const ctx = runSs(sb, 'compact', { extraEnv: { FLEET_BIN: fatBin } });
+    const opens = (ctx.match(/<autopilot-restored-state>/g) || []).length;
+    const closes = (ctx.match(/<\/autopilot-restored-state>/g) || []).length;
+    assert.ok(opens === closes, `restored-state tags must pair up or both be absent, got ${opens} open / ${closes} close`);
+    assert.ok(Buffer.byteLength(ctx, 'utf8') <= 2400, `injection must stay within 2400 B, got ${Buffer.byteLength(ctx, 'utf8')}`);
+  } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
+});
+
+test('review noncompact-byte-budget: clear 1700 B + resume 750 B stays within 2400 B on every source', () => {
+  const sb = freshSeeded();
+  try {
+    // A ~1700-B composed recovery (the compact state) plus a ~750-B resume block: on clear the budget must apply
+    // to all sources, not only compact — the pre-fix guard bypassed startup/resume/clear entirely.
+    const line = '字'.repeat(420);
+    const midRows = Array.from({ length: 10 }, (_, i) => `IN_FLIGHT_${i} 合成單${i} ${'內'.repeat(18)}`).join('\n');
+    const midBin = path.join(sb.home, 'fleet-mid');
+    fs.writeFileSync(midBin, '#!/bin/sh\ncase "$*" in *resume*) cat <<EOF\n' + midRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
+    const env = { FLEET_BIN: midBin };
+    for (const source of ['startup', 'resume', 'compact', 'clear']) {
+      // The state file is one-shot per compact; re-seed before each run so every source sees its own recovery.
+      fs.writeFileSync(path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`),
+        `# Autopilot Compaction Checkpoint\n\n## Session Marker\nbranch: feat/x\nHEAD: abc1234\nfailure counter: 0\n\n## 模型段\n${line}\n`);
+      const ctx = runSs(sb, source, { extraEnv: env });
+      const bytes = Buffer.byteLength(ctx, 'utf8');
+      assert.ok(bytes <= 2400, `${source} injection ${bytes} B > 2400 B`);
+    }
+  } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
+});
+
+test('review coverage-before-cut: a cut-off recovery task id is never recorded', () => {
+  const sb = freshSeeded();
+  const head = path.join(REPO, 'hooks', '.mut-session-start-head.js');
+  try {
+    // A recovery body over the 2400-B ceiling (1100 CJK filler chars + model lines naming headId and tailId):
+    // the fixed hook drops the block WHOLE — neither id is injected, so neither is recorded. The pre-fix hook
+    // slices the composed string mid-way and records ids from the PRE-cut text (review coverage-before-cut).
+    const headId = '01M9JGGC86QZG68P7YXQS9DZ80';
+    const tailId = '01M9JGGC86QZG68P7YXQS9DZ89';
+    const steps = [];
+    for (let i = 1; i <= 10; i++) steps.push(`- 合成場景合成第${i}步：把交接讀回來並繼續推进${i}`);
+    const noteLines = [`- 在途 ${headId} 合成單甲`, ...steps, `- 在途 ${tailId} 合成單乙`];
+    const stateText = `# Autopilot Compaction Checkpoint\n\n## Session Marker\nbranch: feat/x\nHEAD: abc1234\nfailure counter: 0\n\n## 模型段\n${noteLines.join('\n')}\n\n## 填充\n${'字'.repeat(1100)}\n`;
+    const seed = () => fs.writeFileSync(path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`), stateText);
+
+    // Pre-fix hook first (it consumes the one-shot state file): it records ids cut by its own slice.
+    fs.rmSync(head, { force: true });
+    fs.writeFileSync(head, headHookText());
+    seed();
+    const old = runSs(sb, 'compact', { hookPath: head });
+    const oldRec = coverageRecordFileFor(sb, SESSION);
+    const oldIds = oldRec ? JSON.parse(fs.readFileSync(oldRec, 'utf8')).ids : [];
+    assert.ok(oldIds.includes(headId) || oldIds.includes(tailId), `the pre-fix hook must misrecord a cut id, got ${JSON.stringify(oldIds)}`);
+    fs.rmSync(oldRec, { force: true });
+
+    // Fixed hook: the block is dropped whole, so no id survives the budget and none is recorded.
+    seed();
+    const ctx = runSs(sb, 'compact');
+    assert.ok(Buffer.byteLength(ctx, 'utf8') <= 2400, `injection must stay within 2400 B, got ${Buffer.byteLength(ctx, 'utf8')}`);
+    assert.ok(!ctx.includes(headId) && !ctx.includes(tailId), 'a cut-off task id must not appear in the injection');
+    const rec = coverageRecordFileFor(sb, SESSION);
+    const ids = rec ? JSON.parse(fs.readFileSync(rec, 'utf8')).ids : [];
+    assert.ok(!ids.includes(headId) && !ids.includes(tailId), `cut-off task ids must not be recorded, got ${JSON.stringify(ids)}`);
+    assert.ok(ids.every((id) => ctx.includes(id)), `every recorded id must survive in the injection: ${JSON.stringify(ids)}`);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+    fs.rmSync(head, { force: true });
+  }
+});
+
+// Run capCompactInjection (mutant libs) over a checkpoint text and hand the output to a check fn.
+function withMutantLibDirText(text, check) {
+  const dir = mutantLibs(() => {});
+  try {
+    // The child evaluates the check fn source directly; no template interpolation here on purpose.
+    const code = 'const path = require("path");\n'
+      + 'const H = require(path.join(process.env.INJCMP_MUT, "compaction-handoff.js"));\n'
+      + 'const out = H.capCompactInjection(JSON.parse(process.env.INJCMP_TEXT));\n'
+      + '(' + check.toString() + ')(out);';
+    const preload = mutantPreload(dir);
+    return spawnSync(process.execPath, ['--require', preload, '-e', code], {
+      encoding: 'utf8', timeout: 30000, env: { ...process.env, INJCMP_MUT: dir, INJCMP_TEXT: JSON.stringify(text) },
+    });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}

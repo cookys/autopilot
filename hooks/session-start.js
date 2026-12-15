@@ -536,32 +536,60 @@ function dedupeCompactDecisionCards(context, resumeBlock, source) {
   });
 }
 
-// The compact injection's hard byte ceiling (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87). compose's own limit compares
-// character lengths, which under-counts CJK; this guard trims the composed side in BYTES so the whole injection
-// never crosses the ceiling. Only source=compact goes through it.
-const COMPACT_INJECT_MAX_BYTES = 2400;
-const COMPACT_CUT_MARK = '\n[...已截到 2400 bytes 上限]';
-function fitCompactBytes(text, source) {
-  const s = String(text || '');
-  if (source !== 'compact' || Buffer.byteLength(s, 'utf8') <= COMPACT_INJECT_MAX_BYTES) return s;
-  // Trim from the end of the composed part (the recovery body's tail sections), keeping the resume/rolling tail
-  // (appended after the composed part) whole when it fits: cut the composed side down to what the tail leaves.
-  const bytes = (x) => Buffer.byteLength(x, 'utf8');
-  const tailStart = s.lastIndexOf('\n\n[');
-  const tail = tailStart >= 0 ? s.slice(tailStart) : '';
-  const room = COMPACT_INJECT_MAX_BYTES - bytes(tail) - bytes(COMPACT_CUT_MARK);
-  if (room <= 0) {
-    // The tail alone is over the ceiling: keep as much of its front as fits, mark the cut.
-    const b = Buffer.from(s, 'utf8');
-    let out = b.subarray(0, Math.max(0, b.length - bytes(COMPACT_CUT_MARK))).toString('utf8');
-    while (Buffer.byteLength(out, 'utf8') + bytes(COMPACT_CUT_MARK) > COMPACT_INJECT_MAX_BYTES) out = out.slice(0, -1);
-    return out + COMPACT_CUT_MARK;
+// The injection's hard byte ceiling on every source (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87; review
+// noncompact-byte-budget): startup, resume, compact and clear are all measured on the FINAL composed string
+// in UTF-8 bytes, at this one site. compose's own limit compares character lengths, which under-counts CJK.
+const INJECT_MAX_BYTES = 2400;
+
+// The fixed block priority (review compact-recovery-boundary): recovery first, then resume, then rolling. The
+// base prefix is not a block — it is the seat's standing rule text and always rides (clipped whole-character
+// when even it crosses the ceiling). Every other block is emitted complete, with its own opening and closing
+// tags; a block that does not fit is dropped WHOLE — never sliced mid-way through a composed string — and
+// leaves one line "[略] <name> N bytes" naming it and its byte count.
+// fitInjection({ base, blocks, capBytes }) -> { text, kept, dropped }: the final string, which blocks survived
+// whole, and which were dropped (name + bytes).
+function fitInjection({ base, blocks, capBytes }) {
+  const bytes = (s) => Buffer.byteLength(s, 'utf8');
+  const dropLine = (name, n) => `[略] ${name} ${n} bytes`;
+  const kept = [];
+  const dropped = [];
+  const parts = [];
+  let baseText = base;
+  let used = 0;
+  // The base prefix first: when even it crosses the ceiling, clip it whole-character and spend nothing else.
+  if (bytes(baseText) > capBytes) {
+    baseText = clipToBytes(baseText, capBytes);
+    parts.push(baseText);
+    for (const b of blocks) if (b && b.text) dropped.push({ name: b.name, bytes: bytes(b.text) });
+    return { text: parts.join(''), kept, dropped };
   }
-  const head = s.slice(0, tailStart < 0 ? s.length : tailStart);
-  const b = Buffer.from(head, 'utf8');
-  let fitted = b.subarray(0, Math.max(0, room)).toString('utf8');
-  while (Buffer.byteLength(fitted, 'utf8') > room) fitted = fitted.slice(0, -1);
-  return `${fitted}${COMPACT_CUT_MARK}${tail}`;
+  used += bytes(baseText);
+  parts.push(baseText);
+  for (const b of blocks) {
+    if (!b || !b.text) continue;
+    const n = bytes(b.text);
+    const dl = bytes(dropLine(b.name, n) + '\n');
+    if (used + n <= capBytes) {
+      parts.push(b.text);
+      used += n;
+      kept.push(b.name);
+    } else if (used + dl <= capBytes) {
+      parts.push(dropLine(b.name, n));
+      used += dl;
+      dropped.push({ name: b.name, bytes: n });
+    } else {
+      // Not even the one-line marker fits: the block goes, silently.
+      dropped.push({ name: b.name, bytes: n });
+    }
+  }
+  return { text: parts.join(''), kept, dropped };
+}
+
+// Whole-character prefix of s within maxBytes (the last-resort clip for a base prefix wider than the ceiling).
+function clipToBytes(s, maxBytes) {
+  const b = Buffer.from(String(s), 'utf8');
+  if (b.length <= maxBytes) return String(s);
+  return b.subarray(0, maxBytes).toString('utf8').replace(/[�]+$/, '');
 }
 
 function injectHandoffSection(baseContext, handoffBody) {
@@ -860,12 +888,7 @@ function run() {
         compactionRecovery.body = require('../scripts/lib/compaction-handoff.js').deferFleetToResume(compactionRecovery.body, resumeBlock);
       } catch { /* keep the checkpoint text */ }
     }
-    // Compact's whole injection (composed context + resume block) stays within 2400 bytes (Fleet-Task
-    // 01M9JGGC86QZG68P7YXQS9DZ87): the compose limit reserves the resume block's bytes so fitBodyToRoom cuts the
-    // recovery body to what is left. Floor 1 keeps a huge resume block from erasing the composed part entirely;
-    // the final output guard below trims the composed side to the 2400 budget instead.
-    const contextLimit = source === 'compact' ? Math.max(1, 2400 - Buffer.byteLength(resumeBlock, 'utf8')) : EXTRA_CONTEXT_LIMIT;
-        // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
+    // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
     const slim = slimPrefixActive(payload, homeDir);
     let moveVolatile = slim && source !== 'compact';
@@ -891,30 +914,23 @@ function run() {
       const rootDir = (pluginRoot && fs.existsSync(path.join(pluginRoot, srl.MANIFEST_REL))) ? pluginRoot : srl.DEFAULT_ROOT;
       layered = srl.resolveForSession(payload, { homeDir, rootDir });
     } catch { layered = null; }
-    const context = composeSessionStartContext({
-      compactionRecovery,
+    // The composed prefix (base + warnings + notices), composed WITHOUT the recovery/resume/rolling blocks:
+    // those three are whole blocks placed under the single byte budget below (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87;
+    // review noncompact-byte-budget, compact-recovery-boundary). The compose limit only guards the prefix, which
+    // is always far under it.
+    const composedPrefix = composeSessionStartContext({
       budgetWarning,
       handoffInjected,
       intentHint,
       disableWarning,
       updateNotice,
       injectHandoffSection,
-      limit: contextLimit,
-      keep: contextLimit - 1,
+      limit: EXTRA_CONTEXT_LIMIT,
+      keep: EXTRA_CONTEXT_KEEP,
       slim: moveVolatile,
       layered,
       compact: source === 'compact',
     });
-    // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was actually injected (the
-    // restored-state body after any cut to the limit), not the full file. Best-effort.
-    if (compactionRecovery) {
-      try {
-        const hs = context.indexOf(compactionRecovery.head);
-        const from = hs < 0 ? -1 : hs + compactionRecovery.head.length;
-        const to = from < 0 ? -1 : context.indexOf('</autopilot-restored-state>', from);
-        require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text: from < 0 ? '' : context.slice(from, to < 0 ? undefined : to) });
-      } catch { /* measurement only */ }
-    }
     // Rolling input: only after a clear the seat's last few human prompts come back verbatim, labelled as data.
     // startup / resume / compact do not inject it (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): the operator's own
     // words are already in the transcript (startup / resume) or in the handoff (compact), and re-injecting them
@@ -927,12 +943,32 @@ function run() {
         rollingBlock = R.formatBlock(R.load(R.rollingFile(R.seatKey()), rc.load));
       } catch { rollingBlock = ''; }
     }
+    // The single byte-budget site (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87; review noncompact-byte-budget):
+    // ALL four sources measure the FINAL string in UTF-8 bytes against the 2400 ceiling. Fixed priority:
+    // recovery, resume, rolling. Each is a whole block with complete tags; a block that does not fit is
+    // dropped whole and replaced by one "[略] <name> N bytes" line — never sliced mid-string.
+    const budget = fitInjection({
+      base: dedupeCompactDecisionCards(composedPrefix, resumeBlock, source),
+      blocks: [
+        compactionRecovery && compactionRecovery.body ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail } : null,
+        resumeBlock ? { name: 'resume', text: resumeBlock } : null,
+        rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null,
+      ],
+      capBytes: INJECT_MAX_BYTES,
+    });
+    // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was ACTUALLY injected —
+    // the surviving recovery body of the final string, not the pre-budget composed text (review coverage-before-cut:
+    // an id cut by the budget is never recorded). Best-effort.
+    if (compactionRecovery && budget.kept.includes('restored-state')) {
+      try {
+        const hs = budget.text.indexOf(compactionRecovery.head);
+        const from = hs < 0 ? -1 : hs + compactionRecovery.head.length;
+        const to = from < 0 ? -1 : budget.text.indexOf('</autopilot-restored-state>', from);
+        require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text: from < 0 ? '' : budget.text.slice(from, to < 0 ? undefined : to) });
+      } catch { /* measurement only */ }
+    }
     const output = buildSessionStartOutput({
-      // Compact's whole injection stays within 2400 UTF-8 bytes (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87). The compose
-      // limit above reserves the resume block in CHARS (compose compares lengths), which under-counts CJK; this final
-      // guard trims the composed side (the recovery body first, via the same cut marker) so composed + resume +
-      // rolling never crosses the byte budget. The resume block itself is never cut.
-      context: fitCompactBytes(dedupeCompactDecisionCards(context, resumeBlock, source) + resumeBlock + rollingBlock, source),
+      context: budget.text,
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
     });
     process.stdout.write(JSON.stringify(output, null, 2).replace(/\r\n/g, '\n') + '\n');

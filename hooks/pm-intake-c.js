@@ -931,7 +931,8 @@ function main() {
         process.stderr.write(`pm-intake-c: pm-force 放行（${pf.reason}），已寫稽核。\n`);
         return;
       }
-      // Note-based PM force-pass: the note rides the call's own `note` / `--note`. The skipped
+      // Note-based PM force-pass: the note rides the call's own structured `note` field (MCP
+      // tool calls only — a Bash command string never supplies one). The skipped
       // rule is derived from the deny reason (forbid hit / missing compliance / unreadable ref).
       // Fail closed: no PM proof, no note, or an unwritable audit keeps the deny.
       const reason = out.hookSpecificOutput.permissionDecisionReason || '';

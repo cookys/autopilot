@@ -301,8 +301,9 @@ function forceCallFromTranscript(input) {
 }
 
 // The note-based PM force-pass on a Stop hook: the note rides on the model's MOST RECENT tool
-// call in the just-ended turn (the MCP `note` field or a Bash `--note`), same turn boundary as
-// forceCallFromTranscript — an earlier turn's note must not disarm this hook on later turns.
+// call in the just-ended turn (the MCP `note` field only — a Bash command string never
+// supplies one), same turn boundary as forceCallFromTranscript — an earlier turn's note must
+// not disarm this hook on later turns.
 // Only that most recent call can carry the note: the backward scan returns at the FIRST
 // tool_use it meets in reverse order, and when that call lacks a qualifying note the answer is
 // null — an OLDER call's note is stale, not evidence that the latest call has a reason, so the

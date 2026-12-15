@@ -9,11 +9,39 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 
 const COOLDOWN_MS = 10 * 60 * 1000;
 const FAIL_BACKOFF_MS = 60 * 1000;
 const TIMEOUT_MS = 4000;
+// Handoff-clear watchdog: an accepted clear hands the pause to the new session's SessionStart
+// (pm-resume seatControl('resume')). When no session ever starts the pause would hold the seat until
+// its cap, so dispatch() spawns scripts/lib/handoff-clear-watchdog.js detached right after the accepted
+// clear. AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S overrides the deadline (default 180; 0 disables the spawn).
+const WATCHDOG_DEFAULT_SECS = 180;
+
+function watchdogSpawnSeconds(env) {
+  const raw = env && env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
+  if (raw === undefined || String(raw).trim() === '') return WATCHDOG_DEFAULT_SECS;
+  if (!Number.isFinite(Number(raw)) || Number(raw) < 0) return WATCHDOG_DEFAULT_SECS;
+  return Number(raw);
+}
+
+// Detached, stdio-ignored, unref'd: never blocks the hook, never inherits its pipes. A spawn failure is
+// one telemetry row (watchdog_spawn_failed) and nothing else — the hook's return is untouched.
+function spawnClearWatchdog({ stateDir, member, ts, timeoutSecs, env, sid, spawnImpl = spawn } = {}) {
+  const fail = (e) => appendHandoffEvent(stateDir, seatArg(member), 'watchdog_spawn_failed', sid, String((e && e.message) || e).slice(0, 120));
+  try {
+    const watchdog = path.join(__dirname, '../../scripts/lib/handoff-clear-watchdog.js');
+    const child = spawnImpl(process.execPath, [watchdog, stateDir, member, ts, String(timeoutSecs)],
+      { detached: true, stdio: 'ignore', env });
+    if (child && typeof child.unref === 'function') child.unref();
+    // ENOENT and friends surface asynchronously: an 'error' listener keeps them to the same one row.
+    if (child && typeof child.on === 'function') child.on('error', fail);
+  } catch (e) {
+    fail(e);
+  }
+}
 
 function logDecision(stateDir, sid, outcome, reason) {
   try {
@@ -143,16 +171,16 @@ function seatControl(action, env, stateDir, addr, sid) {
   return ok;
 }
 
-function appendHandoffEvent(stateDir, seat, event, session, rc) {
+function appendHandoffEvent(stateDir, seat, event, session, rc, ts) {
   try {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    const row = { seat, event, ts: new Date().toISOString(), session };
+    const row = { seat, event, ts: ts || new Date().toISOString(), session };
     if (rc !== undefined) row.rc = rc;
     fs.appendFileSync(path.join(stateDir, 'handoff-clear.jsonl'), JSON.stringify(row) + '\n', { mode: 0o600 });
   } catch { /* telemetry must never interrupt delivery */ }
 }
 
-function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0 } = {}) {
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, spawnImpl = spawn } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
@@ -209,7 +237,15 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
       // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
       if (accepted) {
-        if (handoff) appendHandoffEvent(stateDir, member, 'clear_sent', sid);
+        if (handoff) {
+          const ts = new Date().toISOString();
+          appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
+          // Accepted clear: the pause goes over to the new session's SessionStart. Backstop for the case
+          // where no session ever starts (the 06:03 updater leak): a detached watchdog resumes the seat
+          // after the deadline unless session_read / resume_ok already lifted the pause. 0 disables it.
+          const watchdogSecs = watchdogSpawnSeconds(env);
+          if (watchdogSecs > 0) spawnClearWatchdog({ stateDir, member, ts, timeoutSecs: watchdogSecs, env, sid, spawnImpl });
+        }
         try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
         try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
         try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
@@ -248,4 +284,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS };
+module.exports = { appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog };

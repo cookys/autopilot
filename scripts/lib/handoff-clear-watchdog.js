@@ -1,0 +1,101 @@
+'use strict';
+/**
+ * handoff-clear-watchdog — the backstop behind a handoff-level clear that the courier accepted.
+ *
+ * seat-auto-restart's dispatch() pauses the seat before `seat clear` and hands the pause over to the new
+ * session's SessionStart (pm-resume seatControl('resume')) when the clear is accepted (outcome 'requested',
+ * clear_sent recorded). When no new session ever starts, the pause would hold the seat until its own cap:
+ * the watchdog closes that leak. dispatch() spawns this worker detached right after the accepted clear;
+ * this file is its entry point.
+ *
+ * usage: node handoff-clear-watchdog.js <state-dir> <member-address> <clear-sent-ts> <timeout-secs>
+ *
+ * Behaviour: wait `timeout-secs` (the deadline was already spent by the time dispatch spawned this), then
+ * read <state-dir>/handoff-clear.jsonl once. When a `session_read` for the same seat (same seatArg value)
+ * is recorded at or after the clear_sent ts, or a `resume_ok` is already recorded, the pause is lifted or
+ * already lifted: exit without sending anything. Otherwise send `seat resume <seat>` through
+ * seat-auto-restart's seatControl (which records resume_ok / resume_failed itself) and append one
+ * `resume_watchdog` row to the same jsonl. The jsonl is read back first, so a SessionStart that landed
+ * during the wait is honoured. Fail-open: a bad argument, an unreadable jsonl or a throwing seatControl
+ * never throws and never blocks anything — this runs detached, off every hook's runtime path.
+ *
+ * AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S overrides the timeout at the dispatch() spawn site (default 180;
+ * 0 disables the spawn there); the CLI takes the resolved seconds as argv.
+ */
+const fs = require('fs');
+const path = require('path');
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+// Same seat key seat-auto-restart writes into handoff-clear.jsonl: the full address with any `@suffix`
+// stripped, last `/` segment only. seatControl compares on this value, so the watchdog must too.
+function seatArg(addr) { return String(addr || '').trim().replace(/@.*$/, '').split('/').pop(); }
+
+function readHandoffRows(stateDir) {
+  try {
+    const file = path.join(stateDir, 'handoff-clear.jsonl');
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
+      .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+      .filter((row) => row && typeof row === 'object');
+  } catch { return []; } // no or unreadable jsonl: nothing is known, the watchdog acts (a resume on a
+  // seat that was never paused is harmless; a leaked pause holds it until its cap).
+}
+
+// A `session_read` for the same seat at or after the clear_sent ts, or any `resume_ok` for it: the
+// handoff reader ran, or the pause is already lifted.
+function pauseLifted(rows, seat, clearTs) {
+  const clearMs = Date.parse(clearTs);
+  return rows.some((row) => {
+    if (row.seat !== seat) return false;
+    if (row.event === 'resume_ok') return true;
+    if (row.event !== 'session_read') return false;
+    const rowMs = Date.parse(row.ts);
+    return Number.isFinite(clearMs) && Number.isFinite(rowMs) && rowMs >= clearMs;
+  });
+}
+
+// Pure decision, no IO: `resume` when the pause must be lifted, `skip` when the jsonl already shows it lifted.
+function decide(rows, seat, clearTs) {
+  return pauseLifted(rows, seat, clearTs) ? 'skip' : 'resume';
+}
+
+// `env` defaults to process.env (the detached child's own environment). seatControl's courier resolves
+// FLEET_BIN through the env it is handed, so tests inject a fake bin here instead of mutating
+// process.env: a stray real `fleet` on the host must never answer the watchdog's resume.
+async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, env = process.env } = {}) {
+  const seat = seatArg(member);
+  if (!stateDir || !seat || !clearTs || !Number.isFinite(timeoutSecs) || timeoutSecs < 0) {
+    return { action: 'skip', reason: 'bad-args' };
+  }
+  if (timeoutSecs > 0) await sleep((sleepMs === null ? timeoutSecs * 1000 : sleepMs));
+  const rows = readHandoffRows(stateDir);
+  if (decide(rows, seat, clearTs) === 'skip') return { action: 'skip', reason: 'already-lifted' };
+  const { seatControl, appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  seatControl('resume', env, stateDir, member); // records resume_ok / resume_failed itself
+  appendHandoffEvent(stateDir, seat, 'resume_watchdog');
+  return { action: 'resume' };
+}
+
+async function main(argv = process.argv.slice(2)) {
+  const [stateDir, member, clearTs, timeoutRaw] = argv;
+  const timeoutSecs = Number(timeoutRaw);
+  try {
+    if (argv.length < 4 || !Number.isFinite(timeoutSecs) || timeoutSecs < 0) {
+      process.stderr.write('handoff-clear-watchdog: usage: <state-dir> <member-address> <clear-sent-ts> <timeout-secs>\n');
+      return 2;
+    }
+    const r = await watch({ stateDir, member, clearTs, timeoutSecs });
+    process.stdout.write(`handoff-clear-watchdog: ${JSON.stringify(r)}\n`);
+    return 0;
+  } catch (e) {
+    // Fail-open: the watchdog is a backstop, never a blocker.
+    process.stderr.write(`handoff-clear-watchdog: ${String((e && e.message) || e).slice(0, 200)}\n`);
+    return 1;
+  }
+}
+
+if (require.main === module) {
+  main().then((rc) => process.exit(rc));
+}
+
+module.exports = { watch, decide, seatArg, readHandoffRows };

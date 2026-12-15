@@ -258,21 +258,32 @@ nonclaude_home_deny_build_prefix() {
       # Refuse when the read-only socket IS the general courier socket: the
       # worker's fleet CLI would then route its normal courier traffic through
       # a read-only bind that the courier refuses (read_only_refused). The
-      # general socket follows the fleet CLI's own resolution order:
-      # $FLEET_COURIER_SOCKET, else $XDG_RUNTIME_DIR/fleet/courier.sock (XDG
-      # default /run/user/<uid>), else $XDG_STATE_HOME/fleet/courier.sock
-      # (default ~/.local/state). Compared with -ef, not string equality: a
-      # symlinked or re-rooted path can still name the same socket file.
-      local _ros_cand="" _ros_general=0
-      for _ros_cand in \
-        "${FLEET_COURIER_SOCKET:-}" \
-        "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/fleet/courier.sock" \
-        "${XDG_STATE_HOME:-${HOME:-}/.local/state}/fleet/courier.sock"; do
-        [ -n "$_ros_cand" ] || continue
-        if [ "$_ros" -ef "$_ros_cand" ]; then _ros_general=1; break; fi
-      done
+      # general socket resolves to exactly ONE file per the fleet CLI's
+      # resolution order: $FLEET_COURIER_SOCKET when set, else the first
+      # existing socket in the default order ($XDG_RUNTIME_DIR/fleet/
+      # courier.sock, XDG default /run/user/<uid>, then $XDG_STATE_HOME/
+      # fleet/courier.sock, default ~/.local/state). Only that single file
+      # is compared — with -ef, not string equality (a symlinked or re-rooted
+      # path can still name the same socket file). A DIFFERENT read-only
+      # socket sitting at a lower-priority default path is not the general
+      # socket and is mounted normally.
+      local _ros_cand="" _ros_c="" _ros_general=0
+      if [ -n "${FLEET_COURIER_SOCKET:-}" ]; then
+        _ros_cand="$FLEET_COURIER_SOCKET"
+      else
+        for _ros_c in \
+          "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/fleet/courier.sock" \
+          "${XDG_STATE_HOME:-${HOME:-}/.local/state}/fleet/courier.sock"; do
+          if [ -S "$_ros_c" ]; then _ros_cand="$_ros_c"; break; fi
+        done
+      fi
+      if [ -n "$_ros_cand" ] && [ "$_ros" -ef "$_ros_cand" ]; then _ros_general=1; fi
       if [ "$_ros_general" -eq 1 ]; then
-        printf 'autopilot: nonclaude_home_deny_read_only_socket_refused: FLEET_READ_ONLY_SOCKET (%s) is the general courier socket; it is not mounted read-only (worker fleet traffic would hit the read-only entry socket)\n' "$_ros" >&2
+        # %q keeps this refusal on exactly one line even for hostile paths
+        # (embedded newline); the one-line stderr contract is test-pinned.
+        local _ros_q=""
+        _ros_q="$(printf '%q' "$_ros")"
+        printf 'autopilot: nonclaude_home_deny_read_only_socket_refused: FLEET_READ_ONLY_SOCKET (%s) is the general courier socket; it is not mounted read-only (worker fleet traffic would hit the read-only entry socket)\n' "$_ros_q" >&2
       else
         rosock_args+=(--ro-bind "$_ros" "$_ros")
       fi

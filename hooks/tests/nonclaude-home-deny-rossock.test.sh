@@ -19,14 +19,20 @@
 #       FLEET_COURIER_SOCKET, a symlink of it, or the fleet default path
 #       $XDG_STATE_HOME/fleet/courier.sock with the var unset): refused — no
 #       --ro-bind for it, exactly one stderr line names the refusal reason.
+#   (e) the general socket resolves to exactly ONE file per fleet priority
+#       (FLEET_COURIER_SOCKET when set, else the first existing default-path
+#       socket): a different read-only socket B at the default path is
+#       mounted when FLEET_COURIER_SOCKET names socket A; and the refusal
+#       message stays on ONE line for a socket path containing a newline
+#       (printf %q).
 #
 # The argument-construction cases run wherever the library can be sourced
 # (they seed the same prepared-state globals nonclaude_home_deny_prepare sets,
 # so no bwrap namespace is needed). The end-to-end reverse probe (socket
 # reachable from inside the sandbox, host /run/user canary still masked,
 # bind mounted ro) runs only where bwrap can create namespaces, else SKIP.
-# Reverting the fix turns case (a), the (d) refusal cases and the functional
-# probe red.
+# Reverting the fix turns case (a), the (d) refusal cases, the (e) cases and
+# the functional probe red.
 . "$(dirname "$0")/lib.sh"
 
 if ! command -v bwrap >/dev/null 2>&1; then
@@ -218,6 +224,49 @@ assert_eq "1" "$(grep -cF 'nonclaude_home_deny_read_only_socket_refused' "$ERR_D
   "d3: exactly one stderr refusal line"
 assert_contains "$(cat "$ERR_D3")" "general courier socket" \
   "d3: refusal line states the reason (general courier socket)"
+
+# ============================================================================
+# (e) the general socket is ONE file per fleet priority; refusal line stays
+#     ONE line for a newline path
+# ============================================================================
+# e1: FLEET_COURIER_SOCKET -> socket A; FLEET_READ_ONLY_SOCKET -> a DIFFERENT
+#     socket B that sits at the fleet default path ($XDG_STATE_HOME/fleet/
+#     courier.sock). The effective general socket is A (the var wins over
+#     every default path), so B is not refused and IS mounted. Negative
+#     control against the old any-candidate loop, which refused B.
+DUMP_E1="$TEST_TMP/prefix-e1.txt"
+ERR_E1="$TEST_TMP/prefix-e1.err"
+FLEET_COURIER_SOCKET="$COUR_SOCK" XDG_STATE_HOME="$SFX_STATE" XDG_RUNTIME_DIR="$SFX_RUN" \
+  prefix_dump "$DEF_SOCK" > "$DUMP_E1" 2> "$ERR_E1"
+assert_not_contains "$(cat "$DUMP_E1")" "BUILD_PREFIX_FAILED" "e1: build_prefix succeeds"
+assert_eq "1" "$(pair_count "$DEF_SOCK" "$DUMP_E1")" \
+  "e1: read-only socket at the default path IS mounted when FLEET_COURIER_SOCKET names a different socket"
+assert_eq "0" "$(grep -cF 'nonclaude_home_deny_read_only_socket_refused' "$ERR_E1" || true)" \
+  "e1: no refusal line — a different socket at a lower-priority default path is not the general socket"
+
+# e2: a general courier socket whose path contains a NEWLINE: refused, and
+#     the stderr refusal message is exactly ONE line (path rendered with
+#     printf %q; a raw embedded newline would split it into two).
+NL_COUR_SOCK="$SFX_DIR/nl"$'\n'"co.sock"
+_make_unix_socket "$NL_COUR_SOCK" || {
+  echo "FAIL [nonclaude-home-deny-rossock] cannot create newline-path socket fixture"
+  finalize_test; exit 1
+}
+[ -S "$NL_COUR_SOCK" ] || {
+  echo "FAIL [nonclaude-home-deny-rossock] newline-path fixture is not a socket file"
+  finalize_test; exit 1
+}
+DUMP_E2="$TEST_TMP/prefix-e2.txt"
+ERR_E2="$TEST_TMP/prefix-e2.err"
+FLEET_COURIER_SOCKET="$NL_COUR_SOCK" XDG_STATE_HOME="$SFX_STATE" XDG_RUNTIME_DIR="$SFX_RUN" \
+  prefix_dump "$NL_COUR_SOCK" > "$DUMP_E2" 2> "$ERR_E2"
+assert_not_contains "$(cat "$DUMP_E2")" "BUILD_PREFIX_FAILED" "e2: build_prefix succeeds"
+assert_eq "1" "$(grep -cF 'nonclaude_home_deny_read_only_socket_refused' "$ERR_E2" || true)" \
+  "e2: newline-path general socket is refused (exactly one refusal)"
+assert_eq "1" "$(wc -l < "$ERR_E2")" \
+  "e2: refusal message is exactly one line for a path containing a newline"
+assert_contains "$(cat "$ERR_E2")" "general courier socket" \
+  "e2: refusal line states the reason (general courier socket)"
 
 # ============================================================================
 # End-to-end reverse probe (only where bwrap can create namespaces)

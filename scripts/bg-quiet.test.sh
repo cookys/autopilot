@@ -89,4 +89,16 @@ if STUB_FLEET_FAIL=1 "$BG_QUIET" --label fail-reg -- touch "$MARKER" 2>/dev/null
 fi
 [ ! -e "$MARKER" ] || { echo "FAIL: command ran despite fleet watch failure" >&2; exit 1; }
 
-echo "PASS: bg-quiet.test.sh (4/4)"
+# 5. Value option as the last argument (no value) -> fail fast with exit 2, not an arg-loop spin.
+# Without the `[ $# -ge 2 ]` guard, `shift 2` fails to advance and the loop spins forever (timeout 124).
+for OPT in --timeout --task --label; do
+  RC=0
+  ERR="$(timeout 5 "$BG_QUIET" "$OPT" 2>&1 >/dev/null)" || RC=$?
+  [ "$RC" -eq 2 ] || { echo "FAIL: $OPT without a value did not exit 2 (rc=$RC)" >&2; exit 1; }
+  case "$ERR" in
+    *"bg-quiet: $OPT needs a value"*) ;;
+    *) echo "FAIL: $OPT error does not name the option: $ERR" >&2; exit 1 ;;
+  esac
+done
+
+echo "PASS: bg-quiet.test.sh (5/5)"

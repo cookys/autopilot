@@ -121,4 +121,16 @@ assert_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "hooks/test
 assert_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "hooks/tests/two.test.sh" \
   "case4: not_finished lists the second suite left running by the cut"
 
+# ── Case 5 (negative control): a value option as the last argument must fail fast, not spin ──
+# Without the `[ $# -ge 2 ]` guard, `shift 2` fails to advance when the option has no value, so
+# the arg loop spins forever and this times out with 124 instead of exiting 2.
+timeout 5 bash "$PMS" --notify >"$TEST_TMP/pms-notify.out" 2>"$TEST_TMP/pms-notify.err"
+assert_eq "2" "$?" "case5: --notify without a value exits 2 within 5 s (arg loop does not spin)"
+assert_contains "$(cat "$TEST_TMP/pms-notify.err")" "post-merge-suite: --notify needs a value" \
+  "case5: the error names the option that needs a value"
+timeout 5 bash "$PMS" --merged >"$TEST_TMP/pms-merged.out" 2>"$TEST_TMP/pms-merged.err"
+assert_eq "2" "$?" "case5: --merged without a value exits 2 within 5 s"
+assert_contains "$(cat "$TEST_TMP/pms-merged.err")" "post-merge-suite: --merged needs a value" \
+  "case5: the error names --merged"
+
 finalize_test "post-merge-suite"

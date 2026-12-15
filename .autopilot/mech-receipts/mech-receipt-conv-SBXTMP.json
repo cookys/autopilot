@@ -1,0 +1,53 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-SBXTMP.md@0ad551a26a33391edfefc19e0a288dee56209e70#conv-SBXTMP",
+  "plan_base_sha": "0ad551a26a33391edfefc19e0a288dee56209e70",
+  "trio_artifact": "trio-conv-SBXTMP.json",
+  "pm_ruling": "01M9W099XN1TKAM2DNXB9FS5ZK",
+  "note": "PM ruling 01M9W099XN1TKAM2DNXB9FS5ZK: generation 8 of cap 2 adjudicated (follows 01M9VHV8FT3HMSSX8HBA0EYYDP); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-SBXTMP",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "2b1dc568e2221c78185b7b6ee6da8a770662dc58",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [consumer-checkout-containment] MUST-FIX With TMPDIR=/tmp, WT=/workers/job and writable AUTOPILOT_FAST_ROOT=/repo/.fast inside the consuming checkout /repo, the new picker creates /repo/.fast/tmp and places worker scratch inside the checkout. An external fast root whose tmp child symlinks into /repo also passes. This removes an existing containment gate. Keep the two-candidate order and restore consumer and main-checkout exclusion before creating the tmp child and when validating its resolved path at both selection sites.\nclass: checkout-containment-regression\nclass_sites: [\"scripts/dispatch-hetero.sh:1048\",\"scripts/dispatch-hetero.sh:1068\",\"scripts/dispatch-hetero.sh:1073\",\"scripts/dispatch-hetero.sh:1090\",\"scripts/dispatch-hetero.sh:3482\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1048\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1068\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1073\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1090\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:3482\"]\n🔵 [inherited-repo-negative-control] CUT/FOLLOW-UP The claimed red-on-revert case also passes against the supplied baseline because its existing containment predicate rejects the inherited in-repo TMPDIR. Use a writable external inherited directory and assert selection of the pinned fast-root parent to distinguish candidate order. Negative-control strength is excluded from blocking this round.\nclass: ineffective-negative-control\nclass_sites: [\"hooks/tests/dispatch-hetero-local-default.test.sh:1095\",\"hooks/tests/dispatch-hetero-local-default.test.sh:1117\",\"hooks/tests/dispatch-hetero-local-default.test.sh:1122\"]",
+      "findings_list": [
+        "🟠 [consumer-checkout-containment] MUST-FIX With TMPDIR=/tmp, WT=/workers/job and writable AUTOPILOT_FAST_ROOT=/repo/.fast inside the consuming checkout /repo, the new picker creates /repo/.fast/tmp and places worker scratch inside the checkout. An external fast root whose tmp child symlinks into /repo also passes. This removes an existing containment gate. Keep the two-candidate order and restore consumer and main-checkout exclusion before creating the tmp child and when validating its resolved path at both selection sites.\nclass: checkout-containment-regression\nclass_sites: [\"scripts/dispatch-hetero.sh:1048\",\"scripts/dispatch-hetero.sh:1068\",\"scripts/dispatch-hetero.sh:1073\",\"scripts/dispatch-hetero.sh:1090\",\"scripts/dispatch-hetero.sh:3482\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1048\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1068\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1073\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:1090\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:3482\"]",
+        "🔵 [inherited-repo-negative-control] CUT/FOLLOW-UP The claimed red-on-revert case also passes against the supplied baseline because its existing containment predicate rejects the inherited in-repo TMPDIR. Use a writable external inherited directory and assert selection of the pinned fast-root parent to distinguish candidate order. Negative-control strength is excluded from blocking this round.\nclass: ineffective-negative-control\nclass_sites: [\"hooks/tests/dispatch-hetero-local-default.test.sh:1095\",\"hooks/tests/dispatch-hetero-local-default.test.sh:1117\",\"hooks/tests/dispatch-hetero-local-default.test.sh:1122\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-K0Wlji",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "22557f3e700ad0568cffc0f744de103ee0c94eac902bb4f0ad6acc48cf2a19be",
+      "head_sha": "2b1dc568e2221c78185b7b6ee6da8a770662dc58"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 8,
+    "generation_cap": 2,
+    "pm_msg": "01M9W099XN1TKAM2DNXB9FS5ZK",
+    "follows_task": "01M9VHV8FT3HMSSX8HBA0EYYDP"
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "f8832de031b9ec40a13881dc06e7f898b3be24f3",
+      "after": "114b776ea6fc866ea7f103f6a1d41515f6032e2f"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "aea1c9f5b20a59b03a5f27cd07e81797258d1bb5",
+      "after": "f101a984df8da01441fb5baaddf4367becbe989b"
+    }
+  ]
+}

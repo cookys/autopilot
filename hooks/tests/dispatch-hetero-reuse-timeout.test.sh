@@ -46,6 +46,23 @@
 #        process (the fake git) advances the just-created continuation ref with a commit:
 #        cleanup deletes with the expected old value (the creation tip), so the advanced
 #        ref survives the failed add (its survival assertion is the red without the fix).
+#   (2g) continuation-ref-cleanup: NO repository-wide `git worktree prune` — an UNRELATED
+#        worktree whose directory just vanished (disconnected storage) keeps its
+#        administrative metadata; the cleanup touches only this call's own worktree (the
+#        entry-survival assertion is the red without the fix).
+#   (2h) continuation-ref-cleanup: when the cleanup's `git worktree list` inventory
+#        FAILS, the ref is retained and one hint line is printed — the old process
+#        substitution swallowed the exit code, so an empty-via-failure listing read as
+#        "nothing registered, nothing checked out" and the delete ran (the ref-survival
+#        assertion is the red without the fix).
+#   (2i) continuation-ref-cleanup: the forced removal of $WT is ownership-verified — a
+#        worktree another process registered at the same path (foreign branch, uncommitted
+#        changes) is never deleted; only a registration that names this call's ref is
+#        removed (the uncommitted-file survival assertion is the red without the fix).
+#   (2j) merge-ref-quoting: a single quote in the branch name (`fix/o'brien`, a legal git
+#        branch) is escaped as '\'' before the full ref is wrapped in single quotes in the
+#        printed merge-back command, so the command stays executable and shell-parses back
+#        to the created ref (the escaped-token assertion is the red without the fix).
 #   (2d) occupancy-locale: occupancy is decided ONLY by `git worktree list --porcelain`;
 #        with a fake git that refuses the plain attach with a NON-English (French) message,
 #        the held branch is still detected and the continuation runs. (LC_ALL=fr_FR.UTF-8
@@ -787,6 +804,170 @@ assert_eq "another process advanced the continuation" "$(git -C "$TARGET" log -1
 assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-advanced: the held branch (pre-existing, sha == base) is never deleted"
 assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1" 2>/dev/null || echo gone)" "cont-advanced: pre-existing -c1 sha unchanged"
 assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-advanced: holder stays attached"
+
+# --- (2g) continuation-ref-cleanup: no repository-wide prune — an unrelated stale ---------
+# worktree (its storage just "disconnected": directory gone, registration remains) keeps its
+# administrative metadata. The failed-continuation cleanup may only touch the worktree THIS
+# call registered; the old cleanup ran a repository-wide `git worktree prune`, which strips
+# exactly that unrelated entry — the entry-survival assertion is the red without the fix.
+new_target cont-prune
+BRANCH_holder="$(case_branch cont-prune)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-prune "$BRANCH_holder")"
+# The UNRELATED worktree: registered, then its directory disappears (disconnected storage) —
+# `git worktree prune` would strip its registration, a targeted removal of $WT would not.
+UNRELATED_WT="$TEST_TMP/unrelated cont-prune"
+git -C "$TARGET" worktree add -q -b cont-prune-unrelated "$UNRELATED_WT"
+rm -rf -- "$UNRELATED_WT"
+FAKE_BIN="$TEST_TMP/bin-cont-prune"; mkdir -p "$FAKE_BIN"
+cp "$TEST_TMP/bin-cont-addfail/git" "$FAKE_BIN/git"   # the (2c) add-refusing stub
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-prune" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-prune" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-prune.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-prune: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-prune.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-prune status"
+# THE red: a repository-wide `git worktree prune` in the cleanup strips the unrelated
+# worktree's stale registration. The cleanup may only touch this call's own worktree.
+assert_eq 'true' "$(git -C "$TARGET" worktree list --porcelain | grep -qx "worktree $UNRELATED_WT" && echo true || echo false)" "cont-prune: the unrelated (dir-gone) worktree keeps its registration — no repository-wide prune (red without the fix: the prune stripped it)"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-prune: this call's own -c1 ref is still reaped"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-prune: holder stays attached"
+
+# --- (2h) continuation-ref-cleanup: a FAILED worktree inventory retains the ref -------------
+# The (2c) fake-git shape with one twist: the plain `worktree add` refusal leaves a marker
+# so that every LATER `git worktree list` (the cleanup's inventory) fails too — e.g. the
+# common dir is briefly unavailable. The old cleanup read the listing through a process
+# substitution, which swallowed the exit code: the empty-via-failure listing read as
+# "nothing is registered, nothing is checked out" and the delete ran. The cleanup must
+# require a SUCCESSFUL COMPLETE inventory, retain the ref on inventory failure and print
+# one hint line — the ref-survival assertion is the red without the fix.
+new_target cont-inventory
+BRANCH_holder="$(case_branch cont-inventory)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-inventory "$BRANCH_holder")"
+FAKE_BIN="$TEST_TMP/bin-cont-inventory"; mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+# Skip a leading -C <dir>. Refuse the continuation's plain `worktree add` (NO -b),
+# leaving a marker file so that every LATER `worktree list` (the cleanup's inventory)
+# fails. Everything else passes through to the real git.
+_a1="${1:-}"; _a2="${2:-}"
+if [ "${_a1}" = "-C" ]; then _a1="${3:-}"; _a2="${4:-}"; fi
+if [ "${_a1}" = "worktree" ] && [ "${_a2}" = "add" ]; then
+  has_b=0
+  for a in "$@"; do [ "$a" = "-b" ] && has_b=1; done
+  if [ "$has_b" -eq 0 ]; then
+    touch "$FAKE_INV_MARKER"
+    printf 'fatal: simulated worktree-add failure\n' >&2
+    exit 128
+  fi
+fi
+if [ "${_a1}" = "worktree" ] && [ "${_a2}" = "list" ] && [ -e "${FAKE_INV_MARKER:-/nonexistent}" ]; then
+  printf 'fatal: simulated worktree-list failure\n' >&2
+  exit 1
+fi
+exec /usr/bin/git "$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+FAKE_INV_MARKER="$TEST_TMP/inv-fail-marker-cont-inventory"; rm -f -- "$FAKE_INV_MARKER"
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-inventory" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-inventory" FAKE_INV_MARKER="$FAKE_INV_MARKER" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-inventory.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-inventory: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-inventory.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-inventory status"
+# THE red: the old process-substitution inventory swallowed the list failure and the
+# delete reaped the ref. A successful-complete inventory is required before any delete.
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-inventory: the continuation ref is retained when the inventory fails (red without the fix: the swallowed failure read as an empty listing and the delete ran)"
+assert_contains "$(cat "$TEST_TMP/cont-inventory.err")" "continuation-ref-cleanup: worktree inventory failed; retaining refs/heads/${BRANCH_holder}-c1" "cont-inventory: one hint line names the retained ref"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-inventory: holder stays attached"
+
+# --- (2i) continuation-ref-cleanup: the forced removal of $WT is ownership-verified ---------
+# Before the continuation `worktree add` fails, another process (the fake git) registers an
+# UNRELATED worktree at exactly the planned path — a foreign branch, with uncommitted
+# changes — then the add fails as if the race were lost. The old cleanup force-removed $WT
+# blindly, destroying that process's checkout. The removal now runs only when the
+# registration at $WT names THIS call's ref (git's own registry is the ownership marker);
+# a foreign registration is preserved — the uncommitted-file survival assertion is the red
+# without the fix.
+new_target cont-foreign
+BRANCH_holder="$(case_branch cont-foreign)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-foreign "$BRANCH_holder")"
+FOREIGN_BRANCH="cont-foreign-wt"
+git -C "$TARGET" branch "$FOREIGN_BRANCH" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+FAKE_BIN="$TEST_TMP/bin-cont-foreign"; mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+# On the continuation's plain `worktree add <wt> <branch>` (NO -b): first register an
+# UNRELATED worktree (another process, the FAKE_FOREIGN_BRANCH branch) at exactly the
+# planned path, with an uncommitted file, then refuse the add (the race lost).
+if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
+  has_b=0
+  for a in "$@"; do [ "$a" = "-b" ] && has_b=1; done
+  if [ "$has_b" -eq 0 ]; then
+    # The planned path is the first non-flag arg AFTER the `add` subcommand
+    # (the command is `worktree add --quiet <path> <branch>`); skipping only
+    # leading flags would grab the `worktree` subcommand instead.
+    _wt_path=""
+    _seen_add=0
+    for a in "$@"; do
+      if [ "$a" = "add" ]; then _seen_add=1; continue; fi
+      [ "$_seen_add" = "1" ] || continue
+      case "$a" in -*) ;; *) _wt_path="$a"; break ;; esac
+    done
+    if [ -n "$_wt_path" ]; then
+      /usr/bin/git worktree add -q "$_wt_path" "$FAKE_FOREIGN_BRANCH" >/dev/null 2>&1 || true
+      [ -d "$_wt_path" ] && printf 'foreign work\n' > "$_wt_path/foreign-uncommitted.txt"
+    fi
+    printf 'fatal: simulated worktree-add failure\n' >&2
+    exit 128
+  fi
+fi
+exec /usr/bin/git "$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-foreign" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-foreign" FAKE_FOREIGN_BRANCH="$FOREIGN_BRANCH" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-foreign.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-foreign: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-foreign.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-foreign status"
+# THE red: the old blind `git worktree remove --force $WT` destroyed the foreign checkout.
+# The ownership-verified removal must leave it, uncommitted file included.
+FOREIGN_WT="$(git -C "$TARGET" worktree list --porcelain | awk -v b="refs/heads/$FOREIGN_BRANCH" '/^worktree /{p=substr($0,10)} $0=="branch "b{print p}')"
+[ -n "$FOREIGN_WT" ] || fail "cont-foreign: the foreign worktree registration is missing from the listing (stderr=$(cat "$TEST_TMP/cont-foreign.err"))"
+assert_eq "$(cat "$FOREIGN_WT/foreign-uncommitted.txt" 2>/dev/null || echo missing)" 'foreign work' "cont-foreign: the foreign checkout (uncommitted file included) survives the failed add (red without the fix: the blind force-remove deleted it)"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-foreign: this call's own -c1 ref is still reaped"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-foreign: holder stays attached"
+
+# --- (2j) merge-ref-quoting: a single quote in the branch name keeps the command runnable ---
+# `fix/o'brien` is a legal git branch name. The printed merge-back command wraps the FULL
+# ref in single quotes; the embedded single quote must first be escaped as '\'' or the
+# command leaves the shell quotation unterminated. The escaped-token assertion — and
+# shell-parsing the printed token back to the created ref — is the red without the fix.
+new_target cont-quote
+BRANCH_holder="fix/o'brien"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-quote "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case cont-quote "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-quote status"
+assert_eq "fix/o'brien-c1" "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "cont-quote: continuation landed on -c1"
+Q="'"
+assert_contains "$(cat "$TEST_TMP/cont-quote.err")" "合回：git merge --ff-only ${Q}refs/heads/fix/o${Q}\\${Q}${Q}brien-c1${Q}" "cont-quote: the printed ref escapes the embedded single quote as '\'' (red without the fix: the quote was left raw and the command broke)"
+# The token the rail actually printed must shell-parse back to the created ref.
+_actual_token="$(grep -o "git merge --ff-only .*" "$TEST_TMP/cont-quote.err" | tail -n1 | sed 's/^git merge --ff-only //')"
+assert_eq "refs/heads/fix/o'brien-c1" "$(eval "printf '%s' $_actual_token" 2>/dev/null || echo parse-error)" "cont-quote: the printed command resolves to the intended branch"
 
 # --- (2d) occupancy-locale: a non-English refusal never hides the held branch -------------------
 # The brief offers LC_ALL=fr_FR.UTF-8 or a fake git emitting non-English messages; this host

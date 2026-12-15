@@ -707,6 +707,16 @@
    "file": "scripts/dispatch-ticket.sh",
    "match": "printf '%s' \"${TMPDIR:-/tmp}\"",
    "reason": "The else-branch of the same runs-dir resolver: prints the temp root path; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "--tmpfs \"/tmp/tmux-",
+   "reason": "bwrap --tmpfs mount point masking the host tmux socket dir inside the sandbox argv; the path is never created or allocated by this script, bwrap only overlays it, and it vanishes with the sandbox."
+  },
+  {
+   "file": "scripts/lib/nonclaude-home-deny.sh",
+   "match": "--tmpfs \"/tmp/tmux-",
+   "reason": "Same bwrap --tmpfs overlay of the tmux socket dir in both deny-prefix branches; mount point only, nothing allocated, disappears with the sandbox."
   }
  ]
 }

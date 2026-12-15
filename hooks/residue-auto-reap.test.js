@@ -277,17 +277,28 @@ test('dispatched repos: a foreign-account manifest is not swept; the closeout ta
   const runs = path.join(fx.root, 'runs');
   const epoch = Math.floor(Date.now() / 1000);
   writeManifest(runs, 'run-own', { repo_identity: `git-common-dir:${path.join(repoB, '.git')}`, started_epoch: epoch });
-  // The foreign manifest is faked by stubbing fs.statSync so the file reports another account's uid
-  // (only root can really chown, and the hook runs in-process for the lib-level assertions).
+  // The foreign manifest is faked at the descriptor level: the lib opens each manifest ONCE and takes
+  // the uid from the fstat of that descriptor, so the stub records which descriptors opened the
+  // foreign path and fstat reports another account's uid for them (only root can really chown, and
+  // the lib-level assertions run in-process).
   const foreign = path.join(runs, 'run-foreign.manifest.json');
   writeManifest(runs, 'run-foreign', { repo_identity: `git-common-dir:${path.join(repoC, '.git')}`, started_epoch: epoch });
-  const realStat = fs.statSync;
+  const realOpen = fs.openSync;
+  const realFstat = fs.fstatSync;
+  const realClose = fs.closeSync;
   const foreignUid = process.getuid() + 1;
-  fs.statSync = (p, o) => {
-    const st = realStat(p, o);
-    if (String(p) === foreign) return new Proxy(st, { get: (t, k) => (k === 'uid' ? foreignUid : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+  const foreignFds = new Set();
+  fs.openSync = (p, o) => {
+    const r = realOpen(p, o);
+    if (typeof p === 'string' && path.resolve(p) === foreign) foreignFds.add(r);
+    return r;
+  };
+  fs.fstatSync = (f) => {
+    const st = realFstat(f);
+    if (typeof f === 'number' && foreignFds.has(f)) return new Proxy(st, { get: (t, k) => (k === 'uid' ? foreignUid : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
     return st;
   };
+  fs.closeSync = (f) => { foreignFds.delete(f); return realClose(f); };
   Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
   try {
     const got = LIB.dispatchedRepos({ env: fx.env, excludeCommon: fx.common });
@@ -300,7 +311,61 @@ test('dispatched repos: a foreign-account manifest is not swept; the closeout ta
     const j = JSON.parse(closeout.stdout);
     assert.strictEqual(j.manifests_read, 2, 'the closeout table reads both manifests regardless of uid');
   } finally {
-    fs.statSync = realStat;
+    fs.openSync = realOpen;
+    fs.fstatSync = realFstat;
+    fs.closeSync = realClose;
+  }
+});
+
+test('readManifests: uid and content come from the same descriptor — a swap between stat and read cannot mix them', () => {
+  if (typeof process.getuid !== 'function') return; // no uid information: nothing to pin
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-mix-'));
+  try {
+    const runs = path.join(root, 'runs');
+    fs.mkdirSync(runs, { recursive: true });
+    const file = path.join(runs, 'swap.manifest.json');
+    const ownUid = process.getuid();
+    const now = Math.floor(Date.now() / 1000);
+    const pre = { uid: ownUid, content: JSON.stringify({ repo_identity: 'git-common-dir:/x/own', started_epoch: now }) };
+    const post = { uid: ownUid + 1, content: JSON.stringify({ repo_identity: 'git-common-dir:/x/foreign', started_epoch: now }) };
+    fs.writeFileSync(file, pre.content);
+
+    // Torn fake fs: the path-level view is already swapped — statSync sees the pre-swap file (our
+    // uid), readFileSync gets the post-swap content (the foreign manifest). A descriptor
+    // (openSync/fstatSync/readSync) is bound to the inode it was opened on, so the uid and the
+    // bytes read through it can never come from two different files.
+    const fds = new Map();
+    let nextFd = 1;
+    const real = {
+      statSync: fs.statSync, readFileSync: fs.readFileSync, openSync: fs.openSync,
+      fstatSync: fs.fstatSync, readSync: fs.readSync, closeSync: fs.closeSync,
+    };
+    fs.statSync = (p, o) => (String(p) === file ? { uid: pre.uid, size: pre.content.length, isFile: () => true } : real.statSync(p, o));
+    fs.readFileSync = (p, o) => (String(p) === file ? post.content : real.readFileSync(p, o));
+    fs.openSync = (p, o) => (String(p) === file ? (fds.set(nextFd, pre), nextFd++) : real.openSync(p, o));
+    fs.fstatSync = (f) => (typeof f === 'number' && fds.has(f) ? { uid: fds.get(f).uid, size: fds.get(f).content.length, isFile: () => true } : real.fstatSync(f));
+    fs.readSync = (fd, buf, offset, length, position) => {
+      const gen = fds.get(fd);
+      if (gen) {
+        const n = Math.min(length, gen.content.length - position);
+        if (n > 0) Buffer.from(gen.content, 'utf8').subarray(position, position + n).copy(buf, offset);
+        return n;
+      }
+      return real.readSync(fd, buf, offset, length, position);
+    };
+    fs.closeSync = (fd) => (fds.delete(fd) ? fd : real.closeSync(fd));
+    try {
+      const { readManifests } = require('../scripts/lib/dispatch-runs-manifests.js');
+      const r = readManifests([runs], new Set(), { onlyUid: ownUid });
+      assert.strictEqual(r.manifests.length, 1, `one manifest, got ${r.manifests.length} (skipped=${r.skipped})`);
+      const m = r.manifests[0];
+      assert.strictEqual(m.uid, ownUid, 'the uid is the inode the descriptor was opened on');
+      assert.strictEqual(m.obj.repo_identity, 'git-common-dir:/x/own', 'the content is that same inode — the foreign replacement is never read');
+    } finally {
+      for (const k of Object.keys(real)) fs[k] = real[k];
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

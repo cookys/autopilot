@@ -19,10 +19,13 @@
 //                          explicitMissing when it was passed explicitly. A file that is not a JSON
 //                          object, or whose started_epoch is missing / not positive, counts in skipped.
 //                          opts.onlyUid (a number): keep only manifests whose FILE uid equals it —
-//                          "belongs to the current account". UID information is per-file: the stat
-//                          that reads the file also carries its inode uid. When the platform has no
-//                          usable uid (no process.getuid, or the stat yields none), onlyUid keeps
-//                          every manifest, so the filter never silently empties the list.
+//                          "belongs to the current account". UID information is per-file: the file is
+//                          opened ONCE and both its fstat (regular-file check, inode uid) and its
+//                          content are read through that same descriptor, so a manifest replaced at
+//                          the path mid-read cannot lend its contents to the previous file's uid.
+//                          When the platform has no usable uid (no process.getuid, or the fstat
+//                          yields none), onlyUid keeps every manifest, so the filter never silently
+//                          empties the list.
 //
 // READ-ONLY: this lib never writes, never deletes. Callers decide what to do with the manifests.
 
@@ -65,6 +68,19 @@ function toEpoch(v) {
   return null;
 }
 
+// Read an opened file whole through its descriptor. `size` is the fstat size of that same descriptor.
+function readFdContents(fd, size) {
+  if (size <= 0) return '';
+  const buf = Buffer.alloc(size);
+  let off = 0;
+  while (off < size) {
+    const n = fs.readSync(fd, buf, off, size - off, off);
+    if (n === 0) break;
+    off += n;
+  }
+  return buf.toString('utf8', 0, off);
+}
+
 // Returns { manifests, scannedDirs, explicitMissing, discovered, skipped }.
 // A dir that does not exist (or cannot be read) is skipped silently when it came from the defaults,
 // and named on stderr when it was passed explicitly via --runs-dir.
@@ -90,13 +106,25 @@ function readManifests(dirs, explicitDirs, opts = {}) {
       const file = path.join(d, e.name);
       let obj;
       let uid;
+      let fd;
       try {
-        const st = fs.statSync(file);
-        obj = JSON.parse(fs.readFileSync(file, 'utf8'));
+        // Open ONCE and keep the descriptor for both the identity check and the content, so a
+        // manifest replaced at the path between stat and read cannot mix the old file's uid with
+        // the replacement's contents (or vice versa). fstat the descriptor — not the path — and
+        // require a regular file before trusting its uid.
+        fd = fs.openSync(file, 'r');
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) {
+          skipped++;
+          continue;
+        }
         uid = typeof st.uid === 'number' ? st.uid : null;
+        obj = JSON.parse(readFdContents(fd, st.size));
       } catch (_e) {
         skipped++;
         continue;
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
       }
       if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
         skipped++;

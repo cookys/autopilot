@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-REGATEC.md@e5053b876befc2bbd1cdcfc9eecfc216487605be#conv-REGATEC",
+  "plan_base_sha": "e5053b876befc2bbd1cdcfc9eecfc216487605be",
+  "trio_artifact": "trio-conv-REGATEC.json",
+  "pm_ruling": "01M9V46ATWP1XEEW0S4Y22EZSA",
+  "note": "PM ruling 01M9V46ATWP1XEEW0S4Y22EZSA: one single-seat SHIP-AS-IS review (of fb708bcdf575925bad172ca1e08be57d178e68df) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-REGATEC",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "fb708bcdf575925bad172ca1e08be57d178e68df",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=documented REGATE_CMD, trusted gate selection, worktree context, argument preservation, timeout, failure propagation and Codex mirror; evidence=the wrapper changes into the supplied worktree and executes the trusted AP script with all four original arguments and a configurable 900-second default timeout, the regression test checks recorded cwd and arguments plus rc=23 against a conflicting successful candidate gate, and both mirrors match; conclusion=the diff preserves existing gate requirements and demonstrates no reachable in-scope product failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8FHaud",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "779243faf7e2e7cde1efc3cbdd5819ca89c488a7d0886fab47d1cfcc3f9f9c90",
+      "head_sha": "fb708bcdf575925bad172ca1e08be57d178e68df"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lane-pipe/README.md",
+      "mode": "100644",
+      "before": "39cfb828fc97b1c55ebd61b0e7b5e7cd0de99dda",
+      "after": "578899347c08664dc4ead62ac9854cd3187acd3a"
+    },
+    {
+      "path": "scripts/lane-pipe/regate-affected.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "3af90647e5e597f07ea45d201397901f645388d1"
+    }
+  ]
+}

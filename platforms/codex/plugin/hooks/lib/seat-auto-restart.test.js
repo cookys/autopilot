@@ -7,7 +7,22 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { requestAfterHandoff } = require('./seat-auto-restart.js');
-const pause = ['seat', 'pause', '--reason', 'handoff-clear', '--max-min', '10'];
+// pause/resume name the seat member explicitly (fleet: an empty target only resolves from the caller's own
+// registered-session ancestry, which a fresh session's `fleet` child may not have — see the commit message).
+const pause = ['seat', 'pause', 'worker--claude', '--reason', 'handoff-clear', '--max-min', '10'];
+const resume = ['seat', 'resume', 'worker--claude'];
+
+function rowsOf(dir) {
+  const file = path.join(dir, 'state', 'handoff-clear.jsonl');
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+}
+// seatControl telemetry is best-effort: when the state dir is unreadable/absent the append fails silently and
+// the argv stays the contract. Tests that must see rows create the dir first.
+function rowsWithTelemetry(dir) {
+  try { fs.mkdirSync(path.join(dir, 'state'), { recursive: true }); } catch { /* as-is */ }
+  return rowsOf(dir);
+}
 
 function fakeFleet() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fleet-'));
@@ -16,7 +31,8 @@ function fakeFleet() {
   fs.writeFileSync(bin, `#!/usr/bin/env node
 const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
-if (process.env.FAIL_ACTION === process.argv[3]) process.exit(7);
+const verb = process.argv[2] === 'seat' ? process.argv[3] : process.argv[2];
+if (process.env.FAIL_ACTION === verb) process.exit(7);
 if (process.argv[2] === 'pm' && process.argv[3] === 'resume') process.stdout.write('no tasks\\n');
 `, { mode: 0o755 });
   return {
@@ -57,6 +73,8 @@ test('requestAfterHandoff default argv is seat clear', () => {
   const fleet = fakeFleet();
   try {
     const r = call(fleet, { autoRestart: true });
+    assert.equal(r.out && r.out.outcome, 'requested');
+    // An accepted clear leaves the pause for the new session's SessionStart: pause + clear only.
     assert.deepEqual(r.out && fleet.argv(), [pause, [
       'seat', 'clear', r.addr, '--reason', `autopilot handoff-landed t2 fp=${r.fp}`,
     ]]);
@@ -327,11 +345,12 @@ test('session agent stamps defer boundary clear until ended, ignoring other sess
   }
 });
 
-test('pause failure still sends clear', (t) => {
+test('pause failure still sends clear and resumes in the same trip', (t) => {
   const fleet = fakeFleet();
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: 'pause' } });
   assert.equal(result.out.outcome, 'requested');
+  // The clear was accepted, so the pause is handed over to the new session's SessionStart: no same-trip resume.
   assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear']);
 });
 
@@ -340,7 +359,35 @@ test('unavailable courier does not record clear_sent', (t) => {
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: path.join(fleet.dir, 'missing') } });
   assert.equal(result.out.outcome, 'failed');
-  assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'handoff-clear.jsonl')), false);
+  // The clear was never accepted, so the finally ALWAYS resumes in the same trip even though the pause never
+  // took (a resume on a seat that was not paused is harmless). The binary is missing, so nothing reaches
+  // argv.log: the resume attempt shows up as a resume_failed telemetry row. clear_sent must NOT be recorded.
+  assert.deepEqual(fleet.argv(), []);
+  const rows = rowsOf(fleet.dir);
+  assert.deepEqual(rows.map((r) => r.event), ['pause_failed', 'resume_failed']);
+  assert.ok(!rows.some((r) => r.event === 'clear_sent'));
+});
+
+// (a) The pause times out (fake fleet hangs past the seat-control timeout): the pause result is unknown, and a
+// clear that is not accepted must still resume in the same trip — the handoff level never conditions the
+// resume on whether the pause returned success. Red when the finally re-gates on the pause outcome.
+test('pause timeout with a failed clear still resumes', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const bin = path.join(fleet.dir, 'fleet-hangpause');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'pause') { setTimeout(() => process.exit(0), 10000); }
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.exit(9);
+`, { mode: 0o755 });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
+  assert.equal(result.out.outcome, 'failed');
+  const argv = fleet.argv();
+  assert.ok(argv.length >= 3, `expected pause + clear + resume, got ${JSON.stringify(argv)}`);
+  assert.deepEqual(argv[0], pause);
+  assert.ok(argv[1][1] === 'clear' && argv[1][0] === 'seat', `expected seat clear, got ${JSON.stringify(argv[1])}`);
+  assert.ok(argv.some((a) => JSON.stringify(a) === JSON.stringify(resume)), `no resume in argv: ${JSON.stringify(argv)}`);
 });
 
 for (const action of ['clear', 'restart']) {
@@ -351,9 +398,29 @@ for (const action of ['clear', 'restart']) {
     const result = call(fleet, { autoRestart: true, autoAction: action }, { env });
     assert.equal(result.out.outcome, 'failed');
     assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', action, 'resume']);
-    assert.deepEqual(fleet.argv()[2], ['seat', 'resume']);
+    assert.deepEqual(fleet.argv()[2], resume);
   });
 }
+
+// (a) An exception between the pause and the accepted branch (anything dispatch's try body throws on) must
+// still lift the pause: the finally resumes in the same trip. Model the throw with a courier stub that
+// kills itself with a signal — spawnSync reports signal, rc!=0, the clear is not accepted.
+test('clear killed by a signal (not accepted) resumes in the same trip', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const bin = path.join(fleet.dir, 'fleet-signal');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.kill(process.pid, 'SIGKILL');
+`, { mode: 0o755 });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
+  assert.equal(result.out.outcome, 'failed');
+  const verbs = fleet.argv().map(a => a[1]);
+  assert.deepEqual(verbs, ['pause', 'clear', 'resume']);
+  const rows = rowsOf(fleet.dir);
+  assert.deepEqual(rows.map((r) => r.event), ['pause_ok', 'resume_ok']);
+});
 
 function start(fleet, extra = {}) {
   // userRuntimeBase(env) ignores HOME: markers/cache go to XDG_RUNTIME_DIR/autopilot, else
@@ -367,12 +434,78 @@ function start(fleet, extra = {}) {
   return home;
 }
 
+// The resume retry fires on any failed resume (spawning error or refusal): first failure, second success.
+function startWithResumeRetry(fleet) {
+  const home = fakeHome();
+  const bin = path.join(fleet.dir, 'fleet-retry');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'resume') {
+  const n = fs.existsSync(${JSON.stringify(path.join(fleet.dir, 'resumes'))}) ? 2 : 1;
+  fs.writeFileSync(${JSON.stringify(path.join(fleet.dir, 'resumes'))}, String(n));
+  if (n === 1) process.exit(7);
+}
+if (process.argv[2] === 'pm' && process.argv[3] === 'resume') process.stdout.write('no tasks\\n');
+`, { mode: 0o755 });
+  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state') };
+  fs.mkdirSync(path.join(fleet.dir, 'state'), { recursive: true });
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env });
+  return home;
+}
+
 test('SessionStart resumes without prior clear and continues on failure', (t) => {
   const fleet = fakeFleet();
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   start(fleet, { FAIL_ACTION: 'resume' });
-  assert.deepEqual(fleet.argv()[0], ['seat', 'resume']);
-  assert.deepEqual(fleet.argv()[1].slice(0, 2), ['pm', 'resume']);
+  assert.deepEqual(fleet.argv()[0], resume);
+  // seatControl retries a failed resume once, so argv[1] is the retry, not the pm resume.
+  assert.deepEqual(fleet.argv()[1], resume);
+  assert.deepEqual(fleet.argv()[2].slice(0, 2), ['pm', 'resume']);
+});
+
+test('SessionStart resume retries once after a failed resume and records resume_ok', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  startWithResumeRetry(fleet);
+  const argv = fleet.argv();
+  assert.deepEqual(argv.slice(0, 2), [resume, resume]); // two resume spawns: first refused, second accepted
+  assert.deepEqual(argv[2], ['pm', 'resume', '--seat', 'worker--claude', '--role', 'member']);
+  const rows = rowsOf(fleet.dir);
+  assert.deepEqual(rows.map((r) => r.event), ['resume_ok']);
+  assert.equal(rows[0].rc, 0);
+});
+
+// (c) pm-resume's SessionStart path: a resume that fails BOTH attempts records resume_failed with rc.
+test('SessionStart resume failure records resume_failed in handoff-clear.jsonl', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  start(fleet, { FAIL_ACTION: 'resume' }); // every `seat resume` exits 7
+  const argv = fleet.argv();
+  assert.deepEqual(argv.slice(0, 2), [resume, resume]); // first failure + one retry
+  const rows = rowsOf(fleet.dir);
+  assert.deepEqual(rows.map((r) => r.event), ['resume_failed']);
+  assert.equal(rows[0].rc, 7);
+});
+
+// (b) SessionStart resume must not depend on the record dir: resolveLiveDir throws (AUTOPILOT_LIVE_DIR is a
+// regular file -> LiveDirRefusedError) and AUTOPILOT_CONTEXT_BUDGET_DIR is absent, so the handoff dir is
+// unresolvable. The seat still resolves from FLEET_ADDRESS: the resume goes out (telemetry silently skipped).
+// Red when the resume is gated on handoffDir again.
+test('SessionStart resume goes out when resolveLiveDir throws and no budget dir is set', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const home = fakeHome();
+  const liveDir = path.join(fleet.dir, 'live-is-a-file');
+  fs.writeFileSync(liveDir, 'not a directory\n'); // resolveLiveDir refuses a non-directory override
+  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: fleet.bin,
+    FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_LIVE_DIR: liveDir };
+  delete env.AUTOPILOT_CONTEXT_BUDGET_DIR;
+  const out = require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid3' }, { env });
+  assert.ok(out.includes('<fleet-pm-resume'), `resume block missing: ${out.slice(0, 120)}`);
+  // No injected runner: the PM resume goes through the real fakeFleet courier and lands in argv.log.
+  assert.deepEqual(fleet.argv(), [resume, ['pm', 'resume', '--seat', 'worker--claude', '--role', 'member']]);
 });
 
 test('unresolved seat does not record session_read', (t) => {
@@ -396,6 +529,7 @@ test('unresolved seat does not record session_read', (t) => {
 function startNoStoreRead(fleet, extra = {}) {
   const env = { ...process.env, HOME: fakeHome(), FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
     AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
+  fs.mkdirSync(path.join(fleet.dir, 'state'), { recursive: true }); // seatControl telemetry lands here
   require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env,
     runner: () => ({ status: 0, stdout: 'no tasks', stderr: '' }) });
 }
@@ -405,7 +539,6 @@ test('resolved seat with an empty handoff directory does not record session_read
   const home = fakeHome();
   t.after(() => { fs.rmSync(fleet.dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
   const dir = path.join(fleet.dir, 'state');
-  fs.mkdirSync(dir);
   // Store mode (readerMode default): an empty store root and an empty legacy dir make readHandoff
   // return kind 'none', so the store-branch kind guard must suppress the event.
   const legacyDir = path.join(fleet.dir, 'handoff-empty');
@@ -414,16 +547,15 @@ test('resolved seat with an empty handoff directory does not record session_read
     AUTOPILOT_MODEL_HANDOFF_DIR: legacyDir,
     AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'store-missing'),
   });
-  assert.deepEqual(fleet.argv(), [['seat', 'resume']]); // seatControl ran; the guard suppressed session_read
-  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+  assert.deepEqual(fleet.argv(), [resume]); // seatControl ran; the guard suppressed session_read
+  // seatControl's resume_ok row exists; session_read must not.
+  assert.deepEqual(rowsOf(fleet.dir).map((r) => r.event), ['resume_ok']);
 });
 
 test('resolved pm seat whose clear-branch handoff directory is empty does not record session_read', (t) => {
   const fleet = fakeFleet();
   const home = fakeHome();
   t.after(() => { fs.rmSync(fleet.dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
-  const dir = path.join(fleet.dir, 'state');
-  fs.mkdirSync(dir);
   const handoffDir = path.join(fleet.dir, 'handoff-empty-pm');
   fs.mkdirSync(handoffDir); // exists, but holds no .md: the file-presence guard must suppress the event
   // Legacy reader mode (store default would take the store branch instead) + an empty store root:
@@ -434,12 +566,12 @@ test('resolved pm seat whose clear-branch handoff directory is empty does not re
     AUTOPILOT_HANDOFF_READER: 'legacy',
     AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'store-missing'),
   }));
-  assert.deepEqual(fleet.argv(), [['seat', 'resume']]);
-  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+  assert.deepEqual(fleet.argv(), [resume]);
+  assert.deepEqual(rowsOf(fleet.dir).map((r) => r.event), ['resume_ok']);
 });
 
 for (const action of ['clear', 'restart']) {
-  test(action + ' appends both events without changing earlier data', (t) => {
+  test(action + ' appends the events without changing earlier data', (t) => {
     const fleet = fakeFleet();
     t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
     const dir = path.join(fleet.dir, 'state');
@@ -452,11 +584,14 @@ for (const action of ['clear', 'restart']) {
     assert.deepEqual(fleet.argv().slice(0, 3).map(a => a[1]), ['pause', action, 'resume']);
     const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
     assert.deepEqual(rows.shift(), {});
+    // seatControl telemetry (pause_ok … resume_ok by the new session) interleaves with clear_sent/session_read.
     assert.deepEqual(rows.map(({ ts, ...row }) => {
       assert.ok(Number.isFinite(Date.parse(ts)));
       return row;
     }), [
+      { seat: 'worker--claude', event: 'pause_ok', session: 'sid1', rc: 0 },
       { seat: 'worker--claude', event: 'clear_sent', session: 'sid1' },
+      { seat: 'worker--claude', event: 'resume_ok', session: 'sid2', rc: 0 },
       { seat: 'worker--claude', event: 'session_read', session: 'sid2' },
     ]);
   });

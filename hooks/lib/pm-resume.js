@@ -315,13 +315,19 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   if (!SOURCES.has(source)) return '';
   const sid = String(payload.session_id || env.CLAUDE_CODE_SESSION_ID || '');
   const { seatControl, appendHandoffEvent } = require('./seat-auto-restart.js');
-  seatControl('resume', env);
   const seat = resolveSeat(payload, env);
-  const recordRead = () => { try {
-    const dir = env.AUTOPILOT_CONTEXT_BUDGET_DIR || path.join(
+  // The handoff dir feeds seatControl's pause/resume telemetry and session_read. A resolved seat resumes
+  // regardless of the dir: a missing or throwing record dir (resolveLiveDir refusal) must skip only the
+  // telemetry write, never the resume that lifts a handoff pause.
+  let handoffDir = null;
+  try {
+    handoffDir = env.AUTOPILOT_CONTEXT_BUDGET_DIR || path.join(
       require('../../scripts/lib/live-state-dir.js').resolveLiveDir({ env, warn: () => {} }).base, 'context-budget');
-    appendHandoffEvent(dir, seat.member, 'session_read', sid);
-  } catch { /* live directory unavailable */ } };
+  } catch { /* live directory unavailable: telemetry skipped, resume still sent */ }
+  if (seat) seatControl('resume', env, handoffDir, seat.member, sid);
+  const recordRead = () => { if (handoffDir) { try {
+    appendHandoffEvent(handoffDir, seat.member, 'session_read', sid);
+  } catch { /* live directory unavailable */ } } };
   const storeMode = handoffRead.readerMode(env) === 'store' && !skipHandoff && seat && handoffRead.seatOfAddress(seat.member);
   if (!seat) {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);

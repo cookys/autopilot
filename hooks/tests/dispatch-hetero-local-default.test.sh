@@ -967,4 +967,137 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N"
   "$MUT_DH" --no-verify-tip --context-window off --branch feat/local-n-mut --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/nmut.err")"; EXIT=$?
 assert_neq "grok" "$(json_get "$OUT" runner)" "negative control: hardcoding codex turns the n1 case red (pace seat gone)"
 
+# (sbxtmp) The worker's temp story on the NON-bwrap cc-shim leg (explicit --runner cc-shim with an
+# unlisted endpoint): TMPDIR value, a mktemp inside it, a git init inside it, and whether the dir
+# sits outside this worktree. The stub writes markers to a baked absolute path (env -i keeps no
+# TEST_TMP); the case reads them back after the run.
+STUB_CALL_OUT="$TEST_TMP/sbxtmp-worker-out.txt"
+write_stub_claude_sbxtmp() {
+  cat > "$STUB_CLAUDE" <<EOF
+#!/usr/bin/env bash
+printf 'called\n' >> "$TEST_TMP/claude-calls"
+cat > got-prompt.txt
+pwd > worktree-pwd.txt
+printf '%s\n' "\$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
+_mtd="\${TMPDIR-}"
+{
+  printf 'tmpdir=%s\n' "\$_mtd"
+  if [ -n "\$_mtd" ] && mkdir -p -- "\$_mtd/sbxtmp-probe" 2>/dev/null; then
+    printf 'mkdir-ok=1\n'
+    _mkt="\$(mktemp -d -- "\$_mtd/sbxtmp-probe/XXXXXX" 2>/dev/null)" && printf 'mktemp-inside=1\n'
+    git -C "\${_mkt:-/nonexistent}" init -q . >/dev/null 2>&1 && printf 'git-init-ok=1\n'
+  fi
+  case "\$_mtd" in "$SBX"/*|"$SBX") ;; *) printf 'tmpdir-outside-worktree=1\n' ;; esac
+} >> "$STUB_CALL_OUT" 2>/dev/null
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOF
+  chmod +x "$STUB_CLAUDE"
+}
+write_stub_claude_sbxtmp
+
+# The non-bwrap cc-shim leg needs a resolvable endpoint; minimax is the suite's cloud fallback
+# fixture (same env the scratch suite exports). The CN gate and the data-class lane check both
+# refuse a fixture-only endpoint, so this leg turns both off for its three cases.
+export AUTOPILOT_ENDPOINT_MINIMAX_URL=https://api.minimax.example
+export AUTOPILOT_ENDPOINT_MINIMAX_TOKEN=fixture-token
+export AUTOPILOT_TEST_CN_GATE_OFF=1
+export AUTOPILOT_DATA_CLASS_LANE_MODE=off
+# Host pins (same pattern as dispatch-hetero-ticket-lock.test.sh): the ticket-lock default and the
+# orphan-state default both live under /tmp, and this host's /tmp is read-only — every unpinned
+# dispatch dies "cannot open ticket lock metadata" / "unsafe orphan state directory" before the
+# worker starts. sbxtmp-b empties TMPDIR, which drags the rail's own ${TMPDIR:-/tmp} orphans path
+# onto read-only /tmp too, so the orphan pin is scoped with it and restored afterwards.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.t/locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+_ORPHAN_PREV="${AUTOPILOT_ORPHAN_STATE_DIR-}"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+
+# (sbxtmp-b) The same leg with the parent's TMPDIR exported empty: the incident shape (child env
+# carried an empty TMPDIR, mktemp fell back to read-only /tmp). The allowlist drops an empty
+# parent TMPDIR, so the worker must still see a usable dir — the rail's own setup supplies it.
+export TMPDIR=""
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-emptytmp"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+PROMPT="$TEST_TMP/prompt-sbxtmp-b.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+run_local sbxtmp-b --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sbxtmp-b): %s\n%s\n' "$OUT" "$ERR" >&2
+assert_eq "0" "$EXIT" "sbxtmp-b: non-bwrap cc-shim seat exits 0 with an empty parent TMPDIR"
+assert_eq "cc-shim" "$(json_get "$OUT" runner)" "sbxtmp-b: the leg is the explicit cc-shim seat"
+assert_file_exists "$STUB_CALL_OUT" "sbxtmp-b: the stub ran"
+SBXTMP_B_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+case "$SBXTMP_B_TMPDIR" in
+  ''|"$SBX"/*) fail "sbxtmp-b: worker TMPDIR missing or inside the worktree: '$SBXTMP_B_TMPDIR'" ;;
+  */dispatch-hetero-sandbox-*/tmp) : ;;
+  *) fail "sbxtmp-b: worker TMPDIR is not the per-dispatch scratch dir tmp/: '$SBXTMP_B_TMPDIR'" ;;
+esac
+assert_eq "1" "$(grep -c '^mkdir-ok=1$' "$STUB_CALL_OUT")" "sbxtmp-b: the worker TMPDIR is writable (mkdir)"
+assert_eq "1" "$(grep -c '^mktemp-inside=1$' "$STUB_CALL_OUT")" "sbxtmp-b: mktemp -d succeeds inside the worker TMPDIR"
+assert_eq "1" "$(grep -c '^git-init-ok=1$' "$STUB_CALL_OUT")" "sbxtmp-b: git init succeeds inside the worker TMPDIR"
+SBXTMP_B_ROOT="${SBXTMP_B_TMPDIR%/tmp}"
+assert_file_absent "$SBXTMP_B_ROOT" "sbxtmp-b: the per-dispatch scratch dir is removed after the run"
+
+# (sbxtmp) Same leg with the inherited suite TMPDIR restored: the worker still lands on the
+# per-dispatch scratch dir, not the inherited one, and the dir is reaped afterwards.
+export TMPDIR="$HOOK_TMPDIR"
+if [ -n "$_ORPHAN_PREV" ]; then export AUTOPILOT_ORPHAN_STATE_DIR="$_ORPHAN_PREV"
+else unset AUTOPILOT_ORPHAN_STATE_DIR; fi
+PROMPT="$TEST_TMP/prompt-sbxtmp.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+: > "$STUB_CALL_OUT"
+run_local sbxtmp --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sbxtmp): %s\n%s\n' "$OUT" "$ERR" >&2
+assert_eq "0" "$EXIT" "sbxtmp: non-bwrap cc-shim seat exits 0"
+assert_file_exists "$STUB_CALL_OUT" "sbxtmp: the stub ran"
+SBXTMP_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+case "$SBXTMP_TMPDIR" in
+  ''|"$SBX"/*) fail "sbxtmp: worker TMPDIR missing or inside the worktree: '$SBXTMP_TMPDIR'" ;;
+  */dispatch-hetero-sandbox-*/tmp) : ;;
+  *) fail "sbxtmp: worker TMPDIR is not the per-dispatch scratch dir tmp/: '$SBXTMP_TMPDIR'" ;;
+esac
+assert_eq "1" "$(grep -c '^mkdir-ok=1$' "$STUB_CALL_OUT")" "sbxtmp: the worker TMPDIR is writable (mkdir)"
+assert_eq "1" "$(grep -c '^mktemp-inside=1$' "$STUB_CALL_OUT")" "sbxtmp: mktemp -d succeeds inside the worker TMPDIR"
+assert_eq "1" "$(grep -c '^git-init-ok=1$' "$STUB_CALL_OUT")" "sbxtmp: git init succeeds inside the worker TMPDIR"
+assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtmp: the worker TMPDIR sits outside the worktree"
+SBXTMP_ROOT="${SBXTMP_TMPDIR%/tmp}"
+assert_file_absent "$SBXTMP_ROOT" "sbxtmp: the per-dispatch scratch dir is removed after the run"
+
+# (sbxtmp-a7) Negative control: the scratch setup taken back out turns (sbxtmp) red. The mutant
+# disables BOTH setup sites (the listed-endpoint gate branch and the run_agent guard); the worker
+# then inherits the suite TMPDIR and the scratch-dir assertion above is the one that fails.
+MUT_SBXTMP="$TEST_TMP/dispatch-hetero.sbxtmp.sh"
+node -e '
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const a = "  local_scratch_tmpdir_setup || { echo";
+const b = "    1) local_scratch_tmpdir_setup ;;";
+if (!src.includes(a) || !src.includes(b)) process.exit(3);
+let out = src.split(a).join("  false || { echo");
+out = out.split(b).join("    1) return 0 ;;");
+fs.writeFileSync(process.argv[2], out);
+' "$SCRIPT" "$MUT_SBXTMP" || fail "negative control: scratch-setup anchor not found"
+chmod +x "$MUT_SBXTMP"
+# Run the mutant from inside scripts/: the dispatcher hard-sources $SELF_DIR/lib/* relative to
+# its own location, so a copy in $TEST_TMP dies precondition_failed before the worker starts.
+MUT_SBXTMP_RUN="$REPO_ROOT/scripts/dispatch-hetero.sbxtmp-a7.sh"
+cp "$MUT_SBXTMP" "$MUT_SBXTMP_RUN"
+: > "$STUB_CALL_OUT"
+RUNS="$TEST_TMP/runs-sbxtmp-a7"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+  "$MUT_SBXTMP_RUN" --no-verify-tip --context-window off --runner cc-shim --endpoint minimax --model MiniMax-M3 \
+  --pin-reason "test fixture" --branch feat/local-sbxtmp-a7 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sbxtmp-a7.err")"; EXIT=$?
+rm -f "$MUT_SBXTMP_RUN"
+assert_eq "0" "$EXIT" "sbxtmp-a7: mutant still exits 0 (the control must show the assertion, not a crash)"
+MUT_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+case "$MUT_TMPDIR" in
+  */dispatch-hetero-sandbox-*/tmp) fail "sbxtmp-a7: negative control did NOT go red: mutant TMPDIR is still the scratch dir ($MUT_TMPDIR)" ;;
+  *) : ;;
+esac
+assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtmp-a7: mutant worker TMPDIR is outside the worktree (the scratch-dir assertion is the one that fails)"
+
 finalize_test

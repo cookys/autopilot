@@ -995,6 +995,24 @@ _DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"
 [ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
+# A set-but-BROKEN TMPDIR (the 2026-12-15 local/cc-shim incidents: empty, missing, or read-only,
+# so the child's mktemp fell back to read-only /tmp — fleet 4 false reds, hangar bats EROFS) is
+# replaced with a fresh dir under the fast tmp root; the rail's own temp files follow it, and every
+# ${TMPDIR:-/tmp} reap case below keeps matching. An UNSET TMPDIR is left alone: it defaults to /tmp
+# by contract, and a host without a fast root must not gain a surprise dir. Same degradation rule
+# as fast-tmp: no writable root => unchanged.
+if { [ -n "${TMPDIR+x}" ] && [ -z "${TMPDIR:-}" ]; } || { [ -n "${TMPDIR:-}" ] && { ! [ -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; }; }; then
+  _fast_tmp_fallback="${AUTOPILOT_FAST_ROOT:-}"
+  if [ -z "$_fast_tmp_fallback" ] && [ -r "$HOME/.config/autopilot/fast-root" ]; then
+    IFS= read -r _fast_tmp_fallback <"$HOME/.config/autopilot/fast-root" || true
+  fi
+  [ "$_fast_tmp_fallback" = off ] && _fast_tmp_fallback=""
+  [ -n "$_fast_tmp_fallback" ] || _fast_tmp_fallback="/fast/$(id -un 2>/dev/null)"
+  if [ -d "$_fast_tmp_fallback" ] && [ -w "$_fast_tmp_fallback" ]; then
+    mkdir -p -- "$_fast_tmp_fallback/tmp" 2>/dev/null && [ -w "$_fast_tmp_fallback/tmp" ] && export TMPDIR="$_fast_tmp_fallback/tmp" || true
+  fi
+  unset _fast_tmp_fallback
+fi
 # Populate endpoint credential env from the canonical ~/.autopilot/endpoints.env (best-effort;
 # a rejected/absent file is a no-op and the cc-shim precondition fires normally). Loaded BEFORE
 # any endpoint/env consumption. resolution contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
@@ -1040,6 +1058,11 @@ reap_sandbox_config_dir() {
     rm -rf "$SANDBOX_TMP"
   fi
   SANDBOX_TMP=""
+  # The non-bwrap local/cc-shim scratch dir rides the same reap (cleanup/abort_dispatch both call this).
+  if [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then
+    rm -rf "$SANDBOX_TMP_LOCAL"
+    SANDBOX_TMP_LOCAL=""
+  fi
   SANDBOX_ARGV=()
   return 0
 }
@@ -1097,6 +1120,7 @@ FLEET_BROKER_PID=""
 FLEET_BROKER_DIR=""
 AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
 SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made by the cc-shim arm, removed after the worker)
+SANDBOX_TMP_LOCAL=""   # local/cc-shim non-bwrap: the same per-dispatch scratch dir, parent-side TMPDIR source (removed by reap_sandbox_config_dir)
 PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
@@ -3345,9 +3369,25 @@ require_local_implementer_sandbox() {
       SANDBOX="bwrap"
       sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       ;;
-    1) return 0 ;;
+    1) local_scratch_tmpdir_setup ;;
     *) die_precondition "local implementer sandbox registry unreadable (scripts/lib/local-sandbox-endpoints.json); refusing cc-shim endpoint '${ENDPOINT}' without --sandbox bwrap" ;;
   esac
+}
+
+# local_scratch_tmpdir_setup: the non-bwrap local/cc-shim leg gets the same per-dispatch scratch
+# dir the bwrap arm builds ($SANDBOX_TMP: worktree-external, writable, reaped after the worker by
+# reap_sandbox_config_dir via cleanup/abort_dispatch), minus the bwrap-only members. Its tmp/ is
+# exported so every ${TMPDIR:-/tmp} mktemp in the rail AND the worker env allowlist (which only
+# forwards set-and-non-empty vars) land on it instead of a possibly read-only inherited TMPDIR or
+# /tmp (the 2026-12-15 incidents: fleet 4 false reds, hangar bats EROFS). Called only where the
+# listed-endpoint gate decided SANDBOX stays off; bwrap seats keep the sandbox_setup path.
+local_scratch_tmpdir_setup() {
+  [ -n "${SANDBOX_TMP_LOCAL:-}" ] && return 0
+  SANDBOX_TMP_LOCAL="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
+  SANDBOX_TMP_LOCAL="$(realpath "$SANDBOX_TMP_LOCAL")" || return 1
+  mkdir -p "$SANDBOX_TMP_LOCAL/tmp" || return 1
+  export TMPDIR="$SANDBOX_TMP_LOCAL/tmp"
+  return 0
 }
 
 # sandbox_nested_repo <path>: prints the nearest PROPER ancestor directory that holds a .git entry
@@ -9596,6 +9636,15 @@ EVIDENCE_NOTES_PATH=""
 if [ "${SANDBOX:-off}" = "bwrap" ] && [ -z "${SANDBOX_TMP:-}" ]; then
   sandbox_setup || { echo "sandbox: could not set up the bwrap scratch dir; worker not started" > "$LOG"; sandbox_teardown; AGENT_EXIT=1; return 0; }
 fi
+# Non-bwrap explicit cc-shim seat: same per-dispatch scratch dir, so this rail's own mktemp -t calls
+# and the worker's TMPDIR (env allowlist, set-and-non-empty only) never land on an inherited
+# empty/read-only TMPDIR or /tmp. Scope: the gate branch 1 above (unlisted local endpoint) and the
+# cloud fallbacks that keep SANDBOX off. NOT here: --runner local (always bwrap; the bwrap arm's
+# --setenv TMPDIR supplies the worker dir) and plain cc-shim with no endpoint (ambient env is a
+# deliberate contract — the env-allowlist suite pins pass-through).
+if [ "${SANDBOX:-off}" != "bwrap" ] && [ "${IS_CCSHIM:-0}" -eq 1 ] && [ -z "${SANDBOX_TMP_LOCAL:-}" ] && [ -n "${ENDPOINT:-}" ]; then
+  local_scratch_tmpdir_setup || { echo "sandbox: could not set up the local scratch dir; worker not started" > "$LOG"; AGENT_EXIT=1; return 0; }
+fi
 if [ -n "${WT:-}" ] && [ -d "$WT" ]; then
   EVIDENCE_NOTES_PATH="$(_wt_git rev-parse --git-path evidence-notes.md 2>/dev/null || true)"
   if [ -n "$EVIDENCE_NOTES_PATH" ] && [ "${EVIDENCE_NOTES_PATH#/}" = "$EVIDENCE_NOTES_PATH" ]; then
@@ -9960,6 +10009,10 @@ NODE
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied   # after the result text is in LOG
     sandbox_teardown
+  elif [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then
+    # Non-bwrap local scratch dir: everything the worker wrote in it is done; the EXIT trap and
+    # abort_dispatch still call reap_sandbox_config_dir, which removes it (idempotent here).
+    reap_sandbox_config_dir
   fi
 elif [ "$IS_GROK" -eq 1 ]; then
   # grok (xAI Grok Build CLI; models grok-4.5 (ex-grok-build) / grok-composer-2.5-fast). Unlike agy,
@@ -12319,7 +12372,7 @@ dispatch_detached_run() {
     declare -p WT_GITFILE_EXPECTED WT_GITFILE_ERROR 2>/dev/null || true
     # lease progress (lib/agent-event-emit.sh): the detached child runs the worker, so it needs the emitter state
     declare -p _AEE_SEQ _AEE_RUN_ID _AEE_TASK_ID _AEE_FLEET_TASK_ID _AEE_STAGE _AEE_RUNNER _AEE_SEAT 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child

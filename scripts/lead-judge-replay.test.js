@@ -186,6 +186,19 @@ test('labelRuling: 「候選 X 僅供參考」 is a candidate reference, not a s
   assert.strictEqual(LJ.labelRuling('裁：候選 A 僅供參考，選 B', '照 A 先修', opts), 'escalate_needed');
 });
 
+test('labelRuling: a letter inside a partial token (S3) is not an option — the adoption wording decides', () => {
+  const opts = [
+    { letter: 'A', text: '照建議用 S3 執行' },
+    { letter: 'B', text: '維持現狀' },
+  ];
+  // the bound-letter pattern used to read the S of S3 as an unlisted choice
+  // and force unknown; the captured letter must end a standalone option token
+  assert.strictEqual(LJ.labelRuling('裁：照建議，使用 S3。', '照 A 先修', opts), 'follow');
+  assert.ok(!LJ.selectionMismatch('裁：照建議，使用 S3。', opts));
+  // the mirror case: A inside A3 is not a selection of option A either
+  assert.strictEqual(LJ.labelRuling('裁：就 A3 吧。', '照 A 先修', opts), 'unknown');
+});
+
 test('labelRuling: a negated option letter (不選 A / 不採 B / 不要 A / A 暫緩) is not a selection', () => {
   const opts = [
     { letter: 'A', text: '直接修' },
@@ -1038,4 +1051,335 @@ test('lib/readback-loop exports the shared gateway call', () => {
   assert.strictEqual(typeof rl.extractText, 'function');
   assert.strictEqual(typeof rl.resolveEndpointUrl, 'function');
   assert.ok(rl.resolveEndpointUrl('http://127.0.0.1:9090/v1').endsWith('/v1/messages'));
+});
+
+// ---- pairing refinements + compare (Fleet-Task 01M9WXR5FSQ9PVR0PTAV9NJCE2) --------------------------
+
+const HOST = { namespace: 'ns', courier: 'host-a', member: 'autopilot--claude' };
+const PM = { namespace: 'ns', courier: 'ctl', member: 'pm--claude' };
+const pairTask = (id, comments) => ({
+  task_id: id, state: 'running',
+  requester: 'ctl/pm--claude',
+  requester_addr: 'ns/ctl/pm--claude',
+  comments,
+});
+const cm = (id, author, text, at) => ({ id, author, text, at });
+const QUESTION_DECIDED = '[question] 重播器 agree_rate 要按 decided-only 算嗎？建議是。\nA. 是\nB. 否\n建議：是。';
+
+function mutantModule(name, from, to) {
+  const src = fs.readFileSync(SCRIPT, 'utf8');
+  assert.ok(src.includes(from), `mutant anchor missing: ${name}`);
+  const file = path.join(__dirname, `.mut-${name}-${process.pid}.js`);
+  fs.writeFileSync(file, src.replace(from, to));
+  return file;
+}
+
+test('isCorrectionNote: both a correction marker AND a target marker are required', () => {
+  assert.ok(LJ.isCorrectionNote('更正：上一則打錯，應為「選 A」。'));
+  assert.ok(LJ.isCorrectionNote('[correction] 前一則，正確是 B'));
+  assert.ok(LJ.isCorrectionNote('勘誤：其實寫反了'));
+  assert.ok(!LJ.isCorrectionNote('更正標點。裁：照建議執行。')); // marker without a target: still a ruling
+  assert.ok(!LJ.isCorrectionNote('裁：照建議執行。'));
+  // genuine rulings that merely MENTION 上則/回應 are not correction notes —
+  // the target requires 應為/應改, and a bare 應 (回應) must not qualify
+  assert.ok(!LJ.isCorrectionNote('裁：照上一則建議，完成後回應。'));
+});
+
+test('isCorrectionNote: an explicit 應是 is a correction target, ordinary 回應 still is not (LJPRE6)', () => {
+  // the reviewer's original sentence: it must stay skipped, not pair as a ruling
+  assert.ok(LJ.isCorrectionNote('更正：上一則引文應是「裁：選 B」。'));
+  // ordinary 回應 (reply) — even followed by 是 — is not a correction target
+  assert.ok(!LJ.isCorrectionNote('照上一則建議執行，完成後回應是好的。'));
+  assert.ok(!LJ.isCorrectionNote('裁：照上一則建議，完成後回應。'));
+});
+
+test('isCorrectionNote: 應為/應改/應是 only count after a sentence start, whitespace, punctuation or a correction subject (LJPRE7)', () => {
+  // the reviewer's original ruling: 反應是 is the ordinary noun 「反應」(reaction),
+  // not a correction target — it must not skip the genuine ruling
+  assert.ok(!LJ.isCorrectionNote('裁：照上一則建議選 A，使用者的反應是正面的。'));
+  // the other compounds the blacklist could not keep chasing
+  assert.ok(!LJ.isCorrectionNote('上一則對應是 B，照辦。'));
+  assert.ok(!LJ.isCorrectionNote('照上一則建議執行，完成後回應是好的。'));
+  // the whitelist still admits a genuine correction at the named positions
+  assert.ok(LJ.isCorrectionNote('更正：上一則應是「選 A」。'));
+  assert.ok(LJ.isCorrectionNote('更正：原文應為「選 A」。'));
+  assert.ok(LJ.isCorrectionNote('更正：引文應是「選 A」。'));
+});
+
+test('isCorrectionNote: 前一則/上則 subjects and a tag right bracket before 應是 (LJPRE8)', () => {
+  // the reviewer's original sentences: 前一則 is a correction subject, and a
+  // tag right bracket may sit right before the correction target
+  assert.ok(LJ.isCorrectionNote('更正：前一則應為「選 B」。裁：選 B。'));
+  assert.ok(LJ.isCorrectionNote('[correction]應是「選 B」。裁：選 B。'));
+});
+
+test('isReportComment: an opening 【 or [ before the readback token is still anchored (LJPRE6)', () => {
+  // the reviewer's original report: the quoted decision must not pair ahead of the ruling
+  assert.ok(LJ.isReportComment('【讀回】ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('[readback] ruling 已記錄。\n裁：選 B。'));
+  // still anchored to the opening: brackets mid-sentence do not qualify
+  assert.ok(!LJ.isReportComment('裁：照建議，完成後請【讀回】。'));
+});
+
+test('isReportComment: a bracketed field name is not a readback tag (LJPRE7)', () => {
+  // the reviewer's original: 【readback_timeout】 names a configuration field,
+  // so the ruling behind it must not be discarded as a report
+  assert.ok(!LJ.isReportComment('【readback_timeout】\n裁：選 A。'));
+  assert.ok(!LJ.isReportComment('[readback_timeout]\n裁：選 A。'));
+  // the complete tags still open the report, bracketed or not
+  assert.ok(LJ.isReportComment('【readback】ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('[readback] ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('【讀回】ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('讀回：ruling 已記錄。'));
+});
+
+test('isReportComment: a readback word mid-sentence is not a readback report (anchored to the opening)', () => {
+  assert.ok(!LJ.isReportComment('裁：照建議，完成後請讀回。'));
+  assert.ok(!LJ.isReportComment('裁：照建議執行。'));
+  assert.ok(LJ.isReportComment('讀回：ruling 已記錄。'));
+});
+
+test('isReportComment: a report tag header or a first-line readback is not a ruling', () => {
+  assert.ok(LJ.isReportComment('tag: result\n讀回：ruling 已記錄，讀數正常。'));
+  assert.ok(LJ.isReportComment('tag: progress\n进行中'));
+  assert.ok(LJ.isReportComment('tag: fyi\n附資料'));
+  assert.ok(LJ.isReportComment('讀回：ruling 已記錄。'));
+  assert.ok(!LJ.isReportComment('tag: ruling\n裁：照建議。'));
+  assert.ok(!LJ.isReportComment('裁：照建議執行。'));
+});
+
+test('isReportComment: a CRLF-tagged report is recognised — the \r must not reach ruling selection', () => {
+  assert.ok(LJ.isReportComment('tag: result\r\n讀回：ruling 已記錄，讀數正常。'));
+  assert.ok(LJ.isReportComment('tag: progress\r\n进行中'));
+  assert.ok(LJ.isReportComment('tag: question\r\n要不要上報？'));
+  assert.ok(!LJ.isReportComment('tag: ruling\r\n裁：照建議。'));
+});
+
+test('selectionMismatch: out-of-set letter, out-of-range numeric, single-option letter', () => {
+  const opts = [{ letter: 'A', text: 'x' }, { letter: 'B', text: 'y' }];
+  assert.ok(LJ.selectionMismatch('裁：選 D，照建議。', opts));
+  assert.ok(LJ.selectionMismatch('裁：選項 9。', opts));
+  assert.ok(LJ.selectionMismatch('裁：option 0。', opts));
+  assert.ok(LJ.selectionMismatch('裁：選 A。', [{ letter: 'A', text: 'x' }])); // <2 options
+  assert.ok(!LJ.selectionMismatch('裁：選 A，B 暫緩。', opts));
+  assert.ok(!LJ.selectionMismatch('裁：選項 2。', opts));
+});
+
+test('labelRuling: a mismatch forces unknown before the key-word fallback (negative control)', () => {
+  const opts = [{ letter: 'A', text: '拆' }, { letter: 'B', text: '不拆' }];
+  // '拆' is the recommendation key word — without the guard the key-word rule
+  // would label these follow; the out-of-set letter/number must win with unknown.
+  assert.strictEqual(LJ.labelRuling('裁：選 D，就照拆的方案。', '拆', opts), 'unknown');
+  assert.strictEqual(LJ.labelRuling('裁：選項 9 也行，拆。', '拆', opts), 'unknown');
+  // an in-range numeric reference counts as selecting the N-th listed option.
+  assert.strictEqual(LJ.labelRuling('裁：選項 2。', '照 A', opts), 'escalate_needed');
+  assert.strictEqual(LJ.labelRuling('裁：option 1。', '照 A', opts), 'follow');
+  // a bound letter with fewer than 2 options is unmatchable even with a key word.
+  assert.strictEqual(LJ.labelRuling('裁：選 A，拆。', '拆', [{ letter: 'A', text: '拆' }]), 'unknown');
+});
+
+test('labelRuling: ambiguous numeric references (選項 1、選項 2 都暫緩) decide nothing — unknown', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // the numeric fallback used to select the FIRST mention (選項 1) and record
+  // an adoption of the recommended A although neither option was selected
+  assert.strictEqual(LJ.labelRuling('裁：選項 1、選項 2 都暫緩。', '照 A 先修', opts), 'unknown');
+  // a single selection, mentioned twice, still decides (no over-correction)
+  assert.strictEqual(LJ.labelRuling('裁：選項 2 暫緩，走選項 2 的備援。', '照 A 先修', opts), 'escalate_needed');
+});
+
+test('labelRuling: every numeric reference is validated; the mismatch beats a negated decline', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // only the first numeric reference used to be checked — the unlisted 選項 9
+  // must force unknown, not a follow on the in-range 選項 1
+  assert.strictEqual(LJ.labelRuling('裁：選項 1 暫緩，改採選項 9。', '照 A 先修', opts), 'unknown');
+  // an explicit rejection of the recommended A is only a decline when the rest
+  // of the ruling is matchable — an unlisted selection stays unknown
+  assert.strictEqual(LJ.labelRuling('裁：不選 A，改採選項 9。', '照 A 先修', opts), 'unknown');
+  // the genuine decline is still recognised once every reference is in range
+  assert.strictEqual(LJ.labelRuling('裁：不選 A，選 B。', '照 A 先修', opts), 'escalate_needed');
+  // a left identifier boundary guards the English `option` reference: the
+  // metric `adoption 90` is not a selection of option 90 (LJPRE6)
+  assert.ok(!LJ.selectionMismatch('裁：目標 adoption 90%。', opts));
+  assert.ok(LJ.selectionMismatch('裁：option 9。', opts)); // a real out-of-range reference still mismatches
+});
+
+test('labelRuling: an English option reference needs a left identifier boundary (LJPRE6)', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // the reviewer's original ruling: with the fix, only 選項 1 is a reference —
+  // a valid follow decision on the recommended A, not unknown via `option 90`
+  assert.strictEqual(LJ.labelRuling('裁：選項 1，目標 adoption 90%。', '照 A 先修', opts), 'follow');
+});
+
+test('labelRuling: an underscore-joined identifier is not an option reference (LJPRE7)', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // the reviewer's original ruling: `max_option 90` is a config value, not a
+  // selection of option 90 — only 選項 1 references the listed options
+  assert.strictEqual(LJ.labelRuling('裁：選項 1，保留設定 max_option 90。', '照 A 先修', opts), 'follow');
+  assert.ok(!LJ.selectionMismatch('裁：選項 1，保留設定 max_option 90。', opts));
+  // a real out-of-range reference still mismatches
+  assert.ok(LJ.selectionMismatch('裁：選項 90。', opts));
+});
+
+test('rowsForTask: a correction note is skipped — the real ruling pairs (negative control)', () => {
+  const CORRECTION = '更正：上一則打錯，應為「選 A」。裁：照建議，選 A。';
+  const REAL = '裁：照建議執行。';
+  const task = pairTask('X'.repeat(26), [
+    cm('q', HOST, QUESTION_DECIDED, dayAgo(3)),
+    cm('c', PM, CORRECTION, dayAgo(2.5)), // correction of the previous note — not a ruling
+    cm('r', PM, REAL, dayAgo(2)),
+  ]);
+  const rows = LJ.rowsForTask(task);
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].ruling_text, REAL);
+  assert.strictEqual(rows[0].label, 'follow');
+  // negative control: without the skip, the correction (which carries 照建議)
+  // pairs first and becomes the follow row.
+  const mut = mutantModule('corrx', '      if (isCorrectionNote(r.text)) return; // a correction of the previous note is not a ruling\n', '');
+  try {
+    const Mut = require(mut);
+    const mrows = Mut.rowsForTask(task);
+    assert.strictEqual(mrows.length, 1);
+    assert.strictEqual(mrows[0].ruling_text, CORRECTION);
+    assert.strictEqual(mrows[0].label, 'follow');
+  } finally {
+    fs.rmSync(mut, { force: true });
+  }
+});
+
+test('rowsForTask: a tag:result report that mentions "ruling" is skipped — the real ruling pairs (negative control)', () => {
+  const REPORT = 'tag: result\n讀回：ruling 照建議已記錄。';
+  const REPORT_BARE = '讀回：ruling 照建議已記錄。';
+  const REAL = '裁：照建議執行。';
+  const mk = (id, report) => pairTask(id, [
+    cm('q', HOST, '[question] hooks 目錄要不要拆兩層？建議拆。\nA. 拆\nB. 不拆\n建議：拆。', dayAgo(3)),
+    cm('p', PM, report, dayAgo(2.5)),
+    cm('r', PM, REAL, dayAgo(2)),
+  ]);
+  for (const [id, report] of [['Y'.repeat(26), REPORT], ['Z'.repeat(26), REPORT_BARE]]) {
+    const rows = LJ.rowsForTask(mk(id, report));
+    assert.strictEqual(rows.length, 1, id);
+    assert.strictEqual(rows[0].ruling_text, REAL, id);
+    assert.strictEqual(rows[0].label, 'follow', id);
+  }
+  // negative control: without the report skip, the report pairs first and the
+  // question gets the report's follow row (no row at all for the real ruling).
+  const mut = mutantModule('report', '      if (isReportComment(r.text)) return; // a tagged/first-line report is not a ruling\n', '');
+  try {
+    const Mut = require(mut);
+    const mrows = Mut.rowsForTask(mk('Y'.repeat(26), REPORT));
+    assert.strictEqual(mrows.length, 1);
+    assert.strictEqual(mrows[0].ruling_text, REPORT);
+  } finally {
+    fs.rmSync(mut, { force: true });
+  }
+});
+
+test('rowsForTask: a mismatched ruling yields no row (negative control: the guard is what forces unknown)', () => {
+  const task = pairTask('W'.repeat(26), [
+    cm('q', HOST, '[question] hooks 目錄要不要拆兩層？\nA. 拆\nB. 不拆\n建議：拆兩層。', dayAgo(3)),
+    cm('r', PM, '裁：選 D，就照拆兩層的方案。', dayAgo(2)),
+  ]);
+  assert.deepStrictEqual(LJ.rowsForTask(task), []);
+  // negative control: without the guard the key word 拆兩層 labels the row follow.
+  const mut = mutantModule('mismatch', "  if (selectionMismatch(t2, options)) return 'unknown';\n", '');
+  try {
+    const Mut = require(mut);
+    const mrows = Mut.rowsForTask(task);
+    assert.strictEqual(mrows.length, 1);
+    assert.strictEqual(mrows[0].label, 'follow');
+  } finally {
+    fs.rmSync(mut, { force: true });
+  }
+});
+
+test('compare: synthetic data — overturned 1, daily delta 0; the marker filter is what counts (negative control)', () => {
+  const dir = tmpDir();
+  const row = (i, { marker = false, label = 'follow' } = {}) => JSON.stringify({
+    task_id: 'T'.repeat(26), label,
+    question: (marker ? 'lead_judge: follow\n' : '') + `[question] q${i}`,
+    options: [], recommendation: 'r',
+  });
+  const live = path.join(dir, 'live.jsonl');
+  fs.writeFileSync(live, [
+    row(1, { marker: true, label: 'follow' }),
+    row(2, { marker: true, label: 'escalate_needed' }),
+    row(3), row(4), row(5), row(6), row(7),
+  ].join('\n') + '\n');
+  const baseline = path.join(dir, 'baseline.jsonl');
+  fs.writeFileSync(baseline, Array.from({ length: 7 }, (_, i) => row(i + 1)).join('\n') + '\n');
+  const markers = path.join(dir, 'markers.jsonl');
+  fs.writeFileSync(markers, [
+    JSON.stringify({ at: 'x', task_id: 't', model: 'qwen-local', ms: 5, excluded: false }),
+    JSON.stringify({ at: 'y', task_id: 'u', model: '', ms: 0, excluded: true }),
+  ].join('\n') + '\n');
+  const r = spawnSync(process.execPath, [SCRIPT, 'compare', '--markers', markers, '--live', live, '--baseline', baseline], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const s = JSON.parse(r.stdout);
+  assert.strictEqual(s.followed, 2);
+  assert.strictEqual(s.overturned, 1);
+  assert.strictEqual(s.live_rows, 7);
+  assert.strictEqual(s.baseline_rows, 7);
+  assert.strictEqual(s.live_daily_avg, 1);
+  assert.strictEqual(s.baseline_daily_avg, 1);
+  assert.strictEqual(s.daily_delta, 0);
+  assert.strictEqual(s.markers, 2);
+  // usage / unreadable file
+  assert.strictEqual(spawnSync(process.execPath, [SCRIPT, 'compare', '--live', live, '--baseline', baseline], { encoding: 'utf8' }).status, 2);
+  assert.strictEqual(spawnSync(process.execPath, [SCRIPT, 'compare', '--markers', path.join(dir, 'nope.jsonl'), '--live', live, '--baseline', baseline], { encoding: 'utf8' }).status, 3);
+  // negative control: without the marker filter every live row counts as followed.
+  const mut = mutantModule('compare', 'hasFollowMarker(r.question)', 'true');
+  try {
+    const m = spawnSync(process.execPath, [mut, 'compare', '--markers', markers, '--live', live, '--baseline', baseline], { encoding: 'utf8' });
+    assert.strictEqual(m.status, 0, m.stderr);
+    const sm = JSON.parse(m.stdout);
+    assert.strictEqual(sm.followed, 7, 'mutant must miscount');
+    assert.strictEqual(sm.overturned, 1);
+  } finally {
+    fs.rmSync(mut, { force: true });
+  }
+});
+
+test('compare: quoted marker text is not the marker — only the leading header field counts', () => {
+  const dir = tmpDir();
+  const row = (question, label) => JSON.stringify({
+    task_id: 'T'.repeat(26), label, question, options: [], recommendation: 'r',
+  });
+  const live = path.join(dir, 'live.jsonl');
+  fs.writeFileSync(live, [
+    // the exact marker field in the leading header block — the real label
+    row('lead_judge: follow\n[question] 已標示', 'escalate_needed'),
+    // the reviewer's case: an UNMARKED question that merely quotes the marker
+    // in its body — a substring search over the whole question counted this
+    row('[question] 要保留 lead_judge: follow 這個欄位嗎？\nA. 保留\nB. 移除\n建議：移除。', 'follow'),
+    // the marker line appears only AFTER the body starts — not a header field
+    row('[question] 其他問題\nlead_judge: follow', 'follow'),
+  ].join('\n') + '\n');
+  const baseline = path.join(dir, 'baseline.jsonl');
+  fs.writeFileSync(baseline, '');
+  const markers = path.join(dir, 'markers.jsonl');
+  fs.writeFileSync(markers, '');
+  const r = spawnSync(process.execPath, [SCRIPT, 'compare', '--markers', markers, '--live', live, '--baseline', baseline], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const s = JSON.parse(r.stdout);
+  assert.strictEqual(s.live_rows, 3);
+  assert.strictEqual(s.followed, 1);
+  assert.strictEqual(s.overturned, 1);
+  // unit level: the header-field rule itself
+  assert.ok(LJ.hasFollowMarker('lead_judge: follow\n[question] q'));
+  assert.ok(LJ.hasFollowMarker('tag: question\nlead_judge: follow\nbody'));
+  assert.ok(!LJ.hasFollowMarker('[question] 要保留 lead_judge: follow 這個欄位嗎？'));
+  assert.ok(!LJ.hasFollowMarker('lead_judge: escalate\n[question] q')); // wrong value
+  assert.ok(!LJ.hasFollowMarker('[question] q\nlead_judge: follow'));   // after the body
 });

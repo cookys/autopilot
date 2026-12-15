@@ -61,6 +61,20 @@
 #       scan that sees an inherited secret when the worker never commits.
 #   (h) strict dual-range scope: a strict-contract retry that REVERTS an out-of-scope file
 #       is caught by the per-attempt range even though the cumulative diff hides it.
+#   (cont-hookbg) the continuation's worktree add is never captured in $( ): a post-checkout
+#       hook that leaves a background process holding the inherited descriptors must not
+#       stall the add's pipe — the dispatch completes within 10 s (measured elapsed;
+#       `timeout 30` is only the hang backstop) while the hook's `sleep 30 &` is still
+#       running (the sleeper being alive at the end is the fixture truth that proves the
+#       rail did not wait on the hook's children).
+#   (cont-longname) the nonce is only PID + mktemp's random suffix: a 235-byte held segment
+#       keeps the continuation's last segment ≤255 bytes and the continuation succeeds
+#       (the old `hetero-reuse-` prefix pushed it to 265 — git refuses, the dispatch dies).
+#   (cont-remote-taken) the restored remote-name exclusion: with a configured `origin`
+#       remote carrying `refs/remotes/origin/<branch>-c1` (deterministic -c1 in a mutant),
+#       the dispatch refuses BEFORE creating the local branch. (cont-remote-taken-mut)
+#       negative control: the exclusion disabled (`if false`) — the conflicting local
+#       branch IS created; its absence in cont-remote-taken is the red without the fix.
 
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
@@ -98,6 +112,14 @@ export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700
 export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks"; mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR" "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_LIVE_DIR" "$AUTOPILOT_DISPATCH_RUNS_DIR"
 export ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN=t
+# The rail's background end-sweep (repo-residue-sweep.js reap --auto) reaps CLEAN,
+# lease-expired worktrees — including this suite's fixture holders (their marker says
+# created_at=1), racing the NEXT case's dispatch against its occupancy scan: a holder
+# reaped between the two re-dispatches of one case reads as FREE, and the second
+# re-dispatch attaches to the original branch instead of continuing (host-speed
+# dependent: the reap won here, lost elsewhere). The suite never asserts reaper
+# behavior, so keep the sweep out of the test window.
+export AUTOPILOT_DISPATCH_END_SWEEP=0
 
 # The wrapper commit takes its identity from the SOURCE repo config (global-only on this
 # host): pin a fixture identity for the rail's own commit.
@@ -562,7 +584,7 @@ case "$CONT" in
   "${BRANCH_holder}-c"*) : ;;
   *) fail "cont-locale: the continuation name '$CONT' does not start with ${BRANCH_holder}-c" ;;
 esac
-assert_eq "$BRANCH_holder" "$(git -C "$TARGET" rev-parse "$CONT~1")" "cont-locale: the French refusal did not hide the held branch — continued at the branch tip"
+assert_eq "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "$(git -C "$TARGET" rev-parse "$CONT~1")" "cont-locale: the French refusal did not hide the held branch — continued at the branch tip"
 assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-locale: holder stays attached"
 
 # --- (2d-n) negative control: break the porcelain occupancy match in a copy ----------------------
@@ -1060,5 +1082,138 @@ assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "strict-rev
 assert_eq '<absent>' "$(printf '%s' "$JSON" | json_field boundary_code)" "strict-revert-mutant has no boundary_code (nothing rejected)"
 assert_eq 'original' "$(git -C "$STRICT_REPO" show "$BRANCH_holder:app.txt" 2>/dev/null)" "strict-revert-mutant: app.txt shipped reverted with no gate seeing it"
 rm -rf "$MUT_ROOT"
+
+# --- (cont-hookbg) the continuation's worktree add is not captured in $( ) ---------------
+# A post-checkout hook that leaves a BACKGROUND process (sleep 30) holding the inherited
+# stdout/stderr must not stall the continuation: the old code captured the add's output in
+# a command substitution, whose pipe stays open until the background sleep exits 30 s
+# later — the lock and the worker stall with it. The rail must finish the WHOLE dispatch
+# inside `timeout 10`, while the hook's sleeper is still alive (it held no pipe the rail
+# waited on).
+new_target cont-hookbg
+BRANCH_holder="$(case_branch cont-hookbg)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-hookbg "$BRANCH_holder" >/dev/null
+# Fires on the continuation's `git worktree add`: spawn a background sleeper (holding the
+# inherited descriptors), record its pid, exit at once.
+SLEEPPIDS="$TEST_TMP/cont-hookbg-sleeppids"
+: > "$SLEEPPIDS"
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/post-checkout" <<HOOK
+#!/usr/bin/env bash
+sleep 30 &
+printf '%s\n' "\$!" >> $SLEEPPIDS
+exit 0
+HOOK
+chmod +x "$TARGET/.git/hooks/post-checkout"
+export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-hookbg"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+rc=0
+t0=$SECONDS
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-hookbg" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-hookbg" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-hookbg.err")" || rc=$?
+_elapsed=$((SECONDS - t0))
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-hookbg: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-hookbg.err")"
+[ "$_elapsed" -le 10 ] || fail "cont-hookbg: the continuation took ${_elapsed}s — the hook's background sleep 30 must not stall it (want ≤10s)"
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-hookbg status"
+# The hook really fired and its sleeper is STILL running (the dispatch ended well before
+# 30 s): the rail provably did not wait on the hook's background process.
+_sleeppid="$(head -n 1 "$SLEEPPIDS")"
+[ -n "$_sleeppid" ] || fail "cont-hookbg: the post-checkout hook never ran (fixture broken)"
+kill -0 "$_sleeppid" 2>/dev/null || fail "cont-hookbg: the background sleep already exited (the rail waited on the hook's children)"
+while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; done < "$SLEEPPIDS"
+
+# --- (cont-longname) the nonce is only PID + mktemp suffix: a 235-byte held segment -----
+# must not push the continuation's last segment past 255 bytes. The old nonce carried the
+# spelled-out `hetero-reuse-` prefix (28 bytes): a 235-byte held segment produced a
+# 265-byte segment that git refuses, and the dispatch died. PID + 6 random chars keeps the
+# segment at 250: git-creatable, and ≤255.
+new_target cont-longname
+LONG_SEG="$(printf 'a%.0s' $(seq 1 235))"
+assert_eq '235' "${#LONG_SEG}" "cont-longname fixture: the held segment is 235 bytes"
+BRANCH_holder="$LONG_SEG"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-longname "$BRANCH_holder" >/dev/null
+BRANCH="$BRANCH_holder" run_case cont-longname "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-longname status (the continuation succeeded at the 235-byte held segment)"
+CONT="$(printf '%s' "$JSON" | json_field branch | tr -d '"')"
+CONT_LAST="${CONT##*/}"
+[ "${#CONT_LAST}" -le 255 ] || fail "cont-longname: the continuation segment is ${#CONT_LAST} bytes (want ≤255): $CONT"
+
+# --- (cont-remote-taken) the remote-name exclusion is restored: origin/<candidate> is ---
+# checked BEFORE the branch is created. The nonce is per-call random, so the case pins the
+# name to the deterministic -c1 in a mutant (the exclusion itself is untouched by that
+# sed): with `refs/remotes/origin/<branch>-c1` present, the dispatch refuses and creates
+# NO local branch.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-remote-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^    _rb_new="\${BRANCH}-c\${_rb_nonce}"$#    _rb_new="${BRANCH}-c1"#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-taken: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-remote-taken
+# A REAL remote: the exclusion strips each remote-tracking ref's `refs/remotes/<remote>/`
+# prefix via `git remote`, so `origin` must be configured for the ref to be seen at all.
+git init -q --bare "$TEST_TMP/origin-cont-remote.git"
+git -C "$TARGET" remote add origin "$TEST_TMP/origin-cont-remote.git"
+BRANCH_holder="$(case_branch cont-remote-taken)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-remote-taken "$BRANCH_holder" >/dev/null
+TIP_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$TIP_SHA"
+BRANCH="$BRANCH_holder" run_case_mut cont-remote-taken "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote-taken: the remote-occupied candidate name is refused before creation"
+assert_contains "$(printf '%s' "$JSON" | json_field error)" "remote-name exclusion" "cont-remote-taken: the refusal names the remote-name exclusion"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote-taken: no conflicting local branch was created"
+assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse "refs/remotes/origin/${BRANCH_holder}-c1")" "cont-remote-taken: the pre-existing remote-tracking ref is untouched"
+rm -rf "$MUT_ROOT"
+
+# Negative control: the exclusion disabled (`if false`) — the deterministic -c1 lands
+# on the remote-occupied name and the conflicting local branch IS created; its absence
+# in cont-remote-taken is the red without the exclusion.
+MUT2_ROOT="$(mktemp -d "$TEST_TMP/cont-remote-mutant2-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT2_ROOT/$_mut_top"; done
+mkdir -p "$MUT2_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT2_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT2_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT2_ROOT/scripts/dispatch-hetero.sh" \
+  's#^    _rb_new="\${BRANCH}-c\${_rb_nonce}"$#    _rb_new="${BRANCH}-c1"#' || exit 1
+sed_mutate "$MUT2_ROOT/scripts/dispatch-hetero.sh" \
+  's#^    if \[ -n "\$_rb_taken" \] \&\& grep -Fxq -- "\$_rb_new" <<<"\$_rb_taken"; then$#    if false; then#' || exit 1
+bash -n "$MUT2_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-taken-mut: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-remote-taken-mut
+git init -q --bare "$TEST_TMP/origin-cont-remote-mut.git"
+git -C "$TARGET" remote add origin "$TEST_TMP/origin-cont-remote-mut.git"
+BRANCH_holder="$(case_branch cont-remote-taken-mut)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-remote-taken-mut "$BRANCH_holder" >/dev/null
+TIP_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$TIP_SHA"
+BRANCH="$BRANCH_holder" run_case_mut cont-remote-taken-mut "$BRANCH_holder" "$MUT2_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote-taken-mut status (exclusion disabled: the dispatch proceeds)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote-taken-mut: the conflicting local branch was created (the red without the exclusion)"
+rm -rf "$MUT2_ROOT"
 
 finalize_test

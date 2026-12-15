@@ -8624,26 +8624,71 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     #   directory stays where it is — scripts/reap-dispatch-worktrees.sh (with its
     #   durable branch inventory) reaps that residue later. No ownership bookkeeping,
     #   no stale-holder counting, no forced removal.
-    _rb_nonce="$(mktemp -u -d "${TMPDIR:-/tmp}/hetero-reuse-$$-XXXXXX" 2>/dev/null || true)"
+    # The nonce is ONLY the PID plus mktemp's random suffix — no spelled-out prefix,
+    # no separator: a 235-byte held segment plus `-c` plus the nonce (≤13 bytes for a
+    # 7-digit PID) stays within git's per-component ref-length ceiling, so the
+    # continuation is always creatable (the old `hetero-reuse-` prefix pushed a
+    # 235-byte held segment to 265 — git refused, the dispatch died).
+    _rb_nonce="$(mktemp -u -d "${TMPDIR:-/tmp}/$$XXXXXX" 2>/dev/null || true)"
     _rb_nonce="${_rb_nonce##*/}"
-    [ -n "$_rb_nonce" ] || _rb_nonce="$$"
+    if [ -z "$_rb_nonce" ]; then
+      # mktemp failed: die non-zero NOW. The old PID-only fallback was a
+      # deterministic, guessable name — it would reopen exactly the pre-registration
+      # race RULE 1 closes.
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "cannot derive a per-call continuation nonce for $BRANCH (mktemp failed); the deterministic PID fallback is refused"
+    fi
     _rb_new="${BRANCH}-c${_rb_nonce}"
+    # Remote-name exclusion (restored from the pre-nonce rail): before the branch is
+    # created, the candidate name must not already be carried by a remote-tracking
+    # ref — `origin/<candidate>`, and any remote whose own name carries `/`
+    # (e.g. team/eu). The flat list strips each ref's `refs/remotes/<remote>/`
+    # prefix with the LONGEST matching remote name from `git remote` (a `team`
+    # remote must never strip a `team/eu/…` entry); the case pattern is literal
+    # (quoted), never a regex. With a per-call nonce there is no -cN+1 to fall back
+    # to, so an occupied name is refused (RULE 1's collision policy), with nothing
+    # deleted.
+    _rb_taken=""
+    while IFS= read -r _rb_remote_ref; do
+      [ -n "$_rb_remote_ref" ] || continue
+      _rb_best=""
+      while IFS= read -r _rb_remote; do
+        [ -n "$_rb_remote" ] || continue
+        case "$_rb_remote_ref" in
+          "refs/remotes/${_rb_remote}/"*)
+            if [ "${#_rb_remote}" -gt "${#_rb_best}" ]; then _rb_best="$_rb_remote"; fi
+            ;;
+        esac
+      done < <(git remote 2>/dev/null)
+      [ -n "$_rb_best" ] || continue
+      _rb_taken="${_rb_taken}${_rb_remote_ref#"refs/remotes/${_rb_best}/"}"$'\n'
+    done < <(git for-each-ref --format='%(refname)' refs/remotes 2>/dev/null)
+    if [ -n "$_rb_taken" ] && grep -Fxq -- "$_rb_new" <<<"$_rb_taken"; then
+      # Fixed string, whole line (`grep -Fx`) in a HERE-STRING, never a pipeline:
+      # `_rb_taken` can exceed the pipe buffer, and under pipefail an early
+      # `grep -q` match ending the read side would let the writer die of SIGPIPE
+      # (rc 141) — the pipeline would fail and a TAKEN name would read as free.
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "continuation name collision for $BRANCH: a remote-tracking ref already carries $_rb_new (remote-name exclusion)"
+    fi
     if git show-ref --verify --quiet "refs/heads/$_rb_new" || [ -e "$WT" ]; then
-      # Collision: impossible with the per-call nonce (the path was also checked
+      # Collision: improbable with the per-call nonce (the path was also checked
       # before the lock, at the top of this block). Refuse — this code deletes
       # nothing.
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "continuation name collision for $BRANCH: branch $_rb_new or worktree path $WT already exists"
     fi
-    # ONE atomic command: the ref and the worktree. A failure prints git's reason
-    # (captured, not swallowed) and dies non-zero — the leaked ref is left for
-    # scripts/reap-dispatch-worktrees.sh; nothing is deleted here.
-    _rb_add_out=""
-    _rb_add_rc=0
-    _rb_add_out="$(git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" 2>&1)" || _rb_add_rc=$?
-    if [ "$_rb_add_rc" -ne 0 ]; then
-      [ -n "$_rb_add_out" ] && printf '%s\n' "$_rb_add_out" >&2
+    # ONE atomic command: the ref and the worktree. git's own output (a failure's
+    # reason included) goes straight to stderr — NEVER captured in $( ): a
+    # post-checkout hook that leaves a background process behind would hold the
+    # substitution's pipe open until that process exits, stalling the lock and the
+    # worker. The command's own exit code decides; a failure dies non-zero and the
+    # leaked ref is left for scripts/reap-dispatch-worktrees.sh; nothing is deleted
+    # here.
+    if ! git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" 1>&2; then
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "git worktree add failed (reuse-branch continuation: $_rb_new)"
@@ -8786,7 +8831,18 @@ wt_gitfile_check || die_precondition "invalid worktree boundary: $WT_GITFILE_ERR
 WT_PENDING_RECORD=""
 [ -n "$WT_BUDGET_LOCK_FD" ] && exec {WT_BUDGET_LOCK_FD}>&-
 WT_BUDGET_LOCK_FD=""
-LOG="$(mktemp -t "hetero-${BRANCH//\//-}-log-XXXXXX")"
+# The log filename embeds the FULL branch name: keep the mktemp template within
+# NAME_MAX. A continuation branch at a 235-byte held segment already reaches 250
+# bytes — `hetero-<250>-log-XXXXXX` (268 bytes) would overflow, the worker log would
+# never be created, and the round would degrade to question_suspected. Short names
+# keep their exact name; over-long ones keep the TAIL (the per-call nonce lives at
+# the branch's end), and the mktemp suffix keeps the filename unique.
+_log_name_branch="${BRANCH//\//-}"
+_log_name_branch_bytes="$(printf '%s' "$_log_name_branch" | wc -c)"
+if [ "$_log_name_branch_bytes" -gt 237 ]; then
+  _log_name_branch="$(printf '%s' "$_log_name_branch" | tail -c 237)"
+fi
+LOG="$(mktemp -t "hetero-${_log_name_branch}-log-XXXXXX")"
 
 # Snapshot consuming-repo git identity BEFORE the runner (worktrees share .git/config;
 # a bare `git config user.name` inside the worktree would silently rewrite the host repo).

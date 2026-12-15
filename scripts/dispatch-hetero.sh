@@ -943,8 +943,11 @@ REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the
 # (the content gates keep scanning from --base; see CONTENT_BASE_SHA). A flag-less
 # call keeps refusing a pre-created branch (do not pre-create it). When another worktree
 # holds the branch checked out, the attach refuses and the rail continues on a new branch
-# `<BRANCH>-cN` (first free suffix) at the branch's current tip — the holder is never
-# read, locked or modified (see the attach block).
+# `<BRANCH>-c<nonce>` (the nonce is per-call — $$ plus mktemp's random suffix — so a
+# concurrent re-dispatch computes a different name and can never pre-register this one) at
+# the branch's current tip — the holder is never read, locked or modified (see the attach
+# block). The continuation section deletes nothing: a failed add leaves its residue for
+# scripts/reap-dispatch-worktrees.sh.
 BRANCH_REUSE="${AUTOPILOT_HETERO_REUSE_BRANCH:-0}"
 case "$BRANCH_REUSE" in
   1|true|TRUE|yes|YES) BRANCH_REUSE=1 ;;
@@ -1339,8 +1342,7 @@ MANIFEST_RESULT_USAGE_JSON=""   # the run's usage object (one line, or null) —
 OUTCOME_ORPHAN=""     # non-empty path when worktree remove failed and dir remains
 WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the worktree lock
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
-REUSE_BRANCH_LOCK_FD=""  # common-dir flock spanning a --reuse-branch attach: tip read, occupancy check, -cN pick, worktree add (closed when the block ends)
-REUSE_BRANCH_CREATING_REF=""  # the -cN ref THIS call created (set when `git branch` creates it inside the reuse-branch lock; cleanup deletes only this)
+REUSE_BRANCH_LOCK_FD=""  # common-dir flock spanning a --reuse-branch attach: tip read, occupancy check, -c<nonce> pick, worktree add (closed when the block ends)
 WT_PENDING_RECORD=""  # crash-recovery record published before git worktree add
 # --- R1 detach / durable-result plumbing (all OPTIONAL; absent ⇒ byte-identical legacy behavior) ---
 # When --ledger/--run-id/--stage are ALL supplied AND detach is on (DISPATCH_DETACH!=0, the
@@ -7727,15 +7729,16 @@ if [ -z "$REUSE_WORKTREE" ] \
   #     content gates keep the caller's base (CONTENT_BASE_SHA) so an inherited commit
   #     never escapes them;
   #   - when another worktree holds the branch checked out, the attach continues on a
-  #     new `<BRANCH>-cN` branch created AT that same tip, so the per-attempt base is
-  #     still the tip — not --base — and the holder is never read, locked or modified.
+  #     new `<BRANCH>-c<nonce>` branch (the nonce is per-call random) created AT that
+  #     same tip, so the per-attempt base is still the tip — not --base — and the
+  #     holder is never read, locked or modified.
   #   - BASE_SHA stays the caller's --base for the records (ledger row, marker, manifest).
   # The pre-existing tip is NEVER deleted on this path: _wt_lock_fail's ref cleanup is
   # guarded by REUSE_BRANCH_TIP_RESOLVED (even when the tip happens to equal BASE_SHA).
   # The tip itself is NOT read here: the planned worktree path is not final yet (the
   # bwrap sandbox re-places it below), and the authoritative read happens in the attach
   # block right before the add. When another worktree holds the branch checked out, the
-  # attach block continues on a new `<BRANCH>-cN` branch at the tip instead
+  # attach block continues on a new `<BRANCH>-c<nonce>` branch at the tip instead
   # (REUSE_BRANCH_CONTINUATION); the holder is never read, locked or modified. Occupancy
   # is decided ONLY by `git worktree list --porcelain` matching `branch refs/heads/$BRANCH`
   # — never by a localized git error string.
@@ -8309,75 +8312,6 @@ _wt_creation_test_checkpoint() {
   esac
 }
 
-# _ccr_reap_owned_ref <worktree> <ref> — reap a continuation ref THIS call created
-# (REUSE_BRANCH_CREATING_REF) plus the worktree its add registered at <worktree>.
-# Every step fails CLOSED — keep rather than delete on any doubt:
-#   inventory: `git worktree list --porcelain -z` must SUCCEED and be COMPLETE before
-#   any decision. Its exit code is checked directly (output written to a temp file,
-#   never a process substitution, which would swallow it): an empty-via-failure
-#   listing must not read as "nothing registered, nothing checked out". On failure:
-#   retain BOTH the ref and the worktree, print one hint line.
-#   worktree ownership: the forced removal of <worktree> runs only when that path's
-#   registration names THIS call's ref — git's own registry IS the marker that this
-#   process created it (its add registered exactly this ref, inside the lock). A
-#   registration another process put at the same path is never touched — and neither
-#   may a repository-wide `git worktree prune` strip anything, so NO prune is run
-#   here at all (it would remove the administrative metadata of UNRELATED worktrees,
-#   e.g. one on temporarily disconnected storage).
-#   deletion: the ref is deleted with the expected old value (REUSE_BRANCH_PRE_TIP,
-#   the tip this call created it at) only when no worktree still registers it — an
-#   advanced or concurrently-taken ref is left for its owner.
-_ccr_reap_owned_ref() {
-  local _ccr_wt="${1:-}" _ccr_ref="${2:-}"
-  local _ccr_listfile="" _ccr_inventory_ok=0
-  local _ccr_field _ccr_cur_wt="" _ccr_holders=0 _ccr_owned=0 _ccr_wt_entry=0
-  [ -n "$_ccr_ref" ] || return 0
-  _ccr_listfile="$(mktemp "${TMPDIR:-/tmp}/autopilot-ccr-XXXXXX")" || _ccr_listfile=""
-  if [ -n "$_ccr_listfile" ] \
-     && git worktree list --porcelain -z 2>/dev/null >"$_ccr_listfile"; then
-    _ccr_inventory_ok=1
-  fi
-  if [ "$_ccr_inventory_ok" -ne 1 ]; then
-    printf '%s\n' "continuation-ref-cleanup: worktree inventory failed; retaining $_ccr_ref (worktree removal and ref deletion skipped)" >&2
-  else
-    while IFS= read -r -d '' _ccr_field; do
-      case "$_ccr_field" in
-        "worktree "*)
-          _ccr_cur_wt="${_ccr_field#"worktree "}"
-          [ "$_ccr_cur_wt" = "$_ccr_wt" ] && _ccr_wt_entry=1 ;;
-        "branch $_ccr_ref")
-          _ccr_holders=$((_ccr_holders + 1))
-          [ "$_ccr_cur_wt" = "$_ccr_wt" ] && _ccr_owned=1 ;;
-      esac
-    done <"$_ccr_listfile"
-    rm -f -- "$_ccr_listfile"
-    if [ -n "$_ccr_wt" ] && [ "$_ccr_owned" -eq 1 ]; then
-      # Ownership established: the registration at $WT names this call's ref.
-      # `worktree remove` also clears that registration, so no prune is needed.
-      if git worktree remove --force "$_ccr_wt" >/dev/null 2>&1; then
-        _ccr_holders=$((_ccr_holders - 1))
-      else
-        # Removal failed (the registration survives): the ref is still registered
-        # there — the holders count below keeps it out of the delete.
-        printf '%s\n' "continuation-ref-cleanup: could not remove the worktree at $_ccr_wt; retaining $_ccr_ref (still registered there)" >&2
-      fi
-    elif [ "$_ccr_wt_entry" -eq 1 ]; then
-      # Another process registered a worktree at this path under a different
-      # branch: never touch it.
-      printf '%s\n' "continuation-ref-cleanup: keeping the worktree at $_ccr_wt: its registration is not this call's (branch is not $_ccr_ref)" >&2
-    fi
-    if [ "$_ccr_holders" -gt 0 ]; then
-      printf '%s\n' "continuation-ref-cleanup: skipping delete of $_ccr_ref: still checked out by a worktree" >&2
-    else
-      # delete with the expected old value — the tip this call created the ref
-      # at: if another process has advanced it since, the oldvalue check fails
-      # and the ref is left for its owner.
-      git update-ref -d "$_ccr_ref" "${REUSE_BRANCH_PRE_TIP:-}" >/dev/null 2>&1 || true
-    fi
-  fi
-  return 0
-}
-
 _wt_lock_fail() {
   # This path runs before the worker starts, but external state can still race
   # marker/lock setup. Never force-remove newly dirty data, and delete the ref
@@ -8412,21 +8346,16 @@ _wt_lock_fail() {
   fi
   if [ -z "$WT_PENDING_RECORD" ] && [ ! -d "${WT:-/nonexistent}" ]; then
     # --reuse-branch: the pre-existing tip belongs to the branch owner, not to this
-    # failed attempt — never delete it, even when it happens to equal BASE_SHA.
-    # A continuation branch is deleted ONLY when THIS call created it: REUSE_BRANCH_
-    # CREATING_REF is set the moment `git branch` creates it (inside the reuse-branch
-    # lock), so a -cN ref that existed beforehand (or was created by a concurrent
-    # call) is never touched here. No sha-equality guesswork.
-    if [ -n "${REUSE_BRANCH_CREATING_REF:-}" ]; then
-      # Ref ownership: REUSE_BRANCH_CREATING_REF is set the moment THIS call's
-      # `git branch` created the ref (inside the reuse-branch lock) — a -cN ref
-      # that existed beforehand (or was created by a concurrent call) is never
-      # touched here. No sha-equality guesswork. Worktree ownership, the
-      # successful-complete inventory and the expected-oldvalue deletion are
-      # fail-closed in _ccr_reap_owned_ref (see its header for the rules).
-      _ccr_reap_owned_ref "${WT:-}" "$REUSE_BRANCH_CREATING_REF"
-      REUSE_BRANCH_CREATING_REF=""
-    elif [ "${REUSE_BRANCH_TIP_RESOLVED:-0}" -ne 1 ]; then
+    # failed attempt — never delete it, even when it happens to equal BASE_SHA. A
+    # continuation branch the attach block created (its `git worktree add -b` makes
+    # the ref BEFORE the dir, so a failed add leaves it behind) is likewise never
+    # deleted here: this rail deletes no branch on a reuse-branch failure — the
+    # residue stays for scripts/reap-dispatch-worktrees.sh (with its durable branch
+    # inventory) to reap. The guard below is the FRESH-branch path only: its
+    # `git worktree add -b $BRANCH $BASE_SHA` (the last arm above) creates the ref
+    # before the dir, and that one failure reaps exactly that ref — still with the
+    # expected old value, never a pre-existing one.
+    if [ "${REUSE_BRANCH_TIP_RESOLVED:-0}" -ne 1 ]; then
       git update-ref -d "refs/heads/$BRANCH" "$BASE_SHA" >/dev/null 2>&1 || true
     fi
   fi
@@ -8622,7 +8551,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
   fi
 elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; then
   # --reuse-branch attach: one common-dir flock spans the WHOLE transaction — tip read,
-  # occupancy check, -cN pick and `git worktree add` — so two re-dispatches onto the same
+  # occupancy check, -c<nonce> pick and `git worktree add` — so two re-dispatches onto the same
   # branch cannot interleave. The lock file lives in the common git dir (registered nowhere;
   # swept with the repo). _wt_open_lock_fd's fail-closed checks (regular file, owned, not a
   # symlink) apply here too. The planned path comes from mktemp -u and is never created
@@ -8670,93 +8599,51 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # Another worktree holds the branch checked out (the normal timeout path: the
     # killed attempt's rail retained its worktree for inspection). The rail NEVER
     # reads, locks or modifies that checkout — no holder lock, no detach. It
-    # continues on a NEW branch instead: `$BRANCH-c1`, `$BRANCH-c2`, … — created AT
-    # the branch's current tip (the sha just read), so every downstream consumer of
-    # $BRANCH (marker, ledger row, worker, records) sees the new name. The rail
-    # never compares names itself (no regex over ref lists — branch names carry
-    # regex metacharacters like `+`): inside the lock above, each candidate is
-    # offered straight to git as `git branch --no-track -- <candidate> <tip>`
-    # (quoted args, no shell interpretation). A taken name or a D/F prefix
-    # conflict (`refs/heads/<candidate>/…` exists) makes git refuse and the loop
-    # moves to the next N; success means this call created the ref. The loop
-    # bound is the local branch count + the remote-tracking ref count + 2, never
-    # a fixed ceiling. git never collides a local branch with a remote-tracking
-    # ref (different namespaces), so BEFORE the offer loop every remote-tracking
-    # NAME is collected and excluded from the candidates: each
-    # `refs/remotes/<remote>/<name>` entry has its `refs/remotes/<remote>/`
-    # prefix stripped (the remote name itself may contain `/`, so the LONGEST
-    # prefix listed by `git remote` that matches wins), and a stripped name equal
-    # to a candidate `<BRANCH>-cN` (compared whole-line, fixed-string with
-    # `grep -Fx` — never a regex) takes that N out of the offer loop. One
-    # stderr line names the holder, the new branch and the merge-back command; the
-    # holder path comes from the porcelain listing above (never from the checkout
-    # itself).
-    _rb_local_count="$(git for-each-ref --format=x refs/heads 2>/dev/null | wc -l)"
-    _rb_remote_count="$(git for-each-ref --format='%(refname)' refs/remotes 2>/dev/null | wc -l)"
-    # Collect every remote-tracking NAME before the loop: flat-list refs/remotes, then
-    # strip each entry's `refs/remotes/<remote>/` prefix with the LONGEST remote name
-    # (from `git remote`) that matches — remote names may contain `/`, so a `team`
-    # remote must never strip a `team/eu/…` entry. The case pattern is literal (the
-    # remote name is quoted inside it), never a regex.
-    _rb_taken=""
-    while IFS= read -r _rb_remote_ref; do
-      [ -n "$_rb_remote_ref" ] || continue
-      _rb_best=""
-      while IFS= read -r _rb_remote; do
-        [ -n "$_rb_remote" ] || continue
-        case "$_rb_remote_ref" in
-          "refs/remotes/${_rb_remote}/"*)
-            if [ "${#_rb_remote}" -gt "${#_rb_best}" ]; then _rb_best="$_rb_remote"; fi
-            ;;
-        esac
-      done < <(git remote 2>/dev/null)
-      [ -n "$_rb_best" ] || continue
-      _rb_taken="${_rb_taken}${_rb_remote_ref#"refs/remotes/${_rb_best}/"}"$'\n'
-    done < <(git for-each-ref --format='%(refname)' refs/remotes 2>/dev/null)
-    _rb_n=0
-    _rb_new=""
-    while [ "$_rb_n" -lt "$((_rb_local_count + _rb_remote_count + 2))" ]; do
-      _rb_n=$((_rb_n + 1))
-      _rb_new="${BRANCH}-c${_rb_n}"
-      # A remote-tracking ref already carries this name: skip to N+1. Fixed
-      # string, whole line — no regex anywhere in the comparison, and a
-      # HERE-STRING (no pipeline): `_rb_taken` can exceed the pipe buffer, and
-      # under pipefail an early `grep -q` match ending the read side would let
-      # the writer die of SIGPIPE (rc 141) — the pipeline would fail and a
-      # TAKEN name would read as free.
-      if [ -n "$_rb_taken" ] && grep -Fxq -- "$_rb_new" <<<"$_rb_taken"; then
-        _rb_new=""
-        continue
-      fi
-      if git branch --no-track -- "$_rb_new" "$REUSE_BRANCH_PRE_TIP" >/dev/null 2>&1; then
-        # Success: THIS call created the ref. REUSE_BRANCH_CREATING_REF records
-        # that ownership now, so a later failure (the worktree add below, or
-        # anything up to the worker launch) deletes exactly this ref — never a
-        # pre-existing one, and never by sha equality.
-        REUSE_BRANCH_CREATING_REF="refs/heads/$_rb_new"
-        break
-      fi
-      _rb_new=""
-    done
-    if [ -z "$_rb_new" ]; then
+    # continues on a NEW branch instead, created AT the branch's current tip (the
+    # sha just read), so every downstream consumer of $BRANCH (marker, ledger row,
+    # worker, records) sees the new name. One stderr line names the holder, the new
+    # branch and the merge-back command; the holder path comes from the porcelain
+    # listing above (never from the checkout itself).
+    #
+    # Race rule (D0H4S3, finding continuation-unproven-owner + continuation-stale-holders):
+    # the two findings were the same class — two parallel journeys racing for the same
+    # continuation branch or worktree path, and the loser's cleanup deleting the
+    # winner's ref/checkout. No ownership proof is added; the class is eliminated by
+    # making the name unknowable in advance:
+    #   RULE 1 — the continuation name carries a PER-CALL random nonce ($$ plus
+    #   mktemp's random suffix): `<branch>-c<nonce>`. A concurrent re-dispatch
+    #   computes a DIFFERENT name, so no other journey can pre-register this branch
+    #   (or this worktree path, which already ends in mktemp's random suffix and is
+    #   checked at the top of this block). The branch and the path are confirmed
+    #   absent right before creation; a collision at that point is an anomaly and is
+    #   refused, with nothing deleted.
+    #   RULE 2 — this section deletes NO branch, force-removes NO worktree and
+    #   deletes NO file. ONE atomic command (`git worktree add -b <cont> <wt> <tip>`)
+    #   creates the ref (at the tip read above) and the worktree together. A failure
+    #   prints git's reason and dies non-zero; the ref real git creates BEFORE the
+    #   directory stays where it is — scripts/reap-dispatch-worktrees.sh (with its
+    #   durable branch inventory) reaps that residue later. No ownership bookkeeping,
+    #   no stale-holder counting, no forced removal.
+    _rb_nonce="$(mktemp -u -d "${TMPDIR:-/tmp}/hetero-reuse-$$-XXXXXX" 2>/dev/null || true)"
+    _rb_nonce="${_rb_nonce##*/}"
+    [ -n "$_rb_nonce" ] || _rb_nonce="$$"
+    _rb_new="${BRANCH}-c${_rb_nonce}"
+    if git show-ref --verify --quiet "refs/heads/$_rb_new" || [ -e "$WT" ]; then
+      # Collision: impossible with the per-call nonce (the path was also checked
+      # before the lock, at the top of this block). Refuse — this code deletes
+      # nothing.
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
-      _wt_lock_fail "no free --reuse-branch continuation name for $BRANCH (tried -c1..-c${_rb_n})"
+      _wt_lock_fail "continuation name collision for $BRANCH: branch $_rb_new or worktree path $WT already exists"
     fi
-    # The branch ref already exists (created by git above, recorded in
-    # REUSE_BRANCH_CREATING_REF), so the worktree add takes the plain form —
-    # no -b. A failure here reaps exactly this call's ref (fail-closed, see
-    # _ccr_reap_owned_ref) and then falls into _wt_lock_fail.
-    if ! git worktree add --quiet "$WT" "$_rb_new" 2>/dev/null; then
-      # (a) ownership: REUSE_BRANCH_CREATING_REF is set only when THIS call's
-      # `git branch` above created the ref (inside the reuse-branch lock); a
-      # pre-existing -cN is never touched here. Worktree ownership, the
-      # successful-complete inventory and the expected-oldvalue deletion are
-      # fail-closed in _ccr_reap_owned_ref (see its header for the rules).
-      if [ -n "${REUSE_BRANCH_CREATING_REF:-}" ]; then
-        _ccr_reap_owned_ref "$WT" "$REUSE_BRANCH_CREATING_REF"
-        REUSE_BRANCH_CREATING_REF=""
-      fi
+    # ONE atomic command: the ref and the worktree. A failure prints git's reason
+    # (captured, not swallowed) and dies non-zero — the leaked ref is left for
+    # scripts/reap-dispatch-worktrees.sh; nothing is deleted here.
+    _rb_add_out=""
+    _rb_add_rc=0
+    _rb_add_out="$(git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" 2>&1)" || _rb_add_rc=$?
+    if [ "$_rb_add_rc" -ne 0 ]; then
+      [ -n "$_rb_add_out" ] && printf '%s\n' "$_rb_add_out" >&2
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "git worktree add failed (reuse-branch continuation: $_rb_new)"
@@ -8804,7 +8691,7 @@ DIFF_BASE_SHA="$BASE_SHA"
 # CLI variable left the env path's base at --base, so a timed-out worker's committed
 # retry (HEAD moved past --base to the tip) skipped the wrapper commit and left its
 # edits dirty. The same holds for a branch continuation (REUSE_BRANCH_CONTINUATION):
-# the new `<BRANCH>-cN` branch is created AT that tip, so the per-attempt base is
+# the new `<BRANCH>-c<nonce>` branch is created AT that tip, so the per-attempt base is
 # still the tip, not --base.
 if [ \( "$REUSE_BRANCH" -eq 1 \) -o \( "$BRANCH_REUSE" -eq 1 \) ] \
    && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then

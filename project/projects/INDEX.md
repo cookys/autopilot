@@ -844,3 +844,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-15 | [conv-SBXTMP](../plans/2026-12-15-conv-SBXTMP.md) | active | — | [plan](../plans/2026-12-15-conv-SBXTMP.md) |
 | 2026-12-15 | [conv-NOTMUX5](../plans/2026-12-15-conv-NOTMUX5.md) | active | — | [plan](../plans/2026-12-15-conv-NOTMUX5.md) |
 | 2026-12-15 | [conv-PAUSELEAK2](../plans/2026-12-15-conv-PAUSELEAK2.md) | active | — | [plan](../plans/2026-12-15-conv-PAUSELEAK2.md) |
+| 2026-12-15 | [conv-WTREAP4](../plans/2026-12-15-conv-WTREAP4.md) | active | — | [plan](../plans/2026-12-15-conv-WTREAP4.md) |

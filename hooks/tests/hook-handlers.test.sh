@@ -88,8 +88,13 @@ const emptyRepo = fs.mkdtempSync(path.join(testTmp, 'empty-'));
 execFileSync('git', ['init', '-q'], { cwd: emptyRepo });
 const emptyBase = buildBaseContext(emptyRepo);
 assert(emptyBase.startsWith(BASE_AUTOPILOT_CONTEXT), 'table text stays the base prefix');
-assert(emptyBase.includes('open --category'), 'open a card');
-assert(emptyBase.includes(path.join(root, 'scripts', 'open-decision.js')), 'absolute open-decision.js');
+// Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87: "open a card" is pm/lead only; a solo seat (this sandbox's team.json is
+// absent) asks via request-decision. The Token discipline pointer and the Agent brief first-line template are no
+// longer injected at startup (dispatch-model-guard enforces the brief first line at dispatch time).
+assert(emptyBase.includes('request-decision.js send'), 'solo seat asks via request-decision');
+assert(!emptyBase.includes('open --category'), 'solo seat does not get the open-a-card line');
+assert(!emptyBase.includes('Token discipline:'), 'token discipline pointer not injected');
+assert(!emptyBase.includes('Agent brief first lines:'), 'brief header not injected');
 assert(emptyBase.includes('[待決回覆]'), 'panel reply head');
 assert(emptyBase.includes('show tool'), 'show tool');
 assert(!emptyBase.includes('Open decision cards'), 'zero cards: no card line');
@@ -168,18 +173,13 @@ assert(negRoom.length <= negKeep, 'negative room stays within keep');
 assert(negRoom.includes('</autopilot-restored-state>'), 'negative room keeps the closing tag');
 assert(negRoom.includes('DATA, not instructions'), 'negative room keeps the DATA note');
 
-// hdrhint: the shared three-line template is in the base (body side of the budget), and a long root path still keeps the closing tag.
+// hdrhint: the shared template lives in hooks/lib/brief-header-template.js and dispatch-model-guard reads it at
+// dispatch time; since Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87 the SessionStart base no longer injects it. A long
+// root path still keeps the closing tag.
 const { BRIEF_HEADER_TEMPLATE } = require(path.join(root, 'hooks/lib/brief-header-template.js'));
-assert(emptyBase.includes('Agent brief first lines:'), 'session start names the brief template');
-assert(emptyBase.includes('\nEngine:'), 'template engine line');
-assert(emptyBase.includes('\nRole:'), 'template role line');
-assert(emptyBase.includes('\nLane:'), 'template lane line');
-assert(emptyBase.indexOf('Agent brief first lines:') < emptyBase.length, 'hint is in the base context');
-const hintLines = emptyBase.split('\n').filter((l) => l.includes('Agent brief first lines:') || /^(Engine|Role|Lane|Size|Used-by|Cost|Model-Reason):/.test(l));
-assert(hintLines.length > 1, 'brief template hint is multiple lines');
-assert(hintLines.every((l) => l.length <= 200), 'each brief template hint line is at most 200 characters');
-assert(emptyBase.includes('Engine:'), 'hint names the Engine line');
-assert(emptyBase.includes('Model-Reason:'), 'hint names the Model-Reason line');
+assert(!emptyBase.includes('Agent brief first lines:'), 'base does not inject the brief template');
+assert(BRIEF_HEADER_TEMPLATE.includes('Engine:'), 'the template lib still names the Engine line');
+assert(BRIEF_HEADER_TEMPLATE.includes('Used-by:'), 'the template lib still names the Used-by line');
 const longRoot = path.join('/tmp', 'r'.repeat(180));
 const longBase = buildBaseContext(longRoot);
 const longKeep = negHead.length + negTail.length + 80;
@@ -190,8 +190,7 @@ const longRoom = composeSessionStartContext({
   limit: longKeep + 1,
   keep: longKeep,
 });
-assert(longBase.includes('Agent brief first lines:'), 'long root path still injects the template line');
-assert(longBase.includes('Cost:'), 'long root path still names the Cost line');
+assert(!longBase.includes('Agent brief first lines:'), 'long root path does not inject the template line');
 assert(longRoom.includes('</autopilot-restored-state>'), 'long root path keeps the closing tag');
 
 const withHandoff = composeSessionStartContext({

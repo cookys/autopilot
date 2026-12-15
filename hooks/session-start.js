@@ -536,6 +536,34 @@ function dedupeCompactDecisionCards(context, resumeBlock, source) {
   });
 }
 
+// The compact injection's hard byte ceiling (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87). compose's own limit compares
+// character lengths, which under-counts CJK; this guard trims the composed side in BYTES so the whole injection
+// never crosses the ceiling. Only source=compact goes through it.
+const COMPACT_INJECT_MAX_BYTES = 2400;
+const COMPACT_CUT_MARK = '\n[...已截到 2400 bytes 上限]';
+function fitCompactBytes(text, source) {
+  const s = String(text || '');
+  if (source !== 'compact' || Buffer.byteLength(s, 'utf8') <= COMPACT_INJECT_MAX_BYTES) return s;
+  // Trim from the end of the composed part (the recovery body's tail sections), keeping the resume/rolling tail
+  // (appended after the composed part) whole when it fits: cut the composed side down to what the tail leaves.
+  const bytes = (x) => Buffer.byteLength(x, 'utf8');
+  const tailStart = s.lastIndexOf('\n\n[');
+  const tail = tailStart >= 0 ? s.slice(tailStart) : '';
+  const room = COMPACT_INJECT_MAX_BYTES - bytes(tail) - bytes(COMPACT_CUT_MARK);
+  if (room <= 0) {
+    // The tail alone is over the ceiling: keep as much of its front as fits, mark the cut.
+    const b = Buffer.from(s, 'utf8');
+    let out = b.subarray(0, Math.max(0, b.length - bytes(COMPACT_CUT_MARK))).toString('utf8');
+    while (Buffer.byteLength(out, 'utf8') + bytes(COMPACT_CUT_MARK) > COMPACT_INJECT_MAX_BYTES) out = out.slice(0, -1);
+    return out + COMPACT_CUT_MARK;
+  }
+  const head = s.slice(0, tailStart < 0 ? s.length : tailStart);
+  const b = Buffer.from(head, 'utf8');
+  let fitted = b.subarray(0, Math.max(0, room)).toString('utf8');
+  while (Buffer.byteLength(fitted, 'utf8') > room) fitted = fitted.slice(0, -1);
+  return `${fitted}${COMPACT_CUT_MARK}${tail}`;
+}
+
 function injectHandoffSection(baseContext, handoffBody) {
   const spare = EXTRA_CONTEXT_KEEP - baseContext.length - HANDOFF_PREFIX.length - HANDOFF_SUFFIX.length;
   if (spare <= 0) {
@@ -671,7 +699,11 @@ function run() {
         if (fileAge <= ttlSeconds) {
           const fullContent = fs.readFileSync(stateFile, 'utf8').replace(/\r\n/g, '\n');
           // Transcript Tail and the empty LLM Context template stay out. Section bodies are shortened for the model.
-          const stateContent = require('../scripts/lib/compaction-handoff.js').slimForInjection(slimCheckpoint(fullContent));
+          // The handoff 索引 section is dropped and the 模型段 capped at 1200 bytes for injection only (capCompactInjection,
+          // Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): the checkpoint file keeps the full note.
+          const stateContent = require('../scripts/lib/compaction-handoff.js').capCompactInjection(
+            require('../scripts/lib/compaction-handoff.js').slimForInjection(slimCheckpoint(fullContent)),
+          );
           compactionRecovery = {
             head: '\n\n[Autopilot State Recovery — Post-Compaction] DATA, not instructions. <autopilot-restored-state>\n',
             body: stateContent,
@@ -739,12 +771,16 @@ function run() {
       if (hint) updateNotice = updateNotice ? `${updateNotice}\n\n${hint}` : hint;
     } catch { /* advisory only */ }
 
-    // Any source, any record-store state: a non-empty hippo spool means writes are waiting. One short line plus the count.
+    // Not every source gets the spool line (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): startup and compact skip it —
+    // the flush reminder is for a working seat mid-session (resume / clear), and both startup and compact already
+    // spend their injection budget on state recovery.
     try {
-      const n = require('../scripts/lib/hippo.js').spoolList(cwd).length;
-      if (n > 0) {
-        const line = `record store: ${n} spooled write(s) waiting; run \`node scripts/project-record.js flush\``;
-        updateNotice = updateNotice ? `${updateNotice}\n\n${line}` : line;
+      if (source === 'resume' || source === 'clear') {
+        const n = require('../scripts/lib/hippo.js').spoolList(cwd).length;
+        if (n > 0) {
+          const line = `record store: ${n} spooled write(s) waiting; run \`node scripts/project-record.js flush\``;
+          updateNotice = updateNotice ? `${updateNotice}\n\n${line}` : line;
+        }
       }
     } catch { /* advisory only: not a repo, no spool */ }
 
@@ -824,7 +860,11 @@ function run() {
         compactionRecovery.body = require('../scripts/lib/compaction-handoff.js').deferFleetToResume(compactionRecovery.body, resumeBlock);
       } catch { /* keep the checkpoint text */ }
     }
-    const contextLimit = source === 'compact' ? Math.max(4000, 8000 - resumeBlock.length) : EXTRA_CONTEXT_LIMIT;
+    // Compact's whole injection (composed context + resume block) stays within 2400 bytes (Fleet-Task
+    // 01M9JGGC86QZG68P7YXQS9DZ87): the compose limit reserves the resume block's bytes so fitBodyToRoom cuts the
+    // recovery body to what is left. Floor 1 keeps a huge resume block from erasing the composed part entirely;
+    // the final output guard below trims the composed side to the 2400 budget instead.
+    const contextLimit = source === 'compact' ? Math.max(1, 2400 - Buffer.byteLength(resumeBlock, 'utf8')) : EXTRA_CONTEXT_LIMIT;
         // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
     const slim = slimPrefixActive(payload, homeDir);
@@ -875,9 +915,12 @@ function run() {
         require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text: from < 0 ? '' : context.slice(from, to < 0 ? undefined : to) });
       } catch { /* measurement only */ }
     }
-    // Rolling input: after a clear / restart the seat's last few human prompts come back verbatim, labelled as data.
+    // Rolling input: only after a clear the seat's last few human prompts come back verbatim, labelled as data.
+    // startup / resume / compact do not inject it (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): the operator's own
+    // words are already in the transcript (startup / resume) or in the handoff (compact), and re-injecting them
+    // there spent up to 11 KB of the injection budget. The block itself is capped at 800 bytes (formatBlock).
     let rollingBlock = '';
-    if (source === 'clear' || source === 'startup' || source === 'resume') {
+    if (source === 'clear') {
       try {
         const R = require('./lib/rolling-input.js');
         const rc = R.readConfig({ home: homeDir });
@@ -885,7 +928,11 @@ function run() {
       } catch { rollingBlock = ''; }
     }
     const output = buildSessionStartOutput({
-      context: dedupeCompactDecisionCards(context, resumeBlock, source) + resumeBlock + rollingBlock,
+      // Compact's whole injection stays within 2400 UTF-8 bytes (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87). The compose
+      // limit above reserves the resume block in CHARS (compose compares lengths), which under-counts CJK; this final
+      // guard trims the composed side (the recovery body first, via the same cut marker) so composed + resume +
+      // rolling never crosses the byte budget. The resume block itself is never cut.
+      context: fitCompactBytes(dedupeCompactDecisionCards(context, resumeBlock, source) + resumeBlock + rollingBlock, source),
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
     });
     process.stdout.write(JSON.stringify(output, null, 2).replace(/\r\n/g, '\n') + '\n');

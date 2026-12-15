@@ -1006,6 +1006,65 @@ function deferFleetToResume(text, resumeText) {
   return chunks.join('');
 }
 
+// Injection-time caps on the compact recovery body (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): the checkpoint file keeps
+// everything, but SessionStart(compact) injects less. (1) The handoff 索引 section (newest-5 file list) is data lookup,
+// not state: dropped whole. (2) The 模型段 inside the <seat-handoff> block is capped at 1200 bytes; over it the cut
+// comes from the tail of the lists (the traps and decisions rows live at the end of the note), newest kept, and one
+// note says how many lines went.
+const INJECT_NOTE_CAP_BYTES = 1200;
+const INJECT_NOTE_MARK = '[模型段已截';
+function capInjectionNote(body, capBytes = INJECT_NOTE_CAP_BYTES) {
+  if (Buffer.byteLength(body) <= capBytes) return body;
+  const bytes = (s) => Buffer.byteLength(s);
+  const note = (n) => `[模型段已截：略 ${n} 行（traps 與 decisions 尾端）]`;
+  const lines = body.split('\n');
+  // Keep non-blank lines from the newest end while they fit (a note budget is always reserved). A line wider than
+  // the whole cap is skipped, not fatal: older lines that fit still ride (handoff-cap keeps the newest section,
+  // trimmed, the same way). Everything dropped is counted in one note line.
+  const noteLen = (n) => (n > 0 ? bytes(note(n)) + 1 : 0);
+  let used = 0;
+  const keptIdx = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (!l.trim()) continue; // blank separator lines ride along, never counted
+    if (used + bytes(l) + 1 + noteLen(keptIdx.length + 1) <= capBytes) {
+      used += bytes(l) + 1;
+      keptIdx.push(i);
+    }
+  }
+  if (!keptIdx.length) return body;
+  const keptSet = new Set(keptIdx);
+  const omitted = lines.filter((l, i) => l.trim() && !keptSet.has(i)).length;
+  const out = lines.filter((l, i) => !l.trim() || keptSet.has(i));
+  return `${out.join('\n').replace(/\s+$/, '')}\n${note(omitted)}\n`;
+}
+function capCompactInjection(text) {
+  const src = String(text || '');
+  const open = /<seat-handoff\b[^>]*>/.exec(src);
+  if (!open) return src;
+  const closeAt = src.indexOf('</seat-handoff>', open.index);
+  if (closeAt < 0) return src;
+  const head = src.slice(0, open.index + open[0].length);
+  let inner = src.slice(open.index + open[0].length, closeAt);
+  const tail = src.slice(closeAt);
+  // Drop the 索引 section (header + its `- 序號` rows) out of the block entirely.
+  inner = inner.replace(/\n*## 索引[^\n]*\n(?:- [^\n]*\n?)*/g, '\n\n');
+  // Cap the 模型段 body: from its heading (## 模型段, optionally with a （序號 …） suffix) to the next `## ` heading
+  // inside the block (or the block end).
+  const titleAt = inner.search(/^## 模型段[^\n]*$/m);
+  if (titleAt >= 0) {
+    const nl = inner.indexOf('\n', titleAt);
+    const rest = nl < 0 ? '' : inner.slice(nl + 1);
+    const mNext = rest.match(/\n(?=## )/);
+    const end = nl < 0 ? inner.length : nl + 1 + (mNext ? mNext.index : rest.length);
+    const title = nl < 0 ? inner.slice(titleAt) : inner.slice(titleAt, nl);
+    const bodyText = nl < 0 ? '' : inner.slice(nl + 1, end);
+    const capped = capInjectionNote(bodyText);
+    if (capped !== bodyText) inner = `${inner.slice(0, titleAt)}${title}\n${capped}${inner.slice(end)}`;
+  }
+  return `${head}${inner}${tail}`;
+}
+
 function slimForInjection(text) {
   const src = String(text || '');
   const starts = [];
@@ -1071,7 +1130,9 @@ function slimDispatchBody(body) {
 }
 
 function slimMarkerBody(body) {
-  const kept = String(body).split('\n').filter((l) => l.trim() && !/absent \(/.test(l)).slice(0, 4);
+  // An expired code review line ("code review: ... [stale]") is not injected (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87):
+  // a stale verdict says nothing about the state after compaction; the review family re-derives it on the next round.
+  const kept = String(body).split('\n').filter((l) => l.trim() && !/absent \(/.test(l) && !/^code review:.*\[stale\]/.test(l)).slice(0, 4);
   return kept.length ? `${kept.join('\n')}\n` : '';
 }
 
@@ -1419,7 +1480,7 @@ function recordCompactionPoint(opts = {}) {
 
 module.exports = {
   resumeListsWork, shrinkNoModelNote,
-  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection, deferFleetToResume,
+  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection, deferFleetToResume, capCompactInjection, INJECT_NOTE_CAP_BYTES,
   selectOpenTaskLines, followupReservedCap, followupTimeoutMs, followupListAddon,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,
   AUTOCOMPACT_BUFFER_TOKENS, DEFAULT_GAP_TOKENS, DEFAULT_T2_TOKENS, BODY_CAP, SECTION_CAPS, INBOUND_BUDGET, inboundSection, HANDOFF_DEADLINE_MS,

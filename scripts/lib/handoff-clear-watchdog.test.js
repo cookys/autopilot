@@ -11,6 +11,9 @@ const { watch, decide, seatArg, readHandoffRows } = require('../../scripts/lib/h
 
 const ADDR = 'cookys/testhost/worker--claude';
 const SEAT = 'worker--claude';
+// seatControl (hooks/lib/seat-auto-restart.js) always appends the pause's owner key: the courier lifts
+// only a pause set by the same owner, and it never --forces. Every expected resume argv carries it.
+const RESUME = ['seat', 'resume', SEAT, '--owner', 'handoff-clear'];
 
 function fakeFleet() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-fleet-'));
@@ -87,7 +90,7 @@ test('watch: no session_read after clear_sent -> the fake fleet argv gets seat r
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
     const events = rows(stateDir).map((row) => row.event);
     assert.deepEqual(events, ['pause_ok', 'clear_sent', 'resume_ok', 'resume_watchdog']);
     const wd = rows(stateDir).find((row) => row.event === 'resume_watchdog');
@@ -143,7 +146,7 @@ test('watch: a stale 04:00 resume_ok before the 06:03 clear_sent does NOT suppre
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
     assert.ok(rows(stateDir).some((row) => row.event === 'resume_watchdog'));
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
@@ -231,7 +234,7 @@ test('watch: an unreadable jsonl acts (a leaked pause is worse than a redundant 
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -339,7 +342,7 @@ test('watch: a FIFO at handoff-clear.lock does not hang the watchdog — fail-op
   // Unavailable lock: the decision ran (fail-open) and the resume went out — but without ever
   // blocking on the FIFO open (the bounded wait plus a hair, not the node test timeout).
   assert.equal(r.action, 'resume');
-  assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+  assert.deepEqual(fleet.argv(), [RESUME]);
   assert.ok(Date.now() - started < 5000, `watchdog must not hang on the FIFO lock (took ${Date.now() - started} ms)`);
 });
 
@@ -428,7 +431,7 @@ test('watch: the lock stays held past the retry window -> fail-open resume + one
     // production defaults without sleeping a minute.
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, retryMs: 20, lockWindowMs: 100, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
     assert.ok(Date.now() - started < 5000, `the fail-open resume must not wait for the holder (took ${Date.now() - started} ms)`);
     const got = rows(stateDir);
     assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-lock-timeout-resume', 'resume_ok', 'resume_watchdog'], JSON.stringify(got.map((x) => x.event)));
@@ -475,7 +478,7 @@ test('watch: a holder keeps the lock 5 s past the deadline -> the watchdog still
     // clock, so the watchdog's polling loop must catch the release.
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 30, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
     assert.ok(Date.now() - started < 60000, `must resume inside the 60 s lock window (took ${Date.now() - started} ms)`);
     const got = rows(stateDir);
     assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'resume_ok', 'resume_watchdog'], JSON.stringify(got.map((x) => x.event)));
@@ -516,10 +519,10 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'resume') process.exit(7);
   assert.equal(r.reason, 'resume-failed');
   // Two trips, each with seatControl's own one-shot internal retry: four resume calls.
   assert.deepEqual(argv(), [
-    ['seat', 'resume', SEAT],
-    ['seat', 'resume', SEAT],
-    ['seat', 'resume', SEAT],
-    ['seat', 'resume', SEAT],
+    RESUME,
+    RESUME,
+    RESUME,
+    RESUME,
   ]);
   const got = rows(stateDir);
   assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'resume_failed', 'resume_failed'], JSON.stringify(got.map((x) => x.event)));

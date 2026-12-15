@@ -27,7 +27,9 @@
  * recorded — one over-lift is cheaper than a seat paused forever (live case: a seat sat paused far
  * past its deadline because the lock was briefly held). A FAILED resume trip is retried once after
  * 30 s (each failed trip already carries its `resume_failed` row with rc from seatControl; a second
- * failure adds one more row). `resume_watchdog` is recorded only when a trip succeeds.
+ * failure adds one more row), and the retry re-enters the SAME bounded lock window — re-reading
+ * inside the lock and standing down (superseded) when a newer clear_sent landed in the meantime —
+ * never a single unlocked attempt. `resume_watchdog` is recorded only when a trip succeeds.
  * Fail-open: a bad argument, an unreadable jsonl or a throwing seatControl
  * never throws and never blocks anything — this runs detached, off every hook's runtime path.
  *
@@ -133,41 +135,44 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     }
     return { action: 'pending-retry' };
   };
-  // The 30 s retry after a failed trip: re-acquire the lock when we can (re-reading inside it before
-  // the second trip, so a superseding clear lands first); a still-held lock fails open unlocked —
-  // an over-lift is cheaper than a leaked pause. A second failed trip is the last one: it already
-  // carries its own resume_failed row, and the worker ends as resume-failed.
+  const section = () => attemptResume(readHandoffRows(stateDir));
+  // The bounded lock acquisition every trip travels (CLEARWD8 retry-lock-bypass): retry the lock
+  // for up to lockWindowMs (default 60 s), once every retryMs (default 2 s), re-reading the journal
+  // between attempts so a superseding clear_sent or an already-lifted pause ends the wait even
+  // without the lock; the decision itself (re-read + resume) runs INSIDE the lock. If the lock
+  // cannot be taken for the whole window, it fails open: the resume goes out UNLOCKED and one
+  // watchdog-lock-timeout-resume row is recorded — one over-lift is cheaper than a seat paused
+  // forever (the live counter-example behind the fail-open design). The 30 s RETRY trip re-enters
+  // this SAME window: a single 50 ms attempt that fails open the moment a newer dispatch is
+  // mid-write (lock held, clear_sent not yet down) would lift the newer pause — the bug this
+  // window closes on the retry path too.
+  const runBounded = async () => {
+    const windowAt = Date.now() + (lockWindowMs === null ? LOCK_ACQUIRE_WINDOW_MS : lockWindowMs);
+    const remainWindow = () => Math.max(0, windowAt - Date.now());
+    let attempt = withHandoffLock(stateDir, section, { lockWaitMs: LOCK_ATTEMPT_MS });
+    while (attempt === 'lock-contention') {
+      const stand = standDown(readHandoffRows(stateDir));
+      if (stand) return stand;
+      const left = remainWindow();
+      if (left <= 0) break; // the whole window was spent with a demonstrable holder
+      await sleep(Math.min(retryMs === null ? LOCK_RETRY_MS : retryMs, left));
+      attempt = withHandoffLock(stateDir, section, { lockWaitMs: Math.min(LOCK_ATTEMPT_MS, left) });
+    }
+    if (typeof attempt === 'object') return attempt; // resume / stand-down / pending-retry, under the lock
+    // The lock stayed held for the whole window: fail open — the pause must not outlive the worker.
+    appendHandoffEvent(stateDir, seat, 'watchdog-lock-timeout-resume');
+    return attemptResume(readHandoffRows(stateDir));
+  };
+  // The 30 s retry after a failed trip: the SAME bounded lock window as the first trip; a second
+  // failed trip is the last one — it already carries its own resume_failed row, and the worker
+  // ends as resume-failed.
   const retryAfterDelay = async () => {
     await sleep(resumeRetryMs === null ? RESUME_RETRY_MS : resumeRetryMs);
-    const r = withHandoffLock(stateDir, () => attemptResume(readHandoffRows(stateDir)), { lockWaitMs: LOCK_ATTEMPT_MS });
-    const out = r !== 'lock-contention' ? r : attemptResume(readHandoffRows(stateDir)); // lock still held: fail open unlocked
+    const out = await runBounded();
     return out.action === 'pending-retry' ? { action: 'skip', reason: 'resume-failed' } : out;
   };
-  const section = () => attemptResume(readHandoffRows(stateDir));
-  // Phase 2 — the lock window: retry the lock for up to lockWindowMs (default 60 s), once every
-  // retryMs (default 2 s), re-reading the journal between attempts so a superseding clear_sent or an
-  // already-lifted pause ends the wait even without the lock.
-  const windowAt = Date.now() + (lockWindowMs === null ? LOCK_ACQUIRE_WINDOW_MS : lockWindowMs);
-  const remainWindow = () => Math.max(0, windowAt - Date.now());
-  let attempt = withHandoffLock(stateDir, section, { lockWaitMs: LOCK_ATTEMPT_MS });
-  while (attempt === 'lock-contention') {
-    const stand = standDown(readHandoffRows(stateDir));
-    if (stand) return stand;
-    const left = remainWindow();
-    if (left <= 0) break; // the whole window was spent with a demonstrable holder
-    await sleep(Math.min(retryMs === null ? LOCK_RETRY_MS : retryMs, left));
-    attempt = withHandoffLock(stateDir, section, { lockWaitMs: Math.min(LOCK_ATTEMPT_MS, left) });
-  }
-  if (typeof attempt === 'object') {
-    if (attempt.action === 'pending-retry') return retryAfterDelay();
-    return attempt; // resume, or the stand-down (superseded / already-lifted)
-  }
-  // Phase 3 — the lock stayed held for the whole window: fail open. The pause must not outlive the
-  // worker: resume UNLOCKED (the last re-read is at most one retry cadence old) and record why.
-  appendHandoffEvent(stateDir, seat, 'watchdog-lock-timeout-resume');
-  const r = attemptResume(readHandoffRows(stateDir));
-  if (r.action === 'pending-retry') return retryAfterDelay();
-  return r;
+  const out = await runBounded();
+  return out.action === 'pending-retry' ? retryAfterDelay() : out;
 }
 
 async function main(argv = process.argv.slice(2)) {

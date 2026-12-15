@@ -532,6 +532,76 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'resume') process.exit(7);
   assert.ok(!got.some((x) => x.event === 'resume_ok'));
 });
 
+// CLEARWD8 finding retry-lock-bypass (negative control): the first trip fails; inside the (compressed)
+// 30 s retry window a NEWER dispatch takes handoff-clear.lock and pauses the same seat while its
+// clear_sent is still pending. The OLD second trip made one 50 ms lock attempt and, seeing the
+// demonstrable holder, failed open UNLOCKED: the unlocked re-read misses the not-yet-written
+// clear_sent (a newer pause_ok alone does not stand a watchdog down) and the retry resumes, lifting
+// the newer pause. Fixed: the second trip travels the SAME bounded lock window as the first — it
+// out-waits the holder, re-reads INSIDE the lock, sees the newer clear_sent and stands down
+// (watchdog_superseded) without resuming. Total trips stay two.
+// Negative control: restore the old single-attempt fail-open retry (one 50 ms lock attempt, then
+// attemptResume unlocked on contention) and this goes red — the second trip's resume lands
+// (resume_ok + resume_watchdog, a fourth fleet call) and lifts the newer pause.
+// The holder is a separate process on ITS OWN clock (Atomics.wait in withHandoffLock blocks this
+// test's event loop, so no in-test timer can model the lock) — the same discipline this file uses for
+// every cross-process lock test. It anchors to the resume_failed ROW (the real window start) instead
+// of a wall-clock guess, so the test does not depend on this event loop's sleep precision. All
+// worker-side clocks are injected (resumeRetryMs / retryMs / lockWindowMs): nothing really sleeps 30 s.
+test('watch: a failed trip is NOT retried unlocked over a newer in-flight clear (second trip takes the bounded lock window)', async (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // this worker's clear
+  // A courier that refuses the FIRST trip's two internal attempts (log length < 2) and accepts the
+  // second trip — so, without the fix, the over-lift the finding describes is actually SENT and
+  // visible in argv.
+  const log = path.join(fleet.dir, 'argv.log');
+  const bin = path.join(fleet.dir, 'fleet');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+const n = fs.existsSync(${JSON.stringify(log)}) ? fs.readFileSync(${JSON.stringify(log)}, 'utf8').trim().split('\\n').filter(Boolean).length : 0;
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'resume' && n < 2) process.exit(7);
+`, { mode: 0o755 });
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  const journalPath = path.join(stateDir, 'handoff-clear.jsonl');
+  // The holder, on its own clock: waits (polling the journal, no lock) until the first trip's
+  // resume_failed row lands — the retry window has just started — then takes the lock and pauses
+  // the seat (newer pause_ok), keeps holding while its clear_sent is still pending, writes the
+  // newer clear_sent, and only then releases. The (old) second trip's single 50 ms attempt lands
+  // mid-hold with the clear_sent not yet down: contention, fail-open unlocked, over-lift.
+  const pauseRow = JSON.stringify({ seat: SEAT, event: 'pause_ok', ts: '2026-12-15T06:14:33.000Z', session: 'sid2', rc: 0 });
+  const clearRow = JSON.stringify({ seat: SEAT, event: 'clear_sent', ts: '2026-12-15T06:14:33.000Z', session: 'sid2' });
+  const holder = require('child_process').spawn('/bin/sh', ['-c',
+    `while ! grep -q '"event":"resume_failed"' "${journalPath}" 2>/dev/null; do sleep 0.01; done; ` +
+    `exec 9>>"${lockPath}"; flock 9; ` +
+    `echo '${pauseRow}' >> "${journalPath}"; sleep 0.380; ` +
+    `echo '${clearRow}' >> "${journalPath}"; sleep 0.120`],
+    { stdio: 'ignore' });
+  try {
+    const started = Date.now();
+    // resumeRetryMs 300 compresses the 30 s retry; retryMs 5 + lockWindowMs 2000 let the fixed
+    // second trip out-wait the holder (hold ends ~500 ms after the window opens) inside the window.
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 3, sleepMs: 5, resumeRetryMs: 300, retryMs: 5, lockWindowMs: 2000, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.ok(Date.now() - started < 8000, `the second trip must resolve well inside the lock window (took ${Date.now() - started} ms)`);
+    // The newer cycle's own watchdog owns the pause: this worker stands down, no second resume sent.
+    assert.equal(r.action, 'skip');
+    assert.equal(r.reason, 'superseded');
+    // Exactly the first trip's two internal attempts: the second trip never reached the courier.
+    assert.deepEqual(fleet.argv(), [RESUME, RESUME]);
+    const got = rows(stateDir);
+    assert.ok(got.some((row) => row.event === 'watchdog_superseded'), `watchdog_superseded missing: ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(got.some((row) => row.event === 'resume_failed' && row.rc === 7), 'the failed first trip keeps its resume_failed row');
+    assert.ok(!got.some((row) => row.event === 'resume_ok'), 'the second trip must not lift the newer pause');
+    assert.ok(!got.some((row) => row.event === 'resume_watchdog'), 'no lift happened, so no resume_watchdog');
+  } finally {
+    try { holder.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+});
+
 test('readHandoffRows tolerates a missing file and torn rows', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-rows-'));
   try {

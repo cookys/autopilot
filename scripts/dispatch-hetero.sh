@@ -6612,6 +6612,16 @@ elif [ "$IS_KIMI" -eq 1 ]; then
       fi
     fi
     command -v "${AUTOPILOT_KIMI_GROUP_WRAPPER:-sg}" >/dev/null 2>&1 || die_precondition "kimi broker group wrapper not found"
+    # The kimi broker only accepts a worktree under its own work root (it realpath-checks the path
+    # before spawning). Without a caller-pinned --worktree-parent, default the parent to the work
+    # root (env seam, else the client's deployment default); an explicit --worktree-parent is
+    # left untouched. A missing work root with a live broker is refused here, after the
+    # availability refusal above has had first say on the missing-path message.
+    if [ -z "$WORKTREE_PARENT" ] && [ -z "$REUSE_WORKTREE" ]; then
+      WORKTREE_PARENT="$(node -e 'process.stdout.write(require(process.argv[1]).brokerConfig("kimi").workRoot)' "$SELF_DIR/lib/cursor-broker-client.js")" \
+        || die_precondition "kimi work root not resolvable"
+      [ -d "$WORKTREE_PARENT" ] || die_precondition "kimi work root is not a directory: $WORKTREE_PARENT (set AUTOPILOT_KIMI_BROKER_WORK_ROOT, or pass --worktree-parent)"
+    fi
   else
   _kimi_stop="$(node "$SELF_DIR/lib/kimi-local-stop.js" check 2>&1)" || die_precondition "$_kimi_stop"
   command -v "$KIMI_BIN" >/dev/null 2>&1 || die_precondition "kimi binary not found: $KIMI_BIN (install Kimi Code CLI or pass --kimi-bin)"

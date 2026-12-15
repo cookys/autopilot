@@ -1028,14 +1028,15 @@ _tmpdir_fast_root_candidate() {
 # _dispatch_tmpdir_parent_ok <candidate> <consumer-root> <wt-root>: return 0 when <candidate> is
 # a usable parent for a dispatch temp dir: (1) it exists as a directory; (2) it is writable AND
 # traversable (-w AND -x); (3) it is not inside the worker worktree <wt-root> (empty: skip);
-# (4) it is not inside the consumer's MAIN checkout <consumer-root> — the checkout that owns the
-# shared .git, resolved with `git -C <consumer> rev-parse --path-format=absolute
-# --git-common-dir` (its parent) plus `--show-toplevel` (a plain checkout's own root). A linked
-# worktree dispatch must not land temp dirs in the checkout it hangs off. Every candidate is
-# realpath'd first so a symlink to a checkout is caught too. Outside any repo no containment
-# constraint applies and any usable dir passes.
+# (4) it is not inside the consumer's MAIN checkout <consumer-root> — resolved with
+# `git -C <consumer> worktree list --porcelain` (its FIRST entry is the main worktree's path —
+# NOT `--git-common-dir`'s parent: with --separate-git-dir the common dir can sit outside the
+# repo, and its parent is then an unrelated directory) plus `--show-toplevel` (the consumer's
+# own worktree root). A linked worktree dispatch must not land temp dirs in the checkout it
+# hangs off. Every candidate is realpath'd first so a symlink to a checkout is caught too.
+# Outside any repo no containment constraint applies and any usable dir passes.
 _dispatch_tmpdir_parent_ok() {
-  local cand="$1" consumer="$2" wt="$3" real="" _root _top _common
+  local cand="$1" consumer="$2" wt="$3" real="" _root _top _main
   [ -n "$cand" ] || return 1
   [ -d "$cand" ] || return 1
   [ -w "$cand" ] || return 1
@@ -1049,11 +1050,15 @@ _dispatch_tmpdir_parent_ok() {
       if [ "$real" = "$_top" ] || [ "${real#"$_top"/}" != "$real" ]; then return 1; fi
     fi
   fi
-  # (4) outside the consumer's main checkout
+  # (4) outside the consumer's main checkout: the FIRST `worktree <path>` entry of
+  # `worktree list --porcelain` (the main worktree), plus --show-toplevel (the consumer's own
+  # worktree root). Not dirname(--git-common-dir): with --separate-git-dir the common dir can
+  # sit outside the repo, and its parent is then an unrelated directory that containment never
+  # matches.
   if [ -n "$consumer" ]; then
-    _common="$(git -C "$consumer" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || _common=""
-    if [ -n "$_common" ]; then
-      _root="$(dirname "$_common")"
+    _main="$(git -C "$consumer" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || _main=""
+    if [ -n "$_main" ]; then
+      _root="$(realpath "$_main" 2>/dev/null)" || _root="$_main"
       if [ -n "$_root" ]; then
         if [ "$real" = "$_root" ] || [ "${real#"$_root"/}" != "$real" ]; then return 1; fi
       fi
@@ -1085,10 +1090,16 @@ _dispatch_tmpdir_pick() {
   if [ "${AUTOPILOT_FAST_ROOT:-}" != off ]; then
     alt="$(_tmpdir_fast_root_candidate)" || alt=""
     if [ -n "$alt" ]; then
-      mkdir -p -- "$alt/tmp" 2>/dev/null || true
-      if _dispatch_tmpdir_parent_ok "$alt/tmp" "$consumer" "$wt"; then
-        printf '%s' "$alt/tmp"
-        return 0
+      # The fast root ITSELF must pass the same checks (exists, -w/-x, outside WT and outside the
+      # main checkout) BEFORE its tmp/ child is created: mkdir -p first would leave a directory
+      # inside a checkout the containment check was about to reject, and would create a fast root
+      # the user never made. A root that does not exist (or fails any check) skips this candidate.
+      if _dispatch_tmpdir_parent_ok "$alt" "$consumer" "$wt"; then
+        mkdir -p -- "$alt/tmp" 2>/dev/null || true
+        if _dispatch_tmpdir_parent_ok "$alt/tmp" "$consumer" "$wt"; then
+          printf '%s' "$alt/tmp"
+          return 0
+        fi
       fi
     fi
   fi

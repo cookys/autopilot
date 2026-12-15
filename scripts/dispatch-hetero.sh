@@ -8698,24 +8698,26 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
       _wt_lock_fail "continuation name collision for $BRANCH: branch $_rb_new or worktree path $WT already exists"
     fi
     # ONE atomic command: the ref and the worktree. git's own output (a failure's
-    # reason included) is written to a TEMPORARY REGULAR FILE and replayed to stderr
-    # only AFTER git has exited — never captured in $( ), and never sent straight to
-    # 1>&2 either: a post-checkout hook that leaves a background process behind
-    # inherits the descriptors git was given, and if they are the caller's stderr
-    # PIPE (a capture_output reader) that reader blocks until the orphan exits
-    # (D0H4S6 inherited-pipe stall). A regular file stalls no reader; the replay
-    # below happens after git exits. The file's size is frozen at the moment git
-    # exits (stat -c %s) and the replay emits exactly that many bytes (head -c),
-    # so a still-running orphan writing past that size cannot push the replay toward
-    # EOF — a whole-file cat would block on EOF and hold the lock until the orphan
-    # dies (D0H4S7 whole-file-cat stall). Whatever the orphan writes after the unlink
-    # lands only in the unlinked inode. The HETERO_ORIG_STDERR
-    # dup is CLOSED for the duration of the add (re-dupped from fd 2 right after —
-    # nothing in this rail re-points fd 2, so fd 2 is still the original stderr):
-    # the orphan inherits EVERY open fd, not just 1 and 2, and the dup is the
-    # caller's stderr pipe itself. The command's own exit code decides; a failure
-    # dies non-zero and the leaked ref is left for scripts/reap-dispatch-worktrees.sh;
-    # nothing is deleted here.
+    # reason included) is written to a TEMPORARY REGULAR FILE — never captured in
+    # $( ), and never replayed to the caller's stderr at all. The replay that used
+    # to stream the file back to stderr after git exited is cut WHOLESALE: every
+    # round's fix found a new lock-holding stall (a whole-file cat blocks on EOF;
+    # a size-capped head stalls when nothing drains the pipe), and a post-checkout
+    # hook that leaves a background process behind keeps the file's inode alive
+    # long after git exits, so no read of the file is ever bounded by git's
+    # lifetime. The file's only job now is to be readable LATER: on success the
+    # add stays quiet and the file is unlinked (whatever a still-writing orphan
+    # appends lands only in the unlinked inode); on failure the rail prints ONE
+    # line to stderr — `git worktree add 失敗（rc=<code>），完整輸出：<path>` — and
+    # RETAINS the file (never unlinked on this path) so a human can cat the full
+    # output. That line is the only post-git write to the caller's stderr pipe —
+    # one small write that cannot block. The HETERO_ORIG_STDERR
+    # dup is still CLOSED for the duration of the add (re-dupped from fd 2 right
+    # after — nothing in this rail re-points fd 2, so fd 2 is still the original
+    # stderr): the orphan inherits EVERY open fd, not just 1 and 2, and the dup
+    # is the caller's stderr pipe itself. The command's own exit code decides; a
+    # failure dies non-zero (via _wt_lock_fail) and the leaked ref is left for
+    # scripts/reap-dispatch-worktrees.sh; nothing else is deleted here.
     _rb_gout="$(mktemp "${TMPDIR:-/tmp}/dispatch-hetero-gout.XXXXXX" 2>/dev/null || true)"
     if [ -z "$_rb_gout" ]; then
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
@@ -8725,10 +8727,14 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
     _rb_wt_rc=0
     git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
-    _rb_gout_size="$(stat -c %s "$_rb_gout" 2>/dev/null || echo 0)"
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
-    [ "$_rb_gout_size" -gt 0 ] && head -c "$_rb_gout_size" "$_rb_gout" >&2
-    rm -f "$_rb_gout"
+    if [ "$_rb_wt_rc" -ne 0 ]; then
+      # The file is RETAINED (never unlinked on this path): the line names it, so
+      # a human can cat the full git output.
+      printf 'git worktree add 失敗（rc=%s），完整輸出：%s\n' "$_rb_wt_rc" "$_rb_gout" >&2
+    else
+      rm -f "$_rb_gout"
+    fi
     if [ "$_rb_wt_rc" -ne 0 ]; then
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""

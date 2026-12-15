@@ -63,22 +63,27 @@
 #       is caught by the per-attempt range even though the cumulative diff hides it.
 #   (cont-hookbg) the continuation's worktree add is never captured in $( ) and its output
 #       never rides the caller's stderr pipe (the old `1>&2`): the dispatch is run through
-#       python3 subprocess.run(capture_output=True, timeout=10) — stdout AND stderr are
-#       real pipes, so a post-checkout hook whose background sleeper inherits the stderr
-#       pipe stalls the caller past 10 s (the case times out red without the fix; a
-#       file-redirected fixture hid exactly that). The dispatch completes within 10 s
-#       (measured elapsed) while the hook's `sleep 30 &` is still running (the sleeper
-#       being alive at the end is the fixture truth that proves the rail did not wait on
-#       the hook's children).
-#   (cont-hookwrite) the replay of the add's output is SIZE-CAPPED, not a whole-file cat:
-#       a post-checkout hook leaves a background process that KEEPS WRITING to the
-#       inherited stdout (the rail's temp output file). The old whole-file `cat "$_rb_gout"
-#       >&2` chased that growing file and, once it had pushed more than the stderr pipe's
-#       buffer, blocked on the undrained write — the dispatch hung holding the lock (this
-#       case times out red without the fix). The rail instead freezes the file's size at
-#       the moment git exits (stat -c %s) and replays only that many bytes (head -c): the
-#       pre-git-exit size is small, the replay never blocks, and the dispatch exits in
-#       finite time while the orphan is still writing.
+#       python3 subprocess.run(capture_output=True) — stdout AND stderr are real pipes, so
+#       a post-checkout hook whose background sleeper inherits the stderr pipe stalls the
+#       caller until the sleeper dies (the case goes red without the fix; a file-redirected
+#       fixture hid exactly that). The dispatch completes while the hook's `sleep 30 &` is
+#       STILL RUNNING (the sleeper being alive at the end is the fixture truth that proves
+#       the rail did not wait on the hook's children; finishing inside the 30 s lifetime is
+#       the host-independent bound, not a host-speed wall clock).
+#   (cont-hookwrite) (b) the orphan writer keeps the add's output file alive: a
+#       post-checkout hook leaves a background process that KEEPS WRITING to the
+#       inherited stdout (the rail's temp output file) while the caller's stderr pipe
+#       is never read during the run. The rail does NOT replay the file to stderr at
+#       all (the replay is cut wholesale — every replay shape found a lock-holding
+#       stall), so nothing waits on the file: the dispatch exits in finite time
+#       (timeout 30) while the orphan is still writing.
+#   (cont-addfail) (a) on a FAILED continuation add the rail prints ONE stderr line —
+#       `git worktree add 失敗（rc=<code>），完整輸出：<path>` — and RETAINS the file:
+#       git's output is never replayed to stderr, the path exists, and the file
+#       carries the output (a human cats it).
+#   (cont-replay-mut) THE red without the fix: the mutant restores the replay on both
+#       branches — the failure report is gone (raw git output on stderr) and the
+#       orphan-writer dispatch stalls past its timeout.
 #   (cont-longname) the nonce is only PID + mktemp's random suffix: a 235-byte held segment
 #       keeps the continuation's last segment ≤255 bytes and the continuation succeeds
 #       (the old `hetero-reuse-` prefix pushed it to 265 — git refuses, the dispatch dies).
@@ -462,8 +467,19 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-addfail: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-addfail.err")"
 assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-addfail status"
-# RULE 2a: the reason is printed (git's own fatal, not swallowed).
-assert_contains "$(cat "$TEST_TMP/cont-addfail.err")" "fatal: simulated worktree-add failure" "cont-addfail: the failed add's reason is printed"
+# (a) the failed add is reported as ONE stderr line — `git worktree add 失敗（rc=<code>），
+# 完整輸出：<path>` — carrying the exit code and the retained output path; git's own
+# output is NOT replayed to stderr, it stays in the retained file for a human to cat.
+_a_err="$(cat "$TEST_TMP/cont-addfail.err")"
+_a_fail_line="$(printf '%s\n' "$_a_err" | grep '^git worktree add 失敗（rc=' || true)"
+_a_fail_count="$(printf '%s\n' "$_a_fail_line" | grep -c . || true)"
+assert_eq '1' "$_a_fail_count" "cont-addfail (a): stderr carries exactly one failure line"
+assert_contains "$_a_fail_line" 'rc=128' "cont-addfail (a): the failure line carries the exit code"
+_a_path="${_a_fail_line#*完整輸出：}"
+[ -f "$_a_path" ] || fail "cont-addfail (a): the retained output path is missing: $_a_path"
+assert_contains "$(cat "$_a_path")" 'fatal: simulated worktree-add failure' "cont-addfail (a): the retained file carries git's output"
+assert_not_contains "$_a_err" 'fatal: simulated worktree-add failure' "cont-addfail (a): git's output is NOT replayed to stderr"
+assert_eq '1' "$(grep -c '完整輸出：' "$TEST_TMP/cont-addfail.err" || true)" "cont-addfail (a): the output path appears on exactly the one failure line"
 # RULE 2b: the pre-existing files and branches are untouched. B's tip sha EQUALS BASE_SHA
 # (and the continuation's start sha) — a sha-equality rule could not tell it apart from a
 # ref this call created. It survives, sha-for-sha.
@@ -1105,8 +1121,9 @@ rm -rf "$MUT_ROOT"
 # stdout/stderr must not stall the continuation: the old code captured the add's output in
 # a command substitution, whose pipe stays open until the background sleep exits 30 s
 # later — the lock and the worker stall with it. The rail must finish the WHOLE dispatch
-# inside `timeout 10`, while the hook's sleeper is still alive (it held no pipe the rail
-# waited on).
+# while the hook's sleeper is STILL ALIVE — finishing inside the sleeper's 30 s lifetime
+# is the host-independent stall proof (a host-bound wall-clock cap is not: a slow host
+# takes well over 10 s for an ordinary dispatch).
 new_target cont-hookbg
 BRANCH_holder="$(case_branch cont-hookbg)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
@@ -1125,7 +1142,6 @@ cat > "$TARGET/.git/hooks/post-checkout" <<HOOK
 sleep 30 &
 _sl="\$!"
 printf '%s\n' "\$!" >> $SLEEPPIDS
-( sleep 1; { echo "sleeper=\$_sl fds:"; for _f in /proc/\$_sl/fd/*; do echo "  \$_f -> \$(readlink \$_f 2>/dev/null)"; done; } >> "$HOOKINFO" 2>&1; ) &
 exit 0
 HOOK
 chmod +x "$TARGET/.git/hooks/post-checkout"
@@ -1133,9 +1149,9 @@ export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-hookbg"
 mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 rc=0
 t0=$SECONDS
-# The caller is python3 subprocess.run(capture_output=True, timeout=10): the dispatch's
-# stdout AND stderr are REAL PIPES. With the old `1>&2` the hook's sleeper inherited the
-# stderr pipe and the caller's read blocked past 10 s (this case times out red without
+# The caller is python3 subprocess.run(capture_output=True): the dispatch's stdout AND
+# stderr are REAL PIPES. With the old `1>&2` the hook's sleeper inherited the stderr pipe
+# and the caller's read blocked until the sleeper died at 30 s (this case goes red without
 # the fix). Python's own stderr still lands in the err file — but only AFTER it has
 # drained the dispatch's pipe.
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
@@ -1161,7 +1177,7 @@ _elapsed=$((SECONDS - t0))
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-hookbg: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-hookbg.err")"
 echo "PROBE wall_secs=$(printf '%s' "$JSON" | json_field wall_secs) caller_elapsed=$_elapsed rc=$rc" >&2
-[ "$_elapsed" -le 10 ] || fail "cont-hookbg: the continuation took ${_elapsed}s — the hook's background sleep 30 must not stall it (want ≤10s)"
+[ "$_elapsed" -lt 30 ] || fail "cont-hookbg: the continuation took ${_elapsed}s — the hook's background sleep 30 must not stall it (want <30s: the dispatch must finish INSIDE the sleeper's lifetime; the liveness check below is the proof)"
 assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-hookbg status"
 # The hook really fired and its sleeper is STILL running (the dispatch ended well before
 # 30 s): the rail provably did not wait on the hook's background process.
@@ -1170,15 +1186,14 @@ _sleeppid="$(head -n 1 "$SLEEPPIDS")"
 kill -0 "$_sleeppid" 2>/dev/null || fail "cont-hookbg: the background sleep already exited (the rail waited on the hook's children)"
 while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; done < "$SLEEPPIDS"
 
-# --- (cont-hookwrite) the replay is size-capped, not a whole-file cat --------------------
+# --- (cont-hookwrite) (b) the orphan keeps writing; the caller never reads stderr --------
 # A post-checkout hook that leaves a background process which KEEPS WRITING to the
-# inherited stdout (= the rail's temp output file) must not stall the continuation's
-# replay: the old whole-file `cat "$_rb_gout" >&2` chased the orphan's growing file and,
-# once it had pushed more than the stderr pipe's buffer, blocked on the undrained write —
-# the dispatch hung holding the lock (this case times out red without the fix). The rail
-# instead freezes the file's size at the moment git exits (stat -c %s) and replays only
-# that many bytes (head -c): the pre-git-exit size is small, the replay never blocks, and
-# the dispatch exits in finite time while the orphan is still writing.
+# inherited stdout (= the rail's temp output file) must not stall the continuation:
+# the rail does NOT replay the file to stderr at all — the replay is cut wholesale
+# (every replay shape found a lock-holding stall) — so nothing waits on the file or
+# the orphan, and the dispatch exits in finite time (timeout 30) while the writer is
+# still running. THE red without the fix is cont-replay-mut below (replay restored:
+# the dispatch stalls and the wrapper's timeout fires).
 new_target cont-hookwrite
 BRANCH_holder="$(case_branch cont-hookwrite)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
@@ -1189,9 +1204,9 @@ git -C "$TARGET" checkout -q develop
 make_holder cont-hookwrite "$BRANCH_holder" >/dev/null
 # Fires on the continuation's `git worktree add`: spawn a bounded background WRITER that
 # keeps appending to the inherited stdout (= the rail's temp output file), record its pid,
-# exit at once. ~10 KB/s (1KB per 100ms, 200KB total) keeps the pre-git-exit size small
-# (the size-capped replay stays under the stderr pipe buffer) while out-growing the buffer
-# within a few seconds (what makes a whole-file cat block on the undrained pipe).
+# exit at once. ~10 KB/s (1KB per 100ms, 200KB total) out-grows the 64KB stderr pipe
+# buffer within a few seconds — enough to stall any replay that drains the file into the
+# undrained pipe.
 ORPHIDS="$TEST_TMP/cont-hookwrite-orphids"
 : > "$ORPHIDS"
 mkdir -p "$TARGET/.git/hooks"
@@ -1209,11 +1224,10 @@ STDOUT_FILE="$TEST_TMP/cont-hookwrite.out"
 rc=0
 t0=$SECONDS
 # The caller's stderr is a PIPE that python deliberately NEVER reads during the run (it
-# only reads it after the process has exited). With the old whole-file `cat` the orphan's
+# only reads it after the process has exited). With any restored replay, the orphan's
 # growing file pushes past the 64KB pipe buffer and the replay blocks on the write — the
-# dispatch never exits and the timeouts fire (this case is red without the fix). The
-# size-capped replay reads only the small pre-git-exit size, stays under the buffer, and
-# the dispatch exits in a few seconds.
+# dispatch never exits and the timeouts fire (that stall is what cont-replay-mut proves
+# red). The rail reads the file never: the dispatch exits in a few seconds.
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-hookwrite" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-hookwrite" \
@@ -1234,14 +1248,14 @@ with open(os.environ["STDOUT_FILE"], "wb") as so:
             os.killpg(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        sys.stderr.write("cont-hookwrite: dispatch still blocked at 28s (whole-file replay never reached EOF)\n")
+        sys.stderr.write("cont-hookwrite: dispatch still blocked at 28s (something waits on the orphan writer)\n")
         sys.exit(124)
     p.stderr.read()
 sys.exit(rc)
 ' "$BRANCH_holder" 2>"$TEST_TMP/cont-hookwrite.err")" || rc=$?
 _elapsed=$((SECONDS - t0))
 OUT="$(cat "$STDOUT_FILE")"; JSON="$(last_json "$OUT")"
-[ "$rc" -eq 0 ] || fail "cont-hookwrite: the continuation did not exit in finite time (rc=$rc, elapsed=${_elapsed}s, stderr=$(cat "$TEST_TMP/cont-hookwrite.err") — the whole-file replay stalled on the orphan's growing file)"
+[ "$rc" -eq 0 ] || fail "cont-hookwrite: the continuation did not exit in finite time (rc=$rc, elapsed=${_elapsed}s, stderr=$(cat "$TEST_TMP/cont-hookwrite.err") — something still waits on the orphan's file)"
 [ -n "$JSON" ] || fail "cont-hookwrite: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-hookwrite.err")"
 assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-hookwrite status"
 echo "PROBE cont-hookwrite rc=$rc elapsed=${_elapsed}s" >&2
@@ -1251,6 +1265,104 @@ _orphid="$(head -n 1 "$ORPHIDS")"
 [ -n "$_orphid" ] || fail "cont-hookwrite: the post-checkout hook never ran (fixture broken)"
 kill -0 "$_orphid" 2>/dev/null || fail "cont-hookwrite: the background writer already exited (the rail waited on the hook's children)"
 while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; pkill -P "$_p" 2>/dev/null || true; done < "$ORPHIDS"
+
+# --- (cont-replay-mut) THE red without the fix: the replay restored on both branches ----
+# The mutant puts the pre-fix replay back: the failure branch `cat`s the output file to
+# stderr instead of printing the one line, and the success branch replays the file before
+# unlinking it. Against the SAME fixtures both new assertions go red — asserted here as
+# the broken shapes:
+#   (a) the fake-git failure: stderr carries git's raw output and NO one-line report —
+#       the report this fix adds is absent.
+#   (b) the orphan writer: the success-path replay drains the growing file into the
+#       undrained stderr pipe — the dispatch stalls and the wrapper's timeout fires
+#       (rc 124; a fast finish would mean the control is not red).
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-replay-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  "s#^      printf 'git worktree add.*\$#      cat \"\$_rb_gout\" >\&2#" || exit 1
+sed_mutate "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  "s#^      rm -f \"\$_rb_gout\"\$#      cat \"\$_rb_gout\" >\&2; rm -f \"\$_rb_gout\"#" || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-replay-mut: mutated script is not valid bash (sed anchor drifted)"
+# (a) the fake git leaks the continuation ref, then refuses the add (exit 128; its own
+# reason lands in the rail's temp output file).
+new_target cont-replay-mut
+BRANCH_holder="$(case_branch cont-replay-mut)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+git -C "$TARGET" checkout -q develop
+make_holder cont-replay-mut "$BRANCH_holder" >/dev/null
+FAKE_BIN_MUT="$TEST_TMP/bin-cont-replay-mutant"; mkdir -p "$FAKE_BIN_MUT"
+cp "$FAKE_BIN/git" "$FAKE_BIN_MUT/git"
+export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-replay-mut"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+rc=0
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN_MUT:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-replay-mut" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-replay-mut" \
+  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-replay-mut-a.err")" || rc=$?
+[ "$rc" -ne 0 ] || fail "cont-replay-mut (a): the failed add did not die non-zero (rc=0)"
+_a_err="$(cat "$TEST_TMP/cont-replay-mut-a.err")"
+assert_contains "$_a_err" 'fatal: simulated worktree-add failure' "cont-replay-mut (a): the restored replay put git's raw output on stderr (the broken shape the fix removes)"
+assert_eq '0' "$(grep -c '^git worktree add 失敗（rc=' "$TEST_TMP/cont-replay-mut-a.err" || true)" "cont-replay-mut (a): the one-line failure report is absent (the fix's report — red without it)"
+# (b) the orphan writer keeps appending to the add's output file; the mutant's
+# success-path replay drains it into the undrained stderr pipe — the dispatch stalls
+# and the wrapper's 12 s wait fires (rc 124 is the red).
+BRANCH_w="$(case_branch cont-replay-mut-w)"
+git -C "$TARGET" checkout -q -b "$BRANCH_w"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-replay-mut-w "$BRANCH_w" >/dev/null
+ORPHIDS_W="$TEST_TMP/cont-replay-mut-w-orphids"
+: > "$ORPHIDS_W"
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/post-checkout" <<HOOK
+#!/usr/bin/env bash
+( for _i in \$(seq 1 200); do head -c 1024 /dev/zero; sleep 0.1; done ) &
+printf '%s\n' "\$!" >> $ORPHIDS_W
+exit 0
+HOOK
+chmod +x "$TARGET/.git/hooks/post-checkout"
+export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-replay-mut-w"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+STDOUT_FILE_W="$TEST_TMP/cont-replay-mut-w.out"
+: > "$STDOUT_FILE_W"
+rc=0
+t0=$SECONDS
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-replay-mut-w" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-replay-mut-w" \
+  SCRIPT_PATH="$MUT_ROOT/scripts/dispatch-hetero.sh" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE_W" \
+  timeout 20 python3 -c '
+import os, signal, subprocess, sys
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+       "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
+       "--grok-bin", os.environ["G_ROK"],
+       "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
+       "--timeout", "15s", "--reuse-branch"]
+with open(os.environ["STDOUT_FILE"], "wb") as so:
+    p = subprocess.Popen(cmd, stdout=so, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        rc = p.wait(timeout=12)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        sys.stderr.write("cont-replay-mut-w: dispatch still blocked at 12s (restored replay waits on the orphan)\n")
+        sys.exit(124)
+    p.stderr.read()
+sys.exit(rc)
+' "$BRANCH_w" 2>"$TEST_TMP/cont-replay-mut-w.err")" || rc=$?
+_elapsed=$((SECONDS - t0))
+[ "$rc" -eq 124 ] || fail "cont-replay-mut-w: the restored replay did NOT stall the dispatch (rc=$rc, want 124 from the wrapper timeout) — the negative control is not red"
+echo "PROBE cont-replay-mut-w rc=$rc elapsed=${_elapsed}s (stall confirmed: removing the replay is what keeps (b) green)" >&2
+while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; pkill -P "$_p" 2>/dev/null || true; done < "$ORPHIDS_W"
+rm -rf "$MUT_ROOT"
 
 # --- (cont-longname) the nonce is only PID + mktemp suffix: a 235-byte held segment -----
 # must not push the continuation's last segment past 255 bytes. The old nonce carried the

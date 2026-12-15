@@ -18,8 +18,10 @@
 # (wrapped in `heavy-run -m 4G --` when heavy-run is on PATH, so an OOM or CPU hog stays in its own scope)
 # (the copy inside that worktree when it exists, otherwise this repo's script with --root).
 # Every red is rerun once, alone, in a detached worktree of <base>. A red that is green on base
-# (or absent there) is NEW. Writes <out>/post-merge.json:
-#   {merged, base, selected, red, new_red:[paths], wall_s, timed_out, not_finished:[paths]}
+# (or absent there) is NEW. Any red that never finishes its base comparison (cut run, deadline
+# spent before the rerun, rerun timed out, base worktree add failed) leaves new_red_unknown
+# true, so the verdict fails closed (never green). Writes <out>/post-merge.json:
+#   {merged, base, selected, red, new_red:[paths], wall_s, timed_out, not_finished:[paths, base reruns as base:<path>], new_red_unknown, base_error}
 # When new_red is non-empty, runs
 #   fleet send <notify> "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>"
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
@@ -105,8 +107,8 @@ git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-
 
 start=$(date +%s)
 deadline=$((start + max_s))
-# Seconds left before the shared deadline (0 when spent).
-left() { local n=$((deadline - $(date +%s))); if [ "$n" -lt 0 ]; then n=0; fi; echo "$n"; }
+# Seconds left before the shared deadline (0 when spent). Test seam: AUTOPILOT_TEST_POST_MERGE_LEFT pins it.
+left() { local n=$((deadline - $(date +%s))); if [ "$n" -lt 0 ]; then n=0; fi; if [[ "${AUTOPILOT_TEST_POST_MERGE_LEFT:-}" =~ ^[0-9]+$ ]]; then n=$AUTOPILOT_TEST_POST_MERGE_LEFT; fi; echo "$n"; }
 # A kill is the cap only on timeout's own 124, or a 137 (KILL after -k) at or past the deadline; an earlier 137 is an OOM kill.
 is_cap() { [ "$1" -eq 124 ] || { [ "$1" -eq 137 ] && [ "$(date +%s)" -ge "$deadline" ]; }; }
 log=$tmp/run.out
@@ -154,9 +156,10 @@ done
 
 new_red=()
 not_finished=()
-# Base-comparison failure state: when any step of the base comparison cannot finish (the base
-# worktree add, or a test seam forcing it), new_red cannot be judged. We record WHY and flag the
-# verdict unknown so it fails closed (never green) instead of exiting before the summary JSON.
+# Base-comparison failure state: when any red cannot finish its base comparison (the base
+# worktree add, the deadline spent before a rerun, a rerun that times out, or a cut run that
+# skips the reruns), new_red cannot be judged. We record WHY and flag the verdict unknown so
+# it fails closed (never green) instead of exiting before the summary JSON.
 base_unknown=0
 base_err=""
 if [ "$run_cut" -eq 1 ]; then
@@ -170,6 +173,12 @@ if [ "$run_cut" -eq 1 ]; then
       const list = d.mode === "full" ? [...(d.always_run || []), ...(d.extra_runners || [])] : [...(d.suites || []), ...(d.extra_runners || [])];
       for (const e of list) console.log(typeof e === "string" ? e : e.path);
     } catch { console.log("(selection unreadable)"); }' "$tmp/sel.json")
+  if [ "${#red[@]}" -gt 0 ]; then
+    # The run was cut: these reds printed an rc line, but their base reruns never ran.
+    base_unknown=1
+    base_err="run cut at the deadline; red without base comparison: ${red[*]}"
+    echo "post-merge-suite: $base_err" >&2
+  fi
 elif [ "${#red[@]}" -gt 0 ]; then
   # Any failure here marks the base comparison unknown (fail closed) rather than exiting before
   # the summary JSON. The seam lets the test force the failure without a real git fault.
@@ -189,11 +198,25 @@ elif [ "${#red[@]}" -gt 0 ]; then
     for p in "${red[@]}"; do
       if [ ! -f "$basewt/$p" ]; then new_red+=("$p"); continue; fi
       rem=$(left)
-      if [ "$rem" -le 0 ]; then timed_out=1; not_finished+=("base:$p"); continue; fi
+      if [ "$rem" -le 0 ]; then
+        timed_out=1
+        not_finished+=("base:$p")
+        base_unknown=1
+        base_err="deadline spent before the base rerun of $p"
+        echo "post-merge-suite: $base_err" >&2
+        continue
+      fi
       if [[ "$p" == *.test.js ]]; then rr=(node --test "$p"); else rr=(bash "$p"); fi
       (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") >"$tmp/base.out" 2>"$tmp/base.err" &
       child=$!; wait "$child"; brc=$?; child=
-      if is_cap "$brc"; then timed_out=1; not_finished+=("base:$p"); continue; fi
+      if is_cap "$brc"; then
+        timed_out=1
+        not_finished+=("base:$p")
+        base_unknown=1
+        base_err="base rerun of $p timed out"
+        echo "post-merge-suite: $base_err" >&2
+        continue
+      fi
       if [ "$brc" -eq 0 ]; then new_red+=("$p"); fi
     done
   fi

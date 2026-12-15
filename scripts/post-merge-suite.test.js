@@ -335,7 +335,7 @@ test('--max-min rejects a non-number', () => {
 });
 
 // 01M982799W: the timeout path records everything. Shared fixture: base and merged trees, optional heavy-run stand-in.
-function capRun({ script = SH, baseFiles, mergedFiles, jobs = 1, capS = 4, heavyRun = null, killAfterMs = 90000 }) {
+function capRun({ script = SH, baseFiles, mergedFiles, jobs = 1, capS = 4, heavyRun = null, killAfterMs = 90000, extraEnv = {} }) {
   const marker = `pmcap${process.pid}x${Math.random().toString(36).slice(2, 8)}`;
   const sub = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.replace(/MARKER/g, marker)]));
   const dir = repo(sub(baseFiles));
@@ -344,6 +344,7 @@ function capRun({ script = SH, baseFiles, mergedFiles, jobs = 1, capS = 4, heavy
   e.AUTOPILOT_TEST_POST_MERGE_MAX_S = String(capS);
   e.AUTOPILOT_POST_MERGE_JOBS = String(jobs);
   e.AUTOPILOT_ALLOW_LONG_SUITE = '1';
+  for (const [k, v] of Object.entries(extraEnv)) e[k] = v;
   const bin = e.PATH.split(':')[0];
   if (heavyRun) {
     fs.writeFileSync(path.join(bin, 'heavy-run'), heavyRun);
@@ -445,6 +446,59 @@ test('a base rerun shares the deadline: stuck on base -> base:<path> not finishe
   assert.strictEqual(s.doc.timed_out, true);
   assert.match(s.sent[0], /not finished: base:hooks\/tests\/flip\.test\.sh; red: hooks\/tests\/flip\.test\.sh; new red: none;/);
   assert.strictEqual(s.rec.result, 'red');
+});
+
+// 01M9X3DBGC: a red whose base comparison never finishes must leave new_red_unknown true (fail closed, never green).
+// Negative control: the flag was false before the fix, so these tests are red without it.
+test('negative control: a cut run skips the base comparison: a red that printed an rc line is unknown, not green', () => {
+  const s = capRun({
+    baseFiles: {
+      'scripts/seed.js': 'v1\n',
+      'hooks/tests/fast-red.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 1\n',
+      'hooks/tests/stuck.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexec -a MARKER sleep 300\n',
+    },
+    mergedFiles: { 'scripts/seed.js': 'v2\n' },
+  });
+  assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+  assert.strictEqual(s.doc.timed_out, true, JSON.stringify(s.doc));
+  assert.deepStrictEqual(s.doc.red, ['hooks/tests/fast-red.test.sh']);
+  assert.deepStrictEqual(s.doc.not_finished, ['hooks/tests/stuck.test.sh']);
+  assert.strictEqual(s.doc.new_red_unknown, true, `new_red must be unknown: ${JSON.stringify(s.doc)}`);
+  assert.strictEqual(s.rec.result, 'red', 'the receipt fails closed, never green');
+});
+
+test('negative control: a base rerun that times out leaves new_red unknown, not green', () => {
+  const s = capRun({
+    baseFiles: {
+      'scripts/seed.js': 'v1\n',
+      'hooks/tests/flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexec -a MARKER sleep 300\n',
+    },
+    mergedFiles: { 'scripts/seed.js': 'v2\n', 'hooks/tests/flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 1\n' },
+  });
+  assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+  assert.strictEqual(s.doc.timed_out, true, JSON.stringify(s.doc));
+  assert.deepStrictEqual(s.doc.new_red, [], 'no red could be judged new');
+  assert.strictEqual(s.doc.new_red_unknown, true, `new_red must be unknown: ${JSON.stringify(s.doc)}`);
+  assert.strictEqual(s.rec.result, 'red', 'the receipt fails closed, never green');
+});
+
+test('negative control: the deadline spent before a base rerun leaves new_red unknown, not green', () => {
+  // The suite is green on base, so a finished comparison would have called it new red; the spent
+  // deadline (seam: left() pinned to 0) is the only reason it stays undecided.
+  const s = capRun({
+    baseFiles: {
+      'scripts/seed.js': 'v1\n',
+      'hooks/tests/flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 0\n',
+    },
+    mergedFiles: { 'scripts/seed.js': 'v2\n', 'hooks/tests/flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 1\n' },
+    extraEnv: { AUTOPILOT_TEST_POST_MERGE_LEFT: '0' },
+  });
+  assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+  assert.strictEqual(s.doc.timed_out, true, JSON.stringify(s.doc));
+  assert.deepStrictEqual(s.doc.not_finished, ['base:hooks/tests/flip.test.sh'], JSON.stringify(s.doc));
+  assert.deepStrictEqual(s.doc.new_red, [], 'the rerun never ran, so nothing could be judged new');
+  assert.strictEqual(s.doc.new_red_unknown, true, `new_red must be unknown: ${JSON.stringify(s.doc)}`);
+  assert.strictEqual(s.rec.result, 'red', 'the receipt fails closed, never green');
 });
 
 test('a 137 before the deadline is an OOM kill, not a timeout; negative control: the old "any 137" rule calls it TIMEOUT', () => {

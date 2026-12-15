@@ -16,6 +16,11 @@ export type SavedDecide = {
   detailOffset?: number
   bgOpen: boolean
   compactExpanded: boolean
+  // Fleet 01M9X56WY2 (2026-12-15): the 待決 page's 待決/我問 tab and the 我問 list's cursor / expand. All optional: a save from
+  // before this ticket (01M8X2KS5Q and earlier) has none of them, and the reader defaults the tab to 待決.
+  tab?: 'card' | 'ask'
+  askCursor?: number
+  askExpanded?: boolean
 }
 
 export type SavedNav = {
@@ -83,6 +88,23 @@ export function parseSavedNav(raw: unknown): SavedNav | null {
     if (typeof dec.detailOffset !== 'number') return null
     detailOffset = dec.detailOffset
   }
+  // Fleet 01M9X56WY2: the tab / 我問 cursor / expand are add-only (absent in an older save -> the reader keeps the defaults); a present
+  // field of the wrong shape is still a corrupt save, so it rejects rather than silently drops the nav.
+  let tab: 'card' | 'ask' | undefined
+  if (dec.tab !== undefined) {
+    if (dec.tab !== 'card' && dec.tab !== 'ask') return null
+    tab = dec.tab
+  }
+  let askCursor: number | undefined
+  if (dec.askCursor !== undefined) {
+    if (typeof dec.askCursor !== 'number') return null
+    askCursor = dec.askCursor
+  }
+  let askExpanded: boolean | undefined
+  if (dec.askExpanded !== undefined) {
+    if (typeof dec.askExpanded !== 'boolean') return null
+    askExpanded = dec.askExpanded
+  }
   if (o.pageView === null || typeof o.pageView !== 'object' || Array.isArray(o.pageView)) return null
   const pageView: Record<string, SavedPageView> = {}
   for (const [k, val] of Object.entries(o.pageView as Record<string, unknown>)) {
@@ -117,6 +139,9 @@ export function parseSavedNav(raw: unknown): SavedNav | null {
       ...(detailOffset === undefined ? {} : { detailOffset }),
       bgOpen: dec.bgOpen,
       compactExpanded: dec.compactExpanded,
+      ...(tab === undefined ? {} : { tab }),
+      ...(askCursor === undefined ? {} : { askCursor }),
+      ...(askExpanded === undefined ? {} : { askExpanded }),
     },
     pageView,
     pageScroll,

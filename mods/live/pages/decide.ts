@@ -14,12 +14,12 @@ import type { DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { pickedTone, wrapPlain } from '../ui'
-import type { KeyAction } from './keys'
+import { DECIDE_TAB_KEY, type KeyAction } from './keys'
 import type { Page, PageCtx } from './frame'
 import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, narrowAmbiguous } from './layout'
 import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, WRAP_HANG } from './rows'
 import type { Row } from './rows'
-import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_THREE_LEFT_W, DECIDE_THREE_MIN_COLS, DECIDE_THREE_RIGHT_W, STRIP_SPLIT_COLS, decideColumnWidths, decideLayoutMode } from './layout'
+import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_THREE_LEFT_W, DECIDE_THREE_MIN_COLS, STRIP_SPLIT_COLS, decideColumnWidths, decideLayoutMode } from './layout'
 import type { DecideLayoutMode } from './layout'
 import { PICK_KEYS, pickIndex, pickKeys } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
@@ -40,7 +40,7 @@ const recColor = (ctx: PageCtx): typeof PALETTE.attention => (ctx.lightBg === tr
 
 // ---- view state and the key reducer ----
 // DecideState (model.ts) carries picks, notes, sent and hold (the 10 s undo window, by card id); the rest is this page's own: which card shows in full, whether the others are folded, the note mode and its buffer, the focused option beyond a)–e)
-export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean }
+export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean; tab?: 'card' | 'ask' }
 export const NO_NAV: DecideNav = { ...NO_DECIDE, cursor: 0, folded: false, textMode: false, textBuf: '', opt: null }
 export type DecideCtx = PageCtx & { decide?: DecideNav }
 export type DecideEffect = { kind: 'send'; id: string; line: string } | { kind: 'undo'; id: string } | { kind: 'fill'; text: string } | { kind: 'copy_url'; url: string } | null
@@ -191,6 +191,12 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
       const text = d === null ? null : decideFillText(d, nav)
       return text === null ? same({}) : { nav: { ...nav, cursor }, effect: { kind: 'fill', text } }
     }
+    case 'decide_tab': {
+      // Fleet 01M9X56WY2 (2026-12-15): 待決/我問 tab switch. Only honoured where the two-column layout is drawn (>= 160 columns);
+      // the tab itself is a view state (survives a reload), the cursor/expand of the 我問 list live with the ask pane.
+      if ((ctx.size.cols ?? 0) < DECIDE_THREE_MIN_COLS) return same({})
+      return same({ tab: (nav.tab ?? 'card') === 'card' ? 'ask' : 'card' })
+    }
     default: return same({})
   }
 }
@@ -199,6 +205,20 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
 const seg = (text: string, o: Partial<Seg> = {}): Seg => ({ text, ...o })
 const dimSeg = (text: string): Seg => ({ text, dim: true })
 const widthOf = (segs: Seg[]): number => segs.reduce((w, s) => w + displayWidth(s.text), 0)
+
+// Fleet 01M9X56WY2 (2026-12-15): the 待決/我問 tab row at the top of the merged column. The active tab is bold (the
+// 'active tab name' bold use, one colour one meaning); the other is a click target (`decide:tab:<id>`), and the dim hint
+// names the switch key (DECIDE_TAB_KEY).
+const buildTabRow = (ctx: PageCtx, tab: 'card' | 'ask', colW: number): Row => {
+  const t = ctx.t
+  const segs: Row = [
+    tab === 'card' ? seg(t('v74.d.tab_card'), { bold: true, role: 'tab', here: true }) : seg(t('v74.d.tab_card'), { role: 'tab', press: 'decide:tab:card' }),
+    seg(' '),
+    tab === 'ask' ? seg(t('v74.d.tab_ask'), { bold: true, role: 'tab', here: true }) : seg(t('v74.d.tab_ask'), { role: 'tab', press: 'decide:tab:ask' }),
+    dimSeg('  ' + t('v74.d.tab_hint', { k: DECIDE_TAB_KEY })),
+  ]
+  return padRowTo(segs, colW)
+}
 
 // 等你動手: the durable store's answered cards that still wait on the operator's own step (status awaiting_operator_action,
 // scripts/open-decision.js operator_steps). A bottom block of the page (drawn as action rows: under the card list and the
@@ -959,24 +979,24 @@ function padRowTo(row: Row, width: number): Row {
   return w >= width ? cut : [...cut, seg(' '.repeat(width - w))]
 }
 
-// The right 65-col column of the three-column 待決 (PM 01M8KBE3): 等你動手 at the top, 我問 below it; both are built at the
-// column's own width, so nothing is squeezed into the old 40-col tail. The old keep-rule survives here too: 等你動手 gets at
-// least half the column, and never less than what the FIRST awaiting card (heading + every step) needs whole.
-type RightColumn = { leftW: number; rightW: number; aw: Row[]; ask: Row[] }
-function rightColumnOf(ctx: DecideCtx, v: NonNullable<PageCtx['v74']>, nav: DecideNav, colRows: number): RightColumn {
-  const w = DECIDE_THREE_RIGHT_W
-  const narrow: DecideCtx = { ...ctx, size: { cols: w, rows: ctx.size.rows }, bodyColumns: w }
+// The merged 待決/我問 column of the two-column 待決 (Fleet 01M9X56WY2): 等你動手 and 我問 were the old right 65-col column;
+// they now share the merged column with the focused card detail, one tab at a time. 等你動手 keeps its keep-rule: at least
+// half the column, and never less than what the FIRST awaiting card (heading + every step) needs whole. 我問 sits alone on its
+// own tab, so it draws its full list (up to MAX_OPEN_ITEMS = 4, never squeezed beside a block that shares the column).
+type MergedColumn = { aw: Row[]; ask: Row[] }
+function mergedColumnOf(ctx: DecideCtx, v: NonNullable<PageCtx['v74']>, nav: DecideNav, colW: number, colRows: number): MergedColumn {
+  const narrow: DecideCtx = { ...ctx, size: { cols: colW, rows: ctx.size.rows }, bodyColumns: colW }
   const first = withSteps(v.awaiting)?.[0]
   const firstWhole = first === undefined ? 0 : 1 + awaitingCardRows(first, narrow).length
   const aw = awaitingBlockRows(v.awaiting, narrow, Math.min(colRows, Math.max(Math.floor(colRows / 2), firstWhole)))
   const asks = nav.asks ?? []
   const ask = asks.length > 0
-    ? askBlockRows(asks, w, aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs, maxRows: Math.max(2, colRows - aw.length) }).map((r): Row => [seg(r)])
+    ? askBlockRows(asks, colW, false, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs }).map((r): Row => [seg(r)])
     : []
-  return { leftW: DECIDE_THREE_LEFT_W, rightW: w, aw, ask }
+  return { aw, ask }
 }
 
-function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], threeCols?: RightColumn): { body: Row[]; actions: Row[] } {
+function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], merged?: boolean): { body: Row[]; actions: Row[] } {
   const { t } = ctx
   const cols = ctx.size.cols
   const c = cards[cursor]
@@ -990,6 +1010,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   const statusText = sent ? t('v74.d.sent') : held ? t('v74.d.sum_held') : picked !== undefined ? `${GLYPHS.structure.answer} ${pickLetter(c, picked)}` : GLYPHS.state.pending
   const recText = recIx >= 0 ? ` · ${GLYPHS.structure.recommend} ${pickLetter(c, recIx)}` : ''
   const single = cards.length === 1
+  const v = ctx.v74 as NonNullable<PageCtx['v74']>
 
   // Build right-pane detail lines for `c` in operator order (UX gate §14, matching single-card C): title -> background -> options -> note.
   // Option buttons use `a: label` (3-cell prefix) to match the host hotkey draw width so the right-edge scrollbar aligns on every row.
@@ -1058,27 +1079,34 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     return shown
   }
 
+  // Fleet 01M9X56WY2: the active tab's content rows (below the tab row) at the merged column width. 待決 = the focused card
+  // detail (scrollable) with 等你動手 docked at the bottom; 我問 = the ask list alone, or the empty note. `contentRoom` rows, padded.
+  const mergedTabContent = (tab: 'card' | 'ask', colW: number, contentRoom: number, aw: Row[], ask: Row[]): Row[] => {
+    const blank: Row = padRowTo([seg('')], colW)
+    let content: Row[]
+    if (tab === 'ask') {
+      content = ask.length > 0 ? scrollDetail(ask.map(r => padRowTo(r, colW)), colW, contentRoom) : [padRowTo([dimSeg(ctx.t('v74.d.ask_empty'))], colW)]
+    } else {
+      const awRows = aw.map(r => padRowTo(r, colW)).slice(0, Math.max(0, contentRoom - 1))
+      const detailRoom = Math.max(1, contentRoom - awRows.length)
+      content = [...scrollDetail(buildDetail(colW), colW, detailRoom), ...awRows]
+    }
+    while (content.length < contentRoom) content.push(blank)
+    return content.slice(0, contentRoom)
+  }
+
   if (single) {
-    const singleThree = threeCols !== undefined && cols >= DECIDE_THREE_MIN_COLS ? threeCols : undefined
-    if (singleThree !== undefined) {
-      // one card at >= 160 cols (PM 01M8N4VP): the detail takes everything left of the right 65-col column - no list column
-      // for a lone card; 等你動手 and 我問 stay in the right column exactly as the multi-card three-column page draws them.
-      const colW = singleThree.rightW
-      const detailW = cols - colW - DECIDE_COL_SEP_W
-      const headRow: Row = [...padRowTo([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], detailW), dimSeg(' ' + GLYPHS.structure.bandSep + ' '), ...padRowTo([dimSeg(ctx.t('v74.d.three_head'))], colW)]
-      const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(detailW + 1) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(colW + 1))]
+    const singleThree = merged === true && cols >= DECIDE_THREE_MIN_COLS
+    if (singleThree) {
+      // one card at >= 160 cols (Fleet 01M9X56WY2): no list column for a lone card; the merged 待決/我問 column takes the full
+      // width — a tab row (待決 = the card detail + 等你動手, 我問 = the ask list) above the active tab's content.
+      const colW = cols
       const midRoom = Math.max(1, room - 2)
-      const detailShown = scrollDetail(buildDetail(detailW), detailW, midRoom)
-      const blank: Row = padRowTo([seg('')], colW)
-      const awRows = singleThree.aw.map(r => padRowTo(r, colW)).slice(0, Math.max(0, midRoom - 1))
-      const askRoom = Math.max(0, midRoom - awRows.length)
-      const askShown = askRoom >= 2 ? singleThree.ask.map(r => padRowTo(r, colW)).slice(0, askRoom) : []
-      const gap = Math.max(0, midRoom - awRows.length - askShown.length)
-      const rightCol: Row[] = [...awRows, ...Array.from({ length: gap }, () => blank), ...askShown]
-      while (rightCol.length < midRoom) rightCol.push(blank)
-      const sep: Row = [dimSeg(' ' + GLYPHS.structure.bandSep + ' ')]
-      const body: Row[] = [...topBanners, headRow, sepRow]
-      for (let i = 0; i < midRoom; i++) body.push([...detailShown[i], ...sep, ...rightCol[i]])
+      const tab = nav.tab ?? 'card'
+      const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, Math.max(1, midRoom - 1))
+      const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], colW)
+      const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(colW))]
+      const body: Row[] = [...topBanners, headRow, sepRow, buildTabRow(ctx, tab, colW), ...mergedTabContent(tab, colW, Math.max(1, midRoom - 1), aw, ask)]
       return { body, actions }
     }
     const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], cols)
@@ -1093,11 +1121,11 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     const hasRec = x.options.some(o => o.recommended)
     return Math.max(m, displayWidth('  00 ' + x.title) + 2 + (hasRec ? 2 : 0))
   }, 0)
-  // PM 01M8KBE3 (2026-11-29): >= 160 cols and a caller-supplied right column -> three columns (left 40 | middle card | right 65);
-  // the middle takes what is left after the two fixed columns and the two separators.
-  const three = threeCols !== undefined && cols >= DECIDE_THREE_MIN_COLS ? threeCols : undefined
-  const { leftW, rightW } = three !== undefined
-    ? { leftW: three.leftW, rightW: cols - three.leftW - three.rightW - 2 * DECIDE_COL_SEP_W }
+  // PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): >= 160 cols and the merged layout -> two columns (left 40 cards |
+  // the merged 待決/我問 tab column that takes everything the left column leaves); below 160 the dual layout stays as before.
+  const three = merged === true && cols >= DECIDE_THREE_MIN_COLS
+  const { leftW, rightW } = three
+    ? { leftW: DECIDE_THREE_LEFT_W, rightW: cols - DECIDE_THREE_LEFT_W - DECIDE_COL_SEP_W }
     : decideColumnWidths(cols, listWant)
   const midRoom = Math.max(1, room - 2)
 
@@ -1169,30 +1197,23 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   }
   while (leftShown.length < midRoom) leftShown.push(padRowTo([seg('')], leftW))
 
-  const detailRows = buildDetail(rightW)
   if (three !== undefined) {
-    // right column: 等你動手 from the top, 我問 anchored at the bottom, blank between (PM 01M8KBE3: 上半等你動手、下半我問)
-    const colW = three.rightW
-    const blank: Row = padRowTo([seg('')], colW)
-    const awRows = three.aw.map(r => padRowTo(r, colW)).slice(0, Math.max(0, midRoom - 1))
-    // 我問 needs its heading plus at least one item row: if 等你動手 ate the column down to a single row, drop the block
-    // rather than draw a bare heading with no ask under it (review F2, PM 01M8KBE3)
-    const askRoom = Math.max(0, midRoom - awRows.length)
-    const askShown = askRoom >= 2 ? three.ask.map(r => padRowTo(r, colW)).slice(0, askRoom) : []
-    const gap = Math.max(0, midRoom - awRows.length - askShown.length)
-    const rightCol: Row[] = [...awRows, ...Array.from({ length: gap }, () => blank), ...askShown]
-    while (rightCol.length < midRoom) rightCol.push(blank)
-    const midShown = scrollDetail(detailRows, rightW, midRoom)
+    // Fleet 01M9X56WY2: two columns — left 40 card list | the merged column (rightW, all remaining). The merged column's head
+    // is the focused card's status; below the rule a tab row (待決/我問, the active one bold) leads the active tab's content
+    // (待決 = the card detail + 等你動手, 我問 = the ask list).
+    const colW = rightW
+    const tab = nav.tab ?? 'card'
+    const contentRoom = Math.max(1, midRoom - 1)
+    const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, contentRoom)
+    const mergedCol: Row[] = [buildTabRow(ctx, tab, colW), ...mergedTabContent(tab, colW, contentRoom, aw, ask)]
     const sep: Row = [dimSeg(' ' + GLYPHS.structure.bandSep + ' ')]
-    const head3: Row = [...leftHead, ...sep, ...rightHead, ...sep, ...padRowTo([dimSeg(ctx.t('v74.d.three_head'))], colW)]
-    // the body separator cells are ` │ ` (3 cells): the first bandSep sits at leftW+1 and the second at leftW+3+rightW+1, so the middle run is rightW+2 rule cells
-    const sep3: Row = [dimSeg(GLYPHS.structure.rule.repeat(leftW + 1) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(rightW + 2) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(colW + 1))]
-    const body3: Row[] = [...topBanners, head3, sep3]
+    const body2: Row[] = [...topBanners, headRow, sepRow]
     for (let i = 0; i < midRoom; i++) {
-      body3.push([...leftShown[i], ...sep, ...midShown[i], ...sep, ...rightCol[i]])
+      body2.push([...leftShown[i], ...sep, ...mergedCol[i]])
     }
-    return { body: body3, actions }
+    return { body: body2, actions }
   }
+  const detailRows = buildDetail(rightW)
   const rightTail = tailBlk.slice(0, Math.max(0, midRoom - 1)).map(r => padRowTo(r, rightW))
   const detailRoom = Math.max(1, midRoom - rightTail.length)
   const rightShown = [...scrollDetail(detailRows, rightW, detailRoom), ...rightTail]
@@ -1204,7 +1225,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   return { body, actions }
 }
 
-function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], threeCols?: RightColumn): { body: Row[]; actions: Row[] } {
+function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], merged?: boolean): { body: Row[]; actions: Row[] } {
   const bodyCols = ctx.bodyColumns ?? ctx.size.cols
   const effMaxRows = ctx.maxRows ?? ctx.size.rows
   const mode = decideLayoutMode(bodyCols, nav.layoutMode ?? null)
@@ -1217,7 +1238,7 @@ function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, curso
   if (singleCol) {
     return renderBoxC(ctx, cards, nav, cursor, actions, topBanners)
   }
-  return renderBoxD(ctx, cards, nav, cursor, actions, topBanners, tailBlk, threeCols)
+  return renderBoxD(ctx, cards, nav, cursor, actions, topBanners, tailBlk, merged)
 }
 
 // The card fields the owner reads, with Ambiguous-width characters swapped for ASCII (render time only; the cards themselves stay as sent).
@@ -1274,16 +1295,13 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const effMaxRows = ctx.maxRows ?? ctx.size.rows
     const wideBox = effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
     const isDualBox = cards.length > 1 && wideBox
-    // PM 01M8KBE3 (2026-11-29): >= 160 cols puts 等你動手 and 我問 in a right 65-col column (left 40 list · middle the card at
-    // full height); with no open block to show, or narrower, the two-column layout with the blocks under the card stays.
-    // PM 01M8N4VP (2026-11-30): a LONE pending card keeps the right column too - when the operator sent the others out, the
-    // old rule dropped the page to the single-column list (blocks wrapped at min(80)) and the right half of a 209-col pane went blank.
-    const threeCols = wideBox && cols >= DECIDE_THREE_MIN_COLS && (aw.length > 0 || openAskRows(asks, ctx.nowMs ?? Date.now()).length > 0)
-      ? rightColumnOf(ctx, v, nav, Math.max(1, room - 2))
-      : undefined
+    // PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): >= 160 cols puts 等你動手 and 我問 in a merged 待決/我問 tab column
+    // (left 40 list · the rest the tab column); with no open block to show, or narrower, the two-column layout with the blocks
+    // under the card stays. A LONE pending card keeps the merged column too (PM 01M8N4VP).
+    const merged = wideBox && cols >= DECIDE_THREE_MIN_COLS && (aw.length > 0 || openAskRows(asks, ctx.nowMs ?? Date.now()).length > 0)
     // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.
     const drawn = (blk: Row[]): { body: Row[]; actions: Row[] } => {
-      if (threeCols !== undefined) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, [], threeCols)
+      if (merged) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, [], merged)
       if (isDualBox && askBlk.length > 0) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, blk)
       const boxed = renderBoxV74(shrunk(ctx, blk.length), cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
       return { body: blk.length === 0 ? boxed.body : [...frameWrap(boxed.body, ctx).slice(0, Math.max(0, room - blk.length)), ...blk], actions: boxed.actions }

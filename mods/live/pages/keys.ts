@@ -3,6 +3,10 @@
 // 'pass' hands the key back to Claude Code (Esc interrupts the turn there); 'button' means the host's focused Button takes this Enter and the pane does nothing else with it.
 import { PET_KEY, PICK_KEYS, V74_KEY, V74_PAGES } from '../v74/contract'
 
+// Fleet 01M9X56WY2 (2026-12-15): the 待決 page's 待決/我問 tab switch. `t` is free on 待決 (a/b/c/d pick, e/f/m/u are bound,
+// j/k scroll the card, Tab already cycles the pages); the reducer only honours it at >= 160 columns (the two-column layout).
+export const DECIDE_TAB_KEY = 't'
+
 export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; wide?: boolean; askFocus?: boolean; askExpanded?: boolean }
 export type KeyAction =
   | { kind: 'page'; to: string } | { kind: 'close' } | { kind: 'pass' } | { kind: 'button' } | { kind: 'submit' } | { kind: 'confirm' } | { kind: 'disarm' }
@@ -10,7 +14,7 @@ export type KeyAction =
   | { kind: 'note' } | { kind: 'undo' } | { kind: 'prev' } | { kind: 'next' } | { kind: 'fill' }
   | { kind: 'move'; by: 1 | -1 } | { kind: 'cursor'; at: number } | { kind: 'fold' } | { kind: 'open' } | { kind: 'none' }
   | { kind: 'scroll'; by: 1 | -1; page: boolean } | { kind: 'style' } | { kind: 'expand' } | { kind: 'toggle_expand' } | { kind: 'toggle_ctx' } | { kind: 'copy_url' }
-  | { kind: 'ask_move'; by: 1 | -1 } | { kind: 'ask_expand' }
+  | { kind: 'ask_move'; by: 1 | -1 } | { kind: 'ask_expand' } | { kind: 'decide_tab' }
   | { kind: 'kreview'; verdict: 'approved' | 'rejected' } // 審查 候選教訓: a approves, x rejects the focused candidate (fleet 01M8ARXSD4)
 
 const pageForDigit = (key: string): string | undefined => {
@@ -39,6 +43,7 @@ export function routeKey(key: string, st: KeyState): KeyAction {
   // Removed on 待決 (PM 01M8M8EV / B120): p/n and h/l duplicated j/k, v was the single-card toggle, s/y/x were the two-step preview. p stays the pet page key on every other page.
   if (st.page === 'decide' && (key === 'p' || key === 'n' || key === 'v' || key === 's' || key === 'y' || key === 'x' || key === 'h' || key === 'l')) return { kind: 'none' }
   if (st.page === 'decide') {
+    if (key === DECIDE_TAB_KEY) return { kind: 'decide_tab' } // Fleet 01M9X56WY2: 待決/我問 tab (the reducer honours it only at >= 160 columns)
     if (key === 'e') return { kind: 'expand' }
     if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'PageUp' || key === 'PageDown') return { kind: 'scroll', by: key === 'ArrowUp' || key === 'PageUp' ? -1 : 1, page: key.startsWith('Page') }
   }

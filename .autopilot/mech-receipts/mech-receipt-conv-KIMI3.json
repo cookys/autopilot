@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-KIMI3.md@84cbd648d5b3c98d302e137baea13e83308815ac#conv-KIMI3",
+  "plan_base_sha": "84cbd648d5b3c98d302e137baea13e83308815ac",
+  "trio_artifact": "trio-conv-KIMI3.json",
+  "pm_ruling": "01M9X2SD4GDF2JT2DAS7R1HFZV",
+  "note": "PM ruling 01M9X2SD4GDF2JT2DAS7R1HFZV: one single-seat SHIP-AS-IS review (of cf44447f7846ef33e14991f9ee7199e2b392fb67) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-KIMI3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "cf44447f7846ef33e14991f9ee7199e2b392fb67",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=Kimi broker worktree defaults, explicit parent precedence, reuse handling, precondition ordering, regression assertions and Codex mirror; evidence=both dispatch scripts contain identical guarded brokerConfig(\"kimi\").workRoot resolution and directory checks, preserve existing availability gates, and case n checks committed results against runtime-resolved default and explicit paths; conclusion=no reachable product failure or weakened existing gate is evident in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-OcNjjm",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "34cc4259b1ff87b97e6c52c075f2fb964d02bf6dc352836b11eb30a164648627",
+      "head_sha": "cf44447f7846ef33e14991f9ee7199e2b392fb67"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "d190c609e1b9abc5d1aecf60c44652c2f9b8b79f",
+      "after": "e123b9a840c69a0fd2ac33ede515e72a27053327"
+    }
+  ]
+}

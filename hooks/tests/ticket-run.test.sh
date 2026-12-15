@@ -138,6 +138,46 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
   printf '{"status":"failure","timed_out":true,"timeout_kind":"idle","candidate_ref":"%s","commit":"%s","worktree":"/x/wt","error":"idle timeout"}\n' "$SHA" "$SHA"
   exit 1
 fi
+# lev-trgap1 gap 1 (lane_busy): the rail's real answer shape when a residual dispatch of
+# the SAME ticket still holds the ticket lane lock — status lane_busy + holder_pid, exit 0.
+case "$MODE" in
+  lane_busy_always)
+    # The lane never frees: every dispatch answers lane_busy. The run must time out its
+    # wait (TICKET_RUN_LANE_BUSY_TIMEOUT, short in the case) and stay terminal impl_failed
+    # with the reason naming lane_busy.
+    printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$TICKET_RUN_FLEET"
+    exit 0 ;;
+  lane_busy_then_committed)
+    # First dispatch: lane still held (lane_busy, exit 0). Second: lane freed, commit.
+    # The fake counts its OWN impl invocations.
+    _lc="$TICKET_RUN_FAKE_MODE_DIR/hetero-lane-calls"
+    _n="$(cat "$_lc" 2>/dev/null || echo 0)"
+    _n="$((_n + 1))"
+    printf '%s' "$_n" > "$_lc"
+    if [ "$_n" -eq 1 ]; then
+      printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$TICKET_RUN_FLEET"
+      exit 0
+    fi
+    MODE=committed
+    ;;
+  base_refonly)
+    # lev-trgap1 gap 2: emulates a rail that accepts --base only as a FULL 40-hex commit
+    # sha — a bare abbreviation is not a ref name (the pre-fix dispatch-hetero died
+    # "base ref not found" on one). A short sha must never reach the rail: ticket-run
+    # resolves it in --repo-root first.
+    _b="" ; _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--base" ]; then _b="$_a"; fi
+      _prev="$_a"
+    done
+    if [[ "$_b" =~ ^[0-9a-f]{40}$ ]]; then
+      MODE=committed
+    else
+      printf '{"status":"precondition_failed","error":"base ref not found: %s"}\n' "$_b"
+      exit 2
+    fi
+    ;;
+esac
 case "$MODE" in
   committed|changing)
     # commit the branch change the fake "implementer" would make, then emit the rail JSON
@@ -2273,5 +2313,130 @@ assert_contains "$REVIEW_ARG_LINE" "--runner grok" "endpoint-leak: the explicit 
 assert_not_contains "$REVIEW_ARG_LINE" "--endpoint" "endpoint-leak: RED (intended) — the inherited REVIEW_ENDPOINT must not reach the review call"
 assert_not_contains "$REVIEW_ARG_LINE" "inherited-endpoint-77" "endpoint-leak: RED (intended) — no inherited endpoint value anywhere in the review args"
 rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 28. lev-trgap1 gap 1: lane_busy waits for the ticket lane to free, then retries the impl ----
+# A residual dispatch of the SAME ticket still holds the lane lock: the rail answers
+# {"status":"lane_busy"} exit 0. ticket-run must re-run the SAME dispatch until the lane
+# frees (never end the ticket on the first lane_busy), and only a wait-timeout stays
+# terminal impl_failed with the reason naming lane_busy.
+# Case A: the lane frees after one dispatch — the run merges on the retry. RED pre-fix:
+# the first lane_busy was terminal impl_failed, so the run could never merge.
+make_repo lane_busy_retry
+printf 'lane_busy_then_committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/hetero-lane-calls"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-lane-busy-retry.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=60 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "lane-busy: lane freed on retry, run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "lane-busy: run merges after the lane frees"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "lane-busy: impl step ok after the retry"
+LANE_IMPL_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${LANE_IMPL_CALLS:-0}" "lane-busy: the implementer was dispatched exactly twice (busy, then retry)"
+assert_contains "$TICKET_ERR" "lane busy" "lane-busy: the wait is announced on stderr"
+# Case B: the lane never frees (lane_busy_always) and the wait bound is 2s — the run stays
+# terminal impl_failed and the reason names lane_busy. RED pre-fix: the run ended after the
+# first lane_busy with no retry and an empty impl_reason.
+make_repo lane_busy_timeout
+printf 'lane_busy_always\n' > "$MODE_DIR/hetero"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-lane-busy-timeout.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=2 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "lane-busy timeout: exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "lane-busy timeout: terminal impl_failed"
+assert_eq "impl_failed" "$(step_field "$TICKET_OUT" impl status)" "lane-busy timeout: impl step impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" review status)" "lane-busy timeout: review skipped"
+assert_contains "$(detail_field "$TICKET_OUT" impl_reason)" "lane_busy" "lane-busy timeout: the impl reason names lane_busy"
+LANE_BUSY_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+[ "${LANE_BUSY_CALLS:-0}" -ge 2 ] || fail "lane-busy timeout: the wait bound must have spent at least one retry (${LANE_BUSY_CALLS:-0} dispatches)"
+rm -f "$MODE_DIR/hetero-lane-calls"
+
+# ---- 29. lev-trgap1 gap 2: a short-sha --base is resolved in --repo-root before the dispatch ----
+# The fake rail (base_refonly) refuses any --base that is not a full 40-hex sha — the
+# pre-fix dispatch-hetero shape (a bare abbreviation is not a ref name). ticket-run must
+# normalize the 10-char sha to the full commit sha in --repo-root; RED pre-fix: the short
+# sha reached the rail, which refused it (rc 2), and the run ended terminal impl_failed.
+make_repo base_short_sha
+printf 'base_refonly\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+SHORT10="${FEAT_SHA:0:10}"
+STATE="$TEST_TMP/state-base-short-sha.json"
+run_ticket "$WORK" "$STATE" --base "$SHORT10"
+assert_eq "$TICKET_RC" "0" "base short sha: run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "base short sha: run merges"
+BASE_ARG_LINE="$(grep -m1 -- '--base' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$BASE_ARG_LINE" "--base $FEAT_SHA" "base short sha: the impl dispatch carries the FULL commit sha"
+assert_not_contains "$BASE_ARG_LINE" "--base $SHORT10 " "base short sha: the bare abbreviation never reaches the rail"
+
+# ---- 30. lev-trgap1 gap 3: the impl rail resolves --base in --repo-root, never the caller's cwd ----
+# REAL rail (TICKET_RUN_HETERO -> scripts/dispatch-hetero.sh), two throwaway repos: the
+# process cwd is a repo WITHOUT the base branch (trunk only, no origin/HEAD/main/master),
+# the --repo-root clone HAS it. Pre-fix the rail resolved --base in the cwd repo and died
+# precondition_failed "base ref not found ... the repo has no origin/HEAD, main or master
+# either". Post-fix the base gate passes and the run only fails LATER (the cross-repo
+# worktree add), so "base ref not found" must be ABSENT from the impl log. The dispatch
+# dies before any worker starts (fake grok on PATH satisfies the bin check and is never run).
+BASEGAP_TASK="01M9XDF9JGF6HTC6JC67KKWRFQ"
+CWDREPO="$TEST_TMP/basegap-cwd"
+REPB="$TEST_TMP/basegap-repo"
+git init -q -b trunk "$CWDREPO"
+git -C "$CWDREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m cwd-base
+git init -q -b develop "$REPB"
+git -C "$REPB" -c user.email=t@t -c user.name=t commit -q --allow-empty -m basegap-root
+git -C "$REPB" checkout -q -b feat/basegap-base
+git -C "$REPB" -c user.email=t@t -c user.name=t commit -q --allow-empty -m basegap-branch
+BASEGAP_BIN="$TEST_TMP/basegap-bin"
+mkdir -p "$BASEGAP_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BASEGAP_BIN/grok"
+chmod +x "$BASEGAP_BIN/grok"
+BASEGAP_LOCKS="$TEST_TMP/basegap-locks"; mkdir -p "$BASEGAP_LOCKS"; chmod 700 "$BASEGAP_LOCKS"
+BASEGAP_XDG="$TEST_TMP/basegap-xdg"; mkdir -p "$BASEGAP_XDG"; chmod 700 "$BASEGAP_XDG"
+BASEGAP_ORPHANS="$TEST_TMP/basegap-orphans"; mkdir -p "$BASEGAP_ORPHANS"; chmod 700 "$BASEGAP_ORPHANS"
+mkdir -p "$TEST_TMP/basegap-cap" "$TEST_TMP/basegap-sess"
+: > "$FAKE_FLEET_LOG"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+STATE="$TEST_TMP/state-basegap.json"
+(
+  cd "$CWDREPO" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-autopilot-fleet" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$CWDREPO" \
+  TICKET_RUN_BRANCH="feat/basegap" \
+  TICKET_RUN_FLEET="$BASEGAP_TASK" \
+  AUTOPILOT_FLEET_TASK="$BASEGAP_TASK" \
+  PATH="$BASEGAP_BIN:$PATH" \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  AUTOPILOT_GROK_EFFORT_PROBE=0 AUTOPILOT_GROK_PROBE=off \
+  WORKER_MOUNT_FORCE_MODE=no_root \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+  AUTOPILOT_ORPHAN_STATE_DIR="$BASEGAP_ORPHANS" \
+  XDG_RUNTIME_DIR="$BASEGAP_XDG" \
+  AUTOPILOT_TICKET_LOCK_DIR="$BASEGAP_LOCKS" \
+  ENGINE_CAPABILITY_DIR="$TEST_TMP/basegap-cap" \
+  AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/basegap-sess" \
+  TMPDIR="$TEST_TMP" \
+  timeout 90 bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$BASEGAP_TASK" --branch feat/basegap \
+    --repo-root "$REPB" --base feat/basegap-base --out "$STATE" --no-push \
+    --impl-runner grok --impl-model grok-4.5
+) >"$TEST_TMP/basegap.out" 2>"$TEST_TMP/basegap.err"
+BASEGAP_RC=$?
+assert_eq "$BASEGAP_RC" "1" "gap3: cross-repo base run exits 1 (the impl never commits)"
+assert_eq "impl_failed" "$(jfield "$(cat "$STATE" 2>/dev/null)" terminal)" "gap3: terminal impl_failed"
+BG_IMPL_LOG="$(step_field "$(cat "$STATE" 2>/dev/null)" impl log)"
+assert_file_exists "$BG_IMPL_LOG" "gap3: the impl step recorded its log"
+BG_LOG_CONTENT="$(cat "$BG_IMPL_LOG" 2>/dev/null)"
+assert_not_contains "$BG_LOG_CONTENT" "base ref not found" "gap3: the base gate passed — a --repo-root-only local branch is no longer 'base ref not found'"
+assert_contains "$BG_LOG_CONTENT" "worktree add failed" "gap3: the run reached the worktree stage (base resolved in --repo-root, failed only cross-repo)"
 
 finalize_test

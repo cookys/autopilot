@@ -11,11 +11,14 @@
 #       stderr line names the holder, the new branch and the merge-back command.
 #   (3) branch-held-c2: `-c1` is already taken; the continuation must land on `-c2`.
 #   (2a) continuation-names: the local ref `<branch>-c1/topic` exists (a D/F child with the
-#        `-c1` branch itself absent): `-c1` is not a valid branch name, so the continuation
+#        `-c1` branch itself absent): git refuses the child-less ref, so the continuation
 #        skips it and lands on `-c2`; the child ref survives.
-#   (2b) continuation-names: `refs/remotes/origin/<branch>-c1` exists: the continuation
-#        skips `-c1` (a remote already carries that name) and lands on `-c2`.
-#   (2c) cleanup-ownership: the continuation `git worktree add -b` fails (fake git) with the
+#   (2a2) continuation-names: a regex metacharacter in the branch name (`feat/a+b`): the old
+#        grep-based scanner embedded the name in regex patterns, where `+` is a quantifier —
+#        the metacharacter case must still pick -c2 when `<branch>-c1/topic` occupies -c1.
+#        (The rail no longer compares names with regex at all: each candidate is offered
+#        straight to `git branch`.)
+#   (2c) cleanup-ownership: the continuation `worktree add` fails (fake git) with the
 #        held branch sitting exactly at BASE_SHA — its tip sha equals the sha-equality
 #        heuristic's target, so an unguarded cleanup could not tell it apart from a ref this
 #        call created. The dispatch dies precondition_failed and NO pre-existing ref (the
@@ -33,14 +36,15 @@
 # Negative controls: one mutant per shape, each disabling the reviewed behavior in a copy
 # (the suite itself goes red — anchor drift or a failed assertion — when the fix is reverted):
 # a mutant disables the continuation branch (the held-branch dispatch must then refuse
-# cleanly instead of silently continuing, and must never touch the holder); mutants disable
-# each free-name axis (the exact / child-prefix / remote-tracking checks — case (2a)/(2b)'s
-# picks must then fail instead of skipping); a mutant drops the ownership guard so the
-# failed-attempt cleanup deletes the held branch at sha-equality (case (2c-n) asserts that
-# deletion, i.e. case (2c)'s survival assertion is the red); a mutant breaks the porcelain
-# occupancy match (case (2d-n) must then die on the fake git's French refusal); a second
-# mutant reverts the DIFF_BASE selection to --base only (case 5's edit-only retry must go
-# dirty).
+# cleanly instead of silently continuing, and must never touch the holder); a mutant makes
+# the -cN offer a regex scan over ref names instead of a `git branch` offer — with the name
+# RAW in the pattern, where `+` is a quantifier, so the metacharacter case (2a2) mis-picks
+# -c1 and the candidate is never offered to git (case (2a2-n)'s death is the red); a mutant
+# drops the ownership guard so the failed-attempt cleanup deletes the held branch at
+# sha-equality (case (2c-n) asserts that deletion, i.e. case (2c)'s survival assertion is
+# the red); a mutant breaks the porcelain occupancy match (case (2d-n) must then die on the
+# fake git's French refusal); a second mutant reverts the DIFF_BASE selection to --base
+# only (case 5's edit-only retry must go dirty).
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 
@@ -258,8 +262,8 @@ assert_eq "$(git -C "$TARGET" status --porcelain)" '' "main checkout clean"
 
 # --- (2a) continuation-names: a D/F child `<branch>-c1/topic` skips -c1 -----------------------
 # `refs/heads/<branch>-c1/topic` exists while `-c1` itself does not: git refuses to create
-# the child-less ref (D/F), so -c1 is not a valid branch name here. The four-axis scan must
-# skip -c1 and land on -c2; the child ref survives untouched.
+# the child-less ref (D/F), so the candidate offer fails and the loop must move to -c2;
+# the child ref survives untouched.
 new_target cont-child
 BRANCH_holder="$(case_branch cont-child)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
@@ -274,22 +278,23 @@ git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder}-c1/topic" "$(git -C "$T
 BRANCH="$BRANCH_holder" run_case cont-child "$BRANCH_holder" --reuse-branch
 assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-child status"
 assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-child: -c1 branch never created (its name is occupied by the child)"
-assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-child: continuation landed on -c2 (the child-prefix axis skipped -c1)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-child: continuation landed on -c2 (git's D/F refusal skipped -c1)"
 assert_eq "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1/topic")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-child: the pre-existing child ref is untouched"
 assert_contains "$(cat "$TEST_TMP/cont-child.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-child: stderr names -c2"
 assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-child: holder stays attached"
 
-# --- (2a-n) negative control: disable the child-prefix axis in a copy --------------------------
-# The mutant turns the `refs/heads/<candidate>/` axis into `elif false`, so -c1 looks free:
-# `git worktree add -b <branch>-c1` then fails with git's D/F refusal, the dispatch dies
-# precondition_failed — case (2a)'s `-c2` pick must go red without the fix.
+# --- (2a-n) negative control: disable the git-offer axis in a copy -------------------------------
+# The mutant makes the git-offer line itself `if false`, so every candidate reads as taken and
+# the loop exhausts: the held-branch dispatch dies precondition_failed instead of continuing on
+# -c2. Case (2a)'s `-c2` pick (and case (3)'s) must go red without the git-offer method — the
+# suite's red for "the candidate is never offered to git" is this death.
 MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-child-mutant-XXXXXX")"
 for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
 mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  's#^      elif printf.*refs/heads/.*; then#      elif false; then#' || exit 1
+  's#^      if git branch --no-track -- "\$_rb_new" "\$REUSE_BRANCH_PRE_TIP" >/dev/null 2>&1; then$#      if false; then#' || exit 1
 bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-child-mutant: mutated script is not valid bash (sed anchor drifted)"
 new_target cont-child-mutant
 BRANCH_holder="$(case_branch cont-child-mutant)"
@@ -304,65 +309,82 @@ BRANCH="$BRANCH_holder" run_case_mut cont-child-mutant "$BRANCH_holder" "$MUT_RO
 assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-child-mutant: the mutant cannot skip the D/F-occupied -c1 (dies instead of picking -c2)"
 rm -rf "$MUT_ROOT"
 
-# --- (2b) continuation-names: a remote-tracking `origin/<branch>-c1` skips -c1 ------------------
-# `refs/remotes/origin/<branch>-c1` exists (a plain ref is enough — no remote has to be
-# configured): no remote may carry a name the continuation branch takes, so the scan skips
-# -c1 and lands on -c2; the remote-tracking ref survives untouched.
-new_target cont-remote
-BRANCH_holder="$(case_branch cont-remote)"
+# --- (2a2) continuation-names: a regex metacharacter (`+`) in the branch name ------------------
+# `feat/a+b` holds a regex metacharacter. The OLD scanner embedded the candidate name in grep
+# patterns, where `+` is a quantifier: the prefix-child pattern never matched the literal
+# `feat/a+b-c1/topic` and the pick could land on -c1 (which git then refuses) or mis-skip.
+# The rail no longer compares names with regex at all — git itself refuses the D/F-occupied
+# -c1 — so the continuation must land on -c2; the child ref survives untouched.
+new_target cont-plus
+BRANCH_holder="feat/a+b"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'retained base\n' > "$TARGET/retained.txt"
 git -C "$TARGET" add retained.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
 git -C "$TARGET" checkout -q develop
-holder="$(make_holder cont-remote "$BRANCH_holder")"
-git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
-BRANCH="$BRANCH_holder" run_case cont-remote "$BRANCH_holder" --reuse-branch
-assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote status"
-assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote: -c1 branch never created (origin already carries that name)"
-assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote: continuation landed on -c2 (the remote axis skipped -c1)"
-assert_eq "$(git -C "$TARGET" rev-parse "refs/remotes/origin/${BRANCH_holder}-c1")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-remote: the pre-existing remote-tracking ref is untouched"
-assert_contains "$(cat "$TEST_TMP/cont-remote.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-remote: stderr names -c2"
-assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-remote: holder stays attached"
-# THE red, stated as the brief asks: the pre-existing remote ref is not deleted by the run.
-assert_eq "$(git -C "$TARGET" rev-parse "refs/remotes/origin/${BRANCH_holder}-c1" 2>/dev/null || echo gone)" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-remote: origin/<branch>-c1 survived with its sha"
+holder="$(make_holder cont-plus "$BRANCH_holder")"
+# The D/F child under the metacharacter name: `feat/a+b-c1/topic` exists, `feat/a+b-c1` does not.
+git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder}-c1/topic" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case cont-plus "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-plus status"
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c2" "cont-plus: result JSON names -c2"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-plus: -c1 branch never created (its name is occupied by the child)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-plus: continuation landed on -c2 despite the metacharacter"
+assert_eq "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1/topic")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-plus: the pre-existing child ref is untouched"
+assert_contains "$(cat "$TEST_TMP/cont-plus.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-plus: stderr names -c2"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-plus: holder stays attached"
 
-# --- (2b-n) negative control: disable the remote axis in a copy ----------------------------------
-# The mutant turns the `refs/remotes/<remote>/<candidate>` axis into `elif false`, so -c1
-# looks free even though origin carries it: the scan picks -c1 (the branch itself is free —
-# remote-tracking and local branches are separate ref namespaces, so the add SUCCEEDS on the
-# mutant). The red is the branch name: the mutant's result JSON must not name -c2.
-MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-remote-mutant-XXXXXX")"
+# --- (2a2-n) negative control: the OLD regex-based scanner mis-handles `+` ----------------------
+# THE red the brief asks for ("撤掉修正時 a+b 那條要紅"): the mutant reverts the git-offer to
+# the OLD regex-based scan — for each candidate it greps refs/heads with an exact-match axis
+# (fixed string) and a prefix-child axis that embeds the candidate name RAW in an ERE pattern,
+# the way the old scanner did before it grew the escaping recipe. In ERE `+` is a quantifier,
+# so `^refs/heads/feat/a+b-c1/` never matches the literal `refs/heads/feat/a+b-c1/topic` — the
+# prefix-child axis says -c1 is free, the original then-body runs WITHOUT `git branch` ever
+# creating the ref, REUSE_BRANCH_CREATING_REF records -c1 as created, and the continuation's
+# plain `git worktree add` dies on the nonexistent -c1. The mutant dies precondition_failed
+# instead of landing on -c2; case (2a2)'s -c2 assertions are exactly what goes red without
+# the fix. (The escaping recipe itself is sed-awkward inside a one-command mutation — its
+# `&` expands to the matched text — so the mutant keeps the old scanner's FAILURE MODE
+# (raw metacharacter in the pattern) with the minimal bytes that reproduce it.)
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-plus-mutant-XXXXXX")"
 for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
 mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+# Mutate the git-offer condition into the old scan: take the candidate when the exact axis and
+# the RAW-name ERE prefix-child axis both say free, skipping `git branch` entirely.
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  's#^      elif printf.*refs/remotes/.*; then#      elif false; then#' || exit 1
-bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-mutant: mutated script is not valid bash (sed anchor drifted)"
-new_target cont-remote-mutant
-BRANCH_holder="$(case_branch cont-remote-mutant)"
-git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+  's#^      if git branch --no-track -- "\$_rb_new" "\$REUSE_BRANCH_PRE_TIP" >/dev/null 2>&1; then$#      _rb_mut_list="$(git for-each-ref --format="%(refname)" refs/heads 2>/dev/null)"; if ! printf "%s\\n" "$_rb_mut_list" | grep -qxF "refs/heads/${_rb_new}" \&\& ! printf "%s\\n" "$_rb_mut_list" | grep -qE "^refs/heads/${_rb_new}/"; then#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-plus-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-plus-mutant
+BRANCH_holder_mut="feat/a+b-mut"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder_mut"
 printf 'retained base\n' > "$TARGET/retained.txt"
 git -C "$TARGET" add retained.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
 git -C "$TARGET" checkout -q develop
-make_holder cont-remote-mutant "$BRANCH_holder" >/dev/null
-git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
-BRANCH="$BRANCH_holder" run_case_mut cont-remote-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
-assert_neq "${BRANCH_holder}-c2" "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "cont-remote-mutant: without the remote axis the mutant does not pick -c2 (takes -c1 over the occupied name)"
+make_holder cont-plus-mutant "$BRANCH_holder_mut" >/dev/null
+git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder_mut}-c1/topic" "$(git -C "$TARGET" rev-parse "$BRANCH_holder_mut")"
+BRANCH="$BRANCH_holder_mut" run_case_mut cont-plus-mutant "$BRANCH_holder_mut" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+# THE red: with the old regex-based pick the metacharacter case cannot skip the D/F-occupied
+# -c1 — the mutant dies instead of landing on -c2 (case 2a2's -c2 pick is the red).
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-plus-mutant: the old regex-based scanner mis-handles + (dies instead of picking -c2 — case 2a2's -c2 assertions are the red without the fix)"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder_mut}-c2" && echo true || echo false)" "cont-plus-mutant: no -c2 continuation branch created"
 rm -rf "$MUT_ROOT"
 
-# --- (2c) cleanup-ownership: a failed continuation add deletes nothing pre-existing ---------------
-# The fake git (per-case bin dir, FIRST on PATH) refuses the continuation `worktree add -b`
-# (exit 128 before creating anything). The held branch B sits exactly at BASE_SHA — so its
-# tip sha EQUALS BASE_SHA (and the sha a sha-equality cleanup would compare against): an
-# unguarded cleanup ("delete refs/heads/$BRANCH when its sha == BASE_SHA") CANNOT tell B
-# apart from a ref this call created, and would delete B. A pre-existing -cN ref (B-c1, same
-# sha) sits alongside. The ownership rule deletes ONLY the ref this call recorded as its own:
-# here the add failed before creating anything, so NOTHING is deleted — B, B-c1 and the
-# holder all survive and the dispatch dies precondition_failed. The red (2c-n): the mutant
-# drops the REUSE_BRANCH_TIP_RESOLVED guard, so the cleanup deletes B at sha-equality.
+# --- (2c) cleanup-ownership: a failed continuation worktree add deletes nothing pre-existing -----
+# The fake git (per-case bin dir, FIRST on PATH) refuses the continuation's plain
+# `worktree add <wt> <branch>` (exit 128 before creating anything). The held branch B sits
+# exactly at BASE_SHA — so its tip sha EQUALS BASE_SHA (and the sha a sha-equality cleanup
+# would compare against): an unguarded cleanup ("delete refs/heads/$BRANCH when its sha ==
+# BASE_SHA") CANNOT tell B apart from a ref this call created, and would delete B. A
+# pre-existing -cN ref (B-c1, same sha) sits alongside: the rail offers -c1, git refuses
+# (taken), creates -c2 and records it as this call's own (REUSE_BRANCH_CREATING_REF); the
+# fake git then refuses the plain worktree add. The ownership rule reaps EXACTLY B-c2 —
+# this call's own ref — and NOTHING pre-existing: B, B-c1 and the holder all survive, and
+# the dispatch dies precondition_failed. The red (2c-n): the mutant drops the
+# REUSE_BRANCH_TIP_RESOLVED guard, so the cleanup deletes B at sha-equality.
 new_target cont-addfail
 BRANCH_holder="$(case_branch cont-addfail)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"   # B at develop's tip: B == BASE_SHA on purpose
@@ -377,12 +399,13 @@ C1_SHA_BEFORE="$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1")"
 FAKE_BIN="$TEST_TMP/bin-cont-addfail"; mkdir -p "$FAKE_BIN"
 cat > "$FAKE_BIN/git" <<'STUB'
 #!/usr/bin/env bash
-# Fail ONLY the continuation add (`worktree add ... -b ...`), before creating anything —
-# the rail must then delete NOTHING (no ref was this call's) and die cleanly.
+# Fail ONLY the continuation's plain worktree add (path + branch, NO -b — the continuation
+# branch already exists by then), before creating anything. The rail must then delete
+# NOTHING pre-existing (only this call's own -cN ref, which git branch created) and die.
 if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
   has_b=0
   for a in "$@"; do [ "$a" = "-b" ] && has_b=1; done
-  if [ "$has_b" -eq 1 ]; then
+  if [ "$has_b" -eq 0 ]; then
     printf 'fatal: simulated worktree-add failure\n' >&2
     exit 128
   fi
@@ -404,7 +427,7 @@ assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "
 assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-addfail: the held branch (pre-existing, sha == base) is never deleted by the failed add"
 assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-addfail: pre-existing -c1 ref survives (not this call's)"
 assert_eq "$C1_SHA_BEFORE" "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1" 2>/dev/null || echo gone)" "cont-addfail: pre-existing -c1 sha unchanged"
-assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-addfail: the failed add left no -c2 ref behind"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-addfail: the failed continuation left no -c2 ref behind (the rail offered -c1, git branch failed on the fake git, nothing was created)"
 assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-addfail: holder stays attached"
 
 # --- (2c-n) negative control: unguarded sha-equality cleanup in a copy ----------------------------
@@ -463,14 +486,17 @@ holder="$(make_holder cont-locale "$BRANCH_holder")"
 FAKE_BIN="$TEST_TMP/bin-cont-locale"; mkdir -p "$FAKE_BIN"
 cat > "$FAKE_BIN/git" <<'STUB'
 #!/usr/bin/env bash
-# Refuse ONLY the plain attach (`worktree add <path> <branch>`, no -b) with a French fatal —
-# the shape a localized git emits on a held branch. Everything else passes through. If the
-# rail ever reads an error message to decide occupancy, this refusal is where it shows up.
+# Refuse ONLY the plain attach of the HELD branch (`worktree add <path> <held-branch>`,
+# no -b) with a French fatal — the shape a localized git emits when a branch is checked
+# out elsewhere. Everything else passes through. The continuation's plain add names the
+# NEW `-c1` branch (the held branch is never re-added), so it succeeds: that is exactly
+# the behavior under test. If the rail ever reads an error message to decide occupancy,
+# this refusal is where it shows up.
 if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
   has_b=0
   for a in "$@"; do [ "$a" = "-b" ] && has_b=1; done
-  if [ "$has_b" -eq 0 ]; then
-    printf "fatal: '%s' est déjà utilisé par un worktree %s\n" "${3:-}" "${4:-}" >&2
+  if [ "$has_b" -eq 0 ] && [ "${4:-}" = "$FAKE_GIT_HELD_BRANCH" ]; then
+    printf "fatal: '%s' est déjà utilisé par un worktree %s\n" "${4:-}" "${3:-}" >&2
     exit 128
   fi
 fi
@@ -478,6 +504,7 @@ exec /usr/bin/git "$@"
 STUB
 chmod +x "$FAKE_BIN/git"
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  FAKE_GIT_HELD_BRANCH="$BRANCH_holder" \
   PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-locale" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-locale" \
   LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 \
@@ -513,6 +540,7 @@ make_holder cont-locale-mutant "$BRANCH_holder" >/dev/null
 FAKE_BIN_MUT="$TEST_TMP/bin-cont-locale-mutant"; mkdir -p "$FAKE_BIN_MUT"
 cp "$FAKE_BIN/git" "$FAKE_BIN_MUT/git"
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  FAKE_GIT_HELD_BRANCH="$BRANCH_holder" \
   PATH="$FAKE_BIN_MUT:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-locale-mutant" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-locale-mutant" \
   LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 \

@@ -1218,7 +1218,7 @@ OUTCOME_ORPHAN=""     # non-empty path when worktree remove failed and dir remai
 WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the worktree lock
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
 REUSE_BRANCH_LOCK_FD=""  # common-dir flock spanning a --reuse-branch attach: tip read, occupancy check, -cN pick, worktree add (closed when the block ends)
-REUSE_BRANCH_CREATING_REF=""  # the -cN ref THIS call created (set after a successful `git worktree add -b`; cleanup deletes only this)
+REUSE_BRANCH_CREATING_REF=""  # the -cN ref THIS call created (set when `git branch` creates it inside the reuse-branch lock; cleanup deletes only this)
 WT_PENDING_RECORD=""  # crash-recovery record published before git worktree add
 # --- R1 detach / durable-result plumbing (all OPTIONAL; absent ⇒ byte-identical legacy behavior) ---
 # When --ledger/--run-id/--stage are ALL supplied AND detach is on (DISPATCH_DETACH!=0, the
@@ -8153,9 +8153,9 @@ _wt_lock_fail() {
     # --reuse-branch: the pre-existing tip belongs to the branch owner, not to this
     # failed attempt — never delete it, even when it happens to equal BASE_SHA.
     # A continuation branch is deleted ONLY when THIS call created it: REUSE_BRANCH_
-    # CREATING_REF is set right after a successful `git worktree add -b`, never before,
-    # so a -cN ref that existed beforehand (or was created by a concurrent call) is
-    # never touched here. No sha-equality guesswork.
+    # CREATING_REF is set the moment `git branch` creates it (inside the reuse-branch
+    # lock), so a -cN ref that existed beforehand (or was created by a concurrent
+    # call) is never touched here. No sha-equality guesswork.
     if [ -n "${REUSE_BRANCH_CREATING_REF:-}" ]; then
       git update-ref -d "$REUSE_BRANCH_CREATING_REF" >/dev/null 2>&1 || true
       REUSE_BRANCH_CREATING_REF=""
@@ -8403,56 +8403,54 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # Another worktree holds the branch checked out (the normal timeout path: the
     # killed attempt's rail retained its worktree for inspection). The rail NEVER
     # reads, locks or modifies that checkout — no holder lock, no detach. It
-    # continues on a NEW branch instead: `$BRANCH-c1`, `$BRANCH-c2`, … — the first
-    # name that is free on ALL FOUR axes (local branch, local ref under that name,
-    # remote-tracking ref under any remote, and no other local ref using it as a
-    # path prefix — `refs/heads/<name>` cannot coexist with `refs/heads/<name>/…`,
-    # so a candidate with children is never a valid branch name) — created AT the
-    # branch's current tip (the sha just read), so every downstream consumer of
-    # $BRANCH (marker, ledger row, worker, records) sees the new name. One stderr
-    # line names the holder, the new branch and the merge-back command; the holder
-    # path comes from the porcelain listing above (never from the checkout itself).
-    _rb_ref_list="$(git for-each-ref --format='%(refname)' refs/heads refs/remotes 2>/dev/null)"
-    # The candidate name is embedded in two REGEX patterns (prefix-child and remote), so
-    # its regex metacharacters are escaped once here; the exact-match axis is fixed-string
-    # (-qxF) and needs no escaping.
-    _rb_candidate_re="$(printf '%s' "$BRANCH" | sed 's/[][^$*./+?(){}|\\]/\\&/g')-c"
+    # continues on a NEW branch instead: `$BRANCH-c1`, `$BRANCH-c2`, … — created AT
+    # the branch's current tip (the sha just read), so every downstream consumer of
+    # $BRANCH (marker, ledger row, worker, records) sees the new name. The rail
+    # never compares names itself (no regex over ref lists — branch names carry
+    # regex metacharacters like `+`): inside the lock above, each candidate is
+    # offered straight to git as `git branch --no-track -- <candidate> <tip>`
+    # (quoted args, no shell interpretation). A taken name or a D/F prefix
+    # conflict (`refs/heads/<candidate>/…` exists) makes git refuse and the loop
+    # moves to the next N; success means this call created the ref. The loop
+    # bound is the local branch count + 2, never a fixed ceiling. A local branch
+    # and a remote-tracking ref may share a name (different ref namespaces; the
+    # continuation branch is local-only), so remote names are never checked. One
+    # stderr line names the holder, the new branch and the merge-back command; the
+    # holder path comes from the porcelain listing above (never from the checkout
+    # itself).
+    _rb_branch_count="$(git for-each-ref --format=x refs/heads 2>/dev/null | wc -l)"
+    _rb_branch_count=$((_rb_branch_count + 2))
     _rb_n=0
     _rb_new=""
-    while :; do
+    while [ "$_rb_n" -lt "$_rb_branch_count" ]; do
       _rb_n=$((_rb_n + 1))
-      _rb_candidate="${BRANCH}-c${_rb_n}"
-      _rb_candidate_re_escaped="${_rb_candidate_re}${_rb_n}"
-      _rb_free=1
-      if printf '%s\n' "$_rb_ref_list" | grep -qxF "refs/heads/$_rb_candidate"; then
-        _rb_free=0
-      elif printf '%s\n' "$_rb_ref_list" | grep -q "^refs/heads/${_rb_candidate_re_escaped}/"; then
-        _rb_free=0
-      elif printf '%s\n' "$_rb_ref_list" | grep -q "^refs/remotes/[^/]*/${_rb_candidate_re_escaped}\$"; then
-        _rb_free=0
-      fi
-      if [ "$_rb_free" -eq 1 ]; then
-        _rb_new="$_rb_candidate"
+      _rb_new="${BRANCH}-c${_rb_n}"
+      if git branch --no-track -- "$_rb_new" "$REUSE_BRANCH_PRE_TIP" >/dev/null 2>&1; then
+        # Success: THIS call created the ref. REUSE_BRANCH_CREATING_REF records
+        # that ownership now, so a later failure (the worktree add below, or
+        # anything up to the worker launch) deletes exactly this ref — never a
+        # pre-existing one, and never by sha equality.
+        REUSE_BRANCH_CREATING_REF="refs/heads/$_rb_new"
         break
       fi
-      [ "$_rb_n" -lt 1000 ] || {
-        exec {REUSE_BRANCH_LOCK_FD}>&- || true
-        REUSE_BRANCH_LOCK_FD=""
-        _wt_lock_fail "no free --reuse-branch continuation name for $BRANCH (tried -c1..-c999)"
-      }
+      _rb_new=""
     done
-    # `git worktree add -b` creates the branch ref BEFORE the dir, so a failed -b
-    # add leaks the ref. REUSE_BRANCH_CREATING_REF is set ONLY after the add
-    # succeeds, so _wt_lock_fail (and any later failure of this call) deletes
-    # exactly this call's ref — never a pre-existing one, and never by sha
-    # equality. A failed add reaps the ref it just created here, under the lock.
-    if ! git worktree add -q -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" 2>/dev/null; then
-      git update-ref -d "refs/heads/$_rb_new" >/dev/null 2>&1 || true
+    if [ -z "$_rb_new" ]; then
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "no free --reuse-branch continuation name for $BRANCH (tried -c1..-c${_rb_n})"
+    fi
+    # The branch ref already exists (created by git above, recorded in
+    # REUSE_BRANCH_CREATING_REF), so the worktree add takes the plain form —
+    # no -b. A failure here falls into _wt_lock_fail, which reaps exactly this
+    # call's ref.
+    if ! git worktree add --quiet "$WT" "$_rb_new" 2>/dev/null; then
+      git update-ref -d "$REUSE_BRANCH_CREATING_REF" >/dev/null 2>&1 || true
+      REUSE_BRANCH_CREATING_REF=""
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "git worktree add failed (reuse-branch continuation: $_rb_new)"
     fi
-    REUSE_BRANCH_CREATING_REF="refs/heads/$_rb_new"
     printf '%s\n' "reuse-branch: $BRANCH 被 ${_rb_holder} 簽出，改在 $_rb_new 續派（起點 $(printf '%s' "$REUSE_BRANCH_PRE_TIP" | cut -c1-12)）；合回：git merge --ff-only $_rb_new" >&2
     REUSE_BRANCH_CONTINUATION=1
     BRANCH="$_rb_new"

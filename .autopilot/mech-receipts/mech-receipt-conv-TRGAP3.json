@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-TRGAP3.md@cd7cee9ec69aa02a350676b20f7956ea68827535#conv-TRGAP3",
+  "plan_base_sha": "cd7cee9ec69aa02a350676b20f7956ea68827535",
+  "trio_artifact": "trio-conv-TRGAP3.json",
+  "pm_ruling": "01M9XDF9JGF6HTC6JC67KKWRFQ",
+  "note": "PM ruling 01M9XDF9JGF6HTC6JC67KKWRFQ: one single-seat SHIP-AS-IS review (of 102a1814438e42a7a3f8500ef7b47218f120b8e6) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-TRGAP3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "102a1814438e42a7a3f8500ef7b47218f120b8e6",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=default-base fetch, first dispatch, retry deadline, regression assertions and Codex mirrors; evidence=both fetch paths explicitly update origin/develop, lane_retried starts at zero and activates after lane_busy, the jumped-clock test asserts one dispatch against zero for the mutant, and both mirrored scripts have matching blob hashes; conclusion=the first probe is guaranteed, retry deadline enforcement remains intact, and no reachable product failure is evident in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BOzGEE",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1b88d61e4f8b686cbca7a39fd2586d297f4e52340a2e9be734d62b6d93b9aa5e",
+      "head_sha": "102a1814438e42a7a3f8500ef7b47218f120b8e6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "55ee951466f95cbab14d38d1961b9487a0b88377",
+      "after": "e20170cbb0db79b6b339ff573b748e4d6a864533"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "330ece714ee5c2857e3be149c1fd6df5840a325d",
+      "after": "1016d177adf2bbc4f3247475733419a3e05353a8"
+    }
+  ]
+}

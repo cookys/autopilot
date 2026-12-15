@@ -43,8 +43,24 @@ function withEnv(vars, fn) {
   }
 }
 
+// A writable scratch base: os.tmpdir() honours TMPDIR, but a stripped environment (env -u TMPDIR)
+// can leave it on a read-only /tmp (EROFS). Probe once; on failure fall back to the repo root
+// (always writable here). Every scratch dir is removed in the caller's finally, so nothing is
+// left behind and no real config dir is ever touched.
+function scratchBase() {
+  if (scratchBase.cached !== undefined) return scratchBase.cached;
+  try {
+    const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-force-probe-'));
+    fs.rmSync(probe, { recursive: true, force: true });
+    scratchBase.cached = os.tmpdir();
+  } catch {
+    scratchBase.cached = ROOT;
+  }
+  return scratchBase.cached;
+}
+
 function mkScratch(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.mkdtempSync(path.join(scratchBase(), prefix));
 }
 
 function rmScratch(home) {
@@ -140,6 +156,7 @@ test('lib: reason extraction keeps the bash forms (quoted, glued, bare, empty, n
   assert.equal(b(`fleet task accept ${ID26} --pm-force ""`), '');
   assert.equal(b(`fleet task accept ${ID26} --pm-force=`), '');
   assert.equal(b(`fleet task accept ${ID26} --pm-force= nextarg`), ''); // must not steal nextarg
+  assert.equal(b(`fleet task accept ${ID26} --pm-force=\tnextarg`), ''); // tab-separated empty glued value too
   assert.equal(b(`fleet task accept ${ID26}`), '');
 });
 
@@ -169,12 +186,76 @@ test('lib: decision is PM-seat gated through the shared resolver', () => {
   });
 });
 
+// Regression: the seat must resolve from the ALTERNATE env var (not only FLEET_ADDRESS) and a
+// host suffix (@host) on the member address must be stripped — the same assertions the pre-migration
+// suite carried, re-expressed through the withEnv helper against the shared resolver.
+test('lib: seat resolution accepts the alternate env var and strips a host suffix', () => {
+  withEnv({ FLEET_ADDRESS: undefined, AUTOPILOT_FLEET_ADDRESS: PM, CLAUDE_CODE_SESSION_ID: undefined }, () => {
+    assert.equal(pmForce.isPmSeat(), true, 'alternate env var (no FLEET_ADDRESS) must still be PM');
+  });
+  withEnv({ FLEET_ADDRESS: 'x/y/pm--claude@host', AUTOPILOT_FLEET_ADDRESS: 'x/y/pm--claude@host', CLAUDE_CODE_SESSION_ID: undefined }, () => {
+    assert.equal(pmForce.isPmSeat(), true, 'host suffix must be stripped before the member check');
+  });
+  withEnv({ FLEET_ADDRESS: 'x/y/pm--claude@host', AUTOPILOT_FLEET_ADDRESS: undefined, CLAUDE_CODE_SESSION_ID: undefined }, () => {
+    assert.equal(pmForce.isPmSeat(), true);
+  });
+  withEnv({ FLEET_ADDRESS: undefined, AUTOPILOT_FLEET_ADDRESS: undefined, CLAUDE_CODE_SESSION_ID: undefined }, () => {
+    assert.equal(pmForce.isPmSeat(), false, 'no seat env at all is not a PM seat');
+  });
+});
+
 test('lib: target is the task id, else a seat address, else null', () => {
   assert.equal(pmForce.targetOf('Bash', { command: `fleet task accept ${ID26}` }), ID26);
   assert.equal(pmForce.targetOf('mcp__fleet__send', { to: 'ns/host/gpu-lead--claude', content: '請回報 run id' }), 'ns/host/gpu-lead--claude');
   assert.equal(pmForce.targetOf('Bash', { command: 'ls /tmp' }), null);
   // a task id in the same call wins over a seat
   assert.equal(pmForce.targetOf('Bash', { command: `fleet send ns/pm/pm--claude re ${ID26}` }), ID26);
+});
+
+// Review MUST-FIX (audit-reason-target): a task id mentioned ONLY in the force reason must not
+// replace the real destination in the audit target. Red before the fix: targetOf scanned the raw
+// Bash command including the --pm-force value, so an unrelated id in the reason won the target.
+test('lib: an id in the force reason does not become the audit target of a seat-bound call', () => {
+  const UNRELATED = '01M9REQBEPA0D22J8S571AVPSF'; // 26-char Crockford, unrelated to the destination
+  const cmd = `fleet send ns/host/worker--claude 請回報 --pm-force "關於 ${UNRELATED} 的裁示"`;
+  assert.equal(pmForce.forceReason('Bash', { command: cmd }), `關於 ${UNRELATED} 的裁示`);
+  assert.equal(pmForce.targetOf('Bash', { command: cmd }), 'ns/host/worker--claude');
+  // the real destination id still wins when present, and the reason's id never leaks into it
+  const cmd2 = `fleet task accept ${ID26} --pm-force "關於 ${UNRELATED} 的裁示"`;
+  assert.equal(pmForce.targetOf('Bash', { command: cmd2 }), ID26);
+  withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
+    assert.equal(pmForce.decision('Bash', { command: cmd }, process.env).target, 'ns/host/worker--claude');
+  });
+  // the reason itself is untouched: the audit row still carries it
+  const home = mkScratch('pm-force-target-');
+  try {
+    const env = { ...process.env, HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM };
+    const d = pmForce.decision('Bash', { command: cmd }, env);
+    assert.equal(d.reason, `關於 ${UNRELATED} 的裁示`);
+    const file = pmForce.audit({ op: d.op, target: d.target, skipped: ['pm-terminal-call-guard'], reason: d.reason }, env);
+    const row = JSON.parse(fs.readFileSync(file, 'utf8').trim());
+    assert.equal(row.target, 'ns/host/worker--claude');
+    assert.equal(row.reason, `關於 ${UNRELATED} 的裁示`);
+  } finally {
+    rmScratch(home);
+  }
+});
+
+// Review MUST-FIX (force-value-rescan): a REJECTED value is consumed, so flag-looking text inside
+// a rejected multi-line or over-long reason is never re-read as another --pm-force. Red before the
+// fix: the scanner cursor sat right after the flag, so the embedded occurrence matched and its
+// value leaked out as a valid reason.
+test('lib: flag text inside a rejected reason is not re-scanned as a new force', () => {
+  const b = (c) => pmForce.forceReason('Bash', { command: c });
+  const EMBED = `leaked ${ID26}`;
+  // multi-line rejected reason embedding a valid flag: nothing leaks
+  assert.equal(b(`fleet task accept ${ID26} --pm-force "line1\nline2 --pm-force ${EMBED}"`), '');
+  // over-long (335 > 300 chars) rejected reason embedding a valid flag: nothing leaks
+  const over = `'${'x'.repeat(290)} --pm-force ${EMBED}'`;
+  assert.equal(over.length - 2, 335);
+  assert.equal(b(`fleet task accept ${ID26} --pm-force ${over}`), '');
+  // a genuinely valid second occurrence (after a fully consumed, rejected first one) still wins
+  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\nb" --pm-force ok`), 'ok');
 });
 
 test('lib: audit writes one fleet-shaped line under the live-state base and a refusal never throws', () => {
@@ -217,13 +298,28 @@ test('lib: audit writes one fleet-shaped line under the live-state base and a re
 });
 
 test('structural: exactly the four guard hooks call lib/pm-force.js (red-line guards do not)', () => {
-  const callers = [];
-  for (const f of fs.readdirSync(HOOKS)) {
-    if (!f.endsWith('.js') || f.endsWith('.test.js')) continue;
-    const text = fs.readFileSync(path.join(HOOKS, f), 'utf8');
-    if (text.includes("require('./lib/pm-force.js')")) callers.push(f);
-  }
-  assert.deepEqual(callers.sort(), [
+  const target = path.join(HOOKS, 'lib', 'pm-force.js');
+  const callers = new Set();
+  // Recursively enumerate every production JavaScript file under hooks/ (subdirectories such as
+  // _shared and lib included); test files and the module itself are not callers.
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, entry.name);
+      if (entry.isDirectory()) { walk(p); continue; }
+      if (!entry.name.endsWith('.js') || entry.name.endsWith('.test.js')) continue;
+      if (path.resolve(p) === target) continue;
+      // Static require of a relative specifier: resolve it against the requiring file and see
+      // whether it lands on lib/pm-force.js, whatever the spelling ('./lib/…', '../lib/…').
+      const text = fs.readFileSync(p, 'utf8');
+      const requireRe = /require\(\s*(['"])(\.[^'"]*)\1\s*\)/g;
+      let m;
+      while ((m = requireRe.exec(text)) !== null) {
+        if (path.resolve(path.dirname(p), m[2]) === target) callers.add(path.relative(HOOKS, p));
+      }
+    }
+  };
+  walk(HOOKS);
+  assert.deepEqual([...callers].sort(), [
     'foreman-guard.js',
     'pm-intake-b.js',
     'pm-intake-c.js',
@@ -295,6 +391,8 @@ test('pm-intake-b: PM seat force on the current turn passes the intake block and
       });
     assert.equal(r.status, 0, `hook exited ${r.status}: ${r.stderr}`);
     assert.equal(r.stdout, '', `expected bypass (no block JSON), got ${r.stdout}`);
+    // Regression: the bypass still announces itself on stderr (pre-migration assertion, kept).
+    assert.match(r.stderr, /pm-force 放行/);
     const lines = auditLines(home);
     assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
     assert.equal(lines[0].actor, PM);
@@ -404,6 +502,18 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
     assert.equal(auditLines(h4).length, 0);
   } finally {
     rmScratch(h4);
+  }
+  // Negative control (force-value-rescan): a multi-line reason that EMBEDS a valid-looking
+  // `--pm-force` must not leak the embedded value through a real guard.
+  const h5 = mkScratch('pm-force-noflag5-');
+  try {
+    const r = runHook('pm-terminal-call-guard.js',
+      { tool_name: 'Bash', tool_input: { command: twoCalls(`line1\nline2 --pm-force embedded ${ID26}`) }, session_id: 'pm-force-embed' },
+      { seat: PM, home: h5 });
+    assert.equal(r.status, 2, `expected block (exit 2) for flag text inside a rejected reason, got ${r.status}: ${r.stderr}`);
+    assert.equal(auditLines(h5).length, 0, 'an embedded flag in a rejected reason must not bypass or audit');
+  } finally {
+    rmScratch(h5);
   }
 });
 

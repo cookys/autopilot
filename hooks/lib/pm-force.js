@@ -70,43 +70,94 @@ function validReason(raw) {
   return t;
 }
 
+// Consume the value following a `--pm-force` flag whose value starts at index i. Returns
+// [rawValue, end] with end one past the last consumed char (a closed quote, the end of a bare
+// word, or end-of-string). The escape handling and the bare-word stop set are the same contract
+// the scanner below uses, so target scrubbing and value acceptance never disagree.
+function consumeValue(s, i) {
+  if (i >= s.length) return ['', i];
+  const c = s[i];
+  if (c === '"' || c === "'") {
+    const q = c;
+    let val = '';
+    let j = i + 1;
+    while (j < s.length) {
+      if (q === '"' && s[j] === '\\' && j + 1 < s.length) { val += s[j + 1]; j += 2; continue; }
+      if (s[j] === q) { j += 1; break; }
+      val += s[j];
+      j += 1;
+    }
+    return [val, j];
+  }
+  let val = '';
+  let end = i;
+  while (end < s.length && !/[\s;&|`$()<>]/.test(s[end])) { val += s[end]; end += 1; }
+  return [val, end];
+}
+
+// Advance i past the `--pm-force` flag token itself (an optional `=` and, for the space-separated
+// form only, the separating whitespace). Returns [valueStartIndex, glued].
+function flagValueStart(s, i) {
+  const glued = i < s.length && s[i] === '=';
+  if (glued) i += 1; // `--pm-force=value`
+  // The whitespace skip belongs to the SPACE-separated form only (`--pm-force value`). After an
+  // `=`, a following space or end-of-string is an EMPTY value: skipping it would let
+  // `--pm-force= <next-arg>` steal the next CLI token as a non-empty reason and bypass a guard.
+  if (!glued) {
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
+  }
+  return [i, glued];
+}
+
+// Scan a Bash command for `--pm-force`. Returns {value, start, end} of the FIRST VALID value
+// (a quoted string, or a single bare word) — start/end delimit the whole `--pm-force[=]` flag
+// and its consumed value — or null when no occurrence carries one. A REJECTED value (empty,
+// multi-line, over-long) is consumed: the cursor advances past the whole value, so flag-looking
+// text inside a rejected reason is never re-read as another --pm-force.
+function bashForceInfo(command) {
+  const s = String(command || '');
+  const flagRe = /--pm-force(?==|[\s]|$)/g;
+  let m;
+  while ((m = flagRe.exec(s)) !== null) {
+    const [i, glued] = flagValueStart(s, m.index + m[0].length);
+    if (i >= s.length) continue;
+    if (glued && (s[i] === ' ' || s[i] === '\t')) continue; // `--pm-force= ` — empty glued value
+    const [raw, end] = consumeValue(s, i);
+    const val = validReason(raw);
+    if (val !== '') return { value: val, start: m.index, end }; // the first valid value wins
+    flagRe.lastIndex = end; // rejected: continue AFTER the value, not after the flag
+  }
+  return null;
+}
+
 // Scan a Bash command for `--pm-force`. Returns the first VALID value (a quoted string, or a
 // single bare word), or '' when no occurrence carries one.
 function bashForce(command) {
+  const info = bashForceInfo(command);
+  return info ? info.value : '';
+}
+
+// Blank out every `--pm-force` flag together with the value it consumes. A force reason is audit
+// text (the row's `reason` field), never a destination: a task id or seat address mentioned only
+// inside a reason must not replace the real call destination in the audit `target`. Rejected
+// values are blanked too — they are still flag text, not call arguments.
+function bashCommandWithoutForces(command) {
   const s = String(command || '');
   const flagRe = /--pm-force(?==|[\s]|$)/g;
-  let reason = '';
+  let out = '';
+  let last = 0;
   let m;
   while ((m = flagRe.exec(s)) !== null) {
-    let i = m.index + m[0].length;
-    const glued = i < s.length && s[i] === '=';
-    if (glued) i += 1; // `--pm-force=value`
-    // The whitespace skip belongs to the SPACE-separated form only (`--pm-force value`). After an
-    // `=`, a following space or end-of-string is an EMPTY value: skipping it would let
-    // `--pm-force= <next-arg>` steal the next CLI token as a non-empty reason and bypass a guard.
-    if (!glued) {
-      while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
+    const [i, glued] = flagValueStart(s, m.index + m[0].length);
+    let end = i;
+    if (i < s.length && !(glued && (s[i] === ' ' || s[i] === '\t'))) {
+      end = consumeValue(s, i)[1];
     }
-    if (i >= s.length) continue;
-    const c = s[i];
-    if (glued && (c === ' ' || c === '\t')) continue; // `--pm-force= ` — empty glued value
-    let val = '';
-    if (c === '"' || c === "'") {
-      const q = c;
-      let j = i + 1;
-      while (j < s.length) {
-        if (q === '"' && s[j] === '\\' && j + 1 < s.length) { val += s[j + 1]; j += 2; continue; }
-        if (s[j] === q) break;
-        val += s[j];
-        j += 1;
-      }
-    } else {
-      while (i < s.length && !/[\s;&|`$()<>]/.test(s[i])) { val += s[i]; i += 1; }
-    }
-    val = validReason(val);
-    if (val !== '') return val; // the first valid value wins; invalid ones count as absent
+    out += s.slice(last, m.index);
+    last = end;
+    flagRe.lastIndex = end; // never rescan inside a consumed value
   }
-  return reason;
+  return out + s.slice(last);
 }
 
 // The force reason of one tool call, or '' when absent or invalid (empty / multi-line / > 300).
@@ -134,7 +185,9 @@ function actorAddress(env) {
 // The audit target: the 26-char Crockford task id, else a fleet seat address, extracted from the
 // call's text (the Bash command, or any string field of the tool input); null when neither is
 // present. Best-effort audit hint — a wrong guess is cheaper than a missing one, and null is the
-// honest answer when there is nothing to name.
+// honest answer when there is nothing to name. A Bash `--pm-force` value is audit text (the row's
+// `reason`), so it is blanked before the scan: a task id or seat mentioned only in the reason can
+// never replace the real destination of the call.
 const TASK_ID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 const SEAT_ADDR_RE = /\b[\w.-]+\/[\w.-]+\/[\w.-]+--[\w.-]+(?:@[\w.-]+)?\b/;
 
@@ -151,8 +204,15 @@ function collectTexts(value, out) {
 
 function targetOf(toolName, toolInput) {
   const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
+  let probe = ti;
+  if (toolName === 'Bash' && typeof ti.command === 'string') {
+    // A force reason is audit text, not a destination: blank the --pm-force value(s) before the
+    // scan so an unrelated task id or seat mentioned in the reason cannot win the target.
+    const scrubbed = bashCommandWithoutForces(ti.command);
+    if (scrubbed !== ti.command) probe = { ...ti, command: scrubbed };
+  }
   const texts = [];
-  collectTexts(ti, texts);
+  collectTexts(probe, texts);
   for (const t of texts) {
     const m = TASK_ID_RE.exec(t);
     if (m) return m[0];

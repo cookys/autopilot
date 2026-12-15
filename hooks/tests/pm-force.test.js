@@ -70,8 +70,24 @@ function auditLines(home) {
   return fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 
+// A writable scratch base: os.tmpdir() honours TMPDIR, but a stripped environment (env -u TMPDIR)
+// can leave it on a read-only /tmp (EROFS). Probe once; on failure fall back to the repo root
+// (always writable here). Every scratch dir is removed in the caller's finally, so nothing is
+// left behind and no real config dir is ever touched.
+function scratchBase() {
+  if (scratchBase.cached !== undefined) return scratchBase.cached;
+  try {
+    const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-force-probe-'));
+    fs.rmSync(probe, { recursive: true, force: true });
+    scratchBase.cached = os.tmpdir();
+  } catch {
+    scratchBase.cached = ROOT;
+  }
+  return scratchBase.cached;
+}
+
 function mkScratch(name) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), name));
+  return fs.mkdtempSync(path.join(scratchBase(), name));
 }
 
 function withScratch(name, fn) {

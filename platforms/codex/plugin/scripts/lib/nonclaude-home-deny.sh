@@ -232,6 +232,7 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
+      --tmpfs "/tmp/tmux-$(id -u)"
       "${bind_args[@]+"${bind_args[@]}"}"
       "${env_args[@]}"
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
@@ -246,6 +247,7 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
+      --tmpfs "/tmp/tmux-$(id -u)"
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
       --
     )
@@ -361,6 +363,9 @@ nonclaude_home_deny_prepare() {
   if [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -eq 0 ]; then
     NONCLAUDE_HOME_DENY_BWRAP_ARGS=(--unsetenv CLAUDE_CONFIG_DIR)
   fi
+  # The tmux session vars never reach a non-Claude worker: this prefix does not go through
+  # the dispatch-hetero env allowlist, so the unset rides on the bwrap argv itself.
+  NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
 
   NONCLAUDE_HOME_DENY_ACTIVE=1
   if ! nonclaude_home_deny_build_prefix; then

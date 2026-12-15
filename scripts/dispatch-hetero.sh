@@ -821,6 +821,14 @@ if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" != "1" ]; then
   unset HETERO_TEST_SYSTEMCTL_KILL_FAIL HETERO_TEST_NO_SETSID HETERO_TEST_NO_JOBCONTROL
 fi
 
+# tmux-session variables: a dispatch must never look like it runs inside a tmux session, and
+# never point at the session's socket directory. Unset here (before any child, sandbox argv or
+# detached state is built) so no worker, bwrap sandbox or re-exec inherits them. The three are
+# also absent from WORKER_ENV_ALLOWLIST_* (the allowlist is explicit, so they cannot ride back
+# in) and bwrap gets --unsetenv for all three (belt for the nonclaude-home-deny prefix path,
+# which does not go through the allowlist).
+unset TMUX TMUX_PANE TMUX_TMPDIR
+
 # qualified default below (grok-4.7, codex gpt-6.1-terra, agy gemini-4-hydrogen-low, opencode beam-free, cursor/kimi
 # broker). Every other runner without a default dies "--model is required". Never default to an expensive seat.
 # every other runner without a default die "--model is required". Never default to an expensive seat.
@@ -3374,9 +3382,21 @@ sandbox_setup() {
   # /run/user and /dev/shm stay masked here. run_worker uses SANDBOX_ARGV instead of
   # NONCLAUDE_HOME_DENY_PREFIX when --sandbox bwrap is on, so these overlays must
   # live on this argv or the user bus is reachable again.
+  # The tmux socket dirs are covered too: /tmp/tmux-<uid> is the default tmux socket
+  # directory, and TMUX_TMPDIR (when the caller set one, pointing at another such dir)
+  # gets its own tmpfs below. `/` is bound read-only (not /tmp separately), so the host
+  # /tmp IS visible inside; these overlays hide the socket dirs on top of it. bwrap
+  # creates a missing destination dir for --tmpfs, so the overlay is safe whether or not
+  # the host dir exists.
   SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
     --tmpfs /dev/shm --tmpfs /run/user
+    --tmpfs "/tmp/tmux-$(id -u)"
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
+  # TMUX_TMPDIR is unset near the top of this script; the guard stays as a belt in case a
+  # future carrier re-exports it before the sandbox argv is built.
+  if [ -n "${TMUX_TMPDIR:-}" ]; then
+    SANDBOX_ARGV+=(--tmpfs "$TMUX_TMPDIR")
+  fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     local fleet_bin
     fleet_bin="$(command -v fleet)" || return 1
@@ -3511,6 +3531,10 @@ sandbox_setup() {
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
     SANDBOX_ARGV+=(--setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config")
   fi
+  # Belt-and-braces for the tmux session vars: the allowlist above never forwards them and
+  # sandbox_setup is only reached with them unset, but the deny-prefix path (and any future
+  # env carrier) must not resurrect TMUX / TMUX_PANE / TMUX_TMPDIR inside the sandbox.
+  SANDBOX_ARGV+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
   SANDBOX_ARGV+=(--chdir "$WT" --)
   return 0
 }
@@ -9278,6 +9302,8 @@ grok_boundary_arm() {
 # secrets (unrelated AUTOPILOT_ENDPOINT_*_TOKEN, CLAUDE_CODE_MESSAGING_TOKEN, SECRET_*, cloud
 # keys, etc.) never leak into the worker process. Only the variables listed here — plus the
 # rail-constructed session/git-boundary assignments added in worker_env_build — reach the child.
+# TMUX / TMUX_PANE / TMUX_TMPDIR are never in any allowlist (and are unset near the top of
+# this script), so a worker never looks like it runs inside a tmux session.
 #
 # Base allowlist (forwarded from caller env only when set and non-empty, for every runner):
 #   PATH                    — executable lookup for the runner binary and worker tools
@@ -9460,6 +9486,10 @@ worker_env_build() {
 
   local _var _val _kv
   for _var in "${names[@]}"; do
+    # Belt: the tmux session vars never reach the child — they are unset near the top of
+    # this script and absent from every allowlist, but a worker must never look like it
+    # runs inside tmux, so a stray entry is dropped here too.
+    case "$_var" in TMUX|TMUX_PANE|TMUX_TMPDIR) continue ;; esac
     _val="${!_var-}"
     if [ -n "$_val" ]; then
       WORKER_ENV_ARGS+=("${_var}=${_val}")
@@ -9641,7 +9671,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
   # carried as two positionals so a read-only dispatch can never keep the bypass flag; ${9+"$9"} is
   # required because ${8+"$8"} alone expands to exactly one word and drops the value.
   seal_runner_prompt_bytes "$PROMPT_FILE"
-  run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
+  run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
       "$5" exec --ignore-user-config --model "$2" \
       ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
@@ -9656,7 +9686,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
         MODEL_SUBSTITUTED_JSON="$(node -e 'process.stdout.write(JSON.stringify({from:process.argv[1],to:process.argv[2]}))' "$MODEL" "$_codex_sub" 2>/dev/null || true)"
         printf 'dispatch-hetero: codex model %s unsupported; retrying once with same-tier substitute %s\n' "$MODEL" "$_codex_sub" >&2
         MODEL="$_codex_sub"
-        run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
+        run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
             "$5" exec --ignore-user-config --model "$2" \
             ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
@@ -9887,7 +9917,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         _ccshim_env_probe="${ANTHROPIC_BASE_URL:+1}"
         [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ "$_ccshim_env_probe" = "1" ] || { printf "%s\n" "cc-shim 拒絕啟動：mount 隔離前綴不會保留環境變數，端點環境變數（ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）將被清空" >&2; exit 2; }
         # ccshim-env-load-end
-        exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
+        exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
         --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
         ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json < "$3" >"$6"' \
         _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS" "$CCSHIM_AUTOCOMPACT"

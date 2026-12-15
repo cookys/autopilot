@@ -224,6 +224,25 @@ nonclaude_home_deny_build_prefix() {
       env_args+=(--setenv CODEX_HOME "$real_codex_home")
     fi
 
+    # tmux socket dirs: masked only when they exist on the host. Under a read-only root
+    # bind bwrap cannot create a missing --tmpfs destination, so an unconditional mount
+    # point aborts the whole dispatch. _AP_HOST_TMUX_TMPDIR is dispatch-hetero's saved
+    # copy of the caller's TMUX_TMPDIR (taken before its top-level unset); when it holds
+    # a tmux-<uid> dir, that dir is masked too. Mirrors sandbox_setup in dispatch-hetero.sh.
+    local -a tmux_args=()
+    local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
+    # Test seam, same family as dispatch-hetero's HETERO_TEST_* knobs: the override is
+    # honoured ONLY with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1. Without the switch an
+    # inherited override must never displace the default socket dir — a stale path would
+    # leave /tmp/tmux-<uid> unmasked in production (Fleet-Task 01M9VWEA6WY1P8HSH38FYJ5222).
+    if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
+      _ap_tmux_uid_dir="$NONCLAUDE_HOME_DENY_TMUX_UID_DIR"
+    fi
+    [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
+    if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+      tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+    fi
+
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
@@ -232,12 +251,23 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
+      "${tmux_args[@]+"${tmux_args[@]}"}"
       "${bind_args[@]+"${bind_args[@]}"}"
       "${env_args[@]}"
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
       --
     )
   else
+    local -a tmux_args=()
+    local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
+    # Test seam: honoured only with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 (codex branch above).
+    if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
+      _ap_tmux_uid_dir="$NONCLAUDE_HOME_DENY_TMUX_UID_DIR"
+    fi
+    [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
+    if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+      tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+    fi
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
@@ -246,6 +276,7 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
+      "${tmux_args[@]+"${tmux_args[@]}"}"
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
       --
     )
@@ -361,6 +392,9 @@ nonclaude_home_deny_prepare() {
   if [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -eq 0 ]; then
     NONCLAUDE_HOME_DENY_BWRAP_ARGS=(--unsetenv CLAUDE_CONFIG_DIR)
   fi
+  # The tmux session vars never reach a non-Claude worker: this prefix does not go through
+  # the dispatch-hetero env allowlist, so the unset rides on the bwrap argv itself.
+  NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
 
   NONCLAUDE_HOME_DENY_ACTIVE=1
   if ! nonclaude_home_deny_build_prefix; then

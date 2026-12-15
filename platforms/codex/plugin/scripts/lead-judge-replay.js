@@ -672,12 +672,16 @@ function resolveLocalToken({ lane, baseUrl, tokenEnv, env = process.env, run } =
     const why = !gate ? 'no result' : gate.error ? `spawn/timeout ${gate.error.code || ''}`.trim() : `exit ${gate.status}`;
     return { error: `gateway-host classification failed (${why}); refusing a personal token without a confirmed non-gateway answer` };
   }
+  // Only the two answers the classifier writes are recognised, trimmed whole
+  // and compared EXACTLY — a prefix, extra word, or extra line is a failure,
+  // never a "no". The error is a fixed one line: it never carries the
+  // classifier's raw output.
   const answer = String(gate.stdout).trim();
-  if (answer.startsWith('yes')) {
+  if (answer === 'yes') {
     return { token: 'lane', source: 'gateway-placeholder' };
   }
-  if (!answer.startsWith('no')) {
-    return { error: `gateway-host classification answered "${answer}" (want yes/no); refusing a personal token without a confirmed non-gateway answer` };
+  if (answer !== 'no') {
+    return { error: 'gateway-host classification failed (answer not exactly yes/no); refusing a personal token without a confirmed non-gateway answer' };
   }
   const dir = env.AUTOPILOT_GATEWAY_TOKEN_DIR || path.join(os.homedir(), '.config', 'local-llm-gateway', 'tokens');
   let tok = '';

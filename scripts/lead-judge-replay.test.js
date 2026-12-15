@@ -883,6 +883,37 @@ test('resolveLocalToken: dispatch-hetero source priority — placeholder, lane f
   assert.strictEqual(badAnswer.token, undefined);
 });
 
+test('resolveLocalToken: the classifier answer must be exactly "yes" or "no" — a prefix or an extra line aborts (negative control)', () => {
+  const dir = tmpDir();
+  const tokenDir = path.join(dir, 'tokens');
+  fs.mkdirSync(tokenDir);
+  fs.writeFileSync(path.join(tokenDir, 'lane-a'), 'must-not-leak-token-abc\n');
+  const env = { AUTOPILOT_GATEWAY_TOKEN_DIR: tokenDir };
+  const call = (stdout) => LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: '', env, run: () => ({ status: 0, stdout, stderr: '' }) });
+  // "notice" starts with "no": the old startsWith read would have treated it as
+  // a confirmed non-gateway answer and carried the personal lane token
+  const notice = call('notice\n');
+  assert.ok(notice.error, JSON.stringify(notice));
+  assert.strictEqual(notice.token, undefined);
+  assert.ok(!JSON.stringify(notice).includes('must-not-leak-token-abc'), JSON.stringify(notice));
+  // a "yes" prefix is not "yes" either
+  const yesPrefix = call('yes maybe\n');
+  assert.ok(yesPrefix.error, JSON.stringify(yesPrefix));
+  assert.strictEqual(yesPrefix.token, undefined);
+  // multiline output is unrecognizable: the error is exactly ONE line and
+  // carries none of the classifier's raw output
+  const marker = 'RAW-CLASSIFIER-LINE-9f3k';
+  const multi = call(`no\n${marker}\n`);
+  assert.ok(multi.error, JSON.stringify(multi));
+  assert.strictEqual(multi.error.split('\n').length, 1, multi.error);
+  assert.ok(!multi.error.includes(marker), multi.error);
+  assert.strictEqual(multi.token, undefined);
+  // the exact trimmed answers still pass
+  assert.deepStrictEqual(call('  yes  '), { token: 'lane', source: 'gateway-placeholder' });
+  const noOk = call('no\n');
+  assert.strictEqual(noOk.token, 'must-not-leak-token-abc'); // falls through to the lane file as before
+});
+
 test('runRun: a classification that times out aborts before any request — non-zero rc, one token-free line, no out file', async () => {
   const dir = tmpDir();
   const tokenDir = path.join(dir, 'tokens');

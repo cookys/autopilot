@@ -10009,11 +10009,10 @@ NODE
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied   # after the result text is in LOG
     sandbox_teardown
-  elif [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then
-    # Non-bwrap local scratch dir: everything the worker wrote in it is done; the EXIT trap and
-    # abort_dispatch still call reap_sandbox_config_dir, which removes it (idempotent here).
-    reap_sandbox_config_dir
   fi
+  # Non-bwrap local scratch dir: NOT reaped here. The scope check (compute_artifacts) and the
+  # usage/classify readers below still read _ep_prompt_tmp and $CCSHIM_ENVELOPE from inside it;
+  # the EXIT trap (inline) / the detached child's late reap remove it after the run is done.
 elif [ "$IS_GROK" -eq 1 ]; then
   # grok (xAI Grok Build CLI; models grok-4.5 (ex-grok-build) / grok-composer-2.5-fast). Unlike agy,
   # grok `-p` HONORS --cwd (verified Spike 2026-06-29: grok-composer-2.5-fast and
@@ -12315,6 +12314,10 @@ detached_main() {
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR" 2>/dev/null || true
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED" 2>/dev/null || true
   [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE" 2>/dev/null || true
+  # The detached child never installs cleanup as its EXIT trap, so the non-bwrap local scratch dir
+  # (holding the envelope/prompt copy the readers above just consumed) is reaped here.
+  if [ -n "${_ep_prompt_tmp:-}" ]; then rm -f "$_ep_prompt_tmp" 2>/dev/null || true; fi
+  if [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then reap_sandbox_config_dir || true; fi
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   SCRATCH_DIR=""
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"

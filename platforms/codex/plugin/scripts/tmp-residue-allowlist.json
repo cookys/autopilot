@@ -29,6 +29,11 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
+   "match": "TMPDIR+x",
+   "reason": "Broken-TMPDIR detection condition (set-but-empty check) ahead of the fast-root fallback; tests the inherited TMPDIR only and allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
    "match": "_prot_list+=(\"$TMPDIR\")",
    "reason": "protection list only, no allocation"
   },

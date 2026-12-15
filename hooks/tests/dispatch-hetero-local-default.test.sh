@@ -1015,6 +1015,14 @@ _ORPHAN_PREV="${AUTOPILOT_ORPHAN_STATE_DIR-}"
 export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans"
 mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
 chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+# sbxtmp-b's empty-TMPDIR fallback resolves through AUTOPILOT_FAST_ROOT first (same pin pattern as
+# dispatch-hetero-agent-commit-secret.test.sh): on a host whose real fast root is read-only the
+# fallback would degrade and the scratch dir would land in the cwd — inside the worktree. Pin it
+# at a writable fixture dir so the case is hermetic on any host.
+_FAST_ROOT_PREV="${AUTOPILOT_FAST_ROOT-}"
+export AUTOPILOT_FAST_ROOT="$TEST_TMP/.t/fast-root"
+mkdir -p "$AUTOPILOT_FAST_ROOT"
+chmod 700 "$AUTOPILOT_FAST_ROOT"
 
 # (sbxtmp-b) The same leg with the parent's TMPDIR exported empty: the incident shape (child env
 # carried an empty TMPDIR, mktemp fell back to read-only /tmp). The allowlist drops an empty
@@ -1047,6 +1055,8 @@ assert_file_absent "$SBXTMP_B_ROOT" "sbxtmp-b: the per-dispatch scratch dir is r
 export TMPDIR="$HOOK_TMPDIR"
 if [ -n "$_ORPHAN_PREV" ]; then export AUTOPILOT_ORPHAN_STATE_DIR="$_ORPHAN_PREV"
 else unset AUTOPILOT_ORPHAN_STATE_DIR; fi
+if [ -n "$_FAST_ROOT_PREV" ]; then export AUTOPILOT_FAST_ROOT="$_FAST_ROOT_PREV"
+else unset AUTOPILOT_FAST_ROOT; fi
 PROMPT="$TEST_TMP/prompt-sbxtmp.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 : > "$STUB_CALL_OUT"
@@ -1068,16 +1078,19 @@ SBXTMP_ROOT="${SBXTMP_TMPDIR%/tmp}"
 assert_file_absent "$SBXTMP_ROOT" "sbxtmp: the per-dispatch scratch dir is removed after the run"
 
 # (sbxtmp-a7) Negative control: the scratch setup taken back out turns (sbxtmp) red. The mutant
-# disables BOTH setup sites (the listed-endpoint gate branch and the run_agent guard); the worker
-# then inherits the suite TMPDIR and the scratch-dir assertion above is the one that fails.
+# turns the run_agent guard's setup into a no-op that still runs the worker (the `|| { echo ... }`
+# abort handler is dropped, so a failing setup can never stop the run), and neutralises the
+# listed-endpoint gate branch; the worker then inherits the suite TMPDIR and the scratch-dir
+# assertion above is the one that fails. (A bare `false || {...}` replacement would abort the run
+# before the worker starts — the control must show the assertion going red, not a crash.)
 MUT_SBXTMP="$TEST_TMP/dispatch-hetero.sbxtmp.sh"
 node -e '
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[1], "utf8");
-const a = "  local_scratch_tmpdir_setup || { echo";
+const a = "  local_scratch_tmpdir_setup || { echo \"sandbox: could not set up the local scratch dir; worker not started\" > \"$LOG\"; AGENT_EXIT=1; return 0; }";
 const b = "    1) local_scratch_tmpdir_setup ;;";
 if (!src.includes(a) || !src.includes(b)) process.exit(3);
-let out = src.split(a).join("  false || { echo");
+let out = src.split(a).join("  : # mutant: scratch setup disabled");
 out = out.split(b).join("    1) return 0 ;;");
 fs.writeFileSync(process.argv[2], out);
 ' "$SCRIPT" "$MUT_SBXTMP" || fail "negative control: scratch-setup anchor not found"
@@ -1094,10 +1107,12 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
 rm -f "$MUT_SBXTMP_RUN"
 assert_eq "0" "$EXIT" "sbxtmp-a7: mutant still exits 0 (the control must show the assertion, not a crash)"
 MUT_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
-case "$MUT_TMPDIR" in
-  */dispatch-hetero-sandbox-*/tmp) fail "sbxtmp-a7: negative control did NOT go red: mutant TMPDIR is still the scratch dir ($MUT_TMPDIR)" ;;
-  *) : ;;
-esac
+# Equality, not a path pattern: the scratch dir lives UNDER the suite TMPDIR, and a
+# `*/dispatch-hetero-sandbox-*/tmp` glob would also match an ancestor segment of that parent dir
+# (false red on any host whose sandbox dir happens to be named that). The mutant must see the
+# inherited suite TMPDIR byte-for-byte: the scratch redirect is exactly what the fix adds, so
+# reverting the fix is what turns the sbxtmp case red.
+assert_eq "$HOOK_TMPDIR" "$MUT_TMPDIR" "sbxtmp-a7: mutant worker inherits the suite TMPDIR unchanged — the scratch setup is what redirects it (reverting it turns sbxtmp red)"
 assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtmp-a7: mutant worker TMPDIR is outside the worktree (the scratch-dir assertion is the one that fails)"
 
 finalize_test

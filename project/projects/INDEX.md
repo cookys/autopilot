@@ -862,3 +862,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-16 | [conv-ROSOCK3](../plans/2026-12-16-conv-ROSOCK3.md) | active | — | [plan](../plans/2026-12-16-conv-ROSOCK3.md) |
 | 2026-12-16 | [conv-RED6](../plans/2026-12-16-conv-RED6.md) | active | — | [plan](../plans/2026-12-16-conv-RED6.md) |
 | 2026-12-16 | [conv-PMSARG1](../plans/2026-12-16-conv-PMSARG1.md) | active | — | [plan](../plans/2026-12-16-conv-PMSARG1.md) |
+| 2026-12-16 | [conv-TRGAP3](../plans/2026-12-16-conv-TRGAP3.md) | active | — | [plan](../plans/2026-12-16-conv-TRGAP3.md) |

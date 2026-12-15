@@ -2369,7 +2369,10 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, t: tr, nowMs, v74 }
       const prevStyle = decideLocal.style ?? 'D'
       const cursorAtReduce = decideLocal.cursor
-      const r = decideReduce({ ...st, ...decideLocal }, k, ctx, nowMs)
+      // Fleet 01M9X56WY2 (review F1): the stored nav never carries the feed's asks, but the reduce-side isMergedLayout gate of the
+      // 待決/我問 tab switch reads nav.asks — feed it the same feed rows the screen (the render nav) and the key handlers use, so all
+      // three honours of the merged column agree (without it the tab switch was dead at >= 160 cols with only open asks and no awaiting card).
+      const r = decideReduce({ ...st, ...decideLocal, asks: asksFeed.rows() ?? [] }, k, ctx, nowMs)
       const prevTab = decideLocal.tab
       decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded, tab: r.nav.tab ?? 'card' } // Fleet 01M9X56WY2: 待決/我問 tab rides the reducer state
       if (decideLocal.tab !== prevTab) askPaneExpanded = false

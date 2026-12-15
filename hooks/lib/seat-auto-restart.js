@@ -116,18 +116,38 @@ function courier(args, env, timeout = TIMEOUT_MS) {
   } catch (error) { return { error }; }
 }
 
-function seatControl(action, env) {
+const SEAT_CONTROL_TIMEOUT_MS = 5000;
+
+// pause/resume are always scoped to the seat member (full address, @suffix stripped — the courier refuses a
+// member containing @). A bare `seat resume` is only authorised when the caller's process ancestry is inside a
+// registered session of the same seat (fleet courierd seat_pause_wiring.rs seat_pause_target); a `fleet` child
+// spawned by a NEW session may observe no registered seat, so both verbs name the member explicitly.
+function seatArg(addr) { return fullMemberAddress(addr).split('/').pop(); }
+
+// Every pause/resume outcome is appended to handoff-clear.jsonl (pause_ok/pause_failed/resume_ok/resume_failed,
+// with rc) whether it succeeded or not. Telemetry never interrupts delivery: all IO is best effort.
+function seatControl(action, env, stateDir, addr, sid) {
   const args = action === 'pause'
-    ? ['seat', 'pause', '--reason', 'handoff-clear', '--max-min', '10']
-    : ['seat', 'resume'];
-  const r = courier(args, env, 1000);
-  if (r.error || r.status !== 0) console.error(`handoff-clear ${action} failed (${r.error?.code || r.signal || r.status})`);
+    ? ['seat', 'pause', seatArg(addr), '--reason', 'handoff-clear', '--max-min', '10']
+    : ['seat', 'resume', seatArg(addr)];
+  const attempt = () => {
+    const r = courier(args, env, SEAT_CONTROL_TIMEOUT_MS);
+    if (r.error) return { rc: `error:${r.error.code || r.error.message}` };
+    return { rc: r.status, stderr: String(r.stderr || '').split('\n')[0].slice(0, 200) };
+  };
+  let res = attempt();
+  if (action === 'resume' && res.rc !== 0) res = attempt(); // one retry: a missed resume holds the seat until its cap
+  const ok = res.rc === 0;
+  if (!ok) console.error(`handoff-clear ${action} failed (${res.rc}${res.stderr ? ` ${res.stderr}` : ''})`);
+  appendHandoffEvent(stateDir, seatArg(addr), `${action}_${ok ? 'ok' : 'failed'}`, sid, res.rc);
+  return ok;
 }
 
-function appendHandoffEvent(stateDir, seat, event, session) {
+function appendHandoffEvent(stateDir, seat, event, session, rc) {
   try {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const row = { seat, event, ts: new Date().toISOString(), session };
+    if (rc !== undefined) row.rc = rc;
     fs.appendFileSync(path.join(stateDir, 'handoff-clear.jsonl'), JSON.stringify(row) + '\n', { mode: 0o600 });
   } catch { /* telemetry must never interrupt delivery */ }
 }
@@ -170,31 +190,41 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       ? ['seat', 'restart', '--member', target, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
       : ['seat', 'clear', target, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
     const handoff = tier !== 'boundary';
-    if (handoff) {
-      seatControl('pause', env);
+    // Pause before the clear. The finally lifts the pause in the SAME trip unless the clear was accepted:
+    // an accepted clear hands the pause over to the new session's SessionStart (pm-resume seatControl('resume'))
+    // — resuming here would let the old session receive messages before the handoff reader runs. A pause that
+    // never took (failure, timeout, throw) holds nothing, so the finally stays quiet.
+    let paused = false;
+    let accepted = false;
+    if (handoff) paused = seatControl('pause', env, stateDir, addr, sid);
+    try {
+      const r = courier(args, env);
+      const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
+      accepted = !r.error && r.status === 0;
+      const out = {
+        outcome: accepted ? 'requested' : 'failed', rc,
+        stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
+      };
+      // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
+      // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
+      if (accepted) {
+        if (handoff) appendHandoffEvent(stateDir, member, 'clear_sent', sid);
+        try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
+        try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
+        try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
+      } else {
+        failures = { sid, count: (failures.count || 0) + 1 };
+        if (failures.count >= 3) failures.gaveUp = Date.now();
+        try { fs.writeFileSync(failStamp, JSON.stringify(failures)); } catch { /* best effort */ }
+        try { fs.writeFileSync(sessionFail, JSON.stringify(failures)); } catch { /* best effort */ }
+        if (failures.gaveUp) out.gaveUp = true;
+      }
+      return remember(state, tier, action, out, { fp });
+    } finally {
+      // Resume in the same trip only when the clear was NOT accepted (failed / exception / timeout): the pause
+      // would otherwise leak until its cap. An accepted clear leaves it for the new session's SessionStart.
+      if (handoff && paused && !accepted) seatControl('resume', env, stateDir, addr, sid);
     }
-    const r = courier(args, env);
-    const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
-    const out = {
-      outcome: !r.error && r.status === 0 ? 'requested' : 'failed', rc,
-      stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
-    };
-    // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
-    // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
-    if (out.outcome === 'requested') {
-      if (handoff) appendHandoffEvent(stateDir, member, 'clear_sent', sid);
-      try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
-      try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
-      try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
-    } else {
-      if (handoff) seatControl('resume', env);
-      failures = { sid, count: (failures.count || 0) + 1 };
-      if (failures.count >= 3) failures.gaveUp = Date.now();
-      try { fs.writeFileSync(failStamp, JSON.stringify(failures)); } catch { /* best effort */ }
-      try { fs.writeFileSync(sessionFail, JSON.stringify(failures)); } catch { /* best effort */ }
-      if (failures.gaveUp) out.gaveUp = true;
-    }
-    return remember(state, tier, action, out, { fp });
   } catch (e) {
     return remember(state, tier, action, { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) });
   }

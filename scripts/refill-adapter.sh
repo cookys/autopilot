@@ -108,7 +108,12 @@ if [ -n "$FROM_CHAT" ]; then
     const l = chat.match(/使用[ \t]+([^\s，,]+)/);
     const e = chat.match(/到期(?:時間|时间)[ \t]+([0-9]{13})[ \t]+ms/);
     const task = t ? t[1] : "";
-    const lease = l ? l[1] : "";
+    // The lease is the single token after 使用 (to the next space or fullwidth comma). If that
+    // token IS the expiry label (到期時間/到期时间), the lease and expiry segments overlap and
+    // there is no lease value — refuse it (exit 2) instead of reading the expiry words as a
+    // lease id. The expiry must separately match 到期時間 <13 digits> ms.
+    const leaseRaw = l ? l[1] : "";
+    const lease = (leaseRaw !== "" && !/^到期/.test(leaseRaw)) ? leaseRaw : "";
     const exp = e ? e[1] : "";
     if (!task) { process.stderr.write("refill-adapter: parse: no 26-char task id after 補單:\n"); process.exit(2); }
     if (!lease) { process.stderr.write("refill-adapter: parse: no lease after 使用\n"); process.exit(2); }
@@ -124,16 +129,27 @@ if [ -n "$FROM_CHAT" ]; then
 fi
 
 [ -n "$TASK" ] && [ -n "$LEASE" ] || { echo "refill-adapter: parse: need --task and --lease (or --from-chat)" >&2; exit 2; }
-printf '%s' "$TASK" | grep -Eq "$TASK_RE" || { echo "refill-adapter: parse: task id is not exactly 26 chars: $TASK" >&2; exit 2; }
+# Match the ENTIRE variable with the anchored regex (the same form dispatch-refill.sh uses). A
+# line-oriented grep would let a 26-char id followed by a newline and more text through line 1;
+# the whole value must be exactly the 26-char id or child start must not be reached.
+[[ "$TASK" =~ $TASK_RE ]] || { echo "refill-adapter: parse: task id is not exactly 26 chars: $TASK" >&2; exit 2; }
+# The lease becomes a <lease>.lock / <lease>.started filename under LOCK_DIR: it must be a single
+# safe path component (no / or other separators, not . or ..) or a parent-directory segment would
+# place the lock and started marker outside the dedicated lease dir, breaking state isolation.
+# Checked before ANY lease state is opened.
+[[ "$LEASE" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$LEASE" != "." ] && [ "$LEASE" != ".." ] \
+  || { echo "refill-adapter: parse: lease id is not a single safe filename: $LEASE" >&2; exit 2; }
 case "$EXPIRES_AT" in
   '' ) : ;;
   *[!0-9]*) echo "refill-adapter: parse: expiry is not an epoch-ms number: $EXPIRES_AT" >&2; exit 2 ;;
 esac
 case "$TTL" in
-  ''|*[!0-9]*) echo "refill-adapter: REFILL_ADAPTER_TIMEOUT is not a positive integer: $TTL" >&2; exit 2 ;;
-  0) echo "refill-adapter: REFILL_ADAPTER_TIMEOUT must be > 0" >&2; exit 2 ;;
+  ''|*[!0-9]*) echo "refill-adapter: REFILL_ADAPTER_TIMEOUT is not a base-10 integer: $TTL" >&2; exit 2 ;;
 esac
 TTL=$((10#$TTL))
+# The NORMALIZED value must be strictly positive: "00" (or any zero) would otherwise pass the
+# digit check and convert to 0, disabling the dispatch timeout entirely.
+[ "$TTL" -gt 0 ] || { echo "refill-adapter: REFILL_ADAPTER_TIMEOUT must be > 0 (normalized $TTL)" >&2; exit 2; }
 
 # ---- helpers ----------------------------------------------------------------------------------------
 now_ms() { date +%s%3N; }
@@ -142,9 +158,20 @@ now_ms() { date +%s%3N; }
 # must surface as a non-zero, never be swallowed — so this returns 1 and the caller propagates it.
 append_jsonl() { # <step> <rc>
   local step="$1" rc="${2:-0}" row
-  row="$(node -e 'const [task,lease,step,rc]=process.argv.slice(1);process.stdout.write(JSON.stringify({at:Date.now(),task,lease,step,rc:Number(rc)})+"\n")' \
+  row="$(node -e 'const [task,lease,step,rc]=process.argv.slice(1);process.stdout.write(JSON.stringify({at:Date.now(),task,lease,step,rc:Number(rc)}))' \
     "$TASK" "$LEASE" "$step" "$rc")" || { echo "refill-adapter: cannot build jsonl row" >&2; return 1; }
-  printf '%s' "$row" >> "$JSONL" || { echo "refill-adapter: cannot write jsonl: $JSONL" >&2; return 1; }
+  # Command substitution strips the row's trailing newline, so re-add it explicitly: without a
+  # newline per row, a start row followed by an end row concatenate into one invalid JSON line.
+  printf '%s\n' "$row" >> "$JSONL" || { echo "refill-adapter: cannot write jsonl: $JSONL" >&2; return 1; }
+}
+
+# Report the child's end to the courier. Best effort (a dead courier must not lose the run's rc),
+# so a failure here does not change the exit — the CALLER decides the exit. Used on the normal end
+# (section 7) and on post-registration failures (section 5) so a child that has started is ALWAYS
+# followed by an end: a started child is never left open without one.
+child_end() { # <status> <result>
+  timeout 10 "$FLEET" child end --seat "$SEAT_RESOLVED" --session "refill-adapter:$LEASE" --child "$LEASE" \
+    --source external --status "$1" --engine "$ENGINE" --task "$TASK" --result "$2" >/dev/null 2>&1 || true
 }
 
 # The seat the child is reported under: --seat, else the seat address from the environment, else empty
@@ -202,10 +229,10 @@ flock -w 30 "$LOCK_FD" 2>/dev/null || { echo "refill-adapter: lease lock unavail
 
 # A re-sent chat for a lease that already started: report, do not re-dispatch.
 if [ -e "$LOCK_DIR/$LEASE.started" ]; then
-  append_jsonl "already_started" 0 || { flock -u "$LOCK_FD" 2>/dev/null; exec {LOCK_FD}>&- 2>/dev/null || true; exit 1; }
+  append_jsonl "already_started" 0 || { flock -u "$LOCK_FD" 2>/dev/null; { exec {LOCK_FD}>&-; } 2>/dev/null || true; exit 1; }
   echo "already_started"
   flock -u "$LOCK_FD" 2>/dev/null
-  exec {LOCK_FD}>&- 2>/dev/null || true
+  { exec {LOCK_FD}>&-; } 2>/dev/null || true
   exit 0
 fi
 
@@ -215,7 +242,7 @@ if [ -n "$EXPIRES_AT" ] && [ "$now" -ge "$EXPIRES_AT" ]; then
   append_jsonl "expired" 3 || true
   echo "lease_expired"
   flock -u "$LOCK_FD" 2>/dev/null
-  exec {LOCK_FD}>&- 2>/dev/null || true
+  { exec {LOCK_FD}>&-; } 2>/dev/null || true
   exit 3
 fi
 
@@ -229,12 +256,29 @@ if [ "$child_rc" -ne 0 ]; then
   echo "refill-adapter: child start failed (rc $child_rc)" >&2
   exit 5
 fi
-# Success: mark started (still under the lock, so a racing re-send sees it), then log the start row.
-printf '%s\n' "$(now_ms)" > "$LOCK_DIR/$LEASE.started" 2>/dev/null || { echo "refill-adapter: cannot write .started" >&2; exit 4; }
-append_jsonl "start" 0 || exit 1
+# Success: the child is REGISTERED. From here on, any failure (marker write, start row) must still
+# END that child — a started child is never left open — and must NOT leave a .started marker for a
+# lease that never dispatched (or a later re-send would report already_started while dispatch never
+# ran). So both failures: child end (failed) + remove the marker + exit non-zero.
+if ! printf '%s\n' "$(now_ms)" > "$LOCK_DIR/$LEASE.started" 2>/dev/null; then
+  echo "refill-adapter: cannot write .started" >&2
+  child_end failed "cannot write .started"
+  rm -f "$LOCK_DIR/$LEASE.started" 2>/dev/null || true
+  flock -u "$LOCK_FD" 2>/dev/null
+  { exec {LOCK_FD}>&-; } 2>/dev/null || true
+  exit 4
+fi
+append_jsonl "start" 0 || {
+  echo "refill-adapter: cannot write the start row; ending the child and clearing the marker" >&2
+  child_end failed "telemetry start row failed"
+  rm -f "$LOCK_DIR/$LEASE.started" 2>/dev/null || true
+  flock -u "$LOCK_FD" 2>/dev/null
+  { exec {LOCK_FD}>&-; } 2>/dev/null || true
+  exit 1
+}
 # Release the lock before the (long) foreground dispatch: a racing re-send now sees .started.
 flock -u "$LOCK_FD" 2>/dev/null
-exec {LOCK_FD}>&- 2>/dev/null || true
+{ exec {LOCK_FD}>&-; } 2>/dev/null || true
 
 # ---- 6. run the leased ticket in the foreground (only this ticket; wait for ticket-run) --------------
 timeout "$TTL" bash "$DISPATCH_REFILL" --task "$TASK" --foreground \
@@ -247,7 +291,6 @@ case "$dispatch_rc" in
   124) end_status=timeout ;;
   *)   end_status=failed ;;
 esac
-timeout 10 "$FLEET" child end --seat "$SEAT_RESOLVED" --session "refill-adapter:$LEASE" --child "$LEASE" \
-  --source external --status "$end_status" --engine "$ENGINE" --task "$TASK" --result "refill rc=$dispatch_rc" >/dev/null 2>&1 || true
+child_end "$end_status" "refill rc=$dispatch_rc"
 append_jsonl "end" "$dispatch_rc" || exit 1
 exit "$dispatch_rc"

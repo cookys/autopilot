@@ -179,4 +179,54 @@ assert_eq "$rc" '0' '--task: the pinned ticket dispatches and returns 0'
 assert_file_exists "$HOME/taskargs" '--task: the pinned ticket reached ticket-run'
 assert_contains "$(cat "$HOME/taskargs" 2>/dev/null)" '--fleet-task 01BBBBBBBBBBBBBBBBBBBBBBBB' '--task: the pinned ticket is the one dispatched'
 assert_not_contains "$(cat "$HOME/taskargs" 2>/dev/null)" '01AAAAAAAAAAAAAAAAAAAAAAAA' '--task: the higher-priority ticket ahead is not dispatched'
+# ---- --task --foreground failure: the ledger row carries the rc and the reason -----------------------
+# The failure recorder is called with the rc BEFORE the ledger file; a reversed order wrote a row to a
+# file named by the rc (e.g. "7" in the cwd) and left the ledger itself untouched.
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do if [ "$1" = --out ]; then printf '%s\n' '{"steps":[{"status":"failed","reason":"fg_boom"}]}' > "$2"; break; fi; shift; done
+exit 7
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '7' 'foreground pinned failure returns the ticket-run rc'
+wait_nonempty "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" || fail 'foreground failure wrote no ledger row'
+row="$(cat "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl")"
+assert_contains "$row" '"rc":7' 'foreground failure rc recorded in the ledger'
+assert_contains "$row" '"reason":"fg_boom"' 'foreground failure reason recorded in the ledger'
+# ---- --task (pinned) refusals return NON-zero: the relay must not report ok for an undispatched lease -
+# (a) no local engine available:
+echo '{"runner":"agy","model":"cloud-1"}' > "$HOME/route"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pinned task with no local engine exits 1 (not 0)'
+assert_contains "$out" 'no local engine' 'the pinned no-engine refusal carries a reason'
+assert_file_absent "$HOME/taskargs" 'the pinned no-engine refusal runs no ticket-run'
+# (b) the ticket's per-ticket lock is held elsewhere:
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1"}]' ;;
+ 'lock acquire')
+   case "$3" in
+     digest:*) printf 'lock %s is already held by another seat\n' "$3" >&2; exit 1 ;;
+     *) echo "acquired: $3" ;;
+   esac ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pinned task with a held per-ticket lock exits 1 (not 0)'
+assert_contains "$out" 'lock held elsewhere' 'the pinned held-lock refusal carries a reason'
+assert_file_absent "$HOME/taskargs" 'the pinned held-lock refusal runs no ticket-run'
+# Ordinary queue mode keeps its zero-exit behavior for the same held lock (walk to the next candidate):
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'queue mode with every lock held still exits 0 (refill: none)'
+assert_contains "$out" 'refill: none' 'queue mode with every lock held prints refill: none'
 finalize_test

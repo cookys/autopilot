@@ -179,4 +179,84 @@ wait "$p1"; wait "$p2"
 assert_eq "$(wc -l < "$DISPATCH_CALLS" 2>/dev/null | tr -d ' ')" '1' 'two parallel same-lease calls dispatch exactly once'
 assert_eq "$(count_calls "$FAKE_CALLS" 'child start')" '1' 'two parallel same-lease calls send one child start'
 
+# ---- a task id carrying a newline + more text is refused (whole-variable, not line-oriented) --------
+# A line-oriented grep reads only the first 26 chars and lets the rest through; the whole value must
+# be exactly the id.
+rm -f "$FAKE_CALLS"
+out="$(bash "$SCRIPT" --task "$TASK
+junk" --lease lease-nl --expires-at "$FUTURE" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '2' 'a --task with a trailing newline+text exits 2'
+assert_file_absent "$FAKE_CALLS" 'a multiline --task calls no fleet'
+
+# ---- a lease that is not a single safe filename is refused before ANY lease state is opened ---------
+# A / or a .. segment would place the lock and .started marker outside <state>/refill-adapter.
+rm -f "$FAKE_CALLS"
+out="$(bash "$SCRIPT" --task "$TASK" --lease ../evil --expires-at "$FUTURE" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '2' 'a lease containing a / exits 2'
+assert_file_absent "$FAKE_CALLS" 'a lease-path escape calls no fleet'
+out="$(bash "$SCRIPT" --task "$TASK" --lease .. --expires-at "$FUTURE" 2>&1)"; rc=$?
+assert_eq "$rc" '2' 'a lease of .. exits 2'
+assert_file_absent "$AUTOPILOT_STATE_DIR/.lock" 'a lease-path escape writes no lock outside the lease dir'
+out="$(bash "$SCRIPT" --from-chat "補單:${TASK} child_id 使用 ../evil 到期時間 ${FUTURE} ms" --seat alpha 2>&1)"; rc=$?
+assert_eq "$rc" '2' 'a chat lease containing a / exits 2'
+assert_file_absent "$AUTOPILOT_STATE_DIR/evil.lock" 'a chat lease-path escape writes no lock outside the lease dir'
+
+# ---- a chat whose only token after 使用 is the expiry label (overlapping lease/expiry segments) ------
+# There is no lease value: the 使用 anchor must not swallow the 到期時間 words of the expiry field.
+rm -f "$FAKE_CALLS"
+out="$(bash "$SCRIPT" --from-chat "補單:${TASK} child_id 使用 到期時間 ${FUTURE} ms" --seat alpha 2>&1)"; rc=$?
+assert_eq "$rc" '2' 'a chat where 使用 swallows the 到期時間 label exits 2'
+assert_contains "$out" 'no lease after 使用' 'the overlapping-field refusal is the parse (no-lease) reason'
+assert_file_absent "$FAKE_CALLS" 'an overlapping-fields chat calls no fleet'
+
+# ---- REFILL_ADAPTER_TIMEOUT that normalizes to zero would disable the dispatch timeout --------------
+out="$(REFILL_ADAPTER_TIMEOUT=00 bash "$SCRIPT" --task "$TASK" --lease lease-t0 --expires-at "$FUTURE" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '2' 'REFILL_ADAPTER_TIMEOUT=00 exits 2 (normalized zero disables the timeout)'
+out="$(REFILL_ADAPTER_TIMEOUT=000 bash "$SCRIPT" --task "$TASK" --lease lease-t0 --expires-at "$FUTURE" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '2' 'REFILL_ADAPTER_TIMEOUT=000 exits 2'
+
+# ---- a telemetry failure AFTER child start must END the child and clear the .started marker ---------
+# The jsonl path is a DIRECTORY, so the start row cannot be written. The child was already registered,
+# so it must be ended (failed); the marker must be removed or a re-send would report already_started
+# for a lease that never dispatched.
+rm -f "$FAKE_CALLS" "$DISPATCH_CALLS"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+mkdir -p "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+out="$(bash "$SCRIPT" --task "$TASK" --lease lease-tele1 --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] || fail 'a telemetry failure after child start must exit non-zero'
+assert_file_absent "$AUTOPILOT_STATE_DIR/refill-adapter/lease-tele1.started" 'a telemetry failure leaves no .started marker'
+assert_eq "$(count_calls "$FAKE_CALLS" 'child end')" '1' 'a post-registration failure sends a child end'
+assert_contains "$(grep -F 'child end' "$FAKE_CALLS" | head -n 1)" '--status failed' 'a post-registration failure sends child end FAILED'
+# The re-send must NOT say already_started: it retries (and fails closed on the same telemetry error).
+out="$(bash "$SCRIPT" --task "$TASK" --lease lease-tele1 --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] || fail 'a re-send after a telemetry failure must not exit 0'
+assert_not_contains "$out" 'already_started' 'a re-send after a telemetry failure does not report already_started'
+assert_eq "$(count_calls "$FAKE_CALLS" 'child start')" '2' 'the re-send re-attempts the dispatch (one child start each)'
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+
+# ---- every jsonl row is one complete, valid JSON object on its own line ------------------------------
+rm -f "$FAKE_CALLS" "$DISPATCH_CALLS"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+out="$(bash "$SCRIPT" --task "$TASK" --lease lease-jsonl --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'jsonl case: a valid lease dispatches'
+node -e 'const fs=require("fs");const ls=fs.readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean);
+if (ls.length < 2) { console.error("expected at least the start and end rows, got " + ls.length); process.exit(1); }
+for (const l of ls) { try { const j=JSON.parse(l); if (typeof j.step !== "string") { console.error("row missing step: " + l); process.exit(1); } } catch { console.error("invalid jsonl line: " + l); process.exit(1); } }' \
+  "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" || fail 'jsonl: every row is valid JSON on its own line (no concatenated rows)'
+
+# ---- closing the lock fd must not permanently swallow the adapter's stderr --------------------------
+# The dispatch stub prints a refusal diagnostic on stderr and exits 1 (a pinned slots-full refusal). A
+# commandless `exec ... 2>/dev/null` when closing the fd would also point the adapter's stderr at
+# /dev/null, and this diagnostic (the child's stderr too) would be lost.
+cat > "$TEST_TMP/dispatch-stderr" <<'DISPATCH2'
+#!/usr/bin/env bash
+echo "refill: slots full; cannot dispatch pinned task" >&2
+exit 1
+DISPATCH2
+chmod +x "$TEST_TMP/dispatch-stderr"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+out="$(REFILL_ADAPTER_DISPATCH_REFILL="$TEST_TMP/dispatch-stderr" bash "$SCRIPT" --task "$TASK" --lease lease-stderr1 --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'the relay exits with the dispatch refusal rc'
+assert_contains "$out" 'slots full' 'the dispatch stderr diagnostic survives the lock-fd close'
+
 finalize_test

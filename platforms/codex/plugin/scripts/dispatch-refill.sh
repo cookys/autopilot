@@ -170,7 +170,17 @@ route_fields="$(node -e '
     if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
     console.log([runner,model,endpoint].join("\t"));
   } catch { process.exit(1); }
-' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || { echo 'refill: none reason=no_local_engine'; exit 0; }
+' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || {
+  if [ -n "$TASK_PIN" ]; then
+    # Pinned (courier-lease) mode: the leased ticket was NOT dispatched. Return non-zero with a
+    # reason so the relay reports child end FAILED — a zero here would make the relay report ok
+    # for an undispatched lease. Ordinary queue mode keeps its `refill: none` behavior.
+    echo "dispatch-refill: pinned task $TASK_PIN: no local engine available; nothing dispatched" >&2
+    exit 1
+  fi
+  echo 'refill: none reason=no_local_engine'
+  exit 0
+}
 IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$route_fields"
 
 # One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
@@ -393,10 +403,12 @@ case "$ticket_rc" in
 esac
 if [ -z "$claim_ticket" ]; then
   if [ -n "$TASK_PIN" ]; then
-    # The pinned ticket's per-ticket lock is held elsewhere: it is already being dispatched, so
-    # this call does nothing (never re-selects a different ticket, never walks a candidate list).
-    echo "refill: none"
-    exit 0                                                # the EXIT trap releases the slot
+    # The pinned ticket's per-ticket lock is held elsewhere: it is already being dispatched. In
+    # pinned mode this call must REFUSE the leased ticket (non-zero, with a reason) so the relay
+    # reports child end failed — never ok for an undispatched lease (never re-selects a
+    # different ticket, never walks a candidate list).
+    echo "dispatch-refill: pinned task $pick_id: per-ticket lock held elsewhere; nothing dispatched" >&2
+    exit 1                                                # the EXIT trap releases the slot
   fi
   while IFS=$'\t' read -r cid _ctitle; do
     [ -n "$cid" ] || continue
@@ -501,7 +513,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
     FG_STATE_DIR="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
     mkdir -p "$FG_STATE_DIR" && node -e '
       const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
-      "$out_file" "$pick_id" "$SEAT" "$FG_STATE_DIR/refill-sweep-failures.jsonl" "$fg_rc" || echo "refill: cannot record failure" >&2
+      "$out_file" "$pick_id" "$SEAT" "$fg_rc" "$FG_STATE_DIR/refill-sweep-failures.jsonl" || echo "refill: cannot record failure" >&2
   fi
   # Best effort; never changes the exit.
   timeout 10 "$FLEET" task comment "$pick_id" "[refill] run $run_id 自動補位派出（ticket-run）" >/dev/null 2>&1 || true

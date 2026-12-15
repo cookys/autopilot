@@ -855,3 +855,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-15 | [conv-CMET8](../plans/2026-12-15-conv-CMET8.md) | active | — | [plan](../plans/2026-12-15-conv-CMET8.md) |
 | 2026-12-15 | [conv-CLEARWD8](../plans/2026-12-15-conv-CLEARWD8.md) | active | — | [plan](../plans/2026-12-15-conv-CLEARWD8.md) |
 | 2026-12-15 | [conv-LJPRE8](../plans/2026-12-15-conv-LJPRE8.md) | active | — | [plan](../plans/2026-12-15-conv-LJPRE8.md) |
+| 2026-12-15 | [conv-KIMI2](../plans/2026-12-15-conv-KIMI2.md) | active | — | [plan](../plans/2026-12-15-conv-KIMI2.md) |

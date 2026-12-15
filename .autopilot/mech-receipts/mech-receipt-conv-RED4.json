@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-RED4.md@435dd31d9b1178bf79beea14e5b6eb8fedd4f392#conv-RED4",
+  "plan_base_sha": "435dd31d9b1178bf79beea14e5b6eb8fedd4f392",
+  "trio_artifact": "trio-conv-RED4.json",
+  "pm_ruling": "01M9X3DBGC1510XSX560NT8N5M",
+  "note": "PM ruling 01M9X3DBGC1510XSX560NT8N5M: one single-seat SHIP-AS-IS review (of 1d92aa3466979c5986e06411b76d5e7906b40442) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-RED4",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1d92aa3466979c5986e06411b76d5e7906b40442",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=run_pms notification argument, fleet stub routing, gate settings and result capture; evidence=the sole change replaces the test recipient with test-user while preserving the stub-first PATH, timeout, gate configuration and exit-status capture; conclusion=no production behavior or existing gate is changed, and no reachable product failure is evident",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-GNn3Dl",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e8e70c1a048c84320aa2e648a8d353da0058bb1c208aa4eaf3da12d50f2c7897",
+      "head_sha": "1d92aa3466979c5986e06411b76d5e7906b40442"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "aedd5c19c6e451462a37ee627acc859c0a365b7b",
+      "after": "9ce39546a10c2040e21e90440fcd69823be4deb9"
+    },
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "3b9053bb87bf6159c80c1f0fafdd0de09b9a8091",
+      "after": "6a62ab6288e96548f88369e66987ce4abca8e293"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "f093c346a38eab3a9a06fe8ed32792b7dc266740",
+      "after": "0831968852be62c67ee0b2398592166fb97708dc"
+    }
+  ]
+}

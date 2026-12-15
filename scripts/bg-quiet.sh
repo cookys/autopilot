@@ -16,14 +16,17 @@ LABEL=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --timeout)
+      [ $# -ge 2 ] || { echo "bg-quiet: --timeout needs a value" >&2; exit 2; }
       TIMEOUT_DUR="${2:-}"
       shift 2
       ;;
     --task)
+      [ $# -ge 2 ] || { echo "bg-quiet: --task needs a value" >&2; exit 2; }
       TASK_ID="${2:-}"
       shift 2
       ;;
     --label)
+      [ $# -ge 2 ] || { echo "bg-quiet: --label needs a value" >&2; exit 2; }
       LABEL="${2:-}"
       shift 2
       ;;

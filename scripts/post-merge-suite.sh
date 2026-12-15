@@ -40,11 +40,11 @@ set -u
 MERGED= BASE= NOTIFY= OUT= MAX_MIN=${AUTOPILOT_POST_MERGE_MAX_MIN:-90}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --merged) MERGED=${2:-}; shift 2 ;;
-    --base) BASE=${2:-}; shift 2 ;;
-    --notify) NOTIFY=${2:-}; shift 2 ;;
-    --out) OUT=${2:-}; shift 2 ;;
-    --max-min) MAX_MIN=${2:-}; shift 2 ;;
+    --merged) [ $# -ge 2 ] || { echo "post-merge-suite: --merged needs a value" >&2; exit 2; }; MERGED=${2:-}; shift 2 ;;
+    --base) [ $# -ge 2 ] || { echo "post-merge-suite: --base needs a value" >&2; exit 2; }; BASE=${2:-}; shift 2 ;;
+    --notify) [ $# -ge 2 ] || { echo "post-merge-suite: --notify needs a value" >&2; exit 2; }; NOTIFY=${2:-}; shift 2 ;;
+    --out) [ $# -ge 2 ] || { echo "post-merge-suite: --out needs a value" >&2; exit 2; }; OUT=${2:-}; shift 2 ;;
+    --max-min) [ $# -ge 2 ] || { echo "post-merge-suite: --max-min needs a value" >&2; exit 2; }; MAX_MIN=${2:-}; shift 2 ;;
     --help|-h) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "post-merge-suite: unknown argument: $1" >&2; exit 2 ;;
   esac

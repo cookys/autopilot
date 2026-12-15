@@ -345,11 +345,12 @@ test('session agent stamps defer boundary clear until ended, ignoring other sess
   }
 });
 
-test('pause failure still sends clear', (t) => {
+test('pause failure still sends clear and resumes in the same trip', (t) => {
   const fleet = fakeFleet();
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: 'pause' } });
   assert.equal(result.out.outcome, 'requested');
+  // The clear was accepted, so the pause is handed over to the new session's SessionStart: no same-trip resume.
   assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear']);
 });
 
@@ -358,11 +359,35 @@ test('unavailable courier does not record clear_sent', (t) => {
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: path.join(fleet.dir, 'missing') } });
   assert.equal(result.out.outcome, 'failed');
-  // pause_failed is always appended (telemetry records failures too); clear_sent must NOT be. A failed pause
-  // holds nothing, so the finally does not resume: no resume row either.
+  // The clear was never accepted, so the finally ALWAYS resumes in the same trip even though the pause never
+  // took (a resume on a seat that was not paused is harmless). The binary is missing, so nothing reaches
+  // argv.log: the resume attempt shows up as a resume_failed telemetry row. clear_sent must NOT be recorded.
+  assert.deepEqual(fleet.argv(), []);
   const rows = rowsOf(fleet.dir);
-  assert.deepEqual(rows.map((r) => r.event), ['pause_failed']);
+  assert.deepEqual(rows.map((r) => r.event), ['pause_failed', 'resume_failed']);
   assert.ok(!rows.some((r) => r.event === 'clear_sent'));
+});
+
+// (a) The pause times out (fake fleet hangs past the seat-control timeout): the pause result is unknown, and a
+// clear that is not accepted must still resume in the same trip — the handoff level never conditions the
+// resume on whether the pause returned success. Red when the finally re-gates on the pause outcome.
+test('pause timeout with a failed clear still resumes', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const bin = path.join(fleet.dir, 'fleet-hangpause');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'pause') { setTimeout(() => process.exit(0), 10000); }
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.exit(9);
+`, { mode: 0o755 });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
+  assert.equal(result.out.outcome, 'failed');
+  const argv = fleet.argv();
+  assert.ok(argv.length >= 3, `expected pause + clear + resume, got ${JSON.stringify(argv)}`);
+  assert.deepEqual(argv[0], pause);
+  assert.ok(argv[1][1] === 'clear' && argv[1][0] === 'seat', `expected seat clear, got ${JSON.stringify(argv[1])}`);
+  assert.ok(argv.some((a) => JSON.stringify(a) === JSON.stringify(resume)), `no resume in argv: ${JSON.stringify(argv)}`);
 });
 
 for (const action of ['clear', 'restart']) {
@@ -462,6 +487,25 @@ test('SessionStart resume failure records resume_failed in handoff-clear.jsonl',
   const rows = rowsOf(fleet.dir);
   assert.deepEqual(rows.map((r) => r.event), ['resume_failed']);
   assert.equal(rows[0].rc, 7);
+});
+
+// (b) SessionStart resume must not depend on the record dir: resolveLiveDir throws (AUTOPILOT_LIVE_DIR is a
+// regular file -> LiveDirRefusedError) and AUTOPILOT_CONTEXT_BUDGET_DIR is absent, so the handoff dir is
+// unresolvable. The seat still resolves from FLEET_ADDRESS: the resume goes out (telemetry silently skipped).
+// Red when the resume is gated on handoffDir again.
+test('SessionStart resume goes out when resolveLiveDir throws and no budget dir is set', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const home = fakeHome();
+  const liveDir = path.join(fleet.dir, 'live-is-a-file');
+  fs.writeFileSync(liveDir, 'not a directory\n'); // resolveLiveDir refuses a non-directory override
+  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: fleet.bin,
+    FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_LIVE_DIR: liveDir };
+  delete env.AUTOPILOT_CONTEXT_BUDGET_DIR;
+  const out = require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid3' }, { env });
+  assert.ok(out.includes('<fleet-pm-resume'), `resume block missing: ${out.slice(0, 120)}`);
+  // No injected runner: the PM resume goes through the real fakeFleet courier and lands in argv.log.
+  assert.deepEqual(fleet.argv(), [resume, ['pm', 'resume', '--seat', 'worker--claude', '--role', 'member']]);
 });
 
 test('unresolved seat does not record session_read', (t) => {

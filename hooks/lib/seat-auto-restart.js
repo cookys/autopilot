@@ -192,11 +192,12 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const handoff = tier !== 'boundary';
     // Pause before the clear. The finally lifts the pause in the SAME trip unless the clear was accepted:
     // an accepted clear hands the pause over to the new session's SessionStart (pm-resume seatControl('resume'))
-    // — resuming here would let the old session receive messages before the handoff reader runs. A pause that
-    // never took (failure, timeout, throw) holds nothing, so the finally stays quiet.
-    let paused = false;
+    // — resuming here would let the old session receive messages before the handoff reader runs. When the
+    // clear was NOT accepted (failure, timeout, exception) the handoff-level finally ALWAYS resumes, whatever
+    // the pause returned: a resume on a seat that was never paused is harmless, and a pause whose outcome is
+    // unknown must never leak until its cap.
     let accepted = false;
-    if (handoff) paused = seatControl('pause', env, stateDir, addr, sid);
+    if (handoff) seatControl('pause', env, stateDir, addr, sid);
     try {
       const r = courier(args, env);
       const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
@@ -221,9 +222,10 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       }
       return remember(state, tier, action, out, { fp });
     } finally {
-      // Resume in the same trip only when the clear was NOT accepted (failed / exception / timeout): the pause
-      // would otherwise leak until its cap. An accepted clear leaves it for the new session's SessionStart.
-      if (handoff && paused && !accepted) seatControl('resume', env, stateDir, addr, sid);
+      // Resume in the same trip whenever the clear was NOT accepted (failed / exception / timeout) and this is
+      // the handoff tier: the pause would otherwise leak until its cap, and a pause whose outcome is unknown
+      // must not stop the resume. An accepted clear leaves it for the new session's SessionStart.
+      if (handoff && !accepted) seatControl('resume', env, stateDir, addr, sid);
     }
   } catch (e) {
     return remember(state, tier, action, { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) });

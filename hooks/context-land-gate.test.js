@@ -361,9 +361,10 @@ test('auto restart: a rejected courier leaves the fire open, writes the result, 
     assert.strictEqual(st.autoRestart.outcome, 'failed');
     assert.strictEqual(fs.existsSync(path.join(t.sb.stateDir, 'autorestart-worker--claude.stamp')), false);
     // Within the 60 s backoff the next Stop does not spawn the courier again, and the fire stays open.
-    // The stub fails EVERY verb (exit 1), so the pause itself never takes: the finally has nothing to lift.
+    // The stub fails EVERY verb (exit 1): the clear is not accepted, so the trip also resumes (the seatControl
+    // retry fires because the stub fails the resume too), lifting any pause whose outcome is unknown.
     stop(t.sb, 's1', t.env);
-    assert.deepStrictEqual(t.argv().map(a => a.split(' ')[1]), ['pause', 'clear']);
+    assert.deepStrictEqual(t.argv().map(a => a.split(' ')[1]), ['pause', 'clear', 'resume', 'resume']);
     const st2 = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
     assert.strictEqual(st2.autoRestart.outcome, 'skip-backoff');
     assert.notStrictEqual(st2.landFire.t2.done, true);
@@ -371,8 +372,8 @@ test('auto restart: a rejected courier leaves the fire open, writes the result, 
     const old = (Date.now() - 2 * 60 * 1000) / 1000;
     fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
-    // Retry trip: pause + clear again (the stub still fails every verb, so no resume).
-    assert.strictEqual(t.argv().length, 4);
+    // Retry trip: pause + clear again, then the resume pair (the stub still fails every verb).
+    assert.strictEqual(t.argv().length, 8);
   } finally { rm(t.sb); }
 });
 
@@ -395,8 +396,10 @@ test('auto restart: repeated failures are bounded and diagnosed', () => {
     fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
     const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
-    // The stub fails every verb: pause never takes, so each trip is pause+clear only (no resume).
-    assert.strictEqual(t.argv().length, 6);
+    // The stub fails every verb: the clear is never accepted, so each trip is pause + clear + resume pair
+    // (the resume fails too and seatControl retries once) — 4 lines per trip. Trips that spawn: the first
+    // Stop, the two post-backoff retries (the third failure gives up; the next Stop is skip-gave-up): 3×4=12.
+    assert.strictEqual(t.argv().length, 12);
     assert.strictEqual((log.match(/s1 skip-backoff:/g) || []).length, 1);
     assert.match(log, /s1 gave-up:/);
     assert.match(log, /s1 failed:.*(?:rc[=: ]+7).*broken/);

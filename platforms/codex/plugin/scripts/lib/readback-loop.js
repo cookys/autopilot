@@ -154,7 +154,7 @@ function resolveMaxTokens(env = process.env, model = '') {
   return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
-function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeoutMs }) {
+function postMessages({ baseUrl, token, tokenEnv, tokenFile, model, lane, prompt, timeoutMs }) {
   const url = new URL(resolveEndpointUrl(baseUrl));
   // The local path is the one that carries x-lane through the fleet gateway (references/
   // hetero-dispatch.md): a hand-written local call without it is answered 401.
@@ -166,18 +166,21 @@ function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeo
     connection: 'close',
   };
   if (lane) headers['x-lane'] = lane;
-  // The token is read from the env NAME resolve-endpoint.sh emitted (or, when the bearer came from
-  // a _TOKEN_FILE credential, from the mode-600 file the rail staged), never from an argument, and
-  // never printed: a valueless local seat (registry no_token) simply sends no authorization.
-  let token = tokenEnv ? process.env[tokenEnv] || '' : '';
-  if (!token && tokenFile) {
+  // The bearer is the raw token the caller already resolved (the local-gateway lane/endpoint
+  // sources — dispatch-hetero keeps the bytes in-process the same way, in ANTHROPIC_AUTH_TOKEN),
+  // else read from the env NAME resolve-endpoint.sh emitted (or, when the bearer came from
+  // a _TOKEN_FILE credential, from the mode-600 file the rail staged): never from an
+  // argument to the CLI, and never printed: a valueless local seat (registry no_token)
+  // simply sends no authorization.
+  let tok = typeof token === 'string' && token !== '' ? token : tokenEnv ? process.env[tokenEnv] || '' : '';
+  if (!tok && tokenFile) {
     try {
-      token = fs.readFileSync(tokenFile, 'utf8').replace(/[\r\n]+$/, '');
+      tok = fs.readFileSync(tokenFile, 'utf8').replace(/[\r\n]+$/, '');
     } catch {
-      token = '';
+      tok = '';
     }
   }
-  if (token) headers.authorization = `Bearer ${token}`;
+  if (tok) headers.authorization = `Bearer ${tok}`;
   const payload = JSON.stringify({
     model,
     max_tokens: resolveMaxTokens(process.env, model),
@@ -218,7 +221,7 @@ function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeo
           const raw = Buffer.concat(chunks).toString('utf8');
           if (res.statusCode < 200 || res.statusCode >= 300) {
             let detail = raw.split(/\r?\n/, 1)[0];
-            if (token) detail = detail.split(token).join('[REDACTED]');
+            if (tok) detail = detail.split(tok).join('[REDACTED]');
             detail = detail.replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]')
               .replace(/\b(?:sk|api[_-]?key)[-_][A-Za-z0-9_-]+/gi, '[REDACTED]')
               .replace(/((?:api[_-]?key|token|authorization|password|secret)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]');

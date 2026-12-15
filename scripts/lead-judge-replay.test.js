@@ -682,10 +682,10 @@ test('e2e collect: a 2 MiB task list passes the spawn buffer; unreadable tasks a
 // The CLI must run ASYNC here: the fake gateway lives in this process, and a
 // spawnSync'd CLI would block this event loop exactly while the child waits for
 // the gateway's reply (deadlock — the same trap lib/readback-loop.js names).
-function runCliAsync(argv) {
+function runCliAsync(argv, env) {
   const { spawn } = require('node:child_process');
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [SCRIPT, ...argv], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [SCRIPT, ...argv], { stdio: ['ignore', 'pipe', 'pipe'], env: env || process.env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (c) => (stdout += c));
@@ -693,6 +693,194 @@ function runCliAsync(argv) {
     child.on('close', (status) => resolve({ status, stdout, stderr }));
   });
 }
+
+// ---- local-gateway auth: the dispatch --runner local (cc-shim) path --------------------------------
+//
+// The real fleet gateway (llm-gw) answers 401 "missing or unknown token" to a
+// request without the x-lane header — a hand-written local call without it is
+// the reported failure (references/hetero-dispatch.md). The run subcommand must
+// therefore carry the SAME auth the dispatch's local path builds: an x-lane
+// header (AUTOPILOT_LANE, else the seat, else "autopilot") and the bearer its
+// local token sources give (lane file, gateway placeholder, endpoint token).
+// The fake gateway below mimics that contract: 401 unless x-lane AND bearer
+// both match — deleting the header wiring turns these tests red (negative
+// control).
+
+function gatewayLike({ expectLane, expectBearer, replyText = 'FOLLOW' }) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      seen.push({
+        url: req.url,
+        lane: req.headers['x-lane'] || '',
+        bearer: (req.headers.authorization || '').replace(/^Bearer\s+/i, ''),
+      });
+      const ok =
+        req.url === '/v1/messages' &&
+        req.headers['x-lane'] === expectLane &&
+        req.headers.authorization === `Bearer ${expectBearer}`;
+      if (!ok) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ type: 'unauthorized', message: 'missing or unknown token' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ content: [{ type: 'text', text: replyText }] }));
+    });
+  });
+  return { server, seen };
+}
+
+function writeResolve(dir, port, tokenEnv) {
+  const resolve = path.join(dir, 'resolve-endpoint.sh');
+  fs.writeFileSync(
+    resolve,
+    `#!/bin/sh\necho '{"name":"qwen_local","base_url":"http://127.0.0.1:${port}","token_env":"${tokenEnv}","token_present":false,"url_safe":true,"transport_security":"loopback","ready":true,"missing":[],"source":"test"}'\n`,
+  );
+  fs.chmodSync(resolve, 0o755);
+  return resolve;
+}
+
+test('e2e run: the request carries the local-gateway auth — x-lane header and the lane-file bearer (negative control)', async (t) => {
+  const dir = tmpDir();
+  const { server, seen } = gatewayLike({ expectLane: 'fake-lane', expectBearer: 'fake-lane-token-abc' });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const tokenDir = path.join(dir, 'tokens');
+  fs.mkdirSync(tokenDir);
+  fs.writeFileSync(path.join(tokenDir, 'fake-lane'), 'fake-lane-token-abc\n');
+  const resolve = writeResolve(dir, port, ''); // no endpoint token: the lane file must win
+  const input = path.join(dir, 'in.jsonl');
+  fs.writeFileSync(input, JSON.stringify({ task_id: 'T1', label: 'follow', question: 'q1', options: [], recommendation: 'r1' }) + '\n');
+  const out = path.join(dir, 'out.json');
+  const r = await runCliAsync(
+    ['run', '--in', input, '--model', 'qwen-local', '--out', out, '--resolve', resolve],
+    {
+      ...process.env,
+      AUTOPILOT_LANE: 'fake-lane',
+      AUTOPILOT_GATEWAY_TOKEN_DIR: tokenDir,
+      FLEET_BIN: path.join(dir, 'no-such-fleet'), // the seat lookup must fall back, not crash
+    },
+  );
+  assert.strictEqual(r.status, 0, r.stderr);
+  const s = JSON.parse(fs.readFileSync(out, 'utf8'));
+  // without the x-lane header the gateway-like 401s and the entry is an error row
+  assert.strictEqual(s.total, 1);
+  assert.strictEqual(s.ok, 1, r.stderr);
+  assert.strictEqual(s.errors, 0, r.stderr);
+  assert.strictEqual(s.lane, 'fake-lane');
+  assert.strictEqual(s.token_source, 'lane-file');
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].lane, 'fake-lane');
+  assert.strictEqual(seen[0].bearer, 'fake-lane-token-abc');
+});
+
+test('e2e run: no lane file — the bearer is the endpoint token the resolver named; x-lane still rides', async (t) => {
+  const dir = tmpDir();
+  const { server, seen } = gatewayLike({ expectLane: 'fake-lane', expectBearer: 'fake-ep-token-def' });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const resolve = writeResolve(dir, port, 'FAKE_EP_TOKEN');
+  const input = path.join(dir, 'in.jsonl');
+  fs.writeFileSync(input, JSON.stringify({ task_id: 'T1', label: 'follow', question: 'q1', options: [], recommendation: 'r1' }) + '\n');
+  const out = path.join(dir, 'out.json');
+  const r = await runCliAsync(
+    ['run', '--in', input, '--model', 'qwen-local', '--out', out, '--resolve', resolve],
+    {
+      ...process.env,
+      AUTOPILOT_LANE: 'fake-lane',
+      AUTOPILOT_GATEWAY_TOKEN_DIR: path.join(dir, 'no-tokens'), // absent: fall through to the endpoint key
+      FAKE_EP_TOKEN: 'fake-ep-token-def',
+      FLEET_BIN: path.join(dir, 'no-such-fleet'),
+    },
+  );
+  assert.strictEqual(r.status, 0, r.stderr);
+  const s = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.strictEqual(s.ok, 1, r.stderr);
+  assert.strictEqual(s.token_source, 'endpoint');
+  assert.strictEqual(seen[0].lane, 'fake-lane');
+  assert.strictEqual(seen[0].bearer, 'fake-ep-token-def');
+});
+
+test('resolveLane: AUTOPILOT_LANE wins (validated); the seat is next; fleet-cli and failure fall back to autopilot', () => {
+  const never = () => { throw new Error('whoami must not run when AUTOPILOT_LANE is set'); };
+  assert.deepStrictEqual(LJ.resolveLane({ env: { AUTOPILOT_LANE: 'good-slug' }, run: never }), { lane: 'good-slug' });
+  // set-but-invalid is refused, not silently replaced (dispatch-hetero refuses too)
+  for (const bad of ['', '.', '..', 'a/b', 'a b', 'a\nb']) {
+    assert.ok(LJ.resolveLane({ env: { AUTOPILOT_LANE: bad }, run: never }).error, bad);
+  }
+  const whoami = (bin, argv) => ({ status: 0, stdout: JSON.stringify({ member: 'seat--claude' }), stderr: '' });
+  assert.deepStrictEqual(LJ.resolveLane({ env: {}, run: whoami }), { lane: 'seat--claude' });
+  // a session id is handed to whoami when present
+  let seenArgs = null;
+  const whoamiSession = (bin, argv) => { seenArgs = argv; return whoami(bin, argv); };
+  LJ.resolveLane({ env: { CLAUDE_CODE_SESSION_ID: 'S1' }, run: whoamiSession });
+  assert.ok(seenArgs.includes('--session') && seenArgs.includes('S1'), JSON.stringify(seenArgs));
+  // the CLI identity is not a seat
+  assert.deepStrictEqual(
+    LJ.resolveLane({ env: {}, run: () => ({ status: 0, stdout: JSON.stringify({ member: 'fleet-cli' }), stderr: '' }) }),
+    { lane: 'autopilot' },
+  );
+  // a whoami failure stays empty: autopilot, never a crash
+  assert.deepStrictEqual(LJ.resolveLane({ env: {}, run: () => ({ status: null, error: { code: 'ENOENT' }, stdout: '', stderr: '' }) }), { lane: 'autopilot' });
+  // a seat member outside the slug charset is sanitized (tr -cd style: bad chars dropped, never guessed)
+  assert.deepStrictEqual(
+    LJ.resolveLane({ env: {}, run: () => ({ status: 0, stdout: JSON.stringify({ member: 'seat--claude@x' }), stderr: '' }) }),
+    { lane: 'seat--claudex' },
+  );
+});
+
+test('resolveLocalToken: dispatch-hetero source priority — placeholder, lane file, endpoint env, endpoint file, none', () => {
+  const dir = tmpDir();
+  const no = () => ({ status: 0, stdout: 'no\n', stderr: '' }); // host is not a listed gateway host
+  const tokenDir = path.join(dir, 'tokens');
+  fs.mkdirSync(tokenDir);
+  fs.writeFileSync(path.join(tokenDir, 'lane-a'), '  fake-lane-token-abc \n'); // whitespace is trimmed
+  const env = { AUTOPILOT_GATEWAY_TOKEN_DIR: tokenDir };
+  // 1) a listed gateway host gets the fixed placeholder, ahead of everything else
+  assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env, run: () => ({ status: 0, stdout: 'yes\n', stderr: '' }) }), { token: 'lane', source: 'gateway-placeholder' });
+  // 2) a non-empty lane file wins over the endpoint key (whitespace trimmed whole)
+  assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env: { ...env, AUTOPILOT_ENDPOINT_X_TOKEN: 'endpoint-tok' }, run: no }), { token: 'fake-lane-token-abc', source: 'lane-file' });
+  // 3) absent/blank lane file: the endpoint token the resolver named
+  fs.writeFileSync(path.join(tokenDir, 'lane-b'), '   \n');
+  assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-b', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env: { ...env, AUTOPILOT_ENDPOINT_X_TOKEN: 'endpoint-tok' }, run: no }), { token: 'endpoint-tok', source: 'endpoint' });
+  // 4) no env token: the <NAME>_TOKEN_FILE through the strict reader (mode 600)
+  const tokFile = path.join(dir, 'ep-tok');
+  fs.writeFileSync(tokFile, 'file-tok-123\n');
+  fs.chmodSync(tokFile, 0o600);
+  assert.deepStrictEqual(
+    LJ.resolveLocalToken({ lane: 'lane-b', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env: { ...env, AUTOPILOT_ENDPOINT_X_TOKEN_FILE: tokFile }, run: no }),
+    { token: 'file-tok-123', source: 'endpoint-file' },
+  );
+  // 4b) a too-open token file is refused by the strict reader: back to none
+  fs.chmodSync(tokFile, 0o644);
+  assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-b', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env: { ...env, AUTOPILOT_ENDPOINT_X_TOKEN_FILE: tokFile }, run: no }), { token: '', source: '' });
+  // 5) nothing anywhere: no bearer (a tokenless loopback service)
+  assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-b', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env, run: no }), { token: '', source: '' });
+  // a gate call that cannot run is not a "yes": the next source answers
+  assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: '', env, run: () => ({ status: null, error: { code: 'ENOENT' }, stdout: '', stderr: '' }) }), { token: 'fake-lane-token-abc', source: 'lane-file' });
+});
+
+test('postMessages: a resolved bearer and the x-lane header ride the request; without them neither is sent', async (t) => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push({ lane: req.headers['x-lane'] || '', auth: req.headers.authorization || '' });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }));
+  });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const rl = require('./lib/readback-loop.js');
+  await rl.postMessages({ baseUrl: base, token: 'raw-tok-1', lane: 'lane-x', model: 'm', prompt: 'p', timeoutMs: 5000 });
+  await rl.postMessages({ baseUrl: base, tokenEnv: 'UNSET_ENV_NAME_XYZ', model: 'm', prompt: 'p', timeoutMs: 5000 });
+  assert.deepStrictEqual(seen[0], { lane: 'lane-x', auth: 'Bearer raw-tok-1' });
+  assert.deepStrictEqual(seen[1], { lane: '', auth: '' });
+});
 
 test('e2e run: fake gateway, counts and per-entry verdicts', async (t) => {
   const dir = tmpDir();

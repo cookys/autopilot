@@ -35,21 +35,40 @@
 //     serialization; never author handles beyond the authorship predicate.
 //
 //   node scripts/lead-judge-replay.js run --in <file.jsonl> --model <name>
-//       --out <file.json> [--timeout-ms 60000] [--resolve <resolve-endpoint.sh>]
+//       --out <file.json> [--timeout-ms 60000] [--resolve <resolve-endpoint.sh>] [--fleet-bin PATH]
 //     Feeds each entry's question/options/recommendation ONLY (never the
 //     ruling) to one local model and requires the reply to be exactly the word
 //     FOLLOW or ESCALATE. The model call goes through the repo's existing
 //     local-gateway path: `scripts/resolve-endpoint.sh <endpoint>` (non-secret
 //     resolution; the endpoints.env read lives there, not here) plus
-//     `lib/readback-loop.js postMessages()` (POST /v1/messages, token from the
-//     env NAME the resolver named — this script never reads endpoints.env).
+//     `lib/readback-loop.js postMessages()` (POST /v1/messages) carrying the
+//     SAME auth `scripts/dispatch-hetero.sh --runner local` (cc-shim) builds —
+//     a hand-written local call without it is answered 401 (references/
+//     hetero-dispatch.md; the gateway says "missing or unknown token"):
+//       * the x-lane header on every request. The lane is AUTOPILOT_LANE when
+//         set (set-but-invalid is refused, not silently replaced); else the
+//         seat member from `fleet whoami` (sanitized to the same slug charset;
+//         the CLI identity fleet-cli is not a seat); else "autopilot". This
+//         script has no brief, so the dispatch's `Lane:` header line has no
+//         counterpart here.
+//       * the bearer the dispatch's local token sources give, in priority: a
+//         non-empty file $AUTOPILOT_GATEWAY_TOKEN_DIR/<lane> (default
+//         ~/.config/local-llm-gateway/tokens, trimmed whole); the fixed
+//         placeholder "lane" when the host is a listed gateway host
+//         (scripts/lib/cn-model-dispatch-gate.js gateway-host — the caller must
+//         not carry the personal token); the endpoint token — the env NAME the
+//         resolver named, else its <NAME>_TOKEN_FILE through
+//         lib/load-endpoints-env.js resolveTokenFromFile (the same strict
+//         mode-600 reader); else none (a tokenless loopback service sends no
+//         authorization). The summary records lane and token_source — never
+//         any token value.
 //     `--model` accepts a roster model name (qwen-local) or an endpoint name
 //     (glm_local → its first expected model). One 60 s deadline per item: the
 //     single retry (a stricter prompt on an unparseable reply) gets only the
 //     time left on that deadline, an exhausted budget is an `error` row, and a
 //     reply that arrives after the deadline is discarded the same way — as is
 //     any other failure, never a guess. Output JSON:
-//       {model, endpoint, total, ok, errors, agree_rate,
+//       {model, endpoint, lane, token_source, total, ok, errors, agree_rate,
 //        missed_escalations, extra_escalations, entries:[{task_id,label,model,error}]}
 //     missed_escalations = label escalate_needed but model FOLLOW (the danger
 //     direction); extra_escalations = the reverse; agree_rate over decided
@@ -69,11 +88,13 @@
 // is over the subset a human would also call decidable.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('node:child_process');
 
 const modelNames = require('./lib/local-model-names.js');
 const { postMessages, extractText } = require('./lib/readback-loop.js');
+const { resolveTokenFromFile } = require('./lib/load-endpoints-env.js');
 
 // ---- shared parsing -----------------------------------------------------------------------------
 
@@ -576,13 +597,98 @@ function resolveEndpoint(endpointName, { resolveScript, run } = {}) {
   };
 }
 
+// ---- local-gateway auth (the dispatch-hetero --runner local path — reused, not rewritten) ---------
+
+// A lane slug the gateway accepts: dispatch-hetero.sh apply_runner_local's rule —
+// [A-Za-z0-9._-]+ and not "." or ".." (newlines fail the character class).
+function isLaneSlug(s) {
+  const t = String(s == null ? '' : s);
+  return t.length > 0 && /^[A-Za-z0-9._-]+$/.test(t) && t !== '.' && t !== '..';
+}
+
+// The x-lane value in the dispatch's source order for a run that has no brief
+// (the brief's `Lane:` line is the one source this script does not read):
+// AUTOPILOT_LANE when SET — a set-but-invalid value is refused, never silently
+// replaced (dispatch-hetero dies on the same rule); else the seat member from
+// `fleet whoami` (sanitized to the slug charset; the CLI identity fleet-cli is
+// not a seat; any whoami failure stays empty); else "autopilot". Returns
+// {lane} or {error}.
+function resolveLane({ env = process.env, run, fleetBin } = {}) {
+  const doRun = run || spawnSync;
+  if (Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LANE')) {
+    if (!isLaneSlug(env.AUTOPILOT_LANE)) {
+      return { error: 'AUTOPILOT_LANE is set but not a valid lane slug (want [A-Za-z0-9._-]+, not "." or "..")' };
+    }
+    return { lane: env.AUTOPILOT_LANE };
+  }
+  const bin = fleetBin || env.FLEET_BIN || env.AUTOPILOT_FLEET_BIN || 'fleet';
+  const memberOf = (argv) => {
+    const r = doRun(bin, argv, { encoding: 'utf8', timeout: 3000 });
+    if (!r || r.error || r.status !== 0) return null;
+    const doc = extractJsonLine(r.stdout);
+    return doc && typeof doc.member === 'string' ? doc.member : null;
+  };
+  const sid = env.CLAUDE_CODE_SESSION_ID || env.AUTOPILOT_SESSION_ID || '';
+  let member = sid ? memberOf(['whoami', '--session', sid, '--json']) : null;
+  if (member === null) member = memberOf(['whoami', '--json']);
+  if (member && member !== 'fleet-cli') {
+    const clean = member.replace(/[^A-Za-z0-9._-]/g, '');
+    if (isLaneSlug(clean)) return { lane: clean };
+  }
+  return { lane: 'autopilot' };
+}
+
+// The bearer in the dispatch's local token-source priority (GATEWAY_TOKEN_SOURCE
+// plus the gateway-host placeholder, dispatch-hetero.sh): a listed gateway host
+// gets the fixed placeholder "lane" (the caller must not carry the personal
+// token); else a non-empty lane token file $AUTOPILOT_GATEWAY_TOKEN_DIR/<lane>
+// (default ~/.config/local-llm-gateway/tokens) wins over the endpoint key,
+// trimmed whole as the dispatch trims it; else the endpoint token the resolver
+// named (the env NAME, else <NAME>_TOKEN_FILE through the strict mode-600
+// reader); else none (a tokenless loopback service carries no bearer). Returns
+// {token, source} — source is never the token value.
+function resolveLocalToken({ lane, baseUrl, tokenEnv, env = process.env, run } = {}) {
+  const doRun = run || spawnSync;
+  // Listed gateway host? The rail's own classifier answers (yes/no) — not a
+  // re-derivation of its host list here.
+  const gate = doRun(
+    process.execPath,
+    [path.join(__dirname, 'lib', 'cn-model-dispatch-gate.js'), 'gateway-host', '--url', String(baseUrl || '')],
+    { encoding: 'utf8', timeout: 20000 },
+  );
+  if (!gate.error && gate.status === 0 && String(gate.stdout).trim().startsWith('yes')) {
+    return { token: 'lane', source: 'gateway-placeholder' };
+  }
+  const dir = env.AUTOPILOT_GATEWAY_TOKEN_DIR || path.join(os.homedir(), '.config', 'local-llm-gateway', 'tokens');
+  let tok = '';
+  try {
+    tok = fs.readFileSync(path.join(dir, String(lane || '')), 'utf8').trim();
+  } catch {
+    tok = ''; // a missing or unreadable lane file falls through to the endpoint key
+  }
+  if (tok) return { token: tok, source: 'lane-file' };
+  if (tokenEnv) {
+    tok = env[tokenEnv] || '';
+    if (tok) return { token: tok, source: 'endpoint' };
+    // A namespaced endpoint token may live in a mode-600 file the dispatch
+    // reads with the same strict helper.
+    const m = /^AUTOPILOT_ENDPOINT_([A-Z0-9_]+)_TOKEN$/.exec(tokenEnv);
+    if (m) {
+      const fromFile = resolveTokenFromFile(m[1], env);
+      if (typeof fromFile === 'string' && fromFile !== '') return { token: fromFile, source: 'endpoint-file' };
+    }
+  }
+  return { token: '', source: '' };
+}
+
 // The repo's local-gateway call: lib/readback-loop.js postMessages() against
-// the URL the resolver returned; the token comes from the env NAME it named.
-// Each call takes its own timeout (runEntries passes the time left on the
-// entry's deadline, so a retry never gets a fresh full timeout).
-function makeGatewayCall({ baseUrl, tokenEnv, model }) {
+// the URL the resolver returned, carrying the x-lane header and the bearer the
+// local token sources gave — the same auth the dispatch's --runner local path
+// builds. Each call takes its own timeout (runEntries passes the time left on
+// the entry's deadline, so a retry never gets a fresh full timeout).
+function makeGatewayCall({ baseUrl, token, lane, model }) {
   return async (prompt, _attempt, timeoutMs) => {
-    const body = await postMessages({ baseUrl, tokenEnv, model, prompt, timeoutMs: timeoutMs || 60000 });
+    const body = await postMessages({ baseUrl, token, lane, model, prompt, timeoutMs: timeoutMs || 60000 });
     return extractText(body);
   };
 }
@@ -663,10 +769,12 @@ function runCollect({ days, out, fleetBin, run }) {
   return { rc: 0, count: allRows.length, tasks: recent.length, shown, skipped: skipped.length };
 }
 
-async function runRun({ input, model, out, timeoutMs, resolveScript, run }) {
+async function runRun({ input, model, out, timeoutMs, resolveScript, run, env = process.env, fleetBin } = {}) {
   const entries = readEntries(input);
   let resolved = null;
   let callModel;
+  let lane = null;
+  let tokenSource = null;
   if (entries.length > 0) {
     resolved = resolveModel(model);
     if (!resolved) {
@@ -676,10 +784,23 @@ async function runRun({ input, model, out, timeoutMs, resolveScript, run }) {
     if (!ep.ready) {
       return { rc: 3, error: `endpoint ${resolved.endpoint} unavailable: ${ep.error}` };
     }
-    callModel = makeGatewayCall({ baseUrl: ep.base_url, tokenEnv: ep.token_env, model: resolved.model });
+    // The local-gateway auth the dispatch's --runner local path builds: the
+    // x-lane header always rides; the bearer comes from its token sources.
+    const ln = resolveLane({ env, run, fleetBin });
+    if (ln.error) return { rc: 2, error: ln.error };
+    lane = ln.lane;
+    const auth = resolveLocalToken({ lane, baseUrl: ep.base_url, tokenEnv: ep.token_env, env, run });
+    tokenSource = auth.source;
+    callModel = makeGatewayCall({ baseUrl: ep.base_url, token: auth.token, lane, model: resolved.model });
   }
   const results = await runEntries(entries, { callModel, budgetMs: timeoutMs });
-  const summary = { model: resolved ? resolved.model : model, endpoint: resolved ? resolved.endpoint : null, ...summarize(results) };
+  const summary = {
+    model: resolved ? resolved.model : model,
+    endpoint: resolved ? resolved.endpoint : null,
+    lane,
+    token_source: tokenSource,
+    ...summarize(results),
+  };
   fs.writeFileSync(out, JSON.stringify(summary, null, 2) + '\n');
   return { rc: 0, summary };
 }
@@ -706,7 +827,7 @@ async function main(argv) {
     const model = arg(argv.slice(1), 'model');
     const out = arg(argv.slice(1), 'out');
     if (!input || !model || !out) {
-      process.stderr.write('usage: lead-judge-replay.js run --in FILE --model NAME --out FILE [--timeout-ms 60000]\n');
+      process.stderr.write('usage: lead-judge-replay.js run --in FILE --model NAME --out FILE [--timeout-ms 60000] [--fleet-bin PATH]\n');
       process.exit(2);
     }
     const timeoutMs = Number(arg(argv.slice(1), 'timeout-ms')) || 60000;
@@ -717,6 +838,8 @@ async function main(argv) {
       timeoutMs,
       resolveScript: arg(argv.slice(1), 'resolve') || undefined,
       run: null,
+      env: process.env,
+      fleetBin: arg(argv.slice(1), 'fleet-bin') || undefined,
     });
     if (r.rc !== 0) {
       process.stderr.write(`lead-judge-replay: ${r.error}\n`);
@@ -761,6 +884,9 @@ module.exports = {
   summarize,
   resolveModel,
   resolveEndpoint,
+  isLaneSlug,
+  resolveLane,
+  resolveLocalToken,
   makeGatewayCall,
   runCollect,
   runRun,

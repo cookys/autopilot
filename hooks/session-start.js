@@ -547,13 +547,20 @@ const INJECT_MAX_BYTES = 2400;
 // tags; a block that does not fit is dropped WHOLE — never sliced mid-way through a composed string — and
 // leaves one line "[略] <name> N bytes" naming it and its byte count.
 // fitInjection({ base, blocks, capBytes, refit }) -> { text, kept, dropped }: the final string, which blocks survived
-// whole, and which were dropped (name + bytes). refit: an alternate { base, blocks } the same pass runs INSTEAD when
-// the first pass drops the resume block — the caller's first-pass suppression (the recovery's fleet section deferred
-// to the resume block, decision cards deduped against it) loses its other half when the budget drops the resume
-// block, so the ORIGINAL blocks ride instead (review resume-before-selection).
+// whole, and which were dropped (name + bytes). refit: an alternate { base, slimmedBase, pinOnReadmission, blocks }
+// the same pass runs INSTEAD when the first pass drops the resume block — the caller's first-pass suppression (the
+// recovery's fleet section deferred to the resume block, decision cards deduped against it) loses its other half when
+// the budget drops the resume block, so the ORIGINAL blocks ride instead (review resume-before-selection). When that
+// retry READMITS resume, the original prefix would re-list the cards the resume block already names: the pass then runs
+// a third time on refit.slimmedBase (the deduplicated prefix), re-asserting the retry's own choice for every name in
+// refit.pinOnReadmission (re-adjudicating the enlarged recovery under the smaller base would readmit it and push the
+// resume back out) and re-adjudicating the rest, so a block the smaller base frees rides (review refit-resume-readmission).
 function fitInjection({ base, blocks, capBytes, refit = null }) {
   const bytes = (s) => Buffer.byteLength(s, 'utf8');
-  const pass = ({ base: b, blocks: bl }) => {
+  // pin: block name -> 'kept' | 'dropped' — the sibling pass's choice, re-asserted instead of re-adjudicated. A pinned
+  // keep under a no-larger base still fits (no earlier block spends more than it did); a pinned drop keeps its one-line
+  // marker when it fit there.
+  const pass = ({ base: b, blocks: bl, pin = null }) => {
     const dropLine = (name, n) => `[略] ${name} ${n} bytes`;
     const kept = [];
     const dropped = [];
@@ -573,6 +580,21 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
       if (!x || !x.text) continue;
       const n = bytes(x.text);
       const dl = bytes(dropLine(x.name, n) + '\n');
+      const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
+      if (pinned === 'kept' && used + n <= capBytes) {
+        parts.push(x.text);
+        used += n;
+        kept.push(x.name);
+        continue;
+      }
+      if (pinned === 'dropped') {
+        if (used + dl <= capBytes) {
+          parts.push(dropLine(x.name, n));
+          used += dl;
+        }
+        dropped.push({ name: x.name, bytes: n });
+        continue;
+      }
       if (used + n <= capBytes) {
         parts.push(x.text);
         used += n;
@@ -589,7 +611,17 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
     return { text: parts.join(''), kept, dropped };
   };
   const out = pass({ base, blocks });
-  if (refit && out.dropped.some((d) => d.name === 'resume')) return pass({ base: refit.base, blocks: refit.blocks });
+  if (refit && out.dropped.some((d) => d.name === 'resume')) {
+    const retry = pass({ base: refit.base, blocks: refit.blocks });
+    if (retry.kept.includes('resume') && refit.slimmedBase !== undefined) {
+      const pin = {};
+      for (const name of refit.pinOnReadmission || []) {
+        pin[name] = retry.dropped.some((d) => d.name === name) ? 'dropped' : 'kept';
+      }
+      return pass({ base: refit.slimmedBase, blocks: refit.blocks, pin });
+    }
+    return retry;
+  }
   return out;
 }
 
@@ -963,7 +995,9 @@ function run() {
     // The first pass's blocks presume the resume block: the recovery's fleet section is deferred to it
     // (deferFleetToResume) and the decision cards deduped against it (dedupeCompactDecisionCards). When the budget
     // drops the resume block, fitInjection re-runs with the ORIGINAL recovery and prefix (refit), so the fleet info
-    // and the cards are not lost from both emitted sources (review resume-before-selection).
+    // and the cards are not lost from both emitted sources (review resume-before-selection). If that retry readmits
+    // the resume, it rides the DEDUPLICATED prefix (slimmedBase) — the original prefix would re-list the cards the
+    // resume block already names — and keeps its own recovery choice (pinOnReadmission) (review refit-resume-readmission).
     const baseSlimmed = dedupeCompactDecisionCards(composedPrefix, resumeBlock, source);
     const resumeDependent = recoveryOriginal !== null || baseSlimmed !== composedPrefix;
     const budget = fitInjection({
@@ -975,7 +1009,7 @@ function run() {
       ],
       capBytes: INJECT_MAX_BYTES,
       refit: resumeDependent
-        ? { base: composedPrefix, blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null] }
+        ? { base: composedPrefix, slimmedBase: baseSlimmed, pinOnReadmission: ['restored-state'], blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null] }
         : null,
     });
     // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was ACTUALLY injected —
@@ -1014,4 +1048,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards };
+module.exports = { dedupeCompactDecisionCards, fitInjection };

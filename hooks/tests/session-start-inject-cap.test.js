@@ -786,3 +786,65 @@ test('review resume-before-selection: a dropped resume keeps the task id in the 
     fs.rmSync(hook, { force: true });
   }
 });
+
+// --- INJCUT4 review-scenario tests (one per MUST-FIX finding; each red when its fix is reverted) ------------------
+
+// refit-resume-readmission: the review's own numbers — slim/original prefix 500/700 B, slim/original recovery
+// 1000/1800 B, resume 1500 B, rolling 250 B, cap 2400. The first pass keeps the slim recovery + rolling and drops
+// the resume; the retry on the ORIGINAL prefix drops the enlarged recovery and READMITS the resume. It must then
+// ride the DEDUPLICATED prefix — the original prefix would re-list the 200 B of cards the resume block already
+// names — and keep the retry's recovery choice (dropped), so the rolling block the smaller base frees rides too:
+// 500 + 31 + 1500 + 250 = 2281 B (the marker's budget-reserved newline is not joined into the text).
+test('review refit-resume-readmission: a readmitted resume rides the deduplicated prefix and keeps rolling (INJCUT4)', () => {
+  const pad = (seed, n, ch) => {
+    const seedBytes = Buffer.byteLength(seed, 'utf8');
+    assert.ok(seedBytes <= n, `seed ${seedBytes} B exceeds the ${n} B block`);
+    const out = Buffer.concat([Buffer.from(seed, 'utf8'), Buffer.alloc(n - seedBytes, ch)]).toString('utf8');
+    assert.strictEqual(Buffer.byteLength(out, 'utf8'), n, `block is exactly ${n} B`);
+    return out;
+  };
+  const ID = 'd-01234567';
+  const cardLine = pad(`Open decision cards (1): ${ID}`, 200, 'c'); // the 200 B of cards the dedup removes from the prefix
+  const baseSlim = pad('p', 500, 'p');                              // slim prefix: the card line is gone
+  const baseFull = baseSlim + cardLine;                             // original prefix: the cards ride here too
+  const resume = pad(`fleet resume ${ID}`, 1500, 'r');
+  const rolling = pad('q', 250, 'q');
+  const scenario = (fit, recSlim, recOrig) => fit({
+    base: baseSlim,
+    blocks: [recSlim ? { name: 'restored-state', text: recSlim } : null, { name: 'resume', text: resume }, { name: 'rolling-input', text: rolling }],
+    capBytes: 2400,
+    refit: {
+      base: baseFull,
+      slimmedBase: baseSlim,
+      pinOnReadmission: ['restored-state'],
+      blocks: [recOrig ? { name: 'restored-state', text: recOrig } : null, { name: 'resume', text: resume }, { name: 'rolling-input', text: rolling }],
+    },
+  });
+  const { fitInjection } = require(path.join(REPO, 'hooks', 'session-start.js'));
+  const recSlim = pad('s', 1000, 's');
+  const recOrig = pad('o', 1800, 'o');
+  const r = scenario(fitInjection, recSlim, recOrig);
+  assert.ok(r.kept.includes('resume'), 'the readmitted resume must ride');
+  assert.ok(r.kept.includes('rolling-input'), `rolling must ride when it fits, kept=${JSON.stringify(r.kept)}`);
+  assert.ok(r.dropped.some((d) => d.name === 'restored-state'), 'the retry\'s recovery choice (dropped) must stand');
+  assert.ok(r.text.includes('[略] restored-state 1800 bytes'), 'the dropped recovery leaves its one-line marker');
+  // The marker spends its budget with the trailing newline, but the joined text omits it (pass's pre-existing join):
+  // 500 + 31 + 1500 + 250 = 2281 B.
+  assert.strictEqual(Buffer.byteLength(r.text, 'utf8'), 500 + 31 + 1500 + 250, `slim prefix + marker + resume + rolling = 2281 B, got ${Buffer.byteLength(r.text, 'utf8')}`);
+  assert.strictEqual(r.text.split(ID).length - 1, 1, `the card id must ride once, in the resume block, got ${r.text.split(ID).length - 1}`);
+  assert.ok(!r.text.includes('Open decision cards'), 'the original prefix\'s card line must not ride with the resume');
+
+  // Negative control: the readmission branch reverted — the retry rides the ORIGINAL prefix, so the cards ride
+  // TWICE (prefix + resume) and the rolling block is dropped.
+  const hook = mutantHook('injcut5-rra.js',
+    'return pass({ base: refit.slimmedBase, blocks: refit.blocks, pin });',
+    'return retry;');
+  try {
+    const { fitInjection: fitMut } = require(hook);
+    const rm = scenario(fitMut, recSlim, recOrig);
+    assert.strictEqual(rm.text.split(ID).length - 1, 2, `reverted: the cards must ride twice (prefix + resume), got ${rm.text.split(ID).length - 1}`);
+    assert.ok(!rm.kept.includes('rolling-input'), 'reverted: the rolling block must be dropped');
+  } finally {
+    fs.rmSync(hook, { force: true });
+  }
+});

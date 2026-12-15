@@ -1,0 +1,41 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-D0H4S11.md@4996909d7078f292539da4acd460e3bab229db16#conv-D0H4S11",
+  "plan_base_sha": "4996909d7078f292539da4acd460e3bab229db16",
+  "trio_artifact": "trio-conv-D0H4S11.json",
+  "pm_ruling": "01M9VTP56C1W06SD5QWAFJ3KES",
+  "note": "PM ruling 01M9VTP56C1W06SD5QWAFJ3KES: one single-seat SHIP-AS-IS review (of 69c4977ba96492936f3b73b93a056d79fafec299) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0H4S11",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "69c4977ba96492936f3b73b93a056d79fafec299",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [fifo-fill-sync] CUT/FOLLOW-UP The marker precedes FIFO filling, so a delayed filler can let the reverted implementation print and release the lock before the pipe fills. Fill synchronously using nonblocking writes until EAGAIN, then publish the marker. This is test timing hardening excluded from the current release.\nclass: unsynchronized-test-fixture\nclass_sites: [\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:599\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:600\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:601\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:630\"]",
+      "findings_list": [
+        "🔵 [fifo-fill-sync] CUT/FOLLOW-UP The marker precedes FIFO filling, so a delayed filler can let the reverted implementation print and release the lock before the pipe fills. Fill synchronously using nonblocking writes until EAGAIN, then publish the marker. This is test timing hardening excluded from the current release.\nclass: unsynchronized-test-fixture\nclass_sites: [\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:599\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:600\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:601\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:630\"]"
+      ],
+      "no_finding_proof": "checked=continuation-add failure handling, lock release ordering, diagnostic retention, Codex mirror and regression-test changes; evidence=both production copies close and clear the lock descriptor before printing the retained diagnostic, preserve the return code and output path, and leave success cleanup intact; conclusion=no reachable product regression appears in the supplied delta and the remaining fixture timing concern is explicitly nonblocking",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-McDHdd",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b3c1bae24ff7dc23f81c2240663cafdc3f10f9133606d2d4f6536aefda04c06c",
+      "head_sha": "69c4977ba96492936f3b73b93a056d79fafec299"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "e123b9a840c69a0fd2ac33ede515e72a27053327",
+      "after": "55ee951466f95cbab14d38d1961b9487a0b88377"
+    }
+  ]
+}

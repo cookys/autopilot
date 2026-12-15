@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-CMET8.md@38ac2fe20a6696abb4d30ac55c53004d70fa12f6#conv-CMET8",
+  "plan_base_sha": "38ac2fe20a6696abb4d30ac55c53004d70fa12f6",
+  "trio_artifact": "trio-conv-CMET8.json",
+  "pm_ruling": "01M9X0GFQTS2HXJB8Y5P609HWM",
+  "note": "PM ruling 01M9X0GFQTS2HXJB8Y5P609HWM: one single-seat SHIP-AS-IS review (of 0f84d5b240046035d79187deaa2b88f9eac1d1ca) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-CMET8",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0f84d5b240046035d79187deaa2b88f9eac1d1ca",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=CLI roster-source validation, qualified-seat forwarding, bare-seat qualification, negative controls, and Codex mirror parity; evidence=empty and absent trailing roster paths exit 2 before computation, slash-qualified addresses retain their host suffix, bare names retain roster lookup, the added tests assert forwarded addresses and CLI rejection, and both production diffs are identical; conclusion=the specified failure cases are corrected without weakening existing gates or introducing a demonstrated product regression",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8cfU4N",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "78293fc5b8a2810edd77a19d414df09544861507d6c1c2954740a9976544dca3",
+      "head_sha": "0f84d5b240046035d79187deaa2b88f9eac1d1ca"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/convergence-metrics.js",
+      "mode": "100644",
+      "before": "70665868183d5a2e6ba125d1a81042312f21408d",
+      "after": "33092d3ce6289510a4342cee0174d1dfaac343ba"
+    }
+  ]
+}

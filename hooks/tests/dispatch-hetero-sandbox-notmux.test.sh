@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # dispatch-hetero-sandbox-notmux.test.sh — the bwrap sandbox sees no tmux socket and
 # carries no tmux session variables (Fleet-Task 01VWEA6WY1P8HSH38FYJ5222):
-#   Part 1 (static, no bwrap): the top-level unset line, the SANDBOX_ARGV socket-dir
-#     tmpfs + --unsetenv trio (argv extracted from sandbox_setup), the env-allowlist
-#     belt + absence of the trio from WORKER_ENV_ALLOWLIST_BASE, the exec-env -u belts,
-#     the nonclaude-home-deny prefix coverage, and the codex plugin mirror identity.
+#   Part 1 (static, no bwrap): the top-level unset line (with the _AP_HOST_TMUX_TMPDIR save),
+#     the SANDBOX_ARGV socket-dir tmpfs rules (default dir masked only when it exists; the
+#     saved TMUX_TMPDIR's tmux-<uid> dir masked when it exists) + --unsetenv trio (argv
+#     extracted from sandbox_setup), the env-allowlist belt + absence of the trio from
+#     WORKER_ENV_ALLOWLIST_BASE, the exec-env -u belts, the nonclaude-home-deny prefix
+#     coverage, and the codex plugin mirror identity.
 #   Part 2 (behavioral, real bwrap): a worker child under --sandbox bwrap sees
 #     TMUX/TMUX_PANE/TMUX_TMPDIR empty even when the host exports all three,
 #     /tmp/tmux-<uid> is empty inside, and a fake tmux server's socket under that dir
 #     is unreachable from the same argv.
 #   Part 3 (mutants): with the --unsetenv line removed (a) goes red; with the socket-dir
-#     tmpfs line removed (c) goes red.
+#     tmpfs line removed (c) goes red; with the default-dir exists-gate removed (d) and
+#     with the saved-TMUX_TMPDIR mask removed (e) go red on the assembled argv — (d)/(e)
+#     assert argv shapes only, so they run even where bwrap cannot create a namespace.
 # tmux safety: this suite NEVER runs tmux without -S. The fake server uses a unique
 # socket under /tmp/tmux-<uid>/<own-mark>/sock; the suite creates only its own files
 # there and removes only its own files. Other sessions' sockets are never touched.
@@ -31,10 +35,13 @@ cmp -s "$DENY_LIB" "$MIRROR_DENY_LIB"
 assert_eq "$?" "0" "codex plugin mirror matches scripts/lib/nonclaude-home-deny.sh"
 
 # --- Part 1: static guards (no bwrap needed) ---
-# 1a. exactly one top-level unset line, before any child, sandbox argv or state is built.
+# 1a. exactly one top-level unset line, preceded by the _AP_HOST_TMUX_TMPDIR save, before
+# any child, sandbox argv or state is built.
 n="$(grep -cx 'unset TMUX TMUX_PANE TMUX_TMPDIR' "$SCRIPT")"
 assert_eq "$n" "1" "exactly one 'unset TMUX TMUX_PANE TMUX_TMPDIR' line in dispatch-hetero.sh"
 assert_neq "$n" "0" "top-level unset line exists (must not vanish)"
+assert_contains "$(cat "$SCRIPT")" '_AP_HOST_TMUX_TMPDIR="${TMUX_TMPDIR:-}"' \
+  "the caller's TMUX_TMPDIR is saved into _AP_HOST_TMUX_TMPDIR before the unset"
 
 # 1b. SANDBOX_ARGV masks the socket dir and unsets the trio (extracted argv, cursor-sandbox-bind style).
 FNS="$TEST_TMP/notmux-fns.sh"
@@ -48,11 +55,17 @@ FAKE_HOME="$TEST_TMP/fake-home"
 WT_DIR="$TEST_TMP/wt-notmux"
 mkdir -p "$FAKE_HOME" "$WT_DIR"
 
-argv_for() { # argv_for <out-file> <tmux_tmpdir-or-empty>
-  local out="$1" ttd="${2:-}"
+argv_for() { # argv_for <out-file> <tmux_tmpdir-or-empty> [uid-dir-overrides...]
+  # Extra env assignments (KEY=VAL words) are exported before sandbox_setup runs; the
+  # HETERO_TEST_* seam knobs need AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 to be honoured.
+  local out="$1" ttd="${2:-}"; shift 2 || true
+  local -a extra=("$@")
   (
     export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
     if [ -n "$ttd" ]; then export TMUX_TMPDIR="$ttd"; else unset TMUX_TMPDIR; fi
+    if [ "${#extra[@]}" -gt 0 ]; then
+      export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 "${extra[@]}"
+    fi
     . "$FNS"
     sandbox_setup || exit 9
     printf '%s\n' "${SANDBOX_ARGV[@]}"
@@ -60,10 +73,24 @@ argv_for() { # argv_for <out-file> <tmux_tmpdir-or-empty>
   ) > "$out"
 }
 
+# (a) missing-tmux-mountpoint: when the default socket dir does NOT exist, the argv must
+# NOT carry --tmpfs for it (bwrap cannot create a mount point under a read-only root).
+MISSING_UID_DIR="$TEST_TMP/no-such-tmux-uid-dir"
+ARGV_MISSING="$TEST_TMP/argv-missing-uid.txt"
+argv_for "$ARGV_MISSING" "" HETERO_TEST_TMUX_UID_DIR="$MISSING_UID_DIR" \
+  || fail "sandbox_setup (default dir missing) failed"
+assert_not_contains "$(paste -sd' ' "$ARGV_MISSING")" "--tmpfs $MISSING_UID_DIR" \
+  "(a) missing default socket dir: SANDBOX_ARGV carries no --tmpfs for it"
+
+# default case: when the default socket dir DOES exist (seam pointed at a real dir), the
+# argv masks it.
+PRESENT_UID_DIR="$TEST_TMP/present-tmux-uid-dir"
+mkdir -p "$PRESENT_UID_DIR"
 ARGV_DEF="$TEST_TMP/argv-def.txt"
-argv_for "$ARGV_DEF" "" || fail "sandbox_setup (default) failed"
-assert_contains "$(paste -sd' ' "$ARGV_DEF")" "--tmpfs $TMUX_DIR" \
-  "SANDBOX_ARGV masks the default socket dir with --tmpfs $TMUX_DIR"
+argv_for "$ARGV_DEF" "" HETERO_TEST_TMUX_UID_DIR="$PRESENT_UID_DIR" \
+  || fail "sandbox_setup (default) failed"
+assert_contains "$(paste -sd' ' "$ARGV_DEF")" "--tmpfs $PRESENT_UID_DIR" \
+  "SANDBOX_ARGV masks an existing default socket dir with --tmpfs"
 assert_contains "$(paste -sd' ' "$ARGV_DEF")" "--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR" \
   "SANDBOX_ARGV carries the --unsetenv trio"
 
@@ -74,6 +101,120 @@ ARGV_TTD="$TEST_TMP/argv-ttd.txt"
 argv_for "$ARGV_TTD" "$TTD" || fail "sandbox_setup (TMUX_TMPDIR set) failed"
 assert_contains "$(paste -sd' ' "$ARGV_TTD")" "--tmpfs $TTD" \
   "SANDBOX_ARGV masks a caller-set TMUX_TMPDIR with its own --tmpfs"
+
+# (b) custom-tmux-dir-lost: the top-level unset happens before sandbox_setup runs, so the
+# caller's TMUX_TMPDIR only survives via _AP_HOST_TMUX_TMPDIR. When that saved dir holds a
+# tmux-<uid> subdir, SANDBOX_ARGV must mask it even though TMUX_TMPDIR itself is unset.
+CUSTOM_TTD="$TEST_TMP/custom-tmux-tmpdir"
+mkdir -p "$CUSTOM_TTD/tmux-$UID_NUM"
+ARGV_CUSTOM="$TEST_TMP/argv-custom-ttd.txt"
+argv_for "$ARGV_CUSTOM" "" "_AP_HOST_TMUX_TMPDIR=$CUSTOM_TTD" \
+  || fail "sandbox_setup (saved TMUX_TMPDIR) failed"
+assert_contains "$(paste -sd' ' "$ARGV_CUSTOM")" "--tmpfs $CUSTOM_TTD/tmux-$UID_NUM" \
+  "(b) saved custom TMUX_TMPDIR tmux-<uid> dir is masked by SANDBOX_ARGV"
+# a saved dir WITHOUT tmux-<uid> adds no extra tmpfs (exists-gate on the custom path too)
+ARGV_CUSTOM_EMPTY="$TEST_TMP/argv-custom-ttd-empty.txt"
+argv_for "$ARGV_CUSTOM_EMPTY" "" "_AP_HOST_TMUX_TMPDIR=$TEST_TMP/custom-ttd-no-uid" \
+  || fail "sandbox_setup (saved TMUX_TMPDIR without uid dir) failed"
+assert_not_contains "$(paste -sd' ' "$ARGV_CUSTOM_EMPTY")" "custom-ttd-no-uid" \
+  "(b) saved TMUX_TMPDIR without a tmux-<uid> subdir adds no tmpfs"
+
+# the save-and-mask pair rides the detach state file into the detached child
+assert_contains "$(cat "$SCRIPT")" "declare -p _AP_HOST_TMUX_TMPDIR" \
+  "_AP_HOST_TMUX_TMPDIR crosses the detach boundary via declare -p"
+
+# 3d/3e are argv-shape mutants of the two 01M9VWEA fixes; they build the argv only (bwrap
+# is never launched), so they run even on hosts where bwrap cannot create a namespace.
+# 3d. drop the exists-gate on the default socket dir -> a MISSING dir gets an unconditional
+# --tmpfs again (missing-tmux-mountpoint red).
+MUT_D="$TEST_TMP/mut-nogate"
+make_pre_tree "$MUT_D"
+rm -f "$MUT_D/scripts/dispatch-hetero.sh"
+sed_mutant "$SCRIPT" "$MUT_D/scripts/dispatch-hetero.sh" \
+  's/^  \[ -d "\$_ap_tmux_uid_dir" \] && SANDBOX_ARGV+=(--tmpfs "\$_ap_tmux_uid_dir")$/  SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")/' \
+  || fail "mutant anchor (default-dir exists gate) did not match"
+chmod +x "$MUT_D/scripts/dispatch-hetero.sh"
+FNS_MUT_D="$TEST_TMP/notmux-fns-mut-d.sh"
+: > "$FNS_MUT_D"
+for f in current_runner_name sandbox_setup; do
+  awk -v f="$f" '$0 == f "() {" {p=1} p {print} p && $0 == "}" {exit}' "$MUT_D/scripts/dispatch-hetero.sh" >> "$FNS_MUT_D"
+done
+ARGV_MUT_D="$TEST_TMP/argv-mut-nogate.txt"
+(
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 HETERO_TEST_TMUX_UID_DIR="$MISSING_UID_DIR"
+  . "$FNS_MUT_D"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_MUT_D" || fail "mutant (no exists gate) sandbox_setup failed"
+assert_contains "$(paste -sd' ' "$ARGV_MUT_D")" "--tmpfs $MISSING_UID_DIR" \
+  "mutant (no exists gate): missing default dir gets --tmpfs again (missing-tmux-mountpoint red)"
+
+# 3e. drop the saved-TMUX_TMPDIR mask -> a custom TMUX_TMPDIR's tmux-<uid> dir is no longer
+# covered after the top-level unset (custom-tmux-dir-lost red). The mask is a contiguous
+# seven-line block; sed_mutant allows one plain command per call and __sed_one_command
+# rejects brace groups and numbered s|| flags, so the six anchored lines are deleted one
+# at a time, then the orphaned closing fi is deleted by its computed line number (the line
+# right after the unique default-dir gate line — no hardcoded number, no brace form).
+MUT_E="$TEST_TMP/mut-nosave"
+make_pre_tree "$MUT_E"
+# The mutant script is a real copy of the fixed one (make_pre_tree leaves a symlink; rm it
+# first so cp does not see "same file"). sed_mutant refuses src==dest, so each anchored
+# deletion below works copy -> .mut -> back.
+rm -f "$MUT_E/scripts/dispatch-hetero.sh"
+cp "$SCRIPT" "$MUT_E/scripts/dispatch-hetero.sh"
+rm -f "$MUT_E/scripts/lib" 2>/dev/null || true
+mkdir -p "$MUT_E/scripts/lib"
+cp "$DENY_LIB" "$MUT_E/scripts/lib/nonclaude-home-deny.sh"
+_mute_del() { # _mute_del <work-file> <sed-expr> <label>
+  local f="$1" expr="$2" label="$3" next="$1.mut"
+  sed_mutant "$f" "$next" "$expr" || { fail "mutant anchor ($label) did not match"; rm -f "$next"; return 1; }
+  mv "$next" "$f"
+}
+_mute_del "$MUT_E/scripts/dispatch-hetero.sh" \
+  '/^  # TMUX_TMPDIR is unset near the top of this script; the caller.s original value rides in$/d' \
+  "mask comment line 1" || exit 1
+_mute_del "$MUT_E/scripts/dispatch-hetero.sh" \
+  '/^  # _AP_HOST_TMUX_TMPDIR (saved there, and across the detach state file, before the unset).$/d' \
+  "mask comment line 2" || exit 1
+_mute_del "$MUT_E/scripts/dispatch-hetero.sh" \
+  '/^  # When it points at a dir holding tmux-<uid>, that dir gets its own tmpfs overlay; the$/d' \
+  "mask comment line 3" || exit 1
+_mute_del "$MUT_E/scripts/dispatch-hetero.sh" \
+  '/^  # live-TMUX_TMPDIR guard stays as a belt in case a future carrier re-exports it.$/d' \
+  "mask comment line 4" || exit 1
+_mute_del "$MUT_E/scripts/dispatch-hetero.sh" \
+  '/^  if \[ -n "${_AP_HOST_TMUX_TMPDIR:-}" \] && \[ -d "${_AP_HOST_TMUX_TMPDIR}\/tmux-\$(id -u)" \]; then$/d' \
+  "mask if line" || exit 1
+_mute_del "$MUT_E/scripts/dispatch-hetero.sh" \
+  '/^    SANDBOX_ARGV+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}\/tmux-\$(id -u)")$/d' \
+  "mask body line" || exit 1
+# the block's closing fi is now orphaned directly after the default-dir gate line.
+# grep -F (fixed string) + -x: the line has regex metacharacters ($, (), []) that would
+# otherwise need escaping and could silently stop matching.
+_gate_line="$(grep -Fxn '  [ -d "$_ap_tmux_uid_dir" ] && SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")' "$MUT_E/scripts/dispatch-hetero.sh" | cut -d: -f1)"
+[ -n "$_gate_line" ] || { fail "mutant anchor (default-dir gate line) not found"; exit 1; }
+sed_mutant "$MUT_E/scripts/dispatch-hetero.sh" "$MUT_E/scripts/dispatch-hetero.sh.fi" \
+  "$((_gate_line + 1))d" || { fail "mutant anchor (orphaned fi at line $((_gate_line + 1))) did not match"; exit 1; }
+mv "$MUT_E/scripts/dispatch-hetero.sh.fi" "$MUT_E/scripts/dispatch-hetero.sh"
+chmod +x "$MUT_E/scripts/dispatch-hetero.sh"
+FNS_MUT_E="$TEST_TMP/notmux-fns-mut-e.sh"
+: > "$FNS_MUT_E"
+for f in current_runner_name sandbox_setup; do
+  awk -v f="$f" '$0 == f "() {" {p=1} p {print} p && $0 == "}" {exit}' "$MUT_E/scripts/dispatch-hetero.sh" >> "$FNS_MUT_E"
+done
+ARGV_MUT_E="$TEST_TMP/argv-mut-nosave.txt"
+(
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  _AP_HOST_TMUX_TMPDIR="$CUSTOM_TTD"
+  . "$FNS_MUT_E"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_MUT_E" || fail "mutant (no saved-TMUX_TMPDIR mask) sandbox_setup failed"
+assert_not_contains "$(paste -sd' ' "$ARGV_MUT_E")" "$CUSTOM_TTD/tmux-$UID_NUM" \
+  "mutant (no saved-TMUX_TMPDIR mask): custom tmux dir no longer covered (custom-tmux-dir-lost red)"
 
 # 1d. env allowlist belt: a stray tmux entry never reaches WORKER_ENV_ARGS, and the
 # skip case exists in worker_env_build.
@@ -101,10 +242,15 @@ assert_contains "$ENV_OUT" "PATH=" "worker_env_build still forwards a normal all
 n="$(grep -c 'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR' "$SCRIPT")"
 assert_eq "$n" "3" "three exec-env launch lines strip the tmux trio (codex x2, cc-shim x1)"
 
-# 1f. nonclaude-home-deny prefix: both bwrap branches mask the socket dir, and the
-# bwrap argv carries the unsetenv trio (that path bypasses the env allowlist).
-n="$(grep -c -- '--tmpfs "/tmp/tmux-$(id -u)"' "$DENY_LIB")"
-assert_eq "$n" "2" "nonclaude-home-deny prefix masks the socket dir in both branches"
+# 1f. nonclaude-home-deny prefix: both bwrap branches gate the socket-dir tmpfs on the dir
+# existing, mask the saved TMUX_TMPDIR's tmux-<uid> dir, and the bwrap argv carries the
+# unsetenv trio (that path bypasses the env allowlist).
+n="$(grep -c '_ap_tmux_uid_dir="/tmp/tmux-$(id -u)"' "$DENY_LIB")"
+assert_eq "$n" "2" "nonclaude-home-deny prefix resolves the default socket dir in both branches"
+n="$(grep -c '\[ -d "\$_ap_tmux_uid_dir" \] && tmux_args+=(--tmpfs "\$_ap_tmux_uid_dir")' "$DENY_LIB")"
+assert_eq "$n" "2" "nonclaude-home-deny prefix masks the socket dir only when it exists (both branches)"
+n="$(grep -c 'tmux_args+=(--tmpfs "\${_AP_HOST_TMUX_TMPDIR}/tmux-\$(id -u)")' "$DENY_LIB")"
+assert_eq "$n" "2" "nonclaude-home-deny prefix masks the saved TMUX_TMPDIR tmux-<uid> dir (both branches)"
 assert_contains "$(cat "$DENY_LIB")" \
   'NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)' \
   "nonclaude-home-deny bwrap argv carries the unsetenv trio"
@@ -246,7 +392,7 @@ MUT_C="$TEST_TMP/mut-tmpfs"
 make_pre_tree "$MUT_C"
 rm -f "$MUT_C/scripts/dispatch-hetero.sh"
 sed_mutant "$SCRIPT" "$MUT_C/scripts/dispatch-hetero.sh" \
-  '/^    --tmpfs "\/tmp\/tmux-\$(id -u)"$/d' \
+  '/^  \[ -d "\$_ap_tmux_uid_dir" \] && SANDBOX_ARGV+=(--tmpfs "\$_ap_tmux_uid_dir")$/d' \
   || fail "mutant anchor (socket-dir tmpfs line) did not match"
 chmod +x "$MUT_C/scripts/dispatch-hetero.sh"
 run_probe mut-tmpfs "$MUT_C/scripts/dispatch-hetero.sh"

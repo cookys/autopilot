@@ -224,6 +224,24 @@ nonclaude_home_deny_build_prefix() {
       env_args+=(--setenv CODEX_HOME "$real_codex_home")
     fi
 
+    # tmux socket dirs: masked only when they exist on the host. Under a read-only root
+    # bind bwrap cannot create a missing --tmpfs destination, so an unconditional mount
+    # point aborts the whole dispatch. _AP_HOST_TMUX_TMPDIR is dispatch-hetero's saved
+    # copy of the caller's TMUX_TMPDIR (taken before its top-level unset); when it holds
+    # a tmux-<uid> dir, that dir is masked too. Mirrors sandbox_setup in dispatch-hetero.sh.
+    local -a tmux_args=()
+    local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
+    # Test seam, same family as dispatch-hetero's HETERO_TEST_* knobs. The prefix library is
+    # sourced directly by tests that never set the hetero seam switch, so this one is not
+    # gated behind AUTOPILOT_TEST_ALLOW_HETERO_SEAMS.
+    if [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
+      _ap_tmux_uid_dir="$NONCLAUDE_HOME_DENY_TMUX_UID_DIR"
+    fi
+    [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
+    if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+      tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+    fi
+
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
@@ -232,13 +250,22 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
-      --tmpfs "/tmp/tmux-$(id -u)"
+      "${tmux_args[@]+"${tmux_args[@]}"}"
       "${bind_args[@]+"${bind_args[@]}"}"
       "${env_args[@]}"
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
       --
     )
   else
+    local -a tmux_args=()
+    local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
+    if [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
+      _ap_tmux_uid_dir="$NONCLAUDE_HOME_DENY_TMUX_UID_DIR"
+    fi
+    [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
+    if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+      tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+    fi
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
@@ -247,7 +274,7 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
-      --tmpfs "/tmp/tmux-$(id -u)"
+      "${tmux_args[@]+"${tmux_args[@]}"}"
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
       --
     )

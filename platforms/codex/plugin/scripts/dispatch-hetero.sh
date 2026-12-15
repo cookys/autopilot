@@ -822,11 +822,15 @@ if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" != "1" ]; then
 fi
 
 # tmux-session variables: a dispatch must never look like it runs inside a tmux session, and
-# never point at the session's socket directory. Unset here (before any child, sandbox argv or
-# detached state is built) so no worker, bwrap sandbox or re-exec inherits them. The three are
-# also absent from WORKER_ENV_ALLOWLIST_* (the allowlist is explicit, so they cannot ride back
-# in) and bwrap gets --unsetenv for all three (belt for the nonclaude-home-deny prefix path,
-# which does not go through the allowlist).
+# never point at the session's socket directory. The caller's TMUX_TMPDIR is saved FIRST into
+# the private _AP_HOST_TMUX_TMPDIR: the top-level unset below must not lose it, because
+# sandbox_setup (in the inline path and in the detached child, via the state file) masks
+# ${_AP_HOST_TMUX_TMPDIR}/tmux-<uid> on top of the host /tmp when that dir exists. Then unset
+# (before any child, sandbox argv or detached state is built) so no worker, bwrap sandbox or
+# re-exec inherits them. The three are also absent from WORKER_ENV_ALLOWLIST_* (the allowlist
+# is explicit, so they cannot ride back in) and bwrap gets --unsetenv for all three (belt for
+# the nonclaude-home-deny prefix path, which does not go through the allowlist).
+_AP_HOST_TMUX_TMPDIR="${TMUX_TMPDIR:-}"
 unset TMUX TMUX_PANE TMUX_TMPDIR
 
 # qualified default below (grok-4.7, codex gpt-6.1-terra, agy gemini-4-hydrogen-low, opencode beam-free, cursor/kimi
@@ -3383,17 +3387,29 @@ sandbox_setup() {
   # NONCLAUDE_HOME_DENY_PREFIX when --sandbox bwrap is on, so these overlays must
   # live on this argv or the user bus is reachable again.
   # The tmux socket dirs are covered too: /tmp/tmux-<uid> is the default tmux socket
-  # directory, and TMUX_TMPDIR (when the caller set one, pointing at another such dir)
-  # gets its own tmpfs below. `/` is bound read-only (not /tmp separately), so the host
-  # /tmp IS visible inside; these overlays hide the socket dirs on top of it. bwrap
-  # creates a missing destination dir for --tmpfs, so the overlay is safe whether or not
-  # the host dir exists.
+  # directory, and the caller's TMUX_TMPDIR (saved in _AP_HOST_TMUX_TMPDIR before the
+  # top-level unset) may point at another such dir. `/` is bound read-only (not /tmp
+  # separately), so the host /tmp IS visible inside; these overlays hide the socket dirs
+  # on top of it. Each --tmpfs is added only when the host dir EXISTS: under a read-only
+  # root bind bwrap cannot create a missing destination dir, and a failing mount point
+  # aborts the whole dispatch. The test seam (HETERO_TEST_TMUX_UID_DIR, honoured only with
+  # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1) lets the suite point the default-dir check at a
+  # path it controls.
+  local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_TMUX_UID_DIR:-}" ]; then
+    _ap_tmux_uid_dir="$HETERO_TEST_TMUX_UID_DIR"
+  fi
   SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
     --tmpfs /dev/shm --tmpfs /run/user
-    --tmpfs "/tmp/tmux-$(id -u)"
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
-  # TMUX_TMPDIR is unset near the top of this script; the guard stays as a belt in case a
-  # future carrier re-exports it before the sandbox argv is built.
+  [ -d "$_ap_tmux_uid_dir" ] && SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")
+  # TMUX_TMPDIR is unset near the top of this script; the caller's original value rides in
+  # _AP_HOST_TMUX_TMPDIR (saved there, and across the detach state file, before the unset).
+  # When it points at a dir holding tmux-<uid>, that dir gets its own tmpfs overlay; the
+  # live-TMUX_TMPDIR guard stays as a belt in case a future carrier re-exports it.
+  if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+    SANDBOX_ARGV+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+  fi
   if [ -n "${TMUX_TMPDIR:-}" ]; then
     SANDBOX_ARGV+=(--tmpfs "$TMUX_TMPDIR")
   fi
@@ -12349,6 +12365,9 @@ dispatch_detached_run() {
     declare -p WT_GITFILE_EXPECTED WT_GITFILE_ERROR 2>/dev/null || true
     # lease progress (lib/agent-event-emit.sh): the detached child runs the worker, so it needs the emitter state
     declare -p _AEE_SEQ _AEE_RUN_ID _AEE_TASK_ID _AEE_FLEET_TASK_ID _AEE_STAGE _AEE_RUNNER _AEE_SEAT 2>/dev/null || true
+    # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
+    # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
+    declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
     declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads

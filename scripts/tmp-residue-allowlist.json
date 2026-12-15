@@ -710,13 +710,13 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
-   "match": "--tmpfs \"/tmp/tmux-",
-   "reason": "bwrap --tmpfs mount point masking the host tmux socket dir inside the sandbox argv; the path is never created or allocated by this script, bwrap only overlays it, and it vanishes with the sandbox."
+   "match": "local _ap_tmux_uid_dir=\"/tmp/tmux-",
+   "reason": "Assigns the host tmux socket dir path (mask target) for sandbox_setup's conditional bwrap --tmpfs; never created or allocated, bwrap only overlays it when it exists, and it vanishes with the sandbox."
   },
   {
    "file": "scripts/lib/nonclaude-home-deny.sh",
-   "match": "--tmpfs \"/tmp/tmux-",
-   "reason": "Same bwrap --tmpfs overlay of the tmux socket dir in both deny-prefix branches; mount point only, nothing allocated, disappears with the sandbox."
+   "match": "local _ap_tmux_uid_dir=\"/tmp/tmux-",
+   "reason": "Same path assignment in both deny-prefix branches; mount point only, nothing allocated, disappears with the sandbox."
   }
  ]
 }

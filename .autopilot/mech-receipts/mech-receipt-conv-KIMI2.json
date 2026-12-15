@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-KIMI2.md@6371b2e74f6d4e60da8fab329380e7c1fa09bf35#conv-KIMI2",
+  "plan_base_sha": "6371b2e74f6d4e60da8fab329380e7c1fa09bf35",
+  "trio_artifact": "trio-conv-KIMI2.json",
+  "pm_ruling": "01M9X2SD4GDF2JT2DAS7R1HFZV",
+  "note": "PM ruling 01M9X2SD4GDF2JT2DAS7R1HFZV: one single-seat SHIP-AS-IS review (of 460779c3d499d7796825c687cd24854a976f94b1) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-KIMI2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "460779c3d499d7796825c687cd24854a976f94b1",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=Kimi broker path preconditions, worker-start group resolution, negative controls and Codex mirror; evidence=the work root is checked independently before quota lookup, the socket permission guard remains intact, group exceptions emit the client message on stderr line one with exit code 1, both regressions have targeted assertions, and both production diffs match; conclusion=the changes address both reported failure paths without weakening existing gates, and no reachable in-scope product defect remains in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-f3N0yg",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1d91f296a827608f887074c8371e9edeb7b8c50bda6ea90b465f1b5bbcad3c27",
+      "head_sha": "460779c3d499d7796825c687cd24854a976f94b1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "7476959f4eaf6bfd382016b363397e68506a9cd3",
+      "after": "d190c609e1b9abc5d1aecf60c44652c2f9b8b79f"
+    },
+    {
+      "path": "scripts/lib/cursor-broker-client.js",
+      "mode": "100644",
+      "before": "40a91f55bf4108bc1d94222f2ca8442f28a0d989",
+      "after": "acbd862d1deaaf42067de473cda4e80a61408c45"
+    },
+    {
+      "path": "scripts/lib/cursor-broker-run.js",
+      "mode": "100644",
+      "before": "15e6ada37b0f36f1f6b13a3718869484c3a59545",
+      "after": "15b398638d1a9fcb86a5ac4ebff27a7ece255428"
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-INJCUT5.md@0e4095463e15a5001c4e2cd05862f12b2a452a50#conv-INJCUT5",
+  "plan_base_sha": "0e4095463e15a5001c4e2cd05862f12b2a452a50",
+  "trio_artifact": "trio-conv-INJCUT5.json",
+  "pm_ruling": "01M9JGGC86QZG68P7YXQS9DZ87",
+  "note": "PM ruling 01M9JGGC86QZG68P7YXQS9DZ87: one single-seat SHIP-AS-IS review (of 81a3816220732b8b669133c6798741e24e14ff63) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-INJCUT5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "81a3816220732b8b669133c6798741e24e14ff63",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=resume readmission, prefix deduplication, recovery pinning, byte cap, rolling-input retention and negative control; evidence=static inspection confirms the supplied scenario emits 2281 bytes with one card ID, while reverting the readmission branch duplicates the ID and drops rolling-input; conclusion=the changed path preserves the retry decision and existing budget checks with no reachable in-scope product failure identified",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-WZS6iY",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e08daa110c53cd83e2b3992ef482aafd4480416a458744f850486c73869b665e",
+      "head_sha": "81a3816220732b8b669133c6798741e24e14ff63"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/rolling-input.js",
+      "mode": "100644",
+      "before": "dd9639d09ad9829f8d428fd62fa0cdf53023cc8d",
+      "after": "775aa60b47b167f05ad7436ed85d322f85f16867"
+    },
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "7af4250c6b0d18b83fa63ece787e035f67ca6f3c",
+      "after": "4001f4328fe781dad0bd3e331831e6c66bd07bc6"
+    },
+    {
+      "path": "scripts/lib/compaction-handoff.js",
+      "mode": "100644",
+      "before": "fc93ef0fe6480bebab442f8dd44bde9dd1a63750",
+      "after": "17c10208798639b2883f95f61caaf26c8f1c7ad8"
+    },
+    {
+      "path": "scripts/lib/seat-rule-layers.js",
+      "mode": "100644",
+      "before": "ad4937d6208ca57b75055cbb9017e39e5323f3fb",
+      "after": "32f71b7b5cc159edaa2b6d59abb43fbd21b61e70"
+    }
+  ]
+}

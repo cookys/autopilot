@@ -1,0 +1,53 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-CLEARWD5.md@532f26b3aed7726977c3a8354e46653e214a9185#conv-CLEARWD5",
+  "plan_base_sha": "532f26b3aed7726977c3a8354e46653e214a9185",
+  "trio_artifact": "trio-conv-CLEARWD5.json",
+  "pm_ruling": "01M9WQREKF3V3D37TQ94MF1WWR",
+  "note": "PM ruling 01M9WQREKF3V3D37TQ94MF1WWR: generation 5 of cap 2 adjudicated (follows 01M9W60WKKTE6NMTWYGE2QWKK9); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-CLEARWD5",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "cfadc304cba5948a29e2bb8c4ffbb0fc2aafc3a2",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [watchdog-late-probe] MUST-FIX Both acquisition sites still attempt the lock after expiry. With a 1000 ms timeout, a worker descheduled until 1030 ms can acquire a lock released at 1020 ms and resume the seat because remainMs() clamps overdue time to zero. Reserve time for the final probe, reject acquisitions after the absolute deadline on both paths, and preserve the scheduled resume time for timely acquisitions.\nclass: post-deadline-acquisition\nclass_sites: [\"scripts/lib/handoff-clear-watchdog.js:136\",\"scripts/lib/handoff-clear-watchdog.js:150\",\"platforms/codex/plugin/scripts/lib/handoff-clear-watchdog.js:136\",\"platforms/codex/plugin/scripts/lib/handoff-clear-watchdog.js:150\"]\n🔵 [holder-cleanup] CUT/FOLLOW-UP If acknowledgment times out after the holder acquires the lock, the assertion precedes the cleanup block and the child can wait indefinitely for the release file. Register holder cleanup immediately after spawning. This is test-harness hardening excluded from the current product gate.\nclass: test-child-cleanup\nclass_sites: [\"scripts/lib/handoff-clear-watchdog.test.js:470\",\"scripts/lib/handoff-clear-watchdog.test.js:497\"]",
+      "findings_list": [
+        "🟠 [watchdog-late-probe] MUST-FIX Both acquisition sites still attempt the lock after expiry. With a 1000 ms timeout, a worker descheduled until 1030 ms can acquire a lock released at 1020 ms and resume the seat because remainMs() clamps overdue time to zero. Reserve time for the final probe, reject acquisitions after the absolute deadline on both paths, and preserve the scheduled resume time for timely acquisitions.\nclass: post-deadline-acquisition\nclass_sites: [\"scripts/lib/handoff-clear-watchdog.js:136\",\"scripts/lib/handoff-clear-watchdog.js:150\",\"platforms/codex/plugin/scripts/lib/handoff-clear-watchdog.js:136\",\"platforms/codex/plugin/scripts/lib/handoff-clear-watchdog.js:150\"]",
+        "🔵 [holder-cleanup] CUT/FOLLOW-UP If acknowledgment times out after the holder acquires the lock, the assertion precedes the cleanup block and the child can wait indefinitely for the release file. Register holder cleanup immediately after spawning. This is test-harness hardening excluded from the current product gate.\nclass: test-child-cleanup\nclass_sites: [\"scripts/lib/handoff-clear-watchdog.test.js:470\",\"scripts/lib/handoff-clear-watchdog.test.js:497\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9eTZiJ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "421bf247ac804a3b50dc2644c814eddce7b9dd61d100608a9af3f40716fba0ba",
+      "head_sha": "cfadc304cba5948a29e2bb8c4ffbb0fc2aafc3a2"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 5,
+    "generation_cap": 2,
+    "pm_msg": "01M9WQREKF3V3D37TQ94MF1WWR",
+    "follows_task": "01M9W60WKKTE6NMTWYGE2QWKK9"
+  },
+  "files": [
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "b6711492b6016b249b651fdfe3270ec225b9b259",
+      "after": "0b97bd368668bc914d412f35b8db7eb50580cd37"
+    },
+    {
+      "path": "scripts/lib/handoff-clear-watchdog.js",
+      "mode": "100644",
+      "before": null,
+      "after": "207e5638110c37c30a336da7c685ddbe08fa4fcf"
+    }
+  ]
+}

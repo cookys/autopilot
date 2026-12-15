@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-WDLATE.md@4afced5a1064f9ec7d29b65b2ad160ffe209bba1#conv-WDLATE",
+  "plan_base_sha": "4afced5a1064f9ec7d29b65b2ad160ffe209bba1",
+  "trio_artifact": "trio-conv-WDLATE.json",
+  "pm_ruling": "01M9WQW5Z2371496JMAR45ZEG5",
+  "note": "PM ruling 01M9WQW5Z2371496JMAR45ZEG5: one single-seat SHIP-AS-IS review (of b3889a687173d9cc4ead3fc7370fbbfaaf3eaacd) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-WDLATE",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b3889a687173d9cc4ead3fc7370fbbfaaf3eaacd",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=initial and retry acquisitions, absolute deadline boundary, deferred telemetry, regression test and Codex mirror; evidence=both acquisition paths share the deadline guard, equality preserves the final probe, overdue entry skips before reading rows, and the regression test checks actual fleet arguments and event records against the late-acquisition scenario. Both production diffs match; conclusion=the requested late-probe fix preserves the deadline boundary and existing gates with no reachable in-scope defect identified.",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kXmsB0",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3fee35b882b974ca5ad32ca751f42fe5128d66a3bda5508bbd6931268d3ed736",
+      "head_sha": "b3889a687173d9cc4ead3fc7370fbbfaaf3eaacd"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/handoff-clear-watchdog.js",
+      "mode": "100644",
+      "before": "207e5638110c37c30a336da7c685ddbe08fa4fcf",
+      "after": "6f92705320d320941c1cf08d4afc6677731ee96b"
+    }
+  ]
+}

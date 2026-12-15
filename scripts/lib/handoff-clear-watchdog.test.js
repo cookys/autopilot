@@ -438,6 +438,89 @@ test('watch: total deadline expires under a contended lock — no resume, one wa
   }
 });
 
+// CLEARWD4 finding watchdog-deadline-overrun: with timeoutSecs=1 and the PRODUCTION sleep default,
+// the initial wait spends the entire 1 s budget, so the first lock attempt STARTS at the deadline.
+// A holder that releases 20 ms after the deadline sits inside the old 50 ms acquisition window —
+// the unbounded first attempt grabbed the lock and resumed the seat despite contention at expiry.
+// The fix bounds every wait by the remaining budget, so at the deadline the watchdog makes exactly
+// ONE non-blocking probe and, missing the lock, records watchdog-deferred-lock with no further
+// acquisition attempts.
+// The holder releases on its OWN clock (a separate node process that exits at a wall time written
+// to a file before watch() starts): withHandoffLock's synchronous Atomics.wait blocks THIS test's
+// event loop while the worker waits on the lock, so an in-test timer can never fire the release
+// during the unfixed worker's wait — and that is exactly what makes an in-test release timer a
+// FALSE negative control (the release gets stuck behind the blocked loop and lands after the
+// widened wait, so the unfixed code looks green by accident).
+// Negative control: restore the uncapped 50 ms first attempt — its polling catches the lock once
+// the holder releases 20 ms post-deadline: the test goes red (resume instead of lock-contention).
+test('watch: holder releases 20 ms after the deadline -> the single non-blocking probe misses it, no resume (CLEARWD4 deadline-overrun)', async (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  const ackPath = `${lockPath}.ack.${process.pid}`;
+  const relPath = `${lockPath}.release-at.${process.pid}`;
+  // The holder (its own process, its own clock): opens + flocks the path, acks, then waits for the
+  // release wall time (ms epoch) in relPath and exits at exactly that instant — process exit closes
+  // the fd and releases the flock. It therefore releases 20 ms after the watchdog's deadline even
+  // while this test's event loop is blocked inside the worker's lock wait.
+  const holder = require('child_process').spawn(process.execPath, ['-e', `
+const fs = require('fs');
+const { spawnSync } = require('child_process');
+const [lockPath, ackPath, relPath] = process.argv.slice(1);
+let fd;
+try { fd = fs.openSync(lockPath, 'a'); } catch { process.exit(2); }
+let r;
+try { r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] }); } catch { r = { status: 2 }; }
+if (r.status !== 0) process.exit(1);
+fs.writeFileSync(ackPath, 'held');
+let target = 0;
+for (;;) {
+  try {
+    const v = parseInt(fs.readFileSync(relPath, 'utf8'), 10);
+    if (Number.isFinite(v) && v > 0) { target = v; break; }
+  } catch { /* not written yet */ }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+}
+while (Date.now() < target) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+process.exit(0);
+`, lockPath, ackPath, relPath], { stdio: 'ignore' });
+  const until = Date.now() + 5000;
+  let held = false;
+  while (Date.now() < until && !held) {
+    held = fs.existsSync(ackPath) && fs.readFileSync(ackPath, 'utf8').includes('held');
+    if (!held) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  assert.ok(held, 'lock holder never acquired');
+  // Fake clock: the watchdog derives its whole deadline from Date.now, so the test owns it. It
+  // advances 1:1 with real time (offset only), so the fake deadline sits exactly 1000 ms of wall
+  // time ahead — the same wall time the external holder times its release against.
+  const realNow = Date.now;
+  const realT0 = realNow();
+  const FAKE_OFFSET = 1700000000000;
+  Date.now = () => realT0 + FAKE_OFFSET + (realNow() - realT0);
+  // The holder releases at realT0 + 1020: 20 ms after the watchdog's (fake, 1:1) deadline.
+  fs.writeFileSync(relPath, String(realT0 + 1020));
+  try {
+    // Production sleep default (no sleepMs): the initial wait is the ENTIRE 1 s budget, so the
+    // first lock attempt lands at the deadline — the finding's exact scenario.
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'skip');
+    assert.equal(r.reason, 'lock-contention');
+    assert.deepEqual(fleet.argv(), [], 'a lock freed 20 ms after the deadline must never be acquired: no unlocked resume');
+    const got = rows(stateDir);
+    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-deferred-lock'], `one deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(!got.some((row) => row.event === 'resume_ok'));
+    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+  } finally {
+    try { holder.kill('SIGKILL'); } catch { /* already gone */ }
+    Date.now = realNow;
+  }
+});
+
 test('readHandoffRows tolerates a missing file and torn rows', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-rows-'));
   try {

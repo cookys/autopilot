@@ -80,8 +80,13 @@ function decide(rows, seat, clearTs) {
 // retrying until the holder releases or the total deadline (timeout-secs, measured from spawn time)
 // expires; at that point it logs one watchdog-deferred-lock row and ends without resuming. An
 // UNAVAILABLE lock (no tool / FIFO) is the fail-open case: the section runs unlocked.
+// The total deadline is ONE budget for the whole worker (CLEARWD4 finding watchdog-deadline-overrun):
+// every wait — the initial wait, each retry sleep, each per-attempt lock wait — is capped by the
+// REMAINING budget. At the deadline the last acquisition attempt collapses to lockWaitMs 0, i.e. one
+// NON-BLOCKING probe: the section runs only if the lock is free at that instant (and re-reads inside
+// it), and once the deadline has passed no further acquisition attempt is made.
 const LOCK_RETRY_MS = 100; // deferred retry cadence while a holder owns the lock
-const LOCK_ATTEMPT_MS = 50; // per-attempt lock wait: short, so the total deadline (not the wait) ends the deferral
+const LOCK_ATTEMPT_MS = 50; // per-attempt lock wait: short, and always min'ed against the remaining budget in watch()
 
 async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, env = process.env, retryMs = null } = {}) {
   const seat = seatArg(member);
@@ -95,10 +100,16 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     appendHandoffEvent(stateDir, seat, 'watchdog_bad_ts', undefined, undefined, clearTs);
     return { action: 'skip', reason: 'bad-ts' };
   }
-  // The total deadline is the spawn-time timeout-secs budget (dispatch already spent part of it); the
-  // deferred lock retries below stay inside it, so the watchdog's own wall-clock bound never grows.
+  // The total deadline is the spawn-time timeout-secs budget (dispatch already spent part of it) and
+  // it is the ONE clock for the whole worker: the initial wait below and every lock wait in the
+  // deferral loop are capped by the REMAINING budget, so the watchdog's own wall-clock bound never
+  // grows (CLEARWD4 finding watchdog-deadline-overrun).
   const deadlineAt = Date.now() + timeoutSecs * 1000;
-  if (timeoutSecs > 0) await sleep((sleepMs === null ? timeoutSecs * 1000 : sleepMs));
+  const remainMs = () => Math.max(0, deadlineAt - Date.now());
+  if (timeoutSecs > 0) {
+    const waitMs = Math.min(sleepMs === null ? timeoutSecs * 1000 : sleepMs, remainMs());
+    if (waitMs > 0) await sleep(waitMs);
+  }
   const { withHandoffLock } = require('../../hooks/lib/seat-auto-restart.js');
   const decideUnderLock = () => {
     // Re-read inside the lock: the rows may have changed since any earlier read, and holding the lock
@@ -118,9 +129,14 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     appendHandoffEvent(stateDir, seat, 'resume_watchdog');
     return { action: 'resume' };
   };
-  let attempt = withHandoffLock(stateDir, decideUnderLock, { lockWaitMs: LOCK_ATTEMPT_MS });
+  // The per-attempt lock wait is min'ed against the remaining budget: while budget is left the
+  // attempt keeps its short LOCK_ATTEMPT_MS window, and at the deadline it collapses to 0 — with
+  // lockWaitMs 0 withHandoffLock makes exactly ONE non-blocking attempt (no polling): the section
+  // runs, re-reading the journal inside the lock, only if the lock is free at that instant.
+  let attempt = withHandoffLock(stateDir, decideUnderLock, { lockWaitMs: Math.min(LOCK_ATTEMPT_MS, remainMs()) });
   // Contention deferral: re-read on every retry (a superseding clear_sent or an already-lifted pause
-  // ends the loop even without the lock); never resume without the lock.
+  // ends the loop even without the lock); never resume without the lock; every wait stays inside the
+  // remaining budget, and once the deadline is reached the loop breaks BEFORE any further attempt.
   while (attempt === 'lock-contention') {
     const fresh = readHandoffRows(stateDir);
     if (fresh.some((row) => row.seat === seat && row.event === 'clear_sent' && Date.parse(row.ts) > Date.parse(clearTs))) {
@@ -129,9 +145,9 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
       return { action: 'skip', reason: 'superseded' };
     }
     if (pauseLifted(fresh, seat, clearTs)) return { action: 'skip', reason: 'already-lifted' };
-    if (Date.now() >= deadlineAt) break;
-    await sleep(retryMs === null ? LOCK_RETRY_MS : retryMs);
-    attempt = withHandoffLock(stateDir, decideUnderLock, { lockWaitMs: LOCK_ATTEMPT_MS });
+    if (remainMs() <= 0) break; // deadline reached: the last attempt was the single non-blocking probe — no further lock attempts
+    await sleep(Math.min(retryMs === null ? LOCK_RETRY_MS : retryMs, remainMs()));
+    attempt = withHandoffLock(stateDir, decideUnderLock, { lockWaitMs: Math.min(LOCK_ATTEMPT_MS, remainMs()) });
   }
   if (attempt === 'lock-contention') {
     // Total deadline expired with a demonstrable holder: the pause stays put, the newer cycle's

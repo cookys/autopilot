@@ -8,9 +8,17 @@
  * reason:
  *   - Bash: the command carries `--pm-force "<reason>"` (also `--pm-force '…'`, `--pm-force=<r>`,
  *     `--pm-force <r>`); the value is a quoted string (spaces allowed) or one bare word.
- *     The flag itself must be a standalone option token — at the start of the command or after
- *     whitespace, and not inside a quoted string — so a flag suffix inside an ordinary argument
- *     (worker--pm-force) or inside the quoted message body (fix--pm-force) never counts.
+ *     The command is read by a small Bash word tokenizer (bashWords), which walks the command
+ *     character by character and follows bash's word rules: a # at the start of a word comments
+ *     out the rest of the line (a ' or " inside the comment is inert), an unquoted backslash
+ *     folds the next char into the current word (`\ ` does not split a word, \' does not open a
+ *     quote; backslash+newline continues the line), '…' is verbatim, and "…" escapes only
+ *     \" \\ \$ ` — then yields the words with their command segments (unquoted whitespace,
+ *     newline, ;, &, | split words; newline, ;, &, | additionally end the command segment).
+ *     The flag counts only when it IS a word: --pm-force (its value is the next word, in the
+ *     same command segment) or --pm-force=<r>; a flag suffix inside an ordinary argument
+ *     (worker--pm-force) or inside the quoted message body (fix--pm-force) is word material,
+ *     never a flag.
  *   - MCP: the tool_input field `pm_force` (a string).
  *
  * The reason is ONE line of at most MAX_REASON (300) characters. An empty, whitespace-only,
@@ -74,97 +82,123 @@ function validReason(raw) {
   return t;
 }
 
-// Consume the value following a `--pm-force` flag whose value starts at index i. Returns
-// [rawValue, end] with end one past the last consumed char (a closed quote, the end of a bare
-// word, or end-of-string). The escape handling and the bare-word stop set are the same contract
-// the scanner below uses, so target scrubbing and value acceptance never disagree.
-function consumeValue(s, i) {
-  if (i >= s.length) return ['', i];
-  const c = s[i];
-  if (c === '"' || c === "'") {
-    const q = c;
-    let val = '';
-    let j = i + 1;
-    while (j < s.length) {
-      if (q === '"' && s[j] === '\\' && j + 1 < s.length) { val += s[j + 1]; j += 2; continue; }
-      if (s[j] === q) { j += 1; break; }
-      val += s[j];
-      j += 1;
+// A small Bash word tokenizer (not a full parser): it walks the command once, character by
+// character, and yields — in source order — every word as { text, start, end, seg }:
+//   text   — the word with quoting and escaping resolved (what the shell would see);
+//   start, end — the word's raw span in the source, quotes included (end exclusive);
+//   seg    — the 0-based command segment the word belongs to.
+// The word rules it follows (the ones the flag contract needs):
+//   1. An unquoted # at the start of a word opens a comment: everything until the newline is
+//      ignored, and a ' or " inside the comment never changes the quote state.
+//   2. An unquoted backslash consumes the next char as a literal folded into the current word
+//      (so `\ ` does not split a word and \' does not open a quote); backslash+newline is line
+//      continuation — both chars are dropped and the word continues.
+//   3. Inside '…' every char is literal until the closing '; inside "…" only \" \\ \$ \` escape
+//      (a backslash+newline still continues the line).
+//   4. Unquoted whitespace, newline, ;, &, | split words; newline, ;, &, | additionally end the
+//      current command segment, so the following word belongs to the next command.
+// Anything else is word material: a word that is not exactly --pm-force (or --pm-force=…) is
+// never a flag, no matter how its interior is assembled.
+function bashWords(command) {
+  const s = String(command || '');
+  const n = s.length;
+  const words = [];
+  let seg = 0;
+  let buf = '';
+  let rawStart = -1;
+  let i = 0;
+  const pushWord = () => {
+    if (rawStart >= 0) {
+      words.push({ text: buf, start: rawStart, end: i, seg });
+      buf = '';
+      rawStart = -1;
     }
-    return [val, j];
-  }
-  let val = '';
-  let end = i;
-  while (end < s.length && !/[\s;&|`$()<>]/.test(s[end])) { val += s[end]; end += 1; }
-  return [val, end];
-}
-
-// Advance i past the `--pm-force` flag token itself (an optional `=` and, for the space-separated
-// form only, the separating whitespace). Returns [valueStartIndex, glued].
-function flagValueStart(s, i) {
-  const glued = i < s.length && s[i] === '=';
-  if (glued) i += 1; // `--pm-force=value`
-  // The whitespace skip belongs to the SPACE-separated form only (`--pm-force value`). After an
-  // `=`, a following space or end-of-string is an EMPTY value: skipping it would let
-  // `--pm-force= <next-arg>` steal the next CLI token as a non-empty reason and bypass a guard.
-  if (!glued) {
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
-  }
-  return [i, glued];
-}
-
-// Every start index of a genuine `--pm-force` option token in the command: at the start of the
-// command or immediately after whitespace, NOT inside any quoted string, and still followed by
-// `=`, whitespace, or end-of-string (the same right-side contract the old global regex carried).
-// A flag suffix inside an ordinary argument (`worker--pm-force`, `fix--pm-force`) is not a flag —
-// its preceding char is not whitespace — and `--pm-force` inside the quoted message body of
-// `fleet send … "review fix--pm-force …"` is message text, not a force. The quote handling
-// mirrors consumeValue: "…" with backslash escapes, '…' verbatim.
-function flagTokenStarts(s) {
-  const starts = [];
-  let inS = false;
-  let inD = false;
-  for (let i = 0; i < s.length; i++) {
+  };
+  while (i < n) {
     const c = s[i];
-    if (inD) {
-      if (c === '\\' && i + 1 < s.length) i++; // escaped char inside "…", same as consumeValue
-      else if (c === '"') inD = false;
+    if (c === '#' && rawStart === -1) {
+      // a # at the start of a word: comment through the newline (quotes inside are inert)
+      while (i < n && s[i] !== '\n') i += 1;
       continue;
     }
-    if (inS) {
-      if (c === "'") inS = false;
+    if (c === '\\') {
+      if (i + 1 >= n) { i += 1; continue; } // a lone trailing backslash: dropped
+      if (s[i + 1] === '\n') { i += 2; continue; } // line continuation: drop both, no word split
+      if (rawStart === -1) rawStart = i;
+      buf += s[i + 1]; // escaped char: literal, folded into the current word
+      i += 2;
       continue;
     }
-    if (c === '"') { inD = true; continue; }
-    if (c === "'") { inS = true; continue; }
-    if (s.startsWith(FLAG, i) && (i === 0 || /\s/.test(s[i - 1]))) {
-      const nx = s[i + FLAG.length];
-      if (nx === undefined || nx === '=' || /\s/.test(nx)) starts.push(i);
+    if (c === "'") {
+      if (rawStart === -1) rawStart = i;
+      i += 1;
+      while (i < n && s[i] !== "'") { buf += s[i]; i += 1; } // verbatim until the closing '
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      if (rawStart === -1) rawStart = i;
+      i += 1;
+      while (i < n && s[i] !== '"') {
+        if (s[i] === '\\' && i + 1 < n) {
+          const e = s[i + 1];
+          if (e === '"' || e === '\\' || e === '$' || e === '`') { buf += e; i += 2; continue; }
+          if (e === '\n') { i += 2; continue; } // line continuation inside "…"
+          buf += '\\'; // a backslash before anything else stays literal
+          i += 1;
+          continue;
+        }
+        buf += s[i];
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === ' ' || c === '\t' || c === '\n' || c === ';' || c === '&' || c === '|') {
+      pushWord();
+      if (c !== ' ' && c !== '\t') seg += 1; // newline, ;, &, | end the command segment
+      i += 1;
+      continue;
+    }
+    if (rawStart === -1) rawStart = i;
+    buf += c;
+    i += 1;
+  }
+  pushWord();
+  return words;
+}
+
+// The [value, start, end] of the FIRST valid --pm-force among a word list (as produced by
+// bashWords): a word that is exactly --pm-force — its value is the NEXT word, which must be in
+// the SAME command segment (a flag at the end of a command never steals a word from the next
+// command) — or a word of the form --pm-force=<r>, where <r> (the part after the =) is the
+// value and is invalid when empty. A REJECTED value (empty / multi-line / over MAX_REASON) is
+// just skipped: the flag-looking text inside it is part of that word, not a word of its own, so
+// it can never be re-read as a new flag. Returns null when no occurrence carries a valid value.
+function forceInWords(words) {
+  for (let k = 0; k < words.length; k += 1) {
+    const w = words[k];
+    if (w.text === FLAG) {
+      const next = k + 1 < words.length ? words[k + 1] : null;
+      if (!next || next.seg !== w.seg) continue; // no value in the same command segment
+      const val = validReason(next.text);
+      if (val !== '') return { value: val, start: w.start, end: next.end };
+      continue;
+    }
+    if (w.text.startsWith(FLAG + '=')) {
+      const val = validReason(w.text.slice(FLAG.length + 1));
+      if (val !== '') return { value: val, start: w.start, end: w.end };
     }
   }
-  return starts;
+  return null;
 }
 
 // Scan a Bash command for `--pm-force`. Returns {value, start, end} of the FIRST VALID value
-// (a quoted string, or a single bare word) — start/end delimit the whole `--pm-force[=]` flag
-// and its consumed value — or null when no occurrence carries one. A REJECTED value (empty,
-// multi-line, over-long) is consumed: the cursor advances past the whole value, so flag-looking
-// text inside a rejected reason is never re-read as another --pm-force. Only genuine option
-// tokens count (see flagTokenStarts) — never flag text inside an argument or a quoted string.
+// (a quoted string, or a single bare word) — start/end delimit the raw source span of the flag
+// word and the value word it consumes — or null when no occurrence carries one (see
+// forceInWords).
 function bashForceInfo(command) {
-  const s = String(command || '');
-  let skipUntil = 0;
-  for (const start of flagTokenStarts(s)) {
-    if (start < skipUntil) continue; // inside a value already consumed by a rejected occurrence
-    const [i, glued] = flagValueStart(s, start + FLAG.length);
-    if (i >= s.length) continue;
-    if (glued && (s[i] === ' ' || s[i] === '\t')) continue; // `--pm-force= ` — empty glued value
-    const [raw, end] = consumeValue(s, i);
-    const val = validReason(raw);
-    if (val !== '') return { value: val, start, end }; // the first valid value wins
-    skipUntil = end; // rejected: continue AFTER the value, not after the flag
-  }
-  return null;
+  return forceInWords(bashWords(command));
 }
 
 // Scan a Bash command for `--pm-force`. Returns the first VALID value (a quoted string, or a
@@ -174,27 +208,27 @@ function bashForce(command) {
   return info ? info.value : '';
 }
 
-// Blank out every `--pm-force` flag together with the value it consumes. A force reason is audit
-// text (the row's `reason` field), never a destination: a task id or seat address mentioned only
-// inside a reason must not replace the real call destination in the audit `target`. Rejected
-// values are blanked too — they are still flag text, not call arguments. Only genuine option
-// tokens are blanked (see flagTokenStarts): `--pm-force` inside an ordinary argument or inside
-// the quoted message body of the call stays put, so an id in the message is still findable.
+// Blank out every `--pm-force` flag together with the value word it consumes, by raw span (the
+// same flag/value notion as bashForceInfo). A force reason is audit text (the row's `reason`
+// field), never a destination: a task id or seat address mentioned only inside a reason must
+// not replace the real call destination in the audit `target`. Flag-looking text that is not a
+// standalone flag word — inside an argument or inside the quoted message body of the call —
+// stays put, so an id in the message is still findable.
 function bashCommandWithoutForces(command) {
   const s = String(command || '');
+  const words = bashWords(command);
   let out = '';
   let last = 0;
-  let skipUntil = 0;
-  for (const start of flagTokenStarts(s)) {
-    if (start < skipUntil) continue; // inside a value already blanked
-    const [i, glued] = flagValueStart(s, start + FLAG.length);
-    let end = i;
-    if (i < s.length && !(glued && (s[i] === ' ' || s[i] === '\t'))) {
-      end = consumeValue(s, i)[1];
+  for (let k = 0; k < words.length; k += 1) {
+    const w = words[k];
+    if (w.text !== FLAG && !w.text.startsWith(FLAG + '=')) continue;
+    let end = w.end;
+    if (w.text === FLAG) {
+      const next = k + 1 < words.length ? words[k + 1] : null;
+      if (next && next.seg === w.seg) end = next.end; // blank the value word too: it is flag text
     }
-    out += s.slice(last, start);
+    out += s.slice(last, w.start);
     last = end;
-    skipUntil = end; // never rescan inside a consumed value
   }
   return out + s.slice(last);
 }

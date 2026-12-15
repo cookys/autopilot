@@ -278,6 +278,25 @@ test('lib: the flag must be a standalone unquoted token; a quoted fix--pm-force 
   assert.equal(pmForce.forceReason('Bash', { command: `fleet send ns/host/worker--claude "review fix--pm-force ${TID}"` }), '');
 });
 
+// Review PMF3: the scanner used to track quote state with its own guess instead of bash's word
+// rules. Red before the fix: (1) the apostrophe in `# don't retry` opened a phantom single
+// quote that swallowed the real flag on the next line; (2) the escaped space in
+// `review\ --pm-force=ok` did not glue the flag into the message word, so it wrongly counted;
+// (3) the escaped apostrophe in `don\'t` opened a phantom quote that swallowed the real flag.
+test('lib: the scanner follows bash word rules (comments, backslash escapes, command segments)', () => {
+  const b = (c) => pmForce.forceReason('Bash', { command: c });
+  // a # at the start of a word comments out the rest of the line: the apostrophe inside is inert
+  assert.equal(b(`# don't retry\nfleet send ns/host/worker--claude --pm-force ok hi`), 'ok');
+  // an escaped space glues the following text into the current word: message text, not a force
+  assert.equal(b(`fleet send ns/host/worker--claude review\\ --pm-force=ok`), '');
+  // an escaped quote does not open a quote: the flag after it is a standalone word
+  assert.equal(b(`fleet send ns/host/worker--claude don\\'t --pm-force ok`), 'ok');
+  // a flag at the end of one command never steals a word from the next command
+  assert.equal(b(`fleet task accept ${ID26} --pm-force\necho ok`), '');
+  // a mid-line comment after the value does not eat it
+  assert.equal(b(`fleet task accept ${ID26} --pm-force ok # don't retry`), 'ok');
+});
+
 test('lib: audit writes one fleet-shaped line under the live-state base and a refusal never throws', () => {
   const home = mkScratch('pm-force-audit-');
   try {

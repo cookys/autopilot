@@ -1301,7 +1301,14 @@ record_step "review" "$REVIEW_FIRST_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$RE
 if [ -n "$REVIEW_RESEND_LOG" ]; then
   record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
 fi
-intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
+# The review comment rides BOTH outcomes: the pass path keeps its bare line, the failure
+# path (any rc, e.g. 2 precondition_failed) carries review_rc=<n> — a review that ends
+# needs_fix must still leave one line on the ticket, never a silent terminal.
+if review_passed; then
+  intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
+else
+  intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket" --detail "review_rc=$REVIEW_RC"
+fi
 
 if review_passed; then
   : # proceed to the suites gate
@@ -1448,7 +1455,14 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   if [ -n "$REVIEW_RESEND_LOG" ]; then
     record_step "review_r${ROUNDS}_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
   fi
-  intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
+  # The review comment rides BOTH outcomes, same rule as round 1: pass keeps the bare
+  # line, failure carries review_rc=<n> (a round-2 review that ends the run must still
+  # leave one line on the ticket).
+  if review_passed; then
+    intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
+  else
+    intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket" --detail "review_rc=$REVIEW_RC"
+  fi
   if review_passed; then
     break # shipped: fall through to the suites gate
   fi

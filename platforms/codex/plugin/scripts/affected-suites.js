@@ -21,8 +21,10 @@
 // full_reasons and "whole suite deferred to the pre-merge run (CLAUDE.md Mission graph
 // verification)", then runs only always_run plus extra_runners. Before the first entry starts, one
 // `scheduled: <path>` line per entry that will be executed (the same set the run uses: suites then
-// extra_runners when selective; always_run then extra_runners when full). A caller whose run is cut
-// at a deadline reports the scheduled lines minus the rc lines as not finished.
+// extra_runners when selective; always_run then extra_runners when full), then a `schedule-end`
+// marker. A caller whose run is cut at a deadline reports the scheduled lines before the marker
+// minus the rc lines as not finished (after the marker, suite output must not extend the list; a
+// log without the marker is read as if every scheduled line counted).
 // Both streams are piped (a serial run writes each chunk through as it arrives). A line matching
 // ^SKIP \[ (hooks/tests/run.sh collect_skips: both streams, unique, sorted) is reported. The summary
 // stays `summary: N run, M failed` when no such line was printed (a timeout list still follows
@@ -1775,6 +1777,11 @@ async function runSelected(root, docIn, alwaysIn, budget, entryTimeout, jobs, fa
   // finished, instead of re-reading the selection (slow, and listless in full mode).
   const scheduled = [...new Set((doc.mode === 'full' ? [...alwaysRun] : [...doc.suites]).concat(doc.extra_runners))];
   for (const p of scheduled) process.stdout.write(`scheduled: ${p}\n`);
+  // End-of-schedule marker, before the first entry starts: serial runs stream each suite's stdout
+  // into the same log, so a suite that prints its own `scheduled:` line must not extend the list.
+  // Callers (post-merge-suite.sh) count only the scheduled lines before this marker; a log without
+  // the marker (an older affected-suites) is read as if every scheduled line counted.
+  process.stdout.write('schedule-end\n');
   if (jobs > 1 || fast) return runPool(root, doc, alwaysRun, jobs, entryTimeout, !!fast);
   if (doc.mode === 'full') {
     for (const reason of doc.full_reasons) process.stdout.write(`${reason}\n`);

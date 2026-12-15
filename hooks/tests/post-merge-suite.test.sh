@@ -96,4 +96,29 @@ assert_contains "$(json_field "$OUT3/post-merge.json" not_finished)" "hooks/test
 assert_not_contains "$(json_field "$OUT3/post-merge.json" not_finished)" "(selection unreadable)" \
   "case3: not_finished only falls back to (selection unreadable) when no list exists at all"
 
+# ── Case 4 (negative control): suite output that echoes `scheduled:` must not enter not_finished ──
+# JOBS=1 (serial): each suite's stdout streams straight into the run log. One suite prints
+# `scheduled: nightly` and then sleeps past the cap; nightly was never selected, so it must not
+# land in not_finished, while both suites that the cut really left unfinished must. Without the
+# schedule-end marker (affected-suites) and the before-the-marker rule (this parser), nightly is
+# read back as scheduled and this case is red.
+REPO4="$TEST_TMP/repo4"; OUT4="$TEST_TMP/out4"; mkdir -p "$OUT4"
+make_repo "$REPO4"
+# two.test.sh references two.js (textually, like other.test.sh does) so the changed two.js stays
+# selective; without the reference it would flip the run to full mode and nothing would schedule.
+printf 'console.log("two");\n' > "$REPO4/scripts/two.js"
+printf '#!/bin/sh\nnode "$ROOT/scripts/two.js" >/dev/null 2>&1 || true\nsleep 300\nexit 1\n' > "$REPO4/hooks/tests/two.test.sh"
+printf '#!/bin/sh\necho "scheduled: nightly"\nsleep 300\nexit 1\n' > "$REPO4/hooks/tests/other.test.sh"
+printf 'console.log("two-changed");\n' > "$REPO4/scripts/two.js"
+git -C "$REPO4" add -A
+git -C "$REPO4" -c user.email=t@t -c user.name=t commit -q -m sleepy
+run_pms "$REPO4" "$OUT4" AUTOPILOT_POST_MERGE_JOBS=1 AUTOPILOT_TEST_POST_MERGE_MAX_S=8
+assert_eq "3" "$PMS_RC" "case4: a cut serial run exits 3 (rc=$PMS_RC)"
+assert_not_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "nightly" \
+  "case4: a scheduled: line printed by suite output after the marker is not counted"
+assert_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "hooks/tests/other.test.sh" \
+  "case4: not_finished still lists the suite left running by the cut"
+assert_contains "$(json_field "$OUT4/post-merge.json" not_finished)" "hooks/tests/two.test.sh" \
+  "case4: not_finished lists the second suite left running by the cut"
+
 finalize_test "post-merge-suite"

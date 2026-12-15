@@ -10,7 +10,10 @@
 # the notify address gets one
 #   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; not finished: <paths>; red: <paths>; new red: <paths>; rerun or revert ...
 # line, so an unfinished run never lingers on the host for hours. not_finished comes from the run's own
-# `scheduled:` lines (affected-suites prints every entry it will execute before running any of them) minus
+# `scheduled:` lines (affected-suites prints every entry it will execute before running any of them,
+# then a `schedule-end` marker; only the lines before the marker count, so a suite that prints a
+# `scheduled:` line of its own into the same log — serial mode streams suite stdout there — cannot
+# fake an entry, and a log without the marker is read as if every scheduled line counted) minus
 # the entries that printed an rc line — the selection is never re-read; only when the run never printed a
 # single scheduled line does it fall back to `(selection unreadable)`. A kill counts as a timeout only on
 # timeout's 124, or a 137 at or past the deadline (an OOM kill earlier is not).
@@ -42,7 +45,7 @@ while [ $# -gt 0 ]; do
     --notify) NOTIFY=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
     --max-min) MAX_MIN=${2:-}; shift 2 ;;
-    --help|-h) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --help|-h) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "post-merge-suite: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -139,12 +142,22 @@ declare -A RC
 declare -A SCHED
 order=()
 sched=()
+sched_closed=0
 while IFS= read -r line; do
   case "$line" in
+    schedule-end)
+      # affected-suites prints this after the scheduled block, before the first entry runs. Serial
+      # runs stream suite stdout into this same log, so a suite that prints its own `scheduled:`
+      # line must not extend the list after the marker (a log without the marker, from an older
+      # affected-suites, keeps the previous read: every scheduled line counts).
+      sched_closed=1
+      ;;
     scheduled:*)
       # affected-suites prints every entry it will execute, before running any of them.
-      path=${line#scheduled: }
-      if [ -n "$path" ] && [ -z "${SCHED[$path]+x}" ]; then SCHED[$path]=1; sched+=("$path"); fi
+      if [ "$sched_closed" -eq 0 ]; then
+        path=${line#scheduled: }
+        if [ -n "$path" ] && [ -z "${SCHED[$path]+x}" ]; then SCHED[$path]=1; sched+=("$path"); fi
+      fi
       ;;
     rc=*)
       rest=${line#rc=}

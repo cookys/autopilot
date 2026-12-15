@@ -1315,13 +1315,6 @@
    "reason": "Skip-reason rows of one sweep; the EXIT trap installed right after the last allocation removes it."
   },
   {
-   "pattern": "refill-sweep-picked-*",
-   "kind": "scratch",
-   "owner": "scripts/refill-sweep.sh",
-   "retention_days": 1,
-   "reason": "Picked-seat rows of one sweep; the EXIT trap installed right after the last allocation removes it."
-  },
-  {
    "pattern": "ticket-run-live-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",

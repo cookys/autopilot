@@ -8711,7 +8711,11 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # line to stderr — `git worktree add 失敗（rc=<code>），完整輸出：<path>` — and
     # RETAINS the file (never unlinked on this path) so a human can cat the full
     # output. That line is the only post-git write to the caller's stderr pipe —
-    # one small write that cannot block. The HETERO_ORIG_STDERR
+    # its TEXT is captured while the add's failure is handled and printed only
+    # AFTER the branch lock is closed: a full pipe blocks the writer, and a
+    # blocked writer must never hold REUSE_BRANCH_LOCK_FD (every shape that
+    # touched that pipe while holding the lock found a new stall). The
+    # HETERO_ORIG_STDERR
     # dup is still CLOSED for the duration of the add (re-dupped from fd 2 right
     # after — nothing in this rail re-points fd 2, so fd 2 is still the original
     # stderr): the orphan inherits EVERY open fd, not just 1 and 2, and the dup
@@ -8728,16 +8732,20 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     _rb_wt_rc=0
     git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
+    _rb_fail_line=""
     if [ "$_rb_wt_rc" -ne 0 ]; then
       # The file is RETAINED (never unlinked on this path): the line names it, so
-      # a human can cat the full git output.
-      printf 'git worktree add 失敗（rc=%s），完整輸出：%s\n' "$_rb_wt_rc" "$_rb_gout" >&2
+      # a human can cat the full git output. The line is BUILT now and printed
+      # only after the branch lock is released below — a full stderr pipe blocks
+      # the writer, and the writer must not hold the lock while blocked.
+      _rb_fail_line="git worktree add 失敗（rc=${_rb_wt_rc}），完整輸出：${_rb_gout}"
     else
       rm -f "$_rb_gout"
     fi
     if [ "$_rb_wt_rc" -ne 0 ]; then
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
+      printf '%s\n' "$_rb_fail_line" >&2
       _wt_lock_fail "git worktree add failed (reuse-branch continuation: $_rb_new)"
     fi
     # The printed merge-back command must stay EXECUTABLE for any legal ref:

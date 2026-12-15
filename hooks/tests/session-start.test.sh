@@ -21,7 +21,10 @@ assert_exit_code "$__RUN_EXIT" 0 "exit code 0 for normal run"
 assert_contains "$__RUN_STDOUT" '"hookSpecificOutput"' "plugin output structure when CLAUDE_PLUGIN_ROOT is set"
 assert_contains "$__RUN_STDOUT" "You have **Autopilot** lifecycle skills." "contains base autopilot context"
 assert_not_contains "$__RUN_STDOUT" "| Trigger | Skill |" "duplicate 12-row skill table removed"
-assert_contains "$__RUN_STDOUT" "Agent brief first lines:" "brief header format line retained"
+# Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87: the Agent brief first-line template is no longer injected at startup
+# (dispatch-model-guard enforces it at dispatch time); the Token discipline pointer and record store line go with it.
+assert_not_contains "$__RUN_STDOUT" "Agent brief first lines:" "brief header not injected at startup"
+assert_not_contains "$__RUN_STDOUT" "Token discipline:" "token discipline pointer not injected at startup"
 
 # Test environment without CLAUDE_PLUGIN_ROOT. Keep the parent stdin deliberately
 # open through a FIFO while the direct hook invocation receives explicit EOF. The

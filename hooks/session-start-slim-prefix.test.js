@@ -30,12 +30,16 @@ function run(addr, extraEnv) {
 
 test('slim on, member seat: non-empty fixed template carrying the required blocks, no hook failure', () => {
   const r = run('ns/c/worker--claude', { AUTOPILOT_SLIM_PREFIX: '1' });
-  assert.ok(r.ctx.length > 300, `context must not be empty, got ${r.ctx.length}`);
+  assert.ok(r.ctx.length > 120, `context must not be empty, got ${r.ctx.length}`);
   assert.ok(!/session-start hook failed/.test(r.stderr), r.stderr);
   assert.ok(/Autopilot\*\* lifecycle skills/.test(r.ctx), 'skills header missing');
-  assert.ok(/Token discipline:/.test(r.ctx), 'token-discipline pointer missing');
-  assert.ok(/Agent brief first lines:/.test(r.ctx), 'agent brief block missing');
-  assert.ok(/open-decision\.js open/.test(r.ctx), 'decision-card block missing');
+  // Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87: the Token discipline pointer and the Agent brief first-line template are
+  // no longer injected at startup (dispatch-model-guard enforces the brief first line at dispatch time); a member
+  // seat asks via request-decision, not open-decision.
+  assert.ok(!/Token discipline:/.test(r.ctx), 'token-discipline pointer must not be injected at startup');
+  assert.ok(!/Agent brief first lines:/.test(r.ctx), 'agent brief block must not be injected at startup');
+  assert.ok(/request-decision\.js send/.test(r.ctx), 'decision-request block missing');
+  assert.ok(/待決回覆/.test(r.ctx), 'pending-reply line missing');
 });
 
 test('negative control: slim off leaves the parked-blocks path unused', () => {

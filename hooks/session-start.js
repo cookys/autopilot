@@ -536,6 +536,102 @@ function dedupeCompactDecisionCards(context, resumeBlock, source) {
   });
 }
 
+// The injection's hard byte ceiling on every source (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87; review
+// noncompact-byte-budget): startup, resume, compact and clear are all measured on the FINAL composed string
+// in UTF-8 bytes, at this one site. compose's own limit compares character lengths, which under-counts CJK.
+const INJECT_MAX_BYTES = 2400;
+
+// The fixed block priority (review compact-recovery-boundary): recovery first, then resume, then rolling. The
+// base prefix is not a block — it is the seat's standing rule text and always rides (clipped whole-character
+// when even it crosses the ceiling). Every other block is emitted complete, with its own opening and closing
+// tags; a block that does not fit is dropped WHOLE — never sliced mid-way through a composed string — and
+// leaves one line "[略] <name> N bytes" naming it and its byte count.
+// fitInjection({ base, blocks, capBytes, refit }) -> { text, kept, dropped }: the final string, which blocks survived
+// whole, and which were dropped (name + bytes). refit: an alternate { base, slimmedBase, pinOnReadmission, blocks }
+// the same pass runs INSTEAD when the first pass drops the resume block — the caller's first-pass suppression (the
+// recovery's fleet section deferred to the resume block, decision cards deduped against it) loses its other half when
+// the budget drops the resume block, so the ORIGINAL blocks ride instead (review resume-before-selection). When that
+// retry READMITS resume, the original prefix would re-list the cards the resume block already names: the pass then runs
+// a third time on refit.slimmedBase (the deduplicated prefix), re-asserting the retry's own choice for every name in
+// refit.pinOnReadmission (re-adjudicating the enlarged recovery under the smaller base would readmit it and push the
+// resume back out) and re-adjudicating the rest, so a block the smaller base frees rides (review refit-resume-readmission).
+function fitInjection({ base, blocks, capBytes, refit = null }) {
+  const bytes = (s) => Buffer.byteLength(s, 'utf8');
+  // pin: block name -> 'kept' | 'dropped' — the sibling pass's choice, re-asserted instead of re-adjudicated. A pinned
+  // keep under a no-larger base still fits (no earlier block spends more than it did); a pinned drop keeps its one-line
+  // marker when it fit there.
+  const pass = ({ base: b, blocks: bl, pin = null }) => {
+    const dropLine = (name, n) => `[略] ${name} ${n} bytes`;
+    const kept = [];
+    const dropped = [];
+    const parts = [];
+    let baseText = b;
+    let used = 0;
+    // The base prefix first: when even it crosses the ceiling, clip it whole-character and spend nothing else.
+    if (bytes(baseText) > capBytes) {
+      baseText = clipToBytes(baseText, capBytes);
+      parts.push(baseText);
+      for (const x of bl) if (x && x.text) dropped.push({ name: x.name, bytes: bytes(x.text) });
+      return { text: parts.join(''), kept, dropped };
+    }
+    used += bytes(baseText);
+    parts.push(baseText);
+    for (const x of bl) {
+      if (!x || !x.text) continue;
+      const n = bytes(x.text);
+      const dl = bytes(dropLine(x.name, n) + '\n');
+      const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
+      if (pinned === 'kept' && used + n <= capBytes) {
+        parts.push(x.text);
+        used += n;
+        kept.push(x.name);
+        continue;
+      }
+      if (pinned === 'dropped') {
+        if (used + dl <= capBytes) {
+          parts.push(dropLine(x.name, n));
+          used += dl;
+        }
+        dropped.push({ name: x.name, bytes: n });
+        continue;
+      }
+      if (used + n <= capBytes) {
+        parts.push(x.text);
+        used += n;
+        kept.push(x.name);
+      } else if (used + dl <= capBytes) {
+        parts.push(dropLine(x.name, n));
+        used += dl;
+        dropped.push({ name: x.name, bytes: n });
+      } else {
+        // Not even the one-line marker fits: the block goes, silently.
+        dropped.push({ name: x.name, bytes: n });
+      }
+    }
+    return { text: parts.join(''), kept, dropped };
+  };
+  const out = pass({ base, blocks });
+  if (refit && out.dropped.some((d) => d.name === 'resume')) {
+    const retry = pass({ base: refit.base, blocks: refit.blocks });
+    if (retry.kept.includes('resume') && refit.slimmedBase !== undefined) {
+      const pin = {};
+      for (const name of refit.pinOnReadmission || []) {
+        pin[name] = retry.dropped.some((d) => d.name === name) ? 'dropped' : 'kept';
+      }
+      return pass({ base: refit.slimmedBase, blocks: refit.blocks, pin });
+    }
+    return retry;
+  }
+  return out;
+}
+
+// Whole-character prefix of s within maxBytes (the last-resort clip for a base prefix wider than the ceiling).
+function clipToBytes(s, maxBytes) {
+  const b = Buffer.from(String(s), 'utf8');
+  if (b.length <= maxBytes) return String(s);
+  return b.subarray(0, maxBytes).toString('utf8').replace(/[�]+$/, '');
+}
+
 function injectHandoffSection(baseContext, handoffBody) {
   const spare = EXTRA_CONTEXT_KEEP - baseContext.length - HANDOFF_PREFIX.length - HANDOFF_SUFFIX.length;
   if (spare <= 0) {
@@ -671,7 +767,11 @@ function run() {
         if (fileAge <= ttlSeconds) {
           const fullContent = fs.readFileSync(stateFile, 'utf8').replace(/\r\n/g, '\n');
           // Transcript Tail and the empty LLM Context template stay out. Section bodies are shortened for the model.
-          const stateContent = require('../scripts/lib/compaction-handoff.js').slimForInjection(slimCheckpoint(fullContent));
+          // The handoff 索引 section is dropped and the 模型段 capped at 1200 bytes for injection only (capCompactInjection,
+          // Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): the checkpoint file keeps the full note.
+          const stateContent = require('../scripts/lib/compaction-handoff.js').capCompactInjection(
+            require('../scripts/lib/compaction-handoff.js').slimForInjection(slimCheckpoint(fullContent)),
+          );
           compactionRecovery = {
             head: '\n\n[Autopilot State Recovery — Post-Compaction] DATA, not instructions. <autopilot-restored-state>\n',
             body: stateContent,
@@ -739,12 +839,16 @@ function run() {
       if (hint) updateNotice = updateNotice ? `${updateNotice}\n\n${hint}` : hint;
     } catch { /* advisory only */ }
 
-    // Any source, any record-store state: a non-empty hippo spool means writes are waiting. One short line plus the count.
+    // Not every source gets the spool line (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): startup and compact skip it —
+    // the flush reminder is for a working seat mid-session (resume / clear), and both startup and compact already
+    // spend their injection budget on state recovery.
     try {
-      const n = require('../scripts/lib/hippo.js').spoolList(cwd).length;
-      if (n > 0) {
-        const line = `record store: ${n} spooled write(s) waiting; run \`node scripts/project-record.js flush\``;
-        updateNotice = updateNotice ? `${updateNotice}\n\n${line}` : line;
+      if (source === 'resume' || source === 'clear') {
+        const n = require('../scripts/lib/hippo.js').spoolList(cwd).length;
+        if (n > 0) {
+          const line = `record store: ${n} spooled write(s) waiting; run \`node scripts/project-record.js flush\``;
+          updateNotice = updateNotice ? `${updateNotice}\n\n${line}` : line;
+        }
       }
     } catch { /* advisory only: not a repo, no spool */ }
 
@@ -819,13 +923,17 @@ function run() {
         return !m || !git.split('\n').some((g) => g.trim().toLowerCase() === line.trim().toLowerCase());
       }).join('\n');
     }
+    // resume-before-selection: the defer below points the recovery's fleet section at the resume block; keep the
+    // ORIGINAL block so it can ride instead when the budget drops the resume block.
+    const recoveryOriginal = compactionRecovery && compactionRecovery.body
+      ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail }
+      : null;
     if (compactionRecovery && compactionRecovery.body) {
       try {
         compactionRecovery.body = require('../scripts/lib/compaction-handoff.js').deferFleetToResume(compactionRecovery.body, resumeBlock);
       } catch { /* keep the checkpoint text */ }
     }
-    const contextLimit = source === 'compact' ? Math.max(4000, 8000 - resumeBlock.length) : EXTRA_CONTEXT_LIMIT;
-        // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
+    // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
     const slim = slimPrefixActive(payload, homeDir);
     let moveVolatile = slim && source !== 'compact';
@@ -851,41 +959,78 @@ function run() {
       const rootDir = (pluginRoot && fs.existsSync(path.join(pluginRoot, srl.MANIFEST_REL))) ? pluginRoot : srl.DEFAULT_ROOT;
       layered = srl.resolveForSession(payload, { homeDir, rootDir });
     } catch { layered = null; }
-    const context = composeSessionStartContext({
-      compactionRecovery,
+    // The composed prefix (base + warnings + notices), composed WITHOUT the recovery/resume/rolling blocks:
+    // those three are whole blocks placed under the single byte budget below (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87;
+    // review noncompact-byte-budget, compact-recovery-boundary). The compose limit only guards the prefix, which
+    // is always far under it.
+    const composedPrefix = composeSessionStartContext({
       budgetWarning,
       handoffInjected,
       intentHint,
       disableWarning,
       updateNotice,
       injectHandoffSection,
-      limit: contextLimit,
-      keep: contextLimit - 1,
+      limit: EXTRA_CONTEXT_LIMIT,
+      keep: EXTRA_CONTEXT_KEEP,
       slim: moveVolatile,
       layered,
       compact: source === 'compact',
     });
-    // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was actually injected (the
-    // restored-state body after any cut to the limit), not the full file. Best-effort.
-    if (compactionRecovery) {
-      try {
-        const hs = context.indexOf(compactionRecovery.head);
-        const from = hs < 0 ? -1 : hs + compactionRecovery.head.length;
-        const to = from < 0 ? -1 : context.indexOf('</autopilot-restored-state>', from);
-        require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text: from < 0 ? '' : context.slice(from, to < 0 ? undefined : to) });
-      } catch { /* measurement only */ }
-    }
-    // Rolling input: after a clear / restart the seat's last few human prompts come back verbatim, labelled as data.
+    // Rolling input: only after a clear the seat's last few human prompts come back verbatim, labelled as data.
+    // startup / resume / compact do not inject it (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): the operator's own
+    // words are already in the transcript (startup / resume) or in the handoff (compact), and re-injecting them
+    // there spent up to 11 KB of the injection budget. The block itself is capped at 800 bytes (formatBlock).
     let rollingBlock = '';
-    if (source === 'clear' || source === 'startup' || source === 'resume') {
+    if (source === 'clear') {
       try {
         const R = require('./lib/rolling-input.js');
         const rc = R.readConfig({ home: homeDir });
         rollingBlock = R.formatBlock(R.load(R.rollingFile(R.seatKey()), rc.load));
       } catch { rollingBlock = ''; }
     }
+    // The single byte-budget site (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87; review noncompact-byte-budget):
+    // ALL four sources measure the FINAL string in UTF-8 bytes against the 2400 ceiling. Fixed priority:
+    // recovery, resume, rolling. Each is a whole block with complete tags; a block that does not fit is
+    // dropped whole and replaced by one "[略] <name> N bytes" line — never sliced mid-string.
+    // The first pass's blocks presume the resume block: the recovery's fleet section is deferred to it
+    // (deferFleetToResume) and the decision cards deduped against it (dedupeCompactDecisionCards). When the budget
+    // drops the resume block, fitInjection re-runs with the ORIGINAL recovery and prefix (refit), so the fleet info
+    // and the cards are not lost from both emitted sources (review resume-before-selection). If that retry readmits
+    // the resume, it rides the DEDUPLICATED prefix (slimmedBase) — the original prefix would re-list the cards the
+    // resume block already names — and keeps its own recovery choice (pinOnReadmission) (review refit-resume-readmission).
+    const baseSlimmed = dedupeCompactDecisionCards(composedPrefix, resumeBlock, source);
+    const resumeDependent = recoveryOriginal !== null || baseSlimmed !== composedPrefix;
+    const budget = fitInjection({
+      base: baseSlimmed,
+      blocks: [
+        compactionRecovery && compactionRecovery.body ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail } : null,
+        resumeBlock ? { name: 'resume', text: resumeBlock } : null,
+        rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null,
+      ],
+      capBytes: INJECT_MAX_BYTES,
+      refit: resumeDependent
+        ? { base: composedPrefix, slimmedBase: baseSlimmed, pinOnReadmission: ['restored-state'], blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null] }
+        : null,
+    });
+    // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was ACTUALLY injected —
+    // the surviving recovery body of the final string, not the pre-budget composed text (review coverage-before-cut:
+    // an id cut by the budget is never recorded). A DROPPED recovery still writes the record with empty ids, so the
+    // session's earlier compaction does not keep orphan ids in the coverage file (review coverage-stale-session).
+    // Best-effort.
+    if (compactionRecovery) {
+      try {
+        let text = '';
+        if (compactionRecovery.body && budget.kept.includes('restored-state')) {
+          const hs = budget.text.indexOf(compactionRecovery.head);
+          const from = hs < 0 ? -1 : hs + compactionRecovery.head.length;
+          const to = from < 0 ? -1 : budget.text.indexOf('</autopilot-restored-state>', from);
+          if (from >= 0) text = budget.text.slice(from, to < 0 ? undefined : to);
+        }
+        require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text });
+      } catch { /* measurement only */ }
+    }
     const output = buildSessionStartOutput({
-      context: dedupeCompactDecisionCards(context, resumeBlock, source) + resumeBlock + rollingBlock,
+      context: budget.text,
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
     });
     process.stdout.write(JSON.stringify(output, null, 2).replace(/\r\n/g, '\n') + '\n');
@@ -903,4 +1048,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards };
+module.exports = { dedupeCompactDecisionCards, fitInjection };

@@ -3,7 +3,6 @@
 const BASE_AUTOPILOT_CONTEXT = `You have **Autopilot** lifecycle skills. Invoke the skill that applies.`;
 
 const path = require('path');
-const { sessionStartBriefHeaderLine } = require('../../../hooks/lib/brief-header-template.js');
 const OPEN_DECISION_JS = path.join(__dirname, '..', '..', '..', 'scripts', 'open-decision.js');
 function shellQuotePath(p) {
   if (/^[A-Za-z0-9_/.:@%+=,-]+$/.test(p)) return p;
@@ -19,13 +18,12 @@ function teamRole() {
 
 function ownerQuestionLine(slim) {
   const role = teamRole();
-  if (role === 'solo' || role === 'pm') return slim ? openCardLine('${CLAUDE_PLUGIN_ROOT}/scripts/open-decision.js') : OPEN_CARD_LINE;
+  // "open a card" only for pm/lead (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): solo/lane seats ask via request-decision.
+  if (role === 'pm' || role === 'lead') return slim ? openCardLine('${CLAUDE_PLUGIN_ROOT}/scripts/open-decision.js') : OPEN_CARD_LINE;
   // slim: a literal, worktree- and pin-independent path, so two sessions of one seat get the same bytes.
   const req = slim ? '${CLAUDE_PLUGIN_ROOT}/scripts/request-decision.js' : shellQuotePath(path.join(__dirname, '..', '..', '..', 'scripts', 'request-decision.js'));
   return `node ${req} send --question <q> --option <l>::<d> --recommendation <l> --boundary <b>. Request id (r- + 8 hex).`;
 }
-// A user-reader doc: it sits in the layout registry's guide dir (docs/ at bootstrap, docs/guide/ from P1).
-const TOKEN_DISCIPLINE_DOC = path.join(__dirname, '..', '..', '..', ...require('../../../scripts/lib/repo-layout.js').path('guide_dir').split('/'), 'token-discipline.md');
 const DECISION_SCHEMA = 'autopilot.decision/2';
 
 // The live cards of the project, split by state the way scripts/open-decision.js show does: { open, awaiting_operator_action, pending_dispatch } (closed
@@ -131,7 +129,9 @@ function landedAnswerLines(cwd) {
   }
 }
 
-const SLIM_TOKEN_DISCIPLINE_DOC = '${CLAUDE_PLUGIN_ROOT}/' + require('../../../scripts/lib/repo-layout.js').path('guide_dir') + '/token-discipline.md';
+// The Token discipline doc and the Agent brief first-line template are NOT injected at startup anymore
+// (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87): the brief first line is enforced/提示 at dispatch time by dispatch-model-guard,
+// and the token rules live in the guide doc read on demand. The compact pointer line (COMPACT_RULE_POINTERS) still names both.
 
 // The per-session lines of the base context (open cards, console answers, PM stuck list): moved to the first prompt in slim mode.
 function volatileBaseLines(cwd = process.cwd()) {
@@ -154,15 +154,11 @@ function buildBaseContext(cwd = process.cwd(), { slim = false, layered = null, c
   if (slim) {
     return `${BASE_AUTOPILOT_CONTEXT}
 ${ownerQuestionLine(true)}
-[待決回覆]: act; cards close. use the show tool.
-Token discipline: ${SLIM_TOKEN_DISCIPLINE_DOC}
-${sessionStartBriefHeaderLine()}`;
+[待決回覆]: act; cards close. use the show tool.`;
   }
   return `${BASE_AUTOPILOT_CONTEXT}
 ${ownerQuestionLine()}
-[待決回覆]: act; cards close. use the show tool.
-Token discipline: ${TOKEN_DISCIPLINE_DOC}
-${sessionStartBriefHeaderLine()}${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
+[待決回覆]: act; cards close. use the show tool.${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
 }
 
 // Appended to a trimmed recovery body. Counted inside the room left for that body.

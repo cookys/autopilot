@@ -25,12 +25,15 @@ const TIMEOUT_MS = 4000;
 const WATCHDOG_DEFAULT_SECS = 180;
 const WATCHDOG_MAX_SECS = 3600;
 
+// The override is validated BEFORE any trim: a value with leading/trailing whitespace (" 45 ", "45\n")
+// is invalid (one watchdog_timeout_invalid row) and falls back to the default, never silently honoured.
 function watchdogSpawnSeconds(env, stateDir, member) {
   const raw = env && env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
-  if (raw === undefined || String(raw).trim() === '') return WATCHDOG_DEFAULT_SECS;
-  const s = String(raw).trim();
-  // Digits only: Number("1e-400") is finite but 0, "45.5"/"-5"/" 45" are not integer strings —
-  // the regex is the single gate, so every rejected form leaves exactly one telemetry row.
+  if (raw === undefined || String(raw) === '') return WATCHDOG_DEFAULT_SECS;
+  const s = String(raw);
+  // Digits only: Number("1e-400") is finite but 0, "45.5"/"-5"/" 45"/"45 " are not integer strings —
+  // the regex is the single gate (a whitespace-padded value fails it and leaves exactly one row), so
+  // every rejected form leaves exactly one telemetry row.
   if (!/^\d+$/.test(s)) {
     watchdogFallback(stateDir, member, 'not-digits-in-0..3600', s.slice(0, 60));
     return WATCHDOG_DEFAULT_SECS;
@@ -202,9 +205,15 @@ function seatControl(action, env, stateDir, addr, sid) {
 // the SAME lock, so an older watchdog can never lift a pause a newer clear created between its read
 // and its resume. OS flock on a descriptor opened with fs.openSync and kept until the section ends
 // (the account-observation pattern; Node has no flockSync of its own). flock(1) takes the lock on
-// the inherited fd; perl (Fcntl) is the fallback where flock(1) is absent (stock macOS). Every step
-// is best effort: a missing tool, an unopenable file or a holder that outlasts the wait runs the
-// section unlocked rather than throwing — a lost lock weakens the guard, it never blocks delivery.
+// the inherited fd; perl (Fcntl) is the fallback where flock(1) is absent (stock macOS).
+// Two outcomes are told apart deliberately (CLEARWD3 finding lock-contention-expiry):
+// - CONTENTION (busy past the wait): another process demonstrably holds the lock, so the lock IS
+//   working. withHandoffLock returns 'lock-contention' and fn does NOT run: a decision made without
+//   the lock could be wrong (the watchdog defers and retries on its own clock; see
+//   scripts/lib/handoff-clear-watchdog.js).
+// - UNAVAILABLE (no lock tool, unopenable file, a non-regular file such as a FIFO): the lock cannot
+//   guard anything, so fn runs unlocked rather than throwing — a lost lock weakens the guard, it
+//   never blocks delivery — and fn's own value is returned.
 const LOCK_WAIT_MS = 5000;
 const LOCK_TOOL_TIMEOUT_MS = 2000;
 const LOCK_POLL_MS = 20;
@@ -219,10 +228,14 @@ function findTool(name) {
   return null;
 }
 
-// One non-blocking attempt: { fd } when held, null when busy, false when no lock tool exists.
+// One non-blocking attempt. Results: { fd } held; null busy (contention — the flock tools report it);
+// false unavailable (no lock tool, unopenable file, or a non-regular file such as a FIFO).
+// O_NONBLOCK on the open: a FIFO with no reader would block open() forever (before the isFile() check
+// below could reject it), hanging dispatch or the watchdog despite the bounded lock wait; with it the
+// open fails at once (ENXIO) and the fd path never runs (CLEARWD3 finding blocking-lock-open).
 function tryHandoffLock(lockPath) {
   let fd;
-  try { fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600); } catch (_) { return false; }
+  try { fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600); } catch (_) { return false; }
   try { if (!fs.fstatSync(fd).isFile()) throw new Error('ENOTREG'); } catch (_) { try { fs.closeSync(fd); } catch (_) { /* ignore */ } return false; }
   const runs = [];
   const flock = findTool('flock');
@@ -239,23 +252,29 @@ function tryHandoffLock(lockPath) {
   return null;
 }
 
-// Runs fn under an exclusive flock on <stateDir>/handoff-clear.lock, polling until LOCK_WAIT_MS.
-// Returns fn's value. When the lock cannot be taken (busy past the wait), the lock file is
-// unusable, or no flock tool exists, fn still runs unlocked: the guard is best-effort by
-// contract, never a new failure mode on the hook path.
-function withHandoffLock(stateDir, fn) {
+// Runs fn under an exclusive flock on <stateDir>/handoff-clear.lock, polling until lockWaitMs
+// (default LOCK_WAIT_MS). Returns fn's value when the section ran under the lock. When the lock is
+// BUSY past the wait, fn does NOT run: the return value is the string 'lock-contention' — another
+// process demonstrably holds the lock, so a decision made without it could be wrong (the watchdog
+// defers on this; CLEARWD3 finding lock-contention-expiry). The lock being UNAVAILABLE (no tool,
+// unopenable file, a FIFO or other non-regular file) is the fail-open case: fn still runs unlocked
+// — the guard is best-effort by contract, never a new failure mode on the hook path — and fn's own
+// value comes back. An optional `lockWaitMs` overrides the per-attempt wait (the watchdog's
+// deferred retries use it).
+function withHandoffLock(stateDir, fn, { lockWaitMs = LOCK_WAIT_MS } = {}) {
   let lockPath;
   try {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     lockPath = path.join(stateDir, 'handoff-clear.lock');
   } catch (_) { return fn(); } // the state dir cannot even be created: nothing to lock against
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + lockWaitMs;
   for (;;) {
     const held = tryHandoffLock(lockPath);
     if (held) {
       try { return fn(); } finally { try { fs.closeSync(held.fd); } catch (_) { /* closing the descriptor frees the lock */ } }
     }
-    if (held === false || Date.now() >= deadline) return fn(); // no tool, or busy past the wait: run unlocked
+    if (held === false) return fn(); // no tool / FIFO / unopenable: run unlocked (fail-open)
+    if (Date.now() >= deadline) return 'lock-contention'; // busy past the wait: the caller decides, never resume unlocked
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
   }
 }
@@ -319,7 +338,6 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     // cycle's rows can never land between an older watchdog's read and its resume (supersession race).
     // The not-accepted finally resume stays OUTSIDE the lock: it is a fail-open lift, never a decision.
     let accepted = false;
-    let result;
     const pauseThenClear = () => {
       if (handoff) seatControl('pause', env, stateDir, addr, sid); // records pause_ok INSIDE the lock
       try {
@@ -367,8 +385,19 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     // so pause_ok and clear_sent always land atomically from a watchdog's point of view. The not-accepted
     // finally resume stays OUTSIDE the lock: it is a fail-open lift, never a decision, and must never be
     // gated by the lock wait. withHandoffLock is best effort and never throws; the dispatch outer catch
-    // keeps the no-throw contract.
-    result = handoff ? withHandoffLock(stateDir, pauseThenClear) : pauseThenClear();
+    // keeps the no-throw contract. Under contention (a demonstrable holder) withHandoffLock returns the
+    // string 'lock-contention' and the section did NOT run: that is a retryable state (the next Stop
+    // re-attempts), reported as outcome 'deferred' — never a blind pause/clear without the lock, which
+    // is exactly the supersession race the lock exists to close (CLEARWD3 lock-contention-expiry).
+    let result;
+    if (handoff) {
+      const sectioned = withHandoffLock(stateDir, pauseThenClear);
+      result = sectioned === 'lock-contention'
+        ? { outcome: 'deferred', deferred: true, reason: 'lock-contention' }
+        : sectioned;
+    } else {
+      result = pauseThenClear();
+    }
     return remember(state, tier, action, result, { fp });
   } catch (e) {
     return remember(state, tier, action, { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) });

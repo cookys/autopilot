@@ -647,6 +647,90 @@ test('AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S=0 disables the watchdog spawn', () => {
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
+// CLEARWD3 finding blocking-lock-open: opening handoff-clear.lock as a FIFO without a reader blocks
+// O_WRONLY forever (before the isFile() check could reject it), hanging dispatch past the bounded lock
+// wait. With O_NONBLOCK the open fails at once (ENXIO) and withHandoffLock treats the FIFO as an
+// unavailable lock: the section runs unlocked (fail-open), fast. Negative control: drop O_NONBLOCK
+// from the open flags and this test hangs until the 10 s timeout kills it (red by timeout).
+test('withHandoffLock: a FIFO at handoff-clear.lock is refused without blocking (O_NONBLOCK open)', (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  // mkfifo is a POSIX tool; skip the case (not fail) where the platform has none.
+  const { spawnSync } = require('node:child_process');
+  if (spawnSync('/bin/sh', ['-c', 'command -v mkfifo'], { encoding: 'utf8' }).status !== 0) return;
+  const mk = spawnSync('/usr/bin/env', ['mkfifo', lockPath], { timeout: 2000 });
+  if (mk.status !== 0) return; // FIFO not creatable here: nothing to test
+  assert.ok(fs.statSync(lockPath).isFIFO(), 'fixture must be a FIFO');
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const started = Date.now();
+  // The section still runs (fail-open: an unavailable lock never blocks delivery) and returns its value.
+  const out = require('./seat-auto-restart.js').withHandoffLock(stateDir, () => 'ran-unlocked');
+  assert.equal(out, 'ran-unlocked');
+  // Fast: the bounded wait plus a hair — not a hang on the FIFO open.
+  assert.ok(Date.now() - started < 2000, `FIFO open must not block (took ${Date.now() - started} ms)`);
+});
+
+// CLEARWD3 finding lock-contention-expiry (dispatch side): when a demonstrable holder owns
+// handoff-clear.lock past the wait, the section must NOT run blind — the outcome is a retryable
+// 'deferred' (reason 'lock-contention'), no pause/clear argv, and the retry flag in
+// context-land-gate keeps the fire pending for the next Stop. Negative control: make
+// withHandoffLock run the section unlocked on contention (the old behaviour) and this goes red —
+// the blind pause/clear lands and the outcome is 'requested'.
+test('dispatch: a contended handoff-clear.lock defers the trip instead of running it unlocked', (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  fs.writeFileSync(lockPath, ''); // the holder's `>>` would create it, but stat below needs it first
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const addr = 'cookys/testhost/worker--claude';
+  const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  try {
+    // A real holder on its own clock: flocks the path and holds it far past any bounded wait.
+    const holder = require('child_process').spawn('/bin/sh', ['-c',
+      `exec 9>>"${lockPath}"; flock -n 9 || exit 1; sleep 6`], { stdio: 'ignore' });
+    t.after(() => { try { holder.kill('SIGKILL'); } catch { /* already gone */ } });
+    // Wait until the holder's flock shows in /proc/locks (by the lock file's inode): the probe
+    // would be indistinguishable from a missing holder otherwise. /proc/locks is Linux-only; on
+    // other platforms the holder simply sleeps and the dispatch still meets contention (the
+    // assertions hold either way — the wait below only accelerates the common case).
+    const inode = String(fs.statSync(lockPath).ino !== undefined ? fs.statSync(lockPath).ino : '');
+    let locked = false;
+    if (fs.existsSync('/proc/locks')) {
+      const locks = fs.readFileSync('/proc/locks', 'utf8');
+      const until = Date.now() + 5000;
+      while (Date.now() < until && !locked) {
+        locked = locks.includes(`:${inode} `);
+        if (!locked) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+      // Re-read once more if the first pass missed it (the holder may not have flock'ed yet).
+      if (!locked) locked = fs.readFileSync('/proc/locks', 'utf8').includes(`:${inode} `);
+    } else {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // no /proc/locks: give the holder a moment
+      locked = true;
+    }
+    assert.ok(locked, 'lock holder never took the lock');
+    // The dispatch trip runs NOW: withHandoffLock polls the held lock for LOCK_WAIT_MS (5 s), then
+    // reports contention — the section must not have run.
+    const state = {};
+    const out = require('./seat-auto-restart.js').requestAfterHandoff({
+      tier: 't2', sid: 'sid1', state, stateDir, config: { autoRestart: true },
+      env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+    });
+    assert.equal(out.outcome, 'deferred');
+    assert.equal(out.deferred, true);
+    assert.equal(out.reason, 'lock-contention');
+    // Nothing was sent: no pause, no clear, no blind resume — the trip waits for the next Stop.
+    assert.deepEqual(fleet.argv(), []);
+    const rows = rowsOf(fleet.dir);
+    assert.ok(!rows.some((row) => row.event === 'pause_ok' || row.event === 'clear_sent'), `no section rows may land: ${JSON.stringify(rows.map((x) => x.event))}`);
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+  }
+});
+
 // Review scenario (supersession-race, dispatch side): the whole handoff trip — pause (pause_ok) -> courier
 // clear -> clear_sent + spawn decision — must travel inside ONE handoff-clear.lock critical section, so an
 // older watchdog taking the lock never observes a half-written cycle (pause_ok without clear_sent, or the
@@ -728,6 +812,32 @@ test('a throwing spawnImpl only records watchdog_spawn_failed and never changes 
     assert.ok(row, `watchdog_spawn_failed row missing: ${JSON.stringify(rows.map((x) => x.event))}`);
     assert.equal(row.seat, 'worker--claude');
     assert.ok(String(row.rc || '').includes('ENOENT'), `rc should carry the error: ${JSON.stringify(row)}`);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+// CLEARWD3 finding watchdog-whitespace: the override is validated BEFORE any trim — a value padded
+// with leading/trailing whitespace (" 45 ", "45\n", "\t45") is INVALID (one watchdog_timeout_invalid
+// row, default 180), never silently honoured. Negative control: re-introduce the old
+// String(raw).trim() before the /^\d+$/ gate and the padded " 45" resolves as 45 and this goes red.
+test('watchdogSpawnSeconds: a whitespace-padded override is invalid — default 180 + one watchdog_timeout_invalid row, no trim', () => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: ' 45' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45 ' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '\t45\n' }, stateDir, 'worker--claude'), 180);
+    // Whitespace-only is whitespace-padded-invalid too: default 180 + row (only truly empty/unset
+    // skips the row — "a value with surrounding whitespace is invalid, use the default").
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '   ' }, stateDir, 'worker--claude'), 180);
+    const bad = rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid');
+    assert.equal(bad.length, 4, `expected exactly four invalid rows, got ${JSON.stringify(rowsOf(fleet.dir).map((x) => x.event))}`);
+    assert.ok(String(bad[0].rc).includes(' 45'), `rc must carry the rejected value: ${JSON.stringify(bad[0])}`);
+    assert.ok(String(bad[1].rc).includes('45 '), `rc must carry the rejected value: ${JSON.stringify(bad[1])}`);
+    assert.ok(bad[2].rc.startsWith('\t45\n'), `rc must carry the rejected value: ${JSON.stringify(bad[2])}`); // real tab/newline, shown escaped in JSON
+    // A clean unpadded value still resolves as-is (the gate is digits-only, not whitespace-phobia).
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45' }, stateDir, 'worker--claude'), 45);
+    assert.equal(rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid').length, 4);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 

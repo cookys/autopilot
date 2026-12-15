@@ -316,6 +316,128 @@ test('watch: the resume decision runs under handoff-clear.lock (the lock file is
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
+// CLEARWD3 finding blocking-lock-open (watchdog side): the watchdog's lock path opens the same
+// handoff-clear.lock. A FIFO there must fail at once (O_NONBLOCK), be treated as an unavailable lock
+// (fail-open), and the resume decision still runs — fast, never hanging on the FIFO open.
+// Negative control: drop O_NONBLOCK from the open flags in seat-auto-restart.js and this test times
+// out red (the open blocks forever on the reader-less FIFO).
+test('watch: a FIFO at handoff-clear.lock does not hang the watchdog — fail-open resume, fast', async (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  const { spawnSync } = require('node:child_process');
+  if (spawnSync('/bin/sh', ['-c', 'command -v mkfifo'], { encoding: 'utf8' }).status !== 0) return;
+  const mk = spawnSync('/usr/bin/env', ['mkfifo', lockPath], { timeout: 2000 });
+  if (mk.status !== 0) return; // FIFO not creatable here: nothing to test
+  assert.ok(fs.statSync(lockPath).isFIFO(), 'fixture must be a FIFO');
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  const started = Date.now();
+  const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
+  // Unavailable lock: the decision ran (fail-open) and the resume went out — but without ever
+  // blocking on the FIFO open (the bounded wait plus a hair, not the node test timeout).
+  assert.equal(r.action, 'resume');
+  assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+  assert.ok(Date.now() - started < 5000, `watchdog must not hang on the FIFO lock (took ${Date.now() - started} ms)`);
+});
+
+// CLEARWD3 finding lock-contention-expiry (watchdog side): when a demonstrable holder owns
+// handoff-clear.lock past the per-attempt wait, the watchdog NEVER decides unlocked. It defers,
+// re-reads the journal on every retry, and stands down as soon as the holder's rows tell it to
+// (superseded / already-lifted). This models the finding's race: an older watchdog waiting from the
+// start is queued behind a newer dispatch that holds the lock for ~350 ms and writes a NEWER
+// clear_sent while it holds — the old worker must see those rows and skip, not resume.
+// Negative control: make watch() resume on 'lock-contention' (drop the deferral loop) and this goes
+// red — the stale worker resumes the newer pause blind.
+test('watch: a contended lock defers until the holder releases; newer clear_sent during the hold stands this worker down', async (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // this worker's clear
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  const ackPath = `${lockPath}.ack.${process.pid}`;
+  const journalPath = path.join(stateDir, 'handoff-clear.jsonl');
+  // A real holder on its own clock: flocks the path, acks, appends a NEWER cycle's pause_ok +
+  // clear_sent while holding, keeps holding for HOLD_MS, then exits (releasing the flock).
+  const SLEEP_MS = 30;   // this worker's initial sleep before it queues on the lock
+  const HOLD_MS = 350;   // holder releases here: after the worker's retries have been running
+  const NEW_ROWS_AT_MS = 150; // newer rows land mid-hold: the worker's deferred re-read sees them
+  const pauseRow = JSON.stringify({ seat: SEAT, event: 'pause_ok', ts: '2026-12-15T06:14:33.000Z', session: 'sid2', rc: 0 });
+  const clearRow = JSON.stringify({ seat: SEAT, event: 'clear_sent', ts: '2026-12-15T06:14:33.000Z', session: 'sid2' });
+  const holder = require('child_process').spawn('/bin/sh', ['-c',
+    `exec 9>>"${lockPath}"; flock -n 9 || exit 1; echo held > "${ackPath}"; sleep ${(NEW_ROWS_AT_MS) / 1000}; ` +
+    `echo '${pauseRow}' >> "${journalPath}"; echo '${clearRow}' >> "${journalPath}"; ` +
+    `sleep ${(HOLD_MS - NEW_ROWS_AT_MS) / 1000}`],
+    { stdio: 'ignore' });
+  const until = Date.now() + 5000;
+  let held = false;
+  while (Date.now() < until && !held) {
+    held = fs.existsSync(ackPath) && fs.readFileSync(ackPath, 'utf8').includes('held');
+    if (!held) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  assert.ok(held, 'lock holder never acquired');
+  // Total budget generous enough to cover the hold; the deferral loop retries every 5 ms so the
+  // post-release re-read lands almost immediately.
+  const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 3, sleepMs: SLEEP_MS, retryMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
+  // The holder's newer clear_sent supersedes this worker: skip, no resume, no unlocked decision.
+  assert.equal(r.action, 'skip');
+  assert.equal(r.reason, 'superseded');
+  assert.deepEqual(fleet.argv(), []);
+  const got = rows(stateDir);
+  assert.ok(got.some((row) => row.event === 'watchdog_superseded'), `watchdog_superseded missing: ${JSON.stringify(got.map((x) => x.event))}`);
+  assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+  assert.ok(!got.some((row) => row.event === 'resume_ok'));
+  assert.ok(!got.some((row) => row.event === 'watchdog-deferred-lock'), `must stand down via superseded, not the deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
+});
+
+// The other half of lock-contention-expiry: the holder NEVER releases and NO newer rows appear —
+// the total deadline expires with a demonstrable holder. Then: no resume (never unlocked), one
+// watchdog-deferred-lock row. This is the exact finding scenario: the older watchdog must not
+// resume the newer pause it never got the lock to read.
+test('watch: total deadline expires under a contended lock — no resume, one watchdog-deferred-lock row', async (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  const ackPath = `${lockPath}.ack.${process.pid}`;
+  // A holder that takes the lock and never lets go until killed.
+  const holder = require('child_process').spawn('/bin/sh', ['-c',
+    `exec 9>>"${lockPath}"; flock -n 9 || exit 1; echo held > "${ackPath}"; sleep 10`],
+    { stdio: 'ignore' });
+  const until = Date.now() + 5000;
+  let held = false;
+  while (Date.now() < until && !held) {
+    held = fs.existsSync(ackPath) && fs.readFileSync(ackPath, 'utf8').includes('held');
+    if (!held) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  assert.ok(held, 'lock holder never acquired');
+  try {
+    const started = Date.now();
+    // timeoutSecs 0.02 = a 20 ms total budget (fast test, still a real deferral window: retries
+    // every 5 ms give up at the deadline while the holder still owns the lock).
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 0.02, sleepMs: 5, retryMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'skip');
+    assert.equal(r.reason, 'lock-contention');
+    // The per-attempt lock wait is shorter than the total budget, so the deadline (not the wait)
+    // is what ends the deferral.
+    assert.ok(Date.now() - started < 3000, `deferral must end at the total deadline (took ${Date.now() - started} ms)`);
+    assert.deepEqual(fleet.argv(), [], 'a contended lock must never produce an unlocked resume');
+    const got = rows(stateDir);
+    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-deferred-lock'], `exactly one deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+    assert.ok(!got.some((row) => row.event === 'resume_ok'));
+  } finally {
+    try { holder.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+});
+
 test('readHandoffRows tolerates a missing file and torn rows', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-rows-'));
   try {

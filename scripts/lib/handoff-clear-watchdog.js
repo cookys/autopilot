@@ -20,6 +20,9 @@
  * `resume_watchdog` row to the same jsonl. The read AND the resume travel under that lock, closing the
  * supersession race: a newer clear accepted between the wait and the resume writes its clear_sent under
  * the same lock, so this stale worker sees it and stands down instead of lifting the new pause.
+ * When the lock is contended (a demonstrable holder) this worker never decides unlocked: it defers,
+ * re-reading the journal on every retry, until the holder releases or the total deadline expires — at
+ * that point one `watchdog-deferred-lock` row is recorded and no resume is sent.
  * Fail-open: a bad argument, an unreadable jsonl or a throwing seatControl
  * never throws and never blocks anything — this runs detached, off every hook's runtime path.
  *
@@ -71,7 +74,16 @@ function decide(rows, seat, clearTs) {
 // The post-wait read AND the resume travel under the same handoff-clear.lock the dispatch side writes
 // pause_ok/clear_sent under (withHandoffLock): without the lock, a newer clear accepted between this
 // worker's journal read and its seatControl would be lifted by this stale worker.
-async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, env = process.env } = {}) {
+// Lock contention is told apart from an unavailable lock (CLEARWD3 finding lock-contention-expiry):
+// when withHandoffLock reports 'lock-contention' a demonstrable holder owns the critical section, so
+// this worker NEVER decides unlocked — it defers, re-reads the journal on every retry, and keeps
+// retrying until the holder releases or the total deadline (timeout-secs, measured from spawn time)
+// expires; at that point it logs one watchdog-deferred-lock row and ends without resuming. An
+// UNAVAILABLE lock (no tool / FIFO) is the fail-open case: the section runs unlocked.
+const LOCK_RETRY_MS = 100; // deferred retry cadence while a holder owns the lock
+const LOCK_ATTEMPT_MS = 50; // per-attempt lock wait: short, so the total deadline (not the wait) ends the deferral
+
+async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, env = process.env, retryMs = null } = {}) {
   const seat = seatArg(member);
   if (!stateDir || !seat || !clearTs || !Number.isFinite(timeoutSecs) || timeoutSecs < 0) {
     return { action: 'skip', reason: 'bad-args' };
@@ -83,9 +95,12 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     appendHandoffEvent(stateDir, seat, 'watchdog_bad_ts', undefined, undefined, clearTs);
     return { action: 'skip', reason: 'bad-ts' };
   }
+  // The total deadline is the spawn-time timeout-secs budget (dispatch already spent part of it); the
+  // deferred lock retries below stay inside it, so the watchdog's own wall-clock bound never grows.
+  const deadlineAt = Date.now() + timeoutSecs * 1000;
   if (timeoutSecs > 0) await sleep((sleepMs === null ? timeoutSecs * 1000 : sleepMs));
   const { withHandoffLock } = require('../../hooks/lib/seat-auto-restart.js');
-  return withHandoffLock(stateDir, () => {
+  const decideUnderLock = () => {
     // Re-read inside the lock: the rows may have changed since any earlier read, and holding the lock
     // is what keeps a newer clear's pause_ok/clear_sent from interleaving with this decision.
     const rows = readHandoffRows(stateDir);
@@ -102,7 +117,30 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     seatControl('resume', env, stateDir, member); // records resume_ok / resume_failed itself
     appendHandoffEvent(stateDir, seat, 'resume_watchdog');
     return { action: 'resume' };
-  });
+  };
+  let attempt = withHandoffLock(stateDir, decideUnderLock, { lockWaitMs: LOCK_ATTEMPT_MS });
+  // Contention deferral: re-read on every retry (a superseding clear_sent or an already-lifted pause
+  // ends the loop even without the lock); never resume without the lock.
+  while (attempt === 'lock-contention') {
+    const fresh = readHandoffRows(stateDir);
+    if (fresh.some((row) => row.seat === seat && row.event === 'clear_sent' && Date.parse(row.ts) > Date.parse(clearTs))) {
+      const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+      appendHandoffEvent(stateDir, seat, 'watchdog_superseded', undefined, undefined, clearTs);
+      return { action: 'skip', reason: 'superseded' };
+    }
+    if (pauseLifted(fresh, seat, clearTs)) return { action: 'skip', reason: 'already-lifted' };
+    if (Date.now() >= deadlineAt) break;
+    await sleep(retryMs === null ? LOCK_RETRY_MS : retryMs);
+    attempt = withHandoffLock(stateDir, decideUnderLock, { lockWaitMs: LOCK_ATTEMPT_MS });
+  }
+  if (attempt === 'lock-contention') {
+    // Total deadline expired with a demonstrable holder: the pause stays put, the newer cycle's
+    // watchdog (or the seat's own cap) owns it. One telemetry row, no resume.
+    const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+    appendHandoffEvent(stateDir, seat, 'watchdog-deferred-lock');
+    return { action: 'skip', reason: 'lock-contention' };
+  }
+  return attempt;
 }
 
 async function main(argv = process.argv.slice(2)) {

@@ -1085,6 +1085,22 @@ test('isCorrectionNote: both a correction marker AND a target marker are require
   assert.ok(!LJ.isCorrectionNote('裁：照上一則建議，完成後回應。'));
 });
 
+test('isCorrectionNote: an explicit 應是 is a correction target, ordinary 回應 still is not (LJPRE6)', () => {
+  // the reviewer's original sentence: it must stay skipped, not pair as a ruling
+  assert.ok(LJ.isCorrectionNote('更正：上一則引文應是「裁：選 B」。'));
+  // ordinary 回應 (reply) — even followed by 是 — is not a correction target
+  assert.ok(!LJ.isCorrectionNote('照上一則建議執行，完成後回應是好的。'));
+  assert.ok(!LJ.isCorrectionNote('裁：照上一則建議，完成後回應。'));
+});
+
+test('isReportComment: an opening 【 or [ before the readback token is still anchored (LJPRE6)', () => {
+  // the reviewer's original report: the quoted decision must not pair ahead of the ruling
+  assert.ok(LJ.isReportComment('【讀回】ruling 已記錄。\n裁：選 B。'));
+  assert.ok(LJ.isReportComment('[readback] ruling 已記錄。\n裁：選 B。'));
+  // still anchored to the opening: brackets mid-sentence do not qualify
+  assert.ok(!LJ.isReportComment('裁：照建議，完成後請【讀回】。'));
+});
+
 test('isReportComment: a readback word mid-sentence is not a readback report (anchored to the opening)', () => {
   assert.ok(!LJ.isReportComment('裁：照建議，完成後請讀回。'));
   assert.ok(!LJ.isReportComment('裁：照建議執行。'));
@@ -1155,6 +1171,20 @@ test('labelRuling: every numeric reference is validated; the mismatch beats a ne
   assert.strictEqual(LJ.labelRuling('裁：不選 A，改採選項 9。', '照 A 先修', opts), 'unknown');
   // the genuine decline is still recognised once every reference is in range
   assert.strictEqual(LJ.labelRuling('裁：不選 A，選 B。', '照 A 先修', opts), 'escalate_needed');
+  // a left identifier boundary guards the English `option` reference: the
+  // metric `adoption 90` is not a selection of option 90 (LJPRE6)
+  assert.ok(!LJ.selectionMismatch('裁：目標 adoption 90%。', opts));
+  assert.ok(LJ.selectionMismatch('裁：option 9。', opts)); // a real out-of-range reference still mismatches
+});
+
+test('labelRuling: an English option reference needs a left identifier boundary (LJPRE6)', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // the reviewer's original ruling: with the fix, only 選項 1 is a reference —
+  // a valid follow decision on the recommended A, not unknown via `option 90`
+  assert.strictEqual(LJ.labelRuling('裁：選項 1，目標 adoption 90%。', '照 A 先修', opts), 'follow');
 });
 
 test('rowsForTask: a correction note is skipped — the real ruling pairs (negative control)', () => {

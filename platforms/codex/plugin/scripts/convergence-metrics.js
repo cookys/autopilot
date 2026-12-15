@@ -143,7 +143,15 @@ function parseArgs(argv) {
     } else if (arg === '--reconcile-bin') {
       opts.reconcileBin = argv[++i] || null;
     } else if (arg === '--peers-json') {
-      opts.peersJson = argv[++i] || null;
+      const v = argv[++i];
+      if (!v) {
+        // An empty or missing value must not silently fall back to the live fleet roster:
+        // the data source has to be explicit. Print usage and refuse.
+        process.stderr.write('convergence-metrics: --peers-json requires a FILE path\n');
+        usage();
+        process.exit(2);
+      }
+      opts.peersJson = v;
     } else if (arg === '--help' || arg === '-h') {
       usage();
       process.exit(0);
@@ -601,10 +609,11 @@ function handinReady(opts, repo, skipped, env = process.env) {
     return { count: null, n: 0 };
   }
   // ticket-reconcile.js requires courier/member or ns/courier/member. An address that already
-  // carries a slash is passed through untouched (the other metrics' seat handling is unchanged);
-  // a bare member name is qualified from the roster first.
-  const name = String(opts.seat).trim().replace(/@.*$/, '');
-  const seat = name.includes('/') ? name : qualifySeat(name, peersRoster(opts, env));
+  // carries a slash is passed through EXACTLY as given — no host-suffix stripping, no rewrite
+  // (the other metrics' seat handling is unchanged); a bare member name (no slash) is
+  // qualified from the roster first.
+  const raw = String(opts.seat).trim();
+  const seat = raw.includes('/') ? raw : qualifySeat(raw.replace(/@.*$/, ''), peersRoster(opts, env));
   if (!seat) {
     // A bare name that could not be qualified: record the reason, never a silent skip.
     skipped.reconcile += 1;

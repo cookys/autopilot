@@ -43,6 +43,11 @@
 //               before ticket-reconcile runs (the stub records the seat it received); an
 //               unqualifiable bare seat (absent from the roster, or ambiguous across couriers)
 //               records skipped.reconcile_reason = seat_not_qualified, never a silent skip.
+//               A slash-carrying --seat (e.g. ns/cour/member@host) is passed to
+//               ticket-reconcile EXACTLY as given — no host-suffix strip or other rewrite —
+//               and only a bare name (no slash) goes through the roster lookup.
+//   (NC-peers)  an empty or missing --peers-json value is refused at parse time (usage +
+//               nonzero exit); it must never degrade to the live `fleet peers --json` read.
 // Sandbox: temp HOME, temp runs dir, temp git repo; GIT_CONFIG_GLOBAL via lib/test-git-env; the
 // fake fleet binary is never called (reconcile is stubbed via --reconcile-bin, the roster via
 // --peers-json).
@@ -813,6 +818,53 @@ test('metric 4: an unqualifiable bare --seat records seat_not_qualified, never s
   }), { HOME: home });
   assert.strictEqual(out2.handin_ready, null);
   assert.strictEqual(out2.skipped.reconcile_reason, 'seat_not_qualified');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 4: a slash-carrying --seat is passed to reconcile untouched, host suffix and all (NC)', () => {
+  const home = tmpHome();
+  // The review's original input: fl/cmet/alice@host. Pre-fix the @host suffix was stripped
+  // BEFORE the slash check, so reconcile saw fl/cmet/alice — a rewrite of a pass-through
+  // address. Post-fix any input carrying a slash reaches ticket-reconcile exactly as given.
+  const seen = path.join(home, 'seen.json');
+  const stub = path.join(home, 'fake-reconcile.js');
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+const i = process.argv.indexOf('--seat');
+const seat = i >= 0 ? process.argv[i + 1] : '';
+require('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ seat }));
+process.stdout.write(JSON.stringify({ rows: [
+  { task_id: '${T1}', rule: 'R3', state: 'result_reported' },
+], summary: { total: 1, R1: 0, R2: 0, R3: 1, R4: 0, R5: 0 }, balance_ok: true }));
+`);
+  // The roster offers a DIFFERENT qualification for the member: if the as-given pass-through
+  // were lost and the (rewritten) member went through the roster instead, the recorded seat
+  // could not be the as-given address.
+  const peers = path.join(home, 'peers.json');
+  fs.writeFileSync(peers, JSON.stringify({ members: [
+    { member: 'alice', courier: 'other', namespace: 'fl', state: 'live' },
+  ] }));
+  const out = compute(baseOpts({
+    runsDir: path.join(home, 'nonexistent'), repo: null,
+    seat: 'fl/cmet/alice@host', reconcileBin: stub, peersJson: peers,
+  }), { HOME: home });
+  assert.strictEqual(JSON.parse(fs.readFileSync(seen, 'utf8')).seat, 'fl/cmet/alice@host',
+    'reconcile receives the address exactly as given, not a rewritten form');
+  assert.strictEqual(out.handin_ready, 1);
+  assert.strictEqual(out.skipped.reconcile, 0);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('CLI: an empty or missing --peers-json value is refused with usage, no live-fleet fallback (NC)', () => {
+  const home = tmpHome();
+  // The review's original inputs: --peers-json "" (empty value) and --peers-json with no
+  // following value. Pre-fix both became null and the roster read fell back to the live
+  // `fleet peers --json` spawn (a wrong data source for a metrics run); post-fix parseArgs
+  // prints usage and exits nonzero before anything is computed.
+  for (const [label, args] of [['empty', [SCRIPT, '--peers-json', '']], ['missing', [SCRIPT, '--peers-json']]]) {
+    const run = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.notStrictEqual(run.status, 0, `--peers-json ${label} value must exit nonzero`);
+    assert.match(run.stderr, /usage: convergence-metrics\.js/, `--peers-json ${label}: usage is printed`);
+  }
   fs.rmSync(home, { recursive: true, force: true });
 });
 

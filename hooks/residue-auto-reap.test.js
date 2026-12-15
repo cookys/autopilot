@@ -21,14 +21,17 @@ function sh(cmd, args, cwd) {
   return r.stdout.trim();
 }
 
-// Stub sweep: records its argv (one JSON line per call) and writes a valid autopilot.residue-auto/1 result.
+// The stub sweep writes its result next to the repo's git-common-dir; for a BARE common dir (no worktree
+// checked out) `git -C <repo> rev-parse --git-common-dir` would fail, so the result goes to <repo>/.git.
 function stubSweep(dir, { needs = 2, bytes = 5 * 1048576, staleRanAt = false } = {}) {
   const file = path.join(dir, 'stub-sweep.js');
   fs.writeFileSync(file, `'use strict';
 const fs = require('fs'); const path = require('path'); const cp = require('child_process');
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const repo = process.argv[process.argv.indexOf('--repo') + 1];
-const common = path.resolve(repo, cp.execFileSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim());
+let common;
+try { common = path.resolve(repo, cp.execFileSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim()); }
+catch (_e) { common = path.join(repo, '.git'); }
 fs.writeFileSync(path.join(common, 'autopilot-residue-auto.json'), JSON.stringify({
   schema: 'autopilot.residue-auto/1', ran_at: ${staleRanAt ? "'2020-01-01T00:00:00.000Z'" : 'new Date().toISOString()'},
   removed: [], archived: [], needs_human: [], needs_human_count: ${needs}, needs_human_bytes: ${bytes},
@@ -82,6 +85,23 @@ function advisories(fx, sid) {
 }
 
 const SID = 'sess-1';
+
+// Second repo (B): the manifest repo the cwd repo (A) dispatched into. Same stub sweep; its result and
+// stamp land in B's own .git.
+function initRepoB(root) {
+  const repoB = path.join(root, 'repo-b');
+  fs.mkdirSync(repoB);
+  sh('git', ['init', '-q', '-b', 'main'], repoB);
+  sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repoB);
+  return repoB;
+}
+
+function writeManifest(runsDir, name, obj) {
+  fs.mkdirSync(runsDir, { recursive: true });
+  fs.writeFileSync(path.join(runsDir, `${name}.manifest.json`), JSON.stringify(obj));
+}
+
+const reposOf = (log) => log.map((c) => c[c.indexOf('--repo') + 1]).filter(Boolean);
 
 test('reap and closeout classify a repointed gitfile without running its fsmonitor', () => {
   const fx = fixture();
@@ -162,6 +182,64 @@ test('fires: spawns the sweep detached with the contract argv, writes the stamp,
   assert.strictEqual(adv.kind, 'residue');
   assert.match(adv.text, /2 worktree\/branch leftovers need you, 5 MB/);
   assert.match(adv.text, /Hygiene tab/);
+});
+
+test('dispatched repos: the cwd repo AND a repo dispatched into within 7 days are each swept once; the second session is throttled per repo', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const commonB = path.join(repoB, '.git');
+  const runs = path.join(fx.root, 'runs');
+  writeManifest(runs, 'run-b1', {
+    run_id: 'run-b1', repo_identity: `git-common-dir:${commonB}`, session_id: SID,
+    started_epoch: Math.floor(Date.now() / 1000),
+  });
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+  assert.strictEqual(r.status, 0);
+  assert.ok(waitFor(() => reposOf(calls(fx)).includes(fs.realpathSync(repoB))), 'the dispatched repo B is swept too');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.deepStrictEqual(reposOf(calls(fx)).sort(), [fs.realpathSync(fx.repo), fs.realpathSync(repoB)].sort(), 'exactly one sweep per repo');
+  // B keeps its own 24 h stamp: a second session does not trigger it again
+  assert.ok(fs.existsSync(path.join(commonB, 'autopilot-residue-auto.stamp')), 'B has its own stamp');
+  runHook(fx, { session_id: 'sess-2', cwd: fx.repo });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.strictEqual(calls(fx).length, 2, 'second session within 24 h: neither repo is swept again');
+});
+
+test('dispatched repos: a manifest pointing at a non-existent path, a non-git dir, an old run, or the cwd repo itself is skipped', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const runs = path.join(fx.root, 'runs');
+  const notGit = path.join(fx.root, 'not-a-repo');
+  fs.mkdirSync(notGit);
+  writeManifest(runs, 'run-missing', { repo_identity: 'git-common-dir:/nonexistent-xyz/repo', started_epoch: Math.floor(Date.now() / 1000) });
+  writeManifest(runs, 'run-nogit', { repo_identity: `git-common-dir:${notGit}`, started_epoch: Math.floor(Date.now() / 1000) });
+  writeManifest(runs, 'run-old', { repo_identity: `git-common-dir:${path.join(repoB, '.git')}`, started_epoch: Math.floor(Date.now() / 1000) - 8 * 86400 });
+  writeManifest(runs, 'run-same', { repo_identity: `git-common-dir:${fx.common}`, started_epoch: Math.floor(Date.now() / 1000) });
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  runHook(fx, { session_id: SID, cwd: fx.repo });
+  assert.ok(waitFor(() => calls(fx).length >= 1));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.deepStrictEqual(reposOf(calls(fx)), [fs.realpathSync(fx.repo)], 'only the cwd repo: the manifest repos were skipped');
+});
+
+test('dispatched repos: at most 8 manifest repos per session', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const runs = path.join(fx.root, 'runs');
+  const extra = [];
+  for (let i = 0; i < 10; i++) {
+    const repoX = path.join(fx.root, `repo-x${i}`);
+    fs.mkdirSync(repoX);
+    sh('git', ['init', '-q', '-b', 'main'], repoX);
+    sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repoX);
+    extra.push(repoX);
+    writeManifest(runs, `run-x${i}`, { repo_identity: `git-common-dir:${path.join(repoX, '.git')}`, started_epoch: Math.floor(Date.now() / 1000) });
+  }
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  runHook(fx, { session_id: SID, cwd: fx.repo });
+  assert.ok(waitFor(() => reposOf(calls(fx)).length >= 9), 'cwd repo + 8 manifest repos');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.strictEqual(calls(fx).length, 9, 'the 9th and 10th manifest repos are not swept');
 });
 
 test('the hook returns fast (it never waits for the sweep)', () => {

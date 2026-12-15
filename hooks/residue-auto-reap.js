@@ -7,6 +7,13 @@
  * (one git process + a few stats). The sweep only removes what the contract allows (missing-dir worktrees, lease-expired
  * or integrated clean marker worktrees, long-idle archived dispatch branches); everything else is listed for the owner.
  *
+ * Repos swept (Fleet-Task 01M9WDS16WZ3Y39S6JA05JB6V0): the repo the session cwd sits in, PLUS every repo this seat
+ * dispatched into within the last 7 days — read from the dispatch run manifests through the same runs-dir resolution
+ * as scripts/dispatch-closeout-table.js (scripts/lib/dispatch-runs-manifests.js), `repo_identity` deduped by git-common-dir,
+ * each pointed at its main worktree. A manifest repo whose common dir is gone or is not a git dir is skipped; the cwd repo
+ * is never swept twice; at most 8 manifest repos per session. Each repo keeps its own 24 h stamp under its own
+ * git-common-dir, so a repo stamped recently costs one stat, not one sweep.
+ *
  *   - Throttle: `<git-common-dir>/autopilot-residue-auto.stamp`. The hook only reads its mtime; the detached runner
  *     (hooks/residue-auto-reap-lib.js `run`, started under `flock -n <git-common-dir>/autopilot-residue-auto.lock`) re-checks
  *     and writes it under the lock, so two sessions never run two sweeps.
@@ -44,22 +51,31 @@ function run(payload) {
   const facts = lib.gitFacts(cwd);
   if (!facts) return; // not a git repo
   if (lib.insideDispatchWorktree(facts.toplevel)) return; // a dispatch worktree is a leaf, never the place to sweep from
-  if (lib.stampFresh(facts.common)) return; // one run per repo per 24 h
   if (!lib.onPath('flock')) {
     process.stderr.write(`${TAG}: not run: flock(1) (util-linux) is not available on PATH\n`);
     return;
   }
   const sweep = process.env.AUTOPILOT_RESIDUE_AUTO_SWEEP || '';
-  const { cmd, args } = lib.buildSpawn({
-    nodeBin: process.execPath,
-    common: facts.common,
-    repo: lib.sweepRepo(facts),
-    sid: typeof payload.session_id === 'string' ? payload.session_id : '',
-    sweep,
-  });
-  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', cwd: facts.toplevel });
-  child.on('error', () => { /* flock vanished between probe and spawn: nothing to do */ });
-  child.unref();
+  const sid = typeof payload.session_id === 'string' ? payload.session_id : '';
+  const targets = [];
+  if (!lib.stampFresh(facts.common)) targets.push({ common: facts.common, repo: lib.sweepRepo(facts), cwd: facts.toplevel });
+  // Repos this seat dispatched into within the last 7 days: the updater seat's cwd is not the hangar repo,
+  // so merged dispatch worktrees there would never be collected by the cwd-repo sweep alone. Same stamp
+  // (one run per repo per 24 h, under each repo's own git-common-dir) and the same detached execution.
+  try {
+    for (const r of lib.dispatchedRepos({ excludeCommon: facts.common })) {
+      if (lib.stampFresh(r.common)) continue;
+      targets.push(r);
+    }
+  } catch (_error) {
+    // manifest reading failed: the cwd repo above still gets its sweep, fail-open
+  }
+  for (const t of targets) {
+    const { cmd, args } = lib.buildSpawn({ nodeBin: process.execPath, common: t.common, repo: t.repo, sid, sweep });
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore', cwd: t.cwd || t.repo });
+    child.on('error', () => { /* flock vanished between probe and spawn: nothing to do */ });
+    child.unref();
+  }
 }
 
 module.exports = { run };

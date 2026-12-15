@@ -110,6 +110,11 @@
     "reason": "pm-force shared lib (pm-terminal-call-guard, foreman-guard, pm-intake-b/c): resolveFleetSeat (identity-cached whoami, only when no fleet address env; zero spawns on a fleet seat) for the PM seat test"
   },
   {
+    "file": "lib/pm-seat.js",
+    "sites": 1,
+    "reason": "pm-seat shared lib (pm-terminal-call-guard, foreman-guard, pm-intake-b/c): ownerAddress (identity-cached whoami, only when FLEET_ADDRESS/AUTOPILOT_FLEET_ADDRESS are unset; zero spawns on a fleet seat) to resolve the seat address for the decisions.toml PM check"
+  },
+  {
     "file": "lib/pm-resume.js",
     "sites": 2,
     "reason": "SessionStart/PreCompact resume read: `fleet pm resume` via injectable runner (read, once per session event)"

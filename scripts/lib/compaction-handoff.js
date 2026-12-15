@@ -1031,23 +1031,20 @@ function capInjectionNote(body, capBytes = INJECT_NOTE_CAP_BYTES) {
     used += bytes(l) + 1;
     keptIdx.push(i);
   }
-  if (!keptIdx.length) return boundedNote(note(lines.length), capBytes);
-  const omitted = lines.length - keptIdx.length;
-  // Serialize the complete result: the kept lines in file order, a blank line only when kept lines sit on
-  // both sides of it, and the note with its ACTUAL omitted count — then measure that whole serialization
-  // against the cap (review model-note-budget). A skipped line never rides; only blanks between two kept
-  // lines do, and they count toward the cap like every other line.
-  const outLines = [];
-  const keptSet = new Set(keptIdx);
-  for (const i of [...keptIdx].sort((a, b) => a - b)) {
-    outLines.push(lines[i]);
-    // A blank line rides only between two kept lines (a skipped line never does).
-    if (keptSet.has(i + 2) && lines[i + 1].trim() === '') outLines.push(lines[i + 1]);
+  // Serialize each retained index ONCE, in file order (review model-blank-duplicate): a blank separator rides only
+  // as its own retained line — the old lookahead emitted it a second time, turning an exactly fitting result into
+  // a notice-only fallback. The note's ACTUAL digit count is measured in the whole serialization (review
+  // model-note-count): when the real omitted count makes it overrun, the OLDEST retained line is dropped and the
+  // count recomputed, so the notice always counts the lines it really omits.
+  let kept = keptIdx; // descending: the note tail (newest) first, the oldest retained line last
+  for (;;) {
+    const omitted = lines.length - kept.length;
+    if (!kept.length) return boundedNote(note(omitted), capBytes);
+    const outLines = kept.slice().sort((a, b) => a - b).map((i) => lines[i]);
+    const result = `${outLines.join('\n')}\n${note(omitted)}\n`;
+    if (bytes(result) <= capBytes) return result;
+    kept = kept.slice(0, -1); // the real note does not fit: drop the oldest retained line, recompute the count
   }
-  const result = `${outLines.join('\n')}\n${note(omitted)}\n`;
-  if (bytes(result) <= capBytes) return result;
-  // The serialization with the real note does not fit: the bounded notice is the whole answer.
-  return boundedNote(note(omitted), capBytes);
 }
 // The bounded omission notice: the note line itself, cut to the cap by whole characters when even it is wider.
 function boundedNote(text, capBytes) {
@@ -1075,7 +1072,10 @@ function capCompactInjection(text) {
   while ((m = titleRe.exec(src)) !== null) {
     const nl = src.indexOf('\n', m.index);
     const rest = nl < 0 ? '' : src.slice(nl + 1);
-    const mNext = rest.match(/\n(?=## )|\n(?=<\/seat-handoff>)/);
+    // An EMPTY 模型段: rest can START with the next heading or the closing tag (the title's own newline already
+    // separated them) — the plain lookahead requires a preceding newline and misses offset 0, letting the whole
+    // following section get capped under the model cap (review model-empty-boundary).
+    const mNext = /^(?:## |<\/seat-handoff>)/.test(rest) ? { index: 0 } : rest.match(/\n(?=## )|\n(?=<\/seat-handoff>)/);
     const end = nl < 0 ? src.length : nl + 1 + (mNext ? mNext.index : rest.length);
     spans.push({ titleAt: m.index, nl, end, title: nl < 0 ? src.slice(m.index) : src.slice(m.index, nl) });
   }

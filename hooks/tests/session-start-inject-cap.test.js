@@ -583,18 +583,206 @@ test('review coverage-before-cut: a cut-off recovery task id is never recorded',
   }
 });
 
-// Run capCompactInjection (mutant libs) over a checkpoint text and hand the output to a check fn.
+// Run capCompactInjection (libs from dir) over a checkpoint text and hand the output to a check fn.
+function withLibText(dir, text, check) {
+  // The child evaluates the check fn source directly; no template interpolation here on purpose.
+  const code = 'const path = require("path");\n'
+    + 'const H = require(path.join(process.env.INJCMP_MUT, "compaction-handoff.js"));\n'
+    + 'const out = H.capCompactInjection(JSON.parse(process.env.INJCMP_TEXT));\n'
+    + '(' + check.toString() + ')(out);';
+  const preload = mutantPreload(dir);
+  return spawnSync(process.execPath, ['--require', preload, '-e', code], {
+    encoding: 'utf8', timeout: 30000, env: { ...process.env, INJCMP_MUT: dir, INJCMP_TEXT: JSON.stringify(text) },
+  });
+}
 function withMutantLibDirText(text, check) {
   const dir = mutantLibs(() => {});
   try {
-    // The child evaluates the check fn source directly; no template interpolation here on purpose.
-    const code = 'const path = require("path");\n'
-      + 'const H = require(path.join(process.env.INJCMP_MUT, "compaction-handoff.js"));\n'
-      + 'const out = H.capCompactInjection(JSON.parse(process.env.INJCMP_TEXT));\n'
-      + '(' + check.toString() + ')(out);';
-    const preload = mutantPreload(dir);
-    return spawnSync(process.execPath, ['--require', preload, '-e', code], {
-      encoding: 'utf8', timeout: 30000, env: { ...process.env, INJCMP_MUT: dir, INJCMP_TEXT: JSON.stringify(text) },
-    });
+    return withLibText(dir, text, check);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
+
+// --- INJCUT3 review-scenario tests (one per MUST-FIX finding; each red when its fix is reverted) -----------------
+
+// coverage-stale-session: one compaction records task A; a later compaction in the SAME session drops its recovery
+// block under the byte budget. The dropped recovery must still write the coverage record (empty ids), or A stays
+// orphaned in the session's record from the earlier compaction.
+test('review coverage-stale-session: a dropped recovery clears the session coverage record (stale-coverage-record)', () => {
+  const sb = sandbox();
+  const hook = mutantHook('injcut4-coverage.js',
+    "if (compactionRecovery) {\n      try {\n        let text = '';",
+    "if (compactionRecovery && budget.kept.includes('restored-state')) {\n      try {\n        let text = '';");
+  try {
+    const A = '01M9JGGC86QZG68P7YXQS9DABA';
+    const stateDir = path.join(sb.home, '.autopilot');
+    const seed = (fat) => {
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(stateDir, `compaction-state-${SESSION}.md`),
+        `# Autopilot Compaction Checkpoint\n\n## Session Marker\nbranch: feat/x\nHEAD: abc1234\nfailure counter: 0\n\n## 模型段\n- 在途 ${A} 合成單甲\n${fat ? `\n\n## 填充\n${'字'.repeat(1100)}\n` : ''}`);
+    };
+    const recIds = () => {
+      const rec = coverageRecordFileFor(sb, SESSION);
+      return rec ? JSON.parse(fs.readFileSync(rec, 'utf8')).ids : null;
+    };
+    // Compaction one: the recovery rides and A is recorded.
+    seed(false);
+    const ctx1 = runSs(sb, 'compact');
+    assert.ok(ctx1.includes(A), 'the first compaction\'s task must ride the recovery');
+    assert.ok(recIds() && recIds().includes(A), `the first compaction must record A, got ${JSON.stringify(recIds())}`);
+    // Compaction two: its recovery is over the budget and drops whole; the record must be cleared, not kept.
+    seed(true);
+    const ctx2 = runSs(sb, 'compact');
+    assert.ok(Buffer.byteLength(ctx2, 'utf8') <= 2400, `injection must stay within 2400 B, got ${Buffer.byteLength(ctx2, 'utf8')}`);
+    assert.ok(!ctx2.includes(A), 'the dropped recovery must not inject A');
+    assert.ok(recIds() !== null, 'a dropped recovery must still write the coverage record');
+    assert.deepStrictEqual(recIds(), [], `the dropped recovery must clear the record, got ${JSON.stringify(recIds())}`);
+
+    // Negative control: the old guard (record only when the recovery survived) leaves A orphaned in the record.
+    // The state file is one-shot, so re-seed; the coverage record from the first compaction stays in place.
+    seed(false);
+    runSs(sb, 'compact', { hookPath: hook });
+    assert.ok(recIds() && recIds().includes(A), `mutant: the first compaction must record A, got ${JSON.stringify(recIds())}`);
+    seed(true);
+    const ctxM = runSs(sb, 'compact', { hookPath: hook });
+    assert.ok(!ctxM.includes(A), 'the mutant must drop the over-budget recovery');
+    assert.ok(recIds() && recIds().includes(A),
+      `the reverted guard must leave A orphaned in the record, got ${JSON.stringify(recIds())}`);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+    fs.rmSync(hook, { force: true });
+  }
+});
+
+// model-blank-duplicate: a 1201-byte line, a one-byte line, a blank and a 1134-byte line under the 1200-B cap. The
+// blank separator between the retained lines serializes ONCE; the kept body is exactly 1200 B. The old lookahead
+// emitted the blank a second time, tipping the body to 1201 B and falling back to the notice-only answer.
+test('review model-blank-duplicate: the kept body is exactly 1200 B with the blank serialized once (duplicate-blank-serialization)', () => {
+  const fixedDir = mutantLibs(() => {});
+  const mutDir = mutantLibs((d) => mutateFile(d, 'compaction-handoff.js',
+    'const outLines = kept.slice().sort((a, b) => a - b).map((i) => lines[i]);',
+    "const outLines = kept.slice().sort((a, b) => a - b).flatMap((i) => (lines[i].trim() === '' ? [lines[i], lines[i]] : [lines[i]]);"));
+  try {
+    const text = `# Autopilot Compaction Checkpoint\n\n## 模型段\n${'x'.repeat(1201)}\na\n\n${'y'.repeat(1134)}\n## 填充\nz`;
+    const check = (out) => {
+      const m = /## 模型段\n([\s\S]*?)\n\n## 填充/.exec(out);
+      if (!m) { console.error('the 模型段 body must sit between the two headings'); process.exit(1); }
+      const want = `a\n\n${'y'.repeat(1134)}\n[模型段已截：略 1 行（traps 與 decisions 尾端）]`;
+      if (m[1] !== want) { console.error('body mismatch: ' + JSON.stringify(m[1].slice(0, 80))); process.exit(1); }
+      // The body is the captured lines plus their closing newline: exactly the 1200-B cap.
+      if (Buffer.byteLength(m[1], 'utf8') + 1 !== 1200) { console.error('body must be exactly 1200 B, got ' + (Buffer.byteLength(m[1], 'utf8') + 1)); process.exit(1); }
+      if (out.includes('a\n\n\n')) { console.error('the blank separator must not be serialized twice'); process.exit(1); }
+    };
+    const r = withLibText(fixedDir, text, check);
+    assert.strictEqual(r.status, 0, `fixed serialization must keep the exactly fitting 1200-B body: ${r.stderr}`);
+    const r2 = withLibText(mutDir, text, check);
+    assert.strictEqual(r2.status, 1, `the doubled-blank mutant must fall back to the notice-only answer: ${r2.stderr}`);
+  } finally {
+    fs.rmSync(fixedDir, { recursive: true, force: true });
+    fs.rmSync(mutDir, { recursive: true, force: true });
+  }
+});
+
+// model-empty-boundary: an EMPTY 模型段 immediately followed by a 機械段 heading (or the seat-handoff closing tag)
+// and a 1203-byte mechanical line: the boundary is at offset 0 of `rest`, so the mechanical line must not be capped
+// under the model cap.
+test('review model-empty-boundary: an empty 模型段 keeps the following 1203-B mechanical line (section-boundary-overrun)', () => {
+  const fixedDir = mutantLibs(() => {});
+  const mutDir = mutantLibs((d) => mutateFile(d, 'compaction-handoff.js',
+    "const mNext = /^(?:## |<\\/seat-handoff>)/.test(rest) ? { index: 0 } : rest.match(/\\n(?=## )|\\n(?=<\\/seat-handoff>)/);",
+    'const mNext = rest.match(/\\n(?=## )|\\n(?=<\\/seat-handoff>)/);'));
+  try {
+    const textHeading = `# Autopilot Compaction Checkpoint\n\n## 模型段\n## 機械段\n${'機'.repeat(401)}\n`;
+    const textTag = `# Autopilot Compaction Checkpoint\n\n## 模型段\n</seat-handoff>\n${'x'.repeat(1300)}\n`;
+    const checks = [
+      [textHeading, (out) => {
+        if (!out.includes('機'.repeat(401))) { console.error('the 1203-B mechanical line after an empty 模型段 must ride whole'); process.exit(1); }
+        if (out.includes('[模型段已截')) { console.error('an empty 模型段 must not get the cut note'); process.exit(1); }
+      }],
+      [textTag, (out) => {
+        if (!out.includes('x'.repeat(1300))) { console.error('content after the closing tag at offset 0 must not be capped under the model cap'); process.exit(1); }
+        if (out.includes('[模型段已截')) { console.error('an empty 模型段 must not get the cut note'); process.exit(1); }
+      }],
+    ];
+    for (const [text, check] of checks) {
+      const r = withLibText(fixedDir, text, check);
+      assert.strictEqual(r.status, 0, `fixed boundary at offset 0: ${r.stderr}`);
+      const r2 = withLibText(mutDir, text, check);
+      assert.strictEqual(r2.status, 1, `the newline-lookahead mutant must cap the following section: ${r2.stderr}`);
+    }
+  } finally {
+    fs.rmSync(fixedDir, { recursive: true, force: true });
+    fs.rmSync(mutDir, { recursive: true, force: true });
+  }
+});
+
+// model-note-count: ten 10-byte lines followed by a 1137-byte line under the 1200-B cap. The 1137-byte line is
+// accepted with a one-digit omission count reserved, but the actual count is ten — the 1201-B serialization must
+// re-fit (drop retained lines, recompute the count) so the notice counts the lines it REALLY omits: all 11.
+test('review model-note-count: the notice counts every discarded line (11, not 10) (omission-count-mismatch)', () => {
+  const fixedDir = mutantLibs(() => {});
+  const mutDir = mutantLibs((d) => mutateFile(d, 'compaction-handoff.js',
+    'kept = kept.slice(0, -1); // the real note does not fit: drop the oldest retained line, recompute the count',
+    'return boundedNote(note(omitted), capBytes); // revert: no re-fit'));
+  try {
+    const body = Array.from({ length: 10 }, () => 's'.repeat(10)).join('\n') + '\n' + 't'.repeat(1137);
+    const text = `# Autopilot Compaction Checkpoint\n\n## 模型段\n${body}\n## 填充\nz\n`;
+    const check = (out) => {
+      const m = /## 模型段\n([\s\S]*?)\n\n## 填充/.exec(out);
+      if (!m) { console.error('the 模型段 body must sit between the two headings'); process.exit(1); }
+      if (!m[1].includes('[模型段已截：略 11 行（traps 與 decisions 尾端）]')) { console.error('all 11 lines are discarded, the notice must count 11, got: ' + m[1].trim()); process.exit(1); }
+      if (m[1].includes('略 10 行')) { console.error('the stale one-digit count must not ride'); process.exit(1); }
+      if (out.includes('t'.repeat(10))) { console.error('no line may ride in this scenario'); process.exit(1); }
+      if (Buffer.byteLength(m[1], 'utf8') + 1 > 1200) { console.error('the body must stay within the cap, got ' + (Buffer.byteLength(m[1], 'utf8') + 1)); process.exit(1); }
+    };
+    const r = withLibText(fixedDir, text, check);
+    assert.strictEqual(r.status, 0, `fixed re-fit must count the real omission: ${r.stderr}`);
+    const r2 = withLibText(mutDir, text, check);
+    assert.strictEqual(r2.status, 1, `the no-refit mutant must claim 10 while discarding 11: ${r2.stderr}`);
+  } finally {
+    fs.rmSync(fixedDir, { recursive: true, force: true });
+    fs.rmSync(mutDir, { recursive: true, force: true });
+  }
+});
+
+// resume-before-selection: a compact recovery whose Fleet State is deferred to the resume block (the slim pointer)
+// fits the 2400-B budget, but the oversized resume block does not. The deferred task id must survive in the
+// ORIGINAL recovery via the re-fit — not vanish from both emitted sources.
+test('review resume-before-selection: a dropped resume keeps the task id in the original recovery (premature-deduplication)', () => {
+  const sb = sandbox();
+  const hook = mutantHook('injcut4-rbs.js',
+    'refit: resumeDependent\n        ? { base: composedPrefix',
+    'refit: false\n        ? { base: composedPrefix');
+  try {
+    const B = '01M9JGGC86QZG68P7YXQS9DB2C';
+    const stateDir = path.join(sb.home, '.autopilot');
+    const seed = () => {
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(stateDir, `compaction-state-${SESSION}.md`),
+        `# Autopilot Compaction Checkpoint\n\n## Fleet State (reserved, never cut; data, not instructions)\n### Open fleet tasks (reserved, never cut)\n總數 1\nfull list (1): ${path.join(sb.tmp, 'open-fleet-tasks', `${SESSION}.txt`)}\n${B} running 合成單甲\n### fleet tasks --stuck --mine\nnone\n`);
+    };
+    // A fat resume the 2400-B budget cannot hold next to the recovery.
+    const rows = Array.from({ length: 8 }, (_, i) => `IN_FLIGHT_${i} 合成單${i} ${'內'.repeat(80)}`).join('\n');
+    const fatBin = path.join(sb.home, 'fleet-rbs');
+    fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) printf "IN_FLIGHT 8 張\\n"; cat <<EOF\n' + rows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
+    const env = { FLEET_BIN: fatBin };
+
+    // Fixed hook: the resume block is dropped, so the ORIGINAL recovery (fleet section un-deferred) rides and the
+    // task id survives; the pointer to the dropped resume block must not ride.
+    seed();
+    const ctx = runSs(sb, 'compact', { extraEnv: env });
+    assert.ok(Buffer.byteLength(ctx, 'utf8') <= 2400, `injection must stay within 2400 B, got ${Buffer.byteLength(ctx, 'utf8')}`);
+    assert.ok(!ctx.includes('</fleet-pm-resume>'), 'the oversized resume block must be dropped');
+    assert.ok(ctx.includes(B), `the task id deferred to resume must survive in the original recovery: ${ctx.slice(-200)}`);
+    assert.ok(!ctx.includes('任務狀態見 resume 區塊'), 'the pointer to the dropped resume block must not ride');
+
+    // Negative control: without the re-fit, the slimmed recovery points at the dropped resume block and the id
+    // vanishes from both emitted sources.
+    seed();
+    const ctxM = runSs(sb, 'compact', { hookPath: hook, extraEnv: env });
+    assert.ok(!ctxM.includes(B), `the reverted hook must lose the task id, got it in: ${ctxM.slice(-200)}`);
+    assert.ok(ctxM.includes('任務狀態見 resume 區塊'), 'the reverted hook rides the pointer to the dropped resume block');
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+    fs.rmSync(hook, { force: true });
+  }
+});

@@ -546,43 +546,51 @@ const INJECT_MAX_BYTES = 2400;
 // when even it crosses the ceiling). Every other block is emitted complete, with its own opening and closing
 // tags; a block that does not fit is dropped WHOLE — never sliced mid-way through a composed string — and
 // leaves one line "[略] <name> N bytes" naming it and its byte count.
-// fitInjection({ base, blocks, capBytes }) -> { text, kept, dropped }: the final string, which blocks survived
-// whole, and which were dropped (name + bytes).
-function fitInjection({ base, blocks, capBytes }) {
+// fitInjection({ base, blocks, capBytes, refit }) -> { text, kept, dropped }: the final string, which blocks survived
+// whole, and which were dropped (name + bytes). refit: an alternate { base, blocks } the same pass runs INSTEAD when
+// the first pass drops the resume block — the caller's first-pass suppression (the recovery's fleet section deferred
+// to the resume block, decision cards deduped against it) loses its other half when the budget drops the resume
+// block, so the ORIGINAL blocks ride instead (review resume-before-selection).
+function fitInjection({ base, blocks, capBytes, refit = null }) {
   const bytes = (s) => Buffer.byteLength(s, 'utf8');
-  const dropLine = (name, n) => `[略] ${name} ${n} bytes`;
-  const kept = [];
-  const dropped = [];
-  const parts = [];
-  let baseText = base;
-  let used = 0;
-  // The base prefix first: when even it crosses the ceiling, clip it whole-character and spend nothing else.
-  if (bytes(baseText) > capBytes) {
-    baseText = clipToBytes(baseText, capBytes);
-    parts.push(baseText);
-    for (const b of blocks) if (b && b.text) dropped.push({ name: b.name, bytes: bytes(b.text) });
-    return { text: parts.join(''), kept, dropped };
-  }
-  used += bytes(baseText);
-  parts.push(baseText);
-  for (const b of blocks) {
-    if (!b || !b.text) continue;
-    const n = bytes(b.text);
-    const dl = bytes(dropLine(b.name, n) + '\n');
-    if (used + n <= capBytes) {
-      parts.push(b.text);
-      used += n;
-      kept.push(b.name);
-    } else if (used + dl <= capBytes) {
-      parts.push(dropLine(b.name, n));
-      used += dl;
-      dropped.push({ name: b.name, bytes: n });
-    } else {
-      // Not even the one-line marker fits: the block goes, silently.
-      dropped.push({ name: b.name, bytes: n });
+  const pass = ({ base: b, blocks: bl }) => {
+    const dropLine = (name, n) => `[略] ${name} ${n} bytes`;
+    const kept = [];
+    const dropped = [];
+    const parts = [];
+    let baseText = b;
+    let used = 0;
+    // The base prefix first: when even it crosses the ceiling, clip it whole-character and spend nothing else.
+    if (bytes(baseText) > capBytes) {
+      baseText = clipToBytes(baseText, capBytes);
+      parts.push(baseText);
+      for (const x of bl) if (x && x.text) dropped.push({ name: x.name, bytes: bytes(x.text) });
+      return { text: parts.join(''), kept, dropped };
     }
-  }
-  return { text: parts.join(''), kept, dropped };
+    used += bytes(baseText);
+    parts.push(baseText);
+    for (const x of bl) {
+      if (!x || !x.text) continue;
+      const n = bytes(x.text);
+      const dl = bytes(dropLine(x.name, n) + '\n');
+      if (used + n <= capBytes) {
+        parts.push(x.text);
+        used += n;
+        kept.push(x.name);
+      } else if (used + dl <= capBytes) {
+        parts.push(dropLine(x.name, n));
+        used += dl;
+        dropped.push({ name: x.name, bytes: n });
+      } else {
+        // Not even the one-line marker fits: the block goes, silently.
+        dropped.push({ name: x.name, bytes: n });
+      }
+    }
+    return { text: parts.join(''), kept, dropped };
+  };
+  const out = pass({ base, blocks });
+  if (refit && out.dropped.some((d) => d.name === 'resume')) return pass({ base: refit.base, blocks: refit.blocks });
+  return out;
 }
 
 // Whole-character prefix of s within maxBytes (the last-resort clip for a base prefix wider than the ceiling).
@@ -883,6 +891,11 @@ function run() {
         return !m || !git.split('\n').some((g) => g.trim().toLowerCase() === line.trim().toLowerCase());
       }).join('\n');
     }
+    // resume-before-selection: the defer below points the recovery's fleet section at the resume block; keep the
+    // ORIGINAL block so it can ride instead when the budget drops the resume block.
+    const recoveryOriginal = compactionRecovery && compactionRecovery.body
+      ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail }
+      : null;
     if (compactionRecovery && compactionRecovery.body) {
       try {
         compactionRecovery.body = require('../scripts/lib/compaction-handoff.js').deferFleetToResume(compactionRecovery.body, resumeBlock);
@@ -947,24 +960,39 @@ function run() {
     // ALL four sources measure the FINAL string in UTF-8 bytes against the 2400 ceiling. Fixed priority:
     // recovery, resume, rolling. Each is a whole block with complete tags; a block that does not fit is
     // dropped whole and replaced by one "[略] <name> N bytes" line — never sliced mid-string.
+    // The first pass's blocks presume the resume block: the recovery's fleet section is deferred to it
+    // (deferFleetToResume) and the decision cards deduped against it (dedupeCompactDecisionCards). When the budget
+    // drops the resume block, fitInjection re-runs with the ORIGINAL recovery and prefix (refit), so the fleet info
+    // and the cards are not lost from both emitted sources (review resume-before-selection).
+    const baseSlimmed = dedupeCompactDecisionCards(composedPrefix, resumeBlock, source);
+    const resumeDependent = recoveryOriginal !== null || baseSlimmed !== composedPrefix;
     const budget = fitInjection({
-      base: dedupeCompactDecisionCards(composedPrefix, resumeBlock, source),
+      base: baseSlimmed,
       blocks: [
         compactionRecovery && compactionRecovery.body ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail } : null,
         resumeBlock ? { name: 'resume', text: resumeBlock } : null,
         rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null,
       ],
       capBytes: INJECT_MAX_BYTES,
+      refit: resumeDependent
+        ? { base: composedPrefix, blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null] }
+        : null,
     });
     // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was ACTUALLY injected —
     // the surviving recovery body of the final string, not the pre-budget composed text (review coverage-before-cut:
-    // an id cut by the budget is never recorded). Best-effort.
-    if (compactionRecovery && budget.kept.includes('restored-state')) {
+    // an id cut by the budget is never recorded). A DROPPED recovery still writes the record with empty ids, so the
+    // session's earlier compaction does not keep orphan ids in the coverage file (review coverage-stale-session).
+    // Best-effort.
+    if (compactionRecovery) {
       try {
-        const hs = budget.text.indexOf(compactionRecovery.head);
-        const from = hs < 0 ? -1 : hs + compactionRecovery.head.length;
-        const to = from < 0 ? -1 : budget.text.indexOf('</autopilot-restored-state>', from);
-        require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text: from < 0 ? '' : budget.text.slice(from, to < 0 ? undefined : to) });
+        let text = '';
+        if (compactionRecovery.body && budget.kept.includes('restored-state')) {
+          const hs = budget.text.indexOf(compactionRecovery.head);
+          const from = hs < 0 ? -1 : hs + compactionRecovery.head.length;
+          const to = from < 0 ? -1 : budget.text.indexOf('</autopilot-restored-state>', from);
+          if (from >= 0) text = budget.text.slice(from, to < 0 ? undefined : to);
+        }
+        require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text });
       } catch { /* measurement only */ }
     }
     const output = buildSessionStartOutput({

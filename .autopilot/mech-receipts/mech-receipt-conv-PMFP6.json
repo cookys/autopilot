@@ -1,0 +1,75 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-PMFP6.md@3838f5b91c180dd55ef3a5cc3787c0627530a3a2#conv-PMFP6",
+  "plan_base_sha": "3838f5b91c180dd55ef3a5cc3787c0627530a3a2",
+  "trio_artifact": "trio-conv-PMFP6.json",
+  "pm_ruling": "01M9REQBEPA0D22J8S571AVPSF",
+  "note": "PM ruling 01M9REQBEPA0D22J8S571AVPSF: one single-seat SHIP-AS-IS review (of 6c12a7b3d8f0d94db520517405665ea380951ef7) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-PMFP6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "6c12a7b3d8f0d94db520517405665ea380951ef7",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=environment precedence, empty-seat rejection, ownerAddress fallback, note authorization, audit behavior and Codex mirror; evidence=explicit undefined checks preserve FLEET_ADDRESS precedence and reject either defined-empty seat before fallback, added tests assert seat-unresolved with zero audit entries and successful fallback with one entry when both variables are undefined, and both implementation files share resulting blob 10621a273d; conclusion=the change closes the empty-seat authorization gap while preserving existing validation and legitimate fallback, with no reachable in-scope failure identified",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fL7hlN",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f2147c14478d1ecdc60e22e6a4673bea61a291f0bdaab9dc8b881108ac42a3c2",
+      "head_sha": "6c12a7b3d8f0d94db520517405665ea380951ef7"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "4d7d9e999771777a2341448d16ac68aa07275101",
+      "after": "46c1afcfdd94316f65b50b21f6d3d5d6b0a3b103"
+    },
+    {
+      "path": "hooks/foreman-guard.js",
+      "mode": "100755",
+      "before": "75a806330988908cb1351bbe6de88e2304621d54",
+      "after": "c324212ce2d452777192f8dc34a5b7ae224e34c1"
+    },
+    {
+      "path": "hooks/lib/pm-seat.js",
+      "mode": "100644",
+      "before": null,
+      "after": "10621a273d1aede03785a82afb24b2ef3f40487c"
+    },
+    {
+      "path": "hooks/pm-intake-b.js",
+      "mode": "100644",
+      "before": "bedbc09531a22243d94ac9536273c9378c554118",
+      "after": "ee26e722a136bd5015a287810c3d96a2febb9864"
+    },
+    {
+      "path": "hooks/pm-intake-c.js",
+      "mode": "100644",
+      "before": "ccc103164846cf16835760e26c46cc6b77c08f2c",
+      "after": "ab45949a310393e715acef0c3c590c6fb313b65d"
+    },
+    {
+      "path": "hooks/pm-terminal-call-guard.js",
+      "mode": "100644",
+      "before": "0e47a1d92addf8c14c80d897b9016d47d3f13842",
+      "after": "d188460b05b2704afe6f18df2796c3b19cac7bf0"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "c9df45d2f861e00a47aa4be0101108da11560db4",
+      "after": "e673d138741e3f5c76529181751610f5d0a41e44"
+    }
+  ]
+}

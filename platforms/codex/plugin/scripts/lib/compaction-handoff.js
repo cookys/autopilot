@@ -1018,51 +1018,73 @@ function capInjectionNote(body, capBytes = INJECT_NOTE_CAP_BYTES) {
   const bytes = (s) => Buffer.byteLength(s);
   const note = (n) => `[模型段已截：略 ${n} 行（traps 與 decisions 尾端）]`;
   const lines = body.split('\n');
-  // Keep non-blank lines from the newest end while they fit (a note budget is always reserved). A line wider than
-  // the whole cap is skipped, not fatal: older lines that fit still ride (handoff-cap keeps the newest section,
-  // trimmed, the same way). Everything dropped is counted in one note line.
-  const noteLen = (n) => (n > 0 ? bytes(note(n)) + 1 : 0);
+  // Every line counts against the cap, blank separators included (review model-note-budget). The note's own
+  // bytes are reserved before each candidate is accepted, and the final result — the kept lines, the blank
+  // lines that rode between them, and the note with its ACTUAL omitted count — is serialized whole and
+  // measured against the cap, never guessed from the kept count.
   let used = 0;
   const keptIdx = [];
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
-    if (!l.trim()) continue; // blank separator lines ride along, never counted
-    if (used + bytes(l) + 1 + noteLen(keptIdx.length + 1) <= capBytes) {
-      used += bytes(l) + 1;
-      keptIdx.push(i);
-    }
+    const omitLen = bytes(note(lines.length - i)) + 1; // the note this acceptance would leave behind
+    if (used + bytes(l) + 1 + omitLen > capBytes) continue; // a line wider than the cap is skipped, not fatal
+    used += bytes(l) + 1;
+    keptIdx.push(i);
   }
-  if (!keptIdx.length) return body;
+  if (!keptIdx.length) return boundedNote(note(lines.length), capBytes);
+  const omitted = lines.length - keptIdx.length;
+  // Serialize the complete result: the kept lines in file order, a blank line only when kept lines sit on
+  // both sides of it, and the note with its ACTUAL omitted count — then measure that whole serialization
+  // against the cap (review model-note-budget). A skipped line never rides; only blanks between two kept
+  // lines do, and they count toward the cap like every other line.
+  const outLines = [];
   const keptSet = new Set(keptIdx);
-  const omitted = lines.filter((l, i) => l.trim() && !keptSet.has(i)).length;
-  const out = lines.filter((l, i) => !l.trim() || keptSet.has(i));
-  return `${out.join('\n').replace(/\s+$/, '')}\n${note(omitted)}\n`;
-}
-function capCompactInjection(text) {
-  const src = String(text || '');
-  const open = /<seat-handoff\b[^>]*>/.exec(src);
-  if (!open) return src;
-  const closeAt = src.indexOf('</seat-handoff>', open.index);
-  if (closeAt < 0) return src;
-  const head = src.slice(0, open.index + open[0].length);
-  let inner = src.slice(open.index + open[0].length, closeAt);
-  const tail = src.slice(closeAt);
-  // Drop the 索引 section (header + its `- 序號` rows) out of the block entirely.
-  inner = inner.replace(/\n*## 索引[^\n]*\n(?:- [^\n]*\n?)*/g, '\n\n');
-  // Cap the 模型段 body: from its heading (## 模型段, optionally with a （序號 …） suffix) to the next `## ` heading
-  // inside the block (or the block end).
-  const titleAt = inner.search(/^## 模型段[^\n]*$/m);
-  if (titleAt >= 0) {
-    const nl = inner.indexOf('\n', titleAt);
-    const rest = nl < 0 ? '' : inner.slice(nl + 1);
-    const mNext = rest.match(/\n(?=## )/);
-    const end = nl < 0 ? inner.length : nl + 1 + (mNext ? mNext.index : rest.length);
-    const title = nl < 0 ? inner.slice(titleAt) : inner.slice(titleAt, nl);
-    const bodyText = nl < 0 ? '' : inner.slice(nl + 1, end);
-    const capped = capInjectionNote(bodyText);
-    if (capped !== bodyText) inner = `${inner.slice(0, titleAt)}${title}\n${capped}${inner.slice(end)}`;
+  for (const i of [...keptIdx].sort((a, b) => a - b)) {
+    outLines.push(lines[i]);
+    // A blank line rides only between two kept lines (a skipped line never does).
+    if (keptSet.has(i + 2) && lines[i + 1].trim() === '') outLines.push(lines[i + 1]);
   }
-  return `${head}${inner}${tail}`;
+  const result = `${outLines.join('\n')}\n${note(omitted)}\n`;
+  if (bytes(result) <= capBytes) return result;
+  // The serialization with the real note does not fit: the bounded notice is the whole answer.
+  return boundedNote(note(omitted), capBytes);
+}
+// The bounded omission notice: the note line itself, cut to the cap by whole characters when even it is wider.
+function boundedNote(text, capBytes) {
+  if (Buffer.byteLength(text) <= capBytes) return `${text}\n`;
+  return `${Buffer.from(text, 'utf8').subarray(0, Math.max(0, capBytes - 1)).toString('utf8')}\n`;
+}
+// Injection-only caps on the compact recovery text (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87). Two transforms,
+// both anchored at line-start `## ` headings so an occurrence inside a task's JSON text never matches
+// (review index-inline-match), applied to the whole text — a checkpoint carries the sections bare, and a
+// seat-handoff file carries them inside its block; the same anchors find them in both shapes.
+//   1. The 索引 section (newest-5 file list) is data lookup, not state: dropped whole, up to the next
+//      line-start `## ` heading or the end of the text.
+//   2. The 模型段 body is capped at INJECT_NOTE_CAP_BYTES (capInjectionNote); over it the cut comes from
+//      the tail of the lists, newest kept, and one bounded note says how many lines went.
+function capCompactInjection(text) {
+  let src = String(text || '');
+  // Drop every 索引 section: the heading line and everything up to the next line-start `## ` heading, the
+  // seat-handoff closing tag, or the end of the text.
+  src = src.replace(/\n*^## 索引[^\n]*\n(?:[^\n]*(?:\n|$))*?(?=^## |^<\/seat-handoff>|$(?![\s\S]))/gm, '\n\n');
+  // Cap every 模型段 body: from its heading (## 模型段, optionally with a （序號 …） suffix) to the next
+  // line-start `## ` heading, the seat-handoff closing tag, or the end of the text.
+  const titleRe = /^## 模型段[^\n]*$/gm;
+  let m;
+  const spans = [];
+  while ((m = titleRe.exec(src)) !== null) {
+    const nl = src.indexOf('\n', m.index);
+    const rest = nl < 0 ? '' : src.slice(nl + 1);
+    const mNext = rest.match(/\n(?=## )|\n(?=<\/seat-handoff>)/);
+    const end = nl < 0 ? src.length : nl + 1 + (mNext ? mNext.index : rest.length);
+    spans.push({ titleAt: m.index, nl, end, title: nl < 0 ? src.slice(m.index) : src.slice(m.index, nl) });
+  }
+  for (const s of spans.reverse()) { // last first: earlier spans' offsets stay valid while replacing
+    const bodyText = s.nl < 0 ? '' : src.slice(s.nl + 1, s.end);
+    const capped = capInjectionNote(bodyText);
+    if (capped !== bodyText) src = `${src.slice(0, s.titleAt)}${s.title}\n${capped}${src.slice(s.end)}`;
+  }
+  return src;
 }
 
 function slimForInjection(text) {

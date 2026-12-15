@@ -168,8 +168,9 @@ function mutateFile(dir, name, from, to) {
 
 // A mutated copy of hooks/session-start.js. Relative requires resolve from the file's location, so the copy must
 // live inside hooks/ itself: it is written as a repo dotfile (hooks/.mut-<name>.js, the checkpoint-pm-table pattern)
-// and removed right after. The unique name keeps concurrent runs apart; removal in finally keeps the repo clean.
-function mutantHook(dir, name, from, to) {
+// and removed right after. Removal in finally keeps the repo clean; callers pass no directory — the file location
+// is fixed by the relative-require rule, not by any scratch dir.
+function mutantHook(name, from, to) {
   const rel = `.mut-${name.replace(/[^A-Za-z0-9._-]/g, '_')}`;
   const file = path.join(REPO, 'hooks', rel);
   fs.rmSync(file, { force: true });
@@ -272,13 +273,14 @@ test('negative control: reverting the 800-B rolling cap lets formatBlock blow pa
 
 test('negative control: reverting the clear-only rolling gate makes startup carry the block (red)', () => {
   const sb = freshSeeded();
+  const hook = mutantHook('session-start-gateopen.js', "if (source === 'clear') {", 'if (true) {');
   try {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'injcap-hookmut-'));
-    const hook = mutantHook(dir, 'session-start-gateopen.js', "if (source === 'clear') {", 'if (true) {');
     const ctx = runSs(sb, 'startup', { hookPath: hook });
     assert.ok(ctx.includes(ROLLING_TAG), 'with the gate reverted, startup must carry the rolling block');
-    fs.rmSync(dir, { recursive: true, force: true });
-  } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+    fs.rmSync(hook, { force: true });
+  }
 });
 
 test('negative control: reverting the 1200-B model cap removes the cut note and keeps the whole 模型段 (red)', () => {
@@ -306,12 +308,13 @@ const BUDGET_OFFReplacement = `const budget = {
       dropped: [],
     };
     const _budgetOff = fitInjection({`;
-function budgetOffHook(dir) {
-  return mutantHook(dir, 'session-start-budgetoff.js', BUDGET_OFF_NEEDLE, BUDGET_OFFReplacement);
+function budgetOffHook() {
+  return mutantHook('session-start-budgetoff.js', BUDGET_OFF_NEEDLE, BUDGET_OFFReplacement);
 }
 
 test('negative control: reverting the single byte budget lets every source cross 2400 B (red)', () => {
   const sb = freshSeeded();
+  const hook = budgetOffHook();
   try {
     seedState(sb);
     // A 490-char newest sentence + two rows (review rolling-omit-budget) and a fat resume: with the budget site
@@ -327,23 +330,41 @@ test('negative control: reverting the single byte budget lets every source cross
     const fatRows = Array.from({ length: 40 }, (_, i) => `IN_FLIGHT_${i} 01M9JGGC86QZG68P7YXQS9DZ8${i % 10} 合成單${i} ${'內'.repeat(60)}`).join('\n');
     const fatBin = path.join(sb.home, 'fleet-fat');
     fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) cat <<EOF\n' + fatRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
-    const hook = budgetOffHook(fs.mkdtempSync(path.join(os.tmpdir(), 'injcap-budgetoff-')));
     for (const source of ['startup', 'resume', 'compact', 'clear']) {
       const ctx = runSs(sb, source, { hookPath: hook, extraEnv: { FLEET_BIN: fatBin } });
       const bytes = Buffer.byteLength(ctx, 'utf8');
       assert.ok(bytes > 2400, `without the budget site ${source} must cross 2400 B, got ${bytes}`);
     }
-  } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+    fs.rmSync(hook, { force: true });
+  }
 });
 
-// The pre-fix hook from git HEAD: composed prefix + recovery + resume + rolling, trimmed by fitCompactBytes, which
-// slices the composed string mid-way and can drop the restored-state closing tag. Used as the negative control for
-// the whole-block rule: the fixed hook must never slice. Like every hook copy it lives inside hooks/ so its
-// relative requires resolve; the test removes it in finally.
+// The pre-fix hook: the last commit whose session-start.js still carried fitCompactBytes (the mid-string slice the
+// review rejected) — resolved by walking HEAD's history for that marker, so the negative control keeps pointing at
+// a real pre-fix hook no matter how many fix commits land on top. Composed prefix + recovery + resume + rolling,
+// trimmed by fitCompactBytes, which slices the composed string mid-way and can drop the restored-state closing
+// tag. Used as the negative control for the whole-block rule: the fixed hook must never slice. Like every hook
+// copy it lives inside hooks/ so its relative requires resolve; the test removes it in finally.
+const PREFIX_FIX_MARKER = 'fitCompactBytes';
+function preFixHookRef() {
+  const { spawnSync } = require('child_process');
+  // Walk from HEAD back to the last commit whose hooks/session-start.js still carries the pre-fix marker.
+  const log = spawnSync('git', ['log', '--format=%H', '--', 'hooks/session-start.js'], { cwd: REPO, encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(log.status, 0, `hook history located: ${log.stderr}`);
+  for (const sha of log.stdout.split('\n').filter(Boolean)) {
+    const r = spawnSync('git', ['show', `${sha}:hooks/session-start.js`], { cwd: REPO, encoding: 'utf8', timeout: 10000 });
+    if (r.status === 0 && r.stdout.includes(PREFIX_FIX_MARKER)) return sha;
+  }
+  return null; // no pre-fix hook in history: the negative control cannot run
+}
 function headHookText() {
   const { spawnSync } = require('child_process');
-  const r = spawnSync('git', ['show', 'HEAD:hooks/session-start.js'], { cwd: REPO, encoding: 'utf8', timeout: 10000 });
-  assert.strictEqual(r.status, 0, `HEAD hook located: ${r.stderr}`);
+  const sha = preFixHookRef();
+  assert.ok(sha, 'a pre-fix hook (with fitCompactBytes) must exist in the hooks/session-start.js history');
+  const r = spawnSync('git', ['show', `${sha}:hooks/session-start.js`], { cwd: REPO, encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(r.status, 0, `pre-fix hook located at ${sha}: ${r.stderr}`);
   return r.stdout;
 }
 
@@ -353,13 +374,15 @@ test('negative control: the pre-fix slice removes the closing tag / coverage ids
   try {
     // A ~1.9 KB CJK recovery body with a cut-over-boundary task id plus a fat resume (review compact-recovery-boundary
     // + noncompact-byte-budget scenarios): the fixed hook drops/keeps whole blocks and records coverage only for
-    // surviving ids; the pre-fix hook slices the composed string mid-way.
+    // surviving ids; the pre-fix hook slices the composed string mid-way. The fat rows need a parseable IN_FLIGHT
+    // header line: digestResume groups rows under section headers, and headerless rows digest to nothing, which
+    // would leave the resume block empty and the scenario vacuous.
     const headId = '01M9JGGC86QZG68P7YXQS9DZ80';
     const tailId = '01M9JGGC86QZG68P7YXQS9DZ89';
     const noteLines = ['### next_steps', `- 在途 ${headId} 合成單甲`, `- 在途 ${tailId} 合成單乙`, ...seededNoteLines().slice(0, 4), `### 填充`];
     const fatRows = Array.from({ length: 40 }, (_, i) => `IN_FLIGHT_${i} 合成單${i} ${'內'.repeat(60)}`).join('\n');
     const fatBin = path.join(sb.home, 'fleet-fat3');
-    fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) cat <<EOF\n' + fatRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
+    fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) printf "IN_FLIGHT 40 張\\n"; cat <<EOF\n' + fatRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
     const env = { FLEET_BIN: fatBin };
     const seed = () => fs.writeFileSync(path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`),
       `# Autopilot Compaction Checkpoint\n\n## Session Marker\nbranch: feat/x\nHEAD: abc1234\nfailure counter: 0\n\n## 模型段\n${noteLines.join('\n')}\n\n## 填充\n${'字'.repeat(430)}\n`);
@@ -445,7 +468,9 @@ test('review model-note-budget: one 401-char CJK 模型段 line comes back as a 
     const line = '模'.repeat(400) + '線';
     const text = `# Autopilot Compaction Checkpoint\n\n## 模型段\n${line}\n`;
     const r = withMutantLibDirText(text, (out) => {
-      if (out.includes('模')) { console.error('the 1203-B line must not ride whole'); process.exit(1); }
+      // The bounded notice itself contains 模型段已截, so the body check looks for the seed line's 模 run, not
+      // any 模: a whole-riding 1203-B line carries 模模模…; the notice alone never does.
+      if (/模{3,}/.test(out)) { console.error('the 1203-B line must not ride whole'); process.exit(1); }
       if (!out.includes('[模型段已截')) { console.error('a bounded notice must be the answer, got: ' + out.slice(0, 120)); process.exit(1); }
       if (Buffer.byteLength(out, 'utf8') > 1200 + 64) { console.error('the notice must stay bounded'); process.exit(1); }
     });
@@ -508,25 +533,36 @@ test('review noncompact-byte-budget: clear 1700 B + resume 750 B stays within 24
 });
 
 test('review coverage-before-cut: a cut-off recovery task id is never recorded', () => {
-  const sb = freshSeeded();
+  const sb = sandbox(); // no rolling/handoff seed: those inflate the composed prefix and push the recovery body out
   const head = path.join(REPO, 'hooks', '.mut-session-start-head.js');
   try {
-    // A recovery body over the 2400-B ceiling (1100 CJK filler chars + model lines naming headId and tailId):
-    // the fixed hook drops the block WHOLE — neither id is injected, so neither is recorded. The pre-fix hook
-    // slices the composed string mid-way and records ids from the PRE-cut text (review coverage-before-cut).
+    // A recovery body over the 2400-B ceiling (1100 CJK filler chars + model lines naming headId and tailId) plus a
+    // mid resume: the composed string crosses the ceiling, so the fixed hook drops the recovery block WHOLE — neither
+    // id is injected, so neither is recorded. The pre-fix hook slices the composed string mid-way and records ids
+    // from the PRE-cut text (review coverage-before-cut). The resume rows need a parseable IN_FLIGHT header line:
+    // digestResume groups rows under section headers, and headerless rows digest to nothing, which would leave the
+    // resume block empty and the scenario vacuous.
     const headId = '01M9JGGC86QZG68P7YXQS9DZ80';
     const tailId = '01M9JGGC86QZG68P7YXQS9DZ89';
     const steps = [];
     for (let i = 1; i <= 10; i++) steps.push(`- 合成場景合成第${i}步：把交接讀回來並繼續推进${i}`);
     const noteLines = [`- 在途 ${headId} 合成單甲`, ...steps, `- 在途 ${tailId} 合成單乙`];
     const stateText = `# Autopilot Compaction Checkpoint\n\n## Session Marker\nbranch: feat/x\nHEAD: abc1234\nfailure counter: 0\n\n## 模型段\n${noteLines.join('\n')}\n\n## 填充\n${'字'.repeat(1100)}\n`;
-    const seed = () => fs.writeFileSync(path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`), stateText);
+    const seed = () => {
+      const dir = path.join(sb.home, '.autopilot');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `compaction-state-${SESSION}.md`), stateText);
+    };
+    const midRows = Array.from({ length: 6 }, (_, i) => `IN_FLIGHT_${i} 合成單${i} ${'內'.repeat(18)}`).join('\n');
+    const fatBin = path.join(sb.home, 'fleet-cvc');
+    fs.writeFileSync(fatBin, '#!/bin/sh\ncase "$*" in *resume*) printf "IN_FLIGHT 6 張\\n"; cat <<EOF\n' + midRows + '\nEOF\nexit 0;; *) exit 0;; esac\n', { mode: 0o755 });
+    const env = { FLEET_BIN: fatBin };
 
     // Pre-fix hook first (it consumes the one-shot state file): it records ids cut by its own slice.
     fs.rmSync(head, { force: true });
     fs.writeFileSync(head, headHookText());
     seed();
-    const old = runSs(sb, 'compact', { hookPath: head });
+    const old = runSs(sb, 'compact', { hookPath: head, extraEnv: env });
     const oldRec = coverageRecordFileFor(sb, SESSION);
     const oldIds = oldRec ? JSON.parse(fs.readFileSync(oldRec, 'utf8')).ids : [];
     assert.ok(oldIds.includes(headId) || oldIds.includes(tailId), `the pre-fix hook must misrecord a cut id, got ${JSON.stringify(oldIds)}`);
@@ -534,7 +570,7 @@ test('review coverage-before-cut: a cut-off recovery task id is never recorded',
 
     // Fixed hook: the block is dropped whole, so no id survives the budget and none is recorded.
     seed();
-    const ctx = runSs(sb, 'compact');
+    const ctx = runSs(sb, 'compact', { extraEnv: env });
     assert.ok(Buffer.byteLength(ctx, 'utf8') <= 2400, `injection must stay within 2400 B, got ${Buffer.byteLength(ctx, 'utf8')}`);
     assert.ok(!ctx.includes(headId) && !ctx.includes(tailId), 'a cut-off task id must not appear in the injection');
     const rec = coverageRecordFileFor(sb, SESSION);

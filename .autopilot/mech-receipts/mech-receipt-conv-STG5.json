@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-STG5.md@55aa60c4f934d785a6128ec980e24d5083536b60#conv-STG5",
+  "plan_base_sha": "55aa60c4f934d785a6128ec980e24d5083536b60",
+  "trio_artifact": "trio-conv-STG5.json",
+  "pm_ruling": "01M9XM8GW806CPFQMQ22NH1TWM",
+  "note": "PM ruling 01M9XM8GW806CPFQMQ22NH1TWM: one single-seat SHIP-AS-IS review (of f6f682b100e9fe4fd621a66bf92aeaffd6008da5) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-STG5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f6f682b100e9fe4fd621a66bf92aeaffd6008da5",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=matchedName normalization, six-name contract, argument counts and regression assertions; evidence=pnpm and yarn run test normalize to their bare names while npm retains npm run test, both new exact-match cases require argc 3, and the 14-command matrix checks actual logged rows against the fixed set; conclusion=the previous implementation would fail the new assertions, existing matching conditions remain unchanged, and no reachable in-scope product failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-yv8hWO",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0094c6f8af34aa4290dd132e6a0afbd2ff36f86a4b956be11632bed1485f5863",
+      "head_sha": "f6f682b100e9fe4fd621a66bf92aeaffd6008da5"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "24efa380037aa4bc18a64342ca6d418cd41b6d29",
+      "after": "4d7d9e999771777a2341448d16ac68aa07275101"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "88169697d92fc42f450744ba2b4945c9bd0b62ae",
+      "after": "1354ddc726f914136a58ef8a2fb73947caf206f7"
+    },
+    {
+      "path": "hooks/seat-test-direct-log.js",
+      "mode": "100644",
+      "before": null,
+      "after": "20992d85f4dfd52f4e26f9c9b52a48e208e5dde6"
+    }
+  ]
+}

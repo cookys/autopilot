@@ -18,10 +18,13 @@
  * hooks/lib/bash-lexer.js), so words inside string arguments — echo "bats x",
  * grep bats f — never hit, while a quoted "bats" as the command does.
  *
- * Hit → one JSON line {at, seat, cwd, argv} in <autopilot state dir>/seat-test-direct.jsonl
+ * Hit → one JSON line {at, seat, cwd, matched, argc} in <autopilot state dir>/seat-test-direct.jsonl
  * (stateDir from scripts/lib/state-dir.js; seat via hooks/lib/ask-guard.js
- * seatAddressOf, null when unresolvable; argv is the hit segment with env
- * values masked (NAME=value → NAME=***), first 200 chars). A write
+ * seatAddressOf, null when unresolvable). The audit line carries no raw
+ * command text: matched is one fixed string naming the tool — bats,
+ * cargo test, npm test, npm run test, pnpm test, yarn test — and argc is
+ * the hit segment's word count after dropping env prefixes and wrappers,
+ * so no argument content or env names/values can leak. A write
  * failure — or any internal error — still exits 0: an audit row must never
  * block a tool call.
  */
@@ -33,7 +36,6 @@ const { lex, normalize } = require('./lib/bash-lexer.js');
 const { stateDir } = require('../scripts/lib/state-dir.js');
 
 const TSV_DEFAULT = '/etc/hangar/gate-exec-tools.tsv';
-const ARGV_SUMMARY_MAX = 200;
 const RECORD_FILE = 'seat-test-direct.jsonl';
 const NPM_FAMILY = new Set(['npm', 'pnpm', 'yarn']);
 
@@ -62,17 +64,22 @@ function isGateInvocation(words) {
   return false;
 }
 
-function segText(words) {
-  return words.map((w) => w.text).join(' ');
-}
-
-// The single masking exit. After the summary string is built, one pass over the
-// whole thing rewrites every env assignment to NAME=*** — wherever it sits in
-// the line, including one whose value ends in `)` (the old per-word walk
-// skipped such a word, leaking its value). Slicing to the 200-char cap happens
-// after this, in recordDirect.
-function maskEnvSummary(words) {
-  return segText(words).replace(/(^|\s)([A-Za-z_][A-Za-z0-9_]*)=\S*/g, '$1$2=***');
+// The audit name for a hit: one of the six fixed strings, nothing else. Only
+// the head of the normalized segment (env prefixes and wrappers dropped) is
+// ever consulted, so no argument content or env names/values can reach the
+// line — the value of a quoted assignment (space or not) is one word to the
+// lexer and never leaves it.
+function matchedName(seg) {
+  const norm = normalize(seg.words);
+  if (!norm.length || norm[0].dyn) return null;
+  const cmd = norm[0].text.split('/').pop();
+  const next = norm.length > 1 ? norm[1].text : '';
+  const next2 = norm.length > 2 ? norm[2].text : '';
+  if (cmd === 'bats') return 'bats';
+  if (cmd === 'cargo' && next === 'test') return 'cargo test';
+  if (NPM_FAMILY.has(cmd) && next === 'test') return `${cmd} test`;
+  if (NPM_FAMILY.has(cmd) && next === 'run' && next2 === 'test') return `${cmd} run test`;
+  return null;
 }
 
 // The first simple command that is a direct test run (the lex seg), or null.
@@ -83,15 +90,7 @@ function findDirectTestSeg(command) {
     const words = seg.words;
     if (!words.length || words[0].dyn) continue;
     if (isGateInvocation(words)) continue;
-    const norm = normalize(words);
-    if (!norm.length || norm[0].dyn) continue;
-    const cmd = norm[0].text.split('/').pop();
-    const next = norm.length > 1 ? norm[1].text : '';
-    const next2 = norm.length > 2 ? norm[2].text : '';
-    const hit = cmd === 'bats'
-      || (cmd === 'cargo' && next === 'test')
-      || (NPM_FAMILY.has(cmd) && (next === 'test' || (next === 'run' && next2 === 'test')));
-    if (hit) return seg;
+    if (matchedName(seg)) return seg;
   }
   return null;
 }
@@ -111,7 +110,8 @@ function recordDirect(env, cwd, seg) {
       at: new Date().toISOString(),
       seat: seatOrNone(env),
       cwd: typeof cwd === 'string' && cwd ? cwd : null,
-      argv: maskEnvSummary(seg.words).slice(0, ARGV_SUMMARY_MAX),
+      matched: matchedName(seg),
+      argc: normalize(seg.words).length,
     };
     fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(path.join(dir, RECORD_FILE), `${JSON.stringify(row)}\n`);
@@ -149,6 +149,6 @@ function main() {
   } catch { /* audit must never block a tool call */ }
 }
 
-module.exports = { TSV_DEFAULT, gateExecToolsTsv, isActive, isGateInvocation, findDirectTestSeg, segText, maskEnvSummary, seatOrNone, recordDirect };
+module.exports = { TSV_DEFAULT, gateExecToolsTsv, isActive, isGateInvocation, findDirectTestSeg, matchedName, seatOrNone, recordDirect };
 
 if (require.main === module) main();

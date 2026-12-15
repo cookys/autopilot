@@ -11,7 +11,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const HOOK = path.resolve(__dirname, '..', 'seat-test-direct-log.js');
-const { findDirectTestSeg, isGateInvocation, segText } = require(HOOK);
+const { findDirectTestSeg, isGateInvocation, matchedName } = require(HOOK);
 
 // One sandbox per test: tmp HOME, a state dir, a tsv, and a seat address (env
 // only, so seatAddressOf never spawns `fleet whoami`).
@@ -44,6 +44,12 @@ function rows(env) {
   const f = path.join(env.AUTOPILOT_STATE_DIR, 'seat-test-direct.jsonl');
   if (!fs.existsSync(f)) return [];
   return fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+// The whole file, unparsed: leak checks must see every byte of the line.
+function rawLines(env) {
+  const f = path.join(env.AUTOPILOT_STATE_DIR, 'seat-test-direct.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
 }
 
 test('hit detection: wrappers and env prefixes are stripped, the first word decides', () => {
@@ -110,25 +116,29 @@ test('bats tests/ records one line with all fields', () => {
   assert.ok(!Number.isNaN(Date.parse(row.at)), `at must be a timestamp: ${row.at}`);
   assert.equal(row.seat, 'ns/build/seat--claude');
   assert.equal(row.cwd, '/srv/seat/repo');
-  assert.equal(row.argv, 'bats tests/');
+  assert.equal(row.matched, 'bats');
+  assert.equal(row.argc, 2);
+  assert.equal(row.argv, undefined, 'the row carries no raw command text');
 });
 
-test('wrapped and quoted test runs record', () => {
-  const cmds = [
-    'FOO=1 bats x',
-    'env A=b bats x',
-    'timeout 60 bats x',
-    '"bats" x',
-    'cd a && cargo test',
-    'npm run test',
+test('wrapped and quoted test runs record: matched is a fixed name, argc counts past the prefix', () => {
+  const cases = [
+    ['FOO=1 bats x', 'bats', 2],
+    ['env A=b bats x', 'bats', 2],
+    ['timeout 60 bats x', 'bats', 2],
+    ['"bats" x', 'bats', 2],
+    ['cd a && cargo test', 'cargo test', 2],
+    ['npm run test', 'npm run test', 3],
   ];
-  for (const cmd of cmds) {
+  for (const [cmd, matched, argc] of cases) {
     const { env } = sandbox();
     const r = runHook(HOOK, cmd, env);
     assert.equal(r.status, 0, cmd);
     const got = rows(env);
     assert.equal(got.length, 1, `one row for: ${cmd}`);
     assert.equal(got[0].seat, 'ns/build/seat--claude', cmd);
+    assert.equal(got[0].matched, matched, cmd);
+    assert.equal(got[0].argc, argc, cmd);
   }
 });
 
@@ -148,51 +158,41 @@ test('gate invocations and string-argument mentions do not record', () => {
   }
 });
 
-test('an argv summary is cut at 200 chars', () => {
+test('a long argument never reaches the audit line: no argv, fixed matched, small argc', () => {
   const { env } = sandbox();
-  const long = `bats ${'a'.repeat(300)}.bats`;
-  const r = runHook(HOOK, long, env);
+  const secret = 'a'.repeat(300);
+  const r = runHook(HOOK, `bats ${secret}.bats`, env);
   assert.equal(r.status, 0);
   const row = rows(env)[0];
-  assert.equal(row.argv.length, 200);
-  assert.ok(row.argv.startsWith('bats a'));
+  assert.equal(row.matched, 'bats');
+  assert.equal(row.argc, 2);
+  const raw = rawLines(env);
+  assert.ok(!raw.includes(secret), `raw argument content leaked: ${raw}`);
 });
 
-test('env prefix values are masked in the recorded summary, not written', () => {
+test('env prefixes and arguments are not recorded at all: the whole line carries no values', () => {
+  // The audit line is {matched, argc} only, so an env value (quoted, with a
+  // space, ending in `)`, in a subshell) and a repeated argument can never
+  // appear. Recording the raw hit segment again would leak xxx/yyy (red).
   const cases = [
-    ['A_KEY=xxx npm test', 'A_KEY=*** npm test'],
-    ['env TOK=yyy bats x', 'env TOK=*** bats x'],
-    ['timeout 60 A_KEY=xxx bats x', 'timeout 60 A_KEY=*** bats x'],
+    ["A_KEY='xxx yyy' npm test --grep xxx", 'npm test', 4],
+    ['A_KEY=xxx npm test', 'npm test', 2],
+    ['env TOK=yyy bats x', 'bats', 2],
+    ['timeout 60 A_KEY=xxx bats x', 'bats', 2],
+    ['LABEL=xxx\\) npm test', 'npm test', 2],
+    ['env A=xxx npm test', 'npm test', 2],
+    ['( B=xxx npm test )', 'npm test', 2],
   ];
-  for (const [cmd, want] of cases) {
-    const { env } = sandbox();
-    const r = runHook(HOOK, cmd, env);
-    assert.equal(r.status, 0, cmd);
-    const got = rows(env);
-    assert.equal(got.length, 1, cmd);
-    assert.equal(got[0].argv, want, cmd);
-    assert.ok(!got[0].argv.includes('xxx') && !got[0].argv.includes('yyy'), `value leaked: ${got[0].argv}`);
-  }
-});
-
-test('env values are masked wherever they sit: paren-ending value, env wrapper, subshell', () => {
-  // The masking is a single final pass over the whole summary string, so it
-  // catches an assignment the old per-word walk skipped (a value ending in `)`)
-  // and any position, not just leading prefixes. Drop that pass and all three
-  // of these leak `xxx` (red).
-  const cases = [
-    ['LABEL=xxx\\) npm test', 'LABEL=*** npm test'],
-    ['env A=xxx npm test', 'env A=*** npm test'],
-    ['( B=xxx npm test )', 'B=*** npm test'],
-  ];
-  for (const [cmd, want] of cases) {
+  for (const [cmd, matched, argc] of cases) {
     const { env } = sandbox();
     const r = runHook(HOOK, cmd, env);
     assert.equal(r.status, 0, cmd);
     const got = rows(env);
     assert.equal(got.length, 1, `one row for: ${cmd}`);
-    assert.equal(got[0].argv, want, cmd);
-    assert.ok(!got[0].argv.includes('xxx'), `value leaked: ${got[0].argv}`);
+    assert.equal(got[0].matched, matched, cmd);
+    assert.equal(got[0].argc, argc, cmd);
+    const raw = rawLines(env);
+    assert.ok(!raw.includes('xxx') && !raw.includes('yyy'), `value leaked: ${raw}`);
   }
 });
 
@@ -254,5 +254,5 @@ test('negative control: forcing the tsv check false stops the record (the red ca
   const r2 = runHook(HOOK, 'bats tests/', env);
   assert.equal(r2.status, 0);
   assert.equal(rows(env).length, 1);
-  assert.equal(segText([{ text: 'bats' }, { text: 'tests/' }]), 'bats tests/');
+  assert.equal(matchedName(findDirectTestSeg('bats tests/')), 'bats');
 });

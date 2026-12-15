@@ -1,0 +1,47 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-PAUSELEAK2.md@ff0100b02ea8a86988b5a606060f4bae57d894d9#conv-PAUSELEAK2",
+  "plan_base_sha": "ff0100b02ea8a86988b5a606060f4bae57d894d9",
+  "trio_artifact": "trio-conv-PAUSELEAK2.json",
+  "pm_ruling": "01M9W0MJTADAPF4XTWAB2TGX93",
+  "note": "PM ruling 01M9W0MJTADAPF4XTWAB2TGX93: one single-seat SHIP-AS-IS review (of 129b36da25cd56d3064c9030ab76e8991de4ac64) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-PAUSELEAK2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "129b36da25cd56d3064c9030ab76e8991de4ac64",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [accepted-clear-test-title] CUT/FOLLOW-UP The renamed test claims a same-trip resume, but its accepted-clear assertion correctly excludes resume. Rename it to reflect deferred resume. This affects test readability only.\nclass: misleading-test-title\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:348\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:348\"]",
+      "findings_list": [
+        "🔵 [accepted-clear-test-title] CUT/FOLLOW-UP The renamed test claims a same-trip resume, but its accepted-clear assertion correctly excludes resume. Rename it to reflect deferred resume. This affects test readability only.\nclass: misleading-test-title\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:348\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:348\"]"
+      ],
+      "no_finding_proof": "checked=handoff cleanup, accepted-clear ownership, boundary exclusion, SessionStart directory failure, retry expectations and Codex mirrors; evidence=cleanup now depends on handoff and clear acceptance independently of pause outcome, resolved seats resume despite directory resolution failure, regression assertions exercise both failure paths, and mirrored changes match; conclusion=no reachable in-scope product failure or weakened existing gate is evident in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AqUS4G",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4a2023c1352f966db97510254f1576959a8c1f90ea94886d65035f7ca3809ed3",
+      "head_sha": "129b36da25cd56d3064c9030ab76e8991de4ac64"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/pm-resume.js",
+      "mode": "100644",
+      "before": "7d9862d901728387ff59a8c4eb22f14af7bf42ba",
+      "after": "c2dac2057afc1ef04f578a090701076ccae30bef"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "c8d3c31871c2ad69ccc0695e5d7f281d2ab2786c",
+      "after": "b6711492b6016b249b651fdfe3270ec225b9b259"
+    }
+  ]
+}

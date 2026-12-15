@@ -343,10 +343,11 @@ test('lib: a reason with raw shell operators or expansions counts as no reason',
   assert.equal(b(`fleet task accept ${ID26} --pm-force \$HOME`), '');
   assert.equal(b(`fleet task accept ${ID26} --pm-force=\${HOME}`), '');
   assert.equal(b(`fleet task accept ${ID26} --pm-force \`touch x\``), '');
-  // the same chars quoted or escaped are literal text: accepted
+  // the same >/< chars quoted or escaped are literal text: accepted — but an escaped $ outside
+  // '…' still taints the whole command (PMF6: only single-quoted literals are exempt)
   assert.equal(b(`fleet task accept ${ID26} --pm-force "a>b c<d"`), 'a>b c<d');
   assert.equal(b(`fleet task accept ${ID26} --pm-force a\\>b`), 'a>b');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\\$b"`), 'a$b');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\\$b"`), '');
   assert.equal(b(`fleet task accept ${ID26} --pm-force 'a$b'`), 'a$b');
   withEnv({ FLEET_ADDRESS: WORKER, AUTOPILOT_FLEET_ADDRESS: WORKER }, () => {
     // a raw-operator value is NO flag at all: no bypass, no notPm tag, no target
@@ -358,17 +359,19 @@ test('lib: a reason with raw shell operators or expansions counts as no reason',
   });
 });
 
-// Review PMF5 (segment-expansion-taint): a command SEGMENT carrying an unquoted or "…" shell
-// expansion — $(…), ${…}, a $ followed by a letter or digit, or a backtick — does not recognize
-// --pm-force AT ALL, because bash expands it before the fleet CLI ever parses a word (the inner
-// `--pm-force=ok` of `--pm-force=$(true --pm-force=ok )` used to read as a flag of its own).
-// Single-quoted literals, an escaped \$, and a clean SIBLING segment are unaffected. Red before
-// the fix: the unquoted and "…" cases returned 'ok' (the embedded/spliced flag read as real).
-test('lib: a segment with an unquoted or "…" expansion does not recognize --pm-force', () => {
+// Review PMF5 (expansion-taint) / PMF6 (whole-command): a Bash command carrying a shell
+// expansion ANYWHERE outside single quotes — $(…), ${…}, a $ followed by a letter or digit, or
+// a backtick, raw, in "…", or escaped — does not recognize --pm-force AT ALL, no matter which
+// segment the flag sits in, because bash expands it before the fleet CLI ever parses a word
+// (the inner `--pm-force=ok` of `--pm-force=$(true --pm-force=ok )` used to read as a flag of
+// its own; the pipe in $(date | cat) split the segment so the flag after the ) read as real).
+// Only single-quoted literals are unaffected. Red before the fix: the unquoted and "…" cases
+// returned 'ok' (the embedded/spliced flag read as real).
+test('lib: a command with an expansion anywhere outside single quotes does not recognize --pm-force', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
   // the PMF5 case: the inner --pm-force=ok is spliced in by $(…) and must not read as a flag
   assert.equal(b(`fleet send ns/host/worker--claude --pm-force=$(true --pm-force=ok )`), '');
-  // a "…" expansion in a SEPARATE word taints the whole segment, even though the flag itself is clean
+  // a "…" expansion in a SEPARATE word taints the whole command, even though the flag itself is clean
   assert.equal(b(`fleet send ns/host/worker--claude "$(date)" --pm-force ok`), '');
   // the SAME word single-quoted is a literal: the flag is still recognized
   assert.equal(b(`fleet send ns/host/worker--claude '$(date)' --pm-force ok`), 'ok');
@@ -381,10 +384,10 @@ test('lib: a segment with an unquoted or "…" expansion does not recognize --pm
   // a raw or "…" backtick taints
   assert.equal(b('fleet send ns/host/worker--claude `date` --pm-force ok'), '');
   assert.equal(b('fleet send ns/host/worker--claude "`date`" --pm-force ok'), '');
-  // the taint is per SEGMENT: a clean sibling segment still recognizes its own flag
-  assert.equal(b(`fleet send ns/host/worker--claude --pm-force ok; echo $(date)`), 'ok');
-  // an escaped \$ is a literal (kind 2): it does not taint, so the flag still counts
-  assert.equal(b(`fleet send ns/host/worker--claude "\\$HOME" --pm-force ok`), 'ok');
+  // the taint is per WHOLE COMMAND: even a clean sibling segment of a ; list no longer recognizes its own flag
+  assert.equal(b(`fleet send ns/host/worker--claude --pm-force ok; echo $(date)`), '');
+  // an escaped \$ outside '…' still taints (kind 2 is not a single-quoted literal)
+  assert.equal(b(`fleet send ns/host/worker--claude "\\$HOME" --pm-force ok`), '');
   // a tainted flag is NO flag at all: no bypass (PM) and no notPm tag (non-PM), and no target
   const cmd = `fleet send ns/host/worker--claude "$(date)" --pm-force ok`;
   withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
@@ -397,6 +400,32 @@ test('lib: a segment with an unquoted or "…" expansion does not recognize --pm
   withEnv({ FLEET_ADDRESS: WORKER, AUTOPILOT_FLEET_ADDRESS: WORKER }, () => {
     const d = pmForce.decision('Bash', { command: cmd }, process.env);
     assert.equal(d.notPm, false, 'a tainted flag must not carry the notPm tag either');
+  });
+});
+
+// Review PMF6 (whole-command-expansion): the pipe in $(date | cat) ends a command segment, so
+// the expansion and the --pm-force landed in DIFFERENT segments and the per-segment taint let
+// the flag after the closing ) read as real. The rule is now per WHOLE command. Red before the
+// fix: both no-flag cases returned 'ok'.
+test('lib: an expansion in another segment does not recognize --pm-force (PMF6 pipe case)', () => {
+  const b = (c) => pmForce.forceReason('Bash', { command: c });
+  // the PMF6 case: $(date | cat) splits the segment; the flag after the ) must not count
+  assert.equal(b('fleet send ns/host/worker--claude $(date | cat) --pm-force ok'), '');
+  // an expansion in the SIBLING command of a ; list taints the whole command too
+  assert.equal(b('echo $(date); fleet send ns/host/worker--claude --pm-force ok hi'), '');
+  // the same words single-quoted are a literal: the flag is still recognized, reason ok
+  assert.equal(b("fleet send ns/host/worker--claude '$(date | cat)' --pm-force ok"), 'ok');
+  // the tainted flag is NO flag at all: no bypass (PM) and no notPm tag (non-PM), and no target
+  const cmd = 'fleet send ns/host/worker--claude $(date | cat) --pm-force ok';
+  withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
+    const d = pmForce.decision('Bash', { command: cmd }, process.env);
+    assert.equal(d.bypass, false);
+    assert.equal(d.notPm, false);
+    assert.equal(d.reason, '');
+    assert.equal(d.target, null);
+  });
+  withEnv({ FLEET_ADDRESS: WORKER, AUTOPILOT_FLEET_ADDRESS: WORKER }, () => {
+    assert.equal(pmForce.decision('Bash', { command: cmd }, process.env).notPm, false);
   });
 });
 

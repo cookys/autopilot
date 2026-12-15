@@ -28,15 +28,17 @@
  *     inside quotes or backslash-escaped are literal text and count as reason material.
  *     The value word is CONSUMED once: accepted or rejected (empty / multi-line / over
  *     MAX_REASON / not reason-clean), it is never re-scanned as a --pm-force of its own.
- *     Independently of the value, a command SEGMENT (the words between the unquoted whitespace,
- *     ;, &, | and newline boundaries) that carries an UNQUOTED or DOUBLE-QUOTED command
- *     substitution or parameter expansion — a $ followed by ( or { or a letter or digit, or a
- *     backtick, raw or inside "…" — does not recognize --pm-force AT ALL: every flag in that
- *     segment is treated as absent (still blocked, no bypass, and no audit pass). A single-quoted
- *     '$(date)' or an escaped \$HOME is a literal and does not taint the segment. The rule
- *     deliberately does not match brackets: an unquoted or "…" $/backtick anywhere in the segment
- *     is enough. This closes the PMF5 case where --pm-force=$(true --pm-force=ok ) let the inner
- *     --pm-force=ok read as a flag of its own.
+ *     Independently of the value, a WHOLE Bash command that carries a shell expansion ANYWHERE
+ *     outside single quotes — a $ followed by ( or { or a letter or digit, or a backtick, raw,
+ *     inside "…", or backslash-escaped — does not recognize --pm-force AT ALL: no flag anywhere
+ *     in the command is recognized (still blocked, no bypass, and no audit pass, and no
+ *     pm_force_not_pm tag either). A single-quoted '$(date)' or a single-quoted \$HOME is a
+ *     literal and does not taint the command. The rule is per whole command, never per segment:
+ *     the pipe in $(date | cat) ends a segment, so a per-segment taint let the --pm-force after
+ *     the closing ) read as real (the PMF6 case). The rule deliberately does not match brackets:
+ *     any non-'…' $/backtick anywhere in the command is enough. This also closes the PMF5 case
+ *     where --pm-force=$(true --pm-force=ok ) let the inner --pm-force=ok read as a flag of its
+ *     own.
  *   - MCP: the tool_input field `pm_force` (a string).
  *
  * The reason is ONE line of at most MAX_REASON (300) characters. An empty, whitespace-only,
@@ -108,8 +110,8 @@ function validReason(raw) {
 //   kinds  — one entry per resolved char: 0 = raw (unquoted, unescaped), 1 = from a '…' single
 //            quote, 2 = backslash-escaped, 3 = from a "…" double quote. The flag-head and
 //            reason-clean rules (flagHead, reasonClean) read it to tell real flag/value text from
-//            quoted or escaped literals; the segment-taint rule (taintedSegments) reads it to tell
-//            an expanding raw or "…" char from an inert '…' literal or an escaped one.
+//            quoted or escaped literals; the whole-command expansion rule (commandHasExpansion)
+//            reads it to tell an expanding raw / "…" / escaped char from an inert '…' literal.
 // The word rules it follows (the ones the flag contract needs):
 //   1. An unquoted # at the start of a word opens a comment: everything until the newline is
 //      ignored, and a ' or " inside the comment never changes the quote state.
@@ -225,59 +227,53 @@ function reasonClean(text, kinds) {
   return true;
 }
 
-// True when a word carries an UNQUOTED or DOUBLE-QUOTED command substitution or parameter
-// expansion — a raw or "…" `$` immediately followed by `(` or `{` (a $(…) command or ${…}
-// parameter expansion) or by a letter or digit (a $name / $1 parameter), or a raw or "…" backtick
-// (the older command substitution). Single-quoted ('…') and backslash-escaped chars are inert
-// literals — a '$(date)' or a "\$HOME" never expands — and do not count. Deliberately does NOT
-// match brackets: a raw or "…" `$`/backtick anywhere in the word is enough. The rule errs toward
-// tainting (a false positive only costs the PM seat a re-send with a clean command), never toward
-// missing an expansion.
-function wordHasExpansion(text, kinds) {
-  for (let j = 0; j < text.length; j += 1) {
-    const k = kinds[j];
-    if (k !== 0 && k !== 3) continue; // only raw (0) or double-quoted (3) can expand
-    const c = text[j];
-    if (c === '`') return true;
-    if (c === '$') {
-      const nx = j + 1 < text.length ? text[j + 1] : '';
-      if (nx === '(' || nx === '{') return true;
-      if (/[0-9A-Za-z]/.test(nx)) return true;
+// True when the WHOLE command carries a shell expansion anywhere OUTSIDE single quotes — a $
+// immediately followed by ( or { (a $(…) command or ${…} parameter expansion) or by a letter or
+// digit (a $name / $1 parameter), or a backtick (the older command substitution), in any char
+// that is not a '…' literal (raw, backslash-escaped, or inside "…"). When the command is
+// tainted, NO --pm-force anywhere in it is recognized, no matter which segment the flag sits in:
+// the command is treated as if it carried no flag at all (still blocked, no bypass, no audit
+// line, and no notPm tag either). Rationale: $(…), ${…}, $name or a backtick that bash will
+// expand before the fleet CLI ever parses a word can splice new flag-looking material into ANY
+// part of the command (e.g. --pm-force=$(true --pm-force=ok )), and the pipe in $(date | cat)
+// ends a command segment, so a per-segment taint could not vouch for a flag riding in a sibling
+// segment (the PMF6 case). The only conservative answer is to refuse to vouch for any flag in
+// the command. A single-quoted '$(date)' or a single-quoted \$HOME is a literal and does not
+// taint. Deliberately does NOT match brackets: any non-'…' $/backtick anywhere in the command is
+// enough. The rule errs toward tainting (a false positive only costs the PM seat a re-send with
+// a clean command), never toward missing an expansion.
+function commandHasExpansion(words) {
+  for (const w of words) {
+    for (let j = 0; j < w.text.length; j += 1) {
+      if (w.kinds[j] === 1) continue; // a '…' char is a literal: it never expands
+      const c = w.text[j];
+      if (c === '`') return true;
+      if (c === '$') {
+        const nx = j + 1 < w.text.length ? w.text[j + 1] : '';
+        if (nx === '(' || nx === '{') return true;
+        if (/[0-9A-Za-z]/.test(nx)) return true;
+      }
     }
   }
   return false;
 }
 
-// The set of command segments (0-based) that carry an expansion (see wordHasExpansion). In a
-// tainted segment a `--pm-force` is NOT recognized at all — the segment is treated as carrying
-// no flag (blocked, no bypass, no audit line). Rationale: `$(…)`, `${…}`, `$name` or a backtick
-// that bash will expand before the fleet CLI ever parses a word can splice new flag-looking
-// material into the segment (e.g. --pm-force=$(true --pm-force=ok )), so the only conservative
-// answer is to refuse to vouch for any flag riding in that segment.
-function taintedSegments(words) {
-  const segs = new Set();
-  for (const w of words) {
-    if (wordHasExpansion(w.text, w.kinds)) segs.add(w.seg);
-  }
-  return segs;
-}
-
 // The [value, start, end] of the FIRST valid --pm-force among a word list (as produced by
-// bashWords): a word that is exactly --pm-force or --pm-force=<r> whose leading --pm-force chars
-// are RAW (flagHead) and whose command segment carries no shell expansion (taintedSegments — in
-// a tainted segment no flag is recognized at all), where for the bare form the value is the NEXT
-// word, which must be in the same command segment (a flag at the end of a command never steals
-// a word from the next command), and for the = form <r> (the part after the =) is the value and
-// is invalid when empty. The value must also be reason-clean. The value word is
-// CONSUMED whatever happens to it — a rejected value (empty / multi-line / over MAX_REASON /
-// not reason-clean) is skipped, so flag-looking text inside it is word material and can never
-// be re-read as a new flag. Returns null when no occurrence carries a valid value.
+// bashWords), or null when the command carries a shell expansion anywhere outside single quotes
+// (commandHasExpansion — in a tainted command NO flag is recognized at all: no bypass, no notPm,
+// no audit line). Otherwise: a word that is exactly --pm-force or --pm-force=<r> whose leading
+// --pm-force chars are RAW (flagHead), where for the bare form the value is the NEXT word, which
+// must be in the same command segment (a flag at the end of a command never steals a word from
+// the next command), and for the = form <r> (the part after the =) is the value and is invalid
+// when empty. The value must also be reason-clean. The value word is CONSUMED whatever happens
+// to it — a rejected value (empty / multi-line / over MAX_REASON / not reason-clean) is skipped,
+// so flag-looking text inside it is word material and can never be re-read as a new flag.
+// Returns null when no occurrence carries a valid value.
 function forceInWords(words) {
-  const tainted = taintedSegments(words);
+  if (commandHasExpansion(words)) return null; // a tainted command does not recognize the flag at all
   for (let k = 0; k < words.length; k += 1) {
     const w = words[k];
     if (!flagHead(w)) continue; // a quoted or escaped flag-looking word is message text
-    if (tainted.has(w.seg)) continue; // a segment with a shell expansion does not recognize the flag
     if (w.text === FLAG) {
       const next = k + 1 < words.length ? words[k + 1] : null;
       if (!next || next.seg !== w.seg) continue; // no value in the same command segment
@@ -315,24 +311,23 @@ function bashForce(command) {
 }
 
 // Blank out every `--pm-force` flag together with the value word it consumes, by raw span (the
-// same flag/value notion as bashForceInfo: a RAW-headed flag word in a segment with no shell
-// expansion (taintedSegments) — a quoted or escaped flag-looking word, or a flag in a tainted
-// segment, is message text and stays put — whose value word, consumed or not, is never re-scanned
-// as a flag of its own). A force reason is audit text (the row's `reason`
+// same flag/value notion as bashForceInfo: a RAW-headed flag word — a quoted or escaped
+// flag-looking word, or any flag in a command with a shell expansion anywhere outside single
+// quotes (commandHasExpansion), is message text and stays put — whose value word, consumed or
+// not, is never re-scanned as a flag of its own). A force reason is audit text (the row's `reason`
 // field), never a destination: a task id or seat address mentioned only inside a reason must
 // not replace the real call destination in the audit `target`. Flag-looking text that is not a
-// standalone flag word — inside an argument, inside the quoted message body of the call, or in a
-// shell-expansion segment — stays put, so an id in it is still findable.
+// standalone recognized flag word — inside an argument, inside the quoted message body of the
+// call, or anywhere in a tainted command — stays put, so an id in it is still findable.
 function bashCommandWithoutForces(command) {
   const s = String(command || '');
   const words = bashWords(command);
-  const tainted = taintedSegments(words);
+  if (commandHasExpansion(words)) return s; // a tainted command does not recognize the flag: stays put
   let out = '';
   let last = 0;
   for (let k = 0; k < words.length; k += 1) {
     const w = words[k];
     if (!flagHead(w)) continue; // a quoted or escaped flag-looking word is message text
-    if (tainted.has(w.seg)) continue; // a tainted segment does not recognize the flag: stays put
     if (w.text !== FLAG && !w.text.startsWith(FLAG + '=')) continue;
     let end = w.end;
     if (w.text === FLAG) {

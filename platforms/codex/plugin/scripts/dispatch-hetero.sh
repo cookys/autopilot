@@ -995,21 +995,40 @@ _DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"
 [ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
-# A set-but-BROKEN TMPDIR (the 2026-12-15 local/cc-shim incidents: empty, missing, or read-only,
-# so the child's mktemp fell back to read-only /tmp — fleet 4 false reds, hangar bats EROFS) is
-# replaced with a fresh dir under the fast tmp root; the rail's own temp files follow it, and every
-# ${TMPDIR:-/tmp} reap case below keeps matching. An UNSET TMPDIR is left alone: it defaults to /tmp
-# by contract, and a host without a fast root must not gain a surprise dir. Same degradation rule
-# as fast-tmp: no writable root => unchanged.
-if { [ -n "${TMPDIR+x}" ] && [ -z "${TMPDIR:-}" ]; } || { [ -n "${TMPDIR:-}" ] && { ! [ -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; }; }; then
-  _fast_tmp_fallback="${AUTOPILOT_FAST_ROOT:-}"
-  if [ -z "$_fast_tmp_fallback" ] && [ -r "$HOME/.config/autopilot/fast-root" ]; then
-    IFS= read -r _fast_tmp_fallback <"$HOME/.config/autopilot/fast-root" || true
+# A set-but-BROKEN TMPDIR (the 2026-12-15 local/cc-shim incidents: empty, missing, read-only, or
+# not traversable — a 0600 own dir passes -w but a temp-dir creation inside it fails without -x)
+# is replaced with a fresh dir under the fast tmp root; the rail's own temp files follow it, and
+# every ${TMPDIR:-/tmp} reap case below keeps matching. An UNSET TMPDIR is left alone: it
+# defaults to /tmp by contract, and a host without a fast root must not gain a surprise dir.
+# Same degradation rule as fast-tmp: no usable root => unchanged. AUTOPILOT_FAST_ROOT=off is an
+# explicit operator shutdown of the fast-root fallback: the whole fallback is skipped (no
+# candidate, no /fast/<user> default), the broken value is kept as-is.
+_tmpdir_is_broken() {
+  { [ -n "${TMPDIR+x}" ] && [ -z "${TMPDIR:-}" ]; } && return 0
+  [ -n "${TMPDIR:-}" ] || return 1
+  { [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ] || [ ! -x "$TMPDIR" ]; } && return 0
+  return 1 # unset or usable
+}
+# _tmpdir_fast_root_fallback: print a usable external temp root for a broken TMPDIR —
+# AUTOPILOT_FAST_ROOT first, then the first line of ~/.config/autopilot/fast-root, then
+# /fast/<user>. The candidate must exist and be writable AND traversable (-w AND -x). "off" in
+# either source skips the whole fallback: nothing printed, no default applied.
+_tmpdir_fast_root_fallback() {
+  local r
+  r="${AUTOPILOT_FAST_ROOT:-}"
+  [ "$r" = off ] && return 1 # env shutdown
+  if [ -z "$r" ] && [ -r "$HOME/.config/autopilot/fast-root" ]; then
+    IFS= read -r r <"$HOME/.config/autopilot/fast-root" || true
   fi
-  [ "$_fast_tmp_fallback" = off ] && _fast_tmp_fallback=""
-  [ -n "$_fast_tmp_fallback" ] || _fast_tmp_fallback="/fast/$(id -un 2>/dev/null)"
-  if [ -d "$_fast_tmp_fallback" ] && [ -w "$_fast_tmp_fallback" ]; then
-    mkdir -p -- "$_fast_tmp_fallback/tmp" 2>/dev/null && [ -w "$_fast_tmp_fallback/tmp" ] && export TMPDIR="$_fast_tmp_fallback/tmp" || true
+  [ "$r" = off ] && return 1 # config shutdown
+  [ -n "$r" ] || r="/fast/$(id -un 2>/dev/null)"
+  [ -n "$r" ] && [ -d "$r" ] && [ -w "$r" ] && [ -x "$r" ] && { printf '%s' "$r"; return 0; }
+  return 1 # no usable root
+}
+if _tmpdir_is_broken; then
+  _fast_tmp_fallback="$(_tmpdir_fast_root_fallback)" || _fast_tmp_fallback=""
+  if [ -n "$_fast_tmp_fallback" ]; then
+    mkdir -p -- "$_fast_tmp_fallback/tmp" 2>/dev/null && [ -w "$_fast_tmp_fallback/tmp" ] && [ -x "$_fast_tmp_fallback/tmp" ] && export TMPDIR="$_fast_tmp_fallback/tmp" || true
   fi
   unset _fast_tmp_fallback
 fi
@@ -3379,10 +3398,51 @@ require_local_implementer_sandbox() {
 # reap_sandbox_config_dir via cleanup/abort_dispatch), minus the bwrap-only members. Its tmp/ is
 # exported so every ${TMPDIR:-/tmp} mktemp in the rail AND the worker env allowlist (which only
 # forwards set-and-non-empty vars) land on it instead of a possibly read-only inherited TMPDIR or
-# /tmp (the 2026-12-15 incidents: fleet 4 false reds, hangar bats EROFS). Called only where the
-# listed-endpoint gate decided SANDBOX stays off; bwrap seats keep the sandbox_setup path.
+# /tmp (the 2026-12-15 incidents: fleet 4 false reds, hangar bats EROFS). A TMPDIR that is set
+# but broken — empty, missing, not traversable, or pointing INSIDE a repo checkout or the worker
+# worktree (the scratch dir would otherwise be created inside the checkout) — is moved to an
+# external parent before the scratch dir is created: the fast-root fallback
+# (_tmpdir_fast_root_fallback: AUTOPILOT_FAST_ROOT / host config / /fast/<user>, -w AND -x,
+# "off" skips it), else /tmp. An UNSET TMPDIR is left alone; a broken one whose fallback fails
+# is kept and the creation below fails loudly rather than leaking a dir into the repo.
+# Called only where the listed-endpoint gate decided SANDBOX stays off; bwrap seats keep the
+# sandbox_setup path.
 local_scratch_tmpdir_setup() {
   [ -n "${SANDBOX_TMP_LOCAL:-}" ] && return 0
+  local _td_real="" _inside="" _root _top _alt="" _moved=""
+  if [ -n "${TMPDIR+x}" ]; then
+    if [ -z "${TMPDIR:-}" ]; then
+      _inside=1   # set-but-empty: the scratch dir would land in the cwd
+    elif [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ] || [ ! -x "$TMPDIR" ]; then
+      _inside=1   # set-but-unusable
+    else
+      _td_real="$(realpath "$TMPDIR" 2>/dev/null)" || _td_real=""
+    fi
+  fi
+  if [ -n "$_td_real" ]; then
+    # cwd is the worker worktree at this call site; the consuming checkout is found from there.
+    for _root in . "${WT:-}"; do
+      [ -n "$_root" ] || continue
+      _top="$(git -C "$_root" rev-parse --show-toplevel 2>/dev/null)" || continue
+      _top="$(realpath "$_top" 2>/dev/null)" || continue
+      [ -n "$_top" ] || continue
+      if [ "$_td_real" = "$_top" ] || [ "${_td_real#"$_top"/}" != "$_td_real" ]; then
+        _inside=1
+        break
+      fi
+    done
+  fi
+  if [ -n "$_inside" ]; then
+    if _alt="$(_tmpdir_fast_root_fallback)"; then
+      if mkdir -p -- "$_alt/tmp" 2>/dev/null && [ -w "$_alt/tmp" ] && [ -x "$_alt/tmp" ]; then
+        export TMPDIR="$_alt/tmp"
+        _moved=1
+      fi
+    fi
+    # fast-root unavailable or unusable: fall back to /tmp so the scratch dir never lands
+    # inside the checkout; the creation below then runs under the external /tmp.
+    [ -n "$_moved" ] || export TMPDIR=/tmp
+  fi
   SANDBOX_TMP_LOCAL="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
   SANDBOX_TMP_LOCAL="$(realpath "$SANDBOX_TMP_LOCAL")" || return 1
   mkdir -p "$SANDBOX_TMP_LOCAL/tmp" || return 1

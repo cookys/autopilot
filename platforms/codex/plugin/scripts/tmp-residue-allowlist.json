@@ -34,6 +34,26 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
+   "match": "[ -n \"${TMPDIR:-}\" ] || return 1",
+   "reason": "TMPDIR-broken probe: set-but-nonempty guard reads the inherited value only; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "[ ! -x \"$TMPDIR\" ]",
+   "reason": "TMPDIR-broken probe: traversability test on the inherited value; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "if [ -z \"${TMPDIR:-}\" ]",
+   "reason": "scratch-setup broken-TMPDIR probe: set-but-empty branch; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_td_real=",
+   "reason": "realpath canonicalisation of an inherited TMPDIR for the in-repo containment check; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
    "match": "_prot_list+=(\"$TMPDIR\")",
    "reason": "protection list only, no allocation"
   },

@@ -1077,6 +1077,124 @@ assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtm
 SBXTMP_ROOT="${SBXTMP_TMPDIR%/tmp}"
 assert_file_absent "$SBXTMP_ROOT" "sbxtmp: the per-dispatch scratch dir is removed after the run"
 
+# (sbxtmp-inrepo) A TMPDIR that points INSIDE the checkout: the scratch dir must not be created
+# there. The parent exports TMPDIR at a dir under $SBX (this suite's git repo, the cwd at the gate
+# call site); the rail canonicalises it, sees it inside the repo, and moves it to an external
+# parent (the pinned fast-root fixture) before mktemp. The worker's TMPDIR therefore sits OUTSIDE
+# $SBX. Red on revert: without the containment check mktemp -t creates the scratch dir inside
+# $SBX and the worker TMPDIR carries the $SBX prefix — the outside-worktree assert below is the
+# one that fails (the */dispatch-hetero-sandbox-*/tmp glob also matches an inside-repo path).
+SBXTMP_INREPO_DIR="$SBX/sbxtmp-inrepo-tmp"
+mkdir -p "$SBXTMP_INREPO_DIR"
+export TMPDIR="$SBXTMP_INREPO_DIR"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-inrepo"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+export AUTOPILOT_FAST_ROOT="$TEST_TMP/.t/fast-root"
+mkdir -p "$AUTOPILOT_FAST_ROOT"
+chmod 700 "$AUTOPILOT_FAST_ROOT"
+PROMPT="$TEST_TMP/prompt-sbxtmp-inrepo.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+: > "$STUB_CALL_OUT"
+run_local sbxtmp-inrepo --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sbxtmp-inrepo): %s\n%s\n' "$OUT" "$ERR" >&2
+assert_eq "0" "$EXIT" "sbxtmp-inrepo: non-bwrap cc-shim seat exits 0 with an in-repo parent TMPDIR"
+assert_file_exists "$STUB_CALL_OUT" "sbxtmp-inrepo: the stub ran"
+SBXTMP_INREPO_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+case "$SBXTMP_INREPO_TMPDIR" in
+  ''|"$SBX"/*|"$SBX") fail "sbxtmp-inrepo: worker TMPDIR is inside the repo checkout: '$SBXTMP_INREPO_TMPDIR'" ;;
+  */dispatch-hetero-sandbox-*/tmp) : ;;
+  *) fail "sbxtmp-inrepo: worker TMPDIR is not the per-dispatch scratch dir tmp/: '$SBXTMP_INREPO_TMPDIR'" ;;
+esac
+assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtmp-inrepo: the worker TMPDIR sits outside the repo checkout"
+
+# (sbxtmp-off) AUTOPILOT_FAST_ROOT=off is an explicit operator shutdown: the whole fast-root
+# fallback is skipped — the env candidate, the host config file, and the /fast/<user> default all
+# stand down. Wiring: env=off plus a WRITABLE fake root through $HOME/.config/autopilot/fast-root;
+# the broken TMPDIR is a 0600 own dir (writable but not traversable). The fixed resolver returns
+# at the env check before the config file is ever read, so the fake root stays empty. Red on
+# revert: the old block cleared "off" and fell through to the /fast/<user> default; on a fleet host
+# where that root is writable the scratch dir appears there instead of standing down, and the
+# worker TMPDIR assertion below (not under /fast/<user>) is the one that fails. On a host where
+# /fast/<user> is not writable the run aborts before the worker starts and the fake-root assertion
+# still holds. The exit code is host-dependent (a writable /tmp lets the setup finish there) and
+# is deliberately not asserted.
+SBXTMP_OFF_FAKE="$TEST_TMP/.t/fast-root-off-fake"
+mkdir -p "$SBXTMP_OFF_FAKE"
+chmod 700 "$SBXTMP_OFF_FAKE"
+mkdir -p "$HOOK_HOME/.config/autopilot"
+printf '%s\n' "$SBXTMP_OFF_FAKE" > "$HOOK_HOME/.config/autopilot/fast-root"
+SBXTMP_OFF_D0600="$TEST_TMP/.t/sbxtmp-off-d0600"
+mkdir -p "$SBXTMP_OFF_D0600"
+chmod 600 "$SBXTMP_OFF_D0600"
+export TMPDIR="$SBXTMP_OFF_D0600"
+export AUTOPILOT_FAST_ROOT=off
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-off"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+PROMPT="$TEST_TMP/prompt-sbxtmp-off.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+: > "$STUB_CALL_OUT"
+run_local sbxtmp-off --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture"
+# The config-file fake root must stay untouched: off disables the whole fallback, config channel
+# included. (The reverted block never reads the config when env is set, but the contract is that
+# off shuts every channel down; this assert pins it.)
+SBXTMP_OFF_USED="$(find "$SBXTMP_OFF_FAKE" -maxdepth 1 \( -name 'dispatch-hetero-sandbox-*' -o -name 'dispatch-hetero-ccshim-*' \) -print -quit 2>/dev/null)"
+assert_eq "" "$SBXTMP_OFF_USED" "sbxtmp-off: AUTOPILOT_FAST_ROOT=off skips the whole fallback — the config-file fake root is never used"
+# When the run got far enough to start the worker, its TMPDIR must not sit under the /fast/<user>
+# default root either: off stands that default down too. On hosts where /fast/<user> is not
+# writable the run aborts before the worker starts and there is nothing to check.
+SBXTMP_OFF_USER_ROOT="/fast/$(id -un 2>/dev/null)"
+if [ -n "$SBXTMP_OFF_USER_ROOT" ] && [ -d "$SBXTMP_OFF_USER_ROOT" ]; then
+  SBXTMP_OFF_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+  case "$SBXTMP_OFF_TMPDIR" in
+    "$SBXTMP_OFF_USER_ROOT"/*) fail "sbxtmp-off: worker TMPDIR fell through to the /fast/<user> default despite AUTOPILOT_FAST_ROOT=off: '$SBXTMP_OFF_TMPDIR'" ;;
+  esac
+fi
+chmod 600 "$SBXTMP_OFF_D0600" 2>/dev/null || true
+rm -f "$HOOK_HOME/.config/autopilot/fast-root"
+
+# (sbxtmp-d0600) A 0600 own dir passes -w but is not traversable: the old check called it fine and
+# the child's mktemp failed inside it. The fixed check requires -w AND -x, so the top block moves
+# TMPDIR to the pinned fast-root fixture and the scratch dir is created there. The worker's TMPDIR
+# matches the scratch pattern. Red on revert: the -w-only check keeps the 0600 dir, mktemp -d -t
+# fails, the setup aborts the run before the worker starts, and the stub never runs (the tmpdir
+# assert below is the one that fails). Skipped as root: root bypasses the permission bits, so the
+# case would not exercise the fix.
+if [ "$(id -u)" -ne 0 ]; then
+  SBXTMP_D0600_DIR="$TEST_TMP/.t/sbxtmp-d0600"
+  mkdir -p "$SBXTMP_D0600_DIR"
+  chmod 600 "$SBXTMP_D0600_DIR"
+  export TMPDIR="$SBXTMP_D0600_DIR"
+  export AUTOPILOT_FAST_ROOT="$TEST_TMP/.t/fast-root"
+  mkdir -p "$AUTOPILOT_FAST_ROOT"
+  chmod 700 "$AUTOPILOT_FAST_ROOT"
+  export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-d0600"
+  mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+  chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+  PROMPT="$TEST_TMP/prompt-sbxtmp-d0600.txt"
+  printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+  : > "$STUB_CALL_OUT"
+  run_local sbxtmp-d0600 --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture"
+  [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sbxtmp-d0600): %s\n%s\n' "$OUT" "$ERR" >&2
+  assert_eq "0" "$EXIT" "sbxtmp-d0600: non-bwrap cc-shim seat exits 0 with a 0600 parent TMPDIR"
+  assert_file_exists "$STUB_CALL_OUT" "sbxtmp-d0600: the stub ran"
+  SBXTMP_D0600_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+  case "$SBXTMP_D0600_TMPDIR" in
+    ''|"$SBXTMP_D0600_DIR"*) fail "sbxtmp-d0600: worker TMPDIR is still the 0600 dir: '$SBXTMP_D0600_TMPDIR'" ;;
+    */dispatch-hetero-sandbox-*/tmp) : ;;
+    *) fail "sbxtmp-d0600: worker TMPDIR is not the per-dispatch scratch dir tmp/: '$SBXTMP_D0600_TMPDIR'" ;;
+  esac
+  chmod 600 "$SBXTMP_D0600_DIR" 2>/dev/null || true
+fi
+
+# Restore the suite TMPDIR and the pins the three cases above re-exported.
+export TMPDIR="$HOOK_TMPDIR"
+if [ -n "$_ORPHAN_PREV" ]; then export AUTOPILOT_ORPHAN_STATE_DIR="$_ORPHAN_PREV"
+else unset AUTOPILOT_ORPHAN_STATE_DIR; fi
+if [ -n "$_FAST_ROOT_PREV" ]; then export AUTOPILOT_FAST_ROOT="$_FAST_ROOT_PREV"
+else unset AUTOPILOT_FAST_ROOT; fi
+
 # (sbxtmp-a7) Negative control: the scratch setup taken back out turns (sbxtmp) red. The mutant
 # turns the run_agent guard's setup into a no-op that still runs the worker (the `|| { echo ... }`
 # abort handler is dropped, so a failing setup can never stop the run), and neutralises the

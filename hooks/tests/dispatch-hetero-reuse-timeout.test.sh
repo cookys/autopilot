@@ -38,6 +38,14 @@
 #        call created. The dispatch dies precondition_failed and NO pre-existing ref (the
 #        held branch, a `-cN` at the same sha) is deleted: cleanup deletes only the ref this
 #        call recorded as its own, never by sha equality.
+#   (2e) ambiguous-merge-back: a TAG named exactly the continuation branch the rail creates:
+#        the bare short name in the printed merge-back command is ambiguous, so the command
+#        must use the shell-quoted full ref `refs/heads/<cont>` (the full-ref assertion is
+#        the red without the fix).
+#   (2f) continuation-ref-cleanup: before the failed continuation `worktree add`, another
+#        process (the fake git) advances the just-created continuation ref with a commit:
+#        cleanup deletes with the expected old value (the creation tip), so the advanced
+#        ref survives the failed add (its survival assertion is the red without the fix).
 #   (2d) occupancy-locale: occupancy is decided ONLY by `git worktree list --porcelain`;
 #        with a fake git that refuses the plain attach with a NON-English (French) message,
 #        the held branch is still detected and the continuation runs. (LC_ALL=fr_FR.UTF-8
@@ -285,7 +293,7 @@ assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_hol
 assert_contains "$(cat "$TEST_TMP/branch-held.err")" "reuse-branch: $BRANCH_holder 被 $holder 簽出" "stderr names the holder path"
 assert_contains "$(cat "$TEST_TMP/branch-held.err")" "改在 ${BRANCH_holder}-c1 續派" "stderr names the continuation branch"
 assert_contains "$(cat "$TEST_TMP/branch-held.err")" "起點 $(printf '%s' "$holder_head" | cut -c1-12)" "stderr names the sha12 origin"
-assert_contains "$(cat "$TEST_TMP/branch-held.err")" "合回：git merge --ff-only ${BRANCH_holder}-c1" "stderr gives the merge-back command"
+assert_contains "$(cat "$TEST_TMP/branch-held.err")" "合回：git merge --ff-only 'refs/heads/${BRANCH_holder}-c1'" "stderr gives the shell-quoted full-ref merge-back command"
 # The holder is untouched: HEAD, working-tree files, marker bytes.
 assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "holder stays attached to the branch (never detached)"
 assert_eq "$holder_head" "$(git -C "$holder" rev-parse HEAD)" "holder HEAD unchanged"
@@ -698,6 +706,87 @@ assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "
 # is exactly what goes red when the ownership guard is reverted.
 assert_eq 'gone' "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-addfail-mutant: the unguarded cleanup deleted the held branch (case 2c's survival assertion is the red without the fix)"
 rm -rf "$MUT_ROOT"
+
+# --- (2e) ambiguous-merge-back: a same-named tag must not leak into the printed command -----
+# A TAG named exactly the continuation branch the rail is about to create: the tag lives in a
+# different namespace, so the candidate offer still creates `<branch>-c1` as a branch — but the
+# BARE name in the printed merge-back command is then ambiguous (a same-named tag exists): the
+# printed command must use the shell-quoted FULL ref `refs/heads/<cont>`. The red without the
+# fix: the old line prints the bare short name, so the full-ref assertion below goes red.
+new_target cont-tag
+BRANCH_holder="$(case_branch cont-tag)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-tag "$BRANCH_holder")"
+# A tag carrying the EXACT name the candidate loop will pick for the continuation (-c1).
+TAG_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+git -C "$TARGET" tag "${BRANCH_holder}-c1" "$TAG_SHA"
+BRANCH="$BRANCH_holder" run_case cont-tag "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-tag status"
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c1" "cont-tag: continuation landed on -c1 (the same-named tag does not occupy the branch namespace)"
+assert_eq "$TAG_SHA" "$(git -C "$TARGET" rev-parse --verify --quiet "refs/tags/${BRANCH_holder}-c1" 2>/dev/null || echo gone)" "cont-tag: the same-named tag survives untouched"
+assert_contains "$(cat "$TEST_TMP/cont-tag.err")" "改在 ${BRANCH_holder}-c1 續派" "cont-tag: stderr names -c1"
+assert_contains "$(cat "$TEST_TMP/cont-tag.err")" "合回：git merge --ff-only 'refs/heads/${BRANCH_holder}-c1'" "cont-tag: the merge-back command is the shell-quoted full ref (red without the fix: the bare short name was printed and the same-named tag made it ambiguous)"
+
+# --- (2f) continuation-ref-cleanup: an advanced continuation ref is never reaped ------------
+# The (2c) fake-git shape with one twist: BEFORE refusing the continuation's plain
+# `worktree add`, the fake git advances the just-created continuation branch with another
+# commit (another process committed on it between the rail's ref creation and the cleanup).
+# The old by-name `update-ref -d <ref>` would have deleted a ref another journey already
+# advanced. The ordered cleanup deletes with the expected old value — the tip THIS call
+# created the ref at — so the advanced ref is left for its owner, the dispatch still dies
+# precondition_failed, and nothing pre-existing is touched. The red without the fix: the
+# by-name delete reaps the advanced ref and its survival assertion goes red.
+new_target cont-advanced
+BRANCH_holder="$(case_branch cont-advanced)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"   # B at develop's tip: B == BASE_SHA
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-advanced "$BRANCH_holder")"
+TIP_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+# Occupy -c1 with a pre-existing ref (not created by this call; must survive).
+git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder}-c1" "$TIP_SHA"
+FAKE_BIN="$TEST_TMP/bin-cont-advanced"; mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+# Intercept ONLY the continuation's plain `worktree add <wt> <branch>` (NO -b): first
+# advance FAKE_ADVANCE_REF with a new commit (the other process that committed on the
+# continuation after the rail created the ref), then refuse the add. Everything else
+# passes through to the real git.
+if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ] && [ -n "${FAKE_ADVANCE_REF:-}" ]; then
+  has_b=0
+  for a in "$@"; do [ "$a" = "-b" ] && has_b=1; done
+  if [ "$has_b" -eq 0 ]; then
+    _old=$(/usr/bin/git rev-parse --verify --quiet "$FAKE_ADVANCE_REF" 2>/dev/null || true)
+    if [ -n "$_old" ]; then
+      _tree=$(/usr/bin/git rev-parse --verify --quiet "$_old^{tree}" 2>/dev/null || true)
+      if [ -n "$_tree" ]; then
+        _new=$(/usr/bin/git commit-tree "$_tree" -p "$_old" -m "another process advanced the continuation" 2>/dev/null || true)
+        [ -n "$_new" ] && /usr/bin/git update-ref "$FAKE_ADVANCE_REF" "$_new" "$_old" || true
+      fi
+    fi
+    printf 'fatal: simulated worktree-add failure\n' >&2
+    exit 128
+  fi
+fi
+exec /usr/bin/git "$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-advanced" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-advanced" FAKE_ADVANCE_REF="refs/heads/${BRANCH_holder}-c2" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-advanced.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-advanced: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-advanced.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-advanced status"
+# THE cleanup contract: the ref was advanced past this call's creation tip, so the
+# expected-oldvalue delete fails and the ref survives AT the advanced sha — never reaped
+# by name.
+assert_neq 'gone' "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/${BRANCH_holder}-c2" 2>/dev/null || echo gone)" "cont-advanced: the advanced continuation ref survives the failed add (red without the fix: the by-name delete reaped it)"
+assert_eq "another process advanced the continuation" "$(git -C "$TARGET" log -1 --format=%s "${BRANCH_holder}-c2" 2>/dev/null || echo none)" "cont-advanced: the ref still points at another process's commit"
+assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-advanced: the held branch (pre-existing, sha == base) is never deleted"
+assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1" 2>/dev/null || echo gone)" "cont-advanced: pre-existing -c1 sha unchanged"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-advanced: holder stays attached"
 
 # --- (2d) occupancy-locale: a non-English refusal never hides the held branch -------------------
 # The brief offers LC_ALL=fr_FR.UTF-8 or a fake git emitting non-English messages; this host

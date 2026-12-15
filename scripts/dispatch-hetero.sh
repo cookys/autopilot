@@ -8349,7 +8349,33 @@ _wt_lock_fail() {
     # lock), so a -cN ref that existed beforehand (or was created by a concurrent
     # call) is never touched here. No sha-equality guesswork.
     if [ -n "${REUSE_BRANCH_CREATING_REF:-}" ]; then
-      git update-ref -d "$REUSE_BRANCH_CREATING_REF" >/dev/null 2>&1 || true
+      # (a) ownership: REUSE_BRANCH_CREATING_REF is set the moment THIS call's
+      # `git branch` created the ref (inside the reuse-branch lock) — the guard
+      # above IS the ownership check; a -cN ref that existed beforehand (or was
+      # created by a concurrent call) is never touched here.
+      # (b) reap the failed worktree first, then prune: the ref must not be
+      # deleted while a worktree still registers it as its branch.
+      if [ -n "${WT:-}" ]; then
+        git worktree remove --force "$WT" >/dev/null 2>&1 || true
+        git worktree prune >/dev/null 2>&1 || true
+      fi
+      # (c) if the ref is still checked out by ANY worktree (the removal above
+      # failed, or a concurrent dispatch took the checkout), skip the deletion
+      # and log one line of reason — never delete under a live checkout.
+      local _ccr_checked_out="" _ccr_field
+      while IFS= read -r -d '' _ccr_field; do
+        case "$_ccr_field" in
+          "branch $REUSE_BRANCH_CREATING_REF") _ccr_checked_out=1; break ;;
+        esac
+      done < <(git worktree list --porcelain -z 2>/dev/null)
+      if [ -n "$_ccr_checked_out" ]; then
+        printf '%s\n' "continuation-ref-cleanup: skipping delete of $REUSE_BRANCH_CREATING_REF: still checked out by a worktree" >&2
+      else
+        # (d) delete with the expected old value — the tip this call created the
+        # ref at: if another process has advanced it since, the oldvalue check
+        # fails and the ref is left for its owner.
+        git update-ref -d "$REUSE_BRANCH_CREATING_REF" "${REUSE_BRANCH_PRE_TIP:-}" >/dev/null 2>&1 || true
+      fi
       REUSE_BRANCH_CREATING_REF=""
     elif [ "${REUSE_BRANCH_TIP_RESOLVED:-0}" -ne 1 ]; then
       git update-ref -d "refs/heads/$BRANCH" "$BASE_SHA" >/dev/null 2>&1 || true
@@ -8673,13 +8699,40 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # no -b. A failure here falls into _wt_lock_fail, which reaps exactly this
     # call's ref.
     if ! git worktree add --quiet "$WT" "$_rb_new" 2>/dev/null; then
-      git update-ref -d "$REUSE_BRANCH_CREATING_REF" >/dev/null 2>&1 || true
-      REUSE_BRANCH_CREATING_REF=""
+      # (a) ownership: REUSE_BRANCH_CREATING_REF is set only when THIS call's
+      # `git branch` above created the ref (inside the reuse-branch lock); a
+      # pre-existing -cN is never touched here.
+      if [ -n "${REUSE_BRANCH_CREATING_REF:-}" ]; then
+        # (b) remove the failed worktree first, then prune: the ref must not be
+        # deleted while a worktree still registers it as its branch.
+        if [ -n "${WT:-}" ]; then
+          git worktree remove --force "$WT" >/dev/null 2>&1 || true
+          git worktree prune >/dev/null 2>&1 || true
+        fi
+        # (c) if the ref is still checked out by ANY worktree (the removal
+        # above failed, or a concurrent dispatch took the checkout), skip the
+        # deletion and log one line of reason.
+        _ccr_checked_out=""
+        while IFS= read -r -d '' _ccr_field; do
+          case "$_ccr_field" in
+            "branch $REUSE_BRANCH_CREATING_REF") _ccr_checked_out=1; break ;;
+          esac
+        done < <(git worktree list --porcelain -z 2>/dev/null)
+        if [ -n "$_ccr_checked_out" ]; then
+          printf '%s\n' "continuation-ref-cleanup: skipping delete of $REUSE_BRANCH_CREATING_REF: still checked out by a worktree" >&2
+        else
+          # (d) delete with the expected old value — the tip this call created
+          # the ref at: if another process has advanced it since, the oldvalue
+          # check fails and the ref is left for its owner.
+          git update-ref -d "$REUSE_BRANCH_CREATING_REF" "${REUSE_BRANCH_PRE_TIP:-}" >/dev/null 2>&1 || true
+        fi
+        REUSE_BRANCH_CREATING_REF=""
+      fi
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "git worktree add failed (reuse-branch continuation: $_rb_new)"
     fi
-    printf '%s\n' "reuse-branch: $BRANCH 被 ${_rb_holder} 簽出，改在 $_rb_new 續派（起點 $(printf '%s' "$REUSE_BRANCH_PRE_TIP" | cut -c1-12)）；合回：git merge --ff-only $_rb_new" >&2
+    printf '%s\n' "reuse-branch: $BRANCH 被 ${_rb_holder} 簽出，改在 $_rb_new 續派（起點 $(printf '%s' "$REUSE_BRANCH_PRE_TIP" | cut -c1-12)）；合回：git merge --ff-only 'refs/heads/$_rb_new'" >&2
     REUSE_BRANCH_CONTINUATION=1
     BRANCH="$_rb_new"
   fi

@@ -175,6 +175,27 @@ test('env prefix values are masked in the recorded summary, not written', () => 
   }
 });
 
+test('env values are masked wherever they sit: paren-ending value, env wrapper, subshell', () => {
+  // The masking is a single final pass over the whole summary string, so it
+  // catches an assignment the old per-word walk skipped (a value ending in `)`)
+  // and any position, not just leading prefixes. Drop that pass and all three
+  // of these leak `xxx` (red).
+  const cases = [
+    ['LABEL=xxx\\) npm test', 'LABEL=*** npm test'],
+    ['env A=xxx npm test', 'env A=*** npm test'],
+    ['( B=xxx npm test )', 'B=*** npm test'],
+  ];
+  for (const [cmd, want] of cases) {
+    const { env } = sandbox();
+    const r = runHook(HOOK, cmd, env);
+    assert.equal(r.status, 0, cmd);
+    const got = rows(env);
+    assert.equal(got.length, 1, `one row for: ${cmd}`);
+    assert.equal(got[0].argv, want, cmd);
+    assert.ok(!got[0].argv.includes('xxx'), `value leaked: ${got[0].argv}`);
+  }
+});
+
 test('non-object payloads and non-string commands pass through (exit 0, no row)', () => {
   const { env } = sandbox();
   const inputs = [

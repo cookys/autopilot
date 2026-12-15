@@ -21,7 +21,7 @@
  * Hit → one JSON line {at, seat, cwd, argv} in <autopilot state dir>/seat-test-direct.jsonl
  * (stateDir from scripts/lib/state-dir.js; seat via hooks/lib/ask-guard.js
  * seatAddressOf, null when unresolvable; argv is the hit segment with env
- * prefix values masked (NAME=value → NAME=***), first 200 chars). A write
+ * values masked (NAME=value → NAME=***), first 200 chars). A write
  * failure — or any internal error — still exits 0: an audit row must never
  * block a tool call.
  */
@@ -29,7 +29,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { lex, normalize, WRAPPERS, WRAPPER_VALUE, CONTROL } = require('./lib/bash-lexer.js');
+const { lex, normalize } = require('./lib/bash-lexer.js');
 const { stateDir } = require('../scripts/lib/state-dir.js');
 
 const TSV_DEFAULT = '/etc/hangar/gate-exec-tools.tsv';
@@ -66,34 +66,13 @@ function segText(words) {
   return words.map((w) => w.text).join(' ');
 }
 
-const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
-
-// The summary must not carry env values: every word normalize would drop as an
-// env prefix (leading, and after wrappers like `env`) is rewritten NAME=***.
-// The walk mirrors normalize's prefix loop so the masked words are exactly its
-// dropped words.
+// The single masking exit. After the summary string is built, one pass over the
+// whole thing rewrites every env assignment to NAME=*** — wherever it sits in
+// the line, including one whose value ends in `)` (the old per-word walk
+// skipped such a word, leaking its value). Slicing to the 200-char cap happens
+// after this, in recordDirect.
 function maskEnvSummary(words) {
-  const masked = new Array(words.length).fill(false);
-  let k = 0;
-  for (;;) {
-    while (k < words.length && (CONTROL.has(words[k].text) || /\)$/.test(words[k].text) || words[k].text === 'function')) k += 1;
-    if (k < words.length && words[k].text === 'case') {
-      const e = words.findIndex((x, ix) => ix > k && /\)$/.test(x.text));
-      if (e > k) k = e + 1;
-    }
-    while (k < words.length && ENV_ASSIGN.test(words[k].text)) { masked[k] = true; k += 1; }
-    if (k < words.length && WRAPPERS.has(words[k].text)) {
-      k += 1;
-      while (k < words.length && (words[k].text.startsWith('-') || /^[0-9.]+[smhd]?$/.test(words[k].text))) {
-        k += WRAPPER_VALUE.has(words[k].text) ? 2 : 1;
-      }
-      continue;
-    }
-    break;
-  }
-  return words
-    .map((w, ix) => (masked[ix] ? `${w.text.slice(0, w.text.indexOf('=') + 1)}***` : w.text))
-    .join(' ');
+  return segText(words).replace(/(^|\s)([A-Za-z_][A-Za-z0-9_]*)=\S*/g, '$1$2=***');
 }
 
 // The first simple command that is a direct test run (the lex seg), or null.

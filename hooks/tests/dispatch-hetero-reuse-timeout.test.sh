@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
-# dispatch-hetero-reuse-timeout.test.sh — timeout re-dispatch (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR):
+# dispatch-hetero-reuse-timeout.test.sh — timeout re-dispatch (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR,
+# continuation rework Fleet-Task 01M9VTP56C1W06SD5QWAFJ3KES):
 #   (1) inherited-gates: a --reuse-branch attach inherits the killed attempt's commits as the
 #       per-attempt DIFF_BASE, but the TARGET pre-commit must still validate the COMPLETE
 #       unverified range (the caller's base up to the tip), never the per-attempt delta.
-#   (2) retained-worktree: the timed-out attempt's rail-retained worktree holds the branch, so
-#       a bare `git worktree add <wt> <branch>` is refused; the attach must release the owned
-#       checkout (detach the holder — never delete it) before attaching.
-#   (3) holder-checkout-race: between the porcelain listing and the unconditional detach the
-#       holder can switch to another branch while its marker still names the original one. The
-#       release must take the holder's lifetime lock and revalidate HEAD/ownership under it —
-#       a changed or active holder is refused, never detached.
+#   (2) branch-held: the killed attempt's rail-retained worktree holds the branch, so
+#       `git worktree add <wt> <branch>` is refused by git. The rail NEVER reads, locks or
+#       detaches that checkout: it continues on `<branch>-c1` created at the branch's current
+#       tip, the holder's HEAD / working-tree files / marker bytes stay untouched, and one
+#       stderr line names the holder, the new branch and the merge-back command.
+#   (3) branch-held-c2: `-c1` is already taken; the continuation must land on `-c2`.
+#   (4) branch-free: the branch exists but no worktree holds it; behavior is unchanged —
+#       the attach stays on the original branch.
+#   (5) env-activation: ticket-run's re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1) attaches at
+#       the tip and measures the round's OWN delta from the resolved reuse tip.
+# Negative controls: a mutant disables the continuation branch (the held-branch dispatch
+# must then refuse cleanly instead of silently continuing, and must never touch the holder);
+# a second mutant reverts the DIFF_BASE selection to --base only (case 5's edit-only retry
+# must go dirty).
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 
@@ -83,6 +91,22 @@ new_target() {
 }
 # Fork-style branch name for the pre-created case branch (run_case takes it as arg 2).
 case_branch() { printf 'feat/rt-%s-%s\n' "$1" "$RANDOM"; }
+# A worktree that HOLDS $2 checked out, with the marker bytes a retained dispatch would have
+# published. Returns the holder path on stdout. The rail must never touch this checkout.
+make_holder() { # <name> <branch> → holder path
+  local holder="$TEST_TMP/holder $1"
+  git -C "$TARGET" worktree add -q "$holder" "$2"
+  cat > "$holder/.autopilot-worktree" <<MARKER
+created_at=1
+branch=$2
+base_sha=$(git -C "$holder" rev-parse HEAD)
+run_id=other-run
+root_run_id=other-root
+loop_id=other-loop
+schema=2
+MARKER
+  printf '%s' "$holder"
+}
 run_case() { # <case-name> <pre-created-branch> [extra dispatch flags...]
   local name="$1"; shift
   local branch="$1"; shift
@@ -129,8 +153,10 @@ check_result() {
   assert_eq "$(printf '%s' "$JSON" | json_field target_precommit.status)" "\"$2\"" "$3 target_precommit.status"
 }
 
-# Negative control: the same fixture with the gate bypassed commits the FORBIDDEN content and
-# passes — proving the hook fixture detects exactly the violation these checks must block.
+# --- (1) negative control: the bypassed target hook is visible -----------------------------
+# Pre-created branch: the killed attempt's FORBIDDEN commit is already on it. The attach must
+# validate the COMPLETE unverified range (caller's base up to the tip), never the per-attempt
+# delta — the bypassed run must still commit it through.
 new_target negative
 mkdir -p "$TARGET/.git/hooks"
 cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
@@ -138,9 +164,6 @@ cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
 git diff --cached --name-only -z | xargs -0 -r grep -l FORBIDDEN >/dev/null && exit 1
 HOOK
 chmod +x "$TARGET/.git/hooks/pre-commit"
-# Pre-created branch: the killed attempt's FORBIDDEN commit is already on it. The attach must
-# validate the COMPLETE unverified range (caller's base up to the tip), never the per-attempt
-# delta — the bypassed run must still commit it through.
 BRANCH_holder="$(case_branch negative)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'FORBIDDEN inherited\n' > "$TARGET/inherited.txt"
@@ -151,9 +174,9 @@ BRANCH="$BRANCH_holder" AUTOPILOT_TARGET_PRECOMMIT_TEST_SKIP=1 run_case negative
 assert_eq '"skipped"' "$(printf '%s' "$JSON" | json_field target_precommit.status)" "negative control bypass is visible"
 echo "NEGATIVE CONTROL RED: bypassed target hook; FORBIDDEN commit status=$(printf '%s' "$JSON" | json_field status)"
 
-# (a) inherited-gates: the retry adopts the killed attempt's commit as DIFF_BASE_SHA, so a
-# per-attempt target range would exclude it. The complete unverified range (caller's base up
-# to the tip) must still fail on it: status target_precommit_failed, rc 1.
+# --- (1b) inherited-gates: the complete unverified range still fails on the inherited ------
+# FORBIDDEN commit: status target_precommit_failed, rc 1. The per-attempt base does NOT
+# exclude the inherited commit from the target range.
 new_target inherited
 mkdir -p "$TARGET/.git/hooks"
 cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
@@ -173,177 +196,92 @@ assert_eq "$(printf '%s' "$JSON" | json_field target_precommit.rc)" '1' "inherit
 assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/$BRANCH_holder" && echo true || echo false)" 'true' "inherited branch commit remains"
 assert_eq "$(git -C "$TARGET" status --porcelain)" '' "inherited main checkout clean"
 
-# (b) retained-worktree: the rail-retained worktree holds the branch; a bare
-# `git worktree add <wt> <branch>` is refused by git. The attach releases the owned checkout
-# (detach, never delete) and the run commits. Without the holder-release the dispatch dies
-# precondition_failed before the worker ever runs.
-new_target retained
-BRANCH_holder="$(case_branch retained)"
+# --- (2) branch-held: the retained worktree holds the branch; continue on <branch>-c1 ------
+# The rail must NOT read, lock or detach the holder: its HEAD, working-tree files and marker
+# bytes stay exactly as they were, and the continuation lands on `<branch>-c1` at the
+# branch's current tip. One stderr line names the holder, the new branch and the merge-back.
+new_target branch-held
+BRANCH_holder="$(case_branch branch-held)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'retained base\n' > "$TARGET/retained.txt"
 git -C "$TARGET" add retained.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
 git -C "$TARGET" checkout -q develop
-git -C "$TARGET" worktree add -q "$TEST_TMP/holder retained" "$BRANCH_holder"
-# Give this fixture the identity a retained dispatch would have published.
-export AUTOPILOT_LOOP_ID=retained-test-loop
-cat > "$TEST_TMP/holder retained/.autopilot-worktree" <<MARKER
-created_at=1
-branch=$BRANCH_holder
-base_sha=$(git -C "$TARGET" rev-parse HEAD)
-run_id=retained-test-run
-root_run_id=retained-test-root
-loop_id=$AUTOPILOT_LOOP_ID
-schema=2
-MARKER
-retained_tip="$(git -C "$TEST_TMP/holder retained" rev-parse HEAD)"
-BRANCH="$BRANCH_holder" run_case retained "$BRANCH_holder" --reuse-branch
-assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "retained status"
-git -C "$TARGET" worktree list --porcelain -z > "$TEST_TMP/worktrees-z"
-assert_eq "$(node -e 'const f=require("fs").readFileSync(process.argv[1]).toString().split("\0");process.stdout.write(String(f.includes("worktree "+process.argv[2])))' "$TEST_TMP/worktrees-z" "$TEST_TMP/holder retained")" 'true' "NUL porcelain preserves full holder path"
-# The retained holder was detached, not deleted: the dir still holds the preserved candidate.
-assert_eq "$(git -C "$TARGET" worktree list --porcelain | grep -c "worktree $TEST_TMP/holder retained" || true)" '1' "retained holder dir still registered"
-assert_eq "$(git -C "$TEST_TMP/holder retained" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" 'detached' "retained holder is detached, branch released"
-assert_eq "$(git -C "$TEST_TMP/holder retained" rev-parse HEAD 2>/dev/null)" "$retained_tip" "retained holder still holds the branch tip commit"
-assert_eq "$(git -C "$TARGET" status --porcelain)" '' "retained main checkout clean"
+holder="$(make_holder branch-held "$BRANCH_holder")"
+holder_head="$(git -C "$holder" rev-parse HEAD)"
+holder_marker_sha="$(sha256sum "$holder/.autopilot-worktree" | awk '{print $1}')"
+printf 'held edit\n' > "$holder/untouched.txt"
+assert_eq 'held edit' "$(cat "$holder/untouched.txt")" "holder fixture has a working-tree file"
+BRANCH="$BRANCH_holder" run_case branch-held "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "branch-held status"
+# The continuation branch exists, was created at the branch's tip, and carries the wrapper
+# commit on top; the original branch still points at its tip and its holder still owns it.
+assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" 'true' "continuation branch <branch>-c1 created"
+assert_eq "$holder_head" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "original branch tip unchanged"
+assert_eq "$holder_head" "$(git -C "$TARGET" rev-parse "${BRANCH_holder}-c1~1")" "continuation started at the original branch tip"
+assert_eq 'clean edit' "$(git -C "$TARGET" show "${BRANCH_holder}-c1:result.txt" 2>/dev/null)" "wrapper commit landed on the continuation branch"
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c1" "result JSON names the continuation branch"
+# The stderr line: holder path, new branch, sha12 origin, merge-back command.
+assert_contains "$(cat "$TEST_TMP/branch-held.err")" "reuse-branch: $BRANCH_holder 被 $holder 簽出" "stderr names the holder path"
+assert_contains "$(cat "$TEST_TMP/branch-held.err")" "改在 ${BRANCH_holder}-c1 續派" "stderr names the continuation branch"
+assert_contains "$(cat "$TEST_TMP/branch-held.err")" "起點 $(printf '%s' "$holder_head" | cut -c1-12)" "stderr names the sha12 origin"
+assert_contains "$(cat "$TEST_TMP/branch-held.err")" "合回：git merge --ff-only ${BRANCH_holder}-c1" "stderr gives the merge-back command"
+# The holder is untouched: HEAD, working-tree files, marker bytes.
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "holder stays attached to the branch (never detached)"
+assert_eq "$holder_head" "$(git -C "$holder" rev-parse HEAD)" "holder HEAD unchanged"
+assert_eq "$holder_marker_sha" "$(sha256sum "$holder/.autopilot-worktree" | awk '{print $1}')" "holder marker bytes unchanged"
+assert_eq 'held edit' "$(cat "$holder/untouched.txt")" "holder working-tree file bytes unchanged"
+assert_eq "$(git -C "$TARGET" status --porcelain)" '' "main checkout clean"
 
-# Foreign main and linked checkouts must never be detached by branch reuse.
-for kind in main linked; do
-  new_target "foreign-$kind"
-  BRANCH_holder="$(case_branch foreign)"
-  if [ "$kind" = main ]; then
-    git -C "$TARGET" checkout -q -b "$BRANCH_holder"
-    holder="$TARGET"
-  else
-    git -C "$TARGET" branch "$BRANCH_holder"
-    holder="$TEST_TMP/foreign-holder"
-    git -C "$TARGET" worktree add -q "$holder" "$BRANCH_holder"
-    cat > "$holder/.autopilot-worktree" <<MARKER
-created_at=1
-branch=$BRANCH_holder
-base_sha=$(git -C "$holder" rev-parse HEAD)
-run_id=other-run
-root_run_id=other-root
-loop_id=other-loop
-schema=2
-MARKER
-  fi
-  run_case "foreign-$kind" "$BRANCH_holder" --reuse-branch
-  assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "$kind foreign holder refused"
-  assert_contains "$OUT" 'holder is not owned by this dispatch' "$kind foreign holder error"
-  assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --short HEAD)" "$kind foreign holder stays attached"
-done
-unset AUTOPILOT_LOOP_ID
-
-# (b2) holder-checkout-race: the release must take the holder's lifetime lock and
-# revalidate HEAD/ownership under it — a changed or active holder is refused, never
-# detached. Deterministic shape: the holder (owned by THIS loop, marker still naming
-# the branch) is ACTIVE — its owner still holds the worktree's lifetime flock — so
-# the pre-fix code runs the unconditional `checkout --detach` and the attach goes
-# through, stealing the branch out from under a live owner; the post-fix code refuses
-# at the non-blocking flock probe and the holder stays attached and untouched.
-# (The switched-HEAD half of the race is the same revalidation gate: the porcelain
-# listing and the marker read establish intent, not a stable fact, so the symbolic
-# HEAD is re-read under the lock — the pre-switched shape is unreachable from
-# outside, because a holder that already moved off the branch lets the plain
-# `git worktree add` succeed and the release block never runs.)
-new_target holder-active
-BRANCH_holder="$(case_branch holder-active)"
-git -C "$TARGET" checkout -q -b "$BRANCH_holder"
-printf 'retained base\n' > "$TARGET/retained.txt"
-git -C "$TARGET" add retained.txt
-git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
-git -C "$TARGET" checkout -q develop
-git -C "$TARGET" worktree add -q "$TEST_TMP/holder active" "$BRANCH_holder"
-active_holder_tip="$(git -C "$TEST_TMP/holder active" rev-parse HEAD)"
-export AUTOPILOT_LOOP_ID=holder-race-test-loop
-cat > "$TEST_TMP/holder active/.autopilot-worktree" <<MARKER
-created_at=1
-branch=$BRANCH_holder
-base_sha=$(git -C "$TARGET" rev-parse "$BRANCH_holder")
-run_id=holder-race-test-run
-root_run_id=holder-race-test-root
-loop_id=$AUTOPILOT_LOOP_ID
-schema=2
-MARKER
-# The owner is alive: hold the lifetime flock for the whole dispatch. The subshell
-# stays a child of the suite shell until `wait` (the suite has no `set -e`, so a
-# failing poll can never orphan it), and the sleep bounds the hold so a lost
-# cleanup self-heals instead of wedging later cases.
-( exec 9>>"$TEST_TMP/holder active/.autopilot-worktree.lock"; flock -x 9; sleep 30 ) </dev/null >/dev/null 2>&1 &
-holder_lock_pid=$!
-# Wait until the holder's lock is actually held (polarity: succeed only when the
-# probe FAILS), so the refusal is deterministic and not a race against the fork.
-poll_until 5 bash -c 'exec 9>>"$1"; ! flock -n 9' _ "$TEST_TMP/holder active/.autopilot-worktree.lock" \
-  || fail "holder-active: owner never took the lifetime flock"
-BRANCH="$BRANCH_holder" run_case holder-active "$BRANCH_holder" --reuse-branch
-kill "$holder_lock_pid" 2>/dev/null || true
-wait "$holder_lock_pid" 2>/dev/null || true
-assert_eq "$(printf '%s' "$JSON" | json_field status)" '"precondition_failed"' "active holder refused"
-assert_contains "$OUT" 'holder is active (lifetime lock held)' "active holder error names the lifetime lock"
-# The live holder was never detached: it still carries its symbolic HEAD and tip.
-assert_eq "$(git -C "$TEST_TMP/holder active" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "$BRANCH_holder" "active holder stays attached to the branch (never detached)"
-assert_eq "$(git -C "$TEST_TMP/holder active" rev-parse HEAD 2>/dev/null)" "$active_holder_tip" "active holder still holds its tip commit"
-unset AUTOPILOT_LOOP_ID
-
-# Negative control: neutralize the fix's refusal in a copy — replace the lifetime-lock
-# refusal `_wt_lock_fail` with `:` so the flock probe no longer refuses an active holder
-# (revalidation still passes: marker + HEAD match) and the unconditional detach runs
-# again — then re-run the SAME fixture. Without the refusal the rail detaches the LIVE
-# holder and the attach succeeds: the pre-fix shape (branch stolen from under an active
-# owner). Renaming the refusal message alone would be a silent no-op: the probe would
-# still refuse, and the mutant would equal the fixed rail.
-# The mutant lives in a symlink tree of the repo root (the rail sources lib/*.sh and
-# reads src/, hooks/, references/ relative to its own dir, so the whole root must be
-# reachable). scripts/ is a symlink farm EXCEPT dispatch-hetero.sh, which is a real
-# mutated copy: sed_mutant writes through a symlink onto the REAL file (cp refuses,
-# same file), so the mutant must be a real file in the farm, never a symlink.
-MUT_ROOT="$(mktemp -d "$TEST_TMP/holder-race-mutant-XXXXXX")"
+# --- (2n) negative control: disable the continuation branch in a copy -------------------------
+# The mutant breaks the "held branch" detection (`elif false`), so the held-branch attach
+# falls through to the generic error path: the dispatch must die precondition_failed, never
+# silently succeed, and never touch the holder (the old detach code path is gone with the
+# block — a mutant that DETACHED the holder here would be the pre-fix red).
+MUT_ROOT="$(mktemp -d "$TEST_TMP/branch-held-mutant-XXXXXX")"
 for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
 mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  's#^        _wt_lock_fail "reuse-branch holder is active (lifetime lock held).*#        :#' || exit 1
-bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "holder-race-mutant: mutated script is not valid bash (sed anchor drifted)"
-new_target holder-active-mutant
-BRANCH_holder="$(case_branch holder-active-mutant)"
+  's#^  elif printf .*is already used by worktree.*; then#  elif false; then#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "branch-held-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target branch-held-mutant
+BRANCH_holder="$(case_branch branch-held-mutant)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'retained base\n' > "$TARGET/retained.txt"
 git -C "$TARGET" add retained.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
 git -C "$TARGET" checkout -q develop
-git -C "$TARGET" worktree add -q "$TEST_TMP/holder active mut" "$BRANCH_holder"
-active_mut_tip="$(git -C "$TEST_TMP/holder active mut" rev-parse HEAD)"
-export AUTOPILOT_LOOP_ID=holder-race-test-loop
-cat > "$TEST_TMP/holder active mut/.autopilot-worktree" <<MARKER
-created_at=1
-branch=$BRANCH_holder
-base_sha=$(git -C "$TARGET" rev-parse "$BRANCH_holder")
-run_id=holder-race-test-run
-root_run_id=holder-race-test-root
-loop_id=$AUTOPILOT_LOOP_ID
-schema=2
-MARKER
-( exec 9>>"$TEST_TMP/holder active mut/.autopilot-worktree.lock"; flock -x 9; sleep 30 ) </dev/null >/dev/null 2>&1 &
-holder_lock_pid=$!
-poll_until 5 bash -c 'exec 9>>"$1"; ! flock -n 9' _ "$TEST_TMP/holder active mut/.autopilot-worktree.lock" \
-  || fail "holder-active-mutant: owner never took the lifetime flock"
-BRANCH="$BRANCH_holder" run_case_mut holder-active-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
-kill "$holder_lock_pid" 2>/dev/null || true
-wait "$holder_lock_pid" 2>/dev/null || true
-# Pre-fix shape: the attach succeeds (status committed) even though the holder is
-# ACTIVE — the unconditional detach moved the live owner off the branch anyway.
-# The status and detach assertions ARE the red.
-assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "holder-active-mutant attached (fix reverted)"
-assert_eq "$(git -C "$TEST_TMP/holder active mut" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" 'detached' "holder-active-mutant detached the LIVE holder (negative control red)"
-assert_eq "$(git -C "$TEST_TMP/holder active mut" rev-parse HEAD 2>/dev/null)" "$active_mut_tip" "holder-active-mutant holder kept its tip (detached, never deleted)"
+holder_mut="$(make_holder branch-held-mutant "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case_mut branch-held-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "mutant refuses the held branch (no continuation, no detach)"
+assert_eq "$BRANCH_holder" "$(git -C "$holder_mut" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "mutant never detaches the holder"
+assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" 'false' "mutant creates no continuation branch"
 rm -rf "$MUT_ROOT"
-unset AUTOPILOT_LOOP_ID
 
-# (c) a clean inherited commit passes: the complete-range gate does not break the happy path.
-new_target clean-inherit
-BRANCH_holder="$(case_branch clean-inherit)"
+# --- (3) branch-held-c2: -c1 is already taken; continue on -c2 ------------------------------
+new_target branch-held-c2
+BRANCH_holder="$(case_branch branch-held-c2)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder branch-held-c2 "$BRANCH_holder")"
+# Occupy <branch>-c1 first (a plain ref is enough: the free-name scan refuses taken names).
+git -C "$TARGET" branch "${BRANCH_holder}-c1" "$BRANCH_holder"
+BRANCH="$BRANCH_holder" run_case branch-held-c2 "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "branch-held-c2 status"
+assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" 'true' "occupied -c1 still exists"
+assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" 'true' "continuation landed on -c2"
+assert_eq 'clean edit' "$(git -C "$TARGET" show "${BRANCH_holder}-c2:result.txt" 2>/dev/null)" "wrapper commit landed on -c2"
+assert_contains "$(cat "$TEST_TMP/branch-held-c2.err")" "改在 ${BRANCH_holder}-c2 續派" "stderr names -c2"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "holder stays attached"
+
+# --- (4) branch-free: the branch exists, no worktree holds it; behavior unchanged -----------
+new_target branch-free
+BRANCH_holder="$(case_branch branch-free)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'clean inherited\n' > "$TARGET/inherited.txt"
 git -C "$TARGET" add inherited.txt
@@ -355,16 +293,21 @@ cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
 if git diff --cached --name-only -z | xargs -0 -r grep -l FORBIDDEN >/dev/null; then exit 1; fi
 HOOK
 chmod +x "$TARGET/.git/hooks/pre-commit"
-BRANCH="$BRANCH_holder" run_case clean-inherit "$BRANCH_holder" --reuse-branch
-check_result committed pass clean-inherit
+BRANCH="$BRANCH_holder" run_case branch-free "$BRANCH_holder" --reuse-branch
+check_result committed pass branch-free
+# The attach stayed on the ORIGINAL branch (no continuation branch was created).
+assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" 'false' "no continuation branch when the branch is free"
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "$BRANCH_holder" "result JSON names the original branch"
+assert_eq 'clean edit' "$(git -C "$TARGET" show "$BRANCH_holder:result.txt" 2>/dev/null)" "wrapper commit landed on the original branch"
+assert_not_contains "$(cat "$TEST_TMP/branch-free.err")" "reuse-branch:" "no continuation stderr line on the free path"
 
-# (d) env-activation: ticket-run re-dispatches through AUTOPILOT_HETERO_REUSE_BRANCH=1
-# (the env path, no --reuse-branch flag). A timed-out worker may have committed before
-# the kill; the retry attaches at that tip and must measure the round's OWN delta from
-# the resolved reuse tip. An edit-only retry (writes, never commits) then gets its
-# wrapper commit: HEAD != --base (it sits on the inherited tip) must NOT skip capture —
-# pre-fix the base check read only the CLI variable REUSE_BRANCH, so the env path kept
-# DIFF_BASE_SHA at --base and the edits were left dirty.
+# --- (5) env-activation: ticket-run re-dispatches through AUTOPILOT_HETERO_REUSE_BRANCH=1 ----
+# (the env path, no --reuse-branch flag). A timed-out worker may have committed before the
+# kill; the retry attaches at that tip and must measure the round's OWN delta from the
+# resolved reuse tip. An edit-only retry (writes, never commits) then gets its wrapper
+# commit: HEAD != --base (it sits on the inherited tip) must NOT skip capture — pre-fix the
+# base check read only the CLI variable REUSE_BRANCH, so the env path kept DIFF_BASE_SHA at
+# --base and the edits were left dirty.
 new_target env-activate
 BRANCH_holder="$(case_branch env-activate)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
@@ -426,14 +369,10 @@ assert_eq 'killed attempt edit' "$(git -C "$TARGET" show "$BRANCH_holder:inherit
 assert_eq 'clean edit' "$(git -C "$TARGET" show "$BRANCH_holder:result.txt" 2>/dev/null)" "env-activate wrapper commit captured the edit-only worker's file"
 assert_eq '2' "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" "env-activate branch carries both commits"
 
-# Negative control: revert the fix in a copy (base selection reads only the CLI
-# variable again) and re-run the SAME fixture. The edit-only retry must go dirty with
-# its edit uncommitted — proving the case-(d) assertions above are red without the fix.
-# The mutant lives in a symlink tree of the repo root (the rail sources lib/*.sh and
-# reads src/, hooks/, references/ relative to its own dir, so the whole root must be
-# reachable). scripts/ is a symlink farm EXCEPT dispatch-hetero.sh, which is a real
-# mutated copy: sed_mutant writes through a symlink onto the REAL file (cp refuses,
-# same file), so the mutant must be a real file in the farm, never a symlink.
+# --- (5n) negative control: revert the DIFF_BASE fix in a copy -------------------------------
+# The mutant makes the base selection read only the CLI variable again, so the env path
+# keeps DIFF_BASE_SHA at --base and the edit-only retry goes dirty with its edit
+# uncommitted — proving the case-(5) assertions above are red without the fix.
 MUT_ROOT="$(mktemp -d "$TEST_TMP/env-activate-mutant-XXXXXX")"
 for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
 mkdir -p "$MUT_ROOT/scripts"

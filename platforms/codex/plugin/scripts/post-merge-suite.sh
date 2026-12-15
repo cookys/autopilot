@@ -18,8 +18,10 @@
 # (wrapped in `heavy-run -m 4G --` when heavy-run is on PATH, so an OOM or CPU hog stays in its own scope)
 # (the copy inside that worktree when it exists, otherwise this repo's script with --root).
 # Every red is rerun once, alone, in a detached worktree of <base>. A red that is green on base
-# (or absent there) is NEW. Writes <out>/post-merge.json:
-#   {merged, base, selected, red, new_red:[paths], wall_s, timed_out, not_finished:[paths]}
+# (or absent there) is NEW. Any red that never finishes its base comparison (cut run, deadline
+# spent before the rerun, rerun timed out, base worktree add failed) leaves new_red_unknown
+# true, so the verdict fails closed (never green). Writes <out>/post-merge.json:
+#   {merged, base, selected, red, new_red:[paths], wall_s, timed_out, not_finished:[paths, base reruns as base:<path>], new_red_unknown, base_error}
 # When new_red is non-empty, runs
 #   fleet send <notify> "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>"
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
@@ -105,8 +107,10 @@ git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-
 
 start=$(date +%s)
 deadline=$((start + max_s))
-# Seconds left before the shared deadline (0 when spent).
-left() { local n=$((deadline - $(date +%s))); if [ "$n" -lt 0 ]; then n=0; fi; echo "$n"; }
+# Seconds left before the shared deadline (0 when spent). Test seam: AUTOPILOT_TEST_POST_MERGE_LEFT=0 pins it to spent;
+# any other value is ignored (a positive pin shortened the base rerun timeout, and its 137 before the deadline
+# escaped is_cap, leaving the comparison undecided while the verdict could go green — 01M9X3DBGC RED2).
+left() { local n=$((deadline - $(date +%s))); if [ "$n" -lt 0 ]; then n=0; fi; if [ "${AUTOPILOT_TEST_POST_MERGE_LEFT:-}" = 0 ]; then n=0; fi; echo "$n"; }
 # A kill is the cap only on timeout's own 124, or a 137 (KILL after -k) at or past the deadline; an earlier 137 is an OOM kill.
 is_cap() { [ "$1" -eq 124 ] || { [ "$1" -eq 137 ] && [ "$(date +%s)" -ge "$deadline" ]; }; }
 log=$tmp/run.out
@@ -154,6 +158,12 @@ done
 
 new_red=()
 not_finished=()
+# Base-comparison failure state: when any red cannot finish its base comparison (the base
+# worktree add, the deadline spent before a rerun, a rerun that times out, or a cut run that
+# skips the reruns), new_red cannot be judged. We record WHY and flag the verdict unknown so
+# it fails closed (never green) instead of exiting before the summary JSON.
+base_unknown=0
+base_err=""
 if [ "$run_cut" -eq 1 ]; then
   # The affected run was cut: the selected entries that printed no rc line are not finished (one bounded selection re-read).
   run_bg timeout -k 5 120 "${sel[@]}" --json >"$tmp/sel.json" 2>/dev/null
@@ -165,18 +175,53 @@ if [ "$run_cut" -eq 1 ]; then
       const list = d.mode === "full" ? [...(d.always_run || []), ...(d.extra_runners || [])] : [...(d.suites || []), ...(d.extra_runners || [])];
       for (const e of list) console.log(typeof e === "string" ? e : e.path);
     } catch { console.log("(selection unreadable)"); }' "$tmp/sel.json")
+  if [ "${#red[@]}" -gt 0 ]; then
+    # The run was cut: these reds printed an rc line, but their base reruns never ran.
+    base_unknown=1
+    base_err="run cut at the deadline; red without base comparison: ${red[*]}"
+    echo "post-merge-suite: $base_err" >&2
+  fi
 elif [ "${#red[@]}" -gt 0 ]; then
-  git -C "$ROOT" worktree add --detach "$basewt" "$full_b" >/dev/null || { echo "post-merge-suite: worktree add failed for $full_b" >&2; exit 2; }
-  for p in "${red[@]}"; do
-    if [ ! -f "$basewt/$p" ]; then new_red+=("$p"); continue; fi
-    rem=$(left)
-    if [ "$rem" -le 0 ]; then timed_out=1; not_finished+=("base:$p"); continue; fi
-    if [[ "$p" == *.test.js ]]; then rr=(node --test "$p"); else rr=(bash "$p"); fi
-    (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") >"$tmp/base.out" 2>"$tmp/base.err" &
-    child=$!; wait "$child"; brc=$?; child=
-    if is_cap "$brc"; then timed_out=1; not_finished+=("base:$p"); continue; fi
-    if [ "$brc" -eq 0 ]; then new_red+=("$p"); fi
-  done
+  # Any failure here marks the base comparison unknown (fail closed) rather than exiting before
+  # the summary JSON. The seam lets the test force the failure without a real git fault.
+  wt_add_rc=0
+  wt_add_out=""
+  if [ -n "${AUTOPILOT_TEST_POST_MERGE_BASE_WT_FAIL:-}" ]; then
+    wt_add_rc=1
+    wt_add_out="test seam: AUTOPILOT_TEST_POST_MERGE_BASE_WT_FAIL forced the base worktree add to fail"
+  else
+    wt_add_out="$(git -C "$ROOT" worktree add --detach "$basewt" "$full_b" 2>&1)" || wt_add_rc=$?
+  fi
+  if [ "$wt_add_rc" -ne 0 ]; then
+    base_unknown=1
+    base_err="base worktree add failed for ${full_b}: $(printf '%s' "$wt_add_out" | head -c 300 | tr '\n' ' ')"
+    echo "post-merge-suite: $base_err" >&2
+  else
+    for p in "${red[@]}"; do
+      if [ ! -f "$basewt/$p" ]; then new_red+=("$p"); continue; fi
+      rem=$(left)
+      if [ "$rem" -le 0 ]; then
+        timed_out=1
+        not_finished+=("base:$p")
+        base_unknown=1
+        base_err="deadline spent before the base rerun of $p"
+        echo "post-merge-suite: $base_err" >&2
+        continue
+      fi
+      if [[ "$p" == *.test.js ]]; then rr=(node --test "$p"); else rr=(bash "$p"); fi
+      (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") >"$tmp/base.out" 2>"$tmp/base.err" &
+      child=$!; wait "$child"; brc=$?; child=
+      if is_cap "$brc"; then
+        timed_out=1
+        not_finished+=("base:$p")
+        base_unknown=1
+        base_err="base rerun of $p timed out"
+        echo "post-merge-suite: $base_err" >&2
+        continue
+      fi
+      if [ "$brc" -eq 0 ]; then new_red+=("$p"); fi
+    done
+  fi
 fi
 
 end=$(date +%s)
@@ -200,18 +245,20 @@ node "$SCRIPT_ROOT/scripts/gate-time-watch.js" >&2 || echo "post-merge-suite: ga
 
 # Merge-gate receipt for the fleet rollout train: green = no NEW red, red = any NEW red. A failed receipt write never changes this script's verdict.
 receipt_result=green
-if [ "${#new_red[@]}" -gt 0 ] || [ "$timed_out" -eq 1 ]; then receipt_result=red; fi
+# Unknown new_red (base comparison failed) fails closed: it is red, never green.
+if [ "${#new_red[@]}" -gt 0 ] || [ "$timed_out" -eq 1 ] || [ "$base_unknown" -eq 1 ]; then receipt_result=red; fi
 if [ "${AUTOPILOT_GATE_RECEIPT:-on}" != off ]; then
   node "$SCRIPT_ROOT/scripts/gate-receipt.js" --sha "$full_m" --result "$receipt_result" --repo "$ROOT" >&2 || echo "post-merge-suite: gate-receipt exited non-zero (ignored)" >&2
 fi
 
-node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" "$timed_out" "$tmp/nf.list" <<'JS'
+node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" "$timed_out" "$tmp/nf.list" "$base_unknown" "$base_err" <<'JS'
 const fs = require('fs');
-const [out, merged, base, wall, selected, redFile, newFile, timedOut, nfFile] = process.argv.slice(2);
+const [out, merged, base, wall, selected, redFile, newFile, timedOut, nfFile, baseUnknown, baseError] = process.argv.slice(2);
 const lines = (f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
 fs.writeFileSync(out, JSON.stringify({
   merged, base, selected: Number(selected), red: lines(redFile), new_red: lines(newFile), wall_s: Number(wall),
   timed_out: timedOut === '1', not_finished: lines(nfFile),
+  new_red_unknown: baseUnknown === '1', base_error: baseError,
 }) + '\n');
 JS
 
@@ -225,20 +272,29 @@ if [ "$timed_out" -eq 1 ]; then
   exit 3
 fi
 
-if [ -n "$over_line" ] || [ "${#new_red[@]}" -gt 0 ]; then
+if [ -n "$over_line" ] || [ "${#new_red[@]}" -gt 0 ] || [ "$base_unknown" -eq 1 ]; then
   new_line=
   if [ "${#new_red[@]}" -gt 0 ]; then
     paths=$(IFS=' '; echo "${new_red[*]}")
     new_line="post-merge NEW red on ${short}: ${paths}; revert with git revert -m 1 ${full_m}"
   fi
+  unknown_line=
+  if [ "$base_unknown" -eq 1 ]; then
+    unknown_line="post-merge BASE COMPARE FAILED on ${short}: ${base_err}; new_red unknown (treated as red); rerun or revert with git revert -m 1 ${short}"
+  fi
   if ! command -v fleet >/dev/null 2>&1; then
     if [ -n "$over_line" ]; then printf '%s\n' "$over_line"; fi
     if [ -n "$new_line" ]; then printf '%s\n' "$new_line"; fi
+    if [ -n "$unknown_line" ]; then printf '%s\n' "$unknown_line"; fi
     exit 4
   fi
   if [ -n "$over_line" ]; then fleet send "$NOTIFY" "$over_line"; fi
   if [ -n "$new_line" ]; then
     fleet send "$NOTIFY" "$new_line"
+    exit 1
+  fi
+  if [ -n "$unknown_line" ]; then
+    fleet send "$NOTIFY" "$unknown_line"
     exit 1
   fi
 fi

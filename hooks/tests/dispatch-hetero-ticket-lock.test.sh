@@ -355,3 +355,4 @@ rm -f "$TEST_TMP/repo/.git/refs/heads/feat/setgid" "$TEST_TMP/repo/.git/refs/hea
 kill "$first" 2>/dev/null || true
 wait "$first" 2>/dev/null || true
 printf 'PASS ticket lock\n'
+finalize_test

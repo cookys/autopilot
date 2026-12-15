@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# post-merge-suite.test.sh — the summary JSON must be written even when the base comparison fails,
+# and the verdict must fail closed (new_red unknown, never green) instead of exiting early.
+# RED (pre-fix): a base worktree add failure hit `exit 2` before the summary JSON was written, so
+# new_red was undetermined and the run produced no post-merge.json at all.
+# The scratch repo's only selected suite is red on head AND red on base, so a successful base
+# comparison leaves new_red empty (a pre-existing red, not a new one) — that is what makes the
+# positive control green and the failure case's "unknown" the only signal of trouble.
+# suite-timeout-secs: 180
+. "$(dirname "$0")/lib.sh"
+
+PMS="$REPO_ROOT/scripts/post-merge-suite.sh"
+
+# post-merge-suite calls `fleet` directly (not AUTOPILOT_FLEET_BIN). A no-op `fleet` first on PATH
+# shadows lib.sh's sentinel so the real courier (and its outbound log) is never touched; every
+# other PATH entry is kept so git/node/timeout still resolve.
+FLEET_STUB_DIR="$TEST_TMP/fleet-stub"; mkdir -p "$FLEET_STUB_DIR"
+printf '#!/bin/sh\nexit 0\n' > "$FLEET_STUB_DIR/fleet"; chmod +x "$FLEET_STUB_DIR/fleet"
+
+make_repo() { # <dir>
+  local d="$1"
+  mkdir -p "$d"
+  git -C "$d" init -q -b main
+  git -C "$d" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+  mkdir -p "$d/scripts" "$d/hooks/tests"
+  printf 'console.log("other");\n' > "$d/scripts/other.js"
+  printf '#!/usr/bin/env bash\nnode "$ROOT/scripts/other.js" >/dev/null 2>&1 || true\nexit 1\n' \
+    > "$d/hooks/tests/other.test.sh"
+  git -C "$d" add -A
+  git -C "$d" -c user.email=t@t -c user.name=t commit -q -m add-suite
+  printf 'console.log("other-changed");\n' > "$d/scripts/other.js"
+  git -C "$d" add -A
+  git -C "$d" -c user.email=t@t -c user.name=t commit -q -m change
+}
+
+# Runs post-merge-suite in <repo>; sets PMS_RC and writes PMS_OUT/PMS_ERR. Extra args are env
+# assignments applied to the run (e.g. AUTOPILOT_TEST_POST_MERGE_BASE_WT_FAIL=1).
+run_pms() { # <repo> <out> [ENV=VAL ...]
+  local repo="$1" out="$2"; shift 2
+  local base head
+  base=$(git -C "$repo" rev-parse HEAD~1)
+  head=$(git -C "$repo" rev-parse HEAD)
+  PMS_OUT="$TEST_TMP/pms.out"; PMS_ERR="$TEST_TMP/pms.err"
+  ( cd "$repo" && env PATH="$FLEET_STUB_DIR:$PATH" \
+      AUTOPILOT_GATE_RECEIPT=off AUTOPILOT_TEST_POST_MERGE_MAX_S=120 "$@" \
+      bash "$PMS" --merged "$head" --base "$base" --notify test-user --out "$out" \
+      >"$PMS_OUT" 2>"$PMS_ERR" )
+  PMS_RC=$?
+}
+
+json_field() { # <file> <field>  -> prints the field (booleans as true/false, strings raw)
+  node -e '
+    const d = require(process.argv[1]);
+    const v = d[process.argv[2]];
+    process.stdout.write(typeof v === "boolean" ? String(v) : String(v ?? ""));
+  ' "$1" "$2"
+}
+
+# ── Case 1: base comparison fails -> summary still written, new_red unknown, not green ──
+REPO1="$TEST_TMP/repo1"; OUT1="$TEST_TMP/out1"; mkdir -p "$OUT1"
+make_repo "$REPO1"
+run_pms "$REPO1" "$OUT1" AUTOPILOT_TEST_POST_MERGE_BASE_WT_FAIL=1
+assert_file_exists "$OUT1/post-merge.json" "case1: summary JSON written despite the base-compare failure"
+assert_eq "true" "$(json_field "$OUT1/post-merge.json" new_red_unknown)" \
+  "case1: new_red is reported unknown, not judged"
+assert_contains "$(json_field "$OUT1/post-merge.json" base_error)" "base worktree add failed" \
+  "case1: the failure reason is recorded in base_error"
+if [ "$PMS_RC" -eq 0 ]; then rc1="1"; else rc1="0"; fi
+assert_eq "0" "$rc1" "case1: a failed base comparison is not green (rc=$PMS_RC)"
+
+# ── Case 2 (positive control): base comparison succeeds -> new_red judged, not unknown ──
+REPO2="$TEST_TMP/repo2"; OUT2="$TEST_TMP/out2"; mkdir -p "$OUT2"
+make_repo "$REPO2"
+run_pms "$REPO2" "$OUT2"
+assert_file_exists "$OUT2/post-merge.json" "case2: summary JSON written on a clean base comparison"
+assert_eq "false" "$(json_field "$OUT2/post-merge.json" new_red_unknown)" \
+  "case2: new_red is judged (not unknown) when the base comparison completes"
+assert_eq "" "$(json_field "$OUT2/post-merge.json" base_error)" "case2: no base_error on success"
+
+finalize_test "post-merge-suite"

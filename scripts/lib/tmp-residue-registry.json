@@ -1217,6 +1217,20 @@
    "reason": "Wrapper script the one-line dispatch entry detaches ticket-run through; kept while the detached child runs it (a parent-side rm races the setsid/nohup fork), age-reaped after."
   },
   {
+   "pattern": "dispatch-ticket-precheck-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-ticket.sh",
+   "retention_days": 1,
+   "reason": "Pre-launch precheck stdout/stderr captures of one dispatch-ticket; rm -f'd on both the success and the refusal paths, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "dispatch-ticket-*",
+   "kind": "lock",
+   "owner": "scripts/dispatch-ticket.sh",
+   "retention_days": null,
+   "reason": "Per-ticket serialization flock file; its ${TMPDIR:-/tmp} fallback location when the runs dir cannot be created; flock releases on process exit, the file stays in the shared temp root."
+  },
+  {
    "pattern": "convergence-readout-*",
    "kind": "scratch",
    "owner": "scripts/convergence-readout.js",
@@ -1334,6 +1348,62 @@
    "owner": "scripts/verify-tasks.js",
    "retention_days": 1,
    "reason": "Worker scratch (prompt file and cwd) of one verify-tasks probe run; removed in the finally block."
+  },
+  {
+   "pattern": "d12-test-*",
+   "kind": "scratch",
+   "owner": "scripts/fixinv/test_D12.py",
+   "retention_days": 1,
+   "reason": "Scratch tree of the D12 unittest case; the setUp addCleanup(rmtree) removes it per case."
+  },
+  {
+   "pattern": "d15-test-*",
+   "kind": "scratch",
+   "owner": "scripts/fixinv/test_D15.py",
+   "retention_days": 1,
+   "reason": "Scratch tree of the D15 unittest case; the setUp addCleanup(rmtree) removes it per case."
+  },
+  {
+   "pattern": "d16-reader-*",
+   "kind": "scratch",
+   "owner": "scripts/fixinv/D16.py",
+   "retention_days": 1,
+   "reason": "Reader-reuse measurement scratch of one D16 run; the finally block rmtree's it on every exit path."
+  },
+  {
+   "pattern": "d16-*",
+   "kind": "scratch",
+   "owner": "scripts/fixinv/test_D16.py",
+   "retention_days": 1,
+   "reason": "Scratch tree of the D16 unittest case; the finally block rmtree's it after the measurement chain."
+  },
+  {
+   "pattern": "d22-test-*",
+   "kind": "scratch",
+   "owner": "scripts/fixinv/test_D22.py",
+   "retention_days": 1,
+   "reason": "Scratch tree of the D22 fixture cases; the setUp addCleanup(rmtree) removes it per case."
+  },
+  {
+   "pattern": "d22-live-*",
+   "kind": "scratch",
+   "owner": "scripts/fixinv/test_D22.py",
+   "retention_days": 1,
+   "reason": "Scratch tree of the D22 default-reader cases (HOME/TMPDIR point inside it); the setUp addCleanup(rmtree) removes it per case."
+  },
+  {
+   "pattern": "autopilot-ticket-locks-*",
+   "kind": "lock",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "Per-uid ticket-lock dir (0700) holding the per-ticket flock files; created by dispatch-hetero.sh and probed read-only by ticket-reconcile.js; stays in the shared temp root."
+  },
+  {
+   "pattern": "installer-*",
+   "kind": "scratch",
+   "owner": "scripts/lane-pipe/test/install.sh",
+   "retention_days": 1,
+   "reason": "Scratch HOME/config root of the lane-pipe installer regression; the node finally block removes it after the attempt chain."
   }
  ]
 }

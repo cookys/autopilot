@@ -326,7 +326,11 @@ function loadHookClasses(repoRoot = DEFAULT_REPO_ROOT) {
     for (const group of groups) {
       for (const hook of group.hooks || []) {
         let chain = null;
-        try { chain = parseChainCommand(hook.command || ''); } catch (e) {
+        // Unwrap the fleet-hook-run.sh wrapper first so a wrapped `post-tool-chain --pre …`
+        // registration is read as the chain it runs (same unwrap-then-parse order as
+        // scripts/check-hook-inventory.js); the raw form only exposes the chain host to the
+        // regex fallback, which would miscredit `post-tool-chain` and drop the pre members.
+        try { chain = parseChainCommand(unwrapHookCommand(hook.command || '')); } catch (e) {
           payloadError(`unreadable post-tool-chain registration: ${e.message}`, 'PROFILE_HOOK_DRIFT');
         }
         if (chain) {

@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-LEADJ14.md@c9abb56bc5e18efcece0918e0bea900397fa747d#conv-LEADJ14",
+  "plan_base_sha": "c9abb56bc5e18efcece0918e0bea900397fa747d",
+  "trio_artifact": "trio-conv-LEADJ14.json",
+  "pm_ruling": "01M99QK0DYMYZJTRVWV5J8TK6H",
+  "note": "PM ruling 01M99QK0DYMYZJTRVWV5J8TK6H: one single-seat SHIP-AS-IS review (of c7904946e925609b5dc71c0d063d8bf393899d7d) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-LEADJ14",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c7904946e925609b5dc71c0d063d8bf393899d7d",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=classifier acceptance, token selection, error sanitization, negative controls and mirror consistency; evidence=both implementations require exact trimmed yes/no answers, reject malformed output with a fixed single-line error, and preserve existing failure gates. Added assertions cover notice, yes prefixes, multiline output and both valid answers. The previous prefix logic would fail the negative controls; conclusion=the incremental diff closes the identified failure paths without weakening existing gates, and no reachable MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3LNEAR",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c5ec706974c2e489e9ac8e371f958c0eb1925537bec9abe3ee3bd0c99ec79c59",
+      "head_sha": "c7904946e925609b5dc71c0d063d8bf393899d7d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lead-judge-replay.js",
+      "mode": "100644",
+      "before": "098d5814ed5528025513d200e2f648d1a251125e",
+      "after": "f532bdecf17d2cdd03d795a3e8b00e8f3929fff1"
+    },
+    {
+      "path": "scripts/lib/readback-loop.js",
+      "mode": "100644",
+      "before": "19476b8f787ac7cc67aad3547f4739d9f1613e7b",
+      "after": "04318988b0b98e2a750f4de7cbad4793ab903b62"
+    }
+  ]
+}

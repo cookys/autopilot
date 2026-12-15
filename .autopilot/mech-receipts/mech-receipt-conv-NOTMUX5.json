@@ -1,0 +1,55 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-NOTMUX5.md@5d8c4a01a64cb7069869c4d4173d16f2980d67fe#conv-NOTMUX5",
+  "plan_base_sha": "5d8c4a01a64cb7069869c4d4173d16f2980d67fe",
+  "trio_artifact": "trio-conv-NOTMUX5.json",
+  "pm_ruling": "01M9VWEA6WY1P8HSH38FYJ5222",
+  "note": "PM ruling 01M9VWEA6WY1P8HSH38FYJ5222: one single-seat SHIP-AS-IS review (of 3d53e906feedb9ecf1f5c800b991a569d353b76e) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-NOTMUX5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3d53e906feedb9ecf1f5c800b991a569d353b76e",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [notmux-fixture-lifetime] CUT/FOLLOW-UP On hosts without an existing tmux directory, cleanup removes the fixture before (f2) requires it. Retain the directory through (f2) and remove suite-created directories during final cleanup. This is a test fixture issue excluded by the review cutoff.\nclass: fixture-lifetime\nclass_sites: [\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:281\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:298\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:368\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:378\"]\n🔵 [notmux-unset-mutant] CUT/FOLLOW-UP Removing only the bwrap unsetenv trio cannot produce the expected TMUX value because the top-level unset and cc-shim environment removal remain active. Check the mutant's assembled argv directly. Negative-control strength is excluded by the review cutoff.\nclass: ineffective-environment-mutant\nclass_sites: [\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:464\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:469\"]\n🔵 [notmux-listing-probe] CUT/FOLLOW-UP The stub discards directory listings, so the fixed probe's marker-absence assertion is vacuous and the mutant's marker-presence assertion cannot succeed. Record whether the suite-owned marker exists in the probe output. This is a test observation defect excluded by the review cutoff.\nclass: discarded-probe-output\nclass_sites: [\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:409\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:450\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:485\"]",
+      "findings_list": [
+        "🔵 [notmux-fixture-lifetime] CUT/FOLLOW-UP On hosts without an existing tmux directory, cleanup removes the fixture before (f2) requires it. Retain the directory through (f2) and remove suite-created directories during final cleanup. This is a test fixture issue excluded by the review cutoff.\nclass: fixture-lifetime\nclass_sites: [\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:281\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:298\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:368\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:378\"]",
+        "🔵 [notmux-unset-mutant] CUT/FOLLOW-UP Removing only the bwrap unsetenv trio cannot produce the expected TMUX value because the top-level unset and cc-shim environment removal remain active. Check the mutant's assembled argv directly. Negative-control strength is excluded by the review cutoff.\nclass: ineffective-environment-mutant\nclass_sites: [\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:464\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:469\"]",
+        "🔵 [notmux-listing-probe] CUT/FOLLOW-UP The stub discards directory listings, so the fixed probe's marker-absence assertion is vacuous and the mutant's marker-presence assertion cannot succeed. Record whether the suite-owned marker exists in the probe output. This is a test observation defect excluded by the review cutoff.\nclass: discarded-probe-output\nclass_sites: [\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:409\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:450\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:485\"]"
+      ],
+      "no_finding_proof": "checked=environment removal, conditional socket-directory overlays, detached-state preservation, override gates, mirror consistency and regression controls; evidence=the diff saves TMUX_TMPDIR before unsetting the trio, serializes the saved value, checks directory existence in all three production branches, gates overrides and shows matching blob IDs for all three mirror pairs; conclusion=static review identified test-only issues classified as follow-ups under the frozen cutoff and no demonstrated blocking product regression",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-0OIyes",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "49cf3fe0ef8e4f8c754af572d104736554a834b75928fde3557605dd8acc04b9",
+      "head_sha": "3d53e906feedb9ecf1f5c800b991a569d353b76e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "114b776ea6fc866ea7f103f6a1d41515f6032e2f",
+      "after": "7476959f4eaf6bfd382016b363397e68506a9cd3"
+    },
+    {
+      "path": "scripts/lib/nonclaude-home-deny.sh",
+      "mode": "100644",
+      "before": "77e5c33781482d80a5ae4cfc4fc8268430107619",
+      "after": "9de64fbb04b3bf0c7062fcbef8d90fdf1024ae41"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "f101a984df8da01441fb5baaddf4367becbe989b",
+      "after": "f093c346a38eab3a9a06fe8ed32792b7dc266740"
+    }
+  ]
+}

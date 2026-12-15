@@ -1,0 +1,61 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-LEADJ6.md@51af1d1e6bd16bb4000b351f02590522c123d3ee#conv-LEADJ6",
+  "plan_base_sha": "51af1d1e6bd16bb4000b351f02590522c123d3ee",
+  "trio_artifact": "trio-conv-LEADJ6.json",
+  "pm_ruling": "01M9WTHTJ51K36H1BWBQN8ME4H",
+  "note": "PM ruling 01M9WTHTJ51K36H1BWBQN8ME4H: generation 6 of cap 2 adjudicated (follows 01M99QK0DYMYZJTRVWV5J8TK6H); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-LEADJ6",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "3b6122cea790c0a3148eee94e9ae2e72d2ddbbb4",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [recommendation-candidate-binding] MUST-FIX With options A and B, recommendation `備選 B，選 A` and ruling `裁：選 A` produce `escalate_needed` because recommendedLetter matches 選 inside 備選 first. Strip the same backup and candidate references as chosenOption before resolving the recommendation.\nclass: false-selection-binding\nclass_sites: [\"scripts/lead-judge-replay.js:198\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:198\"]\n🟠 [negation-boundaries] MUST-FIX With recommendation A, `裁：這次特別採用 A` produces `escalate_needed` because the regex interprets 別 inside 特別 as negation. Conversely, `裁：不要選 A，選 B` leaves 選 A available as a positive selection. Exclude non-negating uses such as 特別 and recognize 不要 followed by a selection verb before resolving letters.\nclass: incorrect-negation-matching\nclass_sites: [\"scripts/lead-judge-replay.js:183\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:183\"]\n🟠 [unresolved-recommendation-decline] MUST-FIX With recommendation `採用 A 方案`, no enumerated options and ruling `裁：不採 A 方案`, recLetter is null and stripping 不採 A removes the explicit decline before classification. The ruling loses its `escalate_needed` label. Preserve explicit decline matching when no recommended letter can be resolved.\nclass: discarded-explicit-decline\nclass_sites: [\"scripts/lead-judge-replay.js:258\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:258\"]\n🟠 [recommendation-question-scope] MUST-FIX An explicit line `建議：選 A。你同意嗎？` is discarded in both passes because the question-mark check rejects the entire line. This drops a valid recommendation and its matching ruling from collection. Apply question filtering to individual sentences and retain the explicit declarative advice.\nclass: overbroad-question-filter\nclass_sites: [\"scripts/lead-judge-replay.js:151\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:151\"]",
+      "findings_list": [
+        "🟠 [recommendation-candidate-binding] MUST-FIX With options A and B, recommendation `備選 B，選 A` and ruling `裁：選 A` produce `escalate_needed` because recommendedLetter matches 選 inside 備選 first. Strip the same backup and candidate references as chosenOption before resolving the recommendation.\nclass: false-selection-binding\nclass_sites: [\"scripts/lead-judge-replay.js:198\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:198\"]",
+        "🟠 [negation-boundaries] MUST-FIX With recommendation A, `裁：這次特別採用 A` produces `escalate_needed` because the regex interprets 別 inside 特別 as negation. Conversely, `裁：不要選 A，選 B` leaves 選 A available as a positive selection. Exclude non-negating uses such as 特別 and recognize 不要 followed by a selection verb before resolving letters.\nclass: incorrect-negation-matching\nclass_sites: [\"scripts/lead-judge-replay.js:183\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:183\"]",
+        "🟠 [unresolved-recommendation-decline] MUST-FIX With recommendation `採用 A 方案`, no enumerated options and ruling `裁：不採 A 方案`, recLetter is null and stripping 不採 A removes the explicit decline before classification. The ruling loses its `escalate_needed` label. Preserve explicit decline matching when no recommended letter can be resolved.\nclass: discarded-explicit-decline\nclass_sites: [\"scripts/lead-judge-replay.js:258\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:258\"]",
+        "🟠 [recommendation-question-scope] MUST-FIX An explicit line `建議：選 A。你同意嗎？` is discarded in both passes because the question-mark check rejects the entire line. This drops a valid recommendation and its matching ruling from collection. Apply question filtering to individual sentences and retain the explicit declarative advice.\nclass: overbroad-question-filter\nclass_sites: [\"scripts/lead-judge-replay.js:151\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:151\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CcqU1Y",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3ea4e2eebe381bfdc66bd3af990586c140e72c2fee34a9d4a594106b11fd400c",
+      "head_sha": "3b6122cea790c0a3148eee94e9ae2e72d2ddbbb4"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 6,
+    "generation_cap": 2,
+    "pm_msg": "01M9WTHTJ51K36H1BWBQN8ME4H",
+    "follows_task": "01M99QK0DYMYZJTRVWV5J8TK6H"
+  },
+  "files": [
+    {
+      "path": "scripts/lead-judge-replay.js",
+      "mode": "100644",
+      "before": null,
+      "after": "549e1ee0af922e15f4ee833221e33597c85704d2"
+    },
+    {
+      "path": "scripts/lib/local-model-names.js",
+      "mode": "100644",
+      "before": "877ea994e645f56a5fc24f1498ae3e5f354df0eb",
+      "after": "8e4458236f9553a000155d09e233ebbd4beb6d30"
+    },
+    {
+      "path": "scripts/lib/readback-loop.js",
+      "mode": "100644",
+      "before": "e8c054b119f40105d7ebfbff4d5812e77fa47b1d",
+      "after": "19476b8f787ac7cc67aad3547f4739d9f1613e7b"
+    }
+  ]
+}

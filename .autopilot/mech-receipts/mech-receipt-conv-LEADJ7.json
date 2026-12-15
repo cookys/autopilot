@@ -1,0 +1,65 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-LEADJ7.md@e24c3ecb0165cca9f3cdf014dd4869dc3e389a5b#conv-LEADJ7",
+  "plan_base_sha": "e24c3ecb0165cca9f3cdf014dd4869dc3e389a5b",
+  "trio_artifact": "trio-conv-LEADJ7.json",
+  "pm_ruling": "01M9WTHTJ51K36H1BWBQN8ME4H",
+  "note": "PM ruling 01M9WTHTJ51K36H1BWBQN8ME4H: generation 7 of cap 2 adjudicated (follows 01M99QK0DYMYZJTRVWV5J8TK6H); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-LEADJ7",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "732099ce2428b862dbd65ec6c55f25e4dc1cec3d",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [multiline-redaction] MUST-FIX A question containing `A. TOKEN=\"alpha beta\\ngamma\"` and `建議：A` followed by `裁：選 A` exposes `beta` in the serialized option. Extraction truncates the quoted value before redaction. Apply the original comment's redaction spans to extracted options and recommendations before serialization.\nclass: truncated-redaction-context\nclass_sites: [\"scripts/lead-judge-replay.js:417\",\"scripts/lead-judge-replay.js:418\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:417\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:418\"]\n🟠 [inline-recommendation] MUST-FIX `提問：閘門要改嗎？建議：先做 canary` followed by `裁：照建議執行` produces no row because extraction rejects the entire line containing the question mark. Extract the explicitly named advice after the question sentence before applying the question guard.\nclass: inline-advice-loss\nclass_sites: [\"scripts/lead-judge-replay.js:151\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:151\"]\n🟠 [compound-negation] MUST-FIX With recommendation A, `裁：不要選 A，選 B` incorrectly yields follow because the negation matcher misses 不要選 and the selection matcher subsequently accepts 選 A. `裁：不要照建議，選 B` similarly matches adoption. Recognize compound negations before selection and adoption matching.\nclass: compound-negation-misclassification\nclass_sites: [\"scripts/lead-judge-replay.js:183\",\"scripts/lead-judge-replay.js:215\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:183\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:215\"]\n🟠 [option-decline-scope] MUST-FIX With recommendation A, `裁：選 A，拒絕 B` and `裁：選 A，不同意 B` incorrectly yield escalate_needed because their option-specific rejections reach the blanket decline patterns. Bind these rejection verbs to their named options before evaluating general declines.\nclass: unscoped-option-rejection\nclass_sites: [\"scripts/lead-judge-replay.js:183\",\"scripts/lead-judge-replay.js:217\",\"scripts/lead-judge-replay.js:219\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:183\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:217\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:219\"]\n🟠 [recommendation-backup] MUST-FIX `建議：備選 A，選 B` followed by `裁：選 B` incorrectly yields escalate_needed because recommendedLetter treats the 選 inside 備選 as the earliest selection. Reuse the ruling-side candidate and backup removal before matching recommendation letters.\nclass: backup-as-selection\nclass_sites: [\"scripts/lead-judge-replay.js:194\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:194\"]\n🟠 [keyword-case] MUST-FIX `建議：先做 API` followed by `裁：先做 API` is dropped as unknown because recKeyword lowercases API while the ruling comparison remains case-sensitive. Normalize both operands consistently.\nclass: asymmetric-keyword-normalization\nclass_sites: [\"scripts/lead-judge-replay.js:273\",\"scripts/lead-judge-replay.js:283\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:273\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:283\"]\n🟠 [requester-namespace] MUST-FIX A task with requester_addr `one/host/lead` and requester `host/lead` accepts a ruling from non-PM `two/host/lead`. That comment can displace the actual requester's later ruling and invert the label. Use the short requester comparison only when the full requester address is absent, retaining the independent PM-seat predicate.\nclass: requester-identity-fallback\nclass_sites: [\"scripts/lead-judge-replay.js:379\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:379\"]\n🟠 [fleet-output-cap] MUST-FIX A valid 2 MiB fleet task listing exceeds spawnSync's default 1 MiB output buffer and makes collection fail. An oversized individual task can instead be skipped while collection reports success, biasing the replay sample. Configure sufficient capture capacity for both fleet calls and explicitly surface buffer exhaustion.\nclass: fleet-output-truncation\nclass_sites: [\"scripts/lead-judge-replay.js:609\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:609\"]",
+      "findings_list": [
+        "🟠 [multiline-redaction] MUST-FIX A question containing `A. TOKEN=\"alpha beta\\ngamma\"` and `建議：A` followed by `裁：選 A` exposes `beta` in the serialized option. Extraction truncates the quoted value before redaction. Apply the original comment's redaction spans to extracted options and recommendations before serialization.\nclass: truncated-redaction-context\nclass_sites: [\"scripts/lead-judge-replay.js:417\",\"scripts/lead-judge-replay.js:418\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:417\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:418\"]",
+        "🟠 [inline-recommendation] MUST-FIX `提問：閘門要改嗎？建議：先做 canary` followed by `裁：照建議執行` produces no row because extraction rejects the entire line containing the question mark. Extract the explicitly named advice after the question sentence before applying the question guard.\nclass: inline-advice-loss\nclass_sites: [\"scripts/lead-judge-replay.js:151\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:151\"]",
+        "🟠 [compound-negation] MUST-FIX With recommendation A, `裁：不要選 A，選 B` incorrectly yields follow because the negation matcher misses 不要選 and the selection matcher subsequently accepts 選 A. `裁：不要照建議，選 B` similarly matches adoption. Recognize compound negations before selection and adoption matching.\nclass: compound-negation-misclassification\nclass_sites: [\"scripts/lead-judge-replay.js:183\",\"scripts/lead-judge-replay.js:215\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:183\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:215\"]",
+        "🟠 [option-decline-scope] MUST-FIX With recommendation A, `裁：選 A，拒絕 B` and `裁：選 A，不同意 B` incorrectly yield escalate_needed because their option-specific rejections reach the blanket decline patterns. Bind these rejection verbs to their named options before evaluating general declines.\nclass: unscoped-option-rejection\nclass_sites: [\"scripts/lead-judge-replay.js:183\",\"scripts/lead-judge-replay.js:217\",\"scripts/lead-judge-replay.js:219\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:183\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:217\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:219\"]",
+        "🟠 [recommendation-backup] MUST-FIX `建議：備選 A，選 B` followed by `裁：選 B` incorrectly yields escalate_needed because recommendedLetter treats the 選 inside 備選 as the earliest selection. Reuse the ruling-side candidate and backup removal before matching recommendation letters.\nclass: backup-as-selection\nclass_sites: [\"scripts/lead-judge-replay.js:194\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:194\"]",
+        "🟠 [keyword-case] MUST-FIX `建議：先做 API` followed by `裁：先做 API` is dropped as unknown because recKeyword lowercases API while the ruling comparison remains case-sensitive. Normalize both operands consistently.\nclass: asymmetric-keyword-normalization\nclass_sites: [\"scripts/lead-judge-replay.js:273\",\"scripts/lead-judge-replay.js:283\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:273\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:283\"]",
+        "🟠 [requester-namespace] MUST-FIX A task with requester_addr `one/host/lead` and requester `host/lead` accepts a ruling from non-PM `two/host/lead`. That comment can displace the actual requester's later ruling and invert the label. Use the short requester comparison only when the full requester address is absent, retaining the independent PM-seat predicate.\nclass: requester-identity-fallback\nclass_sites: [\"scripts/lead-judge-replay.js:379\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:379\"]",
+        "🟠 [fleet-output-cap] MUST-FIX A valid 2 MiB fleet task listing exceeds spawnSync's default 1 MiB output buffer and makes collection fail. An oversized individual task can instead be skipped while collection reports success, biasing the replay sample. Configure sufficient capture capacity for both fleet calls and explicitly surface buffer exhaustion.\nclass: fleet-output-truncation\nclass_sites: [\"scripts/lead-judge-replay.js:609\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:609\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8Cmoss",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b26b1a14ebd2e268eb05324044a5f1f5dcb92d96381892bcb64a99064d876d54",
+      "head_sha": "732099ce2428b862dbd65ec6c55f25e4dc1cec3d"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 7,
+    "generation_cap": 2,
+    "pm_msg": "01M9WTHTJ51K36H1BWBQN8ME4H",
+    "follows_task": "01M99QK0DYMYZJTRVWV5J8TK6H"
+  },
+  "files": [
+    {
+      "path": "scripts/lead-judge-replay.js",
+      "mode": "100644",
+      "before": null,
+      "after": "072e1b0926efc17876963ea4824a0c1b18b5fc2c"
+    },
+    {
+      "path": "scripts/lib/local-model-names.js",
+      "mode": "100644",
+      "before": "877ea994e645f56a5fc24f1498ae3e5f354df0eb",
+      "after": "8e4458236f9553a000155d09e233ebbd4beb6d30"
+    },
+    {
+      "path": "scripts/lib/readback-loop.js",
+      "mode": "100644",
+      "before": "e8c054b119f40105d7ebfbff4d5812e77fa47b1d",
+      "after": "19476b8f787ac7cc67aad3547f4739d9f1613e7b"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-PMSARG1.md@7a93d36b0c4c63cd45109bc5e78a4f6f50089276#conv-PMSARG1",
+  "plan_base_sha": "7a93d36b0c4c63cd45109bc5e78a4f6f50089276",
+  "trio_artifact": "trio-conv-PMSARG1.json",
+  "pm_ruling": "01M9XH6CPRSCMC2524RNQ4R5GE",
+  "note": "PM ruling 01M9XH6CPRSCMC2524RNQ4R5GE: one single-seat SHIP-AS-IS review (of 55fa5ca78b467177f9d884c90f16fa12573f160a) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-PMSARG1",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "55fa5ca78b467177f9d884c90f16fa12573f160a",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both argument parsers, Codex mirrors, negative controls and existing gates; evidence=all eight value options check argument count before shift 2 and exit 2 with option-specific stderr when trailing, both mirrors match their source changes, and timeout-backed tests distinguish exit 2 from a stalled parser without weakening existing assertions; conclusion=the reachable argument-loop failure is eliminated while valid argument handling is preserved, with no remaining in-scope MUST-FIX",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9sCOcW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0304dd20a556e689c041120cb258e95606d5cd31839af4d208c8a06cb45c7412",
+      "head_sha": "55fa5ca78b467177f9d884c90f16fa12573f160a"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/bg-quiet.sh",
+      "mode": "100755",
+      "before": "d340c531c7f1fd503879451117f73978907e2263",
+      "after": "83e6684746a79099d2be1141035f3cfec2fd2535"
+    },
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "4fcf737c88e9d45791d8f27a55032a9c1993145d",
+      "after": "cee843f231bc499f6757dc7b6ab2439a38661847"
+    }
+  ]
+}

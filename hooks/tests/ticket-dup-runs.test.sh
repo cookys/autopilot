@@ -83,3 +83,4 @@ neg_control zero-duration-filter "if (end <= start ||" "if (false ||" 3
 # count drops 2 -> 1. The mutated copy must differ from the baseline — that is the assertion.
 neg_control log-fallback 'if (!task && m.log_path) {' 'if (false && m.log_path) {' 1
 printf 'PASS ticket duplicate report\n'
+finalize_test

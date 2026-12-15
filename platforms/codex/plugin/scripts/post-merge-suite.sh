@@ -154,6 +154,11 @@ done
 
 new_red=()
 not_finished=()
+# Base-comparison failure state: when any step of the base comparison cannot finish (the base
+# worktree add, or a test seam forcing it), new_red cannot be judged. We record WHY and flag the
+# verdict unknown so it fails closed (never green) instead of exiting before the summary JSON.
+base_unknown=0
+base_err=""
 if [ "$run_cut" -eq 1 ]; then
   # The affected run was cut: the selected entries that printed no rc line are not finished (one bounded selection re-read).
   run_bg timeout -k 5 120 "${sel[@]}" --json >"$tmp/sel.json" 2>/dev/null
@@ -166,17 +171,32 @@ if [ "$run_cut" -eq 1 ]; then
       for (const e of list) console.log(typeof e === "string" ? e : e.path);
     } catch { console.log("(selection unreadable)"); }' "$tmp/sel.json")
 elif [ "${#red[@]}" -gt 0 ]; then
-  git -C "$ROOT" worktree add --detach "$basewt" "$full_b" >/dev/null || { echo "post-merge-suite: worktree add failed for $full_b" >&2; exit 2; }
-  for p in "${red[@]}"; do
-    if [ ! -f "$basewt/$p" ]; then new_red+=("$p"); continue; fi
-    rem=$(left)
-    if [ "$rem" -le 0 ]; then timed_out=1; not_finished+=("base:$p"); continue; fi
-    if [[ "$p" == *.test.js ]]; then rr=(node --test "$p"); else rr=(bash "$p"); fi
-    (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") >"$tmp/base.out" 2>"$tmp/base.err" &
-    child=$!; wait "$child"; brc=$?; child=
-    if is_cap "$brc"; then timed_out=1; not_finished+=("base:$p"); continue; fi
-    if [ "$brc" -eq 0 ]; then new_red+=("$p"); fi
-  done
+  # Any failure here marks the base comparison unknown (fail closed) rather than exiting before
+  # the summary JSON. The seam lets the test force the failure without a real git fault.
+  wt_add_rc=0
+  wt_add_out=""
+  if [ -n "${AUTOPILOT_TEST_POST_MERGE_BASE_WT_FAIL:-}" ]; then
+    wt_add_rc=1
+    wt_add_out="test seam: AUTOPILOT_TEST_POST_MERGE_BASE_WT_FAIL forced the base worktree add to fail"
+  else
+    wt_add_out="$(git -C "$ROOT" worktree add --detach "$basewt" "$full_b" 2>&1)" || wt_add_rc=$?
+  fi
+  if [ "$wt_add_rc" -ne 0 ]; then
+    base_unknown=1
+    base_err="base worktree add failed for ${full_b}: $(printf '%s' "$wt_add_out" | head -c 300 | tr '\n' ' ')"
+    echo "post-merge-suite: $base_err" >&2
+  else
+    for p in "${red[@]}"; do
+      if [ ! -f "$basewt/$p" ]; then new_red+=("$p"); continue; fi
+      rem=$(left)
+      if [ "$rem" -le 0 ]; then timed_out=1; not_finished+=("base:$p"); continue; fi
+      if [[ "$p" == *.test.js ]]; then rr=(node --test "$p"); else rr=(bash "$p"); fi
+      (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") >"$tmp/base.out" 2>"$tmp/base.err" &
+      child=$!; wait "$child"; brc=$?; child=
+      if is_cap "$brc"; then timed_out=1; not_finished+=("base:$p"); continue; fi
+      if [ "$brc" -eq 0 ]; then new_red+=("$p"); fi
+    done
+  fi
 fi
 
 end=$(date +%s)
@@ -200,18 +220,20 @@ node "$SCRIPT_ROOT/scripts/gate-time-watch.js" >&2 || echo "post-merge-suite: ga
 
 # Merge-gate receipt for the fleet rollout train: green = no NEW red, red = any NEW red. A failed receipt write never changes this script's verdict.
 receipt_result=green
-if [ "${#new_red[@]}" -gt 0 ] || [ "$timed_out" -eq 1 ]; then receipt_result=red; fi
+# Unknown new_red (base comparison failed) fails closed: it is red, never green.
+if [ "${#new_red[@]}" -gt 0 ] || [ "$timed_out" -eq 1 ] || [ "$base_unknown" -eq 1 ]; then receipt_result=red; fi
 if [ "${AUTOPILOT_GATE_RECEIPT:-on}" != off ]; then
   node "$SCRIPT_ROOT/scripts/gate-receipt.js" --sha "$full_m" --result "$receipt_result" --repo "$ROOT" >&2 || echo "post-merge-suite: gate-receipt exited non-zero (ignored)" >&2
 fi
 
-node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" "$timed_out" "$tmp/nf.list" <<'JS'
+node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" "$timed_out" "$tmp/nf.list" "$base_unknown" "$base_err" <<'JS'
 const fs = require('fs');
-const [out, merged, base, wall, selected, redFile, newFile, timedOut, nfFile] = process.argv.slice(2);
+const [out, merged, base, wall, selected, redFile, newFile, timedOut, nfFile, baseUnknown, baseError] = process.argv.slice(2);
 const lines = (f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
 fs.writeFileSync(out, JSON.stringify({
   merged, base, selected: Number(selected), red: lines(redFile), new_red: lines(newFile), wall_s: Number(wall),
   timed_out: timedOut === '1', not_finished: lines(nfFile),
+  new_red_unknown: baseUnknown === '1', base_error: baseError,
 }) + '\n');
 JS
 
@@ -225,20 +247,29 @@ if [ "$timed_out" -eq 1 ]; then
   exit 3
 fi
 
-if [ -n "$over_line" ] || [ "${#new_red[@]}" -gt 0 ]; then
+if [ -n "$over_line" ] || [ "${#new_red[@]}" -gt 0 ] || [ "$base_unknown" -eq 1 ]; then
   new_line=
   if [ "${#new_red[@]}" -gt 0 ]; then
     paths=$(IFS=' '; echo "${new_red[*]}")
     new_line="post-merge NEW red on ${short}: ${paths}; revert with git revert -m 1 ${full_m}"
   fi
+  unknown_line=
+  if [ "$base_unknown" -eq 1 ]; then
+    unknown_line="post-merge BASE COMPARE FAILED on ${short}: ${base_err}; new_red unknown (treated as red); rerun or revert with git revert -m 1 ${short}"
+  fi
   if ! command -v fleet >/dev/null 2>&1; then
     if [ -n "$over_line" ]; then printf '%s\n' "$over_line"; fi
     if [ -n "$new_line" ]; then printf '%s\n' "$new_line"; fi
+    if [ -n "$unknown_line" ]; then printf '%s\n' "$unknown_line"; fi
     exit 4
   fi
   if [ -n "$over_line" ]; then fleet send "$NOTIFY" "$over_line"; fi
   if [ -n "$new_line" ]; then
     fleet send "$NOTIFY" "$new_line"
+    exit 1
+  fi
+  if [ -n "$unknown_line" ]; then
+    fleet send "$NOTIFY" "$unknown_line"
     exit 1
   fi
 fi

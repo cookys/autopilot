@@ -732,6 +732,61 @@
    "file": "scripts/lib/nonclaude-home-deny.sh",
    "match": "local _ap_tmux_uid_dir=\"/tmp/tmux-",
    "reason": "Same path assignment in both deny-prefix branches; mount point only, nothing allocated, disappears with the sandbox."
+  },
+  {
+   "file": "scripts/fixinv/test_D22.py",
+   "match": "TMPDIR is set and not /tmp",
+   "reason": "Docstring text describing the runtime-paths TMPDIR resolution order; it names a path, it allocates nothing."
+  },
+  {
+   "file": "scripts/lane-pipe/common.sh",
+   "match": "TMPDIR=${TMPDIR:-/tmp}",
+   "reason": "Defaults the inherited TMPDIR to /tmp when unset; reads/exports the value only, allocates nothing."
+  },
+  {
+   "file": "scripts/lane-pipe/install.sh",
+   "match": "tmp=$(mktemp \"$LANE_PIPE_CONFIG.XXXXXX\")",
+   "reason": "Sibling temp in the config file's own directory for an atomic mv -T rename; its parent is the config dir, not the temp root, and the EXIT trap unlinks it."
+  },
+  {
+   "file": "scripts/lane-pipe/test/owner.sh",
+   "match": "tmp=$(mktemp -d)",
+   "reason": "Offline-replay scratch dir; bare mktemp -d has no literal prefix to register, the EXIT trap on the next line rm -rf's it."
+  },
+  {
+   "file": "scripts/lane-pipe/test/owner.sh",
+   "match": "pool=$(mktemp -d)",
+   "reason": "Pool-union negative-control scratch dir; bare mktemp -d has no literal prefix, the EXIT trap on the next line rm -rf's it."
+  },
+  {
+   "file": "scripts/lane-pipe/test/pipe.sh",
+   "match": "export TMPDIR=${TMPDIR:-/tmp}",
+   "reason": "Defaults the inherited TMPDIR when unset; reads/exports the value only, allocates nothing."
+  },
+  {
+   "file": "scripts/lane-pipe/test/pipe.sh",
+   "match": "realpath -m \"$TMPDIR\"",
+   "reason": "Checks the resolved TMPDIR is outside the worktree; reads the value only, allocates nothing."
+  },
+  {
+   "file": "scripts/lane-pipe/test/pipe.sh",
+   "match": "FAIL TMPDIR must live outside the worktree",
+   "reason": "Guard's error message naming the offending TMPDIR; references the value only, allocates nothing."
+  },
+  {
+   "file": "scripts/lane-pipe/test/pipe.sh",
+   "match": "mkdir -p \"$TMPDIR\"",
+   "reason": "Ensures the inherited TMPDIR is writable; mkdir on the existing temp root, creates no new prefix."
+  },
+  {
+   "file": "scripts/lane-pipe/test/pipe.sh",
+   "match": "tmp=$(mktemp -d)",
+   "reason": "Pipe-harness scratch dir; bare mktemp -d has no literal prefix to register, the EXIT trap on the next line rm -rf's it."
+  },
+  {
+   "file": "scripts/ticket-run.sh",
+   "match": "ticket-run-review-wt-XXXXXX",
+   "reason": "mktemp -u (name-only, creates nothing) probe for the review worktree dir; its prefix is already registered as ticket-run-review-* and the worktree is removed by its caller."
   }
  ]
 }

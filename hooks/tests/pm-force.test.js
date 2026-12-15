@@ -1,12 +1,12 @@
 'use strict';
-// pm-force: PM-seat forced bypass of the guard hooks (Fleet-Task 01M9REQBEPA0D22J8S571AVPSF).
-//
-// The three required cases, driven against pm-terminal-call-guard with a real blocked accept:
-//   1. PM seat + non-empty reason -> the call passes and the audit file gains one line.
-//   2. a non-PM seat carrying the same flag -> still blocked, block message gains `pm_force_not_pm`.
-//   3. PM seat without a reason (empty/absent) -> still blocked.
-// Plus the lib unit cases (seat test, reason extraction from Bash/MCP, audit write) and the
+// pm-force (autopilot side, fleet slice H counterpart): the cases that need a multi-turn
+// transcript (the cross-turn force boundary of the pm-intake-b Stop gate) plus the
 // fleet-send-work-order-guard first-line binding cases from the appended scope.
+//
+// The one-case-per-hook bypass coverage, the reason rules (one line, <= 300 chars), the audit
+// field shape and the red-line negative cases live in hooks/lib/pm-force.test.js.
+//
+// Fleet-Task 01M9REQBEPA0D22J8S571AVPSF.
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -17,41 +17,14 @@ const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOKS = path.join(ROOT, 'hooks');
-const pmForce = require(path.join(HOOKS, 'lib', 'pm-force.js'));
 
-const ID26 = '01M7RSNEWJ85N4906CNC4Z3QFX'; // valid Crockford base32, 26 chars
 const PM = 'ns/pm/pm--claude';
-const WORKER = 'ns/host/worker--claude';
+const ID26 = '01M7RSNEWJ85N4906CNC4Z3QFX'; // valid Crockford base32, 26 chars
 
-// A Bash command pm-terminal-call-guard refuses regardless of task state or gate mode: two terminal
-// calls in one command ("一個指令內有 2 個終態呼叫"). Both ids are canonical 26-char, so no prefix
-// resolve or task read happens before the count problem is raised — a deterministic red case.
-function twoCalls(force) {
-  const suffix = force ? ` --pm-force "${force}"` : '';
-  return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix}`;
-}
-
-// Run the real guard as a child with a throwaway HOME/AUTOPILOT_HOME so the audit lands in a temp dir
-// and no config/readback is enabled. AUTOPILOT_FLEET_ADDRESS is always set (empty string when the
-// caller did not pass a seat) so a seat in the parent environment can never leak in: with no fleet
-// env at all, the guard's seat resolver would fall back to a whoami spawn on CLAUDE_CODE_SESSION_ID.
-function runGuard({ command, seat, home }) {
-  const stdin = JSON.stringify({ tool_name: 'Bash', tool_input: { command }, session_id: 'pm-force-test' });
-  const env = {
-    PATH: process.env.PATH,
-    HOME: home,
-    AUTOPILOT_HOME: home,
-    AUTOPILOT_CONFIG_FILE: path.join(home, 'no-such-config.json'),
-    XDG_STATE_HOME: path.join(home, 'xdg-state'),
-    XDG_RUNTIME_DIR: path.join(home, 'xdg-runtime'),
-    FLEET_ADDRESS: seat,
-    AUTOPILOT_FLEET_ADDRESS: seat || '',
-    AUTOPILOT_HOOK_LOG: 'off',
-  };
-  return spawnSync(process.execPath, [path.join(HOOKS, 'pm-terminal-call-guard.js')], { input: stdin, encoding: 'utf8', env });
-}
-
-// Run the real pm-intake-b Stop hook the same way, for the cross-turn force-leak cases.
+// Run the real pm-intake-b Stop hook as a child with a throwaway HOME. The audit (when there is
+// one) lands in the sandboxed live dir (AUTOPILOT_LIVE_DIR); FLEET_ADDRESS/AUTOPILOT_FLEET_ADDRESS
+// are always set so the seat resolver never falls back to a whoami spawn and a parent-environment
+// seat can never leak in.
 function runIntakeB({ transcriptPath, seat, home, extra }) {
   const stdin = JSON.stringify({
     hook_event_name: 'Stop',
@@ -62,14 +35,16 @@ function runIntakeB({ transcriptPath, seat, home, extra }) {
   const env = {
     PATH: process.env.PATH,
     HOME: home,
-    AUTOPILOT_HOME: home,
+    AUTOPILOT_CONFIG_FILE: path.join(home, 'no-such-config.json'),
+    AUTOPILOT_LIVE_DIR: path.join(home, 'live'),
+    XDG_STATE_HOME: path.join(home, 'xdg-state'),
     FLEET_ADDRESS: seat,
-    AUTOPILOT_FLEET_ADDRESS: seat || '',
+    AUTOPILOT_FLEET_ADDRESS: seat,
     PM_INTAKE_LOG: path.join(home, 'intake.jsonl'),
     PM_HOST_DENY_FILE: path.join(home, 'no-deny.txt'),
     AUTOPILOT_HOOK_LOG: 'off',
   };
-  return spawnSync(process.execPath, [path.join(HOOKS, 'pm-intake-b.js')], { input: stdin, encoding: 'utf8', env });
+  return spawnSync(process.execPath, [path.join(HOOKS, 'pm-intake-b.js')], { input: stdin, encoding: 'utf8', timeout: 30000, env });
 }
 
 // A two-turn transcript: turn 1's assistant carries a Bash tool_use with `--pm-force "old reason"`,
@@ -90,15 +65,15 @@ function staleForceTranscript(home) {
 }
 
 function auditLines(home) {
-  const file = path.join(home, 'state', 'pm-force-audit.jsonl');
+  const file = path.join(home, 'live', 'pm-force-audit.jsonl');
   if (!fs.existsSync(file)) return [];
   return fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 
 // A writable scratch base: os.tmpdir() honours TMPDIR, but a stripped environment (env -u TMPDIR)
 // can leave it on a read-only /tmp (EROFS). Probe once; on failure fall back to the repo root
-// (always writable here). Every scratch dir is removed in the caller's finally/t.after, so nothing
-// is left behind and no real config dir is ever touched.
+// (always writable here). Every scratch dir is removed in the caller's finally, so nothing is
+// left behind and no real config dir is ever touched.
 function scratchBase() {
   if (scratchBase.cached !== undefined) return scratchBase.cached;
   try {
@@ -115,7 +90,7 @@ function mkScratch(name) {
   return fs.mkdtempSync(path.join(scratchBase(), name));
 }
 
-function withHome(name, fn) {
+function withScratch(name, fn) {
   const home = mkScratch(name);
   try {
     return fn(home);
@@ -124,90 +99,12 @@ function withHome(name, fn) {
   }
 }
 
-test('pm-force lib: seat test, reason extraction, and audit write', (t) => {
-  const home = mkScratch('pm-force-lib-');
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-
-  // isPmSeat: member `pm--claude` from either env var; host suffix ignored; anything else is not PM.
-  assert.equal(pmForce.isPmSeat({ FLEET_ADDRESS: PM }), true);
-  assert.equal(pmForce.isPmSeat({ FLEET_ADDRESS: WORKER }), false);
-  assert.equal(pmForce.isPmSeat({ AUTOPILOT_FLEET_ADDRESS: 'x/y/pm--claude@host' }), true);
-  assert.equal(pmForce.isPmSeat({ FLEET_ADDRESS: 'x/y/pm--claude@host' }), true);
-  assert.equal(pmForce.isPmSeat({}), false);
-
-  // forceReason: Bash `--pm-force "…"` / `--pm-force=…`, MCP `pm_force`; empty and whitespace-only are absent.
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force "operator says go"` }), 'operator says go');
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force=glued` }), 'glued');
-  assert.equal(pmForce.forceReason('mcp__fleet__task_accept', { task_id: ID26, pm_force: 'mcp reason' }), 'mcp reason');
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26}` }), '');
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force ""` }), '');
-  assert.equal(pmForce.forceReason('mcp__fleet__task_accept', { task_id: ID26, pm_force: '   ' }), '');
-
-  // Review fix ④ (agy round 1): `--pm-force=` with nothing after `=` is an EMPTY value, never the
-  // next CLI token. Red before the fix: the whitespace skip ran even after `=`, so
-  // `--pm-force= nextarg` stole `nextarg` as a non-empty reason and bypassed the guards.
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force= nextarg` }), '');
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force=\tnextarg` }), '');
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force=` }), '');
-  // The glued form with a real value still works, and the spaced form still skips to its value
-  // (a bare word is one token — the same contract as `--pm-force "reason with spaces"` vs a quote).
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force=glued` }), 'glued');
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force  two` }), 'two');
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force "two words"` }), 'two words');
-
-  // decision: bypass only for PM + non-empty reason; notPm tags a non-PM that carries the flag.
-  assert.equal(pmForce.decision('Bash', { command: twoCalls('go') }, { FLEET_ADDRESS: PM }).bypass, true);
-  assert.equal(pmForce.decision('Bash', { command: twoCalls('go') }, { FLEET_ADDRESS: WORKER }).notPm, true);
-  assert.equal(pmForce.decision('Bash', { command: twoCalls('go') }, { FLEET_ADDRESS: WORKER }).bypass, false);
-  assert.equal(pmForce.decision('Bash', { command: twoCalls() }, { FLEET_ADDRESS: PM }).bypass, false);
-
-  // audit: one JSON line at ${AUTOPILOT_HOME}/state/pm-force-audit.jsonl.
-  const file = pmForce.audit({ actor: 'pm--claude', op: 'Bash', bypassed: ['pm-terminal-call-guard'], reason: 'r' }, { AUTOPILOT_HOME: home, FLEET_ADDRESS: PM });
-  assert.equal(file, pmForce.auditFile({ AUTOPILOT_HOME: home }));
-  const row = JSON.parse(fs.readFileSync(file, 'utf8').trim());
-  assert.deepEqual(row.bypassed, ['pm-terminal-call-guard']);
-  assert.equal(row.reason, 'r');
-  assert.equal(row.actor, 'pm--claude');
-  assert.equal(row.op, 'Bash');
-  assert.ok(row.at);
-});
-
-test('PM seat with a reason passes a blocked accept and writes one audit line', () => {
-  withHome('pm-force-accept-', (home) => {
-    const r = runGuard({ command: twoCalls('operator override'), seat: PM, home });
-    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
-    const lines = auditLines(home);
-    assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
-    assert.deepEqual(lines[0].bypassed, ['pm-terminal-call-guard']);
-    assert.equal(lines[0].reason, 'operator override');
-    assert.equal(lines[0].actor, 'pm--claude');
-  });
-});
-
-test('a non-PM seat with the same flag is still blocked and tagged pm_force_not_pm', () => {
-  withHome('pm-force-notpm-', (home) => {
-    const r = runGuard({ command: twoCalls('operator override'), seat: WORKER, home });
-    assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}`);
-    assert.match(r.stderr, /pm_force_not_pm/);
-    assert.equal(auditLines(home).length, 0, 'no audit line for a non-PM');
-  });
-});
-
-test('PM seat without a reason is still blocked', () => {
-  withHome('pm-force-noreason-', (home) => {
-    const r = runGuard({ command: twoCalls(), seat: PM, home });
-    assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}: ${r.stderr}`);
-    assert.doesNotMatch(r.stderr, /pm_force_not_pm/);
-    assert.equal(auditLines(home).length, 0);
-  });
-});
-
 // Review fix ② (agy round 1): the force reason must ride on the CURRENT turn only. Red before the
 // fix: forceCallFromTranscript scanned the whole tail without stopping at the turn's real user
 // boundary, so turn 1's --pm-force disarmed pm-intake-b on every later turn and wrote a bogus
 // audit line with the stale reason.
 test('pm-intake-b: a force from an earlier turn does not disarm a later turn', () => {
-  withHome('pm-force-stale-', (home) => {
+  withScratch('pm-force-stale-', (home) => {
     const tp = staleForceTranscript(home);
     // Baseline: with no force anywhere in the tail, the same reply blocks (the hook is armed).
     const plain = path.join(home, 'plain.jsonl');
@@ -223,31 +120,6 @@ test('pm-intake-b: a force from an earlier turn does not disarm a later turn', (
     assert.equal(out.decision, 'block', `expected block, got ${r.stdout}`);
     assert.equal(auditLines(home).length, 0, `no audit line for a stale force, got ${JSON.stringify(auditLines(home))}`);
     assert.doesNotMatch(r.stderr, /pm-force 放行/);
-  });
-});
-
-test('pm-intake-b: a force on the current turn passes the block and writes one audit line', () => {
-  withHome('pm-force-current-', (home) => {
-    // Same transcript, but the force rides on the current turn's assistant message: bypass applies.
-    const p = path.join(home, 'current.jsonl');
-    const lines = [
-      { type: 'user', timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'user', content: 'turn1 ask' } },
-      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'turn1 done' }] } },
-      { type: 'user', timestamp: '2026-12-01T10:05:00.000Z', message: { role: 'user', content: 'turn2 ask' } },
-      { type: 'assistant', message: { role: 'assistant', content: [
-        { type: 'tool_use', name: 'Bash', input: { command: 'ls --pm-force "current turn reason"' } },
-        { type: 'text', text: '建議改用目錄打包。選項 A) 打包 B) vzdump' },
-      ] } },
-    ];
-    fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
-    const r = runIntakeB({ transcriptPath: p, seat: PM, home });
-    assert.equal(r.status, 0, `hook exited ${r.status}: ${r.stderr}`);
-    assert.equal(r.stdout, '', `expected bypass (no block JSON), got ${r.stdout}`);
-    assert.match(r.stderr, /pm-force 放行/);
-    const linesAudit = auditLines(home);
-    assert.equal(linesAudit.length, 1, `expected one audit line, got ${JSON.stringify(linesAudit)}`);
-    assert.deepEqual(linesAudit[0].bypassed, ['pm-intake-b']);
-    assert.equal(linesAudit[0].reason, 'current turn reason');
   });
 });
 

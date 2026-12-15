@@ -9,14 +9,18 @@
 //
 //   node scripts/lead-judge-replay.js collect --days 14 --out <file.jsonl>
 //       [--fleet-bin <path>]
-//     Lists tasks with `fleet tasks --all --json`, reads each task with
-//     `fleet task show <id> --json` (warning lines before the JSON are
-//     tolerated), and pairs each QUESTION comment with the first later RULING
-//     comment. A question comment is one tagged `[question]` or carrying both
-//     a question word (question/提問/請問) and a recommendation word
-//     (recommendation/建議); a ruling comment is one written by the task's
-//     requester or a PM seat (member `…-pm-…`) whose text contains 裁 or
-//     "ruling". One JSONL row per pair:
+//     Lists tasks with `fleet tasks --all --json` (spawnSync maxBuffer 512 MiB —
+//     real lists exceed the 1 MiB default; a spawn error is reported with its
+//     error.code), reads each task with `fleet task show <id> --json` (warning
+//     lines before the JSON are tolerated), and pairs each QUESTION comment
+//     with the first later RULING comment. A question comment is one tagged
+//     `[question]` or carrying both a question word (question/提問/請問) and a
+//     recommendation word (recommendation/建議); a ruling comment is one
+//     written by the task's requester (the full requester_addr when the task
+//     carries one, else the short host/member requester name) or a PM seat
+//     (member `…-pm-…`) whose text contains 裁 or "ruling". Tasks that fail
+//     to read are skipped but REPORTED (count + task ids on stderr and the
+//     skipped count in the summary line), never dropped silently. One JSONL row per pair:
 //       {task_id, question, options, recommendation, ruling_text, label}
 //     label: follow when the ruling clearly adopts the recommendation
 //     ("照建議"-style wording, or an explicitly selected option matching the
@@ -372,13 +376,16 @@ function redactText(value) {
   return out + t.slice(pos);
 }
 
+// The requester match: when the task carries a requester_addr
+// (namespace/host/member) ONLY the exact full address counts as the
+// requester — the short host/member name is a fallback for tasks WITHOUT a
+// requester_addr. PM seats rule regardless of either.
 function isRulingAuthor(author, task) {
   if (!author || typeof author !== 'object' || typeof author.member !== 'string') return false;
-  const full = `${author.namespace}/${author.courier}/${author.member}`;
-  const short = `${author.courier}/${author.member}`;
-  if (task.requester_addr && full === task.requester_addr) return true;
-  if (task.requester && short === task.requester) return true;
-  return isPmSeat(author.member);
+  if (isPmSeat(author.member)) return true;
+  if (task.requester_addr) return `${author.namespace}/${author.courier}/${author.member}` === task.requester_addr;
+  if (task.requester) return `${author.courier}/${author.member}` === task.requester;
+  return false;
 }
 
 // One task JSON object (from `fleet task show <id> --json`) -> rows.
@@ -607,8 +614,14 @@ function readEntries(file) {
 }
 
 function runCollect({ days, out, fleetBin, run }) {
-  const spawn = run || ((bin, argv) => spawnSync(bin, argv, { encoding: 'utf8', timeout: 60000 }));
+  // `fleet tasks --all` lists and single-task JSON routinely exceed
+  // spawnSync's 1 MiB default maxBuffer (the child is killed with ENOBUFS):
+  // every fleet call gets 512 MiB.
+  const spawn = run || ((bin, argv) => spawnSync(bin, argv, { encoding: 'utf8', timeout: 60000, maxBuffer: 512 * 1024 * 1024 }));
   const list = spawn(fleetBin, ['tasks', '--all', '--json']);
+  if (list.error) {
+    return { rc: 3, error: `fleet tasks --all failed (${list.error.code}): ${String(list.stderr || '').split('\n').pop()}` };
+  }
   if (list.status !== 0) {
     return { rc: 3, error: `fleet tasks --all failed rc=${list.status}: ${String(list.stderr || '').split('\n').pop()}` };
   }
@@ -616,26 +629,38 @@ function runCollect({ days, out, fleetBin, run }) {
   if (rows === null) return { rc: 3, error: 'fleet tasks --all: unrecognised output shape' };
   const recent = filterRecent(rows, days, Date.now());
   const allRows = [];
+  const skipped = [];
   let shown = 0;
   for (const { id } of recent) {
     const show = spawn(fleetBin, ['task', 'show', id, '--json']);
+    if (show.error) {
+      process.stderr.write(`lead-judge-replay: skip ${id}: fleet task show (${show.error.code})\n`);
+      skipped.push(id);
+      continue;
+    }
     if (show.status !== 0) {
       process.stderr.write(`lead-judge-replay: skip ${id}: fleet task show rc=${show.status}\n`);
+      skipped.push(id);
       continue;
     }
     const task = extractJsonLine(show.stdout);
     if (!task || typeof task !== 'object') {
       process.stderr.write(`lead-judge-replay: skip ${id}: unparseable task show\n`);
+      skipped.push(id);
       continue;
     }
     shown += 1;
     allRows.push(...rowsForTask(task));
   }
+  // a task that could not be read is reported, never dropped silently
+  if (skipped.length > 0) {
+    process.stderr.write(`lead-judge-replay: skipped ${skipped.length} task(s): ${skipped.join(', ')}\n`);
+  }
   if (recent.length > 0 && shown === 0) {
     return { rc: 3, error: `no task readable via fleet task show (${recent.length} listed)` };
   }
   fs.writeFileSync(out, allRows.map((r) => JSON.stringify(r)).join('\n') + (allRows.length ? '\n' : ''));
-  return { rc: 0, count: allRows.length, tasks: recent.length, shown };
+  return { rc: 0, count: allRows.length, tasks: recent.length, shown, skipped: skipped.length };
 }
 
 async function runRun({ input, model, out, timeoutMs, resolveScript, run }) {
@@ -673,7 +698,7 @@ async function main(argv) {
       process.stderr.write(`lead-judge-replay: ${r.error}\n`);
       process.exit(r.rc);
     }
-    process.stdout.write(`collected ${r.count} question→ruling pairs from ${r.shown}/${r.tasks} recent tasks\n`);
+    process.stdout.write(`collected ${r.count} question→ruling pairs from ${r.shown}/${r.tasks} recent tasks (skipped ${r.skipped})\n`);
     process.exit(0);
   }
   if (cmd === 'run') {

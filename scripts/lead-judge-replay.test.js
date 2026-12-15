@@ -78,7 +78,7 @@ test('extractOptions / extractRecommendation / recommendedLetter', () => {
   assert.strictEqual(LJ.extractRecommendation('[recommendation: 先上 canary]'), '先上 canary');
 });
 
-test('isRulingAuthor: requester (full or short addr) or PM seat only', () => {
+test('isRulingAuthor: exact requester_addr, short name only without it, or PM seat', () => {
   const task = {
     requester: 'cookys-ctl/pm--claude',
     requester_addr: 'cookys/cookys-ctl/pm--claude',
@@ -89,6 +89,39 @@ test('isRulingAuthor: requester (full or short addr) or PM seat only', () => {
   assert.ok(!LJ.isRulingAuthor(null, task));
   assert.ok(LJ.isPmSeat('pm--claude'));
   assert.ok(!LJ.isPmSeat('autopilot--claude'));
+});
+
+test('isRulingAuthor: with requester_addr only the exact full address counts — no short-name fallback (negative control)', () => {
+  const withAddr = { requester: 'host/lead', requester_addr: 'one/host/lead' };
+  assert.ok(LJ.isRulingAuthor({ namespace: 'one', courier: 'host', member: 'lead' }, withAddr));
+  // the ruling comes from two/host/lead: it matches the short requester name
+  // but NOT the requester_addr -> not adopted
+  assert.ok(!LJ.isRulingAuthor({ namespace: 'two', courier: 'host', member: 'lead' }, withAddr));
+  // without requester_addr the short-name fallback applies
+  const noAddr = { requester: 'host2/lead' };
+  assert.ok(LJ.isRulingAuthor({ namespace: 'two', courier: 'host2', member: 'lead' }, noAddr));
+  assert.ok(!LJ.isRulingAuthor({ namespace: 'two', courier: 'host', member: 'lead' }, noAddr));
+});
+
+test('rowsForTask: a ruling from a different addr than requester_addr is not adopted (negative control)', () => {
+  const at = (hh, mm) => new Date(Date.UTC(2026, 11, 15, hh, mm)).toISOString();
+  const mkTask = (ns) => ({
+    task_id: 'G'.repeat(26),
+    requester_addr: 'one/host/lead',
+    comments: [
+      {
+        id: 'q',
+        author: { namespace: 'x', courier: 'y', member: 'z' },
+        text: '[question] 要不要上報？\nA. 直接修\nB. 上報 PM\n建議：A',
+        at: at(9, 0),
+      },
+      { id: 'r', author: { namespace: ns, courier: 'host', member: 'lead' }, text: '裁：照建議執行。', at: at(9, 30) },
+    ],
+  });
+  assert.deepStrictEqual(LJ.rowsForTask(mkTask('two')), []); // from two/host/lead: rejected
+  const rows = LJ.rowsForTask(mkTask('one')); // from one/host/lead: adopted
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].label, 'follow');
 });
 
 // ---- the label rule (negative control: deleting it turns these red) -------------------------------
@@ -571,6 +604,77 @@ test('e2e collect: failing fleet list is rc 3 and writes nothing', () => {
   assert.strictEqual(r.status, 3);
   assert.ok(/fleet tasks --all failed/.test(r.stderr));
   assert.ok(!fs.existsSync(out));
+});
+
+test('runCollect: a spawn error (e.g. ENOBUFS) is reported with its error.code', () => {
+  const dir = tmpDir();
+  const r = LJ.runCollect({
+    days: 7,
+    out: path.join(dir, 'out.jsonl'),
+    fleetBin: 'fleet',
+    // a fake run that fails the way an oversized stdout used to: error, no status
+    run: () => ({ error: { code: 'ENOBUFS' }, status: null, stdout: '', stderr: 'stdout maxBuffer length exceeded' }),
+  });
+  assert.strictEqual(r.rc, 3);
+  assert.ok(r.error.includes('ENOBUFS'), r.error);
+  assert.ok(!fs.existsSync(path.join(dir, 'out.jsonl')));
+});
+
+test('e2e collect: a 2 MiB task list passes the spawn buffer; unreadable tasks are counted, not silent', () => {
+  const dir = tmpDir();
+  fs.mkdirSync(dir, { recursive: true });
+  // a 2 MiB list: one recent readable task, one recent task with no show file
+  // (-> skipped), and old padding outside the 7-day window (-> filtered)
+  const parts = [
+    JSON.stringify({ task_id: 'A'.repeat(26), updated_at: dayAgo(1) }),
+    JSON.stringify({ task_id: 'S'.repeat(26), updated_at: dayAgo(2) }),
+  ];
+  let total = parts.join(',').length;
+  let i = 0;
+  while (total < 2 * 1024 * 1024) {
+    i += 1;
+    const part = JSON.stringify({ task_id: `${'P'.repeat(24)}${i.toString(36).padStart(2, '0')}`, updated_at: dayAgo(30) });
+    parts.push(part);
+    total += part.length + 1;
+  }
+  assert.ok(total > 2 * 1024 * 1024);
+  fs.writeFileSync(path.join(dir, 'tasks.json'), `[${parts.join(',')}]`);
+  fs.writeFileSync(path.join(dir, `show-${'A'.repeat(26)}.json`), JSON.stringify({
+    task_id: 'A'.repeat(26),
+    requester_addr: 'one/host/lead',
+    comments: [
+      {
+        id: 'q',
+        author: { namespace: 'x', courier: 'y', member: 'z' },
+        text: '[question] 要不要上報？\nA. 直接修\nB. 上報 PM\n建議：照 A 先修。',
+        at: dayAgo(3),
+      },
+      { id: 'r', author: { namespace: 'one', courier: 'host', member: 'lead' }, text: '裁：照建議執行。', at: dayAgo(2) },
+    ],
+  }));
+  const bin = path.join(dir, 'fleet');
+  fs.writeFileSync(bin, [
+    '#!/bin/sh',
+    'd="$(dirname "$0")"',
+    'case "$1" in',
+    'tasks) cat "$d/tasks.json";;',
+    'task) if [ "$2" = "show" ] && [ -f "$d/show-$3.json" ]; then cat "$d/show-$3.json"; else echo unknown >&2; exit 1; fi;;',
+    '*) exit 2;;',
+    'esac',
+    '',
+  ].join('\n'));
+  fs.chmodSync(bin, 0o755);
+  const out = path.join(dir, 'out.jsonl');
+  // pre-fix, the 1 MiB default maxBuffer killed this list with ENOBUFS (rc 3)
+  const r = spawnSync(process.execPath, [SCRIPT, 'collect', '--days', '7', '--out', out, '--fleet-bin', bin], { encoding: 'utf8', timeout: 120000 });
+  assert.strictEqual(r.status, 0, r.stderr);
+  // the summary line carries the skipped count; stderr carries the task id
+  assert.ok(r.stdout.includes('skipped 1'), r.stdout);
+  assert.ok(r.stderr.includes('S'.repeat(26)), r.stderr);
+  const rowsOut = fs.readFileSync(out, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.strictEqual(rowsOut.length, 1);
+  assert.strictEqual(rowsOut[0].task_id, 'A'.repeat(26));
+  assert.strictEqual(rowsOut[0].label, 'follow');
 });
 
 // ---- e2e run: fake resolve-endpoint + fake gateway ----------------------------------------------------

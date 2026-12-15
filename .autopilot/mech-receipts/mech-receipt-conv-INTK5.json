@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-INTK5.md@1f8af25b1c475f6c49a425f577f58723591d1386#conv-INTK5",
+  "plan_base_sha": "1f8af25b1c475f6c49a425f577f58723591d1386",
+  "trio_artifact": "trio-conv-INTK5.json",
+  "pm_ruling": "01M9V46ATWP1XEEW0S4Y22EZSA",
+  "note": "PM ruling 01M9V46ATWP1XEEW0S4Y22EZSA: one single-seat SHIP-AS-IS review (of 38f13c1be7ff281c047a30639797a5f2c68c85c3) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "conv-INTK5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "38f13c1be7ff281c047a30639797a5f2c68c85c3",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both changed review paths, their generated mirror, and the fake reviewer and implementer test changes; evidence=both review paths retain the pass comment and add review_rc on failure, the mirror matches, and the new test asserts the rc=2 terminal and ticket comment; conclusion=no concrete in-scope failure is established by the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ppgqbX",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7df53d2f53236df3ef0ac16f09df7c63a0d1c8a2243e9be6595059cb2ae67202",
+      "head_sha": "38f13c1be7ff281c047a30639797a5f2c68c85c3"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "d6c0de4cece3698dd39e7bbb0e317bd3fedf500a",
+      "after": "330ece714ee5c2857e3be149c1fd6df5840a325d"
+    }
+  ]
+}

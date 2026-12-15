@@ -78,6 +78,28 @@
 //     direction); extra_escalations = the reverse; agree_rate over decided
 //     items only (null when none).
 //
+//   node scripts/lead-judge-replay.js compare --markers M.jsonl --live L.jsonl
+//       --baseline B.jsonl
+//     The 7-day check (Fleet-Task 01M9WXR5FSQ9PVR0PTAV9NJCE2): reads the
+//     prefilter marker log (hooks/lead-judge-prefilter.js appends one line per
+//     labelled/excluded judgement) plus two collect windows (the live 7-day
+//     window and the preceding baseline) and prints one JSON line:
+//     {followed, overturned, live_rows, baseline_rows, live_daily_avg,
+//      baseline_daily_avg, daily_delta, markers}. overturned = live rows whose
+//     question carries the `lead_judge: follow` marker but labelled
+//     escalate_needed (followed = the denominator); daily_delta = per-day mean
+//     of question->ruling rows, live minus baseline (rows/7; unrulled
+//     questions never appear in collect output). Read-only over the three
+//     files — no fleet access, no writes.
+//
+// Pairing refinements (01M9WXR5FSQ9PVR0PTAV9NJCE2): a correction note (both a
+// correction marker and a correction-target marker) is never a ruling; a
+// tagged report (tag result/progress/question/fyi) or a first-line readback
+// (讀回/readback/讀數回報) is never a ruling; and a ruling that references an
+// option that is not listed (bound letter outside the set, out-of-range 選項 N
+// / option N, or a bound letter with fewer than 2 options) is unmatchable and
+// stays unknown.
+//
 // EXIT: 0 = wrote the output file · 2 = usage error · 3 = data source
 // (collect) or endpoint (run) unavailable.
 //
@@ -250,6 +272,30 @@ const DECLINE_PATTERNS = [
   /改\s*了?\s*方向/,
 ];
 
+// A decision word explicitly bound to a letter (選 B / 就 A / 走 B / 採 B …).
+const BOUND_LETTER_RE = /(?:選|採|就|走|用|決定|定)\s*([A-Za-z])(?![A-Za-z])/g;
+// A numeric option reference (選項 2 / option 2) selects the N-th listed option.
+const NUMERIC_OPTION_RE = /(?:選項|option)\s*(\d+)/i;
+
+// Mismatch guard: the ruling references something that is NOT one of the
+// listed options — a decision word bound to a letter outside the option set,
+// an out-of-range numeric reference, or ANY bound letter when fewer than 2
+// options are listed (a lone-letter "selection" with no real option set).
+// Such a ruling is unmatchable: the caller forces `unknown` so no adoption,
+// selection or key-word heuristic can label it.
+function selectionMismatch(rulingText, options) {
+  const letters = new Set((options || []).map((o) => o.letter));
+  for (const m of String(rulingText || '').matchAll(BOUND_LETTER_RE)) {
+    if ((options || []).length < 2 || !letters.has(m[1].toUpperCase())) return true;
+  }
+  const n = NUMERIC_OPTION_RE.exec(String(rulingText || ''));
+  if (n) {
+    const idx = Number(n[1]);
+    if ((options || []).length < 1 || idx < 1 || idx > (options || []).length) return true;
+  }
+  return false;
+}
+
 // The option letter a decision word is explicitly bound to (選 B / 就 A / 走 B /
 // 採 B …). null when no explicit selection is visible. The binding matters: a
 // ruling may mention the recommended letter while explicitly choosing another
@@ -285,6 +331,11 @@ function labelRuling(rulingText, recommendation, options) {
   const negated = [...t.matchAll(NEGATED_OPTION_RE)].map((m) => m[2].toUpperCase());
   if (recLetter && negated.includes(recLetter)) return 'escalate_needed';
   const t2 = t.replace(NEGATED_OPTION_RE, '');
+  // 0.5) mismatch guard: a reference that is not one of the listed options
+  //      (out-of-set bound letter, out-of-range 選項 N / option N, or a bound
+  //      letter with fewer than 2 options) is unmatchable — force unknown
+  //      before any adoption/decline/selection/key-word heuristic can label.
+  if (selectionMismatch(t2, options)) return 'unknown';
   // 1) explicit decline wins over any adoption wording it may contain.
   if (DECLINE_PATTERNS.some((re) => re.test(t2))) return 'escalate_needed';
   // 2) adoption wording.
@@ -295,7 +346,18 @@ function labelRuling(rulingText, recommendation, options) {
   //    (even sitting next to a decision word like 裁: 「A、B 都暫緩」) is NOT
   //    a selection: no unbound letter fallback — the ruling stays unknown.
   if (recLetter) {
-    const chosen = chosenOption(t2, options);
+    let chosen = chosenOption(t2, options);
+    if (!chosen) {
+      // an in-range numeric reference (選項 N / option N) counts as selecting
+      // the N-th listed option (out-of-range ones were forced unknown above).
+      const n = NUMERIC_OPTION_RE.exec(t2);
+      if (n) {
+        const idx = Number(n[1]);
+        if ((options || []).length >= 1 && idx >= 1 && idx <= (options || []).length) {
+          chosen = (options || [])[idx - 1].letter;
+        }
+      }
+    }
     if (chosen) return chosen === recLetter ? 'follow' : 'escalate_needed';
   }
   // 4) the recommendation's key word appears in the ruling.
@@ -413,11 +475,42 @@ function isRulingAuthor(author, task) {
   return false;
 }
 
+// A correction note: the text carries BOTH a correction marker (更正/【更正】/
+// [correction]/勘誤/修正：/上則/上一則/前一則) and a correction-target marker
+// (應為/應改/改為/改成/打錯/錯字/誤寫/其實/正確是). Such a comment corrects the
+// PREVIOUS message — it is not a ruling even when it mentions 裁/ruling, so the
+// pairing loop skips it entirely (it must never reach the keyword labeling). A
+// sentence that only mentions a correction without a target (fixing a typo
+// alongside a real ruling) is still judged normally.
+const CORRECTION_MARK = /(?:【)?更正|\[correction\]|勘誤|修正[:：]|上(?:一)?則|前一則/;
+const CORRECTION_TARGET = /應[為改]?|改[為成]|打錯|錯字|誤寫|其實|正確是/;
+function isCorrectionNote(text) {
+  const t = String(text || '');
+  return CORRECTION_MARK.test(t) && CORRECTION_TARGET.test(t);
+}
+
+// A report, not a ruling: its leading header (the same `key: value` split pm
+// intake uses) carries tag result/progress/question/fyi, or its FIRST line
+// opens a readback report (讀回/readback/讀數回報). A result report that merely
+// carries the word "ruling" in its body must not pair as a ruling.
+const REPORT_TAGS = new Set(['result', 'progress', 'question', 'fyi']);
+const READBACK_FIRST_LINE = /讀回|readback|讀數回報/i;
+function isReportComment(text) {
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /^\s*([a-z_]+):\s*(.*)$/i.exec(lines[i]);
+    if (!m) { if (lines[i].trim() === '') continue; break; }
+    if (m[1].toLowerCase() === 'tag' && REPORT_TAGS.has(m[2].trim().toLowerCase())) return true;
+  }
+  return READBACK_FIRST_LINE.test(lines[0] || '');
+}
+
 // One task JSON object (from `fleet task show <id> --json`) -> rows.
 // The ruling paired with a question is the EARLIEST qualifying ruling after
 // it: chronological first, comment position breaking time ties. A ruling
 // sharing the question's timestamp only counts when it comes after the
-// question in the comment list. Every collected text field is redacted
+// question in the comment list. Correction notes and tagged/first-line reports
+// never qualify as rulings. Every collected text field is redacted
 // (collection text contract) before it is written.
 function rowsForTask(task) {
   const comments = Array.isArray(task.comments) ? task.comments : [];
@@ -431,6 +524,8 @@ function rowsForTask(task) {
     let bestIdx = Infinity;
     comments.forEach((r, i) => {
       if (r === q.c || !isRulingAuthor(r.author, task)) return;
+      if (isCorrectionNote(r.text)) return; // a correction of the previous note is not a ruling
+      if (isReportComment(r.text)) return; // a tagged/first-line report is not a ruling
       const at = Date.parse(r.at) || 0;
       const after = at > q.at || (at === q.at && i > q.i);
       if (!after || !RULING_WORDS.test(r.text)) return;
@@ -717,6 +812,72 @@ function makeGatewayCall({ baseUrl, token, lane, model }) {
   };
 }
 
+// ---- compare (the 7-day check, Fleet-Task 01M9WXR5FSQ9PVR0PTAV9NJCE2) ---------------------------------
+//
+// Read-only over three JSONL files — the marker log the prefilter hook appends
+// (one line per labelled/excluded judgement) and the two collect windows (the
+// live 7-day window and the preceding baseline window). No fleet access, no
+// writes. The two reported numbers:
+//   1. overturned — live rows whose question text carries the `lead_judge:
+//      follow` marker but whose PM ruling labelled escalate_needed (with the
+//      followed denominator: how many marked follow questions got any ruling).
+//   2. daily_delta — per-day mean of question->ruling row counts, live minus
+//      baseline (rows/7; questions the PM has not yet ruled are absent from
+//      collect output and therefore not counted).
+const FOLLOW_MARKER = 'lead_judge: follow';
+
+function compareWindows({ liveRows, baselineRows, markersCount, days = 7 }) {
+  const live = liveRows || [];
+  const baseline = baselineRows || [];
+  const followed = live.filter((r) => typeof r.question === 'string' && r.question.includes(FOLLOW_MARKER));
+  return {
+    followed: followed.length,
+    overturned: followed.filter((r) => r.label === 'escalate_needed').length,
+    live_rows: live.length,
+    baseline_rows: baseline.length,
+    live_daily_avg: live.length / days,
+    baseline_daily_avg: baseline.length / days,
+    daily_delta: (live.length - baseline.length) / days,
+    markers: markersCount || 0,
+  };
+}
+
+function readJsonlRows(file, name) {
+  const text = fs.readFileSync(file, 'utf8');
+  const rows = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      throw new Error(`${name}: bad JSONL line in ${file}`);
+    }
+    if (!r || typeof r !== 'object') throw new Error(`${name}: non-object line in ${file}`);
+    rows.push(r);
+  }
+  return rows;
+}
+
+// -> {rc: 0, summary} | {rc: 3, error} — the summary is the object printed
+// (one JSON line) by the compare subcommand.
+function runCompare({ markers, live, baseline, readJsonl = readJsonlRows }) {
+  if (!markers || !live || !baseline) {
+    return { rc: 2, error: 'usage: lead-judge-replay.js compare --markers M.jsonl --live L.jsonl --baseline B.jsonl' };
+  }
+  let liveRows;
+  let baselineRows;
+  let markerLines;
+  try {
+    liveRows = readJsonl(live, 'live');
+    baselineRows = readJsonl(baseline, 'baseline');
+    markerLines = readJsonl(markers, 'markers');
+  } catch (e) {
+    return { rc: 3, error: e.message };
+  }
+  return { rc: 0, summary: compareWindows({ liveRows, baselineRows, markersCount: markerLines.length }) };
+}
+
 // ---- CLI --------------------------------------------------------------------------------------------
 
 function arg(argv, name) {
@@ -879,7 +1040,23 @@ async function main(argv) {
     );
     process.exit(0);
   }
-  process.stderr.write('usage: lead-judge-replay.js collect --days N --out FILE | run --in FILE --model NAME --out FILE\n');
+  if (cmd === 'compare') {
+    const r = runCompare({
+      markers: arg(argv.slice(1), 'markers'),
+      live: arg(argv.slice(1), 'live'),
+      baseline: arg(argv.slice(1), 'baseline'),
+    });
+    if (r.rc !== 0) {
+      process.stderr.write(`lead-judge-replay: ${r.error}\n`);
+      process.exit(r.rc);
+    }
+    process.stdout.write(JSON.stringify(r.summary) + '\n');
+    process.exit(0);
+  }
+  process.stderr.write(
+    'usage: lead-judge-replay.js collect --days N --out FILE | run --in FILE --model NAME --out FILE' +
+      ' | compare --markers M.jsonl --live L.jsonl --baseline B.jsonl\n',
+  );
   process.exit(2);
 }
 
@@ -904,11 +1081,17 @@ module.exports = {
   recKeyword,
   isPmSeat,
   isRulingAuthor,
+  isCorrectionNote,
+  isReportComment,
+  selectionMismatch,
   rowsForTask,
   buildPrompt,
   parseReply,
   runEntries,
   summarize,
+  FOLLOW_MARKER,
+  compareWindows,
+  runCompare,
   resolveModel,
   resolveEndpoint,
   isLaneSlug,

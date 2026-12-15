@@ -694,6 +694,21 @@ test('three columns: a long 等你動手 cannot leave 我問 as a bare heading (
   expect(hasHead && !hasItem, '160x30: 我問 is never drawn as a bare heading').toBe(false)
 })
 
+// Fleet 01M9X56WY2 (review F2): at 209 cols the host box draws the merged 待決/我問 column. When the FIRST 等你動手 card's
+// title and steps fill that column (contentRoom-1 rows), the focused card's options must not be pushed off by a single
+// detail row: the existing collapse retry reaches the merged branch (which now honours the passed-in folded block) and the
+// options stay visible. Negative control: drop the merged branch's use of the folded block (render the full 等你動手 block
+// unconditionally) and the options disappear.
+test('merged: a tall first 等你動手 card does not hide the focused card options (209x17, 3 options)', () => {
+  const cards = Array.from({ length: 3 }, (_, i) => ({ id: 'd-m2' + i, title: '合併計畫 ' + i, question: '要不要合併？', background: null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }, { label: '另外再議', detail: '', recommended: false }] }))
+  const steps = Array.from({ length: 7 }, (_, i) => '步驟' + (i + 1) + '：把機櫃第二槽的零件依手冊順序處理完畢並回報')
+  const aw = [{ id: 'd-m2aw', title: '換零件', question: '換零件？', operator_steps: steps }]
+  const ctx = { live: null, console: null, size: { cols: 209, rows: 17 }, t, nowMs, box: true, maxRows: 17, decide: { ...NO_NAV, picks: {}, notes: {}, asks: [] }, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).map(x => { const i1 = x.indexOf('│'); return i1 < 0 ? x : x.slice(i1 + 1) }).join('\n').replace(/[\s│]+/g, '')
+  const text = flat(decidePage.render(ctx).body)
+  for (const label of ['可以合併', '先不要', '另外再議']) expect(text, 'option shown: ' + label).toContain(label)
+})
+
 // PM dispatch 01M89K7N1W: card d-661d1428 had circled numbers in its title; the owner's terminal draws them two cells, the page counted one, the text after them overlapped.
 test('ambiguous-width glyphs: circled numbers in a card title are drawn narrow, so no row holds one and every row fits the pane', () => {
   const cards = [{ id: 'd-661d1428', title: '區塊:②Omni 8步…唇形對 ③PDD', question: '※ 要不要合併？ → 選項 ○ ★ “引號”…', background: null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '' }] }]

@@ -101,9 +101,9 @@ import { wideTodo } from './wide/todo'
 import { ctxPctOf, untilText } from './wide/data'
 import { wideHelp } from './wide/help'
 import type { KeyAction } from './pages/keys'
-import { decideReduce, NO_NAV, v74Pool } from './pages/decide'
+import { decideReduce, NO_NAV, v74Pool, isMergedLayout } from './pages/decide'
 import type { DecideNav } from './pages/decide'
-import { DECIDE_COMPACT_MAX_ROWS, DECIDE_THREE_MIN_COLS, decideLayoutMode } from './pages/layout'
+import { DECIDE_COMPACT_MAX_ROWS, decideLayoutMode } from './pages/layout'
 import type { DecideLayoutMode } from './pages/layout'
 import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
@@ -2308,11 +2308,12 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       }
       return
     }
-    // Fleet 01M9X56WY2: on the 我問 tab (the two-column layout, the framed box not the wide console pane) j/k / Enter / Esc drive
-    // the ask list via the existing ask_move / ask_expand state, not the card. The framed box delivers those as move / submit /
-    // close, so remap them here (the wide pane routes the same intent through routeKey's askFocus). A folded Esc still closes the
-    // pane (falls through); a j/k with no open ask is a no-op, never the card.
-    const askTab = framePageId() === 'decide' && decideLocal.tab === 'ask' && decideCols >= DECIDE_THREE_MIN_COLS && bandWide !== true
+    // Fleet 01M9X56WY2 (review F1): on the 我問 tab (the merged 待決/我問 column, the framed box not the wide console pane) j/k / Enter / Esc
+    // drive the ask list via the existing ask_move / ask_expand state, not the card — but ONLY while that column is actually drawn
+    // (isMergedLayout, the same judgment the screen and routeKey use). When the last ask expires and no card waits the column is gone
+    // and the stored 我問 tab is ignored (never cleared): j/k / Enter fall through to the cards. A folded Esc still closes the pane
+    // (falls through); a j/k with no open ask is a no-op, never the card.
+    const askTab = framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())
     if (askTab && (k.kind === 'move' || k.kind === 'submit' || k.kind === 'close')) {
       const open = openAskRows(asksFeed.rows() ?? [], Date.now())
       if (k.kind === 'move') {
@@ -2448,6 +2449,10 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     wide: bandWide,
     askFocus: page === 'decide' && askPaneFocus,
     askExpanded: page === 'decide' && askPaneExpanded,
+    // Fleet 01M9X56WY2 (review F1): routeKey's 我問 key routing (j/k / Enter / Esc) honours the stored ask focus only while the merged
+    // 待決/我問 column is drawn — the same isMergedLayout judgment the screen and the framed box use. When it is not drawn, the stored
+    // 我問 tab is ignored (never cleared) and j/k / Enter drive the cards.
+    merged: page === 'decide' && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now()),
   })
   if (act.kind !== 'none' && act.kind !== 'pass' && act.kind !== 'button') await frameKey($, act)
   return act
@@ -2461,9 +2466,10 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
   try {
     if (id.startsWith(DISMISS_PRESS)) { await decidePress($, id); return }
     else if (id === 'decide:tab:card' || id === 'decide:tab:ask') {
-      // Fleet 01M9X56WY2: a click on the inactive tab selects it (the active tab is plain text, not a Button, like the card list)
+      // Fleet 01M9X56WY2 (review F1): a click on the inactive tab selects it (the active tab is plain text, not a Button, like the card list);
+      // honoured only while the merged 待決/我問 column is drawn (isMergedLayout, the same judgment as the screen and the key handlers)
       const to: 'card' | 'ask' = id === 'decide:tab:ask' ? 'ask' : 'card'
-      if (decideCols >= DECIDE_THREE_MIN_COLS && decideLocal.tab !== to) {
+      if (isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now()) && decideLocal.tab !== to) {
         decideLocal = { ...decideLocal, tab: to }
         askPaneExpanded = false
         void $.ui.invalidate('ui.render')
@@ -2471,8 +2477,9 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
       return
     }
     else if (id === 'submit') {
-      // on the 我問 tab Enter expands / folds the focused ask (existing ask_expand), it does not send (Fleet 01M9X56WY2)
-      if (framePageId() === 'decide' && decideLocal.tab === 'ask' && decideCols >= DECIDE_THREE_MIN_COLS && bandWide !== true) { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
+      // on the 我問 tab the send row expands / folds the focused ask (existing ask_expand), it does not send (Fleet 01M9X56WY2 review F1:
+      // only while the merged column is drawn — isMergedLayout; a stale 我問 tab with no block to merge sends the card as usual)
+      if (framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())) { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
       await holdDecide($)
     }
     else if (/^decide:detail:\d+$/.test(id)) { decideLocal = { ...decideLocal, detailOffset: Number(id.slice('decide:detail:'.length)) } }

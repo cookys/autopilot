@@ -192,9 +192,11 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
       return text === null ? same({}) : { nav: { ...nav, cursor }, effect: { kind: 'fill', text } }
     }
     case 'decide_tab': {
-      // Fleet 01M9X56WY2 (2026-12-15): 待決/我問 tab switch. Only honoured where the two-column layout is drawn (>= 160 columns);
-      // the tab itself is a view state (survives a reload), the cursor/expand of the 我問 list live with the ask pane.
-      if ((ctx.size.cols ?? 0) < DECIDE_THREE_MIN_COLS) return same({})
+      // Fleet 01M9X56WY2 (review F1): the 待決/我問 tab switch honours the same isMergedLayout judgment the screen and the key
+      // handlers use — the tab is switchable only while the merged column is drawn (>= 160 cols and an awaiting card or an open
+      // ask). The tab is a view state (survives a reload); the 我問 cursor/expand live with the ask pane. When the merged column
+      // is gone the stale tab is left in place (never cleared) and simply ignored by the key handlers.
+      if (!isMergedLayout(ctx.size.cols ?? 0, ctx.v74?.awaiting, nav.asks ?? [], nowMs)) return same({})
       return same({ tab: (nav.tab ?? 'card') === 'card' ? 'ask' : 'card' })
     }
     default: return same({})
@@ -256,6 +258,14 @@ export function frameBodyRoom(ctx: PageCtx, actions: number): number {
 }
 // A card with no operator step has nothing to do: it is not drawn and not counted.
 const withSteps = (a: DurableAwaiting[] | null | undefined): DurableAwaiting[] | null | undefined => a?.filter(c => c.operator_steps.length > 0)
+// Fleet 01M9X56WY2 (review F1): the ONE "is the 待決/我問 merged column drawn right now" judgment. The merged column (and with it the
+// tab and its j/k / Enter routing) exists only at >= DECIDE_THREE_MIN_COLS while a block still exists to merge: an awaiting card with
+// steps, or an open ask. The screen (render `merged`), the tab switch (decide_tab) and both key handlers all gate on this, so when the
+// last ask expires and no card waits it goes false and the stored 我問 tab state is ignored — never cleared — and j/k / Enter drive
+// the cards as usual.
+export function isMergedLayout(cols: number, awaiting: DurableAwaiting[] | null | undefined, asks: AskRow[], nowMs: number): boolean {
+  return cols >= DECIDE_THREE_MIN_COLS && ((withSteps(awaiting)?.length ?? 0) > 0 || openAskRows(asks, nowMs).length > 0)
+}
 export function awaitingBlockRows(awaitingAll: DurableAwaiting[] | null | undefined, ctx: PageCtx, cap: number): Row[] {
   const awaiting = withSteps(awaitingAll)
   if (awaiting === null || awaiting === undefined || awaiting.length === 0 || cap < 1) return []
@@ -984,15 +994,22 @@ function padRowTo(row: Row, width: number): Row {
 // half the column, and never less than what the FIRST awaiting card (heading + every step) needs whole. 我問 sits alone on its
 // own tab, so it draws its full list (up to MAX_OPEN_ITEMS = 4, never squeezed beside a block that shares the column).
 type MergedColumn = { aw: Row[]; ask: Row[] }
-function mergedColumnOf(ctx: DecideCtx, v: NonNullable<PageCtx['v74']>, nav: DecideNav, colW: number, colRows: number): MergedColumn {
+// Fleet 01M9X56WY2 (review F2): `awOverride` is the collapse retry's folded 等你動手 block. When the full block would
+// push the focused card's options off the merged column, the caller passes the folded block here and the column draws it
+// (freeing the detail room) instead of rebuilding the full block from `v.awaiting`. Omitted: the full block is recomputed.
+function mergedColumnOf(ctx: DecideCtx, v: NonNullable<PageCtx['v74']>, nav: DecideNav, colW: number, colRows: number, awOverride?: Row[]): MergedColumn {
   const narrow: DecideCtx = { ...ctx, size: { cols: colW, rows: ctx.size.rows }, bodyColumns: colW }
-  const first = withSteps(v.awaiting)?.[0]
-  const firstWhole = first === undefined ? 0 : 1 + awaitingCardRows(first, narrow).length
-  const aw = awaitingBlockRows(v.awaiting, narrow, Math.min(colRows, Math.max(Math.floor(colRows / 2), firstWhole)))
   const asks = nav.asks ?? []
   const ask = asks.length > 0
     ? askBlockRows(asks, colW, false, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs }).map((r): Row => [seg(r)])
     : []
+  const aw = awOverride !== undefined
+    ? awOverride
+    : (() => {
+        const first = withSteps(v.awaiting)?.[0]
+        const firstWhole = first === undefined ? 0 : 1 + awaitingCardRows(first, narrow).length
+        return awaitingBlockRows(v.awaiting, narrow, Math.min(colRows, Math.max(Math.floor(colRows / 2), firstWhole)))
+      })()
   return { aw, ask }
 }
 
@@ -1103,7 +1120,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       const colW = cols
       const midRoom = Math.max(1, room - 2)
       const tab = nav.tab ?? 'card'
-      const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, Math.max(1, midRoom - 1))
+      const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, Math.max(1, midRoom - 1), tailBlk.length > 0 ? tailBlk : undefined)
       const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], colW)
       const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(colW))]
       const body: Row[] = [...topBanners, headRow, sepRow, buildTabRow(ctx, tab, colW), ...mergedTabContent(tab, colW, Math.max(1, midRoom - 1), aw, ask)]
@@ -1204,7 +1221,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     const colW = rightW
     const tab = nav.tab ?? 'card'
     const contentRoom = Math.max(1, midRoom - 1)
-    const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, contentRoom)
+    const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, contentRoom, tailBlk.length > 0 ? tailBlk : undefined)
     const mergedCol: Row[] = [buildTabRow(ctx, tab, colW), ...mergedTabContent(tab, colW, contentRoom, aw, ask)]
     const sep: Row = [dimSeg(' ' + GLYPHS.structure.bandSep + ' ')]
     const body2: Row[] = [...topBanners, headRow, sepRow]
@@ -1298,21 +1315,23 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     // PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): >= 160 cols puts 等你動手 and 我問 in a merged 待決/我問 tab column
     // (left 40 list · the rest the tab column); with no open block to show, or narrower, the two-column layout with the blocks
     // under the card stays. A LONE pending card keeps the merged column too (PM 01M8N4VP).
-    const merged = wideBox && cols >= DECIDE_THREE_MIN_COLS && (aw.length > 0 || openAskRows(asks, ctx.nowMs ?? Date.now()).length > 0)
+    const merged = wideBox && isMergedLayout(cols, v.awaiting, asks, ctx.nowMs ?? Date.now())
     // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.
-    const drawn = (blk: Row[]): { body: Row[]; actions: Row[] } => {
-      if (merged) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, [], merged)
+    const drawn = (blk: Row[], awMerged: Row[] | null): { body: Row[]; actions: Row[] } => {
+      if (merged) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, awMerged ?? [], merged)
       if (isDualBox && askBlk.length > 0) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, blk)
       const boxed = renderBoxV74(shrunk(ctx, blk.length), cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
       return { body: blk.length === 0 ? boxed.body : [...frameWrap(boxed.body, ctx).slice(0, Math.max(0, room - blk.length)), ...blk], actions: boxed.actions }
     }
-    const whole = drawn(tailBlk)
-    if (aw.length <= 1) return whole
+    const whole = drawn(tailBlk, null)
     // The operator's own step is the card that waits on a person at a machine: when the block holds the first awaiting card with every step,
     // it is kept and the card box above gives way to its compact list (Enter expands the focused card); the fold is for a block that cannot hold one whole card.
+    // Fleet 01M9X56WY2 (review F2): in the merged column the 等你動手 block and the card detail SHARE the column, so that keep-whole rule
+    // is not applied here (it would hide the options); the optionsShown comparison below decides fold vs whole. The box-block guards
+    // (`aw` rows) are the non-merged layout's and are skipped where the merged column is drawn.
     const first = withSteps(v.awaiting)?.[0]
-    if (first !== undefined && aw.length >= 1 + awaitingCardRows(first, ctx).length) return whole
-    const folded = drawn([...aw.slice(0, 1), ...askBlk])
+    if (!merged && (aw.length <= 1 || (first !== undefined && aw.length >= 1 + awaitingCardRows(first, ctx).length))) return whole
+    const folded = drawn([...aw.slice(0, 1), ...askBlk], aw.slice(0, 1))
     return optionsShown(folded.body, cards[cursor]) > optionsShown(whole.body, cards[cursor]) ? folded : whole
   }
   const head = ruleTo(GLYPHS.structure.open + ' ' + t('v74.d.head', { n: cards.length, k: cursor + 1 }), cols)

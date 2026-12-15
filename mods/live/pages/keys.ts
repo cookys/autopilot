@@ -7,7 +7,7 @@ import { PET_KEY, PICK_KEYS, V74_KEY, V74_PAGES } from '../v74/contract'
 // j/k scroll the card, Tab already cycles the pages); the reducer only honours it at >= 160 columns (the two-column layout).
 export const DECIDE_TAB_KEY = 't'
 
-export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; wide?: boolean; askFocus?: boolean; askExpanded?: boolean }
+export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean }
 export type KeyAction =
   | { kind: 'page'; to: string } | { kind: 'close' } | { kind: 'pass' } | { kind: 'button' } | { kind: 'submit' } | { kind: 'confirm' } | { kind: 'disarm' }
   | { kind: 'pick'; index: number } | { kind: 'text'; ch: string } | { kind: 'text_save' } | { kind: 'text_cancel' }
@@ -30,13 +30,17 @@ const CARD_PAGES = new Set(['decide', 'todo'])
 export function routeKey(key: string, st: KeyState): KeyAction {
   if (!st.paneFocus) return { kind: 'pass' }
   if (st.textMode) return key === 'Enter' ? { kind: 'text_save' } : key === 'Escape' ? { kind: 'text_cancel' } : { kind: 'text', ch: key }
-  if (key === 'Escape') return st.page === 'decide' && st.askFocus === true && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && (st.bgOpen === true || st.compactExpanded === true) ? { kind: 'expand' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
+  // Fleet 01M9X56WY2 (review F1): the 我問 pane owns j/k / Enter / Esc only while the merged 待決/我問 column is drawn
+  // (st.merged, set by the caller from isMergedLayout). When the last ask expires and no card waits, the column is gone and the
+  // stored 我問 focus is ignored — never cleared — so j/k / Enter fall through to the cards as usual.
+  const askOn = st.page === 'decide' && st.askFocus === true && st.merged !== false
+  if (key === 'Escape') return askOn && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && (st.bgOpen === true || st.compactExpanded === true) ? { kind: 'expand' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
   if (key === 'Tab' && st.wide === true) { const at = (V74_PAGES as readonly string[]).indexOf(st.page); return { kind: 'page', to: V74_PAGES[(at + 1) % V74_PAGES.length] } } // console v5 wide band: Tab cycles 1 -> 9 -> 1
   if (key === 'e' && st.wide === true && st.page !== 'decide') return { kind: 'toggle_ctx' } // console v5 wide pane: e opens / folds the context (來龍去脈); 待決 keeps its own e
   if (key === 'w') return { kind: 'toggle_expand' }
-  // B120: 待決 Enter sends (framed host delivers Enter to the focused submit Button; this is the wide band). A focused Button still owns Enter. askFocus keeps ask_expand. textMode already returned above.
-  if (key === 'Enter') return st.focusedButton ? { kind: 'button' } : st.page === 'decide' && st.askFocus === true ? { kind: 'ask_expand' } : st.page === 'decide' ? { kind: 'submit' } : { kind: 'fold' }
-  if (st.page === 'decide' && st.askFocus === true) {
+  // B120: 待決 Enter sends (framed host delivers Enter to the focused submit Button; this is the wide band). A focused Button still owns Enter. askFocus (and only while merged) keeps ask_expand. textMode already returned above.
+  if (key === 'Enter') return st.focusedButton ? { kind: 'button' } : askOn ? { kind: 'ask_expand' } : st.page === 'decide' ? { kind: 'submit' } : { kind: 'fold' }
+  if (askOn) {
     if (key === 'ArrowUp' || key === 'k') return { kind: 'ask_move', by: -1 }
     if (key === 'ArrowDown' || key === 'j') return { kind: 'ask_move', by: 1 }
   }

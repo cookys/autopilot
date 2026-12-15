@@ -369,6 +369,91 @@ test('readManifests: uid and content come from the same descriptor — a swap be
   }
 });
 
+test('readManifests: a FIFO swapped in at the path after readdir does not block the open — it is skipped and the scan finishes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-fifo-'));
+  try {
+    const runs = path.join(root, 'runs');
+    fs.mkdirSync(runs);
+    sh('mkfifo', [path.join(runs, 'pipe.manifest.json')], root);
+    const ok = path.join(runs, 'ok.manifest.json');
+    fs.writeFileSync(ok, JSON.stringify({ repo_identity: 'git-common-dir:/x/ok', started_epoch: Math.floor(Date.now() / 1000) }));
+    // Run in a child: the race is "regular file at readdir time, FIFO at open time", so the worker
+    // fakes the Dirent (isFile true) for the FIFO path — on disk it is a real FIFO. Without
+    // O_NONBLOCK the openSync blocks forever with no writer, so a hung worker IS the red case:
+    // the test fails on a deadline instead of hanging the suite.
+    const lib = path.join(__dirname, '..', 'scripts', 'lib', 'dispatch-runs-manifests.js');
+    const worker = path.join(root, 'worker.js');
+    fs.writeFileSync(worker, `'use strict';
+const fs = require('fs');
+const { readManifests } = require(${JSON.stringify(lib)});
+const realReaddir = fs.readdirSync;
+fs.readdirSync = (p, o) => {
+  const entries = realReaddir(p, o);
+  if (o && o.withFileTypes) entries.push({ name: 'pipe.manifest.json', isFile: () => true });
+  return entries;
+};
+fs.writeFileSync(${JSON.stringify(path.join(root, 'result.json'))}, JSON.stringify(readManifests(${JSON.stringify([runs])}, new Set())));
+`);
+    const out = path.join(root, 'result.json');
+    const child = spawn(process.execPath, [worker], { stdio: 'ignore' });
+    const t0 = Date.now();
+    while (Date.now() - t0 < 8000 && !fs.existsSync(out)) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+    child.kill('SIGKILL');
+    assert.ok(fs.existsSync(out), 'the scan finished (a blocking open on the FIFO would hang until the deadline)');
+    const r = JSON.parse(fs.readFileSync(out, 'utf8'));
+    assert.strictEqual(r.manifests.length, 1, 'only the regular manifest is read');
+    assert.strictEqual(r.manifests[0].file, ok);
+    assert.strictEqual(r.skipped, 1, 'the FIFO counts as skipped (the descriptor is not a regular file)');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readManifests: a closeSync failure (e.g. EIO) stays inside the per-manifest boundary — only that manifest is skipped', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-close-'));
+  try {
+    const runs = path.join(root, 'runs');
+    fs.mkdirSync(runs);
+    const now = Math.floor(Date.now() / 1000);
+    const bad = path.join(runs, 'bad.manifest.json');
+    const good = path.join(runs, 'good.manifest.json');
+    fs.writeFileSync(bad, JSON.stringify({ repo_identity: 'git-common-dir:/x/bad', started_epoch: now }));
+    fs.writeFileSync(good, JSON.stringify({ repo_identity: 'git-common-dir:/x/good', started_epoch: now }));
+    // Injected fake fs: closing the descriptor opened on `bad` fails with EIO. Without the fix the
+    // error escapes the finally and aborts the whole scan; with it, `bad` is skipped and `good` is read.
+    const fds = new Set();
+    const realOpen = fs.openSync;
+    const realClose = fs.closeSync;
+    fs.openSync = (p, o) => {
+      const fd = realOpen(p, o);
+      if (typeof p === 'string' && path.resolve(p) === bad) fds.add(fd);
+      return fd;
+    };
+    fs.closeSync = (fd) => {
+      if (fds.has(fd)) {
+        const e = new Error(`close ${fd} failed`);
+        e.code = 'EIO';
+        throw e;
+      }
+      return realClose(fd);
+    };
+    try {
+      const { readManifests } = require('../scripts/lib/dispatch-runs-manifests.js');
+      const r = readManifests([runs], new Set());
+      assert.strictEqual(r.manifests.length, 1, 'the scan survives the close failure and keeps the other manifest');
+      assert.strictEqual(r.manifests[0].file, good);
+      assert.strictEqual(r.skipped, 1, 'the manifest whose close failed is skipped');
+    } finally {
+      fs.openSync = realOpen;
+      fs.closeSync = realClose;
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('dispatched repos: a millisecond or future started_epoch is never eligible', () => {
   const fx = fixture({ sweep: { needs: 0 } });
   const repoB = initRepoB(fx.root);

@@ -12,7 +12,8 @@
 //   dedupeDirs(dirs)       resolved-path de-duplication, order preserved.
 //   toEpoch(v)             a manifest started_epoch (positive number or numeric string) or null.
 //   readManifests(dirs, explicitDirs, opts)
-//                          reads <dir>/*.manifest.json (regular files only). Returns
+//                          reads <dir>/*.manifest.json (regular files only, opened non-blocking so
+//                          a FIFO swapped in at the path cannot hang the scan). Returns
 //                          { manifests, scannedDirs, explicitMissing, discovered, skipped } where each
 //                          manifest is { file, obj, epoch, uid }. A dir that does not exist (or cannot be
 //                          read) is skipped silently when it came from the defaults, and named in
@@ -33,6 +34,13 @@ const fs = require('fs');
 const path = require('path');
 
 const RUNS_DIR_NAME = 'autopilot-dispatch-runs';
+
+// Manifests are opened O_RDONLY plus O_NONBLOCK (where the platform defines it): a FIFO swapped
+// in at the path between readdir and open cannot block the open when no writer is present. The
+// descriptor-based regular-file check still runs on the opened inode and skips a FIFO (or any
+// other non-regular file) instead of reading it.
+const MANIFEST_OPEN_FLAGS =
+  fs.constants.O_RDONLY | (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0);
 
 function defaultRunsDirs(env) {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
@@ -107,12 +115,13 @@ function readManifests(dirs, explicitDirs, opts = {}) {
       let obj;
       let uid;
       let fd;
+      let readOk = false;
       try {
-        // Open ONCE and keep the descriptor for both the identity check and the content, so a
-        // manifest replaced at the path between stat and read cannot mix the old file's uid with
-        // the replacement's contents (or vice versa). fstat the descriptor — not the path — and
-        // require a regular file before trusting its uid.
-        fd = fs.openSync(file, 'r');
+        // Open ONCE (non-blocking, see MANIFEST_OPEN_FLAGS) and keep the descriptor for both the
+        // identity check and the content, so a manifest replaced at the path between stat and read
+        // cannot mix the old file's uid with the replacement's contents (or vice versa). fstat the
+        // descriptor — not the path — and require a regular file before trusting its uid.
+        fd = fs.openSync(file, MANIFEST_OPEN_FLAGS);
         const st = fs.fstatSync(fd);
         if (!st.isFile()) {
           skipped++;
@@ -120,11 +129,24 @@ function readManifests(dirs, explicitDirs, opts = {}) {
         }
         uid = typeof st.uid === 'number' ? st.uid : null;
         obj = JSON.parse(readFdContents(fd, st.size));
+        readOk = true;
       } catch (_e) {
         skipped++;
         continue;
       } finally {
-        if (fd !== undefined) fs.closeSync(fd);
+        if (fd !== undefined) {
+          try {
+            fs.closeSync(fd);
+          } catch (_closeErr) {
+            // A close failure (e.g. EIO) stays inside this manifest's boundary: the manifest is
+            // skipped below and the scan continues, exactly like any other per-manifest read error.
+            readOk = false;
+          }
+        }
+      }
+      if (!readOk) {
+        skipped++;
+        continue;
       }
       if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
         skipped++;

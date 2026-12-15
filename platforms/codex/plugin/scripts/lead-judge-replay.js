@@ -60,7 +60,11 @@
 //         resolver named, else its <NAME>_TOKEN_FILE through
 //         lib/load-endpoints-env.js resolveTokenFromFile (the same strict
 //         mode-600 reader); else none (a tokenless loopback service sends no
-//         authorization). The summary records lane and token_source — never
+//         authorization). A personal token is only ever allowed after the
+//         gateway-host classification clearly succeeded and answered "no"; a
+//         failed or unrecognizable classification aborts the run before any
+//         request (non-zero exit, one line of reason, never a token value).
+//         The summary records lane and token_source — never
 //         any token value.
 //     `--model` accepts a roster model name (qwen-local) or an endpoint name
 //     (glm_local → its first expected model). One 60 s deadline per item: the
@@ -645,19 +649,35 @@ function resolveLane({ env = process.env, run, fleetBin } = {}) {
 // (default ~/.config/local-llm-gateway/tokens) wins over the endpoint key,
 // trimmed whole as the dispatch trims it; else the endpoint token the resolver
 // named (the env NAME, else <NAME>_TOKEN_FILE through the strict mode-600
-// reader); else none (a tokenless loopback service carries no bearer). Returns
-// {token, source} — source is never the token value.
+// reader); else none (a tokenless loopback service carries no bearer). A
+// personal lane/endpoint token is allowed ONLY after a classification that
+// clearly succeeded and answered "no": the gateway rule is that a gateway may
+// carry the placeholder alone, so an unknown host class (failed or
+// unrecognizable classification — spawn error/timeout, non-zero exit, output
+// that is neither yes nor no) is a failure, not a "no". Success: {token,
+// source} — source is never the token value. Failure: {error} — one line, no
+// token value; the caller must abort before sending any request.
 function resolveLocalToken({ lane, baseUrl, tokenEnv, env = process.env, run } = {}) {
   const doRun = run || spawnSync;
   // Listed gateway host? The rail's own classifier answers (yes/no) — not a
-  // re-derivation of its host list here.
+  // re-derivation of its host list here. A failed classification is NOT a
+  // "no": without a confirmed non-gateway answer a personal token must never
+  // be carried.
   const gate = doRun(
     process.execPath,
     [path.join(__dirname, 'lib', 'cn-model-dispatch-gate.js'), 'gateway-host', '--url', String(baseUrl || '')],
     { encoding: 'utf8', timeout: 20000 },
   );
-  if (!gate.error && gate.status === 0 && String(gate.stdout).trim().startsWith('yes')) {
+  if (!gate || gate.error || gate.status !== 0) {
+    const why = !gate ? 'no result' : gate.error ? `spawn/timeout ${gate.error.code || ''}`.trim() : `exit ${gate.status}`;
+    return { error: `gateway-host classification failed (${why}); refusing a personal token without a confirmed non-gateway answer` };
+  }
+  const answer = String(gate.stdout).trim();
+  if (answer.startsWith('yes')) {
     return { token: 'lane', source: 'gateway-placeholder' };
+  }
+  if (!answer.startsWith('no')) {
+    return { error: `gateway-host classification answered "${answer}" (want yes/no); refusing a personal token without a confirmed non-gateway answer` };
   }
   const dir = env.AUTOPILOT_GATEWAY_TOKEN_DIR || path.join(os.homedir(), '.config', 'local-llm-gateway', 'tokens');
   let tok = '';
@@ -790,6 +810,9 @@ async function runRun({ input, model, out, timeoutMs, resolveScript, run, env = 
     if (ln.error) return { rc: 2, error: ln.error };
     lane = ln.lane;
     const auth = resolveLocalToken({ lane, baseUrl: ep.base_url, tokenEnv: ep.token_env, env, run });
+    // A failed gateway-host classification is not a "no": abort before any
+    // request — the gateway may only ever carry the placeholder.
+    if (auth.error) return { rc: 3, error: auth.error };
     tokenSource = auth.source;
     callModel = makeGatewayCall({ baseUrl: ep.base_url, token: auth.token, lane, model: resolved.model });
   }

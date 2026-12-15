@@ -861,8 +861,57 @@ test('resolveLocalToken: dispatch-hetero source priority — placeholder, lane f
   assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-b', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env: { ...env, AUTOPILOT_ENDPOINT_X_TOKEN_FILE: tokFile }, run: no }), { token: '', source: '' });
   // 5) nothing anywhere: no bearer (a tokenless loopback service)
   assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-b', baseUrl: 'http://127.0.0.1:1', tokenEnv: 'AUTOPILOT_ENDPOINT_X_TOKEN', env, run: no }), { token: '', source: '' });
-  // a gate call that cannot run is not a "yes": the next source answers
-  assert.deepStrictEqual(LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: '', env, run: () => ({ status: null, error: { code: 'ENOENT' }, stdout: '', stderr: '' }) }), { token: 'fake-lane-token-abc', source: 'lane-file' });
+  // a gate call that cannot run is not a "no": the request is refused, never a personal token
+  const refused = LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: '', env, run: () => ({ status: null, error: { code: 'ENOENT' }, stdout: '', stderr: '' }) });
+  assert.ok(refused.error, JSON.stringify(refused));
+  assert.strictEqual(refused.token, undefined);
+  assert.ok(!JSON.stringify(refused).includes('fake-lane-token-abc'), JSON.stringify(refused)); // never the token value
+  // negative control: a classification TIMEOUT is a failure — a lane file is
+  // present but must not be carried (this line is red if the fall-through is
+  // restored)
+  const timedOut = LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: '', env, run: () => ({ status: null, signal: 'SIGTERM', error: { code: 'ETIMEDOUT' }, stdout: '', stderr: '' }) });
+  assert.ok(timedOut.error, JSON.stringify(timedOut));
+  assert.strictEqual(timedOut.token, undefined);
+  assert.ok(!JSON.stringify(timedOut).includes('fake-lane-token-abc'), JSON.stringify(timedOut));
+  // ...and a non-zero classifier exit is a failure too
+  const badExit = LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: '', env, run: () => ({ status: 2, stdout: '', stderr: '' }) });
+  assert.ok(badExit.error, JSON.stringify(badExit));
+  assert.strictEqual(badExit.token, undefined);
+  // ...and a successful exit with an unrecognizable answer is a failure too
+  const badAnswer = LJ.resolveLocalToken({ lane: 'lane-a', baseUrl: 'http://127.0.0.1:1', tokenEnv: '', env, run: () => ({ status: 0, stdout: 'maybe\n', stderr: '' }) });
+  assert.ok(badAnswer.error, JSON.stringify(badAnswer));
+  assert.strictEqual(badAnswer.token, undefined);
+});
+
+test('runRun: a classification that times out aborts before any request — non-zero rc, one token-free line, no out file', async () => {
+  const dir = tmpDir();
+  const tokenDir = path.join(dir, 'tokens');
+  fs.mkdirSync(tokenDir);
+  fs.writeFileSync(path.join(tokenDir, 'lane-a'), 'must-not-leak-token-abc\n');
+  const input = path.join(dir, 'in.jsonl');
+  fs.writeFileSync(input, JSON.stringify({ task_id: 'T1', label: 'follow', question: 'q1', options: [], recommendation: 'r1' }) + '\n');
+  const out = path.join(dir, 'out.json');
+  const fakeRun = (cmd, argv) => {
+    if (String(argv || '').includes('gateway-host')) {
+      // the shape spawnSync returns when its timeout fires: error set, status null, SIGTERM
+      return { status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: '', stderr: '' };
+    }
+    return { status: 0, stdout: JSON.stringify({ name: 'qwen_local', base_url: 'http://127.0.0.1:9', token_env: '', token_present: false, url_safe: true, transport_security: 'loopback', ready: true, missing: [], source: 'test' }), stderr: '' };
+  };
+  const r = await LJ.runRun({
+    input,
+    model: 'qwen-local',
+    out,
+    timeoutMs: 5000,
+    run: fakeRun,
+    env: { AUTOPILOT_LANE: 'lane-a', AUTOPILOT_GATEWAY_TOKEN_DIR: tokenDir },
+  });
+  assert.notStrictEqual(r.rc, 0);
+  assert.strictEqual(typeof r.error, 'string');
+  assert.strictEqual(r.error.split('\n').length, 1, r.error); // exactly one line
+  assert.ok(r.error.includes('gateway-host classification'), r.error);
+  assert.ok(!r.error.includes('must-not-leak-token-abc'), r.error); // never the token value
+  assert.ok(!fs.existsSync(out)); // aborted before the run: nothing written
 });
 
 test('postMessages: a resolved bearer and the x-lane header ride the request; without them neither is sent', async (t) => {

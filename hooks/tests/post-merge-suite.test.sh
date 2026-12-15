@@ -77,4 +77,23 @@ assert_eq "false" "$(json_field "$OUT2/post-merge.json" new_red_unknown)" \
   "case2: new_red is judged (not unknown) when the base comparison completes"
 assert_eq "" "$(json_field "$OUT2/post-merge.json" base_error)" "case2: no base_error on success"
 
+# ── Case 3 (negative control): run cut at the cap -> not_finished lists the real scheduled suite ──
+# The scratch repo's head changes a file no suite references (full mode); the only entry the
+# full run schedules there is an always-run suite, which sleeps until the cap cuts the run.
+# Without the fix, the bounded selection re-read yields no list in full mode, so not_finished
+# has no real path and this case is red.
+REPO3="$TEST_TMP/repo3"; OUT3="$TEST_TMP/out3"; mkdir -p "$OUT3"
+make_repo "$REPO3"
+printf 'console.log("unreferenced");\n' > "$REPO3/scripts/unref.js"
+printf '#!/bin/sh\nsleep 300\nexit 1\n' > "$REPO3/hooks/tests/check-js-syntax.test.sh"
+git -C "$REPO3" add -A
+git -C "$REPO3" -c user.email=t@t -c user.name=t commit -q -m full
+run_pms "$REPO3" "$OUT3" AUTOPILOT_TEST_POST_MERGE_MAX_S=8
+assert_eq "3" "$PMS_RC" "case3: a run cut at the cap exits 3 (rc=$PMS_RC)"
+assert_eq "true" "$(json_field "$OUT3/post-merge.json" timed_out)" "case3: timed_out is true on a cut run"
+assert_contains "$(json_field "$OUT3/post-merge.json" not_finished)" "hooks/tests/check-js-syntax.test.sh" \
+  "case3: not_finished lists the real scheduled suite left running by the cut"
+assert_not_contains "$(json_field "$OUT3/post-merge.json" not_finished)" "(selection unreadable)" \
+  "case3: not_finished only falls back to (selection unreadable) when no list exists at all"
+
 finalize_test "post-merge-suite"

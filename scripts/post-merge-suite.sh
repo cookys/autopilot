@@ -9,8 +9,11 @@
 # still gets written (timed_out:true, not_finished:[paths, base reruns as base:<path>]), gate-time-watch still runs, and
 # the notify address gets one
 #   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; not finished: <paths>; red: <paths>; new red: <paths>; rerun or revert ...
-# line, so an unfinished run never lingers on the host for hours. not_finished comes from one bounded (120 s) re-read of
-# the selection. A kill counts as a timeout only on timeout's 124, or a 137 at or past the deadline (an OOM kill earlier is not).
+# line, so an unfinished run never lingers on the host for hours. not_finished comes from the run's own
+# `scheduled:` lines (affected-suites prints every entry it will execute before running any of them) minus
+# the entries that printed an rc line — the selection is never re-read; only when the run never printed a
+# single scheduled line does it fall back to `(selection unreadable)`. A kill counts as a timeout only on
+# timeout's 124, or a 137 at or past the deadline (an OOM kill earlier is not).
 #
 # In a detached worktree of <merged>, runs
 #   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <max(2, min(8, nproc/4)); AUTOPILOT_TEST_JOBS, then AUTOPILOT_POST_MERGE_JOBS override>
@@ -39,7 +42,7 @@ while [ $# -gt 0 ]; do
     --notify) NOTIFY=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
     --max-min) MAX_MIN=${2:-}; shift 2 ;;
-    --help|-h) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --help|-h) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "post-merge-suite: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -133,9 +136,16 @@ run_cut=0
 if is_cap "$st"; then timed_out=1; run_cut=1; fi
 
 declare -A RC
+declare -A SCHED
 order=()
+sched=()
 while IFS= read -r line; do
   case "$line" in
+    scheduled:*)
+      # affected-suites prints every entry it will execute, before running any of them.
+      path=${line#scheduled: }
+      if [ -n "$path" ] && [ -z "${SCHED[$path]+x}" ]; then SCHED[$path]=1; sched+=("$path"); fi
+      ;;
     rc=*)
       rest=${line#rc=}
       code=${rest%% *}
@@ -165,16 +175,13 @@ not_finished=()
 base_unknown=0
 base_err=""
 if [ "$run_cut" -eq 1 ]; then
-  # The affected run was cut: the selected entries that printed no rc line are not finished (one bounded selection re-read).
-  run_bg timeout -k 5 120 "${sel[@]}" --json >"$tmp/sel.json" 2>/dev/null
-  while IFS= read -r p; do
-    if [ -n "$p" ] && [ -z "${RC[$p]+x}" ]; then not_finished+=("$p"); fi
-  done < <(node -e '
-    try {
-      const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-      const list = d.mode === "full" ? [...(d.always_run || []), ...(d.extra_runners || [])] : [...(d.suites || []), ...(d.extra_runners || [])];
-      for (const e of list) console.log(typeof e === "string" ? e : e.path);
-    } catch { console.log("(selection unreadable)"); }' "$tmp/sel.json")
+  # The affected run was cut: the scheduled entries that printed no rc line are not finished.
+  # sched comes from the run's own scheduled: lines, so the selection is never re-read (the
+  # bounded re-read was slow, and a full-mode selection carries no suite list at all).
+  for p in "${sched[@]+"${sched[@]}"}"; do
+    if [ -z "${RC[$p]+x}" ]; then not_finished+=("$p"); fi
+  done
+  if [ "${#sched[@]}" -eq 0 ]; then not_finished+=("(selection unreadable)"); fi
   if [ "${#red[@]}" -gt 0 ]; then
     # The run was cut: these reds printed an rc line, but their base reruns never ran.
     base_unknown=1

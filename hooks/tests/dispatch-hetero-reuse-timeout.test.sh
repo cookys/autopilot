@@ -13,6 +13,13 @@
 #   (2a) continuation-names: the local ref `<branch>-c1/topic` exists (a D/F child with the
 #        `-c1` branch itself absent): git refuses the child-less ref, so the continuation
 #        skips it and lands on `-c2`; the child ref survives.
+#   (2b) continuation-names: `refs/remotes/origin/<branch>-c1` exists: the continuation
+#        skips `-c1` (a remote already carries that name) and lands on `-c2`; the
+#        remote-tracking ref survives untouched.
+#   (2b2) continuation-names: a multi-segment remote name (`team/eu`) carries
+#        `refs/remotes/team/eu/<branch>-c1`: the prefix strip takes the LONGEST matching
+#        remote name, so `-c1` is still recognized as remote-taken and the continuation
+#        lands on `-c2`.
 #   (2a2) continuation-names: a regex metacharacter in the branch name (`feat/a+b`): the old
 #        grep-based scanner embedded the name in regex patterns, where `+` is a quantifier —
 #        the metacharacter case must still pick -c2 when `<branch>-c1/topic` occupies -c1.
@@ -40,6 +47,10 @@
 # the -cN offer a regex scan over ref names instead of a `git branch` offer — with the name
 # RAW in the pattern, where `+` is a quantifier, so the metacharacter case (2a2) mis-picks
 # -c1 and the candidate is never offered to git (case (2a2-n)'s death is the red); a mutant
+# disables the remote-tracking name exclusion (case (2b-n)'s mutant picks -c1 over the
+# origin-occupied name — case (2b)'s -c2 assertions are the red) and a second mutant
+# flips the longest-match prefix guard (case (2b2-n)'s mutant mis-strips `team/eu/` —
+# case (2b2)'s -c2 assertions are the red); a mutant
 # drops the ownership guard so the failed-attempt cleanup deletes the held branch at
 # sha-equality (case (2c-n) asserts that deletion, i.e. case (2c)'s survival assertion is
 # the red); a mutant breaks the porcelain occupancy match (case (2d-n) must then die on the
@@ -282,6 +293,117 @@ assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRA
 assert_eq "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1/topic")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-child: the pre-existing child ref is untouched"
 assert_contains "$(cat "$TEST_TMP/cont-child.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-child: stderr names -c2"
 assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-child: holder stays attached"
+
+# --- (2b) continuation-names: a remote-tracking `origin/<branch>-c1` skips -c1 ------------------
+# `refs/remotes/origin/<branch>-c1` exists WITH `origin` configured (the rail's prefix
+# strip walks `git remote`'s list — a bare ref with no remote behind it is not a
+# remote-tracking name the strip can own): git never collides a local branch with a
+# remote-tracking ref (different namespaces), so the rail excludes remote-tracking names
+# BEFORE the offer loop — the continuation skips -c1 and lands on -c2; the remote-tracking
+# ref survives untouched.
+new_target cont-remote
+BRANCH_holder="$(case_branch cont-remote)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-remote "$BRANCH_holder")"
+git -C "$TARGET" remote add origin https://example.invalid/origin.git
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case cont-remote "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote status"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote: -c1 branch never created (a remote already carries that name)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote: continuation landed on -c2 (the remote-name exclusion skipped -c1)"
+assert_eq "$(git -C "$TARGET" rev-parse "refs/remotes/origin/${BRANCH_holder}-c1")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-remote: the pre-existing remote-tracking ref is untouched"
+assert_contains "$(cat "$TEST_TMP/cont-remote.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-remote: stderr names -c2"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-remote: holder stays attached"
+
+# --- (2b-n) negative control: disable the remote-name exclusion in a copy ------------------------
+# The mutant makes the exclusion test `if false`, so the remote-taken -c1 is offered to git:
+# git CREATES the local branch (its namespace never collides with refs/remotes), and the
+# continuation lands on -c1 instead of -c2. Case (2b)'s `-c2` assertions are the red: the
+# mutant's result JSON names -c1 and no -c2 branch exists.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-remote-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^      if \[ -n "\$_rb_taken" \] \&\& printf .%s\\n. "\$_rb_taken" | grep -Fxq -- "\$_rb_new"; then$#      if false; then#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-remote-mutant
+BRANCH_holder="$(case_branch cont-remote-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-remote-mutant "$BRANCH_holder" >/dev/null
+git -C "$TARGET" remote add origin https://example.invalid/origin.git
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case_mut cont-remote-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+# THE red: without the exclusion the mutant picks the remote-occupied -c1 (git allows it in
+# the local namespace) — case (2b)'s -c2 pick never happens.
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c1" "cont-remote-mutant: the mutant lands on the remote-occupied -c1 (case 2b's -c2 assertions are the red without the fix)"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote-mutant: no -c2 continuation branch created"
+rm -rf "$MUT_ROOT"
+
+# --- (2b2) continuation-names: a multi-segment remote (`team/eu`) carrying `-c1` -----------------
+# Remote names may contain `/`: with `refs/remotes/team/eu/<branch>-c1` present, the prefix
+# strip must take the LONGEST matching remote name (`team/eu`, not `team`), so the stripped
+# name still equals the candidate `<branch>-c1` and the continuation lands on -c2.
+new_target cont-remote-slash
+BRANCH_holder="$(case_branch cont-remote-slash)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-remote-slash "$BRANCH_holder")"
+git -C "$TARGET" remote add team/eu https://example.invalid/team-eu.git
+git -C "$TARGET" update-ref "refs/remotes/team/eu/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case cont-remote-slash "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote-slash status"
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c2" "cont-remote-slash: result JSON names -c2"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote-slash: -c1 branch never created (team/eu already carries that name)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote-slash: continuation landed on -c2 (the longest remote prefix was stripped)"
+assert_eq "$(git -C "$TARGET" rev-parse "refs/remotes/team/eu/${BRANCH_holder}-c1")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-remote-slash: the pre-existing remote-tracking ref is untouched"
+assert_contains "$(cat "$TEST_TMP/cont-remote-slash.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-remote-slash: stderr names -c2"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-remote-slash: holder stays attached"
+
+# --- (2b2-n) negative control: disable the longest-match guard in a copy --------------------------
+# The mutant flips the longest-match guard (`-gt` → `-lt`), so the collect loop never
+# SETS `_rb_best` (length-vs-empty is false under `-lt`): no remote-tracking name is
+# ever stripped or excluded. On the `team/eu` fixture the taken name `<branch>-c1` is
+# invisible to the offer loop, so -c1 is offered and git creates it (local namespace).
+# Case (2b2)'s `-c2` assertions are the red. (`\#` escapes the `#` inside `${#var}` so
+# the s### delimiter count stays at 3; one sed command. Git forbids `team` alongside
+# `team/eu`, so the fixture carries only the multi-segment remote.)
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-remote-slash-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#-gt "\${\#_rb_best}"#-lt "\${\#_rb_best}"#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-slash-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-remote-slash-mutant
+BRANCH_holder="$(case_branch cont-remote-slash-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-remote-slash-mutant "$BRANCH_holder" >/dev/null
+git -C "$TARGET" remote add team/eu https://example.invalid/team-eu.git
+git -C "$TARGET" update-ref "refs/remotes/team/eu/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case_mut cont-remote-slash-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+# THE red: with the guard flipped nothing is excluded, so the mutant lands on the
+# remote-occupied -c1 — case (2b2)'s -c2 pick never happens.
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c1" "cont-remote-slash-mutant: the guard flip excludes nothing (lands on -c1 — case 2b2's -c2 assertions are the red without the fix)"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote-slash-mutant: no -c2 continuation branch created"
+rm -rf "$MUT_ROOT"
 
 # --- (2a-n) negative control: disable the git-offer axis in a copy -------------------------------
 # The mutant makes the git-offer line itself `if false`, so every candidate reads as taken and

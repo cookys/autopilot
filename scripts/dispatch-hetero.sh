@@ -8412,19 +8412,51 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # (quoted args, no shell interpretation). A taken name or a D/F prefix
     # conflict (`refs/heads/<candidate>/…` exists) makes git refuse and the loop
     # moves to the next N; success means this call created the ref. The loop
-    # bound is the local branch count + 2, never a fixed ceiling. A local branch
-    # and a remote-tracking ref may share a name (different ref namespaces; the
-    # continuation branch is local-only), so remote names are never checked. One
+    # bound is the local branch count + the remote-tracking ref count + 2, never
+    # a fixed ceiling. git never collides a local branch with a remote-tracking
+    # ref (different namespaces), so BEFORE the offer loop every remote-tracking
+    # NAME is collected and excluded from the candidates: each
+    # `refs/remotes/<remote>/<name>` entry has its `refs/remotes/<remote>/`
+    # prefix stripped (the remote name itself may contain `/`, so the LONGEST
+    # prefix listed by `git remote` that matches wins), and a stripped name equal
+    # to a candidate `<BRANCH>-cN` (compared whole-line, fixed-string with
+    # `grep -Fx` — never a regex) takes that N out of the offer loop. One
     # stderr line names the holder, the new branch and the merge-back command; the
     # holder path comes from the porcelain listing above (never from the checkout
     # itself).
-    _rb_branch_count="$(git for-each-ref --format=x refs/heads 2>/dev/null | wc -l)"
-    _rb_branch_count=$((_rb_branch_count + 2))
+    _rb_local_count="$(git for-each-ref --format=x refs/heads 2>/dev/null | wc -l)"
+    _rb_remote_count="$(git for-each-ref --format='%(refname)' refs/remotes 2>/dev/null | wc -l)"
+    # Collect every remote-tracking NAME before the loop: flat-list refs/remotes, then
+    # strip each entry's `refs/remotes/<remote>/` prefix with the LONGEST remote name
+    # (from `git remote`) that matches — remote names may contain `/`, so a `team`
+    # remote must never strip a `team/eu/…` entry. The case pattern is literal (the
+    # remote name is quoted inside it), never a regex.
+    _rb_taken=""
+    while IFS= read -r _rb_remote_ref; do
+      [ -n "$_rb_remote_ref" ] || continue
+      _rb_best=""
+      while IFS= read -r _rb_remote; do
+        [ -n "$_rb_remote" ] || continue
+        case "$_rb_remote_ref" in
+          "refs/remotes/${_rb_remote}/"*)
+            if [ "${#_rb_remote}" -gt "${#_rb_best}" ]; then _rb_best="$_rb_remote"; fi
+            ;;
+        esac
+      done < <(git remote 2>/dev/null)
+      [ -n "$_rb_best" ] || continue
+      _rb_taken="${_rb_taken}${_rb_remote_ref#"refs/remotes/${_rb_best}/"}"$'\n'
+    done < <(git for-each-ref --format='%(refname)' refs/remotes 2>/dev/null)
     _rb_n=0
     _rb_new=""
-    while [ "$_rb_n" -lt "$_rb_branch_count" ]; do
+    while [ "$_rb_n" -lt "$((_rb_local_count + _rb_remote_count + 2))" ]; do
       _rb_n=$((_rb_n + 1))
       _rb_new="${BRANCH}-c${_rb_n}"
+      # A remote-tracking ref already carries this name: skip to N+1. Fixed
+      # string, whole line — no regex anywhere in the comparison.
+      if [ -n "$_rb_taken" ] && printf '%s\n' "$_rb_taken" | grep -Fxq -- "$_rb_new"; then
+        _rb_new=""
+        continue
+      fi
       if git branch --no-track -- "$_rb_new" "$REUSE_BRANCH_PRE_TIP" >/dev/null 2>&1; then
         # Success: THIS call created the ref. REUSE_BRANCH_CREATING_REF records
         # that ownership now, so a later failure (the worktree add below, or

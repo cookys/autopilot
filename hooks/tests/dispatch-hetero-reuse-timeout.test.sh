@@ -26,6 +26,16 @@
 #       (cont-addfail-mut) negative control: the mutant deletes the new branch on a failed
 #       add — the leaked ref is gone (asserting the deletion is the red without RULE 2;
 #       cont-addfail's survival assertion is what goes red when the fix is reverted).
+#   (cont-addfail-lock) negative control for the print-after-release rule: the failure
+#       line is the rail's only post-git write to the caller's stderr PIPE — while it was
+#       still printed under REUSE_BRANCH_LOCK_FD, a full pipe (no reader) blocked the
+#       writer and every re-dispatch of the branch convoyed on the held lock. The case
+#       makes the block real: the dispatch's stderr is a FIFO nobody reads, a marker-
+#       gated filler tops the pipe buffer full by the time the line is due, and a second
+#       process acquires the SAME common-dir branch lock within 30 s. Unfixed, the
+#       blocked writer still holds the lock and the acquire times out (the red); fixed,
+#       the lock is closed before the write and the acquire succeeds while the dispatch
+#       is still alive at the blocked print.
 #   (1) inherited-gates: a --reuse-branch attach inherits the killed attempt's commits as the
 #       per-attempt DIFF_BASE, but the TARGET pre-commit must still validate the COMPLETE
 #       unverified range (the caller's base up to the tip), never the per-attempt delta.
@@ -538,6 +548,91 @@ assert_eq '' "$(comm -13 <(printf '%s\n' "$_REFS_BEFORE_MUT") <(git -C "$TARGET"
 assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-addfail-mutant: the pre-existing -c1 fixture ref is untouched (the blind delete only hit the new name)"
 assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-addfail-mutant: the held branch still survives (the blind delete only hit the new name)"
 rm -rf "$MUT_ROOT"
+
+# --- (cont-addfail-lock) the failure line is printed only AFTER the branch lock is -----
+# released: the line goes to the caller's stderr — a PIPE, and a full pipe (no reader)
+# blocks the writer. While the print was still under REUSE_BRANCH_LOCK_FD, a stalled
+# writer convoyed every re-dispatch of the branch on the held lock. This case makes the
+# stall real and proves the ordering: the dispatch's stderr is a FIFO the test opens but
+# NEVER drains; the fake git (running the refused continuation add — the rail HOLDS the
+# branch lock at that moment) touches a marker and starts a background filler that tops
+# the FIFO buffer so the rail's single failure-line write BLOCKS. On seeing the marker
+# the test tries to take the SAME common-dir branch lock within 30 s:
+#   fixed   — the lock is released before the print, so the acquire succeeds while the
+#             rail is still blocked on the line (green).
+#   unfixed — the lock is held across the blocked print, so the acquire times out
+#             (the red: revert the print-after-release fix and this goes red).
+new_target cont-addfail-lock
+BRANCH_holder="$(case_branch cont-addfail-lock)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+git -C "$TARGET" checkout -q develop
+make_holder cont-addfail-lock "$BRANCH_holder" >/dev/null
+_LOCK_FILE="$TARGET/.git/autopilot-reuse-branch.lock"
+_LOCK_FIFO="$TEST_TMP/cont-addfail-lock.fifo"
+_LOCK_MARKER="$TEST_TMP/cont-addfail-lock.marker"
+rm -f "$_LOCK_FIFO" "$_LOCK_MARKER" "$_LOCK_FILE"
+mkfifo "$_LOCK_FIFO"
+# Open the FIFO read-write (a writer's open then never blocks) but NEVER read it: the
+# undrained pipe is the stall the writer must not hold the lock across.
+exec {_LOCK_FIFO_RD}<> "$_LOCK_FIFO"
+FAKE_BIN="$TEST_TMP/bin-cont-addfail-lock"; mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+# Refuse ONLY the continuation's `worktree add -b <cont> <wt> <tip>` (WITH -b), AFTER
+# leaking the new branch ref the way real git does. At that moment the rail holds the
+# branch lock, so: touch the marker (the test starts its lock-acquire attempt on it) and
+# start a background filler that tops the caller's stderr FIFO — the rail's one small
+# failure-line write then BLOCKS on the full, undrained pipe. The filler is backgrounded
+# (it must not block the fake git, or the rail never reaches the failure line).
+if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
+  _has_b=0; _newb=""; _args=()
+  for a in "$@"; do
+    if [ "$_has_b" = "1" ]; then _newb="$a"; _has_b=0; continue; fi
+    case "$a" in
+      -b) _has_b=1 ;;
+      -*) ;;
+      *) _args+=("$a") ;;
+    esac
+  done
+  if [ -n "$_newb" ]; then
+    /usr/bin/git branch --no-track -- "$_newb" "${_args[3]:-HEAD}" >/dev/null 2>&1 || true
+    : > "$FAKE_GIT_LOCK_MARKER"
+    ( while :; do head -c 1048576 /dev/zero; sleep 0.05; done > "$FAKE_GIT_FILL_FIFO" ) &
+    sleep 0.5
+    printf 'fatal: simulated worktree-add failure\n' >&2
+    exit 128
+  fi
+fi
+exec /usr/bin/git "$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+# The dispatch runs in its OWN session so cleanup kills its whole tree: it ends blocked
+# on the full-FIFO write and would otherwise outlive the case. Its stderr is the FIFO.
+setsid bash -c '
+  cd "$1" || exit 1
+  exec env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+    PATH="$2:$3:$PATH" \
+    AUTOPILOT_DISPATCH_RUNS_DIR="$4" AUTOPILOT_WORKTREE_ROOT="$5" \
+    FAKE_GIT_LOCK_MARKER="$6" FAKE_GIT_FILL_FIFO="$7" \
+    timeout 60 "$8" --no-verify-tip --runner grok --pin-reason "test fixture" \
+    --model cursor-grok-4.6 --grok-bin "$3/grok" \
+    --branch "$9" --prompt-file "${10}" --timeout 15s --reuse-branch \
+    2>"$7" >"${11}"
+' _ "$TARGET" "$FAKE_BIN" "$BINDIR" "$TEST_TMP/runs-cont-addfail-lock" \
+  "$TEST_TMP/wts-cont-addfail-lock" "$_LOCK_MARKER" "$_LOCK_FIFO" "$SCRIPT" \
+  "$BRANCH_holder" "$PROMPT" "$TEST_TMP/cont-addfail-lock.out" &
+DISPATCH_PID=$!
+# Poll for the marker: the fake git touches it while the rail holds the branch lock, so
+# its appearance means the lock is held (or, fixed, released an instant before the print).
+for _i in $(seq 1 300); do [ -e "$_LOCK_MARKER" ] && break; sleep 0.1; done
+[ -e "$_LOCK_MARKER" ] || { kill -- -"$DISPATCH_PID" 2>/dev/null; wait "$DISPATCH_PID" 2>/dev/null; fail "cont-addfail-lock: the dispatch never reached the continuation add (no marker in 30 s)"; }
+# Acquire the SAME common-dir branch lock the rail holds/released, within 30 s.
+flock -x -w 30 "$_LOCK_FILE" -c 'true'; _LOCK_ACQ_RC=$?
+assert_eq '0' "$_LOCK_ACQ_RC" "cont-addfail-lock: the branch lock is acquirable while the failure line is in flight (the line must be printed AFTER the lock is released)"
+# Cleanup: kill the dispatch tree (blocked on the full-FIFO write) and close the FIFO.
+kill -- -"$DISPATCH_PID" 2>/dev/null || true
+wait "$DISPATCH_PID" 2>/dev/null || true
+exec {_LOCK_FIFO_RD}>&-
 
 # --- (2j) merge-ref-quoting: a single quote in the branch name keeps the command runnable ---
 # `fix/o'brien` is a legal git branch name. The printed merge-back command wraps the FULL
@@ -1282,7 +1377,7 @@ mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  "s#^      printf 'git worktree add.*\$#      cat \"\$_rb_gout\" >\&2#" || exit 1
+  "s#^      printf '%s.*_rb_fail_line.*\$#      cat \"\$_rb_gout\" >\\&2#" || exit 1
 sed_mutate "$MUT_ROOT/scripts/dispatch-hetero.sh" \
   "s#^      rm -f \"\$_rb_gout\"\$#      cat \"\$_rb_gout\" >\&2; rm -f \"\$_rb_gout\"#" || exit 1
 bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-replay-mut: mutated script is not valid bash (sed anchor drifted)"
@@ -1294,7 +1389,9 @@ git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 git -C "$TARGET" checkout -q develop
 make_holder cont-replay-mut "$BRANCH_holder" >/dev/null
 FAKE_BIN_MUT="$TEST_TMP/bin-cont-replay-mutant"; mkdir -p "$FAKE_BIN_MUT"
-cp "$FAKE_BIN/git" "$FAKE_BIN_MUT/git"
+# This case needs the addfail stub (refuses the continuation's `-b` add, leaking the ref
+# first) — NOT the ambient $FAKE_BIN (the locale stub, which never refuses a `-b` add).
+cp "$TEST_TMP/bin-cont-addfail/git" "$FAKE_BIN_MUT/git"
 export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-replay-mut"
 mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 rc=0

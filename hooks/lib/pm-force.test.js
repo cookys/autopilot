@@ -297,6 +297,90 @@ test('lib: the scanner follows bash word rules (comments, backslash escapes, com
   assert.equal(b(`fleet task accept ${ID26} --pm-force ok # don't retry`), 'ok');
 });
 
+// Review PMF4 (quoted-source): a word only counts as the flag when its leading --pm-force chars
+// sit OUTSIDE quotes and unescaped. A quoted word that merely RESOLVES to --pm-force=… is
+// message text — in the reason extraction AND in the audit-target scrub (a quoted
+// flag-prefixed word the scrubber would otherwise blank keeps its id findable). Red before the
+// fix: the tokenizer dropped the quote provenance, so "--pm-force=please review" (a message
+// argument) counted as a flag and the scrubber blanked quoted flag-prefixed words.
+test('lib: a flag word that opens inside a quote (or under a backslash) is message text', () => {
+  const b = (c) => pmForce.forceReason('Bash', { command: c });
+  const TID = '01M7RSNEWJ85N4906CNC4Z3QFX';
+  // the PMF4 example: the quoted word resolves to --pm-force=please review but is a message argument
+  assert.equal(b(`fleet send ns/host/worker--claude "--pm-force=please review"`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude '--pm-force=please review'`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude "--pm-force please review"`), '');
+  // an escaped head resolves to the flag too, but the head chars are not raw
+  assert.equal(b(`fleet task accept ${TID} \\-\\-pm-force ok`), '');
+  // an empty quoted segment before the head keeps the head raw: bash sees the same option
+  assert.equal(b(`fleet send ns/host/worker--claude ""--pm-force=hi`), 'hi');
+  // a raw head with a quoted VALUE still counts (the value is literal text)
+  assert.equal(b(`fleet task accept ${TID} --pm-force="a b"`), 'a b');
+  // the audit target: a quoted flag-prefixed word stays put, so the id in it is still findable
+  const cmd = `fleet send ns/host/worker--claude "--pm-force=review ${TID}"`;
+  assert.equal(pmForce.forceReason('Bash', { command: cmd }), '');
+  assert.equal(pmForce.targetOf('Bash', { command: cmd }), TID);
+  withEnv({ FLEET_ADDRESS: WORKER, AUTOPILOT_FLEET_ADDRESS: WORKER }, () => {
+    // no valid flag -> no notPm tag either
+    assert.equal(pmForce.decision('Bash', { command: cmd }, process.env).notPm, false);
+  });
+});
+
+// Review PMF4 (reason-char-limits): a value carrying an UNQUOTED shell operator or expansion is
+// not a reason: the flag counts as carrying none. Raw > < | & ; or a backtick anywhere, a $ at
+// the value's head, or a raw $ followed by a raw ( or {; the same chars inside quotes or
+// backslash-escaped are literal text and stay reason material. Red before the fix: >out and
+// $(:) were accepted as reasons.
+test('lib: a reason with raw shell operators or expansions counts as no reason', () => {
+  const b = (c) => pmForce.forceReason('Bash', { command: c });
+  // the PMF4 examples
+  assert.equal(b('fleet send ns/host/worker--claude --pm-force >out'), '');
+  assert.equal(b('fleet send ns/host/worker--claude --pm-force=$(:)'), '');
+  assert.equal(b('fleet send ns/host/worker--claude --pm-force "a > b"'), 'a > b');
+  // the other raw operators and expansions
+  assert.equal(b(`fleet task accept ${ID26} --pm-force <in`), '');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force=$(date)`), '');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force \$HOME`), '');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force=\${HOME}`), '');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force \`touch x\``), '');
+  // the same chars quoted or escaped are literal text: accepted
+  assert.equal(b(`fleet task accept ${ID26} --pm-force "a>b c<d"`), 'a>b c<d');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force a\\>b`), 'a>b');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\\$b"`), 'a$b');
+  assert.equal(b(`fleet task accept ${ID26} --pm-force 'a$b'`), 'a$b');
+  withEnv({ FLEET_ADDRESS: WORKER, AUTOPILOT_FLEET_ADDRESS: WORKER }, () => {
+    // a raw-operator value is NO flag at all: no bypass, no notPm tag, no target
+    const d = pmForce.decision('Bash', { command: `fleet task accept ${ID26} --pm-force >out` }, process.env);
+    assert.equal(d.bypass, false);
+    assert.equal(d.notPm, false);
+    assert.equal(d.reason, '');
+    assert.equal(d.target, null);
+  });
+});
+
+// Review PMF4 (consumed-value-rescan): the value word of a bare --pm-force is CONSUMED whether
+// it is accepted or rejected — an over-long value is not re-read as a --pm-force= of its own, in
+// the reason loop NOR in the audit-target scrubber. Red before the fix: --pm-force followed by
+// --pm-force= + 300 x's accepted the 300 x's (the 311-char value was rejected, then its interior
+// was re-parsed as a new flag).
+test('lib: a consumed value word is never re-scanned as a new force', () => {
+  const b = (c) => pmForce.forceReason('Bash', { command: c });
+  const big = `--pm-force=${'x'.repeat(300)}`; // 11 + 300 = 311 chars: over MAX_REASON
+  assert.equal(big.length, 311);
+  // the PMF4 example: the over-long value is consumed, the 300 x's do not leak out
+  const cmd = `fleet send ns/host/worker--claude --pm-force ${big}`;
+  assert.equal(b(cmd), '');
+  withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
+    const d = pmForce.decision('Bash', { command: cmd }, process.env);
+    assert.equal(d.bypass, false);
+    assert.equal(d.notPm, false);
+    assert.equal(d.reason, '');
+    assert.equal(d.target, null);
+  });
+  // a rejected value is skipped, so a genuinely valid second occurrence still wins
+  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\nb" --pm-force=ok`), 'ok');
+});
+
 test('lib: audit writes one fleet-shaped line under the live-state base and a refusal never throws', () => {
   const home = mkScratch('pm-force-audit-');
   try {

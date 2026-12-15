@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { requestAfterHandoff } = require('./seat-auto-restart.js');
+const { requestAfterHandoff, watchdogSpawnSeconds } = require('./seat-auto-restart.js');
 // pause/resume name the seat member explicitly (fleet: an empty target only resolves from the caller's own
 // registered-session ancestry, which a fresh session's `fleet` child may not have — see the commit message).
 const pause = ['seat', 'pause', 'worker--claude', '--reason', 'handoff-clear', '--max-min', '10'];
@@ -59,8 +59,8 @@ function call(fleet, config, extra) {
       state,
       stateDir,
       config,
-      env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr },
-      ...extra,
+      env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+      ...extra, // extra.env (when present) replaces the whole env: the spawn tests use it to unset the pin
     });
     return { out, state, addr, fp: path.join(stateDir, 'fingerprint-sid1.json') };
   } finally {
@@ -69,10 +69,13 @@ function call(fleet, config, extra) {
   }
 }
 
+// The watchdog spawn is a detached child off the hook path. Every dispatch test here sets
+// AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S=0 (the call() helper default) so none is spawned; the spawn
+// contract itself is covered by the injected-spawnImpl tests at the bottom of this file.
 test('requestAfterHandoff default argv is seat clear', () => {
   const fleet = fakeFleet();
   try {
-    const r = call(fleet, { autoRestart: true });
+    const r = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(r.out && r.out.outcome, 'requested');
     // An accepted clear leaves the pause for the new session's SessionStart: pause + clear only.
     assert.deepEqual(r.out && fleet.argv(), [pause, [
@@ -140,7 +143,7 @@ test('requestAtBoundary: empty whitelist clears no seat (fail closed)', (t) => {
   try {
     const stateDir = path.join(fleet.dir, 'st0'); fs.mkdirSync(stateDir, { recursive: true });
     const state = {};
-    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: [] }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: [] }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(state.autoRestart.outcome, 'skip-not-included');
     assert.deepEqual(fleet.argv(), []);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
@@ -154,7 +157,7 @@ test('requestAtBoundary: seat off a non-empty whitelist is skipped, seat on it i
   const run = (inc, sub) => {
     const stateDir = path.join(fleet.dir, 'st' + sub); fs.mkdirSync(stateDir, { recursive: true });
     const state = {};
-    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: inc }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: inc }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     return state.autoRestart.outcome;
   };
   try {
@@ -178,7 +181,7 @@ test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 d
   const run = (ctx, sub) => {
     const stateDir = path.join(fleet.dir, 'state' + sub);
     fs.mkdirSync(stateDir, { recursive: true });
-    return requestAtBoundary({ tier: 'x', sid: 's', state: {}, stateDir, contextTokens: ctx, config: { autoRestart: true, autoRestartInclude: ['worker--claude'], boundaryClearMin: 120000 }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
+    return requestAtBoundary({ tier: 'x', sid: 's', state: {}, stateDir, contextTokens: ctx, config: { autoRestart: true, autoRestartInclude: ['worker--claude'], boundaryClearMin: 120000 }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
   };
   const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
   try {
@@ -219,7 +222,7 @@ test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; n
   // ownerAddress() strips `@suffix` today; force a suffixed address to model the pre-upgrade raw last-segment key
   const ft = require('../../scripts/lib/fleet-task.js'); const realOwner = ft.ownerAddress; ft.ownerAddress = () => addr;
   const stateDir = path.join(fleet.dir, 'st'); fs.mkdirSync(stateDir, { recursive: true });
-  const run = () => { const state = {}; requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } }); return state.autoRestart.outcome; };
+  const run = () => { const state = {}; requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } }); return state.autoRestart.outcome; };
   try {
     fs.writeFileSync(path.join(stateDir, 'autorestart-worker--claude' + SFX + '.stamp'), String(Date.now()));
     assert.equal(run(), 'skip-cooldown');
@@ -307,7 +310,7 @@ if (member && member.includes('@')) { process.stderr.write('member_not_full_addr
     const state = {};
     // ownerAddress() strips the suffix in production; force a suffixed address to model a raw one reaching the argv.
     const ft = require('../../scripts/lib/fleet-task.js'); const realOwner = ft.ownerAddress; ft.ownerAddress = () => addr;
-    const out = require('./seat-auto-restart.js').requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: strict, FLEET_ADDRESS: addr } });
+    const out = require('./seat-auto-restart.js').requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: strict, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(out.outcome, 'requested', `strict courier must accept the argv, got ${JSON.stringify(out)}`);
     const argv = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.deepEqual(argv.shift(), pause);
@@ -334,7 +337,7 @@ test('session agent stamps defer boundary clear until ended, ignoring other sess
     const stamp = path.join(agents, 'agent1.json');
     fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
     const stateDir = path.join(fleet.dir, 'state'); fs.mkdirSync(stateDir);
-    const run = () => requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, FLEET_BIN: fleet.bin } });
+    const run = () => requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(run().outcome, 'deferred');
     assert.equal(fleet.argv().length, 0);
     fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1', ended_at: '2026-01-01T00:00:00Z' }));
@@ -596,3 +599,264 @@ for (const action of ['clear', 'restart']) {
     ]);
   });
 }
+
+// ── handoff-clear watchdog spawn contract (dispatch side) ──────────────────────────────────────────
+// An accepted handoff-level clear spawns scripts/lib/handoff-clear-watchdog.js detached so a seat whose
+// new session never starts (the 06:03 updater leak: pause_ok + clear_sent, then silence) is resumed
+// after the deadline instead of holding until the pause cap. The spawn is injected here: no real child.
+test('dispatch spawns the watchdog after an accepted handoff clear (injected spawnImpl)', () => {
+  for (const autoAction of ['clear', 'restart']) {
+    const fleet = fakeFleet();
+    try {
+      const calls = [];
+      const spawnImpl = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { unref() {}, on() {} }; };
+      // call() pins the deadline env to '0' (no real child in the other tests); this test needs the
+      // default, so pass a full env without the pin (extra.env replaces the helper's env).
+      const env = { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' };
+      delete env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
+      const r = call(fleet, { autoRestart: true, autoAction }, { spawnImpl, env });
+      assert.equal(r.out.outcome, 'requested');
+      assert.equal(calls.length, 1, `expected exactly one watchdog spawn for ${autoAction}, got ${calls.length}`);
+      const { cmd, args, opts } = calls[0];
+      assert.equal(cmd, process.execPath);
+      assert.match(String(args[0]), /handoff-clear-watchdog\.js$/);
+      assert.equal(args[1], path.join(fleet.dir, 'state')); // stateDir
+      assert.equal(args[2], 'worker--claude'); // member address (normMember output)
+      assert.ok(Number.isFinite(Date.parse(args[3])), `clear_sent ts must be an ISO timestamp: ${args[3]}`);
+      assert.equal(args[4], '180'); // default deadline seconds
+      assert.equal(opts.detached, true);
+      assert.equal(opts.stdio, 'ignore'); // the hook's pipes are never inherited
+      const rows = rowsWithTelemetry(fleet.dir);
+      const events = rows.map((row) => row.event);
+      assert.ok(events.includes('clear_sent'), `clear_sent missing: ${JSON.stringify(events)}`);
+      assert.ok(!events.includes('watchdog_spawn_failed'), `unexpected spawn failure row: ${JSON.stringify(events)}`);
+    } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+  }
+});
+
+test('AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S=0 disables the watchdog spawn', () => {
+  const fleet = fakeFleet();
+  try {
+    const calls = [];
+    const spawnImpl = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { unref() {}, on() {} }; };
+    const r = call(fleet, { autoRestart: true }, { spawnImpl });
+    assert.equal(r.out.outcome, 'requested'); // the clear still goes out
+    assert.equal(calls.length, 0, `watchdog must not spawn when the env var is 0, got ${calls.length}`);
+    const events = rowsOf(fleet.dir).map((row) => row.event);
+    assert.ok(events.includes('clear_sent'));
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+// CLEARWD3 finding blocking-lock-open: opening handoff-clear.lock as a FIFO without a reader blocks
+// O_WRONLY forever (before the isFile() check could reject it), hanging dispatch past the bounded lock
+// wait. With O_NONBLOCK the open fails at once (ENXIO) and withHandoffLock treats the FIFO as an
+// unavailable lock: the section runs unlocked (fail-open), fast. Negative control: drop O_NONBLOCK
+// from the open flags and this test hangs until the 10 s timeout kills it (red by timeout).
+test('withHandoffLock: a FIFO at handoff-clear.lock is refused without blocking (O_NONBLOCK open)', (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  // mkfifo is a POSIX tool; skip the case (not fail) where the platform has none.
+  const { spawnSync } = require('node:child_process');
+  if (spawnSync('/bin/sh', ['-c', 'command -v mkfifo'], { encoding: 'utf8' }).status !== 0) return;
+  const mk = spawnSync('/usr/bin/env', ['mkfifo', lockPath], { timeout: 2000 });
+  if (mk.status !== 0) return; // FIFO not creatable here: nothing to test
+  assert.ok(fs.statSync(lockPath).isFIFO(), 'fixture must be a FIFO');
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const started = Date.now();
+  // The section still runs (fail-open: an unavailable lock never blocks delivery) and returns its value.
+  const out = require('./seat-auto-restart.js').withHandoffLock(stateDir, () => 'ran-unlocked');
+  assert.equal(out, 'ran-unlocked');
+  // Fast: the bounded wait plus a hair — not a hang on the FIFO open.
+  assert.ok(Date.now() - started < 2000, `FIFO open must not block (took ${Date.now() - started} ms)`);
+});
+
+// CLEARWD3 finding lock-contention-expiry (dispatch side): when a demonstrable holder owns
+// handoff-clear.lock past the wait, the section must NOT run blind — the outcome is a retryable
+// 'deferred' (reason 'lock-contention'), no pause/clear argv, and the retry flag in
+// context-land-gate keeps the fire pending for the next Stop. Negative control: make
+// withHandoffLock run the section unlocked on contention (the old behaviour) and this goes red —
+// the blind pause/clear lands and the outcome is 'requested'.
+test('dispatch: a contended handoff-clear.lock defers the trip instead of running it unlocked', (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  fs.writeFileSync(lockPath, ''); // the holder's `>>` would create it, but stat below needs it first
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const addr = 'cookys/testhost/worker--claude';
+  const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  try {
+    // A real holder on its own clock: flocks the path and holds it far past any bounded wait.
+    const holder = require('child_process').spawn('/bin/sh', ['-c',
+      `exec 9>>"${lockPath}"; flock -n 9 || exit 1; sleep 6`], { stdio: 'ignore' });
+    t.after(() => { try { holder.kill('SIGKILL'); } catch { /* already gone */ } });
+    // Wait until the holder's flock shows in /proc/locks (by the lock file's inode): the probe
+    // would be indistinguishable from a missing holder otherwise. /proc/locks is Linux-only; on
+    // other platforms the holder simply sleeps and the dispatch still meets contention (the
+    // assertions hold either way — the wait below only accelerates the common case).
+    const inode = String(fs.statSync(lockPath).ino !== undefined ? fs.statSync(lockPath).ino : '');
+    let locked = false;
+    if (fs.existsSync('/proc/locks')) {
+      const locks = fs.readFileSync('/proc/locks', 'utf8');
+      const until = Date.now() + 5000;
+      while (Date.now() < until && !locked) {
+        locked = locks.includes(`:${inode} `);
+        if (!locked) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+      // Re-read once more if the first pass missed it (the holder may not have flock'ed yet).
+      if (!locked) locked = fs.readFileSync('/proc/locks', 'utf8').includes(`:${inode} `);
+    } else {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // no /proc/locks: give the holder a moment
+      locked = true;
+    }
+    assert.ok(locked, 'lock holder never took the lock');
+    // The dispatch trip runs NOW: withHandoffLock polls the held lock for LOCK_WAIT_MS (5 s), then
+    // reports contention — the section must not have run.
+    const state = {};
+    const out = require('./seat-auto-restart.js').requestAfterHandoff({
+      tier: 't2', sid: 'sid1', state, stateDir, config: { autoRestart: true },
+      env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+    });
+    assert.equal(out.outcome, 'deferred');
+    assert.equal(out.deferred, true);
+    assert.equal(out.reason, 'lock-contention');
+    // Nothing was sent: no pause, no clear, no blind resume — the trip waits for the next Stop.
+    assert.deepEqual(fleet.argv(), []);
+    const rows = rowsOf(fleet.dir);
+    assert.ok(!rows.some((row) => row.event === 'pause_ok' || row.event === 'clear_sent'), `no section rows may land: ${JSON.stringify(rows.map((x) => x.event))}`);
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+  }
+});
+
+// Review scenario (supersession-race, dispatch side): the whole handoff trip — pause (pause_ok) -> courier
+// clear -> clear_sent + spawn decision — must travel inside ONE handoff-clear.lock critical section, so an
+// older watchdog taking the lock never observes a half-written cycle (pause_ok without clear_sent, or the
+// spawn decided before clear_sent lands). The lock file's existence after the trip proves the section ran
+// under it; the argv order and the telemetry rows prove nothing else moved.
+test('dispatch: the handoff trip (pause_ok -> clear -> clear_sent) runs inside one handoff-clear.lock section', () => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    const r = call(fleet, { autoRestart: true });
+    assert.equal(r.out.outcome, 'requested');
+    // The lock file exists in the state dir: the section travelled under handoff-clear.lock.
+    assert.ok(fs.existsSync(path.join(stateDir, 'handoff-clear.lock')), 'handoff-clear.lock must exist after the trip');
+    // Sequential use of the same lock still works (not leaked / not stuck).
+    const { withHandoffLock } = require('./seat-auto-restart.js');
+    assert.equal(withHandoffLock(stateDir, () => 'held'), 'held');
+    // The trip contract itself is unchanged: pause then clear, pause_ok before clear_sent.
+    assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear']);
+    const events = rowsWithTelemetry(fleet.dir).map((row) => row.event);
+    assert.deepEqual(events.slice(0, 2), ['pause_ok', 'clear_sent'], `pause_ok must precede clear_sent: ${JSON.stringify(events)}`);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('watchdogSpawnSeconds: the env override resolves the deadline (45 -> 45, unset/invalid -> 180)', () => {
+  assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45' }), 45);
+  assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '3600' }), 3600); // upper bound is valid
+  assert.equal(watchdogSpawnSeconds({}), 180); // unset: the default
+  assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '' }), 180);
+  assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: 'abc' }), 180);
+  assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '-5' }), 180);
+});
+
+// Review scenario 4 (watchdog-timer-overflow): 2147484 s * 1000 exceeds setTimeout's 32-bit ms
+// ceiling (~24.9 days), so a spawn with it would never fire — the pause leaks to its cap anyway.
+// The env value must be a /^\d+$/ string: 0 is the explicit off switch, 1..3600 is used as-is, and
+// EVERYTHING else (exponent forms like "1e-400" — Number() says finite-but-zero — fractions, signs,
+// spaces, out-of-range) falls back to the default 180 with exactly one watchdog_timeout_invalid row.
+// Negative controls: without the digit gate "1e-400" parses to 0 and silently disables the watchdog;
+// without the range check 2147484 resolves as-is and the row is missing.
+test('watchdogSpawnSeconds: only /^\\d+$/ in 0..3600 is honoured; everything else -> default 180 + one watchdog_timeout_invalid row', () => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '2147484' }, stateDir, 'worker--claude'), 180);
+    // Fractional seconds are not a valid deadline either: default + row.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45.5' }, stateDir, 'worker--claude'), 180);
+    // Negative controls for the digit gate: "1e-400" parses finite (0) under Number() and would
+    // silently disable the watchdog; "-5" and "45.5" carry signs/fractions. All must fall back.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '1e-400' }, stateDir, 'worker--claude'), 180);
+    const got = rowsWithTelemetry(fleet.dir);
+    const bad = got.filter((row) => row.event === 'watchdog_timeout_invalid');
+    assert.equal(bad.length, 3, `expected exactly three invalid rows, got ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(String(bad[0].rc).includes('2147484'), `rc must carry the rejected value: ${JSON.stringify(bad[0])}`);
+    assert.ok(String(bad[1].rc).includes('45.5'), `rc must carry the rejected value: ${JSON.stringify(bad[1])}`);
+    assert.ok(String(bad[2].rc).includes('1e-400'), `rc must carry the rejected value: ${JSON.stringify(bad[2])}`);
+    // No legacy event name survives: every rejection is watchdog_timeout_invalid.
+    assert.equal(got.filter((row) => row.event === 'watchdog_timeout_out_of_range').length, 0);
+    // A valid override in range resolves without telemetry.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '30' }, stateDir, 'worker--claude'), 30);
+    // 0 stays the explicit off switch: no spawn decision to log.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' }, stateDir, 'worker--claude'), 0);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '3600' }, stateDir, 'worker--claude'), 3600); // upper bound still valid
+    assert.equal(rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid').length, 3);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('a throwing spawnImpl only records watchdog_spawn_failed and never changes the return', () => {
+  const fleet = fakeFleet();
+  try {
+    const spawnImpl = () => { throw new Error('ENOENT no such file'); };
+    const env = { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' };
+    delete env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
+    const r = call(fleet, { autoRestart: true }, { spawnImpl, env });
+    assert.equal(r.out.outcome, 'requested'); // the clear was accepted; the spawn failure changes nothing
+    const rows = rowsWithTelemetry(fleet.dir);
+    const row = rows.find((x) => x.event === 'watchdog_spawn_failed');
+    assert.ok(row, `watchdog_spawn_failed row missing: ${JSON.stringify(rows.map((x) => x.event))}`);
+    assert.equal(row.seat, 'worker--claude');
+    assert.ok(String(row.rc || '').includes('ENOENT'), `rc should carry the error: ${JSON.stringify(row)}`);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+// CLEARWD3 finding watchdog-whitespace: the override is validated BEFORE any trim — a value padded
+// with leading/trailing whitespace (" 45 ", "45\n", "\t45") is INVALID (one watchdog_timeout_invalid
+// row, default 180), never silently honoured. Negative control: re-introduce the old
+// String(raw).trim() before the /^\d+$/ gate and the padded " 45" resolves as 45 and this goes red.
+test('watchdogSpawnSeconds: a whitespace-padded override is invalid — default 180 + one watchdog_timeout_invalid row, no trim', () => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: ' 45' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45 ' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '\t45\n' }, stateDir, 'worker--claude'), 180);
+    // Whitespace-only is whitespace-padded-invalid too: default 180 + row (only truly empty/unset
+    // skips the row — "a value with surrounding whitespace is invalid, use the default").
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '   ' }, stateDir, 'worker--claude'), 180);
+    const bad = rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid');
+    assert.equal(bad.length, 4, `expected exactly four invalid rows, got ${JSON.stringify(rowsOf(fleet.dir).map((x) => x.event))}`);
+    assert.ok(String(bad[0].rc).includes(' 45'), `rc must carry the rejected value: ${JSON.stringify(bad[0])}`);
+    assert.ok(String(bad[1].rc).includes('45 '), `rc must carry the rejected value: ${JSON.stringify(bad[1])}`);
+    assert.ok(bad[2].rc.startsWith('\t45\n'), `rc must carry the rejected value: ${JSON.stringify(bad[2])}`); // real tab/newline, shown escaped in JSON
+    // A clean unpadded value still resolves as-is (the gate is digits-only, not whitespace-phobia).
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45' }, stateDir, 'worker--claude'), 45);
+    assert.equal(rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid').length, 4);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('a boundary-tier clear never spawns the watchdog (only the handoff tier hands the pause over)', () => {
+  const fleet = fakeFleet();
+  const addr = 'cookys/testhost/worker--claude';
+  const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  try {
+    const calls = [];
+    const spawnImpl = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { unref() {}, on() {} }; };
+    const stateDir = path.join(fleet.dir, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const state = {};
+    const { requestAtBoundary } = require('./seat-auto-restart.js');
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' }, spawnImpl });
+    assert.equal(state.autoRestart.outcome, 'requested');
+    assert.equal(calls.length, 0, `boundary tier must not spawn the watchdog, got ${calls.length}`);
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});

@@ -88,9 +88,9 @@ const SID = 'sess-1';
 
 // Second repo (B): the manifest repo the cwd repo (A) dispatched into. Same stub sweep; its result and
 // stamp land in B's own .git.
-function initRepoB(root) {
-  const repoB = path.join(root, 'repo-b');
-  fs.mkdirSync(repoB);
+function initRepoB(root, name = 'repo-b') {
+  const repoB = path.join(root, name);
+  fs.mkdirSync(repoB, { recursive: true });
   sh('git', ['init', '-q', '-b', 'main'], repoB);
   sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repoB);
   return repoB;
@@ -240,6 +240,102 @@ test('dispatched repos: at most 8 manifest repos per session', () => {
   assert.ok(waitFor(() => reposOf(calls(fx)).length >= 9), 'cwd repo + 8 manifest repos');
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
   assert.strictEqual(calls(fx).length, 9, 'the 9th and 10th manifest repos are not swept');
+});
+
+test('dispatched repos: a manifest stamped within 24 h does not consume the cap — the 9th repo still runs', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const runs = path.join(fx.root, 'runs');
+  // 9 repos; the FIRST in enumeration order already carries a fresh 24 h stamp under its common dir
+  const commonDirs = [];
+  for (let i = 0; i < 9; i++) {
+    const repoX = path.join(fx.root, `repo-y${i}`);
+    fs.mkdirSync(repoX);
+    sh('git', ['init', '-q', '-b', 'main'], repoX);
+    sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repoX);
+    const common = path.join(repoX, '.git');
+    commonDirs.push(common);
+    writeManifest(runs, `run-y${i}`, { repo_identity: `git-common-dir:${common}`, started_epoch: Math.floor(Date.now() / 1000) });
+  }
+  // fresh stamp on the first manifest repo: reaped within 24 h
+  const stampedCommon = commonDirs[0];
+  fs.writeFileSync(path.join(stampedCommon, 'autopilot-residue-auto.stamp'), JSON.stringify({ at: new Date().toISOString(), sid: 'old', pid: 1 }) + '\n');
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  runHook(fx, { session_id: SID, cwd: fx.repo });
+  assert.ok(waitFor(() => reposOf(calls(fx)).length >= 9), 'cwd repo + 8 manifest repos (the stamped one is excluded first)');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  const swept = reposOf(calls(fx));
+  assert.strictEqual(swept.length, 9, `9 sweeps (cwd + 8), got ${swept.length}`);
+  assert.ok(!swept.includes(fs.realpathSync(commonDirs[0])), 'the freshly stamped repo is not swept again');
+  assert.ok(swept.includes(fs.realpathSync(path.join(fx.root, 'repo-y8'))), 'the 9th repo runs: fresh repos never consume the cap');
+});
+
+test('dispatched repos: a foreign-account manifest is not swept; the closeout table still reports it', () => {
+  if (typeof process.getuid !== 'function') return; // no uid information: the filter is a no-op by contract
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const repoC = initRepoB(fx.root, 'repo-c'); // second repo, same shape
+  const runs = path.join(fx.root, 'runs');
+  const epoch = Math.floor(Date.now() / 1000);
+  writeManifest(runs, 'run-own', { repo_identity: `git-common-dir:${path.join(repoB, '.git')}`, started_epoch: epoch });
+  // The foreign manifest is faked by stubbing fs.statSync so the file reports another account's uid
+  // (only root can really chown, and the hook runs in-process for the lib-level assertions).
+  const foreign = path.join(runs, 'run-foreign.manifest.json');
+  writeManifest(runs, 'run-foreign', { repo_identity: `git-common-dir:${path.join(repoC, '.git')}`, started_epoch: epoch });
+  const realStat = fs.statSync;
+  const foreignUid = process.getuid() + 1;
+  fs.statSync = (p, o) => {
+    const st = realStat(p, o);
+    if (String(p) === foreign) return new Proxy(st, { get: (t, k) => (k === 'uid' ? foreignUid : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+    return st;
+  };
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  try {
+    const got = LIB.dispatchedRepos({ env: fx.env, excludeCommon: fx.common });
+    const commons = got.map((r) => r.common);
+    assert.ok(commons.includes(path.join(repoB, '.git')), 'the own manifest repo is kept');
+    assert.ok(!commons.includes(path.join(repoC, '.git')), 'the foreign-account manifest repo is dropped');
+    // the closeout reader keeps its existing reporting behavior: it still counts every manifest
+    const closeout = spawnSync(process.execPath, [path.join(__dirname, '../scripts/dispatch-closeout-table.js'), '--runs-dir', runs, '--json'], { encoding: 'utf8', env: fx.env, cwd: fx.root });
+    assert.strictEqual(closeout.status, 0, closeout.stderr);
+    const j = JSON.parse(closeout.stdout);
+    assert.strictEqual(j.manifests_read, 2, 'the closeout table reads both manifests regardless of uid');
+  } finally {
+    fs.statSync = realStat;
+  }
+});
+
+test('dispatched repos: a millisecond or future started_epoch is never eligible', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const repoC = initRepoB(path.join(fx.root, 'c'));
+  const repoD = initRepoB(path.join(fx.root, 'd'));
+  const runs = path.join(fx.root, 'runs');
+  const nowSec = Math.floor(Date.now() / 1000);
+  writeManifest(runs, 'run-ms', { repo_identity: `git-common-dir:${path.join(repoB, '.git')}`, started_epoch: Date.now() }); // milliseconds
+  writeManifest(runs, 'run-future', { repo_identity: `git-common-dir:${path.join(repoC, '.git')}`, started_epoch: nowSec + 3600 }); // one hour ahead
+  writeManifest(runs, 'run-ok', { repo_identity: `git-common-dir:${path.join(repoD, '.git')}`, started_epoch: nowSec }); // exactly now, inside the window
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  const got = LIB.dispatchedRepos({ env: fx.env, excludeCommon: fx.common });
+  const commons = got.map((r) => r.common);
+  assert.ok(!commons.includes(path.join(repoB, '.git')), 'millisecond epoch excluded');
+  assert.ok(!commons.includes(path.join(repoC, '.git')), 'future epoch excluded');
+  assert.ok(commons.includes(path.join(repoD, '.git')), 'epoch == now stays eligible (cutoff <= epoch <= now)');
+});
+
+test('dispatched repos: a plain directory holding a HEAD file is not a git common dir', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const runs = path.join(fx.root, 'runs');
+  const fake = path.join(fx.root, 'fake-common');
+  fs.mkdirSync(fake);
+  fs.writeFileSync(path.join(fake, 'HEAD'), 'ref: refs/heads/main\n');
+  writeManifest(runs, 'run-fake', { repo_identity: `git-common-dir:${fake}`, started_epoch: Math.floor(Date.now() / 1000) });
+  assert.strictEqual(LIB.isGitCommonDir(fake), false, 'HEAD-only plain dir rejected');
+  assert.strictEqual(LIB.isGitCommonDir(path.join(fx.repo, '.git')), true, 'a real git-common-dir passes');
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  const got = LIB.dispatchedRepos({ env: fx.env, excludeCommon: fx.common });
+  assert.deepStrictEqual(got, [], 'the fake common dir is never scheduled');
+  assert.ok(!fs.existsSync(path.join(fake, 'autopilot-residue-auto.lock')), 'no lock file written there');
+  assert.ok(!fs.existsSync(path.join(fake, 'autopilot-residue-auto.stamp')), 'no stamp file written there');
 });
 
 test('the hook returns fast (it never waits for the sweep)', () => {

@@ -11,13 +11,18 @@
 //                          ${TMPDIR:-/tmp}/<name>, and $AUTOPILOT_DISPATCH_RUNS_DIR (only when set).
 //   dedupeDirs(dirs)       resolved-path de-duplication, order preserved.
 //   toEpoch(v)             a manifest started_epoch (positive number or numeric string) or null.
-//   readManifests(dirs, explicitDirs)
+//   readManifests(dirs, explicitDirs, opts)
 //                          reads <dir>/*.manifest.json (regular files only). Returns
 //                          { manifests, scannedDirs, explicitMissing, discovered, skipped } where each
-//                          manifest is { file, obj, epoch }. A dir that does not exist (or cannot be
+//                          manifest is { file, obj, epoch, uid }. A dir that does not exist (or cannot be
 //                          read) is skipped silently when it came from the defaults, and named in
 //                          explicitMissing when it was passed explicitly. A file that is not a JSON
 //                          object, or whose started_epoch is missing / not positive, counts in skipped.
+//                          opts.onlyUid (a number): keep only manifests whose FILE uid equals it —
+//                          "belongs to the current account". UID information is per-file: the stat
+//                          that reads the file also carries its inode uid. When the platform has no
+//                          usable uid (no process.getuid, or the stat yields none), onlyUid keeps
+//                          every manifest, so the filter never silently empties the list.
 //
 // READ-ONLY: this lib never writes, never deletes. Callers decide what to do with the manifests.
 
@@ -63,7 +68,8 @@ function toEpoch(v) {
 // Returns { manifests, scannedDirs, explicitMissing, discovered, skipped }.
 // A dir that does not exist (or cannot be read) is skipped silently when it came from the defaults,
 // and named on stderr when it was passed explicitly via --runs-dir.
-function readManifests(dirs, explicitDirs) {
+function readManifests(dirs, explicitDirs, opts = {}) {
+  const onlyUid = typeof opts.onlyUid === 'number' && typeof process.getuid === 'function' ? opts.onlyUid : null;
   const manifests = [];
   const scannedDirs = [];
   const explicitMissing = [];
@@ -81,9 +87,13 @@ function readManifests(dirs, explicitDirs) {
     for (const e of entries) {
       if (!e.isFile() || !e.name.endsWith('.manifest.json')) continue;
       discovered++;
+      const file = path.join(d, e.name);
       let obj;
+      let uid;
       try {
-        obj = JSON.parse(fs.readFileSync(path.join(d, e.name), 'utf8'));
+        const st = fs.statSync(file);
+        obj = JSON.parse(fs.readFileSync(file, 'utf8'));
+        uid = typeof st.uid === 'number' ? st.uid : null;
       } catch (_e) {
         skipped++;
         continue;
@@ -97,7 +107,8 @@ function readManifests(dirs, explicitDirs) {
         skipped++;
         continue;
       }
-      manifests.push({ file: path.join(d, e.name), obj, epoch });
+      if (onlyUid !== null && uid !== null && uid !== onlyUid) continue; // another account's manifest
+      manifests.push({ file, obj, epoch, uid });
     }
   }
   return { manifests, scannedDirs, explicitMissing, discovered, skipped };

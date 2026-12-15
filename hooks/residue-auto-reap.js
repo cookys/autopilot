@@ -10,8 +10,13 @@
  * Repos swept (Fleet-Task 01M9WDS16WZ3Y39S6JA05JB6V0): the repo the session cwd sits in, PLUS every repo this seat
  * dispatched into within the last 7 days — read from the dispatch run manifests through the same runs-dir resolution
  * as scripts/dispatch-closeout-table.js (scripts/lib/dispatch-runs-manifests.js), `repo_identity` deduped by git-common-dir,
- * each pointed at its main worktree. A manifest repo whose common dir is gone or is not a git dir is skipped; the cwd repo
- * is never swept twice; at most 8 manifest repos per session. Each repo keeps its own 24 h stamp under its own
+ * each pointed at its main worktree. Only manifests belonging to the current account count (manifest file uid ===
+ * process.getuid(); the closeout table stays an all-accounts report). Only manifests started within the window count,
+ * with `now` captured once and the window closed on both sides (cutoff <= started_epoch <= now, so a millisecond or
+ * future epoch is never eligible). A candidate is kept only when `git --git-dir=<dir> rev-parse --git-common-dir`
+ * confirms it is a real git common dir (a plain directory with a HEAD file is not). Repos already stamped within
+ * 24 h are excluded BEFORE the cap applies, so fresh repos never starve the ones after them; the cwd repo is never
+ * swept twice; at most 8 manifest repos per session. Each repo keeps its own 24 h stamp under its own
  * git-common-dir, so a repo stamped recently costs one stat, not one sweep.
  *
  *   - Throttle: `<git-common-dir>/autopilot-residue-auto.stamp`. The hook only reads its mtime; the detached runner

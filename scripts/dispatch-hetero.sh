@@ -6857,11 +6857,14 @@ if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
   # `timeout 30 base_repo_git fetch` no-ops silently (the stderr is /dev/null) and the fetch
   # never happens, so the default base can start from a stale commit. Call git directly with
   # the same -C "$REPO_ROOT" selection base_repo_git would have made, so the default-base
-  # fetch actually runs (and stays bounded to 30s).
+  # fetch actually runs (and stays bounded to 30s). lev-trgap3: the EXPLICIT develop refspec,
+  # not a bare branch fetch — a bare `fetch origin develop` honors remote.origin.fetch, so a
+  # remote whose fetch config tracks only main would leave origin/develop stale (or never
+  # create it) and the default base would silently start from the wrong commit.
   if [ -n "$REPO_ROOT" ]; then
-    timeout 30 git -C "$REPO_ROOT" fetch -q origin develop >/dev/null 2>&1 && _base_fetched=1
+    timeout 30 git -C "$REPO_ROOT" fetch origin +refs/heads/develop:refs/remotes/origin/develop >/dev/null 2>&1 && _base_fetched=1
   else
-    timeout 30 git fetch -q origin develop >/dev/null 2>&1 && _base_fetched=1
+    timeout 30 git fetch origin +refs/heads/develop:refs/remotes/origin/develop >/dev/null 2>&1 && _base_fetched=1
   fi
   if base_repo_git rev-parse --verify --quiet "refs/remotes/origin/develop^{commit}" >/dev/null \
      && { [ "$_base_fetched" -eq 1 ] \

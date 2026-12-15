@@ -807,19 +807,25 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   # re-dispatch is the lock probe (flock -n inside the rail), never a lock-file poll.
   # Only a timeout exits the loop still lane_busy and records impl_failed with the
   # reason naming lane_busy.
-  local lane_deadline lane_now lane_wait
+  local lane_deadline lane_now lane_wait lane_retried=0
   # 10# forces decimal: a value like TICKET_RUN_LANE_BUSY_TIMEOUT=08 passes the ^[0-9]+$
   # validation (the test builtin parses it as decimal 8) but a bare `$(( ... + 08 ))` is
   # octal and aborts the whole run ("value too great for base"). 10#08 -> 8.
   lane_deadline=$(( $(date +%s) + 10#$LANE_BUSY_TIMEOUT ))
   while :; do
-    # lev-trgap2: re-check the deadline BEFORE launching another dispatch. The bounded sleep
-    # below ends AT the deadline, so waking past it means the lane never freed in time — and a
-    # re-dispatch onto a just-freed lane would be a full implementation. Past the deadline we
-    # must fail lane_busy (the post-loop handler preserves the reason), not launch. The first
-    # iteration always passes (the deadline is LANE_BUSY_TIMEOUT seconds ahead).
-    lane_now="$(date +%s)"
-    [ "$lane_now" -lt "$lane_deadline" ] || break
+    # lev-trgap2: a retry re-checks the deadline BEFORE launching another dispatch. The
+    # bounded sleep below ends AT the deadline, so waking past it means the lane never freed
+    # in time — and a re-dispatch onto a just-freed lane would be a full implementation. Past
+    # the deadline we must fail lane_busy (the post-loop handler preserves the reason), not
+    # launch. lev-trgap3: that re-check guards the RETRIES only — the FIRST launch is
+    # unconditional (lane_retried=0 until the first retry is armed). An unconditional
+    # pre-dispatch check on the very first attempt could skip the only guaranteed probe when
+    # the clock moves a second between the deadline computation and the check; a run that
+    # never launched its probe is a run that never tried.
+    if [ "$lane_retried" -eq 1 ]; then
+      lane_now="$(date +%s)"
+      [ "$lane_now" -lt "$lane_deadline" ] || break
+    fi
     # stdout is the result document; stderr is the log. Never parse stderr.
     timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
     IMPL_RC=$?
@@ -870,6 +876,9 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
     fi
 
     [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] || break
+    # From here the loop is about to retry: arm the guard so the next pre-dispatch
+    # deadline re-check runs (lev-trgap3). The first launch above never did.
+    lane_retried=1
     lane_now="$(date +%s)"
     [ "$lane_now" -lt "$lane_deadline" ] || break
     lane_wait=$(( lane_deadline - lane_now ))

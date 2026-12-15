@@ -2448,8 +2448,12 @@ assert_contains "$BG_LOG_CONTENT" "worktree add failed" "gap3: the run reached t
 # no-opped silently (stderr /dev/null) and the fetch never happened: the default base could start
 # from a stale commit. A recording fake `git` on PATH wraps the real git and logs every call; the
 # REAL dispatch rail (no --base, so the default-base fetch path is taken) must reach the base gate
-# AND record a `fetch ... origin develop` call. RED pre-fix: the base gate jumps from
+# AND record a `fetch ... +refs/heads/develop:refs/remotes/origin/develop` call. RED pre-fix:
+# the base gate jumps from
 # `remote get-url origin` straight to `rev-parse origin/develop` with no fetch in between.
+# (lev-trgap3: the fetch carries the EXPLICIT develop refspec — a bare branch fetch honors
+# remote.origin.fetch, so a remote whose fetch config tracks only main would leave
+# origin/develop stale; the assertion below pins the refspec.)
 make_repo trgap2_fetch
 TRG_GITLOG="$TEST_TMP/trgap2-fake-git-calls.log"
 : > "$TRG_GITLOG"
@@ -2493,8 +2497,8 @@ mkdir -p "$TEST_TMP/trgap2-cap" "$TEST_TMP/trgap2-sess"
 )
 assert_contains "$(cat "$TRG_GITLOG" 2>/dev/null)" "remote get-url origin" \
   "trgap2-f1: the run reached the default-base gate (the --repo-root clone has an origin remote)"
-assert_contains "$(grep -E 'fetch -q origin develop' "$TRG_GITLOG" 2>/dev/null || true)" "fetch -q origin develop" \
-  "trgap2-f1: the default-base fetch actually ran (a git -C <repo-root> fetch -q origin develop call was recorded)"
+assert_contains "$(grep -F 'fetch origin +refs/heads/develop:refs/remotes/origin/develop' "$TRG_GITLOG" 2>/dev/null || true)" "fetch origin +refs/heads/develop:refs/remotes/origin/develop" \
+  "trgap2-f1: the default-base fetch uses the explicit develop refspec (a remote whose origin.fetch only tracks main still updates origin/develop)"
 
 # ---- 32. lev-trgap2 finding 2: no full implementation is launched once the lane-busy deadline has passed ----
 # The lane frees (lane_busy_then_committed) but ONLY after the deadline: the first probe is
@@ -2536,5 +2540,96 @@ TICKET_RUN_LANE_BUSY_TIMEOUT=08 run_ticket "$WORK" "$STATE"
 assert_eq "$TICKET_RC" "0" "trgap2-f3: TICKET_RUN_LANE_BUSY_TIMEOUT=08 (decimal 8) does not abort the run"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "trgap2-f3: free lane + 08 -> the run merges (the deadline math treated 08 as decimal, not octal)"
 assert_not_contains "$TICKET_ERR" "value too great for base" "trgap2-f3: no octal arithmetic error leaked to stderr"
+
+# ---- 34. lev-trgap3: the first lane-busy launch is unconditional — the deadline guards retries only ----
+# TICKET_RUN_LANE_BUSY_TIMEOUT=1 and the lane is free (the default fake commits on its first
+# dispatch). The deadline is computed one second out; a clock that jumps a second between the
+# deadline computation and the first pre-dispatch re-check would let a PRE-FIRST-LAUNCH check
+# skip the only guaranteed probe. A recording fake `date` on PATH returns the true time on its
+# FIRST `+%s` call (the deadline computation) and a fixed time 5s LATER for every subsequent
+# one, so the first pre-dispatch check is guaranteed to see the deadline already passed.
+# Post-fix: the first launch still runs anyway (exactly one dispatch — the free lane commits)
+# and the run merges. RED without the fix: the pre-first-launch check breaks out before any
+# launch and the dispatch count is zero. The same jumped-clock case against a sed mutant that
+# restores the pre-fix unconditional check (the `lane_retried` guard becomes `true`) must make
+# ZERO dispatches — the negative control.
+make_repo lane_first_probe
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-lane-calls"
+LF_DATE_REAL="$(command -v date)"
+LF_DATEBIN="$TEST_TMP/lanefirst-datebin"
+mkdir -p "$LF_DATEBIN"
+LF_JUMPSTATE="$TEST_TMP/lanefirst-jumpstate"
+rm -f "$LF_JUMPSTATE"
+cat > "$LF_DATEBIN/date" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 1 ] && [ "\$1" = "+%s" ]; then
+  if [ -f "$LF_JUMPSTATE" ]; then
+    cat "$LF_JUMPSTATE"
+    exit 0
+  fi
+  base="\$("$LF_DATE_REAL" +%s)"
+  printf '%s' "\$(( base + 5 ))" > "$LF_JUMPSTATE"
+  printf '%s\n' "\$base"
+  exit 0
+fi
+exec "$LF_DATE_REAL" "\$@"
+EOF
+chmod +x "$LF_DATEBIN/date"
+STATE="$TEST_TMP/state-lane-first-probe.json"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  TICKET_RUN_LANE_BUSY_TIMEOUT=1 \
+  PATH="$LF_DATEBIN:$PATH" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$STATE" --no-push
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+LF_RC=$?
+LF_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "0" "$LF_RC" "lane-first-probe: free lane with a 1s bound and a jumped clock exits 0"
+assert_eq "merged" "$(jfield "$LF_OUT" terminal)" "lane-first-probe: the run merges"
+LF_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${LF_CALLS:-0}" "lane-first-probe: the first launch ALWAYS runs — exactly one dispatch (the deadline may never skip it)"
+# Negative control: restore the pre-lev-trgap3 unconditional pre-dispatch deadline check (the
+# `lane_retried` guard becomes `true`) and the same jumped-clock case must make ZERO dispatches
+# — proving the assertion above pins the guard, not the fake.
+LF_MUT_DIR="$TEST_TMP/mutant-scripts-lf"; mkdir -p "$LF_MUT_DIR"
+sed 's|^    if \[ "\$lane_retried" -eq 1 \]; then$|    if true; then # MUTANT pre-lev-trgap3: deadline check before EVERY launch|' "$SCRIPT" > "$LF_MUT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$LF_MUT_DIR/ticket-run.sh"; then
+  fail "case34: mutant identical to the real script (lane_retried guard anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$LF_MUT_DIR/lib"
+  : > "$TEST_TMP/fake-args.txt.lfmut"
+  rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-lane-calls" "$LF_JUMPSTATE"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.lfmut" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_LANE_BUSY_TIMEOUT=1 \
+    PATH="$LF_DATEBIN:$PATH" \
+    bash "$LF_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-lane-first-probe-mut.json" --no-push
+  ) >"$TEST_TMP/ticket-run-lfmut.out" 2>/dev/null
+  LF_MUT_RC=$?
+  LF_MUT_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt.lfmut" 2>/dev/null || true)"
+  assert_neq "0" "$LF_MUT_RC" "case34 negative control: RED (intended) — the mutant dies before the ticket is processed"
+  assert_eq "0" "${LF_MUT_CALLS:-0}" "case34 negative control: RED (intended) — the pre-first-launch deadline check skips the only probe (zero dispatches)"
+fi
+rm -f "$TEST_TMP/fake-args.txt.lfmut" "$LF_JUMPSTATE"
+rm -rf "$LF_DATEBIN"
 
 finalize_test

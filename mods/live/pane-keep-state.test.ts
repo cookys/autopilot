@@ -16,7 +16,14 @@ const card = (id: string) => ({
   },
 })
 
-async function host($: any, on: any, maxRows = 34) {
+// Fleet 01M9X56WY2: the 我問 feed the pm-ask runner answers with (the clock's now is 2026-11-01T00:00Z; the open ask is within its 24 h window)
+const ASKS_JSON = JSON.stringify([
+  { status: '未答', count: 1, at: '2026-10-31T09:00:00Z', ask: '部署要今晚上線？', answer: null },
+  { status: '已答', count: 1, at: '2026-10-30T09:00:00Z', ask: '測試跑完了嗎？', answer: '跑完了' },
+])
+const NAV_KEY = 'live.nav:/fixture/keep-state'
+
+async function host($: any, on: any, maxRows = 34, asksJson: string | null = null) {
   const root = '/fixture/keep-state'
   const store = new Map<string, unknown>()
   const ids = ['keep-1', 'keep-2', 'keep-3']
@@ -47,6 +54,9 @@ async function host($: any, on: any, maxRows = 34) {
   on('ui.panes', () => ({ value: [] }))
   on('ui.close', () => ({ value: undefined }))
   on('process.run', (_: any, e: any) => {
+    if (asksJson !== null && e.argv.some((a: any) => typeof a === 'string' && a.endsWith('pm-ask.js'))) {
+      return { value: { exitCode: 0, stdout: asksJson, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const ok = e.argv.includes('decision')
     return { value: { exitCode: ok ? 0 : 1, stdout: ok ? JSON.stringify({ cards: ids.map(card) }) : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -87,7 +97,7 @@ async function host($: any, on: any, maxRows = 34) {
   const close = async () => { await drop(); await $.session.end({ reason: 'exit' }) }
   await draw()
   const mounted = async () => { await draw(); return band }
-  return { ids, mounted, gate, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
+  return { ids, store, mounted, gate, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
 }
 
 // tab 2 (待決, not 'now'), cursor on card 3
@@ -251,5 +261,65 @@ test('keep-state: previous before the repaint that shows an inserted card stays 
   const shown = await h.shown()
   expect(shown.match(/卡 #\d+ \/ \d+/)?.[0]).toBe('卡 #03 / 4')
   expect(shown).toContain('Question for keep-2?')
+  await h.close()
+})
+
+// ---- Fleet 01M9X56WY2: the 待決/我問 tabs of the two-column 待決 (>= 160 columns; 209 here). Red if the tab row, the t switch or the
+// live.nav tab field is reverted. The open 我問 row is what puts the page in the merged two-column layout. ----
+
+test('decide tab: at 209 columns the page draws two columns with a 待決/我問 tab row', async ($, on) => {
+  const h = await host($, on, 34, ASKS_JSON)
+  await h.key('2')
+  const shown = await h.shown()
+  expect(shown, 'tab row').toContain('待決 我問  t 切換')
+  expect(shown, 'column separator').toContain('│')
+  expect(shown, 'focused card detail on the 待決 tab').toContain('Question for keep-1?')
+  await h.close()
+})
+
+test('decide tab: t shows the 我問 list, t again returns to the card', async ($, on) => {
+  const h = await host($, on, 34, ASKS_JSON)
+  await h.key('2')
+  const first = await h.shown()
+  expect(first, 'card tab by default').toContain('Question for keep-1?')
+  expect(first, 'no ask list on the 待決 tab').not.toContain('我問 (1 未答)')
+  await h.key('t')
+  const askView = await h.shown()
+  expect(askView, 'ask list heading on the 我問 tab').toContain('我問 (1 未答)')
+  expect(askView, 'the open ask is listed').toContain('部署要今晚上線？')
+  // the card detail left the merged column: the only remaining mention of the question is the band under the pane
+  expect(askView.match(/Question for keep-1\?/g)?.length, 'card detail left the merged column').toBe(1)
+  await h.key('t')
+  const cardView = await h.shown()
+  expect(cardView, 'back to the card').toContain('Question for keep-1?')
+  expect(cardView, 'ask list gone').not.toContain('我問 (1 未答)')
+  expect(cardView, 'no ask item on the 待決 tab').not.toContain('部署要今晚上線？')
+  await h.close()
+})
+
+test('decide tab: the tab rides live.nav across a reload, and an older save without it defaults to 待決', async ($, on) => {
+  const h = await host($, on, 34, ASKS_JSON)
+  await h.key('2')
+  await h.key('t')
+  expect(await h.shown(), 'ask tab after t').toContain('部署要今晚上線？')
+  // the stored live.nav keeps the 01M8X2KS5Q fields (panePage, paneTab, cursorCardId, decide) and gains the tab
+  const nav = JSON.parse(h.store.get(NAV_KEY) as string)
+  expect(nav.panePage).toBe('decide')
+  expect(nav.paneTab).toBe('decide')
+  expect(nav.cursorCardId).toBe('keep-1')
+  expect(nav.decide.cursor).toBe(0)
+  expect(nav.decide.tab).toBe('ask')
+  await h.reload()
+  expect(await h.shown(), 'ask tab survives the reload').toContain('部署要今晚上線？')
+  // a save from before this ticket (no tab / askCursor / askExpanded) restores to the 待決 tab
+  const older = JSON.parse(h.store.get(NAV_KEY) as string)
+  delete older.decide.tab
+  delete older.decide.askCursor
+  delete older.decide.askExpanded
+  h.store.set(NAV_KEY, JSON.stringify(older))
+  await h.reload()
+  const shown = await h.shown()
+  expect(shown, 'old save defaults to the 待決 tab').toContain('Question for keep-1?')
+  expect(shown, 'no ask list without the saved tab').not.toContain('部署要今晚上線？')
   await h.close()
 })

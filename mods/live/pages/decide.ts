@@ -9,7 +9,7 @@
 // Glyph usage: ▸ (GLYPHS.structure.folded) is reserved for folded sections/disclosures; active card cursor uses ‣ (U+2023, EAW=N, width=1).
 import type { ConsoleCard } from '../console'
 import { questionAfterTitle } from '../cardtitle'
-import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, decideDialog, decideFillText, decideLine, decidePick, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
+import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, bandWords, decideDialog, decideFillText, decideLine, decidePick, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
 import type { DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
@@ -212,9 +212,9 @@ const widthOf = (segs: Seg[]): number => segs.reduce((w, s) => w + displayWidth(
 const buildTabRow = (ctx: PageCtx, tab: 'card' | 'ask', colW: number): Row => {
   const t = ctx.t
   const segs: Row = [
-    tab === 'card' ? seg(t('v74.d.tab_card'), { bold: true, role: 'tab', here: true }) : seg(t('v74.d.tab_card'), { role: 'tab', press: 'decide:tab:card' }),
+    tab === 'card' ? { ...bandWords(t('v74.d.tab_card')), role: 'tab', here: true } : seg(t('v74.d.tab_card'), { role: 'tab', press: 'decide:tab:card' }),
     seg(' '),
-    tab === 'ask' ? seg(t('v74.d.tab_ask'), { bold: true, role: 'tab', here: true }) : seg(t('v74.d.tab_ask'), { role: 'tab', press: 'decide:tab:ask' }),
+    tab === 'ask' ? { ...bandWords(t('v74.d.tab_ask')), role: 'tab', here: true } : seg(t('v74.d.tab_ask'), { role: 'tab', press: 'decide:tab:ask' }),
     dimSeg('  ' + t('v74.d.tab_hint', { k: DECIDE_TAB_KEY })),
   ]
   return padRowTo(segs, colW)
@@ -1197,10 +1197,10 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   }
   while (leftShown.length < midRoom) leftShown.push(padRowTo([seg('')], leftW))
 
-  if (three !== undefined) {
+  if (three) {
     // Fleet 01M9X56WY2: two columns — left 40 card list | the merged column (rightW, all remaining). The merged column's head
     // is the focused card's status; below the rule a tab row (待決/我問, the active one bold) leads the active tab's content
-    // (待決 = the card detail + 等你動手, 我問 = the ask list).
+    // (待決 = the card detail + 等你動手, 我問 = the ask list). Below 160 columns (or with no block to merge) the dual layout stays.
     const colW = rightW
     const tab = nav.tab ?? 'card'
     const contentRoom = Math.max(1, midRoom - 1)

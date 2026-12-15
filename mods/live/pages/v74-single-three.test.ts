@@ -1,8 +1,10 @@
 // v74-single-three.test.ts (PM 01M8N4VP, 2026-11-30): a LONE pending card keeps the wide layouts.
 // The operator sent four of five cards out and the pane fell to the old single-column list with the
 // 等你動手 / 我問 blocks wrapped at min(80, cols): the right half of a 209-col pane went blank.
-// A lone card at >= DECIDE_THREE_MIN_COLS draws the right column (等你動手 top, 我問 bottom) beside
-// the card detail; with no open block, or below 160 columns, the full-width single view stays.
+// Fleet 01M9X56WY2 (2026-12-15): a lone card at >= DECIDE_THREE_MIN_COLS draws the merged column full
+// width, led by the 待決/我問 tab row (t switches): the 待決 tab holds the card detail with 等你動手
+// docked at the bottom, the 我問 tab holds the ask list. With no open block, or below 160 columns,
+// the full-width single view stays.
 import { test, expect } from 'claude-code/testing'
 import { PAGES } from './index'
 import { frameRows } from './frame'
@@ -21,39 +23,43 @@ const asks = [
   { status: '未答', count: 1, at: new Date(nowMs - 3600000).toISOString(), ask: '換版說 yes 你不能處理? 為什麼要留給我?', answer: null },
   { status: '未答', count: 1, at: new Date(nowMs - 7200000).toISOString(), ask: 'C3758 灌好沒?', answer: null },
 ]
-const ctxOf = (cols: number, rows: number, blocks: boolean) => ({
+const ctxOf = (cols: number, rows: number, blocks: boolean, tab?: 'card' | 'ask') => ({
   live: null, console: null, size: { cols, rows }, t, nowMs, box: true, maxRows: rows,
-  ...(blocks ? { decide: { asks } } : {}),
+  ...(blocks ? { decide: { asks, ...(tab === undefined ? {} : { tab }) } } : {}),
   v74: { decide: [card], awaiting: blocks ? aw : [], pm: null, todo: null, nav: { ...NO_NAV, cursor: 0, picks: {}, notes: {}, noteMode: false } },
 }) as never
-// three-column rows carry mid-column text before the right column: take the right side of the
-// second separator when there is one (same flattening as the awaiting-block tests in decide.test.ts).
-const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).map(x => { const i1 = x.indexOf('│'); const i2 = i1 < 0 ? -1 : x.indexOf('│', i1 + 1); return i2 >= 0 ? x.slice(i2 + 1) : x }).join('\n').replace(/[\s│]+/g, '')
+// The merged column is full width (no separator); when a separator exists (a future re-split) keep the
+// right side of the first one, the way the two-column rows of the multi-card page flatten.
+const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).map(x => { const i1 = x.indexOf('│'); return i1 < 0 ? x : x.slice(i1 + 1) }).join('\n').replace(/[\s│]+/g, '')
 
-test('single card at 209 cols keeps the right column: 等你動手 top, 我問 bottom, card detail beside it', () => {
+test('single card at 209 cols keeps the merged tab column: 待決 tab holds the card detail + 等你動手, the 我問 tab holds the ask list', () => {
   const framed = frameRows(decidePage, ctxOf(209, 49, true), { pages: PAGES })
   const text = flat(framed)
-  expect(text, 'right-column heading').toContain(t('v74.d.three_head').replace(/\s+/g, ''))
-  expect(text, 'lone-card head row stays on the detail side').toContain(t('v74.d.card_single').replace(/\s+/g, ''))
+  expect(framed.map(r => r.map(s => s.text).join('')).join('\n'), 'the tab row leads the merged column').toContain('待決 我問  t 切換')
+  expect(text, 'lone-card head row').toContain(t('v74.d.card_single').replace(/\s+/g, ''))
   expect(text, 'awaiting block heading').toContain(t('v74.d.await_head', { n: 2 }).replace(/\s+/g, ''))
   expect(text, 'awaiting card title whole').toContain('ThinkSmart換版說yes')
   expect(text, 'awaiting step line whole').toContain('23:00Z前回一張待機畫面截圖')
-  expect(text, 'the 我問 rows survive').toContain('C3758灌好沒?')
   expect(text, 'an option of the lone card is visible').toContain('可以')
+  expect(text, 'no ask item on the 待決 tab').not.toContain('C3758灌好沒?')
   expect(framed.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= 209), 'no row wider than the pane').toBe(true)
+  const askText = flat(frameRows(decidePage, ctxOf(209, 49, true, 'ask'), { pages: PAGES }))
+  expect(askText, 'the 我問 tab lists the asks').toContain('C3758灌好沒?')
+  expect(askText, 'the 我問 tab hides the awaiting block').not.toContain(t('v74.d.await_head', { n: 2 }).replace(/\s+/g, ''))
+  expect(askText, 'the 我問 tab hides the card options').not.toContain('先不要')
 })
 
-test('the same lone card with no open block keeps the full-width single view (no right column is invented)', () => {
+test('the same lone card with no open block keeps the full-width single view (no tab column is invented)', () => {
   const framed = frameRows(decidePage, ctxOf(209, 49, false), { pages: PAGES })
   const text = flat(framed)
   expect(text).toContain(t('v74.d.card_single').replace(/\s+/g, ''))
-  expect(text, 'no right column without a block to fill it').not.toContain(t('v74.d.three_head').replace(/\s+/g, ''))
+  expect(text, 'no tab row without a block to merge').not.toContain('待決 我問')
   expect(text, 'an option of the lone card is visible').toContain('可以')
 })
 
 test('the same lone card at 120 cols (below DECIDE_THREE_MIN_COLS) keeps the old single-column view', () => {
   const framed = frameRows(decidePage, ctxOf(120, 40, true), { pages: PAGES })
   const text = flat(framed)
-  expect(text, 'no three-column below 160 cols').not.toContain(t('v74.d.three_head').replace(/\s+/g, ''))
+  expect(text, 'no merged tab column below 160 cols').not.toContain('待決 我問')
   expect(text).toContain(t('v74.d.card_single').replace(/\s+/g, ''))
 })

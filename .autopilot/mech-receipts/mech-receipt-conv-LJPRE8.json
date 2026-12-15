@@ -1,0 +1,65 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-LJPRE8.md@efc023a5a92dd584beb7eedb2862893bee16c5e3#conv-LJPRE8",
+  "plan_base_sha": "efc023a5a92dd584beb7eedb2862893bee16c5e3",
+  "trio_artifact": "trio-conv-LJPRE8.json",
+  "pm_ruling": "01M9WXR5FSQ9PVR0PTAV9NJCE2",
+  "note": "PM ruling 01M9WXR5FSQ9PVR0PTAV9NJCE2: one single-seat SHIP-AS-IS review (of 03fd77721e81acc078419d021ce1c9982b9297ad) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-LJPRE8",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "03fd77721e81acc078419d021ce1c9982b9297ad",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [upper-subject-coverage] CUT/FOLLOW-UP The new test names 上則 but directly exercises only 前一則 and the closing bracket. Add an 上則 assertion in a future coverage pass. The regex already accepts it, so this does not block shipment.\nclass: incomplete-test-coverage\nclass_sites: [\"scripts/lead-judge-replay.test.js:1109\"]",
+      "findings_list": [
+        "🔵 [upper-subject-coverage] CUT/FOLLOW-UP The new test names 上則 but directly exercises only 前一則 and the closing bracket. Add an 上則 assertion in a future coverage pass. The regex already accepts it, so this does not block shipment.\nclass: incomplete-test-coverage\nclass_sites: [\"scripts/lead-judge-replay.test.js:1109\"]"
+      ],
+      "no_finding_proof": "checked=correction-target boundaries, correction-marker requirement, regression assertions and Codex mirror; evidence=both regex changes identically add 前一則, 上則 and escaped closing bracket, preserve the marker requirement and ordinary-compound exclusions, and the two new assertions exercise boundaries absent from the previous regex; conclusion=the requested correction forms are recognized without weakening the existing marker gate, and no reachable product failure remains in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-1HHC67",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9065d623abaffdbb70f7a2b0a70911351a4335b683312c539c171b01b47a4b31",
+      "head_sha": "03fd77721e81acc078419d021ce1c9982b9297ad"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "4252d20b297a59bedbbdc6a8be159845255c853b",
+      "after": "24efa380037aa4bc18a64342ca6d418cd41b6d29"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "4b6e5687ed263dde59410fd0ba6fb1c2923990a9",
+      "after": "88169697d92fc42f450744ba2b4945c9bd0b62ae"
+    },
+    {
+      "path": "hooks/lead-judge-prefilter.js",
+      "mode": "100644",
+      "before": null,
+      "after": "70cf7142842f7cd8f72b888a5fa51035034dcd19"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "b983db2ab2d367447fcf9fe25be3b2d9d429a413",
+      "after": "c9df45d2f861e00a47aa4be0101108da11560db4"
+    },
+    {
+      "path": "scripts/lead-judge-replay.js",
+      "mode": "100644",
+      "before": "f532bdecf17d2cdd03d795a3e8b00e8f3929fff1",
+      "after": "c03a06f3da3ff8428d8ecf7ef3468d9c43bc295c"
+    }
+  ]
+}

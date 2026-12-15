@@ -890,11 +890,10 @@ function main() {
   if (!problems) return;
   const pf = pmForce.decision(input.tool_name, input.tool_input, env);
   if (pf.bypass) {
-    const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
     pmForce.audit({
       op: input.tool_name || '',
-      task: typeof ti.task_id === 'string' ? ti.task_id : '',
-      bypassed: ['pm-terminal-call-guard'],
+      target: pf.target,
+      skipped: ['pm-terminal-call-guard'],
       reason: pf.reason,
     }, env);
     process.stderr.write(`pm-terminal-call-guard: pm-force 放行（${pf.reason}），已寫稽核。\n`);

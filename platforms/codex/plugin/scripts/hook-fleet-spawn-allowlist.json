@@ -100,6 +100,11 @@
     "reason": "Stop owner-question-guard: `task show` per referenced id under one shared 1s budget (read)"
   },
   {
+    "file": "lib/pm-force.js",
+    "sites": 1,
+    "reason": "pm-force shared lib (pm-terminal-call-guard, foreman-guard, pm-intake-b/c): resolveFleetSeat (identity-cached whoami, only when no fleet address env; zero spawns on a fleet seat) for the PM seat test"
+  },
+  {
     "file": "lib/pm-resume.js",
     "sites": 2,
     "reason": "SessionStart/PreCompact resume read: `fleet pm resume` via injectable runner (read, once per session event)"

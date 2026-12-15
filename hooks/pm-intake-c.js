@@ -923,7 +923,8 @@ function main() {
       if (pf.bypass) {
         pmForce.audit({
           op: obj.tool_name || '',
-          bypassed: ['pm-intake-c'],
+          target: pf.target,
+          skipped: ['pm-intake-c'],
           reason: pf.reason,
         }, process.env);
         process.stderr.write(`pm-intake-c: pm-force 放行（${pf.reason}），已寫稽核。\n`);

@@ -1,63 +1,83 @@
 'use strict';
 /**
  * pm-force.js — shared PM-seat forced bypass for the guard hooks
- * (Fleet-Task 01M9REQBEPA0D22J8S571AVPSF).
+ * (Fleet-Task 01M9REQBEPA0D22J8S571AVPSF; the autopilot side of the fleet's shipped slice H,
+ * `hub/src/pm-force.ts` — the same flag and the same audit fields).
  *
- * The PM seat (fleet address member `pm--claude`) may force a call through a guard that would
- * otherwise block it, by carrying a non-empty reason. The four guards that honour this —
- * pm-terminal-call-guard, foreman-guard, pm-intake-b, pm-intake-c — all call into this one module
- * so the seat test, the reason extraction and the audit write can never drift apart.
- *
- * Semantics (identical for every guard):
- *   - PM seat + non-empty reason  -> the guard lets the call through and appends ONE audit line.
- *   - any other seat carrying the flag -> still blocked; the guard appends `pm_force_not_pm` to its
- *     block message.
- *   - an empty reason (any seat) -> never bypasses; the guard blocks as usual.
- *
- * The force reason comes from the tool call:
+ * A PM seat may force a call through a guard that would otherwise block it, by carrying a valid
+ * reason:
  *   - Bash: the command carries `--pm-force "<reason>"` (also `--pm-force '…'`, `--pm-force=<r>`,
- *     `--pm-force <r>`). The value is a quoted string (spaces allowed) or a single bare word.
- *   - MCP: the tool_input field `pm_force` (a non-empty string).
+ *     `--pm-force <r>`); the value is a quoted string (spaces allowed) or one bare word.
+ *   - MCP: the tool_input field `pm_force` (a string).
  *
- * Audit line: `${AUTOPILOT_HOME:-$HOME/.autopilot}/state/pm-force-audit.jsonl` — one JSON object per
- * bypass `{at, actor, task, op, bypassed, reason}`. The write is best-effort: an audit failure must
- * never break a guard (a guard that cannot write its audit still makes its own decision).
+ * The reason is ONE line of at most MAX_REASON (300) characters. An empty, whitespace-only,
+ * multi-line or over-long value counts as NO flag at all — the call is judged exactly as if the
+ * flag were absent (no bypass, and no `pm_force_not_pm` tag either).
  *
- * This module only reads env and appends a file; it never spawns, so it needs no spawn allow-list.
+ * The seat role comes from the shared resolver `resolveFleetSeat` (hooks/_shared/fleet-seat.js) —
+ * this module keeps no seat logic of its own. Decision for a guard (identical for every caller):
+ *   - PM seat + valid reason  -> the guard lets the call through, prints one stderr line and
+ *     appends ONE audit line.
+ *   - any other seat carrying the flag -> still blocked; the guard appends `pm_force_not_pm` to
+ *     its block message.
+ *   - no valid flag (any seat) -> the guard blocks as usual.
+ *
+ * WHO MAY CALL THIS MODULE — exactly these four guard hooks:
+ *   - hooks/pm-terminal-call-guard.js
+ *   - hooks/foreman-guard.js
+ *   - hooks/pm-intake-b.js   (the intake-verdict Stop gate)
+ *   - hooks/pm-intake-c.js   (the scope/constraint PreToolUse gate)
+ * Nothing else may require it. In particular the red-line guards do NOT call this module, so a
+ * PM seat carrying the flag is STILL BLOCKED by:
+ *   - tier-2 unrecoverable destructive operations (hooks/exec-boundary.js),
+ *   - credentials/keys (hooks/commit-secret-scan.js, hooks/secret-output-redact.js,
+ *     hooks/_shared/secret-patterns.js),
+ *   - reads of the real ~/.claude (hooks/claude-home-read-guard.js),
+ *   - the fleet approve judgement (fleet-side approval of destructive operations).
+ * The structural case in hooks/lib/pm-force.test.js pins the four-caller set against the whole
+ * hooks/ tree, so a fifth caller fails the test.
+ *
+ * Audit: one JSON line per bypass at `<live-state base>/pm-force-audit.jsonl`, the base resolved
+ * by scripts/lib/live-state-dir.js `resolveLiveDir` (the same live dir the statusline live files
+ * live in). The fields are the fleet slice-H set:
+ *   { namespace: 'autopilot', atMs: <ms since epoch>, actor: <PM seat address>,
+ *     target: <26-char task id or seat address extracted from the call, else null>,
+ *     op: <tool name>, skipped: [<guard names this call was forced through>], reason }
+ * The write is best-effort: a failed audit (a refused AUTOPILOT_LIVE_DIR override, an
+ * unresolvable live dir, EACCES) must never break a guard — audit() returns null and the
+ * bypass stands (a guard that cannot write its audit still makes its own decision).
+ *
+ * No new spawn of its own: the seat lookup goes through resolveFleetSeat, which reads the fleet
+ * address env and only falls back to the same whoami every seat-gated hook already performs.
  */
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { resolveFleetSeat } = require('../_shared/fleet-seat.js');
+const { resolveLiveDir } = require('../../scripts/lib/live-state-dir.js');
 
-const PM_MEMBER = 'pm--claude';
+const NAMESPACE = 'autopilot';
 const NOT_PM_TAG = 'pm_force_not_pm';
+const MAX_REASON = 300;
 
-// The session seat member: the last `/` segment of the fleet address (FLEET_ADDRESS, else
-// AUTOPILOT_FLEET_ADDRESS — the seat-address source these hooks already use), with any `@<host>`
-// suffix stripped. Same parse as _shared/fleet-seat.js and lib/pm-resume.js.
-function memberOf(env) {
-  const raw = String((env && (env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS)) || '');
-  if (!raw.trim()) return '';
-  return raw.trim().split('/').pop().replace(/@.*$/, '');
+// A valid force reason: one line, at most MAX_REASON chars, non-blank. Anything else — empty,
+// whitespace-only, a newline (LF or CR) anywhere, or over MAX_REASON — counts as NO flag.
+function validReason(raw) {
+  if (typeof raw !== 'string') return '';
+  const t = raw.trim();
+  if (t === '' || t.length > MAX_REASON) return '';
+  if (raw.includes('\n') || raw.includes('\r')) return '';
+  return t;
 }
 
-// True only for the PM seat (member `pm--claude`).
-function isPmSeat(env) {
-  return memberOf(env) === PM_MEMBER;
-}
-
-// Scan a Bash command for `--pm-force`. Returns { present, reason }: `present` is true when the flag
-// token appears; `reason` is the trimmed value of the first occurrence that carries a non-empty value
-// (a quoted string, or a single bare word), or '' when none does.
+// Scan a Bash command for `--pm-force`. Returns the first VALID value (a quoted string, or a
+// single bare word), or '' when no occurrence carries one.
 function bashForce(command) {
   const s = String(command || '');
   const flagRe = /--pm-force(?==|[\s]|$)/g;
-  let present = false;
   let reason = '';
   let m;
   while ((m = flagRe.exec(s)) !== null) {
-    present = true;
     let i = m.index + m[0].length;
     const glued = i < s.length && s[i] === '=';
     if (glued) i += 1; // `--pm-force=value`
@@ -70,82 +90,118 @@ function bashForce(command) {
     if (i >= s.length) continue;
     const c = s[i];
     if (glued && (c === ' ' || c === '\t')) continue; // `--pm-force= ` — empty glued value
+    let val = '';
     if (c === '"' || c === "'") {
       const q = c;
       let j = i + 1;
-      let val = '';
       while (j < s.length) {
         if (q === '"' && s[j] === '\\' && j + 1 < s.length) { val += s[j + 1]; j += 2; continue; }
         if (s[j] === q) break;
         val += s[j];
         j += 1;
       }
-      reason = val;
     } else {
-      let val = '';
       while (i < s.length && !/[\s;&|`$()<>]/.test(s[i])) { val += s[i]; i += 1; }
-      reason = val;
     }
-    if (reason.trim() !== '') break; // the first non-empty value wins
+    val = validReason(val);
+    if (val !== '') return val; // the first valid value wins; invalid ones count as absent
   }
-  return { present, reason: reason.trim() };
+  return reason;
 }
 
-// True when the tool call carries the force flag at all — `pm_force` as a tool_input key, or a
-// `--pm-force` token in a Bash command — even when the reason is empty. Used to tag a non-PM block.
-function forceFlagPresent(toolName, toolInput) {
-  const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
-  if (Object.prototype.hasOwnProperty.call(ti, 'pm_force')) return true;
-  if (toolName === 'Bash' && typeof ti.command === 'string' && /--pm-force(?==|[\s]|$)/.test(ti.command)) return true;
-  return false;
-}
-
-// The force reason of one tool call, or '' when absent or empty. MCP `pm_force` wins; otherwise the
-// Bash `--pm-force` value. Both are trimmed; whitespace-only counts as absent.
+// The force reason of one tool call, or '' when absent or invalid (empty / multi-line / > 300).
+// MCP `pm_force` wins; otherwise the Bash `--pm-force` value.
 function forceReason(toolName, toolInput) {
   const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
   const fromParam = ti.pm_force;
-  if (typeof fromParam === 'string' && fromParam.trim() !== '') return fromParam.trim();
-  if (toolName === 'Bash' && typeof ti.command === 'string') return bashForce(ti.command).reason;
+  if (typeof fromParam === 'string' && fromParam.trim() !== '') return validReason(fromParam);
+  if (toolName === 'Bash' && typeof ti.command === 'string') return bashForce(ti.command);
   return '';
 }
 
-// One decision for a guard: the caller needs to know whether to bypass (allow + audit) or, for a
-// non-PM that carried the flag, to append `pm_force_not_pm` to its block message.
-//   bypass : PM seat AND a non-empty reason -> allow.
-//   notPm  : the flag is present but the seat is not PM -> keep the block, add the tag.
+// True only for the PM seat, via the shared seat resolver (hooks/_shared/fleet-seat.js).
+function isPmSeat() {
+  return resolveFleetSeat({}) === 'pm';
+}
+
+// The actor of an audit row: this seat's fleet address (host suffix stripped), or 'unknown'.
+function actorAddress(env) {
+  const e = env || process.env;
+  const raw = String((e && (e.FLEET_ADDRESS || e.AUTOPILOT_FLEET_ADDRESS)) || '').trim();
+  return raw.replace(/@.*$/, '') || 'unknown';
+}
+
+// The audit target: the 26-char Crockford task id, else a fleet seat address, extracted from the
+// call's text (the Bash command, or any string field of the tool input); null when neither is
+// present. Best-effort audit hint — a wrong guess is cheaper than a missing one, and null is the
+// honest answer when there is nothing to name.
+const TASK_ID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
+const SEAT_ADDR_RE = /\b[\w.-]+\/[\w.-]+\/[\w.-]+--[\w.-]+(?:@[\w.-]+)?\b/;
+
+function collectTexts(value, out) {
+  if (typeof value === 'string') { out.push(value); return; }
+  if (Array.isArray(value)) { for (const v of value) collectTexts(v, out); return; }
+  if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'pm_force') continue; // the reason is the `reason` field, never a target
+      collectTexts(v, out);
+    }
+  }
+}
+
+function targetOf(toolName, toolInput) {
+  const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
+  const texts = [];
+  collectTexts(ti, texts);
+  for (const t of texts) {
+    const m = TASK_ID_RE.exec(t);
+    if (m) return m[0];
+  }
+  for (const t of texts) {
+    const m = SEAT_ADDR_RE.exec(t);
+    if (m) return m[0];
+  }
+  return null;
+}
+
+// One decision for a guard: bypass (PM + valid reason), or notPm (a non-PM that carried a valid
+// flag — keep the block, append `pm_force_not_pm`). `env` is kept for the audit call sites; the
+// seat itself is resolved from the process env by the shared resolver.
 function decision(toolName, toolInput, env) {
-  const isPm = isPmSeat(env);
+  const isPm = isPmSeat();
+  const reason = forceReason(toolName, toolInput);
   return {
     isPm,
     op: typeof toolName === 'string' ? toolName : '',
-    reason: forceReason(toolName, toolInput),
-    bypass: isPm && forceReason(toolName, toolInput) !== '',
-    notPm: !isPm && forceFlagPresent(toolName, toolInput),
+    reason,
+    target: reason !== '' ? targetOf(toolName, toolInput) : null,
+    bypass: isPm && reason !== '',
+    notPm: !isPm && reason !== '',
     notPmTag: NOT_PM_TAG,
   };
 }
 
-// The audit file: ${AUTOPILOT_HOME:-$HOME/.autopilot}/state/pm-force-audit.jsonl.
+// The audit file: <live-state base>/pm-force-audit.jsonl, base from scripts/lib/live-state-dir.js.
+// Throws LiveDirRefusedError when an explicit AUTOPILOT_LIVE_DIR override fails its safety checks.
 function auditFile(env) {
   const e = env || process.env;
-  const home = (e.AUTOPILOT_HOME && String(e.AUTOPILOT_HOME).trim()) || path.join(e.HOME || os.homedir(), '.autopilot');
-  return path.join(home, 'state', 'pm-force-audit.jsonl');
+  return path.join(resolveLiveDir({ env: e }).base, 'pm-force-audit.jsonl');
 }
 
-// Append one JSON audit line for a bypass and return the file written (null when the write failed).
-// record: {at?, actor?, task?, op?, bypassed?, reason?}. `bypassed` is the list of guard names this
-// call was forced through; `actor` defaults to the PM seat member. Best-effort: never throws.
+// Append one JSON audit line for a bypass and return the file written (null when the write
+// failed). record: {op, target, skipped, reason}. Best-effort: never throws — a failed audit
+// must never break a guard.
 function audit(record, env) {
   try {
     const e = env || process.env;
     const r = record && typeof record === 'object' ? record : {};
     const row = {
-      at: typeof r.at === 'string' && r.at ? r.at : new Date().toISOString(),
-      actor: typeof r.actor === 'string' && r.actor ? r.actor : (memberOf(e) || 'unknown'),
-      task: typeof r.task === 'string' ? r.task : '',
+      namespace: NAMESPACE,
+      atMs: Date.now(),
+      actor: actorAddress(e),
+      target: typeof r.target === 'string' && r.target ? r.target : null,
       op: typeof r.op === 'string' ? r.op : '',
-      bypassed: Array.isArray(r.bypassed) ? r.bypassed : [],
+      skipped: Array.isArray(r.skipped) ? r.skipped.map((s) => String(s)) : [],
       reason: typeof r.reason === 'string' ? r.reason : '',
     };
     const file = auditFile(e);
@@ -157,4 +213,4 @@ function audit(record, env) {
   }
 }
 
-module.exports = { isPmSeat, forceReason, forceFlagPresent, decision, audit, auditFile, memberOf, PM_MEMBER, NOT_PM_TAG };
+module.exports = { decision, forceReason, targetOf, isPmSeat, audit, auditFile, NOT_PM_TAG, NAMESPACE, MAX_REASON };

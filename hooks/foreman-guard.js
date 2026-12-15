@@ -1063,7 +1063,8 @@ function emit(decision, reason) {
     if (pmForceState.bypass) {
       pmForce.audit({
         op: pmForceState.op,
-        bypassed: ['foreman-guard'],
+        target: pmForceState.target,
+        skipped: ['foreman-guard'],
         reason: pmForceState.reason,
       }, process.env);
       process.stderr.write(`foreman-guard: pm-force 放行（${pmForceState.reason}），已寫稽核。\n`);

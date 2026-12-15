@@ -8,6 +8,9 @@
  * reason:
  *   - Bash: the command carries `--pm-force "<reason>"` (also `--pm-force '…'`, `--pm-force=<r>`,
  *     `--pm-force <r>`); the value is a quoted string (spaces allowed) or one bare word.
+ *     The flag itself must be a standalone option token — at the start of the command or after
+ *     whitespace, and not inside a quoted string — so a flag suffix inside an ordinary argument
+ *     (worker--pm-force) or inside the quoted message body (fix--pm-force) never counts.
  *   - MCP: the tool_input field `pm_force` (a string).
  *
  * The reason is ONE line of at most MAX_REASON (300) characters. An empty, whitespace-only,
@@ -59,6 +62,7 @@ const { resolveLiveDir } = require('../../scripts/lib/live-state-dir.js');
 const NAMESPACE = 'autopilot';
 const NOT_PM_TAG = 'pm_force_not_pm';
 const MAX_REASON = 300;
+const FLAG = '--pm-force';
 
 // A valid force reason: one line, at most MAX_REASON chars, non-blank. Anything else — empty,
 // whitespace-only, a newline (LF or CR) anywhere, or over MAX_REASON — counts as NO flag.
@@ -109,23 +113,56 @@ function flagValueStart(s, i) {
   return [i, glued];
 }
 
+// Every start index of a genuine `--pm-force` option token in the command: at the start of the
+// command or immediately after whitespace, NOT inside any quoted string, and still followed by
+// `=`, whitespace, or end-of-string (the same right-side contract the old global regex carried).
+// A flag suffix inside an ordinary argument (`worker--pm-force`, `fix--pm-force`) is not a flag —
+// its preceding char is not whitespace — and `--pm-force` inside the quoted message body of
+// `fleet send … "review fix--pm-force …"` is message text, not a force. The quote handling
+// mirrors consumeValue: "…" with backslash escapes, '…' verbatim.
+function flagTokenStarts(s) {
+  const starts = [];
+  let inS = false;
+  let inD = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inD) {
+      if (c === '\\' && i + 1 < s.length) i++; // escaped char inside "…", same as consumeValue
+      else if (c === '"') inD = false;
+      continue;
+    }
+    if (inS) {
+      if (c === "'") inS = false;
+      continue;
+    }
+    if (c === '"') { inD = true; continue; }
+    if (c === "'") { inS = true; continue; }
+    if (s.startsWith(FLAG, i) && (i === 0 || /\s/.test(s[i - 1]))) {
+      const nx = s[i + FLAG.length];
+      if (nx === undefined || nx === '=' || /\s/.test(nx)) starts.push(i);
+    }
+  }
+  return starts;
+}
+
 // Scan a Bash command for `--pm-force`. Returns {value, start, end} of the FIRST VALID value
 // (a quoted string, or a single bare word) — start/end delimit the whole `--pm-force[=]` flag
 // and its consumed value — or null when no occurrence carries one. A REJECTED value (empty,
 // multi-line, over-long) is consumed: the cursor advances past the whole value, so flag-looking
-// text inside a rejected reason is never re-read as another --pm-force.
+// text inside a rejected reason is never re-read as another --pm-force. Only genuine option
+// tokens count (see flagTokenStarts) — never flag text inside an argument or a quoted string.
 function bashForceInfo(command) {
   const s = String(command || '');
-  const flagRe = /--pm-force(?==|[\s]|$)/g;
-  let m;
-  while ((m = flagRe.exec(s)) !== null) {
-    const [i, glued] = flagValueStart(s, m.index + m[0].length);
+  let skipUntil = 0;
+  for (const start of flagTokenStarts(s)) {
+    if (start < skipUntil) continue; // inside a value already consumed by a rejected occurrence
+    const [i, glued] = flagValueStart(s, start + FLAG.length);
     if (i >= s.length) continue;
     if (glued && (s[i] === ' ' || s[i] === '\t')) continue; // `--pm-force= ` — empty glued value
     const [raw, end] = consumeValue(s, i);
     const val = validReason(raw);
-    if (val !== '') return { value: val, start: m.index, end }; // the first valid value wins
-    flagRe.lastIndex = end; // rejected: continue AFTER the value, not after the flag
+    if (val !== '') return { value: val, start, end }; // the first valid value wins
+    skipUntil = end; // rejected: continue AFTER the value, not after the flag
   }
   return null;
 }
@@ -140,22 +177,24 @@ function bashForce(command) {
 // Blank out every `--pm-force` flag together with the value it consumes. A force reason is audit
 // text (the row's `reason` field), never a destination: a task id or seat address mentioned only
 // inside a reason must not replace the real call destination in the audit `target`. Rejected
-// values are blanked too — they are still flag text, not call arguments.
+// values are blanked too — they are still flag text, not call arguments. Only genuine option
+// tokens are blanked (see flagTokenStarts): `--pm-force` inside an ordinary argument or inside
+// the quoted message body of the call stays put, so an id in the message is still findable.
 function bashCommandWithoutForces(command) {
   const s = String(command || '');
-  const flagRe = /--pm-force(?==|[\s]|$)/g;
   let out = '';
   let last = 0;
-  let m;
-  while ((m = flagRe.exec(s)) !== null) {
-    const [i, glued] = flagValueStart(s, m.index + m[0].length);
+  let skipUntil = 0;
+  for (const start of flagTokenStarts(s)) {
+    if (start < skipUntil) continue; // inside a value already blanked
+    const [i, glued] = flagValueStart(s, start + FLAG.length);
     let end = i;
     if (i < s.length && !(glued && (s[i] === ' ' || s[i] === '\t'))) {
       end = consumeValue(s, i)[1];
     }
-    out += s.slice(last, m.index);
+    out += s.slice(last, start);
     last = end;
-    flagRe.lastIndex = end; // never rescan inside a consumed value
+    skipUntil = end; // never rescan inside a consumed value
   }
   return out + s.slice(last);
 }

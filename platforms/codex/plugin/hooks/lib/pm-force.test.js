@@ -258,6 +258,26 @@ test('lib: flag text inside a rejected reason is not re-scanned as a new force',
   assert.equal(b(`fleet task accept ${ID26} --pm-force "a\nb" --pm-force ok`), 'ok');
 });
 
+// Review MUST-FIX (force-token-boundary): the flag is only a standalone option token — at the
+// start of the command or after whitespace, and NOT inside a quoted string. A flag suffix inside
+// an ordinary argument (worker--claude, fix--pm-force) or the whole thing inside the quoted
+// message body is message text, not a force. Red before the fix: the scrubber matched the quoted
+// `fix--pm-force 01M9…` occurrence and blanked the task id in the message, so the audit target
+// fell back to the seat address instead of the id (the id must win — task id first).
+test('lib: the flag must be a standalone unquoted token; a quoted fix--pm-force is message text', () => {
+  const TID = '01M9REQBEPA0D22J8S571AVPSF';
+  const cmd = `fleet send ns/host/worker--claude --pm-force ok "review fix--pm-force ${TID}"`;
+  assert.equal(pmForce.forceReason('Bash', { command: cmd }), 'ok');
+  assert.equal(pmForce.targetOf('Bash', { command: cmd }), TID);
+  withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
+    assert.equal(pmForce.decision('Bash', { command: cmd }, process.env).target, TID);
+  });
+  // a flag suffix inside an ordinary argument is never a flag
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet send ns/host/worker--pm-force hi' }), '');
+  // the flag inside the quoted message body is message text, not a force
+  assert.equal(pmForce.forceReason('Bash', { command: `fleet send ns/host/worker--claude "review fix--pm-force ${TID}"` }), '');
+});
+
 test('lib: audit writes one fleet-shaped line under the live-state base and a refusal never throws', () => {
   const home = mkScratch('pm-force-audit-');
   try {

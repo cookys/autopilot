@@ -305,6 +305,99 @@ test('lib: FLEET_ADDRESS unset -> ownerAddress() is the sole seat source (a PM s
   }
 });
 
+// A DEFINED env seat is authoritative even when it is the empty string (negative control:
+// under the old truthiness check `FLEET_ADDRESS || AUTOPILOT_FLEET_ADDRESS || ''` an empty
+// value fell through to ownerAddress(), and the stub whoami answering ns/c/pm would have
+// "repaired" it into the PM seat and passed the note).
+test('lib: a DEFINED empty FLEET_ADDRESS is the seat — never repaired by ownerAddress', () => {
+  const home = mkScratch('pm-note-empty-');
+  const binDir = mkScratch('pm-note-empty-bin-');
+  try {
+    writeDecisions(home, 'ns/c/pm', []);
+    const fleetBin = stubFleetBin(binDir);
+    withEnv(Object.assign({}, WHOAMI_ENV, {
+      CLAUDE_CODE_SESSION_ID: 'pm-empty-sid-1',
+      FLEET_BIN: fleetBin,
+    }), () => {
+      const env = {
+        FLEET_ADDRESS: '', // defined (empty): authoritative — unresolvable, fail closed
+        HOME: home,
+        AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state'),
+      };
+      assert.equal(pmSeat.thisSeat(env), null, 'a defined-empty FLEET_ADDRESS is unresolvable, never repaired by ownerAddress');
+      assert.equal(pmSeat.isPmSeat(env), false, 'a defined-empty FLEET_ADDRESS is not the PM even when whoami resolves to the PM seat');
+      assert.deepEqual(
+        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env }),
+        { ok: false, why: 'seat-unresolved' },
+        'a qualifying MCP note does not pass under a defined-empty seat',
+      );
+      assert.equal(passLines(home).length, 0, 'no audit line for the blocked defined-empty-seat call');
+    });
+  } finally {
+    rmScratch(home);
+    rmScratch(binDir);
+  }
+});
+
+test('lib: a DEFINED empty AUTOPILOT_FLEET_ADDRESS is the seat — never repaired by ownerAddress', () => {
+  const home = mkScratch('pm-note-empty-auto-');
+  const binDir = mkScratch('pm-note-empty-auto-bin-');
+  try {
+    writeDecisions(home, 'ns/c/pm', []);
+    const fleetBin = stubFleetBin(binDir);
+    withEnv(Object.assign({}, WHOAMI_ENV, {
+      CLAUDE_CODE_SESSION_ID: 'pm-empty-auto-sid-1',
+      FLEET_BIN: fleetBin,
+    }), () => {
+      const env = {
+        FLEET_ADDRESS: undefined, // FLEET_ADDRESS undefined: the check must not stop there
+        AUTOPILOT_FLEET_ADDRESS: '', // defined (empty): authoritative — unresolvable, fail closed
+        HOME: home,
+        AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state'),
+      };
+      assert.equal(pmSeat.thisSeat(env), null, 'a defined-empty AUTOPILOT_FLEET_ADDRESS is unresolvable, never repaired by ownerAddress');
+      assert.equal(pmSeat.isPmSeat(env), false, 'a defined-empty AUTOPILOT_FLEET_ADDRESS is not the PM even when whoami resolves to the PM seat');
+      assert.deepEqual(
+        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env }),
+        { ok: false, why: 'seat-unresolved' },
+        'a qualifying MCP note does not pass under a defined-empty AUTOPILOT_FLEET_ADDRESS',
+      );
+      assert.equal(passLines(home).length, 0, 'no audit line for the blocked defined-empty-seat call');
+    });
+  } finally {
+    rmScratch(home);
+    rmScratch(binDir);
+  }
+});
+
+test('lib: NEITHER var defined -> ownerAddress() is the sole seat source (a PM seat passes as usual)', () => {
+  const home = mkScratch('pm-note-owner2-');
+  const binDir = mkScratch('pm-note-owner2-bin-');
+  try {
+    writeDecisions(home, 'ns/c/pm', []);
+    const fleetBin = stubFleetBin(binDir);
+    withEnv(Object.assign({}, WHOAMI_ENV, {
+      CLAUDE_CODE_SESSION_ID: 'pm-owner2-sid-1',
+      FLEET_BIN: fleetBin,
+    }), () => {
+      const env = {
+        FLEET_ADDRESS: undefined, // neither var defined: the whoami fallback stays in play
+        AUTOPILOT_FLEET_ADDRESS: undefined,
+        HOME: home,
+        AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state'),
+      };
+      assert.equal(pmSeat.thisSeat(env), 'ns/c/pm', 'neither env var defined: ownerAddress() (the whoami fallback) resolves the seat');
+      const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env });
+      assert.equal(r.ok, true, `the PM seat via ownerAddress passes as usual, got ${JSON.stringify(r)}`);
+      assert.equal(r.record.seat, 'ns/c/pm');
+      assert.equal(passLines(home).length, 1, 'the pass writes one audit line');
+    });
+  } finally {
+    rmScratch(home);
+    rmScratch(binDir);
+  }
+});
+
 test('lib: a decisions.toml that is not valid TOML, table-scoped, or wrong-typed is not the PM (fail closed)', () => {
   const home = mkScratch('pm-note-toml-');
   try {

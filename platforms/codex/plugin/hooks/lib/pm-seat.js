@@ -144,20 +144,31 @@ function pmSeats(env) {
   return seats;
 }
 
-// This session's fleet seat address (ns/courier/member, @session stripped), or null. A set env
-// seat (the FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS env, as _shared/fleet-seat.js reads them)
-// is AUTHORITATIVE: a non-empty value is the seat, and a malformed one is unresolvable (fail
-// closed) — it is never "repaired" by the whoami fallback, so a worker that declared a
-// malformed seat can never be resolved into the PM seat through ownerAddress(). Only when
-// neither env var is set at all does the resolver fall back to scripts/lib/fleet-task.js
-// ownerAddress() (the `fleet whoami --session` fallback every seat-gated hook already performs).
+// This session's fleet seat address (ns/courier/member, @session stripped), or null. A DEFINED
+// env seat (the FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS env, as _shared/fleet-seat.js reads
+// them) is AUTHORITATIVE — a definition counts even for the empty string: it is used as the
+// seat source, and an empty or malformed value is unresolvable (fail closed). It is never
+// "repaired" by the whoami fallback, so a worker that declared an empty or malformed seat can
+// never be resolved into the PM seat through ownerAddress(). Only when NEITHER env var is
+// defined at all does the resolver fall back to scripts/lib/fleet-task.js
+// ownerAddress() (the `fleet whoami --session` fallback every seat-gated hook already
+// performs). When both vars are defined, FLEET_ADDRESS wins.
 // A seat that is not exactly three segments is unresolvable (fail closed).
 function thisSeat(env) {
   const e = env || process.env;
-  const fromEnv = String(e.FLEET_ADDRESS || e.AUTOPILOT_FLEET_ADDRESS || '');
-  if (fromEnv) {
-    // Set but malformed: the declared seat IS the seat — null, never the ownerAddress() result.
-    const addr = fromEnv.trim().replace(/@.*$/, '');
+  let declared;
+  let defined = false;
+  if (e.FLEET_ADDRESS !== undefined) {
+    declared = e.FLEET_ADDRESS;
+    defined = true;
+  } else if (e.AUTOPILOT_FLEET_ADDRESS !== undefined) {
+    declared = e.AUTOPILOT_FLEET_ADDRESS;
+    defined = true;
+  }
+  if (defined) {
+    // Defined is the seat: empty or malformed is unresolvable — null, never the
+    // ownerAddress() result.
+    const addr = String(declared == null ? '' : declared).trim().replace(/@.*$/, '');
     return PM_ADDR_RE.test(addr) ? addr : null;
   }
   try {

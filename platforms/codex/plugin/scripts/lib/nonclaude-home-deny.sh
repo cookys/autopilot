@@ -231,10 +231,11 @@ nonclaude_home_deny_build_prefix() {
     # a tmux-<uid> dir, that dir is masked too. Mirrors sandbox_setup in dispatch-hetero.sh.
     local -a tmux_args=()
     local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
-    # Test seam, same family as dispatch-hetero's HETERO_TEST_* knobs. The prefix library is
-    # sourced directly by tests that never set the hetero seam switch, so this one is not
-    # gated behind AUTOPILOT_TEST_ALLOW_HETERO_SEAMS.
-    if [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
+    # Test seam, same family as dispatch-hetero's HETERO_TEST_* knobs: the override is
+    # honoured ONLY with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1. Without the switch an
+    # inherited override must never displace the default socket dir — a stale path would
+    # leave /tmp/tmux-<uid> unmasked in production (Fleet-Task 01M9VWEA6WY1P8HSH38FYJ5222).
+    if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
       _ap_tmux_uid_dir="$NONCLAUDE_HOME_DENY_TMUX_UID_DIR"
     fi
     [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
@@ -259,7 +260,8 @@ nonclaude_home_deny_build_prefix() {
   else
     local -a tmux_args=()
     local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
-    if [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
+    # Test seam: honoured only with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 (codex branch above).
+    if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
       _ap_tmux_uid_dir="$NONCLAUDE_HOME_DENY_TMUX_UID_DIR"
     fi
     [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")

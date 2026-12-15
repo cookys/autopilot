@@ -15,6 +15,10 @@
 #     tmpfs line removed (c) goes red; with the default-dir exists-gate removed (d) and
 #     with the saved-TMUX_TMPDIR mask removed (e) go red on the assembled argv — (d)/(e)
 #     assert argv shapes only, so they run even where bwrap cannot create a namespace.
+#     (f-mut)/(f2) are seam-gate controls: with the sandbox_setup HETERO_TEST_TMUX_UID_DIR
+#     gate reverted, an inherited override displaces the default dir without the seam switch
+#     (f red); with the deny-lib NONCLAUDE_HOME_DENY_TMUX_UID_DIR gates reverted, the same
+#     happens in the deny prefix (f2 red).
 # tmux safety: this suite NEVER runs tmux without -S. The fake server uses a unique
 # socket under /tmp/tmux-<uid>/<own-mark>/sock; the suite creates only its own files
 # there and removes only its own files. Other sessions' sockets are never touched.
@@ -215,6 +219,88 @@ ARGV_MUT_E="$TEST_TMP/argv-mut-nosave.txt"
 ) > "$ARGV_MUT_E" || fail "mutant (no saved-TMUX_TMPDIR mask) sandbox_setup failed"
 assert_not_contains "$(paste -sd' ' "$ARGV_MUT_E")" "$CUSTOM_TTD/tmux-$UID_NUM" \
   "mutant (no saved-TMUX_TMPDIR mask): custom tmux dir no longer covered (custom-tmux-dir-lost red)"
+
+# (f) seam-gate on the uid-dir overrides (Fleet-Task 01M9VWEA6WY1P8HSH38FYJ5222): without
+# AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 BOTH overrides (dispatch-hetero's HETERO_TEST_TMUX_UID_DIR
+# and the deny lib's NONCLAUDE_HOME_DENY_TMUX_UID_DIR) must be inert — the argv still masks the
+# DEFAULT uid dir. The default path is created only when the host does not already have it, and
+# removed only when this suite created it (never the other way round).
+DEFAULT_UID_DIR_EXISTED=0
+if [ -d "$TMUX_DIR" ]; then DEFAULT_UID_DIR_EXISTED=1; else mkdir -p "$TMUX_DIR" || fail "(f) cannot create $TMUX_DIR"; fi
+ARGV_NOSEAM="$TEST_TMP/argv-no-seam-override.txt"
+(
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  unset TMUX_TMPDIR
+  # both overrides set, seam switch deliberately NOT set: both must be inert.
+  export HETERO_TEST_TMUX_UID_DIR="$MISSING_UID_DIR" NONCLAUDE_HOME_DENY_TMUX_UID_DIR="$MISSING_UID_DIR"
+  unset AUTOPILOT_TEST_ALLOW_HETERO_SEAMS
+  . "$FNS"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_NOSEAM" || fail "sandbox_setup (no-seam override) failed"
+assert_contains "$(paste -sd' ' "$ARGV_NOSEAM")" "--tmpfs $TMUX_DIR" \
+  "(f) no seam switch: inherited uid-dir overrides are inert; the default uid dir is still masked"
+assert_not_contains "$(paste -sd' ' "$ARGV_NOSEAM")" "$MISSING_UID_DIR" \
+  "(f) no seam switch: the override path does not reach the argv"
+
+# (f-mut) negative control for (f): revert the sandbox_setup seam gate (HETERO_TEST_* honoured
+# unconditionally) -> the override displaces the default dir even without the switch; (f) red.
+MUT_F="$TEST_TMP/mut-nogate-f"
+make_pre_tree "$MUT_F"
+rm -f "$MUT_F/scripts/dispatch-hetero.sh"
+# Point the override at an EXISTING dir: an ungated gate then masks the override path in place
+# of the default dir. (MISSING_UID_DIR would leave the mutant argv identical to the fixed one —
+# the exists-gate hides it — so the control cannot go red.)
+PRESENT_F="$TEST_TMP/present-fake-uid-dir"
+mkdir -p "$PRESENT_F"
+sed_mutant "$SCRIPT" "$MUT_F/scripts/dispatch-hetero.sh" \
+  's/^  if \[ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" \] && \[ -n "${HETERO_TEST_TMUX_UID_DIR:-}" \]; then$/  if [ -n "${HETERO_TEST_TMUX_UID_DIR:-}" ]; then/' \
+  || fail "mutant anchor (sandbox_setup HETERO_TEST_TMUX_UID_DIR gate) did not match"
+chmod +x "$MUT_F/scripts/dispatch-hetero.sh"
+FNS_MUT_F="$TEST_TMP/notmux-fns-mut-f.sh"
+: > "$FNS_MUT_F"
+for f in current_runner_name sandbox_setup; do
+  awk -v f="$f" '$0 == f "() {" {p=1} p {print} p && $0 == "}" {exit}' "$MUT_F/scripts/dispatch-hetero.sh" >> "$FNS_MUT_F"
+done
+ARGV_MUT_F="$TEST_TMP/argv-mut-nogate-f.txt"
+(
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  unset TMUX_TMPDIR
+  export HETERO_TEST_TMUX_UID_DIR="$PRESENT_F"
+  unset AUTOPILOT_TEST_ALLOW_HETERO_SEAMS
+  . "$FNS_MUT_F"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_MUT_F" || fail "mutant (no sandbox_setup seam gate) sandbox_setup failed"
+assert_contains "$(paste -sd' ' "$ARGV_MUT_F")" "--tmpfs $PRESENT_F" \
+  "mutant (no sandbox_setup seam gate): override masks its own path without the switch (f red)"
+assert_not_contains "$(paste -sd' ' "$ARGV_MUT_F")" "--tmpfs $TMUX_DIR" \
+  "mutant (no sandbox_setup seam gate): the default uid dir is no longer masked (f red)"
+if [ "$DEFAULT_UID_DIR_EXISTED" = 0 ]; then rmdir -- "$TMUX_DIR" 2>/dev/null || true; fi
+
+# (f2) same seam gate in the deny-lib prefix itself: build_prefix with the override set and
+# the seam switch ABSENT must still mask the default uid dir, not the override.
+ARGV_DENY_NOSEAM="$TEST_TMP/argv-deny-no-seam.txt"
+(
+  export HOME="$FAKE_HOME"
+  unset AUTOPILOT_TEST_ALLOW_HETERO_SEAMS
+  . "$DENY_LIB"
+  NONCLAUDE_HOME_DENY_ACTIVE=1
+  NONCLAUDE_HOME_DENY_BWRAP_BIN="$(command -v bwrap || echo /usr/bin/bwrap)"
+  NONCLAUDE_HOME_DENY_BWRAP_ARGS=(--unsetenv CLAUDE_CONFIG_DIR)
+  NONCLAUDE_HOME_DENY_RUNNER=agy
+  NONCLAUDE_HOME_DENY_TMUX_UID_DIR="$MISSING_UID_DIR"
+  nonclaude_home_deny_build_prefix
+  printf '%s\n' "${NONCLAUDE_HOME_DENY_PREFIX[@]}"
+) > "$ARGV_DENY_NOSEAM" || fail "deny build_prefix (no-seam override) failed"
+assert_contains "$(paste -sd' ' "$ARGV_DENY_NOSEAM")" "--tmpfs $TMUX_DIR" \
+  "(f2) deny prefix without the seam switch masks the default uid dir, not the inherited override"
+assert_not_contains "$(paste -sd' ' "$ARGV_DENY_NOSEAM")" "$MISSING_UID_DIR" \
+  "(f2) deny prefix without the seam switch keeps the override path out of the argv"
+n="$(grep -c 'AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" \] && \[ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR' "$DENY_LIB")"
+assert_eq "$n" "2" "deny lib gates both uid-dir override reads behind the seam switch"
 
 # 1d. env allowlist belt: a stray tmux entry never reaches WORKER_ENV_ARGS, and the
 # skip case exists in worker_env_build.

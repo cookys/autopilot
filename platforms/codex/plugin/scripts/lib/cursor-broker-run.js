@@ -17,7 +17,11 @@ async function run([worktree, promptFile, model, timeout, runId, out, runner = '
     const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, ...opts });
     if (r.error || r.status !== 0) {
       const subcommand = args[0] === '-c' || args[0] === '-C' ? args[2] : args[0];
-      const stderr = (r.stderr || r.error?.message || '').split(/\r?\n/, 1)[0].slice(0, 200);
+      // git's own stderr goes to our stderr verbatim on failure (quiet on success): the
+      // summary line below keeps only the first 200 chars, which used to be the whole story.
+      const stderrText = (typeof r.stderr === 'string' && r.stderr.trim() !== '') ? r.stderr : (r.error ? String(r.error.message) : '');
+      if (stderrText !== '') process.stderr.write(stderrText.endsWith('\n') ? stderrText : stderrText + '\n');
+      const stderr = stderrText.split(/\r?\n/, 1)[0].slice(0, 200);
       throw new Error(`${runner} broker git operation failed: git ${subcommand} rc=${r.status}: ${stderr}`);
     }
     return r.stdout.trim();

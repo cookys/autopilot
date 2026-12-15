@@ -33,10 +33,17 @@ function brokerConfig(runner = 'cursor', env = process.env) {
   };
   throw new Error('unknown broker runner');
 }
-// Pure precedence rule; socketGroup is supplied by the caller's stat probe.
+// Pure precedence rule; socketGroup is supplied by the caller's stat probe. When neither
+// source names a group, refuse: the old fixed fallback silently ran `sg` for a group the
+// account may not have (build hosts without it died deep in the run instead of up front).
 function resolveBrokerGroup(runner, env = process.env, socketGroup = '') {
   const key = runner === 'kimi' ? 'AUTOPILOT_KIMI_BROKER_GROUP' : 'AUTOPILOT_CURSOR_BROKER_GROUP';
-  return env[key] || socketGroup || 'lanegit';
+  const group = env[key] || socketGroup;
+  if (!group) {
+    const socket = brokerConfig(runner, env).socket;
+    throw new Error(`${runner} broker group unknown (socket: ${socket}): set ${key} or make the socket's own group readable (stat)`);
+  }
+  return group;
 }
 function brokerGroup(runner, env = process.env) {
   const result = spawnSync('stat', ['-c', '%G', '--', brokerConfig(runner, env).socket], { encoding: 'utf8' });
@@ -156,7 +163,12 @@ function probeAvailable(runner, env, now) {
   return probed.status === 0 || probed.status === 3 ? probed.status : 4;
 }
 function brokerAvailable(runner = 'kimi', { env = process.env, now } = {}) {
-  if (socketDenied(runner, env)) return probeAvailable(runner, env, now) === 0;
+  if (socketDenied(runner, env)) {
+    // A group that cannot be resolved (no env, unreadable socket group) makes the wrapper
+    // probe impossible: report unavailable to boolean callers instead of throwing. The CLI
+    // `available` path surfaces the rich refusal itself.
+    try { return probeAvailable(runner, env, now) === 0; } catch { return false; }
+  }
   return brokerAvailableDirect(runner, { env, now });
 }
 function observeQuota(runner, verdict, fields = {}) {
@@ -170,7 +182,7 @@ async function main(argv) {
   if (argv[0] === 'available' || argv[0] === 'available-direct') {
     const direct = argv[0] === 'available-direct';
     if (direct ? argv.length !== 2 && argv.length !== 3 : argv.length !== 2) throw new Error('broker available requires runner');
-    const deniedMsg = `${argv[1]} broker socket not accessible: run under the socket's group (e.g. sg lanegit -c ...)\n`;
+    const deniedMsg = `${argv[1]} broker socket not accessible: run under the socket's group\n`;
     if (socketDenied(argv[1])) {
       if (direct) {
         process.stderr.write(deniedMsg);

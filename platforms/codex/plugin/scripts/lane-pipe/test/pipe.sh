@@ -80,17 +80,23 @@ printf -v custom_cmd 'bash %q' "$D/gate-success"
 REGATE_CMD="$custom_cmd" bash "$P/pipe4.sh" custom "$wt" T || true
 [[ $(cat "$STATE/command-ran") == "$wt" ]]
 [[ -f $STATE/runs/custom.log ]]
-# Exercise the documented command against conflicting trusted and candidate gates.
-mkdir -p "$wt/scripts"
+# Exercise the documented command through pipe4 against conflicting gates.
+mkdir -p "$wt/scripts" "$AP/scripts/lane-pipe"
+cp "$P/regate-affected.sh" "$P/common.sh" "$AP/scripts/lane-pipe/"
 cat >"$AP/scripts/affected-suites.js" <<'GATE'
-process.exit(process.cwd() === process.argv.at(-1) ? 1 : 2)
+require('fs').writeFileSync(process.env.STATE + '/gate-args', JSON.stringify({cwd: process.cwd(), args: process.argv.slice(2)}))
+process.exit(23)
 GATE
 echo 'process.exit(0)' > "$wt/scripts/affected-suites.js"
 documented_cmd=$(sed -n 's/.*For autopilot: `\(REGATE_CMD=.*\)`\./\1/p' "$P/README.md")
 [[ -n $documented_cmd ]]
 eval "$documented_cmd"
 if REGATE_CMD="$REGATE_CMD" bash "$P/pipe4.sh" trusted "$wt" T; then exit 2; fi
-grep -Fx 'trusted REGATE-RED rc=1' "$STATE/pipe.result"
+grep -Fx 'trusted REGATE-RED rc=23' "$STATE/pipe.result"
+node - "$STATE/gate-args" "$wt" <<'CHECK'
+const {cwd, args} = JSON.parse(require('fs').readFileSync(process.argv[2]))
+if (cwd !== process.argv[3] || JSON.stringify(args) !== JSON.stringify(['--base', 'origin/develop', '--fast', '--run'])) process.exit(1)
+CHECK
 rm -rf "$wt/scripts"
 if GATE_RC=1 bash "$P/pipe4.sh" test "$wt" T; then exit 2; fi
 grep -Fx 'test REGATE-RED rc=1' "$STATE/pipe.result"

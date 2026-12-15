@@ -43,7 +43,7 @@ run_pms() { # <repo> <out> [ENV=VAL ...]
   PMS_OUT="$TEST_TMP/pms.out"; PMS_ERR="$TEST_TMP/pms.err"
   ( cd "$repo" && env PATH="$FLEET_STUB_DIR:$PATH" \
       AUTOPILOT_GATE_RECEIPT=off AUTOPILOT_TEST_POST_MERGE_MAX_S=120 "$@" \
-      bash "$PMS" --merged "$head" --base "$base" --notify dummy@example.invalid --out "$out" \
+      bash "$PMS" --merged "$head" --base "$base" --notify test-user --out "$out" \
       >"$PMS_OUT" 2>"$PMS_ERR" )
   PMS_RC=$?
 }

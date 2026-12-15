@@ -21,11 +21,11 @@ export const DECIDE_HYSTERESIS = 2
 export const DECIDE_MIN_COL_W = 40
 export const DECIDE_COL_SEP_W = 3
 export const DECIDE_COMPACT_MAX_ROWS = 10
-// PM 01M8KBE3 (2026-11-29): 待決 three-column layout — left 40 cards, middle the card content, right 65 for 等你動手 and 我問;
-// below 160 columns the two-column layout stays.
+// PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): 待決 two-column layout at >= 160 columns — left 40 cards, the
+// merged column (the 待決/我問 tabs: the focused card detail + 等你動手 on 待決, the 我問 list on 我問) takes everything the
+// left column leaves. Below 160 columns the two-column layout stays.
 export const DECIDE_THREE_MIN_COLS = 160
 export const DECIDE_THREE_LEFT_W = 40
-export const DECIDE_THREE_RIGHT_W = 65
 
 export type DecideLayoutMode = 'dual' | 'single'
 

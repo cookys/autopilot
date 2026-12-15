@@ -101,7 +101,7 @@ import { wideTodo } from './wide/todo'
 import { ctxPctOf, untilText } from './wide/data'
 import { wideHelp } from './wide/help'
 import type { KeyAction } from './pages/keys'
-import { decideReduce, NO_NAV, v74Pool } from './pages/decide'
+import { decideReduce, NO_NAV, v74Pool, isMergedLayout } from './pages/decide'
 import type { DecideNav } from './pages/decide'
 import { DECIDE_COMPACT_MAX_ROWS, decideLayoutMode } from './pages/layout'
 import type { DecideLayoutMode } from './pages/layout'
@@ -474,6 +474,9 @@ function navSnapshot(): SavedNav {
     opt: decideLocal.opt,
     bgOpen: decideLocal.bgOpen,
     compactExpanded: decideLocal.compactExpanded,
+    tab: decideLocal.tab, // Fleet 01M9X56WY2: 待決/我問 tab (the 我問 cursor/expand ride along so a reload keeps both)
+    askCursor: askPaneCursor,
+    askExpanded: askPaneExpanded,
   }
   if (typeof decideLocal.detailOffset === 'number') decide.detailOffset = decideLocal.detailOffset
   return {
@@ -2103,7 +2106,7 @@ const focusRows = (id: string, expanded: boolean): number => {
   if (id === 'review') return Math.max(1, kreviewFeed.rows()?.length ?? 0) // 候選教訓 rows hold the focus (a/x act on the focused one)
   return 1
 }
-let decideLocal: Pick<DecideNav, 'cursor' | 'folded' | 'textMode' | 'textBuf' | 'opt' | 'detailOffset' | 'armed' | 'snap' | 'stale' | 'style' | 'bgOpen' | 'compactExpanded'> = { cursor: NO_NAV.cursor, folded: NO_NAV.folded, textMode: NO_NAV.textMode, textBuf: NO_NAV.textBuf, opt: NO_NAV.opt, style: 'D', bgOpen: false, compactExpanded: false }
+let decideLocal: Pick<DecideNav, 'cursor' | 'folded' | 'textMode' | 'textBuf' | 'opt' | 'detailOffset' | 'armed' | 'snap' | 'stale' | 'style' | 'bgOpen' | 'compactExpanded' | 'tab'> = { cursor: NO_NAV.cursor, folded: NO_NAV.folded, textMode: NO_NAV.textMode, textBuf: NO_NAV.textBuf, opt: NO_NAV.opt, style: 'D', bgOpen: false, compactExpanded: false, tab: 'card' }
 let bandExpand: BandExpandState = initialBandExpand('now')
 let decideLayout: DecideLayoutMode | null = null
 let decideMaxRows = 24
@@ -2305,6 +2308,25 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       }
       return
     }
+    // Fleet 01M9X56WY2 (review F1): on the 我問 tab (the merged 待決/我問 column, the framed box not the wide console pane) j/k / Enter / Esc
+    // drive the ask list via the existing ask_move / ask_expand state, not the card — but ONLY while that column is actually drawn
+    // (isMergedLayout, the same judgment the screen and routeKey use). When the last ask expires and no card waits the column is gone
+    // and the stored 我問 tab is ignored (never cleared): j/k / Enter fall through to the cards. A folded Esc still closes the pane
+    // (falls through); a j/k with no open ask is a no-op, never the card.
+    const askTab = framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())
+    if (askTab && (k.kind === 'move' || k.kind === 'submit' || k.kind === 'close')) {
+      const open = openAskRows(asksFeed.rows() ?? [], Date.now())
+      if (k.kind === 'move') {
+        if (open.length > 0) {
+          askPaneCursor = Math.max(0, Math.min(Math.min(open.length, MAX_OPEN_ITEMS) - 1, askPaneCursor + k.by))
+          askPaneExpanded = false
+        }
+        void $.ui.invalidate('ui.render')
+        return
+      }
+      if (k.kind === 'submit') { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
+      if (k.kind === 'close' && askPaneExpanded) { askPaneExpanded = false; void $.ui.invalidate('ui.render'); return }
+    }
     if (k.kind === 'close') {
       markPaneClosed()
       await closePane($)
@@ -2347,8 +2369,13 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, t: tr, nowMs, v74 }
       const prevStyle = decideLocal.style ?? 'D'
       const cursorAtReduce = decideLocal.cursor
-      const r = decideReduce({ ...st, ...decideLocal }, k, ctx, nowMs)
-      decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded }
+      // Fleet 01M9X56WY2 (review F1): the stored nav never carries the feed's asks, but the reduce-side isMergedLayout gate of the
+      // 待決/我問 tab switch reads nav.asks — feed it the same feed rows the screen (the render nav) and the key handlers use, so all
+      // three honours of the merged column agree (without it the tab switch was dead at >= 160 cols with only open asks and no awaiting card).
+      const r = decideReduce({ ...st, ...decideLocal, asks: asksFeed.rows() ?? [] }, k, ctx, nowMs)
+      const prevTab = decideLocal.tab
+      decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded, tab: r.nav.tab ?? 'card' } // Fleet 01M9X56WY2: 待決/我問 tab rides the reducer state
+      if (decideLocal.tab !== prevTab) askPaneExpanded = false
       if (v74.decide !== null && decideLocal.cursor !== cursorAtReduce) {
         const anchored = v74.decide[decideLocal.cursor]
         cursorCardId = anchored === undefined ? null : anchored.id
@@ -2425,6 +2452,10 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     wide: bandWide,
     askFocus: page === 'decide' && askPaneFocus,
     askExpanded: page === 'decide' && askPaneExpanded,
+    // Fleet 01M9X56WY2 (review F1): routeKey's 我問 key routing (j/k / Enter / Esc) honours the stored ask focus only while the merged
+    // 待決/我問 column is drawn — the same isMergedLayout judgment the screen and the framed box use. When it is not drawn, the stored
+    // 我問 tab is ignored (never cleared) and j/k / Enter drive the cards.
+    merged: page === 'decide' && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now()),
   })
   if (act.kind !== 'none' && act.kind !== 'pass' && act.kind !== 'button') await frameKey($, act)
   return act
@@ -2437,7 +2468,23 @@ async function fillPrompt($: EngineInterface, text: string): Promise<void> {
 async function framePress($: EngineInterface, id: string): Promise<void> {
   try {
     if (id.startsWith(DISMISS_PRESS)) { await decidePress($, id); return }
-    else if (id === 'submit') await holdDecide($)
+    else if (id === 'decide:tab:card' || id === 'decide:tab:ask') {
+      // Fleet 01M9X56WY2 (review F1): a click on the inactive tab selects it (the active tab is plain text, not a Button, like the card list);
+      // honoured only while the merged 待決/我問 column is drawn (isMergedLayout, the same judgment as the screen and the key handlers)
+      const to: 'card' | 'ask' = id === 'decide:tab:ask' ? 'ask' : 'card'
+      if (isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now()) && decideLocal.tab !== to) {
+        decideLocal = { ...decideLocal, tab: to }
+        askPaneExpanded = false
+        void $.ui.invalidate('ui.render')
+      }
+      return
+    }
+    else if (id === 'submit') {
+      // on the 我問 tab the send row expands / folds the focused ask (existing ask_expand), it does not send (Fleet 01M9X56WY2 review F1:
+      // only while the merged column is drawn — isMergedLayout; a stale 我問 tab with no block to merge sends the card as usual)
+      if (framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())) { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
+      await holdDecide($)
+    }
     else if (/^decide:detail:\d+$/.test(id)) { decideLocal = { ...decideLocal, detailOffset: Number(id.slice('decide:detail:'.length)) } }
     else if (id === 'fleet:fold') { await frameKey($, { kind: 'fold' }); return } // use the same focus clamp as the fold key, including when a tall dock auto-unfolded the body
     else if (id === 'quota:open') { const expanded = !(pageView.quota?.expanded ?? false); pageView.quota = { ...(pageView.quota ?? { focus: 0, expanded: false }), expanded, folded: !expanded } }
@@ -2526,7 +2573,7 @@ export async function startLive($: EngineInterface): Promise<void> {
   panePlacementEpoch = 0
   pageView = {}
   const savedStyle = await $.store.get('decide.style').catch(() => undefined)
-  decideLocal = { cursor: NO_NAV.cursor, folded: NO_NAV.folded, textMode: NO_NAV.textMode, textBuf: NO_NAV.textBuf, opt: NO_NAV.opt, style: savedStyle === 'C' ? 'C' : 'D', bgOpen: false, compactExpanded: false }
+  decideLocal = { cursor: NO_NAV.cursor, folded: NO_NAV.folded, textMode: NO_NAV.textMode, textBuf: NO_NAV.textBuf, opt: NO_NAV.opt, style: savedStyle === 'C' ? 'C' : 'D', bgOpen: false, compactExpanded: false, tab: 'card' }
   Object.assign(pendingScroll, { list: newScroll(), detail: newScroll(), cursor: '' })
   const navRaw = await $.store.get('live.nav:' + (await $.session.cwd())).catch(() => undefined)
   const savedNav = parseSavedNav(navRaw)
@@ -2544,7 +2591,11 @@ export async function startLive($: EngineInterface): Promise<void> {
       bgOpen: savedNav.decide.bgOpen,
       compactExpanded: savedNav.decide.compactExpanded,
       ...(savedNav.decide.detailOffset === undefined ? {} : { detailOffset: savedNav.decide.detailOffset }),
+      tab: savedNav.decide.tab ?? 'card', // Fleet 01M9X56WY2: an older save has no tab -> 待決
     }
+    askPaneCursor = savedNav.decide.askCursor ?? 0
+    askPaneExpanded = savedNav.decide.askExpanded ?? false
+    askPaneFocus = savedNav.decide.tab === 'ask'
     pageView = savedNav.pageView
     for (const key of Object.keys(savedNav.pageScroll)) pageScroll[key] = savedNav.pageScroll[key]
     Object.assign(pendingScroll.list, savedNav.pendingList)

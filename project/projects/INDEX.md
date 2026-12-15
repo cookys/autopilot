@@ -847,3 +847,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-15 | [conv-WTREAP4](../plans/2026-12-15-conv-WTREAP4.md) | active | — | [plan](../plans/2026-12-15-conv-WTREAP4.md) |
 | 2026-12-15 | [conv-INJCUT5](../plans/2026-12-15-conv-INJCUT5.md) | active | — | [plan](../plans/2026-12-15-conv-INJCUT5.md) |
 | 2026-12-15 | [conv-CLEARWD5](../plans/2026-12-15-conv-CLEARWD5.md) | active | — | [plan](../plans/2026-12-15-conv-CLEARWD5.md) |
+| 2026-12-15 | [conv-WDLATE](../plans/2026-12-15-conv-WDLATE.md) | active | — | [plan](../plans/2026-12-15-conv-WDLATE.md) |

@@ -20,6 +20,13 @@
 #        `refs/remotes/team/eu/<branch>-c1`: the prefix strip takes the LONGEST matching
 #        remote name, so `-c1` is still recognized as remote-taken and the continuation
 #        lands on `-c2`.
+#   (2b3) continuation-names: the remote-tracking name list exceeds the pipe buffer
+#        (>128 KB) and the taken name `<branch>-c1` sorts FIRST: the exclusion
+#        comparison must not be a pipeline. Under pipefail an early `grep -q` match
+#        ends the read side while the writer still has hundreds of KB to go — the writer
+#        dies of SIGPIPE (rc 141), the pipeline fails, and the TAKEN -c1 reads as
+#        free. The here-string comparison (`grep -Fxq -- "$cand" <<<"$list"`) has no
+#        pipeline, so the continuation still lands on -c2.
 #   (2a2) continuation-names: a regex metacharacter in the branch name (`feat/a+b`): the old
 #        grep-based scanner embedded the name in regex patterns, where `+` is a quantifier —
 #        the metacharacter case must still pick -c2 when `<branch>-c1/topic` occupies -c1.
@@ -50,7 +57,9 @@
 # disables the remote-tracking name exclusion (case (2b-n)'s mutant picks -c1 over the
 # origin-occupied name — case (2b)'s -c2 assertions are the red) and a second mutant
 # flips the longest-match prefix guard (case (2b2-n)'s mutant mis-strips `team/eu/` —
-# case (2b2)'s -c2 assertions are the red); a mutant
+# case (2b2)'s -c2 assertions are the red); a third mutant reverts the exclusion to the
+# `printf | grep` pipeline (case (2b3-n)'s mutant SIGPIPEs on the >128 KB list whose
+# taken name sorts first — case (2b3)'s -c2 assertions are the red); a mutant
 # drops the ownership guard so the failed-attempt cleanup deletes the held branch at
 # sha-equality (case (2c-n) asserts that deletion, i.e. case (2c)'s survival assertion is
 # the red); a mutant breaks the porcelain occupancy match (case (2d-n) must then die on the
@@ -330,7 +339,7 @@ mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  's#^      if \[ -n "\$_rb_taken" \] \&\& printf .%s\\n. "\$_rb_taken" | grep -Fxq -- "\$_rb_new"; then$#      if false; then#' || exit 1
+  's#^      if \[ -n "\$_rb_taken" \] \&\& grep -Fxq -- "\$_rb_new" <<<"\$_rb_taken"; then$#      if false; then#' || exit 1
 bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-mutant: mutated script is not valid bash (sed anchor drifted)"
 new_target cont-remote-mutant
 BRANCH_holder="$(case_branch cont-remote-mutant)"
@@ -403,6 +412,93 @@ BRANCH="$BRANCH_holder" run_case_mut cont-remote-slash-mutant "$BRANCH_holder" "
 # remote-occupied -c1 — case (2b2)'s -c2 pick never happens.
 assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c1" "cont-remote-slash-mutant: the guard flip excludes nothing (lands on -c1 — case 2b2's -c2 assertions are the red without the fix)"
 assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote-slash-mutant: no -c2 continuation branch created"
+rm -rf "$MUT_ROOT"
+
+# --- (2b3) continuation-names: >128 KB remote-name list with the taken name FIRST ----------------
+# `refs/remotes/origin/<branch>-c1` carries the candidate name AND the flat ref list is
+# larger than the pipe buffer (>128 KB): the exclusion must not be a pipeline. Under
+# pipefail, `grep -q` matching the FIRST line exits while the writer still has
+# hundreds of KB queued — the writer dies of SIGPIPE (rc 141), the pipeline's exit status
+# is the writer's failure, and the TAKEN -c1 reads as free (the loop offers it to
+# git, which happily creates the local-namespace branch). The here-string
+# comparison has no pipeline, so -c1 is skipped and the continuation lands on -c2.
+new_target cont-remote-big
+BRANCH_holder="$(case_branch cont-remote-big)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-remote-big "$BRANCH_holder")"
+git -C "$TARGET" remote add origin https://example.invalid/origin.git
+TIP_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+# The taken name sorts FIRST among ~3000 filler refs, so the exclusion matches on the
+# first line read: with a pipeline the writer is still ~230 KB deep when grep exits.
+# The filler NAMES are long (48 a's + %07d = 55 chars) so the STRIPPED list
+# the rail builds (prefix removed) also stays far past the 64 KB pipe buffer. The
+# count is measured, not guessed: at this exact shape (3000 x 55 chars, ~231 KB
+# stripped) the pipeline SIGPIPEs 20/20 (rc 141) on the FIRST-LINE match — the
+# mutant's probe is `-c1`, which IS the taken name and sorts first, so the red
+# shape is the deterministic one. (A ~68 KB stripped list was the flaky shape.)
+# Cost: the build is ~10 s per fixture and the rail's own per-entry scan stays
+# inside the case's `timeout 30` — a 6000-entry list doubles both and the two
+# cont-remote-big cases die rc=124 (measured), which is why the count is 3000.
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$TIP_SHA"
+_i=0
+while [ "$_i" -lt 3000 ]; do
+  git -C "$TARGET" update-ref "refs/remotes/origin/zzfiller/$(printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%07d' "$_i")" "$TIP_SHA"
+  _i=$((_i + 1))
+done
+_big_list="$(git -C "$TARGET" for-each-ref --format='%(refname)' refs/remotes)"
+_big_bytes="$(printf '%s' "$_big_list" | wc -c)"
+assert_eq 'true' "$([ "$_big_bytes" -gt 131072 ] && echo true || echo false)" "cont-remote-big: the remote-name list exceeds 128 KB (${_big_bytes} bytes)"
+assert_eq "${BRANCH_holder}-c1" "$(head -n 1 <<<"$_big_list" | sed 's#^refs/remotes/origin/##')" "cont-remote-big: the taken name sorts first in the flat list"
+BRANCH="$BRANCH_holder" run_case cont-remote-big "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote-big status"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote-big: -c1 branch never created (a remote already carries that name — the SIGPIPE pipeline would have read it as free)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote-big: continuation landed on -c2 (the here-string exclusion survived the >128 KB list)"
+assert_eq "$(git -C "$TARGET" rev-parse "refs/remotes/origin/${BRANCH_holder}-c1")" "$TIP_SHA" "cont-remote-big: the pre-existing remote-tracking ref is untouched"
+assert_contains "$(cat "$TEST_TMP/cont-remote-big.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-remote-big: stderr names -c2"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-remote-big: holder stays attached"
+
+# --- (2b3-n) negative control: revert the exclusion to the printf|grep pipeline ------------------
+# THE red the brief asks for ("撤掉修正時這條要紅"): the mutant puts the taken-name
+# comparison back as `printf '%s\n' "$_rb_taken" | grep -Fxq -- "$_rb_new"` — a
+# pipeline under `set -uo pipefail`. On this fixture the taken name matches the FIRST
+# line of a >128 KB list: grep -q exits at once, printf is still ~200 KB deep when its
+# write fails with SIGPIPE (rc 141), pipefail propagates the failure, the `&&`-chain
+# reads "not taken", and -c1 is offered to git — which creates it (the local
+# namespace never collides with refs/remotes). The continuation lands on -c1 instead
+# of -c2; case (2b3)'s -c2 assertions are exactly what goes red without the fix.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-remote-big-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^      if \[ -n "\$_rb_taken" \] \&\& grep -Fxq -- "\$_rb_new" <<<"\$_rb_taken"; then$#      if [ -n "$_rb_taken" ] \&\& printf "%s\\n" "$_rb_taken" | grep -Fxq -- "$_rb_new"; then#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-big-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-remote-big-mutant
+BRANCH_holder="$(case_branch cont-remote-big-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-remote-big-mutant "$BRANCH_holder" >/dev/null
+git -C "$TARGET" remote add origin https://example.invalid/origin.git
+TIP_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$TIP_SHA"
+_i=0
+while [ "$_i" -lt 3000 ]; do
+  git -C "$TARGET" update-ref "refs/remotes/origin/zzfiller/$(printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%07d' "$_i")" "$TIP_SHA"
+  _i=$((_i + 1))
+done
+BRANCH="$BRANCH_holder" run_case_mut cont-remote-big-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+# THE red: the pipeline's SIGPIPE failure reads the taken -c1 as free; the mutant lands
+# on -c1 and no -c2 exists — case (2b3)'s -c2 assertions are the red without the fix.
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c1" "cont-remote-big-mutant: the printf|grep pipeline SIGPIPEs on the >128 KB list and picks the remote-occupied -c1 (case 2b3's -c2 assertions are the red without the fix)"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote-big-mutant: no -c2 continuation branch created"
 rm -rf "$MUT_ROOT"
 
 # --- (2a-n) negative control: disable the git-offer axis in a copy -------------------------------

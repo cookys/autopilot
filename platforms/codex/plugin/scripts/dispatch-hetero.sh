@@ -8452,8 +8452,12 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
       _rb_n=$((_rb_n + 1))
       _rb_new="${BRANCH}-c${_rb_n}"
       # A remote-tracking ref already carries this name: skip to N+1. Fixed
-      # string, whole line — no regex anywhere in the comparison.
-      if [ -n "$_rb_taken" ] && printf '%s\n' "$_rb_taken" | grep -Fxq -- "$_rb_new"; then
+      # string, whole line — no regex anywhere in the comparison, and a
+      # HERE-STRING (no pipeline): `_rb_taken` can exceed the pipe buffer, and
+      # under pipefail an early `grep -q` match ending the read side would let
+      # the writer die of SIGPIPE (rc 141) — the pipeline would fail and a
+      # TAKEN name would read as free.
+      if [ -n "$_rb_taken" ] && grep -Fxq -- "$_rb_new" <<<"$_rb_taken"; then
         _rb_new=""
         continue
       fi

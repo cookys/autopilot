@@ -44,13 +44,8 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
-   "match": "if [ -z \"${TMPDIR:-}\" ]",
-   "reason": "scratch-setup broken-TMPDIR probe: set-but-empty branch; allocates nothing."
-  },
-  {
-   "file": "scripts/dispatch-hetero.sh",
-   "match": "_td_real=",
-   "reason": "realpath canonicalisation of an inherited TMPDIR for the in-repo containment check; allocates nothing."
+   "match": "if [ -n \"${TMPDIR:-}\" ]; then _inherited=\"$TMPDIR\"; fi",
+   "reason": "Parent-selection copy of the inherited TMPDIR into a local for _dispatch_tmpdir_pick; reads the inherited value only and allocates nothing."
   },
   {
    "file": "scripts/dispatch-hetero.sh",

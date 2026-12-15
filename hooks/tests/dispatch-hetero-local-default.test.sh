@@ -970,7 +970,9 @@ assert_neq "grok" "$(json_get "$OUT" runner)" "negative control: hardcoding code
 # (sbxtmp) The worker's temp story on the NON-bwrap cc-shim leg (explicit --runner cc-shim with an
 # unlisted endpoint): TMPDIR value, a mktemp inside it, a git init inside it, and whether the dir
 # sits outside this worktree. The stub writes markers to a baked absolute path (env -i keeps no
-# TEST_TMP); the case reads them back after the run.
+# TEST_TMP); the case reads them back after the run. The recorded TMPDIR is $SBX-relative ("" when
+# the worker's TMPDIR sits under the checkout, "$SBX" itself when it IS the checkout) so the
+# containment cases (a)/(b) can assert on it even when the dispatch runs from a linked worktree.
 STUB_CALL_OUT="$TEST_TMP/sbxtmp-worker-out.txt"
 write_stub_claude_sbxtmp() {
   cat > "$STUB_CLAUDE" <<EOF
@@ -982,7 +984,13 @@ printf '%s\n' "\$@" > local-argv.txt
 printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
 _mtd="\${TMPDIR-}"
 {
+  _mrel=""
+  case "\$_mtd" in
+    "$SBX"/*) _mrel="\${_mtd#"$SBX"/}" ;;
+    "$SBX") _mrel="." ;;
+  esac
   printf 'tmpdir=%s\n' "\$_mtd"
+  printf 'tmpdir-rel-to-sbx=%s\n' "\$_mrel"
   if [ -n "\$_mtd" ] && mkdir -p -- "\$_mtd/sbxtmp-probe" 2>/dev/null; then
     printf 'mkdir-ok=1\n'
     _mkt="\$(mktemp -d -- "\$_mtd/sbxtmp-probe/XXXXXX" 2>/dev/null)" && printf 'mktemp-inside=1\n'
@@ -1108,17 +1116,86 @@ case "$SBXTMP_INREPO_TMPDIR" in
 esac
 assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtmp-inrepo: the worker TMPDIR sits outside the repo checkout"
 
+# (sbxtmp-fastroot-inrepo) BOTH candidates point INSIDE the checkout: TMPDIR at a .fast dir under
+# $SBX and AUTOPILOT_FAST_ROOT at the same .fast dir. Both candidates the pick function tries are
+# inside the checkout, so the scratch dir must NOT be created there — the run must not leak a
+# scratch dir into $SBX. Red on revert: without the containment checks mktemp -t creates the
+# scratch dir inside the .fast dir; the worker TMPDIR then carries the $SBX prefix and the stub's
+# tmpdir-rel-to-sbx marker is non-empty.
+SBXTMP_FR_DIR="$SBX/.fast"
+mkdir -p "$SBXTMP_FR_DIR"
+export TMPDIR="$SBXTMP_FR_DIR"
+export AUTOPILOT_FAST_ROOT="$SBXTMP_FR_DIR"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-fastroot-inrepo"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+PROMPT="$TEST_TMP/prompt-sbxtmp-fastroot-inrepo.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+: > "$STUB_CALL_OUT"
+run_local sbxtmp-fastroot-inrepo --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sbxtmp-fastroot-inrepo): %s\n%s\n' "$OUT" "$ERR" >&2
+assert_file_exists "$STUB_CALL_OUT" "sbxtmp-fastroot-inrepo: the stub ran"
+SBXTMP_FR_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+SBXTMP_FR_REL="$(sed -n 's/^tmpdir-rel-to-sbx=//p' "$STUB_CALL_OUT" | head -1)"
+assert_eq "" "$SBXTMP_FR_REL" "sbxtmp-fastroot-inrepo: the worker TMPDIR sits outside the checkout ($SBXTMP_FR_TMPDIR)"
+
+# (sbxtmp-worktree-main) Dispatch FROM a linked worktree of $SBX with TMPDIR INSIDE the main
+# checkout: the containment check must resolve the MAIN checkout (the common .git's parent), not
+# just the worktree's own root, and move the scratch dir outside the main checkout. The dispatch
+# runs with cwd = the linked worktree (the consumer root the gate records) and --worktree-parent
+# inside that worktree so the worker worktree is registered under it. Red on revert: the old check
+# compared only the worktree's own root, the in-checkout TMPDIR passed, and the scratch dir landed
+# inside $SBX (the stub's tmpdir-rel-to-sbx marker is non-empty). The fixture branch differs from
+# the dispatch --branch: the dispatcher refuses a pre-created branch of the same name.
+SBXTMP_WT="$TEST_TMP/sbxtmp-worktree-linked"
+rm -rf "$SBXTMP_WT"
+$GIT -C "$SBX" worktree add -q -b feat/local-sbxtmp-wt-fixture "$SBXTMP_WT" 2>/dev/null \
+  || fail "sbxtmp-worktree-main: could not create the linked-worktree fixture"
+SBXTMP_WT_INREPO="$SBXTMP_WT/wt-inrepo-tmp"
+mkdir -p "$SBXTMP_WT_INREPO"
+export TMPDIR="$SBXTMP_INREPO_DIR"
+export AUTOPILOT_FAST_ROOT="$TEST_TMP/.t/fast-root"
+mkdir -p "$AUTOPILOT_FAST_ROOT"
+chmod 700 "$AUTOPILOT_FAST_ROOT"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-worktree-main"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+PROMPT="$TEST_TMP/prompt-sbxtmp-worktree-main.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+: > "$STUB_CALL_OUT"
+RUNS="$TEST_TMP/runs-sbxtmp-worktree-main"; mkdir -p "$RUNS"
+OUT="$(cd "$SBXTMP_WT" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$AUTOPILOT_ENDPOINT_GLM_LOCAL_URL" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" \
+  "$SCRIPT" --no-verify-tip --context-window off --worktree-parent "$SBXTMP_WT" \
+  --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture" \
+  --branch feat/local-sbxtmp-worktree-main --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sbxtmp-worktree-main.err")"; EXIT=$?
+ERR="$(cat "$TEST_TMP/sbxtmp-worktree-main.err" 2>/dev/null || true)"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sbxtmp-worktree-main): %s\n%s\n' "$OUT" "$ERR" >&2
+assert_eq "0" "$EXIT" "sbxtmp-worktree-main: dispatch from a linked worktree exits 0 with an in-checkout parent TMPDIR"
+assert_file_exists "$STUB_CALL_OUT" "sbxtmp-worktree-main: the stub ran"
+SBXTMP_WM_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+SBXTMP_WM_REL="$(sed -n 's/^tmpdir-rel-to-sbx=//p' "$STUB_CALL_OUT" | head -1)"
+assert_eq "" "$SBXTMP_WM_REL" "sbxtmp-worktree-main: the worker TMPDIR sits outside the main checkout ($SBXTMP_WM_TMPDIR)"
+case "$SBXTMP_WM_TMPDIR" in
+  ''|"$SBX"/*|"$SBX") fail "sbxtmp-worktree-main: worker TMPDIR is inside the main checkout: '$SBXTMP_WM_TMPDIR'" ;;
+  */dispatch-hetero-sandbox-*/tmp) : ;;
+  *) fail "sbxtmp-worktree-main: worker TMPDIR is not the per-dispatch scratch dir tmp/: '$SBXTMP_WM_TMPDIR'" ;;
+esac
+$GIT -C "$SBX" worktree remove --force "$SBXTMP_WT" 2>/dev/null || true
+rm -rf "$SBXTMP_WT"
+
 # (sbxtmp-off) AUTOPILOT_FAST_ROOT=off is an explicit operator shutdown: the whole fast-root
 # fallback is skipped — the env candidate, the host config file, and the /fast/<user> default all
 # stand down. Wiring: env=off plus a WRITABLE fake root through $HOME/.config/autopilot/fast-root;
-# the broken TMPDIR is a 0600 own dir (writable but not traversable). The fixed resolver returns
-# at the env check before the config file is ever read, so the fake root stays empty. Red on
-# revert: the old block cleared "off" and fell through to the /fast/<user> default; on a fleet host
-# where that root is writable the scratch dir appears there instead of standing down, and the
-# worker TMPDIR assertion below (not under /fast/<user>) is the one that fails. On a host where
-# /fast/<user> is not writable the run aborts before the worker starts and the fake-root assertion
-# still holds. The exit code is host-dependent (a writable /tmp lets the setup finish there) and
-# is deliberately not asserted.
+# the broken TMPDIR is a 0600 own dir (writable but not traversable). The selection function returns
+# at the env check before the config file is ever read, so the fake root stays empty, and the
+# worker's recorded TMPDIR is compared against the candidate list: with every fast-root channel
+# down it can only be the inherited dir or the /tmp fallback. Red on revert: the old block cleared
+# "off" and fell through to the /fast/<user> default; on a fleet host where that root is writable
+# the scratch dir appears there and the worker-TMPDIR assert below is the one that fails. On a host
+# where /fast/<user> is not writable the run aborts before the worker starts and the fake-root
+# assert still holds. The exit code is host-dependent (a writable /tmp lets the setup finish there)
+# and is deliberately not asserted.
 SBXTMP_OFF_FAKE="$TEST_TMP/.t/fast-root-off-fake"
 mkdir -p "$SBXTMP_OFF_FAKE"
 chmod 700 "$SBXTMP_OFF_FAKE"
@@ -1141,16 +1218,19 @@ run_local sbxtmp-off --runner cc-shim --endpoint minimax --model MiniMax-M3 --pi
 # off shuts every channel down; this assert pins it.)
 SBXTMP_OFF_USED="$(find "$SBXTMP_OFF_FAKE" -maxdepth 1 \( -name 'dispatch-hetero-sandbox-*' -o -name 'dispatch-hetero-ccshim-*' \) -print -quit 2>/dev/null)"
 assert_eq "" "$SBXTMP_OFF_USED" "sbxtmp-off: AUTOPILOT_FAST_ROOT=off skips the whole fallback — the config-file fake root is never used"
-# When the run got far enough to start the worker, its TMPDIR must not sit under the /fast/<user>
-# default root either: off stands that default down too. On hosts where /fast/<user> is not
-# writable the run aborts before the worker starts and there is nothing to check.
-SBXTMP_OFF_USER_ROOT="/fast/$(id -un 2>/dev/null)"
-if [ -n "$SBXTMP_OFF_USER_ROOT" ] && [ -d "$SBXTMP_OFF_USER_ROOT" ]; then
-  SBXTMP_OFF_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
-  case "$SBXTMP_OFF_TMPDIR" in
-    "$SBXTMP_OFF_USER_ROOT"/*) fail "sbxtmp-off: worker TMPDIR fell through to the /fast/<user> default despite AUTOPILOT_FAST_ROOT=off: '$SBXTMP_OFF_TMPDIR'" ;;
-  esac
-fi
+# Record the TMPDIR the WORKER actually saw and compare against the candidate list — not the fake
+# root's first level, and not a host-path glob. With off, the only fast-root channels are down, so
+# the worker's TMPDIR must be exactly the inherited TMPDIR (the pick keeps it: usable, outside the
+# checkout) or the final /tmp fallback; anything else means a channel stood back up. Red on revert:
+# the old block cleared "off" and fell through to the /fast/<user> default; on a fleet host where
+# that root is writable the scratch dir appears there, and this worker-TMPDIR assert is the one
+# that fails. On a host where /fast/<user> is not writable the run aborts before the worker starts
+# and the fake-root assert above still holds.
+SBXTMP_OFF_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
+case "$SBXTMP_OFF_TMPDIR" in
+  ""|"$SBXTMP_OFF_D0600"/*|/tmp/*|/tmp) : ;; # inherited dir (never chosen here — no -x — but kept out of the red path) or the /tmp fallback
+  *) fail "sbxtmp-off: worker TMPDIR is neither the inherited dir nor /tmp — a fast-root channel stood back up despite AUTOPILOT_FAST_ROOT=off: '$SBXTMP_OFF_TMPDIR'" ;;
+esac
 chmod 600 "$SBXTMP_OFF_D0600" 2>/dev/null || true
 rm -f "$HOOK_HOME/.config/autopilot/fast-root"
 
@@ -1232,5 +1312,91 @@ MUT_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
 # reverting the fix is what turns the sbxtmp case red.
 assert_eq "$HOOK_TMPDIR" "$MUT_TMPDIR" "sbxtmp-a7: mutant worker inherits the suite TMPDIR unchanged — the scratch setup is what redirects it (reverting it turns sbxtmp red)"
 assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtmp-a7: mutant worker TMPDIR is outside the worktree (the scratch-dir assertion is the one that fails)"
+
+# (sbxtmp-b8) Negative control for the containment checks: with the pick function's containment
+# taken back out, cases (sbxtmp-fastroot-inrepo) and (sbxtmp-worktree-main) go RED — the scratch
+# dir lands inside the checkout instead of moving outside it. The mutant rewrites
+# _dispatch_tmpdir_parent_ok to the pre-fix shape: the four usability checks stay, the worktree
+# and main-checkout containment checks are replaced by a `return 0`. The two cases are re-run
+# against the mutant with the same fixtures and the same worker-TMPDIR observation; each MUST
+# come back red (the scratch dir carries the $SBX prefix, so tmpdir-rel-to-sbx is non-empty) and
+# the control records that red as its pass. If the mutant does NOT leak, the case would not catch
+# the revert — that is a control failure and fails the suite. Anchors fail loudly through
+# sed_mutant/.mutation-miss when they drift.
+MUT_SBXTMP_C="$TEST_TMP/dispatch-hetero.sbxtmp-containment.sh"
+MUT_SBXTMP_C_RUN="$REPO_ROOT/scripts/dispatch-hetero.sbxtmp-b8.sh"
+# One sed command per call (lib.sh contract). The validator only accepts plain `d`/`p`/`s`
+# commands, so the containment region is deleted by resolved line number: from the "(3)" comment
+# to the main-checkout block's closing `fi` — the comment line resolved by grep, the end as the
+# next "(4)" comment line plus the block's fixed 16-line body (a drifted shape fails loudly via
+# sed_mutant's identical-result guard and the grep guard below). What is left is the pre-fix
+# predicate: existence + -w/-x, no worktree/main-checkout containment.
+MUT_C_START="$(grep -n '^  # (3) outside the worker worktree$' "$SCRIPT" | head -1 | cut -d: -f1)"
+MUT_C_END="$(grep -n '^  # (4) outside the consumer' "$SCRIPT" | head -1 | cut -d: -f1)"
+MUT_C_END=$((MUT_C_END + 16)) # the (4) block body: 16 lines from its comment to its closing `  fi`
+[ -n "$MUT_C_START" ] && [ -n "$MUT_C_END" ] \
+  || fail "negative control b8: containment-check anchors not found"
+sed_mutant "$SCRIPT" "$MUT_SBXTMP_C" "${MUT_C_START},${MUT_C_END}d" \
+  || fail "negative control b8: containment region delete failed"
+# Guard on the live code only: the pick function's prose comment also contains "outside the
+# consumer", so the pattern anchors to the containment statements themselves.
+if grep -q '^  # (3) outside the worker worktree$\|^  # (4) outside the consumer' "$MUT_SBXTMP_C"; then
+  fail "negative control b8: containment check still present in the mutant"
+fi
+chmod +x "$MUT_SBXTMP_C"
+
+# --- case (a) re-run against the mutant: must go red (containment gone => scratch dir inside $SBX)
+SBXTMP_B8_FR_DIR="$SBX/.fast"
+rm -rf "$SBXTMP_B8_FR_DIR"; mkdir -p "$SBXTMP_B8_FR_DIR"
+export TMPDIR="$SBXTMP_B8_FR_DIR"
+export AUTOPILOT_FAST_ROOT="$SBXTMP_B8_FR_DIR"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-b8-a"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+PROMPT="$TEST_TMP/prompt-sbxtmp-b8-a.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+: > "$STUB_CALL_OUT"
+cp "$MUT_SBXTMP_C" "$MUT_SBXTMP_C_RUN"
+B8_RUNS_A="$TEST_TMP/runs-sbxtmp-b8-a"; mkdir -p "$B8_RUNS_A"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$B8_RUNS_A" \
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$AUTOPILOT_ENDPOINT_GLM_LOCAL_URL" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" \
+  "$MUT_SBXTMP_C_RUN" --no-verify-tip --context-window off --runner cc-shim --endpoint minimax --model MiniMax-M3 \
+  --pin-reason "test fixture" --branch feat/local-sbxtmp-b8-a --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sbxtmp-b8-a.err")"; EXIT=$?
+rm -f "$MUT_SBXTMP_C_RUN"
+SBXTMP_B8_A_REL="$(sed -n 's/^tmpdir-rel-to-sbx=//p' "$STUB_CALL_OUT" | head -1)"
+if [ -n "$SBXTMP_B8_A_REL" ]; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) # control red as required: the mutant leaks into the checkout
+else
+  fail "sbxtmp-b8 (control): mutant case (a) did NOT leak the scratch dir into the checkout — the containment case would not catch the revert"
+fi
+
+# --- case (b) re-run against the mutant: must go red (linked worktree + in-checkout TMPDIR)
+SBXTMP_B8_WT="$TEST_TMP/sbxtmp-b8-worktree-linked"
+rm -rf "$SBXTMP_B8_WT"
+$GIT -C "$SBX" worktree add -q -b feat/local-sbxtmp-b8-fixture "$SBXTMP_B8_WT" 2>/dev/null \
+  || fail "sbxtmp-b8: could not create the linked-worktree fixture"
+export TMPDIR="$SBXTMP_INREPO_DIR"
+export AUTOPILOT_FAST_ROOT="$TEST_TMP/.t/fast-root"
+mkdir -p "$AUTOPILOT_FAST_ROOT"; chmod 700 "$AUTOPILOT_FAST_ROOT"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-b8-b"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+PROMPT="$TEST_TMP/prompt-sbxtmp-b8-b.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+: > "$STUB_CALL_OUT"
+cp "$MUT_SBXTMP_C" "$MUT_SBXTMP_C_RUN"
+B8_RUNS_B="$TEST_TMP/runs-sbxtmp-b8-b"; mkdir -p "$B8_RUNS_B"
+OUT="$(cd "$SBXTMP_B8_WT" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$B8_RUNS_B" \
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$AUTOPILOT_ENDPOINT_GLM_LOCAL_URL" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" \
+  "$MUT_SBXTMP_C_RUN" --no-verify-tip --context-window off --worktree-parent "$SBXTMP_B8_WT" \
+  --runner cc-shim --endpoint minimax --model MiniMax-M3 --pin-reason "test fixture" \
+  --branch feat/local-sbxtmp-b8-b --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sbxtmp-b8-b.err")"; EXIT=$?
+rm -f "$MUT_SBXTMP_C_RUN"
+SBXTMP_B8_B_REL="$(sed -n 's/^tmpdir-rel-to-sbx=//p' "$STUB_CALL_OUT" | head -1)"
+if [ -n "$SBXTMP_B8_B_REL" ]; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) # control red as required: the mutant leaks into the main checkout
+else
+  fail "sbxtmp-b8 (control): mutant case (b) did NOT leak the scratch dir into the main checkout — the containment case would not catch the revert"
+fi
+$GIT -C "$SBX" worktree remove --force "$SBXTMP_B8_WT" 2>/dev/null || true
+rm -rf "$SBXTMP_B8_WT" "$MUT_SBXTMP_C" "$SBXTMP_B8_FR_DIR"
 
 finalize_test

@@ -44,11 +44,6 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
-   "match": "if [ -n \"${TMPDIR:-}\" ]; then _inherited=\"$TMPDIR\"; fi",
-   "reason": "Parent-selection copy of the inherited TMPDIR into a local for _dispatch_tmpdir_pick; reads the inherited value only and allocates nothing."
-  },
-  {
-   "file": "scripts/dispatch-hetero.sh",
    "match": "_prot_list+=(\"$TMPDIR\")",
    "reason": "protection list only, no allocation"
   },

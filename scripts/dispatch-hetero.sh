@@ -1001,8 +1001,12 @@ if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || tru
 # every ${TMPDIR:-/tmp} reap case below keeps matching. An UNSET TMPDIR is left alone: it
 # defaults to /tmp by contract, and a host without a fast root must not gain a surprise dir.
 # Same degradation rule as fast-tmp: no usable parent => unchanged (the broken value is kept).
-# AUTOPILOT_FAST_ROOT=off is an explicit operator shutdown of the fast-root candidate: it is
-# skipped entirely (no /fast/<user> default); the inherited TMPDIR and /tmp still get their turn.
+# Parent selection is deliberately dumb — exactly TWO candidates, no repo/checkout detection:
+# fast-root/tmp (AUTOPILOT_FAST_ROOT, else the ~/.config/autopilot/fast-root line; skipped on
+# off, and skipped when the root does not exist — the user's root is never created for them),
+# then /tmp. The inherited TMPDIR is NOT a candidate: a parent pointing inside a repo is the
+# edge class this block exists to move away from. AUTOPILOT_FAST_ROOT=off is an explicit
+# operator shutdown of the fast-root candidate: /tmp still gets its turn.
 _tmpdir_is_broken() {
   { [ -n "${TMPDIR+x}" ] && [ -z "${TMPDIR:-}" ]; } && return 0
   [ -n "${TMPDIR:-}" ] || return 1
@@ -1010,9 +1014,10 @@ _tmpdir_is_broken() {
   return 1 # unset or usable
 }
 # _tmpdir_fast_root_candidate: print the fast-root candidate — AUTOPILOT_FAST_ROOT first, then the
-# first line of ~/.config/autopilot/fast-root, then /fast/<user>. "off" in either source skips the
-# whole candidate: nothing printed. Existence, -w/-x and the containment checks are the selection
-# function's job (_dispatch_tmpdir_pick), not this function's.
+# first line of ~/.config/autopilot/fast-root. "off" in either source skips the whole candidate:
+# nothing printed. Unlike the old shape there is NO /fast/<user> default: a root the user never
+# named is never picked. Existence and the -d/-w/-x checks are the selection function's job
+# (_dispatch_tmpdir_pick), not this function's.
 _tmpdir_fast_root_candidate() {
   local r
   r="${AUTOPILOT_FAST_ROOT:-}"
@@ -1021,89 +1026,57 @@ _tmpdir_fast_root_candidate() {
     IFS= read -r r <"$HOME/.config/autopilot/fast-root" || true
   fi
   [ "$r" = off ] && return 1 # config shutdown
-  [ -n "$r" ] || r="/fast/$(id -un 2>/dev/null)"
   [ -n "$r" ] && { printf '%s' "$r"; return 0; }
   return 1 # no candidate
 }
-# _dispatch_tmpdir_parent_ok <candidate> <consumer-root> <wt-root>: return 0 when <candidate> is
-# a usable parent for a dispatch temp dir: (1) it exists as a directory; (2) it is writable AND
-# traversable (-w AND -x); (3) it is not inside the worker worktree <wt-root> (empty: skip);
-# (4) it is not inside the consumer's MAIN checkout <consumer-root> — resolved with
-# `git -C <consumer> worktree list --porcelain` (its FIRST entry is the main worktree's path —
-# NOT `--git-common-dir`'s parent: with --separate-git-dir the common dir can sit outside the
-# repo, and its parent is then an unrelated directory) plus `--show-toplevel` (the consumer's
-# own worktree root). A linked worktree dispatch must not land temp dirs in the checkout it
-# hangs off. Every candidate is realpath'd first so a symlink to a checkout is caught too.
-# Outside any repo no containment constraint applies and any usable dir passes.
-_dispatch_tmpdir_parent_ok() {
-  local cand="$1" consumer="$2" wt="$3" real="" _root _top _main
+# _dispatch_tmpdir_ok <candidate> <wt-root>: return 0 when <candidate> is a usable temp parent —
+# it exists as a directory AND is writable AND traversable (-d -w -x, all three; a 0600 own dir
+# passes -w but a temp-dir creation inside it fails without -x), and it is NOT inside the worker
+# worktree <wt-root> (empty: no containment question). The candidate is realpath'd first so a
+# symlink to the worktree is caught too; containment is a string-prefix compare on the realpath'd
+# paths with a trailing "/" (so /a/b never matches /a/bc). No repo/checkout detection: the
+# git-based main-checkout class of edge (linked worktree, --separate-git-dir, newline-laden
+# paths) is gone by design — the WT path is the only containment source, and it is known.
+_dispatch_tmpdir_ok() {
+  local cand="$1" wt="$2" real="" _top=""
   [ -n "$cand" ] || return 1
   [ -d "$cand" ] || return 1
   [ -w "$cand" ] || return 1
   [ -x "$cand" ] || return 1
   real="$(realpath "$cand" 2>/dev/null)" || return 1
   [ -n "$real" ] || return 1
-  # (3) outside the worker worktree
   if [ -n "$wt" ]; then
     _top="$(realpath "$wt" 2>/dev/null)" || _top=""
     if [ -n "$_top" ]; then
       if [ "$real" = "$_top" ] || [ "${real#"$_top"/}" != "$real" ]; then return 1; fi
     fi
   fi
-  # (4) outside the consumer's main checkout: the FIRST `worktree <path>` entry of
-  # `worktree list --porcelain` (the main worktree), plus --show-toplevel (the consumer's own
-  # worktree root). Not dirname(--git-common-dir): with --separate-git-dir the common dir can
-  # sit outside the repo, and its parent is then an unrelated directory that containment never
-  # matches.
-  if [ -n "$consumer" ]; then
-    _main="$(git -C "$consumer" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || _main=""
-    if [ -n "$_main" ]; then
-      _root="$(realpath "$_main" 2>/dev/null)" || _root="$_main"
-      if [ -n "$_root" ]; then
-        if [ "$real" = "$_root" ] || [ "${real#"$_root"/}" != "$real" ]; then return 1; fi
-      fi
-    fi
-    _top="$(git -C "$consumer" rev-parse --show-toplevel 2>/dev/null)" || _top=""
-    if [ -n "$_top" ]; then
-      _top="$(realpath "$_top" 2>/dev/null)" || _top=""
-      if [ -n "$_top" ]; then
-        if [ "$real" = "$_top" ] || [ "${real#"$_top"/}" != "$real" ]; then return 1; fi
-      fi
-    fi
-  fi
   return 0
 }
-
-# _dispatch_tmpdir_pick <consumer-root> <wt-root>: print the parent dir a dispatch temp dir must
-# live under — the first candidate that passes _dispatch_tmpdir_parent_ok, in order: the inherited
-# TMPDIR, the fast-root tmp dir (AUTOPILOT_FAST_ROOT / host config / /fast/<user>; skipped
-# entirely when AUTOPILOT_FAST_ROOT=off), then /tmp. Always prints something usable when any
-# candidate can pass; returns 1 only when even /tmp fails (the caller keeps the broken value and
-# fails loudly rather than leaking a dir into the repo).
+# _dispatch_tmpdir_pick <wt-root>: print the parent dir a dispatch temp dir must live under — the
+# first candidate that passes _dispatch_tmpdir_ok, in order: fast-root/tmp (AUTOPILOT_FAST_ROOT,
+# else the ~/.config/autopilot/fast-root line; the WHOLE candidate is skipped on off, and the root
+# itself is skipped when it does not exist — a fast root the user never made is never created),
+# then /tmp. Each candidate is checked for -d/-w/-x and outside <wt-root>; the fast root passes
+# the checks BEFORE its tmp/ child is created, and the child is checked once more after the mkdir.
+# The inherited TMPDIR is deliberately NOT a candidate. Returns 1 only when even /tmp fails (the
+# caller keeps the broken value and fails loudly rather than leaking a dir).
 _dispatch_tmpdir_pick() {
-  local consumer="$1" wt="$2" alt _inherited=""
-  if [ -n "${TMPDIR:-}" ]; then _inherited="$TMPDIR"; fi
-  if [ -n "$_inherited" ] && _dispatch_tmpdir_parent_ok "$_inherited" "$consumer" "$wt"; then
-    printf '%s' "$_inherited"
-    return 0
-  fi
+  local wt="${1:-}" alt
   if [ "${AUTOPILOT_FAST_ROOT:-}" != off ]; then
     alt="$(_tmpdir_fast_root_candidate)" || alt=""
-    if [ -n "$alt" ]; then
-      # The fast root ITSELF must pass the same checks (exists, -w/-x, outside WT and outside the
-      # main checkout) BEFORE its tmp/ child is created: mkdir -p first would leave a directory
-      # inside a checkout the containment check was about to reject, and would create a fast root
-      # the user never made. A root that does not exist (or fails any check) skips this candidate.
-      if _dispatch_tmpdir_parent_ok "$alt" "$consumer" "$wt"; then
-        mkdir -p -- "$alt/tmp" 2>/dev/null || true
-        if _dispatch_tmpdir_parent_ok "$alt/tmp" "$consumer" "$wt"; then
-          printf '%s' "$alt/tmp"
-          return 0
-        fi
+    if [ -n "$alt" ] && _dispatch_tmpdir_ok "$alt" "$wt"; then
+      # The fast root ITSELF must pass -d/-w/-x and the WT containment BEFORE its tmp/ child is
+      # created: mkdir -p first would create a fast root the user never made. A root that does
+      # not exist (or fails any check) skips this candidate.
+      mkdir -p -- "$alt/tmp" 2>/dev/null || true
+      if _dispatch_tmpdir_ok "$alt/tmp" "$wt"; then
+        printf '%s' "$alt/tmp"
+        return 0
       fi
     fi
   fi
-  if _dispatch_tmpdir_parent_ok /tmp "$consumer" "$wt"; then
+  if _dispatch_tmpdir_ok /tmp "$wt"; then
     printf '%s' /tmp
     return 0
   fi
@@ -1112,11 +1085,9 @@ _dispatch_tmpdir_pick() {
 
 if _tmpdir_is_broken; then
   # ONE selection function for both scratch sites (the broken-TMPDIR replacement here and
-  # local_scratch_tmpdir_setup below): candidate order inherited TMPDIR, fast-root tmp, /tmp;
-  # each candidate realpath'd and checked for existence, -w/-x, outside the consumer checkout
-  # and (when it exists) the worker worktree. Here no worktree exists yet, and the consumer
-  # root is the cwd — the checkout the rail's own temp files would otherwise land in.
-  _picked="$(_dispatch_tmpdir_pick "$(pwd -P 2>/dev/null || pwd)" "")" || _picked=""
+  # local_scratch_tmpdir_setup below): fast-root/tmp, then /tmp; the inherited TMPDIR is never
+  # a candidate. Here no worktree exists yet, so the pick passes no WT containment question.
+  _picked="$(_dispatch_tmpdir_pick)" || _picked=""
   if [ -n "$_picked" ]; then
     export TMPDIR="$_picked"
   fi
@@ -1256,7 +1227,6 @@ IDENTITY_SNAP_NAME=""  # effective (any scope) identity captured BEFORE the runn
 IDENTITY_SNAP_EMAIL=""
 IDENTITY_PRE_EMAIL="" # snapshot of consuming-repo user.email before runner
 IDENTITY_REPO_ROOT="" # host repo root captured at pre-snapshot (for explicit git -C restore)
-DISPATCH_CONSUMER_ROOT="" # consuming checkout root (cwd when the gate ran); the scratch-dir containment check resolves the main checkout from here
 GITCONFIG_SNAPSHOT_FILE="" # denylist snapshot (lib/gitconfig-containment.sh)
 GITCONFIG_DRIFT_KEYS=""    # newline-separated keys the restore put back
 SKILL_MODE="off"
@@ -3471,9 +3441,6 @@ require_local_implementer_sandbox() {
   [ "${IS_CCSHIM:-0}" -eq 1 ] || return 0
   [ -n "${ENDPOINT:-}" ] || return 0
   [ "${SANDBOX:-off}" = "bwrap" ] && return 0
-  # The gate runs at dispatcher level, before the worker worktree exists: the cwd here is the
-  # consuming checkout. Record it for the scratch-dir containment check (run_agent later).
-  [ -n "${DISPATCH_CONSUMER_ROOT:-}" ] || DISPATCH_CONSUMER_ROOT="$(pwd -P 2>/dev/null || pwd)"
   local listed_rc=0
   local_sandbox_endpoint_listed "$ENDPOINT" || listed_rc=$?
   case "$listed_rc" in
@@ -3493,26 +3460,26 @@ require_local_implementer_sandbox() {
 # exported so every ${TMPDIR:-/tmp} mktemp in the rail AND the worker env allowlist (which only
 # forwards set-and-non-empty vars) land on it instead of a possibly read-only inherited TMPDIR or
 # /tmp (the 2026-12-15 incidents: fleet 4 false reds, hangar bats EROFS). A TMPDIR that is set
-# but broken — empty, missing, not traversable, or pointing INSIDE the consumer checkout or the
-# worker worktree (the scratch dir would otherwise be created inside a checkout) — is moved to an
-# external parent selected by _dispatch_tmpdir_pick (inherited TMPDIR, fast-root tmp, /tmp — each
-# realpath'd and checked for existence, -w/-x, outside $WT and outside the main checkout) before
-# the scratch dir is created. An UNSET TMPDIR is left alone; a broken one whose selection fails
-# is kept and the creation below fails loudly rather than leaking a dir into the repo.
+# but broken — empty, missing, not traversable — is moved to an external parent selected by
+# _dispatch_tmpdir_pick (fast-root/tmp, then /tmp; each checked for -d/-w/-x and outside the
+# worker worktree $WT when it exists; the inherited TMPDIR is never a candidate, and there is
+# no repo/checkout detection — the WT path is the only containment source) before the scratch
+# dir is created. An UNSET TMPDIR is left alone; a broken one whose selection fails is kept and
+# the creation below fails loudly rather than leaking a dir.
 # Called only where the listed-endpoint gate decided SANDBOX stays off; bwrap seats keep the
 # sandbox_setup path.
 local_scratch_tmpdir_setup() {
   [ -n "${SANDBOX_TMP_LOCAL:-}" ] && return 0
-  local _picked="" _consumer="${DISPATCH_CONSUMER_ROOT:-$PWD}"
-  # Set-but-broken OR set-but-inside-a-checkout TMPDIR both need a re-pick; _dispatch_tmpdir_pick
-  # decides (its first candidate IS the inherited TMPDIR, kept verbatim when it passes all four
-  # checks). An UNSET TMPDIR is left alone: it defaults to /tmp by contract, and a host without a
-  # fast root must not gain a surprise dir. When the pick FAILS — every candidate (inherited
-  # TMPDIR, fast-root tmp, /tmp) is unusable or lands inside a checkout — mktemp -t would create
-  # the scratch dir under the inherited TMPDIR, i.e. inside the checkout: the whole point of the
-  # pick. Fail loudly instead; the caller aborts before the worker starts.
+  local _picked=""
+  # Set-but-broken TMPDIR needs a re-pick; _dispatch_tmpdir_pick decides (its candidates are
+  # fast-root/tmp and /tmp ONLY — the inherited TMPDIR is never one), each checked -d/-w/-x and
+  # outside the worker worktree. An UNSET TMPDIR is left alone: it defaults to /tmp by contract,
+  # and a host without a fast root must not gain a surprise dir. When the pick FAILS — neither
+  # candidate is usable — mktemp -t would create the scratch dir under the inherited TMPDIR, i.e.
+  # possibly inside the checkout: the whole point of the pick. Fail loudly instead; the caller
+  # aborts before the worker starts.
   if [ -n "${TMPDIR+x}" ]; then
-    _picked="$(_dispatch_tmpdir_pick "$_consumer" "${WT:-}")" || _picked=""
+    _picked="$(_dispatch_tmpdir_pick "${WT:-}")" || _picked=""
     [ -n "$_picked" ] || return 1
     export TMPDIR="$_picked"
   fi

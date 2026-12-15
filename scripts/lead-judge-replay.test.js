@@ -1106,6 +1106,13 @@ test('isCorrectionNote: 應為/應改/應是 only count after a sentence start, 
   assert.ok(LJ.isCorrectionNote('更正：引文應是「選 A」。'));
 });
 
+test('isCorrectionNote: 前一則/上則 subjects and a tag right bracket before 應是 (LJPRE8)', () => {
+  // the reviewer's original sentences: 前一則 is a correction subject, and a
+  // tag right bracket may sit right before the correction target
+  assert.ok(LJ.isCorrectionNote('更正：前一則應為「選 B」。裁：選 B。'));
+  assert.ok(LJ.isCorrectionNote('[correction]應是「選 B」。裁：選 B。'));
+});
+
 test('isReportComment: an opening 【 or [ before the readback token is still anchored (LJPRE6)', () => {
   // the reviewer's original report: the quoted decision must not pair ahead of the ruling
   assert.ok(LJ.isReportComment('【讀回】ruling 已記錄。\n裁：選 B。'));

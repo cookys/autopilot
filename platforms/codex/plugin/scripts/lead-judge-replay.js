@@ -503,7 +503,7 @@ const CORRECTION_MARK = /(?:【)?更正|\[correction\]|勘誤|修正[:：]|上(?
 // punctuation, or an explicit correction subject (引文/原文/上一則) — ordinary
 // compounds (反應是 / 對應是 / 回應是) never do.
 const CORRECTION_TARGET =
-  /(?:^|(?<=[\s、。．，！？；：（）()《》〈〉【】「」『』“”‘’…—～.,!?;:~-])|(?<=(?:引文|原文|上一則)))應[為改是]|改[為成]|打錯|錯字|誤寫|其實|正確是/;
+  /(?:^|(?<=[\s\]、。．，！？；：（）()《》〈〉【】「」『』“”‘’…—～.,!?;:~-])|(?<=(?:引文|原文|上一則|上則|前一則)))應[為改是]|改[為成]|打錯|錯字|誤寫|其實|正確是/;
 function isCorrectionNote(text) {
   const t = String(text || '');
   return CORRECTION_MARK.test(t) && CORRECTION_TARGET.test(t);

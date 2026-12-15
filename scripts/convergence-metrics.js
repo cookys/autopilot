@@ -6,7 +6,7 @@
  *
  * Usage:
  *   node scripts/convergence-metrics.js [--days N] [--since ISO] [--until ISO] [--runs-dir DIR] [--repo DIR] [--seat SEAT]
- *                                        [--tasks-json FILE] [--json] [--reconcile-bin PATH]
+ *                                        [--tasks-json FILE] [--json] [--reconcile-bin PATH] [--peers-json FILE]
  *
  * Sources (all read-only; unreadable fields are skipped and counted in `skipped`):
  *   1. review_rounds_p90 — review rounds per ticket, grouped by Fleet-Task id (26-char ULID).
@@ -55,16 +55,25 @@
  *      (merged and handed in = ready to hand in). The reconcile script has no explicit
  *      "ready" field; this definition is printed in `definitions.handin_ready`. Requires --seat;
  *      when reconcile fails (unreadable fleet) the metric is null and skipped.reconcile is set.
+ *      ticket-reconcile rejects bare member names, so a --seat without a slash is a member
+ *      name and is qualified to ns/courier/member from the fleet's own roster — the same path
+ *      lane-switch-preflight.js and usage-week-collect.js use: `fleet peers --json` parsed by
+ *      lib/fleet-peers.js (the courier comes from the roster row, never guessed; --peers-json
+ *      FILE stands in for the fleet call). Zero or several matching rows, an unreadable
+ *      roster, or a row without a courier leave it unqualifiable: the metric is null and
+ *      skipped.reconcile_reason is `seat_not_qualified` (never a silent skip).
  *
  * --runs-dir resolution: --runs-dir flag, else $AUTOPILOT_DISPATCH_RUNS_DIR, else
  *   /fast/seats-twgame/tmp/autopilot-dispatch-runs, else lib/runtime-paths.js runsDir().
  * --repo resolution: --repo flag, else cwd. --seat has no default; metric 4 is null without it.
+ * --window: --since/--until (ISO with timezone) decide the window and override --days (a
+ *   --since without --until runs to now); both missing falls back to the last --days days.
  *
  * Output (default): a table with one row per metric: name, value, n, skipped.
  *   --json prints exactly one object:
  *   { window_days, review_rounds_p90, no_output_rate, revert_reopen, handin_ready,
  *     n: { review_rounds_tickets, no_output_runs, revert_reopens, handin_rows },
- *     skipped: { review_manifests, dispatch_tickets, git_log, hetero_manifests, tasks_json, reconcile },
+ *     skipped: { review_manifests, dispatch_tickets, git_log, hetero_manifests, tasks_json, reconcile, reconcile_reason },
  *     definitions: { review_rounds_p90, no_output_rate, revert_reopen, handin_ready } }
  *   Values are null when their input is unreadable or absent (never a silent 0).
  *
@@ -77,11 +86,14 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { fleetBin } = require('./lib/fleet-read.js');
+const { parsePeers, matchingSeats } = require('./lib/fleet-peers.js');
 
 const TASK_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const DAY_MS = 86400e3;
 const GIT_TIMEOUT_MS = 30000;
 const RECONCILE_TIMEOUT_MS = 120000;
+const PEERS_TIMEOUT_MS = 15000;
 const DEFAULT_RUNS_DIR_FALLBACK = '/fast/seats-twgame/tmp/autopilot-dispatch-runs';
 
 const DEFINITIONS = {
@@ -94,7 +106,7 @@ const DEFINITIONS = {
 function usage() {
   process.stderr.write(
     'usage: convergence-metrics.js [--days N] [--since ISO] [--until ISO] [--runs-dir DIR] [--repo DIR] [--seat SEAT]\n' +
-    '                              [--tasks-json FILE] [--json] [--reconcile-bin PATH]\n'
+    '                              [--tasks-json FILE] [--json] [--reconcile-bin PATH] [--peers-json FILE]\n'
   );
 }
 
@@ -106,7 +118,7 @@ function fail(msg, code) {
 function parseArgs(argv) {
   const opts = {
     days: 7, since: null, until: null, runsDir: null, repo: null, seat: null, tasksJson: null,
-    json: false, reconcileBin: null,
+    json: false, reconcileBin: null, peersJson: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -130,6 +142,8 @@ function parseArgs(argv) {
       opts.json = true;
     } else if (arg === '--reconcile-bin') {
       opts.reconcileBin = argv[++i] || null;
+    } else if (arg === '--peers-json') {
+      opts.peersJson = argv[++i] || null;
     } else if (arg === '--help' || arg === '-h') {
       usage();
       process.exit(0);
@@ -549,15 +563,58 @@ function reopenCount(tasksJsonPath, skipped, cutoffMs = -Infinity, untilMs = Inf
 
 // ---- metric 4: handin ready ------------------------------------------------------------------
 
-function handinReady(opts, repo, skipped) {
+// The seat roster for qualification: `fleet peers --json` (the same read as lane-switch-preflight.js
+// and usage-week-collect.js: lib/fleet-read.js fleetBin, lib/fleet-peers.js parsePeers), or the
+// --peers-json file when given (offline use, tests). Unreadable in any shape -> null.
+function peersRoster(opts, env) {
+  if (opts.peersJson) {
+    const r = readJsonFile(opts.peersJson);
+    return r.ok ? parsePeers(JSON.stringify(r.doc)) : null;
+  }
+  let result;
+  try {
+    result = spawnSync(fleetBin(env), ['peers', '--json'], {
+      encoding: 'utf8', timeout: PEERS_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    return null;
+  }
+  if (!result || result.error || result.status !== 0) return null;
+  return parsePeers(result.stdout);
+}
+
+// Complete a BARE member name (no '/') to ns/courier/member from a roster row. The courier name
+// comes from the row, never guessed: zero matching rows (absent) or more than one (ambiguous
+// across couriers) leave it unqualifiable, as does a row without a courier or member.
+function qualifySeat(name, roster) {
+  const rows = matchingSeats(roster, name);
+  if (rows.length !== 1) return null;
+  const row = rows[0];
+  if (typeof row.courier !== 'string' || !row.courier || typeof row.member !== 'string' || !row.member) return null;
+  const ns = typeof row.namespace === 'string' && row.namespace ? `${row.namespace}/` : '';
+  return `${ns}${row.courier}/${row.member}`;
+}
+
+function handinReady(opts, repo, skipped, env = process.env) {
   if (!opts.seat) {
     skipped.reconcile += 1;
+    return { count: null, n: 0 };
+  }
+  // ticket-reconcile.js requires courier/member or ns/courier/member. An address that already
+  // carries a slash is passed through untouched (the other metrics' seat handling is unchanged);
+  // a bare member name is qualified from the roster first.
+  const name = String(opts.seat).trim().replace(/@.*$/, '');
+  const seat = name.includes('/') ? name : qualifySeat(name, peersRoster(opts, env));
+  if (!seat) {
+    // A bare name that could not be qualified: record the reason, never a silent skip.
+    skipped.reconcile += 1;
+    skipped.reconcile_reason = 'seat_not_qualified';
     return { count: null, n: 0 };
   }
   const bin = opts.reconcileBin || path.join(__dirname, 'ticket-reconcile.js');
   // Always spawn through node: a --reconcile-bin stub may lack the exec bit, and the real
   // ticket-reconcile.js is a node script either way.
-  const cmd = [process.execPath, bin, '--seat', opts.seat, '--json'];
+  const cmd = [process.execPath, bin, '--seat', seat, '--json'];
   if (repo) cmd.push('--repo', repo);
   let result;
   try {
@@ -594,7 +651,7 @@ function handinReady(opts, repo, skipped) {
 function compute(opts, env) {
   const skipped = {
     review_manifests: 0, dispatch_tickets: 0, git_log: 0,
-    hetero_manifests: 0, tasks_json: 0, reconcile: 0,
+    hetero_manifests: 0, tasks_json: 0, reconcile: 0, reconcile_reason: null,
   };
   const now = Date.now();
   const untilMs = opts.until == null ? now : opts.until;
@@ -625,7 +682,7 @@ function compute(opts, env) {
   let revertReopen = null;
   if (rev !== null && reopen !== null) revertReopen = rev + (reopen === undefined ? 0 : reopen);
 
-  const handin = handinReady(opts, repo, skipped);
+  const handin = handinReady(opts, repo, skipped, env);
 
   return {
     window_days: (untilMs - cutoffMs) / DAY_MS,

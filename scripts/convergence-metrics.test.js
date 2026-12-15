@@ -37,8 +37,15 @@
 //   (gitsec)  a fractional --since rounds UP to the next whole second for the git queries: a
 //             commit at the exact lower-second boundary (00:00:00Z) must NOT count for a window
 //             beginning 00:00:00.500Z (git resolves dates to whole seconds).
+//   (NC-split) --since/--until split the same runs-dir fixture into two segments whose counts
+//               differ and add up to the whole window (a window the default --days cannot see).
+//   (NC-qualify) a BARE --seat member name is qualified to ns/courier/member from the roster
+//               before ticket-reconcile runs (the stub records the seat it received); an
+//               unqualifiable bare seat (absent from the roster, or ambiguous across couriers)
+//               records skipped.reconcile_reason = seat_not_qualified, never a silent skip.
 // Sandbox: temp HOME, temp runs dir, temp git repo; GIT_CONFIG_GLOBAL via lib/test-git-env; the
-// fake fleet binary is never called (reconcile is stubbed via --reconcile-bin).
+// fake fleet binary is never called (reconcile is stubbed via --reconcile-bin, the roster via
+// --peers-json).
 const test = require('node:test');
 const assert = require('node:assert');
 require('./lib/test-git-env'); // drop ambient GIT_* so fixture git cannot write into the launching repo
@@ -121,7 +128,7 @@ function fakeRepo(dir, env) {
 function baseOpts(overrides) {
   return {
     days: 7, runsDir: null, repo: null, seat: null, tasksJson: null,
-    json: false, reconcileBin: null, ...overrides,
+    json: false, reconcileBin: null, peersJson: null, ...overrides,
   };
 }
 
@@ -738,6 +745,100 @@ test('metric 4: a failing reconcile yields null and skipped.reconcile', () => {
   }), { HOME: home });
   assert.strictEqual(out.handin_ready, null);
   assert.strictEqual(out.skipped.reconcile, 1);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 4: a bare --seat member name is qualified from the roster before reconcile (NC)', () => {
+  const home = tmpHome();
+  // Roster: the bare member resolves to exactly ONE full address — the courier (and namespace)
+  // come from the roster row, never guessed. A second member under another courier proves the
+  // match is by member name.
+  const peers = path.join(home, 'peers.json');
+  fs.writeFileSync(peers, JSON.stringify({ members: [
+    { member: 'autopilot--claude', courier: 'cmet', namespace: 'fl', state: 'live' },
+    { member: 'autopilot--grok', courier: 'other', namespace: 'fl', state: 'offline' },
+  ] }));
+  // The stub mimics ticket-reconcile's --seat validation (a bare name exits 2) and records the
+  // seat it received, so the test asserts the FULL address reached it: reverting the fix makes
+  // the stub see the bare name, exit 2, and handin_ready turn null.
+  const stub = path.join(home, 'fake-reconcile.js');
+  const seen = path.join(home, 'seen.json');
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+const i = process.argv.indexOf('--seat');
+const seat = i >= 0 ? process.argv[i + 1] : '';
+require('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ seat }));
+const parts = seat.split('/');
+if (parts.length < 2 || parts.length > 3 || parts.some((p) => !p)) process.exit(2);
+process.stdout.write(JSON.stringify({ rows: [
+  { task_id: '${T1}', rule: 'R3', state: 'result_reported' },
+  { task_id: '${T2}', rule: 'R5', state: 'result_reported' },
+], summary: { total: 2, R1: 0, R2: 0, R3: 1, R4: 0, R5: 1 }, balance_ok: true }));
+`);
+  const out = compute(baseOpts({
+    runsDir: path.join(home, 'nonexistent'), repo: null,
+    seat: 'autopilot--claude', reconcileBin: stub, peersJson: peers,
+  }), { HOME: home });
+  assert.strictEqual(JSON.parse(fs.readFileSync(seen, 'utf8')).seat, 'fl/cmet/autopilot--claude',
+    'reconcile receives the full address, not the bare name');
+  assert.strictEqual(out.handin_ready, 1, 'qualified seat -> rows counted, not null');
+  assert.strictEqual(out.n.handin_rows, 2);
+  assert.strictEqual(out.skipped.reconcile, 0);
+  assert.strictEqual(out.skipped.reconcile_reason, null);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 4: an unqualifiable bare --seat records seat_not_qualified, never silent (NC)', () => {
+  const home = tmpHome();
+  const stub = path.join(home, 'fake-reconcile.js');
+  fs.writeFileSync(stub, '#!/usr/bin/env node\nprocess.stdout.write("{}");\n');
+  // No matching member in the roster.
+  const absent = path.join(home, 'peers-absent.json');
+  fs.writeFileSync(absent, JSON.stringify({ members: [{ member: 'someone-else', courier: 'x', namespace: 'y' }] }));
+  const out = compute(baseOpts({
+    runsDir: path.join(home, 'nonexistent'), repo: null,
+    seat: 'autopilot--claude', reconcileBin: stub, peersJson: absent,
+  }), { HOME: home });
+  assert.strictEqual(out.handin_ready, null);
+  assert.strictEqual(out.skipped.reconcile, 1);
+  assert.strictEqual(out.skipped.reconcile_reason, 'seat_not_qualified', 'the skip carries its reason');
+  // Ambiguous: the same bare member under two couriers — never guess which one.
+  const ambiguous = path.join(home, 'peers-ambiguous.json');
+  fs.writeFileSync(ambiguous, JSON.stringify({ members: [
+    { member: 'autopilot--claude', courier: 'one', namespace: 'fl' },
+    { member: 'autopilot--claude', courier: 'two', namespace: 'fl' },
+  ] }));
+  const out2 = compute(baseOpts({
+    runsDir: path.join(home, 'nonexistent'), repo: null,
+    seat: 'autopilot--claude', reconcileBin: stub, peersJson: ambiguous,
+  }), { HOME: home });
+  assert.strictEqual(out2.handin_ready, null);
+  assert.strictEqual(out2.skipped.reconcile_reason, 'seat_not_qualified');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('window: --since/--until split the same data into two segments that add up to the whole (NC)', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  // One no_op run in early January, two in February — older than the default 7-day window, so
+  // only an explicit ISO window can see them at all.
+  writeRuns(runs, 'hetero-a.manifest.json', heteroManifest('w-a', 'no_op', null,
+    { startedEpoch: Math.floor(Date.parse('2026-01-05T00:00:00Z') / 1000) }));
+  writeRuns(runs, 'hetero-b.manifest.json', heteroManifest('w-b', 'no_op', null,
+    { startedEpoch: Math.floor(Date.parse('2026-02-10T00:00:00Z') / 1000) }));
+  writeRuns(runs, 'hetero-c.manifest.json', heteroManifest('w-c', 'no_op', null,
+    { startedEpoch: Math.floor(Date.parse('2026-02-20T00:00:00Z') / 1000) }));
+
+  const base = { runsDir: runs, repo: home }; // repo = temp dir (not a git repo): the git leg skips
+  const jan = compute(baseOpts({ ...base, since: Date.parse('2026-01-01T00:00:00Z'), until: Date.parse('2026-02-01T00:00:00Z') }), { HOME: home });
+  const feb = compute(baseOpts({ ...base, since: Date.parse('2026-02-01T00:00:00Z'), until: Date.parse('2026-03-01T00:00:00Z') }), { HOME: home });
+  const whole = compute(baseOpts({ ...base, since: Date.parse('2026-01-01T00:00:00Z'), until: Date.parse('2026-03-01T00:00:00Z') }), { HOME: home });
+  assert.strictEqual(jan.n.no_output_runs, 1, 'first segment counts the January run only');
+  assert.strictEqual(feb.n.no_output_runs, 2, 'second segment counts the two February runs');
+  assert.notStrictEqual(jan.n.no_output_runs, feb.n.no_output_runs, 'the two segments differ');
+  assert.strictEqual(jan.n.no_output_runs + feb.n.no_output_runs, whole.n.no_output_runs,
+    'the segments add up to the whole window');
+  assert.strictEqual(whole.n.no_output_runs, 3);
   fs.rmSync(home, { recursive: true, force: true });
 });
 

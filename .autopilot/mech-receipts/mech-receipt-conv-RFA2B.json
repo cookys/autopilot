@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-RFA2B.md@ac7c259d897e1604a26245304e1374fdb084aa66#conv-RFA2B",
+  "plan_base_sha": "ac7c259d897e1604a26245304e1374fdb084aa66",
+  "trio_artifact": "trio-conv-RFA2B.json",
+  "pm_ruling": "01M9SXAA8GA8QRQPYJ9DKDN1CF",
+  "note": "PM ruling 01M9SXAA8GA8QRQPYJ9DKDN1CF: one single-seat SHIP-AS-IS review (of e1f2fb60f8390fdb840496b695dd983ebe962d4a) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-RFA2B",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e1f2fb60f8390fdb840496b695dd983ebe962d4a",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=fleet-wide digest counting, machine-cap precedence, configuration validation, negative controls and Codex mirror parity; evidence=both scripts increment digest_total from active lock IDs before assignee filtering, preserve existing rejection reasons and check the machine cap before the seat cap. Tests assert machine_cap at 92 locks and at one beta-owned lock with alpha running zero. Both script diffs match; conclusion=the supplied changes restore measured fleet-wide cap reporting without weakening existing gates, and no reachable in-scope product defect was identified",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wF4xzK",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d2c25c7f91867fd2af99cd8c9b59ebe7fa09530af8cea054df146fddad6fa4d4",
+      "head_sha": "e1f2fb60f8390fdb840496b695dd983ebe962d4a"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "9ce39546a10c2040e21e90440fcd69823be4deb9",
+      "after": "e4501a5d36753b70e5d4b74ec5d064c36582aba8"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "d79323a68f31026fc094adf2d3c879192c9ed47e",
+      "after": "3673dc178c97361819f64ce2ff87b5eb682f304d"
+    },
+    {
+      "path": "scripts/systemd/autopilot-refill-sweep.service",
+      "mode": "100644",
+      "before": "72f8105b978e651526004fe86f6f191ee01e1c9a",
+      "after": null
+    },
+    {
+      "path": "scripts/systemd/autopilot-refill-sweep.timer",
+      "mode": "100644",
+      "before": "2c594819572492e5544cd296f5115f08da9b08b6",
+      "after": null
+    }
+  ]
+}

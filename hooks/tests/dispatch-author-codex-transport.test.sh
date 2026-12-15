@@ -1036,6 +1036,16 @@ else
   fail "codex argv must include --skip-git-repo-check (dispatch runs from a non-git mkdtemp cwd; without it codex refuses and emits zero bytes while the harness still reports a verdict)"
 fi
 
+# Codex filters the environment of the shells it spawns (default
+# shell_environment_policy is not inherit-all); the transport must lift that
+# filter so dispatcher env such as FLEET_READ_ONLY_SOCKET reaches the fleet
+# CLI the worker runs inside the outer deny bwrap.
+if [ -r "$FAKE_ARGV_LOG" ] && grep -qx -- 'shell_environment_policy.inherit=all' "$FAKE_ARGV_LOG"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "codex argv must include shell_environment_policy.inherit=all (without it codex's env filter drops FLEET_READ_ONLY_SOCKET and the in-sandbox fleet CLI loses its read-only entry socket)"
+fi
+
 # ---------------------------------------------------------------------------
 # Sudo environment-preservation warning + plan-review codex stderr_sha256
 # (Fleet-Task: 01M7QW3FG7KTM0X1GB1HRDE43B)

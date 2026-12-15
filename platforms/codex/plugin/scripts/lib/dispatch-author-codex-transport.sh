@@ -467,6 +467,12 @@ codex_transport_run() {
   # a nested userns for --sandbox read-only; outer bwrap owns filesystem isolation and
   # inner codex uses danger-full-access. Use a throwaway CODEX_HOME (auth.json only)
   # so real ~/.codex is never bound writable.
+  # Codex filters the environment of the shells it spawns (the default
+  # shell_environment_policy is not inherit-all); without the
+  # shell_environment_policy.inherit=all flag on every invocation below, dispatcher
+  # env such as FLEET_READ_ONLY_SOCKET never reaches the fleet CLI the worker runs.
+  # Same pattern as scripts/qc-panel.js. The flag relaxes only codex's own env filter —
+  # the outer bwrap sandbox still bounds what the process holds.
   local _codex_sandbox_mode="read-only"
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
     _codex_sandbox_mode="danger-full-access"
@@ -493,6 +499,7 @@ codex_transport_run() {
         env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
+        -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \
@@ -503,6 +510,7 @@ codex_transport_run() {
         setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
+        -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \
@@ -514,6 +522,7 @@ codex_transport_run() {
       env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
+        -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \
@@ -523,6 +532,7 @@ codex_transport_run() {
       setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
+        -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \

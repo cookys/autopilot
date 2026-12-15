@@ -152,7 +152,8 @@ nonclaude_home_deny_cleanup() {
 # Builds NONCLAUDE_HOME_DENY_PREFIX from the prepared deny plan.
 # For codex: outer bwrap owns filesystem isolation (--ro-bind / /), isolates
 # /dev/shm and /run/user with fresh empty tmpfs (blocking user D-Bus / agent
-# sockets), and binds ONLY explicit writable dirs (worktree / throwaway
+# sockets; the single FLEET_READ_ONLY_SOCKET file may be re-bound read-only
+# afterwards, see below), and binds ONLY explicit writable dirs (worktree / throwaway
 # CODEX_HOME / sidecar dir) plus this dispatch's dedicated TMPDIR — never /tmp
 # and never real ~/.codex. Inner codex runs without nested userns
 # (--sandbox danger-full-access / bypass). Deny overlays always follow writable
@@ -243,6 +244,19 @@ nonclaude_home_deny_build_prefix() {
       tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
     fi
 
+    # FLEET_READ_ONLY_SOCKET: the worker's fleet CLI reaches the dispatcher's
+    # read-only entry socket through exactly ONE file bind, because the
+    # --tmpfs /run/user above empties the directory that normally holds it.
+    # Bound only when the variable is set AND names an existing socket file —
+    # never all of /run/user, never the general courier socket; any other case
+    # (unset, missing, regular file) leaves the prefix exactly as before. The
+    # ro-bind must come after the tmpfs so it lands on the fresh mount.
+    local -a rosock_args=()
+    local _ros="${FLEET_READ_ONLY_SOCKET:-}"
+    if [ -n "$_ros" ] && [ -S "$_ros" ]; then
+      rosock_args+=(--ro-bind "$_ros" "$_ros")
+    fi
+
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
@@ -251,6 +265,7 @@ nonclaude_home_deny_build_prefix() {
       --proc /proc
       --tmpfs /dev/shm
       --tmpfs /run/user
+      "${rosock_args[@]+"${rosock_args[@]}"}"
       "${tmux_args[@]+"${tmux_args[@]}"}"
       "${bind_args[@]+"${bind_args[@]}"}"
       "${env_args[@]}"

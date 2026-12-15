@@ -647,6 +647,30 @@ test('AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S=0 disables the watchdog spawn', () => {
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
+// Review scenario (supersession-race, dispatch side): the whole handoff trip — pause (pause_ok) -> courier
+// clear -> clear_sent + spawn decision — must travel inside ONE handoff-clear.lock critical section, so an
+// older watchdog taking the lock never observes a half-written cycle (pause_ok without clear_sent, or the
+// spawn decided before clear_sent lands). The lock file's existence after the trip proves the section ran
+// under it; the argv order and the telemetry rows prove nothing else moved.
+test('dispatch: the handoff trip (pause_ok -> clear -> clear_sent) runs inside one handoff-clear.lock section', () => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    const r = call(fleet, { autoRestart: true });
+    assert.equal(r.out.outcome, 'requested');
+    // The lock file exists in the state dir: the section travelled under handoff-clear.lock.
+    assert.ok(fs.existsSync(path.join(stateDir, 'handoff-clear.lock')), 'handoff-clear.lock must exist after the trip');
+    // Sequential use of the same lock still works (not leaked / not stuck).
+    const { withHandoffLock } = require('./seat-auto-restart.js');
+    assert.equal(withHandoffLock(stateDir, () => 'held'), 'held');
+    // The trip contract itself is unchanged: pause then clear, pause_ok before clear_sent.
+    assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear']);
+    const events = rowsWithTelemetry(fleet.dir).map((row) => row.event);
+    assert.deepEqual(events.slice(0, 2), ['pause_ok', 'clear_sent'], `pause_ok must precede clear_sent: ${JSON.stringify(events)}`);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
 test('watchdogSpawnSeconds: the env override resolves the deadline (45 -> 45, unset/invalid -> 180)', () => {
   assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45' }), 45);
   assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '3600' }), 3600); // upper bound is valid
@@ -658,10 +682,12 @@ test('watchdogSpawnSeconds: the env override resolves the deadline (45 -> 45, un
 
 // Review scenario 4 (watchdog-timer-overflow): 2147484 s * 1000 exceeds setTimeout's 32-bit ms
 // ceiling (~24.9 days), so a spawn with it would never fire — the pause leaks to its cap anyway.
-// Any non-integer or value outside 1..3600 falls back to the default and leaves one telemetry row
-// on the seat's jsonl; 0 stays the explicit off switch. Negative controls: without the range check
-// 2147484 resolves as-is and the row is missing.
-test('watchdogSpawnSeconds: 2147484 overflows the timer ceiling -> default 180 plus one telemetry row', () => {
+// The env value must be a /^\d+$/ string: 0 is the explicit off switch, 1..3600 is used as-is, and
+// EVERYTHING else (exponent forms like "1e-400" — Number() says finite-but-zero — fractions, signs,
+// spaces, out-of-range) falls back to the default 180 with exactly one watchdog_timeout_invalid row.
+// Negative controls: without the digit gate "1e-400" parses to 0 and silently disables the watchdog;
+// without the range check 2147484 resolves as-is and the row is missing.
+test('watchdogSpawnSeconds: only /^\\d+$/ in 0..3600 is honoured; everything else -> default 180 + one watchdog_timeout_invalid row', () => {
   const fleet = fakeFleet();
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
@@ -669,16 +695,23 @@ test('watchdogSpawnSeconds: 2147484 overflows the timer ceiling -> default 180 p
     assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '2147484' }, stateDir, 'worker--claude'), 180);
     // Fractional seconds are not a valid deadline either: default + row.
     assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45.5' }, stateDir, 'worker--claude'), 180);
+    // Negative controls for the digit gate: "1e-400" parses finite (0) under Number() and would
+    // silently disable the watchdog; "-5" and "45.5" carry signs/fractions. All must fall back.
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '1e-400' }, stateDir, 'worker--claude'), 180);
     const got = rowsWithTelemetry(fleet.dir);
-    const bad = got.filter((row) => row.event === 'watchdog_timeout_out_of_range');
-    assert.equal(bad.length, 2, `expected exactly two out-of-range rows, got ${JSON.stringify(got.map((x) => x.event))}`);
+    const bad = got.filter((row) => row.event === 'watchdog_timeout_invalid');
+    assert.equal(bad.length, 3, `expected exactly three invalid rows, got ${JSON.stringify(got.map((x) => x.event))}`);
     assert.ok(String(bad[0].rc).includes('2147484'), `rc must carry the rejected value: ${JSON.stringify(bad[0])}`);
     assert.ok(String(bad[1].rc).includes('45.5'), `rc must carry the rejected value: ${JSON.stringify(bad[1])}`);
+    assert.ok(String(bad[2].rc).includes('1e-400'), `rc must carry the rejected value: ${JSON.stringify(bad[2])}`);
+    // No legacy event name survives: every rejection is watchdog_timeout_invalid.
+    assert.equal(got.filter((row) => row.event === 'watchdog_timeout_out_of_range').length, 0);
     // A valid override in range resolves without telemetry.
     assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '30' }, stateDir, 'worker--claude'), 30);
     // 0 stays the explicit off switch: no spawn decision to log.
     assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' }, stateDir, 'worker--claude'), 0);
-    assert.equal(rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_out_of_range').length, 2);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '3600' }, stateDir, 'worker--claude'), 3600); // upper bound still valid
+    assert.equal(rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid').length, 3);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 

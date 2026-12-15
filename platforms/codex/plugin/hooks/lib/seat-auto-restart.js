@@ -17,26 +17,30 @@ const TIMEOUT_MS = 4000;
 // Handoff-clear watchdog: an accepted clear hands the pause to the new session's SessionStart
 // (pm-resume seatControl('resume')). When no session ever starts the pause would hold the seat until
 // its cap, so dispatch() spawns scripts/lib/handoff-clear-watchdog.js detached right after the accepted
-// clear. AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S overrides the deadline: integers 1..3600, default 180,
-// 0 disables the spawn. Out-of-range values (2147484 overflows setTimeout's 32-bit ms ceiling) fall
-// back to the default with one telemetry line, never to a spawn that would never fire.
+// clear. AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S overrides the deadline: the string must match /^\d+$/ —
+// "0" disables the spawn, 1..3600 is used as-is, anything else (exponent forms like "1e-400",
+// fractions, signs, spaces, out-of-range) falls back to the default 180 with one
+// watchdog_timeout_invalid row (32-bit ms ceiling: 2147484 s * 1000 overflows setTimeout, so the
+// fallback is a spawn that still fires).
 const WATCHDOG_DEFAULT_SECS = 180;
 const WATCHDOG_MAX_SECS = 3600;
 
 function watchdogSpawnSeconds(env, stateDir, member) {
   const raw = env && env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
   if (raw === undefined || String(raw).trim() === '') return WATCHDOG_DEFAULT_SECS;
-  const n = Number(raw);
-  // Integral only: a fractional deadline would spawn a child whose sleep is silently truncated.
-  if (!Number.isFinite(n) || !Number.isInteger(n)) {
-    watchdogFallback(stateDir, member, `not-an-integer-in-1..${WATCHDOG_MAX_SECS}`, String(raw).slice(0, 60));
+  const s = String(raw).trim();
+  // Digits only: Number("1e-400") is finite but 0, "45.5"/"-5"/" 45" are not integer strings —
+  // the regex is the single gate, so every rejected form leaves exactly one telemetry row.
+  if (!/^\d+$/.test(s)) {
+    watchdogFallback(stateDir, member, 'not-digits-in-0..3600', s.slice(0, 60));
+    return WATCHDOG_DEFAULT_SECS;
+  }
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n > WATCHDOG_MAX_SECS) { // 2147484 overflows setTimeout's 32-bit ms ceiling
+    watchdogFallback(stateDir, member, `outside-1..${WATCHDOG_MAX_SECS}`, s.slice(0, 60));
     return WATCHDOG_DEFAULT_SECS;
   }
   if (n === 0) return 0; // explicit opt-out: no spawn, no telemetry
-  if (n < 0 || n > WATCHDOG_MAX_SECS) {
-    watchdogFallback(stateDir, member, `outside-1..${WATCHDOG_MAX_SECS}`, String(n));
-    return WATCHDOG_DEFAULT_SECS;
-  }
   return n;
 }
 
@@ -45,7 +49,7 @@ function watchdogSpawnSeconds(env, stateDir, member) {
 function watchdogFallback(stateDir, member, why, value) {
   try {
     if (!stateDir || !member) return;
-    appendHandoffEvent(stateDir, seatArg(member), 'watchdog_timeout_out_of_range', undefined, `${value}:${why}`);
+    appendHandoffEvent(stateDir, seatArg(member), 'watchdog_timeout_invalid', undefined, `${value}:${why}`);
   } catch { /* best effort */ }
 }
 
@@ -193,6 +197,69 @@ function seatControl(action, env, stateDir, addr, sid) {
   return ok;
 }
 
+// handoff-clear.lock serialises the handoff-clear critical sections: the dispatch side writes
+// pause_ok + clear_sent under it, and the watchdog re-reads the journal and sends its resume under
+// the SAME lock, so an older watchdog can never lift a pause a newer clear created between its read
+// and its resume. OS flock on a descriptor opened with fs.openSync and kept until the section ends
+// (the account-observation pattern; Node has no flockSync of its own). flock(1) takes the lock on
+// the inherited fd; perl (Fcntl) is the fallback where flock(1) is absent (stock macOS). Every step
+// is best effort: a missing tool, an unopenable file or a holder that outlasts the wait runs the
+// section unlocked rather than throwing — a lost lock weakens the guard, it never blocks delivery.
+const LOCK_WAIT_MS = 5000;
+const LOCK_TOOL_TIMEOUT_MS = 2000;
+const LOCK_POLL_MS = 20;
+const PERL_FLOCK = 'use Fcntl qw(:flock); open(my $f, ">&=", 3) or exit 2; if (flock($f, LOCK_EX|LOCK_NB)) { exit 0 } exit($!{EWOULDBLOCK} ? 75 : 2);';
+
+function findTool(name) {
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!path.isAbsolute(dir)) continue; // an empty or relative entry means "the current directory": never run a tool from there
+    const p = path.join(dir, name);
+    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch (_) { /* next */ }
+  }
+  return null;
+}
+
+// One non-blocking attempt: { fd } when held, null when busy, false when no lock tool exists.
+function tryHandoffLock(lockPath) {
+  let fd;
+  try { fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600); } catch (_) { return false; }
+  try { if (!fs.fstatSync(fd).isFile()) throw new Error('ENOTREG'); } catch (_) { try { fs.closeSync(fd); } catch (_) { /* ignore */ } return false; }
+  const runs = [];
+  const flock = findTool('flock');
+  if (flock) runs.push({ cmd: flock, args: ['-E', '75', '-n', '3'] });
+  const perl = findTool('perl');
+  if (perl) runs.push({ cmd: perl, args: ['-e', PERL_FLOCK] });
+  for (const r of runs) {
+    let res;
+    try { res = spawnSync(r.cmd, r.args, { stdio: ['ignore', 'ignore', 'ignore', fd], timeout: LOCK_TOOL_TIMEOUT_MS, killSignal: 'SIGKILL' }); } catch (_) { continue; }
+    if (res.status === 0) { return { fd, lockPath }; }
+    if (res.status === 75) break; // busy
+  }
+  try { fs.closeSync(fd); } catch (_) { /* ignore */ }
+  return null;
+}
+
+// Runs fn under an exclusive flock on <stateDir>/handoff-clear.lock, polling until LOCK_WAIT_MS.
+// Returns fn's value. When the lock cannot be taken (busy past the wait), the lock file is
+// unusable, or no flock tool exists, fn still runs unlocked: the guard is best-effort by
+// contract, never a new failure mode on the hook path.
+function withHandoffLock(stateDir, fn) {
+  let lockPath;
+  try {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    lockPath = path.join(stateDir, 'handoff-clear.lock');
+  } catch (_) { return fn(); } // the state dir cannot even be created: nothing to lock against
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    const held = tryHandoffLock(lockPath);
+    if (held) {
+      try { return fn(); } finally { try { fs.closeSync(held.fd); } catch (_) { /* closing the descriptor frees the lock */ } }
+    }
+    if (held === false || Date.now() >= deadline) return fn(); // no tool, or busy past the wait: run unlocked
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
+  }
+}
+
 function appendHandoffEvent(stateDir, seat, event, session, rc, ts) {
   try {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -240,52 +307,69 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       ? ['seat', 'restart', '--member', target, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
       : ['seat', 'clear', target, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
     const handoff = tier !== 'boundary';
-    // Pause before the clear. The finally lifts the pause in the SAME trip unless the clear was accepted:
-    // an accepted clear hands the pause over to the new session's SessionStart (pm-resume seatControl('resume'))
-    // — resuming here would let the old session receive messages before the handoff reader runs. When the
-    // clear was NOT accepted (failure, timeout, exception) the handoff-level finally ALWAYS resumes, whatever
-    // the pause returned: a resume on a seat that was never paused is harmless, and a pause whose outcome is
-    // unknown must never leak until its cap.
+    // Pause before the clear, then the courier request. The section below lifts the pause in the SAME trip
+    // unless the clear was accepted: an accepted clear hands the pause over to the new session's SessionStart
+    // (pm-resume seatControl('resume')) — resuming here would let the old session receive messages before the
+    // handoff reader runs. When the clear was NOT accepted (failure, timeout, exception) the handoff-level
+    // finally ALWAYS resumes, whatever the pause returned: a resume on a seat that was never paused is
+    // harmless, and a pause whose outcome is unknown must never leak until its cap.
+    // Pause + accepted clear + clear_sent + the watchdog spawn decision share ONE handoff-clear.lock
+    // critical section (seatControl('pause') records pause_ok, the accepted branch records clear_sent and
+    // decides the spawn), and the watchdog's journal re-read + resume travel under the SAME lock: a newer
+    // cycle's rows can never land between an older watchdog's read and its resume (supersession race).
+    // The not-accepted finally resume stays OUTSIDE the lock: it is a fail-open lift, never a decision.
     let accepted = false;
-    if (handoff) seatControl('pause', env, stateDir, addr, sid);
-    try {
-      const r = courier(args, env);
-      const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
-      accepted = !r.error && r.status === 0;
-      const out = {
-        outcome: accepted ? 'requested' : 'failed', rc,
-        stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
-      };
-      // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
-      // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
-      if (accepted) {
-        if (handoff) {
-          const ts = new Date().toISOString();
-          appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
-          // Accepted clear: the pause goes over to the new session's SessionStart. Backstop for the case
-          // where no session ever starts (the 06:03 updater leak): a detached watchdog resumes the seat
-          // after the deadline unless session_read / resume_ok at or after this clear lifted the pause.
-          // 0 disables it; out-of-range overrides fall back to the default with one telemetry line.
-          const watchdogSecs = watchdogSpawnSeconds(env, stateDir, addr);
-          if (watchdogSecs > 0) spawnClearWatchdog({ stateDir, member, ts, timeoutSecs: watchdogSecs, env, sid, spawnImpl });
+    let result;
+    const pauseThenClear = () => {
+      if (handoff) seatControl('pause', env, stateDir, addr, sid); // records pause_ok INSIDE the lock
+      try {
+        const r = courier(args, env);
+        const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
+        accepted = !r.error && r.status === 0;
+        const out = {
+          outcome: accepted ? 'requested' : 'failed', rc,
+          stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
+        };
+        // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
+        // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
+        if (accepted) {
+          if (handoff) {
+            const ts = new Date().toISOString();
+            // pause_ok (above) and clear_sent travel inside this one section: an older watchdog taking the
+            // lock either sees both rows of this cycle or neither, never a half-written one.
+            appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
+            // Accepted clear: the pause goes over to the new session's SessionStart. Backstop for the case
+            // where no session ever starts (the 06:03 updater leak): a detached watchdog resumes the seat
+            // after the deadline unless session_read / resume_ok at or after this clear lifted the pause.
+            // 0 disables it; invalid overrides fall back to the default with one telemetry row.
+            const watchdogSecs = watchdogSpawnSeconds(env, stateDir, addr);
+            if (watchdogSecs > 0) spawnClearWatchdog({ stateDir, member, ts, timeoutSecs: watchdogSecs, env, sid, spawnImpl });
+          }
+          try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
+          try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
+          try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
+        } else {
+          failures = { sid, count: (failures.count || 0) + 1 };
+          if (failures.count >= 3) failures.gaveUp = Date.now();
+          try { fs.writeFileSync(failStamp, JSON.stringify(failures)); } catch { /* best effort */ }
+          try { fs.writeFileSync(sessionFail, JSON.stringify(failures)); } catch { /* best effort */ }
+          if (failures.gaveUp) out.gaveUp = true;
         }
-        try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
-        try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
-        try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
-      } else {
-        failures = { sid, count: (failures.count || 0) + 1 };
-        if (failures.count >= 3) failures.gaveUp = Date.now();
-        try { fs.writeFileSync(failStamp, JSON.stringify(failures)); } catch { /* best effort */ }
-        try { fs.writeFileSync(sessionFail, JSON.stringify(failures)); } catch { /* best effort */ }
-        if (failures.gaveUp) out.gaveUp = true;
+        return out;
+      } finally {
+        // Resume in the same trip whenever the clear was NOT accepted (failed / exception / timeout) and this is
+        // the handoff tier: the pause would otherwise leak until its cap, and a pause whose outcome is unknown
+        // must not stop the resume. An accepted clear leaves it for the new session's SessionStart.
+        if (handoff && !accepted) seatControl('resume', env, stateDir, addr, sid);
       }
-      return remember(state, tier, action, out, { fp });
-    } finally {
-      // Resume in the same trip whenever the clear was NOT accepted (failed / exception / timeout) and this is
-      // the handoff tier: the pause would otherwise leak until its cap, and a pause whose outcome is unknown
-      // must not stop the resume. An accepted clear leaves it for the new session's SessionStart.
-      if (handoff && !accepted) seatControl('resume', env, stateDir, addr, sid);
-    }
+    };
+    // The section travels inside ONE lock acquisition (pause -> courier clear -> clear_sent + spawn decision),
+    // so pause_ok and clear_sent always land atomically from a watchdog's point of view. The not-accepted
+    // finally resume stays OUTSIDE the lock: it is a fail-open lift, never a decision, and must never be
+    // gated by the lock wait. withHandoffLock is best effort and never throws; the dispatch outer catch
+    // keeps the no-throw contract.
+    result = handoff ? withHandoffLock(stateDir, pauseThenClear) : pauseThenClear();
+    return remember(state, tier, action, result, { fp });
   } catch (e) {
     return remember(state, tier, action, { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) });
   }
@@ -307,4 +391,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog };
+module.exports = { appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

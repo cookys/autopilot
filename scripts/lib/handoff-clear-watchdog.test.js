@@ -235,6 +235,87 @@ test('watch: an unreadable jsonl acts (a leaked pause is worse than a redundant 
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
+test('watch: a clear_sent accepted during the locked decision window does NOT get lifted (supersession race)', async () => {
+  // Review scenario (supersession-race): this worker's deadline hits, it takes handoff-clear.lock and
+  // re-reads the journal — then, while its locked section is still open, a NEWER clear for the same
+  // seat is accepted and writes its pause_ok/clear_sent. The decision must come from the journal AS
+  // OF THE RESUME, not as of the first read: the stale worker stands down (watchdog_superseded, no
+  // resume) instead of lifting the pause the new cycle just created.
+  // The holder is a SEPARATE process that releases on ITS OWN clock (sleep, then exit): withHandoffLock
+  // waits with synchronous Atomics.wait, which blocks this test's event loop, so neither an
+  // in-process holder nor a test-side timer could ever release while the worker polls.
+  // Negative control: remove the withHandoffLock wrapper from watch() and this test goes red — the
+  // stale worker resumes without ever seeing the newer rows.
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // 06:03:33, this worker's
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  // A real competing process on its OWN clock (this test's event loop is blocked by withHandoffLock's
+  // Atomics.wait, so no in-test timer can land inside the worker's lock wait): it flocks the path,
+  // acks "held", then at SLEEP_MS+10 appends the newer clear's rows (the worker is queued behind
+  // the flock by then), holds until HOLD_MS, and exits.
+  const SLEEP_MS = 30;
+  const HOLD_MS = 400;
+  const ackPath = `${lockPath}.ack.${process.pid}`;
+  const journalPath = path.join(stateDir, 'handoff-clear.jsonl');
+  // Rows the holder appends on its own clock (echo adds the real newline; the JSON carries no
+  // single quotes, so single-quoting is safe).
+  const pauseRow = JSON.stringify({ seat: SEAT, event: 'pause_ok', ts: '2026-12-15T06:14:33.000Z', session: 'sid2', rc: 0 });
+  const clearRow = JSON.stringify({ seat: SEAT, event: 'clear_sent', ts: '2026-12-15T06:14:33.000Z', session: 'sid2' });
+  const holder = require('child_process').spawn('/bin/sh', ['-c',
+    `exec 9>>"${lockPath}"; flock -n 9 || exit 1; echo held > "${ackPath}"; sleep ${(SLEEP_MS + 10) / 1000}; ` +
+    `echo '${pauseRow}' >> "${journalPath}"; echo '${clearRow}' >> "${journalPath}"; ` +
+    `sleep ${(HOLD_MS - SLEEP_MS - 10) / 1000}`],
+    { stdio: 'ignore' });
+  try {
+    const until = Date.now() + 5000;
+    let held = false;
+    while (Date.now() < until && !held) {
+      held = fs.existsSync(ackPath) && fs.readFileSync(ackPath, 'utf8').includes('held');
+      if (!held) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+    assert.ok(held, 'lock holder never acquired');
+    // Start watch() NOW: it sleeps SLEEP_MS, then blocks on the holder's flock. The rows are
+    // appended by the holder process at SLEEP_MS+10 — after the worker's (would-be) first read but
+    // before its locked re-read. WITHOUT the lock the worker reads at SLEEP_MS (rows not yet
+    // there) and resumes — red. WITH the lock the worker waits out the holder (HOLD_MS), its
+    // locked re-read sees the rows and stands down — green.
+    const r = watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: SLEEP_MS, env: fakeEnv(fleet.bin, fleet.dir) });
+    const out = await r; // the holder releases at HOLD_MS; the worker's locked re-read sees the rows
+    assert.equal(out.action, 'skip');
+    assert.equal(out.reason, 'superseded');
+    assert.deepEqual(fleet.argv(), []); // the newer cycle's own watchdog owns this pause
+    const got = rows(stateDir);
+    assert.ok(got.some((row) => row.event === 'watchdog_superseded'), `watchdog_superseded missing: ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+    assert.ok(!got.some((row) => row.event === 'resume_ok'));
+  } finally {
+    try { holder.kill('SIGKILL'); } catch { /* already gone */ }
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});
+
+test('watch: the resume decision runs under handoff-clear.lock (the lock file is taken in stateDir)', async () => {
+  // Positive control for the lock itself: after a resume decision the state dir carries the lock file.
+  // A stale worker holding the lock cannot be interleaved by the dispatch side's clear_sent write.
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const { appendHandoffEvent, withHandoffLock } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  try {
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'resume');
+    // The lock file exists in the state dir: the decision travelled under it.
+    assert.ok(fs.existsSync(path.join(stateDir, 'handoff-clear.lock')), 'handoff-clear.lock must exist after a locked decision');
+    // Sequential use of the same lock still works (not leaked / not stuck).
+    const inner = withHandoffLock(stateDir, () => 'held');
+    assert.equal(inner, 'held');
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
 test('readHandoffRows tolerates a missing file and torn rows', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-rows-'));
   try {

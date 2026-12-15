@@ -11,13 +11,16 @@
  * usage: node handoff-clear-watchdog.js <state-dir> <member-address> <clear-sent-ts> <timeout-secs>
  *
  * Behaviour: wait `timeout-secs` (the deadline was already spent by the time dispatch spawned this), then
- * read <state-dir>/handoff-clear.jsonl once. When a `session_read` or `resume_ok` for the same seat
+ * under the same handoff-clear.lock the dispatch side writes under, read <state-dir>/handoff-clear.jsonl
+ * once. When a `session_read` or `resume_ok` for the same seat
  * (same seatArg value) is recorded at or after the clear_sent ts, the pause is lifted or already
  * lifted: exit without sending anything. Rows from before this clear (an older cycle's resume) are
  * history and never count. Otherwise send `seat resume <seat>` through
  * seat-auto-restart's seatControl (which records resume_ok / resume_failed itself) and append one
- * `resume_watchdog` row to the same jsonl. The jsonl is read back first, so a SessionStart that landed
- * during the wait is honoured. Fail-open: a bad argument, an unreadable jsonl or a throwing seatControl
+ * `resume_watchdog` row to the same jsonl. The read AND the resume travel under that lock, closing the
+ * supersession race: a newer clear accepted between the wait and the resume writes its clear_sent under
+ * the same lock, so this stale worker sees it and stands down instead of lifting the new pause.
+ * Fail-open: a bad argument, an unreadable jsonl or a throwing seatControl
  * never throws and never blocks anything — this runs detached, off every hook's runtime path.
  *
  * AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S overrides the timeout at the dispatch() spawn site (default 180;
@@ -64,6 +67,10 @@ function decide(rows, seat, clearTs) {
 // `env` defaults to process.env (the detached child's own environment). seatControl's courier resolves
 // FLEET_BIN through the env it is handed, so tests inject a fake bin here instead of mutating
 // process.env: a stray real `fleet` on the host must never answer the watchdog's resume.
+//
+// The post-wait read AND the resume travel under the same handoff-clear.lock the dispatch side writes
+// pause_ok/clear_sent under (withHandoffLock): without the lock, a newer clear accepted between this
+// worker's journal read and its seatControl would be lifted by this stale worker.
 async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, env = process.env } = {}) {
   const seat = seatArg(member);
   if (!stateDir || !seat || !clearTs || !Number.isFinite(timeoutSecs) || timeoutSecs < 0) {
@@ -77,20 +84,25 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     return { action: 'skip', reason: 'bad-ts' };
   }
   if (timeoutSecs > 0) await sleep((sleepMs === null ? timeoutSecs * 1000 : sleepMs));
-  const rows = readHandoffRows(stateDir);
-  // A newer clear_sent for the same seat means a later dispatch already spawned its own watchdog, which
-  // owns the current pause: this stale worker does nothing and says so (watchdog_superseded).
-  const newer = rows.find((row) => row.seat === seat && row.event === 'clear_sent' && Date.parse(row.ts) > Date.parse(clearTs));
-  if (newer) {
-    const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-    appendHandoffEvent(stateDir, seat, 'watchdog_superseded', undefined, undefined, clearTs);
-    return { action: 'skip', reason: 'superseded' };
-  }
-  if (decide(rows, seat, clearTs) === 'skip') return { action: 'skip', reason: 'already-lifted' };
-  const { seatControl, appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  seatControl('resume', env, stateDir, member); // records resume_ok / resume_failed itself
-  appendHandoffEvent(stateDir, seat, 'resume_watchdog');
-  return { action: 'resume' };
+  const { withHandoffLock } = require('../../hooks/lib/seat-auto-restart.js');
+  return withHandoffLock(stateDir, () => {
+    // Re-read inside the lock: the rows may have changed since any earlier read, and holding the lock
+    // is what keeps a newer clear's pause_ok/clear_sent from interleaving with this decision.
+    const rows = readHandoffRows(stateDir);
+    // A newer clear_sent for the same seat means a later dispatch already spawned its own watchdog, which
+    // owns the current pause: this stale worker does nothing and says so (watchdog_superseded).
+    const newer = rows.find((row) => row.seat === seat && row.event === 'clear_sent' && Date.parse(row.ts) > Date.parse(clearTs));
+    if (newer) {
+      const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+      appendHandoffEvent(stateDir, seat, 'watchdog_superseded', undefined, undefined, clearTs);
+      return { action: 'skip', reason: 'superseded' };
+    }
+    if (decide(rows, seat, clearTs) === 'skip') return { action: 'skip', reason: 'already-lifted' };
+    const { seatControl, appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+    seatControl('resume', env, stateDir, member); // records resume_ok / resume_failed itself
+    appendHandoffEvent(stateDir, seat, 'resume_watchdog');
+    return { action: 'resume' };
+  });
 }
 
 async function main(argv = process.argv.slice(2)) {

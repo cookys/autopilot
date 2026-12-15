@@ -9,7 +9,10 @@
  * can FOLLOW the recommendation itself or must ESCALATE to the PM. On FOLLOW —
  * and only when the §3 exclusion rules do not hit — rewrite the send content
  * (updatedInput) to insert one line `lead_judge: follow` directly after the
- * `tag:` header line (first line when there is no `tag:` line). ESCALATE is
+ * `tag:` header line (first line when there is no `tag:` line). PM ruling:
+ * label ONLY — the output carries updatedInput and NO permissionDecision, so
+ * the label never grants the send any permission and the normal permission
+ * prompt still applies. ESCALATE is
  * the default behaviour and is never marked. The Bash `fleet send` path is
  * NOT marked (shell rewriting is brittle; a missed label is harmless).
  *
@@ -62,13 +65,17 @@ function knobOff(env) {
 
 // The pm-intake header: the leading `key: value` lines (blank lines allowed),
 // plus the line index of the `tag:` row so the marker can be inserted after it.
+// Header matching strips a trailing carriage return per line (CRLF sends):
+// without it the expression cannot consume the `\r` after the value and the
+// whole header — tag and all — fails recognition. The ORIGINAL lines are kept
+// untouched so the rewritten content preserves what was sent.
 function splitHeader(text) {
   const lines = String(text).split('\n');
   const header = {};
   let tagIdx = -1;
   let i = 0;
   for (; i < lines.length; i += 1) {
-    const m = /^\s*([a-z_]+):\s*(.*)$/i.exec(lines[i]);
+    const m = /^\s*([a-z_]+):\s*(.*)$/i.exec(lines[i].replace(/\r$/, ''));
     if (!m) { if (lines[i].trim() === '') continue; break; }
     const k = m[1].toLowerCase();
     header[k] = m[2].trim();
@@ -89,7 +96,10 @@ function insertMarkerLine(lines, tagIdx) {
 const REVERT_WORDS = /換版|回滾|回退|退回|退版|revert|roll\s?back/i;
 const BACK_WORDS = /退回|回到|換回|回滾|舊/;
 const HEX_SHA = /\b[0-9a-f]{7,40}\b/i;
-const VERSION = /\b\d+\.\d+(?:\.\d+)*/;
+// An optional v/V prefix counts as the start of the version token: the \b
+// before the first digit fails in 「v2.1」 (v is a word char, so no boundary),
+// which let a rollback question escape the exclusion.
+const VERSION = /\bv?\d+\.\d+(?:\.\d+)*/i;
 
 // Plan §3 mechanical signals: any hit means the question is a version-change
 // or rollback topic (or offers backing out to an old pin) -> never labelled.
@@ -165,10 +175,12 @@ async function maybeLabel(input, env) {
   if (verdict === null) return;
   recordMarker(env, { at: new Date().toISOString(), task_id: taskId, model, ms, excluded: false });
   if (verdict !== 'follow') return; // ESCALATE is the default: no label
+  // PM ruling: label ONLY — never acted on automatically. The output carries
+  // updatedInput (the marker line) and NO permissionDecision: the label must
+  // not grant the send anything the normal permission prompt has not granted.
   const out = {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
-      permissionDecision: 'allow',
       updatedInput: { ...input.tool_input, content: insertMarkerLine(lines, tagIdx) },
     },
   };

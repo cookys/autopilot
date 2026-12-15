@@ -246,7 +246,7 @@ function recommendedLetter(recommendation, options) {
   if (!options || options.length < 2) return null;
   let best = null;
   for (const o of options) {
-    const m = new RegExp(`(?:選|採|就|走|用|決定|定)\\s*${o.letter}(?![A-Za-z])`).exec(rec);
+    const m = new RegExp(`(?:選|採|就|走|用|決定|定)\\s*${o.letter}(?![A-Za-z0-9_])`).exec(rec);
     if (m && (best === null || m.index < best.index)) best = { letter: o.letter, index: m.index };
   }
   if (best) return best.letter;
@@ -273,9 +273,12 @@ const DECLINE_PATTERNS = [
 ];
 
 // A decision word explicitly bound to a letter (選 B / 就 A / 走 B / 採 B …).
-const BOUND_LETTER_RE = /(?:選|採|就|走|用|決定|定)\s*([A-Za-z])(?![A-Za-z])/g;
+// The captured letter must END a standalone option token: a following digit or
+// identifier character (S in 「S3」, 3 in 「A3」) means the letter is part of
+// a name/version, not an option — it is not a selection and not a mismatch.
+const BOUND_LETTER_RE = /(?:選|採|就|走|用|決定|定)\s*([A-Za-z])(?![A-Za-z0-9_])/g;
 // A numeric option reference (選項 2 / option 2) selects the N-th listed option.
-const NUMERIC_OPTION_RE = /(?:選項|option)\s*(\d+)/i;
+const NUMERIC_OPTION_RE = /(?:選項|option)\s*(\d+)/gi;
 
 // Mismatch guard: the ruling references something that is NOT one of the
 // listed options — a decision word bound to a letter outside the option set,
@@ -288,9 +291,10 @@ function selectionMismatch(rulingText, options) {
   for (const m of String(rulingText || '').matchAll(BOUND_LETTER_RE)) {
     if ((options || []).length < 2 || !letters.has(m[1].toUpperCase())) return true;
   }
-  const n = NUMERIC_OPTION_RE.exec(String(rulingText || ''));
-  if (n) {
-    const idx = Number(n[1]);
+  // EVERY numeric reference must be in range — checking only the first would
+  // let 「選項 1 暫緩，改採選項 9」 pass the guard on the in-range 1.
+  for (const m of String(rulingText || '').matchAll(NUMERIC_OPTION_RE)) {
+    const idx = Number(m[1]);
     if ((options || []).length < 1 || idx < 1 || idx > (options || []).length) return true;
   }
   return false;
@@ -313,7 +317,7 @@ function chosenOption(rulingText, options) {
   if (!options || options.length < 2) return null;
   let best = null;
   for (const o of options) {
-    const m = new RegExp(`(?:選|採|就|走|用|決定|定)\\s*${o.letter}(?![A-Za-z])`).exec(t);
+    const m = new RegExp(`(?:選|採|就|走|用|決定|定)\\s*${o.letter}(?![A-Za-z0-9_])`).exec(t);
     if (m && (best === null || m.index < best.index)) best = { letter: o.letter, index: m.index };
   }
   return best ? best.letter : null;
@@ -324,18 +328,20 @@ function labelRuling(rulingText, recommendation, options) {
   const t = String(rulingText || '');
   if (!t.trim() || !String(recommendation || '').trim()) return 'unknown';
   const recLetter = recommendedLetter(recommendation, options);
-  // 0) a negated option reference (不選 A / 不採 B / 不要 A) rejects THAT
-  //    option: it is never a selection, and it is NOT a blanket decline of the
-  //    recommendation — 「裁：選 A，不採 B」 with rec A follows. But when the
-  //    rejected letter IS the recommendation, the ruling declines it.
   const negated = [...t.matchAll(NEGATED_OPTION_RE)].map((m) => m[2].toUpperCase());
-  if (recLetter && negated.includes(recLetter)) return 'escalate_needed';
   const t2 = t.replace(NEGATED_OPTION_RE, '');
   // 0.5) mismatch guard: a reference that is not one of the listed options
   //      (out-of-set bound letter, out-of-range 選項 N / option N, or a bound
   //      letter with fewer than 2 options) is unmatchable — force unknown
-  //      before any adoption/decline/selection/key-word heuristic can label.
+  //      BEFORE any label, including the negated-recommendation decline: an
+  //      unlisted selection (「不選 A，改採選項 9」) is unknown, not an
+  //      escalation.
   if (selectionMismatch(t2, options)) return 'unknown';
+  // 0) a negated option reference (不選 A / 不採 B / 不要 A) rejects THAT
+  //    option: it is never a selection, and it is NOT a blanket decline of the
+  //    recommendation — 「裁：選 A，不採 B」 with rec A follows. But when the
+  //    rejected letter IS the recommendation, the ruling declines it.
+  if (recLetter && negated.includes(recLetter)) return 'escalate_needed';
   // 1) explicit decline wins over any adoption wording it may contain.
   if (DECLINE_PATTERNS.some((re) => re.test(t2))) return 'escalate_needed';
   // 2) adoption wording.
@@ -348,11 +354,15 @@ function labelRuling(rulingText, recommendation, options) {
   if (recLetter) {
     let chosen = chosenOption(t2, options);
     if (!chosen) {
-      // an in-range numeric reference (選項 N / option N) counts as selecting
-      // the N-th listed option (out-of-range ones were forced unknown above).
-      const n = NUMERIC_OPTION_RE.exec(t2);
-      if (n) {
-        const idx = Number(n[1]);
+      // An in-range numeric reference (選項 N / option N) counts as selecting
+      // the N-th listed option — but only when a SINGLE selection is
+      // established: every numeric reference must point at the same option, so
+      // 「選項 1、選項 2 都暫緩」 mentions both and decides nothing (the
+      // ruling stays unknown rather than adopting the first mention).
+      // Out-of-range references were already forced unknown by the guard.
+      const refs = [...t2.matchAll(NUMERIC_OPTION_RE)].map((m) => Number(m[1]));
+      if (refs.length && new Set(refs).size === 1) {
+        const idx = refs[0];
         if ((options || []).length >= 1 && idx >= 1 && idx <= (options || []).length) {
           chosen = (options || [])[idx - 1].letter;
         }
@@ -483,7 +493,9 @@ function isRulingAuthor(author, task) {
 // sentence that only mentions a correction without a target (fixing a typo
 // alongside a real ruling) is still judged normally.
 const CORRECTION_MARK = /(?:【)?更正|\[correction\]|勘誤|修正[:：]|上(?:一)?則|前一則/;
-const CORRECTION_TARGET = /應[為改]?|改[為成]|打錯|錯字|誤寫|其實|正確是/;
+// The target must be 應為 or 應改 (or the other target words) — a bare 應
+// inside an ordinary sentence (完成後回應 / 請回應) is not a correction target.
+const CORRECTION_TARGET = /應[為改]|改[為成]|打錯|錯字|誤寫|其實|正確是/;
 function isCorrectionNote(text) {
   const t = String(text || '');
   return CORRECTION_MARK.test(t) && CORRECTION_TARGET.test(t);
@@ -494,11 +506,13 @@ function isCorrectionNote(text) {
 // opens a readback report (讀回/readback/讀數回報). A result report that merely
 // carries the word "ruling" in its body must not pair as a ruling.
 const REPORT_TAGS = new Set(['result', 'progress', 'question', 'fyi']);
-const READBACK_FIRST_LINE = /讀回|readback|讀數回報/i;
+const READBACK_FIRST_LINE = /^\s*(?:讀回|readback|讀數回報)/i;
 function isReportComment(text) {
   const lines = String(text || '').split('\n');
   for (let i = 0; i < lines.length; i += 1) {
-    const m = /^\s*([a-z_]+):\s*(.*)$/i.exec(lines[i]);
+    // CRLF sends: strip the trailing carriage return for matching only, so a
+    // CRLF-tagged report is recognised instead of reaching ruling selection.
+    const m = /^\s*([a-z_]+):\s*(.*)$/i.exec(lines[i].replace(/\r$/, ''));
     if (!m) { if (lines[i].trim() === '') continue; break; }
     if (m[1].toLowerCase() === 'tag' && REPORT_TAGS.has(m[2].trim().toLowerCase())) return true;
   }
@@ -818,18 +832,34 @@ function makeGatewayCall({ baseUrl, token, lane, model }) {
 // (one line per labelled/excluded judgement) and the two collect windows (the
 // live 7-day window and the preceding baseline window). No fleet access, no
 // writes. The two reported numbers:
-//   1. overturned — live rows whose question text carries the `lead_judge:
-//      follow` marker but whose PM ruling labelled escalate_needed (with the
-//      followed denominator: how many marked follow questions got any ruling).
+//   1. overturned — live rows whose LEADING header block carries the
+//      `lead_judge: follow` marker field but whose PM ruling labelled
+//      escalate_needed (with the followed denominator: how many marked follow
+//      questions got any ruling).
 //   2. daily_delta — per-day mean of question->ruling row counts, live minus
 //      baseline (rows/7; questions the PM has not yet ruled are absent from
 //      collect output and therefore not counted).
 const FOLLOW_MARKER = 'lead_judge: follow';
 
+// A question counts as followed only when its LEADING header block (the same
+// `key: value` lines the prefilter hook and pm intake read) carries the exact
+// marker field `lead_judge: follow`. A substring search over the whole
+// question would let quoted text (「要保留 lead_judge: follow 這個欄位嗎？」)
+// corrupt the seven-day measurements.
+function hasFollowMarker(question) {
+  const lines = String(question || '').split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /^\s*([a-z_]+):\s*(.*)$/i.exec(lines[i].replace(/\r$/, ''));
+    if (!m) { if (lines[i].trim() === '') continue; return false; } // body starts
+    if (m[1].toLowerCase() === 'lead_judge') return m[2].trim() === 'follow';
+  }
+  return false;
+}
+
 function compareWindows({ liveRows, baselineRows, markersCount, days = 7 }) {
   const live = liveRows || [];
   const baseline = baselineRows || [];
-  const followed = live.filter((r) => typeof r.question === 'string' && r.question.includes(FOLLOW_MARKER));
+  const followed = live.filter((r) => hasFollowMarker(r.question));
   return {
     followed: followed.length,
     overturned: followed.filter((r) => r.label === 'escalate_needed').length,
@@ -1090,6 +1120,7 @@ module.exports = {
   runEntries,
   summarize,
   FOLLOW_MARKER,
+  hasFollowMarker,
   compareWindows,
   runCompare,
   resolveModel,

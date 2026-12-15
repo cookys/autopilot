@@ -131,7 +131,10 @@ test('tag:question + model FOLLOW -> updatedInput carries the marker line after 
   assert.strictEqual(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.strictEqual(out.hookSpecificOutput.hookEventName, 'PreToolUse');
-  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'allow');
+  // PM ruling: label ONLY — the FOLLOW verdict must never grant the send
+  // permission (no permissionDecision); the normal permission prompt applies.
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, undefined);
+  assert.ok(!('permissionDecision' in out.hookSpecificOutput));
   const lines = out.hookSpecificOutput.updatedInput.content.split('\n');
   assert.strictEqual(lines[0], 'task_id: 01M9WXR5FSQ9PVR0PTAV9NJCE2');
   assert.strictEqual(lines[1], 'tag: question');
@@ -263,6 +266,21 @@ test('§3 counter-examples (plain FOLLOW questions) are labelled', async (t) => 
   assert.ok(JSON.parse(r.stdout).hookSpecificOutput.updatedInput.content.includes('lead_judge: follow'));
 });
 
+test('§3 exclusion: a back-out to a v-prefixed version (換回 v2.1) is never marked', async (t) => {
+  const s = setup();
+  const g = await startGateway({ reply: 'FOLLOW' });
+  t.after(() => g.server.close());
+  const env = writeResolve(s, g.server.address().port);
+  const r = await runAsync(mcp('tag: question\n讀數跌 20%，要不要換回 v2.1？\nA. 換回 v2.1\nB. 維持現狀\n建議：維持。'), env);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '', 'the rollback question must go out unmarked');
+  const rows = fs.readFileSync(s.marker, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].excluded, true);
+  // the model was never called
+  assert.strictEqual(g.seen.length, 0);
+});
+
 // Negative control: delete the exclusion branch -> a 換版回滾 question gets
 // labelled (proving the branch is what keeps it unmarked).
 test('negative control: without the exclusion branch the 換版回滾 question IS marked', async (t) => {
@@ -288,6 +306,8 @@ test('exclusion units: word list and the back-out-option line rule', () => {
   assert.ok(H.exclusionHit('要不要 roll back 這版'));
   assert.ok(H.exclusionHit('B. 退回 789f7b5（回滾）'));
   assert.ok(H.exclusionHit('A. 換回 3.0.1 再觀察'));
+  assert.ok(H.exclusionHit('A. 換回 v2.1 再觀察')); // the \b before the digit fails after the v
+  assert.ok(H.exclusionHit('A. 換回 V2.1 再觀察'));
   assert.ok(!H.exclusionHit('重播器 agree_rate 要按 decided-only 算嗎？建議是。'));
   assert.ok(!H.exclusionHit('precheck 時限 5 min 拉到 10 min 可否？\nA. 可\nB. 不可'));
   // 舊 alone (no sha/version on the line) is not a back-out signal
@@ -306,6 +326,34 @@ test('splitHeader: header rows, blank lines, tag index, body untouched', () => {
   const bare = H.splitHeader('no header here');
   assert.strictEqual(bare.tagIdx, -1);
   assert.strictEqual(H.insertMarkerLine(bare.lines, bare.tagIdx), 'lead_judge: follow\nno header here');
+});
+
+// CRLF sends: the trailing \r must not defeat header recognition, and the
+// original line endings are preserved in the rewritten content.
+test('splitHeader: a CRLF header is recognised; the original line endings are preserved', () => {
+  const H = require(HOOK);
+  const { header, tagIdx, lines } = H.splitHeader('task_id: T123\r\ntag: question\r\nbody 第一行');
+  assert.strictEqual(header.task_id, 'T123');
+  assert.strictEqual(header.tag, 'question');
+  assert.strictEqual(tagIdx, 1);
+  assert.strictEqual(
+    H.insertMarkerLine(lines, tagIdx),
+    'task_id: T123\r\ntag: question\r\nlead_judge: follow\nbody 第一行',
+  );
+});
+
+test('a CRLF tag:question is judged and labelled (the tag:question gate must not fail on \r)', async (t) => {
+  const s = setup();
+  const g = await startGateway({ reply: 'FOLLOW' });
+  t.after(() => g.server.close());
+  const env = writeResolve(s, g.server.address().port);
+  const r = await runAsync(mcp('tag: question\r\n重播器 agree_rate 要按 decided-only 算嗎？建議是。\nA. 是\nB. 否\n建議：是。'), env);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, undefined);
+  assert.ok(out.hookSpecificOutput.updatedInput.content.includes('lead_judge: follow'));
+  // the original CRLF line endings survive the rewrite
+  assert.ok(out.hookSpecificOutput.updatedInput.content.startsWith('tag: question\r\n'));
 });
 
 test('an already-marked header is never re-marked (no double insert)', async (t) => {

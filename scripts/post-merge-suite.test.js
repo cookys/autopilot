@@ -501,6 +501,39 @@ test('negative control: the deadline spent before a base rerun leaves new_red un
   assert.strictEqual(s.rec.result, 'red', 'the receipt fails closed, never green');
 });
 
+// 01M9X3DBGC RED2: the LEFT seam accepts only 0. A positive pin (LEFT=1) once shortened the base rerun to
+// `timeout -k 10 1s`; a TERM-ignoring suite died at 137 about 11 s in, before the real deadline, so is_cap did
+// not count it, the comparison stayed undecided, and the verdict went green.
+test('negative control: LEFT=1 is ignored, the computed deadline governs the base rerun', () => {
+  const run = (script) => capRun({
+    script,
+    capS: 25,
+    baseFiles: {
+      'scripts/seed.js': 'v1\n',
+      'hooks/tests/termign.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\ntrap "" TERM\nsleep 300\n',
+    },
+    mergedFiles: { 'scripts/seed.js': 'v2\n', 'hooks/tests/termign.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 1\n' },
+    extraEnv: { AUTOPILOT_TEST_POST_MERGE_LEFT: '1' },
+  });
+  const s = run(SH);
+  assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+  assert.strictEqual(s.doc.timed_out, true, JSON.stringify(s.doc));
+  assert.deepStrictEqual(s.doc.not_finished, ['base:hooks/tests/termign.test.sh'], JSON.stringify(s.doc));
+  assert.strictEqual(s.doc.new_red_unknown, true, `the rerun was killed, so new_red must be unknown: ${JSON.stringify(s.doc)}`);
+  assert.strictEqual(s.rec.result, 'red', 'the receipt fails closed, never green');
+  // Old seam (any number accepted): the 137 lands before the deadline, is_cap misses it, and the run goes green.
+  const p = patchedCopy(
+    'if [ "${AUTOPILOT_TEST_POST_MERGE_LEFT:-}" = 0 ]; then n=0; fi;',
+    'if [[ "${AUTOPILOT_TEST_POST_MERGE_LEFT:-}" =~ ^[0-9]+$ ]]; then n=$AUTOPILOT_TEST_POST_MERGE_LEFT; fi;',
+  );
+  try {
+    const old = run(p.copy);
+    assert.strictEqual(old.r.status, 0, `the old seam reproduced the false green: ${old.r.stdout}`);
+    assert.strictEqual(old.doc.new_red_unknown, false, JSON.stringify(old.doc));
+    assert.strictEqual(old.rec.result, 'green', 'old seam: undecided comparison went green');
+  } finally { p.done(); }
+});
+
 test('a 137 before the deadline is an OOM kill, not a timeout; negative control: the old "any 137" rule calls it TIMEOUT', () => {
   const oom = '#!/bin/sh\nexit 137\n';
   const real = capRun({ ...STUCK, heavyRun: oom, capS: 60 });

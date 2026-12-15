@@ -107,8 +107,10 @@ git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-
 
 start=$(date +%s)
 deadline=$((start + max_s))
-# Seconds left before the shared deadline (0 when spent). Test seam: AUTOPILOT_TEST_POST_MERGE_LEFT pins it.
-left() { local n=$((deadline - $(date +%s))); if [ "$n" -lt 0 ]; then n=0; fi; if [[ "${AUTOPILOT_TEST_POST_MERGE_LEFT:-}" =~ ^[0-9]+$ ]]; then n=$AUTOPILOT_TEST_POST_MERGE_LEFT; fi; echo "$n"; }
+# Seconds left before the shared deadline (0 when spent). Test seam: AUTOPILOT_TEST_POST_MERGE_LEFT=0 pins it to spent;
+# any other value is ignored (a positive pin shortened the base rerun timeout, and its 137 before the deadline
+# escaped is_cap, leaving the comparison undecided while the verdict could go green — 01M9X3DBGC RED2).
+left() { local n=$((deadline - $(date +%s))); if [ "$n" -lt 0 ]; then n=0; fi; if [ "${AUTOPILOT_TEST_POST_MERGE_LEFT:-}" = 0 ]; then n=0; fi; echo "$n"; }
 # A kill is the cap only on timeout's own 124, or a 137 (KILL after -k) at or past the deadline; an earlier 137 is an OOM kill.
 is_cap() { [ "$1" -eq 124 ] || { [ "$1" -eq 137 ] && [ "$(date +%s)" -ge "$deadline" ]; }; }
 log=$tmp/run.out

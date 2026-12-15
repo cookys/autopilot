@@ -15,13 +15,18 @@
 #   (c) never --bind /run/user (writable full-dir bind), never a mount of the
 #       general courier socket (FLEET_COURIER_SOCKET), even when that variable
 #       points at an existing socket; --tmpfs /run/user itself stays in place.
+#   (d) FLEET_READ_ONLY_SOCKET IS the general courier socket (same file via
+#       FLEET_COURIER_SOCKET, a symlink of it, or the fleet default path
+#       $XDG_STATE_HOME/fleet/courier.sock with the var unset): refused — no
+#       --ro-bind for it, exactly one stderr line names the refusal reason.
 #
 # The argument-construction cases run wherever the library can be sourced
 # (they seed the same prepared-state globals nonclaude_home_deny_prepare sets,
 # so no bwrap namespace is needed). The end-to-end reverse probe (socket
 # reachable from inside the sandbox, host /run/user canary still masked,
 # bind mounted ro) runs only where bwrap can create namespaces, else SKIP.
-# Reverting the fix turns case (a) and the functional probe red.
+# Reverting the fix turns case (a), the (d) refusal cases and the functional
+# probe red.
 . "$(dirname "$0")/lib.sh"
 
 if ! command -v bwrap >/dev/null 2>&1; then
@@ -143,6 +148,76 @@ for dump in "$DUMP_A" "$DUMP_B0"; do
   assert_eq "0" "$(grep -cx -- "$COUR_SOCK" "$dump" || true)" \
     "c/$label: general courier socket (FLEET_COURIER_SOCKET) is never mounted"
 done
+
+# ============================================================================
+# (d) FLEET_READ_ONLY_SOCKET IS the general courier socket: refused, no
+#     --ro-bind, exactly one stderr refusal line
+# ============================================================================
+# Controlled XDG dirs: XDG_STATE_HOME holds the fleet default general courier
+# socket path ($XDG_STATE_HOME/fleet/courier.sock) for d3; XDG_RUNTIME_DIR is
+# an empty dir so its candidate ($XDG_RUNTIME_DIR/fleet/courier.sock) can
+# never -ef-match a fixture.
+SFX_STATE="$SFX_DIR/state"
+SFX_RUN="$SFX_DIR/run"
+DEF_SOCK="$SFX_STATE/fleet/courier.sock"
+mkdir -p "$SFX_STATE/fleet" "$SFX_RUN"
+_make_unix_socket "$DEF_SOCK" || {
+  echo "FAIL [nonclaude-home-deny-rossock] cannot create default-path socket fixture"
+  finalize_test; exit 1
+}
+[ -S "$DEF_SOCK" ] || {
+  echo "FAIL [nonclaude-home-deny-rossock] default-path fixture is not a socket file"
+  finalize_test; exit 1
+}
+# d2 fixture: a symlink naming the same file as the general courier socket.
+ROS_ALIAS="$SFX_DIR/alias.sock"
+ln -s "$COUR_SOCK" "$ROS_ALIAS" || {
+  echo "FAIL [nonclaude-home-deny-rossock] cannot create symlink fixture"
+  finalize_test; exit 1
+}
+
+# d1: FLEET_COURIER_SOCKET and FLEET_READ_ONLY_SOCKET name the same file
+DUMP_D1="$TEST_TMP/prefix-d1.txt"
+ERR_D1="$TEST_TMP/prefix-d1.err"
+FLEET_COURIER_SOCKET="$ROS_SOCK" XDG_STATE_HOME="$SFX_STATE" XDG_RUNTIME_DIR="$SFX_RUN" \
+  prefix_dump "$ROS_SOCK" > "$DUMP_D1" 2> "$ERR_D1"
+assert_not_contains "$(cat "$DUMP_D1")" "BUILD_PREFIX_FAILED" "d1: build_prefix succeeds"
+assert_eq "0" "$(pair_count "$ROS_SOCK" "$DUMP_D1")" \
+  "d1: read-only socket identical to FLEET_COURIER_SOCKET is not mounted"
+assert_eq "0" "$(grep -cx -- "$ROS_SOCK" "$DUMP_D1" || true)" \
+  "d1: no prefix line mentions the refused socket"
+assert_eq "1" "$(grep -cF 'nonclaude_home_deny_read_only_socket_refused' "$ERR_D1" || true)" \
+  "d1: exactly one stderr refusal line"
+assert_contains "$(cat "$ERR_D1")" "general courier socket" \
+  "d1: refusal line states the reason (general courier socket)"
+
+# d2: read-only socket is a symlink of the general courier socket (-ef, not string equality)
+DUMP_D2="$TEST_TMP/prefix-d2.txt"
+ERR_D2="$TEST_TMP/prefix-d2.err"
+FLEET_COURIER_SOCKET="$COUR_SOCK" XDG_STATE_HOME="$SFX_STATE" XDG_RUNTIME_DIR="$SFX_RUN" \
+  prefix_dump "$ROS_ALIAS" > "$DUMP_D2" 2> "$ERR_D2"
+assert_eq "0" "$(pair_count "$ROS_ALIAS" "$DUMP_D2")" \
+  "d2: symlink of the general courier socket is not mounted"
+assert_eq "0" "$(pair_count "$COUR_SOCK" "$DUMP_D2")" \
+  "d2: the symlink target socket is not mounted either"
+assert_eq "1" "$(grep -cF 'nonclaude_home_deny_read_only_socket_refused' "$ERR_D2" || true)" \
+  "d2: exactly one stderr refusal line"
+
+# d3: FLEET_COURIER_SOCKET unset; the read-only socket sits at the fleet
+#     default general courier socket path ($XDG_STATE_HOME/fleet/courier.sock)
+DUMP_D3="$TEST_TMP/prefix-d3.txt"
+ERR_D3="$TEST_TMP/prefix-d3.err"
+FLEET_COURIER_SOCKET="" XDG_STATE_HOME="$SFX_STATE" XDG_RUNTIME_DIR="$SFX_RUN" \
+  prefix_dump "$DEF_SOCK" > "$DUMP_D3" 2> "$ERR_D3"
+assert_not_contains "$(cat "$DUMP_D3")" "BUILD_PREFIX_FAILED" "d3: build_prefix succeeds"
+assert_eq "0" "$(pair_count "$DEF_SOCK" "$DUMP_D3")" \
+  "d3: socket at the fleet default general courier path is not mounted"
+assert_eq "0" "$(grep -cx -- "$DEF_SOCK" "$DUMP_D3" || true)" \
+  "d3: no prefix line mentions the refused socket"
+assert_eq "1" "$(grep -cF 'nonclaude_home_deny_read_only_socket_refused' "$ERR_D3" || true)" \
+  "d3: exactly one stderr refusal line"
+assert_contains "$(cat "$ERR_D3")" "general courier socket" \
+  "d3: refusal line states the reason (general courier socket)"
 
 # ============================================================================
 # End-to-end reverse probe (only where bwrap can create namespaces)

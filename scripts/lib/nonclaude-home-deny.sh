@@ -249,12 +249,33 @@ nonclaude_home_deny_build_prefix() {
     # --tmpfs /run/user above empties the directory that normally holds it.
     # Bound only when the variable is set AND names an existing socket file —
     # never all of /run/user, never the general courier socket; any other case
-    # (unset, missing, regular file) leaves the prefix exactly as before. The
-    # ro-bind must come after the tmpfs so it lands on the fresh mount.
+    # (unset, missing, regular file, or the general courier socket itself)
+    # leaves the prefix exactly as before. The ro-bind must come after the
+    # tmpfs so it lands on the fresh mount.
     local -a rosock_args=()
     local _ros="${FLEET_READ_ONLY_SOCKET:-}"
     if [ -n "$_ros" ] && [ -S "$_ros" ]; then
-      rosock_args+=(--ro-bind "$_ros" "$_ros")
+      # Refuse when the read-only socket IS the general courier socket: the
+      # worker's fleet CLI would then route its normal courier traffic through
+      # a read-only bind that the courier refuses (read_only_refused). The
+      # general socket follows the fleet CLI's own resolution order:
+      # $FLEET_COURIER_SOCKET, else $XDG_RUNTIME_DIR/fleet/courier.sock (XDG
+      # default /run/user/<uid>), else $XDG_STATE_HOME/fleet/courier.sock
+      # (default ~/.local/state). Compared with -ef, not string equality: a
+      # symlinked or re-rooted path can still name the same socket file.
+      local _ros_cand="" _ros_general=0
+      for _ros_cand in \
+        "${FLEET_COURIER_SOCKET:-}" \
+        "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/fleet/courier.sock" \
+        "${XDG_STATE_HOME:-${HOME:-}/.local/state}/fleet/courier.sock"; do
+        [ -n "$_ros_cand" ] || continue
+        if [ "$_ros" -ef "$_ros_cand" ]; then _ros_general=1; break; fi
+      done
+      if [ "$_ros_general" -eq 1 ]; then
+        printf 'autopilot: nonclaude_home_deny_read_only_socket_refused: FLEET_READ_ONLY_SOCKET (%s) is the general courier socket; it is not mounted read-only (worker fleet traffic would hit the read-only entry socket)\n' "$_ros" >&2
+      else
+        rosock_args+=(--ro-bind "$_ros" "$_ros")
+      fi
     fi
 
     NONCLAUDE_HOME_DENY_PREFIX=(

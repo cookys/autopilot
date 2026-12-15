@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-LEADJ8.md@30429490dff54d0018a733e1667be7842dfdf3b0#conv-LEADJ8",
+  "plan_base_sha": "30429490dff54d0018a733e1667be7842dfdf3b0",
+  "trio_artifact": "trio-conv-LEADJ8.json",
+  "pm_ruling": "01M9WTHTJ51K36H1BWBQN8ME4H",
+  "note": "PM ruling 01M9WTHTJ51K36H1BWBQN8ME4H: generation 8 of cap 2 adjudicated (follows 01M99QK0DYMYZJTRVWV5J8TK6H); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-LEADJ8",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "a949056c23facc71ccd032e935eb989f3fba1e9b",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [collect-report-truncation] MUST-FIX With 100 unreadable tasks having 26-character IDs and an 8 KiB Linux stderr pipe whose reader temporarily pauses, the individual warnings fit but the new aggregate report exceeds the remaining capacity. Immediate process.exit() discards queued writes, losing the skipped count and potentially the all-unreadable error. Set process.exitCode and return from both collect branches so pending output drains.\nclass: undrained-collect-output\nclass_sites: [\"scripts/lead-judge-replay.js:657\",\"scripts/lead-judge-replay.js:699\",\"scripts/lead-judge-replay.js:702\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:657\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:699\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:702\"]",
+      "findings_list": [
+        "🟠 [collect-report-truncation] MUST-FIX With 100 unreadable tasks having 26-character IDs and an 8 KiB Linux stderr pipe whose reader temporarily pauses, the individual warnings fit but the new aggregate report exceeds the remaining capacity. Immediate process.exit() discards queued writes, losing the skipped count and potentially the all-unreadable error. Set process.exitCode and return from both collect branches so pending output drains.\nclass: undrained-collect-output\nclass_sites: [\"scripts/lead-judge-replay.js:657\",\"scripts/lead-judge-replay.js:699\",\"scripts/lead-judge-replay.js:702\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:657\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:699\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:702\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-g44VtK",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4a50dbf6efcfa489b454141060ab823ae86ae658314cb96d332ce39cd6e7279d",
+      "head_sha": "a949056c23facc71ccd032e935eb989f3fba1e9b"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 8,
+    "generation_cap": 2,
+    "pm_msg": "01M9WTHTJ51K36H1BWBQN8ME4H",
+    "follows_task": "01M99QK0DYMYZJTRVWV5J8TK6H"
+  },
+  "files": [
+    {
+      "path": "scripts/lead-judge-replay.js",
+      "mode": "100644",
+      "before": "072e1b0926efc17876963ea4824a0c1b18b5fc2c",
+      "after": "098d5814ed5528025513d200e2f648d1a251125e"
+    }
+  ]
+}

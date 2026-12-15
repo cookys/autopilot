@@ -853,3 +853,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-15 | [conv-PMF7](../plans/2026-12-15-conv-PMF7.md) | active | — | [plan](../plans/2026-12-15-conv-PMF7.md) |
 | 2026-12-15 | [conv-LEADJ14](../plans/2026-12-15-conv-LEADJ14.md) | active | — | [plan](../plans/2026-12-15-conv-LEADJ14.md) |
 | 2026-12-15 | [conv-CMET8](../plans/2026-12-15-conv-CMET8.md) | active | — | [plan](../plans/2026-12-15-conv-CMET8.md) |
+| 2026-12-15 | [conv-CLEARWD8](../plans/2026-12-15-conv-CLEARWD8.md) | active | — | [plan](../plans/2026-12-15-conv-CLEARWD8.md) |

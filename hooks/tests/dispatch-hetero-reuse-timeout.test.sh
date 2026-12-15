@@ -10,14 +10,37 @@
 #       tip, the holder's HEAD / working-tree files / marker bytes stay untouched, and one
 #       stderr line names the holder, the new branch and the merge-back command.
 #   (3) branch-held-c2: `-c1` is already taken; the continuation must land on `-c2`.
+#   (2a) continuation-names: the local ref `<branch>-c1/topic` exists (a D/F child with the
+#        `-c1` branch itself absent): `-c1` is not a valid branch name, so the continuation
+#        skips it and lands on `-c2`; the child ref survives.
+#   (2b) continuation-names: `refs/remotes/origin/<branch>-c1` exists: the continuation
+#        skips `-c1` (a remote already carries that name) and lands on `-c2`.
+#   (2c) cleanup-ownership: the continuation `git worktree add -b` fails (fake git) with the
+#        held branch sitting exactly at BASE_SHA — its tip sha equals the sha-equality
+#        heuristic's target, so an unguarded cleanup could not tell it apart from a ref this
+#        call created. The dispatch dies precondition_failed and NO pre-existing ref (the
+#        held branch, a `-cN` at the same sha) is deleted: cleanup deletes only the ref this
+#        call recorded as its own, never by sha equality.
+#   (2d) occupancy-locale: occupancy is decided ONLY by `git worktree list --porcelain`;
+#        with a fake git that refuses the plain attach with a NON-English (French) message,
+#        the held branch is still detected and the continuation runs. (LC_ALL=fr_FR.UTF-8
+#        is the brief's other shape; this host has no fr locale installed, so the fake-git
+#        wrapper shape stands in — the detection code reads no git message at all.)
 #   (4) branch-free: the branch exists but no worktree holds it; behavior is unchanged —
 #       the attach stays on the original branch.
 #   (5) env-activation: ticket-run's re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1) attaches at
 #       the tip and measures the round's OWN delta from the resolved reuse tip.
-# Negative controls: a mutant disables the continuation branch (the held-branch dispatch
-# must then refuse cleanly instead of silently continuing, and must never touch the holder);
-# a second mutant reverts the DIFF_BASE selection to --base only (case 5's edit-only retry
-# must go dirty).
+# Negative controls: one mutant per shape, each disabling the reviewed behavior in a copy
+# (the suite itself goes red — anchor drift or a failed assertion — when the fix is reverted):
+# a mutant disables the continuation branch (the held-branch dispatch must then refuse
+# cleanly instead of silently continuing, and must never touch the holder); mutants disable
+# each free-name axis (the exact / child-prefix / remote-tracking checks — case (2a)/(2b)'s
+# picks must then fail instead of skipping); a mutant drops the ownership guard so the
+# failed-attempt cleanup deletes the held branch at sha-equality (case (2c-n) asserts that
+# deletion, i.e. case (2c)'s survival assertion is the red); a mutant breaks the porcelain
+# occupancy match (case (2d-n) must then die on the fake git's French refusal); a second
+# mutant reverts the DIFF_BASE selection to --base only (case 5's edit-only retry must go
+# dirty).
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 
@@ -233,18 +256,287 @@ assert_eq "$holder_marker_sha" "$(sha256sum "$holder/.autopilot-worktree" | awk 
 assert_eq 'held edit' "$(cat "$holder/untouched.txt")" "holder working-tree file bytes unchanged"
 assert_eq "$(git -C "$TARGET" status --porcelain)" '' "main checkout clean"
 
+# --- (2a) continuation-names: a D/F child `<branch>-c1/topic` skips -c1 -----------------------
+# `refs/heads/<branch>-c1/topic` exists while `-c1` itself does not: git refuses to create
+# the child-less ref (D/F), so -c1 is not a valid branch name here. The four-axis scan must
+# skip -c1 and land on -c2; the child ref survives untouched.
+new_target cont-child
+BRANCH_holder="$(case_branch cont-child)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-child "$BRANCH_holder")"
+# The D/F child: create the topic ref under <branch>-c1 with update-ref (the -c1 BRANCH ref
+# itself stays absent — `git branch` would refuse while a parent exists).
+git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder}-c1/topic" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case cont-child "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-child status"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-child: -c1 branch never created (its name is occupied by the child)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-child: continuation landed on -c2 (the child-prefix axis skipped -c1)"
+assert_eq "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1/topic")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-child: the pre-existing child ref is untouched"
+assert_contains "$(cat "$TEST_TMP/cont-child.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-child: stderr names -c2"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-child: holder stays attached"
+
+# --- (2a-n) negative control: disable the child-prefix axis in a copy --------------------------
+# The mutant turns the `refs/heads/<candidate>/` axis into `elif false`, so -c1 looks free:
+# `git worktree add -b <branch>-c1` then fails with git's D/F refusal, the dispatch dies
+# precondition_failed — case (2a)'s `-c2` pick must go red without the fix.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-child-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^      elif printf.*refs/heads/.*; then#      elif false; then#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-child-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-child-mutant
+BRANCH_holder="$(case_branch cont-child-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-child-mutant "$BRANCH_holder" >/dev/null
+git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder}-c1/topic" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case_mut cont-child-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-child-mutant: the mutant cannot skip the D/F-occupied -c1 (dies instead of picking -c2)"
+rm -rf "$MUT_ROOT"
+
+# --- (2b) continuation-names: a remote-tracking `origin/<branch>-c1` skips -c1 ------------------
+# `refs/remotes/origin/<branch>-c1` exists (a plain ref is enough — no remote has to be
+# configured): no remote may carry a name the continuation branch takes, so the scan skips
+# -c1 and lands on -c2; the remote-tracking ref survives untouched.
+new_target cont-remote
+BRANCH_holder="$(case_branch cont-remote)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-remote "$BRANCH_holder")"
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case cont-remote "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote status"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote: -c1 branch never created (origin already carries that name)"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-remote: continuation landed on -c2 (the remote axis skipped -c1)"
+assert_eq "$(git -C "$TARGET" rev-parse "refs/remotes/origin/${BRANCH_holder}-c1")" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-remote: the pre-existing remote-tracking ref is untouched"
+assert_contains "$(cat "$TEST_TMP/cont-remote.err")" "改在 ${BRANCH_holder}-c2 續派" "cont-remote: stderr names -c2"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-remote: holder stays attached"
+# THE red, stated as the brief asks: the pre-existing remote ref is not deleted by the run.
+assert_eq "$(git -C "$TARGET" rev-parse "refs/remotes/origin/${BRANCH_holder}-c1" 2>/dev/null || echo gone)" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")" "cont-remote: origin/<branch>-c1 survived with its sha"
+
+# --- (2b-n) negative control: disable the remote axis in a copy ----------------------------------
+# The mutant turns the `refs/remotes/<remote>/<candidate>` axis into `elif false`, so -c1
+# looks free even though origin carries it: the scan picks -c1 (the branch itself is free —
+# remote-tracking and local branches are separate ref namespaces, so the add SUCCEEDS on the
+# mutant). The red is the branch name: the mutant's result JSON must not name -c2.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-remote-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^      elif printf.*refs/remotes/.*; then#      elif false; then#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-remote-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-remote-mutant
+BRANCH_holder="$(case_branch cont-remote-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-remote-mutant "$BRANCH_holder" >/dev/null
+git -C "$TARGET" update-ref "refs/remotes/origin/${BRANCH_holder}-c1" "$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BRANCH="$BRANCH_holder" run_case_mut cont-remote-mutant "$BRANCH_holder" "$MUT_ROOT/scripts/dispatch-hetero.sh" --reuse-branch
+assert_neq "${BRANCH_holder}-c2" "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "cont-remote-mutant: without the remote axis the mutant does not pick -c2 (takes -c1 over the occupied name)"
+rm -rf "$MUT_ROOT"
+
+# --- (2c) cleanup-ownership: a failed continuation add deletes nothing pre-existing ---------------
+# The fake git (per-case bin dir, FIRST on PATH) refuses the continuation `worktree add -b`
+# (exit 128 before creating anything). The held branch B sits exactly at BASE_SHA — so its
+# tip sha EQUALS BASE_SHA (and the sha a sha-equality cleanup would compare against): an
+# unguarded cleanup ("delete refs/heads/$BRANCH when its sha == BASE_SHA") CANNOT tell B
+# apart from a ref this call created, and would delete B. A pre-existing -cN ref (B-c1, same
+# sha) sits alongside. The ownership rule deletes ONLY the ref this call recorded as its own:
+# here the add failed before creating anything, so NOTHING is deleted — B, B-c1 and the
+# holder all survive and the dispatch dies precondition_failed. The red (2c-n): the mutant
+# drops the REUSE_BRANCH_TIP_RESOLVED guard, so the cleanup deletes B at sha-equality.
+new_target cont-addfail
+BRANCH_holder="$(case_branch cont-addfail)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"   # B at develop's tip: B == BASE_SHA on purpose
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-addfail "$BRANCH_holder")"
+TIP_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+BASE_SHA="$(git -C "$TARGET" rev-parse develop)"
+assert_eq "$TIP_SHA" "$BASE_SHA" "cont-addfail fixture: the held branch tip equals BASE_SHA (the sha-equality ambiguity)"
+# A pre-existing -cN ref at the same sha: not created by this call, must survive.
+git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder}-c1" "$TIP_SHA"
+C1_SHA_BEFORE="$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1")"
+FAKE_BIN="$TEST_TMP/bin-cont-addfail"; mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+# Fail ONLY the continuation add (`worktree add ... -b ...`), before creating anything —
+# the rail must then delete NOTHING (no ref was this call's) and die cleanly.
+if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
+  has_b=0
+  for a in "$@"; do [ "$a" = "-b" ] && has_b=1; done
+  if [ "$has_b" -eq 1 ]; then
+    printf 'fatal: simulated worktree-add failure\n' >&2
+    exit 128
+  fi
+fi
+exec /usr/bin/git "$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-addfail" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-addfail" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-addfail.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-addfail: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-addfail.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-addfail status"
+# THE ownership contract: the failed add created nothing, so nothing is deleted. B's tip sha
+# equals BASE_SHA (and the continuation's start sha) — a sha-equality rule could not tell it
+# apart from this call's own creation and would delete it. It survives.
+assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-addfail: the held branch (pre-existing, sha == base) is never deleted by the failed add"
+assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-addfail: pre-existing -c1 ref survives (not this call's)"
+assert_eq "$C1_SHA_BEFORE" "$(git -C "$TARGET" rev-parse "refs/heads/${BRANCH_holder}-c1" 2>/dev/null || echo gone)" "cont-addfail: pre-existing -c1 sha unchanged"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c2" && echo true || echo false)" "cont-addfail: the failed add left no -c2 ref behind"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-addfail: holder stays attached"
+
+# --- (2c-n) negative control: unguarded sha-equality cleanup in a copy ----------------------------
+# The mutant drops the REUSE_BRANCH_TIP_RESOLVED guard from _wt_lock_fail's ref cleanup
+# (`elif [ ... -ne 1 ]` → `elif true`), so EVERY failed reuse attach deletes
+# `refs/heads/$BRANCH` at sha-equality against BASE_SHA. On case (2c)'s fixture the held
+# branch's tip IS BASE_SHA, so the mutant deletes it (and detaches the holder) — the
+# sha-equality cleanup the ownership rule exists to prevent. Case (2c)'s "held branch is
+# never deleted" assertion is the red.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-addfail-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^    elif \[ "${REUSE_BRANCH_TIP_RESOLVED:-0}" -ne 1 \]; then$#    elif true; then#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-addfail-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-addfail-mutant
+BRANCH_holder="$(case_branch cont-addfail-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"   # B at develop's tip: B == BASE_SHA
+git -C "$TARGET" checkout -q develop
+holder_mut="$(make_holder cont-addfail-mutant "$BRANCH_holder")"
+TIP_SHA="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"
+git -C "$TARGET" update-ref "refs/heads/${BRANCH_holder}-c1" "$TIP_SHA"
+FAKE_BIN_MUT="$TEST_TMP/bin-cont-addfail-mutant"; mkdir -p "$FAKE_BIN_MUT"
+cp "$FAKE_BIN/git" "$FAKE_BIN_MUT/git"
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN_MUT:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-addfail-mutant" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-addfail-mutant" \
+  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-addfail-mutant.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-addfail-mutant: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-addfail-mutant.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-addfail-mutant status"
+# THE red: the mutant's unguarded sha-equality cleanup DELETED the held branch (tip == BASE_SHA).
+# Asserting the deletion is the negative control: case (2c)'s "held branch survives" assertion
+# is exactly what goes red when the ownership guard is reverted.
+assert_eq 'gone' "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-addfail-mutant: the unguarded cleanup deleted the held branch (case 2c's survival assertion is the red without the fix)"
+rm -rf "$MUT_ROOT"
+
+# --- (2d) occupancy-locale: a non-English refusal never hides the held branch -------------------
+# The brief offers LC_ALL=fr_FR.UTF-8 or a fake git emitting non-English messages; this host
+# has no fr locale installed, so the fake-git shape stands in: with fr_FR.UTF-8 (falling
+# back to C — unset on this host) AND a fake git that refuses the plain `worktree add <wt>
+# <branch>` with a FRENCH fatal, the rail must still detect occupancy — it reads only
+# `git worktree list --porcelain` (machine-readable, locale-free) and continues on -c1.
+# Detection never looks at a git message, so the French text changes nothing.
+new_target cont-locale
+BRANCH_holder="$(case_branch cont-locale)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder cont-locale "$BRANCH_holder")"
+FAKE_BIN="$TEST_TMP/bin-cont-locale"; mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+# Refuse ONLY the plain attach (`worktree add <path> <branch>`, no -b) with a French fatal —
+# the shape a localized git emits on a held branch. Everything else passes through. If the
+# rail ever reads an error message to decide occupancy, this refusal is where it shows up.
+if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
+  has_b=0
+  for a in "$@"; do [ "$a" = "-b" ] && has_b=1; done
+  if [ "$has_b" -eq 0 ]; then
+    printf "fatal: '%s' est déjà utilisé par un worktree %s\n" "${3:-}" "${4:-}" >&2
+    exit 128
+  fi
+fi
+exec /usr/bin/git "$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-locale" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-locale" \
+  LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-locale.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-locale: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-locale.err")"
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-locale status"
+assert_eq "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "${BRANCH_holder}-c1" "cont-locale: the French refusal did not hide the held branch — continued on -c1"
+assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "cont-locale: holder stays attached"
+
+# --- (2d-n) negative control: break the porcelain occupancy match in a copy ----------------------
+# The mutant makes the porcelain case pattern unmatchable (`branch refs/heads/$BRANCH` →
+# `branch refs/heads/__never__`), so the held branch reads as FREE: the plain attach takes
+# the fake git's French refusal and the dispatch dies precondition_failed. Case (2d)'s
+# committed-on-c1 result is the red without the porcelain-only fix.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/cont-locale-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's#^      "branch refs/heads/$BRANCH")#      "branch refs/heads/__never_match__")#' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "cont-locale-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target cont-locale-mutant
+BRANCH_holder="$(case_branch cont-locale-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-locale-mutant "$BRANCH_holder" >/dev/null
+FAKE_BIN_MUT="$TEST_TMP/bin-cont-locale-mutant"; mkdir -p "$FAKE_BIN_MUT"
+cp "$FAKE_BIN/git" "$FAKE_BIN_MUT/git"
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN_MUT:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-locale-mutant" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-locale-mutant" \
+  LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 \
+  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-locale-mutant.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-locale-mutant: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-locale-mutant.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-locale-mutant: without the porcelain match the French refusal kills the dispatch (the fix's detection is what keeps (2d) green)"
+assert_eq 'false' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-locale-mutant: no continuation branch created"
+rm -rf "$MUT_ROOT"
+
 # --- (2n) negative control: disable the continuation branch in a copy -------------------------
-# The mutant breaks the "held branch" detection (`elif false`), so the held-branch attach
-# falls through to the generic error path: the dispatch must die precondition_failed, never
-# silently succeed, and never touch the holder (the old detach code path is gone with the
-# block — a mutant that DETACHED the holder here would be the pre-fix red).
+# The mutant breaks the "held branch" detection (`if [ -z "$_rb_holder" ]` → `if true`), so the
+# held-branch attach takes the FREE path instead: `git worktree add <wt> <branch>` on a held
+# branch fails, the dispatch must die precondition_failed, never silently succeed, and never
+# touch the holder (the old detach code path is gone with the block — a mutant that DETACHED
+# the holder here would be the pre-fix red).
 MUT_ROOT="$(mktemp -d "$TEST_TMP/branch-held-mutant-XXXXXX")"
 for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
 mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  's#^  elif printf .*is already used by worktree.*; then#  elif false; then#' || exit 1
+  's#^  if \[ -z "\$_rb_holder" \]; then#  if true; then#' || exit 1
 bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "branch-held-mutant: mutated script is not valid bash (sed anchor drifted)"
 new_target branch-held-mutant
 BRANCH_holder="$(case_branch branch-held-mutant)"

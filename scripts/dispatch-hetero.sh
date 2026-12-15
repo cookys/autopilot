@@ -6853,7 +6853,16 @@ default_base_ref() {
 if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
    && base_repo_git remote get-url origin >/dev/null 2>&1; then
   _base_fetched=0
-  timeout 30 base_repo_git fetch -q origin develop >/dev/null 2>&1 && _base_fetched=1
+  # timeout(1) execs an external binary and cannot run the base_repo_git bash function — a
+  # `timeout 30 base_repo_git fetch` no-ops silently (the stderr is /dev/null) and the fetch
+  # never happens, so the default base can start from a stale commit. Call git directly with
+  # the same -C "$REPO_ROOT" selection base_repo_git would have made, so the default-base
+  # fetch actually runs (and stays bounded to 30s).
+  if [ -n "$REPO_ROOT" ]; then
+    timeout 30 git -C "$REPO_ROOT" fetch -q origin develop >/dev/null 2>&1 && _base_fetched=1
+  else
+    timeout 30 git fetch -q origin develop >/dev/null 2>&1 && _base_fetched=1
+  fi
   if base_repo_git rev-parse --verify --quiet "refs/remotes/origin/develop^{commit}" >/dev/null \
      && { [ "$_base_fetched" -eq 1 ] \
           || base_repo_git merge-base --is-ancestor "refs/heads/develop" "refs/remotes/origin/develop" 2>/dev/null; }; then

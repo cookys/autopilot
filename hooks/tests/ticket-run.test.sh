@@ -2336,8 +2336,10 @@ LANE_IMPL_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/n
 assert_eq "2" "${LANE_IMPL_CALLS:-0}" "lane-busy: the implementer was dispatched exactly twice (busy, then retry)"
 assert_contains "$TICKET_ERR" "lane busy" "lane-busy: the wait is announced on stderr"
 # Case B: the lane never frees (lane_busy_always) and the wait bound is 2s — the run stays
-# terminal impl_failed and the reason names lane_busy. RED pre-fix: the run ended after the
-# first lane_busy with no retry and an empty impl_reason.
+# terminal impl_failed and the reason names lane_busy. RED pre-gap-1: the run ended after the
+# first lane_busy with no wait and an empty impl_reason. (lev-trgap2: the pre-dispatch
+# deadline re-check means the run makes exactly one probe, then spends the full bound waiting —
+# it no longer launches a second dispatch once the bounded sleep reaches the deadline.)
 make_repo lane_busy_timeout
 printf 'lane_busy_always\n' > "$MODE_DIR/hetero"
 : > "$TEST_TMP/fake-args.txt"
@@ -2349,7 +2351,8 @@ assert_eq "impl_failed" "$(step_field "$TICKET_OUT" impl status)" "lane-busy tim
 assert_eq "skipped" "$(step_field "$TICKET_OUT" review status)" "lane-busy timeout: review skipped"
 assert_contains "$(detail_field "$TICKET_OUT" impl_reason)" "lane_busy" "lane-busy timeout: the impl reason names lane_busy"
 LANE_BUSY_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
-[ "${LANE_BUSY_CALLS:-0}" -ge 2 ] || fail "lane-busy timeout: the wait bound must have spent at least one retry (${LANE_BUSY_CALLS:-0} dispatches)"
+[ "${LANE_BUSY_CALLS:-0}" -ge 1 ] || fail "lane-busy timeout: at least one probe was made before the bound elapsed (${LANE_BUSY_CALLS:-0} dispatches)"
+assert_contains "$TICKET_ERR" "retrying in" "lane-busy timeout: the run waited for the lane (announced a retry) rather than failing on the first probe"
 rm -f "$MODE_DIR/hetero-lane-calls"
 
 # ---- 29. lev-trgap1 gap 2: a short-sha --base is resolved in --repo-root before the dispatch ----
@@ -2438,5 +2441,100 @@ assert_file_exists "$BG_IMPL_LOG" "gap3: the impl step recorded its log"
 BG_LOG_CONTENT="$(cat "$BG_IMPL_LOG" 2>/dev/null)"
 assert_not_contains "$BG_LOG_CONTENT" "base ref not found" "gap3: the base gate passed — a --repo-root-only local branch is no longer 'base ref not found'"
 assert_contains "$BG_LOG_CONTENT" "worktree add failed" "gap3: the run reached the worktree stage (base resolved in --repo-root, failed only cross-repo)"
+
+# ---- 31. lev-trgap2 finding 1: the default-base fetch actually runs (timeout cannot exec a bash function) ----
+# Pre-fix the default-base fetch was `timeout 30 base_repo_git fetch -q origin develop` —
+# timeout(1) execs an external binary and cannot run the base_repo_git bash function, so the call
+# no-opped silently (stderr /dev/null) and the fetch never happened: the default base could start
+# from a stale commit. A recording fake `git` on PATH wraps the real git and logs every call; the
+# REAL dispatch rail (no --base, so the default-base fetch path is taken) must reach the base gate
+# AND record a `fetch ... origin develop` call. RED pre-fix: the base gate jumps from
+# `remote get-url origin` straight to `rev-parse origin/develop` with no fetch in between.
+make_repo trgap2_fetch
+TRG_GITLOG="$TEST_TMP/trgap2-fake-git-calls.log"
+: > "$TRG_GITLOG"
+TRG_FAKEGIT="$TEST_TMP/trgap2-fakegit-bin"
+mkdir -p "$TRG_FAKEGIT"
+TRG_REAL_GIT="$(command -v git)"
+cat > "$TRG_FAKEGIT/git" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TRG_GITLOG"
+exec "$TRG_REAL_GIT" "\$@"
+EOF
+chmod +x "$TRG_FAKEGIT/git"
+TRG_GROK_BIN="$TEST_TMP/trgap2-grok-bin"
+mkdir -p "$TRG_GROK_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TRG_GROK_BIN/grok"
+chmod +x "$TRG_GROK_BIN/grok"
+TRG_LOCKS="$TEST_TMP/trgap2-locks"; mkdir -p "$TRG_LOCKS"; chmod 700 "$TRG_LOCKS"
+TRG_XDG="$TEST_TMP/trgap2-xdg"; mkdir -p "$TRG_XDG"; chmod 700 "$TRG_XDG"
+TRG_ORPHANS="$TEST_TMP/trgap2-orphans"; mkdir -p "$TRG_ORPHANS"; chmod 700 "$TRG_ORPHANS"
+mkdir -p "$TEST_TMP/trgap2-cap" "$TEST_TMP/trgap2-sess"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  AUTOPILOT_FLEET_BIN="$FAKE_FLEET" \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  AUTOPILOT_GROK_EFFORT_PROBE=0 AUTOPILOT_GROK_PROBE=off \
+  WORKER_MOUNT_FORCE_MODE=no_root \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+  AUTOPILOT_DISPATCH_MANIFEST=0 \
+  AUTOPILOT_ORPHAN_STATE_DIR="$TRG_ORPHANS" \
+  XDG_RUNTIME_DIR="$TRG_XDG" \
+  AUTOPILOT_TICKET_LOCK_DIR="$TRG_LOCKS" \
+  ENGINE_CAPABILITY_DIR="$TEST_TMP/trgap2-cap" \
+  AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/trgap2-sess" \
+  TMPDIR="$TEST_TMP" \
+  PATH="$TRG_FAKEGIT:$TRG_GROK_BIN:$PATH" \
+  timeout 90 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
+    --fleet-task "$FLEET_ID" --branch feat/trgap2-base --repo-root "$WORK" \
+    --prompt-file "$BRIEF" --no-campaign --runner grok --model grok-4.5 \
+    >"$TEST_TMP/trgap2-fetch.out" 2>"$TEST_TMP/trgap2-fetch.err"
+)
+assert_contains "$(cat "$TRG_GITLOG" 2>/dev/null)" "remote get-url origin" \
+  "trgap2-f1: the run reached the default-base gate (the --repo-root clone has an origin remote)"
+assert_contains "$(grep -E 'fetch -q origin develop' "$TRG_GITLOG" 2>/dev/null || true)" "fetch -q origin develop" \
+  "trgap2-f1: the default-base fetch actually ran (a git -C <repo-root> fetch -q origin develop call was recorded)"
+
+# ---- 32. lev-trgap2 finding 2: no full implementation is launched once the lane-busy deadline has passed ----
+# The lane frees (lane_busy_then_committed) but ONLY after the deadline: the first probe is
+# lane_busy, the bounded sleep runs to the deadline, and the SECOND probe (which would be a full
+# implementation on a now-freed lane) must NOT launch. RED pre-fix: the loop only checked the
+# deadline before sleeping, so waking past it still launched the second dispatch and the run
+# merged. Post-fix: the pre-dispatch re-check sees the deadline passed and fails lane_busy,
+# preserving the reason, with exactly one probe.
+make_repo trgap2_lanewake
+printf 'lane_busy_then_committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/hetero-lane-calls"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-trgap2-lanewake.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=5 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "trgap2-f2: lane frees only after the deadline -> run exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "trgap2-f2: terminal impl_failed (the wake crossed the deadline)"
+assert_eq "impl_failed" "$(step_field "$TICKET_OUT" impl status)" "trgap2-f2: impl step impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" review status)" "trgap2-f2: review skipped"
+assert_contains "$(detail_field "$TICKET_OUT" impl_reason)" "lane_busy" "trgap2-f2: the failure reason names lane_busy (preserved, not a stale-impl error)"
+LANEWAKE_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${LANEWAKE_CALLS:-0}" "trgap2-f2: exactly ONE impl dispatch (the lane-busy probe) — no full implementation launched past the deadline"
+rm -f "$MODE_DIR/hetero-lane-calls"
+
+# ---- 33. lev-trgap2 finding 3: a leading-zero TICKET_RUN_LANE_BUSY_TIMEOUT is decimal, not octal ----
+# 08 passes the ^[0-9]+$ / -ge 1 validation (the test builtin parses it as decimal 8) but a bare
+# `$(( ... + 08 ))` is octal and ABORTS the run ("value too great for base") — even when the lane
+# is free (the deadline is computed up front, before the loop). RED pre-fix: the run dies before
+# processing the ticket. Post-fix (10#): the deadline math is decimal, the free lane commits, and
+# the run merges.
+make_repo trgap2_octal
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-trgap2-octal.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=08 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "trgap2-f3: TICKET_RUN_LANE_BUSY_TIMEOUT=08 (decimal 8) does not abort the run"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "trgap2-f3: free lane + 08 -> the run merges (the deadline math treated 08 as decimal, not octal)"
+assert_not_contains "$TICKET_ERR" "value too great for base" "trgap2-f3: no octal arithmetic error leaked to stderr"
 
 finalize_test

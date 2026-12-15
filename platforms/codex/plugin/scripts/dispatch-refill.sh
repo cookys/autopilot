@@ -6,10 +6,17 @@
 # background by dispatch-hetero.sh's finished-row hook when AUTOPILOT_AUTO_REFILL=1.
 #
 # USAGE:
-#   bash scripts/dispatch-refill.sh --seat <seat> [--repo-root DIR] [--slots N] [--dry-run]
+#   bash scripts/dispatch-refill.sh --seat <seat> [--task <26-id>] [--foreground] [--repo-root DIR] [--slots N] [--dry-run]
 #
 #   --seat       the seat whose queue is refilled. Address-shaped (ns/courier/member) is used
 #                directly; a bare member name is resolved through the member form of the list.
+#   --task ID    process ONLY this ticket (the courier-lease transfer layer, scripts/refill-adapter.sh,
+#                passes the leased id). The queue is not read and no other ticket is ever selected:
+#                the same eligibility (merged-check) and capacity (slot) checks run against the pinned
+#                id, and if that one is not startable / has no capacity the call returns non-0 with a
+#                reason instead of walking to a different ticket.
+#   --foreground do not detach: run ticket-run in-process, wait for it, and return its exit code.
+#                Without it the dispatch detaches (setsid+nohup) exactly as before.
 #   --repo-root  the checkout whose origin/develop answers "already dispatched" (default: this
 #                script's repo). Never fetched.
 #   --slots N    the GLOBAL cap, digest-slot:1..N (default: $AUTOPILOT_REFILL_SLOTS, else 8).
@@ -102,26 +109,33 @@ SLOTS="${AUTOPILOT_REFILL_SLOTS:-$SLOTS_DEFAULT}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/dispatch-refill.sh --seat <ns/courier/member> [--repo-root DIR] [--slots N] [--dry-run]
+usage: bash scripts/dispatch-refill.sh --seat <ns/courier/member> [--task <26-id>] [--foreground] [--repo-root DIR] [--slots N] [--dry-run]
 EOF
   exit 2
 }
 
-EXCLUDE=""
+EXCLUDE="" ; TASK_PIN="" ; FOREGROUND=0
 SEAT="" ; REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)" ; DRY_RUN=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --exclude)   [ $# -ge 2 ] || usage; EXCLUDE="$2"; shift 2 ;;
-    --seat)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT="$2"; shift 2 ;;
-    --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
-    --slots)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SLOTS="$2"; shift 2 ;;
-    --dry-run)   DRY_RUN=1; shift ;;
-    -h|--help)   usage ;;
+    --exclude)    [ $# -ge 2 ] || usage; EXCLUDE="$2"; shift 2 ;;
+    --seat)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT="$2"; shift 2 ;;
+    --task)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; TASK_PIN="$2"; shift 2 ;;
+    --foreground) FOREGROUND=1; shift ;;
+    --repo-root)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
+    --slots)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SLOTS="$2"; shift 2 ;;
+    --dry-run)    DRY_RUN=1; shift ;;
+    -h|--help)    usage ;;
     *) echo "dispatch-refill: unknown argument: $1" >&2; usage ;;
   esac
 done
 [ -n "$SEAT" ] || usage
 [ -d "$REPO_ROOT" ] || { echo "dispatch-refill: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
+# --task pins ONE ticket (the courier-lease transfer layer, scripts/refill-adapter.sh, passes it). It
+# must be a valid 26-char id; a bad id is a usage error, never a quiet skip.
+if [ -n "$TASK_PIN" ]; then
+  [[ "$TASK_PIN" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "dispatch-refill: --task must be a 26-char id, got: $TASK_PIN" >&2; exit 2; }
+fi
 # A cap of 0 or a non-integer would print `refill: slots full` on every call and silently stop
 # auto-refill — the same silent no-op the lock section below exists to remove.
 case "$SLOTS" in
@@ -156,8 +170,43 @@ route_fields="$(node -e '
     if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
     console.log([runner,model,endpoint].join("\t"));
   } catch { process.exit(1); }
-' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || { echo 'refill: none reason=no_local_engine'; exit 0; }
+' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || {
+  if [ -n "$TASK_PIN" ]; then
+    # Pinned (courier-lease) mode: the leased ticket was NOT dispatched. Return non-zero with a
+    # reason so the relay reports child end FAILED — a zero here would make the relay report ok
+    # for an undispatched lease. Ordinary queue mode keeps its `refill: none` behavior.
+    echo "dispatch-refill: pinned task $TASK_PIN: no local engine available; nothing dispatched" >&2
+    exit 1
+  fi
+  echo 'refill: none reason=no_local_engine'
+  exit 0
+}
 IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$route_fields"
+
+# One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
+# failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
+# re-dispatch work that may already be merged. rc 3 = merged. The pick, the claim walk and the
+# --task eligibility check all go through this, so the three agree on what "startable" means.
+# The timeout is load-bearing: the checker runs git against a possibly wedged index (or
+# filesystem), and a stuck git would otherwise hang refill forever — with a slot already held on
+# the claim walk, cutting the global cap of N until the process dies. Any non-zero (124 too) skips.
+candidate_is_startable() { # <id>
+  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
+}
+
+# ---- pick: --task pins the courier's ticket; otherwise read the seat's queue ---------------------
+# --task mode: the courier already chose the ticket. Skip the queue read, the candidate build and
+# the walk, and pin pick_id to that id. The eligibility (merged-check) and the claims below still
+# run, so a merged or undecidable pinned ticket is refused (non-0) rather than re-dispatched, and
+# no other ticket is ever selected.
+if [ -n "$TASK_PIN" ]; then
+  pick_id="$TASK_PIN"
+  pick_title=""
+  if ! candidate_is_startable "$pick_id"; then
+    echo "dispatch-refill: pinned task $pick_id is not startable (merged or undecidable); nothing dispatched" >&2
+    exit 1
+  fi
+else
 
 # ---- 1. the seat's queue -------------------------------------------------------------------------
 # The contract flag first; the shipped form when the CLI does not know it. Both must print one
@@ -228,17 +277,6 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
   });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
-# One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
-# failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
-# re-dispatch work that may already be merged. rc 3 = merged. Both the pick and the claim walk
-# go through this, so the two halves agree on what "startable" means. The timeout is load-
-# bearing: the checker runs git against a possibly wedged index (or filesystem), and a stuck
-# git would otherwise hang refill forever — with a slot already held on the claim walk, cutting
-# the global cap of N until the process dies. Any non-zero (including the timeout's 124) skips.
-candidate_is_startable() { # <id>
-  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
-}
-
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure
 # (rc 1: git failed / ref missing) skips the candidate — fail closed, never re-dispatch work
@@ -250,9 +288,10 @@ while IFS=$'\t' read -r cid ctitle; do
   candidate_is_startable "$cid" && { pick_id="$cid"; pick_title="$ctitle"; break; }
 done <<< "$candidates"
 
-if [ -z "$pick_id" ]; then
-  echo "refill: none"
-  exit 0
+  if [ -z "$pick_id" ]; then
+    echo "refill: none"
+    exit 0
+  fi
 fi
 
 # ---- 4. claims --------------------------------------------------------------------------------------
@@ -330,6 +369,10 @@ while [ "$slot_k" -lt "$SLOTS" ]; do
   esac
 done
 if [ -z "$claim_slot" ]; then
+  if [ -n "$TASK_PIN" ]; then
+    echo "dispatch-refill: slots full; cannot dispatch pinned task $pick_id" >&2
+    exit 1
+  fi
   echo "refill: slots full"
   exit 0
 fi
@@ -359,6 +402,14 @@ case "$ticket_rc" in
   2) echo "dispatch-refill: fleet lock unusable (\`lock acquire digest:$pick_id\`); nothing dispatched" >&2; exit 1 ;;
 esac
 if [ -z "$claim_ticket" ]; then
+  if [ -n "$TASK_PIN" ]; then
+    # The pinned ticket's per-ticket lock is held elsewhere: it is already being dispatched. In
+    # pinned mode this call must REFUSE the leased ticket (non-zero, with a reason) so the relay
+    # reports child end failed — never ok for an undispatched lease (never re-selects a
+    # different ticket, never walks a candidate list).
+    echo "dispatch-refill: pinned task $pick_id: per-ticket lock held elsewhere; nothing dispatched" >&2
+    exit 1                                                # the EXIT trap releases the slot
+  fi
   while IFS=$'\t' read -r cid _ctitle; do
     [ -n "$cid" ] || continue
     [ "$cid" = "$pick_id" ] && continue
@@ -445,6 +496,31 @@ out_dir="$(runs_dir)"
 mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-refill: cannot create runs dir: $out_dir" >&2; exit 1; }
 out_file="$out_dir/refill-$pick_id.json"
 rm -f "$out_file" || { echo "dispatch-refill: cannot clear old output: $out_file" >&2; exit 1; }
+
+if [ "$FOREGROUND" -eq 1 ]; then
+  # ---- 6a. foreground dispatch: run ticket-run in-process, wait for it, return its rc --------------
+  # The courier-lease transfer layer (scripts/refill-adapter.sh) runs the whole leased ticket in the
+  # foreground and must observe ticket-run's exit code. Unlike the detached path, the two holds are
+  # released by THIS process's EXIT trap on every exit below (the trap stays armed, so a non-zero run
+  # still releases the slot and ticket holds instead of leaking them until the TTL).
+  AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
+    bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
+    --impl-runner "$impl_runner" --impl-model "$impl_model" \
+    ${impl_endpoint:+--impl-endpoint "$impl_endpoint"}
+  fg_rc=$?
+  if [ "$fg_rc" -ne 0 ]; then
+    FG_STATE_DIR="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
+    mkdir -p "$FG_STATE_DIR" && node -e '
+      const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
+      "$out_file" "$pick_id" "$SEAT" "$fg_rc" "$FG_STATE_DIR/refill-sweep-failures.jsonl" || echo "refill: cannot record failure" >&2
+  fi
+  # Best effort; never changes the exit.
+  timeout 10 "$FLEET" task comment "$pick_id" "[refill] run $run_id 自動補位派出（ticket-run）" >/dev/null 2>&1 || true
+  rm -f "$brief_file"
+  echo "refill: foreground task=$pick_id branch=$branch slot=$claim_slot rc=$fg_rc out=$out_file"
+  exit "$fg_rc"
+fi
 
 wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 {

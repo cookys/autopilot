@@ -6574,15 +6574,30 @@ elif [ "$IS_KIMI" -eq 1 ]; then
     node "$SELF_DIR/lib/cursor-broker-client.js" available kimi >"$_kimi_avail_err" 2>&1 || _kimi_avail_rc=$?
     _kimi_avail_msg="$(sed -n '1p' "$_kimi_avail_err" 2>/dev/null || true)"
     rm -f "$_kimi_avail_err"
+    if [ "$_kimi_avail_rc" -eq 2 ]; then
+      # A hard client error (e.g. a group that cannot be resolved): surface the client's
+      # own message verbatim instead of rephrasing it as quota unavailability.
+      [ -n "$_kimi_avail_msg" ] || _kimi_avail_msg="kimi broker availability check failed"
+      die_precondition "$_kimi_avail_msg"
+    fi
     if [ "$_kimi_avail_rc" -eq 4 ]; then
-      [ -n "$_kimi_avail_msg" ] || _kimi_avail_msg="kimi broker socket not accessible: run under the socket's group (e.g. sg lanegit -c ...)"
+      [ -n "$_kimi_avail_msg" ] || _kimi_avail_msg="kimi broker socket not accessible: run under the socket's group"
       die_precondition "$_kimi_avail_msg"
     fi
     if [ "$_kimi_avail_rc" -ne 0 ]; then
       _kimi_broker_sock="${AUTOPILOT_KIMI_BROKER_SOCK:-/srv/kimi-broker-team/sock}"
+      _kimi_work_root="${AUTOPILOT_KIMI_BROKER_WORK_ROOT:-/srv/kimi-work}"
       _kimi_sock_dir="$(dirname "$_kimi_broker_sock")"
+      # Refuse before any quota is spent or broker contacted: collect every missing path
+      # (the socket keeps its unreadable-dir guard; the work root is checked on its own)
+      # and name them all on one line.
+      _kimi_missing_paths=""
       if [ ! -e "$_kimi_broker_sock" ] && { [ ! -d "$_kimi_sock_dir" ] || [ -x "$_kimi_sock_dir" ]; }; then
-        die_precondition "此主機沒有 kimi broker（socket: ${_kimi_broker_sock}）"
+        _kimi_missing_paths="$_kimi_broker_sock"
+      fi
+      [ -d "$_kimi_work_root" ] || _kimi_missing_paths="${_kimi_missing_paths:+${_kimi_missing_paths} }${_kimi_work_root}"
+      if [ -n "$_kimi_missing_paths" ]; then
+        die_precondition "kimi broker path missing: ${_kimi_missing_paths} (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, or use --kimi-bin for the local CLI)"
       fi
       _qwc_json="$(node "$SELF_DIR/quota-wait-check.js" --engine kimi --json 2>/dev/null || true)"
       _qwc_verdict="$(node -e 'try{const d=JSON.parse(process.argv[1]);process.stdout.write(d.verdict||"unknown")}catch{process.stdout.write("unknown")}' "$_qwc_json" 2>/dev/null || echo "unknown")"
@@ -10355,8 +10370,15 @@ NODE
   BROKER_PROMPT_FILE=""
   printf -v broker_group_cmd '%q ' "$(command -v node)" "$SELF_DIR/lib/cursor-broker-run.js" \
     "$WT" "$PROMPT_FILE" "$MODEL" "$BROKER_TIMEOUT_S" "$DISPATCH_RUN_ID" "$BROKER_RESULT" "$BROKER_RUNNER"
-  broker_group="$(node -e 'process.stdout.write(require(process.argv[1]).brokerGroup(process.argv[2]))' "$SELF_DIR/lib/cursor-broker-client.js" "$BROKER_RUNNER")" \
-    || die_precondition "broker group resolution failed"
+  broker_group_err="$(mktemp -t dispatch-hetero-broker-group-XXXXXX)"
+  broker_group="$(node -e 'try { process.stdout.write(require(process.argv[1]).brokerGroup(process.argv[2])); } catch (err) { process.stderr.write(String(err.message) + "\n"); process.exit(1); }' "$SELF_DIR/lib/cursor-broker-client.js" "$BROKER_RUNNER" 2>"$broker_group_err")" \
+    || {
+      _broker_group_msg="$(sed -n '1p' "$broker_group_err" 2>/dev/null)"
+      rm -f "$broker_group_err"
+      [ -n "$_broker_group_msg" ] || _broker_group_msg="broker group resolution failed"
+      die_precondition "${_broker_group_msg#Error: }"
+    }
+  rm -f "$broker_group_err"
   if [ -z "$broker_group_wrapper_override" ] && id -Gn | tr ' ' '\n' | grep -Fxq -- "$broker_group"; then
     run_worker bash -c "$broker_group_cmd"
   else

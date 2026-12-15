@@ -11,7 +11,13 @@ export AUTOPILOT_PACE_FILE="$TEST_TMP/pace.json" AUTOPILOT_QUALIFIED_FILE="$TEST
 export AUTOPILOT_KIMI_BROKER_WORK_ROOT="$TEST_TMP/shared" AUTOPILOT_KIMI_BROKER_SOCK="$TEST_SHORT_TMP/broker.sock" AUTOPILOT_KIMI_BROKER_AUDIT="$TEST_TMP/missing-audit.tsv"
 export AUTOPILOT_KIMI_GROUP_WRAPPER="$TEST_TMP/group-wrapper" DISPATCH_DETACH=0
 export AUTOPILOT_TMP_LOG_RETENTION_DAYS=0
-mkdir -p "$HOME" "$AUTOPILOT_KIMI_BROKER_WORK_ROOT" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin" "$TEST_TMP/repo/.claude"
+# Read-only /tmp hosts: pin the ticket lock to the per-test sandbox like the other dispatch suites.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.t/locks"
+# Pin the broker group via the env seam so the group-wrapper fixtures below are hermetic on any
+# host (the wrapper expects exactly this group as its first argument). Case (k) unsets it.
+export AUTOPILOT_KIMI_BROKER_GROUP=lanegit
+mkdir -p "$HOME" "$AUTOPILOT_KIMI_BROKER_WORK_ROOT" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin" "$TEST_TMP/repo/.claude" "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 printf '#!/usr/bin/env bash\n[ "$1" = lanegit ] && [ "$2" = -c ] || exit 99\nprintf "group\\n" >> "$AUTOPILOT_KIMI_BROKER_WORK_ROOT/../group-calls"\nexec bash -c "$3"\n' > "$AUTOPILOT_KIMI_GROUP_WRAPPER"
 # A reverted local rail cannot touch a real CLI or login.
 printf '#!/usr/bin/env bash\necho invoked >> "$AUTOPILOT_KIMI_BROKER_WORK_ROOT/../local-kimi-invocations"\nexit 99\n' > "$TEST_TMP/bin/kimi"
@@ -238,7 +244,7 @@ if case_enabled h; then
   # Socket failure must never fall back to this machine's CLI.
   AUTOPILOT_KIMI_BROKER_SOCK="$TEST_SHORT_TMP/absent.sock" run_dispatch h-absent --runner kimi
   assert_eq "$DISPATCH_RC" 2 '(h) absent broker refuses before dispatch'
-  assert_contains "$(cat "$TEST_TMP/h-absent.json")" "此主機沒有 kimi broker（socket: $TEST_SHORT_TMP/absent.sock）" '(h) socket refusal reason'
+  assert_contains "$(cat "$TEST_TMP/h-absent.json")" "kimi broker path missing: $TEST_SHORT_TMP/absent.sock (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, or use --kimi-bin for the local CLI)" '(h) socket refusal names the missing path and the seams'
   assert_file_absent "$TEST_TMP/local-kimi-invocations" '(h) absent socket never starts local Kimi'
   run_dispatch h-local --runner kimi --kimi-bin "$TEST_TMP/bin/kimi" --model kimi-code/kimi-for-coding
   assert_eq "$DISPATCH_RC" 2 '(h) explicit local CLI refuses'
@@ -289,6 +295,8 @@ NODE
   printf 'done' > "$TEST_TMP/verdict"
 fi
 if case_enabled k; then
+  # No group configured and the socket group unreadable (000 dir): refuse up front. The message
+  # must name the socket path and the AUTOPILOT_KIMI_BROKER_GROUP seam, never a hard-coded group.
   denied="$TEST_TMP/kimi-sock-denied"
   mkdir -p "$denied"
   chmod 000 "$denied"
@@ -297,15 +305,21 @@ if case_enabled k; then
   k_wrapper="$TEST_TMP/k-group-wrapper"
   printf '#!/usr/bin/env bash\nbash -c "$3"\n' > "$k_wrapper"
   chmod +x "$k_wrapper"
+  _saved_kimi_group="${AUTOPILOT_KIMI_BROKER_GROUP:-}"
+  unset AUTOPILOT_KIMI_BROKER_GROUP
   avail_msg="$(AUTOPILOT_KIMI_BROKER_SOCK="$sock" AUTOPILOT_KIMI_GROUP_WRAPPER="$k_wrapper" node "$REPO_ROOT/scripts/lib/cursor-broker-client.js" available kimi 2>&1)"
   avail_rc=$?
   AUTOPILOT_KIMI_BROKER_SOCK="$sock" run_dispatch k-denied --runner kimi
+  if [ -n "$_saved_kimi_group" ]; then export AUTOPILOT_KIMI_BROKER_GROUP="$_saved_kimi_group"; fi
   chmod 755 "$denied" || true
-  assert_eq "$avail_rc" 4 '(k) EACCES socket dir exits 4'
-  assert_contains "$avail_msg" "kimi broker socket not accessible: run under the socket's group (e.g. sg lanegit -c ...)" '(k) distinct access message'
-  assert_eq "$DISPATCH_RC" 2 '(k) dispatch refuses inaccessible broker'
-  assert_contains "$(cat "$TEST_TMP/k-denied.json")" "kimi broker socket not accessible: run under the socket's group (e.g. sg lanegit -c ...)" '(k) precondition is the access message'
-  assert_not_contains "$(cat "$TEST_TMP/k-denied.json")" 'quota exhausted' '(k) access is not reported as quota exhaustion'
+  assert_eq "$avail_rc" 2 '(k) unresolvable group is a hard client error'
+  assert_contains "$avail_msg" "kimi broker group unknown (socket: $denied/sock)" '(k) refusal names the socket path'
+  assert_contains "$avail_msg" "AUTOPILOT_KIMI_BROKER_GROUP" '(k) refusal names the env seam'
+  assert_not_contains "$avail_msg" "lanegit" '(k) refusal carries no hard-coded group'
+  assert_eq "$DISPATCH_RC" 2 '(k) dispatch refuses the unresolvable group'
+  assert_contains "$(cat "$TEST_TMP/k-denied.json")" "kimi broker group unknown (socket: $denied/sock)" '(k) precondition is the group message'
+  assert_not_contains "$(cat "$TEST_TMP/k-denied.json")" "lanegit" '(k) precondition carries no hard-coded group'
+  assert_not_contains "$(cat "$TEST_TMP/k-denied.json")" 'quota' '(k) group refusal is not rephrased as quota'
 fi
 if case_enabled l; then
   denied="$TEST_TMP/kimi-sock-group"

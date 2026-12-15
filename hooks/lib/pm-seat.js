@@ -10,11 +10,19 @@
  * Fail closed: config file absent/unreadable, both keys unset, a malformed value, or an
  * unresolvable seat address all mean "not the PM seat".
  *
- * The reason rides the structured `note` field of an MCP tool call only — a Bash command
- * string never supplies one. A blocked call passes only when (a) this seat is the PM seat,
- * (b) the call carries a non-empty `note` (at least four characters after trim), and
- * (c) the skipped rule is not in the never-bypass set (isNeverBypass: tier-2 destructive ops,
- * credentials/keys, ~/.claude read/write, fleet approve). Every pass appends ONE JSON line to
+ * The config is parsed by a REAL TOML parser, never by hand: the two root-level keys are read
+ * through Python's standard-library `tomllib` (child_process.execFileSync('python3', ...)).
+ * python3 absent, tomllib absent, an unreadable file, a TOML parse error, a wrong-typed value,
+ * or the timeout all mean "not the PM" (fail closed). A PM address must be exactly three
+ * segments (namespace/courier/member); any other shape fails the config closed. The config is
+ * read ONLY when a call carries a qualifying note — an ordinary call never pays the read.
+ *
+ * The reason rides the structured `note` field of an MCP tool call (toolName `mcp__…`) only —
+ * a Bash command string, or any non-MCP tool, never supplies one even when its input carries a
+ * `note` field. A blocked call passes only when (a) this seat is the PM seat, (b) the call
+ * carries a non-empty `note` (at least four characters after trim), and (c) the skipped rule is
+ * not in the never-bypass set (isNeverBypass: tier-2 destructive ops, credentials/keys,
+ * ~/.claude read/write, fleet approve). Every pass appends ONE JSON line to
  * `<fleet state dir>/pm-force-pass.jsonl` (state dir from the existing helper
  * hooks/lib/lease-lib.js fleetStateDir):
  *   { at, seat, task_id, hook, rule, reason }
@@ -36,12 +44,14 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { ownerAddress } = require('../../scripts/lib/fleet-task.js');
 const { fleetStateDir } = require('./lease-lib.js');
 
-// Same full-address shape the fleet courier validates (namespace/courier/member), same regex
-// scripts/lib/fleet-task.js uses for ownerAddress.
-const ADDR_RE = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/;
+// A PM address is exactly three segments (namespace/courier/member) over this charset. A
+// two-segment address (or any other shape) is never a valid PM seat address. The seat resolver
+// (thisSeat) and every config value are both held to this exact shape.
+const PM_ADDR_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 // Rule categories a PM seat may NEVER force through, even with a note. The four guard hooks
@@ -65,118 +75,87 @@ function configPath(env) {
   return path.join(home, '.config', 'fleet', 'decisions.toml');
 }
 
-// --- decisions.toml: a closed strict subset — the two PM-seat keys at root level only ---
+// --- decisions.toml: read by a real TOML parser, never by hand ---
 //
-// Only ROOT-level lines — from the start of the file up to the first [table] header — are read,
-// and only two exact whole-line forms are accepted (trailing whitespace or a # comment after
-// the value is fine):
-//   decision_pm_seat = "addr"
-//   decision_pm_legacy_seats = ["addr", "addr"]     (one line, may be empty)
-// each `addr` matching the full-address shape below. The address charset admits no backslash
-// or quote, so any escape character inside the string fails the match. Any other writing of
-// these two keys — a multi-line array, a multi-line string, an escape, a duplicate definition,
-// an out-of-set value, or trailing garbage — makes the WHOLE config "not the PM" (fail closed,
-// before any pass is granted). Other keys' lines are ignored, except that a `"""` or `'''`
-// multi-line string body is skipped to its closing delimiter so string content can never be
-// mistaken for a key (no escape handling of any kind — a `\U` or the like is just an
-// out-of-charset character that invalidates the config when it sits in a PM key value).
-const PM_ADDR = '[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+){1,2}';
-const PM_SEAT_LINE_RE = new RegExp(`^decision_pm_seat\\s*=\\s*"(${PM_ADDR})"\\s*(?:#.*)?$`);
-const PM_LEGACY_KEY_RE = /^decision_pm_legacy_seats\b/;
-const PM_LEGACY_LINE_RE = /^decision_pm_legacy_seats\s*=\s*(\[[^\[\]\n]*\])\s*(?:#.*)?$/;
-const PM_LEGACY_ITEM_RE = new RegExp(`^"(${PM_ADDR})"$`);
+// The two root-level keys — `decision_pm_seat` (a string) and `decision_pm_legacy_seats`
+// (an array of strings) — are extracted by Python's standard-library `tomllib`, run in
+// isolation (-I). The program prints ONE JSON object to stdout,
+// { seat: <string|null>, legacy: <string[]|null> }. Any failure — python3 absent, tomllib
+// absent, an unreadable file, a TOML parse error, or a wrong-typed value — makes python3 exit
+// non-zero (or the spawn throw on the timeout), and the caller treats the whole config as
+// "not the PM" (fail closed). The address SHAPE (exactly three segments) is enforced on the
+// Node side after JSON.parse.
+const TOML_PARSE_PY = `
+import sys, json
+try:
+    import tomllib
+except Exception:
+    sys.exit(3)
+try:
+    with open(sys.argv[1], "rb") as fh:
+        data = tomllib.load(fh)
+except Exception:
+    sys.exit(4)
+if not isinstance(data, dict):
+    sys.exit(5)
+seat = data.get("decision_pm_seat")
+legacy = data.get("decision_pm_legacy_seats")
+if seat is not None and not isinstance(seat, str):
+    sys.exit(6)
+if legacy is not None and (not isinstance(legacy, list) or any(not isinstance(x, str) for x in legacy)):
+    sys.exit(7)
+sys.stdout.write(json.dumps({"seat": seat, "legacy": legacy}))
+`;
 
-// The one-line array body `[ … ]` of a legacy-seats line: `[]` or quoted addresses separated
-// by single commas. Any other body (a bare element, a trailing comma, garbage inside) is null.
-function pmLegacyArray(body) {
-  const inner = body.slice(1, -1);
-  if (inner.trim() === '') return [];
-  const out = [];
-  for (const part of inner.split(',')) {
-    const m = PM_LEGACY_ITEM_RE.exec(part.trim());
-    if (!m) return null;
-    out.push(m[1]);
-  }
-  return out;
-}
-
-// The two PM-seat keys of the text under the closed subset (see above): { primary, legacy } —
-// primary a string, legacy an array — each undefined when the key is absent, or null when the
-// config is not in the accepted subset (fail closed: nobody is the PM).
-function pmSeatKeys(text) {
-  let primary;
-  let legacy;
-  let primarySeen = false;
-  let legacySeen = false;
-  let multi = null; // a """ or ''' opened by an ignored line, closed on a later one
-  let pastRoot = false; // a [table] header was seen: the rest of the file is out of scope
-  for (const raw of String(text).split('\n')) {
-    if (multi) {
-      if (raw.indexOf(multi) < 0) continue;
-      multi = null; // closed on this line; its remainder is ignored
-      continue;
-    }
-    if (pastRoot) continue;
-    const line = raw.trim();
-    if (line === '') continue;
-    if (line[0] === '[') { pastRoot = true; continue; } // a [table] / [[array]] header
-    if (/^decision_pm_seat\b/.test(line)) {
-      if (primarySeen) return null; // a duplicate key is malformed
-      const m = PM_SEAT_LINE_RE.exec(line);
-      if (!m) return null; // any other writing of the key is malformed
-      primary = m[1];
-      primarySeen = true;
-      continue;
-    }
-    if (PM_LEGACY_KEY_RE.test(line)) {
-      if (legacySeen) return null; // a duplicate key is malformed
-      const m = PM_LEGACY_LINE_RE.exec(line);
-      const arr = m ? pmLegacyArray(m[1]) : null;
-      if (!arr) return null; // any other writing of the key is malformed
-      legacy = arr;
-      legacySeen = true;
-      continue;
-    }
-    // another key: ignored, but a multi-line string OPENING starts a skip until its close
-    const ml = line.match(/("""|''')/);
-    if (ml && line.slice(line.indexOf(ml[1]) + ml[1].length).indexOf(ml[1]) < 0) multi = ml[1];
-  }
-  return { primary, legacy };
-}
-
-// The PM seat list from decisions.toml: `decision_pm_seat` (one full address) plus
-// `decision_pm_legacy_seats` (one-line array of full addresses), read under the closed strict
-// subset above. An unreadable file or a file outside the subset is null (fail closed: no list,
-// no PM); an array (possibly empty) otherwise.
+// The PM seat list from decisions.toml (real-TOML parse, see above): an array of valid
+// three-segment addresses, or null when the config cannot be trusted — absent/unreadable, not
+// valid TOML, a wrong-typed or wrong-shaped PM value (fail closed: no list, no PM).
 function pmSeats(env) {
-  let text;
+  const e = env || process.env;
+  let out;
   try {
-    text = fs.readFileSync(configPath(env), 'utf8');
+    out = execFileSync('python3', ['-I', '-c', TOML_PARSE_PY, configPath(e)], {
+      timeout: 2000,
+      encoding: 'utf8',
+      env: Object.assign({}, process.env, e),
+    });
+  } catch {
+    return null; // python3 / tomllib missing, unreadable, invalid TOML, wrong type, or timeout
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(out);
   } catch {
     return null;
   }
-  const keys = pmSeatKeys(text);
-  if (!keys) return null; // malformed config: nobody is the PM
+  if (!parsed || typeof parsed !== 'object') return null;
+  const values = [];
+  if (typeof parsed.seat === 'string') values.push(parsed.seat);
+  if (Array.isArray(parsed.legacy)) for (const v of parsed.legacy) if (typeof v === 'string') values.push(v);
+  // A PM address is exactly three segments; any value that is not a string of that exact shape
+  // fails the WHOLE config closed (fail closed: nobody is the PM).
+  for (const v of values) if (!PM_ADDR_RE.test(v)) return null;
   const seats = [];
   const take = (s) => {
-    if (s && !seats.includes(s)) seats.push(s); // the closed subset already guarantees the shape
+    if (s && !seats.includes(s)) seats.push(s);
   };
-  if (typeof keys.primary === 'string') take(keys.primary);
-  if (Array.isArray(keys.legacy)) for (const s of keys.legacy) take(s);
+  if (typeof parsed.seat === 'string') take(parsed.seat);
+  if (Array.isArray(parsed.legacy)) for (const s of parsed.legacy) take(s);
   return seats;
 }
 
 // This session's fleet seat address (ns/courier/member, @session stripped), or null. The seat
 // comes from the existing resolver: the FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS env (as
 // _shared/fleet-seat.js reads them) else scripts/lib/fleet-task.js ownerAddress() (the
-// `fleet whoami --session` fallback every seat-gated hook already performs).
+// `fleet whoami --session` fallback every seat-gated hook already performs). A seat that is not
+// exactly three segments is unresolvable (fail closed).
 function thisSeat(env) {
   const e = env || process.env;
   const fromEnv = String(e.FLEET_ADDRESS || e.AUTOPILOT_FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
-  if (ADDR_RE.test(fromEnv)) return fromEnv;
+  if (PM_ADDR_RE.test(fromEnv)) return fromEnv;
   try {
     const addr = ownerAddress();
-    if (addr && ADDR_RE.test(addr)) return addr;
+    if (addr && PM_ADDR_RE.test(addr)) return addr;
   } catch { /* unresolvable: fail closed */ }
   return null;
 }
@@ -197,21 +176,23 @@ function isNeverBypass(rule) {
   return NEVER_BYPASS_PATTERNS.some((re) => re.test(r));
 }
 
-// The non-empty reason of a tool call, or '': the structured `note` field of an MCP tool call
-// only — a Bash command string never supplies a note (no `--note` parsing, fail closed). A note
-// counts when it is non-blank and at least four characters after trim. `toolName` is kept for
-// the caller contract; it no longer changes the result.
+// The non-empty reason of a tool call, or '': ONLY a structured `note` field of an MCP tool call
+// (toolName starting with `mcp__`) — a Bash command string, or any non-MCP tool, never supplies
+// a note, even when its input carries a `note` field (fail closed). A note counts when it is
+// non-blank and at least four characters after trim.
 function noteOf(toolName, toolInput) {
+  if (String(toolName || '').indexOf('mcp__') !== 0) return '';
   const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
   if (typeof ti.note === 'string' && ti.note.trim().length >= 4) return ti.note.trim();
   return '';
 }
 
 // The audit row's subject: the structured `task_id` field when it is a full 26-char id, else
-// the structured `message_id` field the same way, else null. A Bash command string and any
-// other field — a note's text, an argument, a prefix — never name the subject. `toolName` is
-// kept for the caller contract; it no longer changes the result.
+// the structured `message_id` field the same way, else null — for an MCP tool call only
+// (toolName starting with `mcp__`); a Bash command string and any other field never name the
+// subject.
 function taskIdOf(toolName, toolInput) {
+  if (String(toolName || '').indexOf('mcp__') !== 0) return null;
   const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
   for (const k of ['task_id', 'message_id']) {
     const v = ti[k];
@@ -242,18 +223,20 @@ function writePass(record, env) {
 
 // The one decision for a blocked call: { ok: true, record, file } when the PM seat with a
 // non-empty note forces the call through (audit line written); { ok: false, why } otherwise
-// (why: 'never-bypass' | 'seat-unresolved' | 'not-pm' | 'no-note' | 'audit-failed' | 'error').
-// Fail closed everywhere: no PM proof, no note, or an unwritable audit -> no pass.
+// (why: 'never-bypass' | 'no-note' | 'seat-unresolved' | 'not-pm' | 'audit-failed' | 'error').
+// Fail closed everywhere: no PM proof, no note, or an unwritable audit -> no pass. The config
+// is read (pmSeats) ONLY after the note is confirmed non-empty — an ordinary call returns
+// 'no-note' without paying the config read.
 function notePass({ toolName, toolInput, hook, rule, env } = {}) {
   try {
     const e = env || process.env;
     if (isNeverBypass(rule)) return { ok: false, why: 'never-bypass' };
+    const reason = noteOf(toolName, toolInput);
+    if (!reason) return { ok: false, why: 'no-note' }; // a qualifying note gates the config read
     const seat = thisSeat(e);
     if (!seat) return { ok: false, why: 'seat-unresolved' };
     const seats = pmSeats(e);
     if (!seats || !seats.includes(seat)) return { ok: false, why: 'not-pm' };
-    const reason = noteOf(toolName, toolInput);
-    if (!reason) return { ok: false, why: 'no-note' };
     const record = {
       at: new Date().toISOString(),
       seat,

@@ -1,30 +1,39 @@
 'use strict';
 // pm-force-pass (autopilot side, fleet decisions.toml alignment): the PM-seat note-based
-// force-pass of the four guard hooks — the PM seat (per courier decisions.toml, closed strict
-// subset: the two root-level keys `decision_pm_seat` / `decision_pm_legacy_seats` only,
-// AUTOPILOT_PM_SEAT_CONFIG override, fail closed) plus a non-empty structured `note` field of
-// an MCP tool call (a Bash command string NEVER supplies one) lets a blocked call through and
+// force-pass of the four guard hooks — the PM seat (per courier decisions.toml, read by a REAL
+// TOML parser: the two root-level keys `decision_pm_seat` / `decision_pm_legacy_seats` through
+// Python's stdlib tomllib, AUTOPILOT_PM_SEAT_CONFIG override, fail closed) plus a non-empty
+// structured `note` field of an MCP tool call (a Bash command string, or any non-MCP tool,
+// NEVER supplies one even when its input carries a `note` field) lets a blocked call through and
 // appends ONE audit line to <fleet state dir>/pm-force-pass.jsonl:
 // {at, seat, task_id, hook, rule, reason}. The audit task_id comes only from the call's own
-// structured `task_id` / `message_id` field (full 26-char id), else null. Unwritable audit
-// keeps the block (fail closed). Never bypassed even with note: tier-2 destructive ops,
-// credentials/keys, ~/.claude, fleet approve (lib/pm-seat.js isNeverBypass).
+// structured `task_id` / `message_id` field (full 26-char id, MCP call only), else null.
+// A PM address is exactly three segments (namespace/courier/member); a two-segment address is
+// never a valid PM seat. Unwritable audit keeps the block (fail closed). Never bypassed even
+// with note: tier-2 destructive ops, credentials/keys, ~/.claude, fleet approve
+// (lib/pm-seat.js isNeverBypass).
 //
 // Fleet-Task 01M9REQBEPA0D22J8S571AVPSF.
 //
 // Cases: PM seat + structured note -> pass + one audit line (the audit subject is the
 // structured id, a note carrying another task id does not change it); a PM seat Bash call with
-// --note stays blocked in every one of the four hooks; non-PM seat + note -> blocked;
-// decisions.toml absent -> blocked (fail closed); a decisions.toml outside the closed subset
-// (a [table] section, a multi-line array, trailing garbage, an escape, a duplicate key) is not
-// the PM; audit unwritable -> blocked; PM seat + note on a red-line rule -> never bypassed and
+// --note (or a `note` field) stays blocked in every one of the four hooks; non-PM seat + note
+// -> blocked; decisions.toml absent -> blocked (fail closed); a decisions.toml that is not valid
+// TOML (trailing garbage, an escape, a duplicate key), a wrong-typed value, or a two-segment PM
+// address is not the PM; a comment carrying `"""`, a multi-line array (with a nested array),
+// an unrelated `decision_pm_seat-backup` key, or a multi-line string body do NOT hide a real
+// root-level key; python3 unavailable (empty PATH) -> not the PM and the hook does not throw;
+// audit unwritable -> blocked; PM seat + note on a red-line rule -> never bypassed and
 // claude-home-read-guard (a red-line guard that never calls pm-seat) still denies a PM seat
 // reading the real ~/.claude with a note.
-// Negative control: dropping the closed-subset checks (e.g. matching the two keys with a loose
-// scan across the whole file) turns the [archive] / multi-line / garbage / duplicate cases red
-// (the config becomes "the PM" where isPmSeat false is asserted); dropping the note-source or
-// the structured-subject checks turns the pass and audit-subject assertions red (a block exit /
-// deny JSON where exit 0 is asserted, or a note id in the audit row that must be null).
+// Negative control: hand-writing the TOML scan again (multi-line string state, treating a
+// `[` line as a table header, matching the two keys with a loose whole-line scan) turns the
+// `"""`-comment / multi-line-array / `-backup` cases red (a real key is no longer adopted where
+// isPmSeat true is asserted); dropping the real-parser fail-closed (parse / type / timeout ->
+// not PM) turns the invalid-TOML / wrong-type / two-segment / no-python3 cases red; dropping the
+// note-source or the structured-subject checks turns the pass and audit-subject assertions red
+// (a block exit / deny JSON where exit 0 is asserted, or a note id in the audit row that must be
+// null).
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -89,6 +98,14 @@ function writeDecisions(home, primary, legacy) {
   const lines = [`decision_pm_seat = "${primary}"`];
   if (legacy && legacy.length) lines.push(`decision_pm_legacy_seats = [${legacy.map((s) => `"${s}"`).join(', ')}]`);
   fs.writeFileSync(path.join(dir, 'decisions.toml'), lines.join('\n') + '\n');
+}
+
+// Write an arbitrary decisions.toml body (a comment, a multi-line array, an invalid line, …)
+// into a throwaway HOME's courier config dir.
+function writeToml(home, text) {
+  const dir = path.join(home, '.config', 'fleet');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'decisions.toml'), text);
 }
 
 // Run a real guard hook as a child with a throwaway HOME. The note-pass audit lands in the
@@ -165,7 +182,7 @@ const bashNoteCall = (note) => ({
   input: { command: `fleet task accept ${ID26}${note ? ` --note "${note}"` : ''}` },
 });
 
-test('lib: isPmSeat reads only the two root-level keys of the closed subset and fails closed', () => {
+test('lib: isPmSeat reads only the two root-level keys of decisions.toml and fails closed', () => {
   const home = mkScratch('pm-note-lib-');
   try {
     writeDecisions(home, PM, [PM_LEGACY]);
@@ -196,9 +213,10 @@ test('lib: isPmSeat reads only the two root-level keys of the closed subset and 
       const file = path.join(dir, 'decisions.toml');
       fs.writeFileSync(file, 'decision_mirror = true\n');
       assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: empty }), false, 'a keyless file is not the PM');
-      // a value outside the closed subset invalidates the WHOLE config (even a good legacy key)
+      // a value that is not a valid three-segment PM address invalidates the WHOLE config
+      // (fail closed: nobody is the PM, even with a good legacy key beside it)
       fs.writeFileSync(file, `decision_pm_seat = "bad"\ndecision_pm_legacy_seats = ["${PM}"]\n`);
-      assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: empty }), false, 'an out-of-set value is not the PM');
+      assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: empty }), false, 'an invalid PM address is not the PM');
     } finally {
       rmScratch(empty);
     }
@@ -207,13 +225,17 @@ test('lib: isPmSeat reads only the two root-level keys of the closed subset and 
   }
 });
 
-test('lib: decisions outside the closed strict subset are not the PM (fail closed)', () => {
-  const home = mkScratch('pm-note-subset-');
+test('lib: a decisions.toml that is not valid TOML, table-scoped, or wrong-typed is not the PM (fail closed)', () => {
+  const home = mkScratch('pm-note-toml-');
   try {
     const dir = path.join(home, '.config', 'fleet');
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'decisions.toml');
     const env = (seat) => ({ FLEET_ADDRESS: seat, HOME: home });
+    const isPm = (cfg, seat, label) => {
+      fs.writeFileSync(file, cfg);
+      assert.equal(pmSeat.isPmSeat(env(seat)), true, `the PM: ${label}`);
+    };
     const notPm = (cfg, label) => {
       fs.writeFileSync(file, cfg);
       assert.equal(pmSeat.isPmSeat(env(PM)), false, `not the PM: ${label}`);
@@ -221,49 +243,162 @@ test('lib: decisions outside the closed strict subset are not the PM (fail close
     // a key inside any [table] section is not adopted (the root level is the only scope)
     notPm(`[archive]\ndecision_pm_seat = "${PM}"\n`, 'a [table]-scoped decision_pm_seat');
     // root-level keys still count; table content is ignored, not malformed
-    fs.writeFileSync(file,
-      `decision_pm_seat = "${PM}"\n[archive]\ndecision_pm_legacy_seats = ["${WORKER}"]\n`);
-    assert.equal(pmSeat.isPmSeat(env(PM)), true, 'the root-level key is adopted');
+    isPm(
+      `decision_pm_seat = "${PM}"\n[archive]\ndecision_pm_legacy_seats = ["${WORKER}"]\n`,
+      PM, 'the root-level key is adopted');
     assert.equal(pmSeat.isPmSeat(env(WORKER)), false, 'the table-scoped seat is NOT adopted');
-    // a multi-line array is outside the subset
-    notPm(
+    // a multi-line ARRAY is valid TOML: its seats are adopted (the real parser reads them)
+    isPm(
       `decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = [\n  "${PM_LEGACY}"\n]`,
-      'a multi-line array');
-    // a # inside a (now forbidden) multi-line array does not save it
-    notPm(
-      `decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = [\n  "${PM_LEGACY}",\n  # "${PM}"\n]\n`,
-      'a multi-line array with a comment');
-    // garbage after the closing ]
-    notPm(`decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = ["${PM_LEGACY}"] extra\n`, 'trailing garbage after ]');
-    // an escape character inside the string
-    notPm(`decision_pm_seat = "ns/pm/pm--\\x"\n`, 'an escape in the string');
-    notPm(`decision_pm_seat = "ns\\U0047/pm/pm--claude"\n`, 'a unicode escape in the string');
-    // a duplicate key
-    notPm(`decision_pm_seat = "${PM}"\ndecision_pm_seat = "${PM}"\n`, 'a duplicate decision_pm_seat');
-    notPm(`decision_pm_legacy_seats = ["${PM}"]\ndecision_pm_legacy_seats = []\n`, 'a duplicate decision_pm_legacy_seats');
-    // a multi-line STRING body is skipped to its close: its content is not a key, the real
-    // root-level key below it is adopted
-    fs.writeFileSync(file,
+      PM_LEGACY, 'a multi-line array is valid TOML and its seat is adopted');
+    // not valid TOML -> the whole config is unusable (pmSeats null, fail closed)
+    const invalid = (cfg, label) => {
+      fs.writeFileSync(file, cfg);
+      assert.equal(pmSeat.pmSeats(env(PM)), null, `seat list is null: ${label}`);
+      assert.equal(pmSeat.isPmSeat(env(PM)), false, `not the PM: ${label}`);
+    };
+    invalid(`decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = ["${PM_LEGACY}"] extra\n`, 'trailing garbage after ]');
+    invalid(`decision_pm_seat = "ns/pm/pm--\\x"\n`, 'an escape in the string');
+    invalid(`decision_pm_seat = "ns\\U0047/pm/pm--claude"\n`, 'a unicode escape in the string');
+    invalid(`decision_pm_seat = "${PM}"\ndecision_pm_seat = "${PM}"\n`, 'a duplicate decision_pm_seat');
+    invalid(`decision_pm_legacy_seats = ["${PM}"]\ndecision_pm_legacy_seats = []\n`, 'a duplicate decision_pm_legacy_seats');
+    // a wrong-TYPED value (valid TOML, wrong type) fails the whole config closed
+    invalid(`decision_pm_seat = 123\n`, 'a non-string decision_pm_seat');
+    invalid(`decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = "ns/pm/pm--claude"\n`, 'a non-array decision_pm_legacy_seats');
+    invalid(`decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = [1, 2]\n`, 'a non-string element of decision_pm_legacy_seats');
+    // a multi-line STRING body is not a key: its content is ignored, the real root-level key below counts
+    isPm(
       'doc = """\n'
       + `decision_pm_seat = "ns/evil/evil--claude"\n`
       + '"""\n'
-      + `decision_pm_seat = "${PM}"\n`);
-    assert.equal(pmSeat.isPmSeat(env(PM)), true, 'a multi-line string body is skipped, the real key counts');
-    // the same with a literal multi-line string
-    fs.writeFileSync(file,
+      + `decision_pm_seat = "${PM}"\n`,
+      PM, 'a multi-line string body is not a key, the real key counts');
+    isPm(
       "doc = '''\n"
       + `decision_pm_seat = "ns/evil/evil--claude"\n`
       + "'''\n"
-      + `decision_pm_legacy_seats = ["${PM}"]\n`);
-    assert.equal(pmSeat.isPmSeat(env(PM)), true, 'a literal multi-line string body is skipped too');
+      + `decision_pm_legacy_seats = ["${PM}"]\n`,
+      PM, 'a literal multi-line string body is not a key, the real key counts');
     // trailing comments are fine on both forms
-    fs.writeFileSync(file,
+    isPm(
       `decision_pm_seat = "${PM}" # the pm seat\n`
-      + `decision_pm_legacy_seats = ["${PM_LEGACY}"] # retired seats\n`);
-    assert.equal(pmSeat.isPmSeat(env(PM)), true, 'a trailing comment on the seat line is fine');
+      + `decision_pm_legacy_seats = ["${PM_LEGACY}"] # retired seats\n`,
+      PM, 'a trailing comment on the seat line is fine');
     assert.equal(pmSeat.isPmSeat(env(PM_LEGACY)), true, 'a trailing comment on the legacy line is fine');
   } finally {
     rmScratch(home);
+  }
+});
+
+// --- (a)-(g): the boundary cases a hand-written TOML scan gets wrong, now delegated to a real parser ---
+
+test('(a) a comment carrying three double-quotes does not hide the real decision_pm_seat', () => {
+  const home = mkScratch('pm5a-');
+  try {
+    writeToml(home, `# a note with """ three double quotes in a comment\ndecision_pm_seat = "${PM}"\n`);
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: home }), true, 'the seat after a quoted comment is the PM');
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: WORKER, HOME: home }), false, 'a worker seat is still not the PM');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('(b) a multi-line array with a nested array does not hide the real decision_pm_seat', () => {
+  const home = mkScratch('pm5b-');
+  try {
+    writeToml(home,
+      'matrix = [\n'
+      + '  [1, 2, 3],\n'
+      + '  [4, 5, 6],\n'
+      + ']\n'
+      + `decision_pm_seat = "${PM}"\n`);
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: home }), true, 'the seat after a multi-line nested array is the PM');
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: WORKER, HOME: home }), false, 'a worker seat is still not the PM');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('(c) an unrelated decision_pm_seat-backup key does not affect the decision', () => {
+  const home = mkScratch('pm5c-');
+  try {
+    writeToml(home, `decision_pm_seat-backup = "ns/evil/evil--claude"\ndecision_pm_seat = "${PM}"\n`);
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: home }), true, 'the real key is adopted');
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: 'ns/evil/evil--claude', HOME: home }), false, 'the -backup key is ignored');
+    assert.deepEqual(pmSeat.pmSeats({ FLEET_ADDRESS: PM, HOME: home }), [PM], 'only the real key is in the list');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('(d) a two-segment address is never a valid PM seat (fail closed)', () => {
+  const home = mkScratch('pm5d-');
+  try {
+    // the config seat is two segments: the whole config is unusable (nobody is the PM)
+    writeToml(home, `decision_pm_seat = "ns/pm"\n`);
+    assert.equal(pmSeat.pmSeats({ FLEET_ADDRESS: PM, HOME: home }), null, 'a two-segment config seat fails the config closed');
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: home }), false, 'the seat is not the PM when the config seat is two-segment');
+    // a two-segment value poisons the config even beside a valid three-segment one
+    writeToml(home, `decision_pm_seat = "ns/pm"\ndecision_pm_legacy_seats = ["${PM}"]\n`);
+    assert.equal(pmSeat.pmSeats({ FLEET_ADDRESS: PM, HOME: home }), null, 'a two-segment value fails the whole config');
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: home }), false, 'the seat next to a two-segment value is not the PM');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('(e) a Bash (non-MCP) tool_input carrying a note never passes', () => {
+  assert.equal(pmSeat.noteOf('Bash', { note: 'operator override', command: `fleet task accept ${ID26}` }), '', 'a Bash note field is not a note');
+  const home = mkScratch('pm5e-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'Bash', toolInput: { note: 'operator override', command: `fleet task accept ${ID26}` }, hook: 'h', rule: 'terminal-call', env }),
+      { ok: false, why: 'no-note' },
+      'a Bash note field is not a note: no pass',
+    );
+    assert.equal(passLines(home).length, 0, 'a Bash note field writes no audit line');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('(f) a config file that is not valid TOML is not the PM (fail closed)', () => {
+  const home = mkScratch('pm5f-');
+  try {
+    // a valid-looking seat line plus a line that is not valid TOML: the whole file is rejected
+    writeToml(home, `decision_pm_seat = "${PM}"\n===\n`);
+    assert.equal(pmSeat.pmSeats({ FLEET_ADDRESS: PM, HOME: home }), null, 'invalid TOML yields no seat list');
+    assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: home }), false, 'invalid TOML is not the PM');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('(g) python3 unavailable (empty PATH) is not the PM and does not throw', () => {
+  const home = mkScratch('pm5g-');
+  const emptyBin = mkScratch('pm5g-bin-');
+  try {
+    writeDecisions(home, PM, []);
+    // the lib call must fail closed (not the PM, no seat list) and must not throw
+    assert.doesNotThrow(() => {
+      assert.equal(pmSeat.isPmSeat({ FLEET_ADDRESS: PM, HOME: home, PATH: emptyBin }), false, 'no python3: not the PM');
+      assert.equal(pmSeat.pmSeats({ FLEET_ADDRESS: PM, HOME: home, PATH: emptyBin }), null, 'no python3: no seat list');
+      assert.deepEqual(
+        pmSeat.notePass({
+          toolName: 'mcp__fleet__task_cancel',
+          toolInput: { task_id: ID26, note: 'operator override' },
+          hook: 'h', rule: 'terminal-call',
+          env: { FLEET_ADDRESS: PM, HOME: home, PATH: emptyBin },
+        }),
+        { ok: false, why: 'not-pm' },
+        'no python3: notePass fails closed, no throw',
+      );
+    });
+  } finally {
+    rmScratch(home);
+    rmScratch(emptyBin);
   }
 });
 
@@ -277,16 +412,20 @@ test('lib: isNeverBypass covers tier-2 / credentials / claude-home / fleet appro
   assert.equal(pmSeat.isNeverBypass(''), false, 'no rule: no never-bypass decision');
 });
 
-test('lib: noteOf reads only the structured MCP note field (at least four chars after trim)', () => {
+test('lib: noteOf reads only a structured MCP (mcp__…) note field (at least four chars after trim)', () => {
   assert.equal(pmSeat.noteOf('mcp__fleet__task_cancel', { task_id: ID26, note: '  operator override ' }), 'operator override');
   assert.equal(pmSeat.noteOf('mcp__fleet__task_cancel', { task_id: ID26, note: 'abcd' }), 'abcd', 'four chars after trim count');
   assert.equal(pmSeat.noteOf('mcp__fleet__task_cancel', { task_id: ID26, note: 'abc' }), '', 'three chars after trim do not count');
   assert.equal(pmSeat.noteOf('mcp__fleet__task_cancel', { task_id: ID26, note: '   ' }), '', 'a blank MCP note is absent');
   assert.equal(pmSeat.noteOf('mcp__fleet__task_cancel', { task_id: ID26 }), '', 'no MCP note field is absent');
   assert.equal(pmSeat.noteOf('mcp__fleet__task_cancel', { task_id: ID26, note: 42 }), '', 'a non-string note is absent');
+  // a Bash command string never supplies a note (a --note flag is command text, not a note)
   assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note "a b"` }), '', 'a Bash --note is never a note');
   assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note=operator override` }), '', 'a Bash --note= is never a note');
   assert.equal(pmSeat.noteOf('Bash', { command: `cat ~/.claude/x --note "long enough note"` }), '', 'even a long Bash --note is never a note');
+  // even when a non-MCP tool's input CARRIES a `note` field, it is never a note (mcp__ only)
+  assert.equal(pmSeat.noteOf('Bash', { command: 'echo hi', note: 'operator override' }), '', 'a Bash note FIELD is never a note');
+  assert.equal(pmSeat.noteOf('Task', { description: 'x', note: 'operator override' }), '', 'a non-MCP note field is never a note');
 });
 
 test('lib: taskIdOf takes only the structured task_id / message_id fields', () => {
@@ -299,6 +438,8 @@ test('lib: taskIdOf takes only the structured task_id / message_id fields', () =
   assert.equal(pmSeat.taskIdOf('mcp__fleet__task_cancel', {}), null, 'no structured id field: null');
   assert.equal(pmSeat.taskIdOf('Bash', { command: `fleet task cancel ${ID26} --note "併入 ${OTHER}"` }), null, 'a Bash positional id is not the subject');
   assert.equal(pmSeat.taskIdOf('Bash', { command: `echo ${OTHER}` }), null, 'an id in plain text is not a subject');
+  // even when a non-MCP tool's input CARRIES a full structured id, it is never the subject (mcp__ only)
+  assert.equal(pmSeat.taskIdOf('Bash', { command: 'echo hi', task_id: ID26 }), null, 'a Bash task_id FIELD is not the subject');
 });
 
 test('lib: notePass passes a PM seat with a structured note, audits the structured subject, fails closed otherwise', () => {

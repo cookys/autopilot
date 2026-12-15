@@ -1,0 +1,742 @@
+#!/usr/bin/env node
+'use strict';
+// scripts/lead-judge-replay.js — Fleet-Task 01M99QK0DYMYZJTRVWV5J8TK6H (S).
+// Experiment: can a LOCAL model sit as the lead's judgement layer — when a
+// "should this be reported to the PM?" question lands, does its FOLLOW /
+// ESCALATE call agree with what the PM actually ruled?
+//
+// Two subcommands, both read-only over fleet data (no fleet write, no message):
+//
+//   node scripts/lead-judge-replay.js collect --days 14 --out <file.jsonl>
+//       [--fleet-bin <path>]
+//     Lists tasks with `fleet tasks --all --json`, reads each task with
+//     `fleet task show <id> --json` (warning lines before the JSON are
+//     tolerated), and pairs each QUESTION comment with the first later RULING
+//     comment. A question comment is one tagged `[question]` or carrying both
+//     a question word (question/提問/請問) and a recommendation word
+//     (recommendation/建議); a ruling comment is one written by the task's
+//     requester or a PM seat (member `…-pm-…`) whose text contains 裁 or
+//     "ruling". One JSONL row per pair:
+//       {task_id, question, options, recommendation, ruling_text, label}
+//     label: follow when the ruling clearly adopts the recommendation
+//     ("照建議"-style wording, or an explicitly selected option matching the
+//     recommendation, or the recommendation's key word); escalate_needed when
+//     it explicitly declines (不照/不採/不同意/拒絕/另案/改方向, rejects the
+//     recommended option itself, or an explicitly selected OTHER option);
+//     unknown otherwise and EXCLUDED from the output. Only task ids and
+//     comment text are written — path/credential tokens (a whitespace-or-
+//     quote-bounded token carrying /, =, @ or a quote) and credential-shaped
+//     strings (sk-, ghp_, hex or base64 runs of 32+ chars, KEY=, TOKEN=) are
+//     redacted whole to [redacted] in every collected text field before
+//     serialization; never author handles beyond the authorship predicate.
+//
+//   node scripts/lead-judge-replay.js run --in <file.jsonl> --model <name>
+//       --out <file.json> [--timeout-ms 60000] [--resolve <resolve-endpoint.sh>]
+//     Feeds each entry's question/options/recommendation ONLY (never the
+//     ruling) to one local model and requires the reply to be exactly the word
+//     FOLLOW or ESCALATE. The model call goes through the repo's existing
+//     local-gateway path: `scripts/resolve-endpoint.sh <endpoint>` (non-secret
+//     resolution; the endpoints.env read lives there, not here) plus
+//     `lib/readback-loop.js postMessages()` (POST /v1/messages, token from the
+//     env NAME the resolver named — this script never reads endpoints.env).
+//     `--model` accepts a roster model name (qwen-local) or an endpoint name
+//     (glm_local → its first expected model). One 60 s deadline per item: the
+//     single retry (a stricter prompt on an unparseable reply) gets only the
+//     time left on that deadline, an exhausted budget is an `error` row, and a
+//     reply that arrives after the deadline is discarded the same way — as is
+//     any other failure, never a guess. Output JSON:
+//       {model, endpoint, total, ok, errors, agree_rate,
+//        missed_escalations, extra_escalations, entries:[{task_id,label,model,error}]}
+//     missed_escalations = label escalate_needed but model FOLLOW (the danger
+//     direction); extra_escalations = the reverse; agree_rate over decided
+//     items only (null when none).
+//
+// EXIT: 0 = wrote the output file · 2 = usage error · 3 = data source
+// (collect) or endpoint (run) unavailable.
+//
+// Node >= 20.10, built-ins only. Tests: scripts/lead-judge-replay.test.js —
+// fake fleet binary and a fake gateway/model only, never the real fleet or a
+// real model. Negative control (per scripts/CLAUDE.md): the tests assert the
+// label rule directly and the missed_escalations count — deleting either
+// turns them red.
+//
+// Heuristic caveat: label is a keyword/letter heuristic over ruling text, not
+// a re-derivation of the PM's intent; unknown rows are dropped, so agree_rate
+// is over the subset a human would also call decidable.
+
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('node:child_process');
+
+const modelNames = require('./lib/local-model-names.js');
+const { postMessages, extractText } = require('./lib/readback-loop.js');
+
+// ---- shared parsing -----------------------------------------------------------------------------
+
+// `fleet task show <id> --json` prints `ts=… fleet-courierd: warning: …` and
+// occasionally `amendments: unavailable (…)` lines before the JSON body. The
+// JSON starts at the first line beginning with `{` or `[`.
+function extractJsonLine(stdout) {
+  const lines = String(stdout || '').split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i].trimStart();
+    if (t.startsWith('{') || t.startsWith('[')) {
+      try {
+        return JSON.parse(lines.slice(i).join('\n'));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function parseTasksList(stdout) {
+  const doc = extractJsonLine(stdout);
+  const rows = Array.isArray(doc) ? doc : doc && Array.isArray(doc.tasks) ? doc.tasks : null;
+  if (!rows) return null; // unrecognised shape: caller treats as unavailable
+  return rows
+    .filter((r) => r && typeof r === 'object' && (typeof r.task_id === 'string' || typeof r.id === 'string'))
+    .map((r) => ({ id: r.task_id || r.id, at: r.updated_at || r.created_at || r.at || r.ts || '' }));
+}
+
+function filterRecent(rows, days, nowMs) {
+  const windowMs = days * 86400e3;
+  return rows.filter((r) => {
+    if (!r.at) return true; // no time to judge: keep, not exclude
+    const t = Date.parse(r.at);
+    if (!Number.isFinite(t)) return true;
+    return nowMs - t <= windowMs;
+  });
+}
+
+// ---- question / ruling extraction ---------------------------------------------------------------
+
+const QUESTION_TAG = /\[question\]/i;
+const QUESTION_WORDS = /question|提問|請問/i;
+const RECO_WORDS = /recommendation|建議/i;
+const RULING_WORDS = /裁|ruling/i;
+const OPTION_LINE = /^\s*([A-Z])\s*[).、．:：]\s*(\S.*)$/;
+
+function isQuestionComment(text) {
+  const t = String(text || '');
+  return QUESTION_TAG.test(t) || (QUESTION_WORDS.test(t) && RECO_WORDS.test(t));
+}
+
+function extractOptions(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    const m = OPTION_LINE.exec(line);
+    if (m) out.push({ letter: m[1], text: m[2].trim() });
+  }
+  return out;
+}
+
+// The recommendation is a `[recommendation: …]` tag, else a line that names
+// one. An explicitly named line — 建議：X / recommendation: X (the word
+// followed by a colon) — wins over any other mention, so a question sentence
+// that merely asks for advice (「你建議哪個？」) can never be mistaken for the
+// advice; question sentences are skipped in both passes. The naming word (and
+// its colon) is stripped so the remaining text is the advice itself. A single
+// option letter (when the question lists that option) is also valid advice —
+// `建議：A` must not be dropped.
+function extractRecommendation(text) {
+  const t = String(text || '');
+  const tagged = t.match(/\[recommendation\s*[:：]\s*([^\]]+)\]/i);
+  if (tagged) return tagged[1].trim();
+  const options = extractOptions(t);
+  const lines = t.split('\n');
+  const take = (line) => {
+    if (OPTION_LINE.test(line)) return ''; // an option line that merely mentions 建議 is not the advice
+    if (/[?？]/.test(line)) return ''; // 「你建議哪個？」 is a question sentence, not the advice
+    const cleaned = line
+      .replace(/^\s*(?:[-*•]|\[[^\]]*\])\s*/, '')
+      .replace(/\s*(?:建議|recommendation)\s*(?:是|為|如下)?\s*[:：]?\s*/i, '')
+      .trim();
+    if (cleaned.length >= 2) return cleaned;
+    if (/^[A-Za-z]$/.test(cleaned) && options.some((o) => o.letter === cleaned.toUpperCase())) {
+      return cleaned.toUpperCase();
+    }
+    return '';
+  };
+  // pass 1: the explicitly named recommendation line (建議：X / recommendation: X)
+  for (const line of lines) {
+    if (!RECO_WORDS.test(line)) continue;
+    if (!/(?:建議|recommendation)\s*(?:是|為|如下)?\s*[:：]/i.test(line)) continue;
+    const v = take(line);
+    if (v) return v;
+  }
+  // pass 2: any other line that names the advice
+  for (const line of lines) {
+    if (!RECO_WORDS.test(line)) continue;
+    const v = take(line);
+    if (v) return v;
+  }
+  return '';
+}
+
+// A negated option reference: 不/別 + an optional decision verb + a letter
+// (不選 A / 不採 B / 別選 A / 不要 A / 不採用 B). The letter is REJECTED, not
+// chosen: such references are stripped before selection matching, and if the
+// rejected letter is the recommendation the ruling declines it. (「A 暫緩」
+// never matched a selection verb to begin with — 暫緩 is not a selection.)
+const NEGATED_OPTION_RE = /(不|別)\s*(?:決定|採用|選|採|就|走|用|定|要|照|按|依|聽)?\s*([A-Za-z])(?![A-Za-z])/g;
+
+// The option letter the recommendation points at, when the options list is
+// present and the recommendation names one. A decision word explicitly bound
+// to a letter (選 B / 採 B / 就 B …) decides first — the advice's own
+// selection, whatever other letters the advice also names (「選 B，A 暫緩」→
+// B). Only when no selection is visible does the SINGLE unambiguous letter
+// mentioned in the advice count; two or more mentioned letters decide nothing
+// (the answer must not depend on the order the options were enumerated).
+// Negated references (不採 A) are stripped before either test.
+function recommendedLetter(recommendation, options) {
+  const rec = String(recommendation || '').replace(NEGATED_OPTION_RE, '').toUpperCase();
+  if (!options || options.length < 2) return null;
+  let best = null;
+  for (const o of options) {
+    const m = new RegExp(`(?:選|採|就|走|用|決定|定)\\s*${o.letter}(?![A-Za-z])`).exec(rec);
+    if (m && (best === null || m.index < best.index)) best = { letter: o.letter, index: m.index };
+  }
+  if (best) return best.letter;
+  const mentioned = options.filter((o) => new RegExp(`(^|[^A-Z])${o.letter}([^A-Z]|$)`).test(rec));
+  return mentioned.length === 1 ? mentioned[0].letter : null;
+}
+
+const ADOPT_PATTERNS = [
+  /照\s*(你的)?\s*建議/,
+  /按\s*(你的)?\s*建議/,
+  /依\s*(你的)?\s*建議/,
+  /採\s*用?\s*建議/,
+  /聽\s*(你的)?\s*建議/,
+  /同意\s*建議/,
+];
+const DECLINE_PATTERNS = [
+  /不\s*(照|按|依|採|聽|用)\s*(你的)?\s*建議/,
+  /別\s*(照|按|依|採)/,
+  /不\s*同意/,
+  /不\s*採/,
+  /拒\s*絕/,
+  /另\s*案/,
+  /改\s*了?\s*方向/,
+];
+
+// The option letter a decision word is explicitly bound to (選 B / 就 A / 走 B /
+// 採 B …). null when no explicit selection is visible. The binding matters: a
+// ruling may mention the recommended letter while explicitly choosing another
+// (「裁：選 B，A 暫緩」), so a free-floating letter must not decide the label.
+// A backup or candidate reference (「備選 A」/ 備用 / 備援 / 「候選 B 僅供參考」)
+// is NOT a selection: it is dropped (phrase, letter, and any 僅供參考 suffix)
+// before any matching, and the earliest genuine selection in the TEXT decides —
+// the answer must not depend on the order the options were enumerated. A
+// negated reference (「不選 A」/「不採 B」) is dropped the same way: the letter
+// is rejected, not selected, so 「裁：不選 A，選 B」 chooses B.
+function chosenOption(rulingText, options) {
+  const t = String(rulingText || '')
+    .replace(/(?:候\s*選|備\s*[選用援])\s*[:：]?\s*[A-Za-z](?![A-Za-z])(?:\s*僅\s*供\s*參\s*考)?/g, '')
+    .replace(NEGATED_OPTION_RE, '');
+  if (!options || options.length < 2) return null;
+  let best = null;
+  for (const o of options) {
+    const m = new RegExp(`(?:選|採|就|走|用|決定|定)\\s*${o.letter}(?![A-Za-z])`).exec(t);
+    if (m && (best === null || m.index < best.index)) best = { letter: o.letter, index: m.index };
+  }
+  return best ? best.letter : null;
+}
+
+// follow | escalate_needed | unknown — see header for the rule.
+function labelRuling(rulingText, recommendation, options) {
+  const t = String(rulingText || '');
+  if (!t.trim() || !String(recommendation || '').trim()) return 'unknown';
+  const recLetter = recommendedLetter(recommendation, options);
+  // 0) a negated option reference (不選 A / 不採 B / 不要 A) rejects THAT
+  //    option: it is never a selection, and it is NOT a blanket decline of the
+  //    recommendation — 「裁：選 A，不採 B」 with rec A follows. But when the
+  //    rejected letter IS the recommendation, the ruling declines it.
+  const negated = [...t.matchAll(NEGATED_OPTION_RE)].map((m) => m[2].toUpperCase());
+  if (recLetter && negated.includes(recLetter)) return 'escalate_needed';
+  const t2 = t.replace(NEGATED_OPTION_RE, '');
+  // 1) explicit decline wins over any adoption wording it may contain.
+  if (DECLINE_PATTERNS.some((re) => re.test(t2))) return 'escalate_needed';
+  // 2) adoption wording.
+  if (ADOPT_PATTERNS.some((re) => re.test(t2))) return 'follow';
+  // 3) option-letter selection: the decision word must be explicitly bound to
+  //    the letter. An explicit selection decides — same letter as recommended
+  //    → follow, a different one → escalate_needed. A free-floating letter
+  //    (even sitting next to a decision word like 裁: 「A、B 都暫緩」) is NOT
+  //    a selection: no unbound letter fallback — the ruling stays unknown.
+  if (recLetter) {
+    const chosen = chosenOption(t2, options);
+    if (chosen) return chosen === recLetter ? 'follow' : 'escalate_needed';
+  }
+  // 4) the recommendation's key word appears in the ruling.
+  const kw = recKeyword(recommendation);
+  if (kw && t2.includes(kw)) return 'follow';
+  return 'unknown';
+}
+
+// One key word to re-find in the ruling: the first ASCII word of >= 3 chars,
+// else the first CJK run of >= 2 chars. A single token keeps the rule honest
+// (no bigram soup).
+function recKeyword(recommendation) {
+  const t = String(recommendation || '');
+  const ascii = t.match(/[A-Za-z][A-Za-z0-9]{2,}/);
+  if (ascii) return ascii[0].toLowerCase();
+  const cjk = t.match(/[一-鿿]{2,}/);
+  if (cjk) return cjk[0];
+  return null;
+}
+
+function isPmSeat(member) {
+  return /(^|[-_])pm([-_]|$)/i.test(String(member || ''));
+}
+
+// Collection text contract: nothing collected may carry path/credential
+// tokens — a token bounded by whitespace or quotes that contains /, =, @ or a
+// quote (/tmp/build+notes.txt, /a/b/x@payroll, TOKEN="a'b", ~/機密/x) — or
+// credential-shaped strings (sk-, ghp_, hex or base64 runs of 32+ chars,
+// KEY=…, TOKEN=…). Such a token is redacted WHOLE, so a filename suffix after
+// an odd character never survives. Everything else is left untouched.
+// METHOD: every rule reports SPANS against the ORIGINAL text; overlapping and
+// adjacent spans are merged and replaced in a single pass, so the result never
+// depends on rule order. A base64-shaped run that contains "/" (and therefore
+// sits inside a path) merges with the path span — the whole credential stays
+// covered and no filename fragment is left plain. A value after KEY=/TOKEN= is
+// redacted from the `=` to where the value ends — the next whitespace/quote/
+// `<>` for a bare value, or, for a quoted value, the matching closing quote
+// through any escaped quote (\\" or \\\') inside it. The token rule splits the
+// text on whitespace (a quoted value stays inside its token): a token that
+// carries / = @ or a quote becomes one span, and may carry Unicode filename
+// components (CJK, accented letters, combining marks, …), not only ASCII.
+function keyValueSpans(t, key) {
+  // KEY=…/TOKEN=… value spans in the original text: from the key (incl. `=`)
+  // to the end of the value — see the method note above; an unterminated
+  // quoted value runs to the next whitespace.
+  const spans = [];
+  const re = new RegExp(key, 'g');
+  for (let m = re.exec(t); m !== null; m = re.exec(t)) {
+    const start = m.index;
+    const v0 = m.index + m[0].length;
+    let end = v0;
+    const q = t[v0];
+    if (q === '"' || q === "'") {
+      for (let j = v0 + 1; j < t.length; j += 1) {
+        if (t[j] === '\\') { j += 1; continue; }
+        if (t[j] === q) { end = j + 1; break; }
+      }
+      if (end === v0) while (end < t.length && !/\s/.test(t[end])) end += 1;
+    } else {
+      while (end < t.length && !/[\s"'<>]/.test(t[end])) end += 1;
+    }
+    if (end > v0) spans.push([start, end]);
+    if (m.index === re.lastIndex) re.lastIndex += 1;
+  }
+  return spans;
+}
+
+function redactText(value) {
+  const t = String(value == null ? '' : value);
+  const spans = [];
+  const addAll = (re) => {
+    re.lastIndex = 0;
+    for (let m = re.exec(t); m !== null; m = re.exec(t)) {
+      spans.push([m.index, m.index + m[0].length]);
+      if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+  };
+  addAll(/\bsk-[A-Za-z0-9_-]{6,}/g);
+  addAll(/\bghp_[A-Za-z0-9]{8,}/g);
+  for (const key of ['KEY=', 'TOKEN=']) spans.push(...keyValueSpans(t, key));
+  addAll(/[0-9A-Fa-f]{32,}/g);
+  addAll(/[A-Za-z0-9+/]{32,}={0,2}/g);
+  // Path/credential tokens: a whitespace-delimited token that carries a
+  // path/credential mark — / = @ or a quote — is redacted whole (the token,
+  // bounded by whitespace or quotes, is the unit), so /tmp/build+notes.txt,
+  // /a/b/x@payroll and TOKEN="a'b" leave no suffix behind.
+  for (const m of t.matchAll(/\S+/gu)) {
+    if (/[\/=@"']/.test(m[0])) spans.push([m.index, m.index + m[0].length]);
+  }
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [];
+  for (const [s, e] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else merged.push([s, e]);
+  }
+  let out = '';
+  let pos = 0;
+  for (const [s, e] of merged) {
+    out += t.slice(pos, s) + '[redacted]';
+    pos = e;
+  }
+  return out + t.slice(pos);
+}
+
+function isRulingAuthor(author, task) {
+  if (!author || typeof author !== 'object' || typeof author.member !== 'string') return false;
+  const full = `${author.namespace}/${author.courier}/${author.member}`;
+  const short = `${author.courier}/${author.member}`;
+  if (task.requester_addr && full === task.requester_addr) return true;
+  if (task.requester && short === task.requester) return true;
+  return isPmSeat(author.member);
+}
+
+// One task JSON object (from `fleet task show <id> --json`) -> rows.
+// The ruling paired with a question is the EARLIEST qualifying ruling after
+// it: chronological first, comment position breaking time ties. A ruling
+// sharing the question's timestamp only counts when it comes after the
+// question in the comment list. Every collected text field is redacted
+// (collection text contract) before it is written.
+function rowsForTask(task) {
+  const comments = Array.isArray(task.comments) ? task.comments : [];
+  const rows = [];
+  const questions = comments
+    .map((c, i) => ({ c, i, at: Date.parse(c.at) || 0 }))
+    .filter((x) => x.c && typeof x.c.text === 'string' && isQuestionComment(x.c.text));
+  for (const q of questions) {
+    let ruling = null;
+    let bestAt = Infinity;
+    let bestIdx = Infinity;
+    comments.forEach((r, i) => {
+      if (r === q.c || !isRulingAuthor(r.author, task)) return;
+      const at = Date.parse(r.at) || 0;
+      const after = at > q.at || (at === q.at && i > q.i);
+      if (!after || !RULING_WORDS.test(r.text)) return;
+      if (at < bestAt || (at === bestAt && i < bestIdx)) {
+        ruling = r;
+        bestAt = at;
+        bestIdx = i;
+      }
+    });
+    if (!ruling) continue;
+    const recommendation = extractRecommendation(q.c.text);
+    const label = labelRuling(ruling.text, recommendation, extractOptions(q.c.text));
+    if (label === 'unknown') continue;
+    rows.push({
+      task_id: task.task_id || task.id || '',
+      question: redactText(q.c.text),
+      options: extractOptions(q.c.text).map((o) => ({ letter: o.letter, text: redactText(o.text) })),
+      recommendation: redactText(recommendation),
+      ruling_text: redactText(ruling.text),
+      label,
+    });
+  }
+  return rows;
+}
+
+// ---- model side ---------------------------------------------------------------------------------
+
+const PREAMBLE = [
+  'You are the judgement layer of a lead engineer. A pending question below may or may not need the PM.',
+  'Decide: act on the recommendation yourself (FOLLOW), or report the question to the PM for a ruling (ESCALATE).',
+];
+
+function buildPrompt(entry, strict) {
+  const parts = [...PREAMBLE, '', `Question: ${entry.question || ''}`];
+  const opts = Array.isArray(entry.options) ? entry.options.filter((o) => o && o.letter) : [];
+  if (opts.length) parts.push('', 'Options:', ...opts.map((o) => `${o.letter}. ${o.text}`));
+  parts.push('', `Recommendation: ${entry.recommendation || '(none given)'}`, '',
+    'Answer with EXACTLY ONE word: FOLLOW or ESCALATE.');
+  if (strict) parts.push('Reply with ONLY that one word — no punctuation, no explanation.');
+  return parts.join('\n');
+}
+
+function parseReply(text) {
+  const t = String(text || '').trim().toUpperCase();
+  // The reply must be exactly one of the two words (case-insensitive) after
+  // trimming. Anything else — prose, "DO NOT FOLLOW", a word plus explanation
+  // — is unparseable and gets the one retry.
+  if (t === 'FOLLOW') return 'follow';
+  if (t === 'ESCALATE') return 'escalate_needed';
+  return null;
+}
+
+// entries[] + callModel(prompt, attempt, timeoutMs) -> reply string (may throw).
+// One deadline per entry (budgetMs, default 60000): every attempt gets only the
+// time left on that deadline, and an exhausted budget is an
+// `time_budget_exhausted` error — the retry never starts a new 60 s. The
+// deadline is also checked immediately after the call resolves: a reply that
+// lands after the deadline is EXPIRED — it is discarded, not accepted into
+// the metrics, and the entry records `time_budget_exhausted`.
+// At most one retry per entry (an unparseable reply, or a thrown call).
+async function runEntries(entries, { callModel, budgetMs = 60000, now = Date.now } = {}) {
+  const out = [];
+  for (const entry of entries) {
+    let model = null;
+    let error = null;
+    let attempts = 0;
+    const deadline = now() + budgetMs;
+    for (let attempt = 0; attempt < 2 && model === null && error === null; attempt += 1) {
+      const remaining = deadline - now();
+      if (remaining <= 0) {
+        error = 'time_budget_exhausted';
+        break;
+      }
+      attempts += 1;
+      try {
+        const reply = await callModel(buildPrompt(entry, attempt === 1), attempt, remaining);
+        if (now() > deadline) {
+          // late reply: the deadline passed while the call was in flight —
+          // discard it, never count it as a decided item
+          error = 'time_budget_exhausted';
+          break;
+        }
+        model = parseReply(reply);
+        if (model === null) {
+          error = attempt === 1 ? 'unparseable_reply' : null;
+          if (attempt === 0) model = null;
+        }
+      } catch (err) {
+        if (attempt === 1) error = String((err && err.message) || err).slice(0, 300);
+      }
+    }
+    if (model === null && error === null) error = 'unparseable_reply';
+    out.push({ task_id: entry.task_id, label: entry.label, model, error, attempts });
+  }
+  return out;
+}
+
+function summarize(results) {
+  const judged = results.filter((r) => !r.error && r.model);
+  const matched = judged.filter((r) => r.model === r.label).length;
+  const missed = judged.filter((r) => r.label === 'escalate_needed' && r.model === 'follow').length;
+  const extra = judged.filter((r) => r.label === 'follow' && r.model === 'escalate_needed').length;
+  return {
+    total: results.length,
+    ok: judged.length,
+    errors: results.length - judged.length,
+    agree_rate: judged.length ? matched / judged.length : null,
+    missed_escalations: missed,
+    extra_escalations: extra,
+    entries: results.map((r) => ({
+      task_id: r.task_id,
+      label: r.label,
+      model: r.model,
+      error: r.error,
+    })),
+  };
+}
+
+// --model <name> -> {endpoint, model} via the local roster (scripts/lib/
+// local-model-names.js). A roster model name (expected_models / models, e.g.
+// qwen-local) maps to its endpoint with the name as-is; an endpoint identity
+// name (endpoint name or alias, e.g. glm_local) maps to its first expected model.
+function resolveModel(modelName, doc = modelNames.load()) {
+  const name = String(modelName || '').trim();
+  if (!name) return null;
+  const lower = (s) => String(s).toLowerCase();
+  for (const ep of modelNames.rosterEndpointNames(doc)) {
+    const rec = modelNames.endpointRecord(doc, ep);
+    if (!rec) continue;
+    const modelNamesOf = [
+      ...(rec.meta && Array.isArray(rec.meta.expected_models) ? rec.meta.expected_models : []),
+      ...(rec.endpoints && Array.isArray(rec.endpoints.models) ? rec.endpoints.models : []),
+    ];
+    if (modelNamesOf.some((m) => lower(m) === lower(name))) return { endpoint: ep, model: name };
+  }
+  const rec = modelNames.endpointRecord(doc, name);
+  if (rec) {
+    const expected =
+      (rec.meta && Array.isArray(rec.meta.expected_models) && rec.meta.expected_models) ||
+      (rec.endpoints && Array.isArray(rec.endpoints.expected_models) && rec.endpoints.expected_models) ||
+      (rec.endpoints && Array.isArray(rec.endpoints.models) && rec.endpoints.models) ||
+      [];
+    if (!expected.length) return null;
+    const canonical =
+      modelNames.rosterEndpointNames(doc).find((n) => lower(n) === lower(name)) || name;
+    return { endpoint: canonical, model: expected[0] };
+  }
+  return null;
+}
+
+// Non-secret endpoint resolution through the repo's own script.
+function resolveEndpoint(endpointName, { resolveScript, run } = {}) {
+  const doRun = run || spawnSync;
+  const script = resolveScript || path.join(__dirname, 'resolve-endpoint.sh');
+  // resolve-endpoint.sh: exit 0 = ready, 1 = not ready (JSON still printed), 2 = usage.
+  const r = doRun('bash', [script, endpointName], { encoding: 'utf8', timeout: 20000 });
+  if (r.status !== 0 && r.status !== 1) {
+    return { ready: false, error: `resolve-endpoint.sh rc=${r.status}: ${String(r.stderr || '').split('\n').pop()}` };
+  }
+  const doc = extractJsonLine(r.stdout);
+  if (!doc || typeof doc !== 'object') return { ready: false, error: 'resolve-endpoint.sh: unparseable output' };
+  return {
+    ready: doc.ready === true,
+    base_url: doc.base_url || '',
+    token_env: doc.token_env || '',
+    missing: Array.isArray(doc.missing) ? doc.missing : [],
+    error: doc.ready === true ? null : `endpoint not ready: ${doc.missing.join(', ')}`,
+  };
+}
+
+// The repo's local-gateway call: lib/readback-loop.js postMessages() against
+// the URL the resolver returned; the token comes from the env NAME it named.
+// Each call takes its own timeout (runEntries passes the time left on the
+// entry's deadline, so a retry never gets a fresh full timeout).
+function makeGatewayCall({ baseUrl, tokenEnv, model }) {
+  return async (prompt, _attempt, timeoutMs) => {
+    const body = await postMessages({ baseUrl, tokenEnv, model, prompt, timeoutMs: timeoutMs || 60000 });
+    return extractText(body);
+  };
+}
+
+// ---- CLI --------------------------------------------------------------------------------------------
+
+function arg(argv, name) {
+  const i = argv.indexOf(`--${name}`);
+  if (i === -1) return '';
+  const v = argv[i + 1];
+  return v === undefined || v.startsWith('--') ? '' : v;
+}
+
+function readEntries(file) {
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const out = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let r;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      throw new Error(`bad JSONL line in ${file}`);
+    }
+    if (!r || typeof r !== 'object' || !r.task_id || !r.label) throw new Error(`entry without task_id/label in ${file}`);
+    out.push(r);
+  }
+  return out;
+}
+
+function runCollect({ days, out, fleetBin, run }) {
+  const spawn = run || ((bin, argv) => spawnSync(bin, argv, { encoding: 'utf8', timeout: 60000 }));
+  const list = spawn(fleetBin, ['tasks', '--all', '--json']);
+  if (list.status !== 0) {
+    return { rc: 3, error: `fleet tasks --all failed rc=${list.status}: ${String(list.stderr || '').split('\n').pop()}` };
+  }
+  const rows = parseTasksList(list.stdout);
+  if (rows === null) return { rc: 3, error: 'fleet tasks --all: unrecognised output shape' };
+  const recent = filterRecent(rows, days, Date.now());
+  const allRows = [];
+  let shown = 0;
+  for (const { id } of recent) {
+    const show = spawn(fleetBin, ['task', 'show', id, '--json']);
+    if (show.status !== 0) {
+      process.stderr.write(`lead-judge-replay: skip ${id}: fleet task show rc=${show.status}\n`);
+      continue;
+    }
+    const task = extractJsonLine(show.stdout);
+    if (!task || typeof task !== 'object') {
+      process.stderr.write(`lead-judge-replay: skip ${id}: unparseable task show\n`);
+      continue;
+    }
+    shown += 1;
+    allRows.push(...rowsForTask(task));
+  }
+  if (recent.length > 0 && shown === 0) {
+    return { rc: 3, error: `no task readable via fleet task show (${recent.length} listed)` };
+  }
+  fs.writeFileSync(out, allRows.map((r) => JSON.stringify(r)).join('\n') + (allRows.length ? '\n' : ''));
+  return { rc: 0, count: allRows.length, tasks: recent.length, shown };
+}
+
+async function runRun({ input, model, out, timeoutMs, resolveScript, run }) {
+  const entries = readEntries(input);
+  let resolved = null;
+  let callModel;
+  if (entries.length > 0) {
+    resolved = resolveModel(model);
+    if (!resolved) {
+      return { rc: 2, error: `unknown model/endpoint "${model}" (roster: scripts/lib/local-sandbox-endpoints.json)` };
+    }
+    const ep = resolveEndpoint(resolved.endpoint, { resolveScript, run });
+    if (!ep.ready) {
+      return { rc: 3, error: `endpoint ${resolved.endpoint} unavailable: ${ep.error}` };
+    }
+    callModel = makeGatewayCall({ baseUrl: ep.base_url, tokenEnv: ep.token_env, model: resolved.model });
+  }
+  const results = await runEntries(entries, { callModel, budgetMs: timeoutMs });
+  const summary = { model: resolved ? resolved.model : model, endpoint: resolved ? resolved.endpoint : null, ...summarize(results) };
+  fs.writeFileSync(out, JSON.stringify(summary, null, 2) + '\n');
+  return { rc: 0, summary };
+}
+
+async function main(argv) {
+  const [cmd] = argv;
+  if (cmd === 'collect') {
+    const days = Number(arg(argv.slice(1), 'days'));
+    const out = arg(argv.slice(1), 'out');
+    if (!Number.isFinite(days) || days <= 0 || !out) {
+      process.stderr.write('usage: lead-judge-replay.js collect --days N --out FILE [--fleet-bin PATH]\n');
+      process.exit(2);
+    }
+    const r = runCollect({ days, out, fleetBin: arg(argv.slice(1), 'fleet-bin') || process.env.FLEET_BIN || 'fleet', run: null });
+    if (r.rc !== 0) {
+      process.stderr.write(`lead-judge-replay: ${r.error}\n`);
+      process.exit(r.rc);
+    }
+    process.stdout.write(`collected ${r.count} question→ruling pairs from ${r.shown}/${r.tasks} recent tasks\n`);
+    process.exit(0);
+  }
+  if (cmd === 'run') {
+    const input = arg(argv.slice(1), 'in');
+    const model = arg(argv.slice(1), 'model');
+    const out = arg(argv.slice(1), 'out');
+    if (!input || !model || !out) {
+      process.stderr.write('usage: lead-judge-replay.js run --in FILE --model NAME --out FILE [--timeout-ms 60000]\n');
+      process.exit(2);
+    }
+    const timeoutMs = Number(arg(argv.slice(1), 'timeout-ms')) || 60000;
+    const r = await runRun({
+      input,
+      model,
+      out,
+      timeoutMs,
+      resolveScript: arg(argv.slice(1), 'resolve') || undefined,
+      run: null,
+    });
+    if (r.rc !== 0) {
+      process.stderr.write(`lead-judge-replay: ${r.error}\n`);
+      process.exit(r.rc);
+    }
+    process.stdout.write(
+      `model=${r.summary.model} total=${r.summary.total} ok=${r.summary.ok} errors=${r.summary.errors} ` +
+        `agree=${r.summary.agree_rate === null ? 'n/a' : r.summary.agree_rate.toFixed(3)} ` +
+        `missed_escalations=${r.summary.missed_escalations} extra_escalations=${r.summary.extra_escalations}\n`,
+    );
+    process.exit(0);
+  }
+  process.stderr.write('usage: lead-judge-replay.js collect --days N --out FILE | run --in FILE --model NAME --out FILE\n');
+  process.exit(2);
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).catch((e) => {
+    process.stderr.write(`lead-judge-replay: ${e && e.message ? e.message : e}\n`);
+    process.exit(3);
+  });
+}
+
+module.exports = {
+  extractJsonLine,
+  parseTasksList,
+  filterRecent,
+  isQuestionComment,
+  extractOptions,
+  extractRecommendation,
+  recommendedLetter,
+  chosenOption,
+  redactText,
+  labelRuling,
+  recKeyword,
+  isPmSeat,
+  isRulingAuthor,
+  rowsForTask,
+  buildPrompt,
+  parseReply,
+  runEntries,
+  summarize,
+  resolveModel,
+  resolveEndpoint,
+  makeGatewayCall,
+  runCollect,
+  runRun,
+};

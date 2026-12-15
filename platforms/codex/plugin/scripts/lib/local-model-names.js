@@ -158,7 +158,7 @@ function check(doc, endpoint, model) {
   return { ok: false, lines, hint, applicable: true };
 }
 
-module.exports = { DEFAULT_PATH, load, namesOf, rosterEndpointNames, isAcceptedName, isRosterEndpoint, familyToken, looksLikeEndpointNames, suggestEndpoint, check };
+module.exports = { DEFAULT_PATH, load, namesOf, endpointRecord, rosterEndpointNames, isAcceptedName, isRosterEndpoint, familyToken, looksLikeEndpointNames, suggestEndpoint, check };
 
 if (require.main === module) {
   const [cmd, endpoint, model] = process.argv.slice(2);

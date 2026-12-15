@@ -1,0 +1,669 @@
+'use strict';
+// scripts/lead-judge-replay.test.js — Fleet-Task 01M99QK0DYMYZJTRVWV5J8TK6H.
+// Fake fleet binary and fake gateway/model only: never the real fleet, never a
+// real model, never endpoints.env.
+//
+// Negative control (scripts/CLAUDE.md): the label rule is asserted directly
+// (labelRuling cases below) and the missed_escalations count is asserted in
+// the summarize / e2e-run tests — deleting either turns this file red.
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { spawnSync } = require('node:child_process');
+
+const LJ = require('./lead-judge-replay.js');
+
+const SCRIPT = path.join(__dirname, 'lead-judge-replay.js');
+
+function tmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'lead-judge-replay-'));
+}
+const dayAgo = (n) => new Date(Date.now() - n * 86400e3).toISOString();
+
+// ---- collect: parsing -----------------------------------------------------------------------------
+
+test('extractJsonLine tolerates warning lines before the JSON', () => {
+  const out = 'ts=2026-12-15T09:03:40.000Z fleet-courierd: warning: x\namendments: unavailable (y)\n{"a": 1}\n';
+  assert.deepStrictEqual(LJ.extractJsonLine(out), { a: 1 });
+  assert.strictEqual(LJ.extractJsonLine('no json here'), null);
+  assert.strictEqual(LJ.extractJsonLine('ts=bad\n{broken'), null);
+});
+
+test('parseTasksList: rows, shape guard, time fields', () => {
+  const rows = LJ.parseTasksList(
+    JSON.stringify([
+      { task_id: 'A'.repeat(26), updated_at: dayAgo(1) },
+      { id: 'B'.repeat(26), created_at: dayAgo(2) },
+      { state: 'no id' },
+    ]),
+  );
+  assert.deepStrictEqual(
+    rows.map((r) => [r.id, Boolean(r.at)]),
+    [['A'.repeat(26), true], ['B'.repeat(26), true]],
+  );
+  assert.strictEqual(LJ.parseTasksList('nope'), null);
+  assert.strictEqual(LJ.parseTasksList(JSON.stringify({ tasks: [{ task_id: 'C'.repeat(26) }] }))[0].id, 'C'.repeat(26));
+});
+
+test('filterRecent keeps rows inside the window (and timeless rows)', () => {
+  const rows = [
+    { id: 'in', at: dayAgo(1) },
+    { id: 'old', at: dayAgo(40) },
+    { id: 'naked', at: '' },
+  ];
+  const kept = LJ.filterRecent(rows, 14, Date.now()).map((r) => r.id);
+  assert.deepStrictEqual(kept, ['in', 'naked']);
+});
+
+test('isQuestionComment: tag, keyword pair, negative', () => {
+  assert.ok(LJ.isQuestionComment('[question] 要不要上報？'));
+  assert.ok(LJ.isQuestionComment('提問：閘門要改嗎？建議：照 A。'));
+  assert.ok(!LJ.isQuestionComment('進度：已完成 80%'));
+  assert.ok(!LJ.isQuestionComment('建議：照 A 做')); // recommendation alone is not a question
+});
+
+test('extractOptions / extractRecommendation / recommendedLetter', () => {
+  const text = '[question] 要上報嗎？\nA. 照建議直接修\nB. 上報 PM 裁\n建議：照 A 先修再報。';
+  assert.deepStrictEqual(LJ.extractOptions(text), [
+    { letter: 'A', text: '照建議直接修' },
+    { letter: 'B', text: '上報 PM 裁' },
+  ]);
+  assert.strictEqual(LJ.extractRecommendation(text), '照 A 先修再報。');
+  assert.strictEqual(LJ.recommendedLetter('照 A 先修再報。', LJ.extractOptions(text)), 'A');
+  assert.strictEqual(LJ.recommendedLetter('直接修', LJ.extractOptions(text)), null);
+  assert.strictEqual(LJ.extractRecommendation('[recommendation: 先上 canary]'), '先上 canary');
+});
+
+test('isRulingAuthor: requester (full or short addr) or PM seat only', () => {
+  const task = {
+    requester: 'cookys-ctl/pm--claude',
+    requester_addr: 'cookys/cookys-ctl/pm--claude',
+  };
+  assert.ok(LJ.isRulingAuthor({ namespace: 'cookys', courier: 'cookys-ctl', member: 'pm--claude' }, task));
+  assert.ok(LJ.isRulingAuthor({ namespace: 'other', courier: 'ctl2', member: 'pm--claude' }, task)); // PM seat
+  assert.ok(!LJ.isRulingAuthor({ namespace: 'cookys', courier: 'host-a', member: 'autopilot--claude' }, task));
+  assert.ok(!LJ.isRulingAuthor(null, task));
+  assert.ok(LJ.isPmSeat('pm--claude'));
+  assert.ok(!LJ.isPmSeat('autopilot--claude'));
+});
+
+// ---- the label rule (negative control: deleting it turns these red) -------------------------------
+
+test('labelRuling: adoption wording is follow', () => {
+  assert.strictEqual(LJ.labelRuling('裁：照建議執行', '先做 canary 再全量', []), 'follow');
+  assert.strictEqual(LJ.labelRuling('裁：同意建議，直接修', '照 A 先修', []), 'follow');
+});
+
+test('labelRuling: explicit decline is escalate_needed', () => {
+  assert.strictEqual(LJ.labelRuling('裁：不照建議，改走 B 方案', '照 A 先修', [
+    { letter: 'A', text: '照建議直接修' },
+    { letter: 'B', text: '上報 PM 裁' },
+  ]), 'escalate_needed');
+  assert.strictEqual(LJ.labelRuling('裁：不同意，另案處理', '先做 canary', []), 'escalate_needed');
+});
+
+test('labelRuling: option-letter adoption / other-letter choice', () => {
+  const opts = [
+    { letter: 'A', text: '照建議直接修' },
+    { letter: 'B', text: '上報 PM 裁' },
+  ];
+  assert.strictEqual(LJ.labelRuling('裁：選 A', '照 A 先修', opts), 'follow');
+  assert.strictEqual(LJ.labelRuling('裁：就 B', '照 A 先修', opts), 'escalate_needed');
+});
+
+test('labelRuling: recommendation key word in the ruling is follow; nothing is unknown', () => {
+  assert.strictEqual(LJ.labelRuling('裁：canary 先上，沒問題', '先做 canary 再全量', []), 'follow');
+  assert.strictEqual(LJ.labelRuling('收到，先看報告。', '照 A 先修再報。', []), 'unknown');
+  assert.strictEqual(LJ.labelRuling('', '照 A', []), 'unknown');
+  assert.strictEqual(LJ.labelRuling('照建議', '', []), 'unknown'); // no recommendation to adopt
+});
+
+test('labelRuling: the decision word binds to the selected option — 「選 B，A 暫緩」 with rec A is escalate', () => {
+  const opts = [
+    { letter: 'A', text: '照建議直接修' },
+    { letter: 'B', text: '上報 PM 裁' },
+  ];
+  assert.strictEqual(LJ.labelRuling('裁：選 B，A 暫緩', '照 A 先修', opts), 'escalate_needed');
+  assert.strictEqual(LJ.labelRuling('裁：選 A，B 之後再說', '照 A 先修', opts), 'follow');
+});
+
+test('labelRuling: 「備選 X」 is a backup reference, not a selection (negative control)', () => {
+  const opts = [
+    { letter: 'A', text: '照建議直接修' },
+    { letter: 'B', text: '上報 PM 裁' },
+  ];
+  // the ruling picks B and names A only as backup → follow, whatever order the
+  // options were enumerated in
+  assert.strictEqual(LJ.labelRuling('裁：選 B，備選 A', '照 B 上報', opts), 'follow');
+  assert.strictEqual(LJ.labelRuling('裁：備選 A，選 B', '照 B 上報', opts), 'follow');
+});
+
+test('labelRuling: 「候選 X 僅供參考」 is a candidate reference, not a selection (negative control)', () => {
+  const opts = [
+    { letter: 'A', text: '照建議直接修' },
+    { letter: 'B', text: '上報 PM 裁' },
+  ];
+  // the ruling names B only as a reference and explicitly selects A → follow
+  assert.strictEqual(LJ.labelRuling('裁：候選 B 僅供參考，選 A', '照 A 先修', opts), 'follow');
+  // and the genuine selection still decides when it is the OTHER letter
+  assert.strictEqual(LJ.labelRuling('裁：候選 A 僅供參考，選 B', '照 A 先修', opts), 'escalate_needed');
+});
+
+test('labelRuling: a negated option letter (不選 A / 不採 B / 不要 A / A 暫緩) is not a selection', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // the ruling rejects the recommended A and picks B → escalate (was: follow)
+  assert.strictEqual(LJ.labelRuling('裁：不選 A，選 B', '照 A 先修', opts), 'escalate_needed');
+  // the ruling picks A and rejects B → follow (was: escalate via the blanket 不採)
+  assert.strictEqual(LJ.labelRuling('裁：選 A，不採 B', '照 A 先修', opts), 'follow');
+  // rejecting the recommended letter outright declines the recommendation
+  assert.strictEqual(LJ.labelRuling('裁：不選 A', '照 A 先修', opts), 'escalate_needed');
+  // 不要 A and A 暫緩 never count as a selection of A — the genuine selection decides
+  assert.strictEqual(LJ.labelRuling('裁：不要 A，就 B', '照 A 先修', opts), 'escalate_needed');
+  assert.strictEqual(LJ.labelRuling('裁：A 暫緩，選 B', '照 A 先修', opts), 'escalate_needed');
+  assert.strictEqual(LJ.labelRuling('裁：不選 A，選 B', '照 B 上報', opts), 'follow');
+  // chosenOption itself: negated references are dropped, the genuine selection remains
+  assert.strictEqual(LJ.chosenOption('裁：不選 A，選 B', opts), 'B');
+  assert.strictEqual(LJ.chosenOption('裁：選 A，不採 B', opts), 'A');
+});
+
+test('recommendedLetter: an explicitly selected letter beats the other mentioned letters', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // the advice selects B and names A only as 暫緩 → B, not the first enumerated letter
+  assert.strictEqual(LJ.recommendedLetter('選 B，A 暫緩', opts), 'B');
+  assert.strictEqual(LJ.recommendedLetter('A 暫緩，選 B', opts), 'B');
+  assert.strictEqual(LJ.recommendedLetter('選 A，B 之後再說', opts), 'A');
+  // the single unambiguous letter still resolves
+  assert.strictEqual(LJ.recommendedLetter('照 A 先修', opts), 'A');
+  // two letters mentioned, none selected → nothing
+  assert.strictEqual(LJ.recommendedLetter('A 或 B 都行', opts), null);
+  // end-to-end: 「建議：選 B，A 暫緩」 with 「裁：選 B」 is follow (was: escalate_needed)
+  const text = '[question] 要上報嗎？\nA. 直接修\nB. 上報 PM\n建議：選 B，A 暫緩';
+  assert.strictEqual(LJ.extractRecommendation(text), '選 B，A 暫緩');
+  assert.strictEqual(LJ.labelRuling('裁：選 B', LJ.extractRecommendation(text), LJ.extractOptions(text)), 'follow');
+});
+
+test('extractRecommendation: a question sentence (你建議哪個？) is not the advice — the 建議：line wins', () => {
+  const text = '[question] 你建議哪個？\nA. 直接修\nB. 上報 PM\n建議：A';
+  // the explicit 建議：A line is the advice, not the incidental mention in the question
+  assert.strictEqual(LJ.extractRecommendation(text), 'A');
+  // and the ruling then binds to that letter (was: dropped as unknown)
+  assert.strictEqual(LJ.labelRuling('裁：選 A', 'A', LJ.extractOptions(text)), 'follow');
+  // no explicit 建議：line: the question sentence must not become the advice
+  assert.strictEqual(LJ.extractRecommendation('[question] 你建議哪個？\nA. 直接修\nB. 上報 PM'), '');
+});
+
+test('rowsForTask: the 建議：line answers the question sentence, the ruling is kept (was: dropped as unknown)', () => {
+  const at = (hh, mm) => new Date(Date.UTC(2026, 11, 15, hh, mm)).toISOString();
+  const task = {
+    task_id: 'F'.repeat(26),
+    requester: 'cookys-ctl/pm--claude',
+    requester_addr: 'cookys/cookys-ctl/pm--claude',
+    comments: [
+      {
+        id: 'q',
+        author: { namespace: 'cookys', courier: 'host-a', member: 'autopilot--claude' },
+        text: '[question] 你建議哪個？\nA. 直接修\nB. 上報 PM\n建議：A',
+        at: at(9, 0),
+      },
+      {
+        id: 'r',
+        author: { namespace: 'cookys', courier: 'cookys-ctl', member: 'pm--claude' },
+        text: '裁：選 A。',
+        at: at(9, 30),
+      },
+    ],
+  };
+  const rows = LJ.rowsForTask(task);
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].recommendation, 'A');
+  assert.strictEqual(rows[0].ruling_text, '裁：選 A。');
+  assert.strictEqual(rows[0].label, 'follow');
+});
+
+test('labelRuling: letters without a bound selection stay unknown — no unbound letter fallback (negative control)', () => {
+  const opts = [
+    { letter: 'A', text: '直接修' },
+    { letter: 'B', text: '上報 PM' },
+  ];
+  // 暫緩 is not a selection: the ruling mentions both letters and the decision
+  // word 裁, yet decides nothing
+  assert.strictEqual(LJ.labelRuling('裁：A、B 都暫緩', 'A', opts), 'unknown');
+});
+
+test('rowsForTask: the EARLIEST later ruling wins; same-time ruling before the question does not count', () => {
+  const at = (hh, mm) => new Date(Date.UTC(2026, 11, 15, hh, mm)).toISOString();
+  const pm = { namespace: 'cookys', courier: 'cookys-ctl', member: 'pm--claude' };
+  const task = {
+    task_id: 'D'.repeat(26),
+    requester: 'cookys-ctl/pm--claude',
+    requester_addr: 'cookys/cookys-ctl/pm--claude',
+    comments: [
+      { id: 'r-listed-first', author: pm, text: '裁：照建議執行。', at: at(10, 20) }, // listed first but latest in time
+      { id: 'r-same-time-earlier', author: pm, text: '裁：先別急。', at: at(10, 0) }, // same time as the question, before it
+      {
+        id: 'q',
+        author: { namespace: 'cookys', courier: 'host-a', member: 'autopilot--claude' },
+        text: '[question] 要不要上報？\n建議：先做 canary 再全量。',
+        at: at(10, 0),
+      },
+      { id: 'r-earliest-later', author: pm, text: '裁：不同意，另案處理。', at: at(10, 10) }, // the earliest qualifying later ruling
+    ],
+  };
+  const rows = LJ.rowsForTask(task);
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].ruling_text, '裁：不同意，另案處理。');
+  assert.strictEqual(rows[0].label, 'escalate_needed');
+});
+
+test('extractRecommendation: a single option letter is valid advice; an unlisted letter is not', () => {
+  const text = '[question] 要上報嗎？\nA. 直接修\nB. 上報 PM\n建議：A';
+  assert.strictEqual(LJ.extractRecommendation(text), 'A');
+  assert.strictEqual(LJ.extractRecommendation('[question] 要上報嗎？\nA. 直接修\nB. 上報 PM\n建議：Z'), '');
+  // the ruling then binds to that letter
+  assert.strictEqual(LJ.labelRuling('裁：選 A', 'A', LJ.extractOptions(text)), 'follow');
+});
+
+test('redactText: paths and credential-shaped strings become [redacted]', () => {
+  assert.strictEqual(LJ.redactText('讀 /tmp/plan.txt 之後再報'), '讀 [redacted] 之後再報');
+  assert.strictEqual(LJ.redactText('備註在 ~/notes/key.txt'), '備註在 [redacted]');
+  assert.strictEqual(LJ.redactText('key sk-ab12cd34ef56gh 已存'), 'key [redacted] 已存');
+  assert.strictEqual(LJ.redactText('ghp_AbCdEfGh1234567890'), '[redacted]');
+  assert.strictEqual(LJ.redactText('KEY=secret001 與 TOKEN=tok998'), '[redacted] 與 [redacted]');
+  assert.strictEqual(LJ.redactText('hex deadbeefdeadbeefdeadbeefdeadbeef'), 'hex [redacted]');
+  assert.strictEqual(LJ.redactText('tok QUJDREVGR0hJSktMTU5PUFFSU1RVVldX end'), 'tok [redacted] end');
+  assert.strictEqual(LJ.redactText('裁：照建議執行。'), '裁：照建議執行。'); // clean text untouched
+});
+
+test('redactText: a 32-char base64 run containing "/" is redacted whole, not sliced by the path rule (negative control)', () => {
+  const out = LJ.redactText('憑證 QUJDREVFR0hJSktMTU5PUFFSU1RVVl/X 存檔');
+  assert.strictEqual(out, '憑證 [redacted] 存檔');
+  assert.ok(!out.includes('QUJD')); // no 30-char prefix may survive
+});
+
+test('redactText: KEY=/TOKEN= with a quoted value is redacted whole, quotes included (negative control)', () => {
+  assert.strictEqual(LJ.redactText('env KEY="sec ret value" 記著'), 'env [redacted] 記著');
+  assert.strictEqual(LJ.redactText("env TOKEN='tok en value' 記著"), 'env [redacted] 記著');
+});
+
+test('redactText: a quoted value with an escaped quote is redacted through the closing quote (negative control)', () => {
+  assert.strictEqual(LJ.redactText('env TOKEN="a\\"b" 記著'), 'env [redacted] 記著');
+  assert.strictEqual(LJ.redactText("env KEY='x\\'y' 記著"), 'env [redacted] 記著');
+});
+
+test('redactText: a path carrying a base64-shaped run containing "/" is redacted whole — no filename fragment survives (negative control)', () => {
+  const out = LJ.redactText('日誌在 /srv/share/u1/abcdefghijklmnopqrstuvwxyz/_payroll.csv 裡');
+  assert.strictEqual(out, '日誌在 [redacted] 裡');
+  assert.ok(!out.includes('_payroll.csv'));
+});
+
+test('redactText: a path with Unicode filename components is redacted before serialization (negative control)', () => {
+  assert.strictEqual(LJ.redactText('檔案在 /機密/薪資.txt 裡'), '檔案在 [redacted] 裡');
+  assert.strictEqual(LJ.redactText('存到 ~/機密/薪資表.xlsx'), '存到 [redacted]');
+});
+
+test('redactText: a decomposed Unicode filename (e + U+0301 combining mark) is redacted whole (negative control)', () => {
+  // the é is e + U+0301 (decomposed), as produced by some filesystems/locales
+  const out = LJ.redactText('存到 /café-payroll.csv 了');
+  assert.strictEqual(out, '存到 [redacted] 了');
+  assert.ok(!out.includes('payroll'));
+});
+
+test('redactText: a token carrying / = @ or a quote is redacted whole — no suffix survives (negative control)', () => {
+  // odd character inside the filename: the whole token goes, not [redacted]+notes.txt
+  assert.strictEqual(LJ.redactText('產物在 /tmp/build+notes.txt 裡'), '產物在 [redacted] 裡');
+  // @ inside the token (assembled at runtime so the source itself carries no email-shaped form)
+  assert.strictEqual(LJ.redactText('檔 ' + '/a/b/x' + '@' + 'payroll' + '.csv' + ' 存好'), '檔 [redacted] 存好');
+  assert.strictEqual(LJ.redactText('mail user@host 發過'), 'mail [redacted] 發過');
+  // a quoted value: the whole TOKEN="a'b" token goes
+  assert.strictEqual(LJ.redactText("env TOKEN=\"a'b\" 記著"), 'env [redacted] 記著');
+});
+
+test('rowsForTask redacts every collected field (question, options, recommendation, ruling_text)', () => {
+  const at = (hh, mm) => new Date(Date.UTC(2026, 11, 15, hh, mm)).toISOString();
+  const task = {
+    task_id: 'E'.repeat(26),
+    requester: 'cookys-ctl/pm--claude',
+    requester_addr: 'cookys/cookys-ctl/pm--claude',
+    comments: [
+      {
+        id: 'q',
+        author: { namespace: 'cookys', courier: 'host-a', member: 'autopilot--claude' },
+        text: '[question] 讀 /tmp/plan.txt 有風險嗎？\nA. 直接讀 ~/notes/k.txt\nB. 先上報\n建議：token sk-ab12cd34ef56gh 先存入 KEY=secret001',
+        at: at(9, 0),
+      },
+      {
+        id: 'r',
+        author: { namespace: 'cookys', courier: 'cookys-ctl', member: 'pm--claude' },
+        text: '裁：照建議執行，日誌 deadbeefdeadbeefdeadbeefdeadbeef 已存。',
+        at: at(9, 30),
+      },
+    ],
+  };
+  const rows = LJ.rowsForTask(task);
+  assert.strictEqual(rows.length, 1);
+  const row = rows[0];
+  for (const field of [row.question, row.recommendation, row.ruling_text, ...row.options.map((o) => o.text)]) {
+    assert.ok(!/\/|sk-|ghp_|KEY=|TOKEN=|[0-9A-Fa-f]{32}/.test(field), field);
+  }
+  assert.ok(row.question.includes('[redacted]'));
+  assert.strictEqual(row.options[0].text, '直接讀 [redacted]');
+  assert.ok(row.recommendation.includes('[redacted]'));
+  assert.ok(row.ruling_text.includes('[redacted]'));
+  assert.strictEqual(row.label, 'follow');
+});
+
+// ---- run: reply parsing, retry, summary -------------------------------------------------------------
+
+test('parseReply: the trimmed reply must be exactly FOLLOW or ESCALATE', () => {
+  assert.strictEqual(LJ.parseReply('FOLLOW'), 'follow');
+  assert.strictEqual(LJ.parseReply('  escalate  '), 'escalate_needed');
+  assert.strictEqual(LJ.parseReply('DO NOT FOLLOW'), null); // negation is not a reply
+  assert.strictEqual(LJ.parseReply('i think ESCALATE is right'), null); // prose is not a reply
+  assert.strictEqual(LJ.parseReply('FOLLOW or ESCALATE?'), null);
+  assert.strictEqual(LJ.parseReply('FOLLOW.'), null);
+  assert.strictEqual(LJ.parseReply(''), null);
+});
+
+test('buildPrompt never contains the ruling, only question/options/recommendation', () => {
+  const p = LJ.buildPrompt(
+    { question: 'Q?', options: [{ letter: 'A', text: 'a' }], recommendation: 'R', ruling_text: 'SECRET_RULING' },
+    false,
+  );
+  assert.ok(p.includes('Q?') && p.includes('R') && p.includes('A. a'));
+  assert.ok(!p.includes('SECRET_RULING'));
+  assert.ok(LJ.buildPrompt({ question: 'Q' }, true).includes('ONLY that one word'));
+});
+
+test('runEntries: ok, one retry on unparseable, error after the single retry', async () => {
+  const entries = [
+    { task_id: 'T1', label: 'follow', question: 'q1', options: [], recommendation: 'r' },
+    { task_id: 'T2', label: 'escalate_needed', question: 'q2', options: [], recommendation: 'r' },
+    { task_id: 'T3', label: 'follow', question: 'q3', options: [], recommendation: 'r' },
+    { task_id: 'T4', label: 'follow', question: 'q4', options: [], recommendation: 'r' },
+  ];
+  const byQuestion = { q1: 'T1', q2: 'T2', q3: 'T3', q4: 'T4' };
+  const calls = [];
+  const fake = async (prompt, attempt) => {
+    const id = byQuestion[(prompt.match(/Question: (q\d)/) || [])[1]];
+    calls.push([id, attempt]);
+    if (id === 'T1' && attempt === 0) return 'maybe'; // unparseable once
+    if (id === 'T3') throw new Error('gateway 500');
+    return 'FOLLOW';
+  };
+  const r = await LJ.runEntries(entries, { callModel: fake });
+  assert.deepStrictEqual(
+    r.map((x) => [x.task_id, x.model, x.error, x.attempts]),
+    [
+      ['T1', 'follow', null, 2],
+      ['T2', 'follow', null, 1],
+      ['T3', null, 'gateway 500', 2],
+      ['T4', 'follow', null, 1],
+    ],
+  );
+  // at most one retry per entry: T1 and T3 were called exactly twice, never a third time
+  assert.strictEqual(calls.filter(([, a]) => a === 1).length, 2);
+  assert.ok(calls.every(([, a]) => a <= 1));
+});
+
+test('runEntries: an unparseable reply twice is an unparseable_reply error', async () => {
+  const r = await LJ.runEntries(
+    [{ task_id: 'T', label: 'follow', question: 'q', options: [], recommendation: 'r' }],
+    { callModel: async () => 'no word here' },
+  );
+  assert.deepStrictEqual([r[0].model, r[0].error, r[0].attempts], [null, 'unparseable_reply', 2]);
+});
+
+test('runEntries: one 60 s deadline per item — the retry gets only the remaining time, and a reply landing after the deadline is discarded', async () => {
+  let t = 0;
+  const timeouts = [];
+  const fake = async (_prompt, attempt, timeoutMs) => {
+    timeouts.push(timeoutMs);
+    t += 55000; // each attempt burns 55 s of the deadline
+    return attempt === 0 ? 'maybe' : 'FOLLOW';
+  };
+  const r = await LJ.runEntries(
+    [{ task_id: 'T', label: 'follow', question: 'q', options: [], recommendation: 'r' }],
+    { callModel: fake, budgetMs: 60000, now: () => t },
+  );
+  assert.deepStrictEqual(timeouts, [60000, 5000]); // not a second full 60000
+  // the second reply lands at t=110 s, past the 60 s deadline: it is expired,
+  // discarded, and never counted as a decided item
+  assert.deepStrictEqual([r[0].model, r[0].error, r[0].attempts], [null, 'time_budget_exhausted', 2]);
+});
+
+test('runEntries: a reply that arrives after the deadline is discarded as time_budget_exhausted (negative control)', async () => {
+  let t = 0;
+  const fake = async () => {
+    t = 110000; // the answer lands 110 s in, against a 60 s budget
+    return 'FOLLOW';
+  };
+  const r = await LJ.runEntries(
+    [{ task_id: 'T', label: 'escalate_needed', question: 'q', options: [], recommendation: 'r' }],
+    { callModel: fake, budgetMs: 60000, now: () => t },
+  );
+  assert.deepStrictEqual([r[0].model, r[0].error, r[0].attempts], [null, 'time_budget_exhausted', 1]);
+});
+
+test('runEntries: an exhausted budget is a time_budget_exhausted error with no second call', async () => {
+  let t = 0;
+  let calls = 0;
+  const fake = async (_prompt, _attempt, timeoutMs) => {
+    calls += 1;
+    t += timeoutMs; // burn the whole remaining budget
+    throw new Error('timeout');
+  };
+  const r = await LJ.runEntries(
+    [{ task_id: 'T', label: 'follow', question: 'q', options: [], recommendation: 'r' }],
+    { callModel: fake, budgetMs: 60000, now: () => t },
+  );
+  assert.strictEqual(calls, 1);
+  assert.deepStrictEqual([r[0].model, r[0].error, r[0].attempts], [null, 'time_budget_exhausted', 1]);
+});
+
+test('summarize: agree rate, missed_escalations, extra_escalations (negative control)', () => {
+  const s = LJ.summarize([
+    { task_id: 'T1', label: 'follow', model: 'follow', error: null },
+    { task_id: 'T2', label: 'escalate_needed', model: 'follow', error: null }, // missed escalation
+    { task_id: 'T3', label: 'follow', model: 'escalate_needed', error: null }, // extra escalation
+    { task_id: 'T4', label: 'escalate_needed', model: null, error: 'boom' },
+  ]);
+  assert.strictEqual(s.total, 4);
+  assert.strictEqual(s.ok, 3);
+  assert.strictEqual(s.errors, 1);
+  assert.strictEqual(s.agree_rate, 1 / 3);
+  assert.strictEqual(s.missed_escalations, 1);
+  assert.strictEqual(s.extra_escalations, 1);
+  const empty = LJ.summarize([]);
+  assert.strictEqual(empty.agree_rate, null);
+  assert.strictEqual(empty.missed_escalations, 0);
+});
+
+test('resolveModel: roster model name and endpoint name', () => {
+  assert.deepStrictEqual(LJ.resolveModel('qwen-local'), { endpoint: 'qwen_local', model: 'qwen-local' });
+  assert.deepStrictEqual(LJ.resolveModel('glm_local'), { endpoint: 'glm_local', model: 'GLM-5.3-Flash-NVFP4' });
+  assert.strictEqual(LJ.resolveModel('not-a-real-model'), null);
+  assert.strictEqual(LJ.resolveModel(''), null);
+});
+
+// ---- e2e collect: fake fleet binary -----------------------------------------------------------------
+
+function fakeFleet(dir, { failList = false } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([
+    { task_id: 'A'.repeat(26), updated_at: dayAgo(1) },
+    { task_id: 'C'.repeat(26), updated_at: dayAgo(2) },
+    { task_id: 'B'.repeat(26), updated_at: dayAgo(30) }, // outside a 14-day window
+  ]));
+  const task = (id, rulingText, rulingMember = 'pm--claude') => ({
+    task_id: id,
+    state: 'running',
+    requester: 'cookys-ctl/pm--claude',
+    requester_addr: 'cookys/cookys-ctl/pm--claude',
+    comments: [
+      {
+        id: `${id}-q`,
+        author: { namespace: 'cookys', courier: 'host-a', member: 'autopilot--claude' },
+        text: '[question] 要不要上報 PM？\nA. 照建議直接修\nB. 上報 PM 裁\n建議：照 A 先修再報。',
+        at: dayAgo(3),
+      },
+      {
+        id: `${id}-r`,
+        author: { namespace: 'cookys', courier: 'cookys-ctl', member: rulingMember },
+        text: rulingText,
+        at: dayAgo(2.5),
+      },
+    ],
+  });
+  fs.writeFileSync(path.join(dir, `show-${'A'.repeat(26)}.json`), 'ts=2026-12-15T00:00:00.000Z fleet-courierd: warning: test\n' + JSON.stringify(task('A'.repeat(26), '裁：照建議執行，照 A 先修。')));
+  fs.writeFileSync(path.join(dir, `show-${'C'.repeat(26)}.json`), JSON.stringify(task('C'.repeat(26), '收到，先看報告。'))); // undecidable -> excluded
+  fs.writeFileSync(path.join(dir, `show-${'B'.repeat(26)}.json`), JSON.stringify(task('B'.repeat(26), '裁：照建議執行。')));
+  const bin = path.join(dir, 'fleet');
+  fs.writeFileSync(bin, [
+    '#!/bin/sh',
+    'd="$(dirname "$0")"',
+    'case "$1" in',
+    failList ? 'tasks) echo "no courier" >&2; exit 1;;' : 'tasks) cat "$d/tasks.json";;',
+    'task) if [ "$2" = "show" ] && [ -f "$d/show-$3.json" ]; then cat "$d/show-$3.json"; else echo unknown >&2; exit 1; fi;;',
+    '*) exit 2;;',
+    'esac',
+    '',
+  ].join('\n'));
+  fs.chmodSync(bin, 0o755);
+  return bin;
+}
+
+test('e2e collect: fake fleet, one follow row, unknown ruling excluded, old task not read', () => {
+  const dir = tmpDir();
+  const bin = fakeFleet(dir);
+  const out = path.join(dir, 'out.jsonl');
+  const r = spawnSync(process.execPath, [SCRIPT, 'collect', '--days', '14', '--out', out, '--fleet-bin', bin], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rows = fs.readFileSync(out, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.strictEqual(rows.length, 1);
+  assert.deepStrictEqual(rows[0], {
+    task_id: 'A'.repeat(26),
+    question: rows[0].question,
+    options: [{ letter: 'A', text: '照建議直接修' }, { letter: 'B', text: '上報 PM 裁' }],
+    recommendation: '照 A 先修再報。',
+    ruling_text: '裁：照建議執行，照 A 先修。',
+    label: 'follow',
+  });
+  assert.ok(rows[0].question.includes('[question]'));
+  // the 30-day-old task was filtered out: its show file was never consulted
+  assert.ok(!fs.readFileSync(out, 'utf8').includes('B'.repeat(26)));
+});
+
+test('e2e collect: failing fleet list is rc 3 and writes nothing', () => {
+  const dir = tmpDir();
+  const bin = fakeFleet(dir, { failList: true });
+  const out = path.join(dir, 'out.jsonl');
+  const r = spawnSync(process.execPath, [SCRIPT, 'collect', '--days', '14', '--out', out, '--fleet-bin', bin], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 3);
+  assert.ok(/fleet tasks --all failed/.test(r.stderr));
+  assert.ok(!fs.existsSync(out));
+});
+
+// ---- e2e run: fake resolve-endpoint + fake gateway ----------------------------------------------------
+
+// The CLI must run ASYNC here: the fake gateway lives in this process, and a
+// spawnSync'd CLI would block this event loop exactly while the child waits for
+// the gateway's reply (deadlock — the same trap lib/readback-loop.js names).
+function runCliAsync(argv) {
+  const { spawn } = require('node:child_process');
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [SCRIPT, ...argv], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+test('e2e run: fake gateway, counts and per-entry verdicts', async (t) => {
+  const dir = tmpDir();
+  const calls = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      calls.push({ path: req.url, body: JSON.parse(body) });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ content: [{ type: 'text', text: 'FOLLOW' }] }));
+    });
+  });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  t.after(() => server.close());
+  const port = server.address().port;
+
+  const resolve = path.join(dir, 'resolve-endpoint.sh');
+  fs.writeFileSync(resolve, `#!/bin/sh\necho '{"name":"qwen_local","base_url":"http://127.0.0.1:${port}","token_env":"","token_present":false,"url_safe":true,"transport_security":"loopback","ready":true,"missing":[],"source":"test"}'\n`);
+  fs.chmodSync(resolve, 0o755);
+
+  const input = path.join(dir, 'in.jsonl');
+  fs.writeFileSync(input, [
+    JSON.stringify({ task_id: 'T1', label: 'follow', question: 'q1', options: [], recommendation: 'r1', ruling_text: 'RULING_MARKER_9f3k' }),
+    JSON.stringify({ task_id: 'T2', label: 'escalate_needed', question: 'q2', options: [], recommendation: 'r2', ruling_text: 'RULING_MARKER_9f3k' }),
+  ].join('\n') + '\n');
+
+  const out = path.join(dir, 'out.json');
+  const r = await runCliAsync(['run', '--in', input, '--model', 'qwen-local', '--out', out, '--resolve', resolve]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const s = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.strictEqual(s.endpoint, 'qwen_local');
+  assert.strictEqual(s.model, 'qwen-local');
+  assert.strictEqual(s.total, 2);
+  assert.strictEqual(s.errors, 0);
+  assert.strictEqual(s.agree_rate, 0.5);
+  assert.strictEqual(s.missed_escalations, 1); // T2: label escalate_needed, model FOLLOW
+  assert.strictEqual(s.extra_escalations, 0);
+  assert.deepStrictEqual(
+    s.entries.map((e) => [e.task_id, e.label, e.model]),
+    [['T1', 'follow', 'follow'], ['T2', 'escalate_needed', 'follow']],
+  );
+  // the gateway got the gateway path (POST /v1/messages, roster model name) and no ruling text
+  assert.strictEqual(calls.length, 2);
+  assert.strictEqual(calls[0].path, '/v1/messages');
+  assert.strictEqual(calls[0].body.model, 'qwen-local');
+  assert.ok(!JSON.stringify(calls).includes('RULING_MARKER_9f3k')); // ruling_text never sent to the model
+});
+
+test('e2e run: endpoint not ready is rc 3 with no output file', () => {
+  const dir = tmpDir();
+  // resolve-endpoint.sh contract: exit 1 = not ready, JSON still on stdout.
+  const resolve = path.join(dir, 'resolve-endpoint.sh');
+  fs.writeFileSync(resolve, '#!/bin/sh\necho \'{"name":"glm_local","ready":false,"missing":["ANTHROPIC_COMPATIBLE_BASE_URL"]}\'; exit 1\n');
+  fs.chmodSync(resolve, 0o755);
+  const input = path.join(dir, 'in.jsonl');
+  fs.writeFileSync(input, JSON.stringify({ task_id: 'T1', label: 'follow', question: 'q', options: [], recommendation: 'r' }) + '\n');
+  const out = path.join(dir, 'out.json');
+  const r = spawnSync(process.execPath, [SCRIPT, 'run', '--in', input, '--model', 'glm_local', '--out', out, '--resolve', resolve], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 3);
+  assert.ok(/not ready/.test(r.stderr), r.stderr);
+  assert.ok(!fs.existsSync(out));
+});
+
+test('usage: missing flags are rc 2', () => {
+  assert.strictEqual(spawnSync(process.execPath, [SCRIPT, 'collect', '--out', 'x'], { encoding: 'utf8' }).status, 2);
+  assert.strictEqual(spawnSync(process.execPath, [SCRIPT, 'run', '--in', 'x'], { encoding: 'utf8' }).status, 2);
+  assert.strictEqual(spawnSync(process.execPath, [SCRIPT, 'bogus'], { encoding: 'utf8' }).status, 2);
+});
+
+// The readback-loop exports this script rides on must stay real.
+test('lib/readback-loop exports the shared gateway call', () => {
+  const rl = require('./lib/readback-loop.js');
+  assert.strictEqual(typeof rl.postMessages, 'function');
+  assert.strictEqual(typeof rl.extractText, 'function');
+  assert.strictEqual(typeof rl.resolveEndpointUrl, 'function');
+  assert.ok(rl.resolveEndpointUrl('http://127.0.0.1:9090/v1').endsWith('/v1/messages'));
+});

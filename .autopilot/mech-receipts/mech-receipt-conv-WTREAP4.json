@@ -1,0 +1,66 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-WTREAP4.md@4ff44fd1ee5d10eb66b76c3b8941dc2adfc156d8#conv-WTREAP4",
+  "plan_base_sha": "4ff44fd1ee5d10eb66b76c3b8941dc2adfc156d8",
+  "trio_artifact": "trio-conv-WTREAP4.json",
+  "pm_ruling": "01M9WDS16WZ3Y39S6JA05JB6V0",
+  "note": "PM ruling 01M9WDS16WZ3Y39S6JA05JB6V0: one single-seat SHIP-AS-IS review (of e6bf78a06ea963a46c4d8486291fbe9140714eb1) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-WTREAP4",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e6bf78a06ea963a46c4d8486291fbe9140714eb1",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [fifo-result-race] CUT/FOLLOW-UP The parent can kill the worker after result.json is created but before its contents are fully written, causing an intermittent JSON parse failure. Publish the result by atomic rename. This affects test timing only.\nclass: test-result-race\nclass_sites: [\"hooks/residue-auto-reap.test.js:395\",\"hooks/residue-auto-reap.test.js:400\",\"hooks/residue-auto-reap.test.js:403\"]\n🔵 [close-fixture-leak] CUT/FOLLOW-UP The injected close failure throws without releasing the real descriptor. Close tracked descriptors during cleanup to prevent leakage. This affects the test fixture only.\nclass: test-descriptor-leak\nclass_sites: [\"hooks/residue-auto-reap.test.js:438\",\"hooks/residue-auto-reap.test.js:448\"]",
+      "findings_list": [
+        "🔵 [fifo-result-race] CUT/FOLLOW-UP The parent can kill the worker after result.json is created but before its contents are fully written, causing an intermittent JSON parse failure. Publish the result by atomic rename. This affects test timing only.\nclass: test-result-race\nclass_sites: [\"hooks/residue-auto-reap.test.js:395\",\"hooks/residue-auto-reap.test.js:400\",\"hooks/residue-auto-reap.test.js:403\"]",
+        "🔵 [close-fixture-leak] CUT/FOLLOW-UP The injected close failure throws without releasing the real descriptor. Close tracked descriptors during cleanup to prevent leakage. This affects the test fixture only.\nclass: test-descriptor-leak\nclass_sites: [\"hooks/residue-auto-reap.test.js:438\",\"hooks/residue-auto-reap.test.js:448\"]"
+      ],
+      "no_finding_proof": "checked=nonblocking manifest opens, descriptor identity, regular-file filtering, close-error isolation, skip accounting, regression tests and Codex mirror; evidence=both production copies have identical changes, O_NONBLOCK is used where available, fstat and reads retain the same descriptor, and failed closes suppress the affected manifest without double-counting prior failures; conclusion=the supplied diff addresses both reachable production failures while preserving existing validation, and the remaining observations concern test infrastructure only",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-FhFBib",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "6df0db817ed07bdb35f64170dba84d9e441e55c54e937df0016ba1051cbb94d8",
+      "head_sha": "e6bf78a06ea963a46c4d8486291fbe9140714eb1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "eaac6593ede6c593bde9133fee2b4c7e0e2f79a1",
+      "after": "4252d20b297a59bedbbdc6a8be159845255c853b"
+    },
+    {
+      "path": "hooks/residue-auto-reap-lib.js",
+      "mode": "100644",
+      "before": "fc9c3b01f390815e31b6e56c348902de9a348cf4",
+      "after": "4da31ebbbeb20e202f5ba5cf657670defbfa3213"
+    },
+    {
+      "path": "hooks/residue-auto-reap.js",
+      "mode": "100644",
+      "before": "f350497cdd16a2e1f6a272f4a5afda40b19fc8b1",
+      "after": "05ae3a04ddff22a128c26dbe2fba2e8235e571b0"
+    },
+    {
+      "path": "scripts/dispatch-closeout-table.js",
+      "mode": "100644",
+      "before": "ad67c0ddb7af5b8598eeb04802e15dca9fa83f7b",
+      "after": "0c3385fd2be414bef5f40c2fdda4d1ff7232221c"
+    },
+    {
+      "path": "scripts/lib/dispatch-runs-manifests.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a026470168977a88b6231b5a227f2b06bce47773"
+    }
+  ]
+}

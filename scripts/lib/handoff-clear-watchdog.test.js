@@ -11,6 +11,9 @@ const { watch, decide, seatArg, readHandoffRows } = require('../../scripts/lib/h
 
 const ADDR = 'cookys/testhost/worker--claude';
 const SEAT = 'worker--claude';
+// seatControl (hooks/lib/seat-auto-restart.js) always appends the pause's owner key: the courier lifts
+// only a pause set by the same owner, and it never --forces. Every expected resume argv carries it.
+const RESUME = ['seat', 'resume', SEAT, '--owner', 'handoff-clear'];
 
 function fakeFleet() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-fleet-'));
@@ -87,7 +90,7 @@ test('watch: no session_read after clear_sent -> the fake fleet argv gets seat r
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
     const events = rows(stateDir).map((row) => row.event);
     assert.deepEqual(events, ['pause_ok', 'clear_sent', 'resume_ok', 'resume_watchdog']);
     const wd = rows(stateDir).find((row) => row.event === 'resume_watchdog');
@@ -143,7 +146,7 @@ test('watch: a stale 04:00 resume_ok before the 06:03 clear_sent does NOT suppre
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
     assert.ok(rows(stateDir).some((row) => row.event === 'resume_watchdog'));
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
@@ -231,7 +234,7 @@ test('watch: an unreadable jsonl acts (a leaked pause is worse than a redundant 
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
-    assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+    assert.deepEqual(fleet.argv(), [RESUME]);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -339,7 +342,7 @@ test('watch: a FIFO at handoff-clear.lock does not hang the watchdog — fail-op
   // Unavailable lock: the decision ran (fail-open) and the resume went out — but without ever
   // blocking on the FIFO open (the bounded wait plus a hair, not the node test timeout).
   assert.equal(r.action, 'resume');
-  assert.deepEqual(fleet.argv(), [['seat', 'resume', SEAT]]);
+  assert.deepEqual(fleet.argv(), [RESUME]);
   assert.ok(Date.now() - started < 5000, `watchdog must not hang on the FIFO lock (took ${Date.now() - started} ms)`);
 });
 
@@ -394,11 +397,15 @@ test('watch: a contended lock defers until the holder releases; newer clear_sent
   assert.ok(!got.some((row) => row.event === 'watchdog-deferred-lock'), `must stand down via superseded, not the deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
 });
 
-// The other half of lock-contention-expiry: the holder NEVER releases and NO newer rows appear —
-// the total deadline expires with a demonstrable holder. Then: no resume (never unlocked), one
-// watchdog-deferred-lock row. This is the exact finding scenario: the older watchdog must not
-// resume the newer pause it never got the lock to read.
-test('watch: total deadline expires under a contended lock — no resume, one watchdog-deferred-lock row', async (t) => {
+// Live counter-example (b): the lock stays held for the whole retry window. The old design spent
+// the lock wait out of the same budget as the initial wait, so after the wait it gave up with one
+// watchdog-deferred-lock row and the pause sat held until its cap — the seat that stayed paused far
+// past its deadline. New contract: after the 60 s window (injected lockWindowMs here, same code
+// path) the watchdog fails OPEN: the resume goes out UNLOCKED and one watchdog-lock-timeout-resume
+// row is recorded.
+// Negative control: restore the old give-up path (break at the window end, no unlocked resume, no
+// watchdog-lock-timeout-resume) and this goes red — no resume in the argv, no lift at all.
+test('watch: the lock stays held past the retry window -> fail-open resume + one watchdog-lock-timeout-resume row', async (t) => {
   const fleet = fakeFleet();
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
@@ -409,7 +416,7 @@ test('watch: total deadline expires under a contended lock — no resume, one wa
   const ackPath = `${lockPath}.ack.${process.pid}`;
   // A holder that takes the lock and never lets go until killed.
   const holder = require('child_process').spawn('/bin/sh', ['-c',
-    `exec 9>>"${lockPath}"; flock -n 9 || exit 1; echo held > "${ackPath}"; sleep 10`],
+    `exec 9>>"${lockPath}"; flock -n 9 || exit 1; echo held > "${ackPath}"; sleep 30`],
     { stdio: 'ignore' });
   const until = Date.now() + 5000;
   let held = false;
@@ -420,40 +427,31 @@ test('watch: total deadline expires under a contended lock — no resume, one wa
   assert.ok(held, 'lock holder never acquired');
   try {
     const started = Date.now();
-    // timeoutSecs 0.02 = a 20 ms total budget (fast test, still a real deferral window: retries
-    // every 5 ms give up at the deadline while the holder still owns the lock).
-    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 0.02, sleepMs: 5, retryMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
-    assert.equal(r.action, 'skip');
-    assert.equal(r.reason, 'lock-contention');
-    // The per-attempt lock wait is shorter than the total budget, so the deadline (not the wait)
-    // is what ends the deferral.
-    assert.ok(Date.now() - started < 3000, `deferral must end at the total deadline (took ${Date.now() - started} ms)`);
-    assert.deepEqual(fleet.argv(), [], 'a contended lock must never produce an unlocked resume');
+    // A compressed window (100 ms at a 20 ms cadence) exercises the same path as the 60 s / 2 s
+    // production defaults without sleeping a minute.
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, retryMs: 20, lockWindowMs: 100, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'resume');
+    assert.deepEqual(fleet.argv(), [RESUME]);
+    assert.ok(Date.now() - started < 5000, `the fail-open resume must not wait for the holder (took ${Date.now() - started} ms)`);
     const got = rows(stateDir);
-    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-deferred-lock'], `exactly one deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
-    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
-    assert.ok(!got.some((row) => row.event === 'resume_ok'));
+    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-lock-timeout-resume', 'resume_ok', 'resume_watchdog'], JSON.stringify(got.map((x) => x.event)));
   } finally {
     try { holder.kill('SIGKILL'); } catch { /* already gone */ }
   }
 });
 
-// CLEARWD4 finding watchdog-deadline-overrun: with timeoutSecs=1 and the PRODUCTION sleep default,
-// the initial wait spends the entire 1 s budget, so the first lock attempt STARTS at the deadline.
-// A holder that releases 20 ms after the deadline sits inside the old 50 ms acquisition window —
-// the unbounded first attempt grabbed the lock and resumed the seat despite contention at expiry.
-// The fix bounds every wait by the remaining budget, so at the deadline the watchdog makes exactly
-// ONE non-blocking probe and, missing the lock, records watchdog-deferred-lock with no further
-// acquisition attempts.
-// The holder releases on its OWN clock (a separate node process that exits at a wall time written
-// to a file before watch() starts): withHandoffLock's synchronous Atomics.wait blocks THIS test's
-// event loop while the worker waits on the lock, so an in-test timer can never fire the release
-// during the unfixed worker's wait — and that is exactly what makes an in-test release timer a
-// FALSE negative control (the release gets stuck behind the blocked loop and lands after the
-// widened wait, so the unfixed code looks green by accident).
-// Negative control: restore the uncapped 50 ms first attempt — its polling catches the lock once
-// the holder releases 20 ms post-deadline: the test goes red (resume instead of lock-contention).
-test('watch: holder releases 20 ms after the deadline -> the single non-blocking probe misses it, no resume (CLEARWD4 deadline-overrun)', async (t) => {
+// Live counter-example (a): a demonstrable holder keeps handoff-clear.lock for 5 s past the
+// deadline. The old code's lock retry budget was spent with the initial wait, so a briefly held
+// lock meant no resume at all — the pause sat until its cap. New contract: after the deadline the
+// watchdog retries the lock for up to 60 s, once every 2 s (PRODUCTION defaults — no injection):
+// the 5 s holder releases well inside the window, the watchdog acquires, re-reads inside the lock,
+// and resumes.
+// The holder releases on its OWN clock (a separate process that sleeps 5.05 s): the watchdog polls
+// the real flock, so an in-test timer could never model the release — the same discipline this file
+// uses for every cross-process lock test.
+// Negative control: restore the old remaining-budget retry (no attempts past the deadline) and this
+// goes red — the holder's release is never seen, no resume goes out.
+test('watch: a holder keeps the lock 5 s past the deadline -> the watchdog still resumes inside the 60 s window', async (t) => {
   const fleet = fakeFleet();
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
@@ -462,32 +460,11 @@ test('watch: holder releases 20 ms after the deadline -> the single non-blocking
   appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
   const lockPath = path.join(stateDir, 'handoff-clear.lock');
   const ackPath = `${lockPath}.ack.${process.pid}`;
-  const relPath = `${lockPath}.release-at.${process.pid}`;
-  // The holder (its own process, its own clock): opens + flocks the path, acks, then waits for the
-  // release wall time (ms epoch) in relPath and exits at exactly that instant — process exit closes
-  // the fd and releases the flock. It therefore releases 20 ms after the watchdog's deadline even
-  // while this test's event loop is blocked inside the worker's lock wait.
-  const holder = require('child_process').spawn(process.execPath, ['-e', `
-const fs = require('fs');
-const { spawnSync } = require('child_process');
-const [lockPath, ackPath, relPath] = process.argv.slice(1);
-let fd;
-try { fd = fs.openSync(lockPath, 'a'); } catch { process.exit(2); }
-let r;
-try { r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] }); } catch { r = { status: 2 }; }
-if (r.status !== 0) process.exit(1);
-fs.writeFileSync(ackPath, 'held');
-let target = 0;
-for (;;) {
-  try {
-    const v = parseInt(fs.readFileSync(relPath, 'utf8'), 10);
-    if (Number.isFinite(v) && v > 0) { target = v; break; }
-  } catch { /* not written yet */ }
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
-}
-while (Date.now() < target) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-process.exit(0);
-`, lockPath, ackPath, relPath], { stdio: 'ignore' });
+  // The holder (its own process, its own clock): flocks the path, acks, then sleeps 5.05 s and
+  // exits — process exit closes the fd and releases the flock on ITS time, not this test's.
+  const holder = require('child_process').spawn('/bin/sh', ['-c',
+    `exec 9>>"${lockPath}"; flock -n 9 || exit 1; echo held > "${ackPath}"; sleep 5.05`],
+    { stdio: 'ignore' });
   const until = Date.now() + 5000;
   let held = false;
   while (Date.now() < until && !held) {
@@ -495,85 +472,133 @@ process.exit(0);
     if (!held) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
   }
   assert.ok(held, 'lock holder never acquired');
-  // Fake clock: the watchdog derives its whole deadline from Date.now, so the test owns it. It
-  // advances 1:1 with real time (offset only), so the fake deadline sits exactly 1000 ms of wall
-  // time ahead — the same wall time the external holder times its release against.
-  const realNow = Date.now;
-  const realT0 = realNow();
-  const FAKE_OFFSET = 1700000000000;
-  Date.now = () => realT0 + FAKE_OFFSET + (realNow() - realT0);
-  // The holder releases at realT0 + 1020: 20 ms after the watchdog's (fake, 1:1) deadline.
-  fs.writeFileSync(relPath, String(realT0 + 1020));
   try {
-    // Production sleep default (no sleepMs): the initial wait is the ENTIRE 1 s budget, so the
-    // first lock attempt lands at the deadline — the finding's exact scenario.
-    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
-    assert.equal(r.action, 'skip');
-    assert.equal(r.reason, 'lock-contention');
-    assert.deepEqual(fleet.argv(), [], 'a lock freed 20 ms after the deadline must never be acquired: no unlocked resume');
+    const started = Date.now();
+    // Production retry defaults (2 s cadence, 60 s window); a 5 s hold ends on the holder's own
+    // clock, so the watchdog's polling loop must catch the release.
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 30, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.equal(r.action, 'resume');
+    assert.deepEqual(fleet.argv(), [RESUME]);
+    assert.ok(Date.now() - started < 60000, `must resume inside the 60 s lock window (took ${Date.now() - started} ms)`);
     const got = rows(stateDir);
-    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-deferred-lock'], `one deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
-    assert.ok(!got.some((row) => row.event === 'resume_ok'));
-    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'resume_ok', 'resume_watchdog'], JSON.stringify(got.map((x) => x.event)));
   } finally {
     try { holder.kill('SIGKILL'); } catch { /* already gone */ }
-    Date.now = realNow;
   }
 });
 
-// CLEARWD5 finding watchdog-late-probe: both acquisition sites could still run their section AFTER
-// the absolute deadline. A worker descheduled across its 1000 ms budget wakes at 1030, finds the
-// lock (freed by its holder at 1020) free, and resumed the seat: the non-blocking probe's budget is
-// remainMs(), which clamps overdue time to zero, so it cannot tell "at the deadline" from "long past
-// it" — only deadlineAt can. The fix checks deadlineAt the moment the section runs (the moment the
-// lock is actually acquired): past it, the lock is released at once, one watchdog-deferred-lock row,
-// no resume; timely acquisitions and the reserved final non-blocking probe behave exactly as before.
-// Fake clock: Date.now is offset-only, 1:1 with wall time, so the fake 1000 ms deadline sits exactly
-// 1000 ms of real time ahead. The lock is MODELLED inside the stub (no external holder process): it
-// is "freed" at fake 1020 and the descheduled worker's acquisition attempt lands at fake 1030, where
-// the lock is free, so the section RUNS — the absolute-deadline check inside it is what must stand it
-// down. The stub is synchronous (Atomics.wait, like this file's other blocking waits) and the only
-// other party is the test awaiting watch().
-// Negative control: delete the `if (Date.now() > deadlineAt) return DEADLINE_PASSED` line from
-// decideUnderLock in the watchdog and this test goes red — the 1030 ms acquisition resumes the seat
-// (a real `seat resume` lands in the fake fleet argv, resume_watchdog in the jsonl) instead of
-// watchdog-deferred-lock.
-test('watch: worker descheduled to 1030 ms acquires a lock freed at 1020 ms of a 1000 ms budget -> no resume (CLEARWD5 late-probe)', async (t) => {
+// Live counter-example (c): the resume trip itself fails (the courier refuses). The old code
+// appended resume_watchdog regardless of the trip's outcome and never tried again on its own —
+// the row claimed a lift that never happened while the pause sat held. New contract: a failed trip
+// carries its resume_failed row (with rc) from seatControl, the watchdog makes exactly ONE more
+// trip after 30 s (injected resumeRetryMs here, so the test does not really sleep 30 s), a second
+// failure adds one more resume_failed row, and resume_watchdog is recorded only when a trip
+// succeeded.
+// Negative control: append resume_watchdog unconditionally after the trip (the old line) and this
+// goes red — the event list gains a resume_watchdog the failed trips never earned.
+test('watch: a failed resume trip leaves no resume_watchdog, one resume_failed per trip, one 30 s retry', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-fail-'));
+  const stateDir = path.join(dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'argv.log');
+  const bin = path.join(dir, 'fleet');
+  // A courier that refuses every `seat resume` with rc 7 (a fakeFleet variant: the stock one exits 0).
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'resume') process.exit(7);
+`, { mode: 0o755 });
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  const argv = () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  // resumeRetryMs 50 compresses the 30 s retry; the lock window/cadence stay at production defaults
+  // (the lock is uncontended here, so the window is spent in one attempt).
+  const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, resumeRetryMs: 50, env: fakeEnv(bin, dir) });
+  assert.equal(r.action, 'skip');
+  assert.equal(r.reason, 'resume-failed');
+  // Two trips, each with seatControl's own one-shot internal retry: four resume calls.
+  assert.deepEqual(argv(), [
+    RESUME,
+    RESUME,
+    RESUME,
+    RESUME,
+  ]);
+  const got = rows(stateDir);
+  assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'resume_failed', 'resume_failed'], JSON.stringify(got.map((x) => x.event)));
+  assert.equal(got[1].rc, 7); // each failed trip records its rc
+  assert.equal(got[2].rc, 7);
+  assert.ok(!got.some((x) => x.event === 'resume_watchdog'), 'a failed trip must not claim a lift');
+  assert.ok(!got.some((x) => x.event === 'resume_ok'));
+});
+
+// CLEARWD8 finding retry-lock-bypass (negative control): the first trip fails; inside the (compressed)
+// 30 s retry window a NEWER dispatch takes handoff-clear.lock and pauses the same seat while its
+// clear_sent is still pending. The OLD second trip made one 50 ms lock attempt and, seeing the
+// demonstrable holder, failed open UNLOCKED: the unlocked re-read misses the not-yet-written
+// clear_sent (a newer pause_ok alone does not stand a watchdog down) and the retry resumes, lifting
+// the newer pause. Fixed: the second trip travels the SAME bounded lock window as the first — it
+// out-waits the holder, re-reads INSIDE the lock, sees the newer clear_sent and stands down
+// (watchdog_superseded) without resuming. Total trips stay two.
+// Negative control: restore the old single-attempt fail-open retry (one 50 ms lock attempt, then
+// attemptResume unlocked on contention) and this goes red — the second trip's resume lands
+// (resume_ok + resume_watchdog, a fourth fleet call) and lifts the newer pause.
+// The holder is a separate process on ITS OWN clock (Atomics.wait in withHandoffLock blocks this
+// test's event loop, so no in-test timer can model the lock) — the same discipline this file uses for
+// every cross-process lock test. It anchors to the resume_failed ROW (the real window start) instead
+// of a wall-clock guess, so the test does not depend on this event loop's sleep precision. All
+// worker-side clocks are injected (resumeRetryMs / retryMs / lockWindowMs): nothing really sleeps 30 s.
+test('watch: a failed trip is NOT retried unlocked over a newer in-flight clear (second trip takes the bounded lock window)', async (t) => {
   const fleet = fakeFleet();
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
-  const sarm = require('../../hooks/lib/seat-auto-restart.js');
-  sarm.appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
-  const realWithHandoffLock = sarm.withHandoffLock;
-  // Fake clock: offset only, 1:1 with real time — the watchdog's fake deadline is exactly 1000 ms of
-  // wall time ahead, the same wall time the stub times the release and the acquisition against.
-  const realNow = Date.now;
-  const realT0 = realNow();
-  const FAKE_OFFSET = 1700000000000;
-  Date.now = () => realT0 + FAKE_OFFSET + (realNow() - realT0);
-  // The stub models the finding's exact race: the holder frees the lock at realT0+1020; the
-  // (descheduled) worker makes its acquisition attempt at realT0+1030, by which time the lock is
-  // free, so fn() RUNS — only the absolute-deadline check inside it can still stand the resume down.
-  sarm.withHandoffLock = (dir, fn, _opts) => {
-    const wakeAt = realT0 + 1030; // the descheduled worker's attempt lands here, past the deadline
-    while (realNow() < wakeAt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-    return realNow() - realT0 >= 1020 ? fn() : 'lock-contention'; // freed at 1020 -> free at 1030
-  };
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // this worker's clear
+  // A courier that refuses the FIRST trip's two internal attempts (log length < 2) and accepts the
+  // second trip — so, without the fix, the over-lift the finding describes is actually SENT and
+  // visible in argv.
+  const log = path.join(fleet.dir, 'argv.log');
+  const bin = path.join(fleet.dir, 'fleet');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+const n = fs.existsSync(${JSON.stringify(log)}) ? fs.readFileSync(${JSON.stringify(log)}, 'utf8').trim().split('\\n').filter(Boolean).length : 0;
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'resume' && n < 2) process.exit(7);
+`, { mode: 0o755 });
+  const lockPath = path.join(stateDir, 'handoff-clear.lock');
+  const journalPath = path.join(stateDir, 'handoff-clear.jsonl');
+  // The holder, on its own clock: waits (polling the journal, no lock) until the first trip's
+  // resume_failed row lands — the retry window has just started — then takes the lock and pauses
+  // the seat (newer pause_ok), keeps holding while its clear_sent is still pending, writes the
+  // newer clear_sent, and only then releases. The (old) second trip's single 50 ms attempt lands
+  // mid-hold with the clear_sent not yet down: contention, fail-open unlocked, over-lift.
+  const pauseRow = JSON.stringify({ seat: SEAT, event: 'pause_ok', ts: '2026-12-15T06:14:33.000Z', session: 'sid2', rc: 0 });
+  const clearRow = JSON.stringify({ seat: SEAT, event: 'clear_sent', ts: '2026-12-15T06:14:33.000Z', session: 'sid2' });
+  const holder = require('child_process').spawn('/bin/sh', ['-c',
+    `while ! grep -q '"event":"resume_failed"' "${journalPath}" 2>/dev/null; do sleep 0.01; done; ` +
+    `exec 9>>"${lockPath}"; flock 9; ` +
+    `echo '${pauseRow}' >> "${journalPath}"; sleep 0.380; ` +
+    `echo '${clearRow}' >> "${journalPath}"; sleep 0.120`],
+    { stdio: 'ignore' });
   try {
-    // Production sleep default (no sleepMs): the initial wait is the ENTIRE 1 s budget, so the
-    // worker reaches the lock at the deadline and is then descheduled 30 ms past it.
-    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
+    const started = Date.now();
+    // resumeRetryMs 300 compresses the 30 s retry; retryMs 5 + lockWindowMs 2000 let the fixed
+    // second trip out-wait the holder (hold ends ~500 ms after the window opens) inside the window.
+    const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 3, sleepMs: 5, resumeRetryMs: 300, retryMs: 5, lockWindowMs: 2000, env: fakeEnv(fleet.bin, fleet.dir) });
+    assert.ok(Date.now() - started < 8000, `the second trip must resolve well inside the lock window (took ${Date.now() - started} ms)`);
+    // The newer cycle's own watchdog owns the pause: this worker stands down, no second resume sent.
     assert.equal(r.action, 'skip');
-    assert.equal(r.reason, 'lock-contention');
-    assert.deepEqual(fleet.argv(), [], 'a lock acquired 30 ms past the deadline must never resume the seat');
+    assert.equal(r.reason, 'superseded');
+    // Exactly the first trip's two internal attempts: the second trip never reached the courier.
+    assert.deepEqual(fleet.argv(), [RESUME, RESUME]);
     const got = rows(stateDir);
-    assert.deepEqual(got.map((x) => x.event), ['clear_sent', 'watchdog-deferred-lock'], `one deferred-lock row: ${JSON.stringify(got.map((x) => x.event))}`);
-    assert.ok(!got.some((row) => row.event === 'resume_ok'));
-    assert.ok(!got.some((row) => row.event === 'resume_watchdog'));
+    assert.ok(got.some((row) => row.event === 'watchdog_superseded'), `watchdog_superseded missing: ${JSON.stringify(got.map((x) => x.event))}`);
+    assert.ok(got.some((row) => row.event === 'resume_failed' && row.rc === 7), 'the failed first trip keeps its resume_failed row');
+    assert.ok(!got.some((row) => row.event === 'resume_ok'), 'the second trip must not lift the newer pause');
+    assert.ok(!got.some((row) => row.event === 'resume_watchdog'), 'no lift happened, so no resume_watchdog');
   } finally {
-    sarm.withHandoffLock = realWithHandoffLock;
-    Date.now = realNow;
+    try { holder.kill('SIGKILL'); } catch { /* already gone */ }
   }
 });
 

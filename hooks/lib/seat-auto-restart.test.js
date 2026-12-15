@@ -8,9 +8,11 @@ const path = require('node:path');
 
 const { requestAfterHandoff, watchdogSpawnSeconds } = require('./seat-auto-restart.js');
 // pause/resume name the seat member explicitly (fleet: an empty target only resolves from the caller's own
-// registered-session ancestry, which a fresh session's `fleet` child may not have — see the commit message).
-const pause = ['seat', 'pause', 'worker--claude', '--reason', 'handoff-clear', '--max-min', '10'];
-const resume = ['seat', 'resume', 'worker--claude'];
+// registered-session ancestry, which a fresh session's `fleet` child may not have — see the commit message),
+// and BOTH name the pause's owner: the courier lifts only a pause set by the same owner, and --force
+// would lift pauses owned by others — so nothing is ever forced.
+const pause = ['seat', 'pause', 'worker--claude', '--reason', 'handoff-clear', '--max-min', '10', '--owner', 'handoff-clear'];
+const resume = ['seat', 'resume', 'worker--claude', '--owner', 'handoff-clear'];
 
 function rowsOf(dir) {
   const file = path.join(dir, 'state', 'handoff-clear.jsonl');
@@ -423,6 +425,70 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.kill(proc
   assert.deepEqual(verbs, ['pause', 'clear', 'resume']);
   const rows = rowsOf(fleet.dir);
   assert.deepEqual(rows.map((r) => r.event), ['pause_ok', 'resume_ok']);
+});
+
+// The owner key must travel with BOTH verbs: the courier lifts only a pause set by the same owner,
+// and --force (the old escape) would lift pauses owned by others. The constants above pin this inside
+// the full-flow argvs; seatControl probed directly pins each verb on its own.
+test('seatControl sends --owner handoff-clear on both pause and resume', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const stateDir = path.join(fleet.dir, 'state');
+  const mod = require('./seat-auto-restart.js');
+  assert.equal(mod.seatControl('pause', { ...process.env, FLEET_BIN: fleet.bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own'), true);
+  assert.equal(mod.seatControl('resume', { ...process.env, FLEET_BIN: fleet.bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own'), true);
+  assert.deepEqual(fleet.argv(), [pause, resume]);
+});
+
+// Negative control (the 12-15 leak: the watchdog's resume went out without the pause's owner key and
+// exited 1 with no stderr): a courier that refuses any `seat resume` missing --owner handoff-clear.
+// Drop the key from seatControl's argv and this goes red — the stub enforces the rule the real
+// courier enforces, so a lenient stub can no longer hide a dropped owner.
+test('resume is refused by a courier that enforces the owner key (negative control)', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const bin = path.join(fleet.dir, 'fleet-owner-gate');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'resume') {
+  const i = process.argv.indexOf('--owner');
+  if (i === -1 || process.argv[i + 1] !== 'handoff-clear') {
+    process.stderr.write('owner_mismatch: a resume lifts only a pause set by the same owner\\n');
+    process.exit(1);
+  }
+}
+`, { mode: 0o755 });
+  const stateDir = path.join(fleet.dir, 'state');
+  const ok = require('./seat-auto-restart.js').seatControl('resume', { ...process.env, FLEET_BIN: bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own2');
+  assert.equal(ok, true); // without the key this seatControl fails both its attempts and returns false
+  assert.deepEqual(fleet.argv(), [resume]);
+  assert.deepEqual(rowsOf(fleet.dir).map((r) => r.event), ['resume_ok']);
+});
+
+// A failed trip must leave its reason in the journal: the 12-15 resume_failed row carried only an rc,
+// so nobody could see WHY the resume was refused. The row now carries the first stderr line (200 cap).
+test('resume failure records the first stderr line in the resume_failed row', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const bin = path.join(fleet.dir, 'fleet-failresume');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'resume') {
+  process.stderr.write('owner_mismatch: first line\\nsecond line must not be recorded\\n');
+  process.exit(9);
+}
+`, { mode: 0o755 });
+  const stateDir = path.join(fleet.dir, 'state');
+  const ok = require('./seat-auto-restart.js').seatControl('resume', { ...process.env, FLEET_BIN: bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own3');
+  assert.equal(ok, false);
+  const rows = rowsOf(fleet.dir);
+  assert.equal(rows.length, 1); // one row per trip: the internal retry shares it
+  assert.equal(rows[0].event, 'resume_failed');
+  assert.equal(rows[0].session, 'sid-own3');
+  assert.equal(rows[0].rc, 9);
+  assert.equal(rows[0].stderr, 'owner_mismatch: first line');
 });
 
 function start(fleet, extra = {}) {

@@ -175,6 +175,11 @@ function courier(args, env, timeout = TIMEOUT_MS) {
 
 const SEAT_CONTROL_TIMEOUT_MS = 5000;
 
+// The owner key BOTH verbs name (fleet: a resume lifts only the pause of the SAME owner; a bare
+// resume resolves one from the caller's own ancestry). Never --force: it would lift pauses owned
+// by others. A pause and its resume that disagree on the key leak until --max-min.
+const SEAT_OWNER = 'handoff-clear';
+
 // pause/resume are always scoped to the seat member (full address, @suffix stripped — the courier refuses a
 // member containing @). A bare `seat resume` is only authorised when the caller's process ancestry is inside a
 // registered session of the same seat (fleet courierd seat_pause_wiring.rs seat_pause_target); a `fleet` child
@@ -182,11 +187,12 @@ const SEAT_CONTROL_TIMEOUT_MS = 5000;
 function seatArg(addr) { return fullMemberAddress(addr).split('/').pop(); }
 
 // Every pause/resume outcome is appended to handoff-clear.jsonl (pause_ok/pause_failed/resume_ok/resume_failed,
-// with rc) whether it succeeded or not. Telemetry never interrupts delivery: all IO is best effort.
+// with rc, and the first stderr line on a failure) whether it succeeded or not. Telemetry never
+// interrupts delivery: all IO is best effort.
 function seatControl(action, env, stateDir, addr, sid) {
   const args = action === 'pause'
-    ? ['seat', 'pause', seatArg(addr), '--reason', 'handoff-clear', '--max-min', '10']
-    : ['seat', 'resume', seatArg(addr)];
+    ? ['seat', 'pause', seatArg(addr), '--reason', 'handoff-clear', '--max-min', '10', '--owner', SEAT_OWNER]
+    : ['seat', 'resume', seatArg(addr), '--owner', SEAT_OWNER];
   const attempt = () => {
     const r = courier(args, env, SEAT_CONTROL_TIMEOUT_MS);
     if (r.error) return { rc: `error:${r.error.code || r.error.message}` };
@@ -196,7 +202,7 @@ function seatControl(action, env, stateDir, addr, sid) {
   if (action === 'resume' && res.rc !== 0) res = attempt(); // one retry: a missed resume holds the seat until its cap
   const ok = res.rc === 0;
   if (!ok) console.error(`handoff-clear ${action} failed (${res.rc}${res.stderr ? ` ${res.stderr}` : ''})`);
-  appendHandoffEvent(stateDir, seatArg(addr), `${action}_${ok ? 'ok' : 'failed'}`, sid, res.rc);
+  appendHandoffEvent(stateDir, seatArg(addr), `${action}_${ok ? 'ok' : 'failed'}`, sid, res.rc, undefined, ok ? undefined : res.stderr);
   return ok;
 }
 
@@ -279,11 +285,12 @@ function withHandoffLock(stateDir, fn, { lockWaitMs = LOCK_WAIT_MS } = {}) {
   }
 }
 
-function appendHandoffEvent(stateDir, seat, event, session, rc, ts) {
+function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr) {
   try {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const row = { seat, event, ts: ts || new Date().toISOString(), session };
     if (rc !== undefined) row.rc = rc;
+    if (stderr) row.stderr = String(stderr).slice(0, 200); // first stderr line of the failed courier call
     fs.appendFileSync(path.join(stateDir, 'handoff-clear.jsonl'), JSON.stringify(row) + '\n', { mode: 0o600 });
   } catch { /* telemetry must never interrupt delivery */ }
 }

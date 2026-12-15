@@ -4,7 +4,8 @@
  * runner the hook starts. Contract: evidence/2026-10-09-residue-auto-reap/contract.md R3.
  *
  * Two roles in one file (a `-lib.js` name keeps check-hook-inventory from counting it as a hook):
- *   - helpers the hook calls (`disabled`, `gitFacts`, `stampFresh`, `buildSpawn`): cheap, no sweep work;
+ *   - helpers the hook calls (`disabled`, `gitFacts`, `stampFresh`, `buildSpawn`, `sweepRepoForCommon`,
+ *     `dispatchedRepos`): cheap, no sweep work;
  *   - the runner, `node residue-auto-reap-lib.js run --repo <main worktree> --common <git-common-dir> --sid <sid>
  *     [--sweep <sweep.js>]`, started detached by the hook under `flock -n <common>/autopilot-residue-auto.lock`. Under that
  *     lock it re-checks the 24 h stamp, writes the stamp, runs `repo-residue-sweep.js reap --auto --yes --repo <repo>`,
@@ -78,6 +79,74 @@ function sweepRepo(facts) {
   return path.basename(facts.common) === '.git' ? path.dirname(facts.common) : facts.toplevel;
 }
 
+// A git-common-dir from a dispatch manifest carries no toplevel, so only the basename rule applies:
+// ".git" -> the parent directory is the main worktree, anything else (bare repo) is the repo itself.
+function sweepRepoForCommon(common) {
+  return path.basename(common) === '.git' ? path.dirname(common) : common;
+}
+
+// Repos this seat dispatched into, read from the dispatch run manifests. The runs dirs and the manifest
+// reading are scripts/lib/dispatch-runs-manifests.js — the same resolution the closeout table uses.
+//   - only manifests belonging to the CURRENT account count (manifest file uid === process.getuid()):
+//     a shared readable runs dir must not schedule sweeps from another account's manifests. The
+//     closeout table (scripts/dispatch-closeout-table.js) is a report over every account's manifests
+//     and is NOT filtered; the filter lives on this automatic-reap path only;
+//   - only manifests whose started_epoch is within sinceSec of now count. `now` is captured ONCE and
+//     the window is closed on both sides: cutoff <= epoch <= now, so a millisecond epoch (or any
+//     future timestamp) is never eligible for years;
+//   - repo_identity "git-common-dir:<path>" gives the repo's git-common-dir, deduped by resolved path;
+//   - a candidate is kept only when it is a REAL git common dir: `git --git-dir=<dir> rev-parse
+//     --path-format=absolute --git-common-dir` must succeed and resolve back to the same path. A
+//     plain directory that merely holds a file named HEAD (or objects/) is not one, and must never
+//     receive the runner's lock and stamp files;
+//   - repos already reaped within the last 24 h (a fresh stamp under their own git-common-dir) are
+//     EXCLUDED FIRST, then the maxRepos cap applies: fresh repos never consume the cap and starve
+//     the ones after them in enumeration order;
+//   - excludeCommon drops the repo the session cwd already sits in (it has its own stamp pass);
+//   - order preserved, at most maxRepos (the hook passes 8).
+// Returns an array of { common, repo } with repo the main-worktree path the sweep is pointed at.
+function isGitCommonDir(common) {
+  try {
+    const out = execFileSync('git', [`--git-dir=${common}`, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+    }).trim();
+    if (out === '') return false;
+    return path.resolve(out) === path.resolve(common);
+  } catch (_error) {
+    return false;
+  }
+}
+
+function dispatchedRepos({ env = process.env, nowMs = Date.now, sinceSec = 7 * 24 * 3600, excludeCommon = null, maxRepos = 8 } = {}) {
+  const { defaultRunsDirs, dedupeDirs, readManifests } = require('../scripts/lib/dispatch-runs-manifests.js');
+  const nowSec = Math.floor(nowMs() / 1000);
+  const cutoff = nowSec - sinceSec;
+  const dirs = dedupeDirs(defaultRunsDirs(env));
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let manifests;
+  try {
+    manifests = readManifests(dirs, new Set(), uid === null ? {} : { onlyUid: uid }).manifests;
+  } catch (_error) {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const { obj, epoch } of manifests) {
+    if (!(epoch >= cutoff) || epoch > nowSec) continue; // the window is closed on both sides
+    if (out.length >= maxRepos) break; // cap applies AFTER fresh exclusion: fresh repos never consume it
+    const identity = obj.repo_identity;
+    if (typeof identity !== 'string' || !identity.startsWith('git-common-dir:')) continue;
+    const common = path.resolve(identity.slice('git-common-dir:'.length));
+    if (common === '' || seen.has(common)) continue;
+    if (excludeCommon && common === excludeCommon) continue;
+    if (!isGitCommonDir(common)) continue;
+    if (stampFresh(common, nowSec * 1000)) continue; // reaped within 24 h: excluded before the cap
+    seen.add(common);
+    out.push({ common, repo: sweepRepoForCommon(common) });
+  }
+  return out;
+}
+
 function stampFresh(common, nowMs = Date.now()) {
   try {
     return nowMs - fs.statSync(path.join(common, STAMP_NAME)).mtimeMs < THROTTLE_MS;
@@ -142,7 +211,7 @@ function argValue(argv, name) {
 
 module.exports = {
   STEM, STAMP_NAME, LOCK_NAME, RESULT_NAME, THROTTLE_MS,
-  disabled, gitFacts, insideDispatchWorktree, sweepRepo, stampFresh, onPath, buildSpawn, advisoryText, runOnce,
+  disabled, gitFacts, insideDispatchWorktree, sweepRepo, sweepRepoForCommon, dispatchedRepos, isGitCommonDir, stampFresh, onPath, buildSpawn, advisoryText, runOnce,
 };
 
 if (require.main === module && process.argv[2] === 'run') {

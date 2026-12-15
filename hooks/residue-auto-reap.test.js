@@ -21,14 +21,17 @@ function sh(cmd, args, cwd) {
   return r.stdout.trim();
 }
 
-// Stub sweep: records its argv (one JSON line per call) and writes a valid autopilot.residue-auto/1 result.
+// The stub sweep writes its result next to the repo's git-common-dir; for a BARE common dir (no worktree
+// checked out) `git -C <repo> rev-parse --git-common-dir` would fail, so the result goes to <repo>/.git.
 function stubSweep(dir, { needs = 2, bytes = 5 * 1048576, staleRanAt = false } = {}) {
   const file = path.join(dir, 'stub-sweep.js');
   fs.writeFileSync(file, `'use strict';
 const fs = require('fs'); const path = require('path'); const cp = require('child_process');
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const repo = process.argv[process.argv.indexOf('--repo') + 1];
-const common = path.resolve(repo, cp.execFileSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim());
+let common;
+try { common = path.resolve(repo, cp.execFileSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim()); }
+catch (_e) { common = path.join(repo, '.git'); }
 fs.writeFileSync(path.join(common, 'autopilot-residue-auto.json'), JSON.stringify({
   schema: 'autopilot.residue-auto/1', ran_at: ${staleRanAt ? "'2020-01-01T00:00:00.000Z'" : 'new Date().toISOString()'},
   removed: [], archived: [], needs_human: [], needs_human_count: ${needs}, needs_human_bytes: ${bytes},
@@ -82,6 +85,23 @@ function advisories(fx, sid) {
 }
 
 const SID = 'sess-1';
+
+// Second repo (B): the manifest repo the cwd repo (A) dispatched into. Same stub sweep; its result and
+// stamp land in B's own .git.
+function initRepoB(root, name = 'repo-b') {
+  const repoB = path.join(root, name);
+  fs.mkdirSync(repoB, { recursive: true });
+  sh('git', ['init', '-q', '-b', 'main'], repoB);
+  sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repoB);
+  return repoB;
+}
+
+function writeManifest(runsDir, name, obj) {
+  fs.mkdirSync(runsDir, { recursive: true });
+  fs.writeFileSync(path.join(runsDir, `${name}.manifest.json`), JSON.stringify(obj));
+}
+
+const reposOf = (log) => log.map((c) => c[c.indexOf('--repo') + 1]).filter(Boolean);
 
 test('reap and closeout classify a repointed gitfile without running its fsmonitor', () => {
   const fx = fixture();
@@ -162,6 +182,310 @@ test('fires: spawns the sweep detached with the contract argv, writes the stamp,
   assert.strictEqual(adv.kind, 'residue');
   assert.match(adv.text, /2 worktree\/branch leftovers need you, 5 MB/);
   assert.match(adv.text, /Hygiene tab/);
+});
+
+test('dispatched repos: the cwd repo AND a repo dispatched into within 7 days are each swept once; the second session is throttled per repo', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const commonB = path.join(repoB, '.git');
+  const runs = path.join(fx.root, 'runs');
+  writeManifest(runs, 'run-b1', {
+    run_id: 'run-b1', repo_identity: `git-common-dir:${commonB}`, session_id: SID,
+    started_epoch: Math.floor(Date.now() / 1000),
+  });
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+  assert.strictEqual(r.status, 0);
+  assert.ok(waitFor(() => reposOf(calls(fx)).includes(fs.realpathSync(repoB))), 'the dispatched repo B is swept too');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.deepStrictEqual(reposOf(calls(fx)).sort(), [fs.realpathSync(fx.repo), fs.realpathSync(repoB)].sort(), 'exactly one sweep per repo');
+  // B keeps its own 24 h stamp: a second session does not trigger it again
+  assert.ok(fs.existsSync(path.join(commonB, 'autopilot-residue-auto.stamp')), 'B has its own stamp');
+  runHook(fx, { session_id: 'sess-2', cwd: fx.repo });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.strictEqual(calls(fx).length, 2, 'second session within 24 h: neither repo is swept again');
+});
+
+test('dispatched repos: a manifest pointing at a non-existent path, a non-git dir, an old run, or the cwd repo itself is skipped', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const runs = path.join(fx.root, 'runs');
+  const notGit = path.join(fx.root, 'not-a-repo');
+  fs.mkdirSync(notGit);
+  writeManifest(runs, 'run-missing', { repo_identity: 'git-common-dir:/nonexistent-xyz/repo', started_epoch: Math.floor(Date.now() / 1000) });
+  writeManifest(runs, 'run-nogit', { repo_identity: `git-common-dir:${notGit}`, started_epoch: Math.floor(Date.now() / 1000) });
+  writeManifest(runs, 'run-old', { repo_identity: `git-common-dir:${path.join(repoB, '.git')}`, started_epoch: Math.floor(Date.now() / 1000) - 8 * 86400 });
+  writeManifest(runs, 'run-same', { repo_identity: `git-common-dir:${fx.common}`, started_epoch: Math.floor(Date.now() / 1000) });
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  runHook(fx, { session_id: SID, cwd: fx.repo });
+  assert.ok(waitFor(() => calls(fx).length >= 1));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.deepStrictEqual(reposOf(calls(fx)), [fs.realpathSync(fx.repo)], 'only the cwd repo: the manifest repos were skipped');
+});
+
+test('dispatched repos: at most 8 manifest repos per session', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const runs = path.join(fx.root, 'runs');
+  const extra = [];
+  for (let i = 0; i < 10; i++) {
+    const repoX = path.join(fx.root, `repo-x${i}`);
+    fs.mkdirSync(repoX);
+    sh('git', ['init', '-q', '-b', 'main'], repoX);
+    sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repoX);
+    extra.push(repoX);
+    writeManifest(runs, `run-x${i}`, { repo_identity: `git-common-dir:${path.join(repoX, '.git')}`, started_epoch: Math.floor(Date.now() / 1000) });
+  }
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  runHook(fx, { session_id: SID, cwd: fx.repo });
+  assert.ok(waitFor(() => reposOf(calls(fx)).length >= 9), 'cwd repo + 8 manifest repos');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  assert.strictEqual(calls(fx).length, 9, 'the 9th and 10th manifest repos are not swept');
+});
+
+test('dispatched repos: a manifest stamped within 24 h does not consume the cap — the 9th repo still runs', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const runs = path.join(fx.root, 'runs');
+  // 9 repos; the FIRST in enumeration order already carries a fresh 24 h stamp under its common dir
+  const commonDirs = [];
+  for (let i = 0; i < 9; i++) {
+    const repoX = path.join(fx.root, `repo-y${i}`);
+    fs.mkdirSync(repoX);
+    sh('git', ['init', '-q', '-b', 'main'], repoX);
+    sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repoX);
+    const common = path.join(repoX, '.git');
+    commonDirs.push(common);
+    writeManifest(runs, `run-y${i}`, { repo_identity: `git-common-dir:${common}`, started_epoch: Math.floor(Date.now() / 1000) });
+  }
+  // fresh stamp on the first manifest repo: reaped within 24 h
+  const stampedCommon = commonDirs[0];
+  fs.writeFileSync(path.join(stampedCommon, 'autopilot-residue-auto.stamp'), JSON.stringify({ at: new Date().toISOString(), sid: 'old', pid: 1 }) + '\n');
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  runHook(fx, { session_id: SID, cwd: fx.repo });
+  assert.ok(waitFor(() => reposOf(calls(fx)).length >= 9), 'cwd repo + 8 manifest repos (the stamped one is excluded first)');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  const swept = reposOf(calls(fx));
+  assert.strictEqual(swept.length, 9, `9 sweeps (cwd + 8), got ${swept.length}`);
+  assert.ok(!swept.includes(fs.realpathSync(commonDirs[0])), 'the freshly stamped repo is not swept again');
+  assert.ok(swept.includes(fs.realpathSync(path.join(fx.root, 'repo-y8'))), 'the 9th repo runs: fresh repos never consume the cap');
+});
+
+test('dispatched repos: a foreign-account manifest is not swept; the closeout table still reports it', () => {
+  if (typeof process.getuid !== 'function') return; // no uid information: the filter is a no-op by contract
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const repoC = initRepoB(fx.root, 'repo-c'); // second repo, same shape
+  const runs = path.join(fx.root, 'runs');
+  const epoch = Math.floor(Date.now() / 1000);
+  writeManifest(runs, 'run-own', { repo_identity: `git-common-dir:${path.join(repoB, '.git')}`, started_epoch: epoch });
+  // The foreign manifest is faked at the descriptor level: the lib opens each manifest ONCE and takes
+  // the uid from the fstat of that descriptor, so the stub records which descriptors opened the
+  // foreign path and fstat reports another account's uid for them (only root can really chown, and
+  // the lib-level assertions run in-process).
+  const foreign = path.join(runs, 'run-foreign.manifest.json');
+  writeManifest(runs, 'run-foreign', { repo_identity: `git-common-dir:${path.join(repoC, '.git')}`, started_epoch: epoch });
+  const realOpen = fs.openSync;
+  const realFstat = fs.fstatSync;
+  const realClose = fs.closeSync;
+  const foreignUid = process.getuid() + 1;
+  const foreignFds = new Set();
+  fs.openSync = (p, o) => {
+    const r = realOpen(p, o);
+    if (typeof p === 'string' && path.resolve(p) === foreign) foreignFds.add(r);
+    return r;
+  };
+  fs.fstatSync = (f) => {
+    const st = realFstat(f);
+    if (typeof f === 'number' && foreignFds.has(f)) return new Proxy(st, { get: (t, k) => (k === 'uid' ? foreignUid : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+    return st;
+  };
+  fs.closeSync = (f) => { foreignFds.delete(f); return realClose(f); };
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  try {
+    const got = LIB.dispatchedRepos({ env: fx.env, excludeCommon: fx.common });
+    const commons = got.map((r) => r.common);
+    assert.ok(commons.includes(path.join(repoB, '.git')), 'the own manifest repo is kept');
+    assert.ok(!commons.includes(path.join(repoC, '.git')), 'the foreign-account manifest repo is dropped');
+    // the closeout reader keeps its existing reporting behavior: it still counts every manifest
+    const closeout = spawnSync(process.execPath, [path.join(__dirname, '../scripts/dispatch-closeout-table.js'), '--runs-dir', runs, '--json'], { encoding: 'utf8', env: fx.env, cwd: fx.root });
+    assert.strictEqual(closeout.status, 0, closeout.stderr);
+    const j = JSON.parse(closeout.stdout);
+    assert.strictEqual(j.manifests_read, 2, 'the closeout table reads both manifests regardless of uid');
+  } finally {
+    fs.openSync = realOpen;
+    fs.fstatSync = realFstat;
+    fs.closeSync = realClose;
+  }
+});
+
+test('readManifests: uid and content come from the same descriptor — a swap between stat and read cannot mix them', () => {
+  if (typeof process.getuid !== 'function') return; // no uid information: nothing to pin
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-mix-'));
+  try {
+    const runs = path.join(root, 'runs');
+    fs.mkdirSync(runs, { recursive: true });
+    const file = path.join(runs, 'swap.manifest.json');
+    const ownUid = process.getuid();
+    const now = Math.floor(Date.now() / 1000);
+    const pre = { uid: ownUid, content: JSON.stringify({ repo_identity: 'git-common-dir:/x/own', started_epoch: now }) };
+    const post = { uid: ownUid + 1, content: JSON.stringify({ repo_identity: 'git-common-dir:/x/foreign', started_epoch: now }) };
+    fs.writeFileSync(file, pre.content);
+
+    // Torn fake fs: the path-level view is already swapped — statSync sees the pre-swap file (our
+    // uid), readFileSync gets the post-swap content (the foreign manifest). A descriptor
+    // (openSync/fstatSync/readSync) is bound to the inode it was opened on, so the uid and the
+    // bytes read through it can never come from two different files.
+    const fds = new Map();
+    let nextFd = 1;
+    const real = {
+      statSync: fs.statSync, readFileSync: fs.readFileSync, openSync: fs.openSync,
+      fstatSync: fs.fstatSync, readSync: fs.readSync, closeSync: fs.closeSync,
+    };
+    fs.statSync = (p, o) => (String(p) === file ? { uid: pre.uid, size: pre.content.length, isFile: () => true } : real.statSync(p, o));
+    fs.readFileSync = (p, o) => (String(p) === file ? post.content : real.readFileSync(p, o));
+    fs.openSync = (p, o) => (String(p) === file ? (fds.set(nextFd, pre), nextFd++) : real.openSync(p, o));
+    fs.fstatSync = (f) => (typeof f === 'number' && fds.has(f) ? { uid: fds.get(f).uid, size: fds.get(f).content.length, isFile: () => true } : real.fstatSync(f));
+    fs.readSync = (fd, buf, offset, length, position) => {
+      const gen = fds.get(fd);
+      if (gen) {
+        const n = Math.min(length, gen.content.length - position);
+        if (n > 0) Buffer.from(gen.content, 'utf8').subarray(position, position + n).copy(buf, offset);
+        return n;
+      }
+      return real.readSync(fd, buf, offset, length, position);
+    };
+    fs.closeSync = (fd) => (fds.delete(fd) ? fd : real.closeSync(fd));
+    try {
+      const { readManifests } = require('../scripts/lib/dispatch-runs-manifests.js');
+      const r = readManifests([runs], new Set(), { onlyUid: ownUid });
+      assert.strictEqual(r.manifests.length, 1, `one manifest, got ${r.manifests.length} (skipped=${r.skipped})`);
+      const m = r.manifests[0];
+      assert.strictEqual(m.uid, ownUid, 'the uid is the inode the descriptor was opened on');
+      assert.strictEqual(m.obj.repo_identity, 'git-common-dir:/x/own', 'the content is that same inode — the foreign replacement is never read');
+    } finally {
+      for (const k of Object.keys(real)) fs[k] = real[k];
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readManifests: a FIFO swapped in at the path after readdir does not block the open — it is skipped and the scan finishes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-fifo-'));
+  try {
+    const runs = path.join(root, 'runs');
+    fs.mkdirSync(runs);
+    sh('mkfifo', [path.join(runs, 'pipe.manifest.json')], root);
+    const ok = path.join(runs, 'ok.manifest.json');
+    fs.writeFileSync(ok, JSON.stringify({ repo_identity: 'git-common-dir:/x/ok', started_epoch: Math.floor(Date.now() / 1000) }));
+    // Run in a child: the race is "regular file at readdir time, FIFO at open time", so the worker
+    // fakes the Dirent (isFile true) for the FIFO path — on disk it is a real FIFO. Without
+    // O_NONBLOCK the openSync blocks forever with no writer, so a hung worker IS the red case:
+    // the test fails on a deadline instead of hanging the suite.
+    const lib = path.join(__dirname, '..', 'scripts', 'lib', 'dispatch-runs-manifests.js');
+    const worker = path.join(root, 'worker.js');
+    fs.writeFileSync(worker, `'use strict';
+const fs = require('fs');
+const { readManifests } = require(${JSON.stringify(lib)});
+const realReaddir = fs.readdirSync;
+fs.readdirSync = (p, o) => {
+  const entries = realReaddir(p, o);
+  if (o && o.withFileTypes) entries.push({ name: 'pipe.manifest.json', isFile: () => true });
+  return entries;
+};
+fs.writeFileSync(${JSON.stringify(path.join(root, 'result.json'))}, JSON.stringify(readManifests(${JSON.stringify([runs])}, new Set())));
+`);
+    const out = path.join(root, 'result.json');
+    const child = spawn(process.execPath, [worker], { stdio: 'ignore' });
+    const t0 = Date.now();
+    while (Date.now() - t0 < 8000 && !fs.existsSync(out)) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+    child.kill('SIGKILL');
+    assert.ok(fs.existsSync(out), 'the scan finished (a blocking open on the FIFO would hang until the deadline)');
+    const r = JSON.parse(fs.readFileSync(out, 'utf8'));
+    assert.strictEqual(r.manifests.length, 1, 'only the regular manifest is read');
+    assert.strictEqual(r.manifests[0].file, ok);
+    assert.strictEqual(r.skipped, 1, 'the FIFO counts as skipped (the descriptor is not a regular file)');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readManifests: a closeSync failure (e.g. EIO) stays inside the per-manifest boundary — only that manifest is skipped', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-close-'));
+  try {
+    const runs = path.join(root, 'runs');
+    fs.mkdirSync(runs);
+    const now = Math.floor(Date.now() / 1000);
+    const bad = path.join(runs, 'bad.manifest.json');
+    const good = path.join(runs, 'good.manifest.json');
+    fs.writeFileSync(bad, JSON.stringify({ repo_identity: 'git-common-dir:/x/bad', started_epoch: now }));
+    fs.writeFileSync(good, JSON.stringify({ repo_identity: 'git-common-dir:/x/good', started_epoch: now }));
+    // Injected fake fs: closing the descriptor opened on `bad` fails with EIO. Without the fix the
+    // error escapes the finally and aborts the whole scan; with it, `bad` is skipped and `good` is read.
+    const fds = new Set();
+    const realOpen = fs.openSync;
+    const realClose = fs.closeSync;
+    fs.openSync = (p, o) => {
+      const fd = realOpen(p, o);
+      if (typeof p === 'string' && path.resolve(p) === bad) fds.add(fd);
+      return fd;
+    };
+    fs.closeSync = (fd) => {
+      if (fds.has(fd)) {
+        const e = new Error(`close ${fd} failed`);
+        e.code = 'EIO';
+        throw e;
+      }
+      return realClose(fd);
+    };
+    try {
+      const { readManifests } = require('../scripts/lib/dispatch-runs-manifests.js');
+      const r = readManifests([runs], new Set());
+      assert.strictEqual(r.manifests.length, 1, 'the scan survives the close failure and keeps the other manifest');
+      assert.strictEqual(r.manifests[0].file, good);
+      assert.strictEqual(r.skipped, 1, 'the manifest whose close failed is skipped');
+    } finally {
+      fs.openSync = realOpen;
+      fs.closeSync = realClose;
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('dispatched repos: a millisecond or future started_epoch is never eligible', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const repoB = initRepoB(fx.root);
+  const repoC = initRepoB(path.join(fx.root, 'c'));
+  const repoD = initRepoB(path.join(fx.root, 'd'));
+  const runs = path.join(fx.root, 'runs');
+  const nowSec = Math.floor(Date.now() / 1000);
+  writeManifest(runs, 'run-ms', { repo_identity: `git-common-dir:${path.join(repoB, '.git')}`, started_epoch: Date.now() }); // milliseconds
+  writeManifest(runs, 'run-future', { repo_identity: `git-common-dir:${path.join(repoC, '.git')}`, started_epoch: nowSec + 3600 }); // one hour ahead
+  writeManifest(runs, 'run-ok', { repo_identity: `git-common-dir:${path.join(repoD, '.git')}`, started_epoch: nowSec }); // exactly now, inside the window
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  const got = LIB.dispatchedRepos({ env: fx.env, excludeCommon: fx.common });
+  const commons = got.map((r) => r.common);
+  assert.ok(!commons.includes(path.join(repoB, '.git')), 'millisecond epoch excluded');
+  assert.ok(!commons.includes(path.join(repoC, '.git')), 'future epoch excluded');
+  assert.ok(commons.includes(path.join(repoD, '.git')), 'epoch == now stays eligible (cutoff <= epoch <= now)');
+});
+
+test('dispatched repos: a plain directory holding a HEAD file is not a git common dir', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  const runs = path.join(fx.root, 'runs');
+  const fake = path.join(fx.root, 'fake-common');
+  fs.mkdirSync(fake);
+  fs.writeFileSync(path.join(fake, 'HEAD'), 'ref: refs/heads/main\n');
+  writeManifest(runs, 'run-fake', { repo_identity: `git-common-dir:${fake}`, started_epoch: Math.floor(Date.now() / 1000) });
+  assert.strictEqual(LIB.isGitCommonDir(fake), false, 'HEAD-only plain dir rejected');
+  assert.strictEqual(LIB.isGitCommonDir(path.join(fx.repo, '.git')), true, 'a real git-common-dir passes');
+  Object.assign(fx.env, { AUTOPILOT_DISPATCH_RUNS_DIR: runs, TMPDIR: path.join(fx.root, 'nonexistent-tmp') });
+  const got = LIB.dispatchedRepos({ env: fx.env, excludeCommon: fx.common });
+  assert.deepStrictEqual(got, [], 'the fake common dir is never scheduled');
+  assert.ok(!fs.existsSync(path.join(fake, 'autopilot-residue-auto.lock')), 'no lock file written there');
+  assert.ok(!fs.existsSync(path.join(fake, 'autopilot-residue-auto.stamp')), 'no stamp file written there');
 });
 
 test('the hook returns fast (it never waits for the sweep)', () => {

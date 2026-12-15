@@ -191,6 +191,46 @@ test('lib: isPmSeat reads only decision_pm_seat / decision_pm_legacy_seats and f
   }
 });
 
+test('lib: a commented-out seat in a multiline legacy array is not authorized (TOML semantics)', () => {
+  const home = mkScratch('pm-note-toml-');
+  try {
+    const dir = path.join(home, '.config', 'fleet');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'decisions.toml');
+    const RETIRED = 'ns/retired/retired--claude';
+    const env = (seat) => ({ FLEET_ADDRESS: seat, HOME: home });
+    // Commenting out a retired seat in a multiline array must drop it from the authorized list.
+    fs.writeFileSync(file,
+      `decision_pm_seat = "${PM}"\n`
+      + `decision_pm_legacy_seats = [\n`
+      + `  "${PM_LEGACY}",\n`
+      + `  # "${RETIRED}"\n`
+      + `]\n`);
+    assert.equal(pmSeat.isPmSeat(env(PM)), true, 'the primary seat is the PM');
+    assert.equal(pmSeat.isPmSeat(env(PM_LEGACY)), true, 'the live legacy seat is the PM');
+    assert.equal(pmSeat.isPmSeat(env(RETIRED)), false, 'a commented-out seat is NOT the PM');
+
+    // A # inside a string is literal text, not a comment (and a trailing comment is dropped).
+    fs.writeFileSync(file, `decision_pm_seat = "ns/pm/pm--x#1" # trailing comment\n`);
+    assert.deepEqual(pmSeat.pmSeats(env(PM)), ['ns/pm/pm--x#1'], 'a # inside the string stays part of the value');
+
+    // A malformed config is rejected before any pass: the whole file means "not the PM".
+    const malformed = [
+      `decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = [\n  "${PM_LEGACY}"\n`, // unclosed array
+      `decision_pm_seat = "${PM}"\ndecision_pm_legacy_seats = ["${PM}", 42]\n`, // a non-string element
+      `decision_pm_seat = "${PM}" extra\n`, // trailing garbage on the key line
+      `decision_pm_seat = "ns/pm/pm--\\x"\n`, // an invalid escape
+      `decision_pm_seat = "${PM}\n`, // an unterminated string
+    ];
+    for (const cfg of malformed) {
+      fs.writeFileSync(file, cfg);
+      assert.equal(pmSeat.isPmSeat(env(PM)), false, `malformed config is not the PM: ${JSON.stringify(cfg)}`);
+    }
+  } finally {
+    rmScratch(home);
+  }
+});
+
 test('lib: isNeverBypass covers tier-2 / credentials / claude-home / fleet approve only', () => {
   for (const rule of ['tier2-destructive', 'tier-2', 'unrecoverable', 'secret-scan', 'credential-leak', 'key-rotation', 'claude-home-read', 'claude_home', 'fleet-approve', 'approval']) {
     assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed`);
@@ -210,6 +250,70 @@ test('lib: noteOf reads the MCP note field and the Bash --note / --note= forms',
   assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26}` }), '', 'no --note is absent');
   assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note "$REASON"` }), '', 'a dynamic value is unreadable: absent');
   assert.equal(pmSeat.noteOf('Bash', { command: 'echo "--note=x"' }), '', 'a quoted flag-looking word is message text');
+});
+
+test('lib: bashNote excludes heredoc bodies and reads the whole shell word', () => {
+  // Heredoc bodies are text, never a note: a --note in a body must not release a call that
+  // carries no statically established reason.
+  assert.equal(pmSeat.noteOf('Bash', { command: 'cat <<EOF\n--note bogus\nEOF\n' }), '', 'a --note inside a heredoc body is text, not a note');
+  assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26}\ncat <<'EOF'\n--note bogus\nEOF\n` }), '', 'a heredoc note does not stand for the real call');
+  const home = mkScratch('pm-note-heredoc-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'Bash', toolInput: { command: `fleet task accept ${ID26}\ncat <<EOF\n--note bogus\nEOF\n` }, hook: 'h', rule: 'terminal-call', env }),
+      { ok: false, why: 'no-note' },
+      'a heredoc-only note keeps the block',
+    );
+    assert.equal(passLines(home).length, 0, 'no audit line for a heredoc-only note');
+  } finally {
+    rmScratch(home);
+  }
+  // The value is the COMPLETE shell word: the part after a quoted prefix is checked too. A word
+  // that still expands (a $ or backtick raw or inside "…") is unreadable and counts as NO note.
+  assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note "a"$(date)` }), '', 'a word that expands after its quoted prefix is unreadable');
+  assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note "a"\`id\`` }), '', 'a backtick after the quoted prefix is unreadable');
+  assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note="a"b` }), 'ab', 'the = form reads the whole word');
+  assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note "a"b` }), 'ab', 'the bare form reads the whole word');
+  assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note "a $HOME b"` }), '', 'a $ inside double quotes expands: unreadable');
+  assert.equal(pmSeat.noteOf('Bash', { command: `fleet task accept ${ID26} --note 'a $HOME b'` }), 'a $HOME b', 'a $ inside single quotes is literal');
+});
+
+test('lib: taskIdOf takes only the call\'s own task id (note / successor text never wins)', () => {
+  const OTHER = '01M9REQBEPA0D22J8S571AVPSF';
+  // MCP: a short task_id is unresolved -> null, never the full id sitting in note / successor.
+  assert.equal(pmSeat.taskIdOf('mcp__fleet__task_cancel', { task_id: '01M9', note: `併入 ${OTHER}` }), null, 'a short id is unresolved and the note id is not the subject');
+  assert.equal(pmSeat.taskIdOf('mcp__fleet__task_cancel', { task_id: '01M9', successor: OTHER }), null, 'the successor id is not the subject');
+  assert.equal(pmSeat.taskIdOf('mcp__fleet__task_cancel', { task_id: ID26, note: `see ${OTHER}` }), ID26, 'the full task_id field is the subject');
+  // Bash: the positional id of the task subcommand itself.
+  assert.equal(pmSeat.taskIdOf('Bash', { command: `fleet task cancel 01M9 --note "併入 ${OTHER}"` }), null, 'a short positional id is unresolved, the note id does not fill it in');
+  assert.equal(pmSeat.taskIdOf('Bash', { command: `fleet task cancel ${ID26} --note "併入 ${OTHER}"` }), ID26, 'the full positional id is the subject');
+  assert.equal(pmSeat.taskIdOf('Bash', { command: `fleet task go ${ID26} --scope "x" --note "see ${OTHER}"` }), ID26, 'the go call\'s own positional id');
+  assert.equal(pmSeat.taskIdOf('Bash', { command: `fleet task cancel ${ID26}; fleet task reject ${ID26}` }), ID26, 'one distinct id across the calls');
+  assert.equal(pmSeat.taskIdOf('Bash', { command: `fleet task cancel ${ID26}; fleet task reject ${OTHER}` }), null, 'two distinct ids: no single subject');
+  assert.equal(pmSeat.taskIdOf('Bash', { command: `fleet task cancel 01M9; fleet task reject ${ID26}` }), null, 'one unresolved id in the command: no subject');
+  assert.equal(pmSeat.taskIdOf('Bash', { command: `echo ${OTHER}` }), null, 'an id in plain text is not a subject');
+});
+
+test('pm-terminal-call-guard: an override of a short-id call audits null, not the note id', () => {
+  const home = mkScratch('pm-note-term-subj-');
+  try {
+    writeDecisions(home, PM, []);
+    // One short id on the first call, a full id only in the second call's position: the
+    // override's subject is unresolved and the audit row must carry null.
+    const command = `fleet task accept 01M7RS; fleet task reject ${ID26} --note "operator override"`;
+    const r = runHook('pm-terminal-call-guard.js',
+      { tool_name: 'Bash', tool_input: { command }, session_id: 'pm-note-term-subj' },
+      { seat: PM, home });
+    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
+    const lines = passLines(home);
+    assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
+    assert.equal(lines[0].task_id, null, `the subject is the guarded operation's own id, unresolved here; got ${lines[0].task_id}`);
+    assert.equal(lines[0].reason, 'operator override');
+  } finally {
+    rmScratch(home);
+  }
 });
 
 test('lib: notePass passes a PM seat with a note, writes the one audit line, fails closed otherwise', () => {
@@ -440,6 +544,80 @@ test('pm-intake-b: the same transcript without a note still blocks', () => {
       });
     assert.match(r.stdout, /"decision":"block"/, `expected a block JSON, got ${r.stdout}`);
     assert.equal(passLines(home).length, 0);
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('pm-intake-b: a note on an older tool call does not release the block (stale note)', () => {
+  const home = mkScratch('pm-note-stale-');
+  try {
+    writeDecisions(home, PM, []);
+    // Current turn: the EARLIER tool_use carries the note, but the LATEST tool_use has none —
+    // the note is stale and the intake block must stand.
+    const p = path.join(home, 'stale.jsonl');
+    const lines = [
+      { type: 'user', timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'user', content: 'turn1 ask' } },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'turn1 done' }] } },
+      { type: 'user', timestamp: '2026-12-01T10:05:00.000Z', message: { role: 'user', content: 'turn2 ask' } },
+      { type: 'assistant', message: { role: 'assistant', content: [
+        { type: 'tool_use', name: 'Bash', input: { command: `fleet task accept ${ID26} --note "stale note"` } },
+        { type: 'tool_use', name: 'Bash', input: { command: 'echo done' } },
+        { type: 'text', text: '建議改用目錄打包。選項 A) 打包 B) vzdump' },
+      ] } },
+    ];
+    fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const r = runHook('pm-intake-b.js',
+      { hook_event_name: 'Stop', transcript_path: p, session_id: 'pm-note-stale' },
+      {
+        seat: PM,
+        home,
+        extra: {
+          PM_INTAKE_LOG: path.join(home, 'intake.jsonl'),
+          PM_HOST_DENY_FILE: path.join(home, 'no-deny.txt'),
+        },
+      });
+    assert.match(r.stdout, /"decision":"block"/, `the latest call has no note: the block stands, got ${r.stdout}`);
+    assert.equal(passLines(home).length, 0, 'no audit line for a stale note');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('pm-intake-b: the latest tool call\'s own note releases the block', () => {
+  const home = mkScratch('pm-note-latest-');
+  try {
+    writeDecisions(home, PM, []);
+    // The earlier call has no note; the LATEST call carries one — that is the qualifying note.
+    const p = path.join(home, 'latest.jsonl');
+    const lines = [
+      { type: 'user', timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'user', content: 'turn1 ask' } },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'turn1 done' }] } },
+      { type: 'user', timestamp: '2026-12-01T10:05:00.000Z', message: { role: 'user', content: 'turn2 ask' } },
+      { type: 'assistant', message: { role: 'assistant', content: [
+        { type: 'tool_use', name: 'Bash', input: { command: 'echo nothing noted' } },
+        { type: 'tool_use', name: 'Bash', input: { command: `fleet task accept ${ID26} --note "latest note"` } },
+        { type: 'text', text: '建議改用目錄打包。選項 A) 打包 B) vzdump' },
+      ] } },
+    ];
+    fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const r = runHook('pm-intake-b.js',
+      { hook_event_name: 'Stop', transcript_path: p, session_id: 'pm-note-latest' },
+      {
+        seat: PM,
+        home,
+        extra: {
+          PM_INTAKE_LOG: path.join(home, 'intake.jsonl'),
+          PM_HOST_DENY_FILE: path.join(home, 'no-deny.txt'),
+        },
+      });
+    assert.equal(r.status, 0, `hook exited ${r.status}: ${r.stderr}`);
+    assert.equal(r.stdout, '', `expected the pass (no block JSON), got ${r.stdout}`);
+    assert.match(r.stderr, /PM 席帶 note 放行/);
+    const audit = passLines(home);
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].task_id, ID26, 'the subject is the latest call\'s own task id');
+    assert.equal(audit[0].reason, 'latest note');
   } finally {
     rmScratch(home);
   }

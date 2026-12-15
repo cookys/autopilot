@@ -300,9 +300,13 @@ function forceCallFromTranscript(input) {
   return null;
 }
 
-// The note-based PM force-pass on a Stop hook: the note rides on the model's most recent tool
+// The note-based PM force-pass on a Stop hook: the note rides on the model's MOST RECENT tool
 // call in the just-ended turn (the MCP `note` field or a Bash `--note`), same turn boundary as
 // forceCallFromTranscript — an earlier turn's note must not disarm this hook on later turns.
+// Only that most recent call can carry the note: the backward scan returns at the FIRST
+// tool_use it meets in reverse order, and when that call lacks a qualifying note the answer is
+// null — an OLDER call's note is stale, not evidence that the latest call has a reason, so the
+// intake block stands.
 function noteCallFromTranscript(input) {
   const tp = input && input.transcript_path;
   if (typeof tp !== 'string' || !tp) return null;
@@ -311,6 +315,8 @@ function noteCallFromTranscript(input) {
   const entries = parseEntries(tail);
   const userIdx = lastUserIndex(entries);
   for (let i = entries.length - 1; i >= 0; i -= 1) {
+    // Reached the current turn's real user boundary (or the start of the window): older entries
+    // belong to earlier turns and must not contribute a note.
     if (i === userIdx) break;
     const e = entries[i];
     if (roleOf(e) !== 'assistant') continue;
@@ -319,7 +325,9 @@ function noteCallFromTranscript(input) {
     for (let j = content.length - 1; j >= 0; j -= 1) {
       const b = content[j];
       if (!b || b.type !== 'tool_use' || !b.name) continue;
-      if (pmSeat.noteOf(b.name, b.input) !== '') return { toolName: b.name, toolInput: b.input };
+      // The first tool_use in reverse order is the turn's latest call: its note alone can
+      // release the block; without one, return null rather than an older call's note.
+      return pmSeat.noteOf(b.name, b.input) !== '' ? { toolName: b.name, toolInput: b.input } : null;
     }
   }
   return null;

@@ -995,6 +995,104 @@ _DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"
 [ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
+# A set-but-BROKEN TMPDIR (the 2026-12-15 local/cc-shim incidents: empty, missing, read-only, or
+# not traversable — a 0600 own dir passes -w but a temp-dir creation inside it fails without -x)
+# is replaced with a fresh dir under an external parent; the rail's own temp files follow it, and
+# every ${TMPDIR:-/tmp} reap case below keeps matching. An UNSET TMPDIR is left alone: it
+# defaults to /tmp by contract, and a host without a fast root must not gain a surprise dir.
+# Same degradation rule as fast-tmp: no usable parent => unchanged (the broken value is kept).
+# Parent selection is deliberately dumb — exactly TWO candidates, no repo/checkout detection:
+# fast-root/tmp (AUTOPILOT_FAST_ROOT, else the ~/.config/autopilot/fast-root line; skipped on
+# off, and skipped when the root does not exist — the user's root is never created for them),
+# then /tmp. The inherited TMPDIR is NOT a candidate: a parent pointing inside a repo is the
+# edge class this block exists to move away from. AUTOPILOT_FAST_ROOT=off is an explicit
+# operator shutdown of the fast-root candidate: /tmp still gets its turn.
+_tmpdir_is_broken() {
+  { [ -n "${TMPDIR+x}" ] && [ -z "${TMPDIR:-}" ]; } && return 0
+  [ -n "${TMPDIR:-}" ] || return 1
+  { [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ] || [ ! -x "$TMPDIR" ]; } && return 0
+  return 1 # unset or usable
+}
+# _tmpdir_fast_root_candidate: print the fast-root candidate — AUTOPILOT_FAST_ROOT first, then the
+# first line of ~/.config/autopilot/fast-root. "off" in either source skips the whole candidate:
+# nothing printed. Unlike the old shape there is NO /fast/<user> default: a root the user never
+# named is never picked. Existence and the -d/-w/-x checks are the selection function's job
+# (_dispatch_tmpdir_pick), not this function's.
+_tmpdir_fast_root_candidate() {
+  local r
+  r="${AUTOPILOT_FAST_ROOT:-}"
+  [ "$r" = off ] && return 1 # env shutdown
+  if [ -z "$r" ] && [ -r "$HOME/.config/autopilot/fast-root" ]; then
+    IFS= read -r r <"$HOME/.config/autopilot/fast-root" || true
+  fi
+  [ "$r" = off ] && return 1 # config shutdown
+  [ -n "$r" ] && { printf '%s' "$r"; return 0; }
+  return 1 # no candidate
+}
+# _dispatch_tmpdir_ok <candidate> <wt-root>: return 0 when <candidate> is a usable temp parent —
+# it exists as a directory AND is writable AND traversable (-d -w -x, all three; a 0600 own dir
+# passes -w but a temp-dir creation inside it fails without -x), and it is NOT inside the worker
+# worktree <wt-root> (empty: no containment question). The candidate is realpath'd first so a
+# symlink to the worktree is caught too; containment is a string-prefix compare on the realpath'd
+# paths with a trailing "/" (so /a/b never matches /a/bc). No repo/checkout detection: the
+# git-based main-checkout class of edge (linked worktree, --separate-git-dir, newline-laden
+# paths) is gone by design — the WT path is the only containment source, and it is known.
+_dispatch_tmpdir_ok() {
+  local cand="$1" wt="$2" real="" _top=""
+  [ -n "$cand" ] || return 1
+  [ -d "$cand" ] || return 1
+  [ -w "$cand" ] || return 1
+  [ -x "$cand" ] || return 1
+  real="$(realpath "$cand" 2>/dev/null)" || return 1
+  [ -n "$real" ] || return 1
+  if [ -n "$wt" ]; then
+    _top="$(realpath "$wt" 2>/dev/null)" || _top=""
+    if [ -n "$_top" ]; then
+      if [ "$real" = "$_top" ] || [ "${real#"$_top"/}" != "$real" ]; then return 1; fi
+    fi
+  fi
+  return 0
+}
+# _dispatch_tmpdir_pick <wt-root>: print the parent dir a dispatch temp dir must live under — the
+# first candidate that passes _dispatch_tmpdir_ok, in order: fast-root/tmp (AUTOPILOT_FAST_ROOT,
+# else the ~/.config/autopilot/fast-root line; the WHOLE candidate is skipped on off, and the root
+# itself is skipped when it does not exist — a fast root the user never made is never created),
+# then /tmp. Each candidate is checked for -d/-w/-x and outside <wt-root>; the fast root passes
+# the checks BEFORE its tmp/ child is created, and the child is checked once more after the mkdir.
+# The inherited TMPDIR is deliberately NOT a candidate. Returns 1 only when even /tmp fails (the
+# caller keeps the broken value and fails loudly rather than leaking a dir).
+_dispatch_tmpdir_pick() {
+  local wt="${1:-}" alt
+  if [ "${AUTOPILOT_FAST_ROOT:-}" != off ]; then
+    alt="$(_tmpdir_fast_root_candidate)" || alt=""
+    if [ -n "$alt" ] && _dispatch_tmpdir_ok "$alt" "$wt"; then
+      # The fast root ITSELF must pass -d/-w/-x and the WT containment BEFORE its tmp/ child is
+      # created: mkdir -p first would create a fast root the user never made. A root that does
+      # not exist (or fails any check) skips this candidate.
+      mkdir -p -- "$alt/tmp" 2>/dev/null || true
+      if _dispatch_tmpdir_ok "$alt/tmp" "$wt"; then
+        printf '%s' "$alt/tmp"
+        return 0
+      fi
+    fi
+  fi
+  if _dispatch_tmpdir_ok /tmp "$wt"; then
+    printf '%s' /tmp
+    return 0
+  fi
+  return 1
+}
+
+if _tmpdir_is_broken; then
+  # ONE selection function for both scratch sites (the broken-TMPDIR replacement here and
+  # local_scratch_tmpdir_setup below): fast-root/tmp, then /tmp; the inherited TMPDIR is never
+  # a candidate. Here no worktree exists yet, so the pick passes no WT containment question.
+  _picked="$(_dispatch_tmpdir_pick)" || _picked=""
+  if [ -n "$_picked" ]; then
+    export TMPDIR="$_picked"
+  fi
+  unset _picked
+fi
 # Populate endpoint credential env from the canonical ~/.autopilot/endpoints.env (best-effort;
 # a rejected/absent file is a no-op and the cc-shim precondition fires normally). Loaded BEFORE
 # any endpoint/env consumption. resolution contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
@@ -1040,6 +1138,11 @@ reap_sandbox_config_dir() {
     rm -rf "$SANDBOX_TMP"
   fi
   SANDBOX_TMP=""
+  # The non-bwrap local/cc-shim scratch dir rides the same reap (cleanup/abort_dispatch both call this).
+  if [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then
+    rm -rf "$SANDBOX_TMP_LOCAL"
+    SANDBOX_TMP_LOCAL=""
+  fi
   SANDBOX_ARGV=()
   return 0
 }
@@ -1097,6 +1200,7 @@ FLEET_BROKER_PID=""
 FLEET_BROKER_DIR=""
 AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
 SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made by the cc-shim arm, removed after the worker)
+SANDBOX_TMP_LOCAL=""   # local/cc-shim non-bwrap: the same per-dispatch scratch dir, parent-side TMPDIR source (removed by reap_sandbox_config_dir)
 PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
@@ -3345,9 +3449,45 @@ require_local_implementer_sandbox() {
       SANDBOX="bwrap"
       sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       ;;
-    1) return 0 ;;
+    1) local_scratch_tmpdir_setup ;;
     *) die_precondition "local implementer sandbox registry unreadable (scripts/lib/local-sandbox-endpoints.json); refusing cc-shim endpoint '${ENDPOINT}' without --sandbox bwrap" ;;
   esac
+}
+
+# local_scratch_tmpdir_setup: the non-bwrap local/cc-shim leg gets the same per-dispatch scratch
+# dir the bwrap arm builds ($SANDBOX_TMP: worktree-external, writable, reaped after the worker by
+# reap_sandbox_config_dir via cleanup/abort_dispatch), minus the bwrap-only members. Its tmp/ is
+# exported so every ${TMPDIR:-/tmp} mktemp in the rail AND the worker env allowlist (which only
+# forwards set-and-non-empty vars) land on it instead of a possibly read-only inherited TMPDIR or
+# /tmp (the 2026-12-15 incidents: fleet 4 false reds, hangar bats EROFS). A TMPDIR that is set
+# but broken — empty, missing, not traversable — is moved to an external parent selected by
+# _dispatch_tmpdir_pick (fast-root/tmp, then /tmp; each checked for -d/-w/-x and outside the
+# worker worktree $WT when it exists; the inherited TMPDIR is never a candidate, and there is
+# no repo/checkout detection — the WT path is the only containment source) before the scratch
+# dir is created. An UNSET TMPDIR is left alone; a broken one whose selection fails is kept and
+# the creation below fails loudly rather than leaking a dir.
+# Called only where the listed-endpoint gate decided SANDBOX stays off; bwrap seats keep the
+# sandbox_setup path.
+local_scratch_tmpdir_setup() {
+  [ -n "${SANDBOX_TMP_LOCAL:-}" ] && return 0
+  local _picked=""
+  # Set-but-broken TMPDIR needs a re-pick; _dispatch_tmpdir_pick decides (its candidates are
+  # fast-root/tmp and /tmp ONLY — the inherited TMPDIR is never one), each checked -d/-w/-x and
+  # outside the worker worktree. An UNSET TMPDIR is left alone: it defaults to /tmp by contract,
+  # and a host without a fast root must not gain a surprise dir. When the pick FAILS — neither
+  # candidate is usable — mktemp -t would create the scratch dir under the inherited TMPDIR, i.e.
+  # possibly inside the checkout: the whole point of the pick. Fail loudly instead; the caller
+  # aborts before the worker starts.
+  if [ -n "${TMPDIR+x}" ]; then
+    _picked="$(_dispatch_tmpdir_pick "${WT:-}")" || _picked=""
+    [ -n "$_picked" ] || return 1
+    export TMPDIR="$_picked"
+  fi
+  SANDBOX_TMP_LOCAL="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
+  SANDBOX_TMP_LOCAL="$(realpath "$SANDBOX_TMP_LOCAL")" || return 1
+  mkdir -p "$SANDBOX_TMP_LOCAL/tmp" || return 1
+  export TMPDIR="$SANDBOX_TMP_LOCAL/tmp"
+  return 0
 }
 
 # sandbox_nested_repo <path>: prints the nearest PROPER ancestor directory that holds a .git entry
@@ -9596,6 +9736,15 @@ EVIDENCE_NOTES_PATH=""
 if [ "${SANDBOX:-off}" = "bwrap" ] && [ -z "${SANDBOX_TMP:-}" ]; then
   sandbox_setup || { echo "sandbox: could not set up the bwrap scratch dir; worker not started" > "$LOG"; sandbox_teardown; AGENT_EXIT=1; return 0; }
 fi
+# Non-bwrap explicit cc-shim seat: same per-dispatch scratch dir, so this rail's own mktemp -t calls
+# and the worker's TMPDIR (env allowlist, set-and-non-empty only) never land on an inherited
+# empty/read-only TMPDIR or /tmp. Scope: the gate branch 1 above (unlisted local endpoint) and the
+# cloud fallbacks that keep SANDBOX off. NOT here: --runner local (always bwrap; the bwrap arm's
+# --setenv TMPDIR supplies the worker dir) and plain cc-shim with no endpoint (ambient env is a
+# deliberate contract — the env-allowlist suite pins pass-through).
+if [ "${SANDBOX:-off}" != "bwrap" ] && [ "${IS_CCSHIM:-0}" -eq 1 ] && [ -z "${SANDBOX_TMP_LOCAL:-}" ] && [ -n "${ENDPOINT:-}" ]; then
+  local_scratch_tmpdir_setup || { echo "sandbox: could not set up the local scratch dir; worker not started" > "$LOG"; AGENT_EXIT=1; return 0; }
+fi
 if [ -n "${WT:-}" ] && [ -d "$WT" ]; then
   EVIDENCE_NOTES_PATH="$(_wt_git rev-parse --git-path evidence-notes.md 2>/dev/null || true)"
   if [ -n "$EVIDENCE_NOTES_PATH" ] && [ "${EVIDENCE_NOTES_PATH#/}" = "$EVIDENCE_NOTES_PATH" ]; then
@@ -9961,6 +10110,9 @@ NODE
     sandbox_count_denied   # after the result text is in LOG
     sandbox_teardown
   fi
+  # Non-bwrap local scratch dir: NOT reaped here. The scope check (compute_artifacts) and the
+  # usage/classify readers below still read _ep_prompt_tmp and $CCSHIM_ENVELOPE from inside it;
+  # the EXIT trap (inline) / the detached child's late reap remove it after the run is done.
 elif [ "$IS_GROK" -eq 1 ]; then
   # grok (xAI Grok Build CLI; models grok-4.5 (ex-grok-build) / grok-composer-2.5-fast). Unlike agy,
   # grok `-p` HONORS --cwd (verified Spike 2026-06-29: grok-composer-2.5-fast and
@@ -12262,6 +12414,10 @@ detached_main() {
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR" 2>/dev/null || true
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED" 2>/dev/null || true
   [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE" 2>/dev/null || true
+  # The detached child never installs cleanup as its EXIT trap, so the non-bwrap local scratch dir
+  # (holding the envelope/prompt copy the readers above just consumed) is reaped here.
+  if [ -n "${_ep_prompt_tmp:-}" ]; then rm -f "$_ep_prompt_tmp" 2>/dev/null || true; fi
+  if [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then reap_sandbox_config_dir || true; fi
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   SCRATCH_DIR=""
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
@@ -12319,7 +12475,7 @@ dispatch_detached_run() {
     declare -p WT_GITFILE_EXPECTED WT_GITFILE_ERROR 2>/dev/null || true
     # lease progress (lib/agent-event-emit.sh): the detached child runs the worker, so it needs the emitter state
     declare -p _AEE_SEQ _AEE_RUN_ID _AEE_TASK_ID _AEE_FLEET_TASK_ID _AEE_STAGE _AEE_RUNNER _AEE_SEAT 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child

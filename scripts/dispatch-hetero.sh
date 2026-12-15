@@ -8649,6 +8649,22 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # (quoted), never a regex. With a per-call nonce there is no -cN+1 to fall back
     # to, so an occupied name is refused (RULE 1's collision policy), with nothing
     # deleted.
+    # Fail closed on the inventory: both lists are captured ONCE into variables and
+    # each command's own exit code is checked. The old process substitution fed the
+    # read side a PARTIAL list when git failed or was interrupted — a for-each-ref
+    # killed before emitting an occupied candidate, or a failed `git remote` — and the
+    # missing line read as "not taken", so the conflicting branch got created
+    # (fail-open). A failed inventory refuses the continuation with a one-line reason
+    # and creates nothing.
+    _rb_remote_refs="$(git for-each-ref --format='%(refname)' refs/remotes)"
+    _rb_refs_rc=$?
+    _rb_remotes="$(git remote)"
+    _rb_remotes_rc=$?
+    if [ "$_rb_refs_rc" -ne 0 ] || [ "$_rb_remotes_rc" -ne 0 ]; then
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "continuation remote-name exclusion scan failed for $BRANCH (for-each-ref rc=$_rb_refs_rc, git remote rc=$_rb_remotes_rc); refusing to create $_rb_new"
+    fi
     _rb_taken=""
     while IFS= read -r _rb_remote_ref; do
       [ -n "$_rb_remote_ref" ] || continue
@@ -8660,10 +8676,10 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
             if [ "${#_rb_remote}" -gt "${#_rb_best}" ]; then _rb_best="$_rb_remote"; fi
             ;;
         esac
-      done < <(git remote 2>/dev/null)
+      done <<<"$_rb_remotes"
       [ -n "$_rb_best" ] || continue
       _rb_taken="${_rb_taken}${_rb_remote_ref#"refs/remotes/${_rb_best}/"}"$'\n'
-    done < <(git for-each-ref --format='%(refname)' refs/remotes 2>/dev/null)
+    done <<<"$_rb_remote_refs"
     if [ -n "$_rb_taken" ] && grep -Fxq -- "$_rb_new" <<<"$_rb_taken"; then
       # Fixed string, whole line (`grep -Fx`) in a HERE-STRING, never a pipeline:
       # `_rb_taken` can exceed the pipe buffer, and under pipefail an early
@@ -8682,13 +8698,33 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
       _wt_lock_fail "continuation name collision for $BRANCH: branch $_rb_new or worktree path $WT already exists"
     fi
     # ONE atomic command: the ref and the worktree. git's own output (a failure's
-    # reason included) goes straight to stderr — NEVER captured in $( ): a
-    # post-checkout hook that leaves a background process behind would hold the
-    # substitution's pipe open until that process exits, stalling the lock and the
-    # worker. The command's own exit code decides; a failure dies non-zero and the
-    # leaked ref is left for scripts/reap-dispatch-worktrees.sh; nothing is deleted
-    # here.
-    if ! git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" 1>&2; then
+    # reason included) is written to a TEMPORARY REGULAR FILE and replayed to stderr
+    # only AFTER git has exited — never captured in $( ), and never sent straight to
+    # 1>&2 either: a post-checkout hook that leaves a background process behind
+    # inherits the descriptors git was given, and if they are the caller's stderr
+    # PIPE (a capture_output reader) that reader blocks until the orphan exits
+    # (D0H4S6 inherited-pipe stall). A regular file stalls no reader; the replay
+    # below happens after git exits, and whatever a still-running orphan writes
+    # after the unlink lands only in the unlinked inode. The HETERO_ORIG_STDERR
+    # dup is CLOSED for the duration of the add (re-dupped from fd 2 right after —
+    # nothing in this rail re-points fd 2, so fd 2 is still the original stderr):
+    # the orphan inherits EVERY open fd, not just 1 and 2, and the dup is the
+    # caller's stderr pipe itself. The command's own exit code decides; a failure
+    # dies non-zero and the leaked ref is left for scripts/reap-dispatch-worktrees.sh;
+    # nothing is deleted here.
+    _rb_gout="$(mktemp "${TMPDIR:-/tmp}/dispatch-hetero-gout.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_rb_gout" ]; then
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "cannot create the temp output file for git worktree add (reuse-branch continuation: $_rb_new)"
+    fi
+    [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+    _rb_wt_rc=0
+    git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
+    [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
+    [ -s "$_rb_gout" ] && cat "$_rb_gout" >&2
+    rm -f "$_rb_gout"
+    if [ "$_rb_wt_rc" -ne 0 ]; then
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
       _wt_lock_fail "git worktree add failed (reuse-branch continuation: $_rb_new)"

@@ -61,12 +61,15 @@
 #       scan that sees an inherited secret when the worker never commits.
 #   (h) strict dual-range scope: a strict-contract retry that REVERTS an out-of-scope file
 #       is caught by the per-attempt range even though the cumulative diff hides it.
-#   (cont-hookbg) the continuation's worktree add is never captured in $( ): a post-checkout
-#       hook that leaves a background process holding the inherited descriptors must not
-#       stall the add's pipe — the dispatch completes within 10 s (measured elapsed;
-#       `timeout 30` is only the hang backstop) while the hook's `sleep 30 &` is still
-#       running (the sleeper being alive at the end is the fixture truth that proves the
-#       rail did not wait on the hook's children).
+#   (cont-hookbg) the continuation's worktree add is never captured in $( ) and its output
+#       never rides the caller's stderr pipe (the old `1>&2`): the dispatch is run through
+#       python3 subprocess.run(capture_output=True, timeout=10) — stdout AND stderr are
+#       real pipes, so a post-checkout hook whose background sleeper inherits the stderr
+#       pipe stalls the caller past 10 s (the case times out red without the fix; a
+#       file-redirected fixture hid exactly that). The dispatch completes within 10 s
+#       (measured elapsed) while the hook's `sleep 30 &` is still running (the sleeper
+#       being alive at the end is the fixture truth that proves the rail did not wait on
+#       the hook's children).
 #   (cont-longname) the nonce is only PID + mktemp's random suffix: a 235-byte held segment
 #       keeps the continuation's last segment ≤255 bytes and the continuation succeeds
 #       (the old `hetero-reuse-` prefix pushed it to 265 — git refuses, the dispatch dies).
@@ -75,6 +78,11 @@
 #       the dispatch refuses BEFORE creating the local branch. (cont-remote-taken-mut)
 #       negative control: the exclusion disabled (`if false`) — the conflicting local
 #       branch IS created; its absence in cont-remote-taken is the red without the fix.
+#   (cont-scanfail) fail closed on a failed exclusion inventory: a fake git whose
+#       `for-each-ref refs/remotes` dies non-zero (interrupted before emitting the
+#       occupied candidate — the old process substitution read that partial list as
+#       "not taken" and created the conflicting branch) — the dispatch must REFUSE the
+#       continuation with a one-line reason and create NO local branch.
 
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
@@ -1106,7 +1114,9 @@ mkdir -p "$TARGET/.git/hooks"
 cat > "$TARGET/.git/hooks/post-checkout" <<HOOK
 #!/usr/bin/env bash
 sleep 30 &
+_sl="\$!"
 printf '%s\n' "\$!" >> $SLEEPPIDS
+( sleep 1; { echo "sleeper=\$_sl fds:"; for _f in /proc/\$_sl/fd/*; do echo "  \$_f -> \$(readlink \$_f 2>/dev/null)"; done; } >> "$HOOKINFO" 2>&1; ) &
 exit 0
 HOOK
 chmod +x "$TARGET/.git/hooks/post-checkout"
@@ -1114,14 +1124,34 @@ export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-hookbg"
 mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 rc=0
 t0=$SECONDS
+# The caller is python3 subprocess.run(capture_output=True, timeout=10): the dispatch's
+# stdout AND stderr are REAL PIPES. With the old `1>&2` the hook's sleeper inherited the
+# stderr pipe and the caller's read blocked past 10 s (this case times out red without
+# the fix). Python's own stderr still lands in the err file — but only AFTER it has
+# drained the dispatch's pipe.
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-hookbg" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-hookbg" \
-  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
-  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-hookbg.err")" || rc=$?
+  SCRIPT_PATH="$SCRIPT" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" \
+  python3 -c '
+import os, subprocess, sys
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+       "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
+       "--grok-bin", os.environ["G_ROK"],
+       "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
+       "--timeout", "15s", "--reuse-branch"]
+try:
+    p = subprocess.run(cmd, capture_output=True, timeout=60)
+except subprocess.TimeoutExpired:
+    sys.stderr.write("cont-hookbg caller: timed out at 10s with the dispatch still holding the stderr pipe\n")
+    sys.exit(124)
+sys.stdout.write(p.stdout.decode("utf-8", "replace"))
+sys.stderr.write(p.stderr.decode("utf-8", "replace"))
+' "$BRANCH_holder" 2>"$TEST_TMP/cont-hookbg.err")" || rc=$?
 _elapsed=$((SECONDS - t0))
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-hookbg: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-hookbg.err")"
+echo "PROBE wall_secs=$(printf '%s' "$JSON" | json_field wall_secs) caller_elapsed=$_elapsed rc=$rc" >&2
 [ "$_elapsed" -le 10 ] || fail "cont-hookbg: the continuation took ${_elapsed}s — the hook's background sleep 30 must not stall it (want ≤10s)"
 assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-hookbg status"
 # The hook really fired and its sleeper is STILL running (the dispatch ended well before
@@ -1215,5 +1245,46 @@ BRANCH="$BRANCH_holder" run_case_mut cont-remote-taken-mut "$BRANCH_holder" "$MU
 assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "cont-remote-taken-mut status (exclusion disabled: the dispatch proceeds)"
 assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRANCH_holder}-c1" && echo true || echo false)" "cont-remote-taken-mut: the conflicting local branch was created (the red without the exclusion)"
 rm -rf "$MUT2_ROOT"
+
+# --- (cont-scanfail) fail closed on a failed exclusion inventory -------------------------
+# A fake git whose `for-each-ref refs/remotes` dies non-zero simulates the inventory
+# being interrupted BEFORE it emits the occupied candidate: the old process
+# substitution fed the read side that partial list, read the missing line as "not
+# taken", and the dispatch created the conflicting local branch (fail-open). The rail
+# must capture both inventory commands once, check each exit code, and REFUSE the
+# continuation with a one-line reason — creating nothing.
+new_target cont-scanfail
+BRANCH_holder="$(case_branch cont-scanfail)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+make_holder cont-scanfail "$BRANCH_holder" >/dev/null
+FAKE_BIN="$TEST_TMP/bin-cont-scanfail"; mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+# Simulate the interruption: `for-each-ref ... refs/remotes` (the exclusion-scan
+# inventory, the ONLY for-each-ref the rail runs in the continuation) dies non-zero.
+if [ "${1:-}" = "for-each-ref" ] && [ "${@: -1}" = "refs/remotes" ]; then
+  printf 'fatal: simulated for-each-ref interruption\n' >&2
+  exit 128
+fi
+exec /usr/bin/git "$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-cont-scanfail"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+rc=0
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-scanfail" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-scanfail" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-scanfail.err")" || rc=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cont-scanfail: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-scanfail.err")"
+assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "cont-scanfail: the failed inventory refuses the continuation (fail closed, not fail open)"
+assert_contains "$(printf '%s' "$JSON" | json_field error)" "exclusion scan failed" "cont-scanfail: the refusal names the failed exclusion scan"
+assert_eq '' "$(git -C "$TARGET" for-each-ref --format='%(refname)' "refs/heads/${BRANCH_holder}-c*")" "cont-scanfail: no continuation branch was created on the failed scan"
 
 finalize_test

@@ -375,4 +375,37 @@ NODE
   assert_contains "$(cat "$m_log")" 'available-direct' '(m) probe uses available-direct'
   assert_contains "$(cat "$m_log")" '1700000000000' '(m) denied probe passes now'
 fi
+if case_enabled n; then
+  # The kimi broker only accepts a worktree under its own work root (it realpath-checks
+  # the path before spawning). Broker mode without a caller-pinned --worktree-parent must
+  # therefore create the dispatch worktree under the work root, not in the repo's default
+  # hetero-wt placement. Negative control: with the default removed, the worktree lands
+  # outside the work root and the first node assertion goes red.
+  printf 'Create broker-created.txt.\n' > "$TEST_TMP/prompt"
+  run_dispatch n --runner kimi
+  assert_eq "$DISPATCH_RC" 0 '(n) broker dispatch without --worktree-parent exits 0'
+  if [ "$DISPATCH_RC" -ne 0 ]; then cat "$TEST_TMP/n.json" "$TEST_TMP/n.stderr"; fi
+  node - "$TEST_TMP/n.json" <<'NODE'
+const fs=require('fs'),assert=require('assert/strict'),path=require('path');
+const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+const root=fs.realpathSync(process.env.AUTOPILOT_KIMI_BROKER_WORK_ROOT);
+assert.equal(r.status,'committed');
+assert.ok(typeof r.worktree==='string' && r.worktree, 'result carries the dispatch worktree path');
+assert.ok(r.worktree.startsWith(root+path.sep), 'dispatch worktree sits under the broker work root (got: '+r.worktree+')');
+console.log('PASS (n) broker worktree defaults under the broker work root');
+NODE
+  assert_eq "$?" 0 '(n) worktree under the broker work root by default'
+  n_parent="$TEST_TMP/n-parent"
+  mkdir -p "$n_parent"
+  run_dispatch n-parent --runner kimi --worktree-parent "$n_parent"
+  assert_eq "$DISPATCH_RC" 0 '(n) explicit --worktree-parent dispatch exits 0'
+  node - "$TEST_TMP/n-parent.json" "$n_parent" <<'NODE'
+const fs=require('fs'),assert=require('assert/strict'),path=require('path');
+const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),parent=fs.realpathSync(process.argv[3]);
+assert.equal(r.status,'committed');
+assert.ok(r.worktree.startsWith(parent+path.sep), 'explicit --worktree-parent wins over the work root (got: '+r.worktree+')');
+console.log('PASS (n) explicit --worktree-parent wins');
+NODE
+  assert_eq "$?" 0 '(n) explicit --worktree-parent wins'
+fi
 finalize_test

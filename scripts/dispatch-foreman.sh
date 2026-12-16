@@ -21,6 +21,7 @@
 #       [--poll <secs>]           # stream poll interval; default 1
 #       [--env-passthrough NAME]  # repeatable: an extra env var the foreman may see
 #       [--kimi-bin <bin>]        # test seam
+#       [--codex-bin <bin>]       # test seam
 #       [--sibling-ref-prefix refs/heads/x/]  # repeatable: a ref namespace ANOTHER concurrent
 #                                 #   run on this repo owns (e.g. a sibling foreman's own
 #                                 #   refs/heads/foreman/ or refs/heads/hands/<other-run>/) —
@@ -131,7 +132,7 @@ source "$SELF_DIR/lib/foreman-backend.sh"
 
 BRIEF_FILE=""; PLAN_FILE=""; MODEL=""; BASE_REF=""; RUN_ID=""; RUN_DIR=""
 LEDGER=""; TOOL_CAP=""; TIMEOUT_SECS=3600; HANDOFF_TIMEOUT=300; POLL=1
-KIMI_BIN="kimi"; KEEP=0; RESUME=0; ANSWER_FILE=""
+KIMI_BIN="kimi"; CODEX_BIN="codex"; KEEP=0; RESUME=0; ANSWER_FILE=""
 FOREMAN_BACKEND=""; GROK_BIN="grok"; MAX_TURNS=12
 VERIFY_CMDS=(); NO_VERIFY_TIP=0
 ENV_PASSTHROUGH=()
@@ -160,6 +161,7 @@ while [ $# -gt 0 ]; do
     --poll) POLL="${2:-}"; shift 2 ;;
     --env-passthrough) ENV_PASSTHROUGH+=("${2:-}"); shift 2 ;;
     --kimi-bin) KIMI_BIN="${2:-}"; shift 2 ;;
+    --codex-bin) CODEX_BIN="${2:-}"; shift 2 ;;
     --sibling-ref-prefix) MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES+=("${2:-}"); shift 2 ;;
     --sibling-path-prefix) MAIN_CHECKOUT_FP_EXCLUDE_PATHS+=("${2:-}"); shift 2 ;;
     --keep) KEEP=1; shift ;;
@@ -192,12 +194,12 @@ emit() {
   local pt="[]"
   if [ "${ENV_PASSTHROUGH[*]+set}" = set ]; then pt="$(json_array_from_lines "$(printf '%s\n' "${ENV_PASSTHROUGH[@]}")")"; fi
   ELAPSED=$(( $(date +%s) - START_TS ))
-  printf '{"status":"%s","run_id":"%s","run_dir":"%s","worktree":"%s","foreman_branch":"%s","foreman_head":"%s","base_sha":"%s","foreman_commits":%s,"hands_branches":%s,"report_written":%s,"report_path":"%s","handoff_written":%s,"handoff_path":"%s","escalation_path":%s,"session_id":"%s","stream_log":"%s","tool_calls":%s,"tool_cap":%s,"containment":"%s","env_policy":"allowlist","env_passthrough":%s,"egress_policy":"unbounded","audit_note":"stream_log is the audit record; the kimi session store under HOME is resume state, not audit","deadline_secs":%s,"elapsed_secs":%s,"main_checkout_boundary":"%s","runner":"kimi","model":"%s","error":"%s"}\n' \
+  printf '{"status":"%s","run_id":"%s","run_dir":"%s","worktree":"%s","foreman_branch":"%s","foreman_head":"%s","base_sha":"%s","foreman_commits":%s,"hands_branches":%s,"report_written":%s,"report_path":"%s","handoff_written":%s,"handoff_path":"%s","escalation_path":%s,"session_id":"%s","stream_log":"%s","tool_calls":%s,"tool_cap":%s,"containment":"%s","env_policy":"allowlist","env_passthrough":%s,"egress_policy":"unbounded","audit_note":"stream_log is the audit record; the kimi session store under HOME is resume state, not audit","deadline_secs":%s,"elapsed_secs":%s,"main_checkout_boundary":"%s","runner":"kimi","backend":"%s","model":"%s","error":"%s"}\n' \
     "$s" "$(json_escape "$RUN_ID")" "$(json_escape "$RUN_DIR")" "$(json_escape "$WT")" "$(json_escape "$BRANCH")" \
     "$FOREMAN_HEAD" "$BASE_SHA" "${FOREMAN_COMMITS:-0}" "$HANDS_JSON" "$report_w" "$(json_escape "${RUN_DIR:+$RUN_DIR/REPORT.md}")" \
     "$handoff_w" "$(json_escape "${RUN_DIR:+$RUN_DIR/HANDOFF.md}")" "$esc" "$(json_escape "$SESSION_ID")" "$(json_escape "$STREAM_LOG")" \
     "${TOOL_CALLS:-0}" "${TOOL_CAP:-0}" "$CONTAINMENT" "$pt" "${TIMEOUT_SECS:-0}" "$ELAPSED" "$MAIN_CHECKOUT_BOUNDARY" \
-    "$(json_escape "$MODEL")" "$(json_escape "$ERROR")"
+    "$(json_escape "$FOREMAN_BACKEND")" "$(json_escape "$MODEL")" "$(json_escape "$ERROR")"
   exit "$rc"
 }
 die_precondition() { STATUS="precondition_failed"; ERROR="$1"; emit; }
@@ -215,7 +217,12 @@ _foreman_model_refuse() { printf '%s\n' "$1" >&2; die_precondition "${1#dispatch
 if [ -z "$MODEL" ]; then
   _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
 fi
-foreman_backend_select || _foreman_model_refuse "dispatch-foreman: --model must be grok*/composer* (grok backend) or kimi* (kimi backend, needs AUTOPILOT_FOREMAN_ALLOW_KIMI=1)"
+if [[ "$MODEL" == gpt-* ]]; then
+  [ -z "$FOREMAN_BACKEND" ] || [ "$FOREMAN_BACKEND" = codex ] || _foreman_model_refuse "dispatch-foreman: model/backend mismatch"
+  FOREMAN_BACKEND=codex
+else
+  foreman_backend_select || _foreman_model_refuse "dispatch-foreman: --model must be gpt-*, grok*/composer*, or kimi* (needs AUTOPILOT_FOREMAN_ALLOW_KIMI=1)"
+fi
 if [ "$FOREMAN_BACKEND" = kimi ] && [ "${AUTOPILOT_FOREMAN_ALLOW_KIMI:-}" != 1 ]; then
   _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
 fi
@@ -249,6 +256,8 @@ case "$MAX_TURNS" in ''|*[!0-9]*|0) die_precondition "--max-turns must be a posi
 if [ "$FOREMAN_BACKEND" = kimi ]; then
   _kimi_stop="$(node "$SELF_DIR/lib/kimi-local-stop.js" check 2>&1)" || die_precondition "$_kimi_stop"
   FOREMAN_BIN="$KIMI_BIN"
+elif [ "$FOREMAN_BACKEND" = codex ]; then
+  FOREMAN_BIN="$CODEX_BIN"
 else
   source "$SELF_DIR/lib/runner-fallback-bin.sh"
   source "$SELF_DIR/lib/grok-effort.sh"
@@ -536,6 +545,8 @@ count_bash_calls() { # <stream file> → prints "<count> <session_id>"
       let j; try{ j=JSON.parse(line); }catch{ continue; }
       if (j && j.role==="assistant" && Array.isArray(j.tool_calls))
         for (const t of j.tool_calls) if (t && t.function && t.function.name==="Bash") n++;
+      if (j && j.type==="item.started" && j.item && j.item.type==="command_execution") n++;
+      if (j && j.type==="thread.started" && typeof j.thread_id==="string") sid=j.thread_id;
       if (j && j.role==="meta" && j.type==="session.resume_hint" && typeof j.session_id==="string") sid=j.session_id;
     }
     process.stdout.write(n+" "+sid);
@@ -680,6 +691,7 @@ run_turn() {
   _foreman_reap_turn
   cnt="$(count_bash_calls "$stream")"; TOOL_CALLS="${cnt%% *}"
   [ -n "${cnt#* }" ] && SESSION_ID="${cnt#* }"
+  if [ "$TOOL_CALLS" -gt "$cap" ]; then TURN_STOP=cap; fi
   return 0
 }
 
@@ -714,6 +726,24 @@ if [ "$FOREMAN_BACKEND" = grok ]; then
   done
   if [ "$_turn" -gt "$MAX_TURNS" ]; then FIRST_STOP=cap; fi
   FIRST_CALLS="$_grok_total"
+elif [ "$FOREMAN_BACKEND" = codex ]; then
+  STREAM_LOG="$RUN_DIR/foreman.stream.jsonl"
+  _git_common="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)"
+  _codex_args=(exec --json --sandbox workspace-write --add-dir "$RUN_DIR" --add-dir "$_git_common" --add-dir "$(dirname "$WT")" -m "$MODEL")
+  if [ "$RESUME" -eq 1 ]; then
+    _prev_sid="$(count_bash_calls "$STREAM_LOG")"; _prev_sid="${_prev_sid#* }"
+    cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"
+    rm -f "$RUN_DIR/ESCALATION.md"
+    _codex_prompt="Depth 0 answered your escalation: read $RUN_DIR/brief.md, $RUN_DIR/plan.md, $RUN_DIR/ANSWER.md and $RUN_DIR/protocol.md, then continue."
+  else
+    _codex_prompt="You are the foreman for run $RUN_ID. Read $RUN_DIR/protocol.md first, then $RUN_DIR/brief.md and $RUN_DIR/plan.md, and carry the plan out under the protocol."
+  fi
+  if [ "$RESUME" -eq 1 ] && [ -n "$_prev_sid" ]; then
+    run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" "${_codex_args[@]}" resume "$_prev_sid" "$_codex_prompt"
+  else
+    run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" "${_codex_args[@]}" "$_codex_prompt"
+  fi
+  FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TURN_EXIT"; FIRST_CALLS="$TOOL_CALLS"
 elif [ "$RESUME" -eq 1 ]; then
   cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"
   rm -f "$RUN_DIR/ESCALATION.md"
@@ -740,6 +770,10 @@ if [ -n "$FIRST_STOP" ] && [ ! -s "$RUN_DIR/HANDOFF.md" ]; then
     _handoff_stream="$RUN_DIR/foreman.stream.handoff.json"
     run_turn "$_handoff_stream" 5 "$HANDOFF_TIMEOUT" --resume "$SESSION_ID" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
     if [ -z "$TURN_STOP" ] && [ "$TURN_EXIT" = 0 ]; then foreman_backend_decision "$_handoff_stream" "$_turn" 5 >/dev/null; fi
+  elif [ "$FOREMAN_BACKEND" = codex ]; then
+    if [ -n "$SESSION_ID" ]; then
+      run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" "${_codex_args[@]}" resume "$SESSION_ID" "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md with what is done, not done, hands and next step."
+    fi
   else
     run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" -c -p "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md now: what is done, what is NOT done (by name), which hands branches exist, and the next concrete step. Do nothing else." --output-format stream-json
   fi
@@ -784,7 +818,7 @@ elif [ "$FIRST_STOP" = cap ]; then
   STATUS="tool_cap_reached"; ERROR="Bash tool call $TOOL_CALLS exceeded the foreman cap of $TOOL_CAP (ironlaw #6, 一刀一命); handoff turn ran"
 elif [ "$FIRST_STOP" = deadline ]; then
   STATUS="deadline_expired"; ERROR="foreman turn exceeded ${TIMEOUT_SECS}s; handoff turn ran"
-elif [ -s "$RUN_DIR/ESCALATION.md" ] && { [ "$FOREMAN_BACKEND" = kimi ] || [ "${_grok_next:-}" = escalate ]; }; then
+elif [ -s "$RUN_DIR/ESCALATION.md" ] && { [ "$FOREMAN_BACKEND" != grok ] || [ "${_grok_next:-}" = escalate ]; }; then
   STATUS="escalated"
 elif [ "$FIRST_EXIT" != "0" ]; then
   STATUS="foreman_failed"; ERROR="kimi exited $FIRST_EXIT (see $STREAM_LOG.stderr)"

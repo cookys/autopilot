@@ -1,20 +1,42 @@
 #!/usr/bin/env bash
-# refill-sweep.sh — the refill inventory: walk this courier's seats and report, per seat, what is
-# running (six signals), up to three startable candidates, and the rejection reasons. The pick-
-# and-start has retired with its resident timer (the former scripts/systemd/autopilot-refill-sweep.
-# {service,timer} are deleted): the fleet courier is the sole refiller — it takes a run lease for
-# the ticket's seat and sends that seat the 補單: chat that scripts/refill-adapter.sh turns into
-# the dispatch-refill.sh call — so a non-dry-run run prints one handoff line and exits 0 without
-# starting any process.
+# refill-sweep.sh — the refill sweep: walk this courier's seats, report per seat what is running
+# (six signals), up to three startable candidates and the rejection reasons, and — on a non-
+# dry-run round — START them. The 2026-12-17 handoff-only round (one line, exit 0) left every
+# seat's queue untouched: nothing in this repo ever ran scripts/refill-adapter.sh, and the
+# courier only sends its 補單: chat when a child ends, so a seat with zero running lanes never
+# heard from it (PM finding, Fleet-Task 01MA0FT00ECE8GA9NH296BQEPT). Each startable candidate of
+# a real round therefore goes out as one detached run:
+#   setsid nohup timeout <TTL> bash scripts/dispatch-refill.sh --task <id> --foreground \
+#       --seat <seat> --repo-root <repo>
+# at most max_start_per_round per seat per round, one log per task under
+# <state>/refill-sweep/ and one JSON row {at,seat,task,log,pid} per start in
+# <state>/refill-sweep-starts.jsonl. The sweep's own single-instance lock (fd 9) is closed for
+# every spawned child, so a started run never holds the next round out.
+#
+# WHY a ticket is never restarted: the candidate list itself excludes everything the six running
+# signals and the active digest:<id> locks say is in flight, and each started dispatch holds
+# digest:<id> (dispatch-refill's claim, TTL 6000 s) until its run ends — the next round sees the
+# held lock in its census and the ticket in its skip list, exactly as the pre-retirement fill
+# loop relied on. A capped seat (notes set: no_seat_map, repo_not_git, machine_cap or
+# per_seat_cap) starts nothing, the same gate the retired loop's `while [ -z "$notes" ]` had.
 #
 # WHY the inventory stays: the 續工 rule reads the --dry-run row (running, candidates, reasons)
-# to decide whether a seat still has startable work, whatever the lanes' state.
+# to decide whether a seat still has startable work, whatever the lanes' state. A dry run
+# starts nothing and writes no start rows.
 #
 # Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
 # Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
 # lock list or a task cannot be read. AUTOPILOT_REFILL_PER_SEAT defaults to 8 and
 # AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
 # A dry run prints measured running, up to three candidates and rejection reasons.
+#
+# TEST SEAMS (env):
+#   REFILL_SWEEP_REFILL_SH   the dispatch script (default <repo>/scripts/dispatch-refill.sh);
+#                            tests and scripts/refill-replay.sh point it at a stub
+#   AUTOPILOT_FLEET_BIN / FLEET_BIN   the fleet binary (default fleet)
+#   REFILL_SWEEP_BOARD_JS / REFILL_SWEEP_CHECK_MERGED_JS   the board and merged-check scripts
+#   AUTOPILOT_STATE_DIR / AUTOPILOT_HOME   the state dir (start logs and rows land under it)
+#   AUTOPILOT_REFILL_DISPATCH_RUN_DIRS   overrides the manifest scan dirs (isolation for tests)
 
 set -uo pipefail
 
@@ -27,6 +49,9 @@ if [ "$FLEET" = fleet ] && [ -z "${AUTOPILOT_FLEET_BIN:-}${FLEET_BIN:-}" ] && ! 
 fi
 BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
+# The script a non-dry-run round starts, one detached process per candidate. Tests and
+# scripts/refill-replay.sh point it at a stub (REFILL_SWEEP_REFILL_SH).
+REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
 PER_SEAT_DEFAULT=8
 PER_SEAT="${AUTOPILOT_REFILL_PER_SEAT:-$PER_SEAT_DEFAULT}"
 MACHINE_CAP="${AUTOPILOT_REFILL_MACHINE_CAP:-92}"
@@ -66,18 +91,16 @@ case "$MACHINE_CAP" in
   ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_MACHINE_CAP must be a non-negative integer, got: $MACHINE_CAP" >&2; exit 2 ;;
 esac
 
-# A non-dry-run run starts nothing and answers nothing: the courier's 補單: chat plus
-# scripts/refill-adapter.sh is the only refill path now, and the row this sweep inventories
-# exists for the --dry-run 續工 read. One line, exit 0, before any fleet read or process starts.
-if [ "$DRY_RUN" -ne 1 ]; then
-  echo "refill-sweep: 起跑已改由 fleet courier 補單＋scripts/refill-adapter.sh"
-  exit 0
-fi
-
 # The state directory: AUTOPILOT_HOME's state/ is the contract's path; AUTOPILOT_STATE_DIR (what
 # lib/state-dir.js resolves) overrides it wholesale.
 state_dir="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
 lock_file="$state_dir/refill-sweep.lock"
+# Start bookkeeping for non-dry-run rounds: one log per started task, one jsonl row per start.
+# START_TIMEOUT_SECS is hardcoded (not a new AUTOPILOT_* knob: check-config-docs.js gates
+# unregistered env vars) and matches the default a 補單 handoff would have used.
+START_TIMEOUT_SECS=14400
+starts_log_dir="$state_dir/refill-sweep"
+starts_jsonl="$state_dir/refill-sweep-starts.jsonl"
 
 # ---- running detection beyond the digest locks ----------------------------------------------------------------------
 # A ticket counts as running when any one of six signals says so (PM 01M9RVQEFX ruling 1):
@@ -479,7 +502,7 @@ sweep_seat() { # <member>
   local member="$1"
   local seat="$member"
   local running=0 started=0 startable=0 reason="" notes="" reason_json="" queue_json="" queue_ok=0
-  local m="" cid="" candidates="[]"
+  local m="" cid="" candidates="[]" start_ids=""
 
   # whoami names this member's own address, so use it; otherwise the bare member, which
   # dispatch-refill.sh resolves through the member form of the list.
@@ -582,9 +605,9 @@ sweep_seat() { # <member>
   # retired fill loop checked — so a dry run at machine cap reports machine_cap even on an
   # empty seat; started stays 0 here, the pre-rfa2 expression kept intact.
   [ -n "$notes" ] || [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || notes="machine_cap"
-  # The fill itself is gone (the courier's 補單: chat + scripts/refill-adapter.sh starts the
-  # dispatch now); a full seat still reports its cap reason so the row tells "no headroom"
-  # apart from "no startable ticket".
+  # A capped seat starts nothing this round — the same gate the retired fill loop's
+  # `while [ -z "$notes" ]` had; a full seat still reports its cap reason so the row tells
+  # "no headroom" apart from "no startable ticket".
   [ -n "$notes" ] || [ "$capacity_live" -lt "$PER_SEAT" ] || notes="per_seat_cap"
 
   # ---- the report ------------------------------------------------------------------------------------------
@@ -626,6 +649,12 @@ sweep_seat() { # <member>
         if [ "$startable" -le 3 ]; then
           candidates="$(printf '%s' "$candidates" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:process.argv[1],title:process.argv[2]}); process.stdout.write(JSON.stringify(a));' "$cid" "$_ctitle")"
         fi
+        # A non-dry-run round starts what its cap allows; the dry run only inventories. The
+        # cap and the notes gate are applied here, once, so the start block below never
+        # re-derives them.
+        if [ "$DRY_RUN" -ne 1 ] && [ -z "$notes" ] && [ "$startable" -le "$max_start_per_round" ]; then
+          start_ids="${start_ids:+$start_ids$'\n'}$cid"
+        fi
         continue
       fi
       [ "$m" = "merged" ] && reason="merged" || reason="undecidable"
@@ -638,6 +667,38 @@ sweep_seat() { # <member>
         });' "$cid" "$reason")"
       [ -n "$reason_json" ] || reason_json="[]"
     done <<< "$queue_rows"
+  fi
+
+  # ---- the starts (non-dry-run only) -------------------------------------------------------------------------------
+  # One detached dispatch-refill run per collected candidate (the cap and notes gates were
+  # applied during collection, so this list is already bounded). Each child:
+  #   closes fd 9 (`9>&-`) so a started run never holds the sweep's single-instance lock
+  #     against the next round (the retired pre-rfa2 fill loop closed it the same way);
+  #   claims digest:<id> inside dispatch-refill (TTL 6000) until its run ends — the next
+  #     round's lock census then sees the ticket in flight and the candidate loop skips it,
+  #     which is the no-restart guarantee;
+  #   logs under <state>/refill-sweep/ and appends one jsonl row to <state>/refill-sweep-
+  #     starts.jsonl. Start lines go to stderr: stdout carries the --json rows only.
+  if [ "$DRY_RUN" -ne 1 ] && [ -n "$start_ids" ]; then
+    local sid="" spawn_pid="" start_log=""
+    if mkdir -p "$starts_log_dir" 2>/dev/null; then
+      while IFS= read -r sid; do
+        [ -n "$sid" ] || continue
+        start_log="$starts_log_dir/refill-$sid.log"
+        if command -v setsid >/dev/null 2>&1; then
+          setsid nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
+        else
+          nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
+        fi
+        spawn_pid=$!
+        disown 2>/dev/null || true
+        started=$((started + 1))
+        printf '{"at":%d,"seat":"%s","task":"%s","log":"%s","pid":%d}\n' "$(date +%s%3N)" "$seat" "$sid" "$start_log" "$spawn_pid" >> "$starts_jsonl" 2>/dev/null || echo "refill-sweep: warn: cannot append $starts_jsonl" >&2
+        echo "refill-sweep: started task=$sid seat=$seat log=$start_log" >&2
+      done <<< "$start_ids"
+    else
+      echo "refill-sweep: cannot create $starts_log_dir; no starts this round" >&2
+    fi
   fi
 
   if [ -n "$notes" ]; then
@@ -658,7 +719,8 @@ sweep_seat() { # <member>
 
 # ---- 5. the walk -----------------------------------------------------------------------------------------------
 # Every seat, one at a time: one seat's failure is that seat's row, never the sweep's exit. The
-# row is printed (dry run is the only run kind now); nothing is written and nothing is started.
+# row is printed for a dry run and a --json run alike; a non-dry-run round starts its seat's
+# candidates inside sweep_seat before its row is printed.
 # All three temp files are created here, AFTER the single-instance flock was taken and immediately
 # before the EXIT trap: every earlier exit (including the expected non-failure lock-contention
 # exit) must leave no temp files behind.

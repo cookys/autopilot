@@ -1196,6 +1196,13 @@
    "reason": "Merge commit message scratch of one ticket-run; removed by the EXIT trap."
   },
   {
+   "pattern": "ticket-run-land-stdout-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Land-step stdout of one ticket-run; removed after its JSON is read."
+  },
+  {
    "pattern": "ticket-run-merge-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",

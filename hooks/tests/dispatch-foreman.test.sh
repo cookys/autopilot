@@ -685,6 +685,8 @@ assert_contains "$(cat "$CN_LOG")" "--runner grok" "16/6: ... and the gate was s
 # ======================================================================= 17 codex stream cap
 cat > "$STUBDIR/codex" <<'STUB'
 #!/usr/bin/env bash
+n=0; while [ -e "$(dirname "$0")/codex.argv.$n" ]; do n=$((n+1)); done
+printf '%s\n' "$@" > "$(dirname "$0")/codex.argv.$n"
 printf '%s\n' '{"type":"thread.started","thread_id":"stub-thread"}'
 printf '%s\n' '{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"true"}}'
 printf '%s\n' '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"true"}}'
@@ -696,5 +698,7 @@ assert_eq "$RC" "1" "17: codex cap exits 1"
 assert_eq "$(field "$OUT" backend)" "codex" "17: codex backend reported"
 assert_eq "$(field "$OUT" status)" "tool_cap_reached" "17: codex tool cap enforced"
 assert_eq "$(field "$OUT" tool_calls)" "2" "17: codex commands counted"
+assert_contains "$(cat "$STUBDIR/codex.argv.1")" "$(printf '%s\n' --sandbox workspace-write)" "17: handoff uses workspace-write sandbox"
+assert_contains "$(cat "$STUBDIR/codex.argv.1")" "$(printf '%s\n' -m gpt-6.1-terra)" "17: handoff uses requested model"
 
 finalize_test

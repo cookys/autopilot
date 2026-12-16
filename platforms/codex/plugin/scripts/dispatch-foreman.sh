@@ -731,13 +731,18 @@ elif [ "$FOREMAN_BACKEND" = codex ]; then
   _git_common="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)"
   _codex_args=(exec --json --sandbox workspace-write --add-dir "$RUN_DIR" --add-dir "$_git_common" --add-dir "$(dirname "$WT")" -m "$MODEL")
   if [ "$RESUME" -eq 1 ]; then
+    _prev_sid="$(count_bash_calls "$STREAM_LOG")"; _prev_sid="${_prev_sid#* }"
     cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"
     rm -f "$RUN_DIR/ESCALATION.md"
-    _codex_prompt="Depth 0 answered your escalation: read $RUN_DIR/ANSWER.md and continue under $RUN_DIR/protocol.md."
+    _codex_prompt="Depth 0 answered your escalation: read $RUN_DIR/brief.md, $RUN_DIR/plan.md, $RUN_DIR/ANSWER.md and $RUN_DIR/protocol.md, then continue."
   else
     _codex_prompt="You are the foreman for run $RUN_ID. Read $RUN_DIR/protocol.md first, then $RUN_DIR/brief.md and $RUN_DIR/plan.md, and carry the plan out under the protocol."
   fi
-  run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" "${_codex_args[@]}" "$_codex_prompt"
+  if [ "$RESUME" -eq 1 ] && [ -n "$_prev_sid" ]; then
+    run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" "${_codex_args[@]}" resume "$_prev_sid" "$_codex_prompt"
+  else
+    run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" "${_codex_args[@]}" "$_codex_prompt"
+  fi
   FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TURN_EXIT"; FIRST_CALLS="$TOOL_CALLS"
 elif [ "$RESUME" -eq 1 ]; then
   cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"
@@ -767,7 +772,7 @@ if [ -n "$FIRST_STOP" ] && [ ! -s "$RUN_DIR/HANDOFF.md" ]; then
     if [ -z "$TURN_STOP" ] && [ "$TURN_EXIT" = 0 ]; then foreman_backend_decision "$_handoff_stream" "$_turn" 5 >/dev/null; fi
   elif [ "$FOREMAN_BACKEND" = codex ]; then
     if [ -n "$SESSION_ID" ]; then
-      run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" exec resume --json "$SESSION_ID" "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md with what is done, not done, hands and next step."
+      run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" "${_codex_args[@]}" resume "$SESSION_ID" "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md with what is done, not done, hands and next step."
     fi
   else
     run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" -c -p "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md now: what is done, what is NOT done (by name), which hands branches exist, and the next concrete step. Do nothing else." --output-format stream-json

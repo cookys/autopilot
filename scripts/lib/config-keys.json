@@ -12653,6 +12653,570 @@
       "doc": null,
       "relates": [],
       "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_ATTACH_RECEIPT_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the path of scripts/attach-receipt.js used by ticket-run.sh; a test seam with the same precedence as STAGE_EVENT_JS."
+    },
+    {
+      "name": "AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "4",
+      "readers": [
+        "scripts/dispatch-author.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "How many times a dispatch-author local-gateway answer hit by a rate limit is retried before the run gives up."
+    },
+    {
+      "name": "AUTOPILOT_AUTO_REFILL",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_REFILL_SLOTS",
+        "AUTOPILOT_REFILL_CHILD"
+      ],
+      "summary": "Set to 1 so a finished dispatch-hetero run launches the background dispatch-refill.sh to pick the seat's next startable ticket; never waits and never changes the run's result or exit code."
+    },
+    {
+      "name": "AUTOPILOT_CURSOR_BROKER_GROUP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/cursor-broker-client.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_KIMI_BROKER_GROUP"
+      ],
+      "note": "Broker lane group the cursor broker client joins when runner is not kimi; falls back to the socket group passed by the caller."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_BOARD_PUBLISH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/dispatch-usage.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to off to disable the throttled dispatch-board publish trigger entirely; used by tests and probes."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_LOG_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-ticket.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_DISPATCH_RUNS_DIR"
+      ],
+      "note": "Directory of the dispatch log, defaulting to the runs dir; a test points it at a read-only dir to force the detached launch's log redirection to fail synchronously."
+    },
+    {
+      "name": "AUTOPILOT_FAST_REVIEW_CWD_CHECK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FAST_REVIEW_ROOT"
+      ],
+      "note": "Test seam for the fast-review cwd placement: trusted simulates a /fast cwd, any other non-empty value simulates an untrusted cwd."
+    },
+    {
+      "name": "AUTOPILOT_FAST_REVIEW_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FAST_REVIEW_CWD_CHECK"
+      ],
+      "note": "Overrides the fast-review placement directory itself (tests); without it the placement follows lib/fast-tmp.sh resolution."
+    },
+    {
+      "name": "AUTOPILOT_FLEET_FLOOR_JSON",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/fixinv/D12.py"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FLEET_TASKS_JSON"
+      ],
+      "note": "Test-only fixture path for the floor document (same input as --fleet-json): a run using it prints provenance=fixture-file and never counts as live proof."
+    },
+    {
+      "name": "AUTOPILOT_FLEET_READONLY_SOCKET",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/fleet-readonly-shim.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of the fleet broker's read-only unix socket, set by dispatch-hetero.sh into the sandbox env and consumed by the fleet-readonly shim."
+    },
+    {
+      "name": "AUTOPILOT_FLEET_TASKS_JSON",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/fixinv/D12.py"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FLEET_FLOOR_JSON"
+      ],
+      "note": "Test-only fixture path for the hub rows (same input as --tasks-json): a run using it prints provenance=fixture-file and never counts as live proof."
+    },
+    {
+      "name": "AUTOPILOT_FOREMAN_ALLOW_KIMI",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-foreman.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to 1 to allow the kimi backend for the foreman dispatch (foreman is grok 4.7 low by rule; kimi is selectable only under the fleet/autopilot gate exception)."
+    },
+    {
+      "name": "AUTOPILOT_FOREMAN_SKIP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/resolve-dispatch.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Comma-separated list of foreman routes the role=foreman rung loop skips (e.g. a retired rung); each route is matched as ,<route>,."
+    },
+    {
+      "name": "AUTOPILOT_GATE_EXEC_TOOLS_TSV",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/seat-test-direct-log.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the gate-exec tools tsv path (/etc/hangar/gate-exec-tools.tsv) that seat-test-direct-log.js reads; the file's mere presence is the hook's only activation signal."
+    },
+    {
+      "name": "AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "180",
+      "readers": [
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Deadline seconds for the detached handoff-clear watchdog spawned after an accepted clear; 0 disables the spawn, 1..3600 is used as-is, anything else falls back to 180 with one invalid row."
+    },
+    {
+      "name": "AUTOPILOT_HETERO_REUSE_BRANCH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 by ticket-run's re-dispatch rounds (and honoured from env) so the rail attaches a worktree to the branch an earlier round already created instead of refusing branch-exists; the worktree itself is still new."
+    },
+    {
+      "name": "AUTOPILOT_KIMI_BROKER_GROUP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/cursor-broker-client.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_CURSOR_BROKER_GROUP"
+      ],
+      "note": "Broker lane group the cursor broker client joins when runner is kimi; falls back to the socket group passed by the caller."
+    },
+    {
+      "name": "AUTOPILOT_LEAD_JUDGE_MODEL",
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "default": "qwen-local",
+      "readers": [
+        "hooks/lead-judge-prefilter.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_LEAD_JUDGE_PREFILTER"
+      ],
+      "summary": "Roster model or endpoint name the lead-judge prefilter asks to judge a lead reply; unset falls back to qwen-local."
+    },
+    {
+      "name": "AUTOPILOT_LEAD_JUDGE_PREFILTER",
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "default": null,
+      "readers": [
+        "hooks/lead-judge-prefilter.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_LEAD_JUDGE_MODEL"
+      ],
+      "summary": "Set to 0, off, false or no to disable the lead-judge prefilter hook entirely."
+    },
+    {
+      "name": "AUTOPILOT_LEAD_JUDGE_RESOLVE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/lead-judge-prefilter.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LEAD_JUDGE_MODEL"
+      ],
+      "note": "resolve-endpoint.sh variant the lead-judge prefilter resolves its model through (tests); unset uses the default resolver."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_SLOT_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/redo-dispatch.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the scripts/lib/local-impl-slot.js path that redo-dispatch.js probes for a local engine; for isolated testing."
+    },
+    {
+      "name": "AUTOPILOT_ONESHOT_EXEMPTIONS_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/claude-home-read-guard.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the oneshot tool-exemptions list read by claude-home-read-guard.js (default hooks/lib/oneshot-tool-exemptions.json); unreadable or malformed means no exemption (fail closed)."
+    },
+    {
+      "name": "AUTOPILOT_OPENCODE_CHECK_ONLY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": "0",
+      "readers": [
+        "scripts/install-opencode.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 so install-opencode.sh stops after the opencode version check and does not run the symlink setup."
+    },
+    {
+      "name": "AUTOPILOT_PM_OWN_FAULT_GATE",
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "default": "block",
+      "readers": [
+        "hooks/pm-own-fault-gate.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "PM seat Stop gate mode: block (default) asks for a mechanism when an admission lacks one, log records without blocking, off skips the hook; every hit appends to state/pm-own-fault-gate.jsonl."
+    },
+    {
+      "name": "AUTOPILOT_PM_SEAT_CONFIG",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/lib/pm-seat.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the courier decisions.toml path (default ~/.config/fleet/decisions.toml) that hooks/lib/pm-seat.js reads to decide whether this seat is the PM; unreadable or malformed counts as not PM."
+    },
+    {
+      "name": "AUTOPILOT_READBACK_MAX_TOKENS",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "16384",
+      "readers": [
+        "scripts/lib/readback-loop.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "max_tokens carried by a readback-loop request; a non-positive-safe-integer value falls back to the default (8192 for qwen-local, 16384 otherwise)."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_CHILD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AUTO_REFILL",
+        "AUTOPILOT_REFILL_ROTATION_FD"
+      ],
+      "note": "Set to 1 by dispatch-refill.sh on its ticket-run child env so the finished row triggers the NEXT refill (one layer at a time); the slot cap bounds the chain."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_DISPATCH_RUN_DIRS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Colon-separated directories refill-sweep.sh scans for dispatch manifests instead of the three default rail runs dirs; used by tests."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_MACHINE_CAP",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "92",
+      "readers": [
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_REFILL_PER_SEAT"
+      ],
+      "summary": "Fleet-wide cap on active digest:<task-id> fleet locks that refill-sweep.sh counts per machine before dispatching more work."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_PER_SEAT",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "8",
+      "readers": [
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_REFILL_MACHINE_CAP"
+      ],
+      "summary": "Per-seat cap on active digest:<task-id> fleet locks that refill-sweep.sh counts before dispatching more work for one seat."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_ROTATION_FD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_CHILD"
+      ],
+      "note": "File descriptor of the refill rotation lock, passed from dispatch-refill.sh to its ticket-run child so dispatch-hetero.sh can release the selector as soon as the new branch is visible."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_RUNNING_WINDOW_SECS",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "1800",
+      "readers": [
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Seconds of recent activity (worktree commits or progress comments) within which a ticket still counts as running for refill-sweep.sh; a non-negative integer, non-integer exits 2."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_SLOTS",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "8",
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-adapter.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_AUTO_REFILL"
+      ],
+      "summary": "Global cap N of concurrent refill dispatches held as digest-slot:1..N fleet locks (dispatch-refill.sh --slots N wins); when all N are held a run exits 0 printing refill: slots full."
+    },
+    {
+      "name": "AUTOPILOT_REPLAY_SEAT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/refill-replay.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seat the offline refill replay marked for a dispatch, read by the stubbed fleet queries inside the replay sandbox; never read by the real rails."
+    },
+    {
+      "name": "AUTOPILOT_TEST_POST_MERGE_BASE_WT_FAIL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/post-merge-suite.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "When set, forces the base worktree add in post-merge-suite.sh to fail with the fixed test-seam message; the real git command never runs."
+    },
+    {
+      "name": "AUTOPILOT_TEST_POST_MERGE_LEFT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/post-merge-suite.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test seam pinning the post-merge-suite deadline countdown to spent (0); any other value is ignored so a positive pin cannot escape is_cap with a 137 before the deadline."
+    },
+    {
+      "name": "AUTOPILOT_TICKET_LOCK_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TICKET_LOCK_PATH"
+      ],
+      "note": "Overrides the uid-derived ticket lock directory (/tmp/autopilot-ticket-locks-<uid>) for tests only; the default is environment-independent so two dispatchers of one ticket always lock in the same directory."
+    },
+    {
+      "name": "AUTOPILOT_TICKET_LOCK_PATH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TICKET_LOCK_DIR"
+      ],
+      "note": "Path of the per-ticket flock file, exported by the main dispatch-hetero process and read by its detached wrapper so both ends serialize on the same lock."
+    },
+    {
+      "name": "AUTOPILOT_TICKET_RUN_NO_COMMENT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "0",
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 to suppress the fleet intake/merged comments (and the merged stage event) entirely, for a caller that keeps the run off the hub."
+    },
+    {
+      "name": "role_endpoints",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Dispatch, topology and endpoints",
+      "type": "object",
+      "default": null,
+      "readers": [
+        "scripts/lib/local-impl-slot.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Per-role fallback endpoint lists for the implicit local implementer: a role considers only the intersection of its list with config.endpoints; without an entry every endpoint stays a candidate, and an empty intersection falls back to every endpoint."
     }
   ]
 }

@@ -359,6 +359,92 @@ test('dangling symlink into a git repo resolves to the repo', () => {
   assert.equal(res.status, 2, `dangling symlink write denied (got ${res.status}, stderr: ${res.stderr})`);
 });
 
+// Review round 2 (git-root-chain-full-path): the ancestor walk used to push FULL paths into
+// its chain and re-join them onto the realpath'd ancestor (`path.join(real, chain[i])`), which
+// corrupts the walk for every missing file: writing <dir>/out.txt when <dir>/<dir>/.git exists
+// used to resolve to <dir>/<dir>/out.txt and walk the WRONG subtree, denying a write outside
+// the repo. Missing components cannot contain `.git`, so the .git walk starts at the realpath'd
+// ancestor and only the missing leaf is re-joined.
+test('missing file beside a nested .git walk stays outside the repo (no false deny)', () => {
+  const { dir } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  const sandboxDir = path.join(dir, 'sandbox');
+  fs.mkdirSync(sandboxDir, { recursive: true });
+  makeRepo(path.join(sandboxDir, 'sandbox')); // <dir>/sandbox/sandbox/.git exists
+  const missing = path.join(sandboxDir, 'out.txt'); // sibling of the nested repo root
+  assert.equal(gitRootOf(missing), null,
+    `gitRootOf(<missing>) must be null when no ancestor carries .git (got ${gitRootOf(missing)})`);
+  assert.equal(gitRootOf(path.join(repo, 'nope')), path.join(repo, '.git'),
+    'a missing file inside a real repo still walks up to its .git');
+});
+
+// Review round 2 (git-root-lexical-dotdot-bypass): POSIX opens a path by resolving symlinks
+// component by component BEFORE `..`, so <sandbox>/outside/link/../f.js with
+// link -> <repo>/sub opens <repo>/f.js. `path.resolve()` used to collapse `<symlink>/..`
+// lexically first, checking <sandbox>/outside/f.js (outside the repo) and allowing the write.
+// The guard must realpath the un-collapsed path first.
+test('lexical <symlink>/.. resolves through the symlink before denying (repo hit)', () => {
+  const { dir, env } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  const repoSub = path.join(repo, 'sub');
+  fs.mkdirSync(repoSub, { recursive: true });
+  const sandboxRoot = path.join(dir, 'sandbox');
+  const outside = path.join(sandboxRoot, 'outside');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.symlinkSync(repoSub, path.join(outside, 'link'));
+  const proj = path.join(dir, 'proj');
+  writeBrief(proj, 'sessDD1', 'agentDD1', EXEC_BRIEF);
+  // POSIX opens <sandbox>/outside/link/../f.js as <repo>/f.js — inside the repo. The path is
+  // built by string concat, NOT path.join: path.join collapses `link/..` lexically, which
+  // would erase the very bypass under test.
+  const uncollapsed = `${outside}/link/../f.js`;
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sessDD1', agentId: 'agentDD1', cwd: dir,
+    tool: 'Write', input: { file_path: uncollapsed },
+  }), env);
+  assert.equal(res.status, 2, `symlink-then-dotdot write into the repo denied (got ${res.status}, stderr: ${res.stderr})`);
+});
+
+// Review round 2 (git-root-lexical-dotdot-bypass, unit half): gitRootOf must resolve the
+// un-collapsed path itself — <sandbox>/outside/link/../f.js -> <repo>/f.js -> the repo's .git.
+test('gitRootOf resolves a lexical <symlink>/.. through the symlink', () => {
+  const { dir } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  const repoSub = path.join(repo, 'sub');
+  fs.mkdirSync(repoSub, { recursive: true });
+  const sandboxRoot = path.join(dir, 'sandbox');
+  const outside = path.join(sandboxRoot, 'outside');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.symlinkSync(repoSub, path.join(outside, 'link'));
+  // String concat, not path.join: path.join would collapse `link/..` lexically.
+  const resolved = gitRootOf(`${outside}/link/../f.js`);
+  assert.ok(resolved, `gitRootOf must find the repo for the un-collapsed path (got ${resolved})`);
+  assert.equal(fs.realpathSync(resolved), fs.realpathSync(path.join(repo, '.git')),
+    'gitRootOf resolves the symlinked component before the dotdot');
+});
+
+// Review round 2 (brief-candidate-dir-shadow): briefOf used to stop at the first candidate
+// `subagents` directory that EXISTS, without checking that `agent-<id>.jsonl` is inside it.
+// With an unrelated empty <proj>/subagents present next to the standard layout
+// <proj>/<sid>.jsonl + <proj>/<sid>/subagents/agent-<id>.jsonl, the hook got ENOENT at the
+// first dir and failed open, allowing an executor edit in a repo.
+test('shadowed empty subagents dir does not hide the standard-layout brief', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sessShadow', 'agentShadow', EXEC_BRIEF); // writes <proj>/<sid>.jsonl + <proj>/<sid>/subagents/
+  fs.mkdirSync(path.join(proj, 'subagents'), { recursive: true }); // an unrelated, empty candidate dir
+  const res = runHook({
+    session_id: 'sessShadow',
+    transcript_path: path.join(proj, 'sessShadow.jsonl'), // standard main-transcript layout
+    agent_id: 'agentShadow',
+    cwd: repo,
+    tool_name: 'Edit',
+    tool_input: { file_path: path.join(repo, 'src', 'a.js') },
+  }, env);
+  assert.equal(res.status, 2, `standard-layout brief found despite shadowing dir (got ${res.status}, stderr: ${res.stderr})`);
+});
+
 // ---- negative control (repo convention, evidence-discipline §58) --------------------------------
 // Strip the deny decision from a COPY of the hook (the exit-2 branch becomes a pass-through):
 // the executor deny case must go green (allow), proving the deny above comes from the rule,

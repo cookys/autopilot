@@ -47,44 +47,85 @@ function briefRole(text) {
 // The walk starts on the REAL path: on hosts where the tmp root is a symlink (macOS /tmp ->
 // /private/tmp) an unresolved walk would miss a repo under the symlinked root. A missing
 // leaf (a new file, or a dangling symlink whose target does not exist) cannot be realpath'd
-// as a whole, so the nearest existing ancestor is realpath'd first and the unresolved leaf
-// is re-joined — otherwise a symlink pointing into a repo (/tmp/link -> <repo>/sub, or a
-// dangling /tmp/out.js -> <repo>/new.js) would walk the literal /tmp path and fail open.
+// as a whole, so the nearest existing ancestor is realpath'd first and the unresolved leaf is
+// re-joined — otherwise a symlink pointing into a repo (/tmp/link -> <repo>/sub, or a dangling
+// /tmp/out.js -> <repo>/new.js) would walk the literal /tmp path and fail open.
+// POSIX resolves a path component by component, following a symlink BEFORE applying `..`
+// (open(2)): <sandbox>/outside/link/../f.js with link -> <repo>/sub opens <repo>/f.js, while
+// path.resolve() collapses `<symlink>/..` lexically to <sandbox>/outside/f.js. So `dir` is
+// split into segments (never lexical-collapsed), resolved POSIX-style per component, and the
+// .git walk starts at the deepest RESOLVED existing ancestor — the missing trailing
+// components cannot contain a .git and are never joined onto the walk.
+// Returns null when no ancestor carries a .git.
 function gitRootOf(dir) {
-  const abs = path.resolve(String(dir || ''));
-  let real;
-  try {
-    real = fs.realpathSync(abs);
-  } catch {
-    // Resolve ancestor-by-ancestor: symlink leaf components get followed, the (missing) leaf
-    // stays unresolved, then the nearest existing ancestor is realpath'd. The hop cap keeps a
-    // self-referential symlink loop (which realpathSync would reject with ELOOP) bounded.
-    const chain = []; // from the missing leaf upward
-    let d = abs;
-    let hops = 0;
+  const raw = String(dir || '');
+  const isAbs = raw.startsWith('/');
+  const segs = raw.split('/').filter((s) => s && s !== '.');
+  // Resolution state: `stack` holds the segments resolved so far (no leading slash); each
+  // entry is a RESOLVED component — a directory, or a missing leaf kept literal (its name is
+  // what the caller asked for). `resolved` is how many stack entries have been lstat'd as
+  // existing (the leading cwd entries and every directory/symlink); everything past it is a
+  // missing trailing component. A relative target seeds the stack with the realpath'd cwd.
+  const stack = [];
+  let resolved = 0;
+  let hops = 0;
+  const push = (seg) => { stack.push(seg); resolved += 1; };
+  const resolveSeg = (seg) => {
+    if (seg === '..') { // POSIX: `..` pops the component before it (resolved or not)
+      stack.pop();
+      if (resolved > stack.length) resolved = stack.length;
+      return;
+    }
+    // Absolute targets join as `/stack/seg`; a relative stack (cwd-seeded) joins as `stack/seg`.
+    let p = isAbs ? (stack.length ? `/${stack.join('/')}/${seg}` : `/${seg}`)
+                  : (stack.length ? `${stack.join('/')}/${seg}` : seg);
     for (;;) {
       let st;
-      try { st = fs.lstatSync(d); } catch { chain.push(d); d = path.dirname(d); continue; }
-      if (st.isSymbolicLink()) {
-        if (++hops > 64) { real = abs; break; } // symlink loop: fall back to the literal walk
-        const target = fs.readlinkSync(d);
-        let parent = path.dirname(d);
-        try { parent = fs.realpathSync(parent); } catch { /* use the literal parent */ }
-        d = path.isAbsolute(target) ? target : path.join(parent, target);
-        continue; // re-stat the resolved path
+      try { st = fs.lstatSync(p); } catch { stack.push(seg); return; } // missing: literal, unresolved
+      if (!st.isSymbolicLink()) { push(seg); return; }
+      if (++hops > 64) { stack.push(seg); return; } // symlink loop: keep the name literal
+      const target = fs.readlinkSync(p);
+      // The symlink's own name is REPLACED by the target: the target's components go on the
+      // stack and the loop re-stats the resolved target path (`<target>`) — the symlink's
+      // name is gone, so it is never pushed again. An absolute target restarts at the root.
+      if (path.isAbsolute(target)) { stack.length = 0; resolved = 0; }
+      for (const t of target.split('/').filter((s) => s && s !== '.')) {
+        if (t === '..') {
+          stack.pop();
+          if (resolved > stack.length) resolved = stack.length;
+          continue;
+        }
+        stack.push(t);
+        resolved += 1;
       }
-      chain.push(d);
-      break; // an existing directory: realpath it
+      p = stack.length ? (isAbs ? `/${stack.join('/')}` : stack.join('/')) : (isAbs ? '/' : '.');
+      // A dangling target keeps the literal name and stops resolving (the walk-up below
+      // still checks ancestors for a .git); a live target re-enters the loop to follow any
+      // chain (the target itself may be a symlink). The re-stat result decides: missing ->
+      // literal; symlink -> follow again; anything else -> the segment is resolved and the
+      // loop ends WITHOUT pushing (the target components are already on the stack).
+      try {
+        const st2 = fs.lstatSync(p);
+        if (!st2.isSymbolicLink()) return; // resolved: target components already on the stack
+      } catch { stack.push(seg); return; }
     }
-    if (real === undefined) {
-      let base;
-      try { base = fs.realpathSync(d); }
-      catch { base = d; } // fully unresolvable (e.g. missing ancestor): walk the literal path
-      real = base;
-      for (let i = chain.length - 2; i >= 0; i--) real = path.join(real, chain[i]);
-    }
+  };
+  if (!isAbs) {
+    // Relative: resolve the cwd as far as it exists; unresolved cwd segments stay literal.
+    let cwdSegs;
+    try { cwdSegs = fs.realpathSync(process.cwd()).split('/').filter((s) => s); }
+    catch { cwdSegs = process.cwd().split('/').filter((s) => s && s !== '.'); }
+    stack.push(...cwdSegs);
+    resolved = stack.length;
   }
-  let d = real;
+  for (const seg of segs) resolveSeg(seg);
+  // The .git walk starts at the deepest RESOLVED ancestor: the missing trailing components
+  // (stack entries past `resolved`, including the target leaf when it does not exist) cannot
+  // contain a .git. An empty resolved stack falls back to the literal absolute path.
+  let d;
+  if (resolved) d = isAbs ? `/${stack.slice(0, resolved).join('/')}` : stack.slice(0, resolved).join('/');
+  else if (isAbs) d = raw;
+  else d = path.resolve(raw);
   for (;;) {
     const cand = path.join(d, '.git');
     try {
@@ -124,14 +165,19 @@ function briefOf(payload) {
       const candidates = [path.join(dirname, 'subagents')];
       if (base) candidates.push(path.join(dirname, base, 'subagents'));
       if (sid) candidates.push(path.join(dirname, sid, 'subagents'));
+      // A candidate counts only when `agent-<agentId>.jsonl` is INSIDE it: a first-existing
+      // directory without the brief file (e.g. an unrelated empty <proj>/subagents next to
+      // the standard <proj>/<sid>/subagents layout) must not shadow the real candidate —
+      // that used to ENOENT and fail open, allowing an executor edit in a repo.
+      const agentFile = `agent-${agentId}.jsonl`;
       let dir = null;
       for (const cand of candidates) {
         try {
-          if (fs.statSync(cand).isDirectory()) { dir = cand; break; }
+          if (fs.statSync(cand).isDirectory() && fs.statSync(path.join(cand, agentFile)).isFile()) { dir = cand; break; }
         } catch { /* keep looking */ }
       }
-      if (!dir) return null; // no subagents dir in any candidate layout: this payload cannot identify a brief
-      file = path.join(dir, `agent-${agentId}.jsonl`);
+      if (!dir) return null; // no candidate layout carries the brief file: this payload cannot identify a brief
+      file = path.join(dir, agentFile);
     }
     const text = firstUserMessage(file);
     return text || null;
@@ -141,13 +187,21 @@ function briefOf(payload) {
 }
 
 // Target path of an edit-class tool call, resolved against payload.cwd when relative.
-// Empty/unusable => null (the caller fails open with a stderr note).
+// Empty/unusable => null (the caller fails open with a stderr note). The returned path is
+// POSIX-faithful: `..` segments are NOT collapsed (path.join/collapse would drop them
+// against a symlink component that open(2) resolves first), so it keeps literal `..` —
+// gitRootOf re-resolves them the way open(2) would. Always absolute; never lexical-collapsed.
 function targetPath(payload) {
   const ti = (payload && payload.tool_input) || {};
   const raw = payload.tool_name === 'NotebookEdit' ? ti.notebook_path : ti.file_path;
   if (typeof raw !== 'string' || !raw.trim()) return null;
-  const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
-  return path.resolve(cwd, raw);
+  let cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+  if (!cwd.startsWith('/')) cwd = path.resolve(cwd); // keep the base absolute
+  const abs = path.isAbsolute(raw) ? raw : `${cwd.replace(/\/+$/, '')}/${raw}`;
+  // Split and rebuild WITHOUT collapsing: `..` stays a segment (open(2) resolves a symlink
+  // component before the `..` that follows it); only empty and `.` segments are dropped.
+  const segs = abs.split('/').filter((s) => s && s !== '.');
+  return abs.startsWith('/') ? `/${segs.join('/')}` : segs.join('/');
 }
 
 function denyReason(target, gitRoot) {

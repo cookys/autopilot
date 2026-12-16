@@ -1,0 +1,417 @@
+#!/usr/bin/env bash
+SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
+. "$(dirname "$0")/lib/ticket-run-fixture.sh"
+
+# ---- 1. usage errors ----
+bash "$SCRIPT" >/dev/null 2>&1
+assert_eq "2" "$?" "no args exits 2"
+
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$SHORT_ID" --branch feat/ticket --repo-root "$TEST_TMP" >/dev/null 2>&1
+assert_eq "2" "$?" "25-char fleet-task exits 2"
+
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket >/dev/null 2>&1
+assert_eq "2" "$?" "missing --repo-root exits 2"
+
+bash "$SCRIPT" --fleet-task "$FLEET_ID" --branch feat/ticket --repo-root "$TEST_TMP" >/dev/null 2>&1
+assert_eq "2" "$?" "missing --brief exits 2"
+
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "not-a-ulid-at-all-xx" --branch feat/ticket --repo-root "$TEST_TMP" >/dev/null 2>&1
+assert_eq "2" "$?" "non-ULID fleet-task exits 2"
+
+# ---- 2. merged ----
+make_repo merged
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-merged.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "merged exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged"
+assert_eq "$FLEET_ID" "$(jfield "$TICKET_OUT" task)" "state records the fleet task"
+assert_eq "4" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.steps.length))' "$TICKET_OUT")" "four step records (impl/review/tests/merge)"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "impl step ok"
+assert_eq "ok" "$(step_field "$TICKET_OUT" review status)" "review step ok"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "tests step ok"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "merge step ok"
+MERGE_SHA="$(jfield "$TICKET_OUT" merge_sha)"
+assert_neq "" "$MERGE_SHA" "merge_sha present"
+# S8: the merged terminal parks the ticket on the typed release wait through the stage event
+# (scripts/lib/stage-event.js), so the rollout readback has something to act on.
+assert_contains "$(fleet_log)" "task update $FLEET_ID [stage:merged] $MERGE_SHA" "merged writes the stage line"
+assert_contains "$(fleet_log)" "task progress $FLEET_ID waiting --waiting-on release:" "merged writes the typed release wait"
+assert_contains "$(fleet_log)" "@${MERGE_SHA:0:10}" "release wait names repo at the first 10 sha chars"
+assert_contains "$(fleet_log)" "換版上線後在原單讀回交件 by $(node -e 'process.stdout.write(new Date(Date.now()+24*60*60*1000).toISOString().slice(0,10))')" "merged next step carries the readback date (UTC tomorrow)"
+# the merge commit exists, has two parents, and carries the QC-Verdict + Fleet-Task lines
+assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA" | wc -w | awk '{print $1-1}')" "merge commit has two parents"
+MERGE_MSG="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA")"
+assert_contains "$MERGE_MSG" "QC-Verdict: PASS (reviewer agy gemini-4-neon-high," "merge message carries QC-Verdict with the reviewer seat (reviewer <runner> <model>, <date>)"
+assert_contains "$MERGE_MSG" "Fleet-Task: $FLEET_ID" "merge message carries Fleet-Task trailer"
+assert_contains "$MERGE_MSG" "Merge feat/ticket" "merge message has a title line"
+# the state file on disk matches stdout
+assert_eq "merged" "$(jfield "$(cat "$STATE")" terminal)" "--out file holds the same terminal state"
+# the fake rails saw the flags we promised them (captured right after the run; later
+# cases overwrite the file, so read it here)
+FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS" "--fleet-task" "impl rail received --fleet-task"
+assert_contains "$FAKE_ARGS" "--no-campaign" "impl rail received --no-campaign"
+assert_contains "$FAKE_ARGS" "--timeout 25m" "review rail gets a per-runner timeout under the outer cap"
+assert_contains "$FAKE_ARGS" "--prompt-file" "impl rail received --prompt-file"
+assert_contains "$FAKE_ARGS" "--repo-root" "impl rail received --repo-root"
+# every step record carries the six contract fields
+FIELDS_OK="$(node -e '
+  const j = JSON.parse(process.argv[1]);
+  const need = ["step","status","sha","log","started_at","ended_at"];
+  const ok = (j.steps || []).every((s) => need.every((k) => k in s));
+  process.stdout.write(ok ? "yes" : "no");
+' "$TICKET_OUT")"
+assert_eq "yes" "$FIELDS_OK" "every step record has step/status/sha/log/started_at/ended_at"
+# the tokens object is on every write_state, not only the terminal one
+assert_eq "null" "$(tfield "$(cat "$STATE")" main)" "tokens.main is null on the terminal write"
+
+# ---- 2b. tokens: rail usage objects are copied verbatim into the state file ----
+# The fake hetero result carries "usage":{"input_tokens":5,"output_tokens":2}; the fake
+# review carries "usage":{"input_tokens":7}. tokens.local / tokens.review must hold the
+# objects as-is; tokens.main stays null (the main line makes no model call here).
+make_repo tokens_usage
+printf 'committed_usage\n' > "$MODE_DIR/hetero"
+printf 'ship_usage\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-tokens-usage.json"
+SNAP="$TEST_TMP/out-during-review-tokens.json"
+export TICKET_RUN_OUT_SNAPSHOT="$SNAP"
+run_ticket "$WORK" "$STATE"
+unset TICKET_RUN_OUT_SNAPSHOT
+assert_eq "$TICKET_RC" "0" "tokens-usage run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "tokens-usage run merges"
+assert_eq "5" "$(tfield "$TICKET_OUT" local | tfkey input_tokens)" "tokens.local copies the impl usage object (input_tokens 5)"
+assert_eq "2" "$(tfield "$TICKET_OUT" local | tfkey output_tokens)" "tokens.local keeps output_tokens 2"
+assert_eq "7" "$(tfield "$TICKET_OUT" review | tfkey input_tokens)" "tokens.review copies the review usage object (input_tokens 7)"
+assert_eq "null" "$(tfield "$TICKET_OUT" main)" "tokens.main is null on the terminal write"
+# --out on disk carries the same tokens as stdout
+assert_eq "5" "$(tfield "$(cat "$STATE")" local | tfkey input_tokens)" "--out file tokens.local carries the impl usage"
+assert_eq "7" "$(tfield "$(cat "$STATE")" review | tfkey input_tokens)" "--out file tokens.review carries the review usage"
+# mid-run write (record_step "impl" flushes while review is still running): tokens.local
+# is already filled, tokens.review and tokens.main are still null.
+assert_file_exists "$SNAP" "review stub copied --out while review was running (tokens case)"
+assert_eq "5" "$(tfield "$(cat "$SNAP")" local | tfkey input_tokens)" "mid-run --out already carries tokens.local"
+assert_eq "null" "$(tfield "$(cat "$SNAP")" review)" "mid-run --out tokens.review is still null"
+assert_eq "null" "$(tfield "$(cat "$SNAP")" main)" "mid-run --out tokens.main is null"
+
+# ---- 2c. tokens: usage absent from both rails leaves both fields null (negative control) ----
+# The default fakes emit no "usage" key at all: tokens.local and tokens.review must be
+# JSON null (not 0, not absent), tokens.main null.
+make_repo tokens_absent
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-tokens-absent.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "tokens-absent run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "tokens-absent run merges"
+assert_eq "null" "$(tfield "$TICKET_OUT" local)" "missing usage leaves tokens.local null (not 0)"
+assert_eq "null" "$(tfield "$TICKET_OUT" review)" "missing usage leaves tokens.review null (not 0)"
+assert_eq "null" "$(tfield "$TICKET_OUT" main)" "tokens.main is null on the terminal write"
+assert_eq "null" "$(tfield "$(cat "$STATE")" local)" "--out file tokens.local null without usage"
+assert_eq "null" "$(tfield "$(cat "$STATE")" review)" "--out file tokens.review null without usage"
+
+# ---- 3. impl_failed (dirty tree: status not committed) ----
+make_repo comment_failure
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+export FAKE_FLEET_FAIL=1
+run_ticket "$WORK" "$TEST_TMP/state-comment-failure.json"
+unset FAKE_FLEET_FAIL
+assert_eq "$TICKET_RC" "0" "failed comments do not stop the run"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "failed comments still merge"
+assert_contains "$TICKET_ERR" "ticket-run: [intake] comment failed (" "failed comment emits stderr diagnostic"
+
+make_repo impl_failed
+printf 'dirty\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-impl-failed.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "impl_failed exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "terminal impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" review status)" "review skipped after impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped after impl_failed"
+# negative control: committed WITHOUT tip_verify pass must also fail closed
+make_repo impl_no_tip
+printf 'no_tip_verify\n' > "$MODE_DIR/hetero"
+run_ticket "$WORK" "$TEST_TMP/state-no-tip.json"
+assert_eq "$TICKET_RC" "1" "tip_verify missing exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "tip_verify not pass -> impl_failed"
+
+# ---- 3b. impl_failed detail names the commit and the worktree ----
+# The implementer committed but the verify gate failed: the operator has to know
+# where the commit lives to salvage the work by hand.
+make_repo impl_detail
+printf 'verify_failed\n' > "$MODE_DIR/hetero"
+STATE="$TEST_TMP/state-impl-detail.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "verify_failed exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "verify_failed -> impl_failed"
+assert_eq "3" "$(detail_field "$TICKET_OUT" impl_rc)" "detail keeps the impl rc"
+assert_eq "verify_failed" "$(detail_field "$TICKET_OUT" impl_status)" "detail keeps the impl status"
+assert_eq "fail" "$(detail_field "$TICKET_OUT" tip_verify)" "detail keeps the tip_verify status"
+SHA40="$(node -e 'process.stdout.write("a".repeat(40))')"
+assert_eq "$SHA40" "$(detail_field "$TICKET_OUT" commit)" "detail.commit names the implementer's commit"
+assert_eq "/x/wt" "$(detail_field "$TICKET_OUT" worktree)" "detail.worktree names the implementer's worktree"
+# the same detail lands in the --out file on disk, not only on stdout
+assert_eq "$SHA40" "$(detail_field "$(cat "$STATE")" commit)" "--out file carries detail.commit"
+assert_eq "/x/wt" "$(detail_field "$(cat "$STATE")" worktree)" "--out file carries detail.worktree"
+# negative control: no commit field in the rail JSON -> detail.commit is null, not ""
+make_repo impl_detail_no_commit
+printf 'verify_failed_no_commit\n' > "$MODE_DIR/hetero"
+run_ticket "$WORK" "$TEST_TMP/state-impl-detail-no-commit.json"
+assert_eq "$TICKET_RC" "1" "verify_failed without a commit field exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "verify_failed without a commit field -> impl_failed"
+assert_eq "null" "$(detail_field "$TICKET_OUT" commit)" "missing commit field -> detail.commit is null"
+assert_eq "/x/wt" "$(detail_field "$TICKET_OUT" worktree)" "worktree is still reported when commit is missing"
+
+# ---- 4. needs_fix (Q2b: round 1 needs_fix starts the ladder; with review still fixing
+#      in round 2 — no review_r2 override — the run ends escalated, never merged) ----
+make_repo needs_fix
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-needs-fix.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "3" "needs_fix-with-findings escalates when round 2 also fails"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "terminal escalated (round 2 still short)"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "impl ok before the ladder"
+assert_eq "needs_fix" "$(step_field "$TICKET_OUT" review status)" "round-1 review needs_fix"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" tests status)" "tests skipped after escalation"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped after escalation"
+RLOG="$(step_field "$TICKET_OUT" review log)"
+assert_contains "$(cat "$RLOG" 2>/dev/null)" "\"status\":\"reviewed\"" "review step log keeps the rail stdout (verdict line)"
+REVIEW_LOG_FIELD="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.detail&&j.detail.review_log)||"")' "$TICKET_OUT")"
+assert_file_exists "$REVIEW_LOG_FIELD" "escalated attaches the review record path"
+# the ladder ran: implementer dispatched exactly twice, review twice, handin says why
+IMPL_CALLS_NF="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_NF:-0}" "ladder dispatched the implementer exactly twice"
+assert_contains "$(fleet_log)" "step=handin" "escalation writes a handin comment"
+assert_contains "$(fleet_log)" "退回重寫 brief 或換引擎" "the escalated handin line carries the rewrite/switch note"
+# negative control: no_verdict (fail-closed) is also needs_fix, never SHIP-AS-IS
+printf 'no_verdict\n' > "$MODE_DIR/review"
+run_ticket "$WORK" "$TEST_TMP/state-no-verdict.json"
+assert_eq "$TICKET_RC" "1" "no_verdict exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "no_verdict -> needs_fix (fail closed)"
+# Q2b: a findings-less FIX-THEN-SHIP has nothing to hand back — the ladder cannot run,
+# so this stays terminal needs_fix (never a third dispatch, never escalated).
+printf 'fix_nofindings\n' > "$MODE_DIR/review"
+run_ticket "$WORK" "$TEST_TMP/state-fix-nofindings.json"
+assert_eq "$TICKET_RC" "1" "fix_nofindings exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "fix without findings stays needs_fix (ladder cannot run)"
+HETERO_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${HETERO_CALLS:-0}" "fix without findings dispatches the implementer exactly once"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# Findings exist, but no different implementer seat is available: escalate immediately.
+# The reviewer seat must STILL resolve for this case to reach the ladder: FAKE_RESOLVE answers
+# --role reviewer normally and only the implementer lookup fails (FAKE_RESOLVE_IMPL_EMPTY).
+make_repo no_next_engine
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+export FAKE_RESOLVE_IMPL_EMPTY=1
+run_ticket "$WORK" "$TEST_TMP/state-no-next-engine.json"
+unset FAKE_RESOLVE_IMPL_EMPTY
+assert_eq "$TICKET_RC" "3" "missing next engine exits 3"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "findings without next engine escalate"
+assert_eq "no next implementer engine from resolve-dispatch" "$(detail_field "$TICKET_OUT" reason)" "escalation records the missing engine"
+assert_eq "1" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt")" "missing next engine dispatches only once"
+assert_contains "$(fleet_log)" "step=handin" "missing next engine reports handin"
+
+# ---- 4b. Q2b second-round ladder: round 1 needs_fix -> re-dispatch on the next engine ----
+make_repo ladder
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"          # round 1: FIX-THEN-SHIP with findings
+printf 'ship\n' > "$MODE_DIR/review_r2"      # round 2: SHIP-AS-IS -> proceeds to merge
+printf 'pass\n' > "$MODE_DIR/suites"
+# $FAKE_RESOLVE (fixtures section) answers with the next implementer seat after round 1's
+# (cc-shim/qwen4-a3b); run_ticket already passes it as TICKET_RUN_RESOLVE_DISPATCH.
+: > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/fake-args.txt.reuse"
+rm -f "$MODE_DIR/review-calls"
+: > "$FAKE_FLEET_LOG"
+STATE="$TEST_TMP/state-ladder.json"
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$STATE" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+LADDER_RC=$?
+LADDER_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$LADDER_RC" "0" "ladder run exits 0 (round 2 ships)"
+assert_eq "merged" "$(jfield "$LADDER_OUT" terminal)" "ladder run merges after round 2"
+assert_eq "2" "$(jfield "$LADDER_OUT" rounds)" "state records rounds=2"
+assert_eq "ok" "$(step_field "$LADDER_OUT" impl status)" "round-1 impl ok"
+assert_eq "needs_fix" "$(step_field "$LADDER_OUT" review status)" "round-1 review needs_fix"
+assert_eq "ok" "$(step_field "$LADDER_OUT" impl_r2 status)" "round-2 impl ok"
+assert_eq "ok_r2" "$(step_field "$LADDER_OUT" review_r2 status)" "round-2 review ok"
+# the implementer ran exactly twice, and the second time on the next engine
+IMPL_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS:-0}" "implementer dispatched exactly twice (two-round cap)"
+FAKE_ARGS_LADDER="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS_LADDER" "--runner grok --model grok-4.7" "round 2 runs on the resolved next engine"
+assert_eq "1" "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse")" "round 2 enables branch reuse"
+# the round-2 brief carries the round-1 findings
+BRIEF_R2="$(awk '/--prompt-file/ { n++; if (n == 2) { for (i = 1; i < NF; i++) if ($i == "--prompt-file") { print $(i+1); exit } } }' "$TEST_TMP/fake-args.txt")"
+assert_file_exists "$BRIEF_R2" "the second dispatch received an existing brief"
+assert_contains "$(cat "$BRIEF_R2" 2>/dev/null)" "## findings (round 1) — fix these" "round-2 brief carries the findings header"
+assert_contains "$(cat "$BRIEF_R2" 2>/dev/null)" "missing edge case in the parser" "round-2 brief carries the round-1 findings text"
+# [intake] lines: review (twice), gate, merge, handin — every step of the ladder
+FLEET_LOG="$(fleet_log)"
+assert_contains "$FLEET_LOG" "task comment $FLEET_ID [intake] step=review" "ladder writes a review comment"
+REVIEW_COMMENTS="$(printf '%s\n' "$FLEET_LOG" | grep -c -- 'step=review ' || true)"
+assert_eq "2" "${REVIEW_COMMENTS:-0}" "ladder writes one review comment per round"
+assert_contains "$FLEET_LOG" "step=gate" "ladder writes a gate comment"
+assert_contains "$FLEET_LOG" "step=merge" "ladder writes a merge comment"
+assert_contains "$FLEET_LOG" "step=handin" "ladder writes a handin comment"
+assert_contains "$FLEET_LOG" "next=finish-triage" "the merged handin line names finish-triage as next"
+# the fixed grammar: every [intake] line carries all twelve fields in order. The fake fleet
+# logs "task comment <id> <line>"; strip that prefix before matching the line grammar.
+GRAMMAR_OK="$(printf '%s\n' "$FLEET_LOG" | grep -- '\[intake\] ' | node -e '
+  let s = ""; process.stdin.on("data", (d) => s += d);
+  process.stdin.on("end", () => {
+    const lines = s.split("\n").filter(Boolean);
+    const re = /^\[intake\] step=(review|gate|merge|live|readback|handin) task=\S+ branch=\S+ head=\S+ hot=[01] review=\S+ gate_run=\S+ load=\S+ train=\S+ readback=\S+ next=\S+( .+)?$/;
+    const bad = lines.filter((l) => {
+      const m = l.match(/^task comment \S+ (.*)$/);
+      return m ? !re.test(m[1]) : true;
+    });
+    process.stdout.write(bad.length === 0 && lines.length > 0 ? "yes" : "no:" + bad.join("|"));
+  });
+' "$FLEET_LOG")"
+assert_eq "yes" "$GRAMMAR_OK" "every [intake] line matches the plan §4 grammar"
+
+# ---- 4c. Q2b two-round cap negative control: round 2 also fails -> escalated, no third dispatch ----
+make_repo ladder2
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'fix\n' > "$MODE_DIR/review_r2"       # round 2 still FIX-THEN-SHIP
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+STATE="$TEST_TMP/state-ladder2.json"
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$STATE" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+LADDER2_RC=$?
+LADDER2_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$LADDER2_RC" "3" "escalated exits 3"
+assert_eq "escalated" "$(jfield "$LADDER2_OUT" terminal)" "terminal escalated after two rounds"
+assert_eq "2" "$(jfield "$LADDER2_OUT" rounds)" "state records rounds=2"
+assert_eq "needs_fix_r2" "$(step_field "$LADDER2_OUT" review_r2 status)" "round-2 review needs_fix_r2"
+# THE cap: exactly two implementer dispatches, never a third
+IMPL_CALLS2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS2:-0}" "two-round cap: implementer dispatched exactly twice"
+# the escalated handin line says 退回重寫 brief 或換引擎
+FLEET_LOG2="$(fleet_log)"
+assert_contains "$FLEET_LOG2" "step=handin" "escalated writes a handin comment"
+assert_contains "$FLEET_LOG2" "退回重寫 brief 或換引擎" "the escalated handin line carries the rewrite/switch note"
+
+# ---- 4d. negative control: removing the cap dispatches a third time (mutant is RED) ----
+# Mutate the script: MAX_ROUNDS=3 — the two-round bound lifted. With review still answering
+# fix, the mutant must dispatch the implementer a THIRD time; the real script refuses to.
+# If the mutation did not apply, this control proves nothing.
+MUT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUT_DIR"
+sed 's|^MAX_ROUNDS=2$|MAX_ROUNDS=3|' "$SCRIPT" > "$MUT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_DIR/ticket-run.sh"; then
+  fail "case4d: mutant identical to the real script (cap anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR/lib"
+  : > "$TEST_TMP/fake-args.txt"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-mutant.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run.out" 2>/dev/null
+  MUT_RC=$?
+  IMPL_CALLS_MUT="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+  # Cap removed: the mutant dispatches a THIRD time (exactly three — round 3 is the last
+  # bound now, so it escalates after round 3). What matters: the REAL script stopped at two.
+  assert_eq "3" "${IMPL_CALLS_MUT:-0}" "case4d: GREEN — cap removed, mutant dispatches a third time"
+  assert_eq "escalated" "$(jfield "$(cat "$TEST_TMP/ticket-run.out" 2>/dev/null)" terminal)" "case4d: mutant escalates after the (now three-round) cap"
+  assert_eq "2" "${IMPL_CALLS2:-0}" "case4d: the real script still stopped at exactly two dispatches"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 4e. depth0-E (1): impl status=no_op -> one line on the task, re-dispatch on terra ----
+make_repo noop_retry
+printf 'no_op_then_committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+STATE="$TEST_TMP/state-noop-retry.json"
+run_ticket "$WORK" "$STATE" --impl-runner cc-shim --impl-model qwen4-a3b
+NOOP_RC=$?
+assert_eq "0" "$NOOP_RC" "no_op re-dispatch that commits merges (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the no_op re-dispatch"
+# the implementer ran exactly twice: the no_op seat, then the terra partner
+IMPL_CALLS_NOOP="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_NOOP:-0}" "no_op re-dispatched the implementer exactly twice"
+FAKE_ARGS_NOOP="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS_NOOP" "--runner codex --model gpt-6.1-terra" "the re-dispatch ran on the terra seat"
+# one line on the task naming the rail's own no_op_kind, verbatim
+assert_contains "$(fleet_log)" "no_op kind=already_equivalent" "the no_op line carries the rail's no_op_kind"
+assert_contains "$(fleet_log)" "換引擎重派一次" "the no_op line says the engine was switched and re-dispatched"
+# the re-dispatch reuses the branch (the no_op run may have created it)
+assert_eq "1" "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the no_op re-dispatch enables branch reuse"
+# the step record keeps both dispatches. The no_op round exits 1 (the rail's own code for
+# "not a failure, just nothing to do"), so the round is recorded as rc=1, never impl_failed.
+assert_eq "rc=1" "$(step_field "$TICKET_OUT" impl status)" "the no_op round is recorded, not hidden"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl_noop_retry status)" "the re-dispatch round is recorded as ok"
+
+# ---- 4f. depth0-E (1) negative control: a SECOND no_op stays terminal (cap is one) ----
+make_repo noop_cap
+printf 'no_op_twice\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+run_ticket "$WORK" "$TEST_TMP/state-noop-cap.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "1" "$TICKET_RC" "a second no_op exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "a second no_op stays terminal impl_failed"
+IMPL_CALLS_NOOP2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_NOOP2:-0}" "the no_op cap is one: exactly two dispatches, never a third"
+# the kind is recorded even when unclassified
+assert_contains "$(fleet_log)" "no_op kind=unclassified" "an unclassified no_op still writes its kind line"
+
+# ---- 4g. depth0-E (1): the no_op kind is the rail's, never re-classified here ----
+make_repo noop_refused
+printf 'no_op_refused\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+run_ticket "$WORK" "$TEST_TMP/state-noop-refused.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_contains "$(fleet_log)" "no_op kind=refused" "the refused kind reaches the ticket verbatim"
+
+
+finalize_test

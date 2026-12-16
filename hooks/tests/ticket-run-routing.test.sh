@@ -1,0 +1,770 @@
+#!/usr/bin/env bash
+SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
+. "$(dirname "$0")/lib/ticket-run-fixture.sh"
+
+# ---- 23. Gap 3: --worktree-parent is passed through to dispatch-hetero only when given ----
+make_repo wt_parent
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+WT_PARENT="$TEST_TMP/wt-parent-dir"
+mkdir -p "$WT_PARENT"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-wt-parent.json" --worktree-parent "$WT_PARENT"
+assert_eq "$TICKET_RC" "0" "gap3: --worktree-parent run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "gap3: --worktree-parent run merges"
+assert_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--worktree-parent $WT_PARENT" \
+  "gap3: the implementer dispatch carries --worktree-parent"
+# negative control: WITHOUT the flag the launch args carry no --worktree-parent at all
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-wt-parent-neg.json"
+assert_eq "$TICKET_RC" "0" "gap3 negative control: plain run exits 0"
+assert_not_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--worktree-parent" \
+  "gap3 negative control: no flag => no --worktree-parent in the dispatch args"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 24. Gap 4: round 2 reviews only the delta since round 1's reviewed head ----
+make_repo delta_r2
+# Round 2 must deliver a CHANGE: `committed` mode writes impl.txt with identical content in
+# both rounds, so round 2's git commit finds nothing to commit and the round-2 delta is empty
+# (the assertion below would then fail on a fixture artefact, not on the delta logic).
+# `changing` mode appends in every round — the fake implementer genuinely changes content.
+printf 'changing\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"          # round 1: FIX-THEN-SHIP with findings
+printf 'ship\n' > "$MODE_DIR/review_r2"      # round 2: SHIP-AS-IS -> proceeds to merge
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+R2_DIFF_SNAP="$TEST_TMP/review-r2-diff.snap"
+R2_PACK_SNAP="$TEST_TMP/review-r2-pack.snap"
+rm -f "$R2_DIFF_SNAP" "$R2_PACK_SNAP"
+export TICKET_RUN_R2_DIFF_SNAPSHOT="$R2_DIFF_SNAP" TICKET_RUN_R2_PACK_SNAPSHOT="$R2_PACK_SNAP"
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-delta-r2.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+DELTA_RC=$?
+unset TICKET_RUN_R2_DIFF_SNAPSHOT TICKET_RUN_R2_PACK_SNAPSHOT
+DELTA_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$DELTA_RC" "0" "gap4: delta round-2 run exits 0 (ships after the ladder)"
+assert_eq "merged" "$(jfield "$DELTA_OUT" terminal)" "gap4: delta round-2 run merges"
+assert_file_exists "$R2_DIFF_SNAP" "gap4: round-2 review received a diff file"
+# The fake implementer (committed mode) writes impl.txt in BOTH rounds; round 2's delta is
+# only what changed since round 1's reviewed head. The whole-branch diff (base...tip) would
+# also carry b.txt (the fixture's feature commit); the delta must NOT.
+assert_contains "$(cat "$R2_DIFF_SNAP" 2>/dev/null)" "impl.txt" "gap4: round-2 delta covers the round-2 change"
+assert_not_contains "$(cat "$R2_DIFF_SNAP" 2>/dev/null)" "b.txt" \
+  "gap4: round-2 delta is NOT the whole base...tip (b.txt belongs to the pre-round-1 history)"
+# The convention pack rides --pack-file: the cap and the delta-only scope.
+assert_file_exists "$R2_PACK_SNAP" "gap4: round-2 review received a convention pack"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "Review-generation cap" "gap4: pack states the cap"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "ONLY the delta" "gap4: pack states the delta-only scope"
+# negative control: round 1 (no pack) carries no --pack-file at all — the ladder case's
+# args carry exactly ONE review call with a pack (round 2); a round-1 pack would mean two.
+PACK_CALLS="$(grep -c -- '--pack-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${PACK_CALLS:-0}" "gap4 negative control: only the round-2 review carries a pack"
+rm -f "$TEST_TMP/fake-args.txt" "$R2_DIFF_SNAP" "$R2_PACK_SNAP"
+
+# ---- 25. b1319149b6: without --review-runner the review call carries the seat resolve-dispatch
+# resolved. dispatch-ticket.sh never passes --review-runner, so the empty case IS the live case:
+# the ladder resolves the reviewer seat (the same pattern as the round-2 implementer seat) and
+# dispatch-review receives --runner/--model — no precondition_failed, no empty runner.
+make_repo review_seat
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-review-seat.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "review-seat: run without --review-runner exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-seat: run merges"
+REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$REVIEW_ARG_LINE" "agy" "review-seat: review call carries the default agy runner"
+assert_contains "$REVIEW_ARG_LINE" "gemini-4-neon-high" "review-seat: review call carries the default neon model"
+# Negative control (red when the fix is reverted): mutate the script back to the pre-fix form —
+# ONLY the seat-resolution block removed — and run the same no-flags case against the mutant.
+# GNU sed cannot anchor a range to the FIRST match (0,/re/ is rejected as a range start), so
+# the mutation is two single-command seds: the first marks the FIRST `if [ -z "$REVIEW_RUNNER"
+# ]` occurrence (0,/re/s//MARKER/), the second deletes the marked block (/^MARKER$/,/^fi$/d —
+# the range ends at the first column-0 `fi`, which only the outer block's close matches since
+# the nested fi is indented). The seat guard further down (a second `if [ -z "$REVIEW_RUNNER"
+# ]`) must SURVIVE the mutation — it is the block under test. With only the resolution
+# removed REVIEW_RUNNER stays empty, the guard fires and the run stops terminal needs_fix
+# BEFORE any review dispatch: rc 1, the --out state carries the guard's terminal reason, and
+# the fake-args log carries no review call at all. If the mutation does not apply, this
+# control proves nothing (cmp guard, same as cases 20/22).
+make_repo review_seat_mut
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+MUT_SEAT_DIR="$TEST_TMP/mutant-scripts-seat"; mkdir -p "$MUT_SEAT_DIR"
+sed '0,/^if \[ -z "\$REVIEW_RUNNER" \]; then$/s//MARKER/' \
+  "$SCRIPT" > "$MUT_SEAT_DIR/ticket-run-marked.sh"
+sed '/^MARKER$/,/^fi$/d' \
+  "$MUT_SEAT_DIR/ticket-run-marked.sh" > "$MUT_SEAT_DIR/ticket-run.sh"
+rm -f "$MUT_SEAT_DIR/ticket-run-marked.sh"
+if cmp -s "$SCRIPT" "$MUT_SEAT_DIR/ticket-run.sh"; then
+  fail "review-seat negative control: mutant identical to the real script (seat-resolution anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_SEAT_DIR/lib"
+  : > "$FAKE_FLEET_LOG"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_SEAT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-review-seat-mut.json" --no-push
+  ) >"$TEST_TMP/ticket-run-seatmut.out" 2>/dev/null
+  MUT_SEAT_RC=$?
+  assert_eq "$MUT_SEAT_RC" "1" \
+    "review-seat negative control: without the resolution the run stops at the seat guard (rc 1), never reaching review"
+  assert_eq "needs_fix" "$(jfield "$(cat "$TEST_TMP/state-review-seat-mut.json" 2>/dev/null)" terminal)" \
+    "review-seat negative control: the mutant run ends terminal needs_fix at the guard"
+  assert_eq "review seat unresolved: resolve-dispatch gave no reviewer runner/model" \
+    "$(detail_field "$(cat "$TEST_TMP/state-review-seat-mut.json" 2>/dev/null)" reason)" \
+    "review-seat negative control: the guard's terminal reason is the seat-unresolved reason"
+  assert_not_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--runner" \
+    "review-seat negative control: RED (intended) — the mutant never reaches review, so no --runner is ever sent"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 26. seat-model-overwrite: --review-model without --review-runner keeps the explicit model ----
+# The seat resolution fills the MISSING runner from the table, but an explicit --review-model
+# is the caller's request: the table's model must never overwrite it. Before the fix the
+# resolution's `read -r ... REVIEW_MODEL ...` replaced the explicit model with the table's,
+# so the review call carried the table model instead of the one asked for. The fix reads the
+# seat into temp vars and only falls back to the table model when none was given.
+make_repo review_model_keep
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-review-model-keep.json"
+run_ticket "$WORK" "$STATE" --review-model explicit-model-9
+assert_eq "$TICKET_RC" "0" "review-model-keep: run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-model-keep: run merges"
+REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$REVIEW_ARG_LINE" "--runner agy" "review-model-keep: the missing runner resolves to agy"
+assert_contains "$REVIEW_ARG_LINE" "--model explicit-model-9" "review-model-keep: the explicit --review-model survives the seat resolution"
+assert_not_contains "$REVIEW_ARG_LINE" "gemini-4-neon-high" "review-model-keep: RED (intended) — the table model must not overwrite the explicit one"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# The dry-run line must show the same preserved model (the dry-run seat resolution had the
+# same overwrite bug; the fix mirrors it there).
+make_repo review_model_dry
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-review-model-dry.json"
+run_ticket "$WORK" "$STATE" --dry-run --review-model explicit-model-9
+assert_eq "$TICKET_RC" "0" "review-model-dry: dry-run exits 0"
+assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "review-model-dry: terminal dry_run"
+DRY_REVIEW_LINE="$(printf '%s\n' "$TICKET_ERR" | grep -m1 -- '\[dry-run\] review:')"
+assert_contains "$DRY_REVIEW_LINE" "--model explicit-model-9" "review-model-dry: the dry-run review line keeps the explicit model"
+assert_not_contains "$DRY_REVIEW_LINE" "gemini-4-neon-high" "review-model-dry: RED (intended) — the table model must not overwrite the explicit one"
+
+# ---- 27. seat-endpoint-inheritance: an inherited REVIEW_ENDPOINT never reaches the review ----
+# An explicit --review-runner skips the seat resolution, so REVIEW_ENDPOINT kept whatever
+# the environment had exported — and the review args builder forwarded it with --endpoint,
+# even though the requested runner may refuse --endpoint. The fix initialises REVIEW_ENDPOINT
+# to empty before resolution (matching the dry-run initialisation), so an inherited value
+# cannot leak into the review call.
+make_repo review_endpoint_leak
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-review-endpoint-leak.json"
+export REVIEW_ENDPOINT=inherited-endpoint-77
+run_ticket "$WORK" "$STATE" --review-runner grok --review-model explicit-model-9
+unset REVIEW_ENDPOINT
+assert_eq "$TICKET_RC" "0" "endpoint-leak: run exits 0"
+REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$REVIEW_ARG_LINE" "--runner grok" "endpoint-leak: the explicit --review-runner is carried"
+assert_not_contains "$REVIEW_ARG_LINE" "--endpoint" "endpoint-leak: RED (intended) — the inherited REVIEW_ENDPOINT must not reach the review call"
+assert_not_contains "$REVIEW_ARG_LINE" "inherited-endpoint-77" "endpoint-leak: RED (intended) — no inherited endpoint value anywhere in the review args"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 28. lev-trgap1 gap 1: lane_busy waits for the ticket lane to free, then retries the impl ----
+# A residual dispatch of the SAME ticket still holds the lane lock: the rail answers
+# {"status":"lane_busy"} exit 0. ticket-run must re-run the SAME dispatch until the lane
+# frees (never end the ticket on the first lane_busy), and only a wait-timeout stays
+# terminal impl_failed with the reason naming lane_busy.
+# Case A: the lane frees after one dispatch — the run merges on the retry. RED pre-fix:
+# the first lane_busy was terminal impl_failed, so the run could never merge.
+make_repo lane_busy_retry
+printf 'lane_busy_then_committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/hetero-lane-calls"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-lane-busy-retry.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=60 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "lane-busy: lane freed on retry, run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "lane-busy: run merges after the lane frees"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "lane-busy: impl step ok after the retry"
+LANE_IMPL_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${LANE_IMPL_CALLS:-0}" "lane-busy: the implementer was dispatched exactly twice (busy, then retry)"
+assert_contains "$TICKET_ERR" "lane busy" "lane-busy: the wait is announced on stderr"
+# Case B: the lane never frees (lane_busy_always) and the wait bound is 2s — the run stays
+# terminal impl_failed and the reason names lane_busy. RED pre-gap-1: the run ended after the
+# first lane_busy with no wait and an empty impl_reason. (lev-trgap2: the pre-dispatch
+# deadline re-check means the run makes exactly one probe, then spends the full bound waiting —
+# it no longer launches a second dispatch once the bounded sleep reaches the deadline.)
+make_repo lane_busy_timeout
+printf 'lane_busy_always\n' > "$MODE_DIR/hetero"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-lane-busy-timeout.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=2 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "lane-busy timeout: exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "lane-busy timeout: terminal impl_failed"
+assert_eq "impl_failed" "$(step_field "$TICKET_OUT" impl status)" "lane-busy timeout: impl step impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" review status)" "lane-busy timeout: review skipped"
+assert_contains "$(detail_field "$TICKET_OUT" impl_reason)" "lane_busy" "lane-busy timeout: the impl reason names lane_busy"
+LANE_BUSY_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+[ "${LANE_BUSY_CALLS:-0}" -ge 1 ] || fail "lane-busy timeout: at least one probe was made before the bound elapsed (${LANE_BUSY_CALLS:-0} dispatches)"
+assert_contains "$TICKET_ERR" "retrying in" "lane-busy timeout: the run waited for the lane (announced a retry) rather than failing on the first probe"
+rm -f "$MODE_DIR/hetero-lane-calls"
+
+# ---- 29. lev-trgap1 gap 2: a short-sha --base is resolved in --repo-root before the dispatch ----
+# The fake rail (base_refonly) refuses any --base that is not a full 40-hex sha — the
+# pre-fix dispatch-hetero shape (a bare abbreviation is not a ref name). ticket-run must
+# normalize the 10-char sha to the full commit sha in --repo-root; RED pre-fix: the short
+# sha reached the rail, which refused it (rc 2), and the run ended terminal impl_failed.
+make_repo base_short_sha
+printf 'base_refonly\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+SHORT10="${FEAT_SHA:0:10}"
+STATE="$TEST_TMP/state-base-short-sha.json"
+run_ticket "$WORK" "$STATE" --base "$SHORT10"
+assert_eq "$TICKET_RC" "0" "base short sha: run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "base short sha: run merges"
+BASE_ARG_LINE="$(grep -m1 -- '--base' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$BASE_ARG_LINE" "--base $FEAT_SHA" "base short sha: the impl dispatch carries the FULL commit sha"
+assert_not_contains "$BASE_ARG_LINE" "--base $SHORT10 " "base short sha: the bare abbreviation never reaches the rail"
+
+# ---- 30. lev-trgap1 gap 3: the impl rail resolves --base in --repo-root, never the caller's cwd ----
+# REAL rail (TICKET_RUN_HETERO -> scripts/dispatch-hetero.sh), two throwaway repos: the
+# process cwd is a repo WITHOUT the base branch (trunk only, no origin/HEAD/main/master),
+# the --repo-root clone HAS it. Pre-fix the rail resolved --base in the cwd repo and died
+# precondition_failed "base ref not found ... the repo has no origin/HEAD, main or master
+# either". Post-fix the base gate passes and the run only fails LATER (the cross-repo
+# worktree add), so "base ref not found" must be ABSENT from the impl log. The dispatch
+# dies before any worker starts (fake grok on PATH satisfies the bin check and is never run).
+BASEGAP_TASK="01M9XDF9JGF6HTC6JC67KKWRFQ"
+CWDREPO="$TEST_TMP/basegap-cwd"
+REPB="$TEST_TMP/basegap-repo"
+git init -q -b trunk "$CWDREPO"
+git -C "$CWDREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m cwd-base
+git init -q -b develop "$REPB"
+git -C "$REPB" -c user.email=t@t -c user.name=t commit -q --allow-empty -m basegap-root
+git -C "$REPB" checkout -q -b feat/basegap-base
+git -C "$REPB" -c user.email=t@t -c user.name=t commit -q --allow-empty -m basegap-branch
+BASEGAP_BIN="$TEST_TMP/basegap-bin"
+mkdir -p "$BASEGAP_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BASEGAP_BIN/grok"
+chmod +x "$BASEGAP_BIN/grok"
+BASEGAP_LOCKS="$TEST_TMP/basegap-locks"; mkdir -p "$BASEGAP_LOCKS"; chmod 700 "$BASEGAP_LOCKS"
+BASEGAP_XDG="$TEST_TMP/basegap-xdg"; mkdir -p "$BASEGAP_XDG"; chmod 700 "$BASEGAP_XDG"
+BASEGAP_ORPHANS="$TEST_TMP/basegap-orphans"; mkdir -p "$BASEGAP_ORPHANS"; chmod 700 "$BASEGAP_ORPHANS"
+mkdir -p "$TEST_TMP/basegap-cap" "$TEST_TMP/basegap-sess"
+: > "$FAKE_FLEET_LOG"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+STATE="$TEST_TMP/state-basegap.json"
+(
+  cd "$CWDREPO" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-autopilot-fleet" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$CWDREPO" \
+  TICKET_RUN_BRANCH="feat/basegap" \
+  TICKET_RUN_FLEET="$BASEGAP_TASK" \
+  AUTOPILOT_FLEET_TASK="$BASEGAP_TASK" \
+  PATH="$BASEGAP_BIN:$PATH" \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  AUTOPILOT_GROK_EFFORT_PROBE=0 AUTOPILOT_GROK_PROBE=off \
+  WORKER_MOUNT_FORCE_MODE=no_root \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+  AUTOPILOT_ORPHAN_STATE_DIR="$BASEGAP_ORPHANS" \
+  XDG_RUNTIME_DIR="$BASEGAP_XDG" \
+  AUTOPILOT_TICKET_LOCK_DIR="$BASEGAP_LOCKS" \
+  ENGINE_CAPABILITY_DIR="$TEST_TMP/basegap-cap" \
+  AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/basegap-sess" \
+  TMPDIR="$TEST_TMP" \
+  timeout 90 bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$BASEGAP_TASK" --branch feat/basegap \
+    --repo-root "$REPB" --base feat/basegap-base --out "$STATE" --no-push \
+    --impl-runner grok --impl-model grok-4.5
+) >"$TEST_TMP/basegap.out" 2>"$TEST_TMP/basegap.err"
+BASEGAP_RC=$?
+assert_eq "$BASEGAP_RC" "1" "gap3: cross-repo base run exits 1 (the impl never commits)"
+assert_eq "impl_failed" "$(jfield "$(cat "$STATE" 2>/dev/null)" terminal)" "gap3: terminal impl_failed"
+BG_IMPL_LOG="$(step_field "$(cat "$STATE" 2>/dev/null)" impl log)"
+assert_file_exists "$BG_IMPL_LOG" "gap3: the impl step recorded its log"
+BG_LOG_CONTENT="$(cat "$BG_IMPL_LOG" 2>/dev/null)"
+assert_not_contains "$BG_LOG_CONTENT" "base ref not found" "gap3: the base gate passed — a --repo-root-only local branch is no longer 'base ref not found'"
+assert_contains "$BG_LOG_CONTENT" "worktree add failed" "gap3: the run reached the worktree stage (base resolved in --repo-root, failed only cross-repo)"
+
+# ---- 31. lev-trgap2 finding 1: the default-base fetch actually runs (timeout cannot exec a bash function) ----
+# Pre-fix the default-base fetch was `timeout 30 base_repo_git fetch -q origin develop` —
+# timeout(1) execs an external binary and cannot run the base_repo_git bash function, so the call
+# no-opped silently (stderr /dev/null) and the fetch never happened: the default base could start
+# from a stale commit. A recording fake `git` on PATH wraps the real git and logs every call; the
+# REAL dispatch rail (no --base, so the default-base fetch path is taken) must reach the base gate
+# AND record a `fetch ... +refs/heads/develop:refs/remotes/origin/develop` call. RED pre-fix:
+# the base gate jumps from
+# `remote get-url origin` straight to `rev-parse origin/develop` with no fetch in between.
+# (lev-trgap3: the fetch carries the EXPLICIT develop refspec — a bare branch fetch honors
+# remote.origin.fetch, so a remote whose fetch config tracks only main would leave
+# origin/develop stale; the assertion below pins the refspec.)
+make_repo trgap2_fetch
+TRG_GITLOG="$TEST_TMP/trgap2-fake-git-calls.log"
+: > "$TRG_GITLOG"
+TRG_FAKEGIT="$TEST_TMP/trgap2-fakegit-bin"
+mkdir -p "$TRG_FAKEGIT"
+TRG_REAL_GIT="$(command -v git)"
+cat > "$TRG_FAKEGIT/git" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TRG_GITLOG"
+exec "$TRG_REAL_GIT" "\$@"
+EOF
+chmod +x "$TRG_FAKEGIT/git"
+TRG_GROK_BIN="$TEST_TMP/trgap2-grok-bin"
+mkdir -p "$TRG_GROK_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TRG_GROK_BIN/grok"
+chmod +x "$TRG_GROK_BIN/grok"
+TRG_LOCKS="$TEST_TMP/trgap2-locks"; mkdir -p "$TRG_LOCKS"; chmod 700 "$TRG_LOCKS"
+TRG_XDG="$TEST_TMP/trgap2-xdg"; mkdir -p "$TRG_XDG"; chmod 700 "$TRG_XDG"
+TRG_ORPHANS="$TEST_TMP/trgap2-orphans"; mkdir -p "$TRG_ORPHANS"; chmod 700 "$TRG_ORPHANS"
+mkdir -p "$TEST_TMP/trgap2-cap" "$TEST_TMP/trgap2-sess"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  AUTOPILOT_FLEET_BIN="$FAKE_FLEET" \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  AUTOPILOT_GROK_EFFORT_PROBE=0 AUTOPILOT_GROK_PROBE=off \
+  WORKER_MOUNT_FORCE_MODE=no_root \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+  AUTOPILOT_DISPATCH_MANIFEST=0 \
+  AUTOPILOT_ORPHAN_STATE_DIR="$TRG_ORPHANS" \
+  XDG_RUNTIME_DIR="$TRG_XDG" \
+  AUTOPILOT_TICKET_LOCK_DIR="$TRG_LOCKS" \
+  ENGINE_CAPABILITY_DIR="$TEST_TMP/trgap2-cap" \
+  AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/trgap2-sess" \
+  TMPDIR="$TEST_TMP" \
+  PATH="$TRG_FAKEGIT:$TRG_GROK_BIN:$PATH" \
+  timeout 90 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
+    --fleet-task "$FLEET_ID" --branch feat/trgap2-base --repo-root "$WORK" \
+    --prompt-file "$BRIEF" --no-campaign --runner grok --model grok-4.5 \
+    >"$TEST_TMP/trgap2-fetch.out" 2>"$TEST_TMP/trgap2-fetch.err"
+)
+assert_contains "$(cat "$TRG_GITLOG" 2>/dev/null)" "remote get-url origin" \
+  "trgap2-f1: the run reached the default-base gate (the --repo-root clone has an origin remote)"
+assert_contains "$(grep -F 'fetch origin +refs/heads/develop:refs/remotes/origin/develop' "$TRG_GITLOG" 2>/dev/null || true)" "fetch origin +refs/heads/develop:refs/remotes/origin/develop" \
+  "trgap2-f1: the default-base fetch uses the explicit develop refspec (a remote whose origin.fetch only tracks main still updates origin/develop)"
+
+# ---- 32. lev-trgap2 finding 2: no full implementation is launched once the lane-busy deadline has passed ----
+# The lane frees (lane_busy_then_committed) but ONLY after the deadline: the first probe is
+# lane_busy, the bounded sleep runs to the deadline, and the SECOND probe (which would be a full
+# implementation on a now-freed lane) must NOT launch. RED pre-fix: the loop only checked the
+# deadline before sleeping, so waking past it still launched the second dispatch and the run
+# merged. Post-fix: the pre-dispatch re-check sees the deadline passed and fails lane_busy,
+# preserving the reason, with exactly one probe.
+make_repo trgap2_lanewake
+printf 'lane_busy_then_committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/hetero-lane-calls"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-trgap2-lanewake.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=5 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "trgap2-f2: lane frees only after the deadline -> run exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "trgap2-f2: terminal impl_failed (the wake crossed the deadline)"
+assert_eq "impl_failed" "$(step_field "$TICKET_OUT" impl status)" "trgap2-f2: impl step impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" review status)" "trgap2-f2: review skipped"
+assert_contains "$(detail_field "$TICKET_OUT" impl_reason)" "lane_busy" "trgap2-f2: the failure reason names lane_busy (preserved, not a stale-impl error)"
+LANEWAKE_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${LANEWAKE_CALLS:-0}" "trgap2-f2: exactly ONE impl dispatch (the lane-busy probe) — no full implementation launched past the deadline"
+rm -f "$MODE_DIR/hetero-lane-calls"
+
+# ---- 33. lev-trgap2 finding 3: a leading-zero TICKET_RUN_LANE_BUSY_TIMEOUT is decimal, not octal ----
+# 08 passes the ^[0-9]+$ / -ge 1 validation (the test builtin parses it as decimal 8) but a bare
+# `$(( ... + 08 ))` is octal and ABORTS the run ("value too great for base") — even when the lane
+# is free (the deadline is computed up front, before the loop). RED pre-fix: the run dies before
+# processing the ticket. Post-fix (10#): the deadline math is decimal, the free lane commits, and
+# the run merges.
+make_repo trgap2_octal
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-trgap2-octal.json"
+TICKET_RUN_LANE_BUSY_TIMEOUT=08 run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "trgap2-f3: TICKET_RUN_LANE_BUSY_TIMEOUT=08 (decimal 8) does not abort the run"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "trgap2-f3: free lane + 08 -> the run merges (the deadline math treated 08 as decimal, not octal)"
+assert_not_contains "$TICKET_ERR" "value too great for base" "trgap2-f3: no octal arithmetic error leaked to stderr"
+
+# ---- 34. lev-trgap3: the first lane-busy launch is unconditional — the deadline guards retries only ----
+# TICKET_RUN_LANE_BUSY_TIMEOUT=1 and the lane is free (the default fake commits on its first
+# dispatch). The deadline is computed one second out; a clock that jumps a second between the
+# deadline computation and the first pre-dispatch re-check would let a PRE-FIRST-LAUNCH check
+# skip the only guaranteed probe. A recording fake `date` on PATH returns the true time on its
+# FIRST `+%s` call (the deadline computation) and a fixed time 5s LATER for every subsequent
+# one, so the first pre-dispatch check is guaranteed to see the deadline already passed.
+# Post-fix: the first launch still runs anyway (exactly one dispatch — the free lane commits)
+# and the run merges. RED without the fix: the pre-first-launch check breaks out before any
+# launch and the dispatch count is zero. The same jumped-clock case against a sed mutant that
+# restores the pre-fix unconditional check (the `lane_retried` guard becomes `true`) must make
+# ZERO dispatches — the negative control.
+make_repo lane_first_probe
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-lane-calls"
+LF_DATE_REAL="$(command -v date)"
+LF_DATEBIN="$TEST_TMP/lanefirst-datebin"
+mkdir -p "$LF_DATEBIN"
+LF_JUMPSTATE="$TEST_TMP/lanefirst-jumpstate"
+rm -f "$LF_JUMPSTATE"
+cat > "$LF_DATEBIN/date" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 1 ] && [ "\$1" = "+%s" ]; then
+  if [ -f "$LF_JUMPSTATE" ]; then
+    cat "$LF_JUMPSTATE"
+    exit 0
+  fi
+  base="\$("$LF_DATE_REAL" +%s)"
+  printf '%s' "\$(( base + 5 ))" > "$LF_JUMPSTATE"
+  printf '%s\n' "\$base"
+  exit 0
+fi
+exec "$LF_DATE_REAL" "\$@"
+EOF
+chmod +x "$LF_DATEBIN/date"
+STATE="$TEST_TMP/state-lane-first-probe.json"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  TICKET_RUN_LANE_BUSY_TIMEOUT=1 \
+  PATH="$LF_DATEBIN:$PATH" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$STATE" --no-push
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+LF_RC=$?
+LF_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "0" "$LF_RC" "lane-first-probe: free lane with a 1s bound and a jumped clock exits 0"
+assert_eq "merged" "$(jfield "$LF_OUT" terminal)" "lane-first-probe: the run merges"
+LF_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${LF_CALLS:-0}" "lane-first-probe: the first launch ALWAYS runs — exactly one dispatch (the deadline may never skip it)"
+# Negative control: restore the pre-lev-trgap3 unconditional pre-dispatch deadline check (the
+# `lane_retried` guard becomes `true`) and the same jumped-clock case must make ZERO dispatches
+# — proving the assertion above pins the guard, not the fake.
+LF_MUT_DIR="$TEST_TMP/mutant-scripts-lf"; mkdir -p "$LF_MUT_DIR"
+sed 's|^    if \[ "\$lane_retried" -eq 1 \]; then$|    if true; then # MUTANT pre-lev-trgap3: deadline check before EVERY launch|' "$SCRIPT" > "$LF_MUT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$LF_MUT_DIR/ticket-run.sh"; then
+  fail "case34: mutant identical to the real script (lane_retried guard anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$LF_MUT_DIR/lib"
+  : > "$TEST_TMP/fake-args.txt.lfmut"
+  rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-lane-calls" "$LF_JUMPSTATE"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.lfmut" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_LANE_BUSY_TIMEOUT=1 \
+    PATH="$LF_DATEBIN:$PATH" \
+    bash "$LF_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-lane-first-probe-mut.json" --no-push
+  ) >"$TEST_TMP/ticket-run-lfmut.out" 2>/dev/null
+  LF_MUT_RC=$?
+  LF_MUT_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt.lfmut" 2>/dev/null || true)"
+  assert_neq "0" "$LF_MUT_RC" "case34 negative control: RED (intended) — the mutant dies before the ticket is processed"
+  assert_eq "0" "${LF_MUT_CALLS:-0}" "case34 negative control: RED (intended) — the pre-first-launch deadline check skips the only probe (zero dispatches)"
+fi
+rm -f "$TEST_TMP/fake-args.txt.lfmut" "$LF_JUMPSTATE"
+rm -rf "$LF_DATEBIN"
+
+# ---- 35. --known-red: a baseline red the list absorbs never stalls the ticket ----
+# Fleet-Task 01M9YNFBPRSPXK223V0R138HF2. The suites fake's fail mode prints two red
+# contract lines (hooks/tests/base-red.test.sh, hooks/tests/other-red.test.sh) plus a
+# matching `summary: 2 run, 2 failed`. Listing BOTH paths must let the run continue
+# through the tests step (status ok), record them on the terminal JSON as "known_red",
+# and land through land-branch.js: the merge rides land-branch (the --known-red path)
+# with --suites-result pointing at THIS run's tests log, so the suites never re-run.
+# land-branch merges on a detached HEAD (--no-push, as every case here runs), so the
+# merge sha comes from its JSON line and must be a two-parent commit in the object DB.
+make_repo knownred_absorb
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_FILE="$TEST_TMP/known-red-absorb.txt"
+printf '%s\n' '# baseline red on this branch' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_FILE"
+# land-branch's landing checks default to the real repo's heavy gates (leak-guard,
+# sync-all, validate, backlog); the fixture clone has none of them. Stub them green.
+LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+  run_ticket "$WORK" "$TEST_TMP/state-knownred-absorb.json" --known-red "$KNOWN_RED_FILE"
+unset LAND_BRANCH_CHECK_CMDS
+assert_eq "$TICKET_RC" "0" "known-red absorb: the run exits 0 — an absorbed baseline red does not stall the ticket"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "known-red absorb: terminal merged"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "known-red absorb: tests step ok after the deduction"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "known-red absorb: merge step ok"
+assert_eq '["hooks/tests/base-red.test.sh","hooks/tests/other-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
+  "known-red absorb: the absorbed paths ride the terminal JSON as known_red"
+MERGE_SHA_KN="$(jfield "$TICKET_OUT" merge_sha)"
+assert_neq "" "$MERGE_SHA_KN" "known-red absorb: merge_sha present (land-branch's JSON sha, not rev-parse of the branch)"
+assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA_KN" | wc -w | awk '{print $1-1}')" \
+  "known-red absorb: the merge commit has two parents (land-branch --no-ff merge)"
+MERGE_MSG_KN="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA_KN")"
+assert_contains "$MERGE_MSG_KN" "QC-Verdict: PASS (reviewer agy gemini-4-neon-high," "known-red absorb: land-branch's merge message carries the qc-gate PASS form with the review model (01M9YRR4CV gap 2)"
+assert_contains "$MERGE_MSG_KN" "Fleet-Task: $FLEET_ID" "known-red absorb: land-branch's merge message carries the Fleet-Task trailer"
+assert_contains "$(fleet_log)" "task update $FLEET_ID [stage:merged] $MERGE_SHA_KN" "known-red absorb: the merged stage event fires on land-branch's sha"
+# The suites never re-run: the merge step's log carries land-branch's one JSON line; its
+# .log field names land-branch's own log, which must contain no affected-suites command.
+MERGE_LOG_KN="$(step_field "$TICKET_OUT" merge log)"
+assert_file_exists "$MERGE_LOG_KN" "known-red absorb: merge step records its log"
+LAND_LOG_KN="$(node -e '
+  const fs = require("fs");
+  const line = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").pop();
+  process.stdout.write(String(JSON.parse(line).log || ""));
+' "$MERGE_LOG_KN" 2>/dev/null)"
+assert_file_exists "$LAND_LOG_KN" "known-red absorb: land-branch's log path is reachable from the merge log"
+assert_not_contains "$(cat "$LAND_LOG_KN" 2>/dev/null)" "affected-suites" \
+  "known-red absorb: RED-if-wrong — land-branch read --suites-result and never re-ran the suites"
+
+# A known-red file must not hide a new FAIL within the same test.
+make_repo knownred_extra_line
+git -C "$WORK" checkout -q feat/ticket
+mkdir -p "$WORK/hooks/tests"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "FAIL old problem"' 'echo "FAIL new problem"' 'exit 1' > "$WORK/hooks/tests/base-red.test.sh"
+git -C "$WORK" add hooks/tests/base-red.test.sh
+git -C "$WORK" commit -qm 'add another failure'
+git -C "$WORK" checkout -q develop
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'extra_fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_EXTRA="$TEST_TMP/known-red-extra.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' > "$KNOWN_RED_EXTRA"
+run_ticket "$WORK" "$TEST_TMP/state-knownred-extra.json" --known-red "$KNOWN_RED_EXTRA"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red: new FAIL in known test is red"
+assert_eq '["hooks/tests/base-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" "known-red: new FAIL identifies the test"
+
+# ---- 36. negative control: a red OUTSIDE the list is still terminal red ----
+# Same fixture, but the list names only ONE of the two red suites. The unlisted red is
+# fresh: the tests step stays rc=1, the run ends terminal red, the detail names the
+# unlisted path, and known_red still carries the absorbed one. Merge is skipped.
+make_repo knownred_partial
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_PARTIAL="$TEST_TMP/known-red-partial.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' > "$KNOWN_RED_PARTIAL"
+run_ticket "$WORK" "$TEST_TMP/state-knownred-partial.json" --known-red "$KNOWN_RED_PARTIAL"
+assert_eq "$TICKET_RC" "1" "known-red partial: an unlisted red still exits 1"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red partial: terminal red"
+assert_eq '["hooks/tests/other-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" \
+  "known-red partial: the detail names the red OUTSIDE the list"
+assert_eq '["hooks/tests/base-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
+  "known-red partial: the absorbed path still rides known_red"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "known-red partial: merge skipped after the fresh red"
+
+# ---- 37. usage: an unreadable known-red file is refused before any work ----
+# Validation happens up front (before impl dispatch): exit 2, one stderr line naming
+# the path. The missing-file form of the same guard.
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+  --repo-root "$TEST_TMP" --known-red "$TEST_TMP/no-such-known-red.txt" >/dev/null 2>"$TEST_TMP/knownred-missing.err"
+KR_MISSING_RC=$?
+assert_eq "2" "$KR_MISSING_RC" "known-red missing file exits 2"
+assert_contains "$(cat "$TEST_TMP/knownred-missing.err" 2>/dev/null)" "known-red file not readable" \
+  "known-red missing file: stderr names the refusal"
+
+# ---- 38. negative control: the absorbed-red reset is the fix, not the fake ----
+# Strip the absorbed-red reset from a copy of the script (the TESTS_RC=0/TESTS_STEP_STATUS=ok
+# pair after the absorption branch) and re-run case 35's fixture: the terminal generic red
+# check must fire on the suites fake's raw rc=1 — red, merge skipped, no known_red key. If
+# the mutation does not apply, this control proves nothing (cmp guard, same as cases 20/22).
+make_repo knownred_mut
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_MUT="$TEST_TMP/known-red-mut.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_MUT"
+KR_MUT_DIR="$TEST_TMP/mutant-scripts-kr"; mkdir -p "$KR_MUT_DIR"
+sed_mutant "$SCRIPT" "$KR_MUT_DIR/ticket-run.sh" 's/^    TESTS_RC=0$/    TESTS_RC=1 # MUTANT: the absorbed-red reset is gone/'
+sed_mutate "$KR_MUT_DIR/ticket-run.sh" 's/^    TESTS_STEP_STATUS="ok"$/    TESTS_STEP_STATUS="rc=1" # MUTANT/'
+if cmp -s "$SCRIPT" "$KR_MUT_DIR/ticket-run.sh"; then
+  fail "case38: mutant identical to the real script (absorbed-red reset anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$KR_MUT_DIR/lib"
+  : > "$TEST_TMP/fake-args.txt.krm"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.krm" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+    bash "$KR_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-knownred-mut.json" --no-push --known-red "$KNOWN_RED_MUT"
+  ) >"$TEST_TMP/ticket-run-krmut.out" 2>/dev/null
+  KR_MUT_RC=$?
+  assert_eq "1" "$KR_MUT_RC" "case38 negative control: RED (intended) — without the reset the absorbed exit still reddens the run"
+  KR_MUT_STATE="$(cat "$TEST_TMP/state-knownred-mut.json" 2>/dev/null)"
+  assert_eq "red" "$(jfield "$KR_MUT_STATE" terminal)" "case38 negative control: terminal red (the generic check fired)"
+  assert_eq "skipped" "$(step_field "$KR_MUT_STATE" merge status)" "case38 negative control: merge skipped"
+fi
+rm -f "$TEST_TMP/fake-args.txt.krm"
+rm -rf "$KR_MUT_DIR"
+
+# ---- 39. --known-red with a relative path: the list resolves to an absolute one ----
+# Fleet-Task 01M9YNFBPRSPXK223V0R138HF2 review fix. The tests step reads the list in the
+# caller's cwd, but land-branch runs inside $REPO_ROOT — a relative --known-red there names
+# a different file (or none), so the merge would refuse with a usage error. The upfront
+# resolution makes the merge see the SAME list the tests step deducted. RED pre-fix:
+# land-branch exits 2 (unreadable known-red file relative to $REPO_ROOT) and the run ends
+# red instead of merging. The fixture clone's scripts/ dir does NOT exist, so the fake
+# land (TICKET_RUN_LAND) is what the merge rides; it echoes its --known-red value into a
+# log and exits 0 with a one-line JSON the run parses as its merge sha.
+make_repo knownred_rel
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_REL="$TEST_TMP/known-red-relative.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_REL"
+FAKE_LAND="$TEST_TMP/fake-land.js"
+FAKE_LAND_LOG="$TEST_TMP/fake-land-knownred.log"
+cat > "$FAKE_LAND" <<'EOF'
+#!/usr/bin/env node
+const fs = require('fs');
+let known = '';
+for (let i = 0; i < process.argv.length; i += 1) {
+  if (process.argv[i] === '--known-red') known = process.argv[i + 1] || '';
+}
+fs.appendFileSync(process.env.FAKE_LAND_LOG, `${known}\n`);
+process.stdout.write(JSON.stringify({ status: 'landed', sha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' }) + '\n');
+EOF
+: > "$FAKE_LAND_LOG"
+# run_ticket passes only its own fixed env to the subshell, so export the fake's seams
+# (a TICKET_RUN_LAND prefix on the call would NOT reach the script inside the subshell).
+export TICKET_RUN_LAND="$FAKE_LAND" FAKE_LAND_LOG
+TICKET_RUN_CALLER_DIR="$TEST_TMP" run_ticket "$WORK" "$TEST_TMP/state-knownred-rel.json" --known-red known-red-relative.txt
+# Read the fake's log BEFORE unsetting the seams: the harness runs under `set -u`, so a
+# bare read of the unset name aborts the suite instead of asserting (pre-existing bug).
+KR_LAND_KNOWN="$(head -1 "$FAKE_LAND_LOG" 2>/dev/null)"
+unset TICKET_RUN_LAND FAKE_LAND_LOG
+assert_eq "$TICKET_RC" "0" "known-red relative: the run exits 0 — a relative list survives the merge handoff"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "known-red relative: terminal merged"
+assert_eq '["hooks/tests/base-red.test.sh","hooks/tests/other-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
+  "known-red relative: the absorbed paths still ride known_red"
+assert_eq "$KNOWN_RED_REL" "$KR_LAND_KNOWN" \
+  "known-red relative: land-branch received the ABSOLUTE path (not the caller-relative one)"
+
+# ---- 40. --known-red on a timeout-killed run: a named red does NOT certify the run ----
+# Review fix (incomplete-suites fail-open). The deduction must fail closed when the log
+# does not account for the whole run: the fake's timeout_with_red mode prints ONE red
+# contract line and then exits 124 (the outer timeout kill) with NO summary line. Listing
+# that red must NOT absorb it — the run stays terminal red on the suites' own rc (124,
+# preserved, not rewritten to 1). RED pre-fix: red.length > 0 bypassed the guard, the
+# absorbed reset waved the unfinished run through and the run merged.
+make_repo knownred_timeout
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'timeout_with_red\n' > "$MODE_DIR/suites"
+KNOWN_RED_TO="$TEST_TMP/known-red-timeout.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' > "$KNOWN_RED_TO"
+LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+  run_ticket "$WORK" "$TEST_TMP/state-knownred-timeout.json" --known-red "$KNOWN_RED_TO"
+unset LAND_BRANCH_CHECK_CMDS
+assert_eq "124" "$TICKET_RC" "known-red timeout: the run exits on the suites' OWN rc (124, preserved)"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red timeout: terminal red — a named red cannot certify an unfinished run"
+assert_eq "rc=124" "$(step_field "$TICKET_OUT" tests status)" "known-red timeout: tests step keeps the raw rc=124"
+# On timeout, suites are incomplete, so known-red tests cannot be excluded by matching FAIL lines and remain in new_red.
+assert_eq "$(detail_field "$TICKET_OUT" new_red)" '["hooks/tests/base-red.test.sh","(suites exit without a named red)"]' \
+  "known-red timeout: the detail identifies incomplete suites evidence"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "known-red timeout: merge skipped"
+
+# ---- 41. land-branch refusals are classified by their own status, never a blanket red ----
+# Review fix (land-failure misclassification). When --known-red is set and land-branch
+# exits non-zero, the terminal must follow land-branch's status: new_red → red (a suite
+# refusal), push_failed → push_failed, conflict/merge_failed → merge_failed. The fake land
+# below replays one canned JSON line per run; each case drives one status. RED pre-fix:
+# every non-zero land exit finished terminal red regardless of the status.
+make_repo land_classify
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FAKE_LAND_CLASS="$TEST_TMP/fake-land-classify.js"
+cat > "$FAKE_LAND_CLASS" <<'EOF'
+#!/usr/bin/env node
+const fs = require('fs');
+const status = fs.readFileSync(process.env.FAKE_LAND_STATUS_FILE, 'utf8').trim();
+const payloads = {
+  new_red: { status: 'new_red', new_red: ['hooks/tests/sneaky.test.sh'] },
+  push_failed: { status: 'push_failed' },
+  conflict: { status: 'conflict', conflicted: ['a.txt'] },
+  merge_failed: { status: 'merge_failed', detail: 'merge blew up' },
+  usage: { status: 'usage', detail: 'bad args' },
+};
+const payload = payloads[status] || { status };
+process.stdout.write(JSON.stringify(payload) + '\n');
+process.exit(status === 'landed' ? 0 : 1);
+EOF
+run_land_classify() { # <status> <out> — one run of the known-red merge path with a canned land status
+  printf '%s\n' "$1" > "$TEST_TMP/fake-land-status.txt"
+  # Exported, not prefixed: run_ticket passes only its own fixed env to the subshell, and
+  # a VAR=val prefix on a function call does not survive into it (same seam as case 39).
+  export FAKE_LAND_STATUS_FILE="$TEST_TMP/fake-land-status.txt" TICKET_RUN_LAND="$FAKE_LAND_CLASS"
+  run_ticket "$WORK" "$2" --known-red "$KNOWN_RED_TO"
+  unset FAKE_LAND_STATUS_FILE TICKET_RUN_LAND
+}
+run_land_classify new_red "$TEST_TMP/state-landclass-newred.json"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "land classify: new_red stays red (a suite refusal IS a test red)"
+run_land_classify push_failed "$TEST_TMP/state-landclass-push.json"
+assert_eq "push_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: push_failed is push_failed, never red"
+assert_eq "push_failed" "$(detail_field "$TICKET_OUT" land_status)" "land classify: the detail keeps land-branch's status"
+run_land_classify conflict "$TEST_TMP/state-landclass-conflict.json"
+assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: conflict is merge_failed, never red"
+run_land_classify merge_failed "$TEST_TMP/state-landclass-mergefail.json"
+assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: merge_failed is merge_failed, never red"
+run_land_classify usage "$TEST_TMP/state-landclass-usage.json"
+assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: an unknown status is a landing failure"
+
+
+finalize_test

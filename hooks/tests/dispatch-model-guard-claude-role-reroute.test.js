@@ -192,5 +192,13 @@ test('executor requires go and a single host lane', () => {
     multi.tool_input.prompt = multi.tool_input.prompt.replace('Lane: autopilot', 'Lane: host1, host2');
     assert.match(runGuard(HOOK, multi, env).json?.hookSpecificOutput?.permissionDecisionReason || '', /Lane must name exactly one host/);
     assert.match(runGuard(HOOK, payload, { ...env, AUTOPILOT_SEAT: 'other/seat' }).json?.hookSpecificOutput?.permissionDecisionReason || '', /approval for dispatching seat/);
+    // Round-1 fix: match ALL Fleet-Task lines, then validate. An invalid or extra
+    // Fleet-Task header alongside the valid one must deny, not slip past the filter.
+    const multiTask = structuredClone(payload);
+    multiTask.tool_input.prompt = multiTask.tool_input.prompt.replace(
+      'Fleet-Task: 01M9Z97TG9ZPWHJAVY3YNPRRQN',
+      'Fleet-Task: NOT-A-VALID-TASK-ID-XX\nFleet-Task: 01M9Z97TG9ZPWHJAVY3YNPRRQN',
+    );
+    assert.match(runGuard(HOOK, multiTask, env).json?.hookSpecificOutput?.permissionDecisionReason || '', /exactly one valid Fleet-Task/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -426,14 +426,16 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
   const role = briefRole(prompt);
   if (role === 'executor') {
     const missing = [];
-    const tasks = [...prompt.matchAll(/^Fleet-Task:[ \t]*([0-9A-HJKMNP-TV-Z]{26})[ \t]*$/gim)];
-    if (tasks.length !== 1) missing.push('exactly one valid Fleet-Task');
+    const tasks = [...prompt.matchAll(/^Fleet-Task:[ \t]*(.*)$/gim)];
+    const taskId = tasks.length === 1 ? tasks[0][1].trim() : '';
+    const validTask = tasks.length === 1 && /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(taskId);
+    if (!validTask) missing.push('exactly one valid Fleet-Task');
     const lanes = [...prompt.matchAll(/^Lane:[ \t]*(.*)$/gim)];
     if (lanes.length !== 1 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(lanes[0][1].trim())) missing.push('Lane must name exactly one host');
     if (!/^Do not modify repository files\.$/im.test(prompt)) missing.push('brief must include: Do not modify repository files.');
-    if (tasks.length === 1) {
+    if (validTask) {
       try {
-        const result = spawnSync('fleet', ['task', 'approvals', tasks[0][1], '--json'], { encoding: 'utf8', timeout: 10000 });
+        const result = spawnSync('fleet', ['task', 'approvals', taskId, '--json'], { encoding: 'utf8', timeout: 10000 });
         const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
         if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
         else {
@@ -445,6 +447,7 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
     if (missing.length) {
       emitDeny(`dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} executor denied: missing or invalid ${missing.join('; ')}`);
       flushDenials();
+      return; // fail closed even if flushDenials() ever stops exiting in non-blocking modes
     }
     process.stderr.write('dispatch-model-guard: executor allowed; no role-based repo Edit/Write enforcement hook; brief restriction applies.\n');
     return;

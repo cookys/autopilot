@@ -45,18 +45,22 @@ function briefRole(text) {
 // Resolve the nearest existing ancestor with the kernel, then walk the physical path.
 // An unresolved symlink or a missing suffix containing .. is ambiguous: deny conservatively.
 function gitRootOf(dir) {
-  let ancestor = path.isAbsolute(dir) ? dir : `${process.cwd()}/${dir}`;
-  const suffix = [];
-  for (;;) {
-    try {
-      fs.lstatSync(ancestor);
+  const absolute = path.isAbsolute(dir) ? dir : `${process.cwd()}/${dir}`;
+  const segments = absolute.split('/');
+  let ancestor = '/';
+  let suffix = [];
+  for (let end = segments.length; end > 0; end--) {
+    const candidate = segments.slice(0, end).join('/') || '/';
+    if (fs.existsSync(candidate)) {
+      ancestor = candidate;
+      suffix = segments.slice(end);
       break;
+    }
+    try {
+      fs.lstatSync(candidate);
+      return candidate; // A dangling symlink is ambiguous.
     } catch (e) {
-      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return ancestor;
-      const parent = path.dirname(ancestor);
-      if (parent === ancestor) return ancestor;
-      suffix.unshift(path.basename(ancestor));
-      ancestor = parent;
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return candidate;
     }
   }
   if (suffix.includes('..')) return ancestor;
@@ -133,7 +137,7 @@ function targetPath(payload) {
   const raw = payload.tool_name === 'NotebookEdit' ? ti.notebook_path : ti.file_path;
   if (typeof raw !== 'string' || !raw.trim()) return null;
   let cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
-  if (!cwd.startsWith('/')) cwd = path.resolve(cwd); // keep the base absolute
+  if (!cwd.startsWith('/')) cwd = `${process.cwd()}/${cwd}`; // keep the base absolute
   const abs = path.isAbsolute(raw) ? raw : `${cwd.replace(/\/+$/, '')}/${raw}`;
   // Split and rebuild WITHOUT collapsing: `..` stays a segment (open(2) resolves a symlink
   // component before the `..` that follows it); only empty and `.` segments are dropped.

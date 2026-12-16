@@ -1882,7 +1882,6 @@ cleanup() {
   [ -n "${_SUP_ERR:-}" ] && rm -f "$_SUP_ERR"
   [ -n "$FRAME_CLOSE_FILE" ] && rm -f "$FRAME_CLOSE_FILE"
   [ -n "$CODEX_OUT" ] && rm -f "$CODEX_OUT"
-  [ -n "$CODEX_ERR" ] && rm -f "$CODEX_ERR"
   [ -n "$IDLE_MARKER" ] && rm -f "$IDLE_MARKER"
   [ -n "$GROK_CWD" ] && rm -rf "$GROK_CWD"
   # Collect before the trap deletes a scratch the explicit path did not reach.
@@ -1932,6 +1931,7 @@ cleanup() {
     *) REVIEW_FINAL_STATUS="aborted_rc_${_cleanup_rc}" ;;
   esac
   declare -F review_manifest_finalize >/dev/null 2>&1 && review_manifest_finalize
+  [ -n "$CODEX_ERR" ] && rm -f "$CODEX_ERR"
 }
 trap cleanup EXIT
 # fleet console runner count: one start here, one end in cleanup (lib/hetero-child-event.sh).
@@ -2074,6 +2074,22 @@ write_review_manifest() {
   [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{7,64}$ ]] && _hj="\"$REVIEW_HEAD_SHA\""
   [ -n "$REVIEW_REPO_ROOT" ] && _rj="\"$(json_escape "$REVIEW_REPO_ROOT")\""
   _rk_ident="$_rk_ident, \"verdict\": $_vj, \"head\": $_hj, \"repo_root\": $_rj"
+  # Reuse the same parsed usage carried by ticket-run; Codex's footer is on stderr.
+  local _usage="$REVIEW_USAGE_JSON"
+  if [ "$RUNNER" = "codex" ] && [ -n "${CODEX_ERR:-}" ]; then
+    _usage="$(node "$_REVIEW_SELF_DIR/dispatch-status.js" --log "$CODEX_ERR" --usage-only --format codex-chrome 2>/dev/null)" || _usage=null
+  fi
+  _usage="$(node -e '
+    let u; try { u = JSON.parse(process.argv[1]); } catch {} u = u && typeof u === "object" ? u : {};
+    const result = {source: u.source || "none", missing: {}};
+    for (const key of ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"]) {
+      result[key] = Number.isFinite(u[key]) && u[key] >= 0 ? u[key] : null;
+      if (result[key] === null) result.missing[key] = `${result.source}: ${key} unavailable`;
+    }
+    if (Number.isFinite(u.total_tokens)) result.total_tokens = u.total_tokens;
+    process.stdout.write(JSON.stringify(result));
+  ' "$_usage")" || _usage='null'
+  _rk_ident="$_rk_ident, \"usage\": $_usage"
   {
     printf '{ "schema": 1, "run_id": "%s", "role": "reviewer", "allow_narrative": %s, "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "lane": %s, "diff_file": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, %s, "session_id": %s, "child_session_id": %s, "child_transcript": %s }\n' \
       "$(json_escape "$REVIEW_RUN_ID")" "$( if [[ -n "$ALLOW_NARRATIVE" ]]; then json_escape "$ALLOW_NARRATIVE"; else printf null; fi )" "$RUNNER" "$(json_escape "$MODEL")" \

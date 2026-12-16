@@ -1645,11 +1645,16 @@ assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "fallback and backup failu
 assert_eq "operator file" "$(cat "$WORK/b.txt")" "failed backup leaves operator file intact"
 assert_contains "$(cat "$(step_field "$TICKET_OUT" merge log)")" "could not back up b.txt" "backup failure is logged"
 
-# A failed worktree listing must never move develop under an existing checkout.
+# A failed worktree listing must never move develop under an existing checkout, and
+# must abort BEFORE the push: a listing that fails after origin/develop already moved
+# would split-brain the remote against the reported state (terminal merge_failed while
+# the remote carries the merge). The run below pushes (--no-push is NOT passed), so the
+# $BARE remote is the split-brain witness: its develop must stay at the pre-run sha.
 make_repo wt_list_failure
 printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
 WT_LIST_BEFORE="$(git -C "$WORK" rev-parse develop)"
+BARE_BEFORE="$(git -C "$BARE" rev-parse develop)"
 mkdir -p "$TEST_TMP/wt-list-fake-bin"
 WT_LIST_REAL_GIT="$(command -v git)"
 cat > "$TEST_TMP/wt-list-fake-bin/git" <<EOF
@@ -1658,10 +1663,30 @@ case "\$*" in *'worktree list --porcelain'*) exit 1 ;; esac
 exec "$WT_LIST_REAL_GIT" "\$@"
 EOF
 chmod +x "$TEST_TMP/wt-list-fake-bin/git"
-PATH="$TEST_TMP/wt-list-fake-bin:$PATH" run_ticket "$WORK" "$TEST_TMP/state-wt-list-failure.json" --from-branch feat/ticket
+(
+  cd "$WORK" || exit 99
+  PATH="$TEST_TMP/wt-list-fake-bin:$PATH" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" \
+  TICKET_RUN_BRANCH="feat/ticket" \
+  TICKET_RUN_FLEET="$FLEET_ID" \
+  TICKET_RUN_OUT="$TEST_TMP/state-wt-list-failure.json" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wt-list-failure.json" --from-branch feat/ticket
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+TICKET_RC=$?
+TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
 assert_eq "1" "$TICKET_RC" "worktree detection failure exits nonzero"
 assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "worktree detection failure writes terminal state"
 assert_eq "$WT_LIST_BEFORE" "$(git -C "$WORK" rev-parse develop)" "worktree detection failure leaves develop untouched"
+assert_eq "$BARE_BEFORE" "$(git -C "$BARE" rev-parse develop)" "worktree detection failure leaves the remote develop untouched (no split-brain: detection runs before the push)"
 assert_contains "$(cat "$(step_field "$TICKET_OUT" merge log)")" "worktree detection failed" "worktree detection failure is logged"
 
 # ---- 8. --out already holds step 1 while step 2 (review) is still running ----

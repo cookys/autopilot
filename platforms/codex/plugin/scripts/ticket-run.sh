@@ -107,7 +107,10 @@
 #              the remote develop and syncs ONLY by ancestry (develop an ancestor of the
 #              fetch → onto the fetch; the fetch an ancestor of develop → stay; diverged →
 #              merge_ok=0, never an update-ref overwrite); then git merge --no-ff <branch>,
-#              push origin HEAD:develop, and repo-root's develop moves ONLY through an
+#              a worktree-list detection (a failed listing aborts with merge_ok=0 BEFORE
+#              the push, so origin/develop is never moved while the reported state says
+#              merge_failed), then push origin HEAD:develop, and repo-root's develop
+#              moves ONLY through an
 #              index-safe merge: `git -C <repo-root> merge --ff-only <merge>` when the
 #              branch is checked out there (untracked collisions at repo-root are moved
 #              aside for the merge and restored after, never deleted), and update-ref
@@ -1735,7 +1738,13 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
           .replace(/\b\d+(?:\.\d+)?\s*(?:ms|sec(?:onds?)?|s)\b/gi, "<time>")
           .replace(/\b\d{4}-\d\d-\d\d[T ][0-9:.]+Z?\b/g, "<time>")
           .replace(/\s+/g, " ").trim();
-        const failures = (text) => text.split(/\r?\n/).filter((line) => /\bFAIL(?:ED)?\b/i.test(line)).map(normalize);
+        // A FAIL match is not only the word FAIL: node --test reports failures as
+        // "✖ <test>" (spec reporter) or "not ok <n> - <test>" (TAP), and its summary
+        // lines ("ℹ fail 1" / "# fail 1") match the FAIL word alone. Without the
+        // reporter lines, fixing one baseline failure while breaking a DIFFERENT test
+        // in the same .test.js leaves an identical "fail 1" summary and the swap is
+        // falsely absorbed as known_red.
+        const failures = (text) => text.split(/\r?\n/).filter((line) => /\bFAIL(?:ED)?\b|^\s*(?:✖|not ok\b)/i.test(line)).map(normalize);
         let chunk = [];
         const outputs = new Map();
         for (const line of log) {
@@ -2034,6 +2043,17 @@ else
       echo "ticket-run: git rev-parse HEAD failed rc=$REV_RC" >>"$MERGE_LOG"
     fi
   fi
+  # Is develop checked out in ANY worktree of this repo? (The run worktree is
+  # detached, so it never counts.) Porcelain v2 worktree records: the branch line
+  # reads "refs/heads/<name>" for the checkout's branch, absent when detached.
+  # This detection runs BEFORE the push: a failed listing must abort with
+  # merge_ok=0 while origin/develop is still untouched, never after the push has
+  # already moved the remote (split-brain between the remote and the reported state).
+  WT_LIST_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" worktree list --porcelain 2>>"$MERGE_LOG")" || WT_LIST_OUT=""
+  if [ -z "$WT_LIST_OUT" ]; then
+    echo "ticket-run: worktree detection failed; leaving refs/heads/develop untouched" >>"$MERGE_LOG"
+    merge_ok=0
+  fi
   if [ "$merge_ok" -eq 1 ] && [ "$NO_PUSH" -eq 0 ]; then
     timeout "$TIMEOUT_GIT" git -C "$RUN_WT" push origin HEAD:develop >>"$MERGE_LOG" 2>&1
     PUSH_RC=$?
@@ -2065,21 +2085,16 @@ else
     #   develop checked out nowhere → plain update-ref, best effort.
     # A refused move never fails the run: the merge commit is already in the object DB
     # and, when pushed, on the remote; the next sync re-reads the remote.
+    # The worktree detection that decides this ran BEFORE the push (above): a failed
+    # listing already set merge_ok=0, so this block is unreachable for that case.
     REPO_ROOT_HEAD="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>>"$MERGE_LOG" | tr -d ' \n')" || REPO_ROOT_HEAD=""
     REPO_ROOT_COMMON="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>>"$MERGE_LOG" | tr -d ' \n')" || REPO_ROOT_COMMON=""
     REPO_ROOT_GITDIR="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-dir 2>>"$MERGE_LOG" | tr -d ' \n')" || REPO_ROOT_GITDIR=""
-    # Is develop checked out in ANY worktree of this repo? (The run worktree is
-    # detached, so it never counts.) Porcelain v2 worktree records: the branch line
-    # reads "refs/heads/<name>" for the checkout's branch, absent when detached.
     DEVELOP_IN_WORKTREE=""
-    WT_LIST_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" worktree list --porcelain 2>>"$MERGE_LOG")" || WT_LIST_OUT=""
     if printf '%s\n' "$WT_LIST_OUT" | grep -q '^branch refs/heads/develop$'; then
       DEVELOP_IN_WORKTREE=1
     fi
-    if [ -z "$WT_LIST_OUT" ]; then
-      echo "ticket-run: worktree detection failed; leaving refs/heads/develop untouched" >>"$MERGE_LOG"
-      merge_ok=0
-    elif [ "$REPO_ROOT_HEAD" = develop ] && [ -n "$REPO_ROOT_COMMON" ] && [ "$REPO_ROOT_COMMON" = "$REPO_ROOT_GITDIR" ]; then
+    if [ "$REPO_ROOT_HEAD" = develop ] && [ -n "$REPO_ROOT_COMMON" ] && [ "$REPO_ROOT_COMMON" = "$REPO_ROOT_GITDIR" ]; then
       # develop is the main checkout's branch: merge it forward in place.
       FF_OUT=""
       if ! FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
@@ -2094,6 +2109,12 @@ else
           WT_BACKUP="$(mktemp -d -t ticket-run-develop-backup-XXXXXX)" || WT_BACKUP=""
           if [ -n "$WT_BACKUP" ]; then
             RESTORE_OK=1
+            # Only paths whose backup COMPLETED (mkdir + cp + rm all ok) are recorded and
+            # later restored: a cp -a that fails mid-copy can leave a truncated file at
+            # $WT_BACKUP/files/<path> while the operator's file in $REPO_ROOT is intact
+            # (the rm was skipped), and restoring from that partial backup would clobber
+            # the intact file with the truncated one.
+            BACKED_UP_PATHS=()
             while IFS= read -r blocked_path; do
               [ -n "$blocked_path" ] || continue
               [ -f "$REPO_ROOT/$blocked_path" ] || continue
@@ -2102,26 +2123,37 @@ else
                  ! rm -f -- "${REPO_ROOT:?}/${blocked_path:?}" 2>>"$MERGE_LOG"; then
                 echo "ticket-run: could not back up $blocked_path; backup kept at $WT_BACKUP" >>"$MERGE_LOG"
                 RESTORE_OK=0
+              else
+                BACKED_UP_PATHS+=("$blocked_path")
               fi
             done <<< "$BLOCKED_UNTRACKED"
-            # Restore EVERY backed-up path unconditionally, whether the retry succeeded
-            # or not: on success the merged checkout now holds a tracked version at each
-            # path, and the operator's copy wins over it (nothing is deleted); on failure
-            # the paths were moved aside, so they go back as they were.
-            if FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
-              :
-            else
-              printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
+            # The retry runs only when every backup completed (RESTORE_OK=1): with a
+            # partial backup the operator's file is still in place, so the collision
+            # would refuse again anyway — retrying would churn the checkout on a state
+            # that cannot land. Every recorded path is restored whether the retry
+            # succeeded or not: on success the merged checkout now holds a tracked
+            # version at each path, and the operator's copy wins over it (nothing is
+            # deleted); on failure the paths were moved aside, so they go back as they
+            # were. Only recorded paths restore — a failed backup's (possibly truncated)
+            # copy is never written back over the intact operator file.
+            if [ "$RESTORE_OK" -eq 1 ]; then
+              if FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
+                :
+              else
+                printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
+              fi
             fi
-            while IFS= read -r blocked_path; do
-              [ -n "$blocked_path" ] || continue
-              [ -f "$WT_BACKUP/files/$blocked_path" ] || continue
-              if ! mkdir -p -- "$REPO_ROOT/$(dirname -- "$blocked_path")" 2>>"$MERGE_LOG" ||
-                 ! cp -a -- "$WT_BACKUP/files/$blocked_path" "$REPO_ROOT/$blocked_path" 2>>"$MERGE_LOG"; then
-                echo "ticket-run: could not restore $blocked_path after the collision retry; backup kept at $WT_BACKUP" >>"$MERGE_LOG"
-                RESTORE_OK=0
-              fi
-            done <<< "$BLOCKED_UNTRACKED"
+            if [ "${#BACKED_UP_PATHS[@]}" -gt 0 ]; then
+              while IFS= read -r blocked_path; do
+                [ -n "$blocked_path" ] || continue
+                [ -f "$WT_BACKUP/files/$blocked_path" ] || continue
+                if ! mkdir -p -- "$REPO_ROOT/$(dirname -- "$blocked_path")" 2>>"$MERGE_LOG" ||
+                   ! cp -a -- "$WT_BACKUP/files/$blocked_path" "$REPO_ROOT/$blocked_path" 2>>"$MERGE_LOG"; then
+                  echo "ticket-run: could not restore $blocked_path after the collision retry; backup kept at $WT_BACKUP" >>"$MERGE_LOG"
+                  RESTORE_OK=0
+                fi
+              done < <(printf '%s\n' "${BACKED_UP_PATHS[@]}")
+            fi
             [ "$RESTORE_OK" -eq 1 ] && rm -rf -- "$WT_BACKUP" || true
           fi
         fi

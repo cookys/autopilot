@@ -1666,20 +1666,12 @@ if [ -n "$RUN_WT" ] && ! git_t worktree add --quiet --detach "$RUN_WT" "$HEAD_SH
   RUN_WT=""
 fi
 if [ -z "$RUN_WT" ]; then
-  # No worktree could be made: fall back to the old repo-root checkout (a repo whose
-  # worktree machinery is unavailable still runs; the clash case is what this replaced).
-  RUN_WT="$REPO_ROOT"
-  git_t checkout "$BRANCH" >>"$TESTS_LOG" 2>&1
-  CHECKOUT_RC=$?
-  if [ "$CHECKOUT_RC" -ne 0 ]; then
-    TESTS_ENDED="$(now_iso)"
-    record_step "tests" "failed" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
-    record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-    finish "red" 1 "$(node -e '
-      const [rc,log] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{checkout_rc:Number(rc),tests_log:log,reason:"run worktree unavailable and git checkout branch failed"}}));
-    ' "$CHECKOUT_RC" "$TESTS_LOG")"
-  fi
+  TESTS_ENDED="$(now_iso)"
+  record_step "tests" "failed" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "red" 1 "$(node -e '
+    process.stdout.write(JSON.stringify({detail:{tests_log:process.argv[1],reason:"run worktree unavailable"}}));
+  ' "$TESTS_LOG")"
 fi
 ( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 TESTS_RC=$?
@@ -1694,7 +1686,9 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
   HAS_KNOWN_RED_FLAG="1"
   KNOWN_RED_JSON="$(node -e '
     const fs = require("fs");
-    const [logFile, knownFile, rawRc] = process.argv.slice(1);
+    const [logFile, knownFile, rawRc, repo, base, parent, timeoutSeconds] = process.argv.slice(1);
+    const { spawnSync } = require("child_process");
+    const path = require("path");
     const log = fs.readFileSync(logFile, "utf8").split(/\r?\n/);
     const red = [];
     for (const line of log) {
@@ -1706,8 +1700,46 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
       const t = line.trim();
       if (t && !t.startsWith("#")) known.add(t);
     }
-    const absorbed = red.filter((p) => known.has(p));
+    const absorbed = [];
     const fresh = red.filter((p) => !known.has(p));
+    const candidates = red.filter((p) => known.has(p));
+    if (candidates.length) {
+      let baseDir;
+      try {
+        baseDir = fs.mkdtempSync(path.join(parent, "ticket-run-wt-"));
+        fs.rmdirSync(baseDir);
+        const added = spawnSync("git", ["-C", repo, "worktree", "add", "--quiet", "--detach", baseDir, base], {encoding:"utf8"});
+        if (added.status !== 0) throw new Error("base worktree unavailable");
+        const normalize = (line) => line.replace(/\x1b\[[0-9;]*m/g, "")
+          .replace(/:\d+(?::\d+)?\b/g, ":#")
+          .replace(/\b\d+(?:\.\d+)?\s*(?:ms|sec(?:onds?)?|s)\b/gi, "<time>")
+          .replace(/\b\d{4}-\d\d-\d\d[T ][0-9:.]+Z?\b/g, "<time>")
+          .replace(/\s+/g, " ").trim();
+        const failures = (text) => text.split(/\r?\n/).filter((line) => /\bFAIL(?:ED)?\b/i.test(line)).map(normalize);
+        let chunk = [];
+        const outputs = new Map();
+        for (const line of log) {
+          const m = /^rc=\d+\s+(\S+)\s*$/.exec(line);
+          if (m) { outputs.set(m[1], chunk.join("\n")); chunk = []; } else chunk.push(line);
+        }
+        for (const name of candidates) {
+          if (path.isAbsolute(name) || name.split("/").includes("..")) { fresh.push(name); continue; }
+          const spec = name.endsWith(".sh") ? ["bash", [name]] : name.endsWith(".test.js") ? ["node", ["--test", name]] : null;
+          if (!spec) { fresh.push(name); continue; }
+          const result = spawnSync(spec[0], spec[1], {cwd:baseDir, encoding:"utf8", timeout:Number(timeoutSeconds)*1000, maxBuffer:16*1024*1024});
+          const baseline = new Set(failures((result.stdout || "") + "\n" + (result.stderr || "")));
+          const actual = failures(outputs.get(name) || "");
+          if (result.error || result.status === null || result.status === 0 || !baseline.size || !actual.length || actual.some((line) => !baseline.has(line))) fresh.push(name);
+          else absorbed.push(name);
+        }
+      } catch { for (const name of candidates) if (!absorbed.includes(name) && !fresh.includes(name)) fresh.push(name); }
+      finally {
+        if (baseDir) {
+          spawnSync("git", ["-C", repo, "worktree", "remove", "--force", baseDir]);
+          fs.rmSync(baseDir, {recursive:true, force:true});
+        }
+      }
+    }
     // Fail closed on INCOMPLETE evidence: the deduction only holds when the log accounts
     // for the whole run. (a) A timeout/signal kill (rc 124/125/126/127/128+n, or a signal
     // number the outer timeout uses) means the run never finished — a listed known red
@@ -1725,7 +1757,7 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
       if (!m || Number(m[1]) !== red.length) fresh.push("(incomplete suites evidence)");
     }
     process.stdout.write(JSON.stringify({ absorbed, fresh }));
-  ' "$TESTS_LOG" "$KNOWN_RED" "$TESTS_RC")" || KNOWN_RED_JSON=""
+  ' "$TESTS_LOG" "$KNOWN_RED" "$TESTS_RC" "$REPO_ROOT" "$BASE" "$RUN_WT_PARENT" "$TIMEOUT_TESTS")" || KNOWN_RED_JSON=""
   if [ -n "$KNOWN_RED_JSON" ]; then
     KNOWN_RED_ABSORBED="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).absorbed))' "$KNOWN_RED_JSON")"
     KNOWN_RED_FRESH="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).fresh))' "$KNOWN_RED_JSON")"

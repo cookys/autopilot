@@ -422,9 +422,12 @@ fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, 'SHOW_HEAD=' + head + '
 const mode = fs.readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim() || 'pass';
 if (mode === 'fail') {
   // The affected-suites contract lines the known-red deduction reads: two red suites.
-  process.stdout.write('rc=1 hooks/tests/base-red.test.sh\n');
-  process.stdout.write('rc=1 hooks/tests/other-red.test.sh\n');
+  process.stdout.write('FAIL old problem\nrc=1 hooks/tests/base-red.test.sh\n');
+  process.stdout.write('FAIL other problem\nrc=1 hooks/tests/other-red.test.sh\n');
   process.stdout.write('summary: 2 run, 2 failed\n');
+}
+if (mode === 'extra_fail') {
+  process.stdout.write('FAIL old problem\nFAIL new problem\nrc=1 hooks/tests/base-red.test.sh\nsummary: 1 run, 1 failed\n');
 }
 if (mode === 'timeout_with_red') {
   // A timeout/signal kill shape: ONE named red (which the known-red list may absorb)
@@ -434,7 +437,7 @@ if (mode === 'timeout_with_red') {
   process.stdout.write('timeout: hooks/tests/hanging.test.sh 300s\n');
   process.exit(124);
 }
-process.exit(mode === 'fail' ? 1 : 0);
+process.exit(mode === 'fail' || mode === 'extra_fail' ? 1 : 0);
 EOF
 
 # Fake pins-json for the --live readback. Prints the TSV named by $MODE_DIR/pins-tsv,
@@ -465,7 +468,10 @@ make_repo() {
   git clone -q "$BARE" "$WORK" 2>/dev/null
   git -C "$WORK" checkout -q -b develop
   printf 'base\n' > "$WORK/a.txt"
-  git -C "$WORK" add a.txt
+  mkdir -p "$WORK/hooks/tests"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "FAIL old problem"' 'exit 1' > "$WORK/hooks/tests/base-red.test.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "FAIL other problem"' 'exit 1' > "$WORK/hooks/tests/other-red.test.sh"
+  git -C "$WORK" add a.txt hooks/tests
   git -C "$WORK" commit -qm base
   git -C "$WORK" push -q -u origin develop
   git -C "$WORK" checkout -q -b feat/ticket
@@ -2746,6 +2752,23 @@ LAND_LOG_KN="$(node -e '
 assert_file_exists "$LAND_LOG_KN" "known-red absorb: land-branch's log path is reachable from the merge log"
 assert_not_contains "$(cat "$LAND_LOG_KN" 2>/dev/null)" "affected-suites" \
   "known-red absorb: RED-if-wrong — land-branch read --suites-result and never re-ran the suites"
+
+# A known-red file must not hide a new FAIL within the same test.
+make_repo knownred_extra_line
+git -C "$WORK" checkout -q feat/ticket
+mkdir -p "$WORK/hooks/tests"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "FAIL old problem"' 'echo "FAIL new problem"' 'exit 1' > "$WORK/hooks/tests/base-red.test.sh"
+git -C "$WORK" add hooks/tests/base-red.test.sh
+git -C "$WORK" commit -qm 'add another failure'
+git -C "$WORK" checkout -q develop
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'extra_fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_EXTRA="$TEST_TMP/known-red-extra.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' > "$KNOWN_RED_EXTRA"
+run_ticket "$WORK" "$TEST_TMP/state-knownred-extra.json" --known-red "$KNOWN_RED_EXTRA"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red: new FAIL in known test is red"
+assert_eq '["hooks/tests/base-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" "known-red: new FAIL identifies the test"
 
 # ---- 36. negative control: a red OUTSIDE the list is still terminal red ----
 # Same fixture, but the list names only ONE of the two red suites. The unlisted red is

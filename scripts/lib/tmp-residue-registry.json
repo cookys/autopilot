@@ -1217,6 +1217,20 @@
    "reason": "Hot-path judgement log and verdict JSON of one ticket-run; the JSON is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
   },
   {
+   "pattern": "ticket-run-wt-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Detached run worktree of one ticket-run (suites + merge run here, never at repo-root); removed by the EXIT trap, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "ticket-run-develop-backup-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Backup of an operator untracked file moved aside so repo-root's develop can merge --ff-only onto the merge commit; removed (rm -rf) in the same block right after the merge, age-reaped after a hard kill."
+  },
+  {
    "pattern": "dispatch-ticket-wrap-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-ticket.sh",

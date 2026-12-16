@@ -149,7 +149,43 @@ PARSED="$(printf '%s\n' "$BODY_MSG" | git interpret-trailers --parse)"
 # the script stores; do not copy the address into this file.
 COAUTHOR_LINE="$(grep -m 1 -o 'Co-Authored-By: [^"'"'"'`]*' "$SCRIPT")"
 assert_neq "$COAUTHOR_LINE" "" "co-author trailer read from the script"
-assert_eq "$PARSED" "$(printf '%s\n' "QC-Verdict: SHIP-AS-IS (grok-4.7)" "Review-Generation: 2" "Fleet-Task: $FLEET_ID" "$COAUTHOR_LINE")" "ship four trailers parse"
+assert_eq "$PARSED" "$(printf '%s\n' "QC-Verdict: PASS (reviewer test-runner grok-4.7, $(date -u +%Y-%m-%d))" "Review-Generation: 2" "Fleet-Task: $FLEET_ID" "$COAUTHOR_LINE")" "ship four trailers parse (QC-Verdict: PASS is the value the pre-push qc-gate accepts)"
+
+# --- the landing merge carries review evidence the pre-push qc-gate accepts (gap 2, 01M9YRR4CV) ---
+# The real 12-16 landing wrote `QC-Verdict: SHIP-AS-IS (<model>)`; the shared decision lib
+# (.githooks/pre-push -> scripts/lib/qc-evidence.sh:qc_has_evidence) accepts only a
+# `QC-Verdict: PASS…` trailer, so the push was refused as "no review evidence"
+# (push_failed). This case lands a SHIP review and runs the SAME lib function the hook
+# runs over the pushed range: the merge commit's range must carry evidence, and the
+# trailer's value must start with PASS.
+reset_env
+make_repo qc_evidence
+REVIEW="$TEST_TMP/review-qc.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "qc-evidence"
+assert_eq "$LAND_RC" "0" "qc-evidence: ship lands"
+QC_MERGE_SHA="$(jfield sha)"
+assert_neq "" "$QC_MERGE_SHA" "qc-evidence: merge sha present"
+# The shared decision lib, driven the way the hook drives it: protected paths + evidence.
+# PROTECTED names a path the fixture actually changed (b.txt on feat/land), so the gate
+# would fire on this range if the trailer were not accepted.
+(
+  cd "$WORK" || exit 99  # the lib runs bare git; drive it from the fixture clone, not the repo
+  PROTECTED=("b.txt")
+  EVIDENCE=trailer
+  . "$REPO_ROOT/scripts/lib/qc-evidence.sh"
+  qc_touches_protected "$BASE_SHA..$QC_MERGE_SHA" || { echo "qc-evidence: range does not touch the protected path"; exit 1; }
+  qc_has_evidence "$BASE_SHA..$QC_MERGE_SHA" || { echo "qc-evidence: NO evidence on the landing range"; exit 1; }
+  [ "$QC_EVIDENCE_KIND" = trailer ] || { echo "qc-evidence: evidence kind is $QC_EVIDENCE_KIND, want trailer"; exit 1; }
+) >"$TEST_TMP/qc-evidence.out" 2>&1
+assert_eq "$?" "0" "qc-evidence: the landing range satisfies the pre-push qc-gate lib (evidence=trailer)"
+QC_TRAILER_VALUE="$(git -C "$WORK" log -1 --format=%B "$QC_MERGE_SHA" | git interpret-trailers --parse | grep '^QC-Verdict' | sed 's/^QC-Verdict:[[:space:]]*//')"
+assert_contains "$QC_TRAILER_VALUE" "PASS" "qc-evidence: the trailer value starts with PASS (the only value the gate accepts)"
+assert_contains "$QC_TRAILER_VALUE" "reviewer" "qc-evidence: the trailer names the reviewer seat"
+assert_contains "$QC_TRAILER_VALUE" "grok-4.7" "qc-evidence: the trailer carries the review model"
 
 # --- NEEDS-WORK → review_not_ship, nothing merged ---
 reset_env
@@ -940,7 +976,7 @@ REMOTE_TIP="$(git -C "$BARE" rev-parse develop)"
 assert_eq "$REMOTE_TIP" "$(git -C "$WORK" rev-parse HEAD)" "absorb remote tip is the pushed merge"
 assert_eq "$(git -C "$BARE" show develop:c.txt)" "absorbed" "absorb keeps the absorbed change"
 assert_eq "$(git -C "$BARE" show develop:b.txt)" "feature" "absorb keeps the feature file"
-assert_eq "$(git -C "$BARE" log -1 --format=%B develop | git interpret-trailers --parse)" "$(printf '%s\n' "QC-Verdict: SHIP-AS-IS (grok-4.7)" "Review-Generation: 1" "Fleet-Task: $FLEET_ID" "$COAUTHOR_LINE")" "absorb remote tip trailers"
+assert_eq "$(git -C "$BARE" log -1 --format=%B develop | git interpret-trailers --parse)" "$(printf '%s\n' "QC-Verdict: PASS (reviewer test-runner grok-4.7, $(date -u +%Y-%m-%d))" "Review-Generation: 1" "Fleet-Task: $FLEET_ID" "$COAUTHOR_LINE")" "absorb remote tip trailers (the absorb commit carries the same PASS paragraph)"
 
 # Without the opt-in, the same late base movement must stop the push.
 reset_env

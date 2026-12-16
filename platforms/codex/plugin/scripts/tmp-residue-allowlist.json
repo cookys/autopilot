@@ -790,8 +790,18 @@
   },
   {
    "file": "scripts/ticket-run.sh",
+   "match": "echo \"${TMPDIR:-/tmp}\"",
+   "reason": "Selects the fallback worktree parent only; the worktree allocation uses the registered ticket-run-wt- prefix."
+  },
+  {
+   "file": "scripts/ticket-run.sh",
    "match": "ticket-run-review-wt-XXXXXX",
    "reason": "mktemp -u (name-only, creates nothing) probe for the review worktree dir; its prefix is already registered as ticket-run-review-* and the worktree is removed by its caller."
+  },
+  {
+   "file": "scripts/ticket-run.sh",
+   "match": "ticket-run-wt-XXXXXX",
+   "reason": "mktemp -u (name-only, creates nothing) probe for the run worktree dir; its prefix is registered as ticket-run-wt-* and cleanup_run_wt removes it on every exit."
   }
  ]
 }

@@ -37,10 +37,15 @@
 // git command.
 //
 // The merge commit ends with one paragraph, in this order:
-//   QC-Verdict: SHIP-AS-IS (<model>)
+//   QC-Verdict: PASS (reviewer <runner> <model>, <YYYY-MM-DD>)
 //   Review-Generation: <n>
 //   Fleet-Task: <id>
 //   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+// The QC-Verdict value starts with PASS because the pre-push qc-gate
+// (scripts/lib/qc-evidence.sh:qc_has_evidence) accepts only `QC-Verdict: PASS…` as
+// review evidence; a SHIP-AS-IS value there is refused as "no review evidence".
+// The review verdict itself is SHIP-AS-IS (checked above); the trailer records the
+// gate's verdict on the landing.
 //
 // Exit: 0 only for status landed or merged_not_pushed. Usage errors exit 2. Every other
 // failure exits 1. Never force-pushes and never passes --no-verify.
@@ -353,13 +358,18 @@ function reapProtected(branch, opts) {
   return branch === mergeTargetBranch(opts.baseRef, opts.remote);
 }
 
-function commitMessage(branch, bodyText, model, fleetTask, reviewGeneration) {
+function commitMessage(branch, bodyText, model, fleetTask, reviewGeneration, runner) {
   const norm = bodyText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const splitAt = norm.indexOf('\n');
   const first = (splitAt === -1 ? norm : norm.slice(0, splitAt)).replace(/[ \t]+$/g, '');
   const rest = (splitAt === -1 ? '' : norm.slice(splitAt + 1)).replace(/^\s+/, '').replace(/\s+$/, '');
+  // The value the pre-push qc-gate accepts (scripts/lib/qc-evidence.sh:qc_has_evidence
+  // greps `QC-Verdict: PASS`): PASS first, then the reviewer seat, then the date. The
+  // verdict the review gave is SHIP-AS-IS; the trailer records the gate's own verdict.
+  const reviewer = [runner && String(runner).trim(), model && String(model).trim()].filter(Boolean).join(' ');
+  const qcVerdict = `QC-Verdict: PASS (reviewer ${reviewer || 'unknown'}, ${new Date().toISOString().slice(0, 10)})`;
   const trailers = [
-    `QC-Verdict: SHIP-AS-IS (${model})`,
+    qcVerdict,
     `Review-Generation: ${reviewGeneration}`,
     `Fleet-Task: ${fleetTask}`,
     COAUTHOR,
@@ -779,7 +789,7 @@ function main() {
   if (!merging(git)) finish({ status: 'merge_failed', detail: tail(merged.stdout || merged.stderr) || 'merge did not start' }, 1);
 
   const messagePath = path.join(log.dir, 'message.txt');
-  const messageText = commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration);
+  const messageText = commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration, opts.review.runner);
   fs.writeFileSync(messagePath, messageText);
   const mergeMsgPath = git(['rev-parse', '--git-path', 'MERGE_MSG']);
   if (mergeMsgPath.status === 0 && mergeMsgPath.stdout.trim()) {
@@ -904,7 +914,7 @@ function main() {
 function mergeMovedBase(git, opts, logPath) {
   const head = headSha(git);
   if (!head) return { status: 'merge_failed', detail: 'HEAD unknown before absorbing the moved base' };
-  const message = commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration);
+  const message = commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration, opts.review.runner);
   const absorbed = git(['merge', '--no-ff', '-m', message, opts.baseRef]);
   if (absorbed.status !== 0) {
     const paths = conflictPaths(git);

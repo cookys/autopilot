@@ -176,6 +176,18 @@ test('negative control: stripping the rule lets the implementer deny case throug
 });
 
 // All approval reads use a PATH stub, never the live fleet.
+test('executor resolves its fleet seat when AUTOPILOT_SEAT is absent', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'executor-fleet-seat-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'fleet'), '#!/bin/sh\ncase "$1" in\n  task) printf \'%s\\n\' \'{"approvals":[{"executors":["ns/c/m"]}]}\' ;;\n  whoami) printf \'%s\\n\' \'{"address":"ns/c/fleet-cli","namespace":"ns","courier":"c","member":"fleet-cli"}\' ;;\n  *) exit 1 ;;\nesac\n', { mode: 0o755 });
+    const payload = agent({ role: 'executor' });
+    payload.tool_input.prompt += 'Fleet-Task: 01M9Z97TG9ZPWHJAVY3YNPRRQN\nDo not modify repository files.\n';
+    const result = runGuard(HOOK, payload, { PATH: `${dir}:${process.env.PATH}`, AUTOPILOT_SEAT: '', FLEET_SEAT: 'm' });
+    assert.notEqual(result.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(result.stderr, /executor allowed/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('executor requires go and a single host lane', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'executor-fleet-'));
   try {

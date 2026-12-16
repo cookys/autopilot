@@ -411,6 +411,14 @@ if (mode === 'fail') {
   process.stdout.write('rc=1 hooks/tests/other-red.test.sh\n');
   process.stdout.write('summary: 2 run, 2 failed\n');
 }
+if (mode === 'timeout_with_red') {
+  // A timeout/signal kill shape: ONE named red (which the known-red list may absorb)
+  // and then the outer timeout cuts the run — exit 124, NO summary line (the run never
+  // finished, so nothing accounts for the suites that never ran).
+  process.stdout.write('rc=1 hooks/tests/base-red.test.sh\n');
+  process.stdout.write('timeout: hooks/tests/hanging.test.sh 300s\n');
+  process.exit(124);
+}
 process.exit(mode === 'fail' ? 1 : 0);
 EOF
 
@@ -2754,5 +2762,115 @@ else
 fi
 rm -f "$TEST_TMP/fake-args.txt.krm"
 rm -rf "$KR_MUT_DIR"
+
+# ---- 39. --known-red with a relative path: the list resolves to an absolute one ----
+# Fleet-Task 01M9YNFBPRSPXK223V0R138HF2 review fix. The tests step reads the list in the
+# caller's cwd, but land-branch runs inside $REPO_ROOT — a relative --known-red there names
+# a different file (or none), so the merge would refuse with a usage error. The upfront
+# resolution makes the merge see the SAME list the tests step deducted. RED pre-fix:
+# land-branch exits 2 (unreadable known-red file relative to $REPO_ROOT) and the run ends
+# red instead of merging. The fixture clone's scripts/ dir does NOT exist, so the fake
+# land (TICKET_RUN_LAND) is what the merge rides; it echoes its --known-red value into a
+# log and exits 0 with a one-line JSON the run parses as its merge sha.
+make_repo knownred_rel
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_REL="$TEST_TMP/known-red-relative.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_REL"
+FAKE_LAND="$TEST_TMP/fake-land.js"
+FAKE_LAND_LOG="$TEST_TMP/fake-land-knownred.log"
+cat > "$FAKE_LAND" <<'EOF'
+#!/usr/bin/env node
+const fs = require('fs');
+let known = '';
+for (let i = 0; i < process.argv.length; i += 1) {
+  if (process.argv[i] === '--known-red') known = process.argv[i + 1] || '';
+}
+fs.appendFileSync(process.env.FAKE_LAND_LOG, `${known}\n`);
+process.stdout.write(JSON.stringify({ status: 'landed', sha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' }) + '\n');
+EOF
+: > "$FAKE_LAND_LOG"
+# run_ticket passes only its own fixed env to the subshell, so export the fake's seams
+# (a TICKET_RUN_LAND prefix on the call would NOT reach the script inside the subshell).
+export TICKET_RUN_LAND="$FAKE_LAND" FAKE_LAND_LOG
+run_ticket "$WORK" "$TEST_TMP/state-knownred-rel.json" --known-red known-red-relative.txt
+unset TICKET_RUN_LAND FAKE_LAND_LOG
+assert_eq "$TICKET_RC" "0" "known-red relative: the run exits 0 — a relative list survives the merge handoff"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "known-red relative: terminal merged"
+assert_eq '["hooks/tests/base-red.test.sh","hooks/tests/other-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
+  "known-red relative: the absorbed paths still ride known_red"
+KR_LAND_KNOWN="$(head -1 "$FAKE_LAND_LOG" 2>/dev/null)"
+assert_eq "$KNOWN_RED_REL" "$KR_LAND_KNOWN" \
+  "known-red relative: land-branch received the ABSOLUTE path (not the caller-relative one)"
+
+# ---- 40. --known-red on a timeout-killed run: a named red does NOT certify the run ----
+# Review fix (incomplete-suites fail-open). The deduction must fail closed when the log
+# does not account for the whole run: the fake's timeout_with_red mode prints ONE red
+# contract line and then exits 124 (the outer timeout kill) with NO summary line. Listing
+# that red must NOT absorb it — the run stays terminal red on the suites' own rc (124,
+# preserved, not rewritten to 1). RED pre-fix: red.length > 0 bypassed the guard, the
+# absorbed reset waved the unfinished run through and the run merged.
+make_repo knownred_timeout
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'timeout_with_red\n' > "$MODE_DIR/suites"
+KNOWN_RED_TO="$TEST_TMP/known-red-timeout.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' > "$KNOWN_RED_TO"
+LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+  run_ticket "$WORK" "$TEST_TMP/state-knownred-timeout.json" --known-red "$KNOWN_RED_TO"
+unset LAND_BRANCH_CHECK_CMDS
+assert_eq "124" "$TICKET_RC" "known-red timeout: the run exits on the suites' OWN rc (124, preserved)"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red timeout: terminal red — a named red cannot certify an unfinished run"
+assert_eq "rc=124" "$(step_field "$TICKET_OUT" tests status)" "known-red timeout: tests step keeps the raw rc=124"
+assert_eq '["hooks/tests/base-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" \
+  "known-red timeout: the detail still names the red outside the (never-absorbing) run"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "known-red timeout: merge skipped"
+
+# ---- 41. land-branch refusals are classified by their own status, never a blanket red ----
+# Review fix (land-failure misclassification). When --known-red is set and land-branch
+# exits non-zero, the terminal must follow land-branch's status: new_red → red (a suite
+# refusal), push_failed → push_failed, conflict/merge_failed → merge_failed. The fake land
+# below replays one canned JSON line per run; each case drives one status. RED pre-fix:
+# every non-zero land exit finished terminal red regardless of the status.
+make_repo land_classify
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FAKE_LAND_CLASS="$TEST_TMP/fake-land-classify.js"
+cat > "$FAKE_LAND_CLASS" <<'EOF'
+#!/usr/bin/env node
+const fs = require('fs');
+const status = fs.readFileSync(process.env.FAKE_LAND_STATUS_FILE, 'utf8').trim();
+const payloads = {
+  new_red: { status: 'new_red', new_red: ['hooks/tests/sneaky.test.sh'] },
+  push_failed: { status: 'push_failed' },
+  conflict: { status: 'conflict', conflicted: ['a.txt'] },
+  merge_failed: { status: 'merge_failed', detail: 'merge blew up' },
+  usage: { status: 'usage', detail: 'bad args' },
+};
+const payload = payloads[status] || { status };
+process.stdout.write(JSON.stringify(payload) + '\n');
+process.exit(status === 'landed' ? 0 : 1);
+EOF
+run_land_classify() { # <status> <out> — one run of the known-red merge path with a canned land status
+  printf '%s\n' "$1" > "$TEST_TMP/fake-land-status.txt"
+  # Exported, not prefixed: run_ticket passes only its own fixed env to the subshell, and
+  # a VAR=val prefix on a function call does not survive into it (same seam as case 39).
+  export FAKE_LAND_STATUS_FILE="$TEST_TMP/fake-land-status.txt" TICKET_RUN_LAND="$FAKE_LAND_CLASS"
+  run_ticket "$WORK" "$2" --known-red "$KNOWN_RED_TO"
+  unset FAKE_LAND_STATUS_FILE TICKET_RUN_LAND
+}
+run_land_classify new_red "$TEST_TMP/state-landclass-newred.json"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "land classify: new_red stays red (a suite refusal IS a test red)"
+run_land_classify push_failed "$TEST_TMP/state-landclass-push.json"
+assert_eq "push_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: push_failed is push_failed, never red"
+assert_eq "push_failed" "$(detail_field "$TICKET_OUT" land_status)" "land classify: the detail keeps land-branch's status"
+run_land_classify conflict "$TEST_TMP/state-landclass-conflict.json"
+assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: conflict is merge_failed, never red"
+run_land_classify merge_failed "$TEST_TMP/state-landclass-mergefail.json"
+assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: merge_failed is merge_failed, never red"
+run_land_classify usage "$TEST_TMP/state-landclass-usage.json"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "land classify: an unparseable/unknown status fails closed to red"
 
 finalize_test

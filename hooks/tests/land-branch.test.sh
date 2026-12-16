@@ -1368,8 +1368,19 @@ rm -f "$SUITES_ARGV_LOG"
   export LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON"
   env -u AUTOPILOT_SESSION_ID node "$FASTARGV_MUT_DIR/land-branch.js" \
     --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
-) >"$TEST_TMP/land-fastargv-mut.out" 2>/dev/null
-assert_not_contains "$(cat "$SUITES_ARGV_LOG" 2>/dev/null)" "--fast" \
+) >"$TEST_TMP/land-fastargv-mut.out" 2>"$TEST_TMP/land-fastargv-mut.err"
+FASTARGV_MUT_RC=$?
+# The control is only meaningful when the mutant RAN: it must exit 0 (the merge landed)
+# and its recording stub must have been called at all (--run and --base prove the suites
+# step executed and the argv reached the stub). Only THEN does the absence of --fast
+# mean something — a missing or empty log, a crashed mutant or a setup error would
+# otherwise pass vacuously (the review fix: 2>/dev/null + ignored rc made that possible).
+assert_eq "$FASTARGV_MUT_RC" "0" "fastargv negative control: the mutant run exits 0 (it landed)"
+assert_file_exists "$SUITES_ARGV_LOG" "fastargv negative control: the mutant's suites stub was called at all"
+FASTARGV_MUT_ARGS="$(cat "$SUITES_ARGV_LOG" 2>/dev/null)"
+assert_contains "$FASTARGV_MUT_ARGS" "--run" "fastargv negative control: the mutant argv carries --run (the suites step really ran)"
+assert_contains "$FASTARGV_MUT_ARGS" "--base origin/develop" "fastargv negative control: the mutant argv carries --base origin/develop"
+assert_not_contains "$FASTARGV_MUT_ARGS" "--fast" \
   "fastargv negative control: RED (intended) — without the flag in the argv the call runs bare"
 rm -rf "$FASTARGV_MUT_DIR"
 unset SUITES_ARGV_LOG

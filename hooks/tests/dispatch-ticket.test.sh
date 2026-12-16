@@ -117,4 +117,34 @@ fi
 [[ "$launch_line" == *"--impl-runner local"* ]]
 [[ "$launch_line" == *"--impl-model test-seat"* ]]
 [[ "$launch_line" == *"--impl-endpoint test_ep"* ]]
+# Re-dispatch against an isolated repository, including a checked-out empty branch.
+repo="$sandbox/repo"
+git init -q "$repo"
+git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m base
+git -C "$repo" update-ref refs/remotes/origin/develop HEAD
+id_empty=01M9RGEMT45SDZMXAA0STQQ22C
+empty_branch=feat/0stqq22c
+git -C "$repo" branch "$empty_branch"
+mkdir -p "$sandbox/hetero-wt"
+git -C "$repo" worktree add -q "$sandbox/hetero-wt/empty" "$empty_branch"
+preview="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_empty" --repo-root "$repo" --dry-run)"
+[[ "$preview" == *"empty branch $empty_branch"* ]]
+[ -d "$sandbox/hetero-wt/empty" ]
+out_empty="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_empty" --repo-root "$repo")"
+[[ "$out_empty" == *"\"branch\":\"$empty_branch\""* ]]
+[ ! -e "$sandbox/hetero-wt/empty" ]
+! git -C "$repo" show-ref --verify --quiet "refs/heads/$empty_branch"
+
+# A branch with commits is preserved; occupied suffixes are skipped.
+id_commits=01M9RGEMT45SDZMXAA0STQQ23C
+committed_branch=feat/0stqq23c
+git -C "$repo" branch "$committed_branch"
+git -C "$repo" worktree add -q "$sandbox/committed" "$committed_branch"
+git -C "$sandbox/committed" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m work
+git -C "$repo" branch "$committed_branch-2"
+preview="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_commits" --repo-root "$repo" --dry-run)"
+[[ "$preview" == *"using $committed_branch-3"* ]]
+out_commits="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_commits" --repo-root "$repo")"
+[[ "$out_commits" == *"\"branch\":\"$committed_branch-3\""* ]]
+git -C "$repo" show-ref --verify --quiet "refs/heads/$committed_branch"
 printf 'PASS dispatch-ticket dry-run and done_when\n'

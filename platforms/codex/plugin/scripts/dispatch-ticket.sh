@@ -499,6 +499,35 @@ if [ "$needs_spec" -eq 1 ]; then
   branch_prefix="foreman"
 fi
 branch="${branch_prefix}/${id8}"
+if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
+  ahead="$(git -C "$repo_root" rev-list --count "$base..$branch")" || exit 4
+  if [ "$ahead" -eq 0 ]; then
+    printf 'dispatch-ticket: empty branch %s will be removed and reused\n' "$branch"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      wt_path=""
+      while IFS= read -r line; do
+        case "$line" in
+          'worktree '*) wt_path="${line#worktree }" ;;
+          "branch refs/heads/$branch")
+            wt_real="$(realpath -m -- "$wt_path")" || exit 4
+            case "$wt_real" in
+              */hetero-wt/*) git -C "$repo_root" worktree remove --force "$wt_path" || exit 4 ;;
+              *) echo "dispatch-ticket: refusing to remove worktree outside hetero-wt: $wt_path" >&2; exit 4 ;;
+            esac ;;
+        esac
+      done < <(git -C "$repo_root" worktree list --porcelain)
+      git -C "$repo_root" branch -D "$branch" || exit 4
+    fi
+  else
+    original_branch="$branch"
+    suffix=2
+    while git -C "$repo_root" show-ref --verify --quiet "refs/heads/$original_branch-$suffix"; do
+      suffix=$((suffix + 1))
+    done
+    branch="$original_branch-$suffix"
+    printf 'dispatch-ticket: branch %s has commits; using %s\n' "$original_branch" "$branch"
+  fi
+fi
 
 write_brief() { # <file>
   local f="$1"

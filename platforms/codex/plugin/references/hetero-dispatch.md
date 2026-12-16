@@ -106,6 +106,7 @@ commit/hash/cleanup, billing exhaustion, local model/size refusals, auto choice 
 
 Kimi implementers reuse the [Cursor broker](#cursor-broker-implementer) client, shared-clone
 lifecycle, exact request keys and response projection. Default model: `kimi-code/kimi-for-coding`.
+For both brokers, socket and work root can also come from `AUTOPILOT_BROKER_PATHS_FILE`, defaulting to `${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/broker-paths.json`; environment overrides take precedence, and invalid files fail.
 Deployment policy is configurable: `AUTOPILOT_KIMI_BROKER_SOCK` (`/srv/kimi-broker-team/sock`),
 `AUTOPILOT_KIMI_BROKER_WORK_ROOT` (`/srv/kimi-work`), and
 `AUTOPILOT_KIMI_BROKER_MODEL_PATTERN` (`^kimi-code/[A-Za-z0-9._-]+$`). Invalid patterns and

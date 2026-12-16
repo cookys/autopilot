@@ -1417,29 +1417,33 @@ REVIEW_FIRST_STATUS=""
 REVIEW_RESEND_LOG=""
 REVIEW_RESEND_STARTED=""
 REVIEW_RESEND_ENDED=""
-# Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: the quota seat-swap records its own attempt the
-# same way — its own log, timestamps and status, captured before the swap runs. A failed
-# swap (no next seat, or the table repeats the exhausted seat) leaves these empty and the
-# general no_verdict re-send below decides, unchanged.
-REVIEW_FALLBACK_LOG=""
-REVIEW_FALLBACK_STARTED=""
-REVIEW_FALLBACK_ENDED=""
-REVIEW_FALLBACK_STATUS=""
+# Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: the quota seat-swap records EACH fallback attempt
+# the same way — its own log, timestamps and status, in the REVIEW_FALLBACK_* arrays below.
+# A failed swap (no next seat, or the table repeats the exhausted seat) leaves the arrays
+# empty and the general no_verdict re-send below decides, unchanged.
 # review_no_verdict_is_quota — classify a no_verdict failure as a quota/billing error
 # (HTTP 402, usage balance exhausted, quota, billing), or not. The evidence is the rail's
 # own result JSON: the error string, and the raw_log file it names when present. The
-# classification vocabulary is engine-capability-state.js classify-error's (quota_exhausted
-# or rate_limited), the SAME classifier dispatch-review's passive capture and agy retreat
-# already use — one source of truth, never a re-listed pattern set here. A rail that
-# carries no evidence (no error, no raw_log) is NOT quota: it stays on the general
+# classification is engine-capability-state.js classify-error's (quota_exhausted or
+# rate_limited), the SAME classifier dispatch-review's passive capture and agy retreat
+# already use — one source of truth, never a re-listed pattern set here (a bare regex
+# on the whole log would misread an ordinary "@@ -402,6" diff header or a stray "quota"
+# word as exhaustion; classify-error's own 402 match requires quota/balance context).
+# The evidence reaches classify-error via --file, never --string argv: a reviewer raw_log
+# can exceed Linux MAX_ARG_STRLEN (128 KiB), and an oversized --string argv fails the
+# spawn with E2BIG, silently classifying a real quota failure as "not quota". A rail
+# that carries no evidence (no error, no raw_log) is NOT quota: it stays on the general
 # same-seat re-send. Prints "1" (quota) or "0" (not); never fails the run.
 review_no_verdict_is_quota() {
   # The evidence goes in via env, never argv: REVIEW_JSON can carry quotes/backslashes,
   # and an argv hand-off through the shell mangles them (the parse then fails closed to
   # "not quota" — the silent wrong answer this function must never give).
   REVIEW_NV_JSON="${REVIEW_JSON:-}" REVIEW_NV_CLASSIFIER="$SELF_DIR/engine-capability-state.js" \
+  REVIEW_NV_TMPDIR="${TMPDIR:-/tmp}" \
   node -e '
     const fs = require("fs");
+    const path = require("path");
+    const os = require("os");
     const { spawnSync } = require("child_process");
     let j;
     try { j = JSON.parse(process.env.REVIEW_NV_JSON); } catch { process.stdout.write("0"); process.exit(0); }
@@ -1449,11 +1453,28 @@ review_no_verdict_is_quota() {
     const raw = typeof j.raw_log === "string" ? j.raw_log : "";
     if (raw) { try { parts.push(fs.readFileSync(raw, "utf8")); } catch {} }
     if (!parts.length) { process.stdout.write("0"); process.exit(0); }
-    if (/\b402\b|balance exhausted|quota|billing/i.test(parts.join("\n"))) { process.stdout.write("1"); process.exit(0); }
-    const classify = spawnSync(process.execPath,
-      [process.env.REVIEW_NV_CLASSIFIER, "classify-error", "--string", parts.join("\n")],
-      { encoding: "utf8", timeout: 30000 });
-    const verdict = classify.status === 0 && /^(quota_exhausted|rate_limited)\s*$/.test(String(classify.stdout)) ? "1" : "0";
+    // The evidence goes to the classifier via a temp FILE: an argv hand-off is bounded by
+    // MAX_ARG_STRLEN (128 KiB on Linux) and an oversized one fails the spawn with E2BIG —
+    // the silent "not quota" answer this function must never give on a large raw_log.
+    let evidenceFile = null;
+    try {
+      evidenceFile = path.join(process.env.REVIEW_NV_TMPDIR || os.tmpdir(),
+        "ticket-run-nv-quota-" + process.pid + "-" + Date.now() + ".log");
+      fs.writeFileSync(evidenceFile, parts.join("\n"), "utf8");
+    } catch { evidenceFile = null; }
+    let args, verdict;
+    if (evidenceFile) {
+      args = [process.env.REVIEW_NV_CLASSIFIER, "classify-error", "--file", evidenceFile];
+      const classify = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30000 });
+      verdict = classify.status === 0 && /^(quota_exhausted|rate_limited)\s*$/.test(String(classify.stdout)) ? "1" : "0";
+    } else {
+      // Degraded: the temp file could not be written. Fall back to argv with the tail
+      // only (the quota phrases sit at the end of the failure), bounded under MAX_ARG_STRLEN.
+      args = [process.env.REVIEW_NV_CLASSIFIER, "classify-error", "--string", parts.join("\n").slice(-65536)];
+      const classify = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30000 });
+      verdict = classify.status === 0 && /^(quota_exhausted|rate_limited)\s*$/.test(String(classify.stdout)) ? "1" : "0";
+    }
+    if (evidenceFile) { try { fs.unlinkSync(evidenceFile); } catch {} }
     process.stdout.write(verdict);
   ' 2>/dev/null
 }
@@ -1461,9 +1482,7 @@ review_no_verdict_is_quota() {
 review_with_retry() {
   REVIEW_FIRST_LOG="$1"
   REVIEW_RESEND_LOG=""
-  REVIEW_FALLBACK_LOG=""
   REVIEW_FIRST_STATUS=""
-  REVIEW_FALLBACK_STATUS=""
   run_review "$@"
   REVIEW_FIRST_STARTED="$REVIEW_STARTED"
   REVIEW_FIRST_ENDED="$REVIEW_ENDED"
@@ -1479,9 +1498,20 @@ review_with_retry() {
   local quota_seen=0 fb_runner fb_model saved_runner="$REVIEW_RUNNER" saved_model="$REVIEW_MODEL" saved_endpoint="${REVIEW_ENDPOINT:-}"
   if [ "$REVIEW_STATUS" = "no_verdict" ] && [ "$(review_no_verdict_is_quota)" = "1" ]; then
     quota_seen=1
-    while IFS=$'\t' read -r fb_runner fb_model; do
+    # The pool is read into an array FIRST: a `while read ... done < <(review_pool)` loop
+    # binds fd 0 of run_review and every child reviewer CLI to the pool pipe, so any CLI
+    # that reads non-TTY stdin would drain the remaining pool entries and silently skip
+    # later fallback seats.
+    local -a fb_pool=()
+    mapfile -t fb_pool < <(review_pool)
+    for fb_entry in "${fb_pool[@]}"; do
+      IFS=$'\t' read -r fb_runner fb_model <<< "$fb_entry"
       [ -n "$fb_runner" ] || continue
-      [ "$fb_runner/$fb_model" != "$saved_runner/$saved_model" ] || continue
+      # Skip the exhausted seat by RUNNER identity, not runner/model pair: --review-runner
+      # agy (empty REVIEW_MODEL) or --review-model <custom> on the resolved agy runner would
+      # otherwise compare unequal to the pool's agy/gemini-4-neon-high and the loop would
+      # immediately re-dispatch the seat that just answered 402.
+      [ "$fb_runner" != "$saved_runner" ] || continue
       REVIEW_RUNNER="$fb_runner" REVIEW_MODEL="$fb_model" REVIEW_ENDPOINT=""
       REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
       REVIEW_FALLBACK_LOG="$(mktemp -t ticket-run-review-fallback-XXXXXX.log)"
@@ -1492,7 +1522,7 @@ review_with_retry() {
       REVIEW_FALLBACK_STARTS+=("$REVIEW_STARTED")
       REVIEW_FALLBACK_ENDS+=("$REVIEW_ENDED")
       if [ "$REVIEW_STATUS" != "no_verdict" ] || [ "$(review_no_verdict_is_quota)" != "1" ]; then break; fi
-    done < <(review_pool)
+    done
     REVIEW_RUNNER="$saved_runner" REVIEW_MODEL="$saved_model" REVIEW_ENDPOINT="$saved_endpoint"
   fi
   # depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,

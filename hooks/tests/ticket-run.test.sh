@@ -2553,7 +2553,7 @@ assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-model-keep: run me
 REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
 assert_contains "$REVIEW_ARG_LINE" "--runner agy" "review-model-keep: the missing runner resolves to agy"
 assert_contains "$REVIEW_ARG_LINE" "--model explicit-model-9" "review-model-keep: the explicit --review-model survives the seat resolution"
-assert_not_contains "$REVIEW_ARG_LINE" "grok-4.7" "review-model-keep: RED (intended) — the table model must not overwrite the explicit one"
+assert_not_contains "$REVIEW_ARG_LINE" "gemini-4-neon-high" "review-model-keep: RED (intended) — the table model must not overwrite the explicit one"
 rm -f "$TEST_TMP/fake-args.txt"
 
 # The dry-run line must show the same preserved model (the dry-run seat resolution had the
@@ -2568,7 +2568,7 @@ assert_eq "$TICKET_RC" "0" "review-model-dry: dry-run exits 0"
 assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "review-model-dry: terminal dry_run"
 DRY_REVIEW_LINE="$(printf '%s\n' "$TICKET_ERR" | grep -m1 -- '\[dry-run\] review:')"
 assert_contains "$DRY_REVIEW_LINE" "--model explicit-model-9" "review-model-dry: the dry-run review line keeps the explicit model"
-assert_not_contains "$DRY_REVIEW_LINE" "grok-4.7" "review-model-dry: RED (intended) — the table model must not overwrite the explicit one"
+assert_not_contains "$DRY_REVIEW_LINE" "gemini-4-neon-high" "review-model-dry: RED (intended) — the table model must not overwrite the explicit one"
 
 # ---- 27. seat-endpoint-inheritance: an inherited REVIEW_ENDPOINT never reaches the review ----
 # An explicit --review-runner skips the seat resolution, so REVIEW_ENDPOINT kept whatever

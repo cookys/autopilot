@@ -18,6 +18,11 @@
 #   1. impl    dispatch-hetero.sh (--runner/--model per flags, --fleet-task, --branch,
 #              --base, --prompt-file, --repo-root, --no-campaign). stdout JSON: status
 #              must be "committed" AND tip_verify.status "pass", else terminal impl_failed.
+#              When the stdout parse finds no result object, the merged log (rail stderr
+#              plus the captured stdout under its "--- stdout ---" marker) is re-parsed
+#              for the LAST status-bearing JSON object before the verdict is judged
+#              (lev-trgap2 gap 1: an empty stdout capture must not bury a committed
+#              dispatch as impl_failed).
 #              The one exception is status "verify_timeout" with a commit: the rail
 #              delivered a clean commit and only the tip verification ran out of time,
 #              so the impl step is recorded "verify_timeout" (not ok, not impl_failed)
@@ -71,9 +76,12 @@
 #              judged untrusted, so when the process cwd is not under /fast the review runs
 #              from a detached worktree added under /fast/seats-twgame/tmp/lanewt (removed on
 #              exit; a failure degrades to the current cwd and never blocks the review).
-#   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
-#              checkout failure → terminal red), then node scripts/affected-suites.js
-#              --base <base> --fast --run; non-zero exit → terminal red, UNLESS
+#   3. tests   in a detached worktree added at the branch tip (never at repo-root:
+#              untracked repo-root files that the branch also carries make a checkout
+#              fail — lev-trgap2 gap 3, 01M9YRR4CV), then node
+#              scripts/affected-suites.js --root <worktree> --base <base> --fast --run
+#              (worktree add failure → terminal red, same shape as the old checkout
+#              failure); non-zero exit → terminal red, UNLESS
 #              --known-red <file> (one suite path per line, blank/# lines ignored):
 #              the rc!=0 paths named by the log and listed there are deducted — the
 #              run continues and the absorbed paths ride the --out JSON as the
@@ -90,7 +98,10 @@
 #              hot=true: review and gates already ran and passed, but the merge path is
 #              refused — exit 5, terminal hot_path, nothing merged, no push; the ticket is
 #              left for the train batch (typed wait train:<repo>, written by the lane, not
-#              here). hot=false: checkout develop, pull --ff-only, git merge --no-ff <branch>;
+#              here). hot=false: the run worktree checks out develop detached, pull
+#              --ff-only, git merge --no-ff <branch>, push origin HEAD:develop, then the
+#              local develop ref is best-effort moved to the merge tip (the merge commit
+#              must never sit only in the worktree);
 #              the message goes to a temp file exported as AUTOPILOT_MERGE_MESSAGE_FILE
 #              (title line, QC-Verdict: PASS (<review model> SHIP-AS-IS, <date>), Fleet-Task: <id>).
 #              --no-push skips the push; otherwise git push origin develop, failure →
@@ -352,7 +363,15 @@ cleanup_review_cwd() {
   git -C "$REPO_ROOT" worktree remove --force "$REVIEW_CWD" >/dev/null 2>&1 || rm -rf -- "$REVIEW_CWD"
   REVIEW_CWD=""
 }
-trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${REVIEW_STDOUT_NV:+"$REVIEW_STDOUT_NV"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}; cleanup_review_cwd' EXIT
+# The run worktree (lev-trgap2 gap 3: suites and the merge run detached, never at
+# repo-root) is removed the same way on every exit.
+RUN_WT=""
+cleanup_run_wt() {
+  [ -n "${RUN_WT:-}" ] || return 0
+  git -C "$REPO_ROOT" worktree remove --force "$RUN_WT" >/dev/null 2>&1 || rm -rf -- "$RUN_WT"
+  RUN_WT=""
+}
+trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${REVIEW_STDOUT_NV:+"$REVIEW_STDOUT_NV"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}; cleanup_review_cwd; cleanup_run_wt' EXIT
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
@@ -780,11 +799,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
       echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
     fi
     echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${DRY_REVIEW_RUNNER:+--runner $DRY_REVIEW_RUNNER} ${DRY_REVIEW_MODEL:+--model $DRY_REVIEW_MODEL} ${DRY_REVIEW_ENDPOINT:+--endpoint $DRY_REVIEW_ENDPOINT} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
-    echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root $REPO_ROOT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
+    echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root <run worktree at $BRANCH tip> --base $BASE --fast --run   (cwd: detached worktree, repo-root never checked out)"
     echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config read from the $BASE ref via git show: .autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
-    echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
+    echo "[dry-run] merge:   in the run worktree: git checkout --detach develop && git pull --ff-only && git merge --no-ff $BRANCH && git push origin HEAD:develop   (message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
     if [ "$NO_PUSH" -eq 0 ]; then
-      echo "[dry-run] push:    git -C $REPO_ROOT push origin develop"
+      echo "[dry-run] push:    git -C <run worktree> push origin HEAD:develop"
     else
       echo "[dry-run] push:    skipped (--no-push)"
     fi
@@ -885,6 +904,26 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       process.exit(1);
     ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
     { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
+    # lev-trgap2 gap 1 (01M9YRR4CV): when the stdout parse found nothing, the merged log
+    # still holds the truth — rail stderr lines plus the captured stdout under the
+    # "--- stdout ---" marker. Re-parse the LAST status-bearing JSON object from the log
+    # before judging impl_failed (an empty stdout capture must not bury a committed
+    # dispatch). This is log recovery, not "parse stderr": the verdict fields come from
+    # the rail's own result document wherever it landed in this run's log.
+    if [ -z "$IMPL_JSON" ]; then
+      IMPL_JSON="$(node -e '
+        const fs = require("fs");
+        let lines;
+        try { lines = fs.readFileSync(process.argv[1], "utf8").split("\n"); } catch { process.exit(1); }
+        for (let i = lines.length - 1; i >= 0; i--) {
+          if (!lines[i].trim().startsWith("{")) continue;
+          for (let k = i; k < lines.length; k++) {
+            try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+          }
+        }
+        process.exit(1);
+      ' "$IMPL_LOG" 2>/dev/null)" || IMPL_JSON=""
+    fi
 
     IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
     if [ -n "$IMPL_JSON" ]; then
@@ -1295,6 +1334,7 @@ run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVI
   # the no_verdict re-send below reads it, never the verdict text.
   REVIEW_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.status==="string"?j.status:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+  REVIEW_RUNNER_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   # Copy the review's usage object verbatim into tokens.review (same rule as local:
   # missing or non-object → null).
   if [ -n "$REVIEW_JSON" ]; then
@@ -1596,19 +1636,52 @@ HEAD_SHA12="${HEAD_SHA:0:12}"
 # ---- step 3: affected suites ----
 TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
 TESTS_STARTED="$(now_iso)"
-# Dispatch may leave the worktree on another branch. Suites must run on $BRANCH.
-git_t checkout "$BRANCH" >>"$TESTS_LOG" 2>&1
-CHECKOUT_RC=$?
-if [ "$CHECKOUT_RC" -ne 0 ]; then
-  TESTS_ENDED="$(now_iso)"
-  record_step "tests" "failed" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
-  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  finish "red" 1 "$(node -e '
-    const [rc,log] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{checkout_rc:Number(rc),tests_log:log,reason:"git checkout branch failed"}}));
-  ' "$CHECKOUT_RC" "$TESTS_LOG")"
+# lev-trgap2 gap 3 (01M9YRR4CV): suites and the merge never check a branch out at
+# repo-root. An untracked file sitting there that the branch also carries makes
+# `git checkout <branch>` fail (checkout_rc=1) and used to end the run terminal red
+# before the suites even ran. Instead a detached worktree is added at $HEAD_SHA under
+# the fast root (TMPDIR when no fast root is reachable): the repo-root checkout is
+# never touched, so whatever the operator left there stays put.
+RUN_WT=""
+cleanup_run_wt() {
+  [ -n "${RUN_WT:-}" ] || return 0
+  git -C "$REPO_ROOT" worktree remove --force "$RUN_WT" >/dev/null 2>&1 || rm -rf -- "$RUN_WT"
+  RUN_WT=""
+}
+run_wt_root() { # -> a writable directory for the run worktree
+  # The fast data disk when it is reachable (the review placement root's parent), else
+  # TMPDIR (which itself falls back to /tmp). Never an empty or non-writable choice.
+  local r cfg
+  r="${AUTOPILOT_FAST_ROOT:-}"
+  cfg="${HOME:-}/.config/autopilot/fast-root"
+  if [ -z "$r" ] && [ -r "$cfg" ]; then IFS= read -r r <"$cfg" || true; fi
+  if [ "$r" != off ] && [ -n "$r" ] && [ -d "$r" ] && [ -w "$r" ]; then
+    echo "$r/tmp"; return 0
+  fi
+  echo "${TMPDIR:-/tmp}"
+}
+RUN_WT_PARENT="$(run_wt_root)"
+RUN_WT="$(mktemp -u -d "$RUN_WT_PARENT/ticket-run-wt-XXXXXX" 2>/dev/null)" || RUN_WT=""
+if [ -n "$RUN_WT" ] && ! git_t worktree add --quiet --detach "$RUN_WT" "$HEAD_SHA" >>"$TESTS_LOG" 2>&1; then
+  RUN_WT=""
 fi
-( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$REPO_ROOT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
+if [ -z "$RUN_WT" ]; then
+  # No worktree could be made: fall back to the old repo-root checkout (a repo whose
+  # worktree machinery is unavailable still runs; the clash case is what this replaced).
+  RUN_WT="$REPO_ROOT"
+  git_t checkout "$BRANCH" >>"$TESTS_LOG" 2>&1
+  CHECKOUT_RC=$?
+  if [ "$CHECKOUT_RC" -ne 0 ]; then
+    TESTS_ENDED="$(now_iso)"
+    record_step "tests" "failed" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+    record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    finish "red" 1 "$(node -e '
+      const [rc,log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{checkout_rc:Number(rc),tests_log:log,reason:"run worktree unavailable and git checkout branch failed"}}));
+    ' "$CHECKOUT_RC" "$TESTS_LOG")"
+  fi
+fi
+( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 TESTS_RC=$?
 # --known-red: baseline reds never stall the ticket. The red set is the log's rc!=0
 # paths (the affected-suites contract line `rc=<n> <path>`); a path listed in the
@@ -1752,6 +1825,9 @@ fi
 MERGE_LOG="$(mktemp -t ticket-run-merge-XXXXXX.log)"
 MERGE_STARTED="$(now_iso)"
 MERGE_MODEL="${REVIEW_MODEL_ECHO:-${REVIEW_MODEL:-unknown}}"
+# The reviewer seat the verdict actually came from (same echo rule as the model); the
+# land-branch review JSON below carries it so the landing trailer names the real seat.
+MERGE_RUNNER="${REVIEW_RUNNER_ECHO:-${REVIEW_RUNNER:-ticket-run}}"
 MERGE_DATE="$(date -u +%Y-%m-%d)"
 MSG_FILE="$(mktemp -t ticket-run-merge-msg-XXXXXX)"
 {
@@ -1774,9 +1850,9 @@ if [ -n "$KNOWN_RED" ]; then
   # land-branch refuses a SHIP-AS-IS review with an empty model (usage exit 2), so an
   # unresolved review model rides as the runner name, never as an empty string.
   node -e '
-    const [model] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({verdict:"SHIP-AS-IS", model: model.trim() || "ticket-run", runner: "ticket-run"}));
-  ' "$MERGE_MODEL" > "$REVIEW_JSON_FILE"
+    const [model, runner] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({verdict:"SHIP-AS-IS", model: model.trim() || "ticket-run", runner: runner.trim() || "ticket-run"}));
+  ' "$MERGE_MODEL" "$MERGE_RUNNER" > "$REVIEW_JSON_FILE"
   LAND_ARGS=(
     --branch "$BRANCH"
     --review-json "$REVIEW_JSON_FILE"
@@ -1789,10 +1865,12 @@ if [ -n "$KNOWN_RED" ]; then
   )
   [ "$NO_PUSH" -eq 0 ] && LAND_ARGS+=(--push)
   LAND_STDOUT_FILE="$(mktemp -t ticket-run-land-stdout-XXXXXX.out)"
-  # land-branch merges on a detached HEAD inside the repo and pushes/reaps from there, so
-  # it must run with $REPO_ROOT as its working directory (the suites argv it may run is
-  # relative to the repo root too).
-  ( cd "$REPO_ROOT" && node "$LAND_SCRIPT" "${LAND_ARGS[@]}" ) >"$LAND_STDOUT_FILE" 2>>"$MERGE_LOG"
+  # land-branch merges on a detached HEAD inside the repo it is run from and pushes/
+  # reaps from there (the suites argv it may run is relative to that root too). It runs
+  # in the run worktree (lev-trgap2 gap 3): repo-root is never checked out, so untracked
+  # files carried there cannot block the landing; the worktree shares the object DB and
+  # refs, so the merge commit and the reap land in the real repo.
+  ( cd "$RUN_WT" && node "$LAND_SCRIPT" "${LAND_ARGS[@]}" ) >"$LAND_STDOUT_FILE" 2>>"$MERGE_LOG"
   LAND_RC=$?
   cat "$LAND_STDOUT_FILE" >>"$MERGE_LOG"
   # land-branch's one JSON line on stdout carries the merge sha; read it BEFORE the
@@ -1849,21 +1927,40 @@ if [ -n "$KNOWN_RED" ]; then
     echo "ticket-run: land-branch answered rc=$LAND_RC without a merge sha" >>"$MERGE_LOG"
   fi
 else
-  git_t checkout develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
+  # lev-trgap2 gap 3 (01M9YRR4CV): the direct merge runs in the run worktree, detached
+  # on develop — repo-root is never checked out, so untracked files it carries cannot
+  # block the merge. The merge commit lands in the shared object DB; with a push the
+  # remote develop moves and the local develop ref follows best-effort, so the merge
+  # never sits only in the worktree.
+  wt_git() { timeout "$TIMEOUT_GIT" git -C "$RUN_WT" "$@"; }
+  # A detached worktree has no upstream of its own; the remote branch is named by BASE's
+  # remote prefix (origin/develop -> origin develop).
+  REMOTE_NAME="${BASE%%/*}"
+  [ "$REMOTE_NAME" = "$BASE" ] && REMOTE_NAME=origin
+  wt_git checkout --detach develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
   if [ "$merge_ok" -eq 1 ]; then
-    git_t pull --ff-only >>"$MERGE_LOG" 2>&1 || merge_ok=0
+    # The run worktree has no upstream of its own, so the sync is explicit: fast-forward
+    # the local develop onto the remote when it moved (pull --ff-only's job), then
+    # re-detach — `git pull` on a detached HEAD refuses. A no-op pull failure is fatal
+    # exactly as the old repo-root `pull --ff-only` was.
+    if ! wt_git fetch "$REMOTE_NAME" develop >>"$MERGE_LOG" 2>&1; then
+      merge_ok=0
+    else
+      wt_git update-ref --no-deref refs/heads/develop "$REMOTE_NAME/develop" >>"$MERGE_LOG" 2>&1 || true
+      wt_git checkout --detach develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
+    fi
   fi
   if [ "$merge_ok" -eq 1 ]; then
     # AUTOPILOT_MERGE_MESSAGE_FILE: repo hooks (.githooks/pre-merge-commit and friends)
     # read the merge message from this file when set; keep it in the environment of the
     # merge so a hook gate sees the same text git records.
-    if ! AUTOPILOT_MERGE_MESSAGE_FILE="$MSG_FILE" git_t merge --no-ff "$BRANCH" -F "$MSG_FILE" >>"$MERGE_LOG" 2>&1; then
-      git_t merge --abort >>"$MERGE_LOG" 2>&1 || true
+    if ! AUTOPILOT_MERGE_MESSAGE_FILE="$MSG_FILE" wt_git merge --no-ff "$BRANCH" -F "$MSG_FILE" >>"$MERGE_LOG" 2>&1; then
+      wt_git merge --abort >>"$MERGE_LOG" 2>&1 || true
       merge_ok=0
     fi
   fi
   if [ "$merge_ok" -eq 1 ]; then
-    MERGE_SHA="$(git_t rev-parse HEAD 2>/dev/null)"
+    MERGE_SHA="$(wt_git rev-parse HEAD 2>/dev/null)"
     REV_RC=$?
     if [ "$REV_RC" -ne 0 ] || [ -z "$MERGE_SHA" ]; then
       merge_ok=0
@@ -1872,7 +1969,7 @@ else
     fi
   fi
   if [ "$merge_ok" -eq 1 ] && [ "$NO_PUSH" -eq 0 ]; then
-    timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" push origin develop >>"$MERGE_LOG" 2>&1
+    timeout "$TIMEOUT_GIT" git -C "$RUN_WT" push origin HEAD:develop >>"$MERGE_LOG" 2>&1
     PUSH_RC=$?
     if [ "$PUSH_RC" -ne 0 ]; then
       MERGE_ENDED="$(now_iso)"
@@ -1883,6 +1980,12 @@ else
         process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
       ' "$PUSH_RC" "$MERGE_LOG")"
     fi
+  fi
+  if [ "$merge_ok" -eq 1 ] && [ -n "$MERGE_SHA" ]; then
+    # Best-effort: move the local develop ref onto the merge commit (a detached worktree
+    # HEAD is not a branch). A fetch that refuses is harmless too — the next pull
+    # --ff-only re-syncs from the remote.
+    timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" update-ref refs/heads/develop "$MERGE_SHA" >>"$MERGE_LOG" 2>&1 || true
   fi
 fi
 MERGE_ENDED="$(now_iso)"

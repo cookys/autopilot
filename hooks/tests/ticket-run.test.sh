@@ -215,6 +215,18 @@ case "$MODE" in
     printf 'dispatch-hetero: done {not json}\n'
     printf '{\n  "status": "committed",\n  "tip_verify": { "status": "pass", "commit": "%s" },\n  "commit": "%s"\n}\n' "$SHA" "$SHA"
     exit 0 ;;
+  committed_stderr_only)
+    # lev-trgap2 gap 1: the rail committed for real but its result JSON rode stderr
+    # (stdout empty). The run must read the truth from the merged log — not judge a
+    # committed dispatch impl_failed because its stdout capture came up empty.
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA" >&2
+    exit 0 ;;
   committed_usage)
     # Same commit, but the result JSON carries a usage object: the state file must
     # copy it verbatim into tokens.local.
@@ -404,6 +416,9 @@ fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, process.argv.slice(2).j
 let show = 'ERR';
 try { show = execSync('git branch --show-current', { encoding: 'utf8' }).trim(); } catch (e) {}
 fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, 'SHOW_CURRENT=' + show + '\n');
+let head = 'ERR';
+try { head = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim(); } catch (e) {}
+fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, 'SHOW_HEAD=' + head + '\n');
 const mode = fs.readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim() || 'pass';
 if (mode === 'fail') {
   // The affected-suites contract lines the known-red deduction reads: two red suites.
@@ -1534,7 +1549,7 @@ assert_eq "$BEFORE_DEVELOP" "$(git -C "$WORK" rev-parse develop)" "dry-run did n
 assert_file_absent "$WORK/impl.txt" "dry-run ran no implementer"
 assert_contains "$TICKET_OUT" '"dry_run"' "state json says dry_run"
 
-# ---- 7. suites run on $BRANCH even when dispatch left the worktree on develop ----
+# ---- 7. suites run at the $BRANCH tip in the run worktree (lev-trgap2 gap 3) ----
 make_repo suites_branch
 printf 'committed_on_develop\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
@@ -1544,16 +1559,19 @@ STATE="$TEST_TMP/state-suites-branch.json"
 run_ticket "$WORK" "$STATE"
 assert_eq "$TICKET_RC" "0" "checkout-before-suites exits 0"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "checkout-before-suites still merges"
-# The stub records the branch it actually ran on. Dispatch left develop; ticket-run must
-# check feat/ticket out before affected-suites.
+# The stub records where it actually ran: a detached worktree at the branch tip, so the
+# branch name is empty but HEAD == the branch tip. Repo-root stays on develop (the
+# checkout it used to need is gone).
 FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt")"
-assert_contains "$FAKE_ARGS" "SHOW_CURRENT=feat/ticket" "suites ran on feat/ticket"
+assert_contains "$FAKE_ARGS" "SHOW_HEAD=$(git -C "$WORK" rev-parse feat/ticket)" "suites ran at the branch tip in the run worktree"
 # The suites script lives in the plugin checkout, not in --repo-root: without --root it
 # diffs the plugin checkout and selects nothing (01M9KDZ5R4 merged after "selected 0 of 1355").
-assert_contains "$FAKE_ARGS" "$(printf -- '--root\n%s' "$WORK")" "suites get --root <repo-root>"
+assert_contains "$FAKE_ARGS" "--root
+" "suites get an explicit --root (the run worktree)"
+assert_eq "develop" "$(git -C "$WORK" branch --show-current)" "repo-root was never checked out — it still sits on develop"
 TESTS_LOG_PATH="$(step_field "$TICKET_OUT" tests log)"
 assert_file_exists "$TESTS_LOG_PATH" "tests step records its log"
-assert_contains "$(cat "$TESTS_LOG_PATH")" "feat/ticket" "tests log contains the branch checkout"
+assert_eq "0" "$(git -C "$WORK" worktree list --porcelain 2>/dev/null | grep -c "ticket-run-wt" || true)" "the run worktree is removed on exit"
 
 # ---- 7b. a pretty-printed (multi-line) rail result is still read (01M9KVHA1C misread it as impl_failed) ----
 make_repo pretty_json
@@ -1563,6 +1581,42 @@ printf 'pass\n' > "$MODE_DIR/suites"
 STATE="$TEST_TMP/state-pretty.json"
 run_ticket "$WORK" "$STATE"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "multi-line rail JSON is parsed, run merges"
+
+# ---- 7c. lev-trgap2 gap 1 (01M9YRR4CV): a committed dispatch whose result JSON never
+# reached stdout is still read from the log — not judged impl_failed on an empty capture.
+# The fake commits for real but prints the rail JSON to stderr only (stdout empty).
+make_repo stderr_json
+printf 'committed_stderr_only\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-stderr-json.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "a committed dispatch with empty stdout still merges (log fallback)"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "impl step is ok when the log carries the result JSON"
+IMPL_LOG_PATH="$(step_field "$TICKET_OUT" impl log)"
+assert_file_exists "$IMPL_LOG_PATH" "impl step records its log"
+assert_contains "$(cat "$IMPL_LOG_PATH" 2>/dev/null)" '"status":"committed"' "the impl log carries the rail result the gate read"
+
+# ---- 7d. lev-trgap2 gap 3 (01M9YRR4CV): an untracked file at repo-root that the branch
+# ALSO carries no longer kills the run. RED pre-fix: `git checkout feat/ticket` at
+# repo-root fails (checkout_rc=1, terminal red) because the untracked b.txt would be
+# overwritten by the branch's tracked b.txt. Post-fix the suites and the merge run in a
+# detached run worktree; repo-root is never checked out and the untracked file stays.
+make_repo wt_clash
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+# The branch already carries b.txt (make_repo commits it on feat/ticket); repo-root sits
+# on develop, where an untracked b.txt collides with the checkout.
+printf 'untracked operator file\n' > "$WORK/b.txt"
+STATE="$TEST_TMP/state-wt-clash.json"
+run_ticket "$WORK" "$STATE" --from-branch feat/ticket
+assert_eq "$TICKET_RC" "0" "wt-clash: the run exits 0 despite the repo-root collision"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "wt-clash: terminal merged — the checkout never ran at repo-root"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "wt-clash: tests step ok in the run worktree"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "wt-clash: merge step ok"
+assert_eq "untracked operator file" "$(cat "$WORK/b.txt" 2>/dev/null)" "wt-clash: the repo-root untracked file is untouched"
+assert_eq "develop" "$(git -C "$WORK" branch --show-current)" "wt-clash: repo-root still sits on develop"
+assert_contains "$(git -C "$WORK" log --format=%s develop | head -1)" "Merge feat/ticket" "wt-clash: the merge landed on develop"
 
 # ---- 8. --out already holds step 1 while step 2 (review) is still running ----
 make_repo mid_out
@@ -2677,7 +2731,7 @@ assert_neq "" "$MERGE_SHA_KN" "known-red absorb: merge_sha present (land-branch'
 assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA_KN" | wc -w | awk '{print $1-1}')" \
   "known-red absorb: the merge commit has two parents (land-branch --no-ff merge)"
 MERGE_MSG_KN="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA_KN")"
-assert_contains "$MERGE_MSG_KN" "QC-Verdict: SHIP-AS-IS (gemini-4-neon-high)" "known-red absorb: land-branch's merge message carries the review model"
+assert_contains "$MERGE_MSG_KN" "QC-Verdict: PASS (reviewer agy gemini-4-neon-high," "known-red absorb: land-branch's merge message carries the qc-gate PASS form with the review model (01M9YRR4CV gap 2)"
 assert_contains "$MERGE_MSG_KN" "Fleet-Task: $FLEET_ID" "known-red absorb: land-branch's merge message carries the Fleet-Task trailer"
 assert_contains "$(fleet_log)" "task update $FLEET_ID [stage:merged] $MERGE_SHA_KN" "known-red absorb: the merged stage event fires on land-branch's sha"
 # The suites never re-run: the merge step's log carries land-branch's one JSON line; its
@@ -2795,12 +2849,14 @@ EOF
 # (a TICKET_RUN_LAND prefix on the call would NOT reach the script inside the subshell).
 export TICKET_RUN_LAND="$FAKE_LAND" FAKE_LAND_LOG
 TICKET_RUN_CALLER_DIR="$TEST_TMP" run_ticket "$WORK" "$TEST_TMP/state-knownred-rel.json" --known-red known-red-relative.txt
+# Read the fake's log BEFORE unsetting the seams: the harness runs under `set -u`, so a
+# bare read of the unset name aborts the suite instead of asserting (pre-existing bug).
+KR_LAND_KNOWN="$(head -1 "$FAKE_LAND_LOG" 2>/dev/null)"
 unset TICKET_RUN_LAND FAKE_LAND_LOG
 assert_eq "$TICKET_RC" "0" "known-red relative: the run exits 0 — a relative list survives the merge handoff"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "known-red relative: terminal merged"
 assert_eq '["hooks/tests/base-red.test.sh","hooks/tests/other-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
   "known-red relative: the absorbed paths still ride known_red"
-KR_LAND_KNOWN="$(head -1 "$FAKE_LAND_LOG" 2>/dev/null)"
 assert_eq "$KNOWN_RED_REL" "$KR_LAND_KNOWN" \
   "known-red relative: land-branch received the ABSOLUTE path (not the caller-relative one)"
 

@@ -4,7 +4,8 @@
 //
 // One GET <base>/models with a 2 second total budget, before any worker or worktree is opened, so a
 // host that is gone costs 2 seconds, not the worker's connect timeout. Node built-ins only; the token
-// is read from the env var the resolver names and is never printed.
+// is read from the env var the resolver names — or from the token FILE it names when that env var
+// yields nothing — and is never printed.
 //
 //   node scripts/lib/endpoint-probe.js --endpoint <name> --model <id> [--timeout-ms 2000]
 //
@@ -90,7 +91,13 @@ if (!resolved || resolved.ready !== true || !resolved.base_url) done({ ...base, 
 if (resolved.transport_security === 'tls') done({ ...base, reason: 'tls endpoint: probe skipped' });
 
 const url = new URL(modelsUrl(resolved.base_url));
-const token = resolved.token_env ? (process.env[resolved.token_env] || '') : '';
+// The token: the env var the resolver names first; when that yields nothing and the resolver
+// names a token FILE instead, the file's content (trimmed) is the token. Never printed, never
+// logged — it only ever rides the request headers below.
+let token = resolved.token_env ? (process.env[resolved.token_env] || '') : '';
+if (!token && resolved.token_file) {
+  try { token = fs.readFileSync(resolved.token_file, 'utf8').trim(); } catch { token = ''; }
+}
 const started = Date.now();
 const result = (decision, cls, status, reason) => ({
   ...base, decision, class: cls, status, ms: Date.now() - started, reason, url_host: url.host,

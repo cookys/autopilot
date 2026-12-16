@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-16 | [ticket-run-resident](../plans/2026-12-16-ticket-run-resident.md) | active | — | [plan](../plans/2026-12-16-ticket-run-resident.md) |
 | 2026-12-10 | [compact-reinject-trim-g3](../plans/2026-12-10-compact-reinject-trim-g3.md) | active | — | [plan](../plans/2026-12-10-compact-reinject-trim-g3.md) |
 | 2026-12-10 | [codex-mirror-resync-g2](../plans/2026-12-10-codex-mirror-resync-g2.md) | active | — | [plan](../plans/2026-12-10-codex-mirror-resync-g2.md) |
 | 2026-12-10 | [cn-gate-posthoc-review](../plans/2026-12-10-cn-gate-posthoc-review.md) | active | — | [plan](../plans/2026-12-10-cn-gate-posthoc-review.md) |

@@ -847,6 +847,7 @@ unset TMUX TMUX_PANE TMUX_TMPDIR
 MODEL=""
 MODEL_IS_DEFAULT=1
 BASE="develop"
+BASE_INPUT="develop"
 TIMEOUT="9m"
 # Local runner, no limit flags at all: progress-based limits instead of the 9m wall
 # (01M9K9EM79K96S5PTNVZQ6WQER) — output bytes or process-tree CPU growth resets the
@@ -4481,9 +4482,9 @@ write_manifest() {
     fi
   fi
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
-      "${BASE_SHA:-}" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
+      "${BASE_SHA:-}" "$(_flat_json_escape "$BASE_INPUT")" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
       "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
@@ -4603,7 +4604,7 @@ while [ $# -gt 0 ]; do
     --worktree-parent) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--worktree-parent requires a non-empty directory path"; WORKTREE_PARENT="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;
     --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
-    --base) BASE="${2:-}"; BASE_SUPPLIED=1; shift 2 ;;
+    --base) BASE="${2:-}"; BASE_INPUT="$BASE"; BASE_SUPPLIED=1; shift 2 ;;
     --timeout) TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
     --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; IDLE_TIMEOUT_SOURCE="flag"; shift 2 ;;
     --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--hard-timeout requires a duration"; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; HARD_TIMEOUT_SOURCE="flag"; shift 2 ;;
@@ -6835,6 +6836,20 @@ base_repo_git() {
   if [ -n "$REPO_ROOT" ]; then git -C "$REPO_ROOT" "$@"; else git "$@"; fi
 }
 base_repo_git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
+# Explicit branch names must resolve to the freshly fetched origin branch.
+resolve_explicit_base() {
+  if [ "$BASE_SUPPLIED" -eq 1 ] && [ "$BASE" != HEAD ] && [[ "$BASE" != origin/* ]] \
+     && [[ ! "$BASE" =~ ^[[:xdigit:]]{7,}$ ]]; then
+    if ! base_repo_git check-ref-format "refs/heads/$BASE" >/dev/null 2>&1 \
+       || ! base_repo_git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" >/dev/null 2>&1 \
+       || ! base_repo_git rev-parse --verify --quiet "refs/remotes/origin/$BASE^{commit}" >/dev/null; then
+      printf '{"status":"refused","reason":"base_branch_not_on_origin","base":"%s"}\n' "$(_flat_json_escape "$BASE")"
+      return 1
+    fi
+    BASE="origin/$BASE"
+  fi
+}
+resolve_explicit_base || exit 1
 # Default base only: a stale or diverged local `develop` (behind the remote, or holding unpushed
 # merges) must not seed the worktree or the tip-verify baseline. Fetch once (best effort); when the
 # fetch succeeds the remote is authoritative, else origin/develop is used only if local develop is
@@ -8248,7 +8263,7 @@ try {
 }
 
 # --- isolated worktree (the non-skippable safety rail) ---
-BASE_SHA="$(git rev-parse "$BASE")"
+# Keep the SHA resolved before dispatch; do not re-resolve a moving ref.
 
 WT_RUN_ID="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
 WT_LOOP_ID="${AUTOPILOT_LOOP_ID:-${LINEAGE_PARENT:-$DISPATCH_RUN_ID}}"
@@ -12737,7 +12752,7 @@ dispatch_detached_run() {
   rm -f "$RESULT_FILE" "$EXIT_FILE"
   local state_file; state_file="$(mktemp -t hetero-detach-state-XXXXXX)"
   {
-  declare -p MODEL BASE TIMEOUT AGY_BIN GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
+  declare -p MODEL BASE BASE_INPUT TIMEOUT AGY_BIN GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \

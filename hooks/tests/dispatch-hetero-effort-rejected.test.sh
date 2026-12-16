@@ -42,6 +42,18 @@ last_json() {
   printf '%s\n' "$1" | grep '^{' | tail -n 1
 }
 
+manifest_for_json() {
+  local run_id manifest i
+  run_id="$(node -e 'const o = JSON.parse(process.argv[1]); process.stdout.write(typeof o.run_id === "string" ? o.run_id : "")' "$1")"
+  [ -n "$run_id" ] || return 1
+  manifest="$AUTOPILOT_DISPATCH_RUNS_DIR/$run_id.manifest.json"
+  for ((i = 0; i < 50; i++)); do
+    [ -f "$manifest" ] && { printf '%s\n' "$manifest"; return 0; }
+    sleep 0.1
+  done
+  [ -f "$manifest" ] && printf '%s\n' "$manifest"
+}
+
 # --- case 1: 5xx naming the effort is effort_rejected; the verbatim line rides error ----------
 STUB="$TEST_TMP/claude-effort-rejected"
 cat > "$STUB" <<'EOF'
@@ -77,7 +89,7 @@ node -e '
     process.exit(1);
   }
 ' "$JSON" || fail "case 1: 5xx + 'Unexpected reasoning effort high' is effort_rejected with the verbatim line in error"
-MF="$(node -e 'const o = JSON.parse(process.argv[1]); process.stdout.write(typeof o.manifest === "string" ? o.manifest : "")' "$JSON")"
+MF="$(manifest_for_json "$JSON")"
 [ -n "$MF" ] && [ -f "$MF" ] || fail "case 1: manifest missing"
 node -e '
   const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -156,7 +168,7 @@ for expected in medium low; do
     --endpoint qwen_local "${effort_args[@]}" 2>&1 < /dev/null)"
   JSON="$(last_json "$OUT")"
   [ -n "$JSON" ] || fail "case 3: $expected dispatch emitted no JSON line"
-  MF="$(node -e 'const o = JSON.parse(process.argv[1]); process.stdout.write(typeof o.manifest === "string" ? o.manifest : "")' "$JSON")"
+  MF="$(manifest_for_json "$JSON")"
   [ -n "$MF" ] && [ -f "$MF" ] || fail "case 3: $expected manifest missing"
   node -e '
     const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));

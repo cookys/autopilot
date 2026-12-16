@@ -27,16 +27,15 @@ git -C "$SBX" commit -q -m base
 STUB="$TEST_TMP/agy"
 cat > "$STUB" <<'STUB'
 #!/usr/bin/env bash
-if [ "$MIRROR_CASE" = committed ]; then echo new > scripts/example; else echo new > other; fi
+if [[ "$2" == *"mirror case: committed"* ]]; then echo new > scripts/example; else echo new > other; fi
 git add -A
 git commit -q -m 'test: implementation' -m 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29'
 printf '%s\n' '{"conversation_id":"fixture","response":"done","status":"SUCCESS","usage":{"input_tokens":1,"output_tokens":1}}'
 STUB
 chmod +x "$STUB"
 make_agy_stub_versioned "$STUB"
-printf 'edit the tree\n' > "$TEST_TMP/prompt"
 for kind in committed clean; do
-  export MIRROR_CASE="$kind"
+  printf 'mirror case: %s\n' "$kind" > "$TEST_TMP/prompt"
   rc=0
   out="$(cd "$SBX" && bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch "test-$kind" --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd true 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || printf "%s\n" "$out" >&2

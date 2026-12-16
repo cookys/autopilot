@@ -682,4 +682,19 @@ assert_eq "$RC" "2" "16/6: a barred grok dispatch is a precondition failure (the
 assert_eq "$(field "$OUT" status)" "precondition_failed" "16/6: ... reported as precondition_failed"
 assert_contains "$(cat "$CN_LOG")" "--runner grok" "16/6: ... and the gate was still asked about grok"
 
+# ======================================================================= 17 codex stream cap
+cat > "$STUBDIR/codex" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"thread.started","thread_id":"stub-thread"}'
+printf '%s\n' '{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"true"}}'
+printf '%s\n' '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"true"}}'
+STUB
+chmod +x "$STUBDIR/codex"
+OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model gpt-6.1-terra \
+  --codex-bin "$STUBDIR/codex" --run-id codex-cap --run-dir "$RUNS/codex-cap" --tool-cap 1 --poll 0.1 2>"$TEST_TMP/codex.err")"; RC=$?
+assert_eq "$RC" "1" "17: codex cap exits 1"
+assert_eq "$(field "$OUT" backend)" "codex" "17: codex backend reported"
+assert_eq "$(field "$OUT" status)" "tool_cap_reached" "17: codex tool cap enforced"
+assert_eq "$(field "$OUT" tool_calls)" "2" "17: codex commands counted"
+
 finalize_test

@@ -42,90 +42,27 @@ function briefRole(text) {
   return '';
 }
 
-// Inside any git working tree? Walk up from `dir` looking for a .git entry (file = worktree,
-// directory = normal repo). Pure fs, no git spawn. Returns the .git path or null.
-// The walk starts on the REAL path: on hosts where the tmp root is a symlink (macOS /tmp ->
-// /private/tmp) an unresolved walk would miss a repo under the symlinked root. A missing
-// leaf (a new file, or a dangling symlink whose target does not exist) cannot be realpath'd
-// as a whole, so the nearest existing ancestor is realpath'd first and the unresolved leaf is
-// re-joined — otherwise a symlink pointing into a repo (/tmp/link -> <repo>/sub, or a dangling
-// /tmp/out.js -> <repo>/new.js) would walk the literal /tmp path and fail open.
-// POSIX resolves a path component by component, following a symlink BEFORE applying `..`
-// (open(2)): <sandbox>/outside/link/../f.js with link -> <repo>/sub opens <repo>/f.js, while
-// path.resolve() collapses `<symlink>/..` lexically to <sandbox>/outside/f.js. So `dir` is
-// split into segments (never lexical-collapsed), resolved POSIX-style per component, and the
-// .git walk starts at the deepest RESOLVED existing ancestor — the missing trailing
-// components cannot contain a .git and are never joined onto the walk.
-// Returns null when no ancestor carries a .git.
+// Resolve the nearest existing ancestor with the kernel, then walk the physical path.
+// An unresolved symlink or a missing suffix containing .. is ambiguous: deny conservatively.
 function gitRootOf(dir) {
-  const raw = String(dir || '');
-  const isAbs = raw.startsWith('/');
-  const segs = raw.split('/').filter((s) => s && s !== '.');
-  // Resolution state: `stack` holds the segments resolved so far (no leading slash); each
-  // entry is a RESOLVED component — a directory, or a missing leaf kept literal (its name is
-  // what the caller asked for). `resolved` is how many stack entries have been lstat'd as
-  // existing (the leading cwd entries and every directory/symlink); everything past it is a
-  // missing trailing component. A relative target seeds the stack with the realpath'd cwd.
-  const stack = [];
-  let resolved = 0;
-  let hops = 0;
-  const push = (seg) => { stack.push(seg); resolved += 1; };
-  const resolveSeg = (seg) => {
-    if (seg === '..') { // POSIX: `..` pops the component before it (resolved or not)
-      stack.pop();
-      if (resolved > stack.length) resolved = stack.length;
-      return;
+  let ancestor = path.isAbsolute(dir) ? dir : `${process.cwd()}/${dir}`;
+  const suffix = [];
+  for (;;) {
+    try {
+      fs.lstatSync(ancestor);
+      break;
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return ancestor;
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return ancestor;
+      suffix.unshift(path.basename(ancestor));
+      ancestor = parent;
     }
-    // Absolute targets join as `/stack/seg`; a relative stack (cwd-seeded) joins as `stack/seg`.
-    let p = isAbs ? (stack.length ? `/${stack.join('/')}/${seg}` : `/${seg}`)
-                  : (stack.length ? `${stack.join('/')}/${seg}` : seg);
-    for (;;) {
-      let st;
-      try { st = fs.lstatSync(p); } catch { stack.push(seg); return; } // missing: literal, unresolved
-      if (!st.isSymbolicLink()) { push(seg); return; }
-      if (++hops > 64) { stack.push(seg); return; } // symlink loop: keep the name literal
-      const target = fs.readlinkSync(p);
-      // The symlink's own name is REPLACED by the target: the target's components go on the
-      // stack and the loop re-stats the resolved target path (`<target>`) — the symlink's
-      // name is gone, so it is never pushed again. An absolute target restarts at the root.
-      if (path.isAbsolute(target)) { stack.length = 0; resolved = 0; }
-      for (const t of target.split('/').filter((s) => s && s !== '.')) {
-        if (t === '..') {
-          stack.pop();
-          if (resolved > stack.length) resolved = stack.length;
-          continue;
-        }
-        stack.push(t);
-        resolved += 1;
-      }
-      p = stack.length ? (isAbs ? `/${stack.join('/')}` : stack.join('/')) : (isAbs ? '/' : '.');
-      // A dangling target keeps the literal name and stops resolving (the walk-up below
-      // still checks ancestors for a .git); a live target re-enters the loop to follow any
-      // chain (the target itself may be a symlink). The re-stat result decides: missing ->
-      // literal; symlink -> follow again; anything else -> the segment is resolved and the
-      // loop ends WITHOUT pushing (the target components are already on the stack).
-      try {
-        const st2 = fs.lstatSync(p);
-        if (!st2.isSymbolicLink()) return; // resolved: target components already on the stack
-      } catch { stack.push(seg); return; }
-    }
-  };
-  if (!isAbs) {
-    // Relative: resolve the cwd as far as it exists; unresolved cwd segments stay literal.
-    let cwdSegs;
-    try { cwdSegs = fs.realpathSync(process.cwd()).split('/').filter((s) => s); }
-    catch { cwdSegs = process.cwd().split('/').filter((s) => s && s !== '.'); }
-    stack.push(...cwdSegs);
-    resolved = stack.length;
   }
-  for (const seg of segs) resolveSeg(seg);
-  // The .git walk starts at the deepest RESOLVED ancestor: the missing trailing components
-  // (stack entries past `resolved`, including the target leaf when it does not exist) cannot
-  // contain a .git. An empty resolved stack falls back to the literal absolute path.
+  if (suffix.includes('..')) return ancestor;
   let d;
-  if (resolved) d = isAbs ? `/${stack.slice(0, resolved).join('/')}` : stack.slice(0, resolved).join('/');
-  else if (isAbs) d = raw;
-  else d = path.resolve(raw);
+  try { d = path.join(fs.realpathSync(ancestor), ...suffix); }
+  catch { return ancestor; }
   for (;;) {
     const cand = path.join(d, '.git');
     try {
@@ -190,7 +127,7 @@ function briefOf(payload) {
 // Empty/unusable => null (the caller fails open with a stderr note). The returned path is
 // POSIX-faithful: `..` segments are NOT collapsed (path.join/collapse would drop them
 // against a symlink component that open(2) resolves first), so it keeps literal `..` —
-// gitRootOf re-resolves them the way open(2) would. Always absolute; never lexical-collapsed.
+// gitRootOf resolves existing ancestors and fails closed on ambiguous missing suffixes.
 function targetPath(payload) {
   const ti = (payload && payload.tool_input) || {};
   const raw = payload.tool_name === 'NotebookEdit' ? ti.notebook_path : ti.file_path;

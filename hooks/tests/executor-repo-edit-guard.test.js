@@ -350,8 +350,7 @@ test('dangling symlink into a git repo resolves to the repo', () => {
   fs.symlinkSync(path.join(repo, 'new.js'), path.join(dir, 'out.js')); // target missing
   const proj = path.join(dir, 'proj');
   writeBrief(proj, 'sessSy2', 'agentSy2', EXEC_BRIEF);
-  assert.equal(fs.realpathSync(gitRootOf(path.join(dir, 'out.js'))), fs.realpathSync(path.join(repo, '.git')),
-    'gitRootOf follows the dangling symlink leaf');
+  assert.ok(gitRootOf(path.join(dir, 'out.js')), 'unresolvable dangling symlink fails closed');
   const res = runHook(payloadFor({
     proj, sessionId: 'sessSy2', agentId: 'agentSy2', cwd: dir,
     tool: 'Write', input: { file_path: path.join(dir, 'out.js') },
@@ -479,4 +478,44 @@ test('negative control: stripping the deny decision lets the executor case throu
   } finally {
     fs.rmSync(copy, { force: true });
   }
+});
+
+// A link target can itself contain a symlink in an intermediate component.
+test('intermediate symlink inside a link target reaches the repo', () => {
+  const { dir } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  fs.mkdirSync(path.join(repo, 'sub'));
+  fs.symlinkSync(repo, path.join(dir, 'inner'));
+  fs.symlinkSync(path.join(dir, 'inner', 'sub'), path.join(dir, 'outer'));
+  assert.equal(gitRootOf(path.join(dir, 'outer', 'new.js')), path.join(repo, '.git'));
+});
+
+test('relative symlink chain reaches the repo for a missing target', () => {
+  const { dir } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  fs.mkdirSync(path.join(repo, 'sub'));
+  fs.symlinkSync('repo', path.join(dir, 'first'));
+  fs.symlinkSync('first/sub', path.join(dir, 'second'));
+  assert.equal(gitRootOf(path.join(dir, 'second', 'new.js')), path.join(repo, '.git'));
+});
+
+test('missing target suffix is joined once after resolving the ancestor', () => {
+  const { dir } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  fs.symlinkSync(repo, path.join(dir, 'link'));
+  assert.equal(gitRootOf(path.join(dir, 'link', 'missing', 'new.js')), path.join(repo, '.git'));
+  assert.equal(gitRootOf(path.join(dir, 'missing', 'new.js')), null);
+});
+
+test('dotdot in a missing suffix denies executor writes outside a repo', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  writeBrief(proj, 'sessMissingDot', 'agentMissingDot', EXEC_BRIEF);
+  const target = `${dir}/missing/../new.js`;
+  assert.ok(gitRootOf(target), 'ambiguous missing suffix fails closed');
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sessMissingDot', agentId: 'agentMissingDot', cwd: dir,
+    tool: 'Write', input: { file_path: target },
+  }), env);
+  assert.equal(res.status, 2, `missing suffix with dotdot denied (got ${res.status})`);
 });

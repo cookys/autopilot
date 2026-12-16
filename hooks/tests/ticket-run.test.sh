@@ -1624,6 +1624,46 @@ assert_eq "untracked operator file" "$(cat "$WORK/b.txt" 2>/dev/null)" "wt-clash
 assert_eq "develop" "$(git -C "$WORK" branch --show-current)" "wt-clash: repo-root still sits on develop"
 assert_contains "$(git -C "$WORK" log --format=%s develop | head -1)" "Merge feat/ticket" "wt-clash: the merge landed on develop"
 
+# Filesystem failures in the fast-root fallback and collision backup stay nonfatal.
+make_repo fs_fallback
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mkdir -p "$TEST_TMP/fast-fallback" "$TEST_TMP/fs-fake-bin"
+printf 'not a directory\n' > "$TEST_TMP/fast-fallback/tmp"
+printf 'operator file\n' > "$WORK/b.txt"
+FS_REAL_MKDIR="$(command -v mkdir)"
+cat > "$TEST_TMP/fs-fake-bin/mkdir" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *ticket-run-develop-backup-*/files/*) exit 1 ;; esac
+exec "$FS_REAL_MKDIR" "\$@"
+EOF
+chmod +x "$TEST_TMP/fs-fake-bin/mkdir"
+AUTOPILOT_FAST_ROOT="$TEST_TMP/fast-fallback" PATH="$TEST_TMP/fs-fake-bin:$PATH" \
+  run_ticket "$WORK" "$TEST_TMP/state-fs-fallback.json" --from-branch feat/ticket
+assert_eq "0" "$TICKET_RC" "filesystem failures do not abort the run"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "fallback and backup failure write terminal state"
+assert_eq "operator file" "$(cat "$WORK/b.txt")" "failed backup leaves operator file intact"
+assert_contains "$(cat "$(step_field "$TICKET_OUT" merge log)")" "could not back up b.txt" "backup failure is logged"
+
+# A failed worktree listing must never move develop under an existing checkout.
+make_repo wt_list_failure
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+WT_LIST_BEFORE="$(git -C "$WORK" rev-parse develop)"
+mkdir -p "$TEST_TMP/wt-list-fake-bin"
+WT_LIST_REAL_GIT="$(command -v git)"
+cat > "$TEST_TMP/wt-list-fake-bin/git" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *'worktree list --porcelain'*) exit 1 ;; esac
+exec "$WT_LIST_REAL_GIT" "\$@"
+EOF
+chmod +x "$TEST_TMP/wt-list-fake-bin/git"
+PATH="$TEST_TMP/wt-list-fake-bin:$PATH" run_ticket "$WORK" "$TEST_TMP/state-wt-list-failure.json" --from-branch feat/ticket
+assert_eq "1" "$TICKET_RC" "worktree detection failure exits nonzero"
+assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "worktree detection failure writes terminal state"
+assert_eq "$WT_LIST_BEFORE" "$(git -C "$WORK" rev-parse develop)" "worktree detection failure leaves develop untouched"
+assert_contains "$(cat "$(step_field "$TICKET_OUT" merge log)")" "worktree detection failed" "worktree detection failure is logged"
+
 # ---- 8. --out already holds step 1 while step 2 (review) is still running ----
 make_repo mid_out
 printf 'committed\n' > "$MODE_DIR/hetero"

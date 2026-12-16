@@ -1668,7 +1668,7 @@ run_wt_root() { # -> a writable directory for the run worktree
   cfg="${HOME:-}/.config/autopilot/fast-root"
   if [ -z "$r" ] && [ -r "$cfg" ]; then IFS= read -r r <"$cfg" || true; fi
   if [ "$r" != off ] && [ -n "$r" ] && [ -d "$r" ] && [ -w "$r" ]; then
-    mkdir -p "$r/tmp" 2>/dev/null
+    mkdir -p "$r/tmp" 2>/dev/null || true
     if [ -d "$r/tmp" ] && [ -w "$r/tmp" ]; then
       echo "$r/tmp"; return 0
     fi
@@ -2076,7 +2076,10 @@ else
     if printf '%s\n' "$WT_LIST_OUT" | grep -q '^branch refs/heads/develop$'; then
       DEVELOP_IN_WORKTREE=1
     fi
-    if [ "$REPO_ROOT_HEAD" = develop ] && [ -n "$REPO_ROOT_COMMON" ] && [ "$REPO_ROOT_COMMON" = "$REPO_ROOT_GITDIR" ]; then
+    if [ -z "$WT_LIST_OUT" ]; then
+      echo "ticket-run: worktree detection failed; leaving refs/heads/develop untouched" >>"$MERGE_LOG"
+      merge_ok=0
+    elif [ "$REPO_ROOT_HEAD" = develop ] && [ -n "$REPO_ROOT_COMMON" ] && [ "$REPO_ROOT_COMMON" = "$REPO_ROOT_GITDIR" ]; then
       # develop is the main checkout's branch: merge it forward in place.
       FF_OUT=""
       if ! FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
@@ -2090,17 +2093,21 @@ else
           # with the first backup file when that file sits at the backup root.
           WT_BACKUP="$(mktemp -d -t ticket-run-develop-backup-XXXXXX)" || WT_BACKUP=""
           if [ -n "$WT_BACKUP" ]; then
+            RESTORE_OK=1
             while IFS= read -r blocked_path; do
               [ -n "$blocked_path" ] || continue
               [ -f "$REPO_ROOT/$blocked_path" ] || continue
-              mkdir -p "$WT_BACKUP/files/$(dirname -- "$blocked_path")"
-              cp -a -- "$REPO_ROOT/$blocked_path" "$WT_BACKUP/files/$blocked_path" && rm -f -- "${REPO_ROOT:?}/${blocked_path:?}"
+              if ! mkdir -p "$WT_BACKUP/files/$(dirname -- "$blocked_path")" 2>>"$MERGE_LOG" ||
+                 ! cp -a -- "$REPO_ROOT/$blocked_path" "$WT_BACKUP/files/$blocked_path" 2>>"$MERGE_LOG" ||
+                 ! rm -f -- "${REPO_ROOT:?}/${blocked_path:?}" 2>>"$MERGE_LOG"; then
+                echo "ticket-run: could not back up $blocked_path; backup kept at $WT_BACKUP" >>"$MERGE_LOG"
+                RESTORE_OK=0
+              fi
             done <<< "$BLOCKED_UNTRACKED"
             # Restore EVERY backed-up path unconditionally, whether the retry succeeded
             # or not: on success the merged checkout now holds a tracked version at each
             # path, and the operator's copy wins over it (nothing is deleted); on failure
             # the paths were moved aside, so they go back as they were.
-            RESTORE_OK=1
             if FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
               :
             else
@@ -2109,13 +2116,13 @@ else
             while IFS= read -r blocked_path; do
               [ -n "$blocked_path" ] || continue
               [ -f "$WT_BACKUP/files/$blocked_path" ] || continue
-              mkdir -p -- "$REPO_ROOT/$(dirname -- "$blocked_path")" 2>>"$MERGE_LOG"
-              if ! cp -a -- "$WT_BACKUP/files/$blocked_path" "$REPO_ROOT/$blocked_path" 2>>"$MERGE_LOG"; then
+              if ! mkdir -p -- "$REPO_ROOT/$(dirname -- "$blocked_path")" 2>>"$MERGE_LOG" ||
+                 ! cp -a -- "$WT_BACKUP/files/$blocked_path" "$REPO_ROOT/$blocked_path" 2>>"$MERGE_LOG"; then
                 echo "ticket-run: could not restore $blocked_path after the collision retry; backup kept at $WT_BACKUP" >>"$MERGE_LOG"
                 RESTORE_OK=0
               fi
             done <<< "$BLOCKED_UNTRACKED"
-            [ "$RESTORE_OK" -eq 1 ] && rm -rf -- "$WT_BACKUP"
+            [ "$RESTORE_OK" -eq 1 ] && rm -rf -- "$WT_BACKUP" || true
           fi
         fi
       fi

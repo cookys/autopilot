@@ -408,6 +408,31 @@ case "$MODE" in
   no_verdict)
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
     exit 1 ;;
+  quota_drain_stdin)
+    if [ "$REVIEW_CALLS" -ge 2 ]; then cat > /dev/null; fi
+    if [ "$REVIEW_CALLS" -ge 3 ]; then
+      printf '{"status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      exit 0
+    fi
+    _q_raw="$(mktemp -t ticket-run-fake-drain-XXXXXX.log)"
+    printf 'HTTP 402 usage balance exhausted\n' > "$_q_raw"
+    printf '{"status":"no_verdict","raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
+  quota_large_log)
+    if [ "$REVIEW_CALLS" -ge 2 ]; then
+      printf '{"status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      exit 0
+    fi
+    _q_raw="$(mktemp -t ticket-run-fake-large-XXXXXX.log)"
+    head -c 200000 /dev/zero | tr '\0' x > "$_q_raw"
+    printf '\nHTTP 402 usage balance exhausted\n' >> "$_q_raw"
+    printf '{"status":"no_verdict","raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
+  diff_402)
+    _q_raw="$(mktemp -t ticket-run-fake-diff-XXXXXX.log)"
+    printf '%s\n' '@@ -402,6 +402,7 @@' 'ordinary quota and billing documentation' > "$_q_raw"
+    printf '{"status":"no_verdict","raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
   precondition_rc2)
     # dispatch-review precondition failure (rc=2): the rail refuses BEFORE any reviewer
     # runs — status precondition_failed, no verdict, no findings. The ticket must still
@@ -1184,6 +1209,16 @@ assert_file_exists "$Q_LOG_FB" "the fallback log file exists"
 IMPL_CALLS_Q="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "${IMPL_CALLS_Q:-0}" "1" "a quota seat swap never starts the implementer ladder"
 
+# An explicitly selected runner has no model, but is still the exhausted pool seat.
+make_repo quota_explicit_runner
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-explicit-runner.json" --review-runner agy
+assert_eq "0" "$TICKET_RC" "explicit exhausted runner falls back successfully"
+assert_eq "agy" "$(sed -n '1p' "$MODE_DIR/review-runners.log")" "explicit runner is tried first"
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log")" "fallback skips exhausted runner despite empty model"
+
 # ---- 4i4. negative control: the quota seat swap is capped at ONE fallback ----
 # Both calls answer the 402 shape: the fallback seat is exhausted too, so the run stays
 # fail-closed needs_fix and never dispatches a third review.
@@ -1224,6 +1259,35 @@ assert_eq "" "$(step_field "$GN_STATE_JSON" review_fallback status)" "a general 
 assert_neq "" "$(step_field "$GN_STATE_JSON" review_resend status)" "a general no_verdict still re-sends the SAME seat (review_resend recorded)"
 REVIEW_CALLS_GN="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
 assert_eq "$REVIEW_CALLS_GN" "2" "the general re-send cap is one: the review ran exactly twice"
+
+# A diff line number and ordinary quota/billing prose are not exhaustion evidence.
+make_repo quota_diff_402
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'diff_402\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-diff-402.json"
+QD_STATE_JSON="$(cat "$TEST_TMP/state-quota-diff-402.json")"
+assert_eq "" "$(step_field "$QD_STATE_JSON" review_fallback status)" "diff 402 does not trigger seat swap"
+assert_neq "" "$(step_field "$QD_STATE_JSON" review_resend status)" "diff 402 retains same-seat resend"
+assert_eq "$(sed -n '1p' "$MODE_DIR/review-runners.log")" "$(sed -n '2p' "$MODE_DIR/review-runners.log")" "diff 402 retries the same runner"
+
+# A large log still classifies the exhaustion message at its tail.
+make_repo quota_large_log
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_large_log\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-large-log.json"
+assert_eq "0" "$TICKET_RC" "large quota log reaches fallback"
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log")" "large quota log swaps seats"
+
+# A fallback reviewer draining stdin must not consume the remaining pool.
+make_repo quota_stdin
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_drain_stdin\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-stdin.json" < /dev/null
+assert_eq "0" "$TICKET_RC" "stdin-draining fallback reaches the next seat"
+assert_eq "claude-native" "$(sed -n '3p' "$MODE_DIR/review-runners.log")" "third seat survives stdin drain"
 
 # ---- 4j. timeout re-dispatch: a watchdog-killed attempt re-dispatches ONCE on the SAME branch ----
 # 逾時前保留候選提交並自動續派同分支 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the rail

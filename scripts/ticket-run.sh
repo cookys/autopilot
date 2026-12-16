@@ -1451,7 +1451,7 @@ review_no_verdict_is_quota() {
     const parts = [];
     if (typeof j.error === "string" && j.error.trim()) parts.push(j.error);
     const raw = typeof j.raw_log === "string" ? j.raw_log : "";
-    if (raw) { try { parts.push(fs.readFileSync(raw, "utf8")); } catch {} }
+    if (raw) { try { parts.push(fs.readFileSync(raw).subarray(-65536).toString("utf8")); } catch {} }
     if (!parts.length) { process.stdout.write("0"); process.exit(0); }
     // The evidence goes to the classifier via a temp FILE: an argv hand-off is bounded by
     // MAX_ARG_STRLEN (128 KiB on Linux) and an oversized one fails the spawn with E2BIG —

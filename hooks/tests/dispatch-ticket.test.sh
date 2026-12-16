@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/lib.sh"
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 sandbox="$(mktemp -d "$root/.dispatch-ticket-test.XXXXXX")"
@@ -120,7 +121,7 @@ fi
 # Re-dispatch against an isolated repository, including a checked-out empty branch.
 repo="$sandbox/repo"
 git init -q "$repo"
-git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m base
+git -C "$repo" commit -q --allow-empty -m base
 git -C "$repo" update-ref refs/remotes/origin/develop HEAD
 id_empty=01M9RGEMT45SDZMXAA0STQQ22C
 empty_branch=feat/0stqq22c
@@ -140,7 +141,7 @@ id_commits=01M9RGEMT45SDZMXAA0STQQ23C
 committed_branch=feat/0stqq23c
 git -C "$repo" branch "$committed_branch"
 git -C "$repo" worktree add -q "$sandbox/committed" "$committed_branch"
-git -C "$sandbox/committed" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m work
+git -C "$sandbox/committed" commit -q --allow-empty -m work
 git -C "$repo" branch "$committed_branch-2"
 preview="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_commits" --repo-root "$repo" --dry-run)"
 [[ "$preview" == *"using $committed_branch-3"* ]]

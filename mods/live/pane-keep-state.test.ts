@@ -265,7 +265,7 @@ test('keep-state: previous before the repaint that shows an inserted card stays 
 })
 
 // ---- Fleet 01M9X56WY2: the 待決/我問 tabs of the two-column 待決 (>= 160 columns; 209 here). Red if the tab row, the t switch or the
-// live.nav tab field is reverted. The open 我問 row is what puts the page in the merged two-column layout. ----
+// live.nav tab field is reverted. ----
 
 test('decide tab: at 209 columns the page draws two columns with a 待決/我問 tab row', async ($, on) => {
   const h = await host($, on, 34, ASKS_JSON)
@@ -274,6 +274,16 @@ test('decide tab: at 209 columns the page draws two columns with a 待決/我問
   expect(shown, 'tab row').toContain('待決 我問  t 切換')
   expect(shown, 'column separator').toContain('│')
   expect(shown, 'focused card detail on the 待決 tab').toContain('Question for keep-1?')
+  await h.close()
+})
+
+test('decide tab: with no asks, t opens the empty 我問 tab', async ($, on) => {
+  const h = await host($, on, 34)
+  await h.key('2')
+  expect(await h.shown(), 'tab row without asks').toContain('待決 我問  t 切換')
+  await h.key('t')
+  expect(await h.shown(), 'empty ask tab').toContain('（沒有未答的提問）')
+  expect(JSON.parse(h.store.get(NAV_KEY) as string).decide.tab).toBe('ask')
   await h.close()
 })
 

@@ -47,8 +47,7 @@ test('keys: decide Enter sends; text mode still saves and types a space; removed
 })
 
 // Fleet 01M9X56WY2 (review F1): the 我問 pane owns j/k / Enter / Esc only while the merged 待決/我問 column is drawn (st.merged,
-// set by the caller from isMergedLayout). When the last ask expires and no card waits, the stored 我問 focus is ignored — never
-// cleared — and j/k move the card and Enter sends. Negative control: route the ask keys on askFocus alone (drop the merged gate)
+// set by the caller from isMergedLayout). Below the width threshold, stored 我問 focus is ignored and j/k move the card and Enter sends. Negative control: route the ask keys on askFocus alone (drop the merged gate)
 // and the `merged: false` assertions go red (they come back ask_move / ask_expand).
 test('keys: a stored 我問 focus is ignored once the merged column is gone (review F1)', () => {
   const ask = st({ page: 'decide', askFocus: true })
@@ -56,7 +55,7 @@ test('keys: a stored 我問 focus is ignored once the merged column is gone (rev
   expect(routeKey('Enter', { ...ask, merged: true })).toEqual({ kind: 'ask_expand' })
   expect(routeKey('j', { ...ask, merged: true })).toEqual({ kind: 'ask_move', by: 1 })
   expect(routeKey('k', { ...ask, merged: true })).toEqual({ kind: 'ask_move', by: -1 })
-  // the merged column is gone (ask expired, no card waits): j/k move the card and Enter sends, not the ask list
+  // below the width threshold: j/k move the card and Enter sends, not the ask list
   expect(routeKey('Enter', { ...ask, merged: false })).toEqual({ kind: 'submit' })
   expect(routeKey('j', { ...ask, merged: false })).toEqual({ kind: 'move', by: 1 })
   expect(routeKey('k', { ...ask, merged: false })).toEqual({ kind: 'move', by: -1 })

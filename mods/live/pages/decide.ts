@@ -23,7 +23,7 @@ import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE
 import type { DecideLayoutMode } from './layout'
 import { PICK_KEYS, pickIndex, pickKeys } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
-import { askBlockRows, openAskRows } from '../askband'
+import { askBlockRows } from '../askband'
 import { fixedWindow, keyed, keyedGrow, thumbOf } from '../scrollmath'
 import type { DecideCard } from '../v74/contract'
 
@@ -193,8 +193,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
     }
     case 'decide_tab': {
       // Fleet 01M9X56WY2 (review F1): the 待決/我問 tab switch honours the same isMergedLayout judgment the screen and the key
-      // handlers use — the tab is switchable only while the merged column is drawn (>= 160 cols and an awaiting card or an open
-      // ask). The tab is a view state (survives a reload); the 我問 cursor/expand live with the ask pane. When the merged column
+      // handlers use — the tab is switchable while the merged column is drawn (>= 160 cols). The tab is a view state (survives a reload); the 我問 cursor/expand live with the ask pane. When the merged column
       // is gone the stale tab is left in place (never cleared) and simply ignored by the key handlers.
       if (!isMergedLayout(ctx.size.cols ?? 0, ctx.v74?.awaiting, nav.asks ?? [], nowMs)) return same({})
       return same({ tab: (nav.tab ?? 'card') === 'card' ? 'ask' : 'card' })
@@ -258,13 +257,9 @@ export function frameBodyRoom(ctx: PageCtx, actions: number): number {
 }
 // A card with no operator step has nothing to do: it is not drawn and not counted.
 const withSteps = (a: DurableAwaiting[] | null | undefined): DurableAwaiting[] | null | undefined => a?.filter(c => c.operator_steps.length > 0)
-// Fleet 01M9X56WY2 (review F1): the ONE "is the 待決/我問 merged column drawn right now" judgment. The merged column (and with it the
-// tab and its j/k / Enter routing) exists only at >= DECIDE_THREE_MIN_COLS while a block still exists to merge: an awaiting card with
-// steps, or an open ask. The screen (render `merged`), the tab switch (decide_tab) and both key handlers all gate on this, so when the
-// last ask expires and no card waits it goes false and the stored 我問 tab state is ignored — never cleared — and j/k / Enter drive
-// the cards as usual.
-export function isMergedLayout(cols: number, awaiting: DurableAwaiting[] | null | undefined, asks: AskRow[], nowMs: number): boolean {
-  return cols >= DECIDE_THREE_MIN_COLS && ((withSteps(awaiting)?.length ?? 0) > 0 || openAskRows(asks, nowMs).length > 0)
+// The tab column is available at wide widths even when both feeds are empty.
+export function isMergedLayout(cols: number, _awaiting: DurableAwaiting[] | null | undefined, _asks: AskRow[], _nowMs: number): boolean {
+  return cols >= DECIDE_THREE_MIN_COLS
 }
 export function awaitingBlockRows(awaitingAll: DurableAwaiting[] | null | undefined, ctx: PageCtx, cap: number): Row[] {
   const awaiting = withSteps(awaitingAll)
@@ -1217,7 +1212,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   if (three) {
     // Fleet 01M9X56WY2: two columns — left 40 card list | the merged column (rightW, all remaining). The merged column's head
     // is the focused card's status; below the rule a tab row (待決/我問, the active one bold) leads the active tab's content
-    // (待決 = the card detail + 等你動手, 我問 = the ask list). Below 160 columns (or with no block to merge) the dual layout stays.
+    // (待決 = the card detail + 等你動手, 我問 = the ask list). Below 160 columns the dual layout stays.
     const colW = rightW
     const tab = nav.tab ?? 'card'
     const contentRoom = Math.max(1, midRoom - 1)
@@ -1313,8 +1308,7 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const wideBox = effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
     const isDualBox = cards.length > 1 && wideBox
     // PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): >= 160 cols puts 等你動手 and 我問 in a merged 待決/我問 tab column
-    // (left 40 list · the rest the tab column); with no open block to show, or narrower, the two-column layout with the blocks
-    // under the card stays. A LONE pending card keeps the merged column too (PM 01M8N4VP).
+    // (left 40 list · the rest the tab column); narrower layouts keep the blocks under the card. A LONE pending card keeps the merged column too (PM 01M8N4VP).
     const merged = wideBox && isMergedLayout(cols, v.awaiting, asks, ctx.nowMs ?? Date.now())
     // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.
     const drawn = (blk: Row[], awMerged: Row[] | null): { body: Row[]; actions: Row[] } => {

@@ -22,6 +22,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `decision-unbound-stop` | Stop<br>未驗證 | — | — | — |
 | `dirty-protected-paths` | Stop<br>未驗證 | SessionEnd, Stop<br>未驗證 | — | — |
 | `dispatch-model-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `executor-repo-edit-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `failure-escalation` | PostToolUse<br>未驗證 | — | — | — |
 | `fleet-dispatch-class` | PreToolUse<br>未驗證 | — | — | — |
 | `fleet-quota-wait-guard` | PreToolUse<br>未驗證 | — | — | — |

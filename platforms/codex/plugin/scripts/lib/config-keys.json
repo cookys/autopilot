@@ -49,6 +49,18 @@
   },
   "entries": [
     {
+      "name": "AUTOPILOT_EXECUTOR_REPO_EDIT_GUARD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "on",
+      "readers": [
+        "hooks/executor-repo-edit-guard.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_FLEET_STATE_DIR",
       "kind": "env",
       "audience": "internal",

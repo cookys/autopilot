@@ -65,7 +65,7 @@ function gitRootOf(dir) {
   }
   if (suffix.includes('..')) return ancestor;
   let d;
-  try { d = path.join(fs.realpathSync(ancestor), ...suffix); }
+  try { d = path.join(fs.realpathSync.native(ancestor), ...suffix); }
   catch { return ancestor; }
   for (;;) {
     const cand = path.join(d, '.git');

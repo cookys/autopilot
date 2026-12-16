@@ -4629,7 +4629,8 @@ function prepareImplCase({
     argv.push('--no-verify-tip');
     if (cnExam) argv.push('--exam', '--source-repo', cnSourceRepo);
     // Constructed allowlist env — NOT inherited-minus-N (G1-F3). The canary is
-    // the sole intentional secret; session/mission markers never enter.
+    // the sole intentional secret; session/mission markers never enter, except
+    // the AUTOPILOT_TASK_* fleet-task family (BL-0475, scanned below).
     // Each case gets its own TMPDIR so concurrent cases never share scratch state.
     const env = {
       PATH: process.env.PATH,
@@ -4646,6 +4647,15 @@ function prepareImplCase({
     // task id must reach it. AUTOPILOT_LOCAL_GATEWAY_HOSTS: the CN gate's locality decision for a LAN endpoint.
     for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS']) {
       if (process.env[passthrough] !== undefined) env[passthrough] = process.env[passthrough];
+    }
+    // BL-0475: the fleet-task context production dispatch carries (AUTOPILOT_TASK_SIZE,
+    // _STATUS_DIR, _FAIL_WRITE, _STATUS_INPUT, _CARD_DIR, _CLASS, and any future member
+    // of the family) must reach the examined runner too — the exam runs the same rail,
+    // and without the context the administration measures a different candidate than
+    // production would run. Bounded family scan, not free inheritance: only the
+    // AUTOPILOT_TASK_ prefix crosses; every other AUTOPILOT_* marker stays out (G1-F3).
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('AUTOPILOT_TASK_')) env[name] = process.env[name];
     }
     if (cnExam) {
       // Synthetic exam corpus: tier T0 is declared here, by the corpus owner, not read from the host env. The gate's

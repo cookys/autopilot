@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-SYNCALL.md@02c44f52076bb21921708dfab6dd75c4f3efece0#conv-SYNCALL",
+  "plan_base_sha": "02c44f52076bb21921708dfab6dd75c4f3efece0",
+  "trio_artifact": "trio-conv-SYNCALL.json",
+  "pm_ruling": "01M9ENSBCWPKTM1HY0XP82BSKB",
+  "note": "PM ruling 01M9ENSBCWPKTM1HY0XP82BSKB: one single-seat SHIP-AS-IS review (of 3879fe8c47a35581b49eef04d78cafc3e6224123) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-SYNCALL",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3879fe8c47a35581b49eef04d78cafc3e6224123",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=README.md and README.zh-TW.md hook counts, docs/dev/hook-harness-matrix.md table structure and ordering, docs/guide/settings-reference.md table entries, scripts/lib/config-keys.json and platforms/codex/plugin/scripts/lib/config-keys.json JSON validity/schema/parity, and hooks/tests/*.test.sh executable mode changes; evidence=hook counts sum cleanly to 98 (75 default-on + 23 opt-in) across all updated EN and zh-TW README sites, both config-keys.json copies share identical blob hash c44834d555 with valid JSON across all 40 added entries, all 12 user-audience config keys match their corresponding 12 rows in docs/guide/settings-reference.md in name/default/summary, all markdown tables preserve column counts and sorting, and no secrets or personal hostnames appear in the diff; conclusion=all documentation, config registry, and test-script mode updates are internally consistent and no in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-MXLoyz",
+      "error": null,
+      "usage": {
+        "total_tokens": 27749,
+        "input_tokens": 20400,
+        "output_tokens": 7349,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "947e54fed29fc0d10b5bdaaf90ddbae35f2656695a524c3a2cfc2f8f06bfd94f",
+      "head_sha": "3879fe8c47a35581b49eef04d78cafc3e6224123"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "796a9f758908536649c9d52f5cea5a707b7afc47",
+      "after": "c44834d555e33a37ab18ae5a401ac064fc3ed40a"
+    }
+  ]
+}

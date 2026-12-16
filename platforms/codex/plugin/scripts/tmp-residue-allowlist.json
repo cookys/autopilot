@@ -699,6 +699,11 @@
    "reason": "Allocates the registered autopilot-nonclaude-deny-tmp-* prefix under the worktree path (the gate cannot extract a prefix from a variable-root path); removed by nonclaude_home_deny_cleanup."
   },
   {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "mktemp -u -d \"${TMPDIR:-/tmp}/XXXXXX\"",
+   "reason": "mktemp -u is name-only and creates nothing on disk: the reuse-branch continuation nonce reads mktemp's random suffix and nothing else. The template is a bare random run directly under the temp root (no literal prefix to register), so the extracted prefix is empty; the branch name derived from it (<branch>-c<nonce>) is reaped by scripts/reap-dispatch-branches.sh, and no temp file is ever allocated from this call."
+  },
+  {
    "file": "scripts/dispatch-refill.sh",
    "match": "rail-runs-dir 2>/dev/null || printf",
    "reason": "Runs-dir resolver fallback (same shape as the dispatch-ticket.sh runs entry): prints the temp root path when the resolver is unavailable; allocates nothing."

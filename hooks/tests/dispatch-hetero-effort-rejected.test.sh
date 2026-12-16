@@ -151,7 +151,7 @@ for expected in medium low; do
   effort_args=()
   [ "$expected" = medium ] || effort_args=(--effort low)
   OUT="$(cd "$SBX" && env PATH="$BINDIR:$PATH" \
-    "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen \
+    "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --branch "feat/effort-$expected" --prompt-file "$PROMPT" --context-window off \
     --endpoint qwen_local "${effort_args[@]}" 2>&1 < /dev/null)"
   JSON="$(last_json "$OUT")"

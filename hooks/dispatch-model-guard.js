@@ -48,6 +48,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const {
   BRIEF_HEADER_TEMPLATE,
   REPORT_CAP_RULE,
@@ -358,7 +359,7 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
 }
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
-// No-relaxation (frozen ruling): this set is NOT widened. Role-only ar-analyst stays denied
+// Read-only roles remain unchanged; executor has a separate conditional gate. Role-only ar-analyst stays denied
 // (claude-worker-agent-block); the only ar-analyst pass is the autopilot:probe subagent_type
 // exception below (01M9SR06SA6PV9V5EFM8JR9RHA review fix).
 const CLAUDE_WORKER_ALLOW_ROLES = new Set([
@@ -421,9 +422,37 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
   if (mode === 'off') return;
   if (!toolInput || typeof toolInput !== 'object') toolInput = {};
   const subagentType = String(toolInput.subagent_type || '').trim();
-  if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;
   const prompt = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
   const role = briefRole(prompt);
+  if (role === 'executor') {
+    const missing = [];
+    const tasks = [...prompt.matchAll(/^Fleet-Task:[ \t]*(.*)$/gim)];
+    const taskId = tasks.length === 1 ? tasks[0][1].trim() : '';
+    const validTask = tasks.length === 1 && /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(taskId);
+    if (!validTask) missing.push('exactly one valid Fleet-Task');
+    const lanes = [...prompt.matchAll(/^Lane:[ \t]*(.*)$/gim)];
+    if (lanes.length !== 1 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(lanes[0][1].trim())) missing.push('Lane must name exactly one host');
+    if (!/^Do not modify repository files\.$/im.test(prompt)) missing.push('brief must include: Do not modify repository files.');
+    if (validTask) {
+      try {
+        const result = spawnSync('fleet', ['task', 'approvals', taskId, '--json'], { encoding: 'utf8', timeout: 10000 });
+        const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
+        if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
+        else {
+          const seat = String(process.env.AUTOPILOT_SEAT || '').trim();
+          if (!approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || (seat && a.executors.includes(seat))))))) missing.push('go approval for dispatching seat');
+        }
+      } catch { missing.push('registered go approval (lookup failed)'); }
+    }
+    if (missing.length) {
+      emitDeny(`dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} executor denied: missing or invalid ${missing.join('; ')}`);
+      flushDenials();
+      return; // fail closed even if flushDenials() ever stops exiting in non-blocking modes
+    }
+    process.stderr.write('dispatch-model-guard: executor allowed; no role-based repo Edit/Write enforcement hook; brief restriction applies.\n');
+    return;
+  }
+  if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;
   if (role && CLAUDE_WORKER_ALLOW_ROLES.has(role)) return;
   const who = role ? `Role ${role}` : 'no Role';
   const detail = `dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} ${toolName} ${who} denied`;

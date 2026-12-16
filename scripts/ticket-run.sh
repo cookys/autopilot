@@ -790,47 +790,15 @@ resolve_review_seat() {
   printf '%s' "$parsed"
 }
 
-# resolve_next_review_seat <from-runner> <from-model> — print "<runner>\t<model>[\t<endpoint>]"
-# for the NEXT reviewer seat from the resolve-dispatch table, or nothing when the table gives
-# no different seat. Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: a quota-exhausted reviewer seat
-# (HTTP 402 / usage balance exhausted) must never be re-sent — the review moves to this seat
-# instead. "Next" carries the same meaning as resolve_next_engine's for the implementer: a
-# seat that is not <from-runner>/<from-model> (same model on a different runner still counts).
-# The posture matches resolve_review_seat above: local-first probe and pool/load routing off,
-# so the TABLE's seat answers.
-resolve_next_review_seat() { # <from-runner> <from-model>
-  local resolved parsed
-  resolved="$(AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0 \
-    timeout 60 bash "$RESOLVE_SCRIPT" --role reviewer 2>/dev/null)" || resolved=""
-  [ -n "$resolved" ] || return 1
-  parsed="$(printf '%s' "$resolved" | node -e '
-    let raw = "";
-    process.stdin.on("data", (d) => { raw += d; });
-    process.stdin.on("end", () => {
-      let j;
-      try { j = JSON.parse(raw); } catch { process.exit(1); }
-      const model = String(j.model || "");
-      let runner = String(j.runner || "");
-      if (!runner) {
-        if (/^grok/i.test(model)) runner = "grok";
-        else if (/^gemini/i.test(model)) runner = "agy";
-        else if (/^gpt/i.test(model)) runner = "codex";
-        else if (/^claude/i.test(model)) runner = "claude-native";
-      }
-      if (!model || !runner) process.exit(1);
-      const fromRunner = String(process.argv[1] || "").toLowerCase();
-      const fromModel = String(process.argv[2] || "").toLowerCase();
-      // The exhausted seat must never be re-picked: same model AND same runner is the
-      // seat being replaced. A different model on the same runner, or the same model on
-      // a different runner, is a different seat.
-      if (model.toLowerCase() === fromModel && runner.toLowerCase() === fromRunner) process.exit(1);
-      const endpoint = /^anthropic-compatible$|^cc-shim$/.test(runner) ? String(j.endpoint || "") : "";
-      const clean = (v) => String(v).replace(/[\t\n\r]/g, " ");
-      process.stdout.write([clean(runner), clean(model), clean(endpoint)].join("\t"));
-    });
-  ' "${1:-}" "${2:-}" 2>/dev/null)" || parsed=""
-  [ -n "$parsed" ] || return 1
-  printf '%s' "$parsed"
+# The resolver's trio is the bounded review pool. Neon starts; Astra follows, then
+# the remaining seats. Explicit caller seats are honored and skipped if encountered.
+review_pool() {
+  timeout 60 bash "$RESOLVE_SCRIPT" --role trio 2>/dev/null | node -e '
+    let s=""; process.stdin.on("data", d => s += d); process.stdin.on("end", () => {
+      const seats = s.split("\n").map(x => /^(\S+):(\S+) available:(true|false)$/.exec(x)).filter(Boolean);
+      seats.sort((a,b) => (a[1] === "agy" ? 0 : a[1] === "codex" ? 1 : 2) - (b[1] === "agy" ? 0 : b[1] === "codex" ? 1 : 2));
+      for (const x of seats) if (x[3] === "true" && x[1] !== "grok") console.log(x[1] + "\t" + x[2]);
+    });'
 }
 
 # ---- dry-run: print the commands to stderr, execute nothing ----
@@ -841,7 +809,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   # the launch would actually carry, not an empty --runner).
   DRY_REVIEW_RUNNER="$REVIEW_RUNNER" ; DRY_REVIEW_MODEL="$REVIEW_MODEL" ; DRY_REVIEW_ENDPOINT=""
   if [ -z "$DRY_REVIEW_RUNNER" ]; then
-    DRY_REVIEW_SEAT="$(resolve_review_seat reviewer)" || DRY_REVIEW_SEAT=""
+    DRY_REVIEW_SEAT="$(review_pool | sed -n '1p')" || DRY_REVIEW_SEAT=""
     if [ -n "$DRY_REVIEW_SEAT" ]; then
       IFS=$'\t' read -r DRY_REVIEW_SEAT_RUNNER DRY_REVIEW_SEAT_MODEL DRY_REVIEW_SEAT_ENDPOINT <<< "$DRY_REVIEW_SEAT"
       # An explicit --review-model survives the seat resolution: the table's model is only
@@ -1288,7 +1256,7 @@ review_pack_write() { # <cap> <round> — writes the convention pack to $REVIEW_
 # ("--runner is required") and the run dies needs_fix "no findings to hand back" after the
 # implementer already delivered.
 if [ -z "$REVIEW_RUNNER" ]; then
-  REVIEW_SEAT="$(resolve_review_seat reviewer)" || REVIEW_SEAT=""
+  REVIEW_SEAT="$(review_pool | sed -n '1p')" || REVIEW_SEAT=""
   if [ -n "$REVIEW_SEAT" ]; then
     IFS=$'\t' read -r REVIEW_SEAT_RUNNER REVIEW_SEAT_MODEL REVIEW_SEAT_ENDPOINT <<< "$REVIEW_SEAT"
     # An explicit --review-model survives the seat resolution: the table's model is only
@@ -1369,9 +1337,9 @@ run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVI
     review_cwd_is_fast >/dev/null 2>&1 || true
   fi
   local review_stdout="$2"
-  local full_args
-  # shellcheck disable=SC2207  (word-splitting the seat args is the point: one flag per array element)
-  full_args=($(review_seat_args) --diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
+  local -a full_args=()
+  mapfile -t full_args < <(review_seat_args)
+  full_args+=(--diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
   # Gap 4 (the convention): when a pack file is set (round 2), it rides the existing
   # --pack-file channel so the reviewer sees the ladder bound and the delta-only scope.
   [ -n "$REVIEW_PACK_FILE" ] && full_args+=(--pack-file "$REVIEW_PACK_FILE")
@@ -1481,6 +1449,7 @@ review_no_verdict_is_quota() {
     const raw = typeof j.raw_log === "string" ? j.raw_log : "";
     if (raw) { try { parts.push(fs.readFileSync(raw, "utf8")); } catch {} }
     if (!parts.length) { process.stdout.write("0"); process.exit(0); }
+    if (/\b402\b|balance exhausted|quota|billing/i.test(parts.join("\n"))) { process.stdout.write("1"); process.exit(0); }
     const classify = spawnSync(process.execPath,
       [process.env.REVIEW_NV_CLASSIFIER, "classify-error", "--string", parts.join("\n")],
       { encoding: "utf8", timeout: 30000 });
@@ -1505,40 +1474,26 @@ review_with_retry() {
   # (The no_verdict attempt's own review_passed is false on both legs, so "ok" here can
   # only be a genuine SHIP-AS-IS first attempt.)
   REVIEW_FIRST_STATUS="$(review_step_status)"
-  # Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: a no_verdict whose evidence classifies as a
-  # quota/billing error (HTTP 402, usage balance exhausted, quota, billing) is NOT a
-  # transport fluke the same seat can retry out of — the seat's wallet is empty. Re-sending
-  # it once more just burns the same exhausted account (the live incident, 2026-12-16,
-  # 01M9ZJR3RA: grok answered 402 twice and the run died needs_fix). Instead the review
-  # moves ONCE to the NEXT resolve-dispatch reviewer seat (resolve_next_review_seat above):
-  # same diff, same tip, different wallet. The attempt is recorded as review_fallback,
-  # never review_resend. A failed swap (the table gives no different seat, or the next
-  # attempt also fails) stays fail-closed: the general no_verdict branch below decides with
-  # the CURRENT (fallback) state, and a second no_verdict ends needs_fix — the cap is one.
+  REVIEW_FALLBACK_LOGS=() REVIEW_FALLBACK_STATUSES=() REVIEW_FALLBACK_STARTS=() REVIEW_FALLBACK_ENDS=()
+  REVIEW_FALLBACK_COUNT=0
+  local quota_seen=0 fb_runner fb_model saved_runner="$REVIEW_RUNNER" saved_model="$REVIEW_MODEL" saved_endpoint="${REVIEW_ENDPOINT:-}"
   if [ "$REVIEW_STATUS" = "no_verdict" ] && [ "$(review_no_verdict_is_quota)" = "1" ]; then
-    local fb_seat fb_runner fb_model fb_endpoint
-    fb_seat="$(resolve_next_review_seat "${REVIEW_RUNNER:-}" "${REVIEW_MODEL:-}")" || fb_seat=""
-    if [ -n "$fb_seat" ]; then
-      IFS=$'\t' read -r fb_runner fb_model fb_endpoint <<< "$fb_seat"
-      { printf '\n--- no_verdict: quota/billing failure on seat %s %s — swapping to %s %s ---\n' \
-          "${REVIEW_RUNNER:-?}" "${REVIEW_MODEL:-?}" "$fb_runner" "$fb_model"; } >>"$REVIEW_LOG" 2>/dev/null || true
-      # The swap replaces the seat for THIS review call and is restored afterwards: the
-      # run's record of the ORIGINAL seat must survive (the first attempt's step and the
-      # merge-message echo both read them), and a later round must start from the original
-      # seat again, never from the exhausted one's replacement.
-      local saved_runner="$REVIEW_RUNNER" saved_model="$REVIEW_MODEL" saved_endpoint="${REVIEW_ENDPOINT:-}"
-      REVIEW_RUNNER="$fb_runner" ; REVIEW_MODEL="$fb_model" ; REVIEW_ENDPOINT="${fb_endpoint:-}"
+    quota_seen=1
+    while IFS=$'\t' read -r fb_runner fb_model; do
+      [ -n "$fb_runner" ] || continue
+      [ "$fb_runner/$fb_model" != "$saved_runner/$saved_model" ] || continue
+      REVIEW_RUNNER="$fb_runner" REVIEW_MODEL="$fb_model" REVIEW_ENDPOINT=""
       REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
-      # The fallback gets its OWN log file, same rule as the re-send below: run_review
-      # reassigns REVIEW_LOG, so each attempt's evidence stays whole on its own file.
       REVIEW_FALLBACK_LOG="$(mktemp -t ticket-run-review-fallback-XXXXXX.log)"
       run_review "$REVIEW_FALLBACK_LOG" "$REVIEW_STDOUT_NV"
-      REVIEW_FALLBACK_STARTED="$REVIEW_STARTED"
-      REVIEW_FALLBACK_ENDED="$REVIEW_ENDED"
-      REVIEW_FALLBACK_STATUS="$(review_step_status)"
-      # Restore the original seat bindings: the swap is for THIS review call only.
-      REVIEW_RUNNER="$saved_runner" ; REVIEW_MODEL="$saved_model" ; REVIEW_ENDPOINT="$saved_endpoint"
-    fi
+      REVIEW_FALLBACK_LOGS+=("$REVIEW_FALLBACK_LOG")
+      REVIEW_FALLBACK_COUNT=$((REVIEW_FALLBACK_COUNT + 1))
+      REVIEW_FALLBACK_STATUSES+=("$(review_step_status)")
+      REVIEW_FALLBACK_STARTS+=("$REVIEW_STARTED")
+      REVIEW_FALLBACK_ENDS+=("$REVIEW_ENDED")
+      if [ "$REVIEW_STATUS" != "no_verdict" ] || [ "$(review_no_verdict_is_quota)" != "1" ]; then break; fi
+    done < <(review_pool)
+    REVIEW_RUNNER="$saved_runner" REVIEW_MODEL="$saved_model" REVIEW_ENDPOINT="$saved_endpoint"
   fi
   # depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,
   # timeout, unparseable, untrusted workspace) — it is not a judgement about the branch, so
@@ -1550,7 +1505,7 @@ review_with_retry() {
   # exhausted seat (the swap's own failure is recorded as review_fallback and stays
   # fail-closed through this same condition).
   if [ "$REVIEW_STATUS" = "no_verdict" ] && [ "$REVIEW_RESENT" = 0 ]; then
-    if [ -n "$REVIEW_FALLBACK_LOG" ]; then
+    if [ "$quota_seen" = 1 ]; then
       # The quota swap already ran on this round: its outcome stands as the second attempt.
       # Re-sending the exhausted seat is exactly what the ticket forbids.
       REVIEW_RESENT=1
@@ -1604,12 +1559,12 @@ LAST_REVIEW="$(review_receipt_path "$VERDICT")"
 # with its own log path, timestamps AND status — the first attempt carries its OWN
 # classification (REVIEW_FIRST_STATUS), never the re-send's.
 record_step "review" "$REVIEW_FIRST_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
-if [ -n "$REVIEW_FALLBACK_LOG" ]; then
-  # Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: the quota seat swap's attempt records as
-  # review_fallback — its OWN log, timestamps and status (REVIEW_FALLBACK_STATUS), never
-  # the current state's. The exhausted seat is never re-sent, so review_resend and
-  # review_fallback are mutually exclusive within one round.
-  record_step "review_fallback" "$REVIEW_FALLBACK_STATUS" "$HEAD_SHA" "$REVIEW_FALLBACK_LOG" "$REVIEW_FALLBACK_STARTED" "$REVIEW_FALLBACK_ENDED"
+if [ "$REVIEW_FALLBACK_COUNT" -gt 0 ]; then
+  for ((i=0; i<$REVIEW_FALLBACK_COUNT; i++)); do
+    fallback_step=review_fallback
+    [ "$i" -eq 0 ] || fallback_step="review_fallback_$((i + 1))"
+    record_step "$fallback_step" "${REVIEW_FALLBACK_STATUSES[$i]}" "$HEAD_SHA" "${REVIEW_FALLBACK_LOGS[$i]}" "${REVIEW_FALLBACK_STARTS[$i]}" "${REVIEW_FALLBACK_ENDS[$i]}"
+  done
 elif [ -n "$REVIEW_RESEND_LOG" ]; then
   record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
 fi
@@ -1764,13 +1719,12 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   [ "$FIRST_R2_STATUS" = ok ] && FIRST_R2_STATUS=ok_r2
   [ "$FIRST_R2_STATUS" = needs_fix ] && FIRST_R2_STATUS=needs_fix_r2
   record_step "review_r$ROUNDS" "$FIRST_R2_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
-  if [ -n "$REVIEW_FALLBACK_LOG" ]; then
-    # Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: round 2's quota seat swap records the same
-    # way as round 1's — its OWN attempt with the round-2 suffix, never the resend's.
-    FALLBACK_R2_STATUS="$REVIEW_FALLBACK_STATUS"
-    [ "$FALLBACK_R2_STATUS" = ok ] && FALLBACK_R2_STATUS=ok_r2
-    [ "$FALLBACK_R2_STATUS" = needs_fix ] && FALLBACK_R2_STATUS=needs_fix_r2
-    record_step "review_r${ROUNDS}_fallback" "$FALLBACK_R2_STATUS" "$HEAD_SHA" "$REVIEW_FALLBACK_LOG" "$REVIEW_FALLBACK_STARTED" "$REVIEW_FALLBACK_ENDED"
+  if [ "$REVIEW_FALLBACK_COUNT" -gt 0 ]; then
+    for ((i=0; i<$REVIEW_FALLBACK_COUNT; i++)); do
+      fallback_step="review_r${ROUNDS}_fallback"
+      [ "$i" -eq 0 ] || fallback_step="${fallback_step}_$((i + 1))"
+      record_step "$fallback_step" "${REVIEW_FALLBACK_STATUSES[$i]}" "$HEAD_SHA" "${REVIEW_FALLBACK_LOGS[$i]}" "${REVIEW_FALLBACK_STARTS[$i]}" "${REVIEW_FALLBACK_ENDS[$i]}"
+    done
   elif [ -n "$REVIEW_RESEND_LOG" ]; then
     record_step "review_r${ROUNDS}_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
   fi

@@ -560,22 +560,11 @@ for _a in "$@"; do
   _prev="$_a"
 done
 if [ "$_role" = implementer ] && [ "${FAKE_RESOLVE_IMPL_EMPTY:-0}" = 1 ]; then exit 1; fi
-if [ "$_role" != reviewer ] && [ "${FAKE_RESOLVE_EMPTY:-0}" = 1 ]; then exit 1; fi
-# Every lookup is recorded so a case can count reviewer-seat resolutions (the quota
-# seat-swap asks for one extra reviewer lookup when a no_verdict classifies as quota).
+if [ "$_role" != trio ] && [ "${FAKE_RESOLVE_EMPTY:-0}" = 1 ]; then exit 1; fi
 printf '%s\n' "${_role:-none}" >> "$TEST_TMP/resolve-calls.log"
-# The table answers a LIST of seats, not one seat: the first reviewer lookup answers the
-# primary seat (grok), every later one answers the NEXT seat (agy). resolve_next_review_seat
-# rejects a repeated seat, so a fake that always answered grok would model a table with no
-# second reviewer and mask the quota seat-swap.
-if [ "$_role" = reviewer ]; then
-  _n="$(cat "$TEST_TMP/resolve-review-count" 2>/dev/null || echo 0)"
-  _n="$(( _n + 1 ))"
-  printf '%s' "$_n" > "$TEST_TMP/resolve-review-count"
-  if [ "$_n" -ge 2 ]; then
-    printf '{"runner":"agy","model":"gemini-4-neon-high"}\n'
-    exit 0
-  fi
+if [ "$_role" = trio ]; then
+  printf '%s\n' 'claude-native:claude-fable-5-2 available:true' 'codex:gpt-6.3-astra available:true' 'agy:gemini-4-neon-high available:true'
+  exit 0
 fi
 printf '{"runner":"grok","model":"grok-4.7"}\n'
 exit 0
@@ -1178,9 +1167,9 @@ REVIEW_CALLS_Q="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
 assert_eq "$REVIEW_CALLS_Q" "2" "the review ran exactly twice: the exhausted seat, then the fallback"
 # The exhausted seat must NOT be re-sent: the second call is the fallback seat's. The
 # fake review logs its --runner argv to review-runners.log (appended in seat order).
-assert_eq "agy" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "the fallback re-review carries the next seat's runner (not the exhausted grok seat)"
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "the first fallback uses astra"
 # The seat swap asked resolve-dispatch for the reviewer seat a second time.
-assert_eq "$(grep -c '^reviewer$' "$TEST_TMP/resolve-calls.log" 2>/dev/null)" "2" "the quota swap resolves the reviewer seat once more"
+assert_eq "$(grep -c '^trio$' "$TEST_TMP/resolve-calls.log" 2>/dev/null)" "2" "the quota swap resolves the reviewer seat once more"
 Q_STATE_JSON="$(cat "$STATE")"
 assert_eq "rc=1" "$(step_field "$Q_STATE_JSON" review status)" "the quota-exhausted first attempt records rc=1"
 assert_eq "ok" "$(step_field "$Q_STATE_JSON" review_fallback status)" "the shipping fallback seat records ok"
@@ -1208,7 +1197,8 @@ run_ticket "$WORK" "$TEST_TMP/state-quota-twice.json"
 assert_eq "$TICKET_RC" "1" "quota on both seats exits 1"
 assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "quota on both seats stays fail-closed needs_fix"
 REVIEW_CALLS_Q2="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
-assert_eq "$REVIEW_CALLS_Q2" "2" "the seat-swap cap is one: the review ran exactly twice"
+assert_eq "$REVIEW_CALLS_Q2" "3" "all three seats are tried when each is exhausted"
+assert_eq "claude-native" "$(sed -n '3p' "$MODE_DIR/review-runners.log")" "the third seat follows astra"
 QT_STATE_JSON="$(cat "$TEST_TMP/state-quota-twice.json")"
 assert_eq "rc=1" "$(step_field "$QT_STATE_JSON" review_fallback status)" "the exhausted fallback records its own rc=1"
 assert_eq "" "$(step_field "$QT_STATE_JSON" review_resend status)" "the quota path never falls back to a same-seat re-send"
@@ -2490,8 +2480,8 @@ run_ticket "$WORK" "$STATE"
 assert_eq "$TICKET_RC" "0" "review-seat: run without --review-runner exits 0"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-seat: run merges"
 REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
-assert_contains "$REVIEW_ARG_LINE" "grok" "review-seat: review call carries the resolved --runner grok"
-assert_contains "$REVIEW_ARG_LINE" "grok-4.7" "review-seat: review call carries the resolved --model grok-4.7"
+assert_contains "$REVIEW_ARG_LINE" "agy" "review-seat: review call carries the default agy runner"
+assert_contains "$REVIEW_ARG_LINE" "gemini-4-neon-high" "review-seat: review call carries the default neon model"
 # Negative control (red when the fix is reverted): mutate the script back to the pre-fix form —
 # ONLY the seat-resolution block removed — and run the same no-flags case against the mutant.
 # GNU sed cannot anchor a range to the FIRST match (0,/re/ is rejected as a range start), so
@@ -2561,7 +2551,7 @@ run_ticket "$WORK" "$STATE" --review-model explicit-model-9
 assert_eq "$TICKET_RC" "0" "review-model-keep: run exits 0"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-model-keep: run merges"
 REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
-assert_contains "$REVIEW_ARG_LINE" "--runner grok" "review-model-keep: the missing runner still resolves from the table"
+assert_contains "$REVIEW_ARG_LINE" "--runner agy" "review-model-keep: the missing runner resolves to agy"
 assert_contains "$REVIEW_ARG_LINE" "--model explicit-model-9" "review-model-keep: the explicit --review-model survives the seat resolution"
 assert_not_contains "$REVIEW_ARG_LINE" "grok-4.7" "review-model-keep: RED (intended) — the table model must not overwrite the explicit one"
 rm -f "$TEST_TMP/fake-args.txt"

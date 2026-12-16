@@ -3,8 +3,7 @@
 // 等你動手 / 我問 blocks wrapped at min(80, cols): the right half of a 209-col pane went blank.
 // Fleet 01M9X56WY2 (2026-12-15): a lone card at >= DECIDE_THREE_MIN_COLS draws the merged column full
 // width, led by the 待決/我問 tab row (t switches): the 待決 tab holds the card detail with 等你動手
-// docked at the bottom, the 我問 tab holds the ask list. With no open block, or below 160 columns,
-// the full-width single view stays.
+// docked at the bottom, the 我問 tab holds the ask list. Below 160 columns the single view stays.
 import { test, expect } from 'claude-code/testing'
 import { PAGES } from './index'
 import { frameRows } from './frame'
@@ -49,11 +48,11 @@ test('single card at 209 cols keeps the merged tab column: 待決 tab holds the 
   expect(askText, 'the 我問 tab hides the card options').not.toContain('先不要')
 })
 
-test('the same lone card with no open block keeps the full-width single view (no tab column is invented)', () => {
+test('the same lone card with no open block keeps the tab row', () => {
   const framed = frameRows(decidePage, ctxOf(209, 49, false), { pages: PAGES })
   const text = flat(framed)
   expect(text).toContain(t('v74.d.card_single').replace(/\s+/g, ''))
-  expect(text, 'no tab row without a block to merge').not.toContain('待決 我問')
+  expect(text, 'tab row without an open block').toContain('待決我問')
   expect(text, 'an option of the lone card is visible').toContain('可以')
 })
 

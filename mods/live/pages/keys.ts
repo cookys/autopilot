@@ -31,8 +31,7 @@ export function routeKey(key: string, st: KeyState): KeyAction {
   if (!st.paneFocus) return { kind: 'pass' }
   if (st.textMode) return key === 'Enter' ? { kind: 'text_save' } : key === 'Escape' ? { kind: 'text_cancel' } : { kind: 'text', ch: key }
   // Fleet 01M9X56WY2 (review F1): the 我問 pane owns j/k / Enter / Esc only while the merged 待決/我問 column is drawn
-  // (st.merged, set by the caller from isMergedLayout). When the last ask expires and no card waits, the column is gone and the
-  // stored 我問 focus is ignored — never cleared — so j/k / Enter fall through to the cards as usual.
+  // (st.merged, set by the caller from isMergedLayout). Below the width threshold, stored 我問 focus is ignored.
   const askOn = st.page === 'decide' && st.askFocus === true && st.merged !== false
   if (key === 'Escape') return askOn && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && (st.bgOpen === true || st.compactExpanded === true) ? { kind: 'expand' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
   if (key === 'Tab' && st.wide === true) { const at = (V74_PAGES as readonly string[]).indexOf(st.page); return { kind: 'page', to: V74_PAGES[(at + 1) % V74_PAGES.length] } } // console v5 wide band: Tab cycles 1 -> 9 -> 1

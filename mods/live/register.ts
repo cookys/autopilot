@@ -2310,8 +2310,8 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
     }
     // Fleet 01M9X56WY2 (review F1): on the 我問 tab (the merged 待決/我問 column, the framed box not the wide console pane) j/k / Enter / Esc
     // drive the ask list via the existing ask_move / ask_expand state, not the card — but ONLY while that column is actually drawn
-    // (isMergedLayout, the same judgment the screen and routeKey use). When the last ask expires and no card waits the column is gone
-    // and the stored 我問 tab is ignored (never cleared): j/k / Enter fall through to the cards. A folded Esc still closes the pane
+    // (isMergedLayout, the same width judgment the screen and routeKey use). Below the width threshold the stored 我問 tab is ignored:
+    // j/k / Enter fall through to the cards. A folded Esc still closes the pane
     // (falls through); a j/k with no open ask is a no-op, never the card.
     const askTab = framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())
     if (askTab && (k.kind === 'move' || k.kind === 'submit' || k.kind === 'close')) {
@@ -2481,7 +2481,7 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
     }
     else if (id === 'submit') {
       // on the 我問 tab the send row expands / folds the focused ask (existing ask_expand), it does not send (Fleet 01M9X56WY2 review F1:
-      // only while the merged column is drawn — isMergedLayout; a stale 我問 tab with no block to merge sends the card as usual)
+      // only while the merged column is drawn — isMergedLayout; below the width threshold it sends the card as usual)
       if (framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())) { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
       await holdDecide($)
     }

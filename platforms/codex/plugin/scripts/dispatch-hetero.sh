@@ -12204,7 +12204,15 @@ mirror_sync() {
   else
     MIRROR_SYNC=failed
   fi
-  [ "$MIRROR_SYNC" != failed ] || printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+  if [ "$MIRROR_SYNC" = failed ]; then
+    # The sync script (or the sync commit) can leave partial edits, untracked files or
+    # staged index entries behind; classify_outcome verifies the delivered tip against
+    # this very tree, so restore the exact pre-sync state first. HEAD_SHA still names
+    # the pre-sync head — it is only reassigned on the committed path above.
+    _wt_git reset --hard "$HEAD_SHA" >/dev/null 2>&1 || true
+    _wt_git clean -fd >/dev/null 2>&1 || true
+    printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+  fi
   return 0
 }
 

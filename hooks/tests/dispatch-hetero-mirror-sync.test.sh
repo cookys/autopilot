@@ -21,23 +21,34 @@ cp "$SBX/scripts/example" "$SBX/platforms/codex/plugin/scripts/example"
 cat > "$SBX/scripts/sync-codex-plugin-skills.sh" <<'SYNC'
 #!/usr/bin/env bash
 cp scripts/example platforms/codex/plugin/scripts/example
+if [ "${MIRROR_SYNC_TEST_FAIL:-0}" = 1 ]; then
+  echo partial > sync-partial-untracked
+  exit 1
+fi
 SYNC
 git -C "$SBX" add -A
 git -C "$SBX" commit -q -m base
 STUB="$TEST_TMP/agy"
 cat > "$STUB" <<'STUB'
 #!/usr/bin/env bash
-if [[ "$2" == *"mirror case: committed"* ]]; then echo new > scripts/example; else echo new > other; fi
+if [[ "$2" == *"mirror case: committed"* || "$2" == *"mirror case: failed"* ]]; then echo new > scripts/example; else echo new > other; fi
 git add -A
 git commit -q -m 'test: implementation' -m 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29'
 printf '%s\n' '{"conversation_id":"fixture","response":"done","status":"SUCCESS","usage":{"input_tokens":1,"output_tokens":1}}'
 STUB
 chmod +x "$STUB"
 make_agy_stub_versioned "$STUB"
-for kind in committed clean; do
+for kind in committed clean failed; do
   printf 'mirror case: %s\n' "$kind" > "$TEST_TMP/prompt"
+  vcmd='true'; sync_fail=0
+  if [ "$kind" = failed ]; then
+    # Negative control for the rollback: the sync script dirties the tree, then fails.
+    # Without a rollback the probe sees a dirty tree at tip-verify time (dispatch exits 3).
+    vcmd='test -z "$(git status --porcelain)"'
+    sync_fail=1
+  fi
   rc=0
-  out="$(cd "$SBX" && bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch "test-$kind" --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd true 2>&1)" || rc=$?
+  out="$(cd "$SBX" && MIRROR_SYNC_TEST_FAIL="$sync_fail" bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch "test-$kind" --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd "$vcmd" 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || printf "%s\n" "$out" >&2
   assert_eq "$rc" 0 "$kind dispatch"
   result="$(printf '%s\n' "$out" | grep '^{' | tail -n 1)"
@@ -50,8 +61,12 @@ for kind in committed clean; do
     assert_eq "$(git -C "$SBX" log -1 --format=%s "test-$kind")" 'chore: codex 鏡像同步' 'sync subject'
     assert_eq "$(git -C "$SBX" log -1 --format=%B "test-$kind" | sed -n '/^Fleet-Task: /p' | tail -n 1)" 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29' 'sync trailer'
     assert_eq "$(git -C "$SBX" show "test-$kind:platforms/codex/plugin/scripts/example")" new 'mirror content'
-  else
+  elif [ "$kind" = clean ]; then
     assert_eq "$count" 1 'clean adds no commit'
+  else
+    assert_eq "$count" 1 'failed sync adds no commit'
+    assert_contains "$out" 'Codex mirror sync failed' 'failed sync warns on stderr'
+    assert_eq "$(git -C "$SBX" show "test-$kind:platforms/codex/plugin/scripts/example")" old 'failed sync leaves branch content untouched'
   fi
 done
 finalize_test

@@ -15,7 +15,7 @@ const PASS_LOCAL_LINE = '--runner cc-shim --model qwen4-a3b --endpoint qwen4_35b
 // the main line doing it itself (PM ruling 01M9GFNFQP95F049K5GY9V6MY7, 2026-12-10).
 const READONLY_HINT = '查資料、製表這類唯讀工作可以用 haiku 的唯讀角色（probe、hands），不要改由主線自己做。';
 
-function runGuard(hookPath, payload) {
+function runGuard(hookPath, payload, extraEnv = {}) {
   const res = spawnSync(process.execPath, [hookPath], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
@@ -27,6 +27,7 @@ function runGuard(hookPath, payload) {
       AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G',
       AUTOPILOT_PARENT_RUN_ID: 'test-parent-run',
       AUTOPILOT_GATE_MODE_CLAUDE_WORKER_AGENT_BLOCK: '',
+      ...extraEnv,
     },
   });
   let json = null;
@@ -171,4 +172,24 @@ test('negative control: stripping the rule lets the implementer deny case throug
   } finally {
     fs.rmSync(copy, { force: true });
   }
+});
+
+// All approval reads use a PATH stub, never the live fleet.
+test('executor requires go and a single host lane', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'executor-fleet-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'fleet'), '#!/bin/sh\nprintf "%s\\n" "$APPROVAL_JSON"\n', { mode: 0o755 });
+    const env = { PATH: `${dir}:${process.env.PATH}`, AUTOPILOT_SEAT: 'test/host/seat', APPROVAL_JSON: '{"approvals":[{"executors":["test/host/seat"]}],"matched":true}' };
+    const payload = agent({ role: 'executor' });
+    payload.tool_input.prompt += 'Fleet-Task: 01M9Z97TG9ZPWHJAVY3YNPRRQN\nDo not modify repository files.\n';
+    const allowed = runGuard(HOOK, payload, env);
+    assert.notEqual(allowed.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(allowed.stderr, /no role-based repo Edit\/Write enforcement/);
+    const noGo = runGuard(HOOK, payload, { ...env, APPROVAL_JSON: '{"approvals":[],"matched":false}' });
+    assert.match(noGo.json?.hookSpecificOutput?.permissionDecisionReason || '', /registered go approval/);
+    const multi = structuredClone(payload);
+    multi.tool_input.prompt = multi.tool_input.prompt.replace('Lane: autopilot', 'Lane: host1, host2');
+    assert.match(runGuard(HOOK, multi, env).json?.hookSpecificOutput?.permissionDecisionReason || '', /Lane must name exactly one host/);
+    assert.match(runGuard(HOOK, payload, { ...env, AUTOPILOT_SEAT: 'other/seat' }).json?.hookSpecificOutput?.permissionDecisionReason || '', /approval for dispatching seat/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

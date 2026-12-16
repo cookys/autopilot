@@ -2902,7 +2902,8 @@ unset LAND_BRANCH_CHECK_CMDS
 assert_eq "124" "$TICKET_RC" "known-red timeout: the run exits on the suites' OWN rc (124, preserved)"
 assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red timeout: terminal red — a named red cannot certify an unfinished run"
 assert_eq "rc=124" "$(step_field "$TICKET_OUT" tests status)" "known-red timeout: tests step keeps the raw rc=124"
-assert_eq '["(suites exit without a named red)"]' "$(detail_field "$TICKET_OUT" new_red)" \
+# On timeout, suites are incomplete, so known-red tests cannot be excluded by matching FAIL lines and remain in new_red.
+assert_eq "$(detail_field "$TICKET_OUT" new_red)" '["hooks/tests/base-red.test.sh","(suites exit without a named red)"]' \
   "known-red timeout: the detail identifies incomplete suites evidence"
 assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "known-red timeout: merge skipped"
 

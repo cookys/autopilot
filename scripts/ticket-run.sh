@@ -1826,13 +1826,13 @@ if [ -n "$KNOWN_RED" ]; then
     # stop this was — a push failure is push_failed, a conflict/merge/other landing failure
     # is merge_failed, and only a suite refusal (new_red: the log carried a red outside the
     # list, including land-branch's own incomplete-evidence reading) is red. An unparseable
-    # or missing status stays red (fail closed on unknown refusals). Every refusal exits 1
+    # or missing status is a landing failure. Every refusal exits 1
     # (land-branch's own exit contract: 0 only for landed/merged_not_pushed).
     case "$LAND_STATUS" in
       new_red) LAND_TERMINAL="red" ;;
       push_failed) LAND_TERMINAL="push_failed" ;;
       conflict|merge_failed) LAND_TERMINAL="merge_failed" ;;
-      *) LAND_TERMINAL="red" ;;
+      *) LAND_TERMINAL="merge_failed" ;;
     esac
     finish "$LAND_TERMINAL" 1 "$(node -e '
       const [rc,log,status,newRed] = process.argv.slice(1);

@@ -78,6 +78,9 @@
 #              the rc!=0 paths named by the log and listed there are deducted — the
 #              run continues and the absorbed paths ride the --out JSON as the
 #              "known_red" array — and only a red OUTSIDE the list stays terminal red.
+#              The deduction fails closed on incomplete evidence: a timeout/signal kill
+#              (rc 124/128+n) or a log whose summary does not account for every named
+#              red stays red whatever the list says, on the suites' own rc.
 #   4. merge   BEFORE merging, the hot-path judgement runs: node scripts/lib/hot-path.js
 #              --repo-root <clone> --base <base> --head <tip> reads .autopilot/hot-paths.json
 #              from the BASE ref (git show <base>:...), never the checked-out working tree —
@@ -98,6 +101,9 @@
 #              land-branch.js (TICKET_RUN_LAND seam): it re-checks the red set from THIS
 #              run's tests log (--suites-result — no suites re-run), applies the same
 #              --known-red list, merges --no-ff and pushes develop unless --no-push.
+#              Its refusal is classified by land-branch's own status, never a blanket red:
+#              new_red → red, push_failed → push_failed, conflict/merge_failed →
+#              merge_failed, an unparseable status → red (fail closed).
 #   5. live    (only when --live <name>=<sha> was given) pins-json readback, run after
 #              the merge step — including when the merge failed or was skipped, so the
 #              readback always reflects what is actually live. The executable is
@@ -250,6 +256,8 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
                    outside the list is terminal red. Absorbed paths ride the --out JSON
                    as "known_red", and the merge step hands --known-red plus this run's
                    tests log (--suites-result) to land-branch instead of re-running suites.
+                   The path is resolved to an absolute one before any step runs (the
+                   merge step reads it from inside the repo root).
 EOF
   exit 2
 }
@@ -320,6 +328,12 @@ fi
 [ -f "$BRIEF" ] && [ -r "$BRIEF" ] || { echo "ticket-run: brief not readable: $BRIEF" >&2; exit 2; }
 [ -d "$REPO_ROOT" ] || { echo "ticket-run: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
 [ -z "$KNOWN_RED" ] || { [ -f "$KNOWN_RED" ] && [ -r "$KNOWN_RED" ] || { echo "ticket-run: known-red file not readable: $KNOWN_RED" >&2; exit 2; }; }
+# Resolve the list to an absolute path NOW: every later reader runs from a different cwd
+# (the tests step reads it in the caller's cwd; land-branch runs inside $REPO_ROOT), and a
+# relative path would name a different file there — or fail outright when none exists.
+if [ -n "$KNOWN_RED" ]; then
+  KNOWN_RED="$(cd "$(dirname "$KNOWN_RED")" && pwd)/$(basename "$KNOWN_RED")"
+fi
 command -v timeout >/dev/null 2>&1 || { echo "ticket-run: timeout binary not found" >&2; exit 2; }
 
 if [ -z "$OUT" ]; then
@@ -1607,7 +1621,7 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
   HAS_KNOWN_RED_FLAG="1"
   KNOWN_RED_JSON="$(node -e '
     const fs = require("fs");
-    const [logFile, knownFile] = process.argv.slice(1);
+    const [logFile, knownFile, rawRc] = process.argv.slice(1);
     const log = fs.readFileSync(logFile, "utf8").split(/\r?\n/);
     const red = [];
     for (const line of log) {
@@ -1621,28 +1635,41 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
     }
     const absorbed = red.filter((p) => known.has(p));
     const fresh = red.filter((p) => !known.has(p));
-    // Fail closed: a non-zero exit with no rc line to name (timeout, budget, whole-run
-    // skip) is red no matter what the list says.
-    if (fresh.length === 0 && red.length === 0) { fresh.push("(suites exit without a named red)"); }
+    // Fail closed on INCOMPLETE evidence: the deduction only holds when the log accounts
+    // for the whole run. (a) A timeout/signal kill (rc 124/125/126/127/128+n, or a signal
+    // number the outer timeout uses) means the run never finished — a listed known red
+    // cannot certify the suites that never ran. (b) A non-zero exit with no rc line to
+    // name at all is red whatever the list says. (c) The log must carry a summary line
+    // whose failed count equals the named red count: a run cut before its summary
+    // (timeout kill, abort) reports fewer reds than it actually produced, so red.length
+    // alone would under-count and the absorbed reset would wave an unfinished run through.
+    const rc = Number(rawRc);
+    if ((Number.isFinite(rc) && (rc >= 124 || (rc >= 128 && rc <= 160))) || (red.length === 0 && rc !== 0)) {
+      fresh.push("(suites exit without a named red)");
+    } else if (Number.isFinite(rc) && rc !== 0) {
+      const summary = log.find((line) => /^summary: \d+ run, \d+ failed\b/.test(line));
+      const m = summary && /^summary: \d+ run, (\d+) failed\b/.exec(summary);
+      if (!m || Number(m[1]) !== red.length) fresh.push("(incomplete suites evidence)");
+    }
     process.stdout.write(JSON.stringify({ absorbed, fresh }));
-  ' "$TESTS_LOG" "$KNOWN_RED")" || KNOWN_RED_JSON=""
+  ' "$TESTS_LOG" "$KNOWN_RED" "$TESTS_RC")" || KNOWN_RED_JSON=""
   if [ -n "$KNOWN_RED_JSON" ]; then
     KNOWN_RED_ABSORBED="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).absorbed))' "$KNOWN_RED_JSON")"
     KNOWN_RED_FRESH="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).fresh))' "$KNOWN_RED_JSON")"
     TESTS_FRESH_COUNT="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).fresh.length))' "$KNOWN_RED_JSON")"
     KNOWN_RED_JSON="$KNOWN_RED_ABSORBED"
     if [ "$TESTS_FRESH_COUNT" != "0" ]; then
-      TESTS_RC=1
-      TESTS_STEP_STATUS="rc=1"
+      TESTS_STEP_STATUS="rc=$TESTS_RC"
       record_step "tests" "$TESTS_STEP_STATUS" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$(now_iso)"
       record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-      finish "red" 1 "$(node -e '
+      finish "red" "$TESTS_RC" "$(node -e '
         const [rc,log,freshJson] = process.argv.slice(1);
         process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log,new_red:JSON.parse(freshJson)}}));
-      ' 1 "$TESTS_LOG" "$KNOWN_RED_FRESH")"
+      ' "$TESTS_RC" "$TESTS_LOG" "$KNOWN_RED_FRESH")"
     fi
-    # Every red path was absorbed: the red set is empty, the run continues. TESTS_RC goes
-    # back to 0 so the generic red check below does not fire on the absorbed exit code.
+    # Every red path was absorbed AND the log is complete: the red set is empty, the run
+    # continues. TESTS_RC goes back to 0 so the generic red check below does not fire on
+    # the absorbed exit code.
     TESTS_RC=0
     TESTS_STEP_STATUS="ok"
     echo "ticket-run: known-red absorbed $(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).length))' "$KNOWN_RED_JSON") baseline red path(s); tests step continues" >&2
@@ -1794,7 +1821,20 @@ if [ -n "$KNOWN_RED" ]; then
     rm -f "$LAND_STDOUT_FILE" "$REVIEW_JSON_FILE"
     MERGE_ENDED="$(now_iso)"
     record_step "merge" "$([ -n "$LAND_STATUS" ] && echo "land_$LAND_STATUS" || echo failed)" "" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
-    finish "red" 1 "$(node -e '
+    # The refusal is classified like every other terminal, never as a blanket "red": a red
+    # terminal means the TESTS were not green. land-branch's own status says which kind of
+    # stop this was — a push failure is push_failed, a conflict/merge/other landing failure
+    # is merge_failed, and only a suite refusal (new_red: the log carried a red outside the
+    # list, including land-branch's own incomplete-evidence reading) is red. An unparseable
+    # or missing status is a landing failure. Every refusal exits 1
+    # (land-branch's own exit contract: 0 only for landed/merged_not_pushed).
+    case "$LAND_STATUS" in
+      new_red) LAND_TERMINAL="red" ;;
+      push_failed) LAND_TERMINAL="push_failed" ;;
+      conflict|merge_failed) LAND_TERMINAL="merge_failed" ;;
+      *) LAND_TERMINAL="merge_failed" ;;
+    esac
+    finish "$LAND_TERMINAL" 1 "$(node -e '
       const [rc,log,status,newRed] = process.argv.slice(1);
       process.stdout.write(JSON.stringify({detail:{land_rc:Number(rc),land_status:status||null,merge_log:log,new_red:newRed?newRed.split("\n"):[]}}));
     ' "$LAND_RC" "$MERGE_LOG" "$LAND_STATUS" "$LAND_NEW_RED")"

@@ -502,7 +502,7 @@ run_ticket() { # <repo> <out> [extra args...]
   : > "$TEST_TMP/fake-args.txt"
   rm -f "$MODE_DIR/review-calls"
   (
-    cd "$repo" || exit 99
+    cd "${TICKET_RUN_CALLER_DIR:-$repo}" || exit 99
     # The ladder resolves round 2's engine through $TICKET_RUN_RESOLVE_DISPATCH; every case
     # gets the fake (fixtures section) so no run ever touches the real resolve-dispatch
     # table, whose answer would depend on live seat availability.
@@ -2794,7 +2794,7 @@ EOF
 # run_ticket passes only its own fixed env to the subshell, so export the fake's seams
 # (a TICKET_RUN_LAND prefix on the call would NOT reach the script inside the subshell).
 export TICKET_RUN_LAND="$FAKE_LAND" FAKE_LAND_LOG
-run_ticket "$WORK" "$TEST_TMP/state-knownred-rel.json" --known-red known-red-relative.txt
+TICKET_RUN_CALLER_DIR="$TEST_TMP" run_ticket "$WORK" "$TEST_TMP/state-knownred-rel.json" --known-red known-red-relative.txt
 unset TICKET_RUN_LAND FAKE_LAND_LOG
 assert_eq "$TICKET_RC" "0" "known-red relative: the run exits 0 — a relative list survives the merge handoff"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "known-red relative: terminal merged"
@@ -2823,8 +2823,8 @@ unset LAND_BRANCH_CHECK_CMDS
 assert_eq "124" "$TICKET_RC" "known-red timeout: the run exits on the suites' OWN rc (124, preserved)"
 assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red timeout: terminal red — a named red cannot certify an unfinished run"
 assert_eq "rc=124" "$(step_field "$TICKET_OUT" tests status)" "known-red timeout: tests step keeps the raw rc=124"
-assert_eq '["hooks/tests/base-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" \
-  "known-red timeout: the detail still names the red outside the (never-absorbing) run"
+assert_eq '["(suites exit without a named red)"]' "$(detail_field "$TICKET_OUT" new_red)" \
+  "known-red timeout: the detail identifies incomplete suites evidence"
 assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "known-red timeout: merge skipped"
 
 # ---- 41. land-branch refusals are classified by their own status, never a blanket red ----
@@ -2871,6 +2871,6 @@ assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: conf
 run_land_classify merge_failed "$TEST_TMP/state-landclass-mergefail.json"
 assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: merge_failed is merge_failed, never red"
 run_land_classify usage "$TEST_TMP/state-landclass-usage.json"
-assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "land classify: an unparseable/unknown status fails closed to red"
+assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: an unknown status is a landing failure"
 
 finalize_test

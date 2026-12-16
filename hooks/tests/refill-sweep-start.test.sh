@@ -8,6 +8,10 @@
 #   round 2: the started tickets' digest claims are in `lock list` -> skipped, never restarted;
 #            the two waiting tickets start; each ticket has been dispatched exactly once.
 #   round 3: all four claims held -> nothing starts; the row reports running 4, started 0.
+#   round 4 (per-ticket, 機制 5): one ticket parks as a typed wait (waiting_on non-empty) and one
+#            leaves the open state — NEITHER suppresses the seat's other startable tickets: the
+#            two plain open tickets still start, the waiting row is reported as reason
+#            waiting_on and the non-open row simply never enters the candidates.
 #   negative control: a mutant that restores the retired early-exit shape (the start gate
 #            never collects) starts NOTHING in a fresh round — the started count, the dispatch
 #            calls and the jsonl rows all go RED. Shown red before green.
@@ -137,6 +141,33 @@ assert_eq "$rc" '0' 'round3: sweep exits 0'
 assert_contains "$out" '"running":4' 'round3: all four tickets count as running'
 assert_contains "$out" '"started":0' 'round3: nothing restarts'
 assert_eq "$(count_lines "$FAKE_CALLS")" '4' 'round3: total dispatches still four'
+
+# ---- round 4 (per-ticket, 機制 5): one waiting ticket never suppresses the seat's other work ---------
+# The queue now carries five rows: the two still-startable plain open tickets (E, F), one ticket
+# parked on a TYPED wait (G, waiting_on non-empty — v4 備註: open 篩，排除帶 typed 等待的單) and one
+# that left the open state (H, task_accepted). Per-ticket judgment: G is reported as reason
+# waiting_on and H never enters the candidates, but E and F still start this round — a single
+# waiting ticket must not idle the whole seat.
+cat > "$FAKE_DIR/queue" <<'QUEUE4'
+[{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","priority":"P1","title":"fifth"},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P1","title":"sixth"},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P0","waiting_on":"release:hub@abc1234","title":"waiting typed"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"task_accepted","priority":"P0","title":"accepted not open"}]
+QUEUE4
+: > "$FAKE_CALLS"
+: > "$FAKE_DIR/locked"
+jsonl_before_r4="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
+rc=$?
+assert_eq "$rc" '0' 'round4: sweep exits 0'
+assert_contains "$out" '"reason":"waiting_on"' 'round4: the typed-wait ticket is reported waiting_on (excluded, per ticket)'
+assert_not_contains "$out" '01GGGGGGGGGGGGGGGGGGGGGGGG' 'round4: the waiting ticket is never a candidate'
+assert_not_contains "$out" '01HHHHHHHHHHHHHHHHHHHHHHHH' 'round4: the non-open ticket never enters the candidates'
+assert_contains "$out" '"startable":2' 'round4: the two plain open tickets stay startable despite the waiting one'
+assert_contains "$out" '"max_start_per_round":2' 'round4: the round cap is unchanged by the waiting ticket'
+assert_contains "$out" '"started":2' 'round4: one waiting ticket does not idle the seat — both start'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 2 ]; do i=$((i + 1)); sleep 0.05; done
+assert_contains "$(cat "$FAKE_CALLS")" '--task 01EEEEEEEEEEEEEEEEEEEEEEEE --foreground' 'round4: the first plain open ticket starts'
+assert_contains "$(cat "$FAKE_CALLS")" '--task 01FFFFFFFFFFFFFFFFFFFFFFFF --foreground' 'round4: the second plain open ticket starts'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((jsonl_before_r4 + 2))" 'round4: one jsonl row per start'
 
 # ---- negative control: the retired early-exit shape goes RED ------------------------------------------------------
 # The mutant makes the start gate never collect — the 2026-12-17 handoff-only behavior (a

@@ -162,7 +162,7 @@ case "$1 $2" in
  'tasks --assignee') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P0"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1"}]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test"}' ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -215,7 +215,7 @@ case "$1 $2" in
      *) echo "acquired: $3" ;;
    esac ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test"}' ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
  *) exit 0 ;;
 esac
 STUB

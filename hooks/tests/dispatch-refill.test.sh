@@ -18,6 +18,10 @@
 #      slots full` (exit 0), which silently stops auto-refill. The CLI's `fleet lock` banner
 #      precedes the hub call, so a mutant that greps the banner before checking rc reads the
 #      timeout as busy — RED.
+#  12. a non-held lock error (hub unreachable, no `held` refusal) is a hard error, never `slots full`.
+#  13. criterion 2 (dispatch side): the pinned ticket's OWN show row decides eligibility — a
+#      typed-wait or non-open pin is refused non-zero with no claim taken; a mutant that drops
+#      both checks dispatches the waiting ticket — RED before GREEN.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/dispatch-refill-fixture.sh"
 
@@ -352,5 +356,66 @@ rm -f "$FLEET_MODE_DIR/lock_err"
 assert_eq "$rc" "1" "case12: a hub error on acquire exits 1"
 assert_not_contains "$out" "slots full" "case12: a hub error is not reported as slots full"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case12: ticket-run not called"
+
+# ---- case 13 (criterion 2, dispatch side): the pinned ticket's OWN row decides eligibility -------------------
+# --task pins the courier's ticket: the pinned eligibility reads the ticket's OWN show row (the
+# same per-row rule the queue filter applies — state `open`, waiting_on empty), never the queue.
+# A pinned ticket that is not open or carries a typed wait is REFUSED non-zero with no claim taken
+# (the relay must not report ok for an undispatched lease, and the refused lease stays refillable).
+# Per-ticket (機制 5): one waiting pin is refused on its own row and never touches the seat's other
+# tickets. Shown RED before GREEN: the mutant that drops both checks dispatches the waiting ticket.
+# 13a. the pinned ticket's own row carries a typed wait:
+setup_fleet
+printf '{"title":"waiting ticket","body":"do the thing","state":"open","waiting_on":"release:x"}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out13a="$(run_refill_stdout --task "$ID_C" --foreground 2>&1)"; rc13a=$?
+assert_eq "$rc13a" "1" "case13a: a pinned typed-wait ticket is refused non-zero"
+assert_contains "$out13a" "typed wait" "case13a: the refusal names the typed wait"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13a: ticket-run not called"
+assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case13a: no claim is taken for a refused pinned ticket"
+# 13b. the pinned ticket's own row left the open state:
+setup_fleet
+printf '{"title":"accepted","body":"do the thing","state":"task_accepted"}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out13b="$(run_refill_stdout --task "$ID_F" --foreground 2>&1)"; rc13b=$?
+assert_eq "$rc13b" "1" "case13b: a pinned non-open ticket is refused non-zero"
+assert_contains "$out13b" "state is not open" "case13b: the refusal names the state"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13b: ticket-run not called"
+assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case13b: no claim is taken for a refused pinned ticket"
+# 13c. GREEN: the pinned open ticket WITHOUT a wait dispatches — the checks refuse waits and
+# non-open states, never everything:
+setup_fleet
+printf '{"title":"second priority","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out13c="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc13c=$?
+assert_eq "$rc13c" "0" "case13c: a pinned open ticket without a wait dispatches"
+assert_contains "$out13c" "refill: foreground task=$ID_B" "case13c: the pinned ticket is the one dispatched"
+settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+assert_contains "$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null)" "--fleet-task $ID_B" "case13c: ticket-run carries the pinned ticket"
+
+# RED: the mutant drops BOTH eligibility checks (the state gate and the typed-wait gate) — the
+# pinned waiting ticket then dispatches like any other startable one. Shown RED before GREEN.
+MUT13_DIR="$TEST_TMP/mutant13-scripts"; mkdir -p "$MUT13_DIR"
+sed_mutant "$SCRIPT" "$MUT13_DIR/dispatch-refill.sh" 's|if (state !== "open") { process.stdout.write|if (false) { process.stdout.write|' \
+  || fail "case13: negative control: mutation anchor missed (state gate)"
+sed_mutate "$MUT13_DIR/dispatch-refill.sh" 's|if (raw !== null && raw !== undefined && String(raw).trim() !== "")|if (false)|' \
+  || fail "case13: negative control: mutation anchor missed (typed-wait gate)"
+ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT13_DIR/check-fleet-task-merged.js"
+ln -s "$REPO_ROOT/scripts/lib" "$MUT13_DIR/lib"
+setup_fleet
+printf '{"title":"waiting ticket","body":"do the thing","state":"open","waiting_on":"release:x"}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out13m="$(bash "$MUT13_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" --task "$ID_C" --foreground 2>&1)"; rc13m=$?
+assert_eq "$rc13m" "0" "case13: RED — without the eligibility checks the mutant dispatches the waiting ticket"
+assert_contains "$out13m" "refill: foreground task=$ID_C" "case13: RED — the mutant dispatched the typed-wait ticket"
+settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+assert_contains "$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null)" "--fleet-task $ID_C" "case13: RED — ticket-run ran the waiting ticket"
+# GREEN: the real script refuses the same row.
+setup_fleet
+printf '{"title":"waiting ticket","body":"do the thing","state":"open","waiting_on":"release:x"}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out13g="$(run_refill_stdout --task "$ID_C" --foreground 2>&1)"; rc13g=$?
+assert_eq "$rc13g" "1" "case13: GREEN — the real script refuses the typed-wait ticket"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13: GREEN — ticket-run not called"
 
 finalize_test

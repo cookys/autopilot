@@ -160,12 +160,12 @@ assert_eq "$(count_calls "$FAKE_CALLS" 'child start')" '0' 'a re-sent lease send
 assert_eq "$(count_calls "$FAKE_CALLS" 'child end')" '0' 'a re-sent lease sends no child end'
 [ "$(wc -l < "$DISPATCH_CALLS" | tr -d ' ')" = "$n_disp_before" ] || fail 'a re-sent lease must not re-dispatch'
 
-# ---- a non-zero dispatch: the relay reports failed and exits with dispatch's own rc ---------------
+# ---- a non-zero dispatch: the relay reports error and exits with dispatch's own rc -----------------
 rm -f "$FAKE_CALLS" "$DISPATCH_CALLS"
 rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter"
 out="$(FAKE_DISPATCH_RC=7 bash "$SCRIPT" --from-chat "補單:${TASK} child_id 使用 lease-fail7 到期時間 ${FUTURE} ms" --seat alpha 2>&1)"; rc=$?
 assert_eq "$rc" '7' 'the relay exits with the dispatch rc (7)'
-assert_contains "$(grep -F 'child end' "$FAKE_CALLS" | head -n 1)" '--status failed' 'a non-zero dispatch reports status failed'
+assert_contains "$(grep -F 'child end' "$FAKE_CALLS" | head -n 1)" '--status error' 'a non-zero dispatch reports status error (the fleet enum is ok|error|killed|timeout)'
 
 # ---- two concurrent calls for the same lease dispatch exactly once (the lock serializes them) ----
 rm -f "$FAKE_CALLS" "$DISPATCH_CALLS"
@@ -217,7 +217,7 @@ assert_eq "$rc" '2' 'REFILL_ADAPTER_TIMEOUT=000 exits 2'
 
 # ---- a telemetry failure AFTER child start must END the child and clear the .started marker ---------
 # The jsonl path is a DIRECTORY, so the start row cannot be written. The child was already registered,
-# so it must be ended (failed); the marker must be removed or a re-send would report already_started
+# so it must be ended (error); the marker must be removed or a re-send would report already_started
 # for a lease that never dispatched.
 rm -f "$FAKE_CALLS" "$DISPATCH_CALLS"
 rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
@@ -226,7 +226,7 @@ out="$(bash "$SCRIPT" --task "$TASK" --lease lease-tele1 --expires-at "$FUTURE" 
 [ "$rc" -ne 0 ] || fail 'a telemetry failure after child start must exit non-zero'
 assert_file_absent "$AUTOPILOT_STATE_DIR/refill-adapter/lease-tele1.started" 'a telemetry failure leaves no .started marker'
 assert_eq "$(count_calls "$FAKE_CALLS" 'child end')" '1' 'a post-registration failure sends a child end'
-assert_contains "$(grep -F 'child end' "$FAKE_CALLS" | head -n 1)" '--status failed' 'a post-registration failure sends child end FAILED'
+assert_contains "$(grep -F 'child end' "$FAKE_CALLS" | head -n 1)" '--status error' 'a post-registration failure sends child end error'
 # The re-send must NOT say already_started: it retries (and fails closed on the same telemetry error).
 out="$(bash "$SCRIPT" --task "$TASK" --lease lease-tele1 --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] || fail 'a re-send after a telemetry failure must not exit 0'

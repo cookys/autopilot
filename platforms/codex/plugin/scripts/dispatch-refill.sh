@@ -35,6 +35,12 @@
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
 #   Nothing startable → exit 0 printing `refill: none`.
 #
+# PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state-open + no-typed-wait rule
+#   runs against the pinned ticket's OWN `fleet task show <id> --json` row before any claim: a
+#   pinned ticket that is not open, or carries a non-empty waiting_on, is refused non-zero with a
+#   reason (never dispatched, the relay reports child end error). One waiting ticket never blocks
+#   another: the rule is per ticket, and the queue mode filters each row on its own.
+#
 # CLAIMS (fleet lock; the shipped CLI's lock family — `fleet claim` is NOT a shipped subcommand,
 #   `fleet lock acquire <name> [--ttl <secs|30m|2h|1d>] | release <name>` is):
 #   - global cap N (N = --slots, else $AUTOPILOT_REFILL_SLOTS, else 8): `fleet lock acquire
@@ -173,7 +179,7 @@ route_fields="$(node -e '
 ' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || {
   if [ -n "$TASK_PIN" ]; then
     # Pinned (courier-lease) mode: the leased ticket was NOT dispatched. Return non-zero with a
-    # reason so the relay reports child end FAILED — a zero here would make the relay report ok
+    # reason so the relay reports child end error — a zero here would make the relay report ok
     # for an undispatched lease. Ordinary queue mode keeps its `refill: none` behavior.
     echo "dispatch-refill: pinned task $TASK_PIN: no local engine available; nothing dispatched" >&2
     exit 1
@@ -196,15 +202,46 @@ candidate_is_startable() { # <id>
 
 # ---- pick: --task pins the courier's ticket; otherwise read the seat's queue ---------------------
 # --task mode: the courier already chose the ticket. Skip the queue read, the candidate build and
-# the walk, and pin pick_id to that id. The eligibility (merged-check) and the claims below still
-# run, so a merged or undecidable pinned ticket is refused (non-0) rather than re-dispatched, and
-# no other ticket is ever selected.
+# the walk, and pin pick_id to that id. The eligibility (state open + no typed wait on the pinned
+# ticket's OWN show row, then the merged-check) and the claims below still run, so a ticket that is
+# not open, waits, is merged or undecidable is refused (non-0) rather than re-dispatched, and no
+# other ticket is ever selected. The per-ticket rule is 機制 5's: one waiting ticket is refused on
+# its own row and never suppresses the seat's other tickets.
+pinned_refusal() { # <reason> — the pinned-ticket refusal every eligibility failure below shares
+  echo "dispatch-refill: pinned task $pick_id: $1; nothing dispatched" >&2
+  exit 1
+}
+
 if [ -n "$TASK_PIN" ]; then
   pick_id="$TASK_PIN"
   pick_title=""
+  # The pinned ticket's OWN state/waiting row (the same eligibility the queue mode's filter applies
+  # per row): state must be `open` and waiting_on must be empty. An unreadable show is undecidable
+  # and refuses (fail closed, like a failed merged-check): dispatching a lease whose state cannot
+  # be read could double-dispatch or ignore a typed wait the courier registered.
+  pinned_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || pinned_json=""
+  pinned_verdict="$(printf '%s' "$pinned_json" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      const start = s.indexOf("{"); const end = s.lastIndexOf("}");
+      if (start === -1 || end <= start) { process.stdout.write("unreadable"); process.exit(0); }
+      let j; try { j = JSON.parse(s.slice(start, end + 1)); } catch { process.stdout.write("unreadable"); process.exit(0); }
+      const task = j && j.task && typeof j.task === "object" ? j.task : j;
+      if (!task || typeof task !== "object") { process.stdout.write("unreadable"); process.exit(0); }
+      const state = String(task.state || "");
+      if (state !== "open") { process.stdout.write("state=" + (state || "unknown")); process.exit(0); }
+      const waiting = task.waiting_on;
+      const raw = waiting && typeof waiting === "object" ? waiting.raw : waiting;
+      if (raw !== null && raw !== undefined && String(raw).trim() !== "") { process.stdout.write("typed_wait"); process.exit(0); }
+      process.stdout.write("ok");
+    });' 2>/dev/null)" || pinned_verdict="unreadable"
+  case "$pinned_verdict" in
+    ok) : ;;
+    unreadable) pinned_refusal "state unreadable (fail closed)" ;;
+    typed_wait) pinned_refusal "carries a typed wait (waiting_on non-empty); only open tickets without a wait are refillable" ;;
+    *) pinned_refusal "state is not open ($pinned_verdict)" ;;
+  esac
   if ! candidate_is_startable "$pick_id"; then
-    echo "dispatch-refill: pinned task $pick_id is not startable (merged or undecidable); nothing dispatched" >&2
-    exit 1
+    pinned_refusal "is not startable (merged or undecidable)"
   fi
 else
 
@@ -405,7 +442,7 @@ if [ -z "$claim_ticket" ]; then
   if [ -n "$TASK_PIN" ]; then
     # The pinned ticket's per-ticket lock is held elsewhere: it is already being dispatched. In
     # pinned mode this call must REFUSE the leased ticket (non-zero, with a reason) so the relay
-    # reports child end failed — never ok for an undispatched lease (never re-selects a
+    # reports child end error — never ok for an undispatched lease (never re-selects a
     # different ticket, never walks a candidate list).
     echo "dispatch-refill: pinned task $pick_id: per-ticket lock held elsewhere; nothing dispatched" >&2
     exit 1                                                # the EXIT trap releases the slot

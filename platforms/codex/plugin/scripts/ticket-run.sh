@@ -1703,7 +1703,12 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
     const absorbed = [];
     const fresh = red.filter((p) => !known.has(p));
     const candidates = red.filter((p) => known.has(p));
-    if (candidates.length) {
+    const rc = Number(rawRc);
+    const summary = log.find((line) => /^summary: \d+ run, \d+ failed\b/.test(line));
+    const m = summary && /^summary: \d+ run, (\d+) failed\b/.exec(summary);
+    const incomplete = (Number.isFinite(rc) && rc >= 124) || !m || Number(m[1]) !== red.length;
+    if (incomplete) fresh.push(...candidates);
+    else if (candidates.length) {
       let baseDir;
       try {
         baseDir = fs.mkdtempSync(path.join(parent, "ticket-run-wt-"));
@@ -1748,12 +1753,9 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
     // whose failed count equals the named red count: a run cut before its summary
     // (timeout kill, abort) reports fewer reds than it actually produced, so red.length
     // alone would under-count and the absorbed reset would wave an unfinished run through.
-    const rc = Number(rawRc);
     if ((Number.isFinite(rc) && (rc >= 124 || (rc >= 128 && rc <= 160))) || (red.length === 0 && rc !== 0)) {
       fresh.push("(suites exit without a named red)");
     } else if (Number.isFinite(rc) && rc !== 0) {
-      const summary = log.find((line) => /^summary: \d+ run, \d+ failed\b/.test(line));
-      const m = summary && /^summary: \d+ run, (\d+) failed\b/.exec(summary);
       if (!m || Number(m[1]) !== red.length) fresh.push("(incomplete suites evidence)");
     }
     process.stdout.write(JSON.stringify({ absorbed, fresh }));

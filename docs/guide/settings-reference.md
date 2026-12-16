@@ -244,6 +244,9 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_PRUNE_MERGED_BRANCH` | Set to "off" to stop deleting merged remote head branches after pushing to the integration branch. | on |  |
 | `AUTOPILOT_CAPTURE_PAYLOAD` | Set to "1" to write hook payloads to disk for debugging (scripts/toggle-payload-capture.js). | off |  |
 | `AUTOPILOT_LEAK_GUARD_HOSTS` | Path of the per-user JSON host deny list (`{"strong":[...],"contextual":[...]}`) read by `scripts/leak-guard.js` and `scripts/redact-personal.js`; missing falls back to the local hostname only with one stderr notice, unreadable or malformed fails closed (exit 2). | `~/.autopilot/leak-guard-hosts.json` |  |
+| `AUTOPILOT_PM_OWN_FAULT_GATE` | PM seat Stop gate mode: `block` asks for a mechanism when an admission lacks one, `log` records without blocking, `off` skips the hook; every hit (a block that fires or a `log` record) appends phrase and mechanism presence to `state/pm-own-fault-gate.jsonl`. | `block` |  |
+| `AUTOPILOT_LEAD_JUDGE_PREFILTER` | Set to `0`, `off`, `false` or `no` to disable the lead-judge prefilter hook entirely. | on |  |
+| `AUTOPILOT_LEAD_JUDGE_MODEL` | Roster model or endpoint name the lead-judge prefilter asks to judge a lead reply. | `qwen-local` |  |
 
 ## Update notice
 
@@ -377,6 +380,15 @@ The merge gate reads a local clone of the plan repo when a `Plan:` trailer names
 | `AUTOPILOT_PM_SWITCHBOARD_FALLBACK` | Set to `on` or `off` to control the residue-only Sonnet fallback in `scripts/pm-switchboard.js` (invoked through `scripts/dispatch-author.sh --runner claude-native` with a throwaway credentials-only config dir); when `off` and any hour has `> 3` residue items, the next run reopens the fallback for that run and records `fallback_reopened: true`. | `on` |  |
 | `AUTOPILOT_PM_LEAK_STATUS_FILE` | Path to a JSON file containing the four leak-check counts read by `scripts/pm-switchboard.js fallback-status`; when unset or unreadable, `leak_checks` reports `unknown` and `retirable` is `false`. | unset |  |
 | `AUTOPILOT_PM_AUTO_ACCEPT` | Rollback knob (`on` or `off`) for `scripts/pm-switchboard.js`: `off` stops `task_result` auto-accept and routes those items into batched `pending_decision` packets without restoring per-message wakes. | `on` |  |
+| `AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES` | How many times a dispatch-author answer hit by a local-gateway rate limit is retried before the run gives up. | `4` |  |
+| `AUTOPILOT_FOREMAN_ALLOW_KIMI` | Set to `1` to allow the kimi backend for the foreman dispatch; the foreman is grok 4.7 low by rule and kimi is selectable only under the fleet/autopilot gate exception. | unset |  |
+| `AUTOPILOT_READBACK_MAX_TOKENS` | max_tokens carried by a readback-loop request; a non-positive-safe-integer value falls back to the default (8192 for qwen-local, 16384 otherwise). | `16384` |  |
+| `AUTOPILOT_AUTO_REFILL` | Set to `1` so a finished dispatch-hetero run launches the background dispatch-refill.sh to pick the seat's next startable ticket; never waits and never changes the run's result or exit code. | `0` |  |
+| `AUTOPILOT_REFILL_SLOTS` | Global cap N of concurrent refill dispatches held as `digest-slot:1..N` fleet locks (`dispatch-refill.sh --slots N` wins); when all N are held a run exits 0 printing `refill: slots full`. | `8` |  |
+| `AUTOPILOT_REFILL_PER_SEAT` | Per-seat cap on active `digest:<task-id>` fleet locks that refill-sweep.sh counts before dispatching more work for one seat. | `8` |  |
+| `AUTOPILOT_REFILL_MACHINE_CAP` | Fleet-wide cap on active `digest:<task-id>` fleet locks that refill-sweep.sh counts per machine before dispatching more work. | `92` |  |
+| `AUTOPILOT_REFILL_RUNNING_WINDOW_SECS` | Seconds of recent activity (worktree commits or progress comments) within which a ticket still counts as running for refill-sweep.sh; a non-negative integer, non-integer exits 2. | `1800` |  |
+| `role_endpoints` (config.json) | Per-role fallback endpoint lists for the implicit local implementer: a role considers only the intersection of its list with `endpoints`; without an entry every endpoint stays a candidate, and an empty intersection falls back to every endpoint. | unset |  |
 
 ## Claude accounts (G37)
 

@@ -19,7 +19,10 @@ const { briefRole, gitRootOf } = require(HOOK);
 // One sandbox per test: a HOME, a guard-stats/hook-log state dir (both off/explicit tmp),
 // and a fake Claude project dir holding the session's subagent transcripts.
 function sandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'executor-repo-edit-'));
+  // Canonicalize: gitRootOf resolves through fs.realpathSync, so on a host whose TMPDIR
+  // traverses a symlink (macOS /var -> /private/var) the expected <dir>/.git paths must be
+  // realpath'd too, or the gitRootOf unit assertions fail on a pure path mismatch.
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'executor-repo-edit-')));
   const env = {
     PATH: process.env.PATH || '/usr/bin:/bin',
     HOME: dir,

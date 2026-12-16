@@ -34,6 +34,31 @@ function setup(rows) {
   const file = path.join(dir, 'fixture.jsonl'); fs.writeFileSync(file, rows.map(JSON.stringify).join('\n') + '\n');
   return { dir, file, raw: JSON.stringify({ transcript_path: file }), env: { HOME: dir, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/pm--claude@host' } };
 }
+test('unmatched evaluation records one content-free row', () => {
+  const f = setup([user(), assistant(text('done'))]);
+  assert.equal(gate.main(f.raw, f.env), null);
+  const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 1);
+  assert.deepEqual({ evaluated: rows[0].evaluated, hit: rows[0].hit, mode: rows[0].mode }, { evaluated: true, hit: false, mode: 'block' });
+  assert.equal('excerpt' in rows[0], false);
+});
+test('matched evaluation with a mechanism records one hit', () => {
+  const f = setup([user(), assistant(tool('mcp__fleet__dispatch')), assistant(text('我漏了'))]);
+  assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'log' }), null);
+  const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].evaluated, true); assert.equal(rows[0].hit, true); assert.equal(rows[0].mode, 'log-only');
+  assert.equal(rows[0].has_mechanism, true); assert.equal(rows[0].phrase, '我漏了');
+});
+test('state write failure is fail-open and reported to hook-log', () => {
+  const f = setup([user(), assistant(text('done'))]);
+  const bad = path.join(f.dir, 'not-a-directory'); fs.writeFileSync(bad, '');
+  const hookLog = path.join(f.dir, 'hook-log.jsonl');
+  const p = spawnSync(process.execPath, [path.join(root, 'hooks/pm-own-fault-gate.js')], { input: f.raw, encoding: 'utf8', env: { ...process.env, ...f.env, AUTOPILOT_STATE_DIR: bad, AUTOPILOT_HOOK_LOG: hookLog, AUTOPILOT_GUARD_STATS: 'off' } });
+  assert.equal(p.status, 0); assert.equal(p.stdout, '');
+  const rows = fs.readFileSync(hookLog, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 1); assert.equal(rows[0].rule, 'pm-own-fault-gate:state-write'); assert.match(rows[0].reason, /state write failed:/);
+});
 test('default blocks and explicit log records admission without mechanism', () => {
   const f = setup([user(), assistant(text('我漏了這一步'))]);
   assert.equal(gate.main(f.raw, f.env).decision, 'block');

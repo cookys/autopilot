@@ -21,6 +21,12 @@
 //     --seed <n>           deterministic sample (default: random)
 //     --record-file <path> override the record path (tests). Default is
 //                          <git-common-dir>/autopilot/qc-runs/<full-head-sha>.json
+//   Two record shapes are accepted at that path: the affected-suites record
+//   ({schema:1, head, suites:[{path,rc}]}; head must equal the pushed sha) and the
+//   full-suite record `tools/migrate/suite-baseline.js record` writes ({schema:1,
+//   suites:{<id>:{rc,status,...}}} - no head field, so the caller vouches the run
+//   was taken at the pushed sha). All green passes; a red suite (status "fail" or
+//   a non-zero rc) blocks, as above.
 //     --help
 //   Unknown option: stderr message, exit 2.
 //
@@ -198,10 +204,26 @@ function readRecord(file) {
   }
   let obj;
   try { obj = JSON.parse(text); } catch { return { stale: true }; }
-  if (!obj || typeof obj !== 'object' || obj.schema !== 1 || typeof obj.head !== 'string' || !Array.isArray(obj.suites)) {
+  if (!obj || typeof obj !== 'object' || obj.schema !== 1) {
     return { stale: true, head: obj && obj.head };
   }
-  return { obj };
+  if (Array.isArray(obj.suites)) {
+    if (typeof obj.head !== 'string') return { stale: true, head: obj.head };
+    return { obj };
+  }
+  // A suite-baseline record (tools/migrate/suite-baseline.js record): suites is an
+  // object id -> {rc, status, ...} and carries no head field. Red is status "fail"
+  // (includes a flaky-under-parallel suite stored without --flaky-as-green) or a
+  // non-zero rc; a pending_join "not_run" entry is not red. Normalized to the
+  // array shape so the checks below read one shape.
+  if (obj.suites && typeof obj.suites === 'object') {
+    const suites = Object.entries(obj.suites).map(([id, e]) => ({
+      path: id,
+      rc: !e || typeof e !== 'object' || e.status === 'fail' || (typeof e.rc === 'number' && e.rc !== 0) ? 1 : 0,
+    }));
+    return { obj: { schema: 1, head: null, baseline: true, suites } };
+  }
+  return { stale: true, head: obj.head };
 }
 
 function removeWorktree(root, dir) {
@@ -322,7 +344,9 @@ function main(argv) {
       `outcome gate: no test run record for ${sha7(head)}. Fix: node scripts/affected-suites.js --base ${base} --head ${head} --run --record`,
     ], 1);
   }
-  if (recInfo.stale || recInfo.obj.head !== head) {
+  // A suite-baseline record carries no head (readRecord normalizes it to null):
+  // the caller vouches it was taken at the pushed sha, so there is nothing to compare.
+  if (recInfo.stale || (recInfo.obj.head != null && recInfo.obj.head !== head)) {
     verdict({ ...common, verdict: 'refuse', code: 'record_stale' }, [
       `outcome gate: record is for ${sha7(recInfo.obj && recInfo.obj.head || recInfo.head)}, pushed ${sha7(head)} (amended or rebased since the run). Re-run.`,
     ], 1);

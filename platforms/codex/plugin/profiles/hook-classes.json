@@ -47,6 +47,7 @@
     { "stem": "lease-reclaim-guard", "class": "invariant_effect" },
     { "stem": "class-close-guard", "class": "invariant_effect" },
     { "stem": "lane-rule-landing-guard", "class": "invariant_effect" },
+    { "stem": "executor-repo-edit-guard", "class": "invariant_effect" },
     { "stem": "waiting-typed-guard", "class": "invariant_effect" },
     { "stem": "log-error", "class": "invariant_effect" },
     { "stem": "mcp-health", "class": "invariant_effect" },

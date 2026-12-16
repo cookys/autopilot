@@ -1,0 +1,318 @@
+'use strict';
+// executor-repo-edit-guard — PreToolUse(Edit|Write|NotebookEdit): a subagent whose dispatch
+// brief says `Role: executor` is denied an edit inside any git working tree; outside one
+// (the /tmp case) it is allowed; the main line (no agent_id) and every other role are
+// untouched; an unreadable brief fails open with one stderr note.
+// Every case runs in a fresh sandbox tmp dir (TEST_TMP-style mkdtemp); the live HOME,
+// ~/.claude and the real fleet are never touched. No fleet spawn: the hook reads transcripts
+// from disk only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const HOOK = path.resolve(__dirname, '..', 'executor-repo-edit-guard.js');
+const { briefRole, gitRootOf } = require(HOOK);
+
+// One sandbox per test: a HOME, a guard-stats/hook-log state dir (both off/explicit tmp),
+// and a fake Claude project dir holding the session's subagent transcripts.
+function sandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'executor-repo-edit-'));
+  const env = {
+    PATH: process.env.PATH || '/usr/bin:/bin',
+    HOME: dir,
+    XDG_STATE_HOME: path.join(dir, 'state'),
+    AUTOPILOT_HOOK_LOG: 'off', // never write the real hook-log.jsonl
+    AUTOPILOT_GUARD_STATS: 'off', // never write the real guard-stats.jsonl
+    AUTOPILOT_GATE_MODE_LOG: path.join(dir, 'gate-mode.jsonl'),
+    AUTOPILOT_GATE_DENY_LOG: path.join(dir, 'gate-deny.jsonl'),
+  };
+  return { dir, env };
+}
+
+// The fixture builder's record shape: first user record = the dispatch brief, as written by
+// hooks/tests/lib/subagent-budget-fixture.js.
+function writeBrief(proj, sessionId, agentId, briefLines) {
+  const dir = path.join(proj, sessionId, 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const main = path.join(proj, `${sessionId}.jsonl`);
+  if (!fs.existsSync(main)) fs.writeFileSync(main, '');
+  const rows = [JSON.stringify({
+    type: 'user', agentId, isSidechain: true,
+    message: { role: 'user', content: briefLines.join('\n') },
+  })];
+  fs.writeFileSync(path.join(dir, `agent-${agentId}.jsonl`), `${rows.join('\n')}\n`);
+}
+
+function payloadFor(opts) {
+  const p = {
+    session_id: opts.sessionId,
+    transcript_path: path.join(opts.proj, opts.sessionId, 'main.jsonl'),
+    cwd: opts.cwd,
+    tool_name: opts.tool || 'Edit',
+    tool_input: opts.input,
+  };
+  // A subagent's own tool call carries agent_id AND points transcript_path at its own
+  // agent-<id>.jsonl (the harness layout awaiting-owner.js/subagent-budget.js document);
+  // the dispatcher-style layout (main transcript path) is covered separately below.
+  if (opts.agentId) {
+    p.agent_id = opts.agentId;
+    p.transcript_path = path.join(opts.proj, opts.sessionId, 'subagents', `agent-${opts.agentId}.jsonl`);
+  }
+  return p;
+}
+
+function runHook(payload, env, cwd, hookPath) {
+  return spawnSync(process.execPath, [hookPath || HOOK], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    timeout: 15000,
+    env: { ...env },
+    cwd,
+  });
+}
+
+const EXEC_BRIEF = [
+  'Role: executor',
+  'Engine: qwen4-a3b',
+  'Lane: autopilot',
+  'Fleet-Task: 01M9ZJR3RAX0SF567MGW9FM3WD',
+  'Do not modify repository files.',
+];
+
+// A bare git repo in a sandbox dir (no commits needed; .git is all the hook looks for).
+function makeRepo(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(dir, '.git'));
+  return dir;
+}
+
+// ---- done_when case 1: executor 子代理在 repo 內 Edit 被擋 ------------------------------------
+test('executor subagent editing inside a git repo is denied (Edit, Write, NotebookEdit)', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sess1', 'agent1', EXEC_BRIEF);
+
+  for (const [tool, input] of [
+    ['Edit', { file_path: path.join(repo, 'src', 'a.js') }],
+    ['Write', { file_path: path.join(repo, 'src', 'b.js') }],
+    ['NotebookEdit', { notebook_path: path.join(repo, 'nb.ipynb') }],
+  ]) {
+    const res = runHook(payloadFor({ proj, sessionId: 'sess1', agentId: 'agent1', cwd: repo, tool, input }), env);
+    assert.equal(res.status, 2, `${tool} in repo denied with exit 2 (got ${res.status})`);
+    assert.match(res.stderr, /executor-repo-edit-guard/);
+    assert.match(res.stderr, /Role: executor/);
+    assert.match(res.stderr, /修正：/); // gateHint fix sentence present
+    assert.match(res.stderr, /參閱：hooks\/README\.md/); // gateHint doc reference present
+  }
+  // A deny row lands in the sandboxed deny log (never the real one).
+  const denyLog = path.join(dir, 'gate-deny.jsonl');
+  assert.ok(fs.existsSync(denyLog), 'deny log written in sandbox');
+  const rows = fs.readFileSync(denyLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((r) => r.gate === 'executor-repo-edit-guard' && r.rule === 'executor-edit-in-repo'));
+  // The row carries no raw path, only its sha256 prefix (16 hex).
+  assert.ok(rows.every((r) => /^[0-9a-f]{16}$/.test(r.hit_sha)));
+});
+
+// ---- done_when case 2: 在 /tmp 放行 ----------------------------------------------------------
+test('executor subagent writing outside any git repo (/tmp sandbox) is allowed', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  // A dir tree with NO .git anywhere above it inside the sandbox; the payload cwd is inside it.
+  const outside = path.join(dir, 'sandbox-work');
+  fs.mkdirSync(outside, { recursive: true });
+  writeBrief(proj, 'sess2', 'agent2', EXEC_BRIEF);
+
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sess2', agentId: 'agent2', cwd: outside,
+    tool: 'Write', input: { file_path: path.join(outside, 'out.txt') },
+  }), env);
+  assert.equal(res.status, 0, `outside repo allowed (got ${res.status}, stderr: ${res.stderr})`);
+  assert.equal(res.stderr, '', 'no stderr noise on the allow path');
+});
+
+// ---- done_when case 3: 主線 Edit 不受影響 -----------------------------------------------------
+test('main-line Edit (no agent_id) inside a git repo is untouched', () => {
+  const { dir, env } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  const res = runHook({
+    session_id: 'sess3',
+    transcript_path: path.join(dir, 'proj', 'sess3', 'main.jsonl'),
+    cwd: repo,
+    tool_name: 'Edit',
+    tool_input: { file_path: path.join(repo, 'src', 'a.js') },
+    // no agent_id: the main thread
+  }, env);
+  assert.equal(res.status, 0, `main line untouched (got ${res.status}, stderr: ${res.stderr})`);
+  assert.equal(res.stderr, '');
+});
+
+// A subagent whose brief is NOT executor: allowed even inside the repo.
+test('non-executor subagent role editing inside a repo is allowed', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sess4', 'agent4', ['Role: reviewer', 'Lane: autopilot', 'read-only review']);
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sess4', agentId: 'agent4', cwd: repo,
+    tool: 'Edit', input: { file_path: path.join(repo, 'src', 'a.js') },
+  }), env);
+  assert.equal(res.status, 0, `reviewer allowed (got ${res.status}, stderr: ${res.stderr})`);
+});
+
+// Fail open: the subagent transcript file is missing -> allow + one stderr note.
+test('unreadable brief fails open with a stderr note', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  // No transcript written at all for agent-missing.
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sess5', agentId: 'agent-missing', cwd: repo,
+    tool: 'Edit', input: { file_path: path.join(repo, 'src', 'a.js') },
+  }), env);
+  assert.equal(res.status, 0, `fail open allowed (got ${res.status})`);
+  assert.match(res.stderr, /fail open/i);
+});
+
+// Dispatcher-style layout: transcript_path is the session's MAIN transcript (not the subagent's
+// own); the subagents dir is <dirname>/<session_id>/subagents. Same deny must fire.
+test('dispatcher-style transcript_path (main transcript) also denies', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sess5b', 'agent5b', EXEC_BRIEF);
+  const res = runHook({
+    session_id: 'sess5b',
+    transcript_path: path.join(proj, 'sess5b', 'main.jsonl'), // main transcript, not agent-*.jsonl
+    agent_id: 'agent5b',
+    cwd: repo,
+    tool_name: 'Edit',
+    tool_input: { file_path: path.join(repo, 'src', 'a.js') },
+  }, env);
+  assert.equal(res.status, 2, `dispatcher layout denied (got ${res.status}, stderr: ${res.stderr})`);
+});
+
+// A subagent with no agent_id-style transcript layout at all (transcript_path unreadable) still
+// fails open rather than denying.
+test('subagent with unusable transcript_path fails open inside a repo', () => {
+  const { dir, env } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  const res = runHook({
+    session_id: 'sess6',
+    transcript_path: path.join(dir, 'does-not-exist', 'main.jsonl'),
+    agent_id: 'agent6',
+    cwd: repo,
+    tool_name: 'Edit',
+    tool_input: { file_path: path.join(repo, 'src', 'a.js') },
+  }, env);
+  assert.equal(res.status, 0, `fail open allowed (got ${res.status})`);
+  assert.match(res.stderr, /fail open/i);
+});
+
+// Gate mode `off` knob: nothing happens even for the deny case.
+test('AUTOPILOT_EXECUTOR_REPO_EDIT_GUARD=off disables the gate', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sess7', 'agent7', EXEC_BRIEF);
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sess7', agentId: 'agent7', cwd: repo,
+    tool: 'Edit', input: { file_path: path.join(repo, 'src', 'a.js') },
+  }), { ...env, AUTOPILOT_EXECUTOR_REPO_EDIT_GUARD: 'off' });
+  assert.equal(res.status, 0, `off knob allows (got ${res.status})`);
+  assert.equal(res.stderr, '');
+});
+
+// Gate mode `log` (via the gate-modes table env override): the deny message goes to stderr,
+// the tool still runs (exit 0), and a gate-mode row is recorded.
+test('gate mode log records and allows instead of blocking', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sess8', 'agent8', EXEC_BRIEF);
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sess8', agentId: 'agent8', cwd: repo,
+    tool: 'Edit', input: { file_path: path.join(repo, 'src', 'a.js') },
+  }), { ...env, AUTOPILOT_GATE_MODE_EXECUTOR_REPO_EDIT_GUARD: 'log' });
+  assert.equal(res.status, 0, `log mode allows (got ${res.status})`);
+  assert.match(res.stderr, /executor-repo-edit-guard/);
+  const rows = fs.readFileSync(path.join(dir, 'gate-mode.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].gate, 'executor-repo-edit-guard');
+  assert.equal(rows[0].mode, 'log');
+});
+
+// Relative target paths resolve against payload.cwd (the hook's own cwd is irrelevant).
+test('relative file_path resolves against payload.cwd', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sess9', 'agent9', EXEC_BRIEF);
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sess9', agentId: 'agent9', cwd: repo,
+    tool: 'Edit', input: { file_path: 'src/relative.js' },
+  }), env);
+  assert.equal(res.status, 2, `relative path in repo denied (got ${res.status})`);
+});
+
+// Unit: the Role regex is the same one dispatch-model-guard uses (first 12 lines).
+test('briefRole matches dispatch-model-guard semantics', () => {
+  assert.equal(briefRole('Role: executor\nLane: x'), 'executor');
+  assert.equal(briefRole('Engine: sonnet\nrole: EXECUTOR'), 'executor'); // case-insensitive
+  assert.equal(briefRole(`a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nRole: executor`), ''); // beyond line 12
+  assert.equal(briefRole('no role here'), '');
+});
+
+// Unit: gitRootOf finds a .git file or dir up the tree, and null when there is none.
+test('gitRootOf walks up for .git', () => {
+  const { dir } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  const deep = path.join(repo, 'a', 'b', 'c');
+  fs.mkdirSync(deep, { recursive: true });
+  assert.equal(gitRootOf(deep), path.join(repo, '.git'));
+  // A worktree-style .git FILE also counts.
+  const wt = path.join(dir, 'wt');
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /elsewhere\n');
+  assert.equal(gitRootOf(path.join(wt, 'x')), path.join(wt, '.git'));
+});
+
+// ---- negative control (repo convention, evidence-discipline §58) --------------------------------
+// Strip the deny decision from a COPY of the hook (the exit-2 branch becomes a pass-through):
+// the executor deny case must go green (allow), proving the deny above comes from the rule,
+// not from the harness, the fixture or an unrelated failure. Red-before-green: run this test
+// against the mutated copy first — it passes only because the strip removed the deny.
+test('negative control: stripping the deny decision lets the executor case through', () => {
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const mutated = src.replace(
+    /process\.exit\(2\);/,
+    '// NEGATIVE CONTROL: deny decision stripped\n    return;',
+  );
+  assert.notEqual(mutated, src, 'deny exit was not found to strip');
+  // The copy lives in hooks/ (not hooks/tests/) so its relative requires still resolve —
+  // the same location the dispatch-model-guard negative control uses.
+  const copy = path.join(path.dirname(HOOK), `.executor-repo-edit-guard-neg-${process.pid}.js`);
+  fs.writeFileSync(copy, mutated);
+  try {
+    const { dir, env } = sandbox();
+    const proj = path.join(dir, 'proj');
+    const repo = makeRepo(path.join(dir, 'repo'));
+    writeBrief(proj, 'sess10', 'agent10', EXEC_BRIEF);
+    const payload = payloadFor({
+      proj, sessionId: 'sess10', agentId: 'agent10', cwd: repo,
+      tool: 'Edit', input: { file_path: path.join(repo, 'src', 'a.js') },
+    });
+    // The mutated COPY must ALLOW the exact payload the real hook denies.
+    const res = runHook(payload, env, undefined, copy);
+    assert.equal(res.status, 0, `stripped copy allows the executor case (got ${res.status}, stderr: ${res.stderr})`);
+    // And the real hook, same payload, denies — the difference is exactly the stripped rule.
+    const real = runHook(payload, env);
+    assert.equal(real.status, 2, 'real hook still denies the same payload');
+  } finally {
+    fs.rmSync(copy, { force: true });
+  }
+});

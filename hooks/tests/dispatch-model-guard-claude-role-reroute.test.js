@@ -185,7 +185,7 @@ test('executor requires go and a single host lane', () => {
     payload.tool_input.prompt += 'Fleet-Task: 01M9Z97TG9ZPWHJAVY3YNPRRQN\nDo not modify repository files.\n';
     const allowed = runGuard(HOOK, payload, env);
     assert.notEqual(allowed.json?.hookSpecificOutput?.permissionDecision, 'deny');
-    assert.match(allowed.stderr, /no role-based repo Edit\/Write enforcement/);
+    assert.match(allowed.stderr, /repo Edit\/Write is enforced by executor-repo-edit-guard/);
     const noGo = runGuard(HOOK, payload, { ...env, APPROVAL_JSON: '{"approvals":[],"matched":false}' });
     assert.match(noGo.json?.hookSpecificOutput?.permissionDecisionReason || '', /registered go approval/);
     const multi = structuredClone(payload);

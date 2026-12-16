@@ -40,6 +40,7 @@ const INVENTORY = [
   ['exec-boundary.js', 'E2 recursive rm outside sanctioned roots', 'outside sanctioned roots (cwd, tmp'],
   ['exec-boundary.js', 'E3 destructive SQL', 'raw DROP TABLE/TRUNCATE'],
   ['exec-boundary.js', 'E4 sudo rm', "'root-privileged deletion'"],
+  ['executor-repo-edit-guard.js', 'executor edit inside a git repo', 'executor-repo-edit-guard: Role: executor 子代理不准改 repo 檔'],
   ['large-file-warner.js', 'read over 2MB block', 'Use offset/limit to read specific sections'],
   ['mcp-health.js', 'unhealthy MCP server block', 'is unhealthy'],
   ['lib/ask-guard.js', 'gated seat AskUserQuestion deny', '把問題、選項與建議送給 PM'],

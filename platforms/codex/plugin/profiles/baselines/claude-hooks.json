@@ -227,6 +227,17 @@
         ]
       },
       {
+        "matcher": "Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/executor-repo-edit-guard.js",
+            "timeout": 12,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "Task|Agent|mcp__fleet__dispatch",
         "hooks": [
           {

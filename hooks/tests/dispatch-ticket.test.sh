@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/lib.sh"
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 sandbox="$(mktemp -d "$root/.dispatch-ticket-test.XXXXXX")"
@@ -105,8 +106,7 @@ for _wait_i in $(seq 1 100); do
   sleep 0.1
 done
 if [ -z "$launch_line" ]; then
-  echo "FAIL: the detached launch record never landed in $HOME/runner-args.log within 10s" >&2
-  exit 1
+  fail "the detached launch record never landed in $HOME/runner-args.log within 10s"
 fi
 [[ "$launch_line" != *"--dry-run"* ]]
 [[ "$launch_line" == *"--branch feat/"* ]]
@@ -117,4 +117,72 @@ fi
 [[ "$launch_line" == *"--impl-runner local"* ]]
 [[ "$launch_line" == *"--impl-model test-seat"* ]]
 [[ "$launch_line" == *"--impl-endpoint test_ep"* ]]
-printf 'PASS dispatch-ticket dry-run and done_when\n'
+# Re-dispatch against an isolated repository, including a checked-out empty branch.
+repo="$sandbox/repo"
+git init -q "$repo"
+git -C "$repo" commit -q --allow-empty -m base
+git -C "$repo" update-ref refs/remotes/origin/develop HEAD
+id_empty=01M9RGEMT45SDZMXAA0STQQ22C
+empty_branch=feat/0stqq22c
+git -C "$repo" branch "$empty_branch"
+mkdir -p "$sandbox/hetero-wt"
+git -C "$repo" worktree add -q "$sandbox/hetero-wt/empty" "$empty_branch"
+# The dry-run notice now rides on stderr (stdout is the preview payload only): capture both.
+preview_err="$sandbox/preview-empty.err"
+preview="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_empty" --repo-root "$repo" --dry-run 2>"$preview_err")"
+if grep -q -- "empty branch $empty_branch will be removed and reused" "$preview_err"; then
+  :
+else
+  fail "dry-run empty-branch notice missing from stderr: $(cat "$preview_err")"
+fi
+[ -d "$sandbox/hetero-wt/empty" ]
+out_empty="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_empty" --repo-root "$repo" 2>"$sandbox/empty.err")"
+# json-pure-stdout (review 01M9Z3G8XSX0VV6T8GFPF8JA4X): in a LIVE run stdout carries only the
+# JSON payload — the removal notice and `git branch -D`'s output go to stderr. Two assertions:
+# (1) strict parse of stdout — the pre-fix code printed notice + git output first, which fails
+# the parse (the red case; substring matching alone masked it); (2) the notice landed on stderr.
+if printf '%s' "$out_empty" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{JSON.parse(s)})' 2>/dev/null; then
+  :
+else
+  fail "live-mode stdout on the empty-branch reuse path is not a single JSON object: $out_empty"
+fi
+if grep -q -- "empty branch $empty_branch will be removed and reused" "$sandbox/empty.err"; then
+  :
+else
+  fail "empty-branch reuse notice missing from stderr: $(cat "$sandbox/empty.err")"
+fi
+[[ "$out_empty" == *"\"branch\":\"$empty_branch\""* ]]
+[ ! -e "$sandbox/hetero-wt/empty" ]
+! git -C "$repo" show-ref --verify --quiet "refs/heads/$empty_branch"
+
+# A branch with commits is preserved; occupied suffixes are skipped.
+id_commits=01M9RGEMT45SDZMXAA0STQQ23C
+committed_branch=feat/0stqq23c
+git -C "$repo" branch "$committed_branch"
+git -C "$repo" worktree add -q "$sandbox/committed" "$committed_branch"
+git -C "$sandbox/committed" commit -q --allow-empty -m work
+git -C "$repo" branch "$committed_branch-2"
+# The dry-run notice rides on stderr here too (stdout is the preview payload only).
+preview_err_commits="$sandbox/preview-commits.err"
+preview="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_commits" --repo-root "$repo" --dry-run 2>"$preview_err_commits")"
+if grep -q -- "branch $committed_branch has commits; using $committed_branch-3" "$preview_err_commits"; then
+  :
+else
+  fail "dry-run suffix notice missing from stderr: $(cat "$preview_err_commits")"
+fi
+out_commits="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_commits" --repo-root "$repo" 2>"$sandbox/commits.err")"
+# json-pure-stdout: same invariant on the suffix path — (1) strict stdout parse (red against
+# the pre-fix stdout notice), (2) the "has commits; using" notice rides on stderr.
+if printf '%s' "$out_commits" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{JSON.parse(s)})' 2>/dev/null; then
+  :
+else
+  fail "live-mode stdout on the has-commits suffix path is not a single JSON object: $out_commits"
+fi
+if grep -q -- "branch $committed_branch has commits; using $committed_branch-3" "$sandbox/commits.err"; then
+  :
+else
+  fail "suffix-path notice missing from stderr: $(cat "$sandbox/commits.err")"
+fi
+[[ "$out_commits" == *"\"branch\":\"$committed_branch-3\""* ]]
+git -C "$repo" show-ref --verify --quiet "refs/heads/$committed_branch"
+finalize_test

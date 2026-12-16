@@ -11,6 +11,8 @@
 #       [--out <state.json>] [--no-push] [--allow-merged] [--dry-run]
 #       [--from-branch <br>]   (intake entry: skip impl, start at review)
 #       [--live <name>=<sha>]   (repeatable; readback after merge via pins-json)
+#       [--known-red <file>]    (baseline-red suite paths, one per line; the tests
+#                                step deducts them, only non-listed reds are terminal)
 #
 # STEPS (each writes one entry into the --out JSON array):
 #   1. impl    dispatch-hetero.sh (--runner/--model per flags, --fleet-task, --branch,
@@ -71,7 +73,11 @@
 #              exit; a failure degrades to the current cwd and never blocks the review).
 #   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
 #              checkout failure → terminal red), then node scripts/affected-suites.js
-#              --base <base> --fast --run; non-zero exit → terminal red.
+#              --base <base> --fast --run; non-zero exit → terminal red, UNLESS
+#              --known-red <file> (one suite path per line, blank/# lines ignored):
+#              the rc!=0 paths named by the log and listed there are deducted — the
+#              run continues and the absorbed paths ride the --out JSON as the
+#              "known_red" array — and only a red OUTSIDE the list stays terminal red.
 #   4. merge   BEFORE merging, the hot-path judgement runs: node scripts/lib/hot-path.js
 #              --repo-root <clone> --base <base> --head <tip> reads .autopilot/hot-paths.json
 #              from the BASE ref (git show <base>:...), never the checked-out working tree —
@@ -88,7 +94,10 @@
 #              terminal push_failed. --allow-merged is passed through to
 #              dispatch-hetero so a ticket that already has a merge commit can still be
 #              dispatched for follow-up fixes (the rail otherwise refuses with
-#              already_merged).
+#              already_merged). When --known-red was given the merge instead rides
+#              land-branch.js (TICKET_RUN_LAND seam): it re-checks the red set from THIS
+#              run's tests log (--suites-result — no suites re-run), applies the same
+#              --known-red list, merges --no-ff and pushes develop unless --no-push.
 #   5. live    (only when --live <name>=<sha> was given) pins-json readback, run after
 #              the merge step — including when the merge failed or was skipped, so the
 #              readback always reflects what is actually live. The executable is
@@ -140,6 +149,7 @@
 #   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
+#   TICKET_RUN_LAND     default <repo>/scripts/land-branch.js (the --known-red merge path)
 #   TICKET_RUN_HOT_PATH default <repo>/scripts/lib/hot-path.js
 #   TICKET_RUN_PINS_JSON_BIN  default $HOME/projects/hangar/bin/pins-json
 #   TICKET_RUN_RESOLVE_DISPATCH  default <repo>/scripts/resolve-dispatch.sh (second-round
@@ -159,6 +169,7 @@
 #            "tokens": {"local": <usage object>|null, "review": <usage object>|null, "main": null},
 #            "hot": <bool> (only when the judgement ran),
 #            "live": [{"name","sha","status","reason"}, ...]   (only with --live),
+#            "known_red": [...]   (only with --known-red: red paths the list absorbed),
 #            "rounds": <1|2>   (review rounds; at most one retry),
 #            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"escalated"|"red"|"push_failed"|"merge_failed"|"hot_path"|"hot_judge_failed"|"dry_run"}
 # EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
@@ -170,6 +181,8 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
 REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
+# The landing rail (--known-red merge path only): same seam precedence as lane-ops.sh.
+LAND_SCRIPT="${TICKET_RUN_LAND:-$SELF_DIR/land-branch.js}"
 HOT_PATH_SCRIPT="${TICKET_RUN_HOT_PATH:-$SELF_DIR/lib/hot-path.js}"
 # The judge runs after the branch is checked out in repo-root; when this script lives
 # inside that checkout, the branch's own hot-path.js would judge itself. Snapshot it now.
@@ -219,7 +232,7 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>]
        [--review-runner <runner>] [--review-model <id>] [--base <ref>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
-       [--worktree-parent <abs dir>] [--live <name>=<sha>] [--dry-run]
+       [--worktree-parent <abs dir>] [--live <name>=<sha>] [--known-red <file>] [--dry-run]
 
   --allow-merged   pass --allow-merged through to dispatch-hetero (a ticket that already
                    has a merge commit may still be dispatched for follow-up fixes).
@@ -232,6 +245,11 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
   --live           repeatable; after the merge step, read live state back via pins-json
                    --check and require <name>'s live rows to match <sha> (prefix either
                    direction). Any name unverified exits 4 (terminal live_not_met).
+  --known-red      file with one baseline-red test path per line (blank/# lines ignored).
+                   The tests step deducts the listed paths from the red set; only a red
+                   outside the list is terminal red. Absorbed paths ride the --out JSON
+                   as "known_red", and the merge step hands --known-red plus this run's
+                   tests log (--suites-result) to land-branch instead of re-running suites.
 EOF
   exit 2
 }
@@ -240,6 +258,7 @@ EOF
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
 IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL="" ; REVIEW_ENDPOINT=""
 WORKTREE_PARENT=""
+KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
 FROM_BRANCH=0            # 1 when --from-branch was given: skip impl, start at review
 FROM_BRANCH_ARG=""       # the branch the intake entry names (informational; --branch is the run's branch)
@@ -259,6 +278,7 @@ while [ $# -gt 0 ]; do
     --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
     --from-branch)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; FROM_BRANCH=1; FROM_BRANCH_ARG="$2"; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
+    --known-red)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; KNOWN_RED="$2"; shift 2 ;;
     --no-push)       NO_PUSH=1; shift ;;
     --allow-merged)  ALLOW_MERGED=1; shift ;;
     --live)
@@ -299,6 +319,7 @@ if [ "$FROM_BRANCH" -eq 1 ]; then
 fi
 [ -f "$BRIEF" ] && [ -r "$BRIEF" ] || { echo "ticket-run: brief not readable: $BRIEF" >&2; exit 2; }
 [ -d "$REPO_ROOT" ] || { echo "ticket-run: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
+[ -z "$KNOWN_RED" ] || { [ -f "$KNOWN_RED" ] && [ -r "$KNOWN_RED" ] || { echo "ticket-run: known-red file not readable: $KNOWN_RED" >&2; exit 2; }; }
 command -v timeout >/dev/null 2>&1 || { echo "ticket-run: timeout binary not found" >&2; exit 2; }
 
 if [ -z "$OUT" ]; then
@@ -366,6 +387,11 @@ LIVE_CHECKED=0
 # {hot,matched,config} object; it stays empty (key absent) before the judgement runs.
 HAS_HOT_FLAG=""
 HOT_STATE=""
+# --known-red (step 3): HAS_KNOWN_RED_FLAG is "1" once the list file was accepted, so the
+# top-level "known_red" key appears on every write from then on. KNOWN_RED_JSON carries
+# the absorbed red paths (red paths the list deducted), filled by the tests step.
+HAS_KNOWN_RED_FLAG=""
+KNOWN_RED_JSON="[]"
 # Overwritten by finish(); intermediate snapshots say the run is still in progress.
 TERMINAL_NOW="running"
 # ---- round tracking + [intake] task comments (Q2b) ----
@@ -413,7 +439,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -423,9 +449,10 @@ write_state() { # terminal [extra_json_object]
     };
     if (hasLive) doc.live = JSON.parse(liveJson || "[]");
     if (hasHot) doc.hot = JSON.parse(hotJson || "{}");
+    if (hasKnownRed) doc.known_red = JSON.parse(knownRedJson || "[]");
     if (extraJson) Object.assign(doc, JSON.parse(extraJson));
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -1569,11 +1596,63 @@ if [ "$CHECKOUT_RC" -ne 0 ]; then
 fi
 ( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$REPO_ROOT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 TESTS_RC=$?
+# --known-red: baseline reds never stall the ticket. The red set is the log's rc!=0
+# paths (the affected-suites contract line `rc=<n> <path>`); a path listed in the
+# --known-red file (one path per line, blank/# lines ignored) is deducted and the run
+# continues — only a red OUTSIDE the list is terminal red. The absorbed paths ride
+# the --out JSON as "known_red"; a suites exit that no rc line explains (timeout,
+# budget, whole-run skip) is NOT absorbed by any list and stays red.
+TESTS_STEP_STATUS="$([ "$TESTS_RC" -eq 0 ] && echo ok || echo "rc=$TESTS_RC")"
+if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
+  HAS_KNOWN_RED_FLAG="1"
+  KNOWN_RED_JSON="$(node -e '
+    const fs = require("fs");
+    const [logFile, knownFile] = process.argv.slice(1);
+    const log = fs.readFileSync(logFile, "utf8").split(/\r?\n/);
+    const red = [];
+    for (const line of log) {
+      const m = /^rc=(\d+)\s+(\S+)\s*$/.exec(line);
+      if (m && m[1] !== "0" && !red.includes(m[2])) red.push(m[2]);
+    }
+    const known = new Set();
+    for (const line of fs.readFileSync(knownFile, "utf8").split(/\r?\n/)) {
+      const t = line.trim();
+      if (t && !t.startsWith("#")) known.add(t);
+    }
+    const absorbed = red.filter((p) => known.has(p));
+    const fresh = red.filter((p) => !known.has(p));
+    // Fail closed: a non-zero exit with no rc line to name (timeout, budget, whole-run
+    // skip) is red no matter what the list says.
+    if (fresh.length === 0 && red.length === 0) { fresh.push("(suites exit without a named red)"); }
+    process.stdout.write(JSON.stringify({ absorbed, fresh }));
+  ' "$TESTS_LOG" "$KNOWN_RED")" || KNOWN_RED_JSON=""
+  if [ -n "$KNOWN_RED_JSON" ]; then
+    KNOWN_RED_ABSORBED="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).absorbed))' "$KNOWN_RED_JSON")"
+    KNOWN_RED_FRESH="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).fresh))' "$KNOWN_RED_JSON")"
+    TESTS_FRESH_COUNT="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).fresh.length))' "$KNOWN_RED_JSON")"
+    KNOWN_RED_JSON="$KNOWN_RED_ABSORBED"
+    if [ "$TESTS_FRESH_COUNT" != "0" ]; then
+      TESTS_RC=1
+      TESTS_STEP_STATUS="rc=1"
+      record_step "tests" "$TESTS_STEP_STATUS" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$(now_iso)"
+      record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+      finish "red" 1 "$(node -e '
+        const [rc,log,freshJson] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log,new_red:JSON.parse(freshJson)}}));
+      ' 1 "$TESTS_LOG" "$KNOWN_RED_FRESH")"
+    fi
+    # Every red path was absorbed: the red set is empty, the run continues. TESTS_RC goes
+    # back to 0 so the generic red check below does not fire on the absorbed exit code.
+    TESTS_RC=0
+    TESTS_STEP_STATUS="ok"
+    echo "ticket-run: known-red absorbed $(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).length))' "$KNOWN_RED_JSON") baseline red path(s); tests step continues" >&2
+  fi
+fi
 TESTS_ENDED="$(now_iso)"
 # gate_run=<id> / load=<套件數/秒>: the suites script prints no run id and the wall seconds
 # only at the end of a full run; both stay "-" until Q2a's hot-path lane gives the line real
 # values (the grammar is fixed; the placeholders are this lane's honest unknowns).
-record_step "tests" "$([ "$TESTS_RC" -eq 0 ] && echo ok || echo "rc=$TESTS_RC")" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+record_step "tests" "$TESTS_STEP_STATUS" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
 intake_comment "gate" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
 if [ "$TESTS_RC" -ne 0 ]; then
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -1582,6 +1661,9 @@ if [ "$TESTS_RC" -ne 0 ]; then
     process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log}}));
   ' "$TESTS_RC" "$TESTS_LOG")"
 fi
+# The tests log is the affected-suites contract output for this run's diff. When the merge
+# step lands through land-branch (see the merge section), it is handed over as
+# --suites-result: land-branch reads the same rc lines and never re-runs the suites.
 
 # ---- step 4: hot-path judgement, then merge ----
 # The judgement runs BEFORE any merge git command: a hot branch is reviewed and gated
@@ -1652,41 +1734,115 @@ MSG_FILE="$(mktemp -t ticket-run-merge-msg-XXXXXX)"
   echo "Fleet-Task: $FLEET_TASK"
 } > "$MSG_FILE"
 
+# ---- merge path: land-branch when --known-red was given, direct git merge otherwise ----
+# With --known-red the run's red decision is NOT a bare exit code any more (the list
+# deducted baseline reds), so the merge rides land-branch.js: it re-checks the red set
+# from the SAME tests log (--suites-result — no suites re-run), applies --known-red,
+# merges --no-ff and (unless --no-push) pushes develop. Without --known-red nothing
+# about the merge path changes: checkout develop, pull --ff-only, git merge --no-ff.
 MERGE_SHA=""
 merge_ok=1
-git_t checkout develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
-if [ "$merge_ok" -eq 1 ]; then
-  git_t pull --ff-only >>"$MERGE_LOG" 2>&1 || merge_ok=0
-fi
-if [ "$merge_ok" -eq 1 ]; then
-  # AUTOPILOT_MERGE_MESSAGE_FILE: repo hooks (.githooks/pre-merge-commit and friends)
-  # read the merge message from this file when set; keep it in the environment of the
-  # merge so a hook gate sees the same text git records.
-  if ! AUTOPILOT_MERGE_MESSAGE_FILE="$MSG_FILE" git_t merge --no-ff "$BRANCH" -F "$MSG_FILE" >>"$MERGE_LOG" 2>&1; then
-    git_t merge --abort >>"$MERGE_LOG" 2>&1 || true
-    merge_ok=0
-  fi
-fi
-if [ "$merge_ok" -eq 1 ]; then
-  MERGE_SHA="$(git_t rev-parse HEAD 2>/dev/null)"
-  REV_RC=$?
-  if [ "$REV_RC" -ne 0 ] || [ -z "$MERGE_SHA" ]; then
-    merge_ok=0
-    MERGE_SHA=""
-    echo "ticket-run: git rev-parse HEAD failed rc=$REV_RC" >>"$MERGE_LOG"
-  fi
-fi
-if [ "$merge_ok" -eq 1 ] && [ "$NO_PUSH" -eq 0 ]; then
-  timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" push origin develop >>"$MERGE_LOG" 2>&1
-  PUSH_RC=$?
-  if [ "$PUSH_RC" -ne 0 ]; then
+if [ -n "$KNOWN_RED" ]; then
+  REVIEW_JSON_FILE="$(mktemp -t ticket-run-review-json-XXXXXX.json)"
+  # land-branch refuses a SHIP-AS-IS review with an empty model (usage exit 2), so an
+  # unresolved review model rides as the runner name, never as an empty string.
+  node -e '
+    const [model] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({verdict:"SHIP-AS-IS", model: model.trim() || "ticket-run", runner: "ticket-run"}));
+  ' "$MERGE_MODEL" > "$REVIEW_JSON_FILE"
+  LAND_ARGS=(
+    --branch "$BRANCH"
+    --review-json "$REVIEW_JSON_FILE"
+    --fleet-task "$FLEET_TASK"
+    --body-file "$MSG_FILE"
+    --review-generation 1
+    --known-red "$KNOWN_RED"
+    --suites-result "$TESTS_LOG"
+    --base-ref "$BASE"
+  )
+  [ "$NO_PUSH" -eq 0 ] && LAND_ARGS+=(--push)
+  LAND_STDOUT_FILE="$(mktemp -t ticket-run-land-stdout-XXXXXX.out)"
+  # land-branch merges on a detached HEAD inside the repo and pushes/reaps from there, so
+  # it must run with $REPO_ROOT as its working directory (the suites argv it may run is
+  # relative to the repo root too).
+  ( cd "$REPO_ROOT" && node "$LAND_SCRIPT" "${LAND_ARGS[@]}" ) >"$LAND_STDOUT_FILE" 2>>"$MERGE_LOG"
+  LAND_RC=$?
+  cat "$LAND_STDOUT_FILE" >>"$MERGE_LOG"
+  # land-branch's one JSON line on stdout carries the merge sha; read it BEFORE the
+  # temp file goes away.
+  LAND_SHA="$(node -e '
+    try {
+      const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").pop());
+      process.stdout.write(typeof j.sha === "string" ? j.sha : "");
+    } catch { process.stdout.write(""); }
+  ' "$LAND_STDOUT_FILE" 2>/dev/null)" || LAND_SHA=""
+  if [ "$LAND_RC" -ne 0 ]; then
+    # land-branch names its refusals in the one JSON line on stdout (status + new_red);
+    # surface them on the terminal detail so the ticket line says WHY it blocked.
+    LAND_STATUS="$(node -e '
+      try {
+        const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").pop());
+        process.stdout.write(typeof j.status === "string" ? j.status : "");
+      } catch { process.stdout.write(""); }
+    ' "$LAND_STDOUT_FILE" 2>/dev/null)" || LAND_STATUS=""
+    LAND_NEW_RED="$(node -e '
+      try {
+        const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").pop());
+        process.stdout.write(Array.isArray(j.new_red) ? j.new_red.join("\n") : "");
+      } catch { process.stdout.write(""); }
+    ' "$LAND_STDOUT_FILE" 2>/dev/null)" || LAND_NEW_RED=""
+    rm -f "$LAND_STDOUT_FILE" "$REVIEW_JSON_FILE"
     MERGE_ENDED="$(now_iso)"
-    record_step "merge" "push_failed" "$MERGE_SHA" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
-    intake_comment "merge" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "ticket"
-    finish "push_failed" 1 "$(node -e '
-      const [rc,log] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
-    ' "$PUSH_RC" "$MERGE_LOG")"
+    record_step "merge" "$([ -n "$LAND_STATUS" ] && echo "land_$LAND_STATUS" || echo failed)" "" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+    finish "red" 1 "$(node -e '
+      const [rc,log,status,newRed] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{land_rc:Number(rc),land_status:status||null,merge_log:log,new_red:newRed?newRed.split("\n"):[]}}));
+    ' "$LAND_RC" "$MERGE_LOG" "$LAND_STATUS" "$LAND_NEW_RED")"
+  fi
+  rm -f "$LAND_STDOUT_FILE" "$REVIEW_JSON_FILE"
+  # The merge sha is land-branch's own answer: it merges on a detached HEAD (the merge
+  # commit is NOT on the branch ref) and deletes the branch when --push reaped it, so
+  # rev-parse $BRANCH would be wrong. The sha field is the merge commit either way.
+  MERGE_SHA="$LAND_SHA"
+  if [ -z "$MERGE_SHA" ]; then
+    merge_ok=0
+    echo "ticket-run: land-branch answered rc=$LAND_RC without a merge sha" >>"$MERGE_LOG"
+  fi
+else
+  git_t checkout develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
+  if [ "$merge_ok" -eq 1 ]; then
+    git_t pull --ff-only >>"$MERGE_LOG" 2>&1 || merge_ok=0
+  fi
+  if [ "$merge_ok" -eq 1 ]; then
+    # AUTOPILOT_MERGE_MESSAGE_FILE: repo hooks (.githooks/pre-merge-commit and friends)
+    # read the merge message from this file when set; keep it in the environment of the
+    # merge so a hook gate sees the same text git records.
+    if ! AUTOPILOT_MERGE_MESSAGE_FILE="$MSG_FILE" git_t merge --no-ff "$BRANCH" -F "$MSG_FILE" >>"$MERGE_LOG" 2>&1; then
+      git_t merge --abort >>"$MERGE_LOG" 2>&1 || true
+      merge_ok=0
+    fi
+  fi
+  if [ "$merge_ok" -eq 1 ]; then
+    MERGE_SHA="$(git_t rev-parse HEAD 2>/dev/null)"
+    REV_RC=$?
+    if [ "$REV_RC" -ne 0 ] || [ -z "$MERGE_SHA" ]; then
+      merge_ok=0
+      MERGE_SHA=""
+      echo "ticket-run: git rev-parse HEAD failed rc=$REV_RC" >>"$MERGE_LOG"
+    fi
+  fi
+  if [ "$merge_ok" -eq 1 ] && [ "$NO_PUSH" -eq 0 ]; then
+    timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" push origin develop >>"$MERGE_LOG" 2>&1
+    PUSH_RC=$?
+    if [ "$PUSH_RC" -ne 0 ]; then
+      MERGE_ENDED="$(now_iso)"
+      record_step "merge" "push_failed" "$MERGE_SHA" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+      intake_comment "merge" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "ticket"
+      finish "push_failed" 1 "$(node -e '
+        const [rc,log] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
+      ' "$PUSH_RC" "$MERGE_LOG")"
+    fi
   fi
 fi
 MERGE_ENDED="$(now_iso)"

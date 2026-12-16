@@ -405,6 +405,12 @@ let show = 'ERR';
 try { show = execSync('git branch --show-current', { encoding: 'utf8' }).trim(); } catch (e) {}
 fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, 'SHOW_CURRENT=' + show + '\n');
 const mode = fs.readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim() || 'pass';
+if (mode === 'fail') {
+  // The affected-suites contract lines the known-red deduction reads: two red suites.
+  process.stdout.write('rc=1 hooks/tests/base-red.test.sh\n');
+  process.stdout.write('rc=1 hooks/tests/other-red.test.sh\n');
+  process.stdout.write('summary: 2 run, 2 failed\n');
+}
 process.exit(mode === 'fail' ? 1 : 0);
 EOF
 
@@ -2631,5 +2637,122 @@ else
 fi
 rm -f "$TEST_TMP/fake-args.txt.lfmut" "$LF_JUMPSTATE"
 rm -rf "$LF_DATEBIN"
+
+# ---- 35. --known-red: a baseline red the list absorbs never stalls the ticket ----
+# Fleet-Task 01M9YNFBPRSPXK223V0R138HF2. The suites fake's fail mode prints two red
+# contract lines (hooks/tests/base-red.test.sh, hooks/tests/other-red.test.sh) plus a
+# matching `summary: 2 run, 2 failed`. Listing BOTH paths must let the run continue
+# through the tests step (status ok), record them on the terminal JSON as "known_red",
+# and land through land-branch.js: the merge rides land-branch (the --known-red path)
+# with --suites-result pointing at THIS run's tests log, so the suites never re-run.
+# land-branch merges on a detached HEAD (--no-push, as every case here runs), so the
+# merge sha comes from its JSON line and must be a two-parent commit in the object DB.
+make_repo knownred_absorb
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_FILE="$TEST_TMP/known-red-absorb.txt"
+printf '%s\n' '# baseline red on this branch' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_FILE"
+# land-branch's landing checks default to the real repo's heavy gates (leak-guard,
+# sync-all, validate, backlog); the fixture clone has none of them. Stub them green.
+LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+  run_ticket "$WORK" "$TEST_TMP/state-knownred-absorb.json" --known-red "$KNOWN_RED_FILE"
+unset LAND_BRANCH_CHECK_CMDS
+assert_eq "$TICKET_RC" "0" "known-red absorb: the run exits 0 — an absorbed baseline red does not stall the ticket"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "known-red absorb: terminal merged"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "known-red absorb: tests step ok after the deduction"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "known-red absorb: merge step ok"
+assert_eq '["hooks/tests/base-red.test.sh","hooks/tests/other-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
+  "known-red absorb: the absorbed paths ride the terminal JSON as known_red"
+MERGE_SHA_KN="$(jfield "$TICKET_OUT" merge_sha)"
+assert_neq "" "$MERGE_SHA_KN" "known-red absorb: merge_sha present (land-branch's JSON sha, not rev-parse of the branch)"
+assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA_KN" | wc -w | awk '{print $1-1}')" \
+  "known-red absorb: the merge commit has two parents (land-branch --no-ff merge)"
+MERGE_MSG_KN="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA_KN")"
+assert_contains "$MERGE_MSG_KN" "QC-Verdict: SHIP-AS-IS (gemini-4-neon-high)" "known-red absorb: land-branch's merge message carries the review model"
+assert_contains "$MERGE_MSG_KN" "Fleet-Task: $FLEET_ID" "known-red absorb: land-branch's merge message carries the Fleet-Task trailer"
+assert_contains "$(fleet_log)" "task update $FLEET_ID [stage:merged] $MERGE_SHA_KN" "known-red absorb: the merged stage event fires on land-branch's sha"
+# The suites never re-run: the merge step's log carries land-branch's one JSON line; its
+# .log field names land-branch's own log, which must contain no affected-suites command.
+MERGE_LOG_KN="$(step_field "$TICKET_OUT" merge log)"
+assert_file_exists "$MERGE_LOG_KN" "known-red absorb: merge step records its log"
+LAND_LOG_KN="$(node -e '
+  const fs = require("fs");
+  const line = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").pop();
+  process.stdout.write(String(JSON.parse(line).log || ""));
+' "$MERGE_LOG_KN" 2>/dev/null)"
+assert_file_exists "$LAND_LOG_KN" "known-red absorb: land-branch's log path is reachable from the merge log"
+assert_not_contains "$(cat "$LAND_LOG_KN" 2>/dev/null)" "affected-suites" \
+  "known-red absorb: RED-if-wrong — land-branch read --suites-result and never re-ran the suites"
+
+# ---- 36. negative control: a red OUTSIDE the list is still terminal red ----
+# Same fixture, but the list names only ONE of the two red suites. The unlisted red is
+# fresh: the tests step stays rc=1, the run ends terminal red, the detail names the
+# unlisted path, and known_red still carries the absorbed one. Merge is skipped.
+make_repo knownred_partial
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_PARTIAL="$TEST_TMP/known-red-partial.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' > "$KNOWN_RED_PARTIAL"
+run_ticket "$WORK" "$TEST_TMP/state-knownred-partial.json" --known-red "$KNOWN_RED_PARTIAL"
+assert_eq "$TICKET_RC" "1" "known-red partial: an unlisted red still exits 1"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "known-red partial: terminal red"
+assert_eq '["hooks/tests/other-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" \
+  "known-red partial: the detail names the red OUTSIDE the list"
+assert_eq '["hooks/tests/base-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
+  "known-red partial: the absorbed path still rides known_red"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "known-red partial: merge skipped after the fresh red"
+
+# ---- 37. usage: an unreadable known-red file is refused before any work ----
+# Validation happens up front (before impl dispatch): exit 2, one stderr line naming
+# the path. The missing-file form of the same guard.
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+  --repo-root "$TEST_TMP" --known-red "$TEST_TMP/no-such-known-red.txt" >/dev/null 2>"$TEST_TMP/knownred-missing.err"
+KR_MISSING_RC=$?
+assert_eq "2" "$KR_MISSING_RC" "known-red missing file exits 2"
+assert_contains "$(cat "$TEST_TMP/knownred-missing.err" 2>/dev/null)" "known-red file not readable" \
+  "known-red missing file: stderr names the refusal"
+
+# ---- 38. negative control: the absorbed-red reset is the fix, not the fake ----
+# Strip the absorbed-red reset from a copy of the script (the TESTS_RC=0/TESTS_STEP_STATUS=ok
+# pair after the absorption branch) and re-run case 35's fixture: the terminal generic red
+# check must fire on the suites fake's raw rc=1 — red, merge skipped, no known_red key. If
+# the mutation does not apply, this control proves nothing (cmp guard, same as cases 20/22).
+make_repo knownred_mut
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_MUT="$TEST_TMP/known-red-mut.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_MUT"
+KR_MUT_DIR="$TEST_TMP/mutant-scripts-kr"; mkdir -p "$KR_MUT_DIR"
+sed_mutant "$SCRIPT" "$KR_MUT_DIR/ticket-run.sh" 's/^    TESTS_RC=0$/    TESTS_RC=1 # MUTANT: the absorbed-red reset is gone/'
+sed_mutate "$KR_MUT_DIR/ticket-run.sh" 's/^    TESTS_STEP_STATUS="ok"$/    TESTS_STEP_STATUS="rc=1" # MUTANT/'
+if cmp -s "$SCRIPT" "$KR_MUT_DIR/ticket-run.sh"; then
+  fail "case38: mutant identical to the real script (absorbed-red reset anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$KR_MUT_DIR/lib"
+  : > "$TEST_TMP/fake-args.txt.krm"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.krm" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+    bash "$KR_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-knownred-mut.json" --no-push --known-red "$KNOWN_RED_MUT"
+  ) >"$TEST_TMP/ticket-run-krmut.out" 2>/dev/null
+  KR_MUT_RC=$?
+  assert_eq "1" "$KR_MUT_RC" "case38 negative control: RED (intended) — without the reset the absorbed exit still reddens the run"
+  KR_MUT_STATE="$(cat "$TEST_TMP/state-knownred-mut.json" 2>/dev/null)"
+  assert_eq "red" "$(jfield "$KR_MUT_STATE" terminal)" "case38 negative control: terminal red (the generic check fired)"
+  assert_eq "skipped" "$(step_field "$KR_MUT_STATE" merge status)" "case38 negative control: merge skipped"
+fi
+rm -f "$TEST_TMP/fake-args.txt.krm"
+rm -rf "$KR_MUT_DIR"
 
 finalize_test

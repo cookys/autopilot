@@ -85,7 +85,8 @@
 // path is unmerged). A failed restore aborts the merge. Remaining conflicted paths
 // are conflict; if none remain and the merge failed for another reason, merge_failed.
 //
-// --suites affected (default) runs `node scripts/affected-suites.js --base <base-ref> --run`.
+// --suites affected (default) runs `node scripts/affected-suites.js --base <base-ref> --fast --run`
+// (the same 5-minute fast gate ticket-run.sh's tests step uses).
 // Failing suites are `rc=<nonzero> <path>` lines (the affected-suites contract). --known-red
 // is one suite path per line; only names not listed count as new red. --suites none skips
 // that step. Every child is spawned with stdin from /dev/null.
@@ -371,7 +372,9 @@ function commitMessage(branch, bodyText, model, fleetTask, reviewGeneration) {
 
 function suitesArgv(baseRef) {
   const raw = process.env.LAND_BRANCH_SUITES_CMD;
-  if (!raw) return ['node', 'scripts/affected-suites.js', '--base', baseRef, '--run'];
+  // --fast matches ticket-run.sh's tests step (the 5-minute fast gate); a bare
+  // --run here would select and run the full suite set instead.
+  if (!raw) return ['node', 'scripts/affected-suites.js', '--base', baseRef, '--fast', '--run'];
   let parsed;
   try {
     parsed = JSON.parse(raw);

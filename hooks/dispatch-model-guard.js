@@ -439,7 +439,18 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
         const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
         if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
         else {
-          const seat = String(process.env.AUTOPILOT_SEAT || '').trim();
+          let seat = String(process.env.AUTOPILOT_SEAT || '').trim();
+          if (!seat && process.env.FLEET_SEAT && approvals.some(a => a && Array.isArray(a.executors) && a.executors.length)) {
+            try {
+              const identity = spawnSync('fleet', ['whoami', '--json'], { encoding: 'utf8', timeout: 10000 });
+              if (identity.status === 0 && !identity.error) {
+                const { namespace, courier } = JSON.parse(identity.stdout);
+                if (typeof namespace === 'string' && namespace && typeof courier === 'string' && courier) {
+                  seat = `${namespace}/${courier}/${process.env.FLEET_SEAT}`;
+                }
+              }
+            } catch { /* An unresolved seat must not grant executor approval. */ }
+          }
           if (!approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || (seat && a.executors.includes(seat))))))) missing.push('go approval for dispatching seat');
         }
       } catch { missing.push('registered go approval (lookup failed)'); }

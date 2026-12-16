@@ -129,6 +129,36 @@ if case_enabled c; then
   AFTER="$(wc -l < "$TEST_TMP/connections" 2>/dev/null || echo 0)"
   assert_eq "$BEFORE" "$AFTER" '(c) no socket connection'
 fi
+if case_enabled c2; then
+  # Fleet 01M9ST7KTRKA472PG963ZS0QMW: the broker whitelist widened to the three
+  # exact grok-4.7 effort ids. Separate case from (c): the allowed-id dispatches
+  # below DO connect to the broker, so they run after (c)'s no-connection oracle
+  # and keep (c) intact. Each allowed id must reach the broker end to end — the
+  # stub server records the request model, so a pass means dispatch AND client
+  # JS both accepted it. Negative controls: every other grok name stays refused
+  # (no loose glob) and never connects. The widened refusal message must list
+  # the three ids — gpt-5.5 is refused by both the old and the new whitelist,
+  # so its message carries the full list.
+  run_dispatch c2 --runner cursor --model gpt-5.5
+  assert_eq "$DISPATCH_RC" 2 '(c2) gpt-5.5 is precondition failure'
+  assert_contains "$(cat "$TEST_TMP/c2.json")" 'grok-4.7-low/grok-4.7-medium/grok-4.7-high' '(c2) refusal lists the grok-4.7 ids'
+  G47_BEFORE="$(wc -l < "$TEST_TMP/connections" 2>/dev/null || echo 0)"
+  for _c_g47 in grok-4.7-low grok-4.7-medium grok-4.7-high; do
+    run_dispatch "c2-g47-${_c_g47}" --runner cursor --model "$_c_g47"
+    assert_eq "$DISPATCH_RC" 0 "(c2) broker dispatch with $_c_g47 exits 0"
+    if [ "$DISPATCH_RC" -ne 0 ]; then cat "$TEST_TMP/c2-g47-${_c_g47}.stderr" "$TEST_TMP/c2-g47-${_c_g47}.json"; fi
+    assert_eq "$(tail -n 1 "$TEST_TMP/requests" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>process.stdout.write(JSON.parse(d).model))')" \
+      "$_c_g47" "(c2) broker received $_c_g47"
+  done
+  for _c_refused in grok-4.7-fast grok-4.6-low; do
+    run_dispatch "c2-refused-${_c_refused}" --runner cursor --model "$_c_refused"
+    assert_eq "$DISPATCH_RC" 2 "(c2) $_c_refused is precondition failure"
+    assert_contains "$(cat "$TEST_TMP/c2-refused-${_c_refused}.json")" precondition_failed "(c2) $_c_refused result status"
+    assert_contains "$(cat "$TEST_TMP/c2-refused-${_c_refused}.json")" "got '$_c_refused'" "(c2) $_c_refused refusal names the model"
+  done
+  G47_AFTER="$(wc -l < "$TEST_TMP/connections" 2>/dev/null || echo 0)"
+  assert_eq "$((G47_BEFORE + 3))" "$G47_AFTER" '(c2) exactly the three allowed dispatches connected; refusals never did'
+fi
 if case_enabled d; then
   node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'
 const fs=require('fs'),path=require('path'),assert=require('assert/strict'),cp=require('child_process');

@@ -65,8 +65,17 @@ _AUTOPILOT_CURSOR_MODEL_SH=1
 
 # Broker implementer contract. The legacy CLI mapper below remains for the
 # review, author and local implementer consumers.
+# The broker whitelist is EXACT strings, never a loose glob: the three grok-4.7
+# effort ids (Fleet 01M9ST7KTRKA472PG963ZS0QMW) join composer here because the
+# broker seat serves them too; every other grok name (grok-4.7-fast,
+# grok-4.6-*, …) stays refused.
 cursor_broker_default_model() { printf '%s\n' 'composer-2.5'; }
-cursor_is_broker_model() { [[ "$1" =~ ^composer-[0-9][0-9.]*$ ]]; }
+cursor_is_broker_model() {
+  case "$1" in
+    grok-4.7-low|grok-4.7-medium|grok-4.7-high) return 0 ;;
+  esac
+  [[ "$1" =~ ^composer-[0-9][0-9.]*$ ]]
+}
 
 # ---------------------------------------------------------------------------
 # The grok47 family supports low through high without fast. Others clamp max to

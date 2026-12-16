@@ -310,6 +310,30 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 10e. cursor_is_broker_model — the broker whitelist (Fleet
+# 01M9ST7KTRKA472PG963ZS0QMW). EXACT strings only: the composer family regex
+# still passes, the three grok-4.7 effort ids join it, and every other grok
+# name (grok-4.7-fast, grok-4.6-low, grok-4.7-low-fast, …) stays refused —
+# a loosened glob here would re-open exactly the fail-open this suite's
+# P15/P12 guards exist to prevent.
+# ---------------------------------------------------------------------------
+for _broker_ok in composer-2.5 composer-2 composer-2.5.1 \
+  grok-4.7-low grok-4.7-medium grok-4.7-high; do
+  if cursor_is_broker_model "$_broker_ok"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "cursor_is_broker_model $_broker_ok → expected true"
+  fi
+done
+for _broker_no in grok-4.7-fast grok-4.6-low grok-4.7-low-fast grok-4.7 grok-composer-2.5-fast composer-2.5x Composer-2.5 grok-4.7x; do
+  if cursor_is_broker_model "$_broker_no"; then
+    fail "cursor_is_broker_model $_broker_no → expected false (whitelist is exact strings, no loose glob)"
+  else
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
+done
+
+# ---------------------------------------------------------------------------
 # 11. PURITY — cursor_enabled_ids / cursor_is_enabled_id invoke NO binary.
 # Poison PATH with a cursor-agent stub that writes a sentinel file if it is
 # ever invoked; assert the sentinel does not exist after calling both.

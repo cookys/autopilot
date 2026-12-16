@@ -21,8 +21,8 @@ function brokerConfig(runner = 'cursor', env = process.env) {
   if (runner === 'cursor') return {
     runner, socket: env.AUTOPILOT_CURSOR_BROKER_SOCK || '/srv/cursor-broker/sock',
     workRoot: env.AUTOPILOT_CURSOR_WORK_ROOT || '/srv/cursor-work',
-    modelPattern: /^composer-[0-9][0-9.]*$/, defaultModel: 'composer-2.5',
-    modelError: 'cursor broker requires a composer model', quotaObserver: './cursor-quota-observe',
+    modelPattern: /^(?:composer-[0-9][0-9.]*|grok-4\.7-(?:low|medium|high))$/, defaultModel: 'composer-2.5',
+    modelError: 'cursor broker requires a composer model or one of grok-4.7-low/grok-4.7-medium/grok-4.7-high', quotaObserver: './cursor-quota-observe',
   };
   if (runner === 'kimi') return {
     runner, socket: env.AUTOPILOT_KIMI_BROKER_SOCK || '/srv/kimi-broker-team/sock',

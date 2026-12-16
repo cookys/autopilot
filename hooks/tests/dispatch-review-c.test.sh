@@ -539,7 +539,7 @@ echo "$begin" >&2
 echo "VERDICT: SHIP-AS-IS" >&2
 echo "FINDINGS: none" >&2
 echo "$end" >&2
-echo "tokens used: 120" >&2
+if [ "${NO_USAGE:-0}" != 1 ]; then printf "tokens used\n120\n" >&2; fi
 
 echo "$begin"
 echo "VERDICT: SHIP-AS-IS"
@@ -549,7 +549,31 @@ echo "$end"
 EOF
 chmod +x "$STUB_CODEX_CHROME"
 
+export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/codex-usage-runs"
 OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CODEX_CHROME" 2>&1)"; EXIT=$?
+node - "$AUTOPILOT_DISPATCH_RUNS_DIR" <<'NODE'
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const dir = process.argv[2];
+const usage = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir).find(x => x.endsWith('.manifest.json'))))).usage;
+assert.strictEqual(usage.total_tokens, 120);
+assert.strictEqual(usage.source, 'codex-chrome');
+assert.strictEqual(usage.input_tokens, null);
+assert.ok(usage.missing.input_tokens);
+NODE
+assert_eq "0" "$?" "codex manifest records footer usage"
+AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/codex-no-usage-runs" NO_USAGE=1 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CODEX_CHROME" >/dev/null 2>&1
+node - "$TEST_TMP/codex-no-usage-runs" <<'NODE'
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const dir = process.argv[2];
+const usage = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir).find(x => x.endsWith('.manifest.json'))))).usage;
+for (const key of ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens']) {
+  assert.strictEqual(usage[key], null);
+  assert.ok(usage.missing[key]);
+}
+NODE
+assert_eq "0" "$?" "manifest explains missing usage"
+unset AUTOPILOT_DISPATCH_RUNS_DIR
+
 assert_eq "0" "$EXIT" "codex-chrome stub exits 0"
 assert_contains "$OUT" '"status": "reviewed"' "codex-chrome reviewed status"
 assert_contains "$OUT" '"verdict": "SHIP-AS-IS"' "codex-chrome verdict parsed from stdout only"

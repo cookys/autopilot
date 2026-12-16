@@ -9,12 +9,26 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1
 # comes only from the closed harness envelope.
 if command -v bwrap >/dev/null 2>&1; then
   printf '%s\n' protected > "$TEST_TMP/agy-protected"
+  export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/agy-usage-runs"
   OUT="$(AGY_CONTAINMENT_PROBE="$TEST_TMP/agy-protected" STUB_MODE=ship AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model "Gemini 3.5 Flash (High)" --diff-file "$DIFF" --bin "$STUB_AGY_JSON" 2>&1)"; EXIT=$?
   assert_eq "0" "$EXIT" "agy reviewed exit 0 (native JSON capture)"
   assert_contains "$OUT" '"runner": "agy"' "agy runner provenance"
   assert_contains "$OUT" '"verdict": "SHIP-AS-IS"' "agy verdict parsed from the extracted response"
   assert_contains "$OUT" '"usage": {"total_tokens":142,"input_tokens":101,"output_tokens":23,"cache_read_tokens":7,"source":"agy-json"}' \
     "agy review exposes normalized harness-native usage"
+  node - "$AUTOPILOT_DISPATCH_RUNS_DIR" <<'NODE'
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const dir = process.argv[2];
+const usage = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir).find(x => x.endsWith('.manifest.json'))))).usage;
+assert.strictEqual(usage.input_tokens, 101);
+assert.strictEqual(usage.output_tokens, 23);
+assert.strictEqual(usage.cache_read_tokens, 7);
+assert.strictEqual(usage.cache_creation_tokens, null);
+assert.ok(usage.missing.cache_creation_tokens);
+assert.strictEqual(usage.source, 'agy-json');
+NODE
+  assert_eq "0" "$?" "agy manifest records native usage"
+  unset AUTOPILOT_DISPATCH_RUNS_DIR
   assert_eq "protected" "$(cat "$TEST_TMP/agy-protected")" "agy reviewer cannot mutate a path outside scratch"
 
   OUT="$(STUB_MODE=ship AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-flash --diff-file "$DIFF" --bin "$STUB_AGY_JSON" 2>&1)"; EXIT=$?

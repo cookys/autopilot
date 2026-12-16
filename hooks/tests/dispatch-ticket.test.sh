@@ -106,8 +106,7 @@ for _wait_i in $(seq 1 100); do
   sleep 0.1
 done
 if [ -z "$launch_line" ]; then
-  echo "FAIL: the detached launch record never landed in $HOME/runner-args.log within 10s" >&2
-  exit 1
+  fail "the detached launch record never landed in $HOME/runner-args.log within 10s"
 fi
 [[ "$launch_line" != *"--dry-run"* ]]
 [[ "$launch_line" == *"--branch feat/"* ]]
@@ -148,4 +147,4 @@ preview="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_commits" --re
 out_commits="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_commits" --repo-root "$repo")"
 [[ "$out_commits" == *"\"branch\":\"$committed_branch-3\""* ]]
 git -C "$repo" show-ref --verify --quiet "refs/heads/$committed_branch"
-printf 'PASS dispatch-ticket dry-run and done_when\n'
+finalize_test

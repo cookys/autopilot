@@ -68,7 +68,9 @@ function gitRootOf(dir) {
       if (st.isSymbolicLink()) {
         if (++hops > 64) { real = abs; break; } // symlink loop: fall back to the literal walk
         const target = fs.readlinkSync(d);
-        d = path.isAbsolute(target) ? target : path.join(path.dirname(d), target);
+        let parent = path.dirname(d);
+        try { parent = fs.realpathSync(parent); } catch { /* use the literal parent */ }
+        d = path.isAbsolute(target) ? target : path.join(parent, target);
         continue; // re-stat the resolved path
       }
       chain.push(d);

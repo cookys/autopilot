@@ -324,6 +324,24 @@ test('new file under a symlink into a git repo resolves to the repo', () => {
   assert.equal(res.status, 2, `symlinked repo subdir write denied (got ${res.status}, stderr: ${res.stderr})`);
 });
 
+test('relative symlink target resolves from the real parent before denying executor writes', () => {
+  const { dir, env } = sandbox();
+  makeRepo(path.join(dir, 'repo'));
+  const parent = path.join(dir, 'a', 'b');
+  const other = path.join(dir, 'other');
+  fs.mkdirSync(parent, { recursive: true });
+  fs.mkdirSync(other);
+  fs.symlinkSync(other, path.join(parent, 'via'));
+  fs.symlinkSync('../repo', path.join(other, 'to-repo'));
+  const proj = path.join(dir, 'proj');
+  writeBrief(proj, 'sessRelative', 'agentRelative', EXEC_BRIEF);
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sessRelative', agentId: 'agentRelative', cwd: dir,
+    tool: 'Write', input: { file_path: path.join(parent, 'via', 'to-repo', 'new.js') },
+  }), env);
+  assert.equal(res.status, 2, `relative symlink write denied (got ${res.status}, stderr: ${res.stderr})`);
+});
+
 // A dangling symlink into a repo (/tmp/out.js -> <repo>/new.js): following the link leaf lands
 // inside the repo even though the link target does not exist; the guard must not fail open.
 test('dangling symlink into a git repo resolves to the repo', () => {

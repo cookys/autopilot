@@ -370,7 +370,8 @@ if [ "$REVIEW_CALLS" -ge 2 ]; then
     # regression that re-sent the exhausted seat or skipped the swap would not land here
     # with the agy runner the case asserts.
     ROUND="resend"
-  elif [ "$_nv_mode" = "quota_402_twice" ]; then
+  elif [ "$_nv_mode" = "quota_402_twice" ] || [ "$_nv_mode" = "quota_large_log" ] \
+    || [ "$_nv_mode" = "quota_drain_stdin" ] || [ "$_nv_mode" = "diff_402" ]; then
     # Same rule: the second call is the fallback seat's attempt, still round 1. Without
     # this override the round-2 ladder path would consume the call and the case would
     # measure the wrong thing.
@@ -416,7 +417,7 @@ case "$MODE" in
     fi
     _q_raw="$(mktemp -t ticket-run-fake-drain-XXXXXX.log)"
     printf 'HTTP 402 usage balance exhausted\n' > "$_q_raw"
-    printf '{"status":"no_verdict","raw_log":"%s"}\n' "$_q_raw"
+    printf '{"status":"no_verdict","verdict":null,"raw_log":"%s"}\n' "$_q_raw"
     exit 1 ;;
   quota_large_log)
     if [ "$REVIEW_CALLS" -ge 2 ]; then
@@ -426,12 +427,12 @@ case "$MODE" in
     _q_raw="$(mktemp -t ticket-run-fake-large-XXXXXX.log)"
     head -c 200000 /dev/zero | tr '\0' x > "$_q_raw"
     printf '\nHTTP 402 usage balance exhausted\n' >> "$_q_raw"
-    printf '{"status":"no_verdict","raw_log":"%s"}\n' "$_q_raw"
+    printf '{"status":"no_verdict","verdict":null,"raw_log":"%s"}\n' "$_q_raw"
     exit 1 ;;
   diff_402)
     _q_raw="$(mktemp -t ticket-run-fake-diff-XXXXXX.log)"
     printf '%s\n' '@@ -402,6 +402,7 @@' 'ordinary quota and billing documentation' > "$_q_raw"
-    printf '{"status":"no_verdict","raw_log":"%s"}\n' "$_q_raw"
+    printf '{"status":"no_verdict","verdict":null,"raw_log":"%s"}\n' "$_q_raw"
     exit 1 ;;
   precondition_rc2)
     # dispatch-review precondition failure (rc=2): the rail refuses BEFORE any reviewer

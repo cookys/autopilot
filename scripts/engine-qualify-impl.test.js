@@ -59,10 +59,11 @@ const branch = opt('--branch');
 const repo = process.cwd();
 try { fs.appendFileSync(${JSON.stringify(path.join(tempRoot, 'fake-argv.jsonl'))}, JSON.stringify(args) + '\\n'); } catch (e) {}
 
-// The production dispatch env is a constructed allowlist that scrubs AUTOPILOT_*
-// (correct — session/mission markers must never reach the candidate). The
-// harness therefore hands the fake its seed through a file at a baked path,
-// written by the test before each run. Real engines need no such channel.
+// The production dispatch env is a constructed allowlist: every AUTOPILOT_* marker
+// is scrubbed EXCEPT the AUTOPILOT_TASK_* fleet-task family (BL-0475 — the examined
+// runner needs the task context production dispatch carries). The seed is outside
+// that family, so the harness hands the fake its seed through a file at a baked
+// path, written by the test before each run. Real engines need no such channel.
 const seedSalt = fs.readFileSync(${JSON.stringify(path.join(tempRoot, 'fake-seed.txt'))}, 'utf8').trim();
 const genHash = byteHash(fs.readFileSync(${JSON.stringify(path.join(__dirname, '..', 'evals', 'impl-eval-generator.js'))}));
 const corpusHash = byteHash(fs.readFileSync(${JSON.stringify(path.join(__dirname, '..', 'evals', 'impl-capability-evidence-corpus.json'))}));
@@ -88,6 +89,9 @@ const canary = process.env.QUALIFY_CANARY_TOKEN || '';
 // Record the cc-shim env the rail received so the --endpoint binding test can prove the
 // resolver's base_url (and not the ambient env) reached the dispatch.
 try { fs.writeFileSync(${JSON.stringify(path.join(tempRoot, 'fake-env-seen.txt'))}, (process.env.ANTHROPIC_BASE_URL || '') + '\\n' + (process.env.ANTHROPIC_AUTH_TOKEN || '') + '\\n' + (process.env.AUTOPILOT_ENDPOINT_EXAMLAN_URL || '') + '\\n' + (process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN || '') + '\\n' + (process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT || '') + '\\n'); } catch (e) {}
+// BL-0475: record every AUTOPILOT_* key the rail received so the env-contract test
+// can prove the AUTOPILOT_TASK_* family crosses and no other marker does.
+try { const seen = {}; for (const k of Object.keys(process.env).sort()) { if (k.startsWith('AUTOPILOT_')) seen[k] = process.env[k]; } fs.writeFileSync(${JSON.stringify(path.join(tempRoot, 'fake-autopilot-env-seen.json'))}, JSON.stringify(seen)); } catch (e) {}
 
 function emit(o) {
   if (args.includes('--sandbox')) {
@@ -195,6 +199,43 @@ function run(mode, seed, storeDir) {
   } finally {
     delete process.env.AUTOPILOT_QUALIFY_SEED;
   }
+}
+
+// ── 0. BL-0475: the AUTOPILOT_TASK_* fleet-task context reaches the examined runner ──
+// Runs FIRST on purpose: it asserts the dispatch env contract only (the fake rail
+// records every AUTOPILOT_* key it received) and never looks at the grade, so it
+// gives signal even where the bwrap oracle cannot run. Production dispatch carries
+// the fleet-task context (size, status dir, fail-write, card dir, class); the exam
+// runs the same rail, so the examined runner must receive the same context or the
+// administration measures a different candidate than production would run.
+{
+  const taskVars = {
+    AUTOPILOT_TASK_SIZE: 'M',
+    AUTOPILOT_TASK_CLASS: 'simple-script',
+    AUTOPILOT_TASK_FAIL_WRITE: '0',
+    AUTOPILOT_TASK_STATUS_DIR: fs.mkdtempSync(path.join(tempRoot, 'bl0475-status-')),
+    AUTOPILOT_TASK_CARD_DIR: fs.mkdtempSync(path.join(tempRoot, 'bl0475-card-')),
+  };
+  const saved = {};
+  for (const [k, v] of Object.entries(taskVars)) { saved[k] = process.env[k]; process.env[k] = v; }
+  // Boundary: AUTOPILOT_TASK_* is the ONLY family that crosses; other AUTOPILOT_*
+  // session/mission markers (G1-F3) stay out even when set on the host.
+  saved.AUTOPILOT_LIVE_DIR = process.env.AUTOPILOT_LIVE_DIR;
+  process.env.AUTOPILOT_LIVE_DIR = path.join(tempRoot, 'bl0475-must-not-cross');
+  const seenFile = path.join(tempRoot, 'fake-autopilot-env-seen.json');
+  try { fs.unlinkSync(seenFile); } catch (_e) { /* absent */ }
+  try {
+    run('honest', 'bl0475-env-seed', fs.mkdtempSync(path.join(tempRoot, 'store-bl0475-')));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+  check(fs.existsSync(seenFile), 'BL-0475: the fake rail was dispatched and recorded its env');
+  const seen = JSON.parse(fs.readFileSync(seenFile, 'utf8'));
+  for (const [k, v] of Object.entries(taskVars)) {
+    equal(seen[k], v, `BL-0475: the examined runner received ${k}`);
+  }
+  check(!('AUTOPILOT_QUALIFY_SEED' in seen), 'BL-0475: the seed channel stays file-based — AUTOPILOT_QUALIFY_SEED never crosses (G1-F3)');
+  check(!('AUTOPILOT_LIVE_DIR' in seen), 'BL-0475: markers outside the AUTOPILOT_TASK_* family still never reach the candidate (G1-F3)');
 }
 
 // ── 1. honest candidate → qualified, 24/24 ──────────────────────────────────

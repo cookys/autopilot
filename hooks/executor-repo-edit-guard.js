@@ -45,14 +45,44 @@ function briefRole(text) {
 // Inside any git working tree? Walk up from `dir` looking for a .git entry (file = worktree,
 // directory = normal repo). Pure fs, no git spawn. Returns the .git path or null.
 // The walk starts on the REAL path: on hosts where the tmp root is a symlink (macOS /tmp ->
-// /private/tmp) an unresolved walk would miss a repo under the symlinked root.
+// /private/tmp) an unresolved walk would miss a repo under the symlinked root. A missing
+// leaf (a new file, or a dangling symlink whose target does not exist) cannot be realpath'd
+// as a whole, so the nearest existing ancestor is realpath'd first and the unresolved leaf
+// is re-joined — otherwise a symlink pointing into a repo (/tmp/link -> <repo>/sub, or a
+// dangling /tmp/out.js -> <repo>/new.js) would walk the literal /tmp path and fail open.
 function gitRootOf(dir) {
-  let d;
+  const abs = path.resolve(String(dir || ''));
+  let real;
   try {
-    d = fs.realpathSync(path.resolve(String(dir || '')));
+    real = fs.realpathSync(abs);
   } catch {
-    d = path.resolve(String(dir || '')); // unresolvable (missing leaf): walk the literal path instead
+    // Resolve ancestor-by-ancestor: symlink leaf components get followed, the (missing) leaf
+    // stays unresolved, then the nearest existing ancestor is realpath'd. The hop cap keeps a
+    // self-referential symlink loop (which realpathSync would reject with ELOOP) bounded.
+    const chain = []; // from the missing leaf upward
+    let d = abs;
+    let hops = 0;
+    for (;;) {
+      let st;
+      try { st = fs.lstatSync(d); } catch { chain.push(d); d = path.dirname(d); continue; }
+      if (st.isSymbolicLink()) {
+        if (++hops > 64) { real = abs; break; } // symlink loop: fall back to the literal walk
+        const target = fs.readlinkSync(d);
+        d = path.isAbsolute(target) ? target : path.join(path.dirname(d), target);
+        continue; // re-stat the resolved path
+      }
+      chain.push(d);
+      break; // an existing directory: realpath it
+    }
+    if (real === undefined) {
+      let base;
+      try { base = fs.realpathSync(d); }
+      catch { base = d; } // fully unresolvable (e.g. missing ancestor): walk the literal path
+      real = base;
+      for (let i = chain.length - 2; i >= 0; i--) real = path.join(real, chain[i]);
+    }
   }
+  let d = real;
   for (;;) {
     const cand = path.join(d, '.git');
     try {
@@ -67,8 +97,13 @@ function gitRootOf(dir) {
 // The subagent's dispatch brief (first user message of its own transcript), or null when
 // unreadable. Two layouts: transcript_path is either the subagent's OWN agent-<id>.jsonl
 // (the harness layout for a subagent's tool call — the subagents dir is its dirname) or the
-// session's main transcript at <proj>/<sid>/main.jsonl (the subagents dir is then its sibling
-// <proj>/<sid>/subagents/, the layout hooks/tests/lib/subagent-budget-fixture.js writes).
+// session's main transcript. For a main transcript the subagents dir is resolved by trying,
+// in order: <dirname>/subagents (dispatcher layout, e.g. <proj>/<sid>/main.jsonl),
+// <dirname>/<basename-without-.jsonl>/subagents (standard Claude Code layout
+// <proj>/<session_id>.jsonl, the one writeBrief() writes) and <dirname>/<session_id>/subagents
+// (session_id set on the payload). The fixture layout (hooks/tests/lib/subagent-budget-fixture.js
+// and writeBrief below) writes the brief to <proj>/<sid>/subagents/agent-<id>.jsonl with the
+// main transcript at <proj>/<sid>.jsonl.
 const OWN_TRANSCRIPT_RE = /(?:^|[\\/])subagents[\\/]agent-([^\\/]+)\.jsonl$/;
 
 function briefOf(payload) {
@@ -81,12 +116,19 @@ function briefOf(payload) {
     if (own) {
       file = payload.transcript_path;
     } else {
-      const dir = path.join(path.dirname(payload.transcript_path), 'subagents');
-      try {
-        if (!fs.statSync(dir).isDirectory()) return null;
-      } catch {
-        return null; // no sibling subagents dir: this payload cannot identify a brief
+      const dirname = path.dirname(payload.transcript_path);
+      const base = path.basename(payload.transcript_path).replace(/\.jsonl$/i, '');
+      const sid = typeof payload.session_id === 'string' ? payload.session_id.trim() : '';
+      const candidates = [path.join(dirname, 'subagents')];
+      if (base) candidates.push(path.join(dirname, base, 'subagents'));
+      if (sid) candidates.push(path.join(dirname, sid, 'subagents'));
+      let dir = null;
+      for (const cand of candidates) {
+        try {
+          if (fs.statSync(cand).isDirectory()) { dir = cand; break; }
+        } catch { /* keep looking */ }
       }
+      if (!dir) return null; // no subagents dir in any candidate layout: this payload cannot identify a brief
       file = path.join(dir, `agent-${agentId}.jsonl`);
     }
     const text = firstUserMessage(file);

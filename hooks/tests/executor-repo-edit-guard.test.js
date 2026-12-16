@@ -196,6 +196,26 @@ test('dispatcher-style transcript_path (main transcript) also denies', () => {
   assert.equal(res.status, 2, `dispatcher layout denied (got ${res.status}, stderr: ${res.stderr})`);
 });
 
+// Review round 1 (main-transcript-subagents-path): the standard Claude Code main-transcript
+// layout is <proj>/<session_id>.jsonl (writeBrief writes exactly that at line 40); the
+// subagents dir is its sibling <proj>/<session_id>/subagents. dirname(<proj>/<sid>.jsonl) is
+// <proj>, so the guard must resolve <dirname>/<basename-without-.jsonl>/subagents too.
+test('plain main transcript <proj>/<sid>.jsonl resolves the subagents dir and denies', () => {
+  const { dir, env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  const repo = makeRepo(path.join(dir, 'repo'));
+  writeBrief(proj, 'sess5b', 'agent5b', EXEC_BRIEF);
+  const res = runHook({
+    session_id: 'sess5b',
+    transcript_path: path.join(proj, 'sess5b.jsonl'), // standard main-transcript layout
+    agent_id: 'agent5b',
+    cwd: repo,
+    tool_name: 'Edit',
+    tool_input: { file_path: path.join(repo, 'src', 'a.js') },
+  }, env);
+  assert.equal(res.status, 2, `plain main transcript denied (got ${res.status}, stderr: ${res.stderr})`);
+});
+
 // A subagent with no agent_id-style transcript layout at all (transcript_path unreadable) still
 // fails open rather than denying.
 test('subagent with unusable transcript_path fails open inside a repo', () => {
@@ -279,6 +299,46 @@ test('gitRootOf walks up for .git', () => {
   fs.mkdirSync(wt, { recursive: true });
   fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /elsewhere\n');
   assert.equal(gitRootOf(path.join(wt, 'x')), path.join(wt, '.git'));
+});
+
+// Review round 1 (git-root-symlink-new-file): realpathSync of a NEW file under a symlink into
+// a repo fails (missing leaf) and the old code walked the unresolved literal path, missing the
+// repo entirely. The guard must resolve the nearest existing ancestor through the symlink.
+test('new file under a symlink into a git repo resolves to the repo', () => {
+  const { dir } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  const repoSub = path.join(repo, 'sub');
+  fs.mkdirSync(repoSub, { recursive: true });
+  fs.symlinkSync(repoSub, path.join(dir, 'link'));
+  const missing = path.join(dir, 'link', 'new.js'); // leaf does not exist
+  assert.equal(fs.realpathSync(gitRootOf(missing)), fs.realpathSync(path.join(repo, '.git')),
+    'gitRootOf follows the symlinked dir for a missing leaf');
+  // End-to-end: the hook denies the executor Write through the symlink.
+  const { env } = sandbox();
+  const proj = path.join(dir, 'proj');
+  writeBrief(proj, 'sessSy1', 'agentSy1', EXEC_BRIEF);
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sessSy1', agentId: 'agentSy1', cwd: dir,
+    tool: 'Write', input: { file_path: missing },
+  }), env);
+  assert.equal(res.status, 2, `symlinked repo subdir write denied (got ${res.status}, stderr: ${res.stderr})`);
+});
+
+// A dangling symlink into a repo (/tmp/out.js -> <repo>/new.js): following the link leaf lands
+// inside the repo even though the link target does not exist; the guard must not fail open.
+test('dangling symlink into a git repo resolves to the repo', () => {
+  const { dir, env } = sandbox();
+  const repo = makeRepo(path.join(dir, 'repo'));
+  fs.symlinkSync(path.join(repo, 'new.js'), path.join(dir, 'out.js')); // target missing
+  const proj = path.join(dir, 'proj');
+  writeBrief(proj, 'sessSy2', 'agentSy2', EXEC_BRIEF);
+  assert.equal(fs.realpathSync(gitRootOf(path.join(dir, 'out.js'))), fs.realpathSync(path.join(repo, '.git')),
+    'gitRootOf follows the dangling symlink leaf');
+  const res = runHook(payloadFor({
+    proj, sessionId: 'sessSy2', agentId: 'agentSy2', cwd: dir,
+    tool: 'Write', input: { file_path: path.join(dir, 'out.js') },
+  }), env);
+  assert.equal(res.status, 2, `dangling symlink write denied (got ${res.status}, stderr: ${res.stderr})`);
 });
 
 // ---- negative control (repo convention, evidence-discipline §58) --------------------------------

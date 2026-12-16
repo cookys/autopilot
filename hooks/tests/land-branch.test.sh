@@ -1302,4 +1302,87 @@ assert_eq "$(jfield status)" "review_not_ship" "fail-off status"
 assert_file_absent "$FAIL_LOG" "fail-off does not call stage-event"
 unset AUTOPILOT_STAGE_EVENT_JS FAIL_LINE_LOG AUTOPILOT_TASK_FAIL_WRITE
 
+# --- default suites argv carries --fast (the 5-minute fast gate, same as ticket-run's tests step) ---
+# Fleet-Task 01M9YNFBPRSPXK223V0R138HF2 deliverable 2. With LAND_BRANCH_SUITES_CMD unset the
+# default argv is `node scripts/affected-suites.js --base <baseRef> --fast --run`. The fixture
+# clone carries a recording stub at that relative path (spawnSync has no cwd option, so the
+# argv runs with the process cwd = the clone): every argv line lands in the stub's log, and
+# the land log records the same command. A bare --run would select the full suite set instead
+# of the fast gate. The stub is committed on feat/land (land-branch refuses a dirty tree), and
+# the merge is checked out of develop, which has no scripts/ dir, so the stub is never executed
+# by the merge itself — only the default-argv suites call runs it.
+reset_env
+make_repo fastargv
+SUITES_ARGV_LOG="$TEST_TMP/fastargv-suites-args.txt"
+export SUITES_ARGV_LOG
+rm -f "$SUITES_ARGV_LOG"
+git -C "$WORK" checkout -q feat/land
+mkdir -p "$WORK/scripts"
+# The stub reads its log path from the environment (exported around each run below), so the
+# committed file carries no per-run path.
+cat > "$WORK/scripts/affected-suites.js" <<'EOF'
+const fs = require('fs');
+const log = process.env.SUITES_ARGV_LOG;
+if (log) fs.appendFileSync(log, process.argv.slice(2).join(' ') + '\n');
+process.stdout.write('rc=0 ok.test.sh\n');
+process.stdout.write('summary: 1 run, 0 failed\n');
+EOF
+git -C "$WORK" add scripts/affected-suites.js
+git -C "$WORK" commit -qm 'recording affected-suites stub'
+git -C "$WORK" checkout -q develop
+REVIEW="$TEST_TMP/review-fastargv.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "fastargv"
+assert_eq "$LAND_RC" "0" "fastargv exits 0"
+assert_eq "$(jfield status)" "landed" "fastargv lands (the stub's green summary is the suites evidence)"
+assert_contains "$(cat "$SUITES_ARGV_LOG" 2>/dev/null)" "--fast" \
+  "fastargv: the default affected-suites call carries --fast"
+assert_contains "$(cat "$SUITES_ARGV_LOG" 2>/dev/null)" "--base origin/develop" \
+  "fastargv: the default call carries --base <base-ref>"
+assert_contains "$(cat "$SUITES_ARGV_LOG" 2>/dev/null)" "--run" \
+  "fastargv: the default call carries --run"
+assert_file_exists "$(jfield log)" "fastargv: land log exists"
+assert_contains "$(cat "$(jfield log)" 2>/dev/null)" "affected-suites.js --base origin/develop --fast --run" \
+  "fastargv: the land log records the exact default argv"
+
+# Negative control (RED before the fix): strip '--fast' from the default argv in a copy of
+# the script and the same case must show the argv WITHOUT --fast. If the mutation does not
+# apply, this control proves nothing (sed_mutant refuses an identical result). The mutant run
+# uses a fresh clone so the real script's landed merge (already pushed) cannot interfere.
+FASTARGV_MUT_DIR="$TEST_TMP/mutant-scripts-fastargv"; mkdir -p "$FASTARGV_MUT_DIR"
+sed_mutant "$SCRIPT" "$FASTARGV_MUT_DIR/land-branch.js" "s/'--fast', //"
+ln -sfn "$REPO_ROOT/scripts/lib" "$FASTARGV_MUT_DIR/lib"
+make_repo fastargv_mut
+git -C "$WORK" checkout -q feat/land
+mkdir -p "$WORK/scripts"
+cp "$TEST_TMP/fastargv/scripts/affected-suites.js" "$WORK/scripts/affected-suites.js"
+git -C "$WORK" add scripts/affected-suites.js
+git -C "$WORK" commit -qm 'recording affected-suites stub'
+git -C "$WORK" checkout -q develop
+rm -f "$SUITES_ARGV_LOG"
+(
+  cd "$WORK" || exit 99
+  unset LAND_BRANCH_SUITES_CMD
+  export LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON"
+  env -u AUTOPILOT_SESSION_ID node "$FASTARGV_MUT_DIR/land-branch.js" \
+    --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+) >"$TEST_TMP/land-fastargv-mut.out" 2>"$TEST_TMP/land-fastargv-mut.err"
+FASTARGV_MUT_RC=$?
+# The control is only meaningful when the mutant RAN: it must exit 0 (the merge landed)
+# and its recording stub must have been called at all (--run and --base prove the suites
+# step executed and the argv reached the stub). Only THEN does the absence of --fast
+# mean something — a missing or empty log, a crashed mutant or a setup error would
+# otherwise pass vacuously (the review fix: 2>/dev/null + ignored rc made that possible).
+assert_eq "$FASTARGV_MUT_RC" "0" "fastargv negative control: the mutant run exits 0 (it landed)"
+assert_file_exists "$SUITES_ARGV_LOG" "fastargv negative control: the mutant's suites stub was called at all"
+FASTARGV_MUT_ARGS="$(cat "$SUITES_ARGV_LOG" 2>/dev/null)"
+assert_contains "$FASTARGV_MUT_ARGS" "--run" "fastargv negative control: the mutant argv carries --run (the suites step really ran)"
+assert_contains "$FASTARGV_MUT_ARGS" "--base origin/develop" "fastargv negative control: the mutant argv carries --base origin/develop"
+assert_not_contains "$FASTARGV_MUT_ARGS" "--fast" \
+  "fastargv negative control: RED (intended) — without the flag in the argv the call runs bare"
+rm -rf "$FASTARGV_MUT_DIR"
+unset SUITES_ARGV_LOG
+
 finalize_test

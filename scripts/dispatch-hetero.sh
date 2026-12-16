@@ -8670,20 +8670,20 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     #   directory stays where it is — scripts/reap-dispatch-worktrees.sh (with its
     #   durable branch inventory) reaps that residue later. No ownership bookkeeping,
     #   no stale-holder counting, no forced removal.
-    # The nonce is ONLY the PID plus mktemp's random suffix — no spelled-out prefix,
-    # no separator: a 235-byte held segment plus `-c` plus the nonce (≤13 bytes for a
-    # 7-digit PID) stays within git's per-component ref-length ceiling, so the
+    # The nonce is ONLY mktemp's random suffix — no PID, no spelled-out prefix,
+    # no separator: a 235-byte held segment plus `-c` plus the 6-byte nonce
+    # stays within git's per-component ref-length ceiling, so the
     # continuation is always creatable (the old `hetero-reuse-` prefix pushed a
     # 235-byte held segment to 265 — git refused, the dispatch died).
-    _rb_nonce="$(mktemp -u -d "${TMPDIR:-/tmp}/$$XXXXXX" 2>/dev/null || true)"
+    _rb_nonce="$(mktemp -u -d "${TMPDIR:-/tmp}/XXXXXX" 2>/dev/null || true)"
     _rb_nonce="${_rb_nonce##*/}"
     if [ -z "$_rb_nonce" ]; then
-      # mktemp failed: die non-zero NOW. The old PID-only fallback was a
+      # The name generation failed: die non-zero NOW. The old PID-only fallback was a
       # deterministic, guessable name — it would reopen exactly the pre-registration
       # race RULE 1 closes.
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
       REUSE_BRANCH_LOCK_FD=""
-      _wt_lock_fail "cannot derive a per-call continuation nonce for $BRANCH (mktemp failed); the deterministic PID fallback is refused"
+      _wt_lock_fail "cannot derive a per-call continuation nonce for $BRANCH (unstable-name allocation failed); the deterministic PID fallback is refused"
     fi
     _rb_new="${BRANCH}-c${_rb_nonce}"
     # Remote-name exclusion (restored from the pre-nonce rail): before the branch is

@@ -6,7 +6,7 @@
 # ownership proof was added; the class is eliminated with two rules, each with a case and
 # a negative control below:
 #   RULE 1 — per-call unique names: the continuation branch name carries a per-call random
-#       nonce ($$ plus mktemp's random suffix) — `<branch>-c<nonce>` — and the worktree
+#       nonce (mktemp's random suffix) — `<branch>-c<nonce>` — and the worktree
 #       path already ends in mktemp's random suffix; both are confirmed absent right
 #       before creation, so no other journey can pre-register the same name.
 #   (cont-two) two re-dispatches onto the SAME held branch produce DIFFERENT continuation
@@ -94,7 +94,7 @@
 #   (cont-replay-mut) THE red without the fix: the mutant restores the replay on both
 #       branches — the failure report is gone (raw git output on stderr) and the
 #       orphan-writer dispatch stalls past its timeout.
-#   (cont-longname) the nonce is only PID + mktemp's random suffix: a 235-byte held segment
+#   (cont-longname) the nonce is only mktemp's random suffix: a 235-byte held segment
 #       keeps the continuation's last segment ≤255 bytes and the continuation succeeds
 #       (the old `hetero-reuse-` prefix pushed it to 265 — git refuses, the dispatch dies).
 #   (cont-remote-taken) the restored remote-name exclusion: with a configured `origin`
@@ -1461,11 +1461,11 @@ echo "PROBE cont-replay-mut-w rc=$rc elapsed=${_elapsed}s (stall confirmed: remo
 while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; pkill -P "$_p" 2>/dev/null || true; done < "$ORPHIDS_W"
 rm -rf "$MUT_ROOT"
 
-# --- (cont-longname) the nonce is only PID + mktemp suffix: a 235-byte held segment -----
+# --- (cont-longname) the nonce is only mktemp's random suffix: a 235-byte held segment -----
 # must not push the continuation's last segment past 255 bytes. The old nonce carried the
 # spelled-out `hetero-reuse-` prefix (28 bytes): a 235-byte held segment produced a
-# 265-byte segment that git refuses, and the dispatch died. PID + 6 random chars keeps the
-# segment at 250: git-creatable, and ≤255.
+# 265-byte segment that git refuses, and the dispatch died. The 6 random chars keep the
+# segment at 243: git-creatable, and ≤255.
 new_target cont-longname
 LONG_SEG="$(printf 'a%.0s' $(seq 1 235))"
 assert_eq '235' "${#LONG_SEG}" "cont-longname fixture: the held segment is 235 bytes"

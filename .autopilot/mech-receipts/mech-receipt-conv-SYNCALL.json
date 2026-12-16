@@ -36,10 +36,22 @@
   },
   "files": [
     {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "abeff320bd12a9b60194390e7f804a6a816b4599",
+      "after": "f012255a55a869b854c91e63f97a39c1374e4e14"
+    },
+    {
       "path": "scripts/lib/config-keys.json",
       "mode": "100644",
       "before": "796a9f758908536649c9d52f5cea5a707b7afc47",
       "after": "c44834d555e33a37ab18ae5a401ac064fc3ed40a"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "0831968852be62c67ee0b2398592166fb97708dc",
+      "after": "2be650a922666811be41cd8d74faa8c476408858"
     }
   ]
 }

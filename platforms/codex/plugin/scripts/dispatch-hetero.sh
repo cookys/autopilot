@@ -4415,6 +4415,7 @@ write_manifest() {
     campaign_scope_fields=", \"campaign_scope\": \"none_declared\", \"enforcement_mode\": \"$(_flat_json_escape "$MISSION_ENFORCEMENT_MODE_SEEN")\""
   fi
   campaign_scope_fields="$campaign_scope_fields, \"mount_containment\": \"${MANIFEST_MOUNT_CONTAINMENT:-refused}\", \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}"
+  campaign_scope_fields="$campaign_scope_fields, \"mirror_sync\": \"${MIRROR_SYNC:-skipped}\""
   # Compact tip_verify for the manifest. The result JSON keeps the command
   # tails; this write (including the finalize that stamps final_status) keeps
   # only the status scalar and the source. Inline so detach's declare -f of
@@ -12184,6 +12185,29 @@ seat_strike_capture() {
 # sets OUTCOME_* and performs the outcome-specific side effects (passive_capture; worktree
 # removal on clean success) EXACTLY as the pre-R1 inline tree did — the existing hetero tests
 # assert the resulting stdout/exit byte-for-byte, guarding this refactor.
+# Synchronize generated Codex payload before validating the delivered tip.
+mirror_sync() {
+  MIRROR_SYNC=skipped
+  [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && [ -z "$DIRTY" ] && [ "$AGENT_EXIT" -eq 0 ] || return 0
+  [ -f "$WT/scripts/sync-codex-plugin-skills.sh" ] || return 0
+  local trailer status
+  trailer="$(_wt_git log -1 --format=%B | sed -n '/^Fleet-Task: /p' | tail -n 1)"
+  if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
+    MIRROR_SYNC=failed
+  elif ! status="$(_wt_git status --porcelain)"; then
+    MIRROR_SYNC=failed
+  elif [ -z "$status" ]; then
+    MIRROR_SYNC=clean
+  elif _wt_git add -A >/dev/null 2>&1 && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
+    MIRROR_SYNC=committed
+    HEAD_SHA="$(_wt_git rev-parse HEAD)"
+  else
+    MIRROR_SYNC=failed
+  fi
+  [ "$MIRROR_SYNC" != failed ] || printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+  return 0
+}
+
 classify_outcome() {
   # The target pre-commit runs over the complete UNVERIFIED range — the caller's base
   # ($CONTENT_BASE_SHA, == $BASE_SHA on every non-scratch path; set next to the
@@ -12763,6 +12787,7 @@ detached_main() {
   capture_scratch_files || { AGENT_EXIT=1; }
   [ -n "$hb_pid" ] && { kill "$hb_pid" 2>/dev/null || true; wait "$hb_pid" 2>/dev/null || true; }
   compute_artifacts
+  mirror_sync
   classify_outcome
   # Detached child owns continuation WO terminalization; parent must not mark stale failed.
   # Closeout runs after this so a finalizer failure (keep outcome) is what gets recorded.
@@ -12893,7 +12918,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
@@ -13071,6 +13096,7 @@ capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
 trap - INT TERM
 compute_artifacts
+mirror_sync
 classify_outcome
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
 # Closeout is after the finalizer so a downgraded failure is recorded, not "committed".

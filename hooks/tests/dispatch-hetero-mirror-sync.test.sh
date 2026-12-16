@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+export TMPDIR=/tmp
+. "$(dirname "$0")/lib.sh"
+install_cli_sentinels
+unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH GIT_ALLOW_PROTOCOL
+unset AUTOPILOT_FLEET_TASK
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/locks"
+export DISPATCH_QUIET=1 AUTOPILOT_GROK_EFFORT_PROBE=0
+export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs" ENGINE_CAPABILITY_DIR="$TEST_TMP/capability" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR" "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR"
+SBX="$TEST_TMP/repo"
+mkdir -p "$SBX/scripts" "$SBX/platforms/codex/plugin/scripts"
+git -C "$SBX" init -q -b develop
+git -C "$SBX" config user.name test
+git -C "$SBX" config user.email test@example.com
+printf 'old\n' > "$SBX/scripts/example"
+cp "$SBX/scripts/example" "$SBX/platforms/codex/plugin/scripts/example"
+cat > "$SBX/scripts/sync-codex-plugin-skills.sh" <<'SYNC'
+#!/usr/bin/env bash
+cp scripts/example platforms/codex/plugin/scripts/example
+SYNC
+git -C "$SBX" add -A
+git -C "$SBX" commit -q -m base
+STUB="$TEST_TMP/agy"
+cat > "$STUB" <<'STUB'
+#!/usr/bin/env bash
+if [ "$MIRROR_CASE" = committed ]; then echo new > scripts/example; else echo new > other; fi
+git add -A
+git commit -q -m 'test: implementation' -m 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29'
+printf '%s\n' '{"conversation_id":"fixture","response":"done","status":"SUCCESS","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+chmod +x "$STUB"
+make_agy_stub_versioned "$STUB"
+printf 'edit the tree\n' > "$TEST_TMP/prompt"
+for kind in committed clean; do
+  export MIRROR_CASE="$kind"
+  rc=0
+  out="$(cd "$SBX" && bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch "test-$kind" --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd true 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || printf "%s\n" "$out" >&2
+  assert_eq "$rc" 0 "$kind dispatch"
+  result="$(printf '%s\n' "$out" | grep '^{' | tail -n 1)"
+  id="$(printf '%s' "$result" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).run_id))')"
+  state="$(node -e 'process.stdout.write(require(process.argv[1]).mirror_sync)' "$AUTOPILOT_DISPATCH_RUNS_DIR/$id.manifest.json")"
+  assert_eq "$state" "$kind" "$kind manifest"
+  count="$(git -C "$SBX" rev-list --count "develop..test-$kind")"
+  if [ "$kind" = committed ]; then
+    assert_eq "$count" 2 'sync commit added'
+    assert_eq "$(git -C "$SBX" log -1 --format=%s "test-$kind")" 'chore: codex 鏡像同步' 'sync subject'
+    assert_eq "$(git -C "$SBX" log -1 --format=%B "test-$kind" | tail -n 1)" 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29' 'sync trailer'
+    assert_eq "$(git -C "$SBX" show "test-$kind:platforms/codex/plugin/scripts/example")" new 'mirror content'
+  else
+    assert_eq "$count" 1 'clean adds no commit'
+  fi
+done
+finalize_test

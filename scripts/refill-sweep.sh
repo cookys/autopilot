@@ -500,6 +500,11 @@ board_json="$(timeout 20 node "$BOARD_JS" --json 2>/dev/null)" || board_json=""
 # Prints that seat's row as one JSON line on stdout. Inventories the seat, then reports it.
 sweep_seat() { # <member>
   local member="$1"
+  # Per-seat copy: the walk runs this function in the sweep's OWN shell (so the digest_total it
+  # moves on starts persists to the next seat), and REPO_ROOT must not leak a resolved mapping
+  # into a later seat whose own repo did not resolve (notes set) — every seat starts from the
+  # sweep's base repo root, exactly as the command-substitution capture used to guarantee.
+  local REPO_ROOT="$REPO_ROOT"
   local seat="$member"
   local running=0 started=0 startable=0 reason="" notes="" reason_json="" queue_json="" queue_ok=0
   local m="" cid="" candidates="[]" start_ids=""
@@ -600,10 +605,24 @@ sweep_seat() { # <member>
   local max_start_per_round=$((PER_SEAT - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
   [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"
-  # The machine cap is fleet-wide: the digest count of every seat (digest_total, counted up
-  # front), not this seat's own running. It precedes the per-seat cap — the same order the
-  # retired fill loop checked — so a dry run at machine cap reports machine_cap even on an
-  # empty seat; started stays 0 here, the pre-rfa2 expression kept intact.
+  # The start budget for this seat's collection (review round 1: the round cap alone is not
+  # headroom — a seat with 1 slot left must not start max_start_per_round tickets). Clamp to
+  # the per-seat headroom left (PER_SEAT - capacity_live) AND the machine headroom left
+  # (MACHINE_CAP - digest_total): digest_total is the fleet-wide census the starts block moves
+  # with every start, and the walk runs sweep_seat in the sweep's own shell, so the next seat
+  # budgets against the updated total and cannot overshoot MACHINE_CAP across seats.
+  local start_budget="$max_start_per_round"
+  local seat_headroom=$((PER_SEAT - capacity_live))
+  [ "$seat_headroom" -ge 0 ] || seat_headroom=0
+  if [ "$start_budget" -gt "$seat_headroom" ]; then start_budget="$seat_headroom"; fi
+  local machine_headroom=$((MACHINE_CAP - digest_total))
+  [ "$machine_headroom" -ge 0 ] || machine_headroom=0
+  if [ "$start_budget" -gt "$machine_headroom" ]; then start_budget="$machine_headroom"; fi
+  # The machine cap is fleet-wide: the digest count of every seat (digest_total — the census
+  # counted up front, moved by every start this sweep makes), not this seat's own running. It
+  # precedes the per-seat cap — the same order the retired fill loop checked — so a dry run at
+  # machine cap reports machine_cap even on an empty seat; started stays 0 here, the pre-rfa2
+  # expression kept intact.
   [ -n "$notes" ] || [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || notes="machine_cap"
   # A capped seat starts nothing this round — the same gate the retired fill loop's
   # `while [ -z "$notes" ]` had; a full seat still reports its cap reason so the row tells
@@ -649,10 +668,10 @@ sweep_seat() { # <member>
         if [ "$startable" -le 3 ]; then
           candidates="$(printf '%s' "$candidates" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:process.argv[1],title:process.argv[2]}); process.stdout.write(JSON.stringify(a));' "$cid" "$_ctitle")"
         fi
-        # A non-dry-run round starts what its cap allows; the dry run only inventories. The
-        # cap and the notes gate are applied here, once, so the start block below never
-        # re-derives them.
-        if [ "$DRY_RUN" -ne 1 ] && [ -z "$notes" ] && [ "$startable" -le "$max_start_per_round" ]; then
+        # A non-dry-run round starts what its start budget allows; the dry run only inventories.
+        # The budget (round cap clamped to the per-seat and machine headroom left) and the notes
+        # gate are applied here, once, so the start block below never re-derives them.
+        if [ "$DRY_RUN" -ne 1 ] && [ -z "$notes" ] && [ "$startable" -le "$start_budget" ]; then
           start_ids="${start_ids:+$start_ids$'\n'}$cid"
         fi
         continue
@@ -693,6 +712,10 @@ sweep_seat() { # <member>
         spawn_pid=$!
         disown 2>/dev/null || true
         started=$((started + 1))
+        # Each start holds a fresh digest:<id> claim until its run ends: move the fleet-wide
+        # machine census with it, so the next seat in this walk budgets against the updated
+        # total (the walk runs sweep_seat in the sweep's own shell — see the row-file capture).
+        digest_total=$((digest_total + 1))
         printf '{"at":%d,"seat":"%s","task":"%s","log":"%s","pid":%d}\n' "$(date +%s%3N)" "$seat" "$sid" "$start_log" "$spawn_pid" >> "$starts_jsonl" 2>/dev/null || echo "refill-sweep: warn: cannot append $starts_jsonl" >&2
         echo "refill-sweep: started task=$sid seat=$seat log=$start_log" >&2
       done <<< "$start_ids"
@@ -721,7 +744,7 @@ sweep_seat() { # <member>
 # Every seat, one at a time: one seat's failure is that seat's row, never the sweep's exit. The
 # row is printed for a dry run and a --json run alike; a non-dry-run round starts its seat's
 # candidates inside sweep_seat before its row is printed.
-# All three temp files are created here, AFTER the single-instance flock was taken and immediately
+# All four temp files are created here, AFTER the single-instance flock was taken and immediately
 # before the EXIT trap: every earlier exit (including the expected non-failure lock-contention
 # exit) must leave no temp files behind.
 REFILL_SWEEP_LIVE_FILE="$(mktemp -t refill-sweep-live-XXXXXX)" || {
@@ -735,12 +758,18 @@ RUNNING_SCAN_WORKTREE_REPO="__unset__"
 REFILL_SWEEP_PROGRESS_SEEN_FILE="$(mktemp -t refill-sweep-progress-seen-XXXXXX)" || exit 1
 REFILL_SWEEP_REASONS_FILE="$(mktemp -t refill-sweep-reasons-XXXXXX)" || {
   echo "refill-sweep: mktemp failed" >&2; exit 1; }
-trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEEP_PROGRESS_SEEN_FILE"' EXIT
+# One row file for the walk: sweep_seat's row is captured through it instead of a command
+# substitution so the function runs in the sweep's OWN shell — the digest_total it moves on
+# every start is then the updated fleet-wide census the next seat's budget reads.
+REFILL_SWEEP_ROW_FILE="$(mktemp -t refill-sweep-row-XXXXXX)" || {
+  echo "refill-sweep: mktemp failed" >&2; exit 1; }
+trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEEP_PROGRESS_SEEN_FILE" "$REFILL_SWEEP_ROW_FILE"' EXIT
 
 while IFS= read -r member; do
   [ -n "$member" ] || continue
   [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
-  row="$(sweep_seat "$member")"
+  sweep_seat "$member" >"$REFILL_SWEEP_ROW_FILE"
+  row="$(cat "$REFILL_SWEEP_ROW_FILE")"
   [ -n "$row" ] || continue
   if [ "$DRY_RUN" -eq 1 ] || [ "$JSON_OUT" -eq 1 ]; then
     printf '%s\n' "$row"

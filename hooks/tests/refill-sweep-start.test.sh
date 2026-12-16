@@ -63,6 +63,9 @@ export AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet"
 # dispatch-refill holds until its run ends.
 cat > "$FAKE_DIR/dispatch-refill.sh" <<'REFILL'
 #!/usr/bin/env bash
+# Record the FULL call line BEFORE parsing: $* after the shift loop below is empty, and an empty
+# line is invisible both to count_lines (grep -c .) and to the --task assertions.
+args_all="$*"
 task=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -70,7 +73,7 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-printf '%s\n' "$*" >> "$FAKE_CALLS"
+printf '%s\n' "$args_all" >> "$FAKE_CALLS"
 if [ -n "$task" ]; then
   printf '{"name":"digest:%s","state":"ACTIVE","holder":"refill-sweep-start-test"}\n' "$task" >> "$FAKE_DIR/locked"
 fi
@@ -158,7 +161,15 @@ out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
 rc=$?
 assert_eq "$rc" '0' 'round4: sweep exits 0'
 assert_contains "$out" '"reason":"waiting_on"' 'round4: the typed-wait ticket is reported waiting_on (excluded, per ticket)'
-assert_not_contains "$out" '01GGGGGGGGGGGGGGGGGGGGGGGG' 'round4: the waiting ticket is never a candidate'
+# The row reports the waiting ticket BY ID — reasons are {id, reason} pairs (the documented
+# stream-2 shape) — so a whole-row not-contains would false-positive on that pair. The id must
+# be absent from the CANDIDATES array instead: the same parsed-membership pattern the sweep
+# test's case8/12/13 use.
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01GGGGGGGGGGGGGGGGGGGGGGGG'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'round4: the waiting ticket leaves the candidates'
+fi
 assert_not_contains "$out" '01HHHHHHHHHHHHHHHHHHHHHHHH' 'round4: the non-open ticket never enters the candidates'
 assert_contains "$out" '"startable":2' 'round4: the two plain open tickets stay startable despite the waiting one'
 assert_contains "$out" '"max_start_per_round":2' 'round4: the round cap is unchanged by the waiting ticket'

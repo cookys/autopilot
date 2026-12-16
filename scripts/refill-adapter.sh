@@ -254,7 +254,10 @@ ENGINE="$(resolve_engine)"
 repo_is_git() { [ -n "$1" ] && [ -d "$1" ] && git -C "$1" rev-parse --git-dir >/dev/null 2>&1; }
 
 resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
-  local candidate=""
+  # Both fallback maps key on the BARE member: the seat map's first column and peers[].member.
+  # Take the last address segment here so a full seat address (ns/box/member) can never miss
+  # both lookups and fall through to the script's own checkout (review round 1).
+  local candidate="" seat_member="${SEAT_RESOLVED##*/}"
   if [ -n "$REPO_OVERRIDE" ]; then
     repo_is_git "$REPO_OVERRIDE" || return 1
     printf '%s' "$REPO_OVERRIDE"; return 0
@@ -276,7 +279,7 @@ resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
   if repo_is_git "$candidate"; then printf '%s' "$candidate"; return 0; fi
   # 2. the sweep's seat map: this seat's member (last segment of the address) → its mapped repo.
   if [ -n "$SEAT_RESOLVED" ] && [ -f "$SEATS_MAP" ]; then
-    candidate="$(awk -F '\t' -v member="$SEAT_RESOLVED" '$1 == member {print $2; exit}' "$SEATS_MAP" 2>/dev/null)" || candidate=""
+    candidate="$(awk -F '\t' -v member="$seat_member" '$1 == member {print $2; exit}' "$SEATS_MAP" 2>/dev/null)" || candidate=""
     if repo_is_git "$candidate"; then printf '%s' "$candidate"; return 0; fi
   fi
   # 3. the seat's OWN checkout (v3 修訂 5, the 靜止的席 clause): `fleet peers --json` cwd for this
@@ -293,7 +296,7 @@ resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
             if (row && typeof row.cwd === "string" && row.cwd.startsWith("/")) process.stdout.write(row.cwd);
           }
         } catch {}
-      });' "$SEAT_RESOLVED" 2>/dev/null)" || candidate=""
+      });' "$seat_member" 2>/dev/null)" || candidate=""
     if repo_is_git "$candidate"; then printf '%s' "$candidate"; return 0; fi
   fi
   # 4. last resort: the script's own checkout. Verified like every other candidate.

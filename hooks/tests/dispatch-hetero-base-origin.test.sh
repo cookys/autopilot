@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Explicit branch bases must use the fetched origin tip, or refuse.
+# Explicit branch bases prefer the fetched origin tip, with a local fallback.
 . "$(dirname "$0")/lib.sh"
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 ORIGIN="$TEST_TMP/origin.git"
@@ -28,9 +28,23 @@ assert_eq "$BASE" origin/develop "branch selects origin"
 assert_eq "$(git -C "$CLONE" rev-parse "$BASE")" "$TIP" "base uses origin tip, not stale local branch"
 git -C "$CLONE" branch missing "$OLD"
 BASE=missing
+resolve_explicit_base 2>"$TEST_TMP/fallback.err"
+RC=$?
+assert_eq "$RC" 0 "local branch resolves when missing on origin"
+assert_eq "$BASE" missing "local branch remains selected"
+assert_contains "$(cat "$TEST_TMP/fallback.err")" 'dispatch-hetero: base missing not on origin; using local branch' "local fallback warning"
+git -C "$CLONE" remote remove origin
+BASE=missing
+resolve_explicit_base 2>"$TEST_TMP/no-origin.err"
+RC=$?
+assert_eq "$RC" 0 "local branch resolves without origin"
+assert_eq "$BASE" missing "local branch remains selected without origin"
+assert_contains "$(cat "$TEST_TMP/no-origin.err")" 'dispatch-hetero: base missing not on origin; using local branch' "no-origin fallback warning"
+git -C "$CLONE" remote add origin "$ORIGIN"
+BASE=absent
 OUT=$(resolve_explicit_base)
 RC=$?
-assert_eq "$RC" 1 "missing origin branch refuses"
+assert_eq "$RC" 1 "branch missing on origin and locally refuses"
 assert_contains "$OUT" '"status":"refused"' "refusal status"
-assert_contains "$OUT" '"reason":"base_branch_not_on_origin"' "refusal reason"
+assert_contains "$OUT" '"reason":"base_branch_not_found"' "refusal reason"
 finalize_test

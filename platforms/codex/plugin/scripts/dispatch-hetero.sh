@@ -6836,17 +6836,22 @@ base_repo_git() {
   if [ -n "$REPO_ROOT" ]; then git -C "$REPO_ROOT" "$@"; else git "$@"; fi
 }
 base_repo_git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
-# Explicit branch names must resolve to the freshly fetched origin branch.
+# Explicit branch names prefer the freshly fetched origin branch.
 resolve_explicit_base() {
   if [ "$BASE_SUPPLIED" -eq 1 ] && [ "$BASE" != HEAD ] && [[ "$BASE" != origin/* ]] \
      && [[ ! "$BASE" =~ ^[[:xdigit:]]{7,}$ ]]; then
-    if ! base_repo_git check-ref-format "refs/heads/$BASE" >/dev/null 2>&1 \
-       || ! base_repo_git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" >/dev/null 2>&1 \
-       || ! base_repo_git rev-parse --verify --quiet "refs/remotes/origin/$BASE^{commit}" >/dev/null; then
-      printf '{"status":"refused","reason":"base_branch_not_on_origin","base":"%s"}\n' "$(_flat_json_escape "$BASE")"
+    if ! base_repo_git check-ref-format "refs/heads/$BASE" >/dev/null 2>&1; then
+      printf '{"status":"refused","reason":"base_branch_not_found","base":"%s"}\n' "$(_flat_json_escape "$BASE")"
+      return 1
+    elif base_repo_git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" >/dev/null 2>&1 \
+       && base_repo_git rev-parse --verify --quiet "refs/remotes/origin/$BASE^{commit}" >/dev/null; then
+      BASE="origin/$BASE"
+    elif base_repo_git rev-parse --verify --quiet "refs/heads/$BASE^{commit}" >/dev/null; then
+      printf 'dispatch-hetero: base %s not on origin; using local branch\n' "$BASE" >&2
+    else
+      printf '{"status":"refused","reason":"base_branch_not_found","base":"%s"}\n' "$(_flat_json_escape "$BASE")"
       return 1
     fi
-    BASE="origin/$BASE"
   fi
 }
 resolve_explicit_base || exit 1

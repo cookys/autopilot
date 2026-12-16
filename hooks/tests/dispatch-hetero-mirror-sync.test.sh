@@ -48,7 +48,7 @@ for kind in committed clean; do
   if [ "$kind" = committed ]; then
     assert_eq "$count" 2 'sync commit added'
     assert_eq "$(git -C "$SBX" log -1 --format=%s "test-$kind")" 'chore: codex 鏡像同步' 'sync subject'
-    assert_eq "$(git -C "$SBX" log -1 --format=%B "test-$kind" | tail -n 1)" 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29' 'sync trailer'
+    assert_eq "$(git -C "$SBX" log -1 --format=%B "test-$kind" | sed -n '/^Fleet-Task: /p' | tail -n 1)" 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29' 'sync trailer'
     assert_eq "$(git -C "$SBX" show "test-$kind:platforms/codex/plugin/scripts/example")" new 'mirror content'
   else
     assert_eq "$count" 1 'clean adds no commit'

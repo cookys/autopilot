@@ -343,6 +343,56 @@ test('single-sha --range: no record is record_missing', () => {
   } finally { r.cleanup(); }
 });
 
+const BASELINE = path.join(__dirname, '..', 'tools', 'migrate', 'suite-baseline.js');
+
+// Produce the record with the real `suite-baseline.js record` subcommand so the
+// gate is tested against the actual full-suite shape (suites object, no head
+// field), not a hand-written twin of it.
+function baselineRecord(r, results) {
+  const run = path.join(r.dir, 'full-run.txt');
+  const rec = path.join(r.dir, 'baseline.json');
+  fs.writeFileSync(run, results);
+  const p = spawnSync(process.execPath, [BASELINE, 'record', '--results', run, '--out', rec, '--root', r.dir], {
+    encoding: 'utf8', env: gitEnv(), stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.strictEqual(p.status, 0, p.stderr);
+  const written = JSON.parse(fs.readFileSync(rec, 'utf8'));
+  assert.strictEqual(written.schema, 1);
+  assert.strictEqual(typeof written.suites, 'object'); // the suite-baseline shape, not the affected-suites array
+  return rec;
+}
+
+test('pass: only a suite-baseline full-suite record, all green', () => {
+  const r = makeRepo(LAYOUT);
+  try {
+    const head = r.change({ 'scripts/tool.js': 'console.log(3);\n', 'scripts/other.js': 'console.log(4);\n' });
+    const rec = baselineRecord(r, 'rc=0 scripts/other.test.js\nrc=0 scripts/tool.test.js\n');
+    const out = runCheck(r, ['--base', r.base, '--head', head, '--record-file', rec, '--rerun', 'all', '--seed', '1']);
+    assert.strictEqual(out.status, 0, out.stderr);
+    const v = parseOut(out);
+    assert.strictEqual(v.verdict, 'pass');
+    assert.strictEqual(v.code, 'ok');
+    assert.strictEqual(v.recorded, 2);
+    assert.strictEqual(v.rerun.ran, 2);
+    assert.deepStrictEqual(v.detail, []);
+  } finally { r.cleanup(); }
+});
+
+test('recorded_red: suite-baseline record with a red suite is refused', () => {
+  const r = makeRepo(LAYOUT);
+  try {
+    const head = r.change({ 'scripts/tool.js': 'console.log(3);\n', 'scripts/other.js': 'console.log(4);\n' });
+    const rec = baselineRecord(r, 'rc=0 scripts/other.test.js\nrc=1 scripts/tool.test.js\n');
+    const out = runCheck(r, ['--base', r.base, '--head', head, '--record-file', rec, '--rerun', 'none']);
+    assert.strictEqual(out.status, 1);
+    const v = parseOut(out);
+    assert.strictEqual(v.code, 'recorded_red');
+    assert.strictEqual(v.verdict, 'refuse');
+    assert.deepStrictEqual(v.detail, ['scripts/tool.test.js']);
+    assert.match(out.stderr, /recorded run has 1 failing suites: scripts\/tool\.test\.js/);
+  } finally { r.cleanup(); }
+});
+
 test('detached worktree directory is gone after a run', () => {
   const r = makeRepo(LAYOUT);
   try {

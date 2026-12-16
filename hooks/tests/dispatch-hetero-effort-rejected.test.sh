@@ -138,6 +138,13 @@ assert_not_contains "$PROBE_OUT" "fake-value" "case 2: the probe never prints th
 assert_not_contains "$(cat "$TEST_TMP/probe-stderr")" "fake-value" "case 2: stderr never prints the token"
 
 # --- case 3: qwen_local default and explicit effort ------------------------------------------
+cat > "$STUB" <<'EOF'
+#!/usr/bin/env bash
+echo ok > effort-result.txt
+git add effort-result.txt
+git -c user.email=t@t -c user.name=t commit -q -m "test: effort fixture"
+printf '{"type":"result","is_error":false,"result":"done"}\n'
+EOF
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="FAKE-token-not-real"
 for expected in medium low; do

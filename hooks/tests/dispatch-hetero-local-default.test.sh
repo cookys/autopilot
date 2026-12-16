@@ -290,6 +290,13 @@ assert_contains "$TIE_DECISION" '"pick_reason":"tie_round_robin"' "a2rr: tie sel
 
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '\''{"free":1,"draining":false}'\'''
 
+# Explicit cc-shim on qwen_local also defaults to medium.
+mkdir -p "$TEST_TMP/explicit-worktrees"
+run_local explicit-qwen --runner cc-shim --endpoint qwen_local --model qwen --pin-reason "test fixture" --sandbox bwrap --worktree-parent "$TEST_TMP/explicit-worktrees"
+assert_eq "0" "$EXIT" "explicit qwen: cc-shim dispatch succeeds"
+assert_file_exists "$MF" "explicit qwen: manifest written"
+assert_eq "medium" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).effort||"")' "$MF")" "explicit qwen: omitted effort sends medium"
+
 # (a) implementer, no --runner -> manifest runner local, the routing table's qualified model.
 PROMPT="$TEST_TMP/prompt-a.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nScope: ok.txt\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"

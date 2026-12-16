@@ -4386,6 +4386,9 @@ write_manifest() {
   fi
   local effort_manifest_fields=""
   [ -z "${EFFORT_SENT:-}" ] || effort_manifest_fields=", \"effort\": \"$(_flat_json_escape "$EFFORT_SENT")\""
+  if [ "${CLASSIFIED_ERROR:-}" = "effort_rejected" ] && [ -n "${OUTCOME_ERR:-}" ]; then
+    effort_manifest_fields+=", \"error\": \"$(_flat_json_escape "$OUTCOME_ERR")\""
+  fi
   local pin_json=null pinned_json="$PINNED"
   [ "$PINNED" = false ] || [ "$PIN_REASON_SUPPLIED" -eq 0 ] || pin_json="\"$(_flat_json_escape "$PIN_REASON")\""
   local role_kit_manifest_fields=", \"pinned\": $pinned_json, \"pin_reason\": $pin_json"
@@ -10930,9 +10933,6 @@ try {
 process.stdout.write(out.join('\n'));
 NODE
 )" || _txt=""
-  case "${PROVIDER_ERROR_STATUS:-}" in
-    429|503) printf 'endpoint_busy'; return 0 ;;
-  esac
   # qwen_local's 27b gateway answers an effort it does not serve with HTTP 500 "Unexpected
   # reasoning effort <x>. Supported: xhigh, medium, low" — a seat-config rejection, not endpoint
   # health. Own class BEFORE the 5xx pattern below would swallow it into endpoint_unreachable
@@ -10942,6 +10942,9 @@ NODE
   if printf '%s' "$_txt" | grep -Eq 'unexpected reasoning effort'; then
     printf 'effort_rejected'; return 0
   fi
+  case "${PROVIDER_ERROR_STATUS:-}" in
+    429|503) printf 'endpoint_busy'; return 0 ;;
+  esac
   if printf '%s' "$_txt" | grep -Eq '(api error|http|status)[: =(]{0,4}(429|503)([^0-9]|$)|too many requests|service unavailable|retry-after'; then
     printf 'endpoint_busy'; return 0
   fi

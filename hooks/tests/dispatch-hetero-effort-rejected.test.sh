@@ -24,6 +24,8 @@ export AUTOPILOT_ENDPOINT_PREPROBE=off
 export AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_GPU1_TOKEN="FAKE-token-not-real"
 export ENGINE_CAPABILITY_DIR="$(mktemp -d "$TEST_TMP/cap.XXXXXX")"
+export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 SBX="$TEST_TMP/repo"
@@ -43,7 +45,7 @@ last_json() {
 STUB="$TEST_TMP/claude-effort-rejected"
 cat > "$STUB" <<'EOF'
 #!/usr/bin/env bash
-node -e 'process.stdout.write(JSON.stringify({type:"result",is_error:true,api_error_status:500,terminal_reason:"api_error",result:"API Error: 500 Unexpected reasoning effort high. Supported: xhigh, medium, low"})+"\n")'
+node -e 'process.stdout.write(JSON.stringify({type:"result",is_error:true,api_error_status:503,terminal_reason:"api_error",result:"API Error: 503 Unexpected reasoning effort high. Supported: xhigh, medium, low"})+"\n")'
 exit 1
 EOF
 chmod +x "$STUB"
@@ -74,6 +76,12 @@ node -e '
     process.exit(1);
   }
 ' "$JSON" || fail "case 1: 5xx + 'Unexpected reasoning effort high' is effort_rejected with the verbatim line in error"
+MF="$(find "$AUTOPILOT_DISPATCH_RUNS_DIR" -name '*.manifest.json' -print -quit)"
+[ -n "$MF" ] || fail "case 1: manifest missing"
+node -e '
+  const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  if (!String(o.error || "").includes("API Error: 503 Unexpected reasoning effort high. Supported: xhigh, medium, low")) process.exit(1);
+' "$MF" || fail "case 1: manifest error must contain the gateway message"
 
 # --- case 2: endpoint-probe.js reads the token from the resolver's token_file ------------------
 # The probe resolves through <probe-dir>/../resolve-endpoint.sh, so the probe is copied
@@ -114,7 +122,7 @@ EOF
 chmod +x "$PROBE_TREE/resolve-endpoint.sh"
 unset AUTOPILOT_ENDPOINT_FAKE_TOKEN 2>/dev/null || true
 PROBE_OUT="$(env -u AUTOPILOT_ENDPOINT_FAKE_TOKEN \
-  node "$PROBE_TREE/lib/endpoint-probe.js" --endpoint fake --model mini 2>/dev/null)"
+  node "$PROBE_TREE/lib/endpoint-probe.js" --endpoint fake --model mini 2>"$TEST_TMP/probe-stderr")"
 [ -n "$PROBE_OUT" ] || fail "case 2: probe printed no JSON line"
 node -e '
   const o = JSON.parse(process.argv[1]);
@@ -126,5 +134,6 @@ node -e '
   if (h.key !== "fake-value") { console.error("x-api-key", JSON.stringify(h.key)); process.exit(1); }
 ' "$HDR_FILE" || fail "case 2: the token came from token_file, trimmed, on both auth headers"
 assert_not_contains "$PROBE_OUT" "fake-value" "case 2: the probe never prints the token"
+assert_not_contains "$(cat "$TEST_TMP/probe-stderr")" "fake-value" "case 2: stderr never prints the token"
 
 finalize_test

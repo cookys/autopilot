@@ -329,6 +329,16 @@ if [ "$(cat "$REVIEW_MARKER_EARLY" 2>/dev/null || echo 0)" -ge 1 ]; then
   fi
 fi
 MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
+# The seat the review call carries, in call order: the quota seat-swap cases assert the
+# second call rides the NEXT seat, never the exhausted one.
+_prev_arg=""
+_q_runner=""
+for _a in "$@"; do
+  if [ "$_prev_arg" = "--runner" ]; then _q_runner="$_a"; fi
+  _prev_arg="$_a"
+done
+printf '%s\n' "${_q_runner:-none}" >> "$TICKET_RUN_FAKE_MODE_DIR/review-runners.log"
+unset _prev_arg _a _q_runner
 # Ladder modes: the verdict depends on which review round this is. The fake counts its OWN
 # invocations (a marker file the test resets per case); round 1 answers per $MODE, round 2
 # per review_r2 (default: same mode as round 1).
@@ -351,6 +361,20 @@ if [ "$REVIEW_CALLS" -ge 2 ]; then
     ROUND="resend"
   elif [ "$_nv_mode" = "no_verdict_then_ship" ]; then
     # the first call answered no_verdict (the ladder is re-sending): ship on this call.
+    ROUND="resend"
+  elif [ "$_nv_mode" = "quota_402_then_ship" ]; then
+    # Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: the first call answered the quota 402 shape.
+    # The second call is the SEAT SWAP (review_fallback) — the SECOND call of the SAME
+    # round, like the re-send above — so ROUND becomes "resend" and the round-2 override
+    # below never applies; the case's own call-counter branch ships on this call. A
+    # regression that re-sent the exhausted seat or skipped the swap would not land here
+    # with the agy runner the case asserts.
+    ROUND="resend"
+  elif [ "$_nv_mode" = "quota_402_twice" ] || [ "$_nv_mode" = "quota_large_log" ] \
+    || [ "$_nv_mode" = "quota_drain_stdin" ] || [ "$_nv_mode" = "diff_402" ]; then
+    # Same rule: the second call is the fallback seat's attempt, still round 1. Without
+    # this override the round-2 ladder path would consume the call and the case would
+    # measure the wrong thing.
     ROUND="resend"
   fi
 fi
@@ -385,6 +409,31 @@ case "$MODE" in
   no_verdict)
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
     exit 1 ;;
+  quota_drain_stdin)
+    if [ "$REVIEW_CALLS" -ge 2 ]; then cat > /dev/null; fi
+    if [ "$REVIEW_CALLS" -ge 3 ]; then
+      printf '{"status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      exit 0
+    fi
+    _q_raw="$(mktemp -t ticket-run-fake-drain-XXXXXX.log)"
+    printf 'HTTP 402 usage balance exhausted\n' > "$_q_raw"
+    printf '{"status":"no_verdict","verdict":null,"raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
+  quota_large_log)
+    if [ "$REVIEW_CALLS" -ge 2 ]; then
+      printf '{"status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      exit 0
+    fi
+    _q_raw="$(mktemp -t ticket-run-fake-large-XXXXXX.log)"
+    head -c 200000 /dev/zero | tr '\0' x > "$_q_raw"
+    printf '\nHTTP 402 usage balance exhausted\n' >> "$_q_raw"
+    printf '{"status":"no_verdict","verdict":null,"raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
+  diff_402)
+    _q_raw="$(mktemp -t ticket-run-fake-diff-XXXXXX.log)"
+    printf '%s\n' '@@ -402,6 +402,7 @@' 'ordinary quota and billing documentation' > "$_q_raw"
+    printf '{"status":"no_verdict","verdict":null,"raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
   precondition_rc2)
     # dispatch-review precondition failure (rc=2): the rail refuses BEFORE any reviewer
     # runs — status precondition_failed, no verdict, no findings. The ticket must still
@@ -399,6 +448,34 @@ case "$MODE" in
       exit 0
     fi
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
+    exit 1 ;;
+  quota_402)
+    # Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: the FIRST call answers the live incident's
+    # shape — status no_verdict, rc=1, and a raw_log carrying HTTP 402 / "usage balance
+    # exhausted" — so the caller can classify the failure as quota/billing and swap seats.
+    # The raw_log file is real: dispatch-review's own no_verdict carries raw_log, and the
+    # classification reads the log the way the ticket describes (靠 raw log 比對).
+    _q_raw="$(mktemp -t ticket-run-fake-quota-XXXXXX.log)"
+    printf 'grok: HTTP 402 {"error":{"message":"Grok Build usage balance exhausted"}}\n' > "$_q_raw"
+    printf '{"runner":"grok","model":"grok-4.7","status":"no_verdict","verdict":null,"error":"exited non-zero (rc=1)","raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
+  quota_402_twice)
+    # Same 402 shape on BOTH calls: the seat-swap cap must hold at one, so the second
+    # attempt (the fallback seat) must also fail and the run stays fail-closed.
+    _q_raw="$(mktemp -t ticket-run-fake-quota-XXXXXX.log)"
+    printf 'grok: HTTP 402 {"error":{"message":"Grok Build usage balance exhausted"}}\n' > "$_q_raw"
+    printf '{"runner":"grok","model":"grok-4.7","status":"no_verdict","verdict":null,"error":"exited non-zero (rc=1)","raw_log":"%s"}\n' "$_q_raw"
+    exit 1 ;;
+  quota_402_then_ship)
+    # The FIRST call answers the 402 shape; the fallback re-review ships. Keyed on the
+    # call counter, not on ROUND: the quota branch must not consume the same-seat resend.
+    if [ "$REVIEW_CALLS" -ge 2 ]; then
+      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      exit 0
+    fi
+    _q_raw="$(mktemp -t ticket-run-fake-quota-XXXXXX.log)"
+    printf 'grok: HTTP 402 {"error":{"message":"Grok Build usage balance exhausted"}}\n' > "$_q_raw"
+    printf '{"runner":"grok","model":"grok-4.7","status":"no_verdict","verdict":null,"error":"exited non-zero (rc=1)","raw_log":"%s"}\n' "$_q_raw"
     exit 1 ;;
   stderr_verdict)
     # Poison stderr with a verdict JSON and no trailing newline. stdout is authoritative.
@@ -509,19 +586,28 @@ for _a in "$@"; do
   _prev="$_a"
 done
 if [ "$_role" = implementer ] && [ "${FAKE_RESOLVE_IMPL_EMPTY:-0}" = 1 ]; then exit 1; fi
-if [ "$_role" != reviewer ] && [ "${FAKE_RESOLVE_EMPTY:-0}" = 1 ]; then exit 1; fi
+if [ "$_role" != trio ] && [ "${FAKE_RESOLVE_EMPTY:-0}" = 1 ]; then exit 1; fi
+printf '%s\n' "${_role:-none}" >> "$TEST_TMP/resolve-calls.log"
+if [ "$_role" = trio ]; then
+  printf '%s\n' 'claude-native:claude-fable-5-2 available:true' 'codex:gpt-6.3-astra available:true' 'agy:gemini-4-neon-high available:true'
+  exit 0
+fi
 printf '{"runner":"grok","model":"grok-4.7"}\n'
 exit 0
 EOF
 chmod +x "$FAKE_RESOLVE"
 export FAKE_FLEET_LOG="$TEST_TMP/fleet.log"
+# The fake resolve-dispatch (single-quoted heredoc) runs inside ticket-run's process tree
+# and records its lookup counter under TEST_TMP: TEST_TMP must be in that environment.
+export TEST_TMP
 run_ticket() { # <repo> <out> [extra args...]
   local repo="$1" out="$2"; shift 2
   # Every case reads only its own lines: reset the fake fleet log, the fake-args rail log
   # and the review-round marker before the run.
   : > "$FAKE_FLEET_LOG"
   : > "$TEST_TMP/fake-args.txt"
-  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/resolve-calls.log"
+  rm -f "$MODE_DIR/review-calls" "$MODE_DIR/review-runners.log" "$TEST_TMP/resolve-review-count"
   (
     cd "${TICKET_RUN_CALLER_DIR:-$repo}" || exit 99
     # The ladder resolves round 2's engine through $TICKET_RUN_RESOLVE_DISPATCH; every case
@@ -1085,6 +1171,124 @@ assert_contains "$REVIEW_R2_LINE" "next=ticket" "the review-failure line routes 
 assert_contains "$REVIEW_R2_LINE" "review_rc=2" "the review-failure line carries review_rc=2"
 IMPL_CALLS_R2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "1" "${IMPL_CALLS_R2:-0}" "review rc=2 never reaches the implementer ladder"
+
+# ---- 4i3. Fleet-Task 01M9ZKE4F65CJRJ83ABDV3AXX4: a QUOTA no_verdict swaps the reviewer seat ----
+# The live incident (2026-12-16, 01M9ZJR3RA): the reviewer seat answered HTTP 402
+# "Grok Build usage balance exhausted" — the SAME seat re-sent once stayed exhausted and
+# the run died needs_fix. A no_verdict whose evidence classifies as quota/billing must
+# instead re-review ONCE on the NEXT resolve-dispatch reviewer seat (recorded as
+# review_fallback), never re-send the exhausted seat. The fallback ships -> merge.
+make_repo quota_fallback
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+STATE="$TEST_TMP/state-quota-fallback.json"
+run_ticket "$WORK" "$TEST_TMP/state-quota-fallback.json"
+assert_eq "$TICKET_RC" "0" "a quota no_verdict that ships on the fallback seat merges (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the seat swap"
+REVIEW_CALLS_Q="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
+assert_eq "$REVIEW_CALLS_Q" "2" "the review ran exactly twice: the exhausted seat, then the fallback"
+# The exhausted seat must NOT be re-sent: the second call is the fallback seat's. The
+# fake review logs its --runner argv to review-runners.log (appended in seat order).
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "the first fallback uses astra"
+# The seat swap asked resolve-dispatch for the reviewer seat a second time.
+assert_eq "$(grep -c '^trio$' "$TEST_TMP/resolve-calls.log" 2>/dev/null)" "2" "the quota swap resolves the reviewer seat once more"
+Q_STATE_JSON="$(cat "$STATE")"
+assert_eq "rc=1" "$(step_field "$Q_STATE_JSON" review status)" "the quota-exhausted first attempt records rc=1"
+assert_eq "ok" "$(step_field "$Q_STATE_JSON" review_fallback status)" "the shipping fallback seat records ok"
+# No same-seat re-send on a quota failure: the resend step must be absent.
+assert_eq "" "$(step_field "$Q_STATE_JSON" review_resend status)" "a quota no_verdict never re-sends the same seat"
+# The fallback record keeps its OWN log, distinct from the first attempt's.
+Q_LOG_FIRST="$(step_field "$Q_STATE_JSON" review log)"
+Q_LOG_FB="$(step_field "$Q_STATE_JSON" review_fallback log)"
+assert_neq "$Q_LOG_FIRST" "$Q_LOG_FB" "the quota attempt and the fallback record DISTINCT log paths"
+assert_file_exists "$Q_LOG_FB" "the fallback log file exists"
+# The implementer was NOT re-dispatched: a missing verdict is not a finding.
+IMPL_CALLS_Q="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "${IMPL_CALLS_Q:-0}" "1" "a quota seat swap never starts the implementer ladder"
+
+# An explicitly selected runner has no model, but is still the exhausted pool seat.
+make_repo quota_explicit_runner
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-explicit-runner.json" --review-runner agy
+assert_eq "0" "$TICKET_RC" "explicit exhausted runner falls back successfully"
+assert_eq "agy" "$(sed -n '1p' "$MODE_DIR/review-runners.log")" "explicit runner is tried first"
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log")" "fallback skips exhausted runner despite empty model"
+
+# ---- 4i4. negative control: the quota seat swap is capped at ONE fallback ----
+# Both calls answer the 402 shape: the fallback seat is exhausted too, so the run stays
+# fail-closed needs_fix and never dispatches a third review.
+make_repo quota_twice
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_402_twice\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-quota-twice.json"
+assert_eq "$TICKET_RC" "1" "quota on both seats exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "quota on both seats stays fail-closed needs_fix"
+REVIEW_CALLS_Q2="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
+assert_eq "$REVIEW_CALLS_Q2" "3" "all three seats are tried when each is exhausted"
+assert_eq "claude-native" "$(sed -n '3p' "$MODE_DIR/review-runners.log")" "the third seat follows astra"
+QT_STATE_JSON="$(cat "$TEST_TMP/state-quota-twice.json")"
+assert_eq "rc=1" "$(step_field "$QT_STATE_JSON" review_fallback status)" "the exhausted fallback records its own rc=1"
+assert_eq "" "$(step_field "$QT_STATE_JSON" review_resend status)" "the quota path never falls back to a same-seat re-send"
+IMPL_CALLS_Q2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "${IMPL_CALLS_Q2:-0}" "1" "a quota double failure never reaches the implementer ladder"
+
+# ---- 4i5. negative control: a GENERAL no_verdict keeps the same-seat re-send ----
+# The quota branch must not swallow ordinary no_verdict: with no quota evidence in the
+# result JSON the base behavior stands — the SAME seat is re-sent once (review_resend),
+# and no review_fallback step exists. This is the 4h behavior pinned as a negative
+# control against the quota branch.
+make_repo general_nv
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'no_verdict\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-general-nv.json"
+assert_eq "$TICKET_RC" "1" "a general no_verdict twice exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "a general no_verdict stays needs_fix (unchanged behavior)"
+GN_STATE_JSON="$(cat "$TEST_TMP/state-general-nv.json")"
+assert_eq "" "$(step_field "$GN_STATE_JSON" review_fallback status)" "a general no_verdict never records review_fallback"
+assert_neq "" "$(step_field "$GN_STATE_JSON" review_resend status)" "a general no_verdict still re-sends the SAME seat (review_resend recorded)"
+REVIEW_CALLS_GN="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
+assert_eq "$REVIEW_CALLS_GN" "2" "the general re-send cap is one: the review ran exactly twice"
+
+# A diff line number and ordinary quota/billing prose are not exhaustion evidence.
+make_repo quota_diff_402
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'diff_402\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-diff-402.json"
+QD_STATE_JSON="$(cat "$TEST_TMP/state-quota-diff-402.json")"
+assert_eq "" "$(step_field "$QD_STATE_JSON" review_fallback status)" "diff 402 does not trigger seat swap"
+assert_neq "" "$(step_field "$QD_STATE_JSON" review_resend status)" "diff 402 retains same-seat resend"
+assert_eq "$(sed -n '1p' "$MODE_DIR/review-runners.log")" "$(sed -n '2p' "$MODE_DIR/review-runners.log")" "diff 402 retries the same runner"
+
+# A large log still classifies the exhaustion message at its tail.
+make_repo quota_large_log
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_large_log\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-large-log.json"
+assert_eq "0" "$TICKET_RC" "large quota log reaches fallback"
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log")" "large quota log swaps seats"
+
+# A fallback reviewer draining stdin must not consume the remaining pool.
+make_repo quota_stdin
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_drain_stdin\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-quota-stdin.json" < /dev/null
+assert_eq "0" "$TICKET_RC" "stdin-draining fallback reaches the next seat"
+assert_eq "claude-native" "$(sed -n '3p' "$MODE_DIR/review-runners.log")" "third seat survives stdin drain"
 
 # ---- 4j. timeout re-dispatch: a watchdog-killed attempt re-dispatches ONCE on the SAME branch ----
 # 逾時前保留候選提交並自動續派同分支 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the rail
@@ -2341,8 +2545,8 @@ run_ticket "$WORK" "$STATE"
 assert_eq "$TICKET_RC" "0" "review-seat: run without --review-runner exits 0"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-seat: run merges"
 REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
-assert_contains "$REVIEW_ARG_LINE" "grok" "review-seat: review call carries the resolved --runner grok"
-assert_contains "$REVIEW_ARG_LINE" "grok-4.7" "review-seat: review call carries the resolved --model grok-4.7"
+assert_contains "$REVIEW_ARG_LINE" "agy" "review-seat: review call carries the default agy runner"
+assert_contains "$REVIEW_ARG_LINE" "gemini-4-neon-high" "review-seat: review call carries the default neon model"
 # Negative control (red when the fix is reverted): mutate the script back to the pre-fix form —
 # ONLY the seat-resolution block removed — and run the same no-flags case against the mutant.
 # GNU sed cannot anchor a range to the FIRST match (0,/re/ is rejected as a range start), so
@@ -2412,9 +2616,9 @@ run_ticket "$WORK" "$STATE" --review-model explicit-model-9
 assert_eq "$TICKET_RC" "0" "review-model-keep: run exits 0"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-model-keep: run merges"
 REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
-assert_contains "$REVIEW_ARG_LINE" "--runner grok" "review-model-keep: the missing runner still resolves from the table"
+assert_contains "$REVIEW_ARG_LINE" "--runner agy" "review-model-keep: the missing runner resolves to agy"
 assert_contains "$REVIEW_ARG_LINE" "--model explicit-model-9" "review-model-keep: the explicit --review-model survives the seat resolution"
-assert_not_contains "$REVIEW_ARG_LINE" "grok-4.7" "review-model-keep: RED (intended) — the table model must not overwrite the explicit one"
+assert_not_contains "$REVIEW_ARG_LINE" "gemini-4-neon-high" "review-model-keep: RED (intended) — the table model must not overwrite the explicit one"
 rm -f "$TEST_TMP/fake-args.txt"
 
 # The dry-run line must show the same preserved model (the dry-run seat resolution had the
@@ -2429,7 +2633,7 @@ assert_eq "$TICKET_RC" "0" "review-model-dry: dry-run exits 0"
 assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "review-model-dry: terminal dry_run"
 DRY_REVIEW_LINE="$(printf '%s\n' "$TICKET_ERR" | grep -m1 -- '\[dry-run\] review:')"
 assert_contains "$DRY_REVIEW_LINE" "--model explicit-model-9" "review-model-dry: the dry-run review line keeps the explicit model"
-assert_not_contains "$DRY_REVIEW_LINE" "grok-4.7" "review-model-dry: RED (intended) — the table model must not overwrite the explicit one"
+assert_not_contains "$DRY_REVIEW_LINE" "gemini-4-neon-high" "review-model-dry: RED (intended) — the table model must not overwrite the explicit one"
 
 # ---- 27. seat-endpoint-inheritance: an inherited REVIEW_ENDPOINT never reaches the review ----
 # An explicit --review-runner skips the seat resolution, so REVIEW_ENDPOINT kept whatever

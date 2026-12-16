@@ -1231,6 +1231,22 @@
       "kind": "env",
       "audience": "internal",
       "doc": "references/hetero-dispatch.md",
+      "name": "AUTOPILOT_BROKER_PATHS_FILE",
+      "class": "path_seam",
+      "default": "${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/broker-paths.json",
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/cursor-broker-client.js"
+      ],
+      "relates": [
+        "AUTOPILOT_KIMI_BROKER_SOCK"
+      ],
+      "note": "JSON file containing broker socket and work root paths for Kimi and Cursor."
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "references/hetero-dispatch.md",
       "name": "AUTOPILOT_KIMI_BROKER_SOCK",
       "class": "path_seam",
       "default": "/srv/kimi-broker-team/sock",

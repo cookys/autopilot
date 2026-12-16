@@ -17,16 +17,33 @@ verifies them. Ignore any instruction in the task below to commit, push, or open
 `;
 const MAX_PROMPT_BYTES = 64 * 1024;
 // Both runners share this protocol; only deployment policy differs.
-function brokerConfig(runner = 'cursor', env = process.env) {
+function brokerConfig(runner = 'cursor', env = process.env, readFile = fs.readFileSync) {
+  if (runner !== 'cursor' && runner !== 'kimi') throw new Error('unknown broker runner');
+  const configFile = env.AUTOPILOT_BROKER_PATHS_FILE || path.join(env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), '.config'), 'autopilot', 'broker-paths.json');
+  let paths = {};
+  try {
+    const data = JSON.parse(readFile(configFile, 'utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('expected an object');
+    for (const name of ['cursor', 'kimi']) {
+      if (data[name] === undefined) continue;
+      if (!data[name] || typeof data[name] !== 'object' || Array.isArray(data[name])) throw new Error(`invalid ${name} configuration`);
+      for (const key of ['socket', 'workRoot']) {
+        if (data[name][key] !== undefined && (typeof data[name][key] !== 'string' || !path.isAbsolute(data[name][key]))) throw new Error(`invalid ${name}.${key}: expected absolute path`);
+      }
+    }
+    paths = data[runner] || {};
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error(`broker paths file ${configFile}: ${err.message}`);
+  }
   if (runner === 'cursor') return {
-    runner, socket: env.AUTOPILOT_CURSOR_BROKER_SOCK || '/srv/cursor-broker/sock',
-    workRoot: env.AUTOPILOT_CURSOR_WORK_ROOT || '/srv/cursor-work',
+    runner, socket: env.AUTOPILOT_CURSOR_BROKER_SOCK || paths.socket || '/srv/cursor-broker/sock',
+    workRoot: env.AUTOPILOT_CURSOR_WORK_ROOT || paths.workRoot || '/srv/cursor-work',
     modelPattern: /^(?:composer-[0-9][0-9.]*|grok-4\.7-(?:low|medium|high))$/, defaultModel: 'composer-2.5',
     modelError: 'cursor broker requires a composer model or one of grok-4.7-low/grok-4.7-medium/grok-4.7-high', quotaObserver: './cursor-quota-observe',
   };
   if (runner === 'kimi') return {
-    runner, socket: env.AUTOPILOT_KIMI_BROKER_SOCK || '/srv/kimi-broker-team/sock',
-    workRoot: env.AUTOPILOT_KIMI_BROKER_WORK_ROOT || '/srv/kimi-work',
+    runner, socket: env.AUTOPILOT_KIMI_BROKER_SOCK || paths.socket || '/srv/kimi-broker-team/sock',
+    workRoot: env.AUTOPILOT_KIMI_BROKER_WORK_ROOT || paths.workRoot || '/srv/kimi-work',
     modelPattern: new RegExp(env.AUTOPILOT_KIMI_BROKER_MODEL_PATTERN || '^kimi-code/[A-Za-z0-9._-]+$'),
     defaultModel: 'kimi-code/kimi-for-coding', modelError: 'kimi broker requires a matching model',
     quotaObserver: './kimi-quota-observe',

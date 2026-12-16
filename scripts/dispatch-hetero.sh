@@ -6256,7 +6256,10 @@ if [ "$CURSOR_FAST" -eq 1 ]; then
 fi
 
 CURSOR_LOCAL=0
-if [ "$IS_CURSOR" -eq 1 ] && [ ! -e "${AUTOPILOT_CURSOR_BROKER_SOCK:-/srv/cursor-broker/sock}" ] &&
+if [ "$IS_CURSOR" -eq 1 ]; then
+  _cursor_broker_sock="$(node -e 'process.stdout.write(require(process.argv[1]).brokerConfig("cursor").socket)' "$SELF_DIR/lib/cursor-broker-client.js")" || die_precondition "cursor broker paths not resolvable"
+fi
+if [ "$IS_CURSOR" -eq 1 ] && [ ! -e "$_cursor_broker_sock" ] &&
    command -v "${CURSOR_AGENT_BIN:-$CURSOR_BIN}" >/dev/null 2>&1; then
   CURSOR_LOCAL=1
   CURSOR_BIN="${CURSOR_AGENT_BIN:-$CURSOR_BIN}"
@@ -6599,8 +6602,8 @@ elif [ "$IS_KIMI" -eq 1 ]; then
       die_precondition "$_kimi_avail_msg"
     fi
     if [ "$_kimi_avail_rc" -ne 0 ]; then
-      _kimi_broker_sock="${AUTOPILOT_KIMI_BROKER_SOCK:-/srv/kimi-broker-team/sock}"
-      _kimi_work_root="${AUTOPILOT_KIMI_BROKER_WORK_ROOT:-/srv/kimi-work}"
+      _kimi_broker_sock="$(node -e 'process.stdout.write(require(process.argv[1]).brokerConfig("kimi").socket)' "$SELF_DIR/lib/cursor-broker-client.js")" || die_precondition "kimi broker paths not resolvable"
+      _kimi_work_root="$(node -e 'process.stdout.write(require(process.argv[1]).brokerConfig("kimi").workRoot)' "$SELF_DIR/lib/cursor-broker-client.js")" || die_precondition "kimi broker paths not resolvable"
       _kimi_sock_dir="$(dirname "$_kimi_broker_sock")"
       # Refuse before any quota is spent or broker contacted: collect every missing path
       # (the socket keeps its unreadable-dir guard; the work root is checked on its own)
@@ -6611,7 +6614,7 @@ elif [ "$IS_KIMI" -eq 1 ]; then
       fi
       [ -d "$_kimi_work_root" ] || _kimi_missing_paths="${_kimi_missing_paths:+${_kimi_missing_paths} }${_kimi_work_root}"
       if [ -n "$_kimi_missing_paths" ]; then
-        die_precondition "kimi broker path missing: ${_kimi_missing_paths} (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, or use --kimi-bin for the local CLI)"
+        die_precondition "kimi broker path missing: ${_kimi_missing_paths} (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, configure ${AUTOPILOT_BROKER_PATHS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/broker-paths.json}, or use --kimi-bin for the local CLI)"
       fi
       _qwc_json="$(node "$SELF_DIR/quota-wait-check.js" --engine kimi --json 2>/dev/null || true)"
       _qwc_verdict="$(node -e 'try{const d=JSON.parse(process.argv[1]);process.stdout.write(d.verdict||"unknown")}catch{process.stdout.write("unknown")}' "$_qwc_json" 2>/dev/null || echo "unknown")"
@@ -9823,6 +9826,8 @@ WORKER_ENV_ALLOWLIST_KIMI_CLI=(
   MOONSHOT_API_KEY
 )
 WORKER_ENV_ALLOWLIST_BROKER=(
+  AUTOPILOT_BROKER_PATHS_FILE
+  XDG_CONFIG_HOME
   AUTOPILOT_CURSOR_BROKER_SOCK
   AUTOPILOT_CURSOR_WORK_ROOT
   AUTOPILOT_KIMI_BROKER_SOCK

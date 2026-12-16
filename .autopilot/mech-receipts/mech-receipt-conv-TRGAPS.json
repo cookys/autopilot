@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-16-conv-TRGAPS.md@f903fa1d81b16d4594b4acb727e5e7c003d746da#conv-TRGAPS",
+  "plan_base_sha": "f903fa1d81b16d4594b4acb727e5e7c003d746da",
+  "trio_artifact": "trio-conv-TRGAPS.json",
+  "pm_ruling": "01M9ENSBCWPKTM1HY0XP82BSKB",
+  "note": "PM ruling 01M9ENSBCWPKTM1HY0XP82BSKB: one single-seat SHIP-AS-IS review (of b3b21d880e8a1737b85381859cc3b17f51c39eb8) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-TRGAPS",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b3b21d880e8a1737b85381859cc3b17f51c39eb8",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=known_red failure-line matching regex, pre-push worktree detection ordering, partial-backup collision retry/restore path across both scripts/ticket-run.sh and platforms/codex/plugin/scripts/ticket-run.sh, and the split-brain remote regression test in hooks/tests/ticket-run.test.sh; evidence=both ticket-run.sh mirrors remain byte-identical (b46af38070..cc55d3afda), the failure regex adds anchored node --test spec (✖) and TAP (not ok) lines without breaking existing FAIL/FAILED matching, worktree list failure now sets merge_ok=0 before the push gate and is witnessed against $BARE without --no-push in hooks/tests/ticket-run.test.sh, and BACKED_UP_PATHS records only completed mkdir+cp+rm backups while gating both the ff-only retry on RESTORE_OK=1 and array expansion on ${#BACKED_UP_PATHS[@]} -gt 0 so partial/truncated backups never clobber intact operator files; conclusion=all changes in the delta are correct, complete, and no in-scope defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-2UgKJn",
+      "error": null,
+      "usage": {
+        "total_tokens": 19298,
+        "input_tokens": 8647,
+        "output_tokens": 10651,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3654f4e82876593630f2d7d051d12ac902eecf83a6e23c125b899c828ff6955b",
+      "head_sha": "b3b21d880e8a1737b85381859cc3b17f51c39eb8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "291fd6e2fd07c11e9e9383592c3645dbe574d947",
+      "after": "ab6dbe638e829cba8a2faeb7bcd15f3ce6171aa8"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "6a7f404394bb6c47da811853d3c96c9f8eac764f",
+      "after": "28d6d4c5c3cd1b1aa0aa60fa069e26ca0cb4b245"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "c5289937daa1c3a162af456fb52c67f494d712bf",
+      "after": "cc55d3afda29738a0094718bb1f284995dbb1d62"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "2be650a922666811be41cd8d74faa8c476408858",
+      "after": "aba7dc9732288bfc810af0d90718fbdf062bdd1d"
+    }
+  ]
+}

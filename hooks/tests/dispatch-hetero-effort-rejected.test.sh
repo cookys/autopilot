@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # dispatch-hetero-effort-rejected (Fleet-Task 01M9ZW6PNV19TX9EN455EVNZ7D).
 # qwen_local's 27b gateway serves effort low|medium|xhigh only; `high` comes back as HTTP 500
-# "Unexpected reasoning effort high. Supported: xhigh, medium, low". Two cases:
+# "Unexpected reasoning effort high. Supported: xhigh, medium, low". Three cases:
 #   1. a 5xx whose body names the rejected effort classifies as effort_rejected — not
 #      endpoint_unreachable — and the manifest error field carries the verbatim gateway line
 #      (truncated to 300 chars) instead of the generic outcome text.
 #   2. endpoint-probe.js reads the token from the resolver's token_file when the named env var
 #      yields nothing (fake file in a temp dir, content fake-value), and never prints it.
+#   3. cc-shim on qwen_local sends medium by default and preserves an explicit low effort.
 . "$(dirname "$0")/lib.sh"
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 # Case-1 hygiene: same sandbox as cloud-fallback.test.sh — stub fleet (never the real one), no
@@ -76,8 +77,8 @@ node -e '
     process.exit(1);
   }
 ' "$JSON" || fail "case 1: 5xx + 'Unexpected reasoning effort high' is effort_rejected with the verbatim line in error"
-MF="$(find "$AUTOPILOT_DISPATCH_RUNS_DIR" -name '*.manifest.json' -print -quit)"
-[ -n "$MF" ] || fail "case 1: manifest missing"
+MF="$(node -e 'const o = JSON.parse(process.argv[1]); process.stdout.write(typeof o.manifest === "string" ? o.manifest : "")' "$JSON")"
+[ -n "$MF" ] && [ -f "$MF" ] || fail "case 1: manifest missing"
 node -e '
   const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   if (!String(o.error || "").includes("API Error: 503 Unexpected reasoning effort high. Supported: xhigh, medium, low")) process.exit(1);
@@ -135,5 +136,25 @@ node -e '
 ' "$HDR_FILE" || fail "case 2: the token came from token_file, trimmed, on both auth headers"
 assert_not_contains "$PROBE_OUT" "fake-value" "case 2: the probe never prints the token"
 assert_not_contains "$(cat "$TEST_TMP/probe-stderr")" "fake-value" "case 2: stderr never prints the token"
+
+# --- case 3: qwen_local default and explicit effort ------------------------------------------
+export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:9"
+export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="FAKE-token-not-real"
+for expected in medium low; do
+  effort_args=()
+  [ "$expected" = medium ] || effort_args=(--effort low)
+  OUT="$(cd "$SBX" && env PATH="$BINDIR:$PATH" \
+    "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen \
+    --branch "feat/effort-$expected" --prompt-file "$PROMPT" --context-window off \
+    --endpoint qwen_local "${effort_args[@]}" 2>&1 < /dev/null)"
+  JSON="$(last_json "$OUT")"
+  [ -n "$JSON" ] || fail "case 3: $expected dispatch emitted no JSON line"
+  MF="$(node -e 'const o = JSON.parse(process.argv[1]); process.stdout.write(typeof o.manifest === "string" ? o.manifest : "")' "$JSON")"
+  [ -n "$MF" ] && [ -f "$MF" ] || fail "case 3: $expected manifest missing"
+  node -e '
+    const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    if (o.effort !== process.argv[2]) { console.error("effort", JSON.stringify(o.effort)); process.exit(1); }
+  ' "$MF" "$expected" || fail "case 3: expected effort $expected"
+done
 
 finalize_test

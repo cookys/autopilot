@@ -1377,6 +1377,7 @@ OUTCOME_GATE_ATTEMPTS=0
 OUTCOME_RESOURCES_CREATED=0
 OUTCOME_ZERO_DIFF_RECEIPT_DIGEST=""
 CLASSIFIED_ERROR=""   # set by passive_capture (classify-error once per outcome); read by classify_outcome
+EFFORT_REJECTED_ERR_LINE=""   # verbatim effort-rejection line (<=300 chars) for the manifest error field; set by passive_capture, consumed by classify_outcome
 # FINDING 6 fix (2026-08-22 review repair): AUTOPILOT_STRIKE_WRITER=off is a debug
 # escape hatch that suppresses seat_strike_capture's write. Left silent, a suppressed
 # strike is indistinguishable from "nothing was strike-eligible" — the exact
@@ -5286,6 +5287,15 @@ fi
 CLAUDE_EFFORT_ARG=""
 if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then CLAUDE_EFFORT_ARG="$EFFORT"; fi
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then CLAUDE_EFFORT_ARG="medium"; fi
+# qwen_local's 27b gateway serves effort low|medium|xhigh ONLY: `high` comes back as HTTP 500
+# "Unexpected reasoning effort high. Supported: xhigh, medium, low" and the dispatch dies before
+# any work. cc-shim on qwen_local with no explicit --effort would ship the claude CLI's own
+# default (high), so an unpinned call is pinned to medium here — same shape as the kimi block
+# below: an explicit --effort still wins (enum-checked above), `default` still sends nothing,
+# and no other runner or endpoint is touched.
+if [ "$RUNNER" = "cc-shim" ] && [ "${ENDPOINT:-}" = "qwen_local" ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then
+  CLAUDE_EFFORT_ARG="medium"
+fi
 # kimi has no effort flag: kimi-code reads KIMI_MODEL_THINKING_EFFORT (low|high|max), and without it runs
 # config.toml's default_effort (max) whatever tier the seat declares (peer report 2026-10-24: 21 exam requests
 # for a `high` seat all went out as max). Sent only for an EXPLICIT --effort (the xhigh script default is not a
@@ -10879,6 +10889,9 @@ NODE
 # endpoint-backed runs only (--endpoint given): split a local/self-hosted endpoint's death into
 # endpoint_busy (HTTP 429 or 503: the throttling proxy in front of the server shedding load) and
 # endpoint_unreachable (connection refused/reset, DNS, connect/read timeout, any other 5xx).
+# A 5xx whose body names the effort the gateway does not serve ("Unexpected reasoning effort")
+# is effort_rejected instead: a seat-config rejection, not endpoint health — the verbatim line
+# (truncated to 300 chars) rides the manifest error field via passive_capture.
 # Prints the class, or nothing when this is not an endpoint run or the log names neither.
 # auth_failed / quota_exhausted keep their meaning (escalate). model_unsupported is a caller
 # model pick (not an auth or quota escalation — it is absent from _is_engine_unavailable) and
@@ -10920,6 +10933,15 @@ NODE
   case "${PROVIDER_ERROR_STATUS:-}" in
     429|503) printf 'endpoint_busy'; return 0 ;;
   esac
+  # qwen_local's 27b gateway answers an effort it does not serve with HTTP 500 "Unexpected
+  # reasoning effort <x>. Supported: xhigh, medium, low" — a seat-config rejection, not endpoint
+  # health. Own class BEFORE the 5xx pattern below would swallow it into endpoint_unreachable
+  # (and before the busy patterns, so a 5xx body naming the effort is never read as load). This
+  # function stays class-only: the verbatim line for the manifest error field is picked up by
+  # passive_capture (EFFORT_REJECTED_ERR_LINE).
+  if printf '%s' "$_txt" | grep -Eq 'unexpected reasoning effort'; then
+    printf 'effort_rejected'; return 0
+  fi
   if printf '%s' "$_txt" | grep -Eq '(api error|http|status)[: =(]{0,4}(429|503)([^0-9]|$)|too many requests|service unavailable|retry-after'; then
     printf 'endpoint_busy'; return 0
   fi
@@ -11893,6 +11915,38 @@ passive_capture() {
     # quota-recording branch below, so a throttled or down local endpoint writes no capability row.
     _ep_class="$(_endpoint_error_class)"
     if [ -n "$_ep_class" ]; then CLASSIFIED_ERROR="$_ep_class"; _structured_class=""; fi
+    if [ "$CLASSIFIED_ERROR" = "effort_rejected" ]; then
+      # The gateway's own rejection line IS the cause: carry it verbatim (first matching line,
+      # truncated to 300 chars) for classify_outcome to put in the manifest error field. Same
+      # sources as the collector in _endpoint_error_class: the cc-shim api_error envelope and
+      # the log's "API Error" lines — never any other worker text.
+      EFFORT_REJECTED_ERR_LINE="$(node - "${LOG:-}" "${CCSHIM_ENVELOPE:-}" <<'NODE' 2>/dev/null || true
+const fs = require('fs');
+const hits = [];
+try {
+  const obj = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)
+      && obj.type === 'result' && obj.is_error === true && obj.terminal_reason === 'api_error') {
+    for (const k of ['result', 'error', 'message', 'error_message']) {
+      if (typeof obj[k] === 'string') hits.push(obj[k]);
+    }
+  }
+} catch { /* no envelope */ }
+try {
+  const log = fs.readFileSync(process.argv[2], 'utf8').slice(-20000);
+  for (const line of log.split('\n')) if (/^API Error/.test(line)) hits.push(line);
+} catch { /* no log */ }
+for (const h of hits) {
+  for (const line of h.split('\n')) {
+    if (line.toLowerCase().includes('unexpected reasoning effort')) {
+      process.stdout.write(line.slice(0, 300));
+      process.exit(0);
+    }
+  }
+}
+NODE
+)"
+    fi
     if [ "$CLASSIFIED_ERROR" = "quota_exhausted" ] || [ "$CLASSIFIED_ERROR" = "rate_limited" ]; then
       if declare -F _capability_write_suppress_now >/dev/null 2>&1 && _capability_write_suppress_now; then
         write_manifest 2>/dev/null || true
@@ -12397,6 +12451,13 @@ classify_outcome() {
     else
       OUTCOME_ERR="codex model ${MODEL:-unknown} is not available for this account (models_cache: unavailable)"
     fi
+  fi
+  # effort_rejected: the gateway's own rejection line is the cause — carry it verbatim
+  # (passive_capture truncated it to 300 chars) in the manifest error field instead of the
+  # generic outcome text. Not in _is_engine_unavailable: a seat-config rejection is not an
+  # endpoint outage, so it never escalates to a cloud retreat.
+  if [ "${CLASSIFIED_ERROR:-}" = "effort_rejected" ] && [ -n "${EFFORT_REJECTED_ERR_LINE:-}" ]; then
+    OUTCOME_ERR="$EFFORT_REJECTED_ERR_LINE"
   fi
   if [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && [ "$OUTCOME_STATUS" != "scope_violation" ]; then
     OUTCOME_STATUS="failure"

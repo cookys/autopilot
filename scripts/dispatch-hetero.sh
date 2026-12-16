@@ -113,8 +113,9 @@
 #                                              #   provider default minimax via PI_RPC_PROVIDER).
 #                                              #   cursor: broker when present, otherwise local cursor-agent.
 #                                              #   Default composer-2.5. The broker arm takes composer
-#                                              #   models only; the local cursor-agent arm also accepts
-#                                              #   the full ids from scripts/lib/cursor-model.sh.
+#                                              #   models and grok-4.7-low/medium/high; the local
+#                                              #   cursor-agent arm also accepts the full ids from
+#                                              #   scripts/lib/cursor-model.sh.
 #                                              #   Pace may select it; the model-name guard remains.
 #       [--pace-role <role>]                   # override the default implementer quota-selection role.
 #                                              #   No named runner/model: pace-select chooses by quota
@@ -6286,7 +6287,7 @@ if [ "$IS_CURSOR" -eq 1 ] && [ ! -e "${AUTOPILOT_CURSOR_BROKER_SOCK:-/srv/cursor
 elif [ "$IS_CURSOR" -eq 1 ]; then
   [ "$MODEL_IS_DEFAULT" -eq 0 ] || MODEL="$(cursor_broker_default_model)"
   MODEL_IS_DEFAULT=0
-  cursor_is_broker_model "$MODEL" || die_precondition "cursor broker requires a composer model (default $(cursor_broker_default_model)); got '$MODEL'"
+  cursor_is_broker_model "$MODEL" || die_precondition "cursor broker requires a composer model or one of grok-4.7-low/grok-4.7-medium/grok-4.7-high (default $(cursor_broker_default_model)); got '$MODEL'"
   [ "$CURSOR_FAST" -eq 0 ] || die_precondition "--cursor-fast is unavailable on the cursor broker"
   [ "$BIN_FLAG_CURSOR" -eq 0 ] || die_precondition "--cursor-bin is unavailable on the cursor broker; use AUTOPILOT_CURSOR_GROUP_WRAPPER for tests"
   BROKER_TIMEOUT_S="$(normalize_timeout_seconds "$TIMEOUT")" || die_precondition "invalid cursor broker timeout"

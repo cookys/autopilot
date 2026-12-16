@@ -6,12 +6,16 @@ const os = require('os');
 const path = require('path');
 const { parse, splitTurns, judge, readTail } = require('./lib/pm-own-fault-judge.js');
 const { gateHint } = require('./lib/gate-hint.js');
-function record(env, result, blocked) {
+function record(env, result, blocked, mode) {
   try {
     const base = env.AUTOPILOT_STATE_DIR || path.join(env.HOME || os.homedir(), '.autopilot');
     const dir = path.join(base, 'state'); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.appendFileSync(path.join(dir, 'pm-own-fault-gate.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...result, ...(blocked ? { blocked: true } : {}) }) + '\n', { mode: 0o600 });
-  } catch { /* fail open */ }
+    fs.appendFileSync(path.join(dir, 'pm-own-fault-gate.jsonl'), JSON.stringify({ at: new Date().toISOString(), evaluated: true, hit: !!result.phrase, mode, ...(result.phrase ? result : {}), ...(blocked ? { blocked: true } : {}) }) + '\n', { mode: 0o600 });
+  } catch (err) {
+    try {
+      require('./_shared/hook-log.js').logDecision({ hook: 'stop-aggregator', rule: 'pm-own-fault-gate:state-write', decision: 'warn', intercepted: false, reason: `state write failed: ${err.code || 'unknown'}` }, { env });
+    } catch { /* fail open even if hook-log is unavailable */ }
+  }
 }
 function main(raw, env = process.env) {
   const mode = String(env.AUTOPILOT_PM_OWN_FAULT_GATE || 'block').trim().toLowerCase();
@@ -22,13 +26,13 @@ function main(raw, env = process.env) {
   let turns; try { turns = splitTurns(parse(readTail(payload.transcript_path))); } catch { return null; }
   if (!turns.length) return null;
   const result = judge(turns[turns.length - 1]);
+  const blocked = !!result.phrase && mode === 'block' && !result.has_mechanism;
+  record(env, result, blocked, mode === 'block' ? 'block' : 'log-only');
   if (!result.phrase) return null;
   if (mode !== 'block') {
-    record(env, result, false);
     return null;
   }
   if (result.has_mechanism) return null;
-  record(env, result, true);
   return { decision: 'block', reason: '認錯後請補一張機制單、規則提交或計畫步驟。可通過的做法（任一）：用 fleet MCP 的 dispatch 工具開機制單（例：dispatch to=<負責席> size=S parent=<原單> task="<要加的腳本、hook 或規則>"）；或 git commit 一份規則檔改動；或寫入 knowledge/plans/ 的計畫步驟。' + gateHint('建立機制單、提交規則或寫入計畫步驟', 'hooks/README.md') };
 }
 if (require.main === module) {

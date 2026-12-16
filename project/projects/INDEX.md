@@ -867,3 +867,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-16 | [conv-STG5](../plans/2026-12-16-conv-STG5.md) | active | — | [plan](../plans/2026-12-16-conv-STG5.md) |
 | 2026-12-16 | [conv-RFA2B](../plans/2026-12-16-conv-RFA2B.md) | active | — | [plan](../plans/2026-12-16-conv-RFA2B.md) |
 | 2026-12-16 | [conv-PMFP6](../plans/2026-12-16-conv-PMFP6.md) | active | — | [plan](../plans/2026-12-16-conv-PMFP6.md) |
+| 2026-12-16 | [conv-SYNCALL](../plans/2026-12-16-conv-SYNCALL.md) | active | — | [plan](../plans/2026-12-16-conv-SYNCALL.md) |

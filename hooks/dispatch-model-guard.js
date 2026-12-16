@@ -437,12 +437,8 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
         const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
         if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
         else {
-          let seat = String(process.env.AUTOPILOT_SEAT || '').trim();
-          if (!seat) {
-            const who = spawnSync('fleet', ['whoami'], { encoding: 'utf8', timeout: 10000 });
-            if (who.status === 0 && !who.error) seat = who.stdout.trim();
-          }
-          if (seat && !approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || a.executors.includes(seat)))))) missing.push('go approval for dispatching seat');
+          const seat = String(process.env.AUTOPILOT_SEAT || '').trim();
+          if (!approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || (seat && a.executors.includes(seat))))))) missing.push('go approval for dispatching seat');
         }
       } catch { missing.push('registered go approval (lookup failed)'); }
     }

@@ -56,8 +56,8 @@
   },
   {
     "file": "dispatch-model-guard.js",
-    "sites": 2,
-    "reason": "Pre Task|Agent: resolveFleetSeat (cached whoami) + resolvePmGate -> checkTaskOpen task show (breaker)"
+    "sites": 3,
+    "reason": "Pre Task|Agent: resolveFleetSeat (cached whoami) + resolvePmGate -> checkTaskOpen task show (breaker); only Role: executor queries approvals, at most one connection per tool call for that lookup, within the two-connection budget"
   },
   {
     "file": "fleet-stop.js",

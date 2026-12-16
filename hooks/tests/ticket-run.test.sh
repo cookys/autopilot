@@ -638,7 +638,7 @@ assert_contains "$(fleet_log)" "換版上線後在原單讀回交件 by $(node -
 # the merge commit exists, has two parents, and carries the QC-Verdict + Fleet-Task lines
 assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA" | wc -w | awk '{print $1-1}')" "merge commit has two parents"
 MERGE_MSG="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA")"
-assert_contains "$MERGE_MSG" "QC-Verdict: PASS (gemini-4-neon-high SHIP-AS-IS," "merge message carries QC-Verdict with review model"
+assert_contains "$MERGE_MSG" "QC-Verdict: PASS (reviewer agy gemini-4-neon-high," "merge message carries QC-Verdict with the reviewer seat (reviewer <runner> <model>, <date>)"
 assert_contains "$MERGE_MSG" "Fleet-Task: $FLEET_ID" "merge message carries Fleet-Task trailer"
 assert_contains "$MERGE_MSG" "Merge feat/ticket" "merge message has a title line"
 # the state file on disk matches stdout

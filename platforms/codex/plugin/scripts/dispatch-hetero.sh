@@ -200,7 +200,8 @@
 #                                              #   The worktree's `.git` gitfile is bound read-only; the rail also
 #                                              #   checks it is unchanged before any git against the worktree
 #                                              #   (else boundary_rejected, worktree_gitfile_tampered), sandbox or not; any nested `.git` below the
-#                                              #   worktree root is refused too (worktree_nested_repo), and the rail's git runs with fsmonitor and hooksPath off.
+#                                              #   worktree root is refused too (worktree_nested_repo), except under the `.scratch/` engine-scratch
+#                                              #   dir, which the rail removes before the scan; the rail's git runs with fsmonitor and hooksPath off.
 #                                              #   references/hetero-dispatch.md § Write sandbox.
 #       [--worktree-parent <abs dir>]          # place the new worktree under this directory instead of
 #                                              #   <main checkout>/.claude/worktrees (required with --sandbox bwrap
@@ -3795,7 +3796,9 @@ NODE
 }
 # wt_gitfile_check: 0 when $WT/.git is still the regular file recorded at worktree creation. Anything else
 # (symlink, directory, other content) sets WT_GITFILE_ERROR and returns 1; the caller must then run no git
-# against $WT. Independent of --sandbox: it is the rail-side half of the gitfile guard.
+# against $WT. Independent of --sandbox: it is the rail-side half of the gitfile guard. The `.scratch/` dir
+# at the worktree root is engine scratch (implementer temp space, never committed): it is removed before
+# the nested-repo scan and nested .git under it never triggers nested_git; any other nested .git is refused.
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
 wt_gitfile_resolve() {
@@ -3814,9 +3817,20 @@ try {
 NODE
 }
 wt_gitfile_check() {
-  # Reject nested repositories before any host git can read their configuration.
+  # .scratch/ is engine scratch (implementer temp space, never committed): remove it before the scan so
+  # residue repos left under it do not turn a committed result into boundary_rejected.
+  if [ -e "$WT/.scratch" ] || [ -L "$WT/.scratch" ]; then
+    rm -rf "$WT/.scratch" 2>/dev/null
+  fi
+  # Reject nested repositories before any host git can read their configuration. The .scratch/ subtree is
+  # excluded from the scan (engine scratch, see above); any other nested .git is still refused. No
+  # -mindepth: it is a global find option that would also suppress the -prune at depth 1, so the
+  # worktree's own .git gitfile is excluded by exact -path, and the start point itself can never match.
   local nested
-  if ! nested="$(find "$WT" -mindepth 2 -iname .git -prune -print 2>/dev/null)"; then
+  if ! nested="$(find "$WT" \
+      -path "$WT/.scratch" -prune \
+      -o -path "$WT/.git" -prune \
+      -o \( -iname .git -a ! -path "$WT" -prune -print \) 2>/dev/null)"; then
     WT_GITFILE_ERROR="nested_git: failed to inspect the worktree for nested .git entries; no git was run against the worktree"
     return 1
   fi

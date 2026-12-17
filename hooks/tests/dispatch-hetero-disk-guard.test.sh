@@ -182,8 +182,7 @@ assert_eq "0" "$RC" "reclaim brief marker dispatches at 3% free with 5 GiB"
 assert_file_exists "$RAN" "runner ran for the reclaim brief"
 
 # (b) negative control: the same 3%/5 GiB disk WITHOUT the reclaim marker still refuses (exit 2).
-AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-reclaim-statfs.json" run_dispatch_refusal --branch feat/dg-reclaim-neg --no-campaign
-RC=$?
+RC=0; AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-reclaim-statfs.json" run_dispatch_refusal --branch feat/dg-reclaim-neg --no-campaign || RC=$?
 assert_eq "2" "$RC" "low free space without reclaim still refuses"
 assert_file_absent "$RAN" "runner was not started for the negative control"
 assert_contains "$(cat "$DG_ERR")" "Reclaim: disk" "the refusal names the Reclaim: disk way out"
@@ -193,7 +192,7 @@ assert_contains "$(cat "$DG_ERR")" "--reclaim" "the refusal names the --reclaim 
 # The guard's own refusal line travels inside the die_precondition JSON on stdout, so capture both.
 printf '{"total_bytes":%s,"free_bytes":%s,"free_pct":3}\n' "$DG_TOTAL" "$((DG_GIB / 2))" > "$TEST_TMP/dg-reclaim-tiny-statfs.json"
 rm -f "$DG_RECLAIM_ERR"
-AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-reclaim-tiny-statfs.json" run_dispatch_reclaim --branch feat/dg-reclaim-tiny --no-campaign >>"$DG_RECLAIM_ERR" 2>&1; RC=$?
+RC=0; AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-reclaim-tiny-statfs.json" run_dispatch_reclaim --branch feat/dg-reclaim-tiny --no-campaign >>"$DG_RECLAIM_ERR" 2>&1 || RC=$?
 assert_eq "2" "$RC" "reclaim dispatch refuses below 1 GiB free"
 assert_file_absent "$RAN" "runner was not started for the sub-1GiB reclaim"
 assert_contains "$(cat "$DG_RECLAIM_ERR")" "min 1G" "the sub-1GiB refusal names the 1 GiB floor"

@@ -53,6 +53,35 @@ test('decide: l5 + SUBAGENT ⇒ allow (SPIKE-1 identity)', () => {
   assert.strictEqual(decide({ markerLevel: 'l5', isSubagent: true, inRepoRoot: true, inDispatchWorktree: false, allowlisted: false }).action, 'allow');
 });
 
+test('decide: l5 + executor subagent + product path ⇒ gate (read-only role, before the general subagent pass)', () => {
+  const d = decide({ markerLevel: 'l5', isSubagent: true, isExecutor: true, inRepoRoot: true, inDispatchWorktree: false, allowlisted: false });
+  assert.strictEqual(d.action, 'gate');
+  assert.match(d.reason, /executor/i);
+  assert.match(d.reason, /Do not modify repository files/);
+});
+
+test('decide: l5 + executor subagent + allowlisted path ⇒ gate (the brief contract is the whole repo)', () => {
+  assert.strictEqual(decide({ markerLevel: 'l5', isSubagent: true, isExecutor: true, inRepoRoot: true, inDispatchWorktree: false, allowlisted: true }).action, 'gate');
+});
+
+test('decide: l4 + executor subagent + dispatch worktree ⇒ gate (repo territory)', () => {
+  assert.strictEqual(decide({ markerLevel: 'l4', isSubagent: true, isExecutor: true, inRepoRoot: false, inDispatchWorktree: true, allowlisted: false }).action, 'gate');
+});
+
+test('decide: l5 + executor subagent + outside repo & worktrees ⇒ allow (scratch unchanged)', () => {
+  assert.strictEqual(decide({ markerLevel: 'l5', isSubagent: true, isExecutor: true, inRepoRoot: false, inDispatchWorktree: false, allowlisted: false }).action, 'allow');
+});
+
+test('decide: executor subagent is a no-op without a gated marker level', () => {
+  assert.strictEqual(decide({ markerLevel: 'l3', isSubagent: true, isExecutor: true, inRepoRoot: true, inDispatchWorktree: false, allowlisted: false }).action, 'allow');
+  assert.strictEqual(decide({ markerLevel: null, isSubagent: true, isExecutor: true, inRepoRoot: true, inDispatchWorktree: false, allowlisted: false }).action, 'allow');
+});
+
+test('decide: non-executor subagents keep the SPIKE-1 pass (isExecutor absent or false)', () => {
+  assert.strictEqual(decide({ markerLevel: 'l5', isSubagent: true, inRepoRoot: true, inDispatchWorktree: false, allowlisted: false }).action, 'allow');
+  assert.strictEqual(decide({ markerLevel: 'l5', isSubagent: true, isExecutor: false, inRepoRoot: true, inDispatchWorktree: false, allowlisted: false }).action, 'allow');
+});
+
 test('decide: l5 + depth-0 + allowlisted ⇒ allow', () => {
   assert.strictEqual(decide({ markerLevel: 'l5', isSubagent: false, inRepoRoot: true, inDispatchWorktree: false, allowlisted: true }).action, 'allow');
 });
@@ -496,6 +525,138 @@ test('wrapper: Write and NotebookEdit paths are gated too', () => {
   n.tool_name = 'NotebookEdit';
   n.tool_input = { notebook_path: path.join(repo, 'src', 'c.ipynb'), new_source: 'x' };
   assert.strictEqual(runHook(n, env).status, 2);
+});
+
+// ---- executor interception (01M9ZJR3RAX0SF567MGW9FM3WD) ----
+// An executor subagent is read-only by its dispatch brief ("Do not modify repository files.");
+// the hook resolves the dispatch Role from the first user line of the subagent's OWN transcript
+// — <dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl, the layout
+// subagent-budget.js (resolveDir/firstUserMessage) and cost-tracker.js read. Live-verified on
+// CC 2.1.340 (2026-12-17): that line carries agentId + the brief and exists before the
+// subagent's first tool call, so it is present whenever this hook fires for that subagent.
+
+const EXECUTOR_BRIEF = [
+  'Engine: sonnet',
+  'Role: executor',
+  'Lane: host1',
+  'Size: S',
+  'Used-by: e2e executor dispatch',
+  'Fleet-Task: 01M9Z97TG9ZPWHJAVY3YNPRRQN',
+  'Do not modify repository files.',
+];
+
+function writeSubagentBrief(base, sessionId, agentId, briefLines, { rawFirstLine = null } = {}) {
+  const dir = path.join(base, 'sessions', sessionId, 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const first = rawFirstLine !== null
+    ? rawFirstLine
+    : JSON.stringify({ type: 'user', agentId, isSidechain: true, message: { role: 'user', content: briefLines.join('\n') } });
+  fs.writeFileSync(path.join(dir, `agent-${agentId}.jsonl`), first + '\n');
+  return path.join(base, 'sessions', `${sessionId}.jsonl`);
+}
+
+function subagentPayload(file, { sessionId = 'oeg-exec-sess', agentId = 'a326adc31e613f671', transcriptPath = null } = {}) {
+  const p = payload(file);
+  p.session_id = sessionId;
+  p.agent_id = agentId;
+  p.agent_type = 'general-purpose';
+  if (transcriptPath) p.transcript_path = transcriptPath;
+  return p;
+}
+
+test('wrapper: l5 + executor subagent + repo product file ⇒ Edit denied (exit 2)', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', EXECUTOR_BRIEF);
+  const r = runHook(subagentPayload(path.join(repo, 'src', 'a.js'), { transcriptPath: tp }), env);
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /executor/i);
+  assert.match(r.stderr, /Do not modify repository files/);
+  assert.strictEqual(r.stdout, '');
+});
+
+test('wrapper: l5 + executor subagent ⇒ Write and NotebookEdit to the repo are denied too', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', EXECUTOR_BRIEF);
+  const w = subagentPayload(path.join(repo, 'src', 'b.js'), { transcriptPath: tp });
+  w.tool_name = 'Write';
+  w.tool_input = { file_path: path.join(repo, 'src', 'b.js'), content: 'x' };
+  assert.strictEqual(runHook(w, env).status, 2);
+  const n = subagentPayload(path.join(repo, 'src', 'c.ipynb'), { transcriptPath: tp });
+  n.tool_name = 'NotebookEdit';
+  n.tool_input = { notebook_path: path.join(repo, 'src', 'c.ipynb'), new_source: 'x' };
+  assert.strictEqual(runHook(n, env).status, 2);
+});
+
+test('wrapper: l5 + executor subagent + allowlisted repo path ⇒ denied (whole-repo contract)', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', EXECUTOR_BRIEF);
+  const r = runHook(subagentPayload(path.join(repo, 'docs', 'projects', 'x', 'README.md'), { transcriptPath: tp }), env);
+  assert.strictEqual(r.status, 2);
+});
+
+test('wrapper: l5 + executor subagent + marked dispatch worktree ⇒ denied (repo territory)', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const wt = path.join(base, 'wt-exec');
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree'), '');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', EXECUTOR_BRIEF);
+  const r = runHook(subagentPayload(path.join(wt, 'src.js'), { transcriptPath: tp }), env);
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /executor/i);
+});
+
+test('wrapper: l5 + executor subagent + path outside the repo ⇒ exit 0 (scratch behavior preserved)', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', EXECUTOR_BRIEF);
+  const r = runHook(subagentPayload(path.join(base, 'scratch', 'notes.md'), { transcriptPath: tp }), env);
+  assert.strictEqual(r.status, 0);
+});
+
+test('wrapper: l5 + NON-executor subagent (Role: foreman) ⇒ repo edit still passes', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', ['Engine: sonnet', 'Role: foreman', 'Lane: host1']);
+  const r = runHook(subagentPayload(path.join(repo, 'src', 'a.js'), { transcriptPath: tp }), env);
+  assert.strictEqual(r.status, 0);
+});
+
+test('wrapper: l5 + subagent whose brief cannot be read ⇒ pass (fail-open, today\'s behavior)', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  // subagents dir exists but this agent's file is missing
+  const missingTp = path.join(base, 'sessions', 'oeg-missing-sess.jsonl');
+  fs.mkdirSync(path.join(base, 'sessions', 'oeg-missing-sess', 'subagents'), { recursive: true });
+  const r1 = runHook(subagentPayload(path.join(repo, 'src', 'a.js'), { sessionId: 'oeg-missing-sess', transcriptPath: missingTp }), env);
+  assert.strictEqual(r1.status, 0);
+  // corrupt first line
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', [], { rawFirstLine: '{{{nope' });
+  const r2 = runHook(subagentPayload(path.join(repo, 'src', 'a.js'), { transcriptPath: tp }), env);
+  assert.strictEqual(r2.status, 0);
+});
+
+test('wrapper: l5 + executor subagent, warn mode ⇒ exit 0 with the executor warning', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', EXECUTOR_BRIEF);
+  const r = runHook(subagentPayload(path.join(repo, 'src', 'a.js'), { transcriptPath: tp }), { ...env, AUTOPILOT_ORCH_EDIT_GATE_MODE: 'warn' });
+  assert.strictEqual(r.status, 0);
+  assert.match(r.stderr, /executor/i);
+  const obj = JSON.parse(r.stdout);
+  assert.strictEqual(obj.hookSpecificOutput.hookEventName, 'PreToolUse');
+  assert.match(obj.hookSpecificOutput.additionalContext, /executor/i);
+});
+
+test('wrapper: l3 marker + executor subagent ⇒ exit 0 (no gated level)', () => {
+  const { base, repo, env } = setup();
+  setMarker(env, repo, 'l3');
+  const tp = writeSubagentBrief(base, 'oeg-exec-sess', 'a326adc31e613f671', EXECUTOR_BRIEF);
+  const r = runHook(subagentPayload(path.join(repo, 'src', 'a.js'), { transcriptPath: tp }), env);
+  assert.strictEqual(r.status, 0);
 });
 
 // D7 (worktree-placement plan): rail worktrees now sit under <repo>/.claude/worktrees/, and '.claude/'

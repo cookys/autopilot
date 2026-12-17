@@ -14,6 +14,12 @@
  * foremen/workers pass; depth-0 doesn't. Territory: realpath containment in
  * marker.repo_root, or a `.autopilot-worktree` marker above the target
  * (worktrees are WORKER territory — gated for depth-0, WHERE-not-WHO).
+ * Exception (01M9ZJR3RAX0SF567MGW9FM3WD): a subagent dispatched with `Role: executor`
+ * is read-only by its brief ("Do not modify repository files.") and is gated like
+ * depth-0 on every path in the marker repo (the depth-0 allowlist does not apply to
+ * it). The Role is resolved from the first user line of the subagent's own transcript
+ * (<session>/subagents/agent-<id>.jsonl, the layout subagent-budget.js reads; agent_id
+ * alone only says "subagent"); an unresolvable Role keeps the pass (fail-open).
  * The repo's main checkout counts as repo territory even when the marker's repo_root is a linked
  * worktree (BL-0005). Explicit release: --solo re-entry, mode off, or hooks.orchestrator-edit-gate=false.
  * Allowlist: docs/projects/, docs/plans/, .claude/, .autopilot/.
@@ -38,6 +44,9 @@ const { decide, isAllowlisted } = require('./orchestrator-edit-gate-lib.js');
 const { readMarker } = require('../scripts/session-mode.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { mainCheckout } = require('../scripts/resolve-repo-placement.js');
+// Executor identity (01M9ZJR3RAX0SF567MGW9FM3WD): the session's subagents dir and the
+// content-text normaliser are the ones subagent-budget.js already reads in production.
+const { resolveDir, contentText } = require('./subagent-budget.js');
 
 function gateMode() {
   const env = process.env.AUTOPILOT_ORCH_EDIT_GATE_MODE;
@@ -91,6 +100,57 @@ function inMarkedNestedWorktree(repoRoot, target) {
   try { fs.accessSync(path.join(repoRoot, '.claude', 'worktrees', parts[0], '.autopilot-worktree')); return true; } catch { return false; }
 }
 
+// ── executor identity (01M9ZJR3RAX0SF567MGW9FM3WD) ─────────────────────────────────────────
+// The payload's agent_id marks a subagent, never its dispatch Role (SPIKE-1: agent_id/
+// agent_type are the only identity fields the harness sends). The Role is a line of the
+// dispatch brief, and the brief is the first line (type 'user', message.content) of the
+// subagent's OWN transcript — <session>/subagents/agent-<agent_id>.jsonl, the layout
+// resolveDir/firstUserMessage read. Live-verified on CC 2.1.340 (2026-12-17): that line
+// carries agentId + the brief and exists before the subagent's first tool call, so it is
+// present whenever this hook fires for that subagent. The Role scan mirrors
+// dispatch-model-guard's briefRole (first 12 lines, same line shape) so the dispatch gate
+// and this hook parse the same Role. Any miss returns '' and the subagent keeps today's
+// pass — fail-open, like every other read in this hook.
+const ROLE_LINE_RE = /(?:^|\|)\s*Role:\s*([A-Za-z][\w-]*)/i;
+const ROLE_SCAN_LINES = 12;
+const BRIEF_HEAD_BYTES = 512 * 1024; // a brief is a few KB; a head longer than this cannot be parsed and fails open
+
+function firstJsonlLine(file) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return null; }
+  try {
+    const buf = Buffer.alloc(BRIEF_HEAD_BYTES);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (n <= 0) return null;
+    const text = buf.toString('utf8', 0, n);
+    const nl = text.indexOf('\n');
+    return nl === -1 ? text : text.slice(0, nl);
+  } catch { return null; }
+  finally { try { fs.closeSync(fd); } catch { /* already gone */ } }
+}
+
+// 'executor' when the subagent named by payload.agent_id was dispatched with `Role: executor`;
+// '' otherwise (also when the transcript cannot be located or parsed — fail-open pass).
+function subagentBriefRole(payload) {
+  const agentId = typeof payload.agent_id === 'string' ? payload.agent_id.trim() : '';
+  if (!agentId) return '';
+  let dir;
+  try { dir = resolveDir(payload); } catch { return ''; }
+  if (!dir) return '';
+  const line = firstJsonlLine(path.join(dir, `agent-${agentId}.jsonl`));
+  if (line === null || !line.trim()) return '';
+  let rec;
+  try { rec = JSON.parse(line); } catch { return ''; }
+  if (!rec || rec.type !== 'user' || !rec.message) return '';
+  const brief = contentText(rec.message.content);
+  if (!brief) return '';
+  for (const l of brief.split(/\r?\n/).slice(0, ROLE_SCAN_LINES)) {
+    const m = ROLE_LINE_RE.exec(l);
+    if (m) return m[1].toLowerCase();
+  }
+  return '';
+}
+
 (function main() {
   let exitCode = 0;
   try {
@@ -129,9 +189,13 @@ function inMarkedNestedWorktree(repoRoot, target) {
     }
     const inRepoRoot = inMarkerRoot || inMainCheckout;
 
+    const isSubagent = Boolean(payload.agent_id); // SPIKE-1 identity
+    // Only a subagent can be an executor; the brief read is skipped for depth-0 fires.
+    const isExecutor = isSubagent && subagentBriefRole(payload) === 'executor';
     const d = decide({
       markerLevel: marker.level,
-      isSubagent: Boolean(payload.agent_id), // SPIKE-1 identity
+      isSubagent,
+      isExecutor,
       inRepoRoot,
       inDispatchWorktree: !inRepoRoot && hasWorktreeMarkerAbove(target),
       allowlisted: inRepoRoot && isAllowlisted(path.relative(inMainCheckout ? mainRoot : repoRoot, target), inMainCheckout ? mainRoot : repoRoot),
@@ -139,7 +203,10 @@ function inMarkedNestedWorktree(repoRoot, target) {
 
     if (d.action === 'gate') {
       if (mode === 'block') {
-        const text = `${d.reason}\n` + gateHint('改派 dispatch（dispatch-hetero.sh / Agent tool）去改；要 depth-0 親自動手才用 --solo 進場', 'hooks/README.md') + '\n';
+        const hint = isExecutor
+          ? 'executor 派工禁止修改 repo 檔案：把需要的改動寫進最終回報交回派工方（確需改檔請改用可寫入的角色或 dispatch-hetero）'
+          : '改派 dispatch（dispatch-hetero.sh / Agent tool）去改；要 depth-0 親自動手才用 --solo 進場';
+        const text = `${d.reason}\n` + gateHint(hint, 'hooks/README.md') + '\n';
         process.stderr.write(text);
         exitCode = 2; // PreToolUse exit 2 ⇒ deny the tool call
       } else {

@@ -12229,43 +12229,45 @@ mirror_sync() {
   [ -f "$WT/scripts/sync-codex-plugin-skills.sh" ] || return 0
   local trailer status line path cur_head pre post
   cur_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
-  if [ -n "$cur_head" ] && [ "$cur_head" = "$DIFF_BASE_SHA" ] && [ -n "$(_wt_git status --porcelain)" ]; then
+  [ -n "$cur_head" ] || return 0
+  # Capture pre once, with its exit code checked: a failing `git status` prints empty
+  # stdout, and an empty pre would either bypass the pre-baseline guard (capture path:
+  # report `skipped` instead of `failed`) or misclassify a dirty tree as clean (self-
+  # commit path: the failure rollback's `reset --hard` + `clean -fd` wipe the worker's
+  # uncommitted edits).
+  if ! pre="$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null)"; then
+    MIRROR_SYNC=failed
+    printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    return 0
+  fi
+  if [ "$cur_head" = "$DIFF_BASE_SHA" ] && [ -n "$pre" ]; then
     # Capture path: the wrapper commit is next; sync in place and leave the mirror files
     # uncommitted for its `git add -A`.
-    if ! pre="$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null)"; then
-      # No valid pre-sync baseline: an empty pre would make the rollback's
-      # post-minus-pre diff treat every pre-existing dirty line as sync-created
-      # and wipe the worker's own uncommitted edits. Skip the sync (and its
-      # rollback) entirely.
+    if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
       MIRROR_SYNC=failed
-      printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    elif ! post="$(_wt_git -c core.quotePath=false status --porcelain)"; then
+      MIRROR_SYNC=failed
+    elif [ "$post" = "$pre" ]; then
+      MIRROR_SYNC=clean
     else
-      if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
-        MIRROR_SYNC=failed
-      elif ! post="$(_wt_git -c core.quotePath=false status --porcelain)"; then
-        MIRROR_SYNC=failed
-      elif [ "$post" = "$pre" ]; then
-        MIRROR_SYNC=clean
-      else
-        MIRROR_SYNC=committed
-      fi
-      if [ "$MIRROR_SYNC" = failed ]; then
-        # The sync script can leave partial edits or untracked files behind, and the worker's
-        # pre-sync edits must survive for the wrapper commit — restore exactly the paths the
-        # sync touched (post-sync status minus pre-sync status), never the whole tree.
-        post="${post:-$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null || true)}"
-        while IFS= read -r line; do
-          [ -n "$line" ] || continue
-          path="${line:3}"
-          case "$line" in
-            '?? '*) rm -rf -- "$WT/$path" 2>/dev/null || true ;;
-            *) _wt_git checkout -q -- "$path" >/dev/null 2>&1 || true ;;
-          esac
-        done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
-        printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
-      fi
+      MIRROR_SYNC=committed
     fi
-  elif [ -n "$cur_head" ] && [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -z "$(_wt_git status --porcelain)" ]; then
+    if [ "$MIRROR_SYNC" = failed ]; then
+      # The sync script can leave partial edits or untracked files behind, and the worker's
+      # pre-sync edits must survive for the wrapper commit — restore exactly the paths the
+      # sync touched (post-sync status minus pre-sync status), never the whole tree.
+      post="${post:-$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null || true)}"
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        path="${line:3}"
+        case "$line" in
+          '?? '*) rm -rf -- "$WT/$path" 2>/dev/null || true ;;
+          *) _wt_git checkout -q -- "$path" >/dev/null 2>&1 || true ;;
+        esac
+      done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
+      printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    fi
+  elif [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -z "$pre" ]; then
     # Self-commit path: the worker owns its tip and no wrapper commit exists, so
     # --expect-wrapper-subject is not applied and the separate mirror commit is safe.
     trailer="$(_wt_git log -1 --format=%B | sed -n '/^Fleet-Task: /p' | tail -n 1)"

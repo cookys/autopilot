@@ -138,15 +138,17 @@ function isSafeRunId(runId) {
 // Hold the worktree's LIFETIME lock across a release judgement: flock -x -w <wait> on
 // <worktree>/.autopilot-worktree.lock, run fn() under it, release on the way out. A rail child
 // that takes the lock for its own work makes flock fail: fn() never runs (finding 4: the lock is
-// held across the final recheck). A missing lock file is created for the flock and then left in
-// place — it is the registration file, not payload; leaving it out would make the tree look
-// UNREGISTERED (finding 4) to every later judgement and to `git status`. An unopenable lock
-// answers false (fail closed: nothing runs).
+// held across the final recheck). A lock file that is ABSENT is never created here
+// (lock-missing-created fix): the absence is the verdict — the caller keeps the tree with
+// 'lock_missing' (the registration file must be the rail's own, not a by-product of a judgement
+// that then force-removes the tree it just "registered"). The file is opened read-write WITHOUT
+// O_CREAT, so a vanished file fails closed instead of being born. An unopenable lock answers
+// false (fail closed: nothing runs).
 function withWorktreeLock(worktree, waitSeconds, fn) {
   if (!worktree || !fs.existsSync(worktree)) return false;
   const lockPath = path.join(worktree, '.autopilot-worktree.lock');
   let fd;
-  try { fd = fs.openSync(lockPath, 'a', 0o600); } catch { return false; }
+  try { fd = fs.openSync(lockPath, 'r+', 0o600); } catch { return false; } // 'r+': no O_CREAT — an absent lock file is never created
   try {
     const wait = Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds : 10;
     // The fd must be INHERITED by the flock child: stdio[fd] hands it over at position fd, so the
@@ -217,8 +219,20 @@ function isProtected(branch, integrationRef, headBranch, originHead) {
 
 // Returns null when /proc itself cannot be listed (an unreadable process table is UNKNOWN =
 // in use, never "no processes": proc-unreadable-idle fix). A list of pids, possibly empty.
+// Both sides of the comparison are realpath'd (cwd-realpath-miss fix): /proc/<pid>/cwd is
+// symlink-resolved by the kernel, while a recorded worktree path may still contain a symlink
+// component — comparing the raw strings hides a live process standing in the canonical
+// directory. A trailing " (deleted)" (the cwd's directory was removed while the process lives)
+// is stripped before the prefix test.
+function procCwdReal(cwdRaw) {
+  const clean = String(cwdRaw || '').replace(/ \(deleted\)$/, '');
+  if (!clean) return '';
+  try { return fs.realpathSync(clean); } catch { return clean; }
+}
+
 function livePids(worktree) {
-  const root = path.resolve(worktree);
+  let root;
+  try { root = fs.realpathSync(path.resolve(worktree)); } catch { root = path.resolve(worktree); }
   const hits = [];
   let entries = [];
   try { entries = fs.readdirSync('/proc'); } catch { return null; }
@@ -228,7 +242,7 @@ function livePids(worktree) {
     const pid = Number(ent);
     if (self.has(pid)) continue;
     try {
-      const cwd = fs.readlinkSync(path.join('/proc', ent, 'cwd'));
+      const cwd = procCwdReal(fs.readlinkSync(path.join('/proc', ent, 'cwd')));
       if (cwd === root || cwd.startsWith(`${root}/`)) hits.push(pid);
     } catch { /* gone or hidden */ }
   }
@@ -289,10 +303,12 @@ function dirtyTree(worktree) {
 // `.autopilot-worktree` (schema-2 marker) and `.autopilot-worktree.lock` (lifetime lock), at
 // the tree root — exactly the names the rail's own removal check ignores
 // (repo-residue-sweep.js removeMarkerWorktree). A non-whitelist line = keep the worktree.
+// No --ignore-submodules=dirty here (submodule-dirty-hidden fix): a submodule with uncommitted
+// files must still produce a porcelain line so it counts as an offender, not a clean tree.
 const RELEASE_WHITELIST = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
 function statusIgnoredClean(worktree) {
   if (!worktree || !fs.existsSync(worktree)) return { clean: false, lines: [] };
-  const status = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all', '--ignore-submodules=dirty']);
+  const status = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all']);
   if (status.status !== 0) return { clean: false, lines: ['status_failed'] }; // git failed: not clean, keep
   const lines = status.stdout.split('\n').filter(Boolean);
   const offenders = lines.filter((line) => {
@@ -532,10 +548,12 @@ function revIsAncestor(repo, sha, ref) {
 //   'none'      every commit of the tip landed: the tip IS develop_sha, is an ancestor of it, or
 //               its whole tip..develop range is empty (the branch is fully contained);
 //   'unlanded'  the tip carries at least one commit outside develop AND no merge record binds the
-//               tip itself to develop (a squash/rebase re-land leaves the ORIGINAL commits
-//               outside develop while the merged-status module documents exactly this shape as
-//               landed — the tip must be judged by its recorded merge binding, never by raw
-//               rev-list containment, which would refuse every squash re-land);
+//               tip ITSELF to develop. A binding only binds the candidate when its TREE equals
+//               the landing commit's tree (unbound-squash-tip fix): a single-parent Fleet-Task
+//               trailer already on the pinned develop_sha patch-matches its own patch-id, so an
+//               unguarded mergeRecorded flag would read 'none' for EVERY candidate tip of that
+//               ticket — including a tip carrying later commits on the same ticket, or a second
+//               worktree on the same id. Those commits are outside the landed tree: keep;
 //   null        git could not answer = unverifiable = keep.
 function headOutsideVerdict(repo, tip, developSha, ev) {
   if (!tip || !developSha) return null;
@@ -547,11 +565,18 @@ function headOutsideVerdict(repo, tip, developSha, ev) {
   if (range.status !== 0) return null;
   const commits = range.stdout.split('\n').filter(Boolean);
   if (commits.length === 0) return 'none';
-  // Commits outside develop: a merge record binding the tip (candidate tip ancestor of a merge
-  // commit on develop_sha, or the tip's patch bound by patch-id) is the landing proof; raw
-  // containment alone would call every squash re-land "unlanded".
-  if (ev && ev.mergeRecorded && ev.mergeSource && ev.mergeSha) return 'none';
+  // Commits outside develop: a merge record binding the tip is the landing proof; raw containment
+  // alone would call every squash re-land "unlanded". The proof holds only when the evidence was
+  // drawn for THIS candidate and its tree equals the landing commit's tree (ev.tipBindsCandidate,
+  // set by taskMergeEvidence): the unbound flag must never release a tip whose own tree differs.
+  if (ev && ev.mergeRecorded && ev.mergeSource && ev.mergeSha && ev.tipBindsCandidate === true) return 'none';
   return 'unlanded';
+}
+
+// The tree of a commit, or '' when git cannot answer (unverifiable = never binds).
+function commitTree(repo, sha) {
+  const t = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{tree}`]);
+  return t.status === 0 ? t.stdout : '';
 }
 
 // True when the candidate tip is an ancestor of (or equal to) mergeSha: the merge commit
@@ -609,49 +634,67 @@ function changePresentAtTipRepo(repo, base, ref, tipSha) {
   return null;
 }
 
-// { mergeRecorded, mergeSource, mergeSha, developSha }
+// { mergeRecorded, mergeSource, mergeSha, developSha, tipBindsCandidate }
 // mergeSource: 'develop_sha_ancestor' (merge commit: candidate tip ancestor of the merge,
 // merge ancestor of develop_sha) | 'develop_sha_patch' (squash/rebase re-land bound by
 // patch-id to a commit on develop_sha) | '' (no verdict). mergeSha is the commit the
 // binding was drawn from.
+// tipBindsCandidate (unbound-squash-tip fix): true ONLY when a binding was drawn for THIS
+// candidate tip and the candidate's TREE equals the landing commit's tree. The old shape let a
+// single-parent trailer that is itself ON develop_sha return mergeRecorded for every candidate
+// tip (the trailer's own patch matches its own patch-id), which headOutsideVerdict then read as
+// "the tip landed" — force-removing a worktree whose tip still carried later commits on the
+// same ticket. Trees equal = the tip IS the landed tree (its whole content is on develop):
+// safe to short-circuit. Trees differ, or the revert check cannot answer (null), = keep.
 function taskMergeEvidence(repo, task, candidateTip) {
+  const noEvidence = (developSha) => ({ mergeRecorded: false, mergeSource: '', mergeSha: null, developSha: developSha || null, tipBindsCandidate: false });
   const t = normalizeTaskId(task);
-  if (!t) return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha: null };
+  if (!t) return noEvidence(null);
   const developSha = pinnedDevelopSha(repo);
-  if (!developSha) return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha: null };
+  if (!developSha) return noEvidence(null);
   const commits = trailerCommits(repo, t);
-  if (commits === null || commits.length === 0) return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha };
+  if (commits === null || commits.length === 0) return noEvidence(developSha);
   const tip = String(candidateTip || '').trim();
+  // The candidate tip's tree, drawn once ('' when there is no tip or git cannot answer:
+  // unverifiable = never binds). A merge-commit binding never needs it: the candidate is an
+  // ANCESTOR of the merge, so every commit it carries is inside the landed history.
+  const tipCommit = tip ? git(repo, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`]) : null;
+  const tipSha = tipCommit && tipCommit.status === 0 ? tipCommit.stdout : '';
+  const tipTree = tipSha ? commitTree(repo, tipSha) : '';
   for (const sha of commits) {
     if (!revIsAncestor(repo, sha, developSha)) continue; // the trailer commit never landed
     // Revert check on the landing itself: the trailer commit's change must still be present
-    // at the develop tip. A commit reverted before it reached develop_sha is not a verdict;
-    // a commit whose own change cannot be diffed is checked against the candidate binding.
+    // at the develop tip. false = reverted at the tip: NOT a merge record, keep.
+    // null = the check could not answer (unbound-squash-tip fix): the landing is NOT proven —
+    // a reverted trailer must never authorize removal through the binding fallback, so this
+    // trailer is skipped (no verdict = keep).
     const parent = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^`]);
     if (parent.status === 0 && parent.stdout) {
       const present = changePresentAtTipRepo(repo, parent.stdout, sha, developSha);
-      if (present === false) continue; // reverted at the tip: not a merge record
-      if (present === null) {
-        // Could not run the reverse-apply check: fall back to the binding check below,
-        // which is itself a presence proof (the patch equals a commit on develop_sha).
-      }
+      if (present !== true) continue; // false = reverted; null = cannot answer: both keep
     }
     const parents = git(repo, ['rev-list', '--parents', '-n', '1', sha]);
     const parts = parents.status === 0 ? parents.stdout.trim().split(/\s+/) : [];
     if (parts.length >= 3) {
       // A merge commit: candidate tip is an ancestor of it, and it is an ancestor of develop_sha.
-      if (tip && tipIsAncestorOfMerge(repo, tip, sha)) {
-        return { mergeRecorded: true, mergeSource: 'develop_sha_ancestor', mergeSha: sha, developSha };
+      if (tipSha && tipIsAncestorOfMerge(repo, tipSha, sha)) {
+        return { mergeRecorded: true, mergeSource: 'develop_sha_ancestor', mergeSha: sha, developSha, tipBindsCandidate: false };
       }
       continue;
     }
     // Squash / cherry / rebase re-land: bind the trailer commit's patch to develop_sha.
     const binds = patchBindsToDevelop(repo, sha, developSha);
     if (binds === true) {
-      return { mergeRecorded: true, mergeSource: 'develop_sha_patch', mergeSha: sha, developSha };
+      // The binding is the candidate's landing proof ONLY when the candidate tip's tree equals
+      // the trailer commit's tree (unbound-squash-tip fix): the tip carries exactly what landed.
+      // A tip whose tree differs (a later commit on the same ticket, a second worktree on the
+      // same id) is NOT bound by this — and never falls back to the trailer's own self-match.
+      if (tipSha && tipTree && commitTree(repo, sha) === tipTree) {
+        return { mergeRecorded: true, mergeSource: 'develop_sha_patch', mergeSha: sha, developSha, tipBindsCandidate: true };
+      }
     }
   }
-  return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha };
+  return noEvidence(developSha);
 }
 
 // Back-compatible yes/no view for callers that only need the verdict.
@@ -756,7 +799,11 @@ function lockHeld(lockPath) {
 //     only a gone pid (absent from the listing) is not a liveness signal;
 //   - only a FULLY readable /proc with a registered family may answer "not in use".
 function processGroupInUse(worktree, registered) {
-  const root = path.resolve(worktree);
+  // cwd-realpath-miss fix: both sides of every cwd comparison are realpath'd (the kernel already
+  // resolves /proc/<pid>/cwd; the recorded path may carry a symlink component) and a trailing
+  // " (deleted)" is stripped before the prefix test — procCwdReal below.
+  let root;
+  try { root = fs.realpathSync(path.resolve(worktree)); } catch { root = path.resolve(worktree); }
   let entries = [];
   let procReadable = true;
   try { entries = fs.readdirSync('/proc'); } catch { procReadable = false; }
@@ -787,7 +834,7 @@ function processGroupInUse(worktree, registered) {
     const pid = Number(ent);
     if (self.has(pid)) continue;
     try {
-      const cwd = fs.readlinkSync(path.join('/proc', ent, 'cwd'));
+      const cwd = procCwdReal(fs.readlinkSync(path.join('/proc', ent, 'cwd')));
       if (cwd === root || cwd.startsWith(`${root}/`)) inside.push(pid);
     } catch { /* gone or hidden: not a liveness signal */ }
   }
@@ -912,9 +959,10 @@ function reclaimTicket(repo, task, opts = {}) {
     // re-check below — process legs, path reuse, status --ignored, HEAD-outside-develop, proof —
     // and the delete itself run under flock -x on <worktree>/.autopilot-worktree.lock. A rail
     // child that took the lock in the meantime makes flock fail: nothing is judged, nothing is
-    // removed, and the keep is recorded (lock_held). The lock file is created when missing: the
-    // registration file must outlive the judgement, and an absent one would read as
-    // unregistered to every later pass.
+    // removed, and the keep is recorded (lock_held). The lock file is NEVER created by the
+    // judgement (lock-missing-created fix): an absent lock file means no registration — keep
+    // with 'lock_missing' (lockProbe answers 'missing', held stays false) instead of opening the
+    // file with 'a', which would register the tree the judgement then force-removes.
     //
     // The lock is held across the final judgement (finding 4): the lock hold serializes against
     // the RAIL — a different process family whose flock on the SAME file genuinely conflicts —
@@ -922,6 +970,13 @@ function reclaimTicket(repo, task, opts = {}) {
     // probe against our own held fd would share the open-file description and answer 'free', so
     // the lock leg is NOT re-probed inside; the cwd and group legs are process-table reads and
     // are exact there).
+    const lockProbeState = lockProbe(path.join(worktree, '.autopilot-worktree.lock'));
+    if (lockProbeState === 'missing') {
+      // No lock file: no registration evidence. Keep with lock_missing; never create the file.
+      kept.push({ run_id: runId, branch, worktree, why: 'lock_missing' });
+      logLegacy('skipped', 'lock_missing');
+      continue;
+    }
     const held = withWorktreeLock(worktree, 10, () => {
     // The lock leg is NOT re-probed inside the hold: our own held fd shares the open-file
     // description, so a flock probe inside would answer 'free' regardless of who holds the lock
@@ -1010,6 +1065,27 @@ function reclaimTicket(repo, task, opts = {}) {
       kept.push({ run_id: runId, branch, worktree, why: 'audit_write_failed' });
       logLegacy('failed', 'audit_write_failed');
       return; // sentinel: refuse the delete, the decision was not made durable
+    }
+    // Stale-pid-lease fix: the LAST re-read before the delete. A process may have entered the
+    // tree while the evidence draw, status --ignored, HEAD verdict and the durable fsync above
+    // ran. The registered process group is re-read from the record too (the record can change).
+    // Busy or newly registered-without-family = keep, and the pending decision row is closed
+    // with a durable result row (outcome skipped); a failed close sets stopRemoves.
+    const registeredFinal = recordRegisteredFamily(loadRecord(dir, runId) || {});
+    const useFinal = processLegsInUse(worktree, registeredFinal);
+    if (useFinal.inUse) {
+      kept.push({ run_id: runId, branch, worktree, why: useFinal.why });
+      logLegacy('skipped', useFinal.why, useFinal.pids);
+      const closeOk = logDurable({
+        ...base,
+        phase: 'result', decision: 'skip', outcome: 'skipped',
+        task: ticket, task_source: 'residue_record',
+        merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
+        tip: candidateTip, lock: lockState, pids: useFinal.pids || [],
+        reason: useFinal.why, preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
+      });
+      if (!closeOk) stopRemoves = true; // the pending decision was never closed
+      return; // sentinel: the record is handled; end the lock-held judgement
     }
     // --force is safe HERE and only here: the tree passed status --ignored with the lifetime-file
     // whitelist (nothing outside `.autopilot-worktree`/`.autopilot-worktree.lock`), the path reuse

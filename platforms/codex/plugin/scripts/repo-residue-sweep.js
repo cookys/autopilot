@@ -1519,10 +1519,11 @@ function taskMergeEvidenceRepo(repo, task, candidateTip) {
 // NOTHING outside the lifetime-file whitelist (.autopilot-worktree marker + .autopilot-worktree.lock
 // — the same two names removeMarkerWorktree's own recheck ignores). Untracked AND ignored files
 // both count; a git failure is not clean. Mirrors statusIgnoredClean in scripts/lib/dispatch-residue.js.
+// No --ignore-submodules=dirty (submodule-dirty-hidden fix): a dirty submodule must stay an offender.
 const RELEASE_WHITELIST_SWEEP = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
 function statusIgnoredCleanSweep(worktree) {
   if (!worktree || !fs.existsSync(worktree)) return { clean: false, lines: ['worktree_absent'] };
-  const st = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all', '--ignore-submodules=dirty']);
+  const st = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all']);
   if (!st.ok) return { clean: false, lines: ['status_failed'] };
   const lines = st.out.split('\n').filter(Boolean);
   const offenders = lines.filter((line) => !RELEASE_WHITELIST_SWEEP.has(line.slice(3).trim()));
@@ -1545,7 +1546,10 @@ function headOutsideVerdictSweep(repo, tip, developSha, ev) {
   if (!range.ok) return null;
   const commits = range.out.split('\n').filter(Boolean);
   if (commits.length === 0) return 'none';
-  if (ev && ev.mergeRecorded && ev.mergeSource && ev.mergeSha) return 'none'; // the binding is the landing proof
+  // tipBindsCandidate (unbound-squash-tip fix): the patch binding only counts when the candidate
+  // tip's tree equals the trailer commit's tree — a later same-ticket commit on top must not let
+  // the self-matching patch-id release the worktree.
+  if (ev && ev.mergeRecorded && ev.mergeSource && ev.mergeSha && ev.tipBindsCandidate === true) return 'none';
   return 'unlanded';
 }
 
@@ -1752,6 +1756,44 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       keep('audit_write_failed');
       failedWorktrees.add(w.path);
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: 'audit_write_failed', lock: 'unavailable', live_pids: [], outcome: 'failed' });
+      continue;
+    }
+    // stale-pid-lease fix: the LAST re-read before removeMarkerWorktree (which takes the lifetime
+    // lock for the delete). The pids/group sample above, the lease flag from the scan, and the
+    // git-status/rev-list/fsync work between them are all stale by now: re-read live pids, the
+    // registered process group and the marker lease (fresh from disk) as the last step. Any busy
+    // leg or an unexpired freshly-read lease keeps the tree and closes the pending decision row.
+    const busyFinal = busyNow(w.path); // a process may have started since the re-check above
+    const registeredFinal = residueRecordRegisteredFamily(common, m.run_id); // the record can change
+    const groupFinal = processGroupBusy(w.path, procRootDir(), registeredFinal);
+    let markerFinal = w.marker_strict;
+    try { markerFinal = parseSchema2Marker(path.join(w.path, '.autopilot-worktree')); } catch { markerFinal = null; }
+    let leaseFinalUnexpired = false;
+    if (markerFinal && markerFinal.valid) {
+      // stale-pid-lease fix: the marker lease is re-read as the last step before the remove. An
+      // EXPLICIT lease rewritten (or extended) after the scan keeps the tree; the default
+      // created_at + lease_hours window is the scan's expiry rule and is NOT re-judged here —
+      // a wall clock passing between scan and delete is not a lease rewrite.
+      if (markerFinal.lease && Number(markerFinal.retention_expires_at) > Date.now() / 1000) leaseFinalUnexpired = true;
+    }
+    if (busyFinal.busy || groupFinal.busy || leaseFinalUnexpired) {
+      const why = groupFinal.busy ? (groupFinal.why || 'live_process_group')
+        : (leaseFinalUnexpired ? 'lease_unexpired_at_remove'
+          : (busyFinal.unknown ? 'proc_unavailable' : 'process_in_use'));
+      const pids = groupFinal.busy ? groupFinal.pids : (typeof busyFinal.pid === 'number' ? [busyFinal.pid] : []);
+      keep(why, pids.length > 0 ? { live_pids: pids } : undefined);
+      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: why, lock: 'held_by_us', live_pids: pids, outcome: 'skipped' });
+      const closeOk = logWorktreeRemovalDurable({
+        remover: 'repo-residue-sweep.js',
+        run_id: m.run_id || null, repo: mainPath, path: w.path, branch: w.branch || null,
+        tip: w.head, task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
+        merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
+        merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
+        develop_sha: releaseDevelopSha,
+        lock: decisionLock, pids, decision: 'skip', phase: 'result', outcome: 'skipped',
+        reason: why, preservation,
+      });
+      if (!closeOk) stopRemoves = true; // the pending decision was never closed
       continue;
     }
     const r = removeMarkerWorktree(mainPath, w);

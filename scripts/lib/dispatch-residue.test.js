@@ -786,3 +786,92 @@ test('reclaim with an invalid ticket id refuses', () => {
   assert.equal(result.ok, false);
   assert.equal(result.error, 'invalid fleet task id');
 });
+
+// unbound-squash-tip fix: the merge binding must not release a tip whose TREE differs from the
+// landing commit's tree. The old judgement let a single-parent trailer already ON develop_sha
+// patch-match its own patch-id, so mergeRecorded was true for EVERY candidate tip of that ticket
+// and headOutsideVerdict short-circuited to 'none' — force-removing a clean idle worktree whose
+// tip carried a later same-ticket commit that never landed.
+test('reclaim keeps a merged-ticket worktree whose tip carries a later unlanded commit (unbound-squash-tip)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/later-commit');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-later', branch: 'fix/later-commit', tip: '', worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  // The ticket lands as a squash re-land of the worktree branch's content...
+  squashLandWithTrailer(repo, 'fix/later-commit', TASK);
+  // ...and the worktree tip then carries a LATER commit on the same ticket that never landed.
+  commitFile(wt, 'later.txt');
+  const result = reclaimDetached(repo, TASK);
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept.length, 1);
+  // The candidate tip's tree (work.txt + later.txt) differs from the trailer commit's tree
+  // (work.txt): the patch binding does NOT bind this tip, so there is no merge record and the
+  // short-circuit never fires — the worktree is kept, later.txt survives.
+  assert.equal(result.kept[0].why, 'ticket_not_merged');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(path.join(wt, 'later.txt')), true);
+});
+
+// lock-missing-created fix: an absent lifetime lock file is no registration evidence. The reclaim
+// keeps the tree with 'lock_missing' and must NOT create the file — creating it would register
+// the tree the judgement then removes (or leaves it re-apable by a later sweep).
+test('reclaim keeps a worktree with no lock file and never creates one (lock-missing-created)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/no-lock');
+  // Deliberately NO createLifetimeLock: the tree carries no registration.
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-nolock', branch: 'fix/no-lock', tip: '', worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fix/no-lock', TASK);
+  const result = reclaimDetached(repo, TASK);
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept.length, 1);
+  assert.equal(result.kept[0].why, 'lock_missing');
+  assert.equal(fs.existsSync(wt), true);
+  // The judgement must never have opened the lock file with O_CREAT: it stays absent.
+  assert.equal(fs.existsSync(path.join(wt, '.autopilot-worktree.lock')), false);
+});
+
+// cwd-realpath-miss fix: /proc/<pid>/cwd is kernel symlink-resolved, so a recorded path that still
+// contains a symlink component hides a live process standing in the canonical directory when the
+// two sides are compared lexically. Both sides must be realpath'd before the prefix test.
+test('reclaim keeps a worktree registered via a symlink path when a process stands inside (cwd-realpath-miss)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/symlink-reclaim');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-symlink', branch: 'fix/symlink-reclaim', tip, worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fix/symlink-reclaim', TASK);
+  // The residue record names the worktree through a SYMLINK path: a different string than the
+  // canonical directory, so path.resolve alone never matches the kernel-resolved cwd.
+  const linkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-link-'));
+  const linkPath = path.join(linkDir, 'wt-link');
+  fs.symlinkSync(wt, linkPath);
+  const common = git(repo, ['rev-parse', '--git-common-dir']);
+  const absCommon = path.isAbsolute(common) ? common : path.resolve(repo, common);
+  const recFile = path.join(absCommon, 'autopilot', 'residue', 'run-reclaim-symlink.json');
+  const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
+  rec.worktree = linkPath;
+  fs.writeFileSync(recFile, JSON.stringify(rec, null, 2));
+  // A child of the runner's family holds the cwd of the CANONICAL worktree dir; the detached
+  // reclaim sees it only if both sides of the comparison are realpath'd.
+  const holder = spawn('sleep', ['600'], { cwd: wt });
+  try {
+    const result = reclaimDetached(repo, TASK);
+    assert.equal(result.released.length, 0);
+    assert.equal(result.kept.length, 1);
+    assert.equal(result.kept[0].why, 'live_pid');
+    assert.equal(fs.existsSync(wt), true);
+  } finally {
+    holder.kill('SIGKILL');
+  }
+});

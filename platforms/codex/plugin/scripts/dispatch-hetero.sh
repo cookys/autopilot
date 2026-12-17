@@ -377,7 +377,10 @@
 #                                                # When another worktree holds the branch
 #                                                # checked out, the rail NEVER touches that
 #                                                # checkout: it continues on a NEW branch
-#                                                # `<BRANCH>-c1`, `-c2`, … (first free name),
+#                                                # `<BRANCH>-c<nonce>` (the nonce is mktemp's
+#                                                # per-call random suffix — a deterministic
+#                                                # -c1/-c2 scan would let two parallel
+#                                                # re-dispatches race the same name),
 #                                                # created at the branch's current tip, and
 #                                                # prints one stderr line naming the holder,
 #                                                # the new branch and the merge-back command.
@@ -946,7 +949,7 @@ REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the
 # (the content gates keep scanning from --base; see CONTENT_BASE_SHA). A flag-less
 # call keeps refusing a pre-created branch (do not pre-create it). When another worktree
 # holds the branch checked out, the attach refuses and the rail continues on a new branch
-# `<BRANCH>-c<nonce>` (the nonce is per-call — $$ plus mktemp's random suffix — so a
+# `<BRANCH>-c<nonce>` (the nonce is mktemp's per-call random suffix ONLY — no PID — so a
 # concurrent re-dispatch computes a different name and can never pre-register this one) at
 # the branch's current tip — the holder is never read, locked or modified (see the attach
 # block). The continuation section deletes nothing: a failed add leaves its residue for

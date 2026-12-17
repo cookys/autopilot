@@ -13,8 +13,17 @@ mkdir -p "$AUTOPILOT_STATE_DIR" "$HOME"
 export REFILL_CLAIM_STORE="$AUTOPILOT_STATE_DIR/refill-claims"
 
 PIDS=()
-cleanup_pids() { local p; for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; kill -- -"$p" 2>/dev/null || true; done; }
-trap 'cleanup_pids' EXIT
+cleanup_pids() {
+  local p
+  if [ -f "$TEST_TMP/fake/groups" ]; then
+    while read -r p; do kill -- -"$p" 2>/dev/null || true; done < "$TEST_TMP/fake/groups"
+  fi
+  for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done
+}
+trap 'cleanup_pids; cleanup_test_tmp' EXIT
+# Detached children must not inherit the test harness sandbox locks.
+[ -z "$__TEST_LIVE_LOCK_FD" ] || { exec {__TEST_LIVE_LOCK_FD}>&-; }
+[ -z "$__TEST_SHORT_LOCK_FD" ] || { exec {__TEST_SHORT_LOCK_FD}>&-; }
 
 hold_sleep() {
   sleep 60 >/dev/null 2>&1 &
@@ -43,6 +52,14 @@ assert_eq "$expect" "$REV" "shared version function keeps the task revision"
 
 FAKE="$TEST_TMP/fake"
 mkdir -p "$FAKE"
+REAL_TIMEOUT="$(command -v timeout)"
+cat > "$FAKE/timeout" <<TIMEOUT
+#!/usr/bin/env bash
+[ "\$1" != 14400 ] || set -- 60 "\${@:2}"
+exec "$REAL_TIMEOUT" "\$@"
+TIMEOUT
+chmod +x "$FAKE/timeout"
+export PATH="$FAKE:$PATH"
 export AUTOPILOT_FLEET_BIN="$FAKE/fleet"
 cat > "$FAKE/fleet" <<FLEET
 #!/usr/bin/env bash
@@ -74,6 +91,7 @@ cat > "$FAKE/refill" <<REFILL
 #!/usr/bin/env bash
 printf '%s\n' "\${AUTOPILOT_TICKET_VERSION:-}" > "$FAKE/seen-version"
 printf '%s\n' "\$\$" > "$FAKE/refill-pid"
+ps -o pgid= -p "\$\$" | tr -d " " >> "$FAKE/groups"
 while true; do
   [ -f "$FAKE/stop-all" ] && exit 0
   sleep 0.25
@@ -212,4 +230,7 @@ if [ -n "$child" ] && kill -0 "$child" 2>/dev/null; then child_live=1; else chil
 assert_eq "$child_live" "0" "bind failure does not leave the detached child running"
 assert_contains "$(cat "$TEST_TMP/sweep2.err")" "bind failed" "bind failure is reported"
 
+cleanup_pids
+remaining="$(pgrep -fc "^bash $FAKE/refill( |$)" || true)"
+assert_eq "$remaining" "0" "no fake refill processes remain after cleanup"
 finalize_test

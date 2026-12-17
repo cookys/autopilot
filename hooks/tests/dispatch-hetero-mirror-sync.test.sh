@@ -31,9 +31,10 @@ git -C "$SBX" commit -q -m base
 STUB="$TEST_TMP/agy"
 cat > "$STUB" <<'STUB'
 #!/usr/bin/env bash
+# Edit-only worker: leaves the edits uncommitted so the rail's wrapper commit captures them
+# (the capture path is exactly where a separate 'chore: codex 鏡像同步' commit on HEAD used to
+# fail check-hands-commit --expect-wrapper-subject).
 if [[ "$2" == *"mirror case: committed"* || "$2" == *"mirror case: failed"* ]]; then echo new > scripts/example; else echo new > other; fi
-git add -A
-git commit -q -m 'test: implementation' -m 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29'
 printf '%s\n' '{"conversation_id":"fixture","response":"done","status":"SUCCESS","usage":{"input_tokens":1,"output_tokens":1}}'
 STUB
 chmod +x "$STUB"
@@ -57,16 +58,25 @@ for kind in committed clean failed; do
   assert_eq "$state" "$kind" "$kind manifest"
   count="$(git -C "$SBX" rev-list --count "develop..test-$kind")"
   if [ "$kind" = committed ]; then
-    assert_eq "$count" 2 'sync commit added'
-    assert_eq "$(git -C "$SBX" log -1 --format=%s "test-$kind")" 'chore: codex 鏡像同步' 'sync subject'
-    assert_eq "$(git -C "$SBX" log -1 --format=%B "test-$kind" | sed -n '/^Fleet-Task: /p' | tail -n 1)" 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29' 'sync trailer'
+    # The mirror files must fold into the SINGLE wrapper commit — no separate
+    # 'chore: codex 鏡像同步' commit on HEAD (that broke --expect-wrapper-subject).
+    assert_eq "$count" 1 'mirror files fold into one commit'
+    assert_eq "$(git -C "$SBX" log -1 --format=%s "test-$kind")" "dispatch-hetero(agy): edits on test-$kind" 'wrapper subject'
+    assert_eq "$(git -C "$SBX" show --name-only --format= "test-$kind" | grep -c '^platforms/codex/plugin/scripts/example$')" 1 'commit carries the mirror file'
     assert_eq "$(git -C "$SBX" show "test-$kind:platforms/codex/plugin/scripts/example")" new 'mirror content'
+    assert_eq "$(git -C "$SBX" log -1 --format=%B "test-$kind" | sed -n '/^Fleet-Task: /p' | tail -n 1)" 'Fleet-Task: 01MA054DXPWQR10NEMJYZN7Q29' 'wrapper trailer'
+    hrc=0
+    hout="$(cd "$REPO_ROOT" && node scripts/check-hands-commit.js --repo "$SBX" --base develop --head "test-$kind" --expect-wrapper-subject)" || hrc=$?
+    assert_eq "$hrc" 0 'check-hands-commit --expect-wrapper-subject ok'
+    assert_contains "$hout" '"ok":true' 'check-hands-commit reports ok'
   elif [ "$kind" = clean ]; then
     assert_eq "$count" 1 'clean adds no commit'
   else
     assert_eq "$count" 1 'failed sync adds no commit'
+    assert_eq "$(git -C "$SBX" log -1 --format=%s "test-$kind")" "dispatch-hetero(agy): edits on test-$kind" 'wrapper subject survives failed sync'
     assert_contains "$out" 'Codex mirror sync failed' 'failed sync warns on stderr'
     assert_eq "$(git -C "$SBX" show "test-$kind:platforms/codex/plugin/scripts/example")" old 'failed sync leaves branch content untouched'
+    assert_eq "$(git -C "$SBX" show "test-$kind:scripts/example")" new "worker edit survives the sync rollback"
   fi
 done
 finalize_test

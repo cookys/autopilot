@@ -12214,33 +12214,74 @@ seat_strike_capture() {
 # sets OUTCOME_* and performs the outcome-specific side effects (passive_capture; worktree
 # removal on clean success) EXACTLY as the pre-R1 inline tree did — the existing hetero tests
 # assert the resulting stdout/exit byte-for-byte, guarding this refactor.
-# Synchronize generated Codex payload before validating the delivered tip.
+# Synchronize generated Codex payload BEFORE the wrapper commit (called right before
+# compute_artifacts). On the capture path the worker left its edits uncommitted, so a
+# separate 'chore: codex 鏡像同步' commit — as this used to make after the wrapper commit —
+# would land on HEAD and fail check-hands-commit.js --expect-wrapper-subject (which accepts
+# only `dispatch-hetero(...): edits on <branch>`), discarding the whole round as
+# boundary_rejected. The mirror files are therefore left uncommitted on that path: the
+# wrapper's `git add -A` folds them into the wrapper commit itself. Only when the worker
+# committed its own tip (no wrapper commit exists, so --expect-wrapper-subject never
+# applies) does the separate mirror commit survive, exactly as before.
 mirror_sync() {
   MIRROR_SYNC=skipped
-  [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && [ -z "$DIRTY" ] && [ "$AGENT_EXIT" -eq 0 ] || return 0
+  [ "$AGENT_EXIT" -eq 0 ] || return 0
   [ -f "$WT/scripts/sync-codex-plugin-skills.sh" ] || return 0
-  local trailer status
-  trailer="$(_wt_git log -1 --format=%B | sed -n '/^Fleet-Task: /p' | tail -n 1)"
-  if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
-    MIRROR_SYNC=failed
-  elif ! status="$(_wt_git status --porcelain)"; then
-    MIRROR_SYNC=failed
-  elif [ -z "$status" ]; then
-    MIRROR_SYNC=clean
-  elif _wt_git add -A >/dev/null 2>&1 && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
-    MIRROR_SYNC=committed
-    HEAD_SHA="$(_wt_git rev-parse HEAD)"
-  else
-    MIRROR_SYNC=failed
-  fi
-  if [ "$MIRROR_SYNC" = failed ]; then
-    # The sync script (or the sync commit) can leave partial edits, untracked files or
-    # staged index entries behind; classify_outcome verifies the delivered tip against
-    # this very tree, so restore the exact pre-sync state first. HEAD_SHA still names
-    # the pre-sync head — it is only reassigned on the committed path above.
-    _wt_git reset --hard "$HEAD_SHA" >/dev/null 2>&1 || true
-    _wt_git clean -fd >/dev/null 2>&1 || true
-    printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+  local trailer status line path cur_head pre post
+  cur_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
+  if [ -n "$cur_head" ] && [ "$cur_head" = "$DIFF_BASE_SHA" ] && [ -n "$(_wt_git status --porcelain)" ]; then
+    # Capture path: the wrapper commit is next; sync in place and leave the mirror files
+    # uncommitted for its `git add -A`.
+    pre="$(_wt_git -c core.quotePath=false status --porcelain)"
+    if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
+      MIRROR_SYNC=failed
+    elif ! post="$(_wt_git -c core.quotePath=false status --porcelain)"; then
+      MIRROR_SYNC=failed
+    elif [ "$post" = "$pre" ]; then
+      MIRROR_SYNC=clean
+    else
+      MIRROR_SYNC=committed
+    fi
+    if [ "$MIRROR_SYNC" = failed ]; then
+      # The sync script can leave partial edits or untracked files behind, and the worker's
+      # pre-sync edits must survive for the wrapper commit — restore exactly the paths the
+      # sync touched (post-sync status minus pre-sync status), never the whole tree.
+      post="${post:-$(_wt_git -c core.quotePath=false status --porcelain)}"
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        path="${line:3}"
+        case "$line" in
+          '?? '*) rm -rf -- "$WT/$path" 2>/dev/null || true ;;
+          *) _wt_git checkout -q -- "$path" >/dev/null 2>&1 || true ;;
+        esac
+      done < <(comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
+      printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    fi
+  elif [ -n "$cur_head" ] && [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -z "$(_wt_git status --porcelain)" ]; then
+    # Self-commit path: the worker owns its tip and no wrapper commit exists, so
+    # --expect-wrapper-subject is not applied and the separate mirror commit is safe.
+    trailer="$(_wt_git log -1 --format=%B | sed -n '/^Fleet-Task: /p' | tail -n 1)"
+    if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
+      MIRROR_SYNC=failed
+    elif ! status="$(_wt_git status --porcelain)"; then
+      MIRROR_SYNC=failed
+    elif [ -z "$status" ]; then
+      MIRROR_SYNC=clean
+    elif _wt_git add -A >/dev/null 2>&1 && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
+      MIRROR_SYNC=committed
+      cur_head="$(_wt_git rev-parse HEAD)"
+    else
+      MIRROR_SYNC=failed
+    fi
+    if [ "$MIRROR_SYNC" = failed ]; then
+      # The sync script (or the sync commit) can leave partial edits, untracked files or
+      # staged index entries behind; classify_outcome verifies the delivered tip against
+      # this very tree, so restore the exact pre-sync state first. cur_head still names
+      # the pre-sync head — it is only reassigned on the committed path above.
+      _wt_git reset --hard "$cur_head" >/dev/null 2>&1 || true
+      _wt_git clean -fd >/dev/null 2>&1 || true
+      printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    fi
   fi
   return 0
 }
@@ -12823,8 +12864,8 @@ detached_main() {
   run_agent
   capture_scratch_files || { AGENT_EXIT=1; }
   [ -n "$hb_pid" ] && { kill "$hb_pid" 2>/dev/null || true; wait "$hb_pid" 2>/dev/null || true; }
-  compute_artifacts
   mirror_sync
+  compute_artifacts
   classify_outcome
   # Detached child owns continuation WO terminalization; parent must not mark stale failed.
   # Closeout runs after this so a finalizer failure (keep outcome) is what gets recorded.
@@ -13132,8 +13173,8 @@ capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
 trap - INT TERM
-compute_artifacts
 mirror_sync
+compute_artifacts
 classify_outcome
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
 # Closeout is after the finalizer so a downgraded failure is recorded, not "committed".

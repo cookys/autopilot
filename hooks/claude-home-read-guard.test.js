@@ -926,6 +926,43 @@ test('a shell function call consumed by a reader denies; an assignment capture k
   allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }\ncwds="$(fn)"`, }, procEnv));
 });
 
+// grok review (01MA31PZADQNSC3742QTZXHPYC): quoted-fn-sub-uncomposed and function-kw-body-dropped.
+// (1) A fn-call substitution wrapped in double quotes or backticks (`cat "$(fn)"`, `` cat "`fn`" ``) was
+// judged as an assignment capture (the closing quote looked like one), so the body ran uncomposed and the
+// pattern never re-entered pathArgs; and every substitution was bound to the FIRST `$(fn)` via indexOf, so
+// a consumer AFTER an assignment (`cwds="$(fn)"; cat $(fn)`) inherited the assignment's verdict. Each
+// substitution is now located by its own position, and only the word the substitution sits IN decides:
+// `name=` / `local name=` / `export name=` store (uncomposed); anything else consumes (composed).
+// (2) `function name { ... }` and `function name() { ... }` definitions were never collected, so their
+// bodies were not judged at the call; they are now collected into the same def map as `name() { ... }`.
+// Every /proc path is assembled by concatenation, never written as a literal.
+test('fn-consumer edges: quoted/backtick substitution, consumer after an assignment, function keyword forms (01MA31PZADQNSC3742QTZXHPYC)', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const procRoot = '/' + 'proc';
+  const pidGlob = [procRoot, '[0' + '-' + '9' + ']*', 'cw' + 'd'].join('/');
+  const cfgPattern = pidGlob + '/' + ['.claud' + 'e', 'settings.json'].join('/');
+  // DENY: a double-quoted fn substitution — the body's pattern re-enters pathArgs.
+  denied(call('Bash', { command: `fn(){ find ${procRoot} -path '${cfgPattern}' -print; }; cat "$(fn)"`, }, procEnv));
+  // DENY: a backtick-quoted fn substitution.
+  denied(call('Bash', { command: `fn(){ find ${procRoot} -path '${cfgPattern}' -print; }; cat \`fn\``, }, procEnv));
+  // DENY: a consumer AFTER an assignment capture — each substitution is judged on its own word.
+  denied(call('Bash', { command: `fn(){ find ${procRoot} -path '${cfgPattern}' -print; }; cwds="$(fn)"; cat $(fn)`, }, procEnv));
+  // DENY: `function name { ... }` body judged at a piped call.
+  denied(call('Bash', { command: `function fn { find ${procRoot} -path '${cfgPattern}' -print; }; fn | xargs cat`, }, procEnv));
+  // DENY: `function name() { ... }` body judged at a substitution call.
+  denied(call('Bash', { command: `function fn() { find ${procRoot} -path '${cfgPattern}' -print; }; cat $(fn)`, }, procEnv));
+  // DENY: `function name { ... }` body that reads the config dir directly, called bare.
+  denied(call('Bash', { command: `function fn { cat ${realCwd}/.${'claude'}/settings.json; }; fn`, }, procEnv));
+  // ALLOW: an assignment capture with `function name { ... }` keeps the names-only -printf exemption.
+  allowed(call('Bash', { command: `function fn { find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }; cwds="$(fn)"`, }, procEnv));
+  // ALLOW: a quoted assignment capture with `name()` keeps the exemption (regression of the pre-existing allow).
+  allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }; cwds="$(fn)"`, }, procEnv));
+  // ALLOW: `local`/`export` assignment captures stay uncomposed.
+  allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }; local cwds="$(fn)"`, }, procEnv));
+  allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }; export cwds="$(fn)"`, }, procEnv));
+});
+
 test('single-segment trailing glob in populated directory (ls -d /tmp/hetero-*) is allowed without home/config symlinks', (t) => {
   const bigTmp = path.join(temp, 'populated-tmp');
   fs.mkdirSync(bigTmp, { recursive: true });

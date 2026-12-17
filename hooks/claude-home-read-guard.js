@@ -1626,13 +1626,17 @@ function heredocBodies(command) {
   }
   return bodies;
 }
+// Each substitution as { text, start, end }: start is the index of the opener (`$(...`, a backtick, `<(...`) and
+// end the index just past the closer, so the capture site can be located PER substitution (grok review
+// quoted-fn-sub-uncomposed, 01MA31PZADQNSC3742QTZXHPYC): every occurrence is judged on its own word, never
+// bound to the first one via indexOf.
 function commandSubstitutions(body) {
   const src = String(body || '');
   const out = [];
   for (let i = 0; i < src.length; i++) {
     if (src[i] === '`') {
       const end = src.indexOf('`', i + 1);
-      if (end > i) { out.push(src.slice(i + 1, end)); i = end; }
+      if (end > i) { out.push({ text: src.slice(i + 1, end), start: i, end: end + 1 }); i = end; }
       continue;
     }
     if ((src[i] === '$' || src[i] === '<' || src[i] === '>') && src[i + 1] === '(') {
@@ -1642,12 +1646,14 @@ function commandSubstitutions(body) {
         if (src[j] === '(') depth += 1;
         else if (src[j] === ')') depth -= 1;
       }
-      if (depth === 0) { out.push(src.slice(i + 2, j - 1)); i = j - 1; }
+      if (depth === 0) { out.push({ text: src.slice(i + 2, j - 1), start: i, end: j }); i = j - 1; }
     }
   }
   return out;
 }
-// Shell function definitions in the command text: `name() { body }` (the `function name { ... }` form too).
+// Shell function definitions in the command text: `name() { body }`, `function name { body }` and
+// `function name() { body }` (grok review function-kw-body-dropped, 01MA31PZADQNSC3742QTZXHPYC: the `function`
+// keyword forms are collected into the same def map and judged at their call sites exactly like `name()`).
 // The body text is collected so a CALL of the name can be re-judged as if the body ran there (grok review
 // fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3): the definition segment on its own is not judged —
 // the body never runs at definition time — but a consumer of the call (`cat $(fn)`, `fn | xargs cat`) must
@@ -1658,28 +1664,21 @@ let fnDefsAtDepth0 = null;
 function shellFunctionDefs(command) {
   const src = String(command || '');
   const defs = new Map();
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    if (c === "'" || c === '"') {
-      const end = src.indexOf(c, i + 1);
-      i = end < 0 ? src.length : end;
-      continue;
-    }
-    if (c === '#' && (i === 0 || /\s/.test(src[i - 1]))) { while (i < src.length && src[i] !== '\n') i++; continue; }
-    if (c !== '(' || src[i + 1] !== ')') continue;
-    // `name()` at the start of the text or after a newline, `;`, `|`, `&`, `(` or `)` — not mid-command.
-    let k = i - 1;
-    while (k >= 0 && /[A-Za-z0-9_]/.test(src[k])) k--;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(src.slice(k + 1, i))) continue;
-    let j = k;
-    while (j >= 0 && /\s/.test(src[j])) j--;
-    if (j >= 0 && !/[\n;&|()]/.test(src[j])) continue;
-    const name = src.slice(k + 1, i);
-    if (!name) continue;
-    // Body: one balanced `{ ... }` (nested braces ok). Unterminated body: take the rest of the text.
-    let p = i + 2;
+  // Collect a definition starting at `i` (the name's first character). Returns the index after the body, or
+  // -1 when the text at `i` is not a definition (the caller then advances by one character).
+  const collectDef = (i) => {
+    // Name: `name()` form (the `()` follows) or `function name` / `function name()` form.
+    let nameEnd = i;
+    while (nameEnd < src.length && /[A-Za-z0-9_]/.test(src[nameEnd])) nameEnd++;
+    const name = src.slice(i, nameEnd);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return -1;
+    // The name must start a word: the character before it is not a name character (the caller guarantees this
+    // for the `name()` form; the `function` keyword branch checks the keyword boundary itself).
+    let p = nameEnd;
+    if (src[p] === '(' && src[p + 1] === ')') p += 2;   // optional `()` in both forms
     while (p < src.length && /\s/.test(src[p])) p++;
-    if (src[p] !== '{') { defs.set(name, ''); continue; }
+    if (src[p] !== '{') { defs.set(name, ''); return p; }
+    // Body: one balanced `{ ... }` (nested braces ok). Unterminated body: take the rest of the text.
     let depth = 0; let q = p;
     for (; q < src.length; q++) {
       const ch = src[q];
@@ -1688,7 +1687,35 @@ function shellFunctionDefs(command) {
       else if (ch === '}' && --depth === 0) { q++; break; }
     }
     defs.set(name, src.slice(p + 1, depth === 0 ? q - 1 : src.length));
-    i = q - 1;
+    return q;
+  };
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'" || c === '"') {
+      const end = src.indexOf(c, i + 1);
+      i = end < 0 ? src.length : end;
+      continue;
+    }
+    if (c === '#' && (i === 0 || /\s/.test(src[i - 1]))) { while (i < src.length && src[i] !== '\n') i++; continue; }
+    // `function name` / `function name()` at the start of the text or after a separator — not mid-word.
+    if (src.startsWith('function', i) && (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])) && /\s/.test(src[i + 8] || '')) {
+      let j = i + 8;
+      while (j < src.length && /\s/.test(src[j])) j++;
+      if (j < src.length && /[A-Za-z_]/.test(src[j])) {
+        const after = collectDef(j);
+        if (after >= 0) { i = after - 1; continue; }
+      }
+    }
+    if (c !== '(' || src[i + 1] !== ')') continue;
+    // `name()` at the start of the text or after a newline, `;`, `|`, `&`, `(` or `)` — not mid-command.
+    let k = i - 1;
+    while (k >= 0 && /[A-Za-z0-9_]/.test(src[k])) k--;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(src.slice(k + 1, i))) continue;
+    let j = k;
+    while (j >= 0 && /\s/.test(src[j])) j--;
+    if (j >= 0 && !/[\n;&|()]/.test(src[j])) continue;
+    const after = collectDef(k + 1);
+    if (after >= 0) i = after - 1;
   }
   return defs;
 }
@@ -1797,10 +1824,6 @@ function shellListItems(src) {
   endItem('');
   return items;
 }
-// KNOWN LIMITATION (01MA31PZADQNSC3742QTZXHPYC): 函式消費判定有兩個邊角目前未處理——(1) 用雙引號或反引號包住的
-// 函式替換，例如 cat "$(fn)" 或 cat "`fn`"，capture 判定把閉引號當指派儲存，本體被判成未組合（未包引號的
-// cat $(fn) 不受影響）；指派之後才出現的消費 cat $(fn)（cwds=$(fn); cat $(fn)）也因替換前的文字看不到指派而判成未組合。
-// (2) `function name { ... }` 這種寫法的本體目前沒有判定：定義收集只認 name() { 形式，本體在替換與呼叫點都不進入判定。
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
   if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; }
@@ -1818,39 +1841,46 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // is composed), never through the forced-composed pass below (grok review fn-consumer-skips-pattern,
   // 01MA2PNGPK87CS0JBGD2CXVKJ3).
   const fnCallSubs = new Map();
-  if (fnDefs.size) for (const sub of commandSubstitutions(command)) {
-    const name = sub.trim();
+  const subs = commandSubstitutions(command);
+  if (fnDefs.size) for (const sub of subs) {
+    const name = sub.text.trim();
     if (fnDefs.has(name)) fnCallSubs.set(sub, name);
   }
   if (depth < 4) {
     // Commands inside $(...), backticks and <(...) run with their stdout consumed by the outer command: judged with composed=true.
-    for (const sub of commandSubstitutions(command)) {
+    for (const sub of subs) {
       if (fnCallSubs.has(sub)) {
         // A fn-call substitution: judge the BODY, composed exactly when the capture site consumes it.
         // `cat $(fn)` consumes (composed); an assignment capture `cwds="$(fn)"` stores and does not
         // consume (uncomposed — the train-cleanup -printf allow stays). The capture site is the text
         // immediately before the substitution: a pipe operator or a reader command word means consumed;
-        // an `=`-assignment word means stored.
+        // an `=`-assignment word means stored. Each substitution is located BY ITS OWN POSITION
+        // (grok review quoted-fn-sub-uncomposed, 01MA31PZADQNSC3742QTZXHPYC): an earlier `cwds="$(fn)"`
+        // must not bind a later `cat $(fn)`, and a quote character around the substitution is not an
+        // assignment — only the word the substitution sits IN decides (`name=`, `local name=`,
+        // `export name=` store; anything else consumes).
         const body = fnDefs.get(fnCallSubs.get(sub));
         if (body) {
-          const at = command.indexOf('(' + sub + ')');
-          // The text before the substitution minus its `$(` opener: `cwds="$(fn)` leaves `cwds="`.
-          const before = (at > 0 ? command.slice(0, at) : command).replace(/\$$/, '');
-          // The capture site is the word the substitution sits in: `cwds="$(fn)"` / `cwds=$(fn)` store the
-          // output (uncomposed); a pipe, a reader command or a bare word consumes it (composed).
-          const wordM = /([A-Za-z_][A-Za-z0-9_]*=|["']?)$/.exec(before);
-          const capture = !!wordM && (wordM[1].endsWith('=') || wordM[1] === '"' || wordM[1] === "'");
+          // The text before the substitution minus its opener (`$(`, a backtick, `<(`): `cwds="$(fn` leaves `cwds="`.
+          const before = command.slice(0, sub.start).replace(/[\$<`]$/, '');
+          // The word the substitution sits in: strip one layer of quotes, then look at what remains before it.
+          const openQ = /(["'])$/.exec(before);
+          const wordBefore = openQ ? before.slice(0, -1) : before;
+          // An assignment word stores the output (uncomposed): the word the substitution sits in ends in
+          // `=` (`name=`, or a declaration keyword such as `local`/`export` followed by `name=`). A bare
+          // quote, a pipe, a reader command or a bare word consumes it (composed).
+          const capture = /[A-Za-z_][A-Za-z0-9_]*=$/.test(wordBefore);
           const hit = bashDecision(body, payload, depth + 1, deadline, !capture);
           if (hit) return hit;
         }
         continue;
       }
-      const hit = bashDecision(sub, payload, depth + 1, deadline, true);
+      const hit = bashDecision(sub.text, payload, depth + 1, deadline, true);
       if (hit) return hit;
     }
     for (const body of heredocBodies(command)) {
       for (const sub of commandSubstitutions(body)) {
-        const hit = bashDecision(sub, payload, depth + 1, deadline);
+        const hit = bashDecision(sub.text, payload, depth + 1, deadline);
         if (hit) return hit;
       }
     }

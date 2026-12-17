@@ -202,28 +202,28 @@ strip_templates() {
   }' < "$1"
 }
 
-# 01MA0WRCX1SY0B3JQAT3CN0P64: a lone `return 0;` closing a block that did real work is not a
-# stub (fleet 01MA0WNSRZ: hub/src/cli.ts cases of the shape
-# `try {…} catch { return 1; } finally { db.close(); } return 0;` were flagged). Exempt when
-# the nearest preceding non-blank, non-comment line ends with `}` (a block boundary, e.g. the
-# finally above) AND the enclosing block holds a real `return <token>;` statement anywhere in its
-# body — a whole line whose only statement is the return, not `return {};`. So a function body
-# of a single `return 0;` is still reported, and a nested real return (the catch above) counts
-# as content. Braces are counted only in code: comment-only lines, blanks, and // or # trailing
-# comments are ignored; braces inside strings/regex could shift the count (line-level heuristic,
-# none occurs in the repo or fleet). State resets when the brace depth returns to 0. The target
-# line must itself be a `return 0;` (the exemption is specified only for that literal; a
-# `return {};` is never exempted by this path), and the file is read via stdin redirection, not
-# as a positional awk operand: a name holding `=` would otherwise be parsed as an awk variable
-# assignment (draining the grep pipe to EOF and exiting 0), and a leading `-` as an option. A
-# bare `END { exit 1 }` cannot be used — awk runs END even after a main-body `exit 0`, which
-# would flip a legitimate exemption back to non-exempt — so a found-flag makes EOF fail closed
-# (report) without touching the verdict once the target line was reached.
+# 01MA0WRCX1SY0B3JQAT3CN0P64: a `return 0;` that merely closes a block which already did real
+# work is a normal exit, not a stub (fleet 01MA0WNSRZ: hub/src/cli.ts shapes were flagged). Exempt
+# when the enclosing block holds ANY preceding non-return statement — const, if/throw, a loop, a
+# call, or another real `return <token>;` — so a try block of
+# `const…; if(…) throw…; for(…){…} console.log(…); return 0;` with a `catch { return 1; }` is
+# exempt regardless of what the line right above ends with. A function body whose only statement
+# is `return 0;` (or `return {};`, which PAT_EMPTY_IMPL also matches but this path never exempts)
+# is still reported. Brace depth tracks the enclosing block: the exemption needs depth > 0, so a
+# statement at brace depth 0 (script top level) is not exemption context. Braces are counted only
+# in code: comment-only lines, blanks, and // or # trailing comments are ignored; braces inside
+# strings/regex could shift the count (line-level heuristic, none occurs in the repo or fleet).
+# The file is read via stdin redirection, not as a positional awk operand: a name holding `=`
+# would otherwise be parsed as an awk variable assignment (draining the grep pipe to EOF and
+# exiting 0), and a leading `-` as an option. A bare `END { exit 1 }` cannot be used — awk runs
+# END even after a main-body `exit 0`, which would flip a legitimate exemption back to
+# non-exempt — so a found-flag makes EOF fail closed (report) without touching the verdict once
+# the target line was reached.
 is_exempt_empty_return() {
   local file="$1" ln="$2"
   awk -v target="$ln" '
     function trim(s) { gsub(/^[[:space:]]+/, "", s); gsub(/[[:space:]]+$/, "", s); return s }
-    BEGIN { depth = 0; has_ret = 0; prev = ""; found = 0 }
+    BEGIN { depth = 0; has_stmt = 0; found = 0 }
     {
       line = $0
       if (line ~ /^[[:space:]]*(\/\/|\/\*|\*|#|--)/) next   # comment-only
@@ -239,20 +239,25 @@ is_exempt_empty_return() {
         # The exemption is specified only for a literal `return 0;`; PAT_EMPTY_IMPL also matches
         # `return {};`, which must never be exempted by this path.
         if (stripped !~ /^return[[:space:]]+0[[:space:]]*;$/) exit 1
-        exit (prev ~ /}$/ && depth > 0 && has_ret) ? 0 : 1
+        # Same-block rule: any preceding non-return statement inside the enclosing block exempts.
+        exit (has_stmt && depth > 0) ? 0 : 1
       }
-      if (depth == 0 && stripped ~ /[{}]/) { depth = 0; has_ret = 0; prev = "" }
       n = split(code, ch, "")
       for (i = 1; i <= n; i++) {
         if (ch[i] == "{") depth++
         else if (ch[i] == "}") {
           if (depth >= 1) depth--
-          if (depth == 0) { has_ret = 0 }
+          # A block that closes ends its statement context: a statement in an earlier block
+          # must not exempt a lone `return 0;` in a later one.
+          if (depth == 0) has_stmt = 0
         }
       }
-      if (depth > 0 && stripped ~ /^return[[:space:]]+[^;{}]+;[[:space:]]*$/ &&
-          stripped !~ /^return[[:space:]]+\{[[:space:]]*\}[[:space:]]*;$/) has_ret = 1
-      prev = stripped
+      # A preceding statement that is not itself a return counts as real work. Function/class
+      # header lines are not statements: the opening brace of `function f(): number {` lands on
+      # the header line, and a `def f():` header opens its block on the next line.
+      if (depth > 0 && stripped !~ /^return([[:space:]]|\(|;)/ &&
+          stripped !~ /^(export[[:space:]]+)?(default[[:space:]]+)?(async[[:space:]]+)?(function|class|interface|type|enum|namespace|module|declare)([[:space:]]|$)/ &&
+          stripped !~ /\{$/) has_stmt = 1
     }
     END { if (!found) exit 1 }
   ' < "$file"

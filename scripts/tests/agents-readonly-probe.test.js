@@ -74,3 +74,31 @@ test('transcript-digest masked-read rule is accessible to its tool list (pre-mas
   assert.match(rule, /pre-masked artifact/, 'rule must name the caller-supplied masked artifact');
   assert.match(rule, /refuse that part/, 'rule must carry the refuse-when-unmasked fallback');
 });
+
+test('case-owner (追件監督) is dispatch-authorized but file-edit-free, and passes claude-worker-agent-block', () => {
+  // 01MA2H9B1SG4K6VAHM81KAK597: the new role may chase a dispatch to release (dispatch-hetero,
+  // fleet dispatch/send/watch/task comment) but must never edit files; merge/release stay main-line.
+  const { fm, body } = parse('case-owner');
+  assert.equal(fm.name, 'case-owner');
+  assert.ok(fm.description && fm.description.length > 20, 'description');
+  assert.ok(fm.model, 'model');
+  const tools = (fm.tools || '').split(',').map((s) => s.trim()).filter(Boolean);
+  assert.ok(tools.length > 0, 'explicit tools list required');
+  // No file-edit channel: the four read-only agents must not have gained Write/Edit/Agent.
+  for (const t of tools) assert.ok(!FORBIDDEN.test(t), `case-owner must not have tool ${t}`);
+  assert.ok(!tools.includes('Agent'), 'no sub-dispatch');
+  assert.ok(!tools.includes('Write') && !tools.includes('Edit'), 'no file-edit tools');
+  // The body names the allowed dispatch commands and the main-line boundary.
+  assert.match(body, /dispatch-hetero\.sh/, 'body must name dispatch-hetero.sh');
+  assert.match(body, /fleet dispatch/, 'body must name fleet dispatch');
+  assert.match(body, /fleet send/, 'body must name fleet send');
+  assert.match(body, /fleet watch/, 'body must name fleet watch');
+  assert.match(body, /fleet task comment/, 'body must name fleet task comment');
+  assert.match(body, /No file edits/, 'body must carry the no-edit rule');
+  assert.match(body, /main line/, 'body must keep merge/release with the main line');
+  // Negative control on the gate side: the role passes claude-worker-agent-block ONLY as
+  // subagent_type autopilot:case-owner — role-only would clear the gate without loading this
+  // agent's frontmatter (the no-file-edit boundary), the ar-analyst bypass class.
+  const guard = fs.readFileSync(path.join(ROOT, 'hooks', 'dispatch-model-guard.js'), 'utf8');
+  assert.match(guard, /'autopilot:case-owner'/, 'CLAUDE_WORKER_ALLOW_TYPES must include autopilot:case-owner');
+});

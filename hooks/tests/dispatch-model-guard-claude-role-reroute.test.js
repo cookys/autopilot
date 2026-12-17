@@ -214,3 +214,19 @@ test('executor requires go and a single host lane', () => {
     assert.match(runGuard(HOOK, multiTask, env).json?.hookSpecificOutput?.permissionDecisionReason || '', /exactly one valid Fleet-Task/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Agent + subagent_type autopilot:case-owner is allowed; role-only case-owner is denied (追件監督, 01MA2H9B1SG4K6VAHM81KAK597)', () => {
+  // Dispatch-authorized but file-edit-free: the spawn passes only as subagent_type
+  // autopilot:case-owner, so agents/case-owner.md frontmatter (no Write/Edit/Agent) is loaded.
+  const byType = runGuard(HOOK, agent({ subagentType: 'autopilot:case-owner' }));
+  assert.equal(byType.status, 0);
+  assert.notEqual(byType.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(byType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
+  // Round-1 review fix (bypass class of ar-analyst): a role-only spawn would clear this gate
+  // without ever loading agents/case-owner.md, keeping full Write/Edit/Agent tools — deny it.
+  assertDenied(runGuard(HOOK, agent({ role: 'case-owner' })), 'role-only case-owner denied (frontmatter bypass)');
+  assertDenied(runGuard(HOOK, agent({ role: 'case-owner', subagentType: 'general-purpose' })), 'role-only case-owner with general-purpose denied');
+  // Negative control: widening the allow list must not wave through the worker roles —
+  // the pre-existing implementer/foreman denials in this file are the red if that breaks.
+  assertDenied(runGuard(HOOK, agent({ role: 'implementer', model: 'sonnet' })), 'implementer still denied');
+});

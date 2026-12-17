@@ -214,3 +214,19 @@ test('executor requires go and a single host lane', () => {
     assert.match(runGuard(HOOK, multiTask, env).json?.hookSpecificOutput?.permissionDecisionReason || '', /exactly one valid Fleet-Task/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Agent + Role case-owner and subagent_type autopilot:case-owner are allowed (追件監督, 01MA2H9B1SG4K6VAHM81KAK597)', () => {
+  // Dispatch-authorized but file-edit-free: the gate lets the spawn through; the no-edit
+  // boundary lives in agents/case-owner.md frontmatter (no Write/Edit/Agent), not here.
+  const byRole = runGuard(HOOK, agent({ role: 'case-owner' }));
+  assert.equal(byRole.status, 0);
+  assert.notEqual(byRole.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(byRole.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
+  const byType = runGuard(HOOK, agent({ subagentType: 'autopilot:case-owner' }));
+  assert.equal(byType.status, 0);
+  assert.notEqual(byType.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(byType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
+  // Negative control: widening the allow list must not wave through the worker roles —
+  // the pre-existing implementer/foreman denials in this file are the red if that breaks.
+  assertDenied(runGuard(HOOK, agent({ role: 'implementer', model: 'sonnet' })), 'implementer still denied');
+});

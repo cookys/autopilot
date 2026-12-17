@@ -333,17 +333,18 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       ? ['seat', 'restart', '--member', target, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
       : ['seat', 'clear', target, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
     const handoff = tier !== 'boundary';
-    // Pause before the clear, then the courier request. The section below lifts the pause in the SAME trip
-    // unless the clear was accepted: an accepted clear hands the pause over to the new session's SessionStart
-    // (pm-resume seatControl('resume')) — resuming here would let the old session receive messages before the
-    // handoff reader runs. When the clear was NOT accepted (failure, timeout, exception) the handoff-level
-    // finally ALWAYS resumes, whatever the pause returned: a resume on a seat that was never paused is
-    // harmless, and a pause whose outcome is unknown must never leak until its cap.
-    // Pause + accepted clear + clear_sent + the watchdog spawn decision share ONE handoff-clear.lock
+    // Pause before the clear, then the courier request. The section below ALWAYS lifts the pause in the
+    // SAME trip — the handoff-level finally guarantees a resume whatever the outcome (accepted clear,
+    // rejected clear, exception, or a pause whose outcome is unknown): a pause on a seat about to be
+    // cleared must never survive the trip, and a resume on a seat that was never paused is harmless.
+    // (PM 缺陷 01M9W0JH0N / msg 01M9W0KJVH: the old contract handed the pause to the new session's
+    // SessionStart and resumed only on courier rejection — the updater's two stalls (10 and 20 min)
+    // were that handoff never landing.)
+    // Pause + clear + clear_sent + the watchdog spawn decision share ONE handoff-clear.lock
     // critical section (seatControl('pause') records pause_ok, the accepted branch records clear_sent and
     // decides the spawn), and the watchdog's journal re-read + resume travel under the SAME lock: a newer
     // cycle's rows can never land between an older watchdog's read and its resume (supersession race).
-    // The not-accepted finally resume stays OUTSIDE the lock: it is a fail-open lift, never a decision.
+    // The finally resume stays OUTSIDE the lock section: it is a fail-open lift, never a decision.
     let accepted = false;
     const pauseThenClear = () => {
       if (handoff) seatControl('pause', env, stateDir, addr, sid); // records pause_ok INSIDE the lock
@@ -363,8 +364,8 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
             // pause_ok (above) and clear_sent travel inside this one section: an older watchdog taking the
             // lock either sees both rows of this cycle or neither, never a half-written one.
             appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
-            // Accepted clear: the pause goes over to the new session's SessionStart. Backstop for the case
-            // where no session ever starts (the 06:03 updater leak): a detached watchdog resumes the seat
+            // Accepted clear: the same-trip finally resume is the guarantee; this watchdog is the backstop
+            // for the case where no session ever starts (the 06:03 updater leak): it resumes the seat
             // after the deadline unless session_read / resume_ok at or after this clear lifted the pause.
             // 0 disables it; invalid overrides fall back to the default with one telemetry row.
             const watchdogSecs = watchdogSpawnSeconds(env, stateDir, addr);
@@ -382,20 +383,24 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
         }
         return out;
       } finally {
-        // Resume in the same trip whenever the clear was NOT accepted (failed / exception / timeout) and this is
-        // the handoff tier: the pause would otherwise leak until its cap, and a pause whose outcome is unknown
-        // must not stop the resume. An accepted clear leaves it for the new session's SessionStart.
-        if (handoff && !accepted) seatControl('resume', env, stateDir, addr, sid);
+        // The handoff-level finally ALWAYS resumes (accepted or not, failure / exception / timeout): the
+        // pause must not outlive the trip, and a pause whose outcome is unknown must not stop the resume.
+        // seatControl never throws (courier errors are captured), so the resume cannot be skipped by a
+        // throwing pause; if it ever did, dispatch's outer catch keeps the no-throw contract.
+        if (handoff) seatControl('resume', env, stateDir, addr, sid);
       }
     };
     // The section travels inside ONE lock acquisition (pause -> courier clear -> clear_sent + spawn decision),
-    // so pause_ok and clear_sent always land atomically from a watchdog's point of view. The not-accepted
-    // finally resume stays OUTSIDE the lock: it is a fail-open lift, never a decision, and must never be
-    // gated by the lock wait. withHandoffLock is best effort and never throws; the dispatch outer catch
-    // keeps the no-throw contract. Under contention (a demonstrable holder) withHandoffLock returns the
-    // string 'lock-contention' and the section did NOT run: that is a retryable state (the next Stop
-    // re-attempts), reported as outcome 'deferred' — never a blind pause/clear without the lock, which
-    // is exactly the supersession race the lock exists to close (CLEARWD3 lock-contention-expiry).
+    // so pause_ok and clear_sent always land atomically from a watchdog's point of view. The finally resume
+    // stays OUTSIDE the lock section: it is a fail-open lift, never a decision, and must never be gated by
+    // the lock wait or a contended holder — the pause it lifts was created by THIS trip under this lock, so
+    // lifting it after the section ends cannot race a newer cycle (a newer pause can only appear after this
+    // section completes, and the resume names the pause's own owner key). withHandoffLock is best effort
+    // and never throws; the dispatch outer catch keeps the no-throw contract. Under contention (a
+    // demonstrable holder) withHandoffLock returns the string 'lock-contention' and the section did NOT run:
+    // that is a retryable state (the next Stop re-attempts), reported as outcome 'deferred' — never a blind
+    // pause/clear without the lock, which is exactly the supersession race the lock exists to close
+    // (CLEARWD3 lock-contention-expiry).
     let result;
     if (handoff) {
       const sectioned = withHandoffLock(stateDir, pauseThenClear);

@@ -79,4 +79,41 @@ for kind in committed clean failed; do
     assert_eq "$(git -C "$SBX" show "test-$kind:scripts/example")" new "worker edit survives the sync rollback"
   fi
 done
+# Negative control for the pre-sync baseline (r2 MUST-FIX): a failing
+# `git -c core.quotePath=false status --porcelain` used to leave pre empty via
+# `|| true`; when the sync then failed, the post-minus-pre rollback treated
+# every pre-existing dirty line as sync-created and wiped the worker's own
+# uncommitted edits. With the guard, no baseline means no sync and no rollback:
+# the worker file survives into the wrapper commit and the manifest says failed.
+REAL_GIT="$(command -v git)"
+GITFAKE="$TEST_TMP/fakegit"
+mkdir -p "$GITFAKE"
+cat > "$GITFAKE/git" <<FAKEGIT
+#!/bin/sh
+# Fail ONLY the pre-sync baseline call: `git ... -c core.quotePath=false status --porcelain`.
+# Every other git invocation passes through to the real git.
+qp=0; st=0; pp=0
+for a in "\$@"; do
+  case "\$a" in
+    core.quotePath=false) qp=1 ;;
+    status) st=1 ;;
+    --porcelain) pp=1 ;;
+  esac
+done
+[ "\$qp" = 1 ] && [ "\$st" = 1 ] && [ "\$pp" = 1 ] && exit 1
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$GITFAKE/git"
+printf 'mirror case: statusfail\n' > "$TEST_TMP/prompt"
+rc=0
+out="$(cd "$SBX" && PATH="$GITFAKE:$PATH" bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch test-statusfail --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd true 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] || printf "%s\n" "$out" >&2
+assert_eq "$rc" 0 'statusfail dispatch'
+result="$(printf '%s\n' "$out" | grep '^{' | tail -n 1)"
+id="$(printf '%s' "$result" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).run_id))')"
+state="$(node -e 'process.stdout.write(require(process.argv[1]).mirror_sync)' "$AUTOPILOT_DISPATCH_RUNS_DIR/$id.manifest.json")"
+assert_eq "$state" failed 'statusfail manifest'
+assert_contains "$out" 'Codex mirror sync failed' 'statusfail warns on stderr'
+assert_eq "$(git -C "$SBX" show test-statusfail:other)" new 'worker uncommitted file survives missing pre baseline'
+assert_eq "$(git -C "$SBX" rev-list --count develop..test-statusfail)" 1 'statusfail adds only the wrapper commit'
 finalize_test

@@ -12232,30 +12232,38 @@ mirror_sync() {
   if [ -n "$cur_head" ] && [ "$cur_head" = "$DIFF_BASE_SHA" ] && [ -n "$(_wt_git status --porcelain)" ]; then
     # Capture path: the wrapper commit is next; sync in place and leave the mirror files
     # uncommitted for its `git add -A`.
-    pre="$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null || true)"
-    if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
+    if ! pre="$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null)"; then
+      # No valid pre-sync baseline: an empty pre would make the rollback's
+      # post-minus-pre diff treat every pre-existing dirty line as sync-created
+      # and wipe the worker's own uncommitted edits. Skip the sync (and its
+      # rollback) entirely.
       MIRROR_SYNC=failed
-    elif ! post="$(_wt_git -c core.quotePath=false status --porcelain)"; then
-      MIRROR_SYNC=failed
-    elif [ "$post" = "$pre" ]; then
-      MIRROR_SYNC=clean
-    else
-      MIRROR_SYNC=committed
-    fi
-    if [ "$MIRROR_SYNC" = failed ]; then
-      # The sync script can leave partial edits or untracked files behind, and the worker's
-      # pre-sync edits must survive for the wrapper commit — restore exactly the paths the
-      # sync touched (post-sync status minus pre-sync status), never the whole tree.
-      post="${post:-$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null || true)}"
-      while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        path="${line:3}"
-        case "$line" in
-          '?? '*) rm -rf -- "$WT/$path" 2>/dev/null || true ;;
-          *) _wt_git checkout -q -- "$path" >/dev/null 2>&1 || true ;;
-        esac
-      done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
       printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    else
+      if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
+        MIRROR_SYNC=failed
+      elif ! post="$(_wt_git -c core.quotePath=false status --porcelain)"; then
+        MIRROR_SYNC=failed
+      elif [ "$post" = "$pre" ]; then
+        MIRROR_SYNC=clean
+      else
+        MIRROR_SYNC=committed
+      fi
+      if [ "$MIRROR_SYNC" = failed ]; then
+        # The sync script can leave partial edits or untracked files behind, and the worker's
+        # pre-sync edits must survive for the wrapper commit — restore exactly the paths the
+        # sync touched (post-sync status minus pre-sync status), never the whole tree.
+        post="${post:-$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null || true)}"
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          path="${line:3}"
+          case "$line" in
+            '?? '*) rm -rf -- "$WT/$path" 2>/dev/null || true ;;
+            *) _wt_git checkout -q -- "$path" >/dev/null 2>&1 || true ;;
+          esac
+        done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
+        printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+      fi
     fi
   elif [ -n "$cur_head" ] && [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -z "$(_wt_git status --porcelain)" ]; then
     # Self-commit path: the worker owns its tip and no wrapper commit exists, so

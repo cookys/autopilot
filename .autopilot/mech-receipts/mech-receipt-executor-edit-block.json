@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-executor-edit-block.md@929b073cb441a342c9ae7843c786002304992c45#executor-edit-block",
+  "plan_base_sha": "929b073cb441a342c9ae7843c786002304992c45",
+  "trio_artifact": "trio-executor-edit-block.json",
+  "pm_ruling": "01MA0PMT7K2845GMZC7GPR0FM9",
+  "note": "PM ruling 01MA0PMT7K2845GMZC7GPR0FM9: one single-seat SHIP-AS-IS review (of f3c7e69a78ce64b1cd8064f958f6055adb8da61f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "executor-edit-block",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f3c7e69a78ce64b1cd8064f958f6055adb8da61f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "f3c7e69a78ce64b1cd8064f958f6055adb8da61f",
+      "run_id": "review-1797468563-1471788-e0b0"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "637f36685d71b9ff19d409becabf1e0247714e4d",
+      "after": "24f389ce8fc6b2e07349e18bda2ec0d61b37ed3a"
+    },
+    {
+      "path": "hooks/dispatch-model-guard.js",
+      "mode": "100644",
+      "before": "b01cb1fc1bd502b828879284ae48ccf74f60f07f",
+      "after": "528cad2957e7d331d8b697ae85afbc5aeb517196"
+    },
+    {
+      "path": "hooks/orchestrator-edit-gate-lib.js",
+      "mode": "100644",
+      "before": "acdf6f74dcf0257ec998c0f79cb63514a2cab5c3",
+      "after": "12ea319374f3b22eb606a04cc4f2643b7d317c15"
+    },
+    {
+      "path": "hooks/orchestrator-edit-gate.js",
+      "mode": "100644",
+      "before": "8431613ff5b2343a887017e5fd876994c1dc4f0b",
+      "after": "eafacb07ef809509383d8d1d817ce570fef96d34"
+    }
+  ]
+}

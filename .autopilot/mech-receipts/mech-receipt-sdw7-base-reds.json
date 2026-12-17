@@ -1,0 +1,42 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-sdw7-base-reds.md@604e18a4267e5bc694830ec7c5c8ba5052a4e39c#sdw7-base-reds",
+  "plan_base_sha": "604e18a4267e5bc694830ec7c5c8ba5052a4e39c",
+  "trio_artifact": "trio-sdw7-base-reds.json",
+  "pm_ruling": "01M9SDW7JCZAK7E0V6F8Z9M8VX",
+  "note": "PM ruling 01M9SDW7JCZAK7E0V6F8Z9M8VX: one single-seat SHIP-AS-IS review (of 6eacc5ce13ac15f70ccd6f3c81e414bc05b55184) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "sdw7-base-reds",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "6eacc5ce13ac15f70ccd6f3c81e414bc05b55184",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "6eacc5ce13ac15f70ccd6f3c81e414bc05b55184",
+      "run_id": "review-1797494731-678817-86da"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "28d6d4c5c3cd1b1aa0aa60fa069e26ca0cb4b245",
+      "after": "38440c851894a0b5a1f71ac68ddfa14ae0edcd6c"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "3f9869df85e0635e31ff5f922b5856fe3f719d8d",
+      "after": "59bd1f190b616fbfe7072d2107fe806ac9c34e8c"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "aba7dc9732288bfc810af0d90718fbdf062bdd1d",
+      "after": "88ddfd0e15feab022b64d33848d2b9e5bcefed4c"
+    }
+  ]
+}

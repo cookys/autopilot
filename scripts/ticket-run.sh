@@ -363,6 +363,35 @@ if [ -n "$KNOWN_RED" ]; then
 fi
 command -v timeout >/dev/null 2>&1 || { echo "ticket-run: timeout binary not found" >&2; exit 2; }
 
+# Same (ticket, version) claim as refill-sweep. A dry-run precheck does not take one.
+# When the dispatcher already acquired, REFILL_CLAIM_TOKEN re-enters that claim.
+if [ "$DRY_RUN" -ne 1 ]; then
+  CLAIM_SH="${TICKET_RUN_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+  claim_ver="${AUTOPILOT_TICKET_VERSION:-}"
+  if [ -z "$claim_ver" ]; then
+    claim_ver="$(bash "$CLAIM_SH" version --ticket "$FLEET_TASK")" || {
+      echo "ticket-run: claim version failed; nothing started" >&2
+      exit 4
+    }
+  fi
+  if [ -n "${REFILL_CLAIM_TOKEN:-}" ]; then
+    hold_rc=0
+    bash "$CLAIM_SH" hold --ticket "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" >/dev/null || hold_rc=$?
+    if [ "$hold_rc" -ne 0 ]; then
+      echo "ticket-run: claim hold refused; nothing started" >&2
+      exit "$hold_rc"
+    fi
+  else
+    claim_rc=0
+    REFILL_CLAIM_TOKEN="$(bash "$CLAIM_SH" acquire --ticket "$FLEET_TASK" --version "$claim_ver" --seat "ticket-run" --run "ticket-run:${FLEET_TASK}" --executor "$$")" || claim_rc=$?
+    if [ "$claim_rc" -ne 0 ]; then
+      echo "ticket-run: claim refused rc=$claim_rc; nothing started" >&2
+      exit "$claim_rc"
+    fi
+    export REFILL_CLAIM_TOKEN AUTOPILOT_TICKET_VERSION="$claim_ver"
+  fi
+fi
+
 if [ -z "$OUT" ]; then
   OUT="$(mktemp -t ticket-run-state-XXXXXX.json)"
 fi

@@ -723,6 +723,22 @@ if [ "$precheck_rc" -ne 0 ]; then
 fi
 rm -f "$precheck_out" "$precheck_err"
 
+# One claim gate with sweep and the courier adapter. A refused claim does not launch.
+CLAIM_SH="${DISPATCH_TICKET_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+claim_ver="${AUTOPILOT_TICKET_VERSION:-}"
+if [ -z "$claim_ver" ]; then
+  claim_ver="$(bash "$CLAIM_SH" version --ticket "$TICKET")" || {
+    echo "dispatch-ticket: claim version failed; nothing started" >&2
+    exit 4
+  }
+fi
+claim_rc=0
+claim_token="$(bash "$CLAIM_SH" acquire --ticket "$TICKET" --version "$claim_ver" --seat "dispatch" --run "dispatch:${TICKET}" --executor "$$")" || claim_rc=$?
+if [ "$claim_rc" -ne 0 ]; then
+  echo "dispatch-ticket: claim refused rc=$claim_rc; nothing started" >&2
+  exit "$claim_rc"
+fi
+
 # The wrapper is built BEFORE anything else on the launch path: a failed mktemp/write exits 4
 # leaving nothing behind but the wrapper file (which is removed) — no job file is ever touched.
 wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
@@ -734,6 +750,8 @@ wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-t
 wrapper_rc=0
 {
   printf '#!/usr/bin/env bash\nset -u\n'
+  printf 'export REFILL_CLAIM_TOKEN=%q\n' "$claim_token"
+  printf 'export AUTOPILOT_TICKET_VERSION=%q\n' "$claim_ver"
   # NOT exec: the wrapper must outlive ticket-run so the dispatch log stays complete for the
   # gate reading above. Same argument array as the precheck: bash <runner> <args...>.
   printf 'bash '

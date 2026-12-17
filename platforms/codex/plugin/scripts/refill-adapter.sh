@@ -409,10 +409,32 @@ append_jsonl "start" 0 || {
 flock -u "$LOCK_FD" 2>/dev/null
 { exec {LOCK_FD}>&-; } 2>/dev/null || true
 
-# ---- 6. run the leased ticket in the foreground (only this ticket; wait for ticket-run) --------------
+# ---- 6. claim, then run the leased ticket -------------------------------------------------------------
+# The courier entry no longer starts a ticket that the sweep's claim would refuse.
+# Same helper as refill-sweep / dispatch-ticket / ticket-run: one executor per
+# (ticket, version). Unreadable store, a live executor, or unknown liveness
+# skips dispatch-refill entirely.
+CLAIM_SH="${REFILL_ADAPTER_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+claim_ver="$(bash "$CLAIM_SH" version --ticket "$TASK" --revision "${REFILL_CLAIM_REVISION:-}")" || {
+  echo "refill-adapter: claim version failed; not dispatching" >&2
+  exit 4
+}
+claim_rc=0
+claim_token="$(bash "$CLAIM_SH" acquire --ticket "$TASK" --version "$claim_ver" --seat "${SEAT_RESOLVED:-courier}" --run "courier:${LEASE}" --executor "$$" --ttl 600)" || claim_rc=$?
+if [ "$claim_rc" -ne 0 ]; then
+  echo "refill-adapter: claim refused rc=$claim_rc; not dispatching" >&2
+  child_end error "claim refused rc=$claim_rc" || true
+  append_jsonl "claim_refused" "$claim_rc" || exit 1
+  exit "$claim_rc"
+fi
+export REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver"
 timeout "$TTL" bash "$DISPATCH_REFILL" --task "$TASK" --foreground \
   --seat "$SEAT_FOR_DISPATCH" --repo-root "$TICKET_REPO" --slots "$SLOTS"
 dispatch_rc=$?
+rel_outcome=failed
+[ "$dispatch_rc" -eq 0 ] && rel_outcome=complete
+bash "$CLAIM_SH" release --ticket "$TASK" --version "$claim_ver" --token "$claim_token" --outcome "$rel_outcome" >/dev/null || \
+  echo "refill-adapter: warn: claim release failed task=$TASK" >&2
 
 # ---- 7. report the end regardless of the dispatch result ----------------------------------------------
 # The fleet child-end enum is ok|error|killed|timeout: every non-clean result is `error` (a

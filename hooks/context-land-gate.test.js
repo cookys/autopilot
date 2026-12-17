@@ -303,7 +303,7 @@ function restartSandbox({ enabled = true, exclude, valid = true } = {}) {
   return { sb, env, state, argv, seat };
 }
 
-test('auto restart: landed + enabled sends exactly one clear, a second landing within 10 min sends none', () => {
+test('auto restart: landed + enabled sends pause + clear + resume, a second landing within 10 min sends none', () => {
   const t = restartSandbox();
   try {
     t.state('s1');
@@ -311,13 +311,15 @@ test('auto restart: landed + enabled sends exactly one clear, a second landing w
     assert.strictEqual(r.status, 0);
     assert.strictEqual(decision(r), null, r.stdout);
     const fp = path.join(t.sb.stateDir, 'fingerprint-s1.json');
-    assert.deepStrictEqual(t.argv(), [`seat pause ${t.seat} --reason handoff-clear --max-min 10`, `seat clear cookys/testhost/${t.seat} --reason autopilot handoff-landed t2 fp=${fp}`]);
+    // The handoff-level finally ALWAYS resumes in the same trip (PM 缺陷 01M9W0JH0N): pause + clear +
+    // resume, and the pause names the seat and the pause's owner (seatControl's argv, both verbs).
+    assert.deepStrictEqual(t.argv(), [`seat pause ${t.seat} --reason handoff-clear --max-min 10 --owner handoff-clear`, `seat clear cookys/testhost/${t.seat} --reason autopilot handoff-landed t2 fp=${fp}`, `seat resume ${t.seat} --owner handoff-clear`]);
     assert.ok(!t.argv()[1].includes('--wait'));
     const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
     assert.strictEqual(st.autoRestart.outcome, 'requested');
     t.state('s2');
     stop(t.sb, 's2', t.env);
-    assert.strictEqual(t.argv().length, 2);
+    assert.strictEqual(t.argv().length, 3);
   } finally { rm(t.sb); }
 });
 
@@ -498,7 +500,7 @@ test('deferred clear retries a gave-up session after a newer handoff', () => {
     const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), path.join(t.sb.stateDir, `${sid}.json`), sid, 't2', t.sb.stateDir],
       { env: { ...t.sb.env, ...t.env }, timeout: 8000 });
     assert.strictEqual(r.status, 0);
-    assert.strictEqual(t.argv().length, 2);
+    assert.strictEqual(t.argv().length, 3); // pause + clear + the handoff-level finally resume
     assert.strictEqual(t.read(sid).autoRestart.outcome, 'requested');
   } finally { rm(t.sb); }
 });

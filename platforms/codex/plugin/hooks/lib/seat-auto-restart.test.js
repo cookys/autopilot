@@ -79,10 +79,12 @@ test('requestAfterHandoff default argv is seat clear', () => {
   try {
     const r = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(r.out && r.out.outcome, 'requested');
-    // An accepted clear leaves the pause for the new session's SessionStart: pause + clear only.
+    // The handoff-level finally ALWAYS resumes in the same trip (PM 缺陷 01M9W0JH0N): pause + clear +
+    // resume, whatever the clear returned. A resume on a seat that was paused and cleared is harmless;
+    // the pause must never wait on the new session's SessionStart.
     assert.deepEqual(r.out && fleet.argv(), [pause, [
       'seat', 'clear', r.addr, '--reason', `autopilot handoff-landed t2 fp=${r.fp}`,
-    ]]);
+    ], resume]);
     assert.equal(r.state.autoRestart.action, 'clear');
     assert.equal(r.state.autoRestart.fp, r.fp);
     assert.equal(r.state.autoRestart.outcome, 'requested');
@@ -96,7 +98,7 @@ test('requestAfterHandoff auto_action restart sends the original restart command
     assert.deepEqual(fleet.argv(), [pause, [
       'seat', 'restart', '--member', r.addr, '--mode', 'fresh', '--source', 'hook',
       '--reason', 'autopilot context-land-gate t2',
-    ]]);
+    ], resume]); // the handoff-level finally resumes on the accepted restart too
     assert.equal(r.state.autoRestart.action, 'restart');
     assert.equal(r.state.autoRestart.fp, r.fp);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
@@ -123,7 +125,7 @@ test('auto_restart_include does NOT gate the T2/T3 full-context clear (negative 
   try {
     const r = call(fleet, { autoRestart: true, autoRestartInclude: ['someone-else--claude'] }, { tier: 't3' });
     assert.equal(r.state.autoRestart.outcome, 'requested');
-    assert.equal(fleet.argv().length, 2);
+    assert.equal(fleet.argv().length, 3); // pause + clear + the handoff-level finally resume
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -253,7 +255,7 @@ test('an in-session subagent defers the request without cooldown and retries aft
     assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
     const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'completed' }] } });
     assert.equal(done.out.outcome, 'requested');
-    assert.equal(fleet.argv().length, 2);
+    assert.equal(fleet.argv().length, 3); // pause + clear + the handoff-level finally resume
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -316,9 +318,10 @@ if (member && member.includes('@')) { process.stderr.write('member_not_full_addr
     assert.equal(out.outcome, 'requested', `strict courier must accept the argv, got ${JSON.stringify(out)}`);
     const argv = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.deepEqual(argv.shift(), pause);
-    assert.equal(argv.length, 1);
+    assert.equal(argv.length, 2); // clear + the handoff-level finally resume
     assert.ok(!argv[0].some((x) => String(x).includes('@')), `no argv element may carry @: ${JSON.stringify(argv[0])}`);
     assert.deepEqual(argv[0], ['seat', 'clear', 'cookys/testhost/worker--claude', '--reason', `autopilot handoff-landed t2 fp=${path.join(stateDir, 'fingerprint-s.json')}`]);
+    assert.deepEqual(argv[1], resume); // the finally resume also carries no @ and names the owner
     ft.ownerAddress = realOwner;
   } finally {
     if (previous === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = previous;
@@ -355,8 +358,9 @@ test('pause failure still sends clear and resumes in the same trip', (t) => {
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: 'pause' } });
   assert.equal(result.out.outcome, 'requested');
-  // The clear was accepted, so the pause is handed over to the new session's SessionStart: no same-trip resume.
-  assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear']);
+  // The handoff-level finally ALWAYS resumes (PM 缺陷 01M9W0JH0N): even with an accepted clear and a
+  // failed pause, the same trip lifts whatever pause state exists — the resume succeeds here.
+  assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear', 'resume']);
 });
 
 test('unavailable courier does not record clear_sent', (t) => {
@@ -425,6 +429,19 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.kill(proc
   assert.deepEqual(verbs, ['pause', 'clear', 'resume']);
   const rows = rowsOf(fleet.dir);
   assert.deepEqual(rows.map((r) => r.event), ['pause_ok', 'resume_ok']);
+});
+
+// PM 缺陷 01M9W0JH0N (the updater stalled 10 and 20 min): the handoff-level finally must resume even
+// when the clear WAS accepted — the pause must never depend on the new session's SessionStart running.
+// Negative control: restore the old `handoff && !accepted` gate in the finally and this goes red.
+test('an accepted clear still resumes in the same trip (finally, not the SessionStart handoff)', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
+  assert.equal(result.out.outcome, 'requested'); // the clear was accepted
+  assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear', 'resume']);
+  const rows = rowsOf(fleet.dir);
+  assert.deepEqual(rows.map((r) => r.event), ['pause_ok', 'clear_sent', 'resume_ok']);
 });
 
 // The owner key must travel with BOTH verbs: the courier lifts only a pause set by the same owner,
@@ -650,16 +667,20 @@ for (const action of ['clear', 'restart']) {
     fs.writeFileSync(path.join(fleet.dir, 'handoff.md'), 'handoff contents');
     call(fleet, { autoRestart: true, autoAction: action });
     start(fleet, { AUTOPILOT_MODEL_HANDOFF_DIR: fleet.dir });
-    assert.deepEqual(fleet.argv().slice(0, 3).map(a => a[1]), ['pause', action, 'resume']);
+    // The dispatch trip is pause + action + resume (the handoff-level finally, PM 缺陷 01M9W0JH0N);
+    // the SessionStart resume is a second, idempotent lift by the new session.
+    assert.deepEqual(fleet.argv().slice(0, 4).map(a => a[1]), ['pause', action, 'resume', 'resume']);
     const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
     assert.deepEqual(rows.shift(), {});
-    // seatControl telemetry (pause_ok … resume_ok by the new session) interleaves with clear_sent/session_read.
+    // seatControl telemetry: pause_ok, clear_sent, then the dispatch trip's resume_ok (sid1) and the
+    // new session's resume_ok + session_read (sid2) interleave in trip order.
     assert.deepEqual(rows.map(({ ts, ...row }) => {
       assert.ok(Number.isFinite(Date.parse(ts)));
       return row;
     }), [
       { seat: 'worker--claude', event: 'pause_ok', session: 'sid1', rc: 0 },
       { seat: 'worker--claude', event: 'clear_sent', session: 'sid1' },
+      { seat: 'worker--claude', event: 'resume_ok', session: 'sid1', rc: 0 },
       { seat: 'worker--claude', event: 'resume_ok', session: 'sid2', rc: 0 },
       { seat: 'worker--claude', event: 'session_read', session: 'sid2' },
     ]);
@@ -814,10 +835,11 @@ test('dispatch: the handoff trip (pause_ok -> clear -> clear_sent) runs inside o
     // Sequential use of the same lock still works (not leaked / not stuck).
     const { withHandoffLock } = require('./seat-auto-restart.js');
     assert.equal(withHandoffLock(stateDir, () => 'held'), 'held');
-    // The trip contract itself is unchanged: pause then clear, pause_ok before clear_sent.
-    assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear']);
+    // The trip contract itself: pause, clear, then the handoff-level finally resume; pause_ok precedes
+    // clear_sent, and clear_sent precedes the same-trip resume_ok (the finally runs after the section body).
+    assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear', 'resume']);
     const events = rowsWithTelemetry(fleet.dir).map((row) => row.event);
-    assert.deepEqual(events.slice(0, 2), ['pause_ok', 'clear_sent'], `pause_ok must precede clear_sent: ${JSON.stringify(events)}`);
+    assert.deepEqual(events.slice(0, 3), ['pause_ok', 'clear_sent', 'resume_ok'], `pause_ok -> clear_sent -> resume_ok: ${JSON.stringify(events)}`);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -907,7 +929,7 @@ test('watchdogSpawnSeconds: a whitespace-padded override is invalid — default 
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
-test('a boundary-tier clear never spawns the watchdog (only the handoff tier hands the pause over)', () => {
+test('a boundary-tier clear never spawns the watchdog and never resumes (no pause is taken at that tier)', () => {
   const fleet = fakeFleet();
   const addr = 'cookys/testhost/worker--claude';
   const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
@@ -921,6 +943,8 @@ test('a boundary-tier clear never spawns the watchdog (only the handoff tier han
     requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' }, spawnImpl });
     assert.equal(state.autoRestart.outcome, 'requested');
     assert.equal(calls.length, 0, `boundary tier must not spawn the watchdog, got ${calls.length}`);
+    // The boundary tier pauses nothing, so the finally resumes nothing: exactly one courier call.
+    assert.deepEqual(fleet.argv().map((a) => a[1]), ['clear']);
   } finally {
     if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
     fs.rmSync(fleet.dir, { recursive: true, force: true });

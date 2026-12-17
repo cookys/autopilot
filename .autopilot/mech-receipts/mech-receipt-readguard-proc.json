@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-readguard-proc.md@28f4c972b7c943db50ce40858500c4fbd06502dd#readguard-proc",
+  "plan_base_sha": "28f4c972b7c943db50ce40858500c4fbd06502dd",
+  "trio_artifact": "trio-readguard-proc.json",
+  "pm_ruling": "01MA2Y3YTW5EP3S1TWWRXWAKDQ",
+  "note": "PM ruling 01MA2Y3YTW5EP3S1TWWRXWAKDQ: generation 5 of cap 2 adjudicated (follows 01MA2PNGPK87CS0JBGD2CXVKJ3); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "readguard-proc",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "a752e228f6c2d66b0357db27da7644002d77cdd7",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🔴 [quoted-fn-sub-uncomposed] MUST-FIX a quoted function-call substitution is treated as an uncomposed store, so `fn(){ find … -path '<cfg>' -print; }; cat \"$(fn)\"` and `` cat \"`fn`\" `` judge the body with forceComposed=false, the -path pattern never re-enters pathArgs, and cat reads the protected file; the same check binds every later call via indexOf to the first `$(fn)`, so `cwds=\"$(fn)\"; cat $(fn)` is uncomposed too. Impact: the fn-consumer deny fails for ordinary double quotes and for any consumer after an assignment. Smallest fix: mark uncomposed only when that substitution's own word is an assignment (`name=` / `local name=` / `export name=`), locate each site separately, and deny-test `cat \"$(fn)\"` while keeping `cwds=\"$(fn)\"` allowed.\nclass: quoted-fn-sub-uncomposed\nclass_sites: [\"hooks/claude-home-read-guard.js:1831\", \"hooks/claude-home-read-guard.js:1836\", \"hooks/claude-home-read-guard.js:1837\"]\n🔴 [function-kw-body-dropped] MUST-FIX `function name { … }` is skipped and never stored, so the body is not judged at the call. `function fn { find … -path '<cfg>' -print; }; fn | xargs cat` and `function fn { cat ~/.claude/settings.json; }; fn` execute the read and the guard allows them. shellFunctionDefs only accepts `name()`, while definesShellFunctions is true for `function name` and that segment is continued before path checks. Impact: this delta drops an existing content-read deny for the form its comments claim to handle. Smallest fix: parse `function name` with optional `()` into the same def map before skipping, and add a deny test for `fn | xargs cat`.\nclass: function-kw-body-dropped\nclass_sites: [\"hooks/claude-home-read-guard.js:1669\", \"hooks/claude-home-read-guard.js:1699\", \"hooks/claude-home-read-guard.js:1874\"]",
+      "findings_list": [
+        "🔴 [quoted-fn-sub-uncomposed] MUST-FIX a quoted function-call substitution is treated as an uncomposed store, so `fn(){ find … -path '<cfg>' -print; }; cat \"$(fn)\"` and `` cat \"`fn`\" `` judge the body with forceComposed=false, the -path pattern never re-enters pathArgs, and cat reads the protected file; the same check binds every later call via indexOf to the first `$(fn)`, so `cwds=\"$(fn)\"; cat $(fn)` is uncomposed too. Impact: the fn-consumer deny fails for ordinary double quotes and for any consumer after an assignment. Smallest fix: mark uncomposed only when that substitution's own word is an assignment (`name=` / `local name=` / `export name=`), locate each site separately, and deny-test `cat \"$(fn)\"` while keeping `cwds=\"$(fn)\"` allowed.\nclass: quoted-fn-sub-uncomposed\nclass_sites: [\"hooks/claude-home-read-guard.js:1831\", \"hooks/claude-home-read-guard.js:1836\", \"hooks/claude-home-read-guard.js:1837\"]",
+        "🔴 [function-kw-body-dropped] MUST-FIX `function name { … }` is skipped and never stored, so the body is not judged at the call. `function fn { find … -path '<cfg>' -print; }; fn | xargs cat` and `function fn { cat ~/.claude/settings.json; }; fn` execute the read and the guard allows them. shellFunctionDefs only accepts `name()`, while definesShellFunctions is true for `function name` and that segment is continued before path checks. Impact: this delta drops an existing content-read deny for the form its comments claim to handle. Smallest fix: parse `function name` with optional `()` into the same def map before skipping, and add a deny test for `fn | xargs cat`.\nclass: function-kw-body-dropped\nclass_sites: [\"hooks/claude-home-read-guard.js:1669\", \"hooks/claude-home-read-guard.js:1699\", \"hooks/claude-home-read-guard.js:1874\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-KAukAJ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 1,
+      "diff_sha256": "e5a501bd9a25db96ddf517c0a713c24f27b0d51d439cfddb32db74baf87e3c43",
+      "head_sha": "a752e228f6c2d66b0357db27da7644002d77cdd7",
+      "read_sha": "a752e228f6c2d66b0357db27da7644002d77cdd7"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 5,
+    "generation_cap": 2,
+    "pm_msg": "01MA2Y3YTW5EP3S1TWWRXWAKDQ",
+    "follows_task": "01MA2PNGPK87CS0JBGD2CXVKJ3"
+  },
+  "files": [
+    {
+      "path": "hooks/claude-home-read-guard.js",
+      "mode": "100644",
+      "before": "af4105a3d855f0b4be702bc7e9eef8d964963985",
+      "after": "63e9a7651a93e11742a473cb980d055eb462b5ce"
+    }
+  ]
+}

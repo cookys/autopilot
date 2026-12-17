@@ -1,0 +1,36 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-0a-c5.md@17a36c2757ad61df89036d32194193d699392be0#0a-c5",
+  "plan_base_sha": "17a36c2757ad61df89036d32194193d699392be0",
+  "trio_artifact": "trio-0a-c5.json",
+  "pm_ruling": "01MA1HY7AEYEPF35RGCFV7XERG",
+  "note": "PM ruling 01MA1HY7AEYEPF35RGCFV7XERG: one single-seat SHIP-AS-IS review (of cdd82ed978b167c45b5ce082e0869b6555d235c4) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "0a-c5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "cdd82ed978b167c45b5ce082e0869b6555d235c4",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "cdd82ed978b167c45b5ce082e0869b6555d235c4",
+      "run_id": "review-1797503704-825318-93b9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "6f5c103b04a7408ca4020573f579cfa132e1ceea",
+      "after": "9c245762a5bf01ba77e6973dc64abf16b1155064"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "8534e2431db872e5562af7a1a1726ee7735923af",
+      "after": "2f97917caf0eb96a14bf984688937717dc954364"
+    }
+  ]
+}

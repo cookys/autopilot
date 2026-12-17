@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
-. "$(dirname "$0")/lib/ticket-run-fixture.sh"
+. "$(dirname "$0")/lib/ticket-run-prelude.sh"
 
 # ---- 1. usage errors ----
 bash "$SCRIPT" >/dev/null 2>&1

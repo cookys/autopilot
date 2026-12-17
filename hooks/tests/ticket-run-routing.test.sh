@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
-. "$(dirname "$0")/lib/ticket-run-fixture.sh"
+. "$(dirname "$0")/lib/ticket-run-prelude.sh"
 
 # ---- 23. Gap 3: --worktree-parent is passed through to dispatch-hetero only when given ----
 make_repo wt_parent

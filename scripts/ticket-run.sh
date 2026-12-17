@@ -1458,8 +1458,9 @@ review_no_verdict_is_quota() {
     // the silent "not quota" answer this function must never give on a large raw_log.
     let evidenceFile = null;
     try {
-      evidenceFile = path.join(process.env.REVIEW_NV_TMPDIR || os.tmpdir(),
-        "ticket-run-nv-quota-" + process.pid + "-" + Date.now() + ".log");
+      // The literal prefix sits next to os.tmpdir() so the tmp-residue gate can see it
+      // (the registered ticket-run-nv-quota-* entry); the file is unlinked on every path below.
+      evidenceFile = path.join(process.env.REVIEW_NV_TMPDIR || os.tmpdir(), "ticket-run-nv-quota-" + process.pid + "-" + Date.now() + ".log");
       fs.writeFileSync(evidenceFile, parts.join("\n"), "utf8");
     } catch { evidenceFile = null; }
     let args, verdict;

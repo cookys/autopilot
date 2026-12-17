@@ -712,6 +712,20 @@ function parseWaive(raw, itemCount, problems) {
   return map;
 }
 
+// IMP-160: an item text is quoted inside one problem line, so newlines/tabs collapse to spaces the
+// way unknownProblem's tail does; a long text is clipped so one item cannot bury the rest.
+const TEXT_CLIP = 80;
+function oneLine(text) {
+  if (typeof text !== 'string') return '';
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > TEXT_CLIP ? `${flat.slice(0, TEXT_CLIP)}…` : flat;
+}
+
+// IMP-160: the ref slot left in the copy-paste command. The hook reads only `task show`, which
+// carries no delivery record, so it cannot know a real ref — it substitutes the item number (the
+// part the reader used to have to recount) and leaves the ref itself to be filled in.
+const REF_PLACEHOLDER = '<ref：sha 或證據檔路徑>';
+
 function showCheckProblems(c, env, deps, problems) {
   if (!checkDeadline) checkDeadline = Date.now() + CHECK_BUDGET_MS;
   const show = (id) => showForGuard(id, deps);
@@ -744,7 +758,16 @@ function showCheckProblems(c, env, deps, problems) {
     const waived = parseWaive(Array.isArray(c.waive) ? c.waive : [], items.length, problems);
     const missing = items.map((it, i) => ({ it, n: i + 1 })).filter(({ it, n }) => !F.hasRef(it) && !waived.has(n));
     if (missing.length) {
-      problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map(({ it }) => it.text || JSON.stringify(it)).join('；')}`);
+      // IMP-160: name WHICH items are missing (1-based done_when number + verbatim text) and give one
+      // attach command per item that can be copied as written. The literal `<n>`/`<ref>` placeholders
+      // are what made the old message unreadable to act on: the number and the text were both there,
+      // but nothing tied them together, so the reader had to count items again to build the command.
+      const rows = missing.map(({ it, n }) => {
+        const text = oneLine(it.text) || JSON.stringify(it);
+        return `第 ${n} 項「${text}」`;
+      });
+      const cmds = missing.map(({ n }) => `fleet task done-when ${c.id} attach ${n} ${REF_PLACEHOLDER}`);
+      problems.push(`done_when 有 ${missing.length} 項沒有 ref：${rows.join('；')}。補救：把每條指令最後的 ${REF_PLACEHOLDER} 換成實際 ref 後照抄執行：${cmds.join('；')}`);
     }
     if (waived.size) waivePass = { task_id: c.id, waived: [...waived.keys()] };
   }

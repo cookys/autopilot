@@ -377,7 +377,10 @@
 #                                                # When another worktree holds the branch
 #                                                # checked out, the rail NEVER touches that
 #                                                # checkout: it continues on a NEW branch
-#                                                # `<BRANCH>-c1`, `-c2`, … (first free name),
+#                                                # `<BRANCH>-c<nonce>` (the nonce is mktemp's
+#                                                # per-call random suffix — a deterministic
+#                                                # -c1/-c2 scan would let two parallel
+#                                                # re-dispatches race the same name),
 #                                                # created at the branch's current tip, and
 #                                                # prints one stderr line naming the holder,
 #                                                # the new branch and the merge-back command.
@@ -946,7 +949,7 @@ REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the
 # (the content gates keep scanning from --base; see CONTENT_BASE_SHA). A flag-less
 # call keeps refusing a pre-created branch (do not pre-create it). When another worktree
 # holds the branch checked out, the attach refuses and the rail continues on a new branch
-# `<BRANCH>-c<nonce>` (the nonce is per-call — $$ plus mktemp's random suffix — so a
+# `<BRANCH>-c<nonce>` (the nonce is mktemp's per-call random suffix ONLY — no PID — so a
 # concurrent re-dispatch computes a different name and can never pre-register this one) at
 # the branch's current tip — the holder is never read, locked or modified (see the attach
 # block). The continuation section deletes nothing: a failed add leaves its residue for
@@ -1223,6 +1226,15 @@ CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result te
 SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
 FLEET_READONLY=0
+# C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG): dispatch-hetero write-mode bookkeeping.
+# WRITE_MODE_WARNED guards the one-time stderr warn; DISPATCH_WRITE_MODE_MISMATCH_JSON is
+# the manifest `mode_mismatch` object ({requested, runner_mode, runner}), stamped by
+# dispatch_record_write_mode_mismatch once the runner and sandbox policy are resolved.
+# Empty = consistent (or not a write seat): write_manifest then carries NO mode_mismatch
+# member at all. RECORD-only — never a refusal, never a new exit, behavior unchanged.
+DISPATCH_WRITE_MODE_MISMATCH_JSON=""
+WRITE_MODE_WARNED=0
+DISPATCH_WRITE_MODE_MISMATCH_WARNED=0
 CODEX_RO_SANDBOX_ARG=(--dangerously-bypass-approvals-and-sandbox)  # codex: the argv position that carries the sandbox/write policy. Default = the write bypass; the IS_CODEX feature check replaces it with (--sandbox read-only) on that branch only. Both argv sites expand it via ${8+"$8"} ${9+"$9"}, so an empty array would drop the policy entirely.
 FLEET_BROKER_PID=""
 FLEET_BROKER_DIR=""
@@ -1893,6 +1905,67 @@ dispatch_is_review_class() {
   [ -n "$pf" ] && [ -r "$pf" ] || return 1
   head -n 30 "$pf" | grep -qi '^[[:space:]]*Role:[[:space:]]*reviewer' && return 0
   return 1
+}
+
+# dispatch_record_write_mode_mismatch — C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG). RECORD ONLY:
+# compares what this round NEEDS with what the runner ACTUALLY runs under, and when they
+# disagree stamps the manifest `mode_mismatch` object and prints ONE stderr warn line. No new
+# exit code, no refusal, no behavior change — a mismatch never blocks the dispatch.
+#
+# Needs (write seat): the effective role is an implementer (AUTOPILOT_DISPATCH_ROLE, else the
+# brief's `Role:` header field, default implementer), OR the brief asks for a commit (a
+# case-insensitive `commit` word in its first 30 lines).
+# Runner mode (cannot write): --sandbox read-only — the codex CLI's own policy replaces the
+# write bypass (CODEX_RO_SANDBOX_ARG then carries `--sandbox read-only`; SANDBOX is the
+# authoritative signal because that arm requires --runner codex). A bwrap sandbox binds `/`
+# read-only with $WT writable, so a commit inside the worktree still lands: CONSISTENT, never
+# a mismatch. A review-class seat (dispatch_is_review_class) is a readback, never a write seat.
+# Sets DISPATCH_WRITE_MODE_MISMATCH_JSON (the manifest object, or empty when consistent) and
+# warns once on stderr. Safe to call repeatedly; the whole check runs at most once per run.
+dispatch_record_write_mode_mismatch() {
+  [ "${DISPATCH_WRITE_MODE_MISMATCH_WARNED:-0}" -eq 1 ] && return 0
+  DISPATCH_WRITE_MODE_MISMATCH_WARNED=1
+  # A review-class seat is a readback: never a write seat, never a mismatch.
+  dispatch_is_review_class && return 0
+  # The runner side: the only cannot-write sandbox mode this rail can hand a worker.
+  local runner_mode="" runner_name=""
+  case "${SANDBOX:-off}" in
+    read-only) runner_mode="sandbox read-only" ;;
+    *) return 0 ;;
+  esac
+  # The needs side: an implementer role, or a brief that asks for a commit.
+  local role="${AUTOPILOT_DISPATCH_ROLE:-}" needs=""
+  if [ -z "$role" ]; then
+    role="$(printf '%s' "${DISPATCH_BRIEF_HEADER_JSON:-null}" | sed -nE 's/.*"role"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p')"
+    [ -n "$role" ] || role="implementer"
+  fi
+  case "${role,,}" in implementer) needs="implementer role" ;; esac
+  if [ -z "$needs" ]; then
+    local pf="${PROMPT_FILE:-}"
+    if [ -n "$pf" ] && [ -r "$pf" ] && head -n 30 "$pf" | grep -qiw 'commit'; then
+      needs="brief asks to commit"
+    fi
+  fi
+  [ -n "$needs" ] || return 0
+  # Mismatch: the seat needs writes, the runner runs read-only. Record, warn, continue.
+  # The runner name comes from the SAME IS_* derivation write_manifest uses, so the manifest's
+  # own "runner" member and mode_mismatch.runner can never disagree.
+  local runner="agy"
+  [ "${IS_CODEX:-0}" -eq 1 ] && runner="codex"
+  [ "${IS_GROK:-0}" -eq 1 ] && runner="grok"
+  [ "${IS_CCSHIM:-0}" -eq 1 ] && runner="cc-shim"
+  [ "${LOCAL_RUNNER:-0}" -eq 1 ] && runner="local"
+  [ "${IS_PI:-0}" -eq 1 ] && runner="pi"
+  [ "${IS_CURSOR:-0}" -eq 1 ] && runner="cursor"
+  [ "${IS_OPENCODE:-0}" -eq 1 ] && runner="opencode"
+  [ "${IS_KIMI:-0}" -eq 1 ] && runner="kimi"
+  [ "${IS_QODER:-0}" -eq 1 ] && runner="qoderclicn"
+  [ "${IS_CNATIVE:-0}" -eq 1 ] && runner="claude-native"
+  runner_name="$runner"
+  DISPATCH_WRITE_MODE_MISMATCH_JSON="{\"requested\": \"$(_flat_json_escape "$needs")\", \"runner_mode\": \"$(_flat_json_escape "$runner_mode")\", \"runner\": \"$(_flat_json_escape "$runner_name")\"}"
+  WRITE_MODE_WARNED=1
+  echo "dispatch-hetero: warn — dispatch requests $needs but the runner runs $runner_mode (runner: $runner_name); recorded as manifest mode_mismatch, dispatch continues" >&2
+  return 0
 }
 
 # review_verdict_from_log — print the last VERDICT token from $LOG, or nothing.
@@ -4429,6 +4502,11 @@ write_manifest() {
   [ -n "${FELL_BACK_JSON:-}" ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"fell_back\": $FELL_BACK_JSON"
   [ -n "${ENGINE_CHOICE_JSON:-}" ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"engine_choice\": $ENGINE_CHOICE_JSON"
   [ -n "${PACE_CHOICE_JSON:-}" ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"pace_choice\": $PACE_CHOICE_JSON"
+  # C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG): present ONLY when dispatch_record_write_mode_mismatch
+  # found a write seat on a cannot-write runner (the object is the value it stamped). Absent —
+  # not null — when the seat is consistent or is not a write seat, so the field's mere presence
+  # is the signal. RECORD-only: never changes the run's status or exit.
+  [ -n "${DISPATCH_WRITE_MODE_MISMATCH_JSON:-}" ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"mode_mismatch\": $DISPATCH_WRITE_MODE_MISMATCH_JSON"
   local mf_timeout_secs="" mf_timeout_source="default" mf_timeout_enforced="false"
   mf_timeout_secs="$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"
   [ -n "$mf_timeout_secs" ] || mf_timeout_secs="null"
@@ -6897,6 +6975,12 @@ prefetch_ticket_into_prompt() {
 }
 
 prefetch_ticket_into_prompt
+
+# C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG): record-only write-mode comparison. Runs here —
+# after runner resolution (set_runner_flags) and the sandbox-pair preconditions, before any
+# worktree — so the manifest carries mode_mismatch from the pre-dispatch write onward.
+# RECORD-only: a mismatch never refuses, never changes an exit code.
+dispatch_record_write_mode_mismatch
 
 # Non-Claude worker Claude-home deny sandbox (Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J):
 # fail closed before creating any worktree when bwrap is unavailable on PATH.
@@ -12988,6 +13072,7 @@ dispatch_detached_run() {
       _DR_RECORDED RC_ALARM_LABEL _DISPATCH_HETERO_SELF \
       STRICT_SCOPE_ALLOW_PATHS STRICT_SCOPE_DENY_PATHS STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS STRICT_SCOPE_MAX_FILES STRICT_SCOPE_MAX_DIFF_LINES STRICT_OUTPUT_PATHS STRICT_REQUIRED_CHANGE_PATHS STRICT_POSTCHECK_OK STRICT_POSTCHECK_STATUS STRICT_POSTCHECK_ERROR \
       DISPATCH_RUN_ID DISPATCH_STARTED_EPOCH MANIFEST_DIR_PATH MANIFEST_FILE MANIFEST_CONTAINMENT DISPATCH_LANE_JSON DISPATCH_BRIEF_HEADER_JSON DISPATCH_SIZE_VALUE DISPATCH_POOL_JSON_CACHE \
+      DISPATCH_WRITE_MODE_MISMATCH_JSON WRITE_MODE_WARNED DISPATCH_WRITE_MODE_MISMATCH_WARNED \
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
       TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID 2>/dev/null

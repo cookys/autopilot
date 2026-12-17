@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-resident-d1.md@1c4e8fbcd346726244a3921800287c3bfb28d7ab#resident-d1",
+  "plan_base_sha": "1c4e8fbcd346726244a3921800287c3bfb28d7ab",
+  "trio_artifact": "trio-resident-d1.json",
+  "pm_ruling": "01MA19CGKGP80DFR1CAAJJHXFH",
+  "note": "PM ruling 01MA19CGKGP80DFR1CAAJJHXFH: one single-seat SHIP-AS-IS review (of 34431f661c8b11011987d0333f33525e013d53d2) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "resident-d1",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "34431f661c8b11011987d0333f33525e013d53d2",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "34431f661c8b11011987d0333f33525e013d53d2",
+      "run_id": "review-1797511788-2741914-c7f3"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-ticket.sh",
+      "mode": "100755",
+      "before": "c7aa2afa051244921212933fd9f26ab0c8f2e00e",
+      "after": "33004405690dab63968b9f8db9ee0ab7ed155534"
+    },
+    {
+      "path": "scripts/lib/resident-intake.js",
+      "mode": "100644",
+      "before": null,
+      "after": "04f92c83eac7419800778daa7d3db4997af0d039"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "ff4c2f900097f657f244cf285c6f816536a9de18",
+      "after": "153d61ebc6a33fd30ccd71f9656d336641e08148"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "bec7f307c9d78616e364984276aefacf0174fa19",
+      "after": "ecb5f275e6d0cbe0a373cb9ca12e591cfe142003"
+    }
+  ]
+}

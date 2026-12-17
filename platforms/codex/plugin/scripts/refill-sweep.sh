@@ -25,6 +25,11 @@
 # starts nothing and writes no start rows.
 #
 # Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
+#        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
+# --intake-snapshot reads that seat's open tickets (fleet tasks + task show), pins a run id,
+# ticket id and version, and prints one JSON snapshot. It does not start the refill round.
+# RESIDENT_INTAKE_RESOLVE / RESIDENT_INTAKE_DISPATCH override the a3b resolver and the
+# dispatch-ticket entry (tests point both at stubs; nothing here calls a live fleet).
 # Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
 # lock list or a task cannot be read. AUTOPILOT_REFILL_PER_SEAT defaults to 8 and
 # AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
@@ -65,7 +70,8 @@ MACHINE_CAP="${AUTOPILOT_REFILL_MACHINE_CAP:-92}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--dry-run] [--json] [--max-per-seat N]
+usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
+       bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
 EOF
   exit 2
 }
@@ -73,6 +79,8 @@ EOF
 REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
 DRY_RUN=0
 JSON_OUT=0
+INTAKE=0
+RUN_ID=""
 MAX_PER_SEAT=2
 SEAT_FILTER=""
 while [ $# -gt 0 ]; do
@@ -81,6 +89,8 @@ while [ $# -gt 0 ]; do
     --seat)         [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT_FILTER="$2"; shift 2 ;;
     --dry-run)      DRY_RUN=1; shift ;;
     --json)         JSON_OUT=1; shift ;;
+    --intake-snapshot) INTAKE=1; shift ;;
+    --run-id)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; RUN_ID="$2"; shift 2 ;;
     --max-per-seat) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; MAX_PER_SEAT="$2"; shift 2 ;;
     -h|--help)      usage ;;
     *) echo "refill-sweep: unknown argument: $1" >&2; usage ;;
@@ -97,6 +107,52 @@ esac
 case "$MACHINE_CAP" in
   ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_MACHINE_CAP must be a non-negative integer, got: $MACHINE_CAP" >&2; exit 2 ;;
 esac
+
+# Deliverable 1: replayable pick + evidence. Leaves before the single-instance lock and
+# before any refill start. Fleet I/O stays on $FLEET (tests stub it); the classifier does
+# not guess a bucket and does not dispatch unless the resolver confirms a3b.
+if [ "$INTAKE" -eq 1 ]; then
+  [ -n "$SEAT_FILTER" ] || { echo "refill-sweep: --intake-snapshot requires --seat" >&2; exit 2; }
+  member="${SEAT_FILTER##*/}"
+  queue_json="$(timeout 20 "$FLEET" tasks --assignee "$member" --json 2>/dev/null)" || queue_json=""
+  intake_file="$(mktemp -t refill-intake-XXXXXX.json)" || { echo "refill-sweep: mktemp failed" >&2; exit 1; }
+  printf '%s' "$queue_json" | node -e '
+    const fs = require("fs");
+    const { spawnSync } = require("child_process");
+    let raw = "";
+    process.stdin.on("data", (d) => { raw += d; });
+    process.stdin.on("end", () => {
+      let rows;
+      try { rows = JSON.parse(raw); } catch { fs.writeFileSync(process.argv[1], ""); process.exit(1); }
+      if (!Array.isArray(rows)) { fs.writeFileSync(process.argv[1], ""); process.exit(1); }
+      const fleet = process.argv[2];
+      const out = [];
+      for (const row of rows) {
+        if (row && typeof row === "object" && (row.task_id || row.id) && (row.work || row.awaiting_receipt === true || row.startable === true || row.merged === true || row.dispatched === true || row.unreadable === true)) {
+          out.push(row);
+          continue;
+        }
+        const id = typeof row === "string" ? row : (row && (row.task_id || row.id));
+        if (typeof id !== "string") { out.push({ unreadable: true }); continue; }
+        const shown = spawnSync(fleet, ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
+        if (shown.status !== 0 || !shown.stdout) { out.push({ task_id: id, unreadable: true }); continue; }
+        try { out.push(JSON.parse(shown.stdout)); }
+        catch { out.push({ task_id: id, unreadable: true }); }
+      }
+      fs.writeFileSync(process.argv[1], JSON.stringify(out));
+    });
+  ' "$intake_file" "$FLEET" || { rm -f "$intake_file"; echo "refill-sweep: intake queue unreadable" >&2; exit 1; }
+  resolve_cmd="${RESIDENT_INTAKE_RESOLVE:-$SELF_DIR/resolve-dispatch.sh}"
+  dispatch_cmd="${RESIDENT_INTAKE_DISPATCH:-$SELF_DIR/dispatch-ticket.sh}"
+  calls_file="${RESIDENT_INTAKE_CALLS:-}"
+  intake_args=(--seat "$member" --tickets "$intake_file" --resolve "$resolve_cmd" --dispatch "$dispatch_cmd" --repo-root "$REPO_ROOT")
+  [ -n "$RUN_ID" ] && intake_args+=(--run-id "$RUN_ID")
+  [ -n "$calls_file" ] && intake_args+=(--calls "$calls_file")
+  node "$SELF_DIR/lib/resident-intake.js" "${intake_args[@]}"
+  intake_rc=$?
+  rm -f "$intake_file"
+  exit "$intake_rc"
+fi
 
 # The state directory: AUTOPILOT_HOME's state/ is the contract's path; AUTOPILOT_STATE_DIR (what
 # lib/state-dir.js resolves) overrides it wholesale.

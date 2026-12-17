@@ -54,7 +54,8 @@
 #            (trailer `Fleet-Task: <id>`, last line `SCOPE: <改動檔>`). --goal text is
 #            appended after the goal.
 #   3. branch `feat/<last 8 of the id, lowercased>` (a needs_spec ticket takes
-#      `foreman/<last 8 of the id>` instead — see step 5); base `origin/develop`.
+#      `foreman/<last 8 of the id>` instead — see step 5); base `origin/develop`, or
+#      `--base <ref>` when the operator continues an existing branch (gap 1).
 #   4. engine: a complete ticket resolves `scripts/resolve-dispatch.sh --role implementer`
 #            (the local model seat); a ticket missing done_when or a goal (needs_spec)
 #            resolves `--role foreman` instead — the spec-completion work goes to the
@@ -157,15 +158,17 @@ TIMEOUT_RESOLVE=60
 TIMEOUT_PRECHECK=120
 
 # Gap 3 (TMPDIR on the fast disk): same resolution as lib/fast-tmp.sh (env, else
-# ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). Applied before the
-# first mktemp so this script's own scratch (brief, precheck captures, launch wrapper)
-# lands on the fast data disk when the host has one. Degrade, never block.
+# ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). A TMPDIR under /run/user
+# is relocated to the fast-root alternate there (the dispatch sandbox masks /run/user; gap 3,
+# amended on the ticket 2026-12-14). Applied before the first mktemp so this script's own
+# scratch (brief, precheck captures, launch wrapper) lands on the fast data disk when the host
+# has one. Degrade, never block.
 [ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 
 usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR]
-       [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>] [--worktree-parent <abs dir>] [--allow-merged] [--dry-run]
+       [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>] [--worktree-parent <abs dir>] [--allow-merged] [--base <ref>] [--dry-run]
 
   --impl-runner / --impl-model / --impl-endpoint
                    override the resolved implementer seat (gap 2: name the engine this
@@ -175,6 +178,11 @@ usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--r
   --worktree-parent
                    absolute directory the implementer worktree is created under (gap 3,
                    e.g. a /run/user per-uid dir); passed through to ticket-run.
+  --base <ref>
+                   continue an EXISTING branch instead of starting from origin/develop
+                   (gap 1: the lane.sh LANE_BASE case). The diff base and the branch
+                   collision check both read <ref>; ticket-run receives it as --base.
+                   Omitted => origin/develop, unchanged.
 EOF
   exit 2
 }
@@ -182,6 +190,7 @@ EOF
 # ---- args -------------------------------------------------------------------------------------------
 TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0 ; ALLOW_MERGED=0
 IMPL_RUNNER_OVERRIDE="" ; IMPL_MODEL_OVERRIDE="" ; IMPL_ENDPOINT_OVERRIDE="" ; WORKTREE_PARENT=""
+BASE_REF=""                 # --base <ref>: continue an existing branch (gap 1); "" => origin/develop
 DISPATCH_LOCK_FD=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -191,6 +200,7 @@ while [ $# -gt 0 ]; do
     --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL_OVERRIDE="$2"; shift 2 ;;
     --impl-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_ENDPOINT_OVERRIDE="$2"; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
+    --base)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE_REF="$2"; shift 2 ;;
     --allow-merged) ALLOW_MERGED=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     -h|--help)   usage ;;
@@ -205,7 +215,10 @@ done
 
 # ---- derived paths ----------------------------------------------------------------------------------
 id8="$(printf '%s' "$TICKET" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
-base="origin/develop"
+# Gap 1 (接續既有分支): --base <ref> continues an EXISTING branch — the diff base the
+# collision check below reads and the --base ticket-run receives. Omitted => the
+# origin/develop default, unchanged.
+base="${BASE_REF:-origin/develop}"
 brief_file="$STATE_ROOT/state/dispatch-ticket/$TICKET.md"
 
 runs_dir() {
@@ -616,6 +629,20 @@ fi
 [ -n "$IMPL_RUNNER_OVERRIDE" ] && impl_runner="$IMPL_RUNNER_OVERRIDE"
 [ -n "$IMPL_MODEL_OVERRIDE" ] && impl_model="$IMPL_MODEL_OVERRIDE"
 [ -n "$IMPL_ENDPOINT_OVERRIDE" ] && impl_endpoint="$IMPL_ENDPOINT_OVERRIDE"
+
+# Resident intake (deliverable 1): the existing entry confirms a3b before any launch.
+# Unset, this script's public behavior is unchanged. Set, a route that is not a3b
+# exits 3 and does not start ticket-run (dry-run included).
+if [ "${DISPATCH_TICKET_REQUIRE_A3B:-}" = "1" ]; then
+  # Newline-join, same as isA3b(): a pasted runner+model ("codex-a"+"3b") is not a3b.
+  case "${impl_runner}"$'\n'"${impl_model}"$'\n'"${impl_endpoint}" in
+    *[Aa]3[Bb]*) ;;
+    *)
+      echo "dispatch-ticket: resolved seat is not a3b (runner=${impl_runner:-} model=${impl_model:-}); nothing started" >&2
+      exit 3
+      ;;
+  esac
+fi
 
 # The launch arguments as ONE array: the pre-launch precheck, the detached wrapper and the
 # printed command all derive from it, so the arguments the precheck approves are exactly the

@@ -1,0 +1,30 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-allowlist-stale.md@27781578833dee6fad298a5735f20f20a2af372b#allowlist-stale",
+  "plan_base_sha": "27781578833dee6fad298a5735f20f20a2af372b",
+  "trio_artifact": "trio-allowlist-stale.json",
+  "pm_ruling": "01M9SDW7JCZAK7E0V6F8Z9M8VX",
+  "note": "PM ruling 01M9SDW7JCZAK7E0V6F8Z9M8VX: one single-seat SHIP-AS-IS review (of 93dadb23b14d3aa310ac492125ae2794933c84c7) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "allowlist-stale",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "93dadb23b14d3aa310ac492125ae2794933c84c7",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "93dadb23b14d3aa310ac492125ae2794933c84c7",
+      "run_id": "review-1797502870-621294-74fe"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "7a5f8a8a7faff435c65a27c6a542440753a4fe3e",
+      "after": "a57a407bd17839b37bc4a44ab8bb86b4cb53ad22"
+    }
+  ]
+}

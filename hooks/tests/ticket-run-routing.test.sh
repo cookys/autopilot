@@ -70,6 +70,15 @@ assert_not_contains "$(cat "$R2_DIFF_SNAP" 2>/dev/null)" "b.txt" \
 assert_file_exists "$R2_PACK_SNAP" "gap4: round-2 review received a convention pack"
 assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "Review-generation cap" "gap4: pack states the cap"
 assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "ONLY the delta" "gap4: pack states the delta-only scope"
+# The CAP 常規 (PM 12-14 08:57Z 常規 A, review_pack_cap_rules): at the cap a MUST-FIX needs a
+# product defect with a nameable reachable failure; coverage/negative-control-strength/
+# test-tool-timing items are FOLLOW-UP notes; a notes-only round ships instead of burning
+# the last automatic round. RED pre-fix: the cap rules are not in the pack at all.
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "MUST-FIX" "gap4 cap rules: the pack defines the MUST-FIX bar"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "reachable failure" "gap4 cap rules: MUST-FIX needs a nameable reachable failure"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "FOLLOW-UP" "gap4 cap rules: non-reachable items are FOLLOW-UP notes"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "never MUST-FIX" "gap4 cap rules: FOLLOW-UP items are never MUST-FIX"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "SHIP-AS-IS" "gap4 cap rules: a notes-only round ships instead of spending the last round"
 # negative control: round 1 (no pack) carries no --pack-file at all — the ladder case's
 # args carry exactly ONE review call with a pack (round 2); a round-1 pack would mean two.
 PACK_CALLS="$(grep -c -- '--pack-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
@@ -565,6 +574,73 @@ LAND_LOG_KN="$(node -e '
 assert_file_exists "$LAND_LOG_KN" "known-red absorb: land-branch's log path is reachable from the merge log"
 assert_not_contains "$(cat "$LAND_LOG_KN" 2>/dev/null)" "affected-suites" \
   "known-red absorb: RED-if-wrong — land-branch read --suites-result and never re-ran the suites"
+
+# ---- 35b. gap 4: the landing names the generation that PASSED (Review-Generation) ----
+# Case 35's fixture re-run through the ladder: round 1 answers FIX-THEN-SHIP, round 2 ships.
+# The SHIP-AS-IS verdict comes from round 2, so the merge trailer must read
+# Review-Generation: 2 — never a hardcoded 1 ("n is the generation of the review that
+# passed", land-branch.js). A hardcoded-1 regression (the pre-fix LAND_ARGS) leaves the
+# trailer at 1 and this assertion RED.
+make_repo knownred_gen2
+printf 'changing\n' > "$MODE_DIR/hetero"   # round 2 must ADD content: an identical re-write records no new commit
+printf 'fix\n' > "$MODE_DIR/review"        # round 1: FIX-THEN-SHIP -> the ladder runs
+printf 'ship\n' > "$MODE_DIR/review_r2"    # round 2: SHIP-AS-IS -> lands
+printf 'fail\n' > "$MODE_DIR/suites"
+KNOWN_RED_GEN="$TEST_TMP/known-red-gen2.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_GEN"
+LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+  run_ticket "$WORK" "$TEST_TMP/state-knownred-gen2.json" --known-red "$KNOWN_RED_GEN"
+unset LAND_BRANCH_CHECK_CMDS
+assert_eq "$TICKET_RC" "0" "gen2: the ladder run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "gen2: terminal merged"
+assert_eq "2" "$(jfield "$TICKET_OUT" rounds)" "gen2: the state records two review rounds"
+MERGE_SHA_GEN="$(jfield "$TICKET_OUT" merge_sha)"
+MERGE_MSG_GEN="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA_GEN" 2>/dev/null)"
+assert_contains "$MERGE_MSG_GEN" "Review-Generation: 2" \
+  "gen2: the merge trailer names the passing round (2), not a hardcoded 1"
+# Negative control: revert the landing to the pre-fix hardcoded generation. The mutant runs
+# the SAME fixture and must carry Review-Generation: 1 — the assertion above is the one that
+# fails on the mutant, proving it pins the follow-ROUNDS value and not land-branch's default.
+make_repo knownred_gen2_mut
+printf 'changing\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'fail\n' > "$MODE_DIR/suites"
+GEN_MUT_DIR="$TEST_TMP/mutant-scripts-gen2"; mkdir -p "$GEN_MUT_DIR"
+sed_mutant "$SCRIPT" "$GEN_MUT_DIR/ticket-run.sh" 's/--review-generation "\${ROUNDS:-1}"/--review-generation 1 # MUTANT: hardcoded generation/'
+if cmp -s "$SCRIPT" "$GEN_MUT_DIR/ticket-run.sh"; then
+  fail "gen2 negative control: mutant identical to the real script (review-generation anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$GEN_MUT_DIR/lib"
+  # The mutant script's SELF_DIR is the mutant dir, and the --known-red merge path resolves
+  # land-branch.js as "$SELF_DIR/land-branch.js" (ticket-run.sh LAND_SCRIPT): without a copy
+  # here the mutant run dies with MODULE_NOT_FOUND before it can land, and BOTH assertions
+  # below would go red for the wrong reason. Same convention as case 22's attach-receipt copy.
+  cp "$REPO_ROOT/scripts/land-branch.js" "$GEN_MUT_DIR/land-branch.js"
+  : > "$FAKE_FLEET_LOG"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt.gen2m"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.gen2m" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+    bash "$GEN_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-knownred-gen2-mut.json" --no-push --known-red "$KNOWN_RED_GEN"
+  ) >"$TEST_TMP/ticket-run-gen2mut.out" 2>/dev/null
+  GEN2_MUT_RC=$?
+  assert_eq "0" "$GEN2_MUT_RC" "gen2 negative control: the mutant run still lands (only the trailer value differs)"
+  GEN2_MUT_SHA="$(jfield "$(cat "$TEST_TMP/state-knownred-gen2-mut.json" 2>/dev/null)" merge_sha)"
+  GEN2_MUT_MSG="$(git -C "$WORK" log -1 --format=%B "$GEN2_MUT_SHA" 2>/dev/null)"
+  assert_contains "$GEN2_MUT_MSG" "Review-Generation: 1" \
+    "gen2 negative control: the hardcoded mutant lands Review-Generation: 1 — the real case's ': 2' assertion is the one that goes RED"
+fi
+rm -rf "$GEN_MUT_DIR"
+rm -f "$TEST_TMP/fake-args.txt.gen2m"
 
 # A known-red file must not hide a new FAIL within the same test.
 make_repo knownred_extra_line

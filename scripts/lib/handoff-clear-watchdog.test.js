@@ -54,14 +54,15 @@ test('seatArg matches the jsonl seat key (full address in, bare member out)', ()
   assert.equal(seatArg(`${ADDR}@gen2`), SEAT);
 });
 
-test('decide: resume when nothing lifted the pause, skip on a later session_read or a post-clear resume_ok', () => {
+test('decide: resume when nothing lifted the pause, skip on a post-clear owner resume_ok; session_read is never a lift', () => {
   // No rows at all: the pause is still held.
   assert.equal(decide([], SEAT, CLEAR_TS), 'resume');
   // session_read BEFORE the clear_sent ts: the reader ran for an older clear, not this one.
   assert.equal(decide([{ seat: SEAT, event: 'session_read', ts: '2026-12-15T05:00:00.000Z' }], SEAT, CLEAR_TS), 'resume');
-  // session_read at/after the clear_sent ts: the new session lifted the pause.
-  assert.equal(decide([{ seat: SEAT, event: 'session_read', ts: CLEAR_TS }], SEAT, CLEAR_TS), 'skip');
-  assert.equal(decide([{ seat: SEAT, event: 'session_read', ts: '2026-12-15T06:20:00.000Z' }], SEAT, CLEAR_TS), 'skip');
+  // session_read at/after the clear_sent ts is read-only telemetry, NOT a lift (P0-08 owner ruling):
+  // only the paused owner's own explicit resume event stands a watchdog down.
+  assert.equal(decide([{ seat: SEAT, event: 'session_read', ts: CLEAR_TS }], SEAT, CLEAR_TS), 'resume');
+  assert.equal(decide([{ seat: SEAT, event: 'session_read', ts: '2026-12-15T06:20:00.000Z' }], SEAT, CLEAR_TS), 'resume');
   // resume_ok BEFORE the clear_sent ts is history: an older cycle's resume says nothing about the
   // pause this clear created (the review's stale-resume-ok scenario: 04:00 resume_ok + 06:03 clear_sent).
   assert.equal(decide([{ seat: SEAT, event: 'resume_ok', ts: '2026-12-15T04:00:00.000Z' }], SEAT, CLEAR_TS), 'resume');
@@ -71,11 +72,12 @@ test('decide: resume when nothing lifted the pause, skip on a later session_read
   // Other seats never count.
   assert.equal(decide([{ seat: 'other--claude', event: 'session_read', ts: '2026-12-15T06:20:00.000Z' }], SEAT, CLEAR_TS), 'resume');
   assert.equal(decide([{ seat: 'other--claude', event: 'resume_ok', ts: CLEAR_TS }], SEAT, CLEAR_TS), 'resume');
-  // pause_ok / clear_sent / pause_failed rows are not lifts.
+  // pause_ok / clear_sent / pause_failed / resume_failed rows are not lifts.
   assert.equal(decide([
     { seat: SEAT, event: 'pause_ok', ts: CLEAR_TS },
     { seat: SEAT, event: 'clear_sent', ts: CLEAR_TS },
     { seat: SEAT, event: 'pause_failed', ts: CLEAR_TS },
+    { seat: SEAT, event: 'resume_failed', ts: CLEAR_TS },
   ], SEAT, CLEAR_TS), 'resume');
 });
 
@@ -99,20 +101,22 @@ test('watch: no session_read after clear_sent -> the fake fleet argv gets seat r
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
-test('watch: a session_read after clear_sent lifts the pause -> no resume sent, no watchdog row', async () => {
+test('watch: a session_read after clear_sent does NOT lift the pause (P0-08) -> the watchdog resumes', async () => {
   const fleet = fakeFleet();
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
   appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
   // The new session's SessionStart runs while the watchdog waits: session_read lands after clear_sent.
+  // Read-only telemetry is NOT a lift (P0-08 owner ruling): the pause is still held, so the watchdog
+  // must send the resume itself.
   appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z');
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
-    assert.equal(r.action, 'skip');
-    assert.deepEqual(fleet.argv(), []); // no resume: the pause was already lifted
+    assert.equal(r.action, 'resume');
+    assert.deepEqual(fleet.argv(), [RESUME]);
     const events = rows(stateDir).map((row) => row.event);
-    assert.deepEqual(events, ['clear_sent', 'session_read']); // no resume_watchdog, no resume_ok
+    assert.deepEqual(events, ['clear_sent', 'session_read', 'resume_ok', 'resume_watchdog']);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -129,6 +133,42 @@ test('watch: a resume_ok already in the jsonl lifts the pause -> no resume sent'
     assert.deepEqual(fleet.argv(), []);
     assert.deepEqual(rows(stateDir).map((row) => row.event), ['clear_sent', 'resume_ok']);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+// ── P0-08: after resume_failed the watchdog must still show 未解除; only an explicit owner lift counts ──
+
+// Owner ruling (P0-08): a pause is lifted only by the paused owner's own explicit resume event —
+// seatControl's `seat resume --owner handoff-clear` trip, which the journal records as resume_ok on
+// success. Read-only telemetry (`session_read`) is never a lift: a session merely reading its state
+// after a FAILED resume attempt (resume_failed) does not clear the 未解除 state.
+// Negative control: restore the old judgement (count `session_read` as a lift in pauseLifted) and the
+// first assertion goes red — a session_read after resume_failed would wrongly stand the watchdog down.
+test('watch: pause -> resume_failed -> session_read stays NOT lifted; an owner resume_ok then lifts it (P0-08)', async (t) => {
+  const fleet = fakeFleet();
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
+  // The cycle's journal as it stands when the task's scenario begins: the seat was paused, the clear
+  // went out, and a resume trip already FAILED (rc from the courier). No lift has happened.
+  appendHandoffEvent(stateDir, SEAT, 'pause_ok', 'sid1', 0, '2026-12-15T06:03:32.000Z');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'resume_failed', 'sid1', 7, '2026-12-15T06:03:40.000Z');
+
+  // Still 未解除 with the pure decision alone: a session_read at/after the clear is read-only.
+  appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z');
+  assert.equal(decide(rows(stateDir), SEAT, CLEAR_TS), 'resume', '未解除: resume_failed + session_read must not read as lifted');
+
+  // And the full worker agrees end to end: the pause is still held, so the watchdog sends the resume.
+  const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
+  assert.equal(r.action, 'resume');
+  assert.deepEqual(fleet.argv(), [RESUME]);
+  const events = rows(stateDir).map((row) => row.event);
+  assert.deepEqual(events, ['pause_ok', 'clear_sent', 'resume_failed', 'session_read', 'resume_ok', 'resume_watchdog'], JSON.stringify(events));
+
+  // 已解除: the owner's own resume (seatControl resume trip) succeeded — resume_ok is the explicit
+  // owner lift event, and now the pure decision says lifted (a second watchdog stands down on it).
+  assert.equal(decide(rows(stateDir), SEAT, CLEAR_TS), 'skip', '已解除: an owner resume_ok at/after the clear is the lift');
 });
 
 // ── review negative controls (01M9W60WKKTE6NMTWYGE2QWKK9) ─────────────────────────────────────────
@@ -192,19 +232,20 @@ test('watch: an unparseable clear_ts ends without waiting or resuming, watchdog_
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
-test('watch: a session_read recorded during the wait is honoured (the jsonl is read back after the deadline)', async () => {
+test('watch: a session_read recorded during the wait does NOT stand the watchdog down (P0-08) — it resumes', async () => {
   const fleet = fakeFleet();
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
   appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
   try {
-    // The SessionStart lands 3 ms into a 10 ms wait: the post-deadline read must still see it.
+    // The SessionStart lands 3 ms into a 10 ms wait: the post-deadline read still sees it — and
+    // session_read is read-only telemetry, never a lift (P0-08): the watchdog resumes anyway.
     const pending = setTimeout(() => appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z'), 3);
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 10, env: fakeEnv(fleet.bin, fleet.dir) });
     clearTimeout(pending);
-    assert.equal(r.action, 'skip');
-    assert.deepEqual(fleet.argv(), []);
+    assert.equal(r.action, 'resume');
+    assert.deepEqual(fleet.argv(), [RESUME]);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 

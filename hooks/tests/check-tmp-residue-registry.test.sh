@@ -10,9 +10,17 @@
 #   - scripts/preflight-release.sh's gate step fails on the same clone and passes on the clean one.
 . "$(dirname "$0")/lib.sh"
 # This sandbox exports an empty GIT_ALLOW_PROTOCOL plus protocol.allow=never, which blocks
-# `git clone --local` (file transport). Drop that lockdown for the scratch clone only.
+# `git clone --local` (file transport). Drop that lockdown for the scratch clone only: unset the
+# allow var AND the GIT_CONFIG_KEY_n/VALUE_n family that carries protocol.*=never as env config
+# (same shape as ticket-run-prelude.sh / dispatch-hetero-prelude.sh). GIT_CONFIG_COUNT=0 alone is
+# not enough: it only zeroes the index of that family, and lib.sh's env hygiene unsets the count
+# right after this file is sourced anyway — the KEY_n/VALUE_n values would still bind.
 unset GIT_ALLOW_PROTOCOL
-export GIT_CONFIG_COUNT=0
+for _ctrr_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  unset "GIT_CONFIG_KEY_${_ctrr_i}" "GIT_CONFIG_VALUE_${_ctrr_i}"
+done
+unset _ctrr_i
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 
 GATE="$REPO_ROOT/scripts/check-tmp-residue-registry.js"
 
@@ -33,27 +41,155 @@ for fx in "clean fixture repo" "registered literal prefix" "alloc first in try +
 done
 
 # ── Case 2: scratch clone, real pre-commit ──
-CL="$TMPDIR/clone"   # under TMPDIR so the test-identity gate bypass below is honoured
-# --no-hardlinks: TMPDIR may sit on another filesystem than the repo (affected-suites uses /tmp/asj.*, repos live on /fast); a hardlinking
-# --local clone then dies with EXDEV (exit 128). Copy objects instead.
-git clone -q --local --no-hardlinks "$REPO_ROOT" "$CL" >"$TEST_TMP/clone.err" 2>&1
-assert_eq "$?" "0" "case2: scratch clone created ($(head -c 200 "$TEST_TMP/clone.err" 2>/dev/null))"
-# Overlay modified tracked files only (untracked files may be other parallel suites' transient
-# droppings in a shared snapshot; empty once the change is committed,
-# so the clone then tests exactly HEAD), then record a baseline with hooks off so the real hook only
-# sees the planted/clean change.
-while IFS= read -r f; do
-  [ -f "$REPO_ROOT/$f" ] || continue
-  mkdir -p "$CL/$(dirname "$f")"
-  cp "$REPO_ROOT/$f" "$CL/$f"
-done < <(git -C "$REPO_ROOT" ls-files -m)
+# The clone's location is probed, not hard-coded, because two host conditions must both hold:
+#  (a) the test-identity gate (.githooks/lib/test-identity-gate.sh) honours
+#      autopilot.testIdentityGate=off ONLY in a scratch repo whose common dir sits under TMPDIR;
+#      a host whose TMPDIR is not the gate's own TMPDIR gets every commit in the clone refused;
+#  (b) under the parallel umbrella runner several suites share one ${TMPDIR}, so the fixed name
+#      `clone` can collide with another run's leftover, and the clone then fails on a directory
+#      that is not empty. mktemp -d gives this run its own parent; lib.sh's EXIT trap removes it.
+# Candidate order: a unique dir under the (lib.sh-redirected) TMPDIR first; when the identity gate
+# refuses that clone — its refusal text names itself — fall back to a unique dir under /tmp, which
+# is the gate's own fallback TMPDIR. Anything else that fails (cross-device clone, unwritable
+# parent) keeps the first candidate's error for the case2 assertion to report.
+setup_scratch_clone() { # <parent-dir> <err-file>; returns 0 ready, 1 refused by the identity gate, 2 other failure
+  local parent="$1" errf="$2" probe_out
+  CL="$parent/clone"
+  # --no-hardlinks: TMPDIR may sit on another filesystem than the repo (affected-suites uses /tmp/asj.*, repos live on /fast); a hardlinking
+  # --local clone then dies with EXDEV (exit 128). Copy objects instead.
+  git clone -q --local --no-hardlinks "$REPO_ROOT" "$CL" >"$errf" 2>&1 || return 2
+  # Overlay modified tracked files only (untracked files may be other parallel suites' transient
+  # droppings in a shared snapshot; empty once the change is committed,
+  # so the clone then tests exactly HEAD), then record a baseline with hooks off so the real hook only
+  # sees the planted/clean change.
+  while IFS= read -r f; do
+    [ -f "$REPO_ROOT/$f" ] || continue
+    mkdir -p "$CL/$(dirname "$f")"
+    cp "$REPO_ROOT/$f" "$CL/$f"
+  done < <(git -C "$REPO_ROOT" ls-files -m)
+  git -C "$CL" -c core.hooksPath=/dev/null add -A >/dev/null 2>&1
+  # A baseline commit needs SOMETHING to commit: a clean clone (no modified tracked files, e.g. a
+  # fixture repo) leaves `git commit` exiting 1 with "nothing to commit", which is not a gate
+  # failure. --allow-empty makes the baseline unconditional; the real pre-commit still runs on it.
+  git -C "$CL" -c core.hooksPath=/dev/null commit -q --no-verify --allow-empty -m "baseline" >>"$errf" 2>&1 || return 2
+  git -C "$CL" config core.hooksPath .githooks
+  git -C "$CL" config autopilot.testIdentityGate off
+  # Probe the bypass: one commit through the real hook. The identity gate's refusal names itself
+  # ("test-identity-gate: ..."); anything else it says here is left for case2a to judge.
+  echo "identity probe $$" >> "$CL/project/plans/_archive/2026/10/2026-10-12-tmp-residue-containment.md"
+  git -C "$CL" add project/plans/_archive/2026/10/2026-10-12-tmp-residue-containment.md
+  probe_out="$(git -C "$CL" commit -q -m "chore: identity probe" 2>&1)"
+  case "$probe_out" in
+    *test-identity-gate*) printf '%s\n' "$probe_out" >>"$errf"; return 1 ;;
+  esac
+  return 0
+}
 export GIT_AUTHOR_NAME=tmp-gate GIT_AUTHOR_EMAIL=tmp-gate@example.invalid
 export GIT_COMMITTER_NAME=tmp-gate GIT_COMMITTER_EMAIL=tmp-gate@example.invalid
-git -C "$CL" -c core.hooksPath=/dev/null add -A >/dev/null 2>&1
-git -C "$CL" -c core.hooksPath=/dev/null commit -q --no-verify -m "baseline" >/dev/null 2>&1
-git -C "$CL" config core.hooksPath .githooks
-git -C "$CL" config autopilot.testIdentityGate off
-assert_eq "$(git -C "$CL" config --get core.hooksPath)" ".githooks" "case2: clone uses the repo's .githooks"
+
+# Parents are removed here, not only via lib.sh: the /tmp fallback is outside $TEST_TMP
+# (the identity gate's own TMPDIR), and a primary parent is outside it too when TMPDIR is.
+CL_PRIMARY_PARENT=""
+CL_ALT_PARENT=""
+release_scratch_parents() {
+  local p
+  for p in "${CL_PRIMARY_PARENT:-}" "${CL_ALT_PARENT:-}"; do
+    [ -n "$p" ] || continue
+    chmod -R u+w "$p" 2>/dev/null || true
+    rm -rf "$p"
+  done
+  CL_PRIMARY_PARENT=""
+  CL_ALT_PARENT=""
+}
+cleanup_scratch_clone_dirs() {
+  [ "$BASHPID" = "$__TEST_TOP_BASHPID" ] || return 0
+  release_scratch_parents
+  cleanup_test_tmp
+}
+trap cleanup_scratch_clone_dirs EXIT
+
+# Always records setup_scratch_clone's status, including 0. `cmd || CL_RC=$?` leaves a
+# previous refusal (1) in place when the fallback clone succeeds.
+record_scratch_clone() { # <parent> <err-file>
+  CL_RC=0
+  setup_scratch_clone "$1" "$2" || CL_RC=$?
+}
+
+begin_scratch_clone() { # <err-file>
+  local errf="$1" made
+  CL_RC=0
+  CL_PRIMARY_PARENT=""
+  CL_ALT_PARENT=""
+  # Unchecked mktemp would call setup_scratch_clone with an empty parent.
+  if ! made="$(mktemp -d "$TMPDIR/scratch-clone-XXXXXX" 2>>"$errf")"; then
+    CL_RC=2
+    return 0
+  fi
+  CL_PRIMARY_PARENT="$made"
+  record_scratch_clone "$CL_PRIMARY_PARENT" "$errf"
+  if [ "$CL_RC" -eq 1 ]; then
+    # The gate's fallback TMPDIR is /tmp; a host that runs suites with a redirected TMPDIR still
+    # has a writable /tmp for scratch (the gate itself probes it). mktemp -d, not a fixed name.
+    echo "identity gate refused the TMPDIR clone; retrying under /tmp" >&2
+    if ! CL_ALT_PARENT="$(mktemp -d /tmp/scratch-clone-XXXXXX 2>/dev/null)"; then
+      CL_ALT_PARENT=""
+      CL_RC=2
+      return 0
+    fi
+    record_scratch_clone "$CL_ALT_PARENT" "$errf"
+    if [ "$CL_RC" -ne 0 ]; then
+      # Both locations refused: keep the last candidate's error for the case2 assertion.
+      CL="$CL_ALT_PARENT/clone"
+    fi
+  fi
+}
+
+# 2f–2h exercise the clone-parent helper with a stub. The real clone runs after they restore it.
+_SAVED_SETUP_SCRATCH="$(declare -f setup_scratch_clone)"
+_SAVED_TMPDIR="$TMPDIR"
+
+# 2f. Fallback success must clear the identity-gate refusal (CL_RC was 1).
+_STUB_N=0
+setup_scratch_clone() {
+  _STUB_N=$((_STUB_N + 1))
+  if [ "$_STUB_N" -eq 1 ]; then return 1; fi
+  return 0
+}
+begin_scratch_clone "$TEST_TMP/clone-rc.err"
+assert_eq "$CL_RC" "0" "case2f: /tmp fallback success resets CL_RC from 1 to 0"
+assert_eq "$_STUB_N" "2" "case2f: fallback calls setup_scratch_clone a second time"
+release_scratch_parents
+
+# 2g. The /tmp fallback parent is outside $TEST_TMP and the EXIT helper removes it.
+CL_ALT_PARENT="$(mktemp -d /tmp/scratch-clone-XXXXXX)"
+_ALT_LEAK="$CL_ALT_PARENT"
+case "$_ALT_LEAK" in
+  /tmp/scratch-clone-*) ;;
+  *) fail "case2g: fallback parent must be /tmp/scratch-clone-* (got $_ALT_LEAK)" ;;
+esac
+case "$_ALT_LEAK" in
+  "$TEST_TMP"/*) fail "case2g: fallback parent must sit outside TEST_TMP" ;;
+esac
+release_scratch_parents
+if [ -e "$_ALT_LEAK" ]; then
+  fail "case2g: fallback parent $_ALT_LEAK survived release_scratch_parents"
+else
+  assert_eq "gone" "gone" "case2g: /tmp fallback parent is removed by release_scratch_parents"
+fi
+
+# 2h. A failed primary mktemp is a hard failure and does not call setup_scratch_clone.
+_STUB_N=0
+TMPDIR="$TEST_TMP/missing-primary-base"
+begin_scratch_clone "$TEST_TMP/clone-primary.err"
+assert_eq "$CL_RC" "2" "case2h: failed primary mktemp sets CL_RC=2"
+assert_eq "$_STUB_N" "0" "case2h: failed primary mktemp does not call setup_scratch_clone"
+TMPDIR="$_SAVED_TMPDIR"
+eval "$_SAVED_SETUP_SCRATCH"
+unset _SAVED_SETUP_SCRATCH _SAVED_TMPDIR _STUB_N _ALT_LEAK
+
+begin_scratch_clone "$TEST_TMP/clone.err"
+assert_eq "$CL_RC" "0" "case2: scratch clone created ($(head -c 200 "$TEST_TMP/clone.err" 2>/dev/null))"
+assert_eq "$(git -C "$CL" config --get core.hooksPath 2>/dev/null)" ".githooks" "case2: clone uses the repo's .githooks"
 
 # 2a. clean change passes the real hook
 echo "clean change $$" >> "$CL/project/plans/_archive/2026/10/2026-10-12-tmp-residue-containment.md"
@@ -88,11 +224,11 @@ assert_contains "$PF" "zz-planted-unregistered-" "case2d: preflight output names
 # 2e. staged-then-reverted plant: the index holds the planted line, the worktree is clean again.
 #      --staged must judge the bytes being committed, so the real hook still rejects it.
 git -C "$CL" checkout -- scripts/lib/semver.js 2>/dev/null || true
-git -C "$CL" show HEAD:scripts/lib/semver.js > "$TMPDIR/semver.clean.js"
-cat "$TMPDIR/semver.clean.js" > "$CL/scripts/lib/semver.js"
+git -C "$CL" show HEAD:scripts/lib/semver.js > "$TEST_TMP/semver.clean.js"
+cat "$TEST_TMP/semver.clean.js" > "$CL/scripts/lib/semver.js"
 printf "const __planted2 = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'zz-staged-only-'));\n" >> "$CL/scripts/lib/semver.js"
 git -C "$CL" add scripts/lib/semver.js
-cat "$TMPDIR/semver.clean.js" > "$CL/scripts/lib/semver.js"
+cat "$TEST_TMP/semver.clean.js" > "$CL/scripts/lib/semver.js"
 OUT="$(git -C "$CL" commit -q -m "feat: staged-only plant" 2>&1)"
 RC=$?
 assert_eq "$RC" "1" "case2e: pre-commit rejects a plant that exists only in the index (exit 1)"

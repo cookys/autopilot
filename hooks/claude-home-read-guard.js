@@ -1706,11 +1706,13 @@ function shellFunctionDefs(command) {
     }
     if (c === '#' && (i === 0 || /\s/.test(src[i - 1]))) { while (i < src.length && src[i] !== '\n') i++; continue; }
     // `function name` / `function name()` at the start of the text or after a command separator — not
-    // mid-command: the separator test is the same one `name()` uses (back over the whitespace), so
-    // `echo function fn` registers no definition (grok review function-kw-miscollect, 01MA31PZADQNSC3742QTZXHPYC).
+    // mid-command: back over HORIZONTAL whitespace only (a newline before `function` is itself a
+    // separator, so `echo function fn` stays a non-definition but `true\nfunction fn { … }` collects),
+    // mirroring the `name()` branch's newline-in-separator rule (grok review function-nl-sep,
+    // 01MA31PZADQNSC3742QTZXHPYC; function-kw-miscollect, 01MA31PZADQNSC3742QTZXHPYC).
     if (src.startsWith('function', i) && (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])) && /\s/.test(src[i + 8] || '')) {
       let j = i - 1;
-      while (j >= 0 && /\s/.test(src[j])) j--;
+      while (j >= 0 && /[ \t]/.test(src[j])) j--;
       if (j < 0 || /[\n;&|()]/.test(src[j])) {
         let k = i + 8;
         while (k < src.length && /\s/.test(src[k])) k++;

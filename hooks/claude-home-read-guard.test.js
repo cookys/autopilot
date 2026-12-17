@@ -992,6 +992,26 @@ test('fn-edge deny cases: echo function fn, spaced parens, assignment capture, p
   allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }; cwds="$(fn)"`, }, procEnv));
 });
 
+// grok review round 8 (01MA31PZADQNSC3742QTZXHPYC): function-nl-sep. The keyword branch skipped \s (newlines
+// included) backwards before `function`, so a newline-separated `true\nfunction fn { … }` looked mid-command
+// and the def was never collected — the body's pattern slipped past the call. The backward skip is now
+// horizontal whitespace only ([ \t]); a newline before `function` stays a separator, exactly as the `name()`
+// branch already treats it. `echo function fn` still registers no def (the non-whitespace `o` stops the scan).
+// Every /proc path is assembled by concatenation, never written as a literal.
+test('fn-edge deny cases: newline-separated function keyword definitions (function-nl-sep, 01MA31PZADQNSC3742QTZXHPYC)', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const procRoot = '/' + 'proc';
+  const pidGlob = [procRoot, '[0' + '-' + '9' + ']*', 'cw' + 'd'].join('/');
+  const cfgPattern = pidGlob + '/' + ['.claud' + 'e', 'settings.json'].join('/');
+  // DENY: newline-separated `function fn { cat <cfg> }` — the def is collected and the substitution call denies.
+  denied(call('Bash', { command: `true\nfunction fn { cat ${cfgPattern}; }\ncat $(fn)`, }, procEnv));
+  // DENY: newline-separated `function fn { find -path <cfg pattern> }` — the piped call sees the body's pattern.
+  denied(call('Bash', { command: `true\nfunction fn { find ${procRoot} -path '${cfgPattern}' -print; }\nfn | xargs cat`, }, procEnv));
+  // ALLOW regression: `echo function fn` is still not a definition (no { body follows, nothing to collect).
+  allowed(call('Bash', { command: `echo function fn`, }, procEnv));
+});
+
 test('single-segment trailing glob in populated directory (ls -d /tmp/hetero-*) is allowed without home/config symlinks', (t) => {
   const bigTmp = path.join(temp, 'populated-tmp');
   fs.mkdirSync(bigTmp, { recursive: true });

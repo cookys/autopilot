@@ -365,6 +365,20 @@ if [ -n "$KNOWN_RED" ]; then
 fi
 command -v timeout >/dev/null 2>&1 || { echo "ticket-run: timeout binary not found" >&2; exit 2; }
 
+# Resident intake sets this when the ticket was confirmed through dispatch-ticket.
+# A route that is not a3b stops here: no impl, no review, no merge, and dry-run
+# does not print a launch as if it were accepted.
+if [ "${TICKET_RUN_REQUIRE_A3B:-}" = "1" ]; then
+  # Newline-join, same as isA3b(): a pasted runner+model ("codex-a"+"3b") is not a3b.
+  case "${IMPL_RUNNER}"$'\n'"${IMPL_MODEL}"$'\n'"${IMPL_ENDPOINT}" in
+    *[Aa]3[Bb]*) ;;
+    *)
+      echo "ticket-run: implementer is not a3b (runner=${IMPL_RUNNER:-} model=${IMPL_MODEL:-}); nothing started" >&2
+      exit 3
+      ;;
+  esac
+fi
+
 if [ -z "$OUT" ]; then
   OUT="$(mktemp -t ticket-run-state-XXXXXX.json)"
 fi

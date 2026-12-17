@@ -202,6 +202,48 @@ strip_templates() {
   }' < "$1"
 }
 
+# 01MA0WRCX1SY0B3JQAT3CN0P64: a lone `return 0;` closing a block that did real work is not a
+# stub (fleet 01MA0WNSRZ: hub/src/cli.ts cases of the shape
+# `try {…} catch { return 1; } finally { db.close(); } return 0;` were flagged). Exempt when
+# the nearest preceding non-blank, non-comment line ends with `}` (a block boundary, e.g. the
+# finally above) AND the enclosing block holds a real `return <token>;` statement anywhere in its
+# body — a whole line whose only statement is the return, not `return {};`. So a function body
+# of a single `return 0;` is still reported, and a nested real return (the catch above) counts
+# as content. Braces are counted only in code: comment-only lines, blanks, and // or # trailing
+# comments are ignored; braces inside strings/regex could shift the count (line-level heuristic,
+# none occurs in the repo or fleet). State resets when the brace depth returns to 0.
+is_exempt_empty_return() {
+  local file="$1" ln="$2"
+  awk -v target="$ln" '
+    function trim(s) { gsub(/^[[:space:]]+/, "", s); gsub(/[[:space:]]+$/, "", s); return s }
+    BEGIN { depth = 0; has_ret = 0; prev = "" }
+    {
+      line = $0
+      if (line ~ /^[[:space:]]*(\/\/|\/\*|\*|#|--)/) next   # comment-only
+      if (line ~ /^[[:space:]]*$/) next                     # blank
+      # strip a trailing // or # comment, then take the code part only
+      code = line
+      sub(/\/\/.*$/, "", code)
+      sub(/#.*$/, "", code)
+      if (code ~ /^[[:space:]]*$/) next                     # blank after comment strip
+      stripped = trim(code)
+      if (NR == target) exit (prev ~ /}$/ && depth > 0 && has_ret) ? 0 : 1
+      if (depth == 0 && stripped ~ /[{}]/) { depth = 0; has_ret = 0; prev = "" }
+      n = split(code, ch, "")
+      for (i = 1; i <= n; i++) {
+        if (ch[i] == "{") depth++
+        else if (ch[i] == "}") {
+          if (depth >= 1) depth--
+          if (depth == 0) { has_ret = 0 }
+        }
+      }
+      if (depth > 0 && stripped ~ /^return[[:space:]]+[^;{}]+;[[:space:]]*$/ &&
+          stripped !~ /^return[[:space:]]+\{[[:space:]]*\}[[:space:]]*;$/) has_ret = 1
+      prev = stripped
+    }
+  ' "$file"
+}
+
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'
 PAT_DISABLED_TEST='(\bDISABLED_[A-Za-z0-9_]+|GTEST_SKIP\(\)|^[[:space:]]*//[[:space:]]*TEST[[:space:]]*\()'
 PAT_PLACEHOLDER_ASSERT='EXPECT_TRUE\([[:space:]]*true[[:space:]]*\)|assert\([[:space:]]*True[[:space:]]*\)'
@@ -269,6 +311,9 @@ scan_file() {
   done
   # empty_impl
   grep -nE "$PAT_EMPTY_IMPL" -- "$file" 2>/dev/null | while IFS=: read -r ln rest; do
+    # 01MA0WRCX1SY0B3JQAT3CN0P64: a `return 0;` that merely closes a block with real content
+    # is a normal exit, not a stub — skip it (is_exempt_empty_return defines the shape).
+    if is_exempt_empty_return "$file" "$ln"; then continue; fi
     emit_finding "$file" "$ln" "empty_impl" "${rest#"${rest%%[![:space:]]*}"}"
   done
   # disabled_test

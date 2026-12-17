@@ -233,4 +233,23 @@ out="$(bash "$SCAN" --files noargs.proto 2>/dev/null)"; assert_eq "$(count "$out
 out="$(bash "$SCAN" --files marked.proto 2>/dev/null)"; assert_eq "$(count "$out")" "0" "completeness: no-args marker exempts"
 out="$(bash "$SCAN" --files gap.proto 2>/dev/null)"; assert_eq "$(count "$out")" "1" "comment not on the line directly above does not exempt"
 
+# (empty_impl) 01MA0WRCX1SY0B3JQAT3CN0P64: a `return 0;` that merely closes a block with real
+# content is a normal exit, not a stub. Positive: the fleet repro shape (try/finally then
+# return 0;) is not reported. Negative: a function whose body is a single `return 0;` is still
+# reported. Negative control: COMPLETENESS_SCAN pointed at a copy with the exemption removed
+# must go red on the positive case (run separately in the lane, not in this suite).
+printf 'switch (cmd) {\n  case "sync": {\n    try {\n      db.query(sql);\n    } catch {\n      return 1;\n    } finally {\n      db.close();\n    }\n    return 0;\n  }\n}\n' > ei_pos.ts
+out="$(bash "$SCAN" --files ei_pos.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "0" "try/finally block with return 0; is not empty_impl"
+printf 'function lone(): number {\n  return 0;\n}\n' > ei_neg.ts
+out="$(bash "$SCAN" --files ei_neg.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "lone return 0; in function body is still empty_impl"
+printf 'function empty(): {} {\n  return {};\n}\n' > ei_brace.ts
+out="$(bash "$SCAN" --files ei_brace.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "return {} in function body is still empty_impl"
+# A nested real return inside the block counts as content; the trailing return 0; is exempt.
+printf 'function nested(): number {\n  if (ok) {\n    return 42;\n  }\n  return 0;\n}\n' > ei_nested.ts
+out="$(bash "$SCAN" --files ei_nested.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "0" "nested real return makes trailing return 0; exempt"
+
 finalize_test

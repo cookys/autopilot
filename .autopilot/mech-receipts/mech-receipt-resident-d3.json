@@ -1,0 +1,54 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-resident-d3.md@f37debbb1d45853a1ce0d64452e9fcdaf9f716d1#resident-d3",
+  "plan_base_sha": "f37debbb1d45853a1ce0d64452e9fcdaf9f716d1",
+  "trio_artifact": "trio-resident-d3.json",
+  "pm_ruling": "01MA19CGKGP80DFR1CAAJJHXFH",
+  "note": "PM ruling 01MA19CGKGP80DFR1CAAJJHXFH: one single-seat SHIP-AS-IS review (of 9f3469b30241a7135cbeb78bed3b155f0669473d) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "resident-d3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9f3469b30241a7135cbeb78bed3b155f0669473d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "9f3469b30241a7135cbeb78bed3b155f0669473d",
+      "run_id": "review-1797522619-2710205-0b4d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/fleet-task.js",
+      "mode": "100644",
+      "before": "ef23b69ceb0302766db1d0ea51669c5018b5ab55",
+      "after": "1c1ff9aa72afa8b912079eaed438d875d4ff08e4"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "38440c851894a0b5a1f71ac68ddfa14ae0edcd6c",
+      "after": "6d307c092cc52e6273a25d91b4765b91bb1cb01a"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "4b7de2832e7e503d93355b52a1b27be25339594d",
+      "after": "8f3d741aa7381e0b2c2c1515a5e7a7df2b887fb6"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "8ba88f6c80f9e66bd3f0b92419d6fc2c73b3a5ab",
+      "after": "72457591aeb83764cf3f1a958c50c6014b30b16d"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "a57a407bd17839b37bc4a44ab8bb86b4cb53ad22",
+      "after": "43d70ec0dc1f46a8dd4c5f7aa623e224fac3eaf4"
+    }
+  ]
+}

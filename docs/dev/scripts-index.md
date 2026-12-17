@@ -106,6 +106,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **PM, seat & operator-card tooling (cont.)** — `ticket-reconcile.js` `ticket-reconcile.test.js` `intake-stats.js` `intake-stats.test.js` `release-handin.js` `tests/release-handin.test.js` `lib/handoff-clear-watchdog.js` `lib/handoff-clear-watchdog.test.js`
 **PM, seat & operator-card tooling (cont.)** — `ticket-reconcile.js` `ticket-reconcile.test.js` `intake-stats.js` `intake-stats.test.js` `release-handin.js` `tests/release-handin.test.js` `lead-judge-replay.js` `lead-judge-replay.test.js`
+**PM, seat & operator-card tooling (cont.)** — `lib/resident-intake.js`
 
 **Test helpers** — `lib/test-reaper.js` `lib/test-tmux-claude-teardown.sh` `check-test-tmux-claude-teardown.js` `check-test-cli-timeout.js` `runaway-scan.sh` `check-test-bg-reap.js`
 

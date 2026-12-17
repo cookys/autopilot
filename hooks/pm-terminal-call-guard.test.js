@@ -598,6 +598,9 @@ const show = (o) => G.showFixture(o);
 const cancelCmd = (note) => `fleet task cancel ${A} --note '${note}'`;
 const ref = (text) => G.doneWhenItem(text, 'sha-abc');
 const noRef = (text) => G.doneWhenItem(text);
+// IMP-160: the ref slot the refusal command leaves for the reader (the hook never reads a delivery
+// record, so it cannot know a real ref — it pins the item number and names the item text instead).
+const REF_SLOT = '<ref：sha 或證據檔路徑>';
 
 test('sample 3: cancel 併入 a done target is refused; the same call with a live target passes', () => {
   const note = `併入 ${X}\n殘餘: successor:${X}`;
@@ -669,9 +672,57 @@ test('sample 4: accept with a done_when item lacking a ref is refused and names 
   assert.ok(denied(bad), bad.stderr);
   assert.match(bad.stderr, /第二項缺證據/);
   assert.doesNotMatch(bad.stderr, /第一項/);
-  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach <n> <ref>`), bad.stderr);
+  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 2 ${REF_SLOT}`), bad.stderr);
   const ok = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [ref('第一項'), ref('第二項缺證據')] }) }) } });
   assert.ok(passed(ok), ok.stderr);
+});
+
+// IMP-160: the missing item is named by its 1-based done_when number AND its text, and the remedy is
+// one copy-pasteable command per item (the number already substituted in). A lone `<n>`/`<ref>` pair
+// left the reader to count items again to build the command.
+test('IMP-160: an accept missing done_when item 1 names the item number, the item text and the attach command', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('判準一：讀回通過')], done_when: { total: 1, checked: 0 } }) }) };
+  const bad = bash(`fleet task accept ${A}`, { env });
+  assert.ok(denied(bad), bad.stderr);
+  assert.ok(bad.stderr.includes('第 1 項「判準一：讀回通過」'), bad.stderr);
+  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), bad.stderr);
+  // The item text is what the reader matches against the checklist; a bare count is not enough.
+  assert.match(bad.stderr, /done_when 有 1 項沒有 ref/, bad.stderr);
+  // The MCP path carries the same message (it is the same decide()).
+  const viaMcp = mcp('accept', { task_id: A }, { env });
+  assert.ok(denied(viaMcp), viaMcp.stderr);
+  assert.ok(viaMcp.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), viaMcp.stderr);
+});
+
+test('IMP-160: every missing item gets its own numbered command, and the ref slot is never a literal number', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [ref('第一項'), noRef('第二項'), noRef('第三項')], done_when: { total: 3, checked: 1 } }) }) };
+  const bad = bash(`fleet task accept ${A}`, { env });
+  assert.ok(denied(bad), bad.stderr);
+  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 2 ${REF_SLOT}`), bad.stderr);
+  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 3 ${REF_SLOT}`), bad.stderr);
+  assert.ok(!bad.stderr.includes(`attach 1 ${REF_SLOT}`), bad.stderr); // item 1 already has a ref
+  assert.ok(bad.stderr.includes('第 2 項「第二項」') && bad.stderr.includes('第 3 項「第三項」'), bad.stderr);
+});
+
+test('IMP-160: a multi-line item text is flattened, and a very long one is clipped rather than dropped', () => {
+  // The refusal is ONE line, so a checklist item that wraps must not break the line apart.
+  const wrapped = '判準一\n\t讀回通過';
+  const env1 = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef(wrapped)], done_when: { total: 1, checked: 0 } }) }) };
+  const flat = bash(`fleet task accept ${A}`, { env: env1 });
+  assert.ok(denied(flat), flat.stderr);
+  assert.ok(flat.stderr.includes('第 1 項「判準一 讀回通過」'), flat.stderr);
+  // A long item keeps its head and is marked clipped: the number and the command still ride along.
+  const long = `判準${'長'.repeat(200)}`;
+  const env2 = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef(long)], done_when: { total: 1, checked: 0 } }) }) };
+  const clipped = bash(`fleet task accept ${A}`, { env: env2 });
+  assert.ok(denied(clipped), clipped.stderr);
+  assert.ok(clipped.stderr.includes(`第 1 項「${long.slice(0, 80)}…」`), clipped.stderr);
+  assert.ok(clipped.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), clipped.stderr);
+  // An item with no text at all still names its number and gets its command (never an empty 「」).
+  const bare = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [{}], done_when: { total: 1, checked: 0 } }) }) } });
+  assert.ok(denied(bare), bare.stderr);
+  assert.ok(bare.stderr.includes('第 1 項「{}」'), bare.stderr);
+  assert.ok(bare.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), bare.stderr);
 });
 
 test('sample 4: a blank ref does not count, the MCP accept path checks too, and a task with no items passes', () => {

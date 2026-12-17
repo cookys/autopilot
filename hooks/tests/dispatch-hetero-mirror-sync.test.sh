@@ -90,7 +90,7 @@ GITFAKE="$TEST_TMP/fakegit"
 mkdir -p "$GITFAKE"
 cat > "$GITFAKE/git" <<FAKEGIT
 #!/bin/sh
-# Fail ONLY the pre-sync baseline call: `git ... -c core.quotePath=false status --porcelain`.
+# Fail ONLY the pre-sync baseline call: \`git ... -c core.quotePath=false status --porcelain\`.
 # Every other git invocation passes through to the real git.
 qp=0; st=0; pp=0
 for a in "\$@"; do

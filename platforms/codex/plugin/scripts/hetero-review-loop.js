@@ -2819,17 +2819,29 @@ async function handleFinalize(flags) {
     console.error(`review-ledger-archive: ${archiveErr && archiveErr.message ? archiveErr.message : archiveErr}`);
   }
 
+  // BL-0399: open_findings_count used to mix two states. A finding verified in THIS generation stays
+  // open by design until a later generation resolves it (verified_pending_resolution); a finding of an
+  // EARLIER generation that this one did not resolve is a true leftover. Split the count with the same
+  // discriminator the BL-0384 unresolved check above uses (membership in this generation's
+  // findings.json), and next to a nonzero pending count print how to mark them resolved (the entry
+  // shape of the ERROR above / refinalize --add-resolutions).
+  const verifiedPendingResolution = openFindings.filter((f) => f && findingsMap.has(f.id));
+  const stillOpenFindings = openFindings.filter((f) => f && !findingsMap.has(f.id));
   const summary = {
     phase,
     generation,
     verdict,
-    open_findings_count: openFindings.length,
+    open_findings_count: stillOpenFindings.length,
+    verified_pending_resolution_count: verifiedPendingResolution.length,
     ...(genSubstitutedSeats.length ? {
       substituted_seats: genSubstitutedSeats,
       panel_report: genSubstitutedSeats.map((s) => s.notice),
     } : {}),
   };
   console.log(JSON.stringify(summary, null, 2));
+  if (verifiedPendingResolution.length > 0) {
+    console.error(`verified_pending_resolution_count: ${verifiedPendingResolution.length} finding(s) verified in generation ${generation} stay open by design until a later generation resolves them: add a { "id": "<finding id>", "rationale": "..." } entry to the "resolutions" array in the next generation's dispositions file, or run refinalize --add-resolutions <file> to close them after finalize.`);
+  }
   try {
     const receiptSha = crypto.createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
     require('./lib/stage-event').emitStage({

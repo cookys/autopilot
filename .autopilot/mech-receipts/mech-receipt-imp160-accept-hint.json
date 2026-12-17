@@ -1,0 +1,36 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-imp160-accept-hint.md@5bce394dc8b6a187816a45860cf96237d82755d1#imp160-accept-hint",
+  "plan_base_sha": "5bce394dc8b6a187816a45860cf96237d82755d1",
+  "trio_artifact": "trio-imp160-accept-hint.json",
+  "pm_ruling": "01M9QVDRXGDNMM82YEHB9855DJ",
+  "note": "PM ruling 01M9QVDRXGDNMM82YEHB9855DJ: one single-seat SHIP-AS-IS review (of 78384987bf69026d9aeaf02ea2d400680d1b8f86) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "imp160-accept-hint",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "78384987bf69026d9aeaf02ea2d400680d1b8f86",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "78384987bf69026d9aeaf02ea2d400680d1b8f86",
+      "run_id": "review-1797489048-2986189-c4a3"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "24f389ce8fc6b2e07349e18bda2ec0d61b37ed3a",
+      "after": "31cfcfe6eea9da638dcdc041078ceff5dbc1ffe3"
+    },
+    {
+      "path": "hooks/pm-terminal-call-guard.js",
+      "mode": "100644",
+      "before": "d188460b05b2704afe6f18df2796c3b19cac7bf0",
+      "after": "c0ccdc052a75e4cb9db3f12c9d85f2a3c4ca638e"
+    }
+  ]
+}

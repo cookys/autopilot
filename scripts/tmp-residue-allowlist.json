@@ -675,8 +675,18 @@
   },
   {
    "file": "scripts/lib/fast-tmp.sh",
-   "match": "case \"${TMPDIR:-}\" in \"\"|/tmp|/tmp/) ;; *) return 0 ;; esac",
+   "match": "case \"${TMPDIR:-}\" in \"\"|/tmp|/tmp/)",
    "reason": "Case pattern that only tests TMPDIR; the mkdir below it creates $fast-root/tmp on the data disk, not an entry in the temp root."
+  },
+  {
+   "file": "scripts/lib/fast-tmp.sh",
+   "match": "echo \"dispatch: TMPDIR=${TMPDIR:-} is under /run/user",
+   "reason": "Degrade-never-block warning line for a masked /run/user TMPDIR with no fast-root alternate; it names the value, allocates nothing."
+  },
+  {
+   "file": "scripts/ticket-run.sh",
+   "match": "REVIEW_NV_TMPDIR",
+   "reason": "Env hand-off of the temp-root parent to the inline node classifier (an argv hand-off mangles REVIEW_JSON) and its read-back; the ticket-run-nv-quota-* evidence file it names is unlink'd in the try tail."
   },
   {
    "file": "scripts/ticket-run.sh",

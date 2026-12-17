@@ -476,7 +476,12 @@ for badwin in "unpinned:" "non-numeric:abc,def" "inverted:500000,100000"; do
   assert_contains "$out_badwin" "count=unknown" "$label window: the new-ticket count is unknown, not 0"
   assert_not_contains "$out_badwin" "count=0" "$label window: no zero count is printed"
   assert_contains "$out_badwin" "acceptance FAILS" "$label window: the failure is stated"
-  assert_contains "$out_badwin" "batch_window_not_pinned" "$label window: the failure names the window reason"
+  if [ "$label" = "inverted" ]; then
+    assert_contains "$out_badwin" "window_malformed" "$label window: the failure names the window reason"
+    assert_not_contains "$out_badwin" "batch_window_not_pinned" "$label window: a malformed pinned window is not relabelled as unpinned"
+  else
+    assert_contains "$out_badwin" "batch_window_not_pinned" "$label window: the failure names the window reason"
+  fi
 done
 # A window that is numeric but inverted is refused as malformed, not silently relabelled as
 # never pinned: the caller DID pin a window and it does not describe a usable range.

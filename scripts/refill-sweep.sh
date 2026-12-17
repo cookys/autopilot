@@ -524,7 +524,7 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
     const tokensFor = (seat) => {
       const rows = rowsFor(seat);
       const scoped = window.ok ? rows.filter(inWindow) : rows;
-      if (!window.ok || scoped.length === 0) return { tokens: null, reason: window.ok ? "token_usage_missing" : "batch_window_not_pinned", runs: scoped.length };
+      if (!window.ok || scoped.length === 0) return { tokens: null, reason: window.ok ? "token_usage_missing" : (window.reason || "batch_window_not_pinned"), runs: scoped.length };
       let total = 0;
       let missing = 0;
       for (const row of scoped) {

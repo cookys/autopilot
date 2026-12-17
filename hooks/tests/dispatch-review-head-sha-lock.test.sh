@@ -27,8 +27,13 @@ hl_private_ok() { # $1 = candidate runs dir
   ' "$HL_REPO_ROOT/scripts/lib/runtime-paths.js" "$1" 2>/dev/null
 }
 HL_PRIVATE_BASE=""
-for _hl_cand in "${TMPDIR:-/tmp}" /dev/shm "$HOME"; do
+# /dev/shm and /run are replaced by an empty --tmpfs inside the codex home-deny
+# bwrap. A fixture or pin worktree there is invisible to the runner (empty read).
+for _hl_cand in "${TMPDIR:-/tmp}" "$HOME"; do
   [ -n "$_hl_cand" ] && [ -d "$_hl_cand" ] && [ -w "$_hl_cand" ] || continue
+  case "$_hl_cand" in
+    /dev/shm|/dev/shm/*|/run|/run/*) continue ;;
+  esac
   if hl_private_ok "$_hl_cand/hl-runs-probe"; then HL_PRIVATE_BASE="$_hl_cand"; break; fi
 done
 unset _hl_cand
@@ -117,24 +122,28 @@ DIFF="$TEST_TMP/pinned.diff"
 printf 'diff --git a/subject.txt b/subject.txt\n' > "$DIFF"
 
 # Fake runner (no model): reports what IT sees — the file in its cwd and the cwd's
-# git HEAD — through the shared frame vocabulary, then exits 0.
-READ_FILE="$TEST_TMP/runner-read-file"
-READ_HEAD="$TEST_TMP/runner-read-head"
+# git HEAD — inside the NO-FINDING-PROOF line, then exits 0.
+# The observation must travel on stdout. Codex runs under the home-deny bwrap
+# (--ro-bind / / plus a private writable TMPDIR, and --tmpfs on /dev/shm). Side
+# files under the suite TMPDIR are not writable there, and a worktree on /dev/shm
+# is hidden by that tmpfs, so a redirect to $READ_FILE stays empty on the host
+# even when the runner read the pinned tree. The proof line is captured through
+# the pipe and lands in the result JSON.
 cat > "$STUB_MARKER.pinned" <<'EOF'
 #!/usr/bin/env bash
 prompt="$(cat)"
 begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
 end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
 [ -n "$begin" ] && [ -n "$end" ] || exit 0
-[ -n "${READ_FILE:-}" ] && cat subject.txt > "$READ_FILE" 2>/dev/null
-[ -n "${READ_HEAD:-}" ] && git rev-parse HEAD > "$READ_HEAD" 2>/dev/null
-printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=the pinned worktree content; evidence=the runner read subject.txt from its own cwd; conclusion=no concrete blocking failure\n%s\n' "$begin" "$end"
+file_seen="$(tr -d '\n' < subject.txt 2>/dev/null || true)"
+head_seen="$(git rev-parse HEAD 2>/dev/null | tr -d '\n' || true)"
+printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=subject.txt in the runner cwd; evidence=file=%s head=%s; conclusion=the runner reported the cwd file and HEAD it actually observed\n%s\n' \
+  "$begin" "$file_seen" "$head_seen" "$end"
 EOF
 chmod +x "$STUB_MARKER.pinned"
 
 run_pinned() { # <run-id> — review from the parked (OLD) worktree with --head-sha NEW
-  ( cd "$REPO" && READ_FILE="$READ_FILE" READ_HEAD="$READ_HEAD" \
-      "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
+  ( cd "$REPO" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
         --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id "$1" 2>&1 )
 }
 
@@ -144,8 +153,8 @@ run_pinned() { # <run-id> — review from the parked (OLD) worktree with --head-
 OUT="$(run_pinned rv-lock)"; EXIT=$?
 assert_eq "0" "$EXIT" "pinned review exits 0"
 assert_contains "$OUT" '"status": "reviewed"' "pinned review is reviewed"
-assert_eq "new" "$(cat "$READ_FILE" 2>/dev/null)" "the runner read the NEW commit's file content"
-assert_eq "$NEW_SHA" "$(cat "$READ_HEAD" 2>/dev/null)" "the runner's cwd HEAD is the NEW commit"
+assert_contains "$OUT" "evidence=file=new head=$NEW_SHA" "the runner read the NEW commit's file content"
+assert_contains "$OUT" "head=$NEW_SHA" "the runner's cwd HEAD is the NEW commit"
 
 # 2. the receipt records what was actually read.
 assert_contains "$OUT" "\"read_sha\": \"$NEW_SHA\"" "result JSON carries read_sha == the pinned commit"
@@ -171,12 +180,12 @@ assert_eq "$OLD_SHA" "$(git -C "$REPO" rev-parse HEAD)" "unresolvable pin leaves
 
 # 6. NEGATIVE CONTROL: with the pin disabled the runner reads the parked OLD worktree —
 #    assertions 1-2 above are exactly what goes RED without the lock.
-OUT="$( cd "$REPO" && READ_FILE="$READ_FILE" READ_HEAD="$READ_HEAD" AUTOPILOT_HEAD_SHA_PIN=0 \
+OUT="$( cd "$REPO" && AUTOPILOT_HEAD_SHA_PIN=0 \
   "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
     --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id rv-nopin 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "pin-disabled review still exits 0 (old behavior)"
-assert_eq "old" "$(cat "$READ_FILE" 2>/dev/null)" "NEG-CONTROL: without the pin the runner reads the OLD worktree content"
-assert_eq "$OLD_SHA" "$(cat "$READ_HEAD" 2>/dev/null)" "NEG-CONTROL: without the pin the runner's cwd HEAD is the OLD commit"
+assert_contains "$OUT" "evidence=file=old head=$OLD_SHA" "NEG-CONTROL: without the pin the runner reads the OLD worktree content"
+assert_contains "$OUT" "head=$OLD_SHA" "NEG-CONTROL: without the pin the runner's cwd HEAD is the OLD commit"
 assert_not_contains "$OUT" '"read_sha"' "NEG-CONTROL: without the pin no read_sha is recorded"
 
 # 7. CDPATH must not retarget a relative --diff-file/--spec-file/--pack-file. `cd sub` with
@@ -186,15 +195,15 @@ printf 'diff --git a/subject.txt b/subject.txt\n' > "$REPO/sub/rel.diff"
 printf 'spec body\n' > "$REPO/sub/rel.spec"
 printf 'pack body\n' > "$REPO/sub/rel.pack"
 printf 'not-the-diff\n' > "$TEST_TMP/sub/rel.diff"
-OUT="$(cd "$REPO" && CDPATH="$TEST_TMP" READ_FILE="$READ_FILE" READ_HEAD="$READ_HEAD" \
+OUT="$(cd "$REPO" && CDPATH="$TEST_TMP" \
   "$SCRIPT" --runner codex --model gpt-5.5 \
     --diff-file sub/rel.diff --spec-file sub/rel.spec --pack-file sub/rel.pack \
     --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id rv-cdpath 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "relative diff/spec/pack still review when CDPATH is set"
 assert_contains "$OUT" '"status": "reviewed"' "CDPATH relative paths are reviewed"
 assert_contains "$OUT" "\"read_sha\": \"$NEW_SHA\"" "CDPATH case still pins read_sha"
-assert_eq "new" "$(cat "$READ_FILE" 2>/dev/null)" "CDPATH case runner still reads the pinned commit"
-assert_eq "$NEW_SHA" "$(cat "$READ_HEAD" 2>/dev/null)" "CDPATH case runner cwd HEAD is the NEW commit"
+assert_contains "$OUT" "evidence=file=new head=$NEW_SHA" "CDPATH case runner still reads the pinned commit"
+assert_contains "$OUT" "head=$NEW_SHA" "CDPATH case runner cwd HEAD is the NEW commit"
 
 # 8. A precondition failure after the pin is created (cleanup is not installed yet) must
 # deregister the worktree and remove its temp dir.

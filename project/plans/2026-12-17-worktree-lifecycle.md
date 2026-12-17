@@ -12,7 +12,7 @@ Fleet-Task: 01MA1W5JCBSQBHD2W2KPRV55MD；母單 01MA1SX5R3；fleet 過渡回收�
 
 只有可信地確定**該單已合併且沒有行程在用**，並完成以下保護，才可回收；資訊缺失、衝突、讀取失敗或部分盤點均跳過並記原因。單號是候選關聯，不是刪除憑證：fx-/cf- 修正輪或改名分支可能有該單的額外工作。對每個候選固定 repo 身份、路徑、HEAD、分支與工作樹狀態，核對單號及合併證據，且逐一識別所有未納入合併的提交；單已合併也不能推論整棵樹內容已合併。
 
-閒置證明：建立時在候選之外的持久狀態目錄登記 repo 身分、路徑、PID、行程啟動時間、主機/開機身分、PGID/SID；鎖檔亦置於該處，正常退出只釋鎖，保留登記與鎖檔。跨入口先持全域短暫建立/登記 `LOCK_EX`，再取每候選鎖：使用者持 `LOCK_SH`，刪除者持 `LOCK_EX`，防掃描後啟動。子行程須顯式繼承鎖 fd，或受同 PGID/會話檢查，避免 `O_CLOEXEC` 脫離追蹤。僅登記存在、鎖確定未持有、所有登記 PID 已死且活躍行程表確認無啟動身分重用時可回收；無登記、重用、檢查錯誤或不確定均跳過。不得以 `ps` 路徑搜尋或 `/proc/*/cwd` 證明閒置；保留 lease、未解決 campaign/Mission 和受保護路徑限制。
+閒置證明：建立時在候選之外的持久狀態目錄登記 repo 身分、路徑、PID、行程啟動時間、主機/開機身分、PGID/SID；鎖檔亦置於該處，正常退出只釋鎖，保留登記與鎖檔。跨入口先持全域短暫建立/登記 `LOCK_EX`，再取每候選鎖：使用者持 `LOCK_SH`，刪除者持 `LOCK_EX`，防掃描後啟動。子行程須顯式繼承鎖 fd，或受同 PGID/會話檢查，避免 `O_CLOEXEC` 脫離追蹤。僅登記存在、鎖確定未持有、所有登記 PID 已死且活躍行程表確認無啟動身分重用時可回收；無登記、重用、檢查錯誤或不確定均跳過。同一個 PGID 或 SID 仍有存活行程時，必須跳過，不得刪除。不得以 `ps` 路徑搜尋或 `/proc/*/cwd` 證明閒置；保留 lease、未解決 campaign/Mission 和受保護路徑限制。
 
 提交及工作目錄保全：所有自動入口（dispatch-hetero closeout、排程、SessionStart/end-sweep）及預設 `prune-merged` 遇任何 staged、unstaged、untracked 或未合併提交（含已合併單的 fx-/cf- 額外提交）一律跳過；僅顯式人工旗標可在保全後移除，以 `git status --ignored` 檢查，任何未列入明確可棄快取白名單的 ignored 檔案均令自動模式跳過。保全須對所有未合併 refs/HEAD 建 bundle 並驗證及試還原，歸檔所有非白名單 ignored、untracked 與 manifest；staged/unstaged patch 用 `--binary`，依 HEAD→index→worktree 順序在隔離目錄試還原並驗雜湊。unmerged index、dirty submodule 或獨立 clone 的非空 stash reflog，除非有可驗證還原的保全規格，否則跳過。缺件、空間不足或驗證失敗即跳過。保全不能取代「單已合併」條件；尚未合併的單永不自動回收。保全產物放在候選之外的持久位置並記錄保留期限和還原指令。預設不刪分支；若另啟用分支清理，須固定 tip、保護 refs 和證據錨點並以比較交換防競態。
 
@@ -32,7 +32,7 @@ Fleet-Task: 01MA1W5JCBSQBHD2W2KPRV55MD；母單 01MA1SX5R3；fleet 過渡回收�
 
 ## 測試與負對照
 
-實作以持久操作識別碼與 journal 串接決策及結果，重啟核對未完成項並補記；故障注入刪除成功後結果寫入失敗及程序中斷。實作時先建隔離 Git repo、獨立 clone、假 fleet/manifest/ledger、可控 PID 鎖與 `ps` fixture；不碰真實使用者資料。先以缺少合併證據卻擬刪除的未合併工作作負對照，讓保護斷言在有缺陷實作上紅，再修正到綠；測試必須證明工作樹、refs 和內容仍存在。紅燈基準鎖定既有 `repo-residue-sweep.js` lease-expired 自動回收路徑或等效缺合併證據刪除路徑；綠燈同步斷言持久日誌預期 skip reason。紅綠輸出與 commit SHA 固定存於實作專案的 `evidence/worktree-lifecycle/` 供跨模型審查。再覆蓋缺失目錄且 detached HEAD 含唯一未合併提交、已 revert 合併、含附屬 worktree 的獨立 clone，以及合併後 clean/dead 可刪、awaiting_merge 後合併、fx-/cf- 額外提交、改名、不同單衝突、僅 fleet 狀態或 m6 收據、develop 不可讀、陳舊 manifest、detached HEAD、PID 重用、持鎖、無鎖、`ps` 失敗、檢查後狀態變更、並發建立、主 checkout、dirty/untracked/ignored、bundle 或還原驗證失敗、磁碟滿及日誌失敗。驗證 dry-run 除稽核外零變更、重跑冪等、實際與預定行為一致。對每種入口驗證無 `/proc/*/cwd` 存取及同樣 fail-closed 行為；既有測試及新增整合測試均須通過，保留紅綠輸出、退出碼與 fixture 清單供跨模型審查。
+實作以持久操作識別碼與 journal 串接決策及結果，重啟核對未完成項並補記；故障注入刪除成功後結果寫入失敗及程序中斷。實作時先建隔離 Git repo、獨立 clone、假 fleet/manifest/ledger、可控 PID 鎖與 `ps` fixture；不碰真實使用者資料。先以缺少合併證據卻擬刪除的未合併工作作負對照，讓保護斷言在有缺陷實作上紅，再修正到綠；測試必須證明工作樹、refs 和內容仍存在。另設負對照：登記的父行程已死、同 PGID 或 SID 的子行程仍存活時不得刪除，此測試須先紅後綠。紅燈基準鎖定既有 `repo-residue-sweep.js` lease-expired 自動回收路徑或等效缺合併證據刪除路徑；綠燈同步斷言持久日誌預期 skip reason。紅綠輸出與 commit SHA 固定存於實作專案的 `evidence/worktree-lifecycle/` 供跨模型審查。再覆蓋缺失目錄且 detached HEAD 含唯一未合併提交、已 revert 合併、含附屬 worktree 的獨立 clone，以及合併後 clean/dead 可刪、awaiting_merge 後合併、fx-/cf- 額外提交、改名、不同單衝突、僅 fleet 狀態或 m6 收據、develop 不可讀、陳舊 manifest、detached HEAD、PID 重用、持鎖、無鎖、`ps` 失敗、檢查後狀態變更、並發建立、主 checkout、dirty/untracked/ignored、bundle 或還原驗證失敗、磁碟滿及日誌失敗。驗證 dry-run 除稽核外零變更、重跑冪等、實際與預定行為一致。對每種入口驗證無 `/proc/*/cwd` 存取及同樣 fail-closed 行為；既有測試及新增整合測試均須通過，保留紅綠輸出、退出碼與 fixture 清單供跨模型審查。
 
 ## 上線與退役
 

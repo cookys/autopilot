@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Verify kimi broker missing-path error message (names every missing path, both env seams and
-# --kimi-bin, including the work root when the socket itself exists), the group-unresolvable
+# Verify kimi broker missing-path error message (names every missing path, both env seams, the
+# broker-paths config file and --kimi-bin, including the work root when the socket itself
+# exists), the group-unresolvable
 # refusal (no hard-coded group, socket path in the message; the worker-start one-liner surfaces
 # the client's message, not an uncaught-exception source location), and the
 # present-socket unknown-quota fallback.
@@ -52,8 +53,12 @@ run_kimi_dispatch() {
   DISPATCH_RC=$?
 }
 
+# The refusal also names the broker-paths config file seam (feat/broker-paths-file): mirror the
+# script's own default so the exact-message contract tracks dispatch-hetero.sh byte for byte.
+BROKER_PATHS_FILE="${AUTOPILOT_BROKER_PATHS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/broker-paths.json}"
+
 NEW_PATH_MSG() { # missing-paths... -> the exact one-line refusal
-  printf 'kimi broker path missing: %s (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, or use --kimi-bin for the local CLI)' "$*"
+  printf 'kimi broker path missing: %s (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, configure %s, or use --kimi-bin for the local CLI)' "$*" "$BROKER_PATHS_FILE"
 }
 
 # Case 1: socket path does not exist -> explicit missing-path message before any spend, never
@@ -67,12 +72,12 @@ assert_contains "$ABSENT_JSON" "$(NEW_PATH_MSG "$ABSENT_SOCK")" \
   "absent socket names the missing path plus both env seams and --kimi-bin"
 assert_not_contains "$ABSENT_JSON" "quota status unknown" \
   "absent socket does not report quota status unknown"
-node - "$TEST_TMP/absent.json" "$ABSENT_SOCK" <<'NODE'
+node - "$TEST_TMP/absent.json" "$ABSENT_SOCK" "$BROKER_PATHS_FILE" <<'NODE'
 const assert = require('assert/strict');
 const fs = require('fs');
 const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 assert.equal(payload.status, 'precondition_failed');
-assert.equal(payload.error, `kimi broker path missing: ${process.argv[3]} (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, or use --kimi-bin for the local CLI)`);
+assert.equal(payload.error, `kimi broker path missing: ${process.argv[3]} (set AUTOPILOT_KIMI_BROKER_SOCK/AUTOPILOT_KIMI_BROKER_WORK_ROOT, configure ${process.argv[4]}, or use --kimi-bin for the local CLI)`);
 NODE
 assert_eq "$?" 0 "absent socket JSON payload parses cleanly with exact error"
 

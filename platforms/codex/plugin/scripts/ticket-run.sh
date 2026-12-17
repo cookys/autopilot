@@ -227,6 +227,8 @@ PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
 # bench-window fallback uses for the same job.
 RESOLVE_SCRIPT="${TICKET_RUN_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
 [ -n "${AUTOPILOT_RESOLVE_DISPATCH:-}" ] && RESOLVE_SCRIPT="$AUTOPILOT_RESOLVE_DISPATCH"
+# Verified-writeback lib (plan 2026-12-16 deliverable 3): the idempotent comment path lives
+# in lib/fleet-task.js (writebackKey / readComments / writebackVerified).
 FLEET_TASK_JS="$SELF_DIR/lib/fleet-task.js"
 # The merged-stage stage event (scripts/lib/stage-event.js): one progress line plus the typed
 # release wait the ticket parks on until the rollout goes live. AUTOPILOT_STAGE_EVENT_JS
@@ -429,6 +431,16 @@ if [ "$DRY_RUN" -ne 1 ]; then
   fi
 fi
 
+# ---- verified writeback (plan 2026-12-16 deliverable 3) ----
+# The run's identity for the (run ID, ticket, version) writeback key: REFILL_TICKET_RUN_ID
+# re-enters an existing run (the resident batch report passes the batch run id); otherwise one
+# run id per invocation. The version is the SAME claim key the gate above resolved.
+if [ -z "${REFILL_TICKET_RUN_ID:-}" ]; then
+  REFILL_TICKET_RUN_ID="ticket-run-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+fi
+export REFILL_TICKET_RUN_ID
+WRITEBACK_VER="${AUTOPILOT_TICKET_VERSION:-}"
+
 if [ -z "$OUT" ]; then
   OUT="$(mktemp -t ticket-run-state-XXXXXX.json)"
 fi
@@ -521,6 +533,13 @@ LAST_GATE_RUN="-"
 LAST_LOAD="-/-"
 LAST_READBACK="-"
 LAST_NEXT="-"
+# Verified writeback (plan 2026-12-16 deliverable 3): the terminal result is commented on the
+# ORIGINAL ticket only, under the (run ID, ticket, version) idempotency key, AFTER the ticket
+# was re-read and every done_when evidence item checked. WRITEBACK_JSON carries the record;
+# a refused writeback never claims success and never posts a second comment for the same key.
+# WRITEBACK_VER is set by the claim gate above (the resolved claim version); the empty default
+# only guards a dry-run, which never reaches writeback_result.
+WRITEBACK_JSON=""
 # AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses the fleet call entirely (a caller that keeps
 # the run off the hub; tests default to their own stub via FLEET_BIN instead).
 intake_comment() { # step head_sha review gate_run load readback next [--detail <text>]
@@ -554,7 +573,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -566,8 +585,11 @@ write_state() { # terminal [extra_json_object]
     if (hasHot) doc.hot = JSON.parse(hotJson || "{}");
     if (hasKnownRed) doc.known_red = JSON.parse(knownRedJson || "[]");
     if (extraJson) Object.assign(doc, JSON.parse(extraJson));
+    // Verified writeback (deliverable 3): the terminal result record rides the state JSON.
+    // An absent or unparseable value stays absent — the state never invents a writeback.
+    if (writebackJson) { try { doc.writeback = JSON.parse(writebackJson); } catch {} }
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -777,6 +799,130 @@ attach_delivery_receipt() { # $1 state file, $2 commit, $3 terminal
   return 0
 }
 
+# ---- verified writeback (plan 2026-12-16 deliverable 3) ----
+# The terminal result record: run ID, original ticket + version, per-done_when evidence refs,
+# verdict, gap, next step, owner. Before the write, the ORIGINAL ticket is re-read and its
+# version re-checked against the claim key; every done_when item must carry an evidence ref
+# (source correspondence). A mismatch, an unreadable ticket or a missing item is an EXCEPTION:
+# never a success verdict, no comment. The comment itself is idempotent under
+# (run ID, ticket, version) — lib/fleet-task.js writebackVerified reads the ticket back before
+# ANY retry, so a timeout never produces a duplicate comment nor loses the result. A result is
+# not complete until the writeback succeeds (the state's writeback field says which).
+# Owner: the task's assignee when readable, else the run's claim seat — never guessed.
+writeback_result() { # terminal rc extra_json
+  local terminal="$1" rc="$2" extra="${3:-}"
+  [ -n "$FLEET_TASK" ] || return 0
+  # A dry-run precheck takes no claim and leaves no result on the ticket.
+  [ "${DRY_RUN:-0}" -eq 1 ] && return 0
+  local fleet_bin res_json
+  fleet_bin="${FLEET_BIN:-${AUTOPILOT_FLEET_BIN:-fleet}}"
+  # One node pass: re-read the original ticket (task show), verify version + per-item evidence
+  # correspondence, and ONLY on a verified success post the single idempotent comment through
+  # lib/fleet-task.js writebackVerified (which reads the ticket back before any retry). An
+  # unreadable ticket, a changed version or a missing evidence ref is an exception: the pass
+  # returns verdict=exception and NEVER comments.
+  # The fleet binary is passed as argv AND exported as FLEET_BIN: fleet-task.js bin() reads
+  # FLEET_BIN from process.env, so the lib's comment()/readComments() hit the SAME binary the
+  # re-read above used (a test stub), never a stale default.
+  res_json="$(AUTOPILOT_HUB_BREAKER=0 FLEET_BIN="$fleet_bin" node -e '
+    const ft = require(process.argv[1]);
+    const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review] = process.argv.slice(2);
+    const { spawnSync } = require("child_process");
+    const out = {
+      run_id: runId, task, version: version || null, terminal,
+      verdict: "exception", reason: null, done_when: [], gap: null, next: "ticket",
+      owner: null, commit: commit || null, merge_sha: mergeSha || null, review: review || null,
+      comments: 0, writeback: "not_written",
+    };
+    let steps = [];
+    try { steps = JSON.parse(stepsJson); if (!Array.isArray(steps)) steps = []; } catch { steps = []; }
+    out.steps = steps.map((s) => ({ step: s && s.step, status: s && s.status }));
+    const r = spawnSync(fleetBin, ["task", "show", task, "--json"], { encoding: "utf8", timeout: 20000 });
+    const bad = (reason, extra) => {
+      out.reason = reason;
+      if (extra) Object.assign(out, extra);
+      process.stdout.write(JSON.stringify(out));
+      process.exit(0);
+    };
+    if (!r || r.error || r.status !== 0 || !r.stdout) bad("ticket_unreadable");
+    let doc;
+    try { doc = JSON.parse(r.stdout); } catch { bad("ticket_unreadable"); }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) bad("ticket_unreadable");
+    const flat = doc.task && typeof doc.task === "object" && doc.task !== null ? doc.task : doc;
+    // Version check against the claim key: the re-read ticket must still carry the version
+    // this run claimed. A different (or absent) revision is an exception, never a success.
+    const revNow = [flat.revision, flat.version].find((v) => typeof v === "string" && v !== "") || "";
+    if (version && revNow !== version) bad("version_changed", { version_now: revNow || null });
+    if (!version) out.version = revNow || null;
+    out.owner = typeof flat.assignee === "string" && flat.assignee !== "" ? flat.assignee : null;
+    // Per-done_when evidence correspondence: every item must carry its own evidence ref.
+    const items = Array.isArray(flat.done_when_items) ? flat.done_when_items : [];
+    out.done_when = items.map((it, i) => ({
+      n: i + 1,
+      text: it && typeof it.text === "string" ? it.text : "",
+      ref: it && typeof it.evidence === "string" && it.evidence.trim() !== "" ? it.evidence.trim() : null,
+    }));
+    const missing = out.done_when.filter((e) => !e.ref).map((e) => e.n);
+    if (missing.length) bad("evidence_missing", { gap: `done_when items without an evidence ref: ${missing.join(",")}` });
+    // Verified: compose the result record and post it once under the idempotency key.
+    out.verdict = "success";
+    out.reason = null;
+    out.next = terminal === "merged" ? "finish-triage" : "ticket";
+    const body = [
+      `run=${out.run_id} ticket=${task} version=${out.version || "-"}`,
+      `verdict=${out.verdict} terminal=${terminal} rc=${rc}`,
+      `done_when=${out.done_when.length} gap=-`,
+      `next=${out.next} owner=${out.owner || "-"}`,
+      commit ? `commit=${commit}` : null,
+    ].filter(Boolean).join("\n");
+    const res = ft.writebackVerified(task, runId, version, body, () => ({ ok: true, verdict: out.verdict }));
+    if (!res.ok) {
+      out.reason = res.reason || "comment_failed";
+      out.writeback = "not_written";
+      process.stdout.write(JSON.stringify(out));
+      process.exit(0);
+    }
+    out.comments = res.comments || 0;
+    if (res.already_present) out.idempotent_hit = true;
+    out.writeback = "written";
+    process.stdout.write(JSON.stringify(out));
+  ' "$FLEET_TASK_JS" "$fleet_bin" "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "$WRITEBACK_VER" \
+    "$terminal" "$rc" "$STEPS_JSON" "${COMMIT:-}" "${MERGE_SHA:-}" "${LAST_REVIEW:--:-}" 2>/dev/null)" || res_json=""
+  if [ -z "$res_json" ]; then
+    echo "ticket-run: writeback failed for $FLEET_TASK (judgement pass crashed); result stays on the state record" >&2
+    return 0
+  fi
+  WRITEBACK_JSON="$res_json"
+  local verdict
+  verdict="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).verdict||""))}catch{process.stdout.write("")}' "$WRITEBACK_JSON" 2>/dev/null)" || verdict=""
+  if [ "$verdict" != "success" ]; then
+    # Exception (unreadable / version changed / evidence missing): one line, no comment, and
+    # the state carries the exception — a refused writeback is never a success claim.
+    echo "ticket-run: writeback refused for $FLEET_TASK ($(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).reason||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null))" >&2
+    return 0
+  fi
+  if [ "$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).writeback||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null)" != "written" ]; then
+    echo "ticket-run: writeback not confirmed for $FLEET_TASK; result stays on the state record" >&2
+  fi
+  # The result record also lands in the batch results dir (AUTOPILOT_DISPATCH_RUNS_DIR, the
+  # same runs-dir rule dispatch-refill uses for its --out files) so the sweep's
+  # --writeback-report can aggregate it: per-ticket detail stays here and on the original
+  # ticket, the batch gets one summary + one exception list. Best effort: no runs dir means
+  # no batch aggregation this round, and a dir that cannot be written never fails the run.
+  local results_dir results_tmp
+  results_dir="${AUTOPILOT_DISPATCH_RUNS_DIR:-}"
+  if [ -n "$results_dir" ]; then
+    mkdir -p "$results_dir" 2>/dev/null || true
+    if [ -d "$results_dir" ]; then
+      results_tmp="$(mktemp "$results_dir/.ticket-run-result-XXXXXX.json" 2>/dev/null)" || results_tmp=""
+      if [ -n "$results_tmp" ]; then
+        printf '%s\n' "$WRITEBACK_JSON" >"$results_tmp" 2>/dev/null && \
+          mv "$results_tmp" "$results_dir/ticket-run-$FLEET_TASK-$REFILL_TICKET_RUN_ID.json" 2>/dev/null || rm -f "$results_tmp"
+      fi
+    fi
+  fi
+}
+
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
@@ -807,6 +953,10 @@ finish() { # terminal exit_code [extra_json_object]
     intake_comment "handin" "${HEAD_SHA12:--}" "${LAST_REVIEW:--:-}" "-" "-" "$LAST_READBACK" "ticket" \
       --detail "退回重寫 brief 或換引擎"
   fi
+  # Verified writeback (deliverable 3): judge the terminal result against the re-read ticket,
+  # comment once on the ORIGINAL ticket under the (run ID, ticket, version) key. Runs before
+  # write_state so the record rides the state JSON; a dry-run never gets here (dry_finish).
+  writeback_result "$terminal" "$rc"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
   exit "$rc"

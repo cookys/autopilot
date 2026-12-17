@@ -98,6 +98,60 @@ function comment(taskId, text) {
   return run(['task', 'comment', String(taskId), String(text)]);
 }
 
+// ---- verified writeback (plan 2026-12-16 deliverable 3) -------------------------------
+// fleet has NO write idempotency key (fleet-write-outbox.js documents this), so the key lives
+// IN the comment text and the readback path re-reads the ticket's own comments before any
+// retry. `fleet task comment` has no --file flag; the text is a single argv element, so a
+// multi-line comment body stays one argument.
+function writebackKey(runId, taskId, version) {
+  return `[writeback] key=${runId}|${taskId}|${version}`;
+}
+
+// Comments of the task as texts ("" when the ticket carries none). Never throws.
+function readComments(taskId, opts = {}) {
+  const s = show(taskId, opts);
+  if (!s.ok) return { ok: false, reason: s.timedOut ? 'timeout' : 'unreadable', error: s.error };
+  const task = s.task && typeof s.task.task === 'object' && s.task.task !== null ? s.task.task : s.task;
+  if (!task || !Array.isArray(task.comments)) return { ok: false, reason: 'unreadable', error: 'task show carries no comments array' };
+  return { ok: true, comments: task.comments.map((c) => (c && typeof c.text === 'string' ? c.text : '')).filter(Boolean) };
+}
+
+// Idempotent writeback: verify against the ticket, then comment once. `verify` runs BEFORE any
+// fleet write and decides success/exception from the fresh show; `text` carries the key line
+// (writebackKey) as its first line. A write with an UNKNOWN outcome (timeout / signal / hub down)
+// re-reads the ticket first: the key already on the ticket means the write landed (result
+// present, no duplicate), otherwise ONE retry is sent. Every refusal returns {ok:false} — the
+// caller never treats a refused writeback as a delivered result.
+function writebackVerified(taskId, runId, version, text, verify, opts = {}) {
+  const key = writebackKey(runId, taskId, version);
+  if (!verify || typeof verify !== 'function') return { ok: false, reason: 'no_verifier', key };
+  let v;
+  try {
+    v = verify();
+  } catch (err) {
+    v = { ok: false, reason: 'verify_failed', detail: err && err.message ? err.message : String(err) };
+  }
+  if (!v || v.ok !== true) {
+    return { ok: false, key, verdict: null, exception: (v && v.reason) || 'verify_failed', detail: (v && v.detail) || null, comments: 0 };
+  }
+  const body = `${key}\n${text}`;
+  const first = comment(taskId, body);
+  if (first.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1 };
+  // Unknown outcome: a spawn timeout, the hub breaker, a killed/no-status write, or a
+  // timeout exit code (124). Anything else (a definite fleet error with a status) is a
+  // real failure: report it, never retry.
+  const unknown = Boolean(first.timedOut) || Boolean(first.hubDown) || !first.status || first.status === 124;
+  if (!unknown) return { ok: false, reason: 'comment_failed', error: first.error, key };
+  // Unknown outcome: check the ticket before retrying (never blind-retry).
+  const rc = readComments(taskId, { timeoutMs: opts.readTimeoutMs });
+  if (rc.ok && rc.comments.some((c) => c.includes(key))) {
+    return { ok: true, key, verdict: v.verdict || null, comments: 0, already_present: true };
+  }
+  const second = comment(taskId, body);
+  if (second.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1, retried: true };
+  return { ok: false, reason: 'comment_timeout_unconfirmed', error: second.error, key, retried: true };
+}
+
 function oneToken(v) {
   const t = String(v == null ? '' : v).trim().replace(/\s+/g, '_');
   return t || '-';
@@ -173,4 +227,4 @@ function invalidateIdentity(sid, { binPath = bin(), env = process.env } = {}) {
   if (s) identityCache.invalidate(env, s, binPath);
 }
 
-module.exports = { invalidateIdentity, show, progress, comment, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin };
+module.exports = { invalidateIdentity, show, progress, comment, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin, writebackKey, readComments, writebackVerified };

@@ -1,0 +1,36 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-disk-guard-reclaim.md@bb8821dc4f4a9545bdff2e4b6c2d7e1c463652e2#disk-guard-reclaim",
+  "plan_base_sha": "bb8821dc4f4a9545bdff2e4b6c2d7e1c463652e2",
+  "trio_artifact": "trio-disk-guard-reclaim.json",
+  "pm_ruling": "01MA23GEBJB80Y5WMR4PRWKKKK",
+  "note": "PM ruling 01MA23GEBJB80Y5WMR4PRWKKKK: one single-seat SHIP-AS-IS review (of b0465907379656fdb02c997366eb2e514b93f645) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "disk-guard-reclaim",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b0465907379656fdb02c997366eb2e514b93f645",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "b0465907379656fdb02c997366eb2e514b93f645",
+      "run_id": "review-1797516470-3815119-e827"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "47fa0656cc9488da86649a449e582f3694514c23",
+      "after": "edef368453b23152d539dce523ab0e012f52bd61"
+    },
+    {
+      "path": "scripts/lib/disk-guard.js",
+      "mode": "100644",
+      "before": "2ddcb572c3cb68898f42fca7b89c52e86e8a9506",
+      "after": "611e4f6c5be410ec32fcd20214f2c9e5b7a16a3f"
+    }
+  ]
+}

@@ -4737,6 +4737,42 @@ if [ -n "$REPO_ROOT" ]; then
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
     git -C "$REPO_ROOT" rev-parse --git-common-dir >/dev/null 2>&1 \
     || die_precondition "--repo-root is not a git repository: $REPO_ROOT"
+
+  # The caller may have passed file/directory parameters relative to ITS cwd
+  # (e.g. --prompt-file brief.md). From here on this script runs with its cwd
+  # set to $REPO_ROOT (the cd below), so a still-relative value would silently
+  # re-anchor under the target repo: the brief would no longer be readable and
+  # every cwd-based git probe would resolve against the wrong tree. Absolutize
+  # each PROVIDED value against the caller's cwd NOW, before the cd. Pure path
+  # prepending (no realpath) so it also works for a path whose directory does not
+  # yet exist; absolute values and empty values pass through untouched.
+  _rr_cwd="$(pwd -P)"
+  _rr_abs() {
+    case "$1" in
+      "")   printf '' ;;
+      /*)   printf '%s' "$1" ;;
+      *)    printf '%s/%s' "$_rr_cwd" "$1" ;;
+    esac
+  }
+  PROMPT_FILE="$(_rr_abs "${PROMPT_FILE:-}")"
+  CAMPAIGN_CONTRACT_FILE="$(_rr_abs "${CAMPAIGN_CONTRACT_FILE:-}")"
+  CAMPAIGN_SEAL_FILE="$(_rr_abs "${CAMPAIGN_SEAL_FILE:-}")"
+  CONTRACT_FILE="$(_rr_abs "${CONTRACT_FILE:-}")"
+  CONFORMANCE_INTENT_FILE="$(_rr_abs "${CONFORMANCE_INTENT_FILE:-}")"
+  GATE_RULES_FILE="$(_rr_abs "${GATE_RULES_FILE:-}")"
+  LEDGER="$(_rr_abs "${LEDGER:-}")"
+  ROLE_KIT_DIR="$(_rr_abs "${ROLE_KIT_DIR:-}")"
+  SOURCE_REPO="$(_rr_abs "${SOURCE_REPO:-}")"
+  QODER_CONFIG_DIR="$(_rr_abs "${QODER_CONFIG_DIR:-}")"
+  ENGINE_CAPABILITY_DIR="$(_rr_abs "${ENGINE_CAPABILITY_DIR:-}")"
+  unset -f _rr_abs; unset _rr_cwd
+
+  # Drop the process into the consuming repository so that every subsequent
+  # cwd-based git probe — most importantly the worktree root resolved by
+  # `git rev-parse --show-toplevel` below — lands in the target repository
+  # instead of the caller's (possibly non-git) directory. Without --repo-root
+  # we never cd, so caller behaviour is unchanged.
+  cd "$REPO_ROOT" || die_precondition "cannot cd to --repo-root: $REPO_ROOT"
 fi
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then

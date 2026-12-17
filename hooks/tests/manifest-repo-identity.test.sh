@@ -150,6 +150,35 @@ eq "0" "$?" "resolver: CONSUMING_REPO_ROOT used when REPO_ROOT empty"
   [ "$REPO_IDENTITY_FIELDS" = '"repo_identity": null, "repo_identity_source": null' ] )
 eq "0" "$?" "resolver: no repo anywhere -> null/null (not a failure)"
 
+# --- 2b. --repo-root from a NON-git cwd: the worktree rail lands in the target repo ----
+# Regression (01MA0FT00ECE8GA9NH296BQEPT): a courier/refill dispatch invoked from a
+# non-git directory with --repo-root died at the worktree rail — "cannot resolve
+# consuming repository root" — because `git rev-parse --show-toplevel` ran against the
+# caller's (non-git) cwd, never against the --repo-root clone. The fix absolutizes the
+# provided relative file args (here the relative --prompt-file) against the caller's cwd,
+# then cd's into $REPO_ROOT, so the worktree is created under the target repo and the
+# brief stays readable. (Section 2 above used a git cwd, so the bug did not reproduce.)
+NONGIT_CWD="$TEST_TMP/non-git-cwd"; mkdir -p "$NONGIT_CWD"
+echo "create ok.txt" > "$NONGIT_CWD/brief.txt"
+RUNS_NONGIT="$TEST_TMP/runs-hetero-nongit"
+NONGIT_OUT="$(
+  cd "$NONGIT_CWD" && timeout 60 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+    AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_NONGIT" \
+    "$HETERO" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$GROK_STUB" \
+      --branch "feat/ri-nongit-$RANDOM" --prompt-file brief.txt --repo-root "$SBX" 2>&1
+)" || true
+assert_not_contains "$NONGIT_OUT" "cannot resolve consuming repository root" \
+  "hetero non-git cwd + --repo-root: worktree rail resolves the consuming repo (no precondition failure)"
+assert_not_contains "$NONGIT_OUT" "prompt file not readable" \
+  "hetero non-git cwd + --repo-root: relative --prompt-file still resolves (absolutized before cd)"
+NONGIT_MF="$(one_manifest "$RUNS_NONGIT")"
+[ -n "$NONGIT_MF" ] || fail "hetero non-git cwd + --repo-root: no manifest written"
+NONGIT_WT="$(mf_get "$NONGIT_MF" worktree)"
+case "$NONGIT_WT" in
+  "$(realpath "$SBX")/.claude/worktrees/"*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "hetero non-git cwd + --repo-root: worktree not under the target repo (got $NONGIT_WT)" ;;
+esac
+
 # --- 3. outside any git repo: review/author record null, no crash ---------------
 for rail in review author; do
   runs="$TEST_TMP/runs-$rail-nogit"; "run_$rail" "$runs" "$NOGIT"

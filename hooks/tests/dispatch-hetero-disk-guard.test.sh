@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # dispatch-hetero.sh disk guard: a nearly full disk is a precondition failure (exit 2, "nothing was
 # created") before any worktree, branch or record; a healthy disk dispatches as before.
+# TMPDIR hygiene: lib.sh creates TEST_TMP under $TMPDIR (mktemp -d -t). On a host whose
+# /tmp is a read-only mount — or when the caller cleared TMPDIR (`env -u TMPDIR`, as the
+# task's verify command does) — that fails before the first assertion. Fall back to a
+# writable per-user runtime dir (XDG_RUNTIME_DIR → /run/user/<uid> → /dev/shm) only in
+# that case; a normal writable /tmp or explicit TMPDIR is untouched.
+if ! { [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; } \
+   && ! { [ -z "${TMPDIR:-}" ] && [ -d /tmp ] && [ -w /tmp ]; }; then
+  __tt_tmp_base="${XDG_RUNTIME_DIR:-}"
+  { [ -n "$__tt_tmp_base" ] && [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/run/user/$(id -u)"
+  { [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/dev/shm"
+  mkdir -p "$__tt_tmp_base/autopilot-test-tmp" && export TMPDIR="$__tt_tmp_base/autopilot-test-tmp"
+  unset __tt_tmp_base
+fi
 . "$(dirname "$0")/lib.sh"
 
 install_cli_sentinels
@@ -14,6 +27,14 @@ printf 'S backlog fix: correct the status string typo in the backlog note.\n' > 
 RUNS_DIR="$TEST_TMP/runs"
 mkdir -p "$RUNS_DIR"
 export AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR"
+# bwrap cannot start on hosts with unprivileged user namespaces denied; the non-Claude home-deny
+# sandbox would then die before the disk guard ever runs (same override the canary suite uses).
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+# Read-only /tmp hosts (and `env -u TMPDIR`): the rail's ticket-lock default lives under /tmp;
+# pin it to the per-test sandbox like the other dispatch suites (kimi-nobroker-msg et al.).
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.t/locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 export DISPATCH_QUIET=1
 EMPTY_SESSION="$TEST_TMP/session-mode-empty"
 mkdir -p "$EMPTY_SESSION"
@@ -80,10 +101,16 @@ run_dispatch() {
 DG_ERR="$TEST_TMP/dg-refusal.stderr"
 run_dispatch_refusal() {
   rm -f "$RAN" "$DG_ERR"
-  AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_dispatch "$@" 2>>"$DG_ERR"
+  # This suite's statfs seam is per-case: an ambient AUTOPILOT_DISK_GUARD_FAKE_STATFS (a reclaim
+  # case sets its own right before calling) must not be silently overridden by the default file.
+  AUTOPILOT_DISK_GUARD_FAKE_STATFS="${AUTOPILOT_DISK_GUARD_FAKE_STATFS:-$TEST_TMP/dg-statfs.json}" run_dispatch "$@" 2>>"$DG_ERR"
 }
 
 set_mode shadow
+# lib.sh exports its own default AUTOPILOT_DISK_GUARD_FAKE_STATFS when the variable is unset at
+# sourcing time; this suite's cases set their own per call, so drop the ambient default first —
+# otherwise run_dispatch_refusal's fallback resolves to lib.sh's 50% file and nothing refuses.
+unset AUTOPILOT_DISK_GUARD_FAKE_STATFS
 printf '{"free_pct":1}\n' > "$TEST_TMP/dg-statfs.json"
 WT_BEFORE="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
 OUT="$(run_dispatch_refusal --branch feat/dg-low --no-campaign)"; RC=$?
@@ -133,5 +160,42 @@ assert_contains "$FR_LIST" "requires --sandbox bwrap" "list prints the reason"
 assert_contains "$FR_LIST" "precondition_failed" "list prints the kind"
 # Clear the row so a later healthy run of this suite stays green on the empty-list assertion.
 AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" clear --task "$AUTOPILOT_FLEET_TASK" >/dev/null 2>&1 || true
+
+# ---- reclaim lane (fleet 01MA23GEBJB80Y5WMR4PRWKKKK): a disk-cleanup dispatch must not be
+# dead-locked out by the guard itself. The bar drops to 1 GiB free; below that it still refuses.
+DG_GIB=$((1024 ** 3))
+DG_TOTAL=$((400 * DG_GIB))   # 3% free of 400 GiB: below the 20% default AND below the 100 GiB big-disk rule
+DG_RECLAIM_PROMPT="$TEST_TMP/prompt-reclaim.txt"
+printf 'S P0: free disk space on /data.\nReclaim: disk\n' > "$DG_RECLAIM_PROMPT"
+DG_RECLAIM_ERR="$TEST_TMP/dg-reclaim.stderr"
+# run_dispatch hardcodes --prompt-file "$PROMPT"; the reclaim cases need their own brief.
+run_dispatch_reclaim() {
+  rm -f "$RAN"
+  (cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$DG_RECLAIM_PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@")
+}
+
+# (a) brief marker alone: free 3% / 5 GiB + "Reclaim: disk" line dispatches (the default guard would refuse).
+printf '{"total_bytes":%s,"free_bytes":%s,"free_pct":3}\n' "$DG_TOTAL" "$((5 * DG_GIB))" > "$TEST_TMP/dg-reclaim-statfs.json"
+rm -f "$DG_RECLAIM_ERR"
+AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-reclaim-statfs.json" run_dispatch_reclaim --branch feat/dg-reclaim-brief --no-campaign 2>>"$DG_RECLAIM_ERR"; RC=$?
+assert_eq "0" "$RC" "reclaim brief marker dispatches at 3% free with 5 GiB"
+assert_file_exists "$RAN" "runner ran for the reclaim brief"
+
+# (b) negative control: the same 3%/5 GiB disk WITHOUT the reclaim marker still refuses (exit 2).
+AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-reclaim-statfs.json" run_dispatch_refusal --branch feat/dg-reclaim-neg --no-campaign
+RC=$?
+assert_eq "2" "$RC" "low free space without reclaim still refuses"
+assert_file_absent "$RAN" "runner was not started for the negative control"
+assert_contains "$(cat "$DG_ERR")" "Reclaim: disk" "the refusal names the Reclaim: disk way out"
+assert_contains "$(cat "$DG_ERR")" "--reclaim" "the refusal names the --reclaim way out"
+
+# (c) reclaim with less than 1 GiB free still refuses: the marker does not open an empty disk.
+# The guard's own refusal line travels inside the die_precondition JSON on stdout, so capture both.
+printf '{"total_bytes":%s,"free_bytes":%s,"free_pct":3}\n' "$DG_TOTAL" "$((DG_GIB / 2))" > "$TEST_TMP/dg-reclaim-tiny-statfs.json"
+rm -f "$DG_RECLAIM_ERR"
+AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-reclaim-tiny-statfs.json" run_dispatch_reclaim --branch feat/dg-reclaim-tiny --no-campaign >>"$DG_RECLAIM_ERR" 2>&1; RC=$?
+assert_eq "2" "$RC" "reclaim dispatch refuses below 1 GiB free"
+assert_file_absent "$RAN" "runner was not started for the sub-1GiB reclaim"
+assert_contains "$(cat "$DG_RECLAIM_ERR")" "min 1G" "the sub-1GiB refusal names the 1 GiB floor"
 
 finalize_test

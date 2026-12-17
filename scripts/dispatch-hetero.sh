@@ -42,6 +42,11 @@
 #                                             #   this id) exits 3 (reason umbrella_task)
 #                                             #   unless --allow-umbrella. Missing fleet, timeout, bad output, or a
 #                                             #   checker failure continues and adds preflight_warning.
+#       [--reclaim]                          # disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK):
+#                                             #   the disk guard then needs only 1 GiB free instead of
+#                                             #   the 20% / 100 GiB rules, so a P0 cleanup ticket still
+#                                             #   dispatches on a nearly full disk. Also inferred from a
+#                                             #   whole line "Reclaim: disk" in the --prompt-file brief.
 #       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
 #                                             #   Result JSON includes allow_merged:true.
 #       [--allow-umbrella]                    # Dispatch an umbrella task. Prefer a child task.
@@ -1301,6 +1306,7 @@ STRICT_POSTCHECK_STATUS=""
 STRICT_POSTCHECK_ERROR=""
 # Tip verification (default on). Arrays exist before detach's declare -p.
 NO_VERIFY_TIP=0
+RECLAIM=0            # --reclaim: disk-cleanup dispatch; lowers the disk-guard bar to 1 GiB free
 VERIFY_TIMEOUT=1800
 VERIFY_CMDS=()
 TIP_VERIFY_SKIP=0
@@ -4765,6 +4771,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_precondition "--verify-timeout requires a positive integer number of seconds"
       VERIFY_TIMEOUT="$2"; shift 2 ;;
     --no-verify-tip) NO_VERIFY_TIP=1; shift ;;
+    --reclaim) RECLAIM=1; shift ;;
     --conformance-intent) CONFORMANCE_INTENT_FILE="${2:-}"; shift 2 ;;
     --keep-worktree) KEEP=1; shift ;;
     --sibling-ref-prefix)
@@ -8661,7 +8668,16 @@ _DR_RECORDED="${_DR_RECORDED:-0}"
 if [ "$WORKTREE_REUSED" -eq 0 ]; then
   # Disk guard (build-artifact-reap): sweeps idle declared build output, then refuses on a nearly full
   # disk, before any record, branch or worktree exists. Only exit 3 refuses; a guard crash degrades.
-  _dg_out="$(node "$SELF_DIR/lib/disk-guard.js" check --path "$WT" --repo "$(git rev-parse --show-toplevel 2>/dev/null)" 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
+  # A disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK) passes --reclaim: either the --reclaim
+  # flag or a whole line "Reclaim: disk" in the brief relaxes the guard to "at least 1 GiB free", so
+  # the P0 ticket that frees the disk is not dead-locked out by the guard itself.
+  _dg_reclaim=0
+  if [ "$RECLAIM" -eq 1 ] || { [ -n "${PROMPT_FILE:-}" ] && [ -f "${PROMPT_FILE:-}" ] && grep -qx 'Reclaim: disk' "$PROMPT_FILE"; }; then
+    _dg_reclaim=1
+  fi
+  _dg_extra=""
+  [ "$_dg_reclaim" -eq 1 ] && _dg_extra="--reclaim"
+  _dg_out="$(node "$SELF_DIR/lib/disk-guard.js" check --path "$WT" --repo "$(git rev-parse --show-toplevel 2>/dev/null)" $_dg_extra 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
   # The original argv, verbatim, for the rerun line (ORIG_ARGS was captured before any shift).
   _dr_rerun=""
   if [ "${#ORIG_ARGS[@]}" -gt 0 ]; then
@@ -8679,6 +8695,9 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
       --prompt-file "${PROMPT_FILE:-}" --reason "$_dr_reason" --rerun "$_dr_rerun" --kind refused \
       >/dev/null 2>&1; then _DR_RECORDED=1; fi
     printf '%s\n' "disk-guard: rerun after freeing space: ${_dr_rerun}" >&2
+    # A refused cleanup dispatch is not stuck: name the two ways past this refusal (fleet
+    # 01MA23GEBJB80Y5WMR4PRWKKKK) so the operator/agent does not have to guess.
+    printf '%s\n' 'disk-guard: if this is a disk-cleanup dispatch, add a whole line "Reclaim: disk" to the brief or rerun with --reclaim (min 1 GiB free)' >&2
     die_precondition "$_dg_out"
   elif [ "$_dg_rc" -ne 0 ]; then
     # Guard unreadable (crash / bad statfs): degrade as before — no refusal — but leave the row so the

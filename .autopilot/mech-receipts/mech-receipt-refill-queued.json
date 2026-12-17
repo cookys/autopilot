@@ -1,0 +1,30 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-refill-queued.md@ef9bacbe1787f5a39daed5793b0bfeb921ada747#refill-queued",
+  "plan_base_sha": "ef9bacbe1787f5a39daed5793b0bfeb921ada747",
+  "trio_artifact": "trio-refill-queued.json",
+  "pm_ruling": "01MA0PMT7K2845GMZC7GPR0FM9",
+  "note": "PM ruling 01MA0PMT7K2845GMZC7GPR0FM9: one single-seat SHIP-AS-IS review (of b9082bd2dd1dd1c236dc55423ac92c54954cb73c) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "refill-queued",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b9082bd2dd1dd1c236dc55423ac92c54954cb73c",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "b9082bd2dd1dd1c236dc55423ac92c54954cb73c",
+      "run_id": "review-1797469678-3773041-d5c9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "9827b7618007ea13ce2afac9a706a034360fe29d",
+      "after": "707afd9a30653894835962db233d2c057713da01"
+    }
+  ]
+}

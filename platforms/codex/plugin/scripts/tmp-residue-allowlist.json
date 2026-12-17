@@ -694,6 +694,11 @@
    "reason": "Sibling temp in the --out file's own directory; mv-consumed onto --out immediately (rm -f'd on failure); its parent comes from the caller's --out, not the temp root."
   },
   {
+   "file": "scripts/ticket-run.sh",
+   "match": "mktemp \"$results_dir/.ticket-run-result-XXXXXX.json\"",
+   "reason": "The .ticket-run-result-* prefix is registered in scripts/lib/tmp-residue-registry.json; the gate cannot extract it because the parent is a shell variable (AUTOPILOT_DISPATCH_RUNS_DIR), not a temp-root literal. The mv consumes the temp onto the record file and the failure path rm -f's it."
+  },
+  {
    "file": "scripts/convergence-readout.js",
    "match": "const base = (env && env.TMPDIR) || os.tmpdir();",
    "reason": "Selects the temp-root parent only; the mkdtemp on the next line allocates the registered convergence-readout-* prefix."

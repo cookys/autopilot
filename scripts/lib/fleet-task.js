@@ -98,6 +98,76 @@ function comment(taskId, text) {
   return run(['task', 'comment', String(taskId), String(text)]);
 }
 
+// ---- verified writeback (plan 2026-12-16 deliverable 3) -------------------------------
+// fleet has NO write idempotency key (fleet-write-outbox.js documents this), so the key lives
+// IN the comment text and the readback path re-reads the ticket's own comments before any
+// retry. `fleet task comment` has no --file flag; the text is a single argv element, so a
+// multi-line comment body stays one argument.
+function writebackKey(runId, taskId, version) {
+  return `[writeback] key=${runId}|${taskId}|${version}`;
+}
+
+// Comments of the task as texts ("" when the ticket carries none). Never throws.
+function readComments(taskId, opts = {}) {
+  const s = show(taskId, opts);
+  if (!s.ok) return { ok: false, reason: s.timedOut ? 'timeout' : 'unreadable', error: s.error };
+  const task = s.task && typeof s.task.task === 'object' && s.task.task !== null ? s.task.task : s.task;
+  if (!task || !Array.isArray(task.comments)) return { ok: false, reason: 'unreadable', error: 'task show carries no comments array' };
+  return { ok: true, comments: task.comments.map((c) => (c && typeof c.text === 'string' ? c.text : '')).filter(Boolean) };
+}
+
+// Idempotent writeback: READ the ticket's comments FIRST, then comment once — no write is ever
+// blind. `verify` runs before the read and decides success/exception from the fresh show;
+// `text` carries the key line (writebackKey) as its first line, and a comment is skipped when a
+// SUCCESSFUL read already carries a comment whose FIRST line equals the key (a substring match
+// would read key ...|rev-1 as present inside ...|rev-10). A write with an UNKNOWN outcome
+// (timeout / signal / hub down) reads again: the key on the ticket means the write landed (no
+// duplicate); a second comment goes out ONLY when that new read succeeded AND the key is
+// absent — a failed or incomplete read after an unknown outcome returns {ok:false} (no second
+// comment), so a timeout that landed can never be duplicated by the retry. Every refusal
+// returns {ok:false} — the caller never treats a refused writeback as a delivered result.
+function writebackVerified(taskId, runId, version, text, verify, opts = {}) {
+  const key = writebackKey(runId, taskId, version);
+  if (!verify || typeof verify !== 'function') return { ok: false, reason: 'no_verifier', key };
+  let v;
+  try {
+    v = verify();
+  } catch (err) {
+    v = { ok: false, reason: 'verify_failed', detail: err && err.message ? err.message : String(err) };
+  }
+  if (!v || v.ok !== true) {
+    return { ok: false, key, verdict: null, exception: (v && v.reason) || 'verify_failed', detail: (v && v.detail) || null, comments: 0 };
+  }
+  const keyLine = (c) => String(c).split('\n')[0].trim() === key;
+  const body = `${key}\n${text}`;
+  // Read BEFORE any comment: a re-run whose comment already landed is recognized here and
+  // reports the delivery without posting a second [writeback] line.
+  const pre = readComments(taskId, { timeoutMs: opts.readTimeoutMs });
+  if (pre.ok && pre.comments.some(keyLine)) {
+    return { ok: true, key, verdict: v.verdict || null, comments: 0, already_present: true };
+  }
+  const first = comment(taskId, body);
+  if (first.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1 };
+  // Unknown outcome: a spawn timeout, the hub breaker, a killed/no-status write, or a
+  // timeout exit code (124). Anything else (a definite fleet error with a status) is a
+  // real failure: report it, never retry.
+  const unknown = Boolean(first.timedOut) || Boolean(first.hubDown) || !first.status || first.status === 124;
+  if (!unknown) return { ok: false, reason: 'comment_failed', error: first.error, key };
+  // Unknown outcome: check the ticket before retrying (never blind-retry). The retry needs a
+  // SUCCESSFUL new read that lacks the key; a read that failed (or came back without the
+  // comments array) leaves the outcome unknown — a second comment on top of a landed write
+  // would duplicate it — so report ok:false and let the caller treat the writeback as
+  // undelivered instead.
+  const rc = readComments(taskId, { timeoutMs: opts.readTimeoutMs });
+  if (!rc.ok) return { ok: false, reason: 'comment_timeout_unconfirmed', error: rc.error || rc.reason || 'read_failed', key, retried: false };
+  if (rc.comments.some(keyLine)) {
+    return { ok: true, key, verdict: v.verdict || null, comments: 0, already_present: true };
+  }
+  const second = comment(taskId, body);
+  if (second.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1, retried: true };
+  return { ok: false, reason: 'comment_timeout_unconfirmed', error: second.error, key, retried: true };
+}
+
 function oneToken(v) {
   const t = String(v == null ? '' : v).trim().replace(/\s+/g, '_');
   return t || '-';
@@ -173,4 +243,4 @@ function invalidateIdentity(sid, { binPath = bin(), env = process.env } = {}) {
   if (s) identityCache.invalidate(env, s, binPath);
 }
 
-module.exports = { invalidateIdentity, show, progress, comment, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin };
+module.exports = { invalidateIdentity, show, progress, comment, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin, writebackKey, readComments, writebackVerified };

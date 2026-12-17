@@ -1210,6 +1210,13 @@
    "reason": "Merge-step log of one ticket-run; the path is stored in the state JSON and age-reaped."
   },
   {
+   "pattern": ".ticket-run-result-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Result-record scratch of one ticket-run's batch-writeback landing in AUTOPILOT_DISPATCH_RUNS_DIR; the mv onto ticket-run-<task>-<run-id>.json consumes it (rm -f on the failure path); a crash between mktemp and the mv is age-reaped."
+  },
+  {
    "pattern": "ticket-run-hot-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",

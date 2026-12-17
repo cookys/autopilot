@@ -26,8 +26,13 @@
 #
 # Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
 #        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
+#        bash scripts/refill-sweep.sh --writeback-report --seat MEMBER [--run-id ID] [--repo-root DIR] [--state-dir DIR]
 # --intake-snapshot reads that seat's open tickets (fleet tasks + task show), pins a run id,
 # ticket id and version, and prints one JSON snapshot. It does not start the refill round.
+# --writeback-report aggregates this batch's ticket-run result records (the AUTOPILOT_DISPATCH_RUNS_DIR
+# state files) into exactly ONE batch summary line plus ONE exception list for the main line;
+# per-ticket results stay on the original tickets. Read-only: it never creates a ticket and never
+# comments, so the task create/dispatch count stays 0 by construction.
 # RESIDENT_INTAKE_RESOLVE / RESIDENT_INTAKE_DISPATCH override the a3b resolver and the
 # dispatch-ticket entry (tests point both at stubs; nothing here calls a live fleet).
 # Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
@@ -72,14 +77,20 @@ usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
+       bash scripts/refill-sweep.sh --writeback-report --seat MEMBER [--run-id ID] [--repo-root DIR] [--state-dir DIR]
+--writeback-report aggregates this batch's ticket-run result records (the --out state files) into
+exactly ONE batch summary line plus ONE exception list for the main line; per-ticket results stay
+on the original tickets. It never creates a ticket and never comments (read-only aggregation).
 EOF
   exit 2
 }
 
+REPORT_STATE_DIR=""
 REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
 DRY_RUN=0
 JSON_OUT=0
 INTAKE=0
+REPORT=0
 RUN_ID=""
 MAX_PER_SEAT=2
 SEAT_FILTER=""
@@ -90,7 +101,9 @@ while [ $# -gt 0 ]; do
     --dry-run)      DRY_RUN=1; shift ;;
     --json)         JSON_OUT=1; shift ;;
     --intake-snapshot) INTAKE=1; shift ;;
+    --writeback-report) REPORT=1; shift ;;
     --run-id)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; RUN_ID="$2"; shift 2 ;;
+    --state-dir)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPORT_STATE_DIR="$2"; shift 2 ;;
     --max-per-seat) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; MAX_PER_SEAT="$2"; shift 2 ;;
     -h|--help)      usage ;;
     *) echo "refill-sweep: unknown argument: $1" >&2; usage ;;
@@ -107,6 +120,58 @@ esac
 case "$MACHINE_CAP" in
   ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_MACHINE_CAP must be a non-negative integer, got: $MACHINE_CAP" >&2; exit 2 ;;
 esac
+# The batch run id: --run-id when given, else one stable id per sweep invocation. It rides
+# into every started child as REFILL_TICKET_RUN_ID (the writeback key's run part), so a
+# batch's records share one run id without the caller having to mint one.
+[ -n "$RUN_ID" ] || RUN_ID="sweep-$(date -u +%Y%m%d%H%M%S)-$$"
+
+# Deliverable 3: batch writeback report. Read-only aggregation: collect this batch's ticket-run
+# result records (the files ticket-run writes under AUTOPILOT_DISPATCH_RUNS_DIR, named
+# ticket-run-<task>-<run-id>.json), emit exactly ONE batch summary line plus ONE exception list
+# for the main line. Per-ticket results stay on the original tickets (ticket-run's own verified
+# writeback); this mode never comments and never creates a ticket. A missing/unreadable record
+# is an exception row, never a silent success; the run id is --run-id or the sweep default.
+if [ "$REPORT" -eq 1 ]; then
+  [ -n "$SEAT_FILTER" ] || { echo "refill-sweep: --writeback-report requires --seat" >&2; exit 2; }
+  member="${SEAT_FILTER##*/}"
+  # The batch scope is explicit: --state-dir or AUTOPILOT_DISPATCH_RUNS_DIR. Neither set is a
+  # usage error -- falling through to the shared temp root would fold unrelated temp JSON (and
+  # dispatch-refill --out files sharing the runs dir) into this batch's one summary.
+  report_dir="${REPORT_STATE_DIR:-${AUTOPILOT_DISPATCH_RUNS_DIR:-}}"
+  [ -n "$report_dir" ] || { echo "refill-sweep: --writeback-report needs --state-dir or AUTOPILOT_DISPATCH_RUNS_DIR" >&2; exit 2; }
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const [dir, runId, seat] = process.argv.slice(1);
+    const exceptions = [];
+    const summary = { batch: runId, seat, seen: 0, written: 0, not_written: 0, exception: 0 };
+    let files = [];
+    // Only the records of THIS batch: ticket-run writes ticket-run-<task>-<run-id>.json. Every
+    // other *.json in the dir (unrelated temp files, dispatch-refill --out files sharing it) is
+    // not a ticket-run result and must never enter the summary - not as a seen record, not as
+    // an exception.
+    try { files = fs.readdirSync(dir).filter((f) => /^ticket-run-.*\.json$/.test(f)).sort(); } catch { exceptions.push({ record: "-", reason: "results_dir_unreadable" }); }
+    for (const f of files) {
+      const p = path.join(dir, f);
+      summary.seen += 1; // every ticket-run record file in the dir is seen, even when it cannot be read
+      let doc;
+      try { doc = JSON.parse(fs.readFileSync(p, "utf8")); } catch { exceptions.push({ record: f, reason: "record_unreadable" }); continue; }
+      if (!doc || typeof doc !== "object") { exceptions.push({ record: f, reason: "record_unreadable" }); continue; }
+      const wb = doc; // the record IS the writeback result (ticket-run persists the node pass output as-is)
+      const task = typeof doc.task === "string" ? doc.task : "-";
+      if (!wb || typeof wb !== "object") { exceptions.push({ record: f, task, reason: "writeback_missing" }); continue; }
+      if (wb.verdict === "success" && wb.writeback === "written") { summary.written += 1; continue; }
+      summary.not_written += 1;
+      exceptions.push({ record: f, task, reason: wb.reason || (wb.writeback === "written" ? "verdict_" + (wb.verdict || "unknown") : "writeback_not_written") });
+    }
+    summary.exception = exceptions.length;
+    // Exactly one summary line + one exception list; zero new-ticket creations by construction.
+    process.stdout.write(`[batch] ${JSON.stringify(summary)}\n`);
+    process.stdout.write(`[batch-exceptions] ${JSON.stringify(exceptions)}\n`);
+    process.exit(exceptions.length > 0 ? 1 : 0);
+  ' "$report_dir" "$RUN_ID" "$member"
+  exit $?
+fi
 
 # Deliverable 1: replayable pick + evidence. Leaves before the single-instance lock and
 # before any refill start. Fleet I/O stays on $FLEET (tests stub it); the classifier does
@@ -825,10 +890,10 @@ sweep_seat() { # <member>
         fi
         start_log="$starts_log_dir/refill-$sid.log"
         if command -v setsid >/dev/null 2>&1; then
-          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" \
+          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             setsid nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         else
-          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" \
+          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         fi
         spawn_pid=$!

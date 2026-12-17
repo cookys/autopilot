@@ -256,5 +256,24 @@ assert_eq "$(count "$out")" "0" "nested real return makes trailing return 0; exe
 printf 'function brace(): number {\n  if (ok) {\n    return 1;\n  }\n  return {};\n}\n' > ei_brace_nested.ts
 out="$(bash "$SCAN" --files ei_brace_nested.ts 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "return {}; after a nested real return is still empty_impl (exemption is return 0; only)"
+# Same-block rule (01MA0WRCX1SY0B3JQAT3CN0P64 round 2): a try block whose body holds real work
+# (const, if/throw, a loop, a call) before the trailing `return 0;` is exempt even though the
+# line above the return is not a block boundary. Negative: a function body whose only statement
+# is `return 0;` is still reported.
+printf 'function runJob(): number {\n  try {\n    const db = openDb();\n    if (!db) throw new Error("no db");\n    for (const row of rows) {\n      process(row);\n    }\n    console.log("done");\n    return 0;\n  } catch {\n    return 1;\n  }\n}\n' > ei_trywork.ts
+out="$(bash "$SCAN" --files ei_trywork.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "0" "try block with real work before return 0; is not empty_impl"
+printf 'function lone(): number {\n  return 0;\n}\n' > ei_lone2.ts
+out="$(bash "$SCAN" --files ei_lone2.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "function body of only return 0; is still empty_impl"
+# 01MA0WRCX1SY0B3JQAT3CN0P64 round 3: statement presence is per block, not one scalar for the
+# file — a preceding statement in an outer or sibling block must not exempt a nested lone
+# `return 0;`, and a bare closing brace (an empty block) is not a statement.
+printf 'class C {\n  first() {\n    db.query(sql);\n  }\n  second() {\n    return 0;\n  }\n}\n' > ei_sibling.ts
+out="$(bash "$SCAN" --files ei_sibling.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "work in a sibling method does not exempt a later lone return 0; (per-depth flags)"
+printf 'function eblk(): number {\n  if (ok) { }\n  return 0;\n}\n' > ei_emptyblock.ts
+out="$(bash "$SCAN" --files ei_emptyblock.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "an empty inline block before return 0; is not a preceding statement"
 
 finalize_test

@@ -379,6 +379,56 @@ if [ "${TICKET_RUN_REQUIRE_A3B:-}" = "1" ]; then
   esac
 fi
 
+# Same (ticket, version) claim as refill-sweep. A dry-run precheck does not take one.
+# When the dispatcher already acquired, REFILL_CLAIM_TOKEN re-enters that claim.
+if [ "$DRY_RUN" -ne 1 ]; then
+  CLAIM_SH="${TICKET_RUN_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+  if [ -z "${AUTOPILOT_TICKET_VERSION:-}" ]; then
+    # The claim version must be known BEFORE the child is registered, so a failed or
+    # malformed task show refuses with nothing started and no claim left behind
+    # (same ordering as refill-adapter.sh step 4). One version key for sweep,
+    # dispatch, adapter, and ticket-run.
+    claim_rev="${REFILL_CLAIM_REVISION:-}"
+    if [ -z "$claim_rev" ]; then
+      fleet_bin="${FLEET_BIN:-${AUTOPILOT_FLEET_BIN:-fleet}}"
+      claim_json="$(timeout 20 "$fleet_bin" task show "$FLEET_TASK" --json 2>/dev/null)" || { echo "ticket-run: task show failed" >&2; exit 4; }
+      claim_rev="$(printf '%s' "$claim_json" | node -e '
+        let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+          let o; try { o = JSON.parse(s); } catch { process.exit(1); }
+          if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(1);
+          const rev = [o.task?.revision, o.revision, o.task?.version, o.version].find(v => typeof v === "string" && v !== "") || "";
+          process.stdout.write(rev);
+        });')" || { echo "ticket-run: invalid task JSON" >&2; exit 4; }
+      # An EMPTY parsed revision (no revision/version field on the show row) is the same
+      # refusal as malformed JSON: exit 4 here, BEFORE any acquire/bind, so nothing is
+      # claimed and nothing is started against the digest fallback key.
+      [ -n "$claim_rev" ] || { echo "ticket-run: task show carries no revision" >&2; exit 4; }
+    fi
+    AUTOPILOT_TICKET_VERSION="$(bash "$CLAIM_SH" version --ticket "$FLEET_TASK" --revision "$claim_rev")" || {
+      echo "ticket-run: claim version failed; nothing started" >&2
+      exit 4
+    }
+    export AUTOPILOT_TICKET_VERSION
+  fi
+  claim_ver="$AUTOPILOT_TICKET_VERSION"
+  if [ -n "${REFILL_CLAIM_TOKEN:-}" ]; then
+    hold_rc=0
+    bash "$CLAIM_SH" bind --ticket "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" --executor "$$" >/dev/null || hold_rc=$?
+    if [ "$hold_rc" -ne 0 ]; then
+      echo "ticket-run: claim hold refused; nothing started" >&2
+      exit "$hold_rc"
+    fi
+  else
+    claim_rc=0
+    REFILL_CLAIM_TOKEN="$(bash "$CLAIM_SH" acquire --ticket "$FLEET_TASK" --version "$claim_ver" --seat "ticket-run" --run "ticket-run:${FLEET_TASK}" --executor "$$")" || claim_rc=$?
+    if [ "$claim_rc" -ne 0 ]; then
+      echo "ticket-run: claim refused rc=$claim_rc; nothing started" >&2
+      exit "$claim_rc"
+    fi
+    export REFILL_CLAIM_TOKEN AUTOPILOT_TICKET_VERSION="$claim_ver"
+  fi
+fi
+
 if [ -z "$OUT" ]; then
   OUT="$(mktemp -t ticket-run-state-XXXXXX.json)"
 fi

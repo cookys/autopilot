@@ -50,7 +50,7 @@ printf '%s\n' "$*" >> "$FAKE_CALLS"
 case "$1 $2" in
   'child start') exit "${FAKE_START_RC:-0}" ;;
   'child end')   exit "${FAKE_END_RC:-0}" ;;
-  'task show')   cat "$FAKE_DIR/show.json" 2>/dev/null || printf '{"state":"open"}\n' ;;
+  'task show')   cat "$FAKE_DIR/show.json" 2>/dev/null || printf '{"state":"open","revision":"rev-ticket1"}\n' ;;
   'peers --json') printf '[]\n' ;;
   *) exit 0 ;;
 esac
@@ -99,7 +99,7 @@ FUTURE=$(( $(date +%s%3N) + 3600000 ))
 # script's own — 修訂 5: the repo is verified per ticket, never assumed to be the script's.
 TICKET_REPO="$TEST_TMP/ticket-repo"; mkdir -p "$TICKET_REPO"
 git -C "$TICKET_REPO" init -q
-printf '{"state":"open","repo_root":"%s","title":"the ticket"}\n' "$TICKET_REPO" > "$FAKE_DIR/show.json"
+printf '{"state":"open","repo_root":"%s","title":"the ticket","revision":"rev-ticket1"}\n' "$TICKET_REPO" > "$FAKE_DIR/show.json"
 reset_case
 out="$(bash "$SCRIPT" --task "$TASK" --lease "$LEASE" --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'case1: the ticket dispatches'
@@ -112,6 +112,8 @@ assert_contains "$(cat "$FAKE_CALLS")" "task show $TASK" 'case1: the ticket show
 # succeeds with the WRONG repo (exactly the pre-修訂-5 behavior: always the script's own repo).
 MUT1_HOME="$TEST_TMP/mutant1-home"; mkdir -p "$MUT1_HOME/scripts"
 git -C "$MUT1_HOME" init -q
+# The mutant copy resolves its claim helper relative to its own location; point it at the real one.
+export REFILL_ADAPTER_CLAIM_SH="$REPO_ROOT/scripts/refill-claim.sh"
 sed_mutant "$SCRIPT" "$MUT1_HOME/scripts/refill-adapter.sh" 's|for (const key of \["repo_root", "repo", "repo_path", "cwd"\]) {|for (const key of []) {|' \
   || fail 'case1: negative control: mutation anchor missed'
 reset_case
@@ -130,7 +132,7 @@ assert_contains "$(cat "$DISPATCH_CALLS")" "--repo-root $TICKET_REPO" 'case1: GR
 # fails verification → the lease is refused BEFORE any child is registered or marker written.
 NONREPO="$TEST_TMP/nonrepo"; mkdir -p "$NONREPO/scripts"
 cp "$SCRIPT" "$NONREPO/scripts/refill-adapter.sh"
-printf '{"state":"open","repo_root":"/nonexistent-ticket-repo-xyz","title":"the ticket"}\n' > "$FAKE_DIR/show.json"
+printf '{"state":"open","repo_root":"/nonexistent-ticket-repo-xyz","title":"the ticket","revision":"rev-ticket1"}\n' > "$FAKE_DIR/show.json"
 reset_case
 out="$(bash "$NONREPO/scripts/refill-adapter.sh" --task "$TASK" --lease lease-refuse1 --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
 assert_eq "$rc" '6' 'case1b: an unresolvable repo refuses with exit 6'
@@ -168,7 +170,7 @@ assert_eq "$(count_lines "$DISPATCH_CALLS")" '0' 'case1b: GREEN — the real scr
 # killed|timeout — never `failed`), the receipt must be verified (the fake fleet answers 0: exactly
 # one end call), .started must be cleared (the lease slot is released) and a re-send of the SAME
 # lease must dispatch again (補位) instead of reporting already_started.
-printf '{"state":"open"}\n' > "$FAKE_DIR/show.json"
+printf '{"state":"open","revision":"rev-ticket1"}\n' > "$FAKE_DIR/show.json"
 reset_case
 out="$(REFILL_ADAPTER_DISPATCH_REFILL="$TEST_TMP/dispatch-slots-full" bash "$SCRIPT" --task "$TASK" --lease lease-slots1 --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'case2: the adapter exits with the slots-full refusal rc'

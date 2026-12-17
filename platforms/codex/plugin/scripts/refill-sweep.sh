@@ -57,6 +57,13 @@ CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merg
 # The script a non-dry-run round starts, one detached process per candidate. Tests and
 # scripts/refill-replay.sh point it at a stub (REFILL_SWEEP_REFILL_SH).
 REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
+# Same (ticket, version) claim every start entry uses. A non-dry-run round reconciles
+# it before starting and refuses to spawn when the store is unreadable, the executor
+# is still alive (lease expiry does not matter), or liveness cannot be confirmed.
+CLAIM_SH="${REFILL_SWEEP_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+RESIDENT=0
+[ "${REFILL_SWEEP_RESIDENT:-0}" = "1" ] && RESIDENT=1
+WAKE_SECS="${REFILL_SWEEP_WAKE_SECS:-0}"
 PER_SEAT_DEFAULT=8
 PER_SEAT="${AUTOPILOT_REFILL_PER_SEAT:-$PER_SEAT_DEFAULT}"
 MACHINE_CAP="${AUTOPILOT_REFILL_MACHINE_CAP:-92}"
@@ -186,6 +193,9 @@ RUNNING_WINDOW_SECS="${AUTOPILOT_REFILL_RUNNING_WINDOW_SECS:-1800}"
 case "$RUNNING_WINDOW_SECS" in
   ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_RUNNING_WINDOW_SECS must be a non-negative integer, got: $RUNNING_WINDOW_SECS" >&2; exit 2 ;;
 esac
+case "$WAKE_SECS" in
+  ''|*[!0-9]*) echo "refill-sweep: REFILL_SWEEP_WAKE_SECS must be a non-negative integer, got: $WAKE_SECS" >&2; exit 2 ;;
+esac
 
 # ---- the single-instance lock -------------------------------------------------------------------------------------
 # Non-blocking, and a held lock is NOT a failure (see header). A directory that cannot be made,
@@ -202,6 +212,13 @@ exec 9>"$lock_file" || { echo "refill-sweep: cannot open lock file: $lock_file" 
 if ! flock -n 9; then
   echo "refill-sweep: already running"
   exit 0
+fi
+# Fail closed before any start: an unreadable claim store must not look like an empty one.
+if [ "$DRY_RUN" -ne 1 ]; then
+  if ! bash "$CLAIM_SH" reconcile >/dev/null; then
+    echo "refill-sweep: claim store unreadable; nothing started" >&2
+    exit 4
+  fi
 fi
 
 # ---- 1. the seats of this courier ----------------------------------------------------------------------------------
@@ -479,7 +496,8 @@ auto_branch_running() { # <id> -> 0 when feat/auto-<id8> exists here with commit
 
 # ---- 3. the seat's tickets -------------------------------------------------------------------------------------------
 # One node pass: every open/accepted ticket split into what dispatch-refill's pick would take and
-# what it would not. <id>\t<title>\n per line on stream 1, a JSON array of {id, reason} on stream 2.
+# what it would not. <id>\t<revision>\t<title> per line on stream 1 (tabs in the title stay in the
+# title), a JSON array of {id, reason} on stream 2.
 # Stream 2 is empty only for a queue this could not read; the caller turns that into the
 # queue_unreadable reason rather than reporting a seat with no tickets.
 seat_queue_rows() {
@@ -542,10 +560,14 @@ seat_queue_rows() {
         }
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
-        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120) });
+        const revision = [r.task?.revision, r.revision, r.task?.version, r.version].find(v => typeof v === "string" && v !== "") || "";
+        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120), revision });
       }
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-      for (const c of cands) process.stdout.write(c.id + "\t" + c.title + "\n");
+      for (const c of cands) {
+        const rev = typeof c.revision === "string" ? c.revision : "";
+        process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
+      }
       process.stderr.write(JSON.stringify(reasons));
     });' "$state_dir/refill-sweep-failures.jsonl" 2>"$REFILL_SWEEP_REASONS_FILE"
 }
@@ -674,7 +696,13 @@ sweep_seat() { # <member>
       running=$((running + 1))
     done <<< "$queue_rows"
   fi
-  local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress + run_child + run_auto_branch))
+  local claim_seat=0 claim_rc=0
+  claim_seat="$(bash "$CLAIM_SH" count --seat "$member" 2>/dev/null)" || claim_rc=$?
+  case "$claim_seat" in ''|*[!0-9]*) claim_seat=0 ;; esac
+  if [ "$DRY_RUN" -ne 1 ] && [ "$claim_rc" -ne 0 ]; then
+    notes="claim_unreadable"
+  fi
+  local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress + run_child + run_auto_branch + claim_seat))
   [ "$capacity_live" -ge "$live" ] || capacity_live="$live"
   local max_start_per_round=$((PER_SEAT - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
@@ -721,9 +749,16 @@ sweep_seat() { # <member>
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
     startable=0
-    while IFS=$'\t' read -r cid _ctitle; do
+    while IFS=$'\t' read -r cid _crev _ctitle; do
       [ -n "$cid" ] || continue
       if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then continue; fi
+      # A version that already completed or failed confirmed stays settled.
+      # The open slot is filled by the next unsettled candidate.
+      local settled_ver="" settled_rc=0
+      settled_ver="$(bash "$CLAIM_SH" version --ticket "$cid" --revision "$_crev" 2>/dev/null)" || settled_rc=$?
+      if [ "$settled_rc" -eq 0 ] && bash "$CLAIM_SH" settled --ticket "$cid" --version "$settled_ver" >/dev/null 2>&1; then
+        continue
+      fi
       src="$(printf '%s' "$pre_sources" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
       if [ -n "$src" ]; then
         skipped_json="$(printf '%s' "$skipped_json" | node -e '
@@ -746,7 +781,7 @@ sweep_seat() { # <member>
         # The budget (round cap clamped to the per-seat and machine headroom left) and the notes
         # gate are applied here, once, so the start block below never re-derives them.
         if [ "$DRY_RUN" -ne 1 ] && [ -z "$notes" ] && [ "$startable" -le "$start_budget" ]; then
-          start_ids="${start_ids:+$start_ids$'\n'}$cid"
+          start_ids="${start_ids:+$start_ids$'\n'}${cid}"$'\t'"${_crev}"
         fi
         continue
       fi
@@ -775,16 +810,36 @@ sweep_seat() { # <member>
   if [ "$DRY_RUN" -ne 1 ] && [ -n "$start_ids" ]; then
     local sid="" spawn_pid="" start_log=""
     if mkdir -p "$starts_log_dir" 2>/dev/null; then
-      while IFS= read -r sid; do
+      while IFS=$'\t' read -r sid srev; do
         [ -n "$sid" ] || continue
+        local claim_ver="" claim_token="" claim_rc=0
+        claim_ver="$(bash "$CLAIM_SH" version --ticket "$sid" --revision "$srev")" || claim_rc=$?
+        if [ "$claim_rc" -eq 0 ]; then
+          # Claim as this sweep first so a second starter cannot pass the gate,
+          # then bind the detached child. No spawn happens when the claim is refused.
+          claim_token="$(bash "$CLAIM_SH" acquire --ticket "$sid" --version "$claim_ver" --seat "$member" --run "sweep:${sid}" --executor "$$" --ttl 600)" || claim_rc=$?
+        fi
+        if [ "$claim_rc" -ne 0 ]; then
+          echo "refill-sweep: claim refused task=$sid version=${claim_ver:-} rc=$claim_rc" >&2
+          continue
+        fi
         start_log="$starts_log_dir/refill-$sid.log"
         if command -v setsid >/dev/null 2>&1; then
-          setsid nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
+          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" \
+            setsid nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         else
-          nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
+          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" \
+            nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         fi
         spawn_pid=$!
         disown 2>/dev/null || true
+        if ! bash "$CLAIM_SH" bind --ticket "$sid" --version "$claim_ver" --token "$claim_token" --executor "$spawn_pid" >/dev/null; then
+          echo "refill-sweep: claim bind failed task=$sid; stopping the child" >&2
+          kill "$spawn_pid" 2>/dev/null || true
+          kill -- -"$spawn_pid" 2>/dev/null || true
+          bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome failed >/dev/null || true
+          continue
+        fi
         started=$((started + 1))
         # Each start holds a fresh digest:<id> claim until its run ends: move the fleet-wide
         # machine census with it, so the next seat in this walk budgets against the updated
@@ -792,6 +847,9 @@ sweep_seat() { # <member>
         digest_total=$((digest_total + 1))
         printf '{"at":%d,"seat":"%s","task":"%s","log":"%s","pid":%d}\n' "$(date +%s%3N)" "$seat" "$sid" "$start_log" "$spawn_pid" >> "$starts_jsonl" 2>/dev/null || echo "refill-sweep: warn: cannot append $starts_jsonl" >&2
         echo "refill-sweep: started task=$sid seat=$seat log=$start_log" >&2
+        if [ "$RESIDENT" -eq 1 ]; then
+          echo "refill-sweep: resident refill" >&2
+        fi
       done <<< "$start_ids"
     else
       echo "refill-sweep: cannot create $starts_log_dir; no starts this round" >&2
@@ -849,5 +907,36 @@ while IFS= read -r member; do
     printf '%s\n' "$row"
   fi
 done <<< "$seats"
+
+# Resident follow-through stays inside the sweep. An empty slot waits on
+# refill-wake or until REFILL_SWEEP_WAKE_SECS, then this process refills.
+# The main line does not wait and does not start the next ticket.
+if [ "$DRY_RUN" -ne 1 ] && [ "$RESIDENT" -eq 1 ] && [ "$WAKE_SECS" -gt 0 ]; then
+  resident_deadline=$((SECONDS + WAKE_SECS))
+  while [ "$SECONDS" -lt "$resident_deadline" ]; do
+    if ! bash "$CLAIM_SH" reconcile >/dev/null; then
+      echo "refill-sweep: claim store unreadable; nothing started" >&2
+      exit 4
+    fi
+    # The wait is the sweep's, including the pass that then refills.
+    echo "refill-sweep: resident wait" >&2
+    if [ -f "$state_dir/refill-wake" ]; then
+      rm -f "$state_dir/refill-wake"
+      echo "refill-sweep: resident refill" >&2
+    else
+      sleep 0.2
+    fi
+    [ "$SECONDS" -lt "$resident_deadline" ] || break
+    while IFS= read -r member; do
+      [ -n "$member" ] || continue
+      [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
+      sweep_seat "$member" >"$REFILL_SWEEP_ROW_FILE"
+      row="$(cat "$REFILL_SWEEP_ROW_FILE")"
+      if [ "$JSON_OUT" -eq 1 ] && [ -n "$row" ]; then
+        printf '%s\n' "$row"
+      fi
+    done <<< "$seats"
+  done
+fi
 
 exit 0

@@ -18,7 +18,11 @@
 #      (printed as <seat> when neither is set); it never calls fleet.
 #   3. lock & dedup: flock on <state>/refill-adapter/<lease>.lock (cannot acquire, or the dir is not
 #      writable → exit 4, fail closed). Under the lock, <lease>.started exists → exit 0 already_started.
-#   4. under the lock, re-check the expiry (now ≥ expiry → exit 3 lease_expired).
+#   4. under the lock, re-check the expiry (now ≥ expiry → exit 3 lease_expired), then resolve the
+#      claim version from `fleet task show <id> --json` (REFILL_CLAIM_REVISION overrides): a failed
+#      show (jsonl step=show_failed) or a malformed/absent revision (jsonl step=show_invalid) refuses
+#      the lease with exit 4 BEFORE the child is registered and BEFORE .started is written, so a
+#      re-send of the same lease retries cleanly instead of reporting already_started.
 #   5. under the lock, `fleet child start ... --pid $$ --proc-start-time <field 22 of /proc/$$/stat>`.
 #      Failure → jsonl step=start_failed, exit 5, no .started, nothing launched. Success → write .started.
 #      The adapter's OWN pid is used, so start always precedes end (no wait loop).
@@ -43,7 +47,10 @@
 #      fabricates a release) and says so on stderr, so a run is never reported ended when the
 #      courier refused. The lock + .started lifecycle: .started is written ONLY after child start
 #      and cleared on every path that leaves the lease without a COMPLETED dispatch — the
-#      post-start failures (marker write, start row) clear it under the lock, and a dispatch that
+#      post-start failures (marker write, start row) and a refused claim clear it under the lock
+#      (the lease lock is HELD THROUGH the claim acquire, so the refusal cleanup — end the child,
+#      remove .started, record claim_refused — all happens before the unlock and a concurrent
+#      same-lease re-send can never see .started for a lease that refused), and a dispatch that
 #      does not end ok (a slots-full pinned refusal, a failed run) clears it right after the end
 #      is reported — so the lease slot is free for the next 補位 and a re-send never reports
 #      already_started for a lease that never completed.
@@ -338,10 +345,12 @@ if [ -z "$TICKET_REPO" ]; then
 fi
 
 # ---- 3. lock & dedup (fail closed) ------------------------------------------------------------------
-# A per-lease lock around [resend-check -> expiry -> child start -> write .started]. Two re-sends
-# racing would otherwise both pass the .started check and start the same lease twice. The lock is
-# released BEFORE the (long) foreground dispatch in step 6, so a racing re-send sees .started and
-# reports already_started instead of blocking for the whole run.
+# A per-lease lock around [resend-check -> expiry -> child start -> write .started -> claim acquire].
+# Two re-sends racing would otherwise both pass the .started check and start the same lease twice.
+# The lock is HELD THROUGH the claim acquire in step 6 so a refused claim's cleanup (end the child,
+# remove .started, record claim_refused) happens under the lock; it is released once the claim is
+# held, BEFORE the (long) foreground dispatch, so a racing re-send sees .started and reports
+# already_started instead of blocking for the whole run.
 if ! mkdir -p "$LOCK_DIR" 2>/dev/null; then
   echo "refill-adapter: state dir not writable: $LOCK_DIR" >&2
   exit 4
@@ -361,7 +370,12 @@ if [ -e "$LOCK_DIR/$LEASE.started" ]; then
   exit 0
 fi
 
-# ---- 4. re-check the expiry under the lock ----------------------------------------------------------
+# ---- 4. re-check the expiry, then the ticket revision under the lock -----------------------------------
+# The task-show lookup runs BEFORE child start and BEFORE .started is written: a failed or
+# malformed show refuses the lease (exit 4) with nothing registered and no marker left, so the
+# courier's re-send retries cleanly instead of a later re-send hitting already_started and
+# reporting a dispatch that never validated. ticket-run.sh reads the same field from the same
+# show (one version key for sweep, dispatch, adapter, and ticket-run).
 now="$(now_ms)"
 if [ -n "$EXPIRES_AT" ] && [ "$now" -ge "$EXPIRES_AT" ]; then
   append_jsonl "expired" 3 || true
@@ -370,6 +384,47 @@ if [ -n "$EXPIRES_AT" ] && [ "$now" -ge "$EXPIRES_AT" ]; then
   { exec {LOCK_FD}>&-; } 2>/dev/null || true
   exit 3
 fi
+
+CLAIM_SH="${REFILL_ADAPTER_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+claim_rev="${REFILL_CLAIM_REVISION:-}"
+if [ -z "$claim_rev" ]; then
+  claim_json="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null)" || {
+    echo "refill-adapter: task show failed" >&2
+    append_jsonl "show_failed" 4 || true
+    flock -u "$LOCK_FD" 2>/dev/null
+    { exec {LOCK_FD}>&-; } 2>/dev/null || true
+    exit 4
+  }
+  claim_rev="$(printf '%s' "$claim_json" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      let o; try { o = JSON.parse(s); } catch { process.exit(1); }
+      if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(1);
+      const rev = [o.task?.revision, o.revision, o.task?.version, o.version].find(v => typeof v === "string" && v !== "") || "";
+      process.stdout.write(rev);
+    });')" || {
+    echo "refill-adapter: invalid task JSON" >&2
+    append_jsonl "show_invalid" 4 || true
+    flock -u "$LOCK_FD" 2>/dev/null
+    { exec {LOCK_FD}>&-; } 2>/dev/null || true
+    exit 4
+  }
+  # An EMPTY parsed revision (no revision/version field on the show row) is the same refusal as
+  # malformed JSON: version would fall back to the ticket digest and the child would run against
+  # the wrong key. Refuse as show_invalid — exit 4, no child, no .started — BEFORE any child start.
+  if [ -z "$claim_rev" ]; then
+    echo "refill-adapter: task show carries no revision" >&2
+    append_jsonl "show_invalid" 4 || true
+    flock -u "$LOCK_FD" 2>/dev/null
+    { exec {LOCK_FD}>&-; } 2>/dev/null || true
+    exit 4
+  fi
+fi
+claim_ver="$(bash "$CLAIM_SH" version --ticket "$TASK" --revision "$claim_rev")" || {
+  echo "refill-adapter: claim version failed; not dispatching" >&2
+  flock -u "$LOCK_FD" 2>/dev/null
+  { exec {LOCK_FD}>&-; } 2>/dev/null || true
+  exit 4
+}
 
 # ---- 5. register the child with the local courier (uses the adapter's OWN pid: start precedes end) ----
 PROC_ST="$(proc_start_time $$)"
@@ -404,15 +459,44 @@ append_jsonl "start" 0 || {
   { exec {LOCK_FD}>&-; } 2>/dev/null || true
   exit 1
 }
-# The ticket's repo was already resolved and verified in step 2c: release the lock before the
-# (long) foreground dispatch — a racing re-send now sees .started.
+# The ticket's repo was already resolved and verified in step 2c, and the claim version was
+# resolved under the lock in step 4. The lease lock is HELD THROUGH the claim acquire below: a
+# refused claim must end the child, clear .started and record claim_refused under the SAME lock,
+# or a concurrent same-lease re-send would see .started and exit 0 already_started while this
+# attempt refused and never dispatched (the courier's 補位 would be blocked). Once the claim is
+# held, the lock is RELEASED before the (long) foreground dispatch — a racing re-send then sees
+# .started and reports already_started instead of blocking for the whole run.
+claim_rc=0
+claim_token="$(bash "$CLAIM_SH" acquire --ticket "$TASK" --version "$claim_ver" --seat "${SEAT_RESOLVED:-courier}" --run "courier:${LEASE}" --executor "$$" --ttl 600)" || claim_rc=$?
+if [ "$claim_rc" -ne 0 ]; then
+  echo "refill-adapter: claim refused rc=$claim_rc; not dispatching" >&2
+  child_end error "claim refused rc=$claim_rc" || true
+  rm -f "$LOCK_DIR/$LEASE.started" 2>/dev/null || true
+  append_jsonl "claim_refused" "$claim_rc" || exit 1
+  flock -u "$LOCK_FD" 2>/dev/null
+  { exec {LOCK_FD}>&-; } 2>/dev/null || true
+  exit "$claim_rc"
+fi
 flock -u "$LOCK_FD" 2>/dev/null
 { exec {LOCK_FD}>&-; } 2>/dev/null || true
 
-# ---- 6. run the leased ticket in the foreground (only this ticket; wait for ticket-run) --------------
+# ---- 6. run the leased ticket -------------------------------------------------------------
+# The courier entry no longer starts a ticket that the sweep's claim would refuse.
+# Same helper as refill-sweep / dispatch-ticket / ticket-run: one executor per
+# (ticket, version). Unreadable store, a live executor, or unknown liveness
+# skips dispatch-refill entirely. The claim version was resolved in step 4, BEFORE
+# the child was registered, and the acquire ran above UNDER THE LEASE LOCK: a
+# refused claim ends the child (error) and removes the .started marker before the
+# unlock, so the lease slot stays free for the next 補位 instead of every re-send
+# reporting already_started for a dispatch that never started.
+export REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver"
 timeout "$TTL" bash "$DISPATCH_REFILL" --task "$TASK" --foreground \
   --seat "$SEAT_FOR_DISPATCH" --repo-root "$TICKET_REPO" --slots "$SLOTS"
 dispatch_rc=$?
+rel_outcome=failed
+[ "$dispatch_rc" -eq 0 ] && rel_outcome=complete
+bash "$CLAIM_SH" release --ticket "$TASK" --version "$claim_ver" --token "$claim_token" --outcome "$rel_outcome" >/dev/null || \
+  echo "refill-adapter: warn: claim release failed task=$TASK" >&2
 
 # ---- 7. report the end regardless of the dispatch result ----------------------------------------------
 # The fleet child-end enum is ok|error|killed|timeout: every non-clean result is `error` (a

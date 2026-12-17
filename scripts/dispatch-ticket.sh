@@ -462,7 +462,8 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
       if (m) repo = m[1];
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) repo = "";
-    process.stdout.write(JSON.stringify({ title, body: context, done_when: items, repo }));
+    const revision = [o.task?.revision, o.revision, o.task?.version, o.version].find(v => typeof v === "string" && v !== "") || "";
+    process.stdout.write(JSON.stringify({ title, body: context, done_when: items, repo, revision }));
   });')" || {
   echo "dispatch-ticket: fleet task show $TICKET printed no parseable JSON object" >&2
   exit 3
@@ -471,6 +472,7 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
 title="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).title||""))})')"
 body="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).body||""))})')"
 ticket_repo="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).repo||""))})')"
+ticket_rev="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).revision||""))})')"
 done_when_json="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.stringify(JSON.parse(s).done_when||[]))})')"
 
 
@@ -750,6 +752,19 @@ if [ "$precheck_rc" -ne 0 ]; then
 fi
 rm -f "$precheck_out" "$precheck_err"
 
+# One claim gate with sweep and the courier adapter. A refused claim does not launch.
+CLAIM_SH="${DISPATCH_TICKET_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+claim_ver="$(bash "$CLAIM_SH" version --ticket "$TICKET" --revision "${ticket_rev:-}")" || {
+  echo "dispatch-ticket: claim version failed; nothing started" >&2
+  exit 4
+}
+claim_rc=0
+claim_token="$(bash "$CLAIM_SH" acquire --ticket "$TICKET" --version "$claim_ver" --seat "dispatch" --run "dispatch:${TICKET}" --executor "$$")" || claim_rc=$?
+if [ "$claim_rc" -ne 0 ]; then
+  echo "dispatch-ticket: claim refused rc=$claim_rc; nothing started" >&2
+  exit "$claim_rc"
+fi
+
 # The wrapper is built BEFORE anything else on the launch path: a failed mktemp/write exits 4
 # leaving nothing behind but the wrapper file (which is removed) — no job file is ever touched.
 wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
@@ -761,6 +776,8 @@ wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-t
 wrapper_rc=0
 {
   printf '#!/usr/bin/env bash\nset -u\n'
+  printf 'export REFILL_CLAIM_TOKEN=%q\n' "$claim_token"
+  printf 'export AUTOPILOT_TICKET_VERSION=%q\n' "$claim_ver"
   # NOT exec: the wrapper must outlive ticket-run so the dispatch log stays complete for the
   # gate reading above. Same argument array as the precheck: bash <runner> <args...>.
   printf 'bash '
@@ -823,6 +840,14 @@ if [ "$detach_exited" -eq 1 ]; then
     rm -f "$wrapper_file"
     exit 1
   fi
+fi
+if ! bash "$CLAIM_SH" bind --ticket "$TICKET" --version "$claim_ver" --token "$claim_token" --executor "$dispatch_pid" >/dev/null; then
+  echo "dispatch-ticket: claim bind failed; stopping the child" >&2
+  kill "$dispatch_pid" 2>/dev/null || true
+  kill -- -"$dispatch_pid" 2>/dev/null || true
+  bash "$CLAIM_SH" release --ticket "$TICKET" --version "$claim_ver" --token "$claim_token" --outcome failed >/dev/null || true
+  rm -f "$wrapper_file"
+  exit 4
 fi
 disown 2>/dev/null || true
 

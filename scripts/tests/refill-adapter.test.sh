@@ -18,12 +18,16 @@ mkdir -p "$FAKE_DIR"
 
 # Fake fleet: record every call; `child start` exits $FAKE_START_RC (default 0) so a start failure
 # can be injected. Placed in front of PATH AND pointed at through the documented seam, so a stray
-# bare `fleet` cannot reach the real courier.
+# bare `fleet` cannot reach the real courier. `task show` answers with a revision (step 4 of the
+# adapter refuses the lease with exit 4 when the show row carries none): every case below is a
+# NORMAL lease, so the row carries one; the deliberate no-revision refusal is pinned in
+# refill-claim-mustfix.test.sh (its fleet-norev stub, exit 4, step show_invalid).
 cat > "$FAKE_DIR/fleet" <<FLEET
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\$FAKE_CALLS"
 case "\$1 \$2" in
   'child start') exit "\${FAKE_START_RC:-0}" ;;
+  'task show')   printf '%s\n' '{"state":"open","revision":"rev-adapter1"}' ;;
 esac
 exit 0
 FLEET

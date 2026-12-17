@@ -23,6 +23,15 @@ no_reflog_branch() { git -C "$SBX" -c core.logAllRefUpdates=false update-ref "re
 
 G init -q -b develop
 G config core.logAllRefUpdates true   # reflog activity is part of "last activity"; do not depend on ambient git config
+# Identity-verified remote (weak-merge-proof fix): the release condition pins ONE develop_sha from
+# a remote whose URL the repo's own config confirms (autopilot.identityRemote + autopilot.identityRemoteUrl
+# must equal remote.<name>.url). The fixture uses the repo ITSELF as the remote path: a local path
+# remote is identity-verifiable exactly like a real one, and `git ls-remote <path> refs/heads/develop`
+# reads the authoritative tip. Without this wiring no pin can be drawn and every release check reads
+# "no verdict = skip" (the conservative direction the suite then asserts on).
+G remote add origin "$SBX"
+G config autopilot.identityRemote origin
+G config autopilot.identityRemoteUrl "$SBX"
 BASE_DATE="$(date -d "@$((NOW - 5 * 86400))" -R)"
 echo a > "$SBX/a.txt"; G add a.txt; GIT_AUTHOR_DATE="$BASE_DATE" GIT_COMMITTER_DATE="$BASE_DATE" G commit -q -m base
 BASE="$(G rev-parse HEAD)"
@@ -33,6 +42,19 @@ COMMON="$SBX/.git"
 mk_wt() {
   G worktree add -q "$TEST_TMP/wt-$1" -b "$1" "$BASE" 2>/dev/null
   if [ "${2:-}" = unintegrated ]; then git -C "$TEST_TMP/wt-$1" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "ahead-$1"; fi
+}
+# A marker worktree ALWAYS carries its lifetime lock file (unregistered-cwd-idle fix, finding 4:
+# its absence is no registration evidence, and runAuto keeps a marker worktree whose lock file is
+# missing — 'lock_missing'). The rail holds the flock while it runs; an idle worktree has the FILE
+# and no holder (flock -n succeeds → lock_held false → judged).
+mk_lock() { : > "$TEST_TMP/wt-$1/.autopilot-worktree.lock"; }
+# The residue record of a judged marker: the run family it registered at closeout. These ids are
+# dead (the /proc listing never carries them), so the process-group leg reads idle — the shape a
+# finished rail leaves. A record WITHOUT such ids keeps the worktree (unregistered_process_group).
+mk_rec() { # <run-id> <branch> <worktree-dir>
+  mkdir -p "$COMMON/autopilot/residue"
+  printf '{"run_id":"%s","branch":"%s","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' \
+    "$1" "$2" "$3" > "$COMMON/autopilot/residue/$1.json"
 }
 # mk_marker <dir> <branch> <root> <run> [extra marker lines...]  (created_at = 1 h ago unless CREATED set)
 mk_marker() {
@@ -102,29 +124,47 @@ bash -c '. "$1"; _wt_record_retention "$2" failure 3' _ "$REPO_ROOT/scripts/lib/
 assert_eq "$(cat "$M/lw/.autopilot-worktree")" "garbage" "invalid marker left untouched"
 
 # ------------------------------------------------------------ fixture: worktrees
+# Every fixture that is expected to be JUDGED at all (removed or kept past the process gates)
+# carries the two registration shapes the new gates demand: the lifetime lock FILE (a marker
+# worktree without it is kept 'lock_missing' before anything else is read) and a residue record
+# with a DEAD registered run family (no usable registration is kept 'unregistered_process_group').
 # removable
-mk_wt w-expired unintegrated;   mk_marker "$TEST_TMP/wt-w-expired" w-expired root-a run-a "retention_reason=failure" "$EXPIRED"
-mk_wt w-integrated;             mk_marker "$TEST_TMP/wt-w-integrated" w-integrated root-b run-b
-mk_wt w-created-old unintegrated; CREATED=$((NOW - 100 * 3600)) mk_marker "$TEST_TMP/wt-w-created-old" w-created-old root-c run-c
-mk_wt w-lease-expired unintegrated; mk_marker "$TEST_TMP/wt-w-lease-expired" w-lease-expired root-d run-d retention=lease retention_owner=o "retention_reason_sha256=$SHA64" "$EXPIRED"
-mk_wt w-campaign-done unintegrated; mk_marker "$TEST_TMP/wt-w-campaign-done" w-campaign-done camp-done run-cd "retention_reason=failure" "$EXPIRED"
+mk_wt w-expired unintegrated;   mk_marker "$TEST_TMP/wt-w-expired" w-expired root-a run-a "retention_reason=failure" "$EXPIRED"; mk_lock w-expired; mk_rec run-a w-expired "$TEST_TMP/wt-w-expired"
+mk_wt w-integrated;             mk_marker "$TEST_TMP/wt-w-integrated" w-integrated root-b run-b; mk_lock w-integrated; mk_rec run-b w-integrated "$TEST_TMP/wt-w-integrated"
+mk_wt w-created-old unintegrated; CREATED=$((NOW - 100 * 3600)) mk_marker "$TEST_TMP/wt-w-created-old" w-created-old root-c run-c; mk_lock w-created-old; mk_rec run-c w-created-old "$TEST_TMP/wt-w-created-old"
+mk_wt w-lease-expired unintegrated; mk_marker "$TEST_TMP/wt-w-lease-expired" w-lease-expired root-d run-d retention=lease retention_owner=o "retention_reason_sha256=$SHA64" "$EXPIRED"; mk_lock w-lease-expired; mk_rec run-d w-lease-expired "$TEST_TMP/wt-w-lease-expired"
+mk_wt w-campaign-done unintegrated; mk_marker "$TEST_TMP/wt-w-campaign-done" w-campaign-done camp-done run-cd "retention_reason=failure" "$EXPIRED"; mk_lock w-campaign-done; mk_rec run-cd w-campaign-done "$TEST_TMP/wt-w-campaign-done"
+# The unmerged control (unmerged-auto-remove fix, finding 2): a REGISTERED, LOCKED, otherwise idle
+# marker worktree whose lease expired, with its tip one commit OUTSIDE the pinned develop_sha and no
+# merge-record binding. The old lease-expired path removed it on expiry alone; the release condition
+# must now refuse it ('unmerged_content') — the worktree, its branch and its content must all stay.
+# RED BEFORE GREEN (finding 2, stored under evidence/worktree-lifecycle/finding-2-*): the pin-leg
+# mutant defined further down removes this fixture when the release condition's develop_sha gate is
+# collapsed (the old behaviour in one line: lease expiry alone deletes). The kept +
+# unmerged_content assertions after the auto run are the green side.
+mk_wt w-unlanded unintegrated;  mk_marker "$TEST_TMP/wt-w-unlanded" w-unlanded root-nu run-nu "retention_reason=failure" "$EXPIRED"; mk_lock w-unlanded; mk_rec run-nu w-unlanded "$TEST_TMP/wt-w-unlanded"
 mk_wt w-gone;                   rm -rf "$TEST_TMP/wt-w-gone"
 # blocked
-mk_wt b-unexpired unintegrated; mk_marker "$TEST_TMP/wt-b-unexpired" b-unexpired root-e run-e "retention_reason=failure" "$FUTURE"
-mk_wt b-created-recent unintegrated; mk_marker "$TEST_TMP/wt-b-created-recent" b-created-recent root-f run-f
-mk_wt b-lease-integrated;       mk_marker "$TEST_TMP/wt-b-lease-integrated" b-lease-integrated root-g run-g retention=lease retention_owner=o "retention_reason_sha256=$SHA64" "$FUTURE"
-mk_wt b-dirty unintegrated;     mk_marker "$TEST_TMP/wt-b-dirty" b-dirty root-h run-h "retention_reason=dirty" "$EXPIRED"; echo x > "$TEST_TMP/wt-b-dirty/new.txt"
-mk_wt b-live unintegrated;      mk_marker "$TEST_TMP/wt-b-live" b-live root-i run-i "retention_reason=failure" "$EXPIRED"; exec 9>"$TEST_TMP/wt-b-live/.autopilot-worktree.lock"; flock -n 9
-mk_wt b-busy unintegrated;      mk_marker "$TEST_TMP/wt-b-busy" b-busy root-j run-j "retention_reason=failure" "$EXPIRED"
+mk_wt b-unexpired unintegrated; mk_marker "$TEST_TMP/wt-b-unexpired" b-unexpired root-e run-e "retention_reason=failure" "$FUTURE"; mk_lock b-unexpired; mk_rec run-e b-unexpired "$TEST_TMP/wt-b-unexpired"
+mk_wt b-created-recent unintegrated; mk_marker "$TEST_TMP/wt-b-created-recent" b-created-recent root-f run-f; mk_lock b-created-recent; mk_rec run-f b-created-recent "$TEST_TMP/wt-b-created-recent"
+mk_wt b-lease-integrated;       mk_marker "$TEST_TMP/wt-b-lease-integrated" b-lease-integrated root-g run-g retention=lease retention_owner=o "retention_reason_sha256=$SHA64" "$FUTURE"; mk_lock b-lease-integrated; mk_rec run-g b-lease-integrated "$TEST_TMP/wt-b-lease-integrated"
+mk_wt b-dirty unintegrated;     mk_marker "$TEST_TMP/wt-b-dirty" b-dirty root-h run-h "retention_reason=dirty" "$EXPIRED"; mk_lock b-dirty; echo x > "$TEST_TMP/wt-b-dirty/new.txt"
+mk_wt b-live unintegrated;      mk_marker "$TEST_TMP/wt-b-live" b-live root-i run-i "retention_reason=failure" "$EXPIRED"; mk_lock b-live; mk_rec run-i b-live "$TEST_TMP/wt-b-live"; exec 9>"$TEST_TMP/wt-b-live/.autopilot-worktree.lock"; flock -n 9
+mk_wt b-busy unintegrated;      mk_marker "$TEST_TMP/wt-b-busy" b-busy root-j run-j "retention_reason=failure" "$EXPIRED"; mk_lock b-busy; mk_rec run-j b-busy "$TEST_TMP/wt-b-busy"
 ( cd "$TEST_TMP/wt-b-busy" && exec sleep 600 ) & BUSY_PID=$!
-mk_wt b-detached unintegrated;  mk_marker "$TEST_TMP/wt-b-detached" b-detached root-k run-k "retention_reason=failure" "$EXPIRED"; git -C "$TEST_TMP/wt-b-detached" checkout -q --detach
-mk_wt b-mismatch unintegrated;  mk_marker "$TEST_TMP/wt-b-mismatch" some-other-branch root-mm run-mm "retention_reason=failure" "$EXPIRED"
+mk_wt b-detached unintegrated;  mk_marker "$TEST_TMP/wt-b-detached" b-detached root-k run-k "retention_reason=failure" "$EXPIRED"; mk_lock b-detached; mk_rec run-k b-detached "$TEST_TMP/wt-b-detached"; git -C "$TEST_TMP/wt-b-detached" checkout -q --detach
+mk_wt b-mismatch unintegrated;  mk_marker "$TEST_TMP/wt-b-mismatch" some-other-branch root-mm run-mm "retention_reason=failure" "$EXPIRED"; mk_lock b-mismatch; mk_rec run-mm b-mismatch "$TEST_TMP/wt-b-mismatch"
 mk_wt b-nomarker unintegrated
 mk_wt b-nomarker-int
-mk_wt b-badmarker unintegrated; mk_marker "$TEST_TMP/wt-b-badmarker" b-badmarker root-m run-m "retention_reason=failure" "$EXPIRED"; echo 'stray line' >> "$TEST_TMP/wt-b-badmarker/.autopilot-worktree"
-mk_wt b-lease-unexpired unintegrated; mk_marker "$TEST_TMP/wt-b-lease-unexpired" b-lease-unexpired root-n run-n retention=lease retention_owner=o "retention_reason_sha256=$SHA64" "$FUTURE"
-mk_wt b-campaign unintegrated;  mk_marker "$TEST_TMP/wt-b-campaign" b-campaign camp-open run-bc "retention_reason=failure" "$EXPIRED"
-mk_wt b-mission unintegrated;   mk_marker "$TEST_TMP/wt-b-mission" b-mission "mission-$(printf 'b%.0s' {1..24})" run-bm "retention_reason=failure" "$EXPIRED"
+mk_wt b-badmarker unintegrated; mk_marker "$TEST_TMP/wt-b-badmarker" b-badmarker root-m run-m "retention_reason=failure" "$EXPIRED"; mk_lock b-badmarker; echo 'stray line' >> "$TEST_TMP/wt-b-badmarker/.autopilot-worktree"
+mk_wt b-lease-unexpired unintegrated; mk_marker "$TEST_TMP/wt-b-lease-unexpired" b-lease-unexpired root-n run-n retention=lease retention_owner=o "retention_reason_sha256=$SHA64" "$FUTURE"; mk_lock b-lease-unexpired; mk_rec run-n b-lease-unexpired "$TEST_TMP/wt-b-lease-unexpired"
+mk_wt b-campaign unintegrated;  mk_marker "$TEST_TMP/wt-b-campaign" b-campaign camp-open run-bc "retention_reason=failure" "$EXPIRED"; mk_lock b-campaign; mk_rec run-bc b-campaign "$TEST_TMP/wt-b-campaign"
+mk_wt b-mission unintegrated;   mk_marker "$TEST_TMP/wt-b-mission" b-mission "mission-$(printf 'b%.0s' {1..24})" run-bm "retention_reason=failure" "$EXPIRED"; mk_lock b-mission; mk_rec run-bm b-mission "$TEST_TMP/wt-b-mission"
+mk_wt b-nolock unintegrated;    mk_marker "$TEST_TMP/wt-b-nolock" b-nolock root-ny run-ny "retention_reason=failure" "$EXPIRED"; mk_rec run-ny b-nolock "$TEST_TMP/wt-b-nolock"
+mk_wt b-noreg unintegrated;     mk_marker "$TEST_TMP/wt-b-noreg" b-noreg root-nr run-nr "retention_reason=failure" "$EXPIRED"; mk_lock b-noreg
+# The two finding-4 registration shapes, pinned: a marker worktree with NO lock file, and one with
+# a lock file but NO usable registered run family. Neither may ever be judged idle (they sit at the
+# base tip with an EXPIRED lease: every gate past the process legs would release them).
 # a dirty worktree under .claude/worktrees with a process inside: never listed
 mkdir -p "$SBX/.claude/worktrees"
 G worktree add -q "$SBX/.claude/worktrees/session" -b session-branch "$BASE" 2>/dev/null; echo y > "$SBX/.claude/worktrees/session/dirty.txt"
@@ -196,7 +236,26 @@ assert_eq "$RC" "0" "auto run exit 0"
 gone() { [ ! -d "$TEST_TMP/wt-$1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "auto: wt-$1 should be removed"; }
 kept() { [ -d "$TEST_TMP/wt-$1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "auto: wt-$1 must be kept ($2)"; }
 why() { jx "$OUT" "j.kept.find(k=>k.path&&k.path.endsWith('/wt-$1')).why"; }
-gone w-expired; gone w-integrated; gone w-created-old; gone w-lease-expired; gone w-campaign-done; gone w-gone
+# The w-* marker fixtures: the five UNINTEGRATED ones carry tips one commit outside the pinned
+# develop_sha and the auto run's ticket rule is OFF, so the release condition must refuse every one
+# of them ('unmerged_content') — the unmerged-auto-remove fix (finding 2). The old run removed them
+# on lease expiry alone. w-integrated is the positive release case: it sits AT the pin (created
+# from BASE while develop == BASE), so it is released with reason 'integrated'. Only the missing-dir
+# entry is pruned without judgement.
+gone w-gone
+gone w-integrated
+kept w-expired "expired lease is not a release without landed content"; assert_eq "$(why w-expired)" "unmerged_content" "reason: unlanded expired lease kept"
+kept w-created-old "old creation, unlanded tip"; assert_eq "$(why w-created-old)" "unmerged_content" "reason: unlanded tip kept"
+kept w-lease-expired "explicit lease expired, unlanded tip"; assert_eq "$(why w-lease-expired)" "unmerged_content" "reason: unlanded tip kept"
+kept w-campaign-done "finished campaign, unlanded tip"; assert_eq "$(why w-campaign-done)" "unmerged_content" "reason: unlanded tip kept"
+kept w-unlanded "unmerged control (finding 2)"; assert_eq "$(why w-unlanded)" "unmerged_content" "reason: unmerged control kept"
+# the refused worktrees keep their branches, their tips and their content
+for b in w-expired w-created-old w-lease-expired w-campaign-done w-unlanded; do
+  G rev-parse --verify -q "refs/heads/$b" >/dev/null && [ -f "$TEST_TMP/wt-$b/.autopilot-worktree" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "refused worktree $b must keep its branch, marker and content"
+done
+assert_eq "$(jx "$OUT" 'j.removed.some(r=>r.path&&r.path.endsWith("/wt-w-integrated")&&r.reason==="integrated")')" "true" "reason: at-the-pin integrated worktree released"
+G rev-parse --verify -q "refs/heads/w-integrated" >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "released worktree w-integrated must keep its branch"
+G rev-parse --verify -q "refs/heads/w-unlanded" >/dev/null && [ "$(G rev-parse refs/heads/w-unlanded)" != "$BASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "refused control w-unlanded must keep its own commit"
 [ -d "$SBX" ] && [ "$(G rev-parse HEAD)" = "$MAIN_HEAD_BEFORE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "main checkout untouched"
 kept b-unexpired "default lease not expired";  assert_eq "$(why b-unexpired)" "lease_not_expired" "reason: lease_not_expired"
 kept b-created-recent "created_at + lease_hours in the future"; assert_eq "$(why b-created-recent)" "lease_not_expired" "reason: created_at fallback not expired"
@@ -212,12 +271,83 @@ kept b-nomarker-int "no marker (integrated)"; assert_eq "$(why b-nomarker-int)" 
 kept b-badmarker "invalid marker"; assert_eq "$(why b-badmarker)" "marker_invalid" "reason: invalid marker"
 kept b-campaign "journal campaign open";  assert_eq "$(why b-campaign)" "unresolved_campaign" "reason: open campaign (journal)"
 kept b-mission "mission open";            assert_eq "$(why b-mission)" "unresolved_campaign" "reason: open Mission (registry)"
+kept b-nolock "expired lease but no lock file"; assert_eq "$(why b-nolock)" "lock_missing" "reason: a missing lifetime lock is no registration (finding 4)"
+kept b-noreg "expired lease but no registered record"; assert_eq "$(why b-noreg)" "unregistered_process_group" "reason: an unregistered tree is never judged idle (finding 4)"
 kept ptr-holder "explicit lease"
 # removed worktrees leave their branches
-for b in w-expired w-integrated w-created-old w-lease-expired w-campaign-done; do G rev-parse --verify -q "refs/heads/$b" >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "branch $b must survive its worktree"; done
-assert_eq "$(jx "$OUT" 'j.removed.filter(r=>r.kind==="worktree").length')" "6" "removed: 5 marker worktrees + the missing-dir entry"
+G rev-parse --verify -q "refs/heads/w-gone" >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "branch w-gone must survive its worktree"
+# The lease path can still remove: a SECOND registered, locked, idle worktree at the same base tip
+# is released with reason 'integrated' — the release condition must still release the landed shape,
+# not just keep everything. (The base run above already removed wt-w-integrated the same way.)
+mk_wt_at_tip() { # <name> — worktree at the CURRENT develop tip (the pin), branch <name>
+  G worktree add -q "$TEST_TMP/wt-$1" -b "$1" develop 2>/dev/null
+}
+mk_wt_at_tip w-landed; mk_marker "$TEST_TMP/wt-w-landed" w-landed root-nl run-nl "retention_reason=failure" "$EXPIRED"
+mk_lock w-landed; mk_rec run-nl w-landed "$TEST_TMP/wt-w-landed"
+OUTW="$(node "$SCRIPT" reap --repo "$TEST_TMP/wt-w-landed" --auto --yes)"
+[ ! -d "$TEST_TMP/wt-w-landed" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "lease path: a registered, locked, landed idle worktree must be removable"
+assert_eq "$(jx "$OUTW" 'j.removed.some(r=>r.path&&r.path.endsWith("/wt-w-landed")&&r.reason==="integrated")')" "true" "lease path: removal with reason integrated"
+G rev-parse --verify -q refs/heads/w-landed >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "lease path: the branch survives its worktree"
+assert_eq "$(jx "$OUT" 'j.removed.filter(r=>r.kind==="worktree").length')" "2" "removed: the missing-dir entry and the at-the-pin integrated release; every unlanded marker worktree is refused"
 assert_eq "$(jx "$OUT" 'j.removed.some(r=>r.path.endsWith("/wt-w-gone")&&r.reason==="missing_dir")')" "true" "missing-dir pruned and recorded"
 [ -z "$(G worktree list --porcelain | grep 'wt-w-gone')" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "missing-dir entry gone from git"
+# RED BEFORE GREEN for the unmerged control (finding 2), captured for evidence/worktree-lifecycle/
+# (F2_RED/F2_GREEN). The mutant collapses the pin leg of the release condition (headOutsideVerdictSweep
+# always says 'none' — the pre-fix judgement: lease expiry alone authorises the delete). It runs in a
+# DEDICATED repo, never this one: a mutant run over $SBX would delete every kept unlanded fixture and
+# pollute every later assertion. The dedicated repo has the exact shape of the w-unlanded control
+# (registered, locked, expired lease, tip one commit outside the pin, no merge-record binding): the
+# mutant removes it with reason 'lease_expired' (the red side, old behaviour); the real script's base
+# run above kept the same shape ('unmerged_content' — the green side).
+MUTP="$TEST_TMP/mutp"; mkdir -p "$MUTP/scripts"; ln -s "$REPO_ROOT/src" "$MUTP/src"
+for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUTP/scripts/$(basename "$f")"; done
+rm -f "$MUTP/scripts/repo-residue-sweep.js"
+sed_mutant "$SCRIPT" "$MUTP/scripts/repo-residue-sweep.js" 's/^function headOutsideVerdictSweep(repo, tip, developSha, ev) {$/function headOutsideVerdictSweep(repo, tip, developSha, ev) { return "none"; \/\/ MUTANT: pin leg collapsed/' \
+  || fail "finding-2 pin-leg mutation did not apply"
+PSBX="$TEST_TMP/mutp-repo"; mkdir -p "$PSBX"
+P() { git -C "$PSBX" -c user.email=t@t -c user.name=t "$@"; }
+P init -q -b develop
+P config core.logAllRefUpdates true
+P remote add origin "$PSBX"; P config autopilot.identityRemote origin; P config autopilot.identityRemoteUrl "$PSBX"
+echo a > "$PSBX/a.txt"; P add a.txt; P commit -q -m base
+PBASE="$(P rev-parse HEAD)"
+printf '.autopilot-worktree\n.autopilot-worktree.lock\n' >> "$PSBX/.git/info/exclude"
+PCOMMON="$PSBX/.git"; mkdir -p "$PCOMMON/autopilot/residue"
+P worktree add -q "$TEST_TMP/mutp-wt" -b mutp-w "$PBASE" 2>/dev/null
+git -C "$TEST_TMP/mutp-wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m ahead-mutp-w
+mk_marker "$TEST_TMP/mutp-wt" mutp-w root-mp run-mp "retention_reason=failure" "$EXPIRED"
+: > "$TEST_TMP/mutp-wt/.autopilot-worktree.lock"
+printf '{"run_id":"run-mp","branch":"mutp-w","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$TEST_TMP/mutp-wt" > "$PCOMMON/autopilot/residue/run-mp.json"
+OUTP="$(node "$MUTP/scripts/repo-residue-sweep.js" reap --repo "$TEST_TMP/mutp-wt" --auto --yes)"
+F2_RED="$TEST_TMP/finding-2-red.txt"; F2_GREEN="$TEST_TMP/finding-2-green.txt"
+{
+  printf 'finding 2 (unmerged-auto-remove) — RED side: pin-leg mutant\n'
+  printf 'mutant: scripts/repo-residue-sweep.js headOutsideVerdictSweep collapses to "none" (lease expiry alone deletes)\n'
+  printf 'fixture repo: %s (identity remote = itself, pin = %s)\n' "$PSBX" "$PBASE"
+  printf 'fixture: registered + locked idle marker worktree, expired lease, tip one commit outside the pin, no merge-record binding\n'
+  printf '\n--- mutant run report ---\n%s\n' "$OUTP"
+} > "$F2_RED"
+{
+  printf 'finding 2 (unmerged-auto-remove) — GREEN side: the real script\n'
+  printf 'the same shape is KEPT by the release condition in the base run above\n'
+  printf '\n--- base-run kept entry for the control ---\n'
+  jx "$OUT" 'JSON.stringify(j.kept.find(k=>k.path&&k.path.endsWith("/wt-w-unlanded")),null,1)'
+  printf '\n--- base-run report (kept/unmerged_content entries) ---\n'
+  jx "$OUT" 'JSON.stringify(j.kept.filter(k=>k.why==="unmerged_content"),null,1)'
+  printf '\n'
+} > "$F2_GREEN"
+# Persist the red/green pair under evidence/worktree-lifecycle/ (the task's explicit deliverable).
+# Best-effort: a read-only checkout must never fail the suite on this, so a copy failure is silent
+# and the in-run assertions above still carry the red-before-green proof.
+F2_EVIDENCE_DIR="$REPO_ROOT/evidence/worktree-lifecycle"
+if mkdir -p "$F2_EVIDENCE_DIR" 2>/dev/null; then
+  cp "$F2_RED" "$F2_EVIDENCE_DIR/finding-2-red.txt" 2>/dev/null || true
+  cp "$F2_GREEN" "$F2_EVIDENCE_DIR/finding-2-green.txt" 2>/dev/null || true
+fi
+[ ! -d "$TEST_TMP/mutp-wt" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: pin-leg mutant must remove the unlanded control (the red side; the green run kept wt-w-unlanded)"
+assert_eq "$(jx "$OUTP" 'j.removed.some(r=>r.path&&r.path.endsWith("/mutp-wt")&&r.reason==="lease_expired")')" "true" "finding-2: mutant removes with reason lease_expired (old behaviour)"
+P rev-parse --verify -q refs/heads/mutp-w >/dev/null && [ "$(P rev-parse refs/heads/mutp-w)" != "$PBASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: the mutant must not touch the branch or its unlanded commit (only the worktree goes)"
+[ -d "$TEST_TMP/wt-w-unlanded" ] && [ "$(G rev-parse refs/heads/w-unlanded)" != "$BASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: the green control must never be touched by the mutant run (dedicated repo only)"
 
 # branches: default auto never deletes. Integrated and archive-candidate dispatch branches stay,
 # and needs_human lists each one with its tip. Worktree removals above are unchanged.
@@ -267,6 +397,8 @@ CMD_DET="$(nhcmd b-detached)"
 assert_not_contains "$NH_TXT" '/wt-b-live' "needs_human: live excluded"
 assert_not_contains "$NH_TXT" '/wt-b-unexpired' "needs_human: unexpired default lease excluded"
 assert_not_contains "$NH_TXT" '/wt-b-lease-unexpired' "needs_human: unexpired explicit lease excluded"
+assert_not_contains "$NH_TXT" '/wt-b-nolock' "needs_human: a refused-expiry worktree (lock_missing) is not listed — it is refused by the release condition and never removed, so it is not 'busy or about to be reaped' (finding 4)"
+assert_not_contains "$NH_TXT" '/wt-b-noreg' "needs_human: a refused-expiry worktree (unregistered_process_group) is likewise not listed (finding 4: the removal is refused; the listing never claimed it)"
 assert_not_contains "$NH_TXT" '.claude/worktrees/session' "needs_human: .claude/worktrees path with a live process excluded"
 assert_contains "$NH_TXT" '.claude/worktrees/hetero-rail-busy-abc123' "needs_human: a marked rail worktree under .claude/worktrees is judged by its marker, not a cwd inside it"
 assert_not_contains "$NH_TXT" 'hands/young' "needs_human: young branch excluded"
@@ -282,7 +414,7 @@ assert_contains "$(jx "$OUT" 'j.needs_human.find(e=>e.path&&e.path.endsWith("/wt
 assert_contains "$(jx "$OUT" 'j.needs_human.find(e=>e.path&&e.path.endsWith("/wt-b-campaign")).command')" "camp-open" "campaign-held command cites the campaign id"
 assert_eq "$(jx "$OUT" 'j.needs_human.find(e=>e.path&&e.path.endsWith("/wt-b-mission")).class')" "campaign-held" "needs_human: expired worktree of an open Mission (registry)"
 assert_eq "$(jx "$OUT" 'j.needs_human.find(e=>e.branch==="hands/camp-12345678-x").class')" "campaign-held" "needs_human: old dispatch branch of an open campaign"
-assert_eq "$(jx "$OUT" 'j.needs_human.some(e=>e.class==="campaign-held"&&/wt-w-campaign-done/.test(e.path||""))')" "false" "needs_human: a finished campaign is reaped, not listed"
+assert_eq "$(jx "$OUT" 'j.needs_human.some(e=>e.class==="campaign-held"&&/wt-w-campaign-done/.test(e.path||""))')" "false" "needs_human: a finished campaign is not campaign-held (its lease expired; the release condition refuses the unlanded tip instead)"
 assert_eq "$(jx "$OUT" 'j.needs_human.filter(e=>e.kind==="worktree").every(e=>typeof e.bytes==="number")')" "true" "auto run measures worktree sizes"
 assert_eq "$(jx "$OUT" 'j.needs_human_count===j.needs_human.length')" "true" "needs_human_count"
 assert_eq "$(jx "$OUT" 'j.needs_human_bytes===j.needs_human.reduce((a,e)=>a+(e.bytes||0),0)')" "true" "needs_human_bytes"
@@ -300,10 +432,13 @@ assert_eq "$(jx "$OUT2" 'j.removed.length+j.archived.length')" "0" "second run i
 
 # ------------------------------------------------------------ ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ)
 # Release condition: the residue record's fleet task has a merge record AND no process uses the
-# worktree. Judged by the ticket id, never by commit containment or branch name. Negative
-# controls: an UNMERGED ticket keeps; a merged ticket with a live lock / process cwd / dirty tree
-# keeps; the PM ruling g2 (a) group leg keeps a merged-ticket worktree whose registered run family
-# still has a live member; AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 disables the rule.
+# worktree. Judged by the ticket id, never by commit containment or branch name. The merge record
+# is pinned to ONE develop_sha drawn from the identity-verified remote (weak-merge-proof fix,
+# finding 1): a trailer on ANOTHER local branch authorizes nothing. Negative controls: an UNMERGED
+# ticket keeps; a merged ticket with a live lock / process cwd / dirty tree keeps; the PM ruling
+# g2 (a) group leg keeps a merged-ticket worktree whose registered run family still has a live
+# member; and the whole automatic ticket remove is OFF by default (deleter-before-retirement fix,
+# finding 6) — only AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 releases on the ticket.
 # The keep fixtures carry a FUTURE retention_expires_at: the expired-lease removal path (which
 # would release them without the ticket rule) is off for them, so the ticket rule is the only
 # path that can release — a release is proof the rule fired. lib.sh exports
@@ -311,44 +446,68 @@ assert_eq "$(jx "$OUT2" 'j.removed.length+j.archived.length')" "0" "second run i
 # like everywhere else (residue-recent-activity.test.sh owns that guard's own coverage).
 TK="01MA1SX5R37CNEKBH2T86BMMTQ"
 RESIDUE_DIR="$COMMON/autopilot/residue"; mkdir -p "$RESIDUE_DIR"
-rec() { # <run-id> <branch> <worktree> [fleet_task]
-  printf '{"run_id":"%s","branch":"%s","worktree":"%s","fleet_task":"%s","state":"open"}\n' \
+rec() { # <run-id> <branch> <worktree> [fleet_task] — the judged shape: a DEAD registered run family
+  printf '{"run_id":"%s","branch":"%s","worktree":"%s","fleet_task":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' \
     "$1" "$2" "$3" "${4:-}" > "$RESIDUE_DIR/$1.json"
 }
 # the ticket lands as a squash re-land on develop: the trailer commit exists, the worktree branch
 # is not an ancestor — commit-containment judgement would miss it, the ticket judgement reads it.
-mk_wt t-merged unintegrated
-mk_marker "$TEST_TMP/wt-t-merged" t-merged root-t run-t "retention_reason=failure" "$FUTURE"
-rec run-t t-merged "$TEST_TMP/wt-t-merged" "$TK"
+# It is committed FIRST, before any worktree below is created: develop then carries the landing
+# commit, so the identity-verified pin equals it, and every later fixture created from develop
+# (t-sib at the tip, w-landed) sits AT the pin instead of outside it.
 G checkout -q develop
 echo t > "$SBX/t.txt"; G add t.txt
 G commit -q -m "squash re-land t-merged
 
 Fleet-Task: $TK"
+mk_wt t-merged unintegrated
+mk_marker "$TEST_TMP/wt-t-merged" t-merged root-t run-t "retention_reason=failure" "$FUTURE"
+mk_lock t-merged; rec run-t t-merged "$TEST_TMP/wt-t-merged" "$TK"
 # UNMERGED-ticket control: its own ticket id, which no commit in this repo ever carries. (The
 # merged fixture's TK is this task's real id; reusing it here would make the unmerged fixture's
 # record match the very merge record the merged fixture created — the ticket judgement is per id.)
-TKU="01MA1SX5R37CNEKBH2T86BMMAT"
+TKU="01MA1SX5R37CNEKBH2T86BMMTA"
 TKU_OK=0
 printf '%s' "$TKU" | grep -qE '^[0-9A-HJKMNP-TV-Z]{26}$' && TKU_OK=1
 [ "$TKU_OK" = 1 ] || fail "ticket: unmerged-fixture id is not a valid 26-char ULID"
 git -C "$SBX" log --branches --format=%B --grep="$TKU" | grep -q "$TKU" && fail "ticket: unmerged-fixture id must not appear in any commit message" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 mk_wt t-unmerged unintegrated
 mk_marker "$TEST_TMP/wt-t-unmerged" t-unmerged root-tu run-tu "retention_reason=failure" "$FUTURE"
-rec run-tu t-unmerged "$TEST_TMP/wt-t-unmerged" "$TKU"
+mk_lock t-unmerged; rec run-tu t-unmerged "$TEST_TMP/wt-t-unmerged" "$TKU"
 mk_wt t-lock unintegrated
 mk_marker "$TEST_TMP/wt-t-lock" t-lock root-tl run-tl "retention_reason=failure" "$FUTURE"
-rec run-tl t-lock "$TEST_TMP/wt-t-lock" "$TK"
+mk_lock t-lock; rec run-tl t-lock "$TEST_TMP/wt-t-lock" "$TK"
 exec 21>"$TEST_TMP/wt-t-lock/.autopilot-worktree.lock"; flock -n 21
 mk_wt t-busy unintegrated
 mk_marker "$TEST_TMP/wt-t-busy" t-busy root-tb run-tb "retention_reason=failure" "$FUTURE"
-rec run-tb t-busy "$TEST_TMP/wt-t-busy" "$TK"
+mk_lock t-busy; rec run-tb t-busy "$TEST_TMP/wt-t-busy" "$TK"
 ( cd "$TEST_TMP/wt-t-busy" && exec sleep 600 ) & T_BUSY_PID=$!
 mk_wt t-dirty unintegrated
 mk_marker "$TEST_TMP/wt-t-dirty" t-dirty root-td run-td "retention_reason=failure" "$FUTURE"
-rec run-td t-dirty "$TEST_TMP/wt-t-dirty" "$TK"; echo x > "$TEST_TMP/wt-t-dirty/new.txt"
+mk_lock t-dirty; rec run-td t-dirty "$TEST_TMP/wt-t-dirty" "$TK"; echo x > "$TEST_TMP/wt-t-dirty/new.txt"
 mk_wt t-norec unintegrated
 mk_marker "$TEST_TMP/wt-t-norec" t-norec root-tn run-tn "retention_reason=failure" "$FUTURE"
+mk_lock t-norec
+# weak-merge-proof negative control (finding 1): a trailer commit on ANOTHER local branch. The
+# fixture branch is created from the develop tip and carries a real commit with the trailer — but
+# the trailer commit's patch does NOT equal any commit on develop_sha, so the identity-verified
+# pin draws no binding and the worktree must keep. The weak judgement ("any local branch contains
+# the trailer") read exactly this shape as merged. Its ticket id is UNIQUE to this fixture: the
+# merge-record judgement is per ticket id, and reusing $TK (the merged fixture's id, whose squash
+# re-land IS bound to develop_sha) would release this worktree through the other fixture's landing.
+TKS="01MA1SX5R37CNEKBH2T86BMMTB"
+TKS_OK=0
+printf '%s' "$TKS" | grep -qE '^[0-9A-HJKMNP-TV-Z]{26}$' && TKS_OK=1
+[ "$TKS_OK" = 1 ] || fail "ticket: sibling-fixture id is not a valid 26-char ULID"
+git -C "$SBX" log --branches --format=%B --grep="$TKS" | grep -q "$TKS" && fail "ticket: sibling-fixture id must not appear in any commit message" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+mk_wt_at_tip t-sib
+echo sibling > "$TEST_TMP/wt-t-sib/sibling.txt"; git -C "$TEST_TMP/wt-t-sib" -c user.email=t@t -c user.name=t add sibling.txt
+git -C "$TEST_TMP/wt-t-sib" -c user.email=t@t -c user.name=t commit -q -m "sibling landing
+
+Fleet-Task: $TKS"
+mk_marker "$TEST_TMP/wt-t-sib" t-sib root-tsb run-tsb "retention_reason=failure" "$FUTURE"
+mk_lock t-sib
+printf '{"run_id":"run-tsb","branch":"t-sib","worktree":"%s","fleet_task":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$TEST_TMP/wt-t-sib" "$TKS" > "$RESIDUE_DIR/run-tsb.json"
 # g2(a) negative control (PM ruling): the registered run family's leader is DEAD while a member of
 # the same group is alive, and the member's cwd stands OUTSIDE the worktree — the cwd leg cannot
 # see it, only the recorded-group leg can. The leader is a bash group leader spawned with setsid;
@@ -357,7 +516,7 @@ mk_marker "$TEST_TMP/wt-t-norec" t-norec root-tn run-tn "retention_reason=failur
 # would leave a zombie that /proc still lists; the fixture proves the dead-leader shape below.)
 mk_wt t-group unintegrated
 mk_marker "$TEST_TMP/wt-t-group" t-group root-tg run-tg "retention_reason=failure" "$FUTURE"
-rec run-tg t-group "$TEST_TMP/wt-t-group" "$TK"
+mk_lock t-group; rec run-tg t-group "$TEST_TMP/wt-t-group" "$TK"
 setsid bash -c 'echo $$ > "$1"; sleep 600 & echo $! > "$2"; exit 0' _ "$TEST_TMP/tg-leader" "$TEST_TMP/tg-member"
 T_GROUP_LEADER="$(cat "$TEST_TMP/tg-leader" 2>/dev/null)"
 T_GROUP_MEMBER="$(cat "$TEST_TMP/tg-member" 2>/dev/null)"
@@ -374,7 +533,7 @@ TG_MEMBER_SESS="$(awk '{print $6}' "/proc/$T_GROUP_MEMBER/stat" 2>/dev/null)"
 # register that group on the record: the real closeout registration would be this test runner's own
 # family that every test shares, so the member could never be told apart from the runner.
 node -e 'const fs=require("fs"),f=process.argv[1],r=JSON.parse(fs.readFileSync(f,"utf8"));r.run_pgid=Number(process.argv[2]);r.run_sid=Number(process.argv[2]);fs.writeFileSync(f,JSON.stringify(r));' "$RESIDUE_DIR/run-tg.json" "$T_GROUP_LEADER"
-OUTT="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
+OUTT="$(AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
 whyT() { jx "$OUTT" "j.kept.find(k=>k.path&&k.path.endsWith('/wt-$1')).why"; }
 gone() { [ ! -d "$TEST_TMP/wt-$1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: wt-$1 should be removed"; }
 keptT() { [ -d "$TEST_TMP/wt-$1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: wt-$1 must be kept ($2)"; }
@@ -384,21 +543,41 @@ keptT t-unmerged "the ticket has no merge record"; assert_eq "$(whyT t-unmerged)
 keptT t-lock "lifetime lock held"; assert_eq "$(whyT t-lock)" "live" "ticket: live lock keeps"
 keptT t-busy "process cwd inside"; assert_eq "$(whyT t-busy)" "process_cwd_inside" "ticket: process cwd keeps"
 keptT t-dirty "dirty tree"; assert_eq "$(whyT t-dirty)" "dirty" "ticket: dirty keeps"
-keptT t-norec "no residue record"; assert_eq "$(whyT t-norec)" "lease_not_expired" "ticket: no record keeps"
+keptT t-norec "no residue record"; assert_eq "$(whyT t-norec)" "unregistered_process_group" "ticket: a record-less tree is never judged idle (finding 4)"
 keptT t-group "a same-group member outlives the dead rail parent (g2(a))"; assert_eq "$(whyT t-group)" "live_process_group" "ticket: recorded-group member keeps (PM ruling g2 (a))"
+keptT t-sib "the trailer lives only on another local branch (finding 1)"; assert_eq "$(whyT t-sib)" "lease_not_expired" "ticket: a sibling-branch trailer is not a merge record"
 G rev-parse --verify -q refs/heads/t-merged >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: the branch survives its worktree"
+G rev-parse --verify -q refs/heads/t-sib >/dev/null && [ -f "$TEST_TMP/wt-t-sib/sibling.txt" ] && [ "$(G rev-parse refs/heads/t-sib)" != "$BASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: the sibling worktree keeps its branch, content and unlanded commit"
 # the audit log carries the removal (done_when: attach the mechanism's audit log line count)
 LOGF="$HOME/.autopilot/autopilot/worktree-removals.jsonl"
 assert_contains "$(cat "$LOGF" 2>/dev/null)" "\"reason\":\"ticket_merged\"" "ticket: the audit log records the ticket_merged removal"
 assert_contains "$(cat "$LOGF" 2>/dev/null)" "\"remover\":\"repo-residue-sweep.js\"" "ticket: the audit log names the remover"
-# the off switch disables the rule: the same merged-ticket, unexpired fixture is kept when the
-# rule is off — its removal above proves the rule releases it, this proves the switch gates it.
+# finding 5 (audit-delete-anyway): the durable decision row precedes the delete (fsynced, outcome
+# pending) and the result row follows it; the ticket row carries every proof field.
+node -e '
+const fs = require("fs");
+const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const t = rows.filter((r) => (r.path || "").endsWith("/wt-t-merged"));
+const pend = t.find((r) => r.phase === "decision" && r.outcome === "pending" && r.decision === "remove");
+const res = t.find((r) => r.phase === "result" && r.outcome === "removed");
+const fail = (m) => { console.error(m); process.exit(1); };
+if (!pend) fail("ticket: no durable pending decision row for the removed worktree");
+if (!res) fail("ticket: no durable result row for the removed worktree");
+if (rows.indexOf(res) < rows.indexOf(pend)) fail("ticket: the result row must follow the pending decision row");
+if (pend.task !== process.argv[2]) fail(`ticket: decision row task ${pend.task}`);
+if (!pend.develop_sha) fail("ticket: decision row carries no develop_sha");
+if (!pend.merge_source || !pend.merge_sha) fail("ticket: decision row carries no merge binding");
+if (!pend.tip || !pend.preservation) fail("ticket: decision row carries no tip/preservation");
+' "$LOGF" "$TK" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+# the off switch is now the DEFAULT (deleter-before-retirement fix, finding 6): the same
+# merged-ticket, unexpired fixture is kept when the rule is not opted in. Its removal above proves
+# the rule releases it when opted in; this proves the switch gates it by default.
 mk_wt t-off unintegrated
 mk_marker "$TEST_TMP/wt-t-off" t-off root-to run-to "retention_reason=failure" "$FUTURE"
-rec run-to t-off "$TEST_TMP/wt-t-off" "$TK"
-OUTTOFF="$(AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
-keptT t-off "AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 disables the rule"
-assert_eq "$(jx "$OUTTOFF" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-t-off")).why')" "lease_not_expired" "ticket: off switch keeps (lease not expired)"
+mk_lock t-off; rec run-to t-off "$TEST_TMP/wt-t-off" "$TK"
+OUTTOFF="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
+keptT t-off "the automatic ticket remove is OFF by default"
+assert_eq "$(jx "$OUTTOFF" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-t-off")).why')" "lease_not_expired" "ticket: default-off keeps (lease not expired)"
 # negative control (red-before-green): with the group leg disabled in BOTH the scan-time gate and
 # the re-check, the very same fixture is removed — the live_process_group assertion above would
 # fail without the leg it guards. The ticket rule stays ON for this run: the fixture's FUTURE
@@ -409,7 +588,7 @@ for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUTG/scripts/$(basename "$f")";
 rm -f "$MUTG/scripts/repo-residue-sweep.js"
 sed -e 's/ || group\.busy)/)/' -e 's/ || groupNow\.busy)/)/' "$SCRIPT" > "$MUTG/scripts/repo-residue-sweep.js"
 cmp -s "$SCRIPT" "$MUTG/scripts/repo-residue-sweep.js" && fail "ticket: g2(a) leg-disabled mutation did not apply"
-OUTGM="$(node "$MUTG/scripts/repo-residue-sweep.js" reap --repo "$SBX" --auto --yes)"
+OUTGM="$(AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 node "$MUTG/scripts/repo-residue-sweep.js" reap --repo "$SBX" --auto --yes)"
 [ ! -d "$TEST_TMP/wt-t-group" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: leg-disabled mutant should have removed wt-t-group (the leg is what keeps it)"
 # cleanup: the lock holder and the busy process. No RECENT_HOURS unset: lib.sh exports it 0 for
 # the whole suite and every later fixture depends on that.
@@ -435,16 +614,23 @@ assert_eq "$(jx "$OUTD" 'j.removed.some(r=>r.kind==="branch"&&r.branch==="hands/
 assert_eq "$(jx "$OUTD" 'j.archived.map(a=>a.branch).sort().join(",")')" "bot/old,hands/old,hetero/old-two" "flag: archived list"
 G branch restored "refs/archive/$(today)/hands/old" && assert_eq "$(G rev-parse restored)" "$OLD15" "one command restores an archived branch"
 [ -d "$TEST_TMP/wt-b-dirty" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "flag: worktree reaping is unchanged (dirty stays)"
-[ ! -d "$TEST_TMP/wt-w-expired" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "flag: an already-reaped worktree stays gone"
+[ -d "$TEST_TMP/wt-w-expired" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "flag: an already-kept worktree stays (the refused fixtures are not reaped by any run)"
 
 # unreadable campaign signal → only root==run markers go; archives are skipped
 kill "$BUSY_PID" 2>/dev/null; wait "$BUSY_PID" 2>/dev/null
-mk_wt s-same unintegrated;  mk_marker "$TEST_TMP/wt-s-same" s-same same-id same-id "retention_reason=failure" "$EXPIRED"
-mk_wt s-diff unintegrated;  mk_marker "$TEST_TMP/wt-s-diff" s-diff root-z run-z "retention_reason=failure" "$EXPIRED"
+mk_wt s-same unintegrated;  mk_marker "$TEST_TMP/wt-s-same" s-same same-id same-id "retention_reason=failure" "$EXPIRED"; mk_lock s-same
+# The marker's run_id is what the process gates read: this fixture's marker names run_id=same-id,
+# so its registered record must live under that id (a record under any other name is no record at
+# all — the worktree is then kept 'unregistered_process_group', finding 4).
+printf '{"run_id":"same-id","branch":"s-same","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$TEST_TMP/wt-s-same" > "$COMMON/autopilot/residue/same-id.json"
+mk_wt s-diff unintegrated;  mk_marker "$TEST_TMP/wt-s-diff" s-diff root-z run-z "retention_reason=failure" "$EXPIRED"; mk_lock s-diff; mk_rec run-z s-diff "$TEST_TMP/wt-s-diff"
 no_reflog_branch hands/old2 "$(old_commit 30 "$BASE")"
 printf '{ not json' > "$COMMON/autopilot/mission/registry.json"
 OUT3="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
-gone s-same
+# s-same: root==run passes the campaign gate, but the release condition still refuses its
+# unintegrated tip (unmerged-auto-remove): the "only root==run markers go" rule no longer means
+# they are REMOVED — it means only they reach the release condition. Both are kept now.
+kept s-same "root==run but the tip is unlanded"; assert_eq "$(jx "$OUT3" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-s-same")).why')" "unmerged_content" "reason: unlanded tip refused even for root==run"
 kept s-diff "campaign signal unavailable: root_run_id != run_id"
 assert_eq "$(jx "$OUT3" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-s-diff")).why')" "campaign_signal_unavailable" "reason: signal unavailable (worktree)"
 G rev-parse --verify -q refs/heads/hands/old2 >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "no archive while the campaign signal is unavailable"

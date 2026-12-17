@@ -159,6 +159,20 @@ auto_case() { # <name> <starter fn>
   printf 'mysleep\nlibz.so.1\nx.js\n.autopilot-worktree\n.autopilot-worktree.lock\n' >> "$REPO/.git/info/exclude"
   local base; base="$(git -C "$REPO" rev-parse HEAD)"
   printf 'created_at=%s\nbranch=br-%s\nbase_sha=%s\nrun_id=run-%s\nroot_run_id=root-%s\nloop_id=run-%s\nschema=2\n' "$(( $(date +%s) - 360000 ))" "$1" "$base" "$1" "$1" "$1" > "$WT/.autopilot-worktree"
+  # The release condition (findings 2/4) only judges a marker worktree that carries its lifetime
+  # lock AND a residue record with a DEAD registered run family. Wire the judged shape so this
+  # control still proves the release path removes an idle integrated tree (the conservative
+  # direction: an unregistered or lock-less tree is kept, never removed).
+  : > "$WT/.autopilot-worktree.lock"
+  mkdir -p "$REPO/.git/autopilot/residue"
+  printf '{"run_id":"run-%s","branch":"br-%s","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$1" "$1" "$WT" > "$REPO/.git/autopilot/residue/run-$1.json"
+  # The release condition pins ONE develop_sha from an identity-verified remote (weak-merge-proof
+  # fix): without a remote whose URL the repo's own config confirms, no pin can be drawn and the
+  # tree is kept develop_sha_unverifiable. Wire origin to the repo itself (a real clone carries an
+  # origin) so the pin resolves to this repo's develop tip — the worktree's own base.
+  git -C "$REPO" remote add origin "$REPO" 2>/dev/null || true
+  git -C "$REPO" config autopilot.identityRemote origin
+  git -C "$REPO" config autopilot.identityRemoteUrl "$REPO"
   [ -n "${2:-}" ] && "$2"
   sleep 0.4
   (cd "$TEST_TMP" && node "$SCRIPT" reap --repo "$REPO" --auto --yes --integration-ref develop > "$TEST_TMP/auto.out" 2>&1)

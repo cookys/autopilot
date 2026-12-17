@@ -7,7 +7,15 @@
 //   - Rotates to .1 before appending when the file would exceed 2 MB (2097152 bytes).
 //   - Creates parent directories automatically; never throws or writes to stdout/stderr on log.
 //   - JSONL fields: ts (ISO), host, remover, path, branch, reason, lock (held_by_us|free|unavailable),
-//     live_pids (integer[]), outcome (removed|skipped|failed).
+//     live_pids (integer[]), outcome (pending|removed|skipped|failed|remove_failed).
+//   - Decision/result phases (plan 2026-12-17 worktree-lifecycle, Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ):
+//     a remover that DELETES appends the decision line with outcome "pending" and phase "decision"
+//     and fsyncs it BEFORE the delete (a crash then leaves a pending record); the delete must carry
+//     the non-null proof fields (task/develop/lock); after the delete the result line (outcome
+//     removed|remove_failed, phase "result") is appended, and a failed result write makes the
+//     caller stop later removes. `logWorktreeRemovalDurable` is that append+fsync, and returns
+//     false on any failure so the caller can refuse to delete. Lines WITHOUT phase keep the exact
+//     legacy key set (every caller that only skips or logs a legacy decision is unchanged).
 //   - Live-process discovery reads ONLY /proc/<pid>/cwd via readlinkSync (never environ or cmdline).
 //
 // CLI:
@@ -25,7 +33,126 @@ const { spawnSync } = require('child_process');
 
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const VALID_LOCKS = new Set(['held_by_us', 'free', 'unavailable']);
-const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed']);
+const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed']);
+const VALID_PHASES = new Set(['decision', 'result']);
+const VALID_DECISIONS = new Set(['remove', 'skip', 'error', 'would_remove']);
+
+// Full-spec decision/result row (plan 2026-12-17 worktree-lifecycle §audit-record). Every field is
+// present; missing values are null (never dropped), so a reader can tell "no merge evidence" from
+// "field omitted". Legacy rows (no phase) keep their exact legacy key set.
+function buildProofRow(entry, lock, outcome, decision, phase) {
+  const str = (v) => (typeof v === 'string' && v ? v : null);
+  return {
+    ts: typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString(),
+    host: typeof entry.host === 'string' && entry.host ? entry.host : os.hostname(),
+    run_id: str(entry.run_id),
+    repo: str(entry.repo),
+    path: typeof entry.path === 'string' ? entry.path : null,
+    branch: normalizeBranch(entry.branch),
+    tip: str(entry.tip),
+    task: str(entry.task),
+    task_source: str(entry.task_source),
+    merge_source: str(entry.merge_source),
+    merge_sha: str(entry.merge_sha),
+    develop_sha: str(entry.develop_sha),
+    lock,
+    pids: normalizePids(entry.pids),
+    decision,
+    phase,
+    outcome,
+    reason: typeof entry.reason === 'string' ? entry.reason : '',
+    preservation: str(entry.preservation),
+  };
+}
+
+function appendLine(logPath, line) {
+  const lineBytes = Buffer.byteLength(line, 'utf8');
+  let curSize = 0;
+  try {
+    curSize = fs.statSync(logPath).size;
+  } catch {
+    curSize = 0;
+  }
+  if (curSize > 0 && curSize + lineBytes > MAX_LOG_BYTES) {
+    try {
+      fs.renameSync(logPath, `${logPath}.1`);
+    } catch {
+      // Best-effort rotation; never fail the legacy caller.
+    }
+  }
+  fs.appendFileSync(logPath, line, { encoding: 'utf8', mode: 0o600 });
+}
+
+function logWorktreeRemoval(entry = {}, env = process.env) {
+  try {
+    const logPath = resolveRemovalLogPath(env);
+    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+    const lock = VALID_LOCKS.has(entry.lock) ? entry.lock : 'unavailable';
+    const outcome = VALID_OUTCOMES.has(entry.outcome) ? entry.outcome : 'failed';
+    let line;
+    if (VALID_PHASES.has(entry.phase)) {
+      const decision = VALID_DECISIONS.has(entry.decision) ? entry.decision : 'skip';
+      line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase))}\n`;
+    } else {
+      const row = {
+        ts: typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString(),
+        host: typeof entry.host === 'string' && entry.host ? entry.host : os.hostname(),
+        remover: typeof entry.remover === 'string' && entry.remover ? path.basename(entry.remover) : 'unknown',
+        path: typeof entry.path === 'string' ? entry.path : '',
+        branch: normalizeBranch(entry.branch),
+        reason: typeof entry.reason === 'string' ? entry.reason : '',
+        lock,
+        live_pids: normalizePids(entry.live_pids),
+        outcome,
+      };
+      line = `${JSON.stringify(row)}\n`;
+    }
+    appendLine(logPath, line);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Durable append for the decision/result phases: the SAME line as logWorktreeRemoval with phase,
+// but written through an fd and fsynced before returning. Returns false on ANY failure (mkdir,
+// rotation, write, fsync) so a remover that must delete refuses when this returns false.
+// Never throws.
+function logWorktreeRemovalDurable(entry = {}, env = process.env) {
+  try {
+    if (!VALID_PHASES.has(entry.phase)) return false; // a durable line IS a decision/result line
+    const logPath = resolveRemovalLogPath(env);
+    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+    const lock = VALID_LOCKS.has(entry.lock) ? entry.lock : 'unavailable';
+    const outcome = VALID_OUTCOMES.has(entry.outcome) ? entry.outcome : 'failed';
+    const decision = VALID_DECISIONS.has(entry.decision) ? entry.decision : 'skip';
+    const line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase))}\n`;
+    // Mandatory rotation: a durable line that cannot rotate out of the cap is refused, not oversized.
+    let curSize = 0;
+    try {
+      curSize = fs.statSync(logPath).size;
+    } catch {
+      curSize = 0;
+    }
+    if (curSize > 0 && curSize + Buffer.byteLength(line, 'utf8') > MAX_LOG_BYTES) {
+      try {
+        fs.renameSync(logPath, `${logPath}.1`);
+      } catch {
+        return false;
+      }
+    }
+    const fd = fs.openSync(logPath, 'a', 0o600);
+    try {
+      fs.writeSync(fd, line, 0, Buffer.byteLength(line, 'utf8'));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function resolveRemovalLogPath(env = process.env) {
   const xdg = env && typeof env.XDG_RUNTIME_DIR === 'string' && env.XDG_RUNTIME_DIR.trim()
@@ -152,45 +279,6 @@ function normalizePids(livePids) {
   return [...set].sort((a, b) => a - b);
 }
 
-function logWorktreeRemoval(entry = {}, env = process.env) {
-  try {
-    const logPath = resolveRemovalLogPath(env);
-    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
-    const lock = VALID_LOCKS.has(entry.lock) ? entry.lock : 'unavailable';
-    const outcome = VALID_OUTCOMES.has(entry.outcome) ? entry.outcome : 'failed';
-    const row = {
-      ts: typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString(),
-      host: typeof entry.host === 'string' && entry.host ? entry.host : os.hostname(),
-      remover: typeof entry.remover === 'string' && entry.remover ? path.basename(entry.remover) : 'unknown',
-      path: typeof entry.path === 'string' ? entry.path : '',
-      branch: normalizeBranch(entry.branch),
-      reason: typeof entry.reason === 'string' ? entry.reason : '',
-      lock,
-      live_pids: normalizePids(entry.live_pids),
-      outcome,
-    };
-    const line = `${JSON.stringify(row)}\n`;
-    const lineBytes = Buffer.byteLength(line, 'utf8');
-    let curSize = 0;
-    try {
-      curSize = fs.statSync(logPath).size;
-    } catch {
-      curSize = 0;
-    }
-    if (curSize > 0 && curSize + lineBytes > MAX_LOG_BYTES) {
-      try {
-        fs.renameSync(logPath, `${logPath}.1`);
-      } catch {
-        // Best-effort rotation; never fail caller.
-      }
-    }
-    fs.appendFileSync(logPath, line, { encoding: 'utf8', mode: 0o600 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function parsePidArg(raw) {
   if (!raw) return [];
   const trimmed = String(raw).trim();
@@ -265,4 +353,5 @@ module.exports = {
   findLivePids,
   probeWorktreeLock,
   logWorktreeRemoval,
+  logWorktreeRemovalDurable,
 };

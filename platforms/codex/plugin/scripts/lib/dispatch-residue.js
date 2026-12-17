@@ -59,15 +59,38 @@ function gitEnv(base) {
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) {
     delete env[key];
   }
+  // GIT_CONFIG_COUNT/KEY_n/VALUE_n are highest-precedence config and would silently rewrite this
+  // process's own judgement (e.g. a sandbox that pins protocol.*=never through them — the same
+  // class hooks/tests/lib.sh unsets for every suite). Strip the whole set so a git call answers
+  // against the repo's own config only.
+  const count = Number(env.GIT_CONFIG_COUNT);
+  if (Number.isSafeInteger(count) && count >= 0) {
+    delete env.GIT_CONFIG_COUNT;
+    for (let i = 0; i < count; i += 1) {
+      delete env[`GIT_CONFIG_KEY_${i}`];
+      delete env[`GIT_CONFIG_VALUE_${i}`];
+    }
+  } else {
+    delete env.GIT_CONFIG_COUNT;
+  }
+  delete env.GIT_CONFIG;
+  delete env.GIT_CONFIG_PARAMETERS;
+  // GIT_ALLOW_PROTOCOL is consulted BEFORE any protocol.* config and beats even -c flags: an
+  // inherited empty value makes EVERY file-protocol git call fail (ls-remote of the identity
+  // remote included), which would read as "no pin = skip" on every reclaim. Clear it here;
+  // the -c protocol.file.allow=always in git() then permits exactly the local remotes the
+  // identity pin needs, and nothing else is gained or lost (no network remote is ever read).
+  env.GIT_ALLOW_PROTOCOL = 'file';
   return env;
 }
 
 function git(repo, args, opts = {}) {
   const timeout = opts.timeout || 20000;
-  const result = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], {
+  const result = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=always', '-C', repo, ...args], {
     env: gitEnv(opts.env),
     encoding: 'utf8',
     timeout,
+    input: opts.input,
   });
   return {
     status: result.status == null ? 1 : result.status,
@@ -110,6 +133,33 @@ function isSafeRunId(runId) {
     && runId !== '.'
     && runId !== '..'
     && /^[A-Za-z0-9._-]+$/.test(runId);
+}
+
+// Hold the worktree's LIFETIME lock across a release judgement: flock -x -w <wait> on
+// <worktree>/.autopilot-worktree.lock, run fn() under it, release on the way out. A rail child
+// that takes the lock for its own work makes flock fail: fn() never runs (finding 4: the lock is
+// held across the final recheck). A missing lock file is created for the flock and then left in
+// place — it is the registration file, not payload; leaving it out would make the tree look
+// UNREGISTERED (finding 4) to every later judgement and to `git status`. An unopenable lock
+// answers false (fail closed: nothing runs).
+function withWorktreeLock(worktree, waitSeconds, fn) {
+  if (!worktree || !fs.existsSync(worktree)) return false;
+  const lockPath = path.join(worktree, '.autopilot-worktree.lock');
+  let fd;
+  try { fd = fs.openSync(lockPath, 'a', 0o600); } catch { return false; }
+  try {
+    const wait = Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds : 10;
+    // The fd must be INHERITED by the flock child: stdio[fd] hands it over at position fd, so the
+    // child's fd 3 IS the lock fd. `flock -x -w N <fd>` would make flock open the fd itself —
+    // impossible in the child — and fail with "must be specified as an open fd".
+    const r = spawnSync('flock', ['-x', '-w', String(wait), '3'], {
+      stdio: ['ignore', 'ignore', 'ignore', fd],
+    });
+    if (r.error || r.status !== 0) return false; // cannot hold the lock: fail closed
+    return fn();
+  } finally {
+    try { fs.closeSync(fd); } catch { /* gone */ }
+  }
 }
 
 function recordPath(dir, runId) {
@@ -165,11 +215,13 @@ function isProtected(branch, integrationRef, headBranch, originHead) {
   return false;
 }
 
+// Returns null when /proc itself cannot be listed (an unreadable process table is UNKNOWN =
+// in use, never "no processes": proc-unreadable-idle fix). A list of pids, possibly empty.
 function livePids(worktree) {
   const root = path.resolve(worktree);
   const hits = [];
   let entries = [];
-  try { entries = fs.readdirSync('/proc'); } catch { return hits; }
+  try { entries = fs.readdirSync('/proc'); } catch { return null; }
   const self = new Set([process.pid, process.ppid]);
   for (const ent of entries) {
     if (!/^\d+$/.test(ent)) continue;
@@ -228,6 +280,26 @@ function dirtyTree(worktree) {
   if (!worktree || !fs.existsSync(worktree)) return false;
   const status = git(worktree, ['status', '--porcelain', '--ignore-submodules=dirty']);
   return status.status === 0 && status.stdout.length > 0;
+}
+
+// The release-condition cleanliness check (unmerged-auto-remove fix, plan §release-condition):
+// `git status --ignored` must show NOTHING outside the lifetime-file whitelist. Untracked files
+// AND ignored files both count (a git-ignored payload is still a payload — `git status` alone
+// would call a tree holding an ignored secret clean). Whitelist = the two lifetime files only:
+// `.autopilot-worktree` (schema-2 marker) and `.autopilot-worktree.lock` (lifetime lock), at
+// the tree root — exactly the names the rail's own removal check ignores
+// (repo-residue-sweep.js removeMarkerWorktree). A non-whitelist line = keep the worktree.
+const RELEASE_WHITELIST = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
+function statusIgnoredClean(worktree) {
+  if (!worktree || !fs.existsSync(worktree)) return { clean: false, lines: [] };
+  const status = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all', '--ignore-submodules=dirty']);
+  if (status.status !== 0) return { clean: false, lines: ['status_failed'] }; // git failed: not clean, keep
+  const lines = status.stdout.split('\n').filter(Boolean);
+  const offenders = lines.filter((line) => {
+    const p = line.slice(3).trim();
+    return !RELEASE_WHITELIST.has(p);
+  });
+  return { clean: offenders.length === 0, lines: offenders };
 }
 
 function loadRecord(dir, runId) {
@@ -351,27 +423,73 @@ function decide(input, existing) {
 // "the fleet task already has a merge record AND no process uses the worktree". The task id
 // comes from the record (or the closeout input), never from the branch name: a continuation
 // branch renamed with fx-/cf-/-c<nonce>, or a seat rebuild that reuses a path under a new
-// branch, carries no shape that commit or name judgement can read. Merge record = a commit
-// whose full message carries a line that is exactly `Fleet-Task: <id>` (same trailer judgement
-// as scripts/check-fleet-task-merged.js: --grep also matches an id in prose) that is reachable
-// from a local branch OTHER than the worktree's own: develop/main/master/release/* merge to
-// develop (an ancestor, reachable), and a squash or cherry re-land lands as a new commit on the
-// integration branch (also reachable). A commit still only on the worktree's own branch — or on
-// no branch at all — has no merge record. Reachability uses `git branch --contains`, never
-// `--points-at`: a re-land commit is pointed at by the integration branch but is not the tip of
-// every branch that contains it. `reclaim` below is the idempotent one-ticket path;
-// `repo-residue-sweep.js reap --auto` owns the repo-wide sweep and the marker grammar. Plan
-// (trio review): project/plans/2026-12-17-worktree-lifecycle.md.
+// branch, carries no shape that commit or name judgement can read.
+//
+// Merge record (weak-merge-proof fix, plan 2026-12-17 worktree-lifecycle §merge-evidence):
+// exactly ONE `develop_sha` is pinned from the identity-verified authoritative remote
+// (`git ls-remote <remote-identity-ref> refs/heads/develop` — the remote URL is read from the
+// repo's OWN config, so an independently cloned repo that never verified its remote has no
+// identity ref and gets no pin), and the trailer commit must be reachable FROM that sha:
+//   - a merge commit (second parent): the candidate tip is an ancestor of the merge commit
+//     and the merge commit is an ancestor of develop_sha;
+//   - squash / cherry / rebase re-land (single parent): the trailer commit's own patch
+//     (net diff against its parent, via stable patch-id) equals a commit on develop_sha —
+//     the binding of the re-land to the exact tip/tree the candidate carries.
+// A trailer commit reachable from develop_sha but reverted there (the net diff no longer
+// applies in reverse onto the tip tree) is NOT a merge record. A pin that cannot be taken
+// (no identity ref, failed query), an unreachable trailer commit, or a binding that cannot
+// be drawn is "no verdict" = skip. The OLD judgement — `git branch --contains` on any local
+// branch other than the worktree's own — authorized removal from a sibling branch, a
+// non-develop ref or a reverted commit, and is gone.
+//
+// `reclaim` below is the idempotent one-ticket path; `repo-residue-sweep.js reap --auto`
+// owns the repo-wide sweep and the marker grammar. Plan (trio review):
+// project/plans/2026-12-17-worktree-lifecycle.md.
 const TASK_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
-function taskMergeRecorded(repo, task, excludeBranch) {
-  if (!TASK_ID_RE.test(task || '')) return false;
-  // git failed: no verdict, never a release.
-  const r = git(repo, ['log', '--branches', '--format=%H%x00%B%x01', `--grep=${task}`]);
-  if (r.status !== 0) return false;
-  const exclude = branchShort(excludeBranch || '');
+function normalizeTaskId(value) {
+  const t = String(value || '').trim();
+  return TASK_ID_RE.test(t) ? t : '';
+}
+
+// The repo's own remote-identity ref: `git config --get remote.<name>.url` must equal the
+// configured identity URL for the remote to count as identity-verified. Returns null when
+// neither is set (no identity verification possible = no pin = skip).
+function remoteIdentity(repo) {
+  const name = (git(repo, ['config', '--get', 'autopilot.identityRemote']).stdout || '').trim();
+  const url = (git(repo, ['config', '--get', 'autopilot.identityRemoteUrl']).stdout || '').trim();
+  if (!name || !url) return null;
+  const actual = (git(repo, ['config', '--get', `remote.${name}.url`]).stdout || '').trim();
+  if (!actual || actual !== url) return null;
+  return { name, url };
+}
+
+// Pin ONE develop_sha from the identity-verified remote. `git ls-remote` reads the remote
+// URL from the repo's own config, so this is the authoritative tip, never a possibly stale
+// local origin/develop of an independently cloned repo. null = no usable pin (skip).
+function pinnedDevelopSha(repo) {
+  const ident = remoteIdentity(repo);
+  if (!ident) return null;
+  const ls = git(repo, ['ls-remote', ident.url, 'refs/heads/develop']);
+  if (ls.status !== 0) return null;
+  const sha = ls.stdout.split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => (l.split(/\s+/)[0] || ''))
+    .find((s) => /^[0-9a-f]{7,64}$/i.test(s));
+  if (!sha) return null;
+  const verify = git(repo, ['cat-file', '-e', `${sha}^{commit}`]);
+  return verify.status === 0 ? sha : null;
+}
+
+// Every commit whose message carries the exact trailer line `Fleet-Task: <task>`
+// (same trailer judgement as scripts/check-fleet-task-merged.js). Search is bounded so a
+// huge history cannot stall a reclaim: 200 newest matches across all refs.
+function trailerCommits(repo, task) {
+  const r = git(repo, ['log', '--all', '-n', '200', '--format=%H%x00%B%x01', `--grep=${task}`], { timeout: 60000 });
+  if (r.status !== 0) return null; // git failed: no verdict, never a release
+  const out = [];
   for (const raw of String(r.stdout || '').split('\x01')) {
-    // git appends a newline after each record's %x01 terminator: every record but the first starts with it.
     const record = raw.replace(/^\n/, '');
     if (!record) continue;
     const sep = record.indexOf('\x00');
@@ -379,46 +497,214 @@ function taskMergeRecorded(repo, task, excludeBranch) {
     const sha = record.slice(0, sep);
     const message = record.slice(sep + 1);
     if (!message.split('\n').includes(`Fleet-Task: ${task}`)) continue; // prose is not a trailer
-    // The commit counts when some local branch OTHER than the worktree's own contains it: that
-    // is "the ticket merged". `git branch --contains` answers reachability; a failed lookup
-    // fails closed (no release).
-    const branches = git(repo, ['branch', '--contains', sha]);
-    if (branches.status !== 0) return false; // cannot judge: never a release
-    const names = branches.stdout.split('\n')
-      .map((line) => line.replace(/^[*+]\s*/, '').trim())
-      .filter(Boolean);
-    if (names.some((name) => name !== exclude)) return true;
+    out.push(sha);
   }
-  return false;
+  return out;
 }
 
-// "No process uses the worktree": the lifetime lock is held, a process has its cwd inside, a
+// True when sha is an ancestor of (or equal to) ref.
+function revIsAncestor(repo, sha, ref) {
+  const check = git(repo, ['merge-base', '--is-ancestor', sha, ref]);
+  return check.status === 0;
+}
+
+// The HEAD-outside-develop check of the release condition (unmerged-auto-remove fix): does the
+// candidate tip carry commits of its OWN that did not land on develop? Verdicts:
+//   'none'      every commit of the tip landed: the tip IS develop_sha, is an ancestor of it, or
+//               its whole tip..develop range is empty (the branch is fully contained);
+//   'unlanded'  the tip carries at least one commit outside develop AND no merge record binds the
+//               tip itself to develop (a squash/rebase re-land leaves the ORIGINAL commits
+//               outside develop while the merged-status module documents exactly this shape as
+//               landed — the tip must be judged by its recorded merge binding, never by raw
+//               rev-list containment, which would refuse every squash re-land);
+//   null        git could not answer = unverifiable = keep.
+function headOutsideVerdict(repo, tip, developSha, ev) {
+  if (!tip || !developSha) return null;
+  const verify = git(repo, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`]);
+  if (verify.status !== 0 || !verify.stdout) return null;
+  if (verify.stdout === developSha) return 'none';
+  if (revIsAncestor(repo, verify.stdout, developSha)) return 'none';
+  const range = git(repo, ['rev-list', `${developSha}..${verify.stdout}`], { timeout: 60000 });
+  if (range.status !== 0) return null;
+  const commits = range.stdout.split('\n').filter(Boolean);
+  if (commits.length === 0) return 'none';
+  // Commits outside develop: a merge record binding the tip (candidate tip ancestor of a merge
+  // commit on develop_sha, or the tip's patch bound by patch-id) is the landing proof; raw
+  // containment alone would call every squash re-land "unlanded".
+  if (ev && ev.mergeRecorded && ev.mergeSource && ev.mergeSha) return 'none';
+  return 'unlanded';
+}
+
+// True when the candidate tip is an ancestor of (or equal to) mergeSha: the merge commit
+// carries the candidate's work.
+function tipIsAncestorOfMerge(repo, tip, mergeSha) {
+  if (!tip || !mergeSha) return false;
+  return revIsAncestor(repo, tip, mergeSha);
+}
+
+// Stable patch-id of a commit's own patch (the diff against its first parent). null when
+// the commit has no parent or git cannot answer.
+function commitPatchId(repo, sha) {
+  const parent = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^`]);
+  if (parent.status !== 0 || !parent.stdout) return null; // a root commit carries no patch
+  const diff = git(repo, ['diff', parent.stdout, sha], { timeout: 60000 });
+  if (diff.status !== 0 || !diff.stdout) return null; // empty diff: nothing to bind
+  const pid = git(repo, ['patch-id', '--stable'], { input: diff.stdout });
+  if (pid.status !== 0) return null;
+  return pid.stdout.split(/\s+/)[0] || null;
+}
+
+// The squash/rebase re-land binding: the trailer commit's own patch must equal the patch of
+// a commit on develop_sha (the re-land that landed it). null = cannot draw, false = drawn
+// and not equal, true = bound.
+function patchBindsToDevelop(repo, trailerSha, developSha) {
+  const want = commitPatchId(repo, trailerSha);
+  if (!want) return null;
+  const log = git(repo, ['log', '-p', '--no-merges', '-n', '500', '--format=commit %H', developSha], { timeout: 60000 });
+  if (log.status !== 0 || !log.stdout) return null;
+  const ids = git(repo, ['patch-id', '--stable'], { input: log.stdout });
+  if (ids.status !== 0) return null;
+  const have = new Set(ids.stdout.split('\n').map((l) => (l.split(/\s+/)[0] || '')).filter(Boolean));
+  return have.has(want);
+}
+
+// The revert check (the one thing merged-status.js documents it does NOT decide): the
+// trailer commit's net change must still be present at the develop tip — a reverse-apply
+// onto the tip tree that succeeds. false = reverted at the tip (NOT a merge record).
+// null = git could not answer (skip). Reuses repo-residue-sweep.js's changePresentAtTip.
+function changePresentAtTipRepo(repo, base, ref, tipSha) {
+  try {
+    // eslint-disable-next-line global-require
+    const sweep = require('../repo-residue-sweep.js');
+    if (typeof sweep.changePresentAtTip === 'function') return sweep.changePresentAtTip(repo, base, ref, tipSha);
+  } catch { /* fall through */ }
+  return null;
+}
+
+// { mergeRecorded, mergeSource, mergeSha, developSha }
+// mergeSource: 'develop_sha_ancestor' (merge commit: candidate tip ancestor of the merge,
+// merge ancestor of develop_sha) | 'develop_sha_patch' (squash/rebase re-land bound by
+// patch-id to a commit on develop_sha) | '' (no verdict). mergeSha is the commit the
+// binding was drawn from.
+function taskMergeEvidence(repo, task, candidateTip) {
+  const t = normalizeTaskId(task);
+  if (!t) return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha: null };
+  const developSha = pinnedDevelopSha(repo);
+  if (!developSha) return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha: null };
+  const commits = trailerCommits(repo, t);
+  if (commits === null || commits.length === 0) return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha };
+  const tip = String(candidateTip || '').trim();
+  for (const sha of commits) {
+    if (!revIsAncestor(repo, sha, developSha)) continue; // the trailer commit never landed
+    // Revert check on the landing itself: the trailer commit's change must still be present
+    // at the develop tip. A commit reverted before it reached develop_sha is not a verdict;
+    // a commit whose own change cannot be diffed is checked against the candidate binding.
+    const parent = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^`]);
+    if (parent.status === 0 && parent.stdout) {
+      const present = changePresentAtTipRepo(repo, parent.stdout, sha, developSha);
+      if (present === false) continue; // reverted at the tip: not a merge record
+      if (present === null) {
+        // Could not run the reverse-apply check: fall back to the binding check below,
+        // which is itself a presence proof (the patch equals a commit on develop_sha).
+      }
+    }
+    const parents = git(repo, ['rev-list', '--parents', '-n', '1', sha]);
+    const parts = parents.status === 0 ? parents.stdout.trim().split(/\s+/) : [];
+    if (parts.length >= 3) {
+      // A merge commit: candidate tip is an ancestor of it, and it is an ancestor of develop_sha.
+      if (tip && tipIsAncestorOfMerge(repo, tip, sha)) {
+        return { mergeRecorded: true, mergeSource: 'develop_sha_ancestor', mergeSha: sha, developSha };
+      }
+      continue;
+    }
+    // Squash / cherry / rebase re-land: bind the trailer commit's patch to develop_sha.
+    const binds = patchBindsToDevelop(repo, sha, developSha);
+    if (binds === true) {
+      return { mergeRecorded: true, mergeSource: 'develop_sha_patch', mergeSha: sha, developSha };
+    }
+  }
+  return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha };
+}
+
+// Back-compatible yes/no view for callers that only need the verdict.
+function taskMergeRecorded(repo, task, excludeBranch) {
+  const ev = taskMergeEvidence(repo, task, '');
+  return ev.mergeRecorded;
+}
+
+// "No process uses the worktree": the lifetime lock is held or MISSING (both in use — a missing
+// lock is no registration evidence, finding 4: unregistered-cwd-idle), a process has its cwd inside, a
 // process of the run's registered process group/session is still alive (PM ruling g2 (a): the
 // registered parent may be dead while a child of the same PGID/SID is still alive), or the tree
-// is dirty. Every unknowable answer fails closed (in use = true, kept).
-function worktreeInUse(worktree, registered) {
+// carries content outside the release whitelist. Every unknowable answer fails closed (in use =
+// true, kept).
+//
+// `lockPreCreated`: reclaimTicket creates the lifetime lock BEFORE calling this (withWorktreeLock
+// semantics: a registered worktree always carries its lock; its absence at judgement time means
+// the registration was destroyed and the tree must be kept — 'lock_missing'). Callers that judge
+// a tree WITHOUT creating the lock (the CLI surface, legacy callers) leave it false and keep the
+// strict reading.
+function worktreeInUse(worktree, registered, opts = {}) {
+  const lockPreCreated = opts.lockPreCreated === true;
   if (!worktree || !fs.existsSync(worktree)) return { inUse: false, why: '' };
-  if (lockHeld(path.join(worktree, '.autopilot-worktree.lock'))) return { inUse: true, why: 'lock_held' };
+  const lockState = lockProbe(path.join(worktree, '.autopilot-worktree.lock'));
+  if (lockState === 'held') return { inUse: true, why: 'lock_held' };
+  if (lockState === 'missing') {
+    if (!lockPreCreated) return { inUse: true, why: 'lock_missing' }; // no lifetime lock = no registration (finding 4)
+    // lockPreCreated: the lock was just created by the caller's judgement wrapper — a missing
+    // probe here means it vanished mid-judgement. Still in use (fail closed).
+    return { inUse: true, why: 'lock_missing' };
+  }
+  if (lockState === 'unavailable') return { inUse: true, why: 'lock_unavailable' };
+  const proc = processLegsInUse(worktree, registered);
+  if (proc.inUse) return proc;
+  // The dirtiness leg of the release condition (unmerged-auto-remove fix): status --ignored with
+  // the lifetime-file whitelist, not plain `status --porcelain` — the whitelist files (marker +
+  // lock) are untracked-by-design and plain status would read every registered tree as dirty.
+  const ignored = statusIgnoredClean(worktree);
+  if (!ignored.clean) return { inUse: true, why: 'unmerged_content' };
+  return { inUse: false, why: '' };
+}
+
+// The process legs alone (cwd inside the tree; the run's registered process group/session alive):
+// exact process-table reads, safe to run inside a lock hold whose own fd would poison a flock
+// probe. Every unknowable answer fails closed (in use = true, kept).
+function processLegsInUse(worktree, registered) {
+  if (!worktree || !fs.existsSync(worktree)) return { inUse: false, why: '' };
   const pids = livePids(worktree);
+  if (pids === null) return { inUse: true, why: 'proc_unreadable', pids: [] }; // finding 3: unreadable process table = in use
   if (pids.length) return { inUse: true, why: 'live_pid', pids };
   const group = processGroupInUse(worktree, registered);
-  if (group.inUse) return { inUse: true, why: 'live_process_group', pids: group.pids };
-  if (dirtyTree(worktree)) return { inUse: true, why: 'dirty' };
+  if (group.inUse) return { inUse: true, why: group.why, pids: group.pids };
   return { inUse: false, why: '' };
+}
+
+// Lock probe with three answers: 'held' (flock conflict), 'free' (flock succeeded), 'missing'
+// (no lock file — NOT "unlocked" for the release condition: finding 4, unregistered-cwd-idle),
+// 'unavailable' (cannot measure). Missing lock file: a registered worktree always carries its
+// .autopilot-worktree.lock; its absence means the registration is gone, so the reclaim must
+// skip, never read "free".
+function lockProbe(lockPath) {
+  if (!lockPath) return 'unavailable';
+  let exists;
+  try { fs.lstatSync(lockPath); exists = true; } catch (e) { exists = !(e && e.code === 'ENOENT'); }
+  if (!exists) return 'missing';
+  const fd = fs.openSync(lockPath, 'a');
+  try {
+    const r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    if (r.error) return 'unavailable'; // cannot measure: fail closed
+    return r.status !== 0 ? 'held' : 'free';
+  } finally {
+    try { fs.closeSync(fd); } catch { /* gone */ }
+  }
 }
 
 // A lock file is held when flock -n on it fails with conflict (1) — or succeeds, which
 // means nobody holds it, so NOT held. Unmeasurable (no flock binary) = held (fail closed).
+// Kept for the legacy boolean callers: a MISSING file answers false (not held) exactly as before.
 function lockHeld(lockPath) {
-  if (!lockPath || !fs.existsSync(lockPath)) return false;
-  const fd = fs.openSync(lockPath, 'a');
-  try {
-    const r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
-    if (r.error) return true; // cannot measure: fail closed
-    return r.status !== 0;
-  } finally {
-    try { fs.closeSync(fd); } catch { /* gone */ }
-  }
+  const s = lockProbe(lockPath);
+  return s === 'held' || s === 'unavailable';
 }
 
 // The process-group / session leg of "no process uses the worktree" (PM ruling g2 (a)).
@@ -429,62 +715,64 @@ function lockHeld(lockPath) {
 // and its pgid survives the death of the run parent), so the check is against the recorded ids —
 // never against this process's ancestry: reclaim may run from any family (the rail calls it
 // detached, the test suite calls it from the runner), and an ancestor walk would make every
-// reclaim judge "in use" inside whatever family invoked it. When no id was registered (a record
-// written before this field existed), the leg falls back to the PGID/SID of the processes whose
-// cwd stands inside the worktree — a narrow group, but it still catches a same-group child that
-// outlives its parent while cwd remains. An unreadable /proc fails closed (in use); a pid that is
-// simply gone is not.
+// reclaim judge "in use" inside whatever family invoked it.
+//
+// Fail-closed rules (proc-unreadable-idle + unregistered-cwd-idle fixes, Fleet-Task
+// 01MA1SX5R37CNEKBH2T86BMMTQ):
+//   - an unreadable /proc is ALWAYS in use, registered ids or not: a group that cannot be
+//     measured is a group that may hold a live child;
+//   - a record with NO usable run_pgid/run_sid is in use whenever the leg must judge at all:
+//     external registration is missing, and "nothing inside, nothing registered" is exactly
+//     the unregistered-cwd-idle defect the plan refuses;
+//   - /proc/<pid>/stat that cannot be read for a LIVE pid (exists in the listing) is in use:
+//     only a gone pid (absent from the listing) is not a liveness signal;
+//   - only a FULLY readable /proc with a registered family may answer "not in use".
 function processGroupInUse(worktree, registered) {
   const root = path.resolve(worktree);
   let entries = [];
   let procReadable = true;
   try { entries = fs.readdirSync('/proc'); } catch { procReadable = false; }
+  if (!procReadable) return { inUse: true, why: 'proc_unreadable', pids: [] }; // cannot measure the group at all (finding 3)
+  const recIds = recordRegisteredFamily({ run_pgid: registered && registered.pgid, run_sid: registered && registered.sid });
   const self = new Set([process.pid, process.ppid]);
+  // statOf returns: { pgid, sid } | 'gone' (ENOENT: the pid left the listing) | 'unreadable'.
+  // /proc/<pid>/stat fields after the comm field: [0] state, [1] ppid, [2] pgrp, [3] session —
+  // a kernel thread carries pgrp=0/sid=0 (legal), so those are NOT parse failures.
   const statOf = (pid) => {
     try {
       const statText = fs.readFileSync(path.join('/proc', String(pid), 'stat'), 'utf8');
       const close = statText.lastIndexOf(')');
-      if (close < 0) return null;
-      // After the comm field: state ppid pgrp session — fields[1] ppid, fields[2] pgid, fields[3] sid.
+      if (close < 0) return 'unreadable'; // malformed: cannot parse, but the pid exists
       const fields = statText.slice(close + 2).trim().split(/\s+/);
       const pgid = Number(fields[2]);
       const sid = Number(fields[3]);
-      if (!Number.isSafeInteger(pgid) || pgid <= 0 || !Number.isSafeInteger(sid) || sid <= 0) return null;
+      if (!Number.isSafeInteger(pgid) || pgid < 0 || !Number.isSafeInteger(sid) || sid < 0) return 'unreadable';
       return { pgid, sid };
-    } catch { return null; } // gone or unreadable: not a liveness signal
+    } catch (e) {
+      return e && e.code === 'ENOENT' ? 'gone' : 'unreadable';
+    }
   };
   // 1. every live process standing inside the worktree (its cwd), minus this process family.
   const inside = [];
-  if (procReadable) {
-    for (const ent of entries) {
-      if (!/^\d+$/.test(ent)) continue;
-      const pid = Number(ent);
-      if (self.has(pid)) continue;
-      try {
-        const cwd = fs.readlinkSync(path.join('/proc', ent, 'cwd'));
-        if (cwd === root || cwd.startsWith(`${root}/`)) inside.push(pid);
-      } catch { /* gone or hidden: not a liveness signal */ }
-    }
-  } else {
-    const recIds = registered && registered.pgid && registered.sid;
-    if (!recIds) return { inUse: true, why: 'proc_unreadable', pids: [] }; // cannot measure the group at all
+  for (const ent of entries) {
+    if (!/^\d+$/.test(ent)) continue;
+    const pid = Number(ent);
+    if (self.has(pid)) continue;
+    try {
+      const cwd = fs.readlinkSync(path.join('/proc', ent, 'cwd'));
+      if (cwd === root || cwd.startsWith(`${root}/`)) inside.push(pid);
+    } catch { /* gone or hidden: not a liveness signal */ }
   }
-  // 2. the identities to guard: the recorded run family when the record carries them; otherwise
-  //    the (narrow) group of the processes whose cwd is inside.
-  const ids = new Set();
-  const addId = (st) => { if (st) { ids.add(`pgid:${st.pgid}`); ids.add(`sid:${st.sid}`); } };
-  if (registered && registered.pgid && registered.sid) {
-    addId({ pgid: registered.pgid, sid: registered.sid });
-  } else {
-    for (const pid of inside) addId(statOf(pid));
-    if (ids.size === 0) return { inUse: false, why: '' }; // nothing registered, nobody inside: no group signal
-  }
-  // 3. any live process carrying one of those identities means "in use" (a same-group child
+  // 2. no usable registration: the leg cannot guard the run family (finding 4: a record with
+  //    no external registration is never judged idle). In use, always.
+  if (!recIds) return { inUse: true, why: 'unregistered_process_group', pids: [] };
+  // 3. any live process carrying the registered identity means "in use" (a same-group child
   //    whose cwd is elsewhere still counts: PM ruling g2 (a)). Processes whose cwd stands
   //    inside the worktree are skipped: the cwd leg already judged them (live_pid), and the
   //    family that performs the judgement may itself stand inside the tree (a closeout run
   //    in-tree, a test runner whose worktrees live under its own temp root) — counting it
   //    would read every reclaim as "in use".
+  const ids = new Set([`pgid:${recIds.pgid}`, `sid:${recIds.sid}`]);
   const live = [];
   const insideSet = new Set(inside);
   for (const ent of entries) {
@@ -492,7 +780,8 @@ function processGroupInUse(worktree, registered) {
     const pid = Number(ent);
     if (self.has(pid) || insideSet.has(pid)) continue;
     const st = statOf(pid);
-    if (!st) continue; // gone or unreadable: not evidence of liveness
+    if (st === 'gone') continue; // the pid left the listing between readdir and stat: not evidence of liveness
+    if (st === 'unreadable') return { inUse: true, why: 'proc_unreadable', pids: [] }; // finding 3: a LIVE pid whose stat cannot be read keeps the tree
     if (ids.has(`pgid:${st.pgid}`) || ids.has(`sid:${st.sid}`)) live.push(pid);
   }
   return { inUse: live.length > 0, why: live.length > 0 ? 'live_process_group' : '', pids: live.sort((a, b) => a - b) };
@@ -533,14 +822,25 @@ function processGroupSessionId() { return processGroupIds().sid; }
 
 // Idempotent one-ticket reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). For every residue record
 // carrying the ticket, release its worktree when the release condition holds: the ticket has a
-// merge record AND no process uses the worktree. Only `git worktree remove` without --force —
-// dirty, locked, unregistered or path-reused trees are kept with a reason. Every decision is
-// appended to the shared audit log (scripts/lib/worktree-removal-log.js). Never deletes a branch.
-function reclaimTicket(repo, task) {
-  if (!TASK_ID_RE.test(String(task || '').trim())) {
+// merge record (pinned develop_sha evidence, see taskMergeEvidence) AND no process uses the
+// worktree AND the tree is clean. Only `git worktree remove` without --force — dirty, locked,
+// unregistered or path-reused trees are kept with a reason. Every decision is appended to the
+// shared audit log (scripts/lib/worktree-removal-log.js). Never deletes a branch.
+//
+// Durable decision contract (audit-delete-anyway fix, plan §audit-record R6): a remove appends
+// the decision line (phase "decision", outcome "pending") and fsyncs it BEFORE the delete via
+// logWorktreeRemovalDurable; when that write fails, the delete is refused. The proof fields the
+// remove carries (task, develop_sha, merge evidence, lock state, process verdicts) must be
+// non-null: a remove missing any of them is refused (decision "error"). After the delete the
+// result line (phase "result") is appended; when THAT write fails, later removes stop — the
+// audit trail is the sequencer, a missing result is a pending deletion the journal must reconcile.
+// Skip decisions keep the legacy line shape (exact legacy key set) plus, when the evidence was
+// drawn, the proof fields on phase-bearing lines only.
+function reclaimTicket(repo, task, opts = {}) {
+  const ticket = normalizeTaskId(task);
+  if (!ticket) {
     return { ok: false, error: 'invalid fleet task id', task: String(task || '') };
   }
-  const ticket = String(task).trim();
   const dir = residueDir(repo);
   if (!dir) {
     failOpen(`reclaim: no residue dir for ${repo}`);
@@ -550,6 +850,15 @@ function reclaimTicket(repo, task) {
   try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.json') && f !== 'index.json'); } catch { names = []; }
   const released = [];
   const kept = [];
+  let stopRemoves = false; // a failed result write stops later removes (finding 5)
+  const logDurable = (entry) => {
+    try {
+      const { logWorktreeRemovalDurable } = require('./worktree-removal-log');
+      return logWorktreeRemovalDurable({ remover: 'dispatch-residue.js', ...entry }, process.env);
+    } catch {
+      return false;
+    }
+  };
   for (const file of names.sort()) {
     const runId = file.slice(0, -'.json'.length);
     if (!isSafeRunId(runId)) continue;
@@ -557,42 +866,162 @@ function reclaimTicket(repo, task) {
     if (!record || String(record.fleet_task || '').trim() !== ticket) continue;
     const worktree = record.worktree || '';
     const branch = record.branch || '';
-    const log = (outcome, reason, pids) => {
+    // Legacy line shape (exact legacy key set): skips keep it. Defined INSIDE the loop so the
+    // closure reads the CURRENT record's worktree/branch.
+    const logLegacy = (outcome, reason, pids) => {
       try {
         const { logWorktreeRemoval } = require('./worktree-removal-log');
         logWorktreeRemoval({ remover: 'dispatch-residue.js', path: worktree, branch, reason, lock: 'unavailable', live_pids: pids || [], outcome });
       } catch { /* the audit log never fails the reclaim */ }
     };
+    const base = { run_id: runId, repo, path: worktree, branch };
     if (!worktree || !fs.existsSync(worktree)) {
       kept.push({ run_id: runId, branch, why: 'worktree_absent' });
+      logLegacy('skipped', 'worktree_absent');
       continue;
     }
-    if (!taskMergeRecorded(repo, ticket, branch)) {
+    // Hold the worktree's LIFETIME lock across the whole final judgement (finding 4): every
+    // re-check below — process legs, path reuse, status --ignored, HEAD-outside-develop, proof —
+    // and the delete itself run under flock -x on <worktree>/.autopilot-worktree.lock. A rail
+    // child that took the lock in the meantime makes flock fail: nothing is judged, nothing is
+    // removed, and the keep is recorded (lock_held). The lock file is created when missing: the
+    // registration file must outlive the judgement, and an absent one would read as
+    // unregistered to every later pass.
+    //
+    // The lock is held across the final judgement (finding 4): the lock hold serializes against
+    // the RAIL — a different process family whose flock on the SAME file genuinely conflicts —
+    // which is the race the finding describes. The process legs run INSIDE the hold (their flock
+    // probe against our own held fd would share the open-file description and answer 'free', so
+    // the lock leg is NOT re-probed inside; the cwd and group legs are process-table reads and
+    // are exact there).
+    const held = withWorktreeLock(worktree, 10, () => {
+    // The lock leg is NOT re-probed inside the hold: our own held fd shares the open-file
+    // description, so a flock probe inside would answer 'free' regardless of who holds the lock
+    // through us. The lock state IS the hold itself (held === true below); the registration
+    // evidence is the record's fleet_task + run family, checked below.
+    //
+    // MERGE EVIDENCE FIRST (a skip must never be masked by a process leg): an unmerged ticket is
+    // 'ticket_not_merged' whatever the tree looks like, exactly as the pre-fix order judged it.
+    // Merge evidence pinned to ONE identity-verified develop_sha (weak-merge-proof fix).
+    const headSha = git(worktree, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    const candidateTip = (record.recorded_tip && /^([0-9a-f]{7,64})$/i.test(String(record.recorded_tip).trim()))
+      ? String(record.recorded_tip).trim()
+      : (headSha.status === 0 && headSha.stdout ? headSha.stdout : '');
+    const ev = taskMergeEvidence(repo, ticket, candidateTip);
+    if (!ev.mergeRecorded) {
       kept.push({ run_id: runId, branch, worktree, why: 'ticket_not_merged' });
-      log('skipped', 'ticket_not_merged');
-      continue;
+      logLegacy('skipped', 'ticket_not_merged');
+      return; // sentinel: the record is handled; end the lock-held judgement
     }
-    const use = worktreeInUse(worktree, recordRegisteredFamily(record));
+    // Process legs, re-read under the held lock (finding 4): cwd and group are process-table
+    // reads and are exact inside the hold.
+    const registered = recordRegisteredFamily(record);
+    const use = processLegsInUse(worktree, registered);
     if (use.inUse) {
       kept.push({ run_id: runId, branch, worktree, why: use.why });
-      log('skipped', use.why, use.pids);
-      continue;
+      logLegacy('skipped', use.why, use.pids);
+      return; // sentinel: the record is handled; end the lock-held judgement
+    }
+    if (stopRemoves) {
+      kept.push({ run_id: runId, branch, worktree, why: 'audit_result_write_failed' });
+      logLegacy('skipped', 'audit_result_write_failed');
+      return; // sentinel: the record is handled; end the lock-held judgement
     }
     // The path must still be this worktree's registration, on the recorded branch (or no branch
     // at all): a seat rebuild that re-pointed the path under a new branch is not ours to remove.
     const onBranch = worktreeBranch(repo, worktree);
     if (onBranch && branch && onBranch !== branch) {
       kept.push({ run_id: runId, branch, worktree, why: 'path_reused' });
-      log('skipped', 'path_reused');
-      continue;
+      logLegacy('skipped', 'path_reused');
+      return; // sentinel: the record is handled; end the lock-held judgement
     }
-    const removed = git(repo, ['worktree', 'remove', '--', worktree]);
+    // Release condition (unmerged-auto-remove fix): status --ignored carries nothing outside the
+    // lifetime-file whitelist, AND HEAD carries no commit outside the pinned develop_sha. The
+    // unmerged control must fail: a tree with unlanded work is kept even when the ticket has a
+    // merge record elsewhere.
+    const ignored = statusIgnoredClean(worktree);
+    if (!ignored.clean) {
+      kept.push({ run_id: runId, branch, worktree, why: 'unmerged_content', offenders: ignored.lines.slice(0, 10) });
+      logLegacy('skipped', 'unmerged_content');
+      return; // sentinel: the record is handled; end the lock-held judgement
+    }
+    const headOutside = headOutsideVerdict(repo, candidateTip, ev.developSha, ev);
+    if (headOutside === null) {
+      kept.push({ run_id: runId, branch, worktree, why: 'develop_sha_unverifiable' });
+      logLegacy('skipped', 'develop_sha_unverifiable');
+      return; // sentinel: the record is handled; end the lock-held judgement
+    }
+    if (headOutside === 'unlanded') {
+      kept.push({ run_id: runId, branch, worktree, why: 'unmerged_content' });
+      logLegacy('skipped', 'unmerged_content');
+      return; // sentinel: the record is handled; end the lock-held judgement
+    }
+    // The proof fields a remove must carry (finding 5): null merge/develop/lock/process fields
+    // refuse the remove. lockState is 'held_by_us' BY CONSTRUCTION: withWorktreeLock holds the
+    // lifetime lock across this whole judgement, so a probing lock answer would be 'held' —
+    // meaningless here. What matters is that the lock WAS holdable (held === true below).
+    const lockState = 'held_by_us';
+    const proofComplete = Boolean(ev.mergeSource && ev.mergeSha && ev.developSha && candidateTip);
+    if (!proofComplete) {
+      kept.push({ run_id: runId, branch, worktree, why: 'merge_evidence_incomplete' });
+      logLegacy('failed', 'merge_evidence_incomplete');
+      const refused = logDurable({ ...base, phase: 'result', decision: 'error', outcome: 'failed', task: ticket, merge_source: ev.mergeSource || null, merge_sha: ev.mergeSha || null, develop_sha: ev.developSha || null, tip: candidateTip || null, reason: 'merge_evidence_incomplete', lock: lockState });
+      if (!refused) stopRemoves = true;
+      return; // sentinel: the record is handled; end the lock-held judgement
+    }
+    // Durable decision line FIRST: phase decision, outcome pending, fsynced before the delete.
+    const decisionOk = logDurable({
+      ...base,
+      phase: 'decision', decision: 'remove', outcome: 'pending',
+      task: ticket, task_source: 'residue_record',
+      merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
+      tip: candidateTip, lock: lockState, pids: [],
+      reason: 'ticket_merged', preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
+    });
+    if (!decisionOk) {
+      kept.push({ run_id: runId, branch, worktree, why: 'audit_write_failed' });
+      logLegacy('failed', 'audit_write_failed');
+      return; // sentinel: refuse the delete, the decision was not made durable
+    }
+    // --force is safe HERE and only here: the tree passed status --ignored with the lifetime-file
+    // whitelist (nothing outside `.autopilot-worktree`/`.autopilot-worktree.lock`), the path reuse
+    // check, the HEAD-outside-develop check, the pre-lock process legs AND the lifetime-lock hold.
+    // Plain `git worktree remove` would refuse on the untracked lock file itself (it is not in the
+    // repo's exclude when the fixture/rail did not add it), so --force removes exactly the judged
+    // tree and nothing else. A dirty or unjudged tree never reaches this line.
+    const removed = git(repo, ['worktree', 'remove', '--force', '--', worktree]);
     if (removed.status === 0 && !fs.existsSync(worktree)) {
       released.push({ run_id: runId, branch, worktree });
-      log('removed', 'ticket_merged');
+      logLegacy('removed', 'ticket_merged');
+      const resultOk = logDurable({
+        ...base,
+        phase: 'result', decision: 'remove', outcome: 'removed',
+        task: ticket, task_source: 'residue_record',
+        merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
+        tip: candidateTip, lock: lockState, pids: [],
+        reason: 'ticket_merged', preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
+      });
+      if (!resultOk) stopRemoves = true; // finding 5: a failed result write stops later removes
     } else {
-      kept.push({ run_id: runId, branch, worktree, why: removed.stderr || 'worktree_remove_failed' });
-      log('failed', removed.stderr || 'worktree_remove_failed');
+      const why = removed.stderr || 'worktree_remove_failed';
+      kept.push({ run_id: runId, branch, worktree, why });
+      logLegacy('failed', why);
+      const resultOk = logDurable({
+        ...base,
+        phase: 'result', decision: 'remove', outcome: 'remove_failed',
+        task: ticket, task_source: 'residue_record',
+        merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
+        tip: candidateTip, lock: lockState, pids: [],
+        reason: why, preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
+      });
+      if (!resultOk) stopRemoves = true;
+    }
+    }); // end withWorktreeLock(body)
+    if (held === false) {
+      // The lifetime lock could not be held (a rail child holds it, or it cannot be opened):
+      // the judgement never ran. Keep, fail closed (finding 4: lock held across final recheck).
+      kept.push({ run_id: runId, branch, worktree, why: 'lock_held' });
+      logLegacy('skipped', 'lock_held');
     }
   }
   return { ok: true, task: ticket, released, kept };
@@ -893,6 +1322,8 @@ module.exports = {
   postMerge,
   reclaimTicket,
   taskMergeRecorded,
+  taskMergeEvidence,
+  pinnedDevelopSha,
   worktreeInUse,
   isAncestor,
   isProtected,

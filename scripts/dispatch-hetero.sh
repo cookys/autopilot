@@ -1540,8 +1540,10 @@ dispatch_residue_closeout() {
     echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
     # Ticket-aware reclaim first: this run's own ticket, when it already has a merge record and
     # nothing uses the worktree (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). Idempotent, never blocks
-    # the sweep, never changes this exit; the repo-wide sweep below owns the rest.
-    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    # the sweep, never changes this exit; the repo-wide sweep below owns the rest. OFF by default
+    # (deleter-before-retirement fix): the same opt-in switch the repo-wide ticket release reads,
+    # AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 — the automatic ticket remove stays off until asked for.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ] && [ "${AUTOPILOT_RESIDUE_TICKET_RECLAIM:-0}" = "1" ]; then
       (
         [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
         [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true

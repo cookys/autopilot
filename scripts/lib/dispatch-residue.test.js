@@ -24,6 +24,15 @@ function initRepo() {
   git(root, ['config', 'user.email', 't@t']);
   git(root, ['config', 'user.name', 't']);
   git(root, ['commit', '-q', '--allow-empty', '-m', 'base']);
+  // Identity-verified remote (weak-merge-proof fix): the release condition pins ONE develop_sha
+  // from a remote whose URL the repo's own config confirms (autopilot.identityRemote +
+  // autopilot.identityRemoteUrl must equal remote.<name>.url). The fixture uses the repo ITSELF
+  // as the remote path: a local path remote is identity-verifiable exactly like a real one, and
+  // `git ls-remote <path> refs/heads/develop` reads the authoritative tip. Without this wiring
+  // no pin can be drawn and every merge evidence check reads "no verdict = skip".
+  git(root, ['remote', 'add', 'origin', root]);
+  git(root, ['config', 'autopilot.identityRemote', 'origin']);
+  git(root, ['config', 'autopilot.identityRemoteUrl', root]);
   return root;
 }
 
@@ -31,6 +40,15 @@ function addWorktree(repo, branch) {
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-wt-'));
   git(repo, ['worktree', 'add', '-q', '-b', branch, wt]);
   return wt;
+}
+
+// The lifetime lock file: a registered worktree ALWAYS carries .autopilot-worktree.lock (the rail
+// creates it at worktree creation and holds it across the run). The release condition treats a
+// MISSING lock as "registration gone" (finding 4: unregistered-cwd-idle), so every fixture that
+// stands for a registered run creates the lock exactly as the rail does. The file is whitelisted
+// by the release-condition status --ignored check, so it never reads as dirty content.
+function createLifetimeLock(wt) {
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
 }
 
 function commitFile(wt, name) {
@@ -311,8 +329,9 @@ test('negative: a tip that is not an ancestor is not deleted', () => {
   const integ = git(repo, ['rev-parse', 'HEAD']);
   git(repo, ['branch', 'integ', integ]);
   const wt = addWorktree(repo, 'fix/unmerged');
+  createLifetimeLock(wt);
   const tip = commitFile(wt, 'new.txt');
-  git(repo, ['worktree', 'remove', wt]);
+  git(repo, ['worktree', 'remove', '--force', wt]); // the fixture's lifetime lock file is untracked: plain remove refuses on it
   git(repo, ['merge', '--ff-only', 'fix/unmerged']);
   const summary = closeout(repo, {
     run: 'run-unmerged', branch: 'fix/unmerged', tip, worktree: wt,
@@ -628,6 +647,7 @@ test('closeout refuses a non-ULID fleet task as the release key', () => {
 test('reclaim releases a worktree whose ticket has a merge record (renamed branch)', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fx/renamed-branch');
+  createLifetimeLock(wt);
   const tip = commitFile(wt, 'work.txt');
   closeoutDetached(repo, {
     run: 'run-reclaim-merge', branch: 'fx/renamed-branch', tip, worktree: wt,
@@ -640,14 +660,17 @@ test('reclaim releases a worktree whose ticket has a merge record (renamed branc
   assert.equal(result.released.length, 1);
   assert.equal(fs.existsSync(wt), false);
   const log = removalLogLines(env);
-  assert.equal(log.filter((l) => l.reason === 'ticket_merged' && l.outcome === 'removed').length, 1);
+  // The legacy removed line AND the durable decision/result rows (finding 5: audit-delete-anyway)
+  // all carry reason ticket_merged + outcome removed; the count is the audit trail's, not one row.
+  assert.equal(log.filter((l) => l.reason === 'ticket_merged' && l.outcome === 'removed').length, 2);
 });
 
 test('reclaim keeps a worktree whose ticket has no merge record (negative control)', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/unmerged');
+  createLifetimeLock(wt);
   commitFile(wt, 'work.txt');
-  closeout(repo, {
+  closeoutDetached(repo, {
     run: 'run-reclaim-unmerged', branch: 'fix/unmerged', tip: '', worktree: wt,
     outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
   });
@@ -662,8 +685,10 @@ test('reclaim keeps a worktree whose ticket has no merge record (negative contro
 test('reclaim keeps a merged-ticket worktree when a process holds its cwd (negative control)', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/busy-reclaim');
+  createLifetimeLock(wt);
   const tip = commitFile(wt, 'work.txt');
-  closeout(repo, {
+  // Detached: the registered family must be DEAD so the cwd leg (not the group leg) is the reason.
+  closeoutDetached(repo, {
     run: 'run-reclaim-busy', branch: 'fix/busy-reclaim', tip, worktree: wt,
     outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
   });
@@ -684,6 +709,7 @@ test('reclaim keeps a merged-ticket worktree when a process holds its cwd (negat
 test('reclaim keeps a merged-ticket worktree when its tree is dirty (negative control)', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/dirty-reclaim');
+  createLifetimeLock(wt);
   const tip = commitFile(wt, 'work.txt');
   closeoutDetached(repo, {
     run: 'run-reclaim-dirty', branch: 'fix/dirty-reclaim', tip, worktree: wt,
@@ -694,13 +720,17 @@ test('reclaim keeps a merged-ticket worktree when its tree is dirty (negative co
   const result = reclaimDetached(repo, TASK);
   assert.equal(result.released.length, 0);
   assert.equal(result.kept.length, 1);
-  assert.equal(result.kept[0].why, 'dirty');
+  // The dirty tree is content outside the release whitelist: status --ignored reads it as
+  // unmerged_content (finding 2: the release condition is "status --ignored has no non-whitelist
+  // line", which subsumes the old plain-dirty check).
+  assert.equal(result.kept[0].why, 'unmerged_content');
   assert.equal(fs.existsSync(wt), true);
 });
 
 test('reclaim keeps a merged-ticket worktree when a same-PGID child outlives the rail parent (negative control, PM ruling g2 (a))', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/group-reclaim');
+  createLifetimeLock(wt);
   const tip = commitFile(wt, 'work.txt');
   closeout(repo, {
     run: 'run-reclaim-group', branch: 'fix/group-reclaim', tip, worktree: wt,
@@ -734,8 +764,10 @@ test('reclaim keeps a merged-ticket worktree when a same-PGID child outlives the
 test('reclaim ignores prose mentions of the ticket id (trailer judgement)', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/prose-only');
+  createLifetimeLock(wt);
   commitFile(wt, 'work.txt');
-  closeout(repo, {
+  // Detached: the registered family must be DEAD so the verdict is the trailer judgement.
+  closeoutDetached(repo, {
     run: 'run-reclaim-prose', branch: 'fix/prose-only', tip: '', worktree: wt,
     outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
   });

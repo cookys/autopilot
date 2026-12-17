@@ -3,12 +3,15 @@
 
 // disk-guard.js - refuse to create a worktree on a nearly full disk.
 //
-//   node scripts/lib/disk-guard.js check --path <dir> [--repo <abs>] [--min-free-pct 20]
+//   node scripts/lib/disk-guard.js check --path <dir> [--repo <abs>] [--min-free-pct 20] [--reclaim]
 //
 // Exit 0 ok, 3 refused (one-line reason on stderr: free %, threshold, biggest reclaimable declared
 // artifact dirs). Below the threshold it first runs `sweep` (non-dry) on the repo and re-checks.
 // Disks >= 500 GiB require 100 GiB free; smaller disks use --min-free-pct,
 // else AUTOPILOT_DISK_GUARD_MIN_FREE_PCT, else 20.
+// --reclaim: a disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK). The threshold becomes
+// "at least 1 GiB free" — the percentage and 100 GiB rules do not apply — so a P0 reclaim ticket
+// can still be dispatched on a nearly full disk; below 1 GiB it still refuses.
 // Test seam: AUTOPILOT_DISK_GUARD_FAKE_STATFS = JSON file {"free_pct":[5,50]} (number or list; one value
 // per statfs call, the last repeats) so no test fills a real disk.
 
@@ -167,10 +170,12 @@ function printOccupants(repo) {
 }
 
 function main(argv) {
-  if (argv.shift() !== 'check') { process.stderr.write('usage: disk-guard.js check --path <dir> [--repo <abs>] [--min-free-pct N]\n'); return 2; }
+  if (argv.shift() !== 'check') { process.stderr.write('usage: disk-guard.js check --path <dir> [--repo <abs>] [--min-free-pct N] [--reclaim]\n'); return 2; }
   const o = {};
+  let reclaim = false;
   while (argv.length) {
     const a = argv.shift();
+    if (a === '--reclaim') { reclaim = true; continue; }
     if (!['--path', '--repo', '--min-free-pct'].includes(a) || !argv.length) { process.stderr.write(`disk-guard: bad argument ${a}\n`); return 2; }
     o[a.slice(2)] = argv.shift();
   }
@@ -181,7 +186,7 @@ function main(argv) {
   const repo = o.repo || lib.mainCheckoutOf(dir);
 
   const gib = 1024 ** 3;
-  const enough = (free) => free.total >= 500 * gib ? free.bytes >= 100 * gib : free.pct >= min;
+  const enough = (free) => reclaim ? free.bytes >= gib : free.total >= 500 * gib ? free.bytes >= 100 * gib : free.pct >= min;
   let free = freeSpace(dir);
   if (enough(free)) return 0;
   if (repo) {
@@ -196,8 +201,14 @@ function main(argv) {
     const top = dry.removed.sort((a, b) => b.bytes - a.bytes).slice(0, 3).map((x) => `${x.worktree}/${x.path} ${human(x.bytes)}`);
     if (top.length) hint = top.join(', ');
   }
-  const reason = free.total >= 500 * gib ? `free ${human(free.bytes)} < min 100G` : `free ${free.pct.toFixed(1)}% < min ${min}%`;
-  process.stderr.write(`disk-guard: refused: ${reason} on ${dir}; biggest reclaimable declared artifacts: ${hint}\n`);
+  const reason = reclaim
+    ? `free ${human(free.bytes)} < min 1G (reclaim)`
+    : free.total >= 500 * gib ? `free ${human(free.bytes)} < min 100G` : `free ${free.pct.toFixed(1)}% < min ${min}%`;
+  // A disk-cleanup dispatch must not be dead-locked out: name the way past this refusal too.
+  const fixHint = reclaim
+    ? 'this check ran with --reclaim (min 1 GiB free); free at least 1 GiB and rerun'
+    : 'if this is a disk-cleanup dispatch, add a whole line "Reclaim: disk" to the brief or rerun with --reclaim (min 1 GiB free)';
+  process.stderr.write(`disk-guard: refused: ${reason} on ${dir}; biggest reclaimable declared artifacts: ${hint}; ${fixHint}\n`);
   printOccupants(repo);
   return 3;
 }

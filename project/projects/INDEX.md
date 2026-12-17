@@ -885,3 +885,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-17 | [0a-c6](../plans/2026-12-17-0a-c6.md) | active | — | [plan](../plans/2026-12-17-0a-c6.md) |
 | 2026-12-17 | [th4350-ticketrun-lane](../plans/2026-12-17-th4350-ticketrun-lane.md) | active | — | [plan](../plans/2026-12-17-th4350-ticketrun-lane.md) |
 | 2026-12-17 | [allowlist-stale](../plans/2026-12-17-allowlist-stale.md) | active | — | [plan](../plans/2026-12-17-allowlist-stale.md) |
+| 2026-12-17 | [0a-c5](../plans/2026-12-17-0a-c5.md) | active | — | [plan](../plans/2026-12-17-0a-c5.md) |

@@ -569,6 +569,31 @@ if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(
 else
   fail 'caseQ: claimed queued ticket leaves the candidates'
 fi
+# caseW. The object shape of waiting_on: fleet stores it as an object, and a requeued ticket
+# carries an emptied wait object. The retired String() check read String({}) as "[object Object]"
+# and stranded every requeued ticket. Negative control: restore the retired String() check and
+# caseW-A goes red (the emptied object is misread as a present wait).
+W_WAIT_OBJ="01WWWWWWWWWWWWWWWWWWWWWWWW"   # queued, waiting_on:{} -> a candidate
+W_WAIT_REAL="01VVVVVVVVVVVVVVVVVVVVVVVV"  # open, waiting_on:{kind,target} -> rejected
+printf '%s\n' "[{\"task_id\":\"$W_WAIT_OBJ\",\"state\":\"queued\",\"waiting_on\":{},\"priority\":\"P0\",\"title\":\"queued-wait-obj\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":1' 'caseW: queued ticket with emptied wait object is startable'
+assert_contains "$out" '"title":"queued-wait-obj"' 'caseW: queued ticket appears in candidates'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$W_WAIT_OBJ"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseW: queued ticket with emptied wait object is a candidate'
+fi
+printf '%s\n' "[{\"task_id\":\"$W_WAIT_REAL\",\"state\":\"open\",\"waiting_on\":{\"kind\":\"task\",\"target\":\"$W_WAIT_OBJ\"},\"priority\":\"P0\",\"title\":\"open-wait-real\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":0' 'caseW: open ticket with real wait object is not startable'
+assert_contains "$out" '"reason":"waiting_on"' 'caseW: open ticket with real wait object reports waiting_on'
+assert_not_contains "$out" '"title":"open-wait-real"' 'caseW: open ticket with real wait object is not a candidate'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$W_WAIT_REAL"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseW: open ticket with real wait object leaves the candidates'
+fi
 # Restore the default open queue the later gateway cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # Gateway capacity is independent of running state.

@@ -449,13 +449,7 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
       if (m) repo = m[1];
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) repo = "";
-    const pickRev = (obj) => {
-      if (!obj || typeof obj !== "object") return "";
-      if (typeof obj.revision === "string" && obj.revision !== "") return obj.revision;
-      if (typeof obj.version === "string") return obj.version;
-      return "";
-    };
-    const revision = pickRev(o) || pickRev(o.task);
+    const revision = [o.task?.revision, o.revision, o.task?.version, o.version].find(v => typeof v === "string" && v !== "") || "";
     process.stdout.write(JSON.stringify({ title, body: context, done_when: items, repo, revision }));
   });')" || {
   echo "dispatch-ticket: fleet task show $TICKET printed no parseable JSON object" >&2

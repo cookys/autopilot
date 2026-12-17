@@ -504,7 +504,7 @@ seat_queue_rows() {
         }
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
-        const revision = typeof r.revision === "string" ? r.revision : (typeof r.version === "string" ? r.version : "");
+        const revision = [r.task?.revision, r.revision, r.task?.version, r.version].find(v => typeof v === "string" && v !== "") || "";
         cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120), revision });
       }
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

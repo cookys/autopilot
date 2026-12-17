@@ -46,6 +46,13 @@ bash "$CLAIM" version --ticket "$T" --revision "--require=$payload" >"$TEST_TMP/
 assert_eq "$rc_req" "2" "require-shaped revision is rejected by the version grammar"
 assert_file_absent "$mark" "require-shaped revision does not preload"
 
+# Reconcile archives a claim whose executor has exited.
+sleep 0 & dead_pid=$!
+wait "$dead_pid" || true
+bash "$CLAIM" acquire --ticket "$T" --version dead-reconcile --seat alpha --run dead --executor "$dead_pid" >/dev/null
+bash "$CLAIM" reconcile >/dev/null
+assert_file_absent "$REFILL_CLAIM_STORE/active/$T/dead-reconcile/claim.json" "reconcile archives a dead executor"
+
 # ---- one version for sweep, dispatch, adapter, and ticket-run ----
 expect="$(bash "$CLAIM" version --ticket "$T" --revision "$REV")"
 assert_eq "$expect" "$REV" "shared version function keeps the task revision"
@@ -69,7 +76,7 @@ case "\$1 \$2" in
   "peers --json") printf '[]\n' ;;
   "lock list") printf '[]\n' ;;
   "child live") printf '{"seats":[]}\n' ;;
-  "task show") printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"revision":"$REV","repo_root":"$TEST_TMP/repo"}' ;;
+  "task show") [ "\${FAKE_SHOW_FAIL:-}" != 1 ] || exit 1; [ "\${FAKE_SHOW_BAD:-}" != 1 ] || { printf invalid; exit 0; }; printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"revision":"outer-revision","version":"outer-version","task":{"revision":"$REV","version":"nested-version"},"repo_root":"$TEST_TMP/repo"}' ;;
   "tasks --assignee")
     cat "$FAKE/queue" 2>/dev/null || printf '[]\n'
     ;;
@@ -79,7 +86,7 @@ case "\$1 \$2" in
 esac
 FLEET
 chmod +x "$FAKE/fleet"
-printf '%s\n' "[{\"task_id\":\"$T\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"hello\\tworld\",\"revision\":\"$REV\"}]" > "$FAKE/queue"
+printf '%s\n' "[{\"task_id\":\"$T\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"hello\\tworld\",\"revision\":\"outer-revision\",\"version\":\"outer-version\",\"task\":{\"revision\":\"$REV\",\"version\":\"nested-version\"}}]" > "$FAKE/queue"
 cat > "$FAKE/board.js" <<'BOARD'
 const fs = require("fs");
 process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"alpha","gw_in_flight":0}]}');
@@ -146,6 +153,12 @@ out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/d
 assert_eq "$rc_ad" "10" "courier uses the task revision and loses to the sweep claim"
 assert_file_absent "$FAKE/dispatch-calls" "courier does not start a second executor"
 assert_not_contains "$out" "$digest" "courier does not fall through to the ticket digest"
+
+# Both command failure and malformed output must refuse the lookup.
+for mode in FAKE_SHOW_FAIL FAKE_SHOW_BAD; do
+  out="$(env "$mode=1" AUTOPILOT_FLEET_BIN="$FAKE/fleet" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" bash "$ADAPTER" --task "$T" --lease leaseMustfix01 --seat alpha --repo-root "$REPO" 2>&1)" && lookup_rc=0 || lookup_rc=$?
+  assert_eq "$lookup_rc" "4" "adapter refuses failed or invalid task show ($mode)"
+done
 
 # Direct dispatch acquires the same revision and records the detached child, not its own pid.
 cat > "$FAKE/ticket-run" <<'RUN'

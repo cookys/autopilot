@@ -417,16 +417,14 @@ flock -u "$LOCK_FD" 2>/dev/null
 CLAIM_SH="${REFILL_ADAPTER_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
 claim_rev="${REFILL_CLAIM_REVISION:-}"
 if [ -z "$claim_rev" ]; then
-  claim_rev="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null | node -e '
+  claim_json="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null)" || { echo "refill-adapter: task show failed" >&2; exit 4; }
+  claim_rev="$(printf '%s' "$claim_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      const i = s.indexOf("{"); const j = s.lastIndexOf("}");
-      if (i < 0 || j <= i) return;
-      let o; try { o = JSON.parse(s.slice(i, j + 1)); } catch { return; }
-      const task = o && o.task && typeof o.task === "object" ? o.task : o;
-      const rev = task && typeof task.revision === "string" && task.revision !== "" ? task.revision
-        : (task && typeof task.version === "string" ? task.version : "");
+      let o; try { o = JSON.parse(s); } catch { process.exit(1); }
+      if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(1);
+      const rev = [o.task?.revision, o.revision, o.task?.version, o.version].find(v => typeof v === "string" && v !== "") || "";
       process.stdout.write(rev);
-    });' || true)" || claim_rev=""
+    });')" || { echo "refill-adapter: invalid task JSON" >&2; exit 4; }
 fi
 claim_ver="$(bash "$CLAIM_SH" version --ticket "$TASK" --revision "$claim_rev")" || {
   echo "refill-adapter: claim version failed; not dispatching" >&2

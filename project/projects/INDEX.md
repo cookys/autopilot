@@ -888,3 +888,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-17 | [allowlist-stale](../plans/2026-12-17-allowlist-stale.md) | active | — | [plan](../plans/2026-12-17-allowlist-stale.md) |
 | 2026-12-17 | [0a-c5](../plans/2026-12-17-0a-c5.md) | active | — | [plan](../plans/2026-12-17-0a-c5.md) |
 | 2026-12-17 | [resident-d1](../plans/2026-12-17-resident-d1.md) | active | — | [plan](../plans/2026-12-17-resident-d1.md) |
+| 2026-12-17 | [allowlist-llmpg](../plans/2026-12-17-allowlist-llmpg.md) | active | — | [plan](../plans/2026-12-17-allowlist-llmpg.md) |

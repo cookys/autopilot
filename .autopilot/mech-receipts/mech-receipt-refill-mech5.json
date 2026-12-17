@@ -1,0 +1,42 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-refill-mech5.md@9696c3bbdd207e158481e22967c2736a34c2e14d#refill-mech5",
+  "plan_base_sha": "9696c3bbdd207e158481e22967c2736a34c2e14d",
+  "trio_artifact": "trio-refill-mech5.json",
+  "pm_ruling": "01MA0K3HGG0M3QR4H1V2S5JXEX",
+  "note": "PM ruling 01MA0K3HGG0M3QR4H1V2S5JXEX: one single-seat SHIP-AS-IS review (of bdaf36ccc526ccb9381c05bb3b9e1bca62893618) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "refill-mech5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "bdaf36ccc526ccb9381c05bb3b9e1bca62893618",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "bdaf36ccc526ccb9381c05bb3b9e1bca62893618",
+      "run_id": "review-1797465799-862840-1fa1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "629cdd4f716c43f47cd6ed3dc7d57d16e977d7a9",
+      "after": "ad27e50257c65f0c5efe4e56d7ca44bb0de71853"
+    },
+    {
+      "path": "scripts/refill-adapter.sh",
+      "mode": "100755",
+      "before": "f7425a88c935b78361766535e1dca856d40f6fd9",
+      "after": "0b7be893e73e9cab3f6dff821a19ad5a4c4e5742"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "3673dc178c97361819f64ce2ff87b5eb682f304d",
+      "after": "9827b7618007ea13ce2afac9a706a034360fe29d"
+    }
+  ]
+}

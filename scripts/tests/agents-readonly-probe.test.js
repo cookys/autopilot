@@ -96,8 +96,9 @@ test('case-owner (追件監督) is dispatch-authorized but file-edit-free, and p
   assert.match(body, /fleet task comment/, 'body must name fleet task comment');
   assert.match(body, /No file edits/, 'body must carry the no-edit rule');
   assert.match(body, /main line/, 'body must keep merge/release with the main line');
-  // Negative control on the gate side: the role is in claude-worker-agent-block's allow list.
+  // Negative control on the gate side: the role passes claude-worker-agent-block ONLY as
+  // subagent_type autopilot:case-owner — role-only would clear the gate without loading this
+  // agent's frontmatter (the no-file-edit boundary), the ar-analyst bypass class.
   const guard = fs.readFileSync(path.join(ROOT, 'hooks', 'dispatch-model-guard.js'), 'utf8');
-  assert.match(guard, /'case-owner'/, 'CLAUDE_WORKER_ALLOW_ROLES must include case-owner');
   assert.match(guard, /'autopilot:case-owner'/, 'CLAUDE_WORKER_ALLOW_TYPES must include autopilot:case-owner');
 });

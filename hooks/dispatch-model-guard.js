@@ -364,9 +364,13 @@ const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
 // exception below (01M9SR06SA6PV9V5EFM8JR9RHA review fix).
 // case-owner (追件監督, 01MA2H9B1SG4K6VAHM81KAK597): file-edit-free but dispatch-authorized —
 // may run dispatch-hetero.sh / fleet dispatch|send|watch|task comment to chase a dispatch to
-// release; merge and release stay with the main line (agents/case-owner.md).
+// release; merge and release stay with the main line (agents/case-owner.md). case-owner passes
+// ONLY as subagent_type autopilot:case-owner, never role-only: the role alone would clear this
+// gate while the spawned subagent never loads agents/case-owner.md frontmatter (no
+// Write/Edit/Agent), so the no-file-edit boundary would be unenforced — same bypass class as
+// the ar-analyst fix above.
 const CLAUDE_WORKER_ALLOW_ROLES = new Set([
-  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger', 'case-owner',
+  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
 ]);
 const CLAUDE_WORKER_ALLOW_TYPES = new Set([
   'autopilot:probe', 'autopilot:reviewer', 'autopilot:hands', 'autopilot:planner',

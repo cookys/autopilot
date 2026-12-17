@@ -288,8 +288,11 @@ test('D3 residue: every scan spawn carries --deadline-ms (the sweep soft deadlin
     const i = args.indexOf('--deadline-ms');
     assert.ok(i > 0, `the spawn carries --deadline-ms: ${args.join(' ')}`);
     assert.equal(Number(args[i + 1]), 30000, 'the default soft deadline is 30 s');
-    // an override reaches the child too
+    // an override reaches the child too. pub2 shares pub1's repo (and its shared scan cache), so the cache is
+    // removed first: the point of this assertion is that the override reaches the SPAWN, and a cache hit would
+    // skip the spawn entirely (the sharing itself is asserted by the S1 tests below).
     fs.rmSync(argsFile, { force: true });
+    fs.rmSync(path.join(ctx.common, 'autopilot-residue-scan.json'), { force: true });
     const { pub: pub2 } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, scanDeadlineMs: 1234 });
     const p2 = pub2.publish({ nowMs: ctx.now + 61000 });
     assert.ok(p2);
@@ -331,6 +334,115 @@ test('D3 residue: an unchanged repo is not rescanned every throttle window; a re
   } finally { ctx.cleanup(); }
 });
 
+// ---- S1 cross-seat shared scan cache (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5) --------------------------------
+// The shared cache lives in <git-common-dir>/autopilot-residue-scan.json: two publishers (two seats) on the same
+// repo must not each spawn a full scan while the fingerprint is unchanged. The counting stub below is the
+// spawn-count probe; the negative control is called out in each test that proves one.
+
+test('S1 residue: two publishers on the same repo spawn ONE scan while the fingerprint is unchanged inside 600 s (negative control: remove the readScanCache read from publish() and the second publisher spawns again — scans 2)', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));`);
+    const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
+    // Seat A (key A) and seat B (key B) — different project keys, different fact files, ONE shared cache.
+    const a = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    const bRuns = path.join(ctx.base, 'runs-b');
+    fs.mkdirSync(bRuns, { recursive: true });
+    const bLogs = [];
+    const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
+    const b = createResiduePublisher({ runsDir: bRuns, key: 'seat-b', repo: ctx.repo, writeAtomic, log: (m) => bLogs.push(m), now: () => ctx.now, sweep: stub, throttleS: 60, maxAgeS: 600 });
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    // A scans first and writes the cache.
+    assert.equal(await a.pub.publish({ nowMs: ctx.now }), true);
+    assert.equal(scans(), 1);
+    assert.ok(fs.existsSync(cacheFile), 'the scan wrote the shared cache into the git common dir');
+    const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(cached.schema, 'autopilot.residue-scan-cache/1');
+    assert.ok(typeof cached.fingerprint === 'string' && cached.fingerprint.length > 0, 'the entry carries the fingerprint');
+    assert.equal(typeof cached.scanned_at, 'number');
+    assert.ok(Array.isArray(cached.report.worktrees), 'the entry carries the report body');
+    // B publishes 5 minutes later on the SAME repo: same fingerprint, cache younger than 600 s -> no spawn.
+    assert.equal(await b.publish({ nowMs: ctx.now + 300000 }), true);
+    assert.equal(scans(), 1, 'the second seat published from the shared cache: one spawn total in 600 s');
+    const bFact = JSON.parse(fs.readFileSync(path.join(bRuns, 'seat-b.residue.json'), 'utf8'));
+    assert.equal(bFact.project_key, 'seat-b');
+    assert.equal(validateJsonSchema(schemaOf('residue.schema.json'), bFact).valid, true, 'the cached publish validates');
+    // A still within the TTL: also from the cache, still one spawn.
+    assert.equal(await a.pub.publish({ nowMs: ctx.now + 590000 }), true);
+    assert.equal(scans(), 1, 'still one spawn inside 600 s');
+    // Past the TTL (and past the 60 s per-publisher throttle of the previous start): the entry is stale, so an
+    // unchanged fingerprint scans again — the TTL is the rescan floor.
+    assert.equal(await a.pub.publish({ nowMs: ctx.now + 651000 }), true);
+    assert.equal(scans(), 2, 'after the TTL the unchanged fingerprint scans again');
+    assert.deepEqual(bLogs, []);
+  } finally { ctx.cleanup(); }
+});
+
+test('S1 residue: a fingerprint change forces a rescan even inside the TTL, and the new scan rewrites the shared cache', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));`);
+    const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
+    const a = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    assert.equal(await a.pub.publish({ nowMs: ctx.now }), true);
+    assert.equal(scans(), 1);
+    const firstEntry = fs.readFileSync(cacheFile, 'utf8');
+    // A ref change inside the TTL: the fingerprint no longer matches the cache -> immediate rescan.
+    git(ctx.repo, 'branch', 's1-change');
+    assert.equal(await a.pub.publish({ nowMs: ctx.now + 61000 }), true);
+    assert.equal(scans(), 2, 'a changed fingerprint scans even inside the TTL');
+    assert.notEqual(fs.readFileSync(cacheFile, 'utf8'), firstEntry, 'the shared cache was rewritten for the new fingerprint');
+    // The next publish within the TTL is served from the new cache entry: no third scan.
+    assert.equal(await a.pub.publish({ nowMs: ctx.now + 122000 }), true);
+    assert.equal(scans(), 2, 'the rewritten cache serves the unchanged fingerprint');
+  } finally { ctx.cleanup(); }
+});
+
+test('S1 residue: a corrupt or old-format shared cache falls back to a full scan and never shows wrong numbers', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    // The stub report carries a marker the fact file must show when it comes from a real scan.
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty' }], needs_human: [] }));`);
+    const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
+    const { pub, logs } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    const fact = () => JSON.parse(fs.readFileSync(pub.file, 'utf8'));
+    // 1. Corrupt JSON: full scan, correct numbers, no wrong numbers from the broken file.
+    fs.writeFileSync(cacheFile, '{not json');
+    assert.equal(await pub.publish({ nowMs: ctx.now }), true);
+    assert.equal(scans(), 1, 'a corrupt cache forces a scan');
+    assert.equal(fact().by_class.dirty, 1);
+    assert.deepEqual(logs, [], 'a corrupt cache is not an error: it falls back silently');
+    // 2. Old format (no schema field, a bare report): treated as no cache.
+    fs.writeFileSync(cacheFile, JSON.stringify({ worktrees: [{ class: 'clean-integrated' }] }));
+    assert.equal(await pub.publish({ nowMs: ctx.now + 61000 }), true);
+    assert.equal(scans(), 2, 'an old-format cache forces a scan');
+    assert.deepEqual(fact().by_class, { dirty: 1 }, 'the old-format file never fed the panel');
+    // 3. Foreign schema but valid-looking body: still a scan, still the stub's numbers.
+    fs.writeFileSync(cacheFile, JSON.stringify({ schema: 'autopilot.residue/1', fingerprint: 'x', scanned_at: Date.now(), report: { worktrees: [{ class: 'live' }] } }));
+    assert.equal(await pub.publish({ nowMs: ctx.now + 122000 }), true);
+    assert.equal(scans(), 3, 'a foreign-schema cache forces a scan');
+    assert.deepEqual(fact().by_class, { dirty: 1 });
+    // 4. A stale entry (fingerprint matches, scanned_at too old): scan, fresh numbers.
+    const good = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); // the last scan rewrote the cache
+    fs.writeFileSync(cacheFile, JSON.stringify({ ...good, scanned_at: Date.now() - 601000 }));
+    assert.equal(await pub.publish({ nowMs: ctx.now + 183000 }), true);
+    assert.equal(scans(), 4, 'a stale cache entry forces a scan');
+    assert.deepEqual(fact().by_class, { dirty: 1 });
+    // 5. The cache the last scan wrote is fresh and serves the next publish (no fifth scan).
+    assert.equal(await pub.publish({ nowMs: ctx.now + 244000 }), true);
+    assert.equal(scans(), 4, 'the rewritten fresh cache serves the publish');
+    assert.equal(validateJsonSchema(schemaOf('residue.schema.json'), fact()).valid, true);
+  } finally { ctx.cleanup(); }
+});
+
 test('D3 residue: clean-integrated + missing-dir + dirty -> reapable_worktrees 2 (a deleted worktree directory counts)', async () => {
   const ctx = residueFixture();
   try {
@@ -366,6 +478,30 @@ const autoRecord = (over = {}) => ({
 const writeAuto = (ctx, rec) => fs.writeFileSync(path.join(ctx.repo, '.git', 'autopilot-residue-auto.json'), typeof rec === 'string' ? rec : JSON.stringify(rec));
 
 const needsOf = (fact, name) => fact.needs_human.find((e) => e.path && e.path.endsWith(`/${name}`));
+
+test('S1 residue: the fingerprint key no longer carries autopilot-residue-auto.json — rewriting that file does not invalidate the fingerprint', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));`);
+    const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    assert.equal(await pub.publish({ nowMs: ctx.now }), true);
+    assert.equal(scans(), 1);
+    // reap --auto rewrote the auto record: with the old key the fingerprint would change and force a scan.
+    writeAuto(ctx, autoRecord());
+    fs.writeFileSync(path.join(ctx.common, 'autopilot-residue-auto.json'), JSON.stringify(autoRecord({ removed: [{ path: '/x/a' }, { path: '/x/b' }, { path: '/x/c' }] })));
+    assert.equal(await pub.publish({ nowMs: ctx.now + 61000 }), true);
+    assert.equal(scans(), 1, 'the auto record rewrite does not invalidate the fingerprint (no scan)');
+    // ...but the auto record is still read fresh for the additive fields on a real scan (R4 behaviour kept).
+    git(ctx.repo, 'branch', 'auto-key-probe');
+    assert.equal(await pub.publish({ nowMs: ctx.now + 122000 }), true);
+    assert.equal(scans(), 2, 'a real ref change still scans');
+    assert.equal(JSON.parse(fs.readFileSync(pub.file, 'utf8')).auto_removed_count, 3, 'the fresh auto record is read on the scan');
+  } finally { ctx.cleanup(); }
+});
+
 
 test('R4 residue: the list comes from the scan, sizes by path from the auto record, auto_* from the record; the fact validates and the schema id is unchanged', async () => {
   const ctx = residueFixture();
@@ -448,7 +584,7 @@ test('R4 residue: the watcher never starts du (sizes come only from the auto rec
   assert.equal(/['"]du['"]/.test(src), false);
 });
 
-test('D3 residue: a partial report is published but disarms the success gate — a return to the same repo within maxAgeS still scans (negative control: without clearing lastScanOkMs the retry is suppressed while the file holds the partial report)', async () => {
+test('D3 residue: a partial report is published but never cached — a complete cached report for the reverted fingerprint serves the panel instead (negative control: if the partial were written to the shared cache, the cache file would hold partial:true and the next publish would serve the partial)', async () => {
   const ctx = residueFixture();
   try {
     // Stub: complete report on the 1st scan, partial on the 2nd, complete again on the 3rd.
@@ -456,25 +592,33 @@ test('D3 residue: a partial report is published but disarms the success gate —
     const stub = path.join(ctx.base, 'sweep-stub.js');
     fs.writeFileSync(stub, `const fs = require('fs'); const n = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8').trim() || 0) + 1; fs.writeFileSync(${JSON.stringify(counter)}, String(n)); const partial = n === 2; process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [], ...(partial ? { partial: true } : {}) }));`);
     fs.writeFileSync(counter, '0');
-    const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, maxAgeS: 900 });
-    // A: complete scan of repo A — arms the gate (lastScanOkMs, fingerprint of A).
+    const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, maxAgeS: 600 });
+    const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
+    // A: complete scan of repo A — the shared cache now holds A's complete report.
     assert.equal(await pub.publish({ nowMs: ctx.now }), true);
     assert.equal(fs.readFileSync(counter, 'utf8').trim(), '1');
-    // B: the repo changes (a new branch) so the fingerprint gate cannot suppress; the scan is
-    // partial and published (the file is fresher than the stale one) but NOT a success.
+    assert.ok(fs.existsSync(cacheFile), 'the complete scan wrote the shared cache');
+    // B: the repo changes (a new branch) so the cache fingerprint cannot match; the scan is
+    // partial and published (the file is fresher than the stale one) but NOT cached.
     git(ctx.repo, 'branch', 'partial-window');
     assert.equal(await pub.publish({ nowMs: ctx.now + 61000 }), true);
     assert.equal(fs.readFileSync(counter, 'utf8').trim(), '2');
-    // Back to A within maxAgeS (900 s): delete the branch so the fingerprint returns to A's, and
-    // the file still holds B's partial report. The retry must still scan — without clearing
-    // lastScanOkMs on the partial publish, the gate sees the unchanged fingerprint and suppresses
-    // the retry while the file holds the partial report. (With the clear, lastScanOkMs is null and
-    // the gate cannot suppress.)
+    // The cache must still hold A's COMPLETE report, not B's partial: a partial that reached the cache would
+    // be served to every seat for maxAgeS. (Negative control: drop the !res.partial guard on the cache write
+    // and this assertion goes red — the cache file would carry partial:true.)
+    const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(cached.report.partial, undefined, 'the partial report was not written to the shared cache');
+    // Back to A within maxAgeS (600 s): delete the branch so the fingerprint returns to A's. The cache still
+    // holds A's complete entry and it is fresh, so the next publish serves it — the panel gets a COMPLETE
+    // report for the current fingerprint instead of sitting on the partial until the TTL.
     git(ctx.repo, 'branch', '-D', 'partial-window');
     const p3 = pub.publish({ nowMs: ctx.now + 122000 });
-    assert.ok(p3, 'the retry is not suppressed by the stale success');
+    assert.ok(p3, 'the publish ran (cache read, not throttled)');
     await p3;
-    assert.equal(fs.readFileSync(counter, 'utf8').trim(), '3', 'the retry scanned: the partial publish disarmed the gate');
+    assert.equal(fs.readFileSync(counter, 'utf8').trim(), '2', 'no third scan: the complete cached report served the reverted fingerprint');
+    const fact = JSON.parse(fs.readFileSync(pub.file, 'utf8'));
+    assert.equal(fact.reapable_worktrees, 0);
+    assert.ok(!fs.existsSync(cacheFile) || JSON.parse(fs.readFileSync(cacheFile, 'utf8')).report.partial === undefined, 'the cache never holds a partial');
   } finally { ctx.cleanup(); }
 });
 
@@ -484,7 +628,13 @@ test('D3 residue: a failing scan keeps the previous file and logs one line', asy
     const { pub, logs } = publisherOf(ctx);
     assert.equal(await pub.publish({ nowMs: ctx.now }), true);
     const before = fs.readFileSync(pub.file, 'utf8');
-    const bad = publisherOf(ctx, { sweep: path.join(ctx.base, 'no-such-sweep.js') });
+    // A DIFFERENT repo: the failing publisher must not be satisfied by the shared cache of the first repo
+    // (the cache is per git-common-dir), so its spawn really runs and really fails.
+    const other = path.join(ctx.base, 'other-repo');
+    fs.mkdirSync(other);
+    git(other, 'init', '-q');
+    git(other, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
+    const bad = publisherOf(ctx, { sweep: path.join(ctx.base, 'no-such-sweep.js'), repo: other });
     assert.equal(await bad.pub.publish({ nowMs: ctx.now + 120000 }), false);
     assert.equal(fs.readFileSync(pub.file, 'utf8'), before, 'previous file untouched');
     assert.equal(bad.logs.length, 1);

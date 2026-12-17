@@ -521,12 +521,19 @@ review_head_sha_pin() {
   # would stop resolving (their -f preconditions run after this function). Absolutize the ones the
   # caller passed BEFORE the cd. `CDPATH=` and `--`: a set CDPATH makes `cd sub` print a path and
   # leave the caller's directory, so the saved path is not the file the caller named.
-  local _rl_var _rl_dir _rl
+  local _rl_var _rl_dir _rl _rl_pwd
+  # Caller pwd before any parent cd. A parent that cannot be entered must still become
+  # absolute: `|| continue` would leave the path relative, and the pin cd below would
+  # resolve --diff-file/--spec-file/--pack-file inside the commit under review.
+  _rl_pwd="$(pwd)"
   for _rl_var in DIFF_FILE SPEC_FILE PACK_FILE; do
     _rl="${!_rl_var:-}"
     [ -n "$_rl" ] || continue
     case "$_rl" in /*) continue ;; esac
-    _rl_dir="$(CDPATH= cd -- "$(dirname -- "$_rl")" >/dev/null 2>&1 && pwd)" || continue
+    _rl_dir="$(CDPATH= cd -- "$(dirname -- "$_rl")" >/dev/null 2>&1 && pwd)" || {
+      printf -v "$_rl_var" '%s' "$_rl_pwd/$_rl"
+      continue
+    }
     printf -v "$_rl_var" '%s' "$_rl_dir/$(basename -- "$_rl")"
   done
   if ! cd -- "$HEADLOCK_CWD"; then
@@ -2011,9 +2018,6 @@ cleanup() {
   [ -n "$CODEX_OUT" ] && rm -f "$CODEX_OUT"
   [ -n "$IDLE_MARKER" ] && rm -f "$IDLE_MARKER"
   [ -n "$GROK_CWD" ] && rm -rf "$GROK_CWD"
-  # C5 head-sha pin: same helper the early EXIT trap runs before this function exists.
-  # The caller's worktree is never touched.
-  review_headlock_teardown
   # Collect before the trap deletes a scratch the explicit path did not reach.
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && [ -n "$CCSHIM_CWD" ] && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   [ -n "$CCSHIM_CWD" ] && rm -rf "$CCSHIM_CWD"
@@ -2061,6 +2065,9 @@ cleanup() {
     *) REVIEW_FINAL_STATUS="aborted_rc_${_cleanup_rc}" ;;
   esac
   declare -F review_manifest_finalize >/dev/null 2>&1 && review_manifest_finalize
+  # After the final manifest: write_review_manifest reads HEADLOCK_REPO when the caller
+  # had no toplevel (identity must not bind to the pin worktree, which this removes).
+  review_headlock_teardown
   [ -n "$CODEX_ERR" ] && rm -f "$CODEX_ERR"
 }
 trap cleanup EXIT
@@ -2182,9 +2189,10 @@ write_review_manifest() {
   local root_json="null"; [ -n "${LINEAGE_ROOT:-}" ] && root_json="\"$(json_escape "$LINEAGE_ROOT")\""
   local depth_json="${LINEAGE_DEPTH:-0}"; case "$depth_json" in *[!0-9]*|"") depth_json=0 ;; esac; depth_json=$((10#$depth_json))
   # repo_identity (mods P1a R1): this rail has no --repo-root, so only the cwd's toplevel applies.
-  # With the C5 pin the cwd is the pin worktree; the identity describes the CALLER's checkout, so
-  # pass its toplevel when the pin captured one (the worktree's own toplevel would differ).
-  if declare -F repo_identity_resolve_fields >/dev/null 2>&1; then repo_identity_resolve_fields "${HEADLOCK_CALLER_ROOT:-}" "" || true; fi
+  # With the C5 pin the cwd is the pin worktree. Prefer the caller's toplevel; when that is
+  # empty (cwd outside a repo, or an unborn checkout whose toplevel did not resolve) bind to
+  # the repo that owns the pin. An empty root would probe the temp worktree.
+  if declare -F repo_identity_resolve_fields >/dev/null 2>&1; then repo_identity_resolve_fields "${HEADLOCK_CALLER_ROOT:-$HEADLOCK_REPO}" "" || true; fi
   [ -n "${REPO_IDENTITY_FIELDS:-}" ] || REPO_IDENTITY_FIELDS='"repo_identity": null, "repo_identity_source": null'
   local _rk_ident="$REPO_IDENTITY_FIELDS"
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _rk_ident="$_rk_ident, \"role_kit\": $ROLE_KIT_JSON"
@@ -2195,14 +2203,15 @@ write_review_manifest() {
   # (this rail has no --head: with a --diff-file the diff was cut from the cwd checkout, so its HEAD is the reviewed head) and the
   # cwd toplevel. All null when unknown; fleet_task is already in dispatch_attr_fields above.
   # With the C5 head-sha pin the cwd moved into the pin worktree, so the pin captures the CALLER's
-  # HEAD/toplevel before any cd (HEADLOCK_CALLER_*); a --head-sha that failed to resolve leaves them
-  # empty and the cwd probe below (the old behavior) fills them in.
+  # HEAD/toplevel before any cd (HEADLOCK_CALLER_*). Probe the cwd only when the pin did not
+  # resolve (READ_SHA empty): an empty caller HEAD (unborn checkout, or a --diff-file walk from
+  # outside a repo) must not adopt the pinned commit or the temp worktree path.
   if [ -z "${REVIEW_HEAD_SHA+x}" ]; then
     REVIEW_HEAD_SHA=""; REVIEW_REPO_ROOT=""
     if [ -n "${DIFF_FILE:-}" ]; then
       REVIEW_HEAD_SHA="${HEADLOCK_CALLER_HEAD:-}"
       REVIEW_REPO_ROOT="${HEADLOCK_CALLER_ROOT:-}"
-      if [ -z "$REVIEW_HEAD_SHA" ]; then
+      if [ -z "$REVIEW_HEAD_SHA" ] && [ -z "${READ_SHA:-}" ]; then
         REVIEW_HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
         REVIEW_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
       fi

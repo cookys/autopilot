@@ -229,4 +229,50 @@ assert_contains "$OUT" "--head-sha requires 40 or 64 lowercase hex" "leading-das
 assert_not_contains "$OUT" '"read_sha"' "leading-dash --head-sha emits no read_sha"
 assert_eq "$BEFORE" "$(_hl_count)" "invalid --head-sha creates no worktree"
 
+# 10. pin-cwd-metadata: a resolved pin whose caller has no HEAD (cwd is not a repo;
+#     --diff-file walk finds the commit) must not publish the pinned sha as manifest
+#     head or the temp worktree as repo_root. Identity binds to the repo that owns
+#     the pin (HEADLOCK_REPO), which survives teardown.
+OUTSIDE="$TEST_TMP/outside-repo"
+mkdir -p "$OUTSIDE"
+WALK_DIFF="$REPO/walk-from-outside.diff"
+printf 'diff --git a/subject.txt b/subject.txt\n' > "$WALK_DIFF"
+OUT="$(cd "$OUTSIDE" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$WALK_DIFF" \
+  --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id rv-outsideroot 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "outside-repo pin still reviews"
+assert_contains "$OUT" "\"read_sha\": \"$NEW_SHA\"" "outside-repo pin records read_sha"
+assert_contains "$OUT" "evidence=file=new head=$NEW_SHA" "outside-repo runner still reads the pinned commit"
+OMANIFEST="$AUTOPILOT_DISPATCH_RUNS_DIR/rv-outsideroot.manifest.json"
+assert_file_exists "$OMANIFEST" "outside-repo manifest written"
+assert_eq "null" "$(field "$OMANIFEST" head)" "empty caller HEAD is not replaced by the pinned sha"
+assert_eq "null" "$(field "$OMANIFEST" repo_root)" "empty caller root is not replaced by the pin worktree"
+_hl_common="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)"
+_hl_common="$(cd "$_hl_common" && pwd -P)"
+assert_eq "git-common-dir:$_hl_common" "$(field "$OMANIFEST" repo_identity)" "repo_identity is the owning repo, not the pin worktree"
+assert_eq "repo_root" "$(field "$OMANIFEST" repo_identity_source)" "identity source is the owning repo_root"
+case "$(field "$OMANIFEST" repo_identity)" in
+  *dispatch-review-headlock*) fail "repo_identity bound to the pin worktree" ;;
+esac
+
+# 11. relative-input-retarget: a relative --spec-file whose parent cannot be entered
+#     must stay anchored on the caller pwd. Otherwise the post-pin -f check loads
+#     ghost-parent/secret.spec from the commit under review.
+git -C "$REPO" switch -q --detach "$NEW_SHA"
+mkdir -p "$REPO/ghost-parent"
+printf 'FROM-THE-PINNED-COMMIT\n' > "$REPO/ghost-parent/secret.spec"
+git -C "$REPO" add -- ghost-parent/secret.spec
+git -C "$REPO" commit -qm decoy-spec
+DECOY_SHA="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" switch -q --detach "$OLD_SHA"
+[ ! -e "$REPO/ghost-parent" ] || fail "fixture: decoy spec leaked onto the caller commit"
+OUT="$(cd "$REPO" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
+  --spec-file ghost-parent/secret.spec \
+  --bin "$STUB_MARKER.pinned" --head-sha "$DECOY_SHA" --run-id rv-relparent 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "unenterable relative spec parent fails on the caller path"
+assert_contains "$OUT" "precondition_failed" "unenterable relative spec is precondition_failed"
+assert_contains "$OUT" "--spec-file must be a readable regular file" "spec precondition names the caller path"
+assert_not_contains "$OUT" '"status": "reviewed"' "pinned commit spec is not reviewed"
+assert_not_contains "$OUT" "FROM-THE-PINNED-COMMIT" "pinned commit spec body is not loaded"
+assert_eq "$OLD_SHA" "$(git -C "$REPO" rev-parse HEAD)" "relative-spec pin leaves the caller worktree alone"
+
 finalize_test

@@ -660,12 +660,15 @@ function sweepCompactionStates(stateDir, ttlSeconds) {
   } catch { /* ignore */ }
 }
 
-// source=compact restored-state keeps only the fields the compaction summary does not
-// already carry. Everything else in the checkpoint (fleet lists, model note, dispatches)
-// is dropped. The wrapped block is then capped at 1200 UTF-8 bytes.
+// source=compact restored-state prefers the fields the compaction summary does not
+// already carry. A checkpoint with none of those labels still keeps its first
+// 1000 UTF-8 bytes so the recovery title and saved body are not dropped whole.
+// The wrapped block is then capped at 1200 UTF-8 bytes.
+const COMPACT_RESTORED_BODY_KEEP_BYTES = 1000;
 const COMPACT_RESTORED_MAX_BYTES = 1200;
 function keepCompactRestoredFields(text) {
-  const kept = String(text || '').split('\n').filter((line) => {
+  const src = String(text || '');
+  const kept = src.split('\n').filter((line) => {
     const t = line.trim();
     if (!t || t.startsWith('#')) return false;
     if (/^branch:/i.test(t)) return true;
@@ -677,7 +680,9 @@ function keepCompactRestoredFields(text) {
     if (/^task card\b/i.test(t) || /^task:/i.test(t)) return true;
     return false;
   });
-  return kept.join('\n');
+  const filtered = kept.join('\n');
+  const chosen = filtered.trim() ? filtered : src;
+  return clipToBytes(chosen, COMPACT_RESTORED_BODY_KEEP_BYTES);
 }
 function capCompactRestoredBlock(rec) {
   const bytes = (s) => Buffer.byteLength(s, 'utf8');
@@ -958,7 +963,8 @@ function run() {
       }).join('\n');
     }
     // resume-before-selection: the defer below points the recovery's fleet section at the resume block.
-    // source=compact then keeps only the fields the summary does not carry and caps the wrapped block at 1200 bytes
+    // source=compact keeps the summary-missing fields, or the first 1000 bytes of the body when
+    // those labels are absent, then caps the wrapped block at 1200 bytes
     // (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W). Both the emitted block and the refit original use that same text,
     // so a dropped resume cannot put the duplicate fleet/model-note body back.
     if (compactionRecovery && compactionRecovery.body) {

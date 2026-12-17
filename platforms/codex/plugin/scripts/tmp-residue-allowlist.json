@@ -812,11 +812,6 @@
    "file": "scripts/ticket-run.sh",
    "match": "ticket-run-wt-XXXXXX",
    "reason": "mktemp -u (name-only, creates nothing) probe for the run worktree dir; its prefix is registered as ticket-run-wt-* and cleanup_run_wt removes it on every exit."
-  },
-  {
-   "file": "scripts/ticket-run.sh",
-   "match": "REVIEW_NV_TMPDIR=",
-   "reason": "Env hand-off of the temp-root path to the inline no_verdict quota classifier; allocates nothing itself. Its one evidence file uses the registered ticket-run-nv-quota-* prefix and is unlinked after the classifier call."
   }
  ]
 }

@@ -42,10 +42,16 @@
 # at all are LISTED and counted as undecidable — never as finished, never as active.
 # --batch-read prints this batch's readings: the main-line token total divided by the number of
 # tickets that were really accepted and closed, per seat and summed. A zero denominator or
-# missing usage prints 不可計算 with the reason and NEVER 0. New tickets during the window are
-# counted through the ticket-source query (RESIDENT_SOURCE_QUERY, default the fleet stub seam
-# AUTOPILOT_FLEET_BIN/FLEET_BIN `tasks --created-since`); a non-zero count is an acceptance
-# FAILURE (exit 1), not a note. Read-only: it starts, creates and comments on nothing.
+# missing usage prints 不可計算 with the reason and NEVER 0. "Missing" means the usage row carries
+# no numeric field at all, or ANY row in the window lacks usage: one unmeasured run makes the sum
+# an under-count, and an under-count divided by tickets reads as a real cost. An explicit numeric
+# 0 IS measured usage and still sums. New tickets during the window are counted through the
+# ticket-source query (RESIDENT_SOURCE_QUERY, default the fleet stub seam AUTOPILOT_FLEET_BIN/
+# FLEET_BIN `tasks --created-since`); a non-zero count is an acceptance FAILURE (exit 1), not a
+# note, and a reply holding a row that yields no ticket id is unparseable rather than a shorter
+# count. --window from_ms,to_ms pins the window (epoch ms, to > from); when it is not usable the
+# query is NOT run and acceptance fails with that window reason, because a zero measured against
+# no window proves nothing. Read-only: it starts, creates and comments on nothing.
 # RESIDENT_INTAKE_RESOLVE / RESIDENT_INTAKE_DISPATCH override the a3b resolver and the
 # dispatch-ticket entry (tests point both at stubs; nothing here calls a live fleet).
 # Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
@@ -96,7 +102,7 @@ usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run
        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
        bash scripts/refill-sweep.sh --writeback-report --seat MEMBER [--run-id ID] [--repo-root DIR] [--state-dir DIR]
        bash scripts/refill-sweep.sh --status [--seat MEMBER] [--runs-dir DIR] [--state-dir DIR] [--json]
-       bash scripts/refill-sweep.sh --batch-read [--seat MEMBER] [--state-dir DIR] [--runs-dir DIR] [--json]
+       bash scripts/refill-sweep.sh --batch-read [--seat MEMBER] [--state-dir DIR] [--runs-dir DIR] [--window from_ms,to_ms] [--json]
 --writeback-report aggregates this batch's ticket-run result records (the --out state files) into
 exactly ONE batch summary line plus ONE exception list for the main line; per-ticket results stay
 on the original tickets. It never creates a ticket and never comments (read-only aggregation).
@@ -109,6 +115,10 @@ starts and releases nothing.
 accepted and closed, per seat and summed. A zero denominator or missing usage prints 不可計算
 with its reason and never 0; new tickets found by the ticket-source query are an acceptance
 FAILURE (exit 1), not a note.
+--window from_ms,to_ms pins that batch window for --batch-read (epoch milliseconds, to > from):
+it scopes the token ledger and the ticket-source query. Without a usable window the token ratio
+is 不可計算 and the ticket-source query is NOT run, so acceptance fails instead of claiming the
+zero it never measured.
 EOF
   exit 2
 }
@@ -358,15 +368,28 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
     }
 
     // ---- the ticket-source query: new tickets during the window, counted, never assumed zero ----------
+    // The window is the scope of the query, so a window that is not pinned, or is malformed, means
+    // the query would run against literal null bounds and answer a question nobody asked. That is
+    // not zero, so the query does not run at all and the window reason is reported instead.
+    // A row that carries no Crockford ULID is not "zero tickets": dropping it would silently
+    // shorten the count, so the whole answer is unparseable.
     function newTicketQuery(window) {
       const q = sourceQuery || null;
       if (!q) return { ok: false, reason: "source_query_not_configured", count: null, rows: [] };
+      if (!window || window.ok !== true) {
+        return { ok: false, reason: (window && window.reason) || "batch_window_not_pinned", count: null, rows: [] };
+      }
       try {
         const cmd = q.replace(/\{from_ms\}/g, String(window.from)).replace(/\{to_ms\}/g, String(window.to));
         const text = execFileSync("/bin/sh", ["-c", cmd], { encoding: "utf8", timeout: 20000 });
         let rows; try { rows = JSON.parse(text); } catch { return { ok: false, reason: "source_query_unparseable", count: null, rows: [] }; }
         if (!Array.isArray(rows)) return { ok: false, reason: "source_query_not_a_list", count: null, rows: [] };
-        const ids = rows.map((r) => (r && typeof r === "object" ? (r.task_id || r.id) : r)).filter((v) => typeof v === "string" && ULID.test(v));
+        const ids = [];
+        for (const r of rows) {
+          const v = r && typeof r === "object" ? (r.task_id || r.id) : r;
+          if (!(typeof v === "string" && ULID.test(v))) return { ok: false, reason: "source_query_unparseable", count: null, rows: [] };
+          ids.push(v);
+        }
         return { ok: true, reason: null, count: ids.length, rows: ids };
       } catch (e) {
         return { ok: false, reason: "source_query_failed", count: null, rows: [] };
@@ -494,6 +517,10 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
       return at >= window.from && at <= window.to;
     };
     const rowsFor = (seat) => [...lastByRun.values()].filter((row) => !seat || member(row.seat) === seat || row.seat === seat);
+    // Usage counts as PRESENT only when the row carries at least one numeric field. An object
+    // with no numbers in it (a stub, a truncated write, a differently-named field) is a missing
+    // numerator, not a free 0; an explicit numeric 0 is real usage and does sum.
+    const hasNumericUsage = (u) => !!u && usageKeys.some((k) => typeof u[k] === "number" && u[k] >= 0);
     const tokensFor = (seat) => {
       const rows = rowsFor(seat);
       const scoped = window.ok ? rows.filter(inWindow) : rows;
@@ -502,11 +529,13 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
       let missing = 0;
       for (const row of scoped) {
         const u = row.usage && typeof row.usage === "object" ? row.usage : null;
-        if (!u) { missing += 1; continue; }
+        if (!hasNumericUsage(u)) { missing += 1; continue; }
         for (const k of usageKeys) if (typeof u[k] === "number" && u[k] >= 0) total += u[k];
       }
-      if (missing === scoped.length) return { tokens: null, reason: "token_usage_missing", runs: scoped.length };
-      return { tokens: total, reason: missing > 0 ? "token_usage_partial" : null, runs: scoped.length };
+      // Any missing numerator makes the sum an under-count, and an under-count divided by tickets
+      // reads as a real cost. Only a complete set of rows yields a number.
+      if (missing > 0) return { tokens: null, reason: "token_usage_missing", runs: scoped.length };
+      return { tokens: total, reason: null, runs: scoped.length };
     };
 
     const ratioRow = (label, seat) => {
@@ -553,7 +582,8 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
       for (const p of usageProblems) process.stdout.write(`[batch-read-exception] ${JSON.stringify(p)}\n`);
     }
     if (!acceptanceOk) {
-      const why = srcQuery.ok ? `new tickets during the window: ${srcQuery.count} (${srcQuery.rows.join(",")})` : `ticket-source query did not prove zero (${srcQuery.reason})`;
+      const why = !srcQuery.ok && !window.ok ? `batch window not usable (${window.reason}): the ticket-source query was not run, so zero new tickets is unproven`
+        : srcQuery.ok ? `new tickets during the window: ${srcQuery.count} (${srcQuery.rows.join(",")})` : `ticket-source query did not prove zero (${srcQuery.reason})`;
       process.stdout.write(`[batch-read-failure] acceptance FAILS: ${why}\n`);
       process.exit(1);
     }

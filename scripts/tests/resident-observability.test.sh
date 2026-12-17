@@ -346,6 +346,61 @@ out_broken="$OUT"
 assert_contains "$out_broken" "closed=3" "broken ledger row: the closures are still counted"
 assert_contains "$out_broken" "ledger_row_unparseable" "broken ledger row: the bad row is listed"
 
+# ============ negative 5: usage with NO numeric field is missing, never a free 0 ===================
+# A usage object that carries no numeric field (a stub, a truncated write, a renamed field) is a
+# MISSING numerator, not usage of 0. Summing it as 0 would print per_ticket=0 — a real-looking cost
+# for a measurement that was never taken. The same two accepted tickets as the section above, but
+# the ledger rows carry only a prose field.
+ledger_nonum="$TEST_TMP/ledger-nonum"; mkdir -p "$ledger_nonum"
+node -e '
+  const fs = require("fs");
+  const rows = [
+    { run_id: "run-a1", seat: "alpha", started_at: 100, ended_at: 200, usage: { note: "numbers were not recorded" } },
+    { run_id: "run-a2", seat: "alpha", started_at: 110, ended_at: 210, usage: { note: "also none" } },
+  ];
+  fs.writeFileSync(process.argv[1] + "/dispatch-usage-197001.jsonl", rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+' "$ledger_nonum"
+run_sweep "$TEST_TMP/batch-nonum.err" --batch-read --state-dir "$ledger_nonum" --runs-dir "$runs_ok" --window "100000,260000"
+out_nonum="$OUT"
+rc_nonum="$RC"
+assert_contains "$out_nonum" "closed=3" "numeric-free usage: the closures are still counted"
+assert_contains "$out_nonum" "per_ticket=不可計算" "numeric-free usage: the ratio is not computable"
+assert_contains "$out_nonum" "reason=token_usage_missing" "numeric-free usage: the reason is named"
+assert_not_contains "$out_nonum" "per_ticket=0" "numeric-free usage: no numeric ratio is printed"
+assert_not_contains "$out_nonum" "tokens=0" "numeric-free usage: the numerator is never reported as 0"
+# Belt and braces: the whole reading is checked for ANY numeric token count, not just the two
+# spellings above — a row that printed `tokens=7` or `tokens=missing` differently would still show.
+assert_eq "$(printf '%s\n' "$out_nonum" | grep -c 'tokens=[0-9]' || true)" "0" "numeric-free usage: no row carries a numeric token count"
+
+# ============ negative 6: SOME rows missing usage makes the whole numerator missing ================
+# One run measured and one run unmeasured is NOT a total: the sum would under-count and divide an
+# under-count by tickets, printing a per-ticket cost that is silently too low. Every row must
+# carry usage before the ratio prints a number at all.
+ledger_mix="$TEST_TMP/ledger-mix"; mkdir -p "$ledger_mix"
+node -e '
+  const fs = require("fs");
+  const rows = [
+    { run_id: "run-a1", seat: "alpha", started_at: 100, ended_at: 200, usage: { input_tokens: 1000, output_tokens: 500 } },
+    { run_id: "run-a2", seat: "alpha", started_at: 110, ended_at: 210 },
+    { run_id: "run-b1", seat: "beta",  started_at: 150, ended_at: 250, usage: { input_tokens: 300, output_tokens: 100 } },
+  ];
+  fs.writeFileSync(process.argv[1] + "/dispatch-usage-197001.jsonl", rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+' "$ledger_mix"
+run_sweep "$TEST_TMP/batch-mix.err" --batch-read --state-dir "$ledger_mix" --runs-dir "$runs_ok" --window "100000,260000"
+out_mix="$OUT"
+assert_contains "$out_mix" "closed=3" "partial usage: the closures are still counted"
+assert_contains "$out_mix" "per_ticket=不可計算" "partial usage: the ratio is not computable"
+assert_contains "$out_mix" "reason=token_usage_missing" "partial usage: the reason is named"
+assert_not_contains "$out_mix" "per_ticket=750" "partial usage: the one-sided alpha sum is never reported"
+assert_not_contains "$out_mix" "per_ticket=633.33" "partial usage: the partial total is never reported"
+# The flip side: an EXPLICIT numeric 0 is real usage and still sums. The 1500/400 fixture above
+# depends on this (run-a2 carries input_tokens 0, output_tokens 0); asserted here so tightening
+# "no numeric field" cannot silently turn a measured zero into a missing row.
+run_sweep "$TEST_TMP/batch-explicit-zero.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+out_zero_explicit="$OUT"
+assert_contains "$out_zero_explicit" "per_ticket=750" "explicit zero: a measured 0 is real usage (alpha (1000+500+0+0)/2)"
+assert_contains "$out_zero_explicit" "per_ticket=633.33" "explicit zero: the 1500/400 fixture still sums"
+
 # ============================ new tickets: a non-zero count FAILS acceptance ========================
 # The ticket-source query is what proves "no new tickets during the window". One new ticket in
 # its answer is an acceptance FAILURE (exit 1), and an unanswerable query is not zero either.
@@ -366,6 +421,22 @@ timeout 60 bash "$SWEEP" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok
 rc_zero_new=$?
 assert_eq "$rc_zero_new" "0" "no new ticket: acceptance passes"
 assert_contains "$(cat "$CALLS")" "tasks --created-since 100000" "no new ticket: the query is scoped to the window start"
+# A row that yields no Crockford ULID is not "no new tickets": filtering it out would quietly
+# shorten the answer to 0 and pass acceptance. The whole reply is unparseable instead.
+printf '[{"not_an_ulid":"x"},{"task_id":"nope"}]\n' > "$FAKE_NEW_TICKETS"
+run_sweep "$TEST_TMP/batch-junk.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+out_junk="$OUT"
+rc_junk="$RC"
+assert_eq "$rc_junk" "1" "unparseable rows: acceptance fails rather than claiming zero"
+assert_contains "$out_junk" "source_query_unparseable" "unparseable rows: the reason is named"
+assert_not_contains "$out_junk" "count=0" "unparseable rows: the count is never reported as 0"
+# One real ticket ALONGSIDE a junk row: the shortened count must not stand in for the answer.
+printf '[{"task_id":"%s"},{"not_an_ulid":"x"}]\n' "$T_NEW" > "$FAKE_NEW_TICKETS"
+run_sweep "$TEST_TMP/batch-mixrows.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+out_mixrows="$OUT"
+assert_eq "$RC" "1" "mixed rows: acceptance fails rather than counting only the readable ones"
+assert_contains "$out_mixrows" "source_query_unparseable" "mixed rows: the whole answer is unparseable"
+printf '[]\n' > "$FAKE_NEW_TICKETS"
 # An unanswerable query is NOT zero: it fails the same way a non-zero count does.
 export RESIDENT_SOURCE_QUERY='false'
 run_sweep "$TEST_TMP/batch-badq.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
@@ -374,6 +445,49 @@ rc_badq="$RC"
 assert_eq "$rc_badq" "1" "unanswerable query: acceptance fails rather than claiming zero"
 assert_contains "$out_badq" "did not prove zero" "unanswerable query: the reading says why"
 unset RESIDENT_SOURCE_QUERY
+
+# ==================== negative 7: a window that is not ok runs NO query and fails ==================
+# The window is the query scope. Unpinned or malformed, the query would run against literal null
+# bounds and its "0" would prove nothing — so the query is not run and the window reason fails
+# acceptance instead.
+# The stub answers a well-formed EMPTY list, which on its own passes acceptance with count=0. That
+# is the whole point of these controls: with a usable query in place, the ONLY thing that can stop
+# the unpinned/malformed/inverted readings is the refusal to run the query at all. A reading that
+# still reaches for it reports count=0 and exits 0 — the false zero this class is about.
+#
+# The query must be one that WORKS here. hooks/tests/lib.sh points FLEET_BIN at a
+# nonexistent path, so the default query fails for an unrelated reason and every one of these
+# assertions would pass on broken code. Pointing it at this section's own stub makes the
+# "query is NOT run" assertions load-bearing: the difference between failing and passing is
+# whether the reading reached for a query that would have answered.
+export RESIDENT_SOURCE_QUERY="$STUB/fleet tasks --created-since {from_ms} --json"
+printf '[]\n' > "$FAKE_NEW_TICKETS"
+for badwin in "unpinned:" "non-numeric:abc,def" "inverted:500000,100000"; do
+  label="${badwin%%:*}"; win="${badwin#*:}"
+  : > "$CALLS"
+  if [ -n "$win" ]; then
+    run_sweep "$TEST_TMP/batch-badwin-$label.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "$win"
+  else
+    run_sweep "$TEST_TMP/batch-badwin-$label.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok"
+  fi
+  out_badwin="$OUT"
+  assert_eq "$RC" "1" "$label window: acceptance fails (a usable query must not turn it into a zero)"
+  assert_eq "$(grep -c . "$CALLS" 2>/dev/null || true)" "0" "$label window: the ticket-source query is NOT run"
+  assert_contains "$out_badwin" "count=unknown" "$label window: the new-ticket count is unknown, not 0"
+  assert_not_contains "$out_badwin" "count=0" "$label window: no zero count is printed"
+  assert_contains "$out_badwin" "acceptance FAILS" "$label window: the failure is stated"
+  assert_contains "$out_badwin" "batch_window_not_pinned" "$label window: the failure names the window reason"
+done
+# A window that is numeric but inverted is refused as malformed, not silently relabelled as
+# never pinned: the caller DID pin a window and it does not describe a usable range.
+run_sweep "$TEST_TMP/batch-badwin-reason.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "500000,100000"
+assert_contains "$OUT" "reason=window_malformed" "inverted window: the reading says the pinned window is malformed"
+# The same working query, WITH a good window, does reach the fleet: the three refusals above are
+# the window's doing, not a query that never answers in this section.
+: > "$CALLS"
+run_sweep "$TEST_TMP/batch-goodwin.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+assert_eq "$RC" "0" "pinned window: the same working query passes acceptance"
+assert_contains "$(cat "$CALLS")" "tasks --created-since 100000" "pinned window: the query IS run when the window is usable"
 
 # ============================ no window pinned: usage is unattributable, never zero ==================
 run_sweep "$TEST_TMP/batch-nowin.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok"

@@ -268,15 +268,20 @@ function resolveForSession(payload, opts = {}) {
     const manifest = loadManifest(rootDir);
     const role = resolveSeatRuleRole(payload, { ...wired, rootDir, manifest });
     const rendered = renderLayeredContext(role, { ...wired, rootDir, manifest, layer: 'both' });
+    // source=compact: one filename pointer per layer. The summary already carried the rule text.
+    const compactPointers = `L1 核心原則：${rendered.core_path}\nL2 角色規則：${rendered.role_path}`;
+    const resumePointers = rendered.text
+      .replace(readLayerFile(rootDir, rendered.core_path), `${readLayerFile(rootDir, rendered.core_path).split('\n').find((line) => line.startsWith('- **安全與隔離**'))}\n全程正體中文。核心原則：${rendered.core_path}（用到才讀）`)
+      .replace(readLayerFile(rootDir, rendered.role_path), `角色規則：${rendered.role_path}（用到才讀）`);
     return {
       active: true,
       seat: normalizeSeatMember(addr),
       role,
-      text: (payload && (payload.source === 'compact' || payload.source === 'resume'))
-        ? rendered.text
-          .replace(readLayerFile(rootDir, rendered.core_path), `${readLayerFile(rootDir, rendered.core_path).split('\n').find((line) => line.startsWith('- **安全與隔離**'))}\n全程正體中文。核心原則：${rendered.core_path}（用到才讀）`)
-          .replace(readLayerFile(rootDir, rendered.role_path), `角色規則：${rendered.role_path}（用到才讀）`)
-        : rendered.text,
+      text: payload && payload.source === 'compact'
+        ? compactPointers
+        : payload && payload.source === 'resume'
+          ? resumePointers
+          : rendered.text,
       stats: rendered.stats,
     };
   } catch {

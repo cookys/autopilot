@@ -71,14 +71,16 @@ test('compact SessionStart on a fat checkpoint stays within 3000 chars', () => {
   const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   assert.ok(ctx.length <= 3000, `context ${ctx.length} chars`);
   assert.match(ctx, /branch: feat\/ctxtrim/);
+  assert.match(ctx, /HEAD: abc1234/);
+  assert.match(ctx, /stage implement/);
+  assert.match(ctx, /next legal node: verify/);
   assert.match(ctx, /Failure counter: 4/);
-  assert.ok(ctx.includes(listPath));
-  for (const task of tasks.slice(0, 3)) assert.ok(ctx.includes(task));
-  assert.ok(!ctx.includes(tasks[3]));
-  assert.ok(ctx.includes('stuck-row-keep'));
+  assert.ok(!ctx.includes(listPath));
+  assert.ok(!ctx.includes(tasks[0]));
+  assert.ok(!ctx.includes('stuck-row-keep'));
   assert.ok(!ctx.includes('re-attach:'));
   assert.ok(!ctx.includes('/tmp/wt-0'));
-  assert.ok(ctx.includes('KEEP_UNANSWERED'));
+  assert.ok(!ctx.includes('KEEP_UNANSWERED'));
 });
 
 test('PM compact injection fits 2400 bytes and points to existing files', () => {
@@ -117,14 +119,14 @@ test('PM compact injection fits 2400 bytes and points to existing files', () => 
       assert.ok(fs.existsSync(path.join(root, match[1])), `missing ${match[1]}`);
     }
     assert.match(ctx, /角色規則：references\/seat-rules\/roles\/pm\.md/);
+    assert.ok(!ctx.includes('安全與隔離'));
     for (const pointer of [list, `${list}.state`, messages]) {
-      assert.ok(ctx.includes(pointer), `missing pointer ${pointer}`);
-      assert.ok(fs.existsSync(pointer), `missing file ${pointer}`);
+      assert.ok(!ctx.includes(pointer), `duplicate pointer still injected ${pointer}`);
     }
-    assert.match(ctx, /在途 2，球在我 1/);
+    assert.ok(!ctx.includes('在途 2，球在我 1'));
     assert.strictEqual((ctx.match(/branch: feat\/test/g) || []).length, 1);
     assert.strictEqual((ctx.match(/HEAD: abc123 test/g) || []).length, 1);
-    assert.ok(ctx.includes(`1 則未答，清單：${messages}，用 fleet recent --unseen 讀`));
+    assert.ok(!ctx.includes(`1 則未答，清單：${messages}`));
     assert.ok(!ctx.includes("from=member kind=chat"));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

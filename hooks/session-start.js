@@ -660,6 +660,40 @@ function sweepCompactionStates(stateDir, ttlSeconds) {
   } catch { /* ignore */ }
 }
 
+// source=compact restored-state keeps only the fields the compaction summary does not
+// already carry. Everything else in the checkpoint (fleet lists, model note, dispatches)
+// is dropped. The wrapped block is then capped at 1200 UTF-8 bytes.
+const COMPACT_RESTORED_MAX_BYTES = 1200;
+function keepCompactRestoredFields(text) {
+  const kept = String(text || '').split('\n').filter((line) => {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) return false;
+    if (/^branch:/i.test(t)) return true;
+    if (/^HEAD:/i.test(t)) return true;
+    if (/failure counter/i.test(t)) return true;
+    if (/^next legal node\b/i.test(t)) return true;
+    if (/^session:/i.test(t)) return true;
+    if (/^stage\b/i.test(t)) return true;
+    if (/^task card\b/i.test(t) || /^task:/i.test(t)) return true;
+    return false;
+  });
+  return kept.join('\n');
+}
+function capCompactRestoredBlock(rec) {
+  const bytes = (s) => Buffer.byteLength(s, 'utf8');
+  let body = rec.body;
+  const wrapped = () => rec.head + body + rec.tail;
+  if (bytes(wrapped()) <= COMPACT_RESTORED_MAX_BYTES) return { ...rec, body };
+  const lines = body.split('\n');
+  while (lines.length && bytes(rec.head + lines.join('\n') + rec.tail) > COMPACT_RESTORED_MAX_BYTES) lines.pop();
+  body = lines.join('\n');
+  if (bytes(rec.head + body + rec.tail) > COMPACT_RESTORED_MAX_BYTES) {
+    const room = Math.max(0, COMPACT_RESTORED_MAX_BYTES - bytes(rec.head) - bytes(rec.tail));
+    body = clipToBytes(body, room);
+  }
+  return { ...rec, body };
+}
+
 // Drop the "## Transcript Tail" section and a trailing "## LLM Context" section that still holds only the template comment.
 function slimCheckpoint(text) {
   const tailAt = text.indexOf('## Transcript Tail');
@@ -923,16 +957,25 @@ function run() {
         return !m || !git.split('\n').some((g) => g.trim().toLowerCase() === line.trim().toLowerCase());
       }).join('\n');
     }
-    // resume-before-selection: the defer below points the recovery's fleet section at the resume block; keep the
-    // ORIGINAL block so it can ride instead when the budget drops the resume block.
-    const recoveryOriginal = compactionRecovery && compactionRecovery.body
-      ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail }
-      : null;
+    // resume-before-selection: the defer below points the recovery's fleet section at the resume block.
+    // source=compact then keeps only the fields the summary does not carry and caps the wrapped block at 1200 bytes
+    // (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W). Both the emitted block and the refit original use that same text,
+    // so a dropped resume cannot put the duplicate fleet/model-note body back.
     if (compactionRecovery && compactionRecovery.body) {
       try {
         compactionRecovery.body = require('../scripts/lib/compaction-handoff.js').deferFleetToResume(compactionRecovery.body, resumeBlock);
       } catch { /* keep the checkpoint text */ }
+      if (source === 'compact') {
+        compactionRecovery.body = keepCompactRestoredFields(compactionRecovery.body);
+        const capped = capCompactRestoredBlock(compactionRecovery);
+        compactionRecovery.head = capped.head;
+        compactionRecovery.body = capped.body;
+        compactionRecovery.tail = capped.tail;
+      }
     }
+    const recoveryOriginal = compactionRecovery && compactionRecovery.body
+      ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail }
+      : null;
     // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
     const slim = slimPrefixActive(payload, homeDir);

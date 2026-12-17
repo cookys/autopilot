@@ -184,6 +184,43 @@ function unknownLine(reason) {
   return `\n\n[fleet pm resume] 狀態未知（${String(reason).split('\n')[0]}）。`;
 }
 
+// source=compact only, before digestResume: COUNTS rows whose numbers are all zero add nothing.
+// IN_FLIGHT and every AWAITING* section keep at most five lines each (header included).
+function slimCompactResumeSource(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  let section = '';
+  let rows = 0;
+  let omitted = 0;
+  const limited = (name) => name === 'IN_FLIGHT' || name.startsWith('AWAITING');
+  for (const line of lines) {
+    const m = /^([A-Z][A-Z_]*)(?=[\s\u3000]|$)/.exec(line);
+    if (m) {
+      section = m[1];
+      rows = 0;
+      if (section === 'COUNTS') {
+        const nums = line.match(/\d+/g) || [];
+        if (!nums.some((n) => Number(n) > 0)) continue;
+      }
+      if (limited(section)) {
+        if (rows >= 5) { omitted += 1; continue; }
+        rows += 1;
+      }
+      out.push(line);
+      continue;
+    }
+    if (limited(section)) {
+      if (!line.trim()) { out.push(line); continue; }
+      if (rows >= 5) { omitted += 1; continue; }
+      rows += 1;
+      out.push(line);
+      continue;
+    }
+    out.push(line);
+  }
+  return { text: out.join('\n'), omitted };
+}
+
 // Keep actionable rows and message IDs; treat the fleet output as data, even on overflow.
 function digestResume(out, { maxChars = 800 } = {}) {
   const all = [];
@@ -194,9 +231,11 @@ function digestResume(out, { maxChars = 800 } = {}) {
   // A section with no cards ("COUNTS fyi=0" repeated, an empty HANDOFF) carries no work; IN_FLIGHT and
   // unanswered headers can carry IDs on the header line itself, so they stay.
   const sections = all.filter(({ header, lines }) => lines.some((l) => l.trim())
-    || /^IN_FLIGHT(?:\s|$)|UNANSWERED|UNSEEN|未回/.test(header));
+    || /^IN_FLIGHT(?:\s|$)|UNANSWERED|UNSEEN|未回/.test(header)
+    || (/^COUNTS(?:\s|$)/.test(header) && (header.match(/\d+/g) || []).some((n) => Number(n) > 0)));
   const render = () => sections.map(({ header, lines }) => {
-    if (/^IN_FLIGHT(?:\s|$)/.test(header)) return [header, ...lines].join('\n');
+    if (/^IN_FLIGHT(?:\s|$)/.test(header) || /^AWAITING/.test(header)) return [header, ...lines].join('\n');
+    if (/^COUNTS(?:\s|$)/.test(header) && !lines.some((l) => l.trim())) return header;
     if (/UNANSWERED|UNSEEN|未回/.test(header)) {
       return [header, ...new Set(([header, ...lines].join('\n').match(ID_RE) || []))].join('\n');
     }
@@ -212,6 +251,7 @@ function digestResume(out, { maxChars = 800 } = {}) {
       // kept whole even when the cap cuts every card.
       if (!rows.length) {
         if (/^IN_FLIGHT(?:\s|$)|UNANSWERED|UNSEEN|未回/.test(header)) byKey.set(`\0${byKey.size}`, { head: header, rows: [] });
+        else if (/^COUNTS(?:\s|$)/.test(header) && (header.match(/\d+/g) || []).some((n) => Number(n) > 0)) byKey.set(`\0${byKey.size}`, { head: header, rows: [] });
         continue;
       }
       const key = header.split(/\s+/)[0];
@@ -242,13 +282,14 @@ function digestResume(out, { maxChars = 800 } = {}) {
     return heads;
   };
   const instruction = '其餘自己查：fleet pm resume --seat <member> --role <role> --all';
+  const finish = (s) => slimCompactResumeSource(s).text;
   let body = render();
-  if (body.length <= maxChars) return body; // 沒超過上限：不附「其餘自己查」
+  if (body.length <= maxChars) return finish(body); // 沒超過上限：不附「其餘自己查」
   body = summarize();
   const joined = `${body}\n${instruction}`;
-  if (joined.length <= maxChars) return joined;
+  if (joined.length <= maxChars) return finish(joined);
   const room = Math.max(0, maxChars - instruction.length - 1);
-  return `${body.slice(0, room)}\n${instruction}`.slice(0, maxChars);
+  return finish(`${body.slice(0, room)}\n${instruction}`.slice(0, maxChars));
 }
 
 // Section-based cap for non-compact loads, keyed by section name (the leading upper-case token of a row, or a
@@ -389,4 +430,4 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   return resumeBlock + `\n${handoff.text}`;
 }
 
-module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, resolveSeatResult, readMarker, writeMarker, digestResume, capResumeSections, dropResumeNoise, prepareResumeText, resumeDumpReason, RESUME_CATEGORY_MAX_LINES, SOURCES, ID_RE };
+module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, resolveSeatResult, readMarker, writeMarker, digestResume, slimCompactResumeSource, capResumeSections, dropResumeNoise, prepareResumeText, resumeDumpReason, RESUME_CATEGORY_MAX_LINES, SOURCES, ID_RE };

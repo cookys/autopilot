@@ -235,7 +235,7 @@ test('synthetic post-compaction injection: <=2400 B, no empty thinking, stop nex
     console.log(`synthetic injection: ${bytes} bytes`);
     assert.ok(bytes <= 2400, `injection ${bytes} B > 2400 B`);
     assert.ok(!ctx.includes('<thinking></thinking>'), 'empty-thinking wrapper must never be emitted');
-    assert.ok(ctx.includes('合成場景的下一步'), 'the stop handoff next_steps must be shown');
+    assert.ok(!ctx.includes('合成場景的下一步'), 'compact restored-state does not repeat the model-note next_steps');
     assert.ok(!ctx.includes('在途 未知'), 'no 在途 未知 line');
     assert.ok(!ctx.includes('球在我 未知'), 'no 球在我 未知 line');
   } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }

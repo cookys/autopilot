@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ticket-run.test.sh — unit tests for scripts/ticket-run.sh.
+# Shared fixtures for ticket-run-implementation/-integration/-review-retry/-routing.test.sh
+# (sourced; $0 is the test). Unit tests for scripts/ticket-run.sh.
 # The three external rails (dispatch-hetero, dispatch-review, affected-suites) are
 # replaced by fake scripts via TICKET_RUN_HETERO / TICKET_RUN_REVIEW / TICKET_RUN_SUITES.
 # Every case runs in a throwaway clone of a local bare remote; no real remote, no real

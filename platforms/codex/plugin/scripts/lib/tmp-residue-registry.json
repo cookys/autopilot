@@ -1336,11 +1336,25 @@
    "reason": "Skip-reason rows of one sweep; the EXIT trap installed right after the last allocation removes it."
   },
   {
+   "pattern": "refill-sweep-row-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": 1,
+   "reason": "Per-seat row file the walk captures sweep_seat's row through; the EXIT trap installed right after the last allocation removes it."
+  },
+  {
    "pattern": "ticket-run-live-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",
    "retention_days": 1,
    "reason": "Live readback TSV and log of one ticket-run; the TSV is removed right after judging, the log path is stored in the state JSON and age-reaped."
+  },
+  {
+   "pattern": "ticket-run-nv-quota-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Evidence tail the no_verdict quota classifier feeds to classify-error via --file; unlinked right after the classifier call, age-reaped when the run is killed mid-classify."
   },
   {
    "pattern": "ticket-run-brief-r2-*",

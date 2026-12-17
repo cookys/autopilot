@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
-. "$(dirname "$0")/lib/ticket-run-fixture.sh"
+. "$(dirname "$0")/lib/ticket-run-prelude.sh"
 
 # ---- 4h. depth0-E (2): review status=no_verdict -> the SAME review is re-sent once ----
 make_repo nv_resend

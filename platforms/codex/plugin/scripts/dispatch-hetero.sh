@@ -4773,6 +4773,7 @@ if [ -n "$REPO_ROOT" ]; then
   # instead of the caller's (possibly non-git) directory. Without --repo-root
   # we never cd, so caller behaviour is unchanged.
   cd "$REPO_ROOT" || die_precondition "cannot cd to --repo-root: $REPO_ROOT"
+  REPO_ROOT="$(pwd -P)"
 fi
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then

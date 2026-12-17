@@ -70,6 +70,10 @@
       "type": "string",
       "pattern": "^[0-9a-f]{40}$|^[0-9a-f]{64}$"
     },
+    "read_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$|^[0-9a-f]{64}$"
+    },
     "frame_closed_by": {
       "type": "string",
       "enum": ["end-marker", "begin-marker"]

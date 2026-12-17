@@ -31,7 +31,7 @@ const REVIEW_RESULT_FIELDS = [
 const REVIEW_RESULT_OPTIONAL_FIELDS = [
   'unratified_verdict', 'frame_closed_by', 'exit_code', 'stage', 'stderr_tail',
   'implementer_family', 'fallback',
-  'diff_sha256', 'head_sha',
+  'diff_sha256', 'head_sha', 'read_sha',
   'findings_list',
 ];
 const REVIEW_STATUSES = ['reviewed', 'no_verdict', 'precondition_failed'];
@@ -156,6 +156,11 @@ function validateReviewResult(value) {
   if (Object.prototype.hasOwnProperty.call(value, 'head_sha')) {
     if (typeof value.head_sha !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value.head_sha)) {
       throw new Error('review output JSON head_sha must be 40 or 64 lowercase hex');
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'read_sha')) {
+    if (typeof value.read_sha !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value.read_sha)) {
+      throw new Error('review output JSON read_sha must be 40 or 64 lowercase hex');
     }
   }
   if (Object.prototype.hasOwnProperty.call(value, 'unratified_verdict')) {

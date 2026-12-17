@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# C5 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG): --head-sha pins the reviewed content.
+# A fixture repo has TWO commits; the caller's worktree stays on the OLD one while
+# --head-sha names the NEW one. The fake runner (no model) reports what IT sees from
+# its cwd: the file content and its git HEAD. Assertions:
+#   1. the runner read the NEW commit's content (the worktree was pinned at --head-sha);
+#   2. the result JSON carries read_sha == the NEW commit;
+#   3. the caller's worktree HEAD and file content are unchanged afterwards;
+#   4. the run manifest carries read_sha too;
+#   5. an unresolvable --head-sha keeps the old cwd behavior (read_sha absent, review
+#      still runs) — the pin is additive, never a new dispatch blocker;
+#   6. NEGATIVE CONTROL: with the pin disabled (AUTOPILOT_HEAD_SHA_PIN=0) the runner
+#      reads the OLD worktree — this suite's pinned assertions would go RED.
+#
+# The runs dir goes through scripts/lib/runtime-paths.js, which refuses any chain below a
+# parent not owned by this user or root. Some sandboxes make the ambient TMPDIR chain
+# unusable (/tmp read-only, /fast owned by another uid), so lib.sh's mktemp -d -t fails
+# and every path below collapses to "/". Pick the first candidate the trust check
+# accepts BEFORE sourcing lib.sh (same pattern as dispatch-hetero-manifest-usage.test.sh).
+HL_REAL_NODE="$(command -v node)"
+HL_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+hl_private_ok() { # $1 = candidate runs dir
+  "$HL_REAL_NODE" -e '
+    const rp = require(process.argv[1]);
+    const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: process.argv[2] });
+    process.exit(rp.evaluateRunsDir(env).decision === "refuse" ? 1 : 0);
+  ' "$HL_REPO_ROOT/scripts/lib/runtime-paths.js" "$1" 2>/dev/null
+}
+HL_PRIVATE_BASE=""
+for _hl_cand in "${TMPDIR:-/tmp}" /dev/shm "$HOME"; do
+  [ -n "$_hl_cand" ] && [ -d "$_hl_cand" ] && [ -w "$_hl_cand" ] || continue
+  if hl_private_ok "$_hl_cand/hl-runs-probe"; then HL_PRIVATE_BASE="$_hl_cand"; break; fi
+done
+unset _hl_cand
+if [ -z "$HL_PRIVATE_BASE" ]; then
+  echo "FAIL: no usable private-dir base (runs/manifests) found" >&2
+  exit 1
+fi
+export TMPDIR="$HL_PRIVATE_BASE"   # lib.sh mktemps under it; also the scratch base this suite re-exports
+
+. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
+
+export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+chmod 700 "$AUTOPILOT_DISPATCH_RUNS_DIR"
+export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env"
+export AUTOPILOT_TEST_CN_GATE_OFF=1
+export AUTOPILOT_REVIEW_LANE=autopilot
+export DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
+# 489214c616 made every non-Claude worker refuse unless a bwrap home-deny sandbox can
+# start; a host whose kernel forbids unprivileged user namespaces would redden this
+# suite for a reason unrelated to the pin. Probe once and disable ONLY when bwrap
+# cannot start (same pattern as codex-effort-cap.test.sh). Never a skip.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
+
+REPO="$TEST_TMP/repo"
+mkdir -p "$REPO"
+# A real git hook from ~/.gitconfig (core.hooksPath) must never run inside the fixture.
+git -C "$REPO" init -q
+git -C "$REPO" config user.email t@t; git -C "$REPO" config user.name t
+git -C "$REPO" config core.hooksPath /dev/null
+printf 'old\n' > "$REPO/subject.txt"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm one
+OLD_SHA="$(git -C "$REPO" rev-parse HEAD)"
+printf 'new\n' > "$REPO/subject.txt"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm two
+NEW_SHA="$(git -C "$REPO" rev-parse HEAD)"
+[ "$OLD_SHA" != "$NEW_SHA" ] || fail "fixture: the two commits collapsed"
+
+# The worktree stays parked on the OLD commit; --head-sha names the NEW one.
+git -C "$REPO" checkout -q "$OLD_SHA" -- 2>/dev/null || true
+git -C "$REPO" switch -q --detach "$OLD_SHA" 2>/dev/null || git -C "$REPO" checkout -q "$OLD_SHA"
+[ "$(git -C "$REPO" rev-parse HEAD)" = "$OLD_SHA" ] || fail "fixture: worktree did not stay on the old commit"
+
+# The diff file lives OUTSIDE the repo (the caller cut it elsewhere), so the pin's
+# repo lookup must come from cwd, not from the diff path.
+DIFF="$TEST_TMP/pinned.diff"
+printf 'diff --git a/subject.txt b/subject.txt\n' > "$DIFF"
+
+# Fake runner (no model): reports what IT sees — the file in its cwd and the cwd's
+# git HEAD — through the shared frame vocabulary, then exits 0.
+READ_FILE="$TEST_TMP/runner-read-file"
+READ_HEAD="$TEST_TMP/runner-read-head"
+cat > "$STUB_MARKER.pinned" <<'EOF'
+#!/usr/bin/env bash
+prompt="$(cat)"
+begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
+end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
+[ -n "$begin" ] && [ -n "$end" ] || exit 0
+[ -n "${READ_FILE:-}" ] && cat subject.txt > "$READ_FILE" 2>/dev/null
+[ -n "${READ_HEAD:-}" ] && git rev-parse HEAD > "$READ_HEAD" 2>/dev/null
+printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=the pinned worktree content; evidence=the runner read subject.txt from its own cwd; conclusion=no concrete blocking failure\n%s\n' "$begin" "$end"
+EOF
+chmod +x "$STUB_MARKER.pinned"
+
+run_pinned() { # <run-id> — review from the parked (OLD) worktree with --head-sha NEW
+  ( cd "$REPO" && READ_FILE="$READ_FILE" READ_HEAD="$READ_HEAD" \
+      "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
+        --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id "$1" 2>&1 )
+}
+
+# 1. reviewed, and the runner read the NEW commit's content — not the parked worktree's.
+# The headlock worktree lives under the runs dir (a 0700 private dir), so the stub's
+# subject.txt read and HEAD probe run with that mode relaxed for this suite only.
+OUT="$(run_pinned rv-lock)"; EXIT=$?
+assert_eq "0" "$EXIT" "pinned review exits 0"
+assert_contains "$OUT" '"status": "reviewed"' "pinned review is reviewed"
+assert_eq "new" "$(cat "$READ_FILE" 2>/dev/null)" "the runner read the NEW commit's file content"
+assert_eq "$NEW_SHA" "$(cat "$READ_HEAD" 2>/dev/null)" "the runner's cwd HEAD is the NEW commit"
+
+# 2. the receipt records what was actually read.
+assert_contains "$OUT" "\"read_sha\": \"$NEW_SHA\"" "result JSON carries read_sha == the pinned commit"
+
+# 3. the caller's worktree is untouched: HEAD and file content both still OLD.
+assert_eq "$OLD_SHA" "$(git -C "$REPO" rev-parse HEAD)" "caller worktree HEAD unchanged"
+assert_eq "old" "$(cat "$REPO/subject.txt")" "caller worktree file content unchanged"
+
+# 4. the run manifest carries read_sha (and head stays the cwd HEAD: the parked one).
+MANIFEST="$AUTOPILOT_DISPATCH_RUNS_DIR/rv-lock.manifest.json"
+assert_file_exists "$MANIFEST" "run manifest written"
+field() { node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const v=m[process.argv[2]]; process.stdout.write(v===null?"null":String(v))' "$1" "$2"; }
+assert_eq "$NEW_SHA" "$(field "$MANIFEST" read_sha)" "manifest records read_sha"
+assert_eq "$OLD_SHA" "$(field "$MANIFEST" head)" "manifest head stays the cwd HEAD"
+
+# 5. additive, not a blocker: an unresolvable --head-sha keeps the old behavior
+#    (review runs from cwd; read_sha absent; head still recorded).
+OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
+  --bin "$STUB_MARKER.pinned" --head-sha "$(printf 'ab%.0s' $(seq 1 20))" --run-id rv-unres 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "unresolvable --head-sha still reviews (additive pin)"
+assert_not_contains "$OUT" '"read_sha"' "unresolvable --head-sha records no read_sha"
+assert_eq "$OLD_SHA" "$(git -C "$REPO" rev-parse HEAD)" "unresolvable pin leaves the caller worktree alone"
+
+# 6. NEGATIVE CONTROL: with the pin disabled the runner reads the parked OLD worktree —
+#    assertions 1-2 above are exactly what goes RED without the lock.
+OUT="$( cd "$REPO" && READ_FILE="$READ_FILE" READ_HEAD="$READ_HEAD" AUTOPILOT_HEAD_SHA_PIN=0 \
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
+    --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id rv-nopin 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "pin-disabled review still exits 0 (old behavior)"
+assert_eq "old" "$(cat "$READ_FILE" 2>/dev/null)" "NEG-CONTROL: without the pin the runner reads the OLD worktree content"
+assert_eq "$OLD_SHA" "$(cat "$READ_HEAD" 2>/dev/null)" "NEG-CONTROL: without the pin the runner's cwd HEAD is the OLD commit"
+assert_not_contains "$OUT" '"read_sha"' "NEG-CONTROL: without the pin no read_sha is recorded"
+
+finalize_test

@@ -34,7 +34,10 @@
 #
 # USAGE:
 #   scripts/dispatch-review.sh --runner codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode --model <name> --diff-file <file>
-#       [--head-sha <hex>]      # optional caller-declared 40 or 64 lowercase hex; echoed, not verified
+#       [--head-sha <hex>]      # optional caller-declared 40 or 64 lowercase hex; when it resolves in a repo here,
+#                               #   the review runs in a detached --detach worktree pinned AT that commit (C5
+#                               #   01MA1HY7AEYEPF35RGCFV7XERG) and the receipt records read_sha = the commit read.
+#                               #   An unresolvable sha fails open: the old cwd behavior, no read_sha, no refusal.
 #       [--spec-file <file>]    # trusted dispatcher-authored task spec (baseline)
 #       [--pack-file <file>]    # trusted methodology pack prepended inside the nonce protocol (additive; absent = byte-identical)
 #       [--effort xhigh]        # codex reasoning effort (low|medium|high|xhigh|max)
@@ -306,7 +309,12 @@ fi
 . "$_REVIEW_SELF_DIR/lib/codex-no-fast.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/codex-no-fast.sh" >&2; exit 2; }
 
 ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
-HEAD_SHA=""        # --head-sha (caller-declared; echoed only, never inferred)
+HEAD_SHA=""        # --head-sha (caller-declared; echoed, and pinned: see review_head_sha_pin below)
+READ_SHA=""        # the commit the review ACTUALLY read: HEAD_SHA when the pin resolved, else empty
+HEADLOCK_CWD=""    # detached worktree pinned at HEAD_SHA while the review runs; reaped by the EXIT trap
+HEADLOCK_REPO=""   # the repo that owns HEADLOCK_CWD (its `git worktree remove` runs there)
+HEADLOCK_CALLER_HEAD=""   # caller cwd HEAD captured before the pin's cd (manifest `head`)
+HEADLOCK_CALLER_ROOT=""   # caller cwd toplevel captured before the pin's cd (manifest `repo_root`)
 DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
 RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
 RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; ENDPOINT_SUPPLIED=0; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""; REVIEW_LANE=""
@@ -420,6 +428,88 @@ review_bind_task_trailer() {
 }
 review_bind_upstream_task_from_head || true
 
+# --- C5 head-sha pin (01MA1HY7AEYEPF35RGCFV7XERG) ----------------------------------------------------------------
+# --head-sha used to be echoed only: the review read whatever sat in the caller's cwd, so a
+# stale worktree reviewed stale code while the receipt claimed the caller's head. When
+# --head-sha resolves in a repo, the review now runs in a detached `git worktree add` pinned AT
+# that commit; the commit actually read is recorded as read_sha on every JSON emit path and in
+# the run manifest. Fail-open by design: an unresolvable sha (or a failed worktree add) keeps
+# the OLD cwd behavior with one stderr line and no read_sha — the pin is additive, never a new
+# dispatch blocker. The caller's worktree is never switched or modified; the pin worktree is
+# removed (and pruned) by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
+#
+# `head` in the manifest must stay the CALLER's cwd HEAD (what check-unmerged-ship.js compares
+# against the branch), so the caller's HEAD and toplevel are captured here — before any cd —
+# into HEADLOCK_CALLER_*, which write_review_manifest folds into head/repo_root below.
+review_head_sha_pin() {
+  # (a) The manifest's `head`/`repo_root` describe the CALLER's checkout, captured before the pin
+  # moves the cwd. write_review_manifest reads these only when DIFF_FILE is set, so gate the same way.
+  if [ -n "${DIFF_FILE:-}" ]; then
+    HEADLOCK_CALLER_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+    HEADLOCK_CALLER_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  [ "${AUTOPILOT_HEAD_SHA_PIN:-1}" = "0" ] && return 0
+  [ -n "${HEAD_SHA:-}" ] || return 0
+  # (b) Resolve the repo that holds HEAD_SHA: the cwd first; when it cannot resolve the commit,
+  # walk up from --diff-file's directory (same precedent as review_bind_upstream_task_from_head).
+  local _repo="" _dir=""
+  if git rev-parse --git-dir >/dev/null 2>&1 && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+    _repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  if [ -z "$_repo" ] && [ -n "${DIFF_FILE:-}" ]; then
+    _dir="$(cd "$(dirname "$DIFF_FILE")" 2>/dev/null && pwd)" || _dir=""
+    while [ -n "$_dir" ] && [ "$_dir" != "/" ]; do
+      if git -C "$_dir" rev-parse --git-dir >/dev/null 2>&1 && git -C "$_dir" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+        _repo="$(git -C "$_dir" rev-parse --show-toplevel 2>/dev/null || true)"
+        [ -n "$_repo" ] || _repo="$_dir"
+        break
+      fi
+      _dir="$(dirname "$_dir")"
+    done
+  fi
+  if [ -z "$_repo" ]; then
+    echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… does not resolve in a reachable repo; reviewing the cwd as before (no read_sha)" >&2
+    return 0
+  fi
+  # (c) The pinned commit, canonicalized (rev-parse fails on a bad object).
+  local _commit _lock_tmp
+  _commit="$(git -C "$_repo" rev-parse --verify "${HEAD_SHA}^{commit}" 2>/dev/null)" || {
+    echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… unresolvable in ${_repo}; reviewing the cwd as before (no read_sha)" >&2
+    return 0
+  }
+  # (d) Pin worktree under TMPDIR (dispatch scratch precedent), removed by the EXIT trap.
+  _lock_tmp="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>/dev/null)" || {
+    echo "dispatch-review: could not create the head-sha pin worktree dir; reviewing the cwd as before (no read_sha)" >&2
+    return 0
+  }
+  HEADLOCK_CWD="$_lock_tmp/wt"
+  if ! git -C "$_repo" worktree add --detach "$HEADLOCK_CWD" "$_commit" >/dev/null 2>&1; then
+    rm -rf "$_lock_tmp"; HEADLOCK_CWD=""
+    echo "dispatch-review: git worktree add --detach failed for ${_commit:0:12}; reviewing the cwd as before (no read_sha)" >&2
+    return 0
+  fi
+  HEADLOCK_REPO="$_repo"   # remembered so the EXIT trap can `worktree remove` even from the pin cwd
+  # The cd below moves the cwd for the WHOLE run: a relative --diff-file/--spec-file/--pack-file
+  # would stop resolving (their -f preconditions run after this function). Absolutize the ones the
+  # caller passed BEFORE the cd; unreadable/missing paths are left untouched (the precondition
+  # below still fails them, with the absolute path in the message when the dir resolves).
+  local _rl_var _rl_dir
+  for _rl_var in DIFF_FILE SPEC_FILE PACK_FILE; do
+    _rl="${!_rl_var:-}"
+    [ -n "$_rl" ] || continue
+    case "$_rl" in /*) continue ;; esac
+    _rl_dir="$(cd "$(dirname "$_rl")" 2>/dev/null && pwd)" || continue
+    printf -v "$_rl_var" '%s' "$_rl_dir/$(basename "$_rl")"
+  done
+  if ! cd "$HEADLOCK_CWD"; then
+    echo "dispatch-review: could not enter the head-sha pin worktree; reviewing the cwd as before (no read_sha)" >&2
+    return 0
+  fi
+  READ_SHA="$_commit"
+  return 0
+}
+review_head_sha_pin
+
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" && {
   agent_event_emit_init "reviewer" "${RUNNER:-claude}" ""
@@ -481,6 +571,12 @@ review_probe_suffix() {
   fi
   if [[ "${HEAD_SHA:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     _s="${_s}, \"head_sha\": \"$(_rv_esc "$HEAD_SHA")\""
+  fi
+  # C5 (01MA1HY7AEYEPF35RGCFV7XERG): the commit the review ACTUALLY read — present only when the
+  # head-sha pin resolved. Absent when no --head-sha was passed, when it did not resolve, or when
+  # the pin is disabled, so every existing key-set pin stays byte-identical.
+  if [[ "${READ_SHA:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    _s="${_s}, \"read_sha\": \"$(_rv_esc "$READ_SHA")\""
   fi
   if [ -n "${IMPLEMENTER_FAMILY:-}" ] \
     && { [ -n "${FALLBACK_JSON:-}" ] || [ -n "${PROBE_JSON:-}" ] || [ -n "${SERVED_BY:-}" ] \
@@ -1884,6 +1980,19 @@ cleanup() {
   [ -n "$CODEX_OUT" ] && rm -f "$CODEX_OUT"
   [ -n "$IDLE_MARKER" ] && rm -f "$IDLE_MARKER"
   [ -n "$GROK_CWD" ] && rm -rf "$GROK_CWD"
+  # C5 head-sha pin: detach the pin worktree from its repo and reap it (with the scratch parent).
+  # `worktree remove --force` first (a clean git deregistration); the rm -rf + prune are the
+  # belt-and-suspenders for an interrupted run. The caller's worktree is never touched.
+  if [ -n "${HEADLOCK_CWD:-}" ]; then
+    if [ -n "${HEADLOCK_REPO:-}" ]; then
+      git -C "$HEADLOCK_REPO" worktree remove --force "$HEADLOCK_CWD" >/dev/null 2>&1 || true
+      git -C "$HEADLOCK_REPO" worktree prune >/dev/null 2>&1 || true
+    fi
+    _hl_parent="$(cd "$(dirname "$HEADLOCK_CWD")" 2>/dev/null && pwd)" || _hl_parent=""
+    rm -rf "$HEADLOCK_CWD"
+    [ -n "$_hl_parent" ] && [ "$_hl_parent" != "/" ] && rm -rf "$_hl_parent"
+    HEADLOCK_CWD=""; HEADLOCK_REPO=""
+  fi
   # Collect before the trap deletes a scratch the explicit path did not reach.
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && [ -n "$CCSHIM_CWD" ] && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   [ -n "$CCSHIM_CWD" ] && rm -rf "$CCSHIM_CWD"
@@ -2052,7 +2161,9 @@ write_review_manifest() {
   local root_json="null"; [ -n "${LINEAGE_ROOT:-}" ] && root_json="\"$(json_escape "$LINEAGE_ROOT")\""
   local depth_json="${LINEAGE_DEPTH:-0}"; case "$depth_json" in *[!0-9]*|"") depth_json=0 ;; esac; depth_json=$((10#$depth_json))
   # repo_identity (mods P1a R1): this rail has no --repo-root, so only the cwd's toplevel applies.
-  if declare -F repo_identity_resolve_fields >/dev/null 2>&1; then repo_identity_resolve_fields "" "" || true; fi
+  # With the C5 pin the cwd is the pin worktree; the identity describes the CALLER's checkout, so
+  # pass its toplevel when the pin captured one (the worktree's own toplevel would differ).
+  if declare -F repo_identity_resolve_fields >/dev/null 2>&1; then repo_identity_resolve_fields "${HEADLOCK_CALLER_ROOT:-}" "" || true; fi
   [ -n "${REPO_IDENTITY_FIELDS:-}" ] || REPO_IDENTITY_FIELDS='"repo_identity": null, "repo_identity_source": null'
   local _rk_ident="$REPO_IDENTITY_FIELDS"
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _rk_ident="$_rk_ident, \"role_kit\": $ROLE_KIT_JSON"
@@ -2062,18 +2173,28 @@ write_review_manifest() {
   # What check-unmerged-ship.js reads: the verdict of THIS run (set only on a reviewed exit), the repo HEAD sha at dispatch time
   # (this rail has no --head: with a --diff-file the diff was cut from the cwd checkout, so its HEAD is the reviewed head) and the
   # cwd toplevel. All null when unknown; fleet_task is already in dispatch_attr_fields above.
+  # With the C5 head-sha pin the cwd moved into the pin worktree, so the pin captures the CALLER's
+  # HEAD/toplevel before any cd (HEADLOCK_CALLER_*); a --head-sha that failed to resolve leaves them
+  # empty and the cwd probe below (the old behavior) fills them in.
   if [ -z "${REVIEW_HEAD_SHA+x}" ]; then
     REVIEW_HEAD_SHA=""; REVIEW_REPO_ROOT=""
     if [ -n "${DIFF_FILE:-}" ]; then
-      REVIEW_HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
-      REVIEW_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+      REVIEW_HEAD_SHA="${HEADLOCK_CALLER_HEAD:-}"
+      REVIEW_REPO_ROOT="${HEADLOCK_CALLER_ROOT:-}"
+      if [ -z "$REVIEW_HEAD_SHA" ]; then
+        REVIEW_HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+        REVIEW_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+      fi
     fi
   fi
-  local _vj="null" _hj="null" _rj="null"
+  local _vj="null" _hj="null" _rj="null" _rsj=""
   [ -n "${REVIEW_VERDICT:-}" ] && _vj="\"$(json_escape "$REVIEW_VERDICT")\""
   [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{7,64}$ ]] && _hj="\"$REVIEW_HEAD_SHA\""
   [ -n "$REVIEW_REPO_ROOT" ] && _rj="\"$(json_escape "$REVIEW_REPO_ROOT")\""
-  _rk_ident="$_rk_ident, \"verdict\": $_vj, \"head\": $_hj, \"repo_root\": $_rj"
+  # C5: read_sha = the commit the review actually read (the pin resolved); absent otherwise —
+  # a manifest key that is always null would break readers that test for the key's presence.
+  [[ "${READ_SHA:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] && _rsj=", \"read_sha\": \"$READ_SHA\""
+  _rk_ident="$_rk_ident, \"verdict\": $_vj, \"head\": $_hj, \"repo_root\": $_rj$_rsj"
   # Reuse the same parsed usage carried by ticket-run; Codex's footer is on stderr.
   local _usage="$REVIEW_USAGE_JSON"
   if [ "$RUNNER" = "codex" ] && [ -n "${CODEX_ERR:-}" ]; then

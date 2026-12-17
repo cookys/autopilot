@@ -5040,6 +5040,19 @@
       "note": "Set to 1 by dispatch-hetero on the one cloud-seat re-exec after a failed --endpoint pre-probe. The child keeps the caller bwrap and does not retreat again."
     },
     {
+      "name": "AUTOPILOT_HEAD_SHA_PIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-review.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "=0 disables the C5 --head-sha pin worktree (the review falls back to the caller cwd, no read_sha). Used by hooks/tests/dispatch-review-head-sha-lock.test.sh as its negative-control seam."
+    },
+    {
       "name": "AUTOPILOT_HETERO_PIN_ORIGIN",
       "kind": "env",
       "audience": "internal",

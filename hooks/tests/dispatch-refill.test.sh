@@ -371,7 +371,10 @@ rm -f "$TICKET_RUN_ARGS_FILE"
 out13a="$(run_refill_stdout --task "$ID_C" --foreground 2>&1)"; rc13a=$?
 assert_eq "$rc13a" "1" "case13a: a pinned typed-wait ticket is refused non-zero"
 assert_contains "$out13a" "typed wait" "case13a: the refusal names the typed wait"
-assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13a: ticket-run not called"
+# The run under test removed the count file above: a refusal leaves no ticket-run line at all,
+# so a missing-or-empty file IS the 0 count (a bare `grep -c .` prints nothing on a missing file,
+# which this test suite once read as a failed assertion instead of a clean zero).
+assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case13a: ticket-run not called"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case13a: no claim is taken for a refused pinned ticket"
 # 13b. the pinned ticket's own row left the open state:
 setup_fleet
@@ -380,7 +383,7 @@ rm -f "$TICKET_RUN_ARGS_FILE"
 out13b="$(run_refill_stdout --task "$ID_F" --foreground 2>&1)"; rc13b=$?
 assert_eq "$rc13b" "1" "case13b: a pinned non-open ticket is refused non-zero"
 assert_contains "$out13b" "state is not open" "case13b: the refusal names the state"
-assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13b: ticket-run not called"
+assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case13b: ticket-run not called"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case13b: no claim is taken for a refused pinned ticket"
 # 13c. GREEN: the pinned open ticket WITHOUT a wait dispatches — the checks refuse waits and
 # non-open states, never everything:
@@ -416,6 +419,6 @@ printf '{"title":"waiting ticket","body":"do the thing","state":"open","waiting_
 rm -f "$TICKET_RUN_ARGS_FILE"
 out13g="$(run_refill_stdout --task "$ID_C" --foreground 2>&1)"; rc13g=$?
 assert_eq "$rc13g" "1" "case13: GREEN — the real script refuses the typed-wait ticket"
-assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13: GREEN — ticket-run not called"
+assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case13: GREEN — ticket-run not called"
 
 finalize_test

@@ -895,3 +895,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-18 | [res-d4](../plans/2026-12-18-res-d4.md) | active | — | [plan](../plans/2026-12-18-res-d4.md) |
 | 2026-12-18 | [fric6-growth](../plans/2026-12-18-fric6-growth.md) | active | — | [plan](../plans/2026-12-18-fric6-growth.md) |
 | 2026-12-18 | [readguard-proc](../plans/2026-12-18-readguard-proc.md) | active | — | [plan](../plans/2026-12-18-readguard-proc.md) |
+| 2026-12-18 | [readguard-fn-edges](../plans/2026-12-18-readguard-fn-edges.md) | active | — | [plan](../plans/2026-12-18-readguard-fn-edges.md) |

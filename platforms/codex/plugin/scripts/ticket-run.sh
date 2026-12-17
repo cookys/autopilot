@@ -253,9 +253,11 @@ LANE_BUSY_TIMEOUT="${TICKET_RUN_LANE_BUSY_TIMEOUT:-600}"
 
 # Gap 3 (TMPDIR on the fast disk): an unset/plain /tmp TMPDIR is pointed at the host's fast
 # data disk before the first mktemp (same resolution as lib/fast-tmp.sh: env, else
-# ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). The rails dispatched
-# below already do this themselves; doing it here too keeps ticket-run's own scratch files
-# (briefs, diffs, logs, the state file) off a small root filesystem. Degrade, never block:
+# ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). A TMPDIR under /run/user
+# is NOT left alone: the dispatch sandbox masks /run/user (bwrap --tmpfs), so fast-tmp.sh
+# relocates it to the fast-root alternate (gap 3, amended on the ticket 2026-12-14). The rails
+# dispatched below already do this themselves; doing it here too keeps ticket-run's own scratch
+# files (briefs, diffs, logs, the state file) off a small root filesystem. Degrade, never block:
 # a missing helper or absent fast root leaves TMPDIR unchanged.
 [ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 
@@ -1237,12 +1239,22 @@ make_diff_file_delta() { # <diff-base-ref> <log> — sets DIFF_FILE from <diff-b
 # wraps it as DISPATCHER-AUTHORED trusted methodology); no new flag on dispatch-review.
 # Empty REVIEW_PACK_FILE = off (round 1, or a --from-branch run with no round-1 head).
 REVIEW_PACK_FILE=""
+# Gap 4 (CAP 常規, PM 12-14 08:57Z 常規 A): at the review-generation cap — the ladder's last
+# round — the reviewer grades ONLY product defects with a nameable reachable failure scenario
+# (a concrete input/timing that produces wrong output) as MUST-FIX. Test coverage, negative-
+# control strength, test-tool timing and unreachable items are FOLLOW-UP notes, never MUST-FIX;
+# a round whose findings are notes-only ships (SHIP-AS-IS) instead of burning the last round.
+review_pack_cap_rules() {
+  printf -- '- At this generation cap, a finding is MUST-FIX only when it is a product defect with a nameable reachable failure scenario (a concrete input or timing that produces wrong output). Test coverage, negative-control strength, test-tool timing and items with no reachable failure are FOLLOW-UP notes, never MUST-FIX.\n'
+  printf -- '- If every finding is a FOLLOW-UP note (nothing reachable is broken), judge SHIP-AS-IS and record the notes — do not spend the last automatic round on them.\n'
+}
 review_pack_write() { # <cap> <round> — writes the convention pack to $REVIEW_PACK_FILE
   REVIEW_PACK_FILE="$(mktemp -t ticket-run-review-pack-XXXXXX.txt)"
   {
     printf 'Review convention (this run is bounded):\n'
     printf -- '- Review-generation cap: at most %s implementer round(s) for this ticket; this is round %s. After the cap the ticket goes back to a human (brief rewrite or engine change) — no further automatic dispatch.\n' "$1" "$2"
     printf -- '- Diff scope: this round reviews ONLY the delta since the previously reviewed head, not the whole branch. Do not re-grade code an earlier round already reviewed.\n'
+    review_pack_cap_rules
   } > "$REVIEW_PACK_FILE"
 }
 # dispatch-review caps each runner at 5m by default; grok-4.7 at xhigh routinely needs longer and came back
@@ -2059,7 +2071,11 @@ if [ -n "$KNOWN_RED" ]; then
     --review-json "$REVIEW_JSON_FILE"
     --fleet-task "$FLEET_TASK"
     --body-file "$MSG_FILE"
-    --review-generation 1
+    # Gap 4: the landing names the generation that PASSED — ROUNDS is the round the
+    # SHIP-AS-IS verdict came from (1 on the first round, 2 after the ladder), never a
+    # hardcoded 1: a round-2 ship must carry Review-Generation: 2 like land-branch's own
+    # contract says ("n is the generation of the review that passed").
+    --review-generation "${ROUNDS:-1}"
     --known-red "$KNOWN_RED"
     --suites-result "$TESTS_LOG"
     --base-ref "$BASE"

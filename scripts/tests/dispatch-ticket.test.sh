@@ -108,6 +108,11 @@
 #      Negative control: drop the NUL check in the decoder (restore the bare join) — this
 #      case's three "no --impl-* record" assertions go RED (this file demonstrates it: the
 #      case is RED before the fix, GREEN after).
+#   15. gap 1 --base <ref> (continue an existing branch, the lane.sh LANE_BASE case): <ref>
+#      rides the printed command, the brief's 分支/base contract line and the launch's NUL
+#      argv records as one pair; omitted keeps origin/develop (cases 3/13). Negative control:
+#      revert `base="${BASE_REF:-origin/develop}"` to `base="origin/develop"` — this case's
+#      --base assertions go RED.
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -1554,6 +1559,53 @@ rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP.json" \
 out14="$(timeout 60 bash "$SCRIPT" "01JQQSPW45SDZMXAA0STQQ21CC" --allow-merged --dry-run 2>"$TMP_ROOT/case14.err")"; rc14=$?
 assert_eq "case 14 allow-merged exits 0" "0" "$rc14"
 assert_contains "case 14 passes allow-merged" "$out14" "--allow-merged"
+
+# ---- case 15: gap 1 --base <ref> — continue an EXISTING branch instead of origin/develop --------
+# The lane.sh LANE_BASE case: the operator names the branch's existing base. <ref> must ride
+# three places — the printed ticket-run command, the launch's NUL argv records as ONE pair
+# (case 13's pattern), and the brief's contract line (分支 …，base …). Omitted keeps the
+# origin/develop default (case 3/13 above already pin it). Negative control: revert
+# `base="${BASE_REF:-origin/develop}"` to `base="origin/develop"` — this case's --base
+# assertions go RED (the printed command, the pair and the brief line all keep origin/develop).
+ID_BASE="01JQQSPX45SDZMXAA0STQQ22CC"
+BASE_REF_VAL="$TMP_ROOT/lane-base-ref"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_PRE"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BASE.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BASE.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BASE.lock"
+out15="$(timeout 60 bash "$SCRIPT" "$ID_BASE" --base "$BASE_REF_VAL" --dry-run 2>"$TMP_ROOT/case15.err")"; rc15=$?
+assert_eq "case 15 dry-run exits 0" "0" "$rc15"
+assert_contains "case 15 printed command carries --base <ref>" "$out15" "--base $BASE_REF_VAL"
+brief15="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_BASE.md.dry" 2>/dev/null)"
+assert_contains "case 15 brief contract line names the base" "$brief15" "base \`$BASE_REF_VAL\`"
+# The real launch: the NUL-delimited argv records carry --base and <ref> as ONE pair.
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_LAUNCH"
+timeout 60 bash "$SCRIPT" "$ID_BASE" --base "$BASE_REF_VAL" >"$TMP_ROOT/case15-real.out" 2>"$TMP_ROOT/case15-real.err"; rc15r=$?
+assert_eq "case 15 base launch exits 0" "0" "$rc15r"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 15): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+mapfile -d '' base_records < "$FAKE_TR_ARGS_LAUNCH"
+base_pair=0
+i=0
+while [ "$i" -lt "${#base_records[@]}" ]; do
+  if [ "${base_records[$i]}" = "--base" ]; then
+    [ "${base_records[$((i + 1))]}" = "$BASE_REF_VAL" ] || base_pair=1
+    break
+  fi
+  i=$((i + 1))
+done
+[ "$i" -lt "${#base_records[@]}" ] || base_pair=1
+assert_eq "case 15 launch NUL records carry --base <ref> as one pair" "0" "$base_pair"
+assert_not_contains "case 15 launch does not fall back to origin/develop" \
+  "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")" "--base
+origin/develop"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BASE.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BASE.dispatch.log"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

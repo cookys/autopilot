@@ -873,3 +873,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-17 | [executor-edit-block](../plans/2026-12-17-executor-edit-block.md) | active | — | [plan](../plans/2026-12-17-executor-edit-block.md) |
 | 2026-12-17 | [refill-queued](../plans/2026-12-17-refill-queued.md) | active | — | [plan](../plans/2026-12-17-refill-queued.md) |
 | 2026-12-17 | [mirror-wrapper](../plans/2026-12-17-mirror-wrapper.md) | active | — | [plan](../plans/2026-12-17-mirror-wrapper.md) |
+| 2026-12-17 | [refill-waitobj](../plans/2026-12-17-refill-waitobj.md) | active | — | [plan](../plans/2026-12-17-refill-waitobj.md) |

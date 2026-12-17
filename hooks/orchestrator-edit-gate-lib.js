@@ -79,6 +79,9 @@ function isAllowlisted(relPath, repoRoot) {
  * @param {object} f  flags resolved by the wrapper:
  *   markerLevel: 'l3'|'l4'|'l5'|'l6'|null  (null = no live marker)
  *   isSubagent: boolean   (payload agent_id present — SPIKE-1 identity)
+ *   isExecutor: boolean   (this subagent was dispatched with Role: executor — the wrapper
+ *                          resolves it from the first user line of the subagent's own
+ *                          transcript; absent/false = ordinary subagent)
  *   inRepoRoot: boolean   (realpath-contained in marker.repo_root)
  *   inDispatchWorktree: boolean  (a `.autopilot-worktree` marker above target)
  *   allowlisted: boolean  (isAllowlisted of repo-relative path)
@@ -86,7 +89,23 @@ function isAllowlisted(relPath, repoRoot) {
  */
 function decide(f) {
   if (!f.markerLevel || !GATED_LEVELS.has(f.markerLevel)) return { action: 'allow', reason: null };
-  if (f.isSubagent) return { action: 'allow', reason: null }; // workers/foremen edit freely
+  if (f.isSubagent) {
+    // Executor subagents (dispatched with Role: executor — read-only by the brief contract
+    // "Do not modify repository files.") are gated BEFORE the general subagent pass, reusing
+    // the wrapper's existing territory test. The contract covers the whole repository: the
+    // depth-0 allowlist (tracking/config paths) does not apply to an executor. Every other
+    // subagent still edits freely (SPIKE-1).
+    if (f.isExecutor === true && (f.inRepoRoot || f.inDispatchWorktree)) {
+      return {
+        action: 'gate',
+        reason:
+          `orchestrator mode (${f.markerLevel}): executor subagent (Role: executor) must not modify ` +
+          'repository files — its dispatch brief carries "Do not modify repository files." ' +
+          'Put the needed change in your final answer instead of writing the file.',
+      };
+    }
+    return { action: 'allow', reason: null }; // workers/foremen edit freely
+  }
   if (f.inRepoRoot && f.allowlisted) return { action: 'allow', reason: null };
   if (!f.inRepoRoot && !f.inDispatchWorktree) return { action: 'allow', reason: null }; // scratch etc.
   // depth-0 editing product territory (repo) or worker territory (worktree —

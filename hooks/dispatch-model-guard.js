@@ -460,7 +460,7 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
       flushDenials();
       return; // fail closed even if flushDenials() ever stops exiting in non-blocking modes
     }
-    process.stderr.write('dispatch-model-guard: executor allowed; no role-based repo Edit/Write enforcement hook; brief restriction applies.\n');
+    process.stderr.write('dispatch-model-guard: executor allowed; orchestrator-edit-gate intercepts its repo Edit/Write/NotebookEdit while active (l4–l6 marker + gate enabled); the brief restriction always applies.\n');
     return;
   }
   if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;

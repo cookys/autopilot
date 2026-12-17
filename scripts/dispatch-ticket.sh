@@ -615,6 +615,19 @@ fi
 [ -n "$IMPL_MODEL_OVERRIDE" ] && impl_model="$IMPL_MODEL_OVERRIDE"
 [ -n "$IMPL_ENDPOINT_OVERRIDE" ] && impl_endpoint="$IMPL_ENDPOINT_OVERRIDE"
 
+# Resident intake (deliverable 1): the existing entry confirms a3b before any launch.
+# Unset, this script's public behavior is unchanged. Set, a route that is not a3b
+# exits 3 and does not start ticket-run (dry-run included).
+if [ "${DISPATCH_TICKET_REQUIRE_A3B:-}" = "1" ]; then
+  case "${impl_runner}${impl_model}${impl_endpoint}" in
+    *[Aa]3[Bb]*|*[Aa]3[Bb]*) ;;
+    *)
+      echo "dispatch-ticket: resolved seat is not a3b (runner=${impl_runner:-} model=${impl_model:-}); nothing started" >&2
+      exit 3
+      ;;
+  esac
+fi
+
 # The launch arguments as ONE array: the pre-launch precheck, the detached wrapper and the
 # printed command all derive from it, so the arguments the precheck approves are exactly the
 # arguments dispatched (no drift between precheck and launch). Built FRESH at every call —

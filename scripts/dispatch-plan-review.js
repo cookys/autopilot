@@ -2060,7 +2060,19 @@ function emitPlanStage(opts, stage, sha, detail) {
 }
 
 function finish(payload, code) {
-  process.stdout.write(`${JSON.stringify(publicArtifact(payload), null, 2)}\n`);
+  // One synchronous fs.writeSync of the WHOLE payload, then process.exit. An async
+  // process.stdout.write plus an immediate process.exit can lose tail bytes when the
+  // pipe is large or the host is loaded (observed: artifacts >8192 bytes cut at exact
+  // 4096 multiples, red mainline 01M9E7214EB4450HE5XH3CGBDT). fs.writeSync loops
+  // internally until the buffer is consumed; nothing is left in the libuv queue for
+  // process.exit to skip.
+  const payloadBytes = Buffer.from(`${JSON.stringify(publicArtifact(payload), null, 2)}\n`);
+  let written = 0;
+  while (written < payloadBytes.length) {
+    const bytes = fs.writeSync(1, payloadBytes, written, payloadBytes.length - written);
+    if (!bytes) break;
+    written += bytes;
+  }
   process.exit(cnRefusedSeats.length > 0 ? 2 : code);
 }
 
@@ -2365,7 +2377,15 @@ async function runRepairRecheck(argv) {
     ? path.resolve(opts.out)
     : `${opts.planFile.replace(/\.md$/, '')}.g2-recheck.json`;
   atomicWriteJson(outPath, artifact);
-  process.stdout.write(`${JSON.stringify(publicArtifact(artifact), null, 2)}\n`);
+  // Same synchronous whole-buffer emission as finish(): async write + immediate exit
+  // can truncate large artifacts on a loaded host (01M9E7214EB4450HE5XH3CGBDT).
+  const payloadBytes = Buffer.from(`${JSON.stringify(publicArtifact(artifact), null, 2)}\n`);
+  let written = 0;
+  while (written < payloadBytes.length) {
+    const bytes = fs.writeSync(1, payloadBytes, written, payloadBytes.length - written);
+    if (!bytes) break;
+    written += bytes;
+  }
   process.exit(cnRefusedSeats.length > 0 ? 2 : (passed ? 0 : (run.status === 'failed' ? 0 : 5)));
 }
 

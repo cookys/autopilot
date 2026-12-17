@@ -86,23 +86,108 @@ setup_scratch_clone() { # <parent-dir> <err-file>; returns 0 ready, 1 refused by
 }
 export GIT_AUTHOR_NAME=tmp-gate GIT_AUTHOR_EMAIL=tmp-gate@example.invalid
 export GIT_COMMITTER_NAME=tmp-gate GIT_COMMITTER_EMAIL=tmp-gate@example.invalid
-CL_RC=0
-setup_scratch_clone "$(mktemp -d "$TMPDIR/scratch-clone-XXXXXX")" "$TEST_TMP/clone.err" || CL_RC=$?
-if [ "$CL_RC" -eq 1 ]; then
-  # The gate's fallback TMPDIR is /tmp; a host that runs suites with a redirected TMPDIR still
-  # has a writable /tmp for scratch (the gate itself probes it). mktemp -d, not a fixed name.
-  echo "identity gate refused the TMPDIR clone; retrying under /tmp" >&2
-  CL_ALT_PARENT="$(mktemp -d /tmp/scratch-clone-XXXXXX 2>/dev/null)"
-  if [ -n "$CL_ALT_PARENT" ]; then
-    setup_scratch_clone "$CL_ALT_PARENT" "$TEST_TMP/clone.err" || CL_RC=$?
+
+# Parents are removed here, not only via lib.sh: the /tmp fallback is outside $TEST_TMP
+# (the identity gate's own TMPDIR), and a primary parent is outside it too when TMPDIR is.
+CL_PRIMARY_PARENT=""
+CL_ALT_PARENT=""
+release_scratch_parents() {
+  local p
+  for p in "${CL_PRIMARY_PARENT:-}" "${CL_ALT_PARENT:-}"; do
+    [ -n "$p" ] || continue
+    chmod -R u+w "$p" 2>/dev/null || true
+    rm -rf "$p"
+  done
+  CL_PRIMARY_PARENT=""
+  CL_ALT_PARENT=""
+}
+cleanup_scratch_clone_dirs() {
+  [ "$BASHPID" = "$__TEST_TOP_BASHPID" ] || return 0
+  release_scratch_parents
+  cleanup_test_tmp
+}
+trap cleanup_scratch_clone_dirs EXIT
+
+# Always records setup_scratch_clone's status, including 0. `cmd || CL_RC=$?` leaves a
+# previous refusal (1) in place when the fallback clone succeeds.
+record_scratch_clone() { # <parent> <err-file>
+  CL_RC=0
+  setup_scratch_clone "$1" "$2" || CL_RC=$?
+}
+
+begin_scratch_clone() { # <err-file>
+  local errf="$1" made
+  CL_RC=0
+  CL_PRIMARY_PARENT=""
+  CL_ALT_PARENT=""
+  # Unchecked mktemp would call setup_scratch_clone with an empty parent.
+  if ! made="$(mktemp -d "$TMPDIR/scratch-clone-XXXXXX" 2>>"$errf")"; then
+    CL_RC=2
+    return 0
+  fi
+  CL_PRIMARY_PARENT="$made"
+  record_scratch_clone "$CL_PRIMARY_PARENT" "$errf"
+  if [ "$CL_RC" -eq 1 ]; then
+    # The gate's fallback TMPDIR is /tmp; a host that runs suites with a redirected TMPDIR still
+    # has a writable /tmp for scratch (the gate itself probes it). mktemp -d, not a fixed name.
+    echo "identity gate refused the TMPDIR clone; retrying under /tmp" >&2
+    if ! CL_ALT_PARENT="$(mktemp -d /tmp/scratch-clone-XXXXXX 2>/dev/null)"; then
+      CL_ALT_PARENT=""
+      CL_RC=2
+      return 0
+    fi
+    record_scratch_clone "$CL_ALT_PARENT" "$errf"
     if [ "$CL_RC" -ne 0 ]; then
       # Both locations refused: keep the last candidate's error for the case2 assertion.
       CL="$CL_ALT_PARENT/clone"
     fi
-  else
-    CL_RC=2
   fi
+}
+
+# 2f–2h exercise the clone-parent helper with a stub. The real clone runs after they restore it.
+_SAVED_SETUP_SCRATCH="$(declare -f setup_scratch_clone)"
+_SAVED_TMPDIR="$TMPDIR"
+
+# 2f. Fallback success must clear the identity-gate refusal (CL_RC was 1).
+_STUB_N=0
+setup_scratch_clone() {
+  _STUB_N=$((_STUB_N + 1))
+  if [ "$_STUB_N" -eq 1 ]; then return 1; fi
+  return 0
+}
+begin_scratch_clone "$TEST_TMP/clone-rc.err"
+assert_eq "$CL_RC" "0" "case2f: /tmp fallback success resets CL_RC from 1 to 0"
+assert_eq "$_STUB_N" "2" "case2f: fallback calls setup_scratch_clone a second time"
+release_scratch_parents
+
+# 2g. The /tmp fallback parent is outside $TEST_TMP and the EXIT helper removes it.
+CL_ALT_PARENT="$(mktemp -d /tmp/scratch-clone-XXXXXX)"
+_ALT_LEAK="$CL_ALT_PARENT"
+case "$_ALT_LEAK" in
+  /tmp/scratch-clone-*) ;;
+  *) fail "case2g: fallback parent must be /tmp/scratch-clone-* (got $_ALT_LEAK)" ;;
+esac
+case "$_ALT_LEAK" in
+  "$TEST_TMP"/*) fail "case2g: fallback parent must sit outside TEST_TMP" ;;
+esac
+release_scratch_parents
+if [ -e "$_ALT_LEAK" ]; then
+  fail "case2g: fallback parent $_ALT_LEAK survived release_scratch_parents"
+else
+  assert_eq "gone" "gone" "case2g: /tmp fallback parent is removed by release_scratch_parents"
 fi
+
+# 2h. A failed primary mktemp is a hard failure and does not call setup_scratch_clone.
+_STUB_N=0
+TMPDIR="$TEST_TMP/missing-primary-base"
+begin_scratch_clone "$TEST_TMP/clone-primary.err"
+assert_eq "$CL_RC" "2" "case2h: failed primary mktemp sets CL_RC=2"
+assert_eq "$_STUB_N" "0" "case2h: failed primary mktemp does not call setup_scratch_clone"
+TMPDIR="$_SAVED_TMPDIR"
+eval "$_SAVED_SETUP_SCRATCH"
+unset _SAVED_SETUP_SCRATCH _SAVED_TMPDIR _STUB_N _ALT_LEAK
+
+begin_scratch_clone "$TEST_TMP/clone.err"
 assert_eq "$CL_RC" "0" "case2: scratch clone created ($(head -c 200 "$TEST_TMP/clone.err" 2>/dev/null))"
 assert_eq "$(git -C "$CL" config --get core.hooksPath 2>/dev/null)" ".githooks" "case2: clone uses the repo's .githooks"
 

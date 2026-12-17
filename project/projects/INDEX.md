@@ -875,3 +875,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-17 | [mirror-wrapper](../plans/2026-12-17-mirror-wrapper.md) | active | — | [plan](../plans/2026-12-17-mirror-wrapper.md) |
 | 2026-12-17 | [refill-waitobj](../plans/2026-12-17-refill-waitobj.md) | active | — | [plan](../plans/2026-12-17-refill-waitobj.md) |
 | 2026-12-17 | [repo-root-cd](../plans/2026-12-17-repo-root-cd.md) | active | — | [plan](../plans/2026-12-17-repo-root-cd.md) |
+| 2026-12-17 | [empty-impl-return](../plans/2026-12-17-empty-impl-return.md) | active | — | [plan](../plans/2026-12-17-empty-impl-return.md) |

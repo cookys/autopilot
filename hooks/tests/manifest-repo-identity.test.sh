@@ -156,8 +156,8 @@ eq "0" "$?" "resolver: no repo anywhere -> null/null (not a failure)"
 # consuming repository root" — because `git rev-parse --show-toplevel` ran against the
 # caller's (non-git) cwd, never against the --repo-root clone. The fix absolutizes the
 # provided relative file args (here the relative --prompt-file) against the caller's cwd,
-# then cd's into $REPO_ROOT, so the worktree is created under the target repo and the
-# brief stays readable. (Section 2 above used a git cwd, so the bug did not reproduce.)
+# then cd's into $REPO_ROOT, so the worktree is created against the target repo (registered in
+# its worktree list, under the default worktree parent) and the brief stays readable. (Section 2 above used a git cwd, so the bug did not reproduce.)
 NONGIT_CWD="$TEST_TMP/non-git-cwd"; mkdir -p "$NONGIT_CWD"
 echo "create ok.txt" > "$NONGIT_CWD/brief.txt"
 RUNS_NONGIT="$TEST_TMP/runs-hetero-nongit"
@@ -175,8 +175,13 @@ NONGIT_MF="$(one_manifest "$RUNS_NONGIT")"
 [ -n "$NONGIT_MF" ] || fail "hetero non-git cwd + --repo-root: no manifest written"
 NONGIT_WT="$(mf_get "$NONGIT_MF" worktree)"
 case "$NONGIT_WT" in
-  "$(realpath "$SBX")/.claude/worktrees/"*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-  *) fail "hetero non-git cwd + --repo-root: worktree not under the target repo (got $NONGIT_WT)" ;;
+  "<absent>"|"<null>"|"") fail "hetero non-git cwd + --repo-root: no worktree recorded in manifest" ;;
+  *)
+    # The worktree lives under the default worktree parent (e.g. hetero-wt/hetero-feat-ri-...),
+    # not inside the repo dir — the criterion is that it is registered in the target repo.
+    assert_contains "$(git -C "$SBX" worktree list --porcelain)" "$NONGIT_WT" \
+      "hetero non-git cwd + --repo-root: worktree registered in the target repo (got $NONGIT_WT)"
+    ;;
 esac
 
 # --- 3. outside any git repo: review/author record null, no crash ---------------

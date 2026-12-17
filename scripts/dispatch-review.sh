@@ -441,6 +441,24 @@ review_bind_upstream_task_from_head || true
 # `head` in the manifest must stay the CALLER's cwd HEAD (what check-unmerged-ship.js compares
 # against the branch), so the caller's HEAD and toplevel are captured here — before any cd —
 # into HEADLOCK_CALLER_*, which write_review_manifest folds into head/repo_root below.
+# Defined above the pin: the worktree is created hundreds of lines before `cleanup`, and any
+# precondition exit in that window must still deregister it. `cleanup` calls this same helper
+# after it replaces the early EXIT trap.
+review_headlock_teardown() {
+  [ -n "${HEADLOCK_CWD:-}" ] || return 0
+  if [ -n "${HEADLOCK_REPO:-}" ]; then
+    git -C "$HEADLOCK_REPO" worktree remove --force -- "$HEADLOCK_CWD" >/dev/null 2>&1 || true
+    git -C "$HEADLOCK_REPO" worktree prune >/dev/null 2>&1 || true
+  fi
+  local _hl_parent=""
+  _hl_parent="$(dirname -- "$HEADLOCK_CWD")"
+  rm -rf -- "$HEADLOCK_CWD"
+  if [ -n "$_hl_parent" ] && [ "$_hl_parent" != "/" ] && [ "$_hl_parent" != "." ]; then
+    rm -rf -- "$_hl_parent"
+  fi
+  HEADLOCK_CWD=""
+  HEADLOCK_REPO=""
+}
 review_head_sha_pin() {
   # (a) The manifest's `head`/`repo_root` describe the CALLER's checkout, captured before the pin
   # moves the cwd. write_review_manifest reads these only when DIFF_FILE is set, so gate the same way.
@@ -450,59 +468,70 @@ review_head_sha_pin() {
   fi
   [ "${AUTOPILOT_HEAD_SHA_PIN:-1}" = "0" ] && return 0
   [ -n "${HEAD_SHA:-}" ] || return 0
+  # Format is also rejected at parse time. Re-check here, before any git object lookup: a ref,
+  # a short SHA, or a leading-dash value must not be handed to git (it would resolve HEAD or be
+  # parsed as an option) and must not create a worktree or a read_sha.
+  if ! [[ "${HEAD_SHA}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    echo "--head-sha requires 40 or 64 lowercase hex" >&2
+    exit 2
+  fi
   # (b) Resolve the repo that holds HEAD_SHA: the cwd first; when it cannot resolve the commit,
   # walk up from --diff-file's directory (same precedent as review_bind_upstream_task_from_head).
   local _repo="" _dir=""
-  if git rev-parse --git-dir >/dev/null 2>&1 && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+  if git rev-parse --git-dir >/dev/null 2>&1 && git cat-file -e -- "${HEAD_SHA}^{commit}" 2>/dev/null; then
     _repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   fi
   if [ -z "$_repo" ] && [ -n "${DIFF_FILE:-}" ]; then
-    _dir="$(cd "$(dirname "$DIFF_FILE")" 2>/dev/null && pwd)" || _dir=""
+    _dir="$(CDPATH= cd -- "$(dirname -- "$DIFF_FILE")" >/dev/null 2>&1 && pwd)" || _dir=""
     while [ -n "$_dir" ] && [ "$_dir" != "/" ]; do
-      if git -C "$_dir" rev-parse --git-dir >/dev/null 2>&1 && git -C "$_dir" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+      if git -C "$_dir" rev-parse --git-dir >/dev/null 2>&1 && git -C "$_dir" cat-file -e -- "${HEAD_SHA}^{commit}" 2>/dev/null; then
         _repo="$(git -C "$_dir" rev-parse --show-toplevel 2>/dev/null || true)"
         [ -n "$_repo" ] || _repo="$_dir"
         break
       fi
-      _dir="$(dirname "$_dir")"
+      _dir="$(dirname -- "$_dir")"
     done
   fi
   if [ -z "$_repo" ]; then
     echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… does not resolve in a reachable repo; reviewing the cwd as before (no read_sha)" >&2
     return 0
   fi
-  # (c) The pinned commit, canonicalized (rev-parse fails on a bad object).
+  # (c) The pinned commit, canonicalized (rev-parse fails on a bad object). `--end-of-options`
+  # keeps a leading-dash value from being parsed as a rev-parse flag (`--` would make it a path).
   local _commit _lock_tmp
-  _commit="$(git -C "$_repo" rev-parse --verify "${HEAD_SHA}^{commit}" 2>/dev/null)" || {
+  _commit="$(git -C "$_repo" rev-parse --verify --end-of-options "${HEAD_SHA}^{commit}" 2>/dev/null)" || {
     echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… unresolvable in ${_repo}; reviewing the cwd as before (no read_sha)" >&2
     return 0
   }
-  # (d) Pin worktree under TMPDIR (dispatch scratch precedent), removed by the EXIT trap.
+  # (d) Pin worktree under TMPDIR (dispatch scratch precedent). Arm the EXIT trap BEFORE mktemp
+  # so a precondition exit (cleanup is not defined yet) still deregisters the worktree.
+  trap review_headlock_teardown EXIT
   _lock_tmp="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>/dev/null)" || {
     echo "dispatch-review: could not create the head-sha pin worktree dir; reviewing the cwd as before (no read_sha)" >&2
     return 0
   }
   HEADLOCK_CWD="$_lock_tmp/wt"
-  if ! git -C "$_repo" worktree add --detach "$HEADLOCK_CWD" "$_commit" >/dev/null 2>&1; then
-    rm -rf "$_lock_tmp"; HEADLOCK_CWD=""
+  HEADLOCK_REPO="$_repo"   # set before add so a failed add is still deregistered
+  if ! git -C "$_repo" worktree add --detach -- "$HEADLOCK_CWD" "$_commit" >/dev/null 2>&1; then
+    review_headlock_teardown
     echo "dispatch-review: git worktree add --detach failed for ${_commit:0:12}; reviewing the cwd as before (no read_sha)" >&2
     return 0
   fi
-  HEADLOCK_REPO="$_repo"   # remembered so the EXIT trap can `worktree remove` even from the pin cwd
   # The cd below moves the cwd for the WHOLE run: a relative --diff-file/--spec-file/--pack-file
   # would stop resolving (their -f preconditions run after this function). Absolutize the ones the
-  # caller passed BEFORE the cd; unreadable/missing paths are left untouched (the precondition
-  # below still fails them, with the absolute path in the message when the dir resolves).
-  local _rl_var _rl_dir
+  # caller passed BEFORE the cd. `CDPATH=` and `--`: a set CDPATH makes `cd sub` print a path and
+  # leave the caller's directory, so the saved path is not the file the caller named.
+  local _rl_var _rl_dir _rl
   for _rl_var in DIFF_FILE SPEC_FILE PACK_FILE; do
     _rl="${!_rl_var:-}"
     [ -n "$_rl" ] || continue
     case "$_rl" in /*) continue ;; esac
-    _rl_dir="$(cd "$(dirname "$_rl")" 2>/dev/null && pwd)" || continue
-    printf -v "$_rl_var" '%s' "$_rl_dir/$(basename "$_rl")"
+    _rl_dir="$(CDPATH= cd -- "$(dirname -- "$_rl")" >/dev/null 2>&1 && pwd)" || continue
+    printf -v "$_rl_var" '%s' "$_rl_dir/$(basename -- "$_rl")"
   done
-  if ! cd "$HEADLOCK_CWD"; then
+  if ! cd -- "$HEADLOCK_CWD"; then
     echo "dispatch-review: could not enter the head-sha pin worktree; reviewing the cwd as before (no read_sha)" >&2
+    review_headlock_teardown
     return 0
   fi
   READ_SHA="$_commit"
@@ -989,6 +1018,8 @@ if [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ] && [ "$BLIND_RUNNER_CLEANROOM" -e
       # EXIT trap still removes the temp file.
       CLEANROOM_PREFLIGHT_ERR=""
       _reap_cleanroom_preflight_err() {
+        # This trap replaces the headlock EXIT trap until `cleanup` is installed.
+        review_headlock_teardown
         [ -n "${CLEANROOM_PREFLIGHT_ERR:-}" ] || return 0
         rm -f "$CLEANROOM_PREFLIGHT_ERR"
         CLEANROOM_PREFLIGHT_ERR=""
@@ -1980,19 +2011,9 @@ cleanup() {
   [ -n "$CODEX_OUT" ] && rm -f "$CODEX_OUT"
   [ -n "$IDLE_MARKER" ] && rm -f "$IDLE_MARKER"
   [ -n "$GROK_CWD" ] && rm -rf "$GROK_CWD"
-  # C5 head-sha pin: detach the pin worktree from its repo and reap it (with the scratch parent).
-  # `worktree remove --force` first (a clean git deregistration); the rm -rf + prune are the
-  # belt-and-suspenders for an interrupted run. The caller's worktree is never touched.
-  if [ -n "${HEADLOCK_CWD:-}" ]; then
-    if [ -n "${HEADLOCK_REPO:-}" ]; then
-      git -C "$HEADLOCK_REPO" worktree remove --force "$HEADLOCK_CWD" >/dev/null 2>&1 || true
-      git -C "$HEADLOCK_REPO" worktree prune >/dev/null 2>&1 || true
-    fi
-    _hl_parent="$(cd "$(dirname "$HEADLOCK_CWD")" 2>/dev/null && pwd)" || _hl_parent=""
-    rm -rf "$HEADLOCK_CWD"
-    [ -n "$_hl_parent" ] && [ "$_hl_parent" != "/" ] && rm -rf "$_hl_parent"
-    HEADLOCK_CWD=""; HEADLOCK_REPO=""
-  fi
+  # C5 head-sha pin: same helper the early EXIT trap runs before this function exists.
+  # The caller's worktree is never touched.
+  review_headlock_teardown
   # Collect before the trap deletes a scratch the explicit path did not reach.
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && [ -n "$CCSHIM_CWD" ] && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   [ -n "$CCSHIM_CWD" ] && rm -rf "$CCSHIM_CWD"

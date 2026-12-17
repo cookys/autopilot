@@ -32,14 +32,48 @@ for _hl_cand in "${TMPDIR:-/tmp}" /dev/shm "$HOME"; do
   if hl_private_ok "$_hl_cand/hl-runs-probe"; then HL_PRIVATE_BASE="$_hl_cand"; break; fi
 done
 unset _hl_cand
+# A user namespace that maps real root to overflow uid 65534 makes evaluateRunsDir refuse
+# every absolute path (the parent of / is not "us" or uid 0). The pin assertions do not
+# depend on that trust rule. On a normal host the probe above wins and this stays off.
+HL_TRUST_OVERFLOW=0
 if [ -z "$HL_PRIVATE_BASE" ]; then
-  echo "FAIL: no usable private-dir base (runs/manifests) found" >&2
-  exit 1
+  HL_TRUST_OVERFLOW=1
+  HL_PRIVATE_BASE="${HOME:?}/hl-private-base"
+  mkdir -p "$HL_PRIVATE_BASE"
+  chmod 700 "$HL_PRIVATE_BASE"
 fi
 export TMPDIR="$HL_PRIVATE_BASE"   # lib.sh mktemps under it; also the scratch base this suite re-exports
 
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
+
+if [ "$HL_TRUST_OVERFLOW" = 1 ]; then
+  # runtime-paths.js exits 1 for every directory in this container, so the rail would
+  # skip the run manifest. Answer only its CLI; every other node invocation is real.
+  mkdir -p "$TEST_TMP/bin"
+  cat > "$TEST_TMP/bin/node" << EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  */runtime-paths.js)
+    case "\${2:-}" in
+      runs-dir|rail-runs-dir)
+        mkdir -p "\${AUTOPILOT_DISPATCH_RUNS_DIR:-\$TMPDIR/runs}"
+        chmod 700 "\${AUTOPILOT_DISPATCH_RUNS_DIR:-\$TMPDIR/runs}"
+        printf '%s\n' "\${AUTOPILOT_DISPATCH_RUNS_DIR:-\$TMPDIR/runs}"
+        exit 0
+        ;;
+      tmpdir)
+        printf '%s\n' "\$TMPDIR"
+        exit 0
+        ;;
+    esac
+    ;;
+esac
+exec "$HL_REAL_NODE" "\$@"
+EOF
+  chmod +x "$TEST_TMP/bin/node"
+  export PATH="$TEST_TMP/bin:$PATH"
+fi
 
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
 mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
@@ -144,5 +178,46 @@ assert_eq "0" "$EXIT" "pin-disabled review still exits 0 (old behavior)"
 assert_eq "old" "$(cat "$READ_FILE" 2>/dev/null)" "NEG-CONTROL: without the pin the runner reads the OLD worktree content"
 assert_eq "$OLD_SHA" "$(cat "$READ_HEAD" 2>/dev/null)" "NEG-CONTROL: without the pin the runner's cwd HEAD is the OLD commit"
 assert_not_contains "$OUT" '"read_sha"' "NEG-CONTROL: without the pin no read_sha is recorded"
+
+# 7. CDPATH must not retarget a relative --diff-file/--spec-file/--pack-file. `cd sub` with
+# CDPATH prints the decoy directory and leaves the caller's tree; the pin then cannot see the file.
+mkdir -p "$REPO/sub" "$TEST_TMP/sub"
+printf 'diff --git a/subject.txt b/subject.txt\n' > "$REPO/sub/rel.diff"
+printf 'spec body\n' > "$REPO/sub/rel.spec"
+printf 'pack body\n' > "$REPO/sub/rel.pack"
+printf 'not-the-diff\n' > "$TEST_TMP/sub/rel.diff"
+OUT="$(cd "$REPO" && CDPATH="$TEST_TMP" READ_FILE="$READ_FILE" READ_HEAD="$READ_HEAD" \
+  "$SCRIPT" --runner codex --model gpt-5.5 \
+    --diff-file sub/rel.diff --spec-file sub/rel.spec --pack-file sub/rel.pack \
+    --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id rv-cdpath 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "relative diff/spec/pack still review when CDPATH is set"
+assert_contains "$OUT" '"status": "reviewed"' "CDPATH relative paths are reviewed"
+assert_contains "$OUT" "\"read_sha\": \"$NEW_SHA\"" "CDPATH case still pins read_sha"
+assert_eq "new" "$(cat "$READ_FILE" 2>/dev/null)" "CDPATH case runner still reads the pinned commit"
+assert_eq "$NEW_SHA" "$(cat "$READ_HEAD" 2>/dev/null)" "CDPATH case runner cwd HEAD is the NEW commit"
+
+# 8. A precondition failure after the pin is created (cleanup is not installed yet) must
+# deregister the worktree and remove its temp dir.
+_hl_count() { git -C "$REPO" worktree list | wc -l | tr -d ' '; }
+BEFORE="$(_hl_count)"
+OUT="$(cd "$REPO" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
+  --spec-file "$REPO/no-such-spec" --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id rv-early 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "missing spec after a resolved pin exits 2"
+assert_contains "$OUT" 'precondition_failed' "missing spec is precondition_failed"
+assert_eq "$BEFORE" "$(_hl_count)" "early precondition does not leave a registered worktree"
+LEFT="$(find "$TMPDIR" -maxdepth 2 -type d -name 'dispatch-review-headlock-*' 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "0" "$LEFT" "early precondition removes the headlock temp dir"
+
+# 9. A ref or a leading-dash --head-sha is an argument error: no worktree, no read_sha.
+BEFORE="$(_hl_count)"
+OUT="$(cd "$REPO" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --head-sha HEAD --run-id rv-headref 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "ref --head-sha exits 2"
+assert_contains "$OUT" "--head-sha requires 40 or 64 lowercase hex" "ref --head-sha message"
+assert_not_contains "$OUT" '"read_sha"' "ref --head-sha emits no read_sha"
+OUT="$(cd "$REPO" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --head-sha --verify --run-id rv-dashsha 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "leading-dash --head-sha exits 2"
+assert_contains "$OUT" "--head-sha requires 40 or 64 lowercase hex" "leading-dash --head-sha message"
+assert_not_contains "$OUT" '"read_sha"' "leading-dash --head-sha emits no read_sha"
+assert_eq "$BEFORE" "$(_hl_count)" "invalid --head-sha creates no worktree"
 
 finalize_test

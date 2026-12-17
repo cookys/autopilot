@@ -199,6 +199,22 @@ assert_eq "$pos_rc" "0" "dispatch-ticket accepts an a3b route"
 assert_contains "$pos" "ticket-run" "a3b dry-run names the ticket-run entry"
 assert_file_absent "$MARKER" "dry-run does not start ticket-run"
 
+# Boundary: runner "codex-a" + model "3b" contains no a3b field. Pasting the
+# fields together matches *[Aa]3[Bb]*; isA3b() joins with newlines and does not.
+cat > "$FAKE/resolve-split" <<'RESOLVE'
+#!/usr/bin/env bash
+printf '%s\n' '{"runner":"codex-a","model":"3b","endpoint":""}'
+RESOLVE
+chmod +x "$FAKE/resolve-split"
+rm -f "$MARKER"
+set +e
+split="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-one" DISPATCH_TICKET_RESOLVE_DISPATCH="$FAKE/resolve-split" DISPATCH_TICKET_TICKET_RUN="$FAKE/ticket-run" DISPATCH_TICKET_REQUIRE_A3B=1 HOME="$HOME" AUTOPILOT_HOME="$AUTOPILOT_HOME" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-split" bash "$DISPATCH" "$ID_NOTA3B" --dry-run --repo-root "$REPO_ROOT" 2>"$TEST_TMP/split.err")"
+split_rc=$?
+set -e
+assert_eq "$split_rc" "3" "dispatch-ticket refuses a runner/model split that only matches when pasted"
+assert_file_absent "$MARKER" "split-boundary dispatch-ticket does not start ticket-run"
+assert_contains "$(cat "$TEST_TMP/split.err")" "not a3b" "split-boundary refusal names the a3b gate"
+
 brief="$TEST_TMP/brief.md"
 printf 'brief\n' > "$brief"
 set +e
@@ -209,5 +225,12 @@ set -e
 # itself is the real ticket-run.
 assert_eq "$tr_rc" "3" "ticket-run refuses a non-a3b implementer"
 assert_contains "$(cat "$TEST_TMP/tr.err")" "not a3b" "ticket-run refusal names the gate"
+
+set +e
+TICKET_RUN_REQUIRE_A3B=1 bash "$TICKET_RUN" --brief "$brief" --fleet-task "$ID_NOTA3B" --branch feat/test-intake --repo-root "$REPO_ROOT" --impl-runner codex-a --impl-model 3b --dry-run >"$TEST_TMP/tr-split.out" 2>"$TEST_TMP/tr-split.err"
+tr_split_rc=$?
+set -e
+assert_eq "$tr_split_rc" "3" "ticket-run refuses a runner/model split that only matches when pasted"
+assert_contains "$(cat "$TEST_TMP/tr-split.err")" "not a3b" "ticket-run split-boundary refusal names the gate"
 
 finalize_test

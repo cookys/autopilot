@@ -619,8 +619,9 @@ fi
 # Unset, this script's public behavior is unchanged. Set, a route that is not a3b
 # exits 3 and does not start ticket-run (dry-run included).
 if [ "${DISPATCH_TICKET_REQUIRE_A3B:-}" = "1" ]; then
-  case "${impl_runner}${impl_model}${impl_endpoint}" in
-    *[Aa]3[Bb]*|*[Aa]3[Bb]*) ;;
+  # Newline-join, same as isA3b(): a pasted runner+model ("codex-a"+"3b") is not a3b.
+  case "${impl_runner}"$'\n'"${impl_model}"$'\n'"${impl_endpoint}" in
+    *[Aa]3[Bb]*) ;;
     *)
       echo "dispatch-ticket: resolved seat is not a3b (runner=${impl_runner:-} model=${impl_model:-}); nothing started" >&2
       exit 3

@@ -880,3 +880,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-17 | [imp160-accept-hint](../plans/2026-12-17-imp160-accept-hint.md) | active | — | [plan](../plans/2026-12-17-imp160-accept-hint.md) |
 | 2026-12-17 | [w0mjta-fix](../plans/2026-12-17-w0mjta-fix.md) | active | — | [plan](../plans/2026-12-17-w0mjta-fix.md) |
 | 2026-12-17 | [g8vw-compact-inject](../plans/2026-12-17-g8vw-compact-inject.md) | active | — | [plan](../plans/2026-12-17-g8vw-compact-inject.md) |
+| 2026-12-17 | [sdw7-base-reds](../plans/2026-12-17-sdw7-base-reds.md) | active | — | [plan](../plans/2026-12-17-sdw7-base-reds.md) |

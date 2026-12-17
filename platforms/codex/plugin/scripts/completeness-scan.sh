@@ -211,12 +211,19 @@ strip_templates() {
 # of a single `return 0;` is still reported, and a nested real return (the catch above) counts
 # as content. Braces are counted only in code: comment-only lines, blanks, and // or # trailing
 # comments are ignored; braces inside strings/regex could shift the count (line-level heuristic,
-# none occurs in the repo or fleet). State resets when the brace depth returns to 0.
+# none occurs in the repo or fleet). State resets when the brace depth returns to 0. The target
+# line must itself be a `return 0;` (the exemption is specified only for that literal; a
+# `return {};` is never exempted by this path), and the file is read via stdin redirection, not
+# as a positional awk operand: a name holding `=` would otherwise be parsed as an awk variable
+# assignment (draining the grep pipe to EOF and exiting 0), and a leading `-` as an option. A
+# bare `END { exit 1 }` cannot be used — awk runs END even after a main-body `exit 0`, which
+# would flip a legitimate exemption back to non-exempt — so a found-flag makes EOF fail closed
+# (report) without touching the verdict once the target line was reached.
 is_exempt_empty_return() {
   local file="$1" ln="$2"
   awk -v target="$ln" '
     function trim(s) { gsub(/^[[:space:]]+/, "", s); gsub(/[[:space:]]+$/, "", s); return s }
-    BEGIN { depth = 0; has_ret = 0; prev = "" }
+    BEGIN { depth = 0; has_ret = 0; prev = ""; found = 0 }
     {
       line = $0
       if (line ~ /^[[:space:]]*(\/\/|\/\*|\*|#|--)/) next   # comment-only
@@ -227,7 +234,13 @@ is_exempt_empty_return() {
       sub(/#.*$/, "", code)
       if (code ~ /^[[:space:]]*$/) next                     # blank after comment strip
       stripped = trim(code)
-      if (NR == target) exit (prev ~ /}$/ && depth > 0 && has_ret) ? 0 : 1
+      if (NR == target) {
+        found = 1
+        # The exemption is specified only for a literal `return 0;`; PAT_EMPTY_IMPL also matches
+        # `return {};`, which must never be exempted by this path.
+        if (stripped !~ /^return[[:space:]]+0[[:space:]]*;$/) exit 1
+        exit (prev ~ /}$/ && depth > 0 && has_ret) ? 0 : 1
+      }
       if (depth == 0 && stripped ~ /[{}]/) { depth = 0; has_ret = 0; prev = "" }
       n = split(code, ch, "")
       for (i = 1; i <= n; i++) {
@@ -241,7 +254,8 @@ is_exempt_empty_return() {
           stripped !~ /^return[[:space:]]+\{[[:space:]]*\}[[:space:]]*;$/) has_ret = 1
       prev = stripped
     }
-  ' "$file"
+    END { if (!found) exit 1 }
+  ' < "$file"
 }
 
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'

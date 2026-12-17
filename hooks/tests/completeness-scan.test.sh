@@ -251,5 +251,10 @@ assert_eq "$(count "$out")" "1" "return {} in function body is still empty_impl"
 printf 'function nested(): number {\n  if (ok) {\n    return 42;\n  }\n  return 0;\n}\n' > ei_nested.ts
 out="$(bash "$SCAN" --files ei_nested.ts 2>/dev/null)"
 assert_eq "$(count "$out")" "0" "nested real return makes trailing return 0; exempt"
+# The exemption is specified only for a literal `return 0;`: a `return {};` that merely follows a
+# block boundary with a prior real return in scope is still reported (it is not the exempt shape).
+printf 'function brace(): number {\n  if (ok) {\n    return 1;\n  }\n  return {};\n}\n' > ei_brace_nested.ts
+out="$(bash "$SCAN" --files ei_brace_nested.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "return {}; after a nested real return is still empty_impl (exemption is return 0; only)"
 
 finalize_test

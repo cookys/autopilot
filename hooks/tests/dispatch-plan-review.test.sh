@@ -2410,4 +2410,98 @@ FLEET_BIN="$PR_FLEET_OPEN" \
   > "$PR_PM_DIR/open-out.json" 2> "$PR_PM_DIR/open.err"; PR_RC=$?
 assert_exit_code "$PR_RC" "0" "plan-review PM open Fleet-Task allows and succeeds (exits 0)"
 
+# --confirm-growth (PM ruling A, Fleet-Task 01M9E7214EB4450HE5XH3CGBDT): a plan_growth_hard_stop is
+# depth-0's call, not a terminal lock. Over the stop ratio without the flag the round refuses with
+# ZERO seats and NO terminal lock (the session stays resumable and prints a resume command); with
+# the flag the same round proceeds and records the reason and the growth ratio; a session that
+# already holds a real semantic verdict stays closed even with the flag.
+GROWTH_MANIFEST="$TEST_TMP/growth-confirm.json"
+node - "$MANIFEST" "$GROWTH_MANIFEST" <<'NODE'
+const fs = require('fs');
+const value = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+value.logical_plan_id = 'growth-confirm';
+value.minimum_distinct_families = 1;
+value.seats = value.seats.slice(0, 1);
+fs.writeFileSync(process.argv[3], `${JSON.stringify(value, null, 2)}\n`);
+NODE
+GROWTH_SESSION_DIR="$STATE_DIR/$(session_key "$REPO_ID" growth-confirm)"
+GROWTH_STATE="$GROWTH_SESSION_DIR/state.json"
+GROWTH_BACKUP="$TEST_TMP/plan-before-growth.md"
+cp "$PLAN_FILE" "$GROWTH_BACKUP"
+# Freeze the session against the small plan, then crash before any seat runs.
+OUT="$(
+  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+  AUTOPILOT_TEST_PLAN_REVIEW_CRASH_AT=after_session_init \
+  AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$(sequence "architect=$READY")" \
+    node "$SCRIPT" \
+      --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+      --ticket growth-confirm --session-id growth-1 --generation 1 \
+      --manifest-file "$GROWTH_MANIFEST" --state-dir "$STATE_DIR" 2>&1
+)"
+EXIT=$?
+assert_exit_code "$EXIT" "86" "growth-confirm fixture crashes after initialization"
+# Grow the plan past the 1.5x stop ratio versus the frozen baseline.
+node -e 'const fs=require("fs");fs.appendFileSync(process.argv[1],"\n".repeat(30)+"folded blocker fixes and a deliberately confirmed scope growth push the plan past one and a half times the frozen baseline byte count\n".repeat(4))' "$PLAN_FILE"
+GROWTH_BASELINE="$(json_field "$(cat "$GROWTH_STATE")" baseline_plan_bytes)"
+GROWTH_NOW="$(json_field "$(cat "$GROWTH_STATE")" started_at)"
+# Negative control: without the flag the round must refuse, not dispatch.
+OUT="$(run_manifest_options growth-confirm 1 "$GROWTH_MANIFEST" "$(sequence "architect=$MUST_NOT_READ")" \
+  --now "$GROWTH_NOW" 2>"$TEST_TMP/growth-refuse.err")"; EXIT=$?
+assert_exit_code "$EXIT" "2" "growth stop without --confirm-growth refuses with exit 2"
+assert_eq "$(json_field "$OUT" policy_reason)" "plan_growth_hard_stop" "growth refusal names the policy reason"
+assert_eq "$(json_field "$OUT" terminal)" "false" "growth refusal is not terminal"
+assert_eq "$(json_length "$OUT" attempts)" "0" "growth refusal dispatches zero seats"
+assert_eq "$(node -e 'const a=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(a.growth_confirmation===null?"null":"set")' <<<"$OUT")" "null" \
+  "refused round records no growth confirmation"
+assert_artifact_schema "$OUT" "growth refusal artifact matches schema"
+assert_contains "$(cat "$TEST_TMP/growth-refuse.err")" "--confirm-growth" \
+  "growth refusal prints the resume command carrying --confirm-growth"
+assert_file_absent "$GROWTH_SESSION_DIR/terminal-plan_growth_hard_stop.json" \
+  "growth refusal writes no terminal lock artifact"
+assert_eq "$(json_field "$(cat "$GROWTH_STATE")" terminal)" "false" \
+  "growth refusal writes no terminal lock into state"
+assert_eq "$(json_length "$(cat "$GROWTH_STATE")" claims)" "0" \
+  "growth refusal acquires no claim"
+# The same session continues with the flag: the round proceeds and records reason plus ratio.
+OUT="$(run_manifest_options growth-confirm 1 "$GROWTH_MANIFEST" \
+  "$(sequence "architect=$READY")" --now "$GROWTH_NOW" \
+  --confirm-growth "scope grew to fold the generation-1 blocker fixes" 2>"$TEST_TMP/growth-confirm.err")"; EXIT=$?
+assert_exit_code "$EXIT" "0" "confirmed growth round proceeds normally"
+assert_eq "$(json_field "$OUT" verdict)" "READY" "confirmed growth round reaches the panel verdict"
+assert_eq "$(json_field "$OUT" growth_confirmation.reason)" "scope grew to fold the generation-1 blocker fixes" \
+  "confirmed round records the depth-0 reason verbatim"
+assert_eq "$(json_field "$OUT" growth_confirmation.growth_ratio.numerator | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const n=Number(s),b=Number(process.argv[1]);process.stdout.write(n>b?"ok":"no")})' "$GROWTH_BASELINE")" "ok" \
+  "confirmed round records a growth ratio past the baseline"
+assert_artifact_schema "$OUT" "confirmed growth artifact matches schema"
+cp "$GROWTH_BACKUP" "$PLAN_FILE"
+# A terminal session with a real semantic verdict stays closed even with the flag.
+TERMG_MANIFEST="$TEST_TMP/growth-terminal.json"
+copy_manifest growth-terminal "$TERMG_MANIFEST"
+TERMG_SESSION_DIR="$STATE_DIR/$(session_key "$REPO_ID" growth-terminal)"
+TERMG_STATE="$TERMG_SESSION_DIR/state.json"
+TERMG_DISP="$TEST_TMP/growth-terminal-disposition.json"
+OUT="$(run_manifest growth-terminal 1 "$TERMG_MANIFEST" "$PANEL_SEQUENCE")"
+assert_exit_code "$?" "0" "growth-terminal fixture reaches generation 1"
+TERMG_FINGERPRINT="$(json_field "$OUT" findings.0.fingerprint)"
+cat >"$TERMG_DISP" <<JSON
+{
+  "schema_version": 1,
+  "logical_plan_id": "growth-terminal",
+  "generation": 1,
+  "findings": [{
+    "fingerprint": "$TERMG_FINGERPRINT",
+    "disposition": "accepted_blocker",
+    "rationale": "verified against frozen R1 and blocks the next slice"
+  }]
+}
+JSON
+OUT="$(run_manifest growth-terminal 2 "$TERMG_MANIFEST" "$GEN2_SEQUENCE" "$TERMG_DISP")"; EXIT=$?
+assert_exit_code "$EXIT" "0" "growth-terminal fixture reaches a terminal generation-2 verdict"
+assert_eq "$(json_field "$(cat "$TERMG_STATE")" terminal)" "true" "growth-terminal session is terminal"
+OUT="$(run_manifest_options growth-terminal 2 "$TERMG_MANIFEST" "$(sequence "architect=$MUST_NOT_READ")" \
+  --confirm-growth "trying to reopen a real verdict" 2>&1)"; EXIT=$?
+assert_exit_code "$EXIT" "3" "terminal session stays closed even with --confirm-growth"
+assert_contains "$OUT" "already terminal" "terminal reuse names the durable verdict"
+assert_contains "$OUT" "0 seat calls" "terminal reuse with the flag still calls no seat"
+
 finalize_test

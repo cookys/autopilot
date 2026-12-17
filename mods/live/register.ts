@@ -652,11 +652,12 @@ async function seatTpsLedgerPass($: EngineInterface, files: string[]): Promise<v
     if (text === null) continue
     let from = seatTpsLedger.offsets.get(f) ?? 0
     if (text.length < from) from = 0 // rotated or truncated under us: read it whole again
-    const tail = from === 0 ? text : text.slice(from)
-    const lines = tail.split('\n')
-    // the tail's last element is whole only when the file ends in a newline; an unterminated last line is still being appended: keep it for the next pass
-    const complete = text.endsWith('\n') ? lines : lines.slice(0, -1)
-    for (const line of complete) {
+    // grok ledger-partial-offset (01MA2NT7CXBBXXWECXJG2EMNA3): the offset only advances to the last FULL line. An unterminated last line is still being appended:
+    // it is left for the next pass instead of being consumed here and lost (the old code stored text.length while skipping the torn tail, so a dispatch_usage row
+    // torn across a tick was never read and the seat's dispatch stayed low for the rest of the session).
+    const end = text.endsWith('\n') ? text.length : text.lastIndexOf('\n') + 1 // 0 when the file holds no newline yet: the whole text is the one partial line
+    const lines = text.slice(from, end).split('\n')
+    for (const line of lines) {
       if (line === '') continue
       const parsed = parseJson(line)
       if (!parsed.ok || !isObject(parsed.value)) continue // a torn line is skipped, as in the script
@@ -664,13 +665,23 @@ async function seatTpsLedgerPass($: EngineInterface, files: string[]): Promise<v
       const key = typeof row.run_id === 'string' && row.run_id !== '' ? row.run_id : 'row-' + seatTpsLedger.rows.size
       seatTpsLedger.rows.set(key, row) // last row wins, exactly like the script's byRun map
     }
-    seatTpsLedger.offsets.set(f, text.length)
+    seatTpsLedger.offsets.set(f, end)
   }
-  // the rows older than the 2 h horizon can never enter a window again: drop them so the Map does not grow with the ledger
-  const horizon = Math.floor(Date.now() / 1000) - SEAT_TPS_RUNNING_MAX_AGE_S
+  // the rows that can never enter a window again go, so the Map does not grow with the ledger. grok ledger-prune-overlap (01MA2NT7CXBBXXWECXJG2EMNA3): the 2 h horizon
+  // applies only to rows still running (a running row older than 2 h is a crashed run, ignored by seatTpsDispatch anyway); a finished row whose started_at is older than
+  // 2 h but whose ended_at is inside the 60 s window still overlaps it, and the old prune deleted it in this same pass before seatTpsDispatch could count its tokens.
+  // A finished row is deleted only once ended_at is before now - 60 s (no window can overlap it again); a row without a usable ended_at keeps the old 2 h rule.
+  const nowPruneS = Math.floor(Date.now() / 1000)
+  const horizon = nowPruneS - SEAT_TPS_RUNNING_MAX_AGE_S
+  const windowFloor = nowPruneS - SEAT_TPS_WINDOW_S
   for (const [key, row] of seatTpsLedger.rows) {
     const start = seatTpsNum(row.started_at)
-    if (start !== null && start < horizon) seatTpsLedger.rows.delete(key)
+    const ended = seatTpsNum(row.ended_at)
+    if (ended === null) {
+      if (start !== null && start < horizon) seatTpsLedger.rows.delete(key)
+    } else if (ended < windowFloor) {
+      seatTpsLedger.rows.delete(key)
+    }
   }
 }
 async function seatTpsTick($: EngineInterface, nowMs: number): Promise<void> {
@@ -686,15 +697,21 @@ async function seatTpsTick($: EngineInterface, nowMs: number): Promise<void> {
   }
   const me = seatTpsNames(await $.env.get('AUTOPILOT_REQUESTER_MEMBER').catch(() => undefined), await $.env.get('FLEET_ADDRESS').catch(() => undefined))
   const disp = seatTpsDispatch(seatTpsLedger.rows.values(), me, nowS, SEAT_TPS_WINDOW_S, sid)
-  // the idle floor, unchanged: main and sub 0 and the last publish carried dispatch 0 -> no file, no put, until SEAT_TPS_IDLE_MS has passed
+  // grok idle-latch-without-put (01MA2NT7CXBBXXWECXJG2EMNA3): the two put-throttle gates below must be checked BEFORE the idle floor latches, and the latch fields
+  // (seatTpsPublishedMs, seatTpsLastDispatchZero) are set ONLY on the tick that actually spawns the put. The old code set them before the 60 s put throttle
+  // returned, so a tick that did not spawn still opened the idle window and then blocked the later legal put (a zero dispatch at t=45 skipped the t=60 put and
+  // the next one waited until t=105, leaving the stale non-zero seat.tps in place). A tick under the put throttle keeps the hand-off file but leaves the latch
+  // fields untouched: the idle floor stays keyed to the last publish that really carried a put.
+  const putThrottled = nowMs - seatTpsPutMs < SEAT_TPS_PUT_EVERY_MS // at most one `fleet metrics put` per minute per seat (fleet itself throttles a second write within 5 s)
+  // the idle floor, unchanged: main and sub 0 and the last publish carried dispatch 0 -> no file and no put until SEAT_TPS_IDLE_MS has passed
   if (rates.main === 0 && rates.sub === 0 && disp.dispatch === 0 && seatTpsLastDispatchZero && nowMs - seatTpsPublishedMs < SEAT_TPS_IDLE_MS) return
-  seatTpsPublishedMs = nowMs
   const file = liveBaseSeen + '/seat-tps/' + sanitizeSid(sid ?? '') + '.json'
   await $.fs.write(file, JSON.stringify({ at_ms: wallMs, main: rates.main, sub: rates.sub }))
-  seatTpsLastDispatchZero = disp.dispatch === 0
   if (seatTpsUnknownSeen) return // an unknown subcommand: the put is skipped quietly for the rest of the session, as in scripts/seat-tps.js
-  if (nowMs - seatTpsPutMs < SEAT_TPS_PUT_EVERY_MS) return // at most one `fleet metrics put` per minute per seat (fleet itself throttles a second write within 5 s)
+  if (putThrottled) return // the file was written; the latch fields wait for the tick that really spawns the put
   seatTpsPutMs = nowMs
+  seatTpsPublishedMs = nowMs
+  seatTpsLastDispatchZero = disp.dispatch === 0
   const values = seatTpsBuild(rates.main, rates.sub, disp.dispatch, disp.uncounted)
   const bin = (await $.env.get('AUTOPILOT_FLEET_BIN').catch(() => undefined)) ?? ''
   const argv = [...(typeof bin === 'string' && bin.trim() !== '' ? [bin.trim()] : ['fleet']), ...seatTpsPutArgs(values)]

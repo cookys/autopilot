@@ -369,14 +369,28 @@ if [ "$DRY_RUN" -ne 1 ]; then
   CLAIM_SH="${TICKET_RUN_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
   claim_ver="${AUTOPILOT_TICKET_VERSION:-}"
   if [ -z "$claim_ver" ]; then
-    claim_ver="$(bash "$CLAIM_SH" version --ticket "$FLEET_TASK")" || {
+    claim_rev="${REFILL_CLAIM_REVISION:-}"
+    if [ -z "$claim_rev" ]; then
+      fleet_bin="${FLEET_BIN:-${AUTOPILOT_FLEET_BIN:-fleet}}"
+      claim_rev="$(timeout 20 "$fleet_bin" task show "$FLEET_TASK" --json 2>/dev/null | node -e '
+        let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+          const i = s.indexOf("{"); const j = s.lastIndexOf("}");
+          if (i < 0 || j <= i) return;
+          let o; try { o = JSON.parse(s.slice(i, j + 1)); } catch { return; }
+          const task = o && o.task && typeof o.task === "object" ? o.task : o;
+          const rev = task && typeof task.revision === "string" && task.revision !== "" ? task.revision
+            : (task && typeof task.version === "string" ? task.version : "");
+          process.stdout.write(rev);
+        });' || true)" || claim_rev=""
+    fi
+    claim_ver="$(bash "$CLAIM_SH" version --ticket "$FLEET_TASK" --revision "$claim_rev")" || {
       echo "ticket-run: claim version failed; nothing started" >&2
       exit 4
     }
   fi
   if [ -n "${REFILL_CLAIM_TOKEN:-}" ]; then
     hold_rc=0
-    bash "$CLAIM_SH" hold --ticket "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" >/dev/null || hold_rc=$?
+    bash "$CLAIM_SH" bind --ticket "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" --executor "$$" >/dev/null || hold_rc=$?
     if [ "$hold_rc" -ne 0 ]; then
       echo "ticket-run: claim hold refused; nothing started" >&2
       exit "$hold_rc"

@@ -70,7 +70,7 @@ if [ "$CMD" = "version" ]; then
     } else {
       process.stdout.write(crypto.createHash("sha256").update(ticket).digest("hex").slice(0, 32));
     }
-  ' "$REVISION" "$TICKET"
+  ' -- "$REVISION" "$TICKET"
   exit $?
 fi
 
@@ -134,7 +134,7 @@ note_exception() {
     const fs = require("fs");
     const row = { at: Date.now(), ticket: process.argv[1], version: process.argv[2], why: process.argv[3] };
     fs.appendFileSync(process.argv[4], JSON.stringify(row) + "\n");
-  ' "$ticket" "$version" "$why" "$STORE/exceptions.jsonl" 2>/dev/null || true
+  ' -- "$ticket" "$version" "$why" "$STORE/exceptions.jsonl" 2>/dev/null || true
   echo "refill-claim: exception $why ticket=$ticket version=$version" >&2
 }
 
@@ -145,7 +145,7 @@ archive_active() {
   local src="$STORE/active/$ticket/$version"
   [ -d "$src" ] || return 0
   local tok
-  tok="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing||""))}catch{process.exit(1)}' "$src/claim.json")" || return 12
+  tok="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing||""))}catch{process.exit(1)}' -- "$src/claim.json")" || return 12
   safe_part "$tok" || return 12
   local dest="$STORE/archive/$ticket/$version/$tok"
   if [ -e "$dest" ]; then
@@ -181,7 +181,7 @@ case "$CMD" in
         } catch {}
       }
       process.exit(1);
-    ' "$STORE" "$TICKET" "$VERSION"
+    ' -- "$STORE" "$TICKET" "$VERSION"
     exit $?
     ;;
   count)
@@ -212,12 +212,12 @@ case "$CMD" in
       }
       walk(path.join(root, "active"));
       process.stdout.write(String(n));
-    ' "$SEAT" "$STORE"
+    ' -- "$SEAT" "$STORE"
     exit $?
     ;;
   reconcile)
     with_lock || exit 4
-    node - "$STORE" <<'NODE'
+    node -- - "$STORE" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const store = process.argv[2];
@@ -286,7 +286,7 @@ NODE
           const j = JSON.parse(fs.readFileSync(p, "utf8"));
           if (j.outcome !== "complete" && j.outcome !== "failed") j.outcome = "failed";
           fs.writeFileSync(p, JSON.stringify(j) + "\n");
-        ' "$dir/claim.json" 2>/dev/null || true
+        ' -- "$dir/claim.json" 2>/dev/null || true
         rel="${dir#"$STORE/active/"}"
         tkt="${rel%%/*}"
         ver="${rel#*/}"
@@ -304,7 +304,7 @@ safe_part "$VERSION" || { echo "refill-claim: version is not a safe component" >
 ACTIVE="$STORE/active/$TICKET/$VERSION"
 
 read_claim() {
-  node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write([j.fencing||"", j.executor==null?"":String(j.executor), j.seat||"", j.run||"", String(j.lease_until||0)].join("\n"))' "$ACTIVE/claim.json"
+  node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write([j.fencing||"", j.executor==null?"":String(j.executor), j.seat||"", j.run||"", String(j.lease_until||0)].join("\n"))' -- "$ACTIVE/claim.json"
 }
 
 case "$CMD" in
@@ -352,7 +352,7 @@ case "$CMD" in
         fencing, acquired_at: Number(acquired), lease_until: Number(lease), outcome: null
       };
       fs.writeFileSync(process.argv[9], JSON.stringify(body) + "\n");
-    ' "$TICKET" "$VERSION" "$SEAT" "$RUN" "$EXECUTOR" "$token" "$now_ms" "$lease_until" "$ACTIVE/claim.json" || {
+    ' -- "$TICKET" "$VERSION" "$SEAT" "$RUN" "$EXECUTOR" "$token" "$now_ms" "$lease_until" "$ACTIVE/claim.json" || {
       rm -rf "$ACTIVE"
       exit 4
     }
@@ -366,7 +366,7 @@ case "$CMD" in
       echo "refill-claim: no active claim ticket=$TICKET version=$VERSION" >&2
       exit 11
     fi
-    have="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing||""))}catch{process.exit(1)}' "$ACTIVE/claim.json")" || {
+    have="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing||""))}catch{process.exit(1)}' -- "$ACTIVE/claim.json")" || {
       note_exception "claim_unreadable" "$TICKET" "$VERSION"
       exit 11
     }
@@ -391,7 +391,7 @@ case "$CMD" in
       const j = JSON.parse(fs.readFileSync(p, "utf8"));
       j.executor = /^[0-9]+$/.test(process.argv[2]) ? Number(process.argv[2]) : null;
       fs.writeFileSync(p, JSON.stringify(j) + "\n");
-    ' "$ACTIVE/claim.json" "$EXECUTOR" || exit 4
+    ' -- "$ACTIVE/claim.json" "$EXECUTOR" || exit 4
     printf '%s\n' "$TOKEN"
     exit 0
     ;;
@@ -406,7 +406,7 @@ case "$CMD" in
       const j = JSON.parse(fs.readFileSync(p, "utf8"));
       j.outcome = process.argv[2];
       fs.writeFileSync(p, JSON.stringify(j) + "\n");
-    ' "$ACTIVE/claim.json" "$OUTCOME" || exit 4
+    ' -- "$ACTIVE/claim.json" "$OUTCOME" || exit 4
     archive_active "$TICKET" "$VERSION" || exit $?
     printf '%s\n' "$TOKEN"
     exit 0

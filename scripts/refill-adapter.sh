@@ -415,7 +415,20 @@ flock -u "$LOCK_FD" 2>/dev/null
 # (ticket, version). Unreadable store, a live executor, or unknown liveness
 # skips dispatch-refill entirely.
 CLAIM_SH="${REFILL_ADAPTER_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
-claim_ver="$(bash "$CLAIM_SH" version --ticket "$TASK" --revision "${REFILL_CLAIM_REVISION:-}")" || {
+claim_rev="${REFILL_CLAIM_REVISION:-}"
+if [ -z "$claim_rev" ]; then
+  claim_rev="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      const i = s.indexOf("{"); const j = s.lastIndexOf("}");
+      if (i < 0 || j <= i) return;
+      let o; try { o = JSON.parse(s.slice(i, j + 1)); } catch { return; }
+      const task = o && o.task && typeof o.task === "object" ? o.task : o;
+      const rev = task && typeof task.revision === "string" && task.revision !== "" ? task.revision
+        : (task && typeof task.version === "string" ? task.version : "");
+      process.stdout.write(rev);
+    });' || true)" || claim_rev=""
+fi
+claim_ver="$(bash "$CLAIM_SH" version --ticket "$TASK" --revision "$claim_rev")" || {
   echo "refill-adapter: claim version failed; not dispatching" >&2
   exit 4
 }

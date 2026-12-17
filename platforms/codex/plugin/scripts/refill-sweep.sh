@@ -440,7 +440,8 @@ auto_branch_running() { # <id> -> 0 when feat/auto-<id8> exists here with commit
 
 # ---- 3. the seat's tickets -------------------------------------------------------------------------------------------
 # One node pass: every open/accepted ticket split into what dispatch-refill's pick would take and
-# what it would not. <id>\t<title>\n per line on stream 1, a JSON array of {id, reason} on stream 2.
+# what it would not. <id>\t<revision>\t<title> per line on stream 1 (tabs in the title stay in the
+# title), a JSON array of {id, reason} on stream 2.
 # Stream 2 is empty only for a queue this could not read; the caller turns that into the
 # queue_unreadable reason rather than reporting a seat with no tickets.
 seat_queue_rows() {
@@ -509,7 +510,7 @@ seat_queue_rows() {
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       for (const c of cands) {
         const rev = typeof c.revision === "string" ? c.revision : "";
-        process.stdout.write(c.id + "\t" + c.title + "\t" + rev + "\n");
+        process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
     });' "$state_dir/refill-sweep-failures.jsonl" 2>"$REFILL_SWEEP_REASONS_FILE"
@@ -692,7 +693,7 @@ sweep_seat() { # <member>
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
     startable=0
-    while IFS=$'\t' read -r cid _ctitle _crev; do
+    while IFS=$'\t' read -r cid _crev _ctitle; do
       [ -n "$cid" ] || continue
       if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then continue; fi
       # A version that already completed or failed confirmed stays settled.
@@ -776,8 +777,13 @@ sweep_seat() { # <member>
         fi
         spawn_pid=$!
         disown 2>/dev/null || true
-        bash "$CLAIM_SH" bind --ticket "$sid" --version "$claim_ver" --token "$claim_token" --executor "$spawn_pid" >/dev/null || \
-          echo "refill-sweep: warn: claim bind failed task=$sid" >&2
+        if ! bash "$CLAIM_SH" bind --ticket "$sid" --version "$claim_ver" --token "$claim_token" --executor "$spawn_pid" >/dev/null; then
+          echo "refill-sweep: claim bind failed task=$sid; stopping the child" >&2
+          kill "$spawn_pid" 2>/dev/null || true
+          kill -- -"$spawn_pid" 2>/dev/null || true
+          bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome failed >/dev/null || true
+          continue
+        fi
         started=$((started + 1))
         # Each start holds a fresh digest:<id> claim until its run ends: move the fleet-wide
         # machine census with it, so the next seat in this walk budgets against the updated

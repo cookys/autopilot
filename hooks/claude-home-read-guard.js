@@ -1797,6 +1797,10 @@ function shellListItems(src) {
   endItem('');
   return items;
 }
+// KNOWN LIMITATION (01MA31PZADQNSC3742QTZXHPYC): 函式消費判定有兩個邊角目前未處理——(1) 用雙引號或反引號包住的
+// 函式替換，例如 cat "$(fn)" 或 cat "`fn`"，capture 判定把閉引號當指派儲存，本體被判成未組合（未包引號的
+// cat $(fn) 不受影響）；指派之後才出現的消費 cat $(fn)（cwds=$(fn); cat $(fn)）也因替換前的文字看不到指派而判成未組合。
+// (2) `function name { ... }` 這種寫法的本體目前沒有判定：定義收集只認 name() { 形式，本體在替換與呼叫點都不進入判定。
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
   if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; }

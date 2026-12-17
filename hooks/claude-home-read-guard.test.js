@@ -1289,10 +1289,14 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   fs.mkdirSync(hangar, { recursive: true });
   fs.mkdirSync(live, { recursive: true });
   fs.writeFileSync(path.join(hangar, 'seat-fresh-restart.sh'), body, { mode: 0o755 });
+  fs.writeFileSync(path.join(hangar, 'llmpg-tree-stage.sh'), body, { mode: 0o755 });
+  fs.writeFileSync(path.join(hangar, 'llmpg-other.sh'), body, { mode: 0o755 });
   fs.writeFileSync(path.join(live, 'seat-lifecycle.sh'), body, { mode: 0o755 });
   const outside = path.join(temp, 'seat-fresh-restart.sh');
   fs.writeFileSync(outside, body, { mode: 0o755 });
   allowed(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help` }));
+  allowed(call('Bash', { command: `${hangar}/llmpg-tree-stage.sh` }));
+  denied(call('Bash', { command: `${hangar}/llmpg-other.sh` }));
   allowed(call('Bash', { command: `${live}/seat-lifecycle.sh open --dry-run` }));
   denied(call('Bash', { command: `bash ${outside} --help` }));
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));

@@ -531,26 +531,194 @@ async function fleetTick($: EngineInterface): Promise<void> {
   await shellTick($, nowMs).catch(() => undefined)
   void seatTpsTick($, nowMs).catch(() => undefined)
 }
-// seat.tps (fleet 01M959FHK3): every SEAT_TPS_EVERY_MS the tick writes this session's 60 s main/sub output-token rates to `<live base>/seat-tps/<sid>.json` and starts
-// scripts/seat-tps.js on it in the background (it adds the dispatch part and runs `fleet metrics put`, 1 s limit, throttle and unknown command handled there). Tick only, never a render.
-// Idle: when main and sub are 0 and the last publish (its stdout line) carried dispatch 0, no file and no spawn, but one publish at least every SEAT_TPS_IDLE_MS so the metric stays fresh.
+// seat.tps (fleet 01M959FHK3; S3 01MA2NT7CXBBXXWECXJG2EMNA3): computed IN the resident mod, never a spawn of scripts/seat-tps.js — the mod sandbox cannot require
+// CJS or node builtins (fleetcache.ts header), so the algorithm of scripts/seat-tps.js lives here, ported with identical output. Every SEAT_TPS_EVERY_MS the tick
+// computes this session's 60 s main/sub rates (speed.ts windowTokenRates, unchanged) and this seat's dispatch rate from the dispatch_usage/1 ledger (scripts/lib/
+// dispatch-usage.js rows, last row per run_id wins; overlap-weighted; running and usage-less rows are uncounted; a running row over 2 h is ignored), writes the
+// {at_ms, main, sub} hand-off file the script's --file mode still reads, and runs at most ONE `fleet metrics put` per SEAT_TPS_PUT_EVERY_MS. Tick only, never a render.
+// Idle: when main and sub are 0 and the last publish carried dispatch 0, no file and no put, but one publish at least every SEAT_TPS_IDLE_MS so the metric stays fresh.
+// The ledger read is incremental: the consumed character offset is remembered per file and only the newly appended tail is parsed; the accumulated rows are pruned
+// to the 2 h horizon, so neither the re-read nor the memory grows with the ledger. Seat names come from the env only (AUTOPILOT_REQUESTER_MEMBER, FLEET_ADDRESS):
+// the script's ownerAddress() whoami fallback is not portable here, and rows carrying requester.session_id are matched on $.session.id() anyway.
 const SEAT_TPS_EVERY_MS = 15_000
 const SEAT_TPS_IDLE_MS = 60_000
+const SEAT_TPS_PUT_EVERY_MS = 60_000 // `fleet metrics put` spawns at most once per seat per minute; the metric window is 60 s, so anything faster is dropped by fleet itself
+const SEAT_TPS_WINDOW_S = 60
+const SEAT_TPS_RUNNING_MAX_AGE_S = 2 * 3600
+const SEAT_TPS_LEDGER_MAX_BYTES = 4 * 1024 * 1024 // $.fs.read's cap: a ledger file over it is not read (same bound as .claude.json above)
 let seatTpsMs = -Infinity
 let seatTpsPublishedMs = -Infinity
 let seatTpsLastDispatchZero = false
+let seatTpsPutMs = -Infinity
+let seatTpsUnknownSeen = false // one unknown-subcommand answer per session: after it the put is skipped quietly, as in scripts/seat-tps.js
+// one ledger row as the dispatch math reads it; only the fields the port touches are typed, every read goes through the guards below
+type SeatTpsRow = { run_id?: unknown; schema?: unknown; started_at?: unknown; ended_at?: unknown; wall_secs?: unknown; usage?: unknown; requester?: unknown }
+// per-session ledger state: the rows read so far keyed by run_id (last row wins) and the consumed character offset per file
+// (a file no longer in the list — a month rollover — has its offset dropped)
+type SeatTpsLedger = { rows: Map<string, SeatTpsRow>; offsets: Map<string, number> }
+let seatTpsLedger: SeatTpsLedger = { rows: new Map(), offsets: new Map() }
+
+const seatTpsNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
+const seatTpsRound = (v: number | null): number | null => (v === null ? null : Math.round(v * 100) / 100)
+// scripts/seat-tps.js seatNames: the env's member names, each as the full address and its last `/` segment
+function seatTpsNames(requester: unknown, address: unknown): string[] {
+  const names: string[] = []
+  const add = (a: unknown): void => {
+    const m = String(a ?? '').trim().replace(/@.*$/, '')
+    if (m !== '') { names.push(m); names.push(m.split('/').pop() as string) }
+  }
+  add(requester)
+  add(address)
+  return names
+}
+// scripts/seat-tps.js dispatchRate, ported: `rows` is the accumulated Map (keyed by run_id, last row wins); `nowS` is epoch seconds; a null dispatch means
+// nothing was counted and at least one run is uncounted (the metric carries `null`, never an estimate). Returns the dispatch rate and whether any row overlapped.
+function seatTpsDispatch(rows: Iterable<SeatTpsRow>, me: string[], nowS: number, windowS: number, sessionId: string | null): { dispatch: number | null; uncounted: number; overlapped: boolean } {
+  const from = nowS - windowS
+  let sum = 0
+  let counted = 0
+  let uncounted = 0
+  let overlapped = false
+  for (const r of rows) {
+    if (!r || r.schema !== 'dispatch_usage/1') continue
+    const req = isObject(r.requester) ? r.requester as Json : {}
+    // a row that carries its requester session id is matched on it (members of different namespaces can share a name); only a row without one falls back to the member
+    const reqSid = typeof req.session_id === 'string' ? req.session_id : ''
+    if (reqSid !== '') { if (sessionId === null || reqSid !== sessionId) continue }
+    else if (typeof req.member !== 'string' || req.member === '' || !me.includes(req.member)) continue
+    const start = seatTpsNum(r.started_at)
+    if (start === null || start > nowS) continue
+    const ended = seatTpsNum(r.ended_at)
+    const usage = isObject(r.usage) ? r.usage : null
+    const tokens = usage === null ? null : seatTpsNum(usage.output_tokens)
+    if (ended === null) {
+      if (nowS - start <= SEAT_TPS_RUNNING_MAX_AGE_S) uncounted += 1
+      continue
+    }
+    const lo = Math.max(start, from)
+    const hi = Math.min(ended, nowS)
+    if (hi <= lo) continue
+    overlapped = true
+    const wall = seatTpsNum(r.wall_secs) ?? ended - start
+    if (tokens === null || wall <= 0) { uncounted += 1; continue }
+    counted += 1
+    sum += (tokens / wall) * (hi - lo)
+  }
+  return { dispatch: counted === 0 && uncounted > 0 ? null : sum / windowS, uncounted, overlapped }
+}
+// scripts/seat-tps.js build: total is the sum of the non-null parts, rounded to 2 decimals; partial is 1 when any part is null
+function seatTpsBuild(main: number | null, sub: number | null, dispatch: number | null, uncounted: number): { main: number | null; sub: number | null; dispatch: number | null; dispatch_uncounted: number; total: number; partial: number } {
+  const parts = [main, sub, dispatch]
+  const total = parts.reduce<number>((a, v) => a + (v === null ? 0 : v), 0)
+  return {
+    main: seatTpsRound(main), sub: seatTpsRound(sub), dispatch: seatTpsRound(dispatch),
+    dispatch_uncounted: uncounted, total: seatTpsRound(total), partial: parts.some(v => v === null) ? 1 : 0,
+  }
+}
+// scripts/seat-tps.js putArgs, byte for byte (the `fleet metrics put` argv the tests pin through isSeatTpsArgv)
+function seatTpsPutArgs(v: { main: number | null; sub: number | null; dispatch: number | null; dispatch_uncounted: number; total: number; partial: number }): string[] {
+  const f = (x: number | null): string => (x === null ? 'null' : String(x))
+  return ['metrics', 'put', 'seat.tps', `main=${f(v.main)}`, `sub=${f(v.sub)}`, `dispatch=${f(v.dispatch)}`,
+    `dispatch_uncounted=${v.dispatch_uncounted}`, `total=${v.total}`, `partial=${v.partial}`, '--window-s', String(SEAT_TPS_WINDOW_S)]
+}
+// scripts/seat-tps.js ledgerFiles: the previous month comes before the current one (a finished row in the new month must be read after its start row in the old one)
+function seatTpsLedgerFiles(dir: string, nowS: number): string[] {
+  const ym = (s: number): string => { const d = new Date(s * 1000); return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}` }
+  const names = new Set([ym(nowS - SEAT_TPS_RUNNING_MAX_AGE_S), ym(nowS)])
+  return [...names].sort().map(n => dir + '/dispatch-usage-' + n + '.jsonl')
+}
+// the state dir, in the scripts' order: AUTOPILOT_STATE_DIR, else AUTOPILOT_LIVE_DIR, else $XDG_STATE_HOME/autopilot, else HOME/.local/state/autopilot
+async function seatTpsDir($: EngineInterface): Promise<string | null> {
+  const text = (v: unknown): string => (typeof v === 'string' && v.trim() !== '' ? v.trim().replace(/\/+$/, '') : '') // $.env.get takes a literal name at every call site (L11)
+  const over = text(await $.env.get('AUTOPILOT_STATE_DIR').catch(() => undefined))
+  if (over !== '') return over
+  const live = text(await $.env.get('AUTOPILOT_LIVE_DIR').catch(() => undefined))
+  if (live !== '') return live
+  const xdg = text(await $.env.get('XDG_STATE_HOME').catch(() => undefined))
+  if (xdg !== '') return xdg.replace(/\/+$/, '') + '/autopilot'
+  const home = text(await $.env.get('HOME').catch(() => undefined))
+  return home !== '' ? home.replace(/\/+$/, '') + '/.local/state/autopilot' : null
+}
+// the incremental read: for every ledger file, stat it, read it whole (the engine's read has no offset parameter), parse ONLY the characters appended since the
+// last pass (the remembered offset), and remember the new offset. A file that shrank was rotated: its offset resets to 0. An unreadable, oversized or non-file
+// entry is skipped without moving its offset, so the next pass reads it again. Never throws.
+async function seatTpsLedgerPass($: EngineInterface, files: string[]): Promise<void> {
+  const keep = new Set(files)
+  for (const f of [...seatTpsLedger.offsets.keys()]) if (!keep.has(f)) seatTpsLedger.offsets.delete(f)
+  for (const f of files) {
+    const st = await $.fs.stat(f).catch(() => null)
+    if (st === null || st.kind !== 'file' || typeof st.size !== 'number' || st.size > SEAT_TPS_LEDGER_MAX_BYTES) continue
+    const text = await readText($, f)
+    if (text === null) continue
+    let from = seatTpsLedger.offsets.get(f) ?? 0
+    if (text.length < from) from = 0 // rotated or truncated under us: read it whole again
+    // grok ledger-partial-offset (01MA2NT7CXBBXXWECXJG2EMNA3): the offset only advances to the last FULL line. An unterminated last line is still being appended:
+    // it is left for the next pass instead of being consumed here and lost (the old code stored text.length while skipping the torn tail, so a dispatch_usage row
+    // torn across a tick was never read and the seat's dispatch stayed low for the rest of the session).
+    const end = text.endsWith('\n') ? text.length : text.lastIndexOf('\n') + 1 // 0 when the file holds no newline yet: the whole text is the one partial line
+    const lines = text.slice(from, end).split('\n')
+    for (const line of lines) {
+      if (line === '') continue
+      const parsed = parseJson(line)
+      if (!parsed.ok || !isObject(parsed.value)) continue // a torn line is skipped, as in the script
+      const row = parsed.value as SeatTpsRow
+      const key = typeof row.run_id === 'string' && row.run_id !== '' ? row.run_id : 'row-' + seatTpsLedger.rows.size
+      seatTpsLedger.rows.set(key, row) // last row wins, exactly like the script's byRun map
+    }
+    seatTpsLedger.offsets.set(f, end)
+  }
+  // the rows that can never enter a window again go, so the Map does not grow with the ledger. grok ledger-prune-overlap (01MA2NT7CXBBXXWECXJG2EMNA3): the 2 h horizon
+  // applies only to rows still running (a running row older than 2 h is a crashed run, ignored by seatTpsDispatch anyway); a finished row whose started_at is older than
+  // 2 h but whose ended_at is inside the 60 s window still overlaps it, and the old prune deleted it in this same pass before seatTpsDispatch could count its tokens.
+  // A finished row is deleted only once ended_at is before now - 60 s (no window can overlap it again); a row without a usable ended_at keeps the old 2 h rule.
+  const nowPruneS = Math.floor(Date.now() / 1000)
+  const horizon = nowPruneS - SEAT_TPS_RUNNING_MAX_AGE_S
+  const windowFloor = nowPruneS - SEAT_TPS_WINDOW_S
+  for (const [key, row] of seatTpsLedger.rows) {
+    const start = seatTpsNum(row.started_at)
+    const ended = seatTpsNum(row.ended_at)
+    if (ended === null) {
+      if (start !== null && start < horizon) seatTpsLedger.rows.delete(key)
+    } else if (ended < windowFloor) {
+      seatTpsLedger.rows.delete(key)
+    }
+  }
+}
 async function seatTpsTick($: EngineInterface, nowMs: number): Promise<void> {
   if (liveBaseSeen === null || nowMs - seatTpsMs < SEAT_TPS_EVERY_MS) return
   seatTpsMs = nowMs
-  const rates = windowTokenRates(validSteps(await read($, STEPS)), Date.now())
-  if (rates.main === 0 && rates.sub === 0 && seatTpsLastDispatchZero && nowMs - seatTpsPublishedMs < SEAT_TPS_IDLE_MS) return
-  seatTpsPublishedMs = nowMs
+  const wallMs = Date.now()
+  const rates = windowTokenRates(validSteps(await read($, STEPS)), wallMs)
   const sid = await $.session.id()
-  const file = liveBaseSeen + '/seat-tps/' + sanitizeSid(sid) + '.json'
-  await $.fs.write(file, JSON.stringify({ at_ms: Date.now(), main: rates.main, sub: rates.sub }))
-  void $.process.run(['node', $.plugin.root + '/scripts/seat-tps.js', '--file', file, '--session-id', sid], { timeoutMs: 3000 }).then(r => {
-    try { seatTpsLastDispatchZero = (JSON.parse(r.stdout) as { dispatch?: unknown }).dispatch === 0 } catch (_e) { seatTpsLastDispatchZero = false }
-  }).catch(() => { seatTpsLastDispatchZero = false })
+  const nowS = Math.floor(wallMs / 1000)
+  const dir = await seatTpsDir($)
+  if (dir !== null) {
+    await seatTpsLedgerPass($, seatTpsLedgerFiles(dir, nowS)).catch(() => undefined)
+  }
+  const me = seatTpsNames(await $.env.get('AUTOPILOT_REQUESTER_MEMBER').catch(() => undefined), await $.env.get('FLEET_ADDRESS').catch(() => undefined))
+  const disp = seatTpsDispatch(seatTpsLedger.rows.values(), me, nowS, SEAT_TPS_WINDOW_S, sid)
+  // grok idle-latch-without-put (01MA2NT7CXBBXXWECXJG2EMNA3): the two put-throttle gates below must be checked BEFORE the idle floor latches, and the latch fields
+  // (seatTpsPublishedMs, seatTpsLastDispatchZero) are set ONLY on the tick that actually spawns the put. The old code set them before the 60 s put throttle
+  // returned, so a tick that did not spawn still opened the idle window and then blocked the later legal put (a zero dispatch at t=45 skipped the t=60 put and
+  // the next one waited until t=105, leaving the stale non-zero seat.tps in place). A tick under the put throttle keeps the hand-off file but leaves the latch
+  // fields untouched: the idle floor stays keyed to the last publish that really carried a put.
+  const putThrottled = nowMs - seatTpsPutMs < SEAT_TPS_PUT_EVERY_MS // at most one `fleet metrics put` per minute per seat (fleet itself throttles a second write within 5 s)
+  // the idle floor, unchanged: main and sub 0 and the last publish carried dispatch 0 -> no file and no put until SEAT_TPS_IDLE_MS has passed
+  if (rates.main === 0 && rates.sub === 0 && disp.dispatch === 0 && seatTpsLastDispatchZero && nowMs - seatTpsPublishedMs < SEAT_TPS_IDLE_MS) return
+  const file = liveBaseSeen + '/seat-tps/' + sanitizeSid(sid ?? '') + '.json'
+  await $.fs.write(file, JSON.stringify({ at_ms: wallMs, main: rates.main, sub: rates.sub }))
+  if (seatTpsUnknownSeen) return // an unknown subcommand: the put is skipped quietly for the rest of the session, as in scripts/seat-tps.js
+  if (putThrottled) return // the file was written; the latch fields wait for the tick that really spawns the put
+  seatTpsPutMs = nowMs
+  seatTpsPublishedMs = nowMs
+  seatTpsLastDispatchZero = disp.dispatch === 0
+  const values = seatTpsBuild(rates.main, rates.sub, disp.dispatch, disp.uncounted)
+  const bin = (await $.env.get('AUTOPILOT_FLEET_BIN').catch(() => undefined)) ?? ''
+  const argv = [...(typeof bin === 'string' && bin.trim() !== '' ? [bin.trim()] : ['fleet']), ...seatTpsPutArgs(values)]
+  void $.process.run(argv, { timeoutMs: 1000 }).then(r => {
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+    if (r.exitCode !== 0 && /unknown (sub)?command|unrecognized (sub)?command|no such (sub)?command/i.test(out)) seatTpsUnknownSeen = true
+  }).catch(() => undefined)
 }
 // ---- the O4 shell (shell.ts): the render never reads a file; the tick keeps what it draws from while the shell is on screen ----
 const SHELL_SEEN_MS = 15_000 // the shell counts as open while it was drawn this recently
@@ -2612,6 +2780,12 @@ export async function startLive($: EngineInterface): Promise<void> {
   consoleSeatEnabled = false
   consoleReadMs = -Infinity
   consoleFeed = makeConsoleFeed(undefined, undefined, consoleIngestFrom)
+  seatTpsMs = -Infinity // the seat.tps state is per session: the cadence, the idle floor and the ledger's consumed offsets do not carry across sessions
+  seatTpsPublishedMs = -Infinity
+  seatTpsLastDispatchZero = false
+  seatTpsPutMs = -Infinity
+  seatTpsUnknownSeen = false
+  seatTpsLedger = { rows: new Map(), offsets: new Map() }
   seenGate = makeSeenGate()
   bandCacheInstance = null // per session: a fresh cache object takes the new session's $ (the on-disk cache dir is shared across seats and sessions by design)
   barTab = null

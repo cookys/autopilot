@@ -109,8 +109,9 @@ const SID_B = 'sid-bbbb'
 const BAND_FACTS = LIVE + '/autopilot/band-facts/' + SID_A + '.json'
 const SEAT_TPS_FILE = LIVE + '/seat-tps/' + SID_A + '.json'
 const isBandFactsWrite = (p: string) => p === BAND_FACTS || p === BAND_FACTS + '.tmp' || p === SEAT_TPS_FILE // the one other file the tick writes: the 15 s seat.tps hand-off, exactly this session's path
-// the one argv the tick may start besides the fleet reads; the `ran` filters drop only this exact line
-const isSeatTpsArgv = (line: string) => new RegExp('^node \\S+/scripts/seat-tps\\.js --file ' + (LIVE + '/seat-tps/' + SID_A + '.json').replace(/[.]/g, '\\.') + ' --session-id ' + SID_A + '$').test(line)
+// the one argv the tick may start besides the fleet reads: the in-mod seat.tps publish (`fleet metrics put seat.tps ...`, at most once per 60 s per seat; S3 replaced
+// the `node scripts/seat-tps.js` spawn with the put the mod computes itself). The `ran` filters drop only this exact shape.
+const isSeatTpsArgv = (line: string) => /^fleet metrics put seat\.tps main=[^ ]* sub=[^ ]* dispatch=[^ ]* dispatch_uncounted=\d+ total=[^ ]* partial=[01] --window-s 60$/.test(line)
 const CWD = '/work/repo/sub'
 const PUBLISHED = '2026-10-04T10:00:00.000Z'
 const NOW_FRESH = Date.parse('2026-10-04T10:00:30.000Z')
@@ -2364,50 +2365,174 @@ test('band facts: the refresh loop writes band-facts/<sid>.json and nothing else
   expect(Object.keys(docKeys.spend)).toEqual(['usd', 'cap_usd'])
 })
 
-test('seat.tps: every 15 s the tick writes seat-tps/<sid>.json {at_ms, main, sub} and starts scripts/seat-tps.js on it, once per 15 s', async ($, on) => {
+// the tick's compute: the 15 s cadence writes the hand-off file; the put it feeds spawns at most once per 60 s per seat (S3: the mod computes seat.tps itself,
+// scripts/seat-tps.js is no longer spawned). Ledger rows are seeded against the REAL clock: the dispatch window is epoch seconds (Date.now()/1000), which the
+// mocked tick clock does not move, exactly as it did not move for the spawned script either.
+const seatTpsLedgerRow = (over: Record<string, unknown> = {}) => j({
+  schema: 'dispatch_usage/1', run_id: 'r-seat-tps', requester: { member: 'pm--claude', session_id: SID_A },
+  started_at: Math.floor(Date.now() / 1000) - 10, ended_at: Math.floor(Date.now() / 1000) - 5, wall_secs: 5,
+  usage: { output_tokens: 500 }, status: 'ok', ...over,
+})
+// a ledger row is only read when $.fs.stat says the path is a file: the mock stats anything absent from w.stats as a directory, so the seeded file must be stat'd as one
+const seedSeatTpsLedger = (w: World, row: string) => { w.files[SEAT_TPS_LEDGER] = row + '\n'; w.stats[SEAT_TPS_LEDGER] = { size: (row + '\n').length, mtimeMs: 0 } }
+const SEAT_TPS_LEDGER_DIR = HOME + '/.local/state/autopilot'
+const SEAT_TPS_LEDGER = SEAT_TPS_LEDGER_DIR + '/dispatch-usage-' + new Date().toISOString().slice(0, 7).replace('-', '') + '.jsonl'
+
+test('seat.tps: the tick computes every 15 s (the hand-off file is written then) and spawns `fleet metrics put` at most once per 60 s', async ($, on) => {
   const ran: string[] = []
   on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
-  const w = world(on, base())
+  const files = base()
+  const w = world(on, files)
+  seedSeatTpsLedger(w, seatTpsLedgerRow()) // a run of this seat inside the window: dispatch is not 0, so the idle floor never engages
   await start($, 'terminal')
-  await w.clock.advance(20000)
+  await w.clock.advance(30_000)
   const file = w.writes.find(p => p === SEAT_TPS_FILE)
   expect(file).toBeDefined()
   const doc = JSON.parse(w.bodies[file as string]) as { at_ms: number; main: number; sub: number }
   expect([doc.main, doc.sub]).toEqual([0, 0])
-  const kicks = ran.filter(a => a.includes('scripts/seat-tps.js'))
-  expect(kicks.length).toBeGreaterThan(0)
-  expect(kicks.length).toBeLessThanOrEqual(2)
+  expect(w.writes.filter(p => p === SEAT_TPS_FILE).length).toBeGreaterThanOrEqual(2) // computed again at 30 s: the 15 s cadence is alive
+  const kicks = ran.filter(isSeatTpsArgv)
+  expect(kicks.length).toBe(1) // the put spawned once in 30 s, not twice
   expect(isSeatTpsArgv(kicks[0])).toBe(true)
+  expect(kicks[0]).toContain('dispatch=')
 })
 
-test('seat.tps guard controls: a write to seat-tps-evil or other/seat-tps, or a seat-tps argv with other arguments, is not allowed', () => {
+test('seat.tps negative control: a second compute 30 s after the first must not spawn again (red without the 60 s put throttle)', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  const files = base()
+  const w = world(on, files)
+  seedSeatTpsLedger(w, seatTpsLedgerRow())
+  await start($, 'terminal')
+  await w.clock.advance(30_000) // compute at 15 s and 30 s (two hand-off writes), one put at 15 s, none at 30 s
+  const writes = w.writes.filter(p => p === SEAT_TPS_FILE).length
+  const kicks = ran.filter(isSeatTpsArgv).length
+  expect(writes).toBeGreaterThanOrEqual(2)
+  expect(kicks).toBe(1)
+  // without the throttle the second compute would spawn: this exact world, run against a mod with the throttle removed, must give 2 (shown red before green)
+})
+
+test('seat.tps guard controls: a write to seat-tps-evil or other/seat-tps, or a put argv with other arguments, is not allowed', () => {
   expect(isBandFactsWrite(LIVE + '/seat-tps-evil/x')).toBe(false)
   expect(isBandFactsWrite(LIVE + '/other/seat-tps/' + SID_A + '.json')).toBe(false)
   expect(isBandFactsWrite(LIVE + '/autopilot/seat-tps/other.json')).toBe(false)
-  expect(isSeatTpsArgv('node /p/scripts/seat-tps.js --file ' + SEAT_TPS_FILE + ' --session-id ' + SID_A)).toBe(true)
-  expect(isSeatTpsArgv('node /p/scripts/seat-tps.js --file /tmp/x --session-id ' + SID_A)).toBe(false)
-  expect(isSeatTpsArgv('node /p/scripts/seat-tps.js --file ' + SEAT_TPS_FILE + ' --session-id ' + SID_A + ' --extra')).toBe(false)
+  expect(isSeatTpsArgv('fleet metrics put seat.tps main=null sub=0 dispatch=1.5 dispatch_uncounted=2 total=1.5 partial=1 --window-s 60')).toBe(true)
+  expect(isSeatTpsArgv('fleet metrics put seat.tps main=0 sub=0 dispatch=0 dispatch_uncounted=0 total=0 partial=0 --window-s 30')).toBe(false)
+  expect(isSeatTpsArgv('fleet metrics put seat.tps main=0 sub=0 dispatch=0 dispatch_uncounted=0 total=0 partial=0 --window-s 60 --extra')).toBe(false)
+  expect(isSeatTpsArgv('node /p/scripts/seat-tps.js --file ' + SEAT_TPS_FILE + ' --session-id ' + SID_A)).toBe(false)
   expect(isSeatTpsArgv('claude -p hi')).toBe(false)
 })
 
-test('seat.tps idle: with no output and dispatch 0 the tick stops spawning, but still publishes about once a minute', async ($, on) => {
+test('seat.tps idle: with no output and dispatch 0 the tick stops publishing, but still publishes about once a minute', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '{"main":0,"sub":0,"dispatch":0,"dispatch_uncounted":0,"total":0,"partial":0}\n', stderr: '' } } })
-  const w = world(on, base())
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  const w = world(on, base()) // no ledger: no run of this seat, dispatch is 0; main and sub are 0 (no model request happened)
   await start($, 'terminal')
   await w.clock.advance(100_000)
   const kicks = ran.filter(isSeatTpsArgv)
   expect(kicks.length).toBeGreaterThanOrEqual(2)
   expect(kicks.length).toBeLessThanOrEqual(3)
+  expect(w.writes.filter(p => p === SEAT_TPS_FILE).length).toBe(kicks.length) // the idle floor skips the file together with the put
 })
 
-test('seat.tps idle control: a publish that carried dispatch above 0 keeps the 15 s cadence', async ($, on) => {
+test('seat.tps idle control: a ledger row that carries output tokens keeps the 15 s compute cadence', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '{"main":0,"sub":0,"dispatch":3,"dispatch_uncounted":0,"total":3,"partial":0}\n', stderr: '' } } })
-  const w = world(on, base())
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  const files = base()
+  const w = world(on, files)
+  seedSeatTpsLedger(w, seatTpsLedgerRow({ usage: { output_tokens: 3000 } })) // dispatch above 0: the idle floor never engages
   await start($, 'terminal')
   await w.clock.advance(100_000)
-  expect(ran.filter(isSeatTpsArgv).length).toBeGreaterThanOrEqual(5)
+  expect(ran.filter(isSeatTpsArgv).length).toBe(2) // the put throttle holds: one per 60 s, never the old 15 s cadence
+  expect(w.writes.filter(p => p === SEAT_TPS_FILE).length).toBeGreaterThanOrEqual(5) // the compute cadence is untouched: a file every 15 s
+})
+
+test('seat.tps grok ledger-partial-offset: a ledger row torn across a tick is read whole once its line completes (red without the fix)', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  const w = world(on, base())
+  // one line of this seat's dispatch, half-written: the row's JSON is cut mid-string, no trailing newline yet
+  const full = seatTpsLedgerRow({ run_id: 'r-partial', started_at: Math.floor(Date.now() / 1000) - 10, ended_at: Math.floor(Date.now() / 1000) - 5 })
+  w.files[SEAT_TPS_LEDGER] = full.slice(0, 40)
+  w.stats[SEAT_TPS_LEDGER] = { size: full.slice(0, 40).length, mtimeMs: 0 }
+  await start($, 'terminal')
+  await w.clock.advance(10_000) // the first tick at 5 s reads the torn tail: it must be left for the next pass, not consumed and lost
+  // the writer finishes the line: the rest of the row plus the newline land, and the stat grows with them
+  w.files[SEAT_TPS_LEDGER] = full + '\n'
+  w.stats[SEAT_TPS_LEDGER] = { size: (full + '\n').length, mtimeMs: 0 }
+  await w.clock.advance(60_000) // ticks at 20, 35, 50 and 65 s: from the first one after the completion the row is counted
+  const kicks = ran.filter(isSeatTpsArgv)
+  expect(kicks.length).toBeGreaterThanOrEqual(1)
+  const last = kicks[kicks.length - 1]
+  expect(last).toContain('dispatch_uncounted=0') // the row was counted, not skipped as torn
+  expect(Number(last.match(/dispatch=([^ ]+)/)?.[1])).toBeGreaterThan(0) // red without the fix: the torn tail is consumed and the completed line never read, dispatch stays 0
+})
+
+test('seat.tps grok ledger-prune-overlap: a run started over 2 h ago but ended inside the 60 s window still counts (red without the fix)', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  const w = world(on, base())
+  const nowS = Math.floor(Date.now() / 1000)
+  // started 2 h + 1 min ago (past the 2 h horizon), ended 30 s ago (inside the 60 s window): the row overlaps the window and must be counted
+  const row = seatTpsLedgerRow({ run_id: 'r-old-start', started_at: nowS - 7260, ended_at: nowS - 30 })
+  delete (row as Record<string, unknown>).wall_secs // wall = ended - start = 7230 s, as the script's fallback computes it
+  seedSeatTpsLedger(w, row)
+  await start($, 'terminal')
+  await w.clock.advance(10_000) // one tick at 5 s
+  const kicks = ran.filter(isSeatTpsArgv)
+  expect(kicks.length).toBe(1)
+  const last = kicks[0]
+  expect(last).toContain('dispatch_uncounted=0')
+  expect(Number(last.match(/dispatch=([^ ]+)/)?.[1])).toBeGreaterThan(0) // red without the fix: the old prune deleted the row before seatTpsDispatch could count it
+})
+
+// the state.set hook below stands for the engine's own storage of the autopilot steps list: the mod writes { shape: 'steps-2', value: [...] } envelopes there
+// (the shape tag speed.ts declares), so the hook rewrites the stored list's finish times. The FIRST stored list (the fresh sample's) passes through untouched; every
+// list stored from then on has its steps aged by ageMs, so a sample that was fresh at its turn ends up outside the 60 s window of windowTokenRates: this ages one
+// timed request out without waiting real minutes.
+const seatTpsAgeSteps = (ageMs: number) => {
+  let seen = 0
+  return (_: any, e: any, next: any) => {
+    if (e.key === 'steps' && e.value && Array.isArray(e.value.value)) {
+      seen += 1
+      if (seen > 1) {
+        const aged = (e.value.value as Record<string, unknown>[]).map(s => ({ ...s, at: (s.at as number) - ageMs }))
+        return next({ ...e, value: { shape: 'steps-2', value: aged } })
+      }
+    }
+    return next(e)
+  }
+}
+test('seat.tps grok idle-latch-without-put: a put that really carries output keeps the idle floor off the next throttled tick (red without the fix)', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  on('state.set', seatTpsAgeSteps(120_000))
+  const w = world(on, base())
+  TURN_PLAN = [{ before: 20, after: 20, tokens: 6000 }, { before: 20, after: 20, tokens: 6000 }] // two main-loop requests of 6000 output tokens each
+  TURN_AT = 0
+  // the first request runs BEFORE session.start (the mod's turn.step hook times and stores it either way; startLive does not reset the stored steps), so the tick at
+  // 5 s sees a fresh step: main 100 over the 60 s window. The second request runs at mock t=20: its stored list is the hook's second, so every step is aged out
+  // and the tick at 20 sees main 0 again - a zero-dispatch tick while the put throttle still holds.
+  {
+    const stream = $.turn.step({ turnId: 't1', index: 0, model: 'opus', messageCount: 1 })
+    for await (const _ of stream) { /* drained */ }
+    await stream.result
+  }
+  await start($, 'terminal')
+  await w.clock.advance(20_000) // ticks at 5 and 20 s
+  {
+    const stream = $.turn.step({ turnId: 't1', index: 1, model: 'opus', messageCount: 1 })
+    for await (const _ of stream) { /* drained */ }
+    await stream.result
+  }
+  await w.clock.advance(50_000) // ticks at 35, 50 and 65 s
+  const kicks = ran.filter(isSeatTpsArgv)
+  // the tick at 5 s carries the fresh step (main 100): it puts and latches. The tick at 20 s is under the put throttle and the step has aged out (main 0): with the
+  // fix it must NOT open the idle window, so the tick at 65 s - 60 s after the last real put - fires the second put. Red without the fix: the old code latched on
+  // the throttled tick at 20 s too, and the next put waited until 85 s, past this test's 70 s.
+  expect(kicks.length).toBe(2)
+  expect(kicks[0]).toContain('main=100')
+  expect(kicks[1]).toContain('dispatch=0')
 })
 
 test('band facts: two ticks 5s apart both rewrite written_at_ms; cleanup retires a dead session and an old tmp', async ($, on) => {

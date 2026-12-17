@@ -189,6 +189,8 @@ const { TERMINAL_STATES: MISSION_TERMINAL_STATES } = require('../src/engine/miss
 const { loadResidueConfig } = require('./lib/residue-config');
 const {
   readProcCwds,
+  readProcSnapshot,
+  livePidsIn,
   findLivePids,
   logWorktreeRemoval,
   logWorktreeRemovalDurable,
@@ -971,28 +973,52 @@ function busyNow(dir) { return worktreeInUse(readProcUse(), dir); }
 // unreadable = busy; only a gone pid (ENOENT) is not a liveness signal. A kernel thread legally
 // carries pgrp=0/sid=0, so those are NOT parse failures. Processes whose cwd is inside the
 // directory never count here: the cwd leg already judged them.
-function processGroupBusy(dir, procRoot, registered) {
+// Judged from a readProcSnapshot() taken once per run (the per-worktree /proc re-scan of ~33k
+// pids was pure cost on a busy host; the snapshot is one readdir + readlink + stat per pid).
+// `snapshot` opts in; without it the function reads /proc itself (the re-check call sites keep
+// their fresh read). Semantics are unchanged: same fail-closed rules, same verdicts.
+function processGroupBusy(dir, procRoot, registered, snapshot = null) {
   const root = procRoot || '/proc';
   const self = new Set([process.pid, process.ppid]);
   // statOf returns: { pgid, sid } | 'gone' (ENOENT: the pid left the listing) | 'unreadable'.
   // /proc/<pid>/stat fields after the comm field: [0] state, [1] ppid, [2] pgrp, [3] session.
   const statOf = (pid) => {
-    try {
-      const text = fs.readFileSync(`${root}/${pid}/stat`, 'utf8');
-      const close = text.lastIndexOf(')');
-      if (close < 0) return 'unreadable'; // malformed: cannot parse, but the pid exists
-      const fields = text.slice(close + 2).trim().split(/\s+/);
-      const pgid = Number(fields[2]);
-      const sid = Number(fields[3]);
-      if (!Number.isSafeInteger(pgid) || pgid < 0 || !Number.isSafeInteger(sid) || sid < 0) return 'unreadable';
-      return { pgid, sid };
-    } catch (e) {
-      return e && e.code === 'ENOENT' ? 'gone' : 'unreadable';
+    let text = null;
+    if (snapshot) {
+      const ent = snapshot.get(pid);
+      if (!ent) return 'gone'; // not in the snapshot listing: the pid left between readdir and judgement
+      text = ent.stat;
+      if (text == null) {
+        // Same ENOENT-vs-unreadable split the fresh read below makes: a pid that vanished
+        // between the snapshot readdir and its stat read is NOT a liveness signal; any other
+        // error means the table was unreadable and we fail closed.
+        return ent.statErr === 'ENOENT' ? 'gone' : 'unreadable';
+      }
+    } else {
+      try {
+        text = fs.readFileSync(`${root}/${pid}/stat`, 'utf8');
+      } catch (e) {
+        return e && e.code === 'ENOENT' ? 'gone' : 'unreadable';
+      }
     }
+    const close = text.lastIndexOf(')');
+    if (close < 0) return 'unreadable'; // malformed: cannot parse, but the pid exists
+    const fields = text.slice(close + 2).trim().split(/\s+/);
+    const pgid = Number(fields[2]);
+    const sid = Number(fields[3]);
+    if (!Number.isSafeInteger(pgid) || pgid < 0 || !Number.isSafeInteger(sid) || sid < 0) return 'unreadable';
+    return { pgid, sid };
   };
   let procReadable = true;
   let pids = [];
-  try { pids = fs.readdirSync(root).filter((n) => /^[0-9]+$/.test(n)); } catch { procReadable = false; }
+  if (snapshot) {
+    // An EMPTY snapshot is ambiguous: /proc legitimately has zero process entries only when the
+    // read failed, and a failed read fails closed (finding 3). A non-empty snapshot is readable.
+    procReadable = snapshot.size > 0;
+    pids = [...snapshot.keys()].map(String);
+  } else {
+    try { pids = fs.readdirSync(root).filter((n) => /^[0-9]+$/.test(n)); } catch { procReadable = false; }
+  }
   if (!procReadable) return { busy: true, unknown: true, pids: [] }; // cannot measure the group at all (finding 3)
   const real = (() => { try { return fs.realpathSync(dir); } catch { return dir; } })().replace(/\/+$/, '');
   const inside = [];
@@ -1000,7 +1026,9 @@ function processGroupBusy(dir, procRoot, registered) {
     const numPid = Number(pid);
     if (self.has(numPid)) continue;
     try {
-      const cwd = fs.readlinkSync(`${root}/${pid}/cwd`).replace(/\/+$/, '');
+      const cwdRaw = snapshot ? (snapshot.get(numPid) || {}).cwd : fs.readlinkSync(`${root}/${pid}/cwd`);
+      if (!cwdRaw) continue;
+      const cwd = cwdRaw.replace(/\/+$/, '');
       if (cwd === real || cwd.startsWith(`${real}/`)) inside.push(numPid);
     } catch { /* gone or hidden */ }
   }
@@ -1568,20 +1596,24 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   }
 
   // 2. marker worktrees
+  // ONE /proc snapshot for the whole scan pass: every worktree's cwd leg (livePidsIn) and
+  // process-group leg (processGroupBusy) judge from it instead of re-reading all ~33k pids per
+  // worktree. The re-check pass below keeps its own fresh reads (a process may have started since).
+  const scanSnapshot = readProcSnapshot(procRootDir());
   for (const w of rows) {
     if (w.class === 'missing-dir') continue;
     const keep = (why, extra) => kept.push(Object.assign({ kind: 'worktree', path: w.path, class: w.class, why }, extra || {}));
     if (w.class === 'live' || w.class === 'dirty' || w.class === 'unverifiable' || w.class === 'tampered') { keep(w.class); continue; }
     if (w.marker_valid !== true) { keep(w.marker_valid === false ? 'marker_invalid' : 'no_marker'); continue; }
     const m = w.marker_strict;
-    const livePids = findLivePids(w.path, { procRoot: procRootDir() });
+    const livePids = livePidsIn(w.path, scanSnapshot);
     // PM ruling g2 (a): a same-PGID/SID child of a dead rail parent is still "in use". The guarded
     // identity is the one this marker's residue record registered at closeout (run_pgid / run_sid);
     // a record WITHOUT a usable registration is in use, never idle (unregistered-cwd-idle fix,
     // finding 4). Checked with the registered-cwd pass so every automatic entry (auto reap,
     // needs-human, closeout) shares the one judgement.
     const registered = residueRecordRegisteredFamily(common, m.run_id);
-    const group = processGroupBusy(w.path, procRootDir(), registered);
+    const group = processGroupBusy(w.path, procRootDir(), registered, scanSnapshot);
     if (w.cwd_busy !== false || livePids.length > 0 || group.busy) {
       const why = w.cwd_busy === null
         ? 'proc_unavailable'

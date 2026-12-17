@@ -211,6 +211,62 @@ function readProcCwds(procRoot = '/proc') {
   return map;
 }
 
+// Per-pid /proc snapshot for the process legs. ONE readdir + readlink of every pid's cwd + stat,
+// shared by every worktree of one run (the per-worktree readProcCwds/findLivePids re-scanned all
+// ~33k pids for each tree — pure cost on a busy host). Entries carry {cwd, stat} read at snapshot
+// time; the legs below judge from the snapshot instead of re-reading /proc per worktree.
+// statErr records why a stat read failed: 'ENOENT' = pid vanished (not a liveness signal),
+// anything else = unreadable (fail closed), mirroring the per-pid reads the fresh path does.
+function readProcSnapshot(procRoot = '/proc') {
+  const snap = new Map();
+  let entries;
+  try {
+    entries = fs.readdirSync(procRoot);
+  } catch {
+    return snap; // unreadable proc root: the caller fails closed (busy), never reads "idle"
+  }
+  for (const name of entries) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    const pid = Number(name);
+    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+    const ent = { cwd: null, stat: null, statErr: null };
+    try {
+      const raw = fs.readlinkSync(path.join(procRoot, name, 'cwd')).replace(/ \(deleted\)$/, '');
+      if (raw) ent.cwd = raw;
+    } catch { /* vanished or unreadable pid; skip */ }
+    try {
+      ent.stat = fs.readFileSync(path.join(procRoot, name, 'stat'), 'utf8');
+    } catch (e) {
+      // ENOENT means the pid vanished between readdir and read: not a liveness signal.
+      // Any other error means the table was unreadable: the caller fails closed.
+      ent.statErr = (e && e.code) || 'UNKNOWN';
+    }
+    snap.set(pid, ent);
+  }
+  return snap;
+}
+
+// Live pids whose cwd stands inside wtPath, judged from a snapshot taken by readProcSnapshot.
+function livePidsIn(wtPath, snapshot) {
+  const prefixes = targetPrefixes(wtPath);
+  if (prefixes.size === 0) return [];
+  const exclude = new Set([process.pid]);
+  const found = [];
+  for (const [pid, ent] of snapshot.entries()) {
+    if (exclude.has(pid) || !ent || !ent.cwd) continue;
+    const cwd = normalizeDir(ent.cwd);
+    if (!cwd || cwd === '/') continue;
+    for (const prefix of prefixes) {
+      if (cwd === prefix || cwd.startsWith(`${prefix}/`)) {
+        found.push(pid);
+        break;
+      }
+    }
+  }
+  found.sort((a, b) => a - b);
+  return found;
+}
+
 function findLivePids(wtPath, opts = {}) {
   const prefixes = targetPrefixes(wtPath);
   if (prefixes.size === 0) return [];
@@ -350,6 +406,8 @@ module.exports = {
   MAX_LOG_BYTES,
   resolveRemovalLogPath,
   readProcCwds,
+  readProcSnapshot,
+  livePidsIn,
   findLivePids,
   probeWorktreeLock,
   logWorktreeRemoval,

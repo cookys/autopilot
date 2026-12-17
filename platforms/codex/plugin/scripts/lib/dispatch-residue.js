@@ -467,27 +467,45 @@ function remoteIdentity(repo) {
 // Pin ONE develop_sha from the identity-verified remote. `git ls-remote` reads the remote
 // URL from the repo's own config, so this is the authoritative tip, never a possibly stale
 // local origin/develop of an independently cloned repo. null = no usable pin (skip).
+// Per-process memo: the repo's develop pin and the trailer search are drawn ONCE per repo, not
+// once per judgement. reclaimTicket and repo-residue-sweep's runAuto call taskMergeEvidence in a
+// loop over records/worktrees of the SAME repo; each call used to re-draw the identity remote
+// (3 git config + ls-remote + cat-file) and re-run `git log --all --grep` — pure cost on a busy
+// host (the suite's budget is subprocess-bound). A memoized entry is a COMPLETED judgement:
+// null is cached as "no pin could be drawn" (the conservative direction), never as a partial.
+const pinMemo = new Map(); // repo -> developSha | null
+const trailerMemo = new Map(); // repo -> Map(task -> sha[] | null)
+const patchBindMemo = new Map(); // repo -> Map(`${trailerSha}\u0000${developSha}` -> true | false)
+
 function pinnedDevelopSha(repo) {
+  if (pinMemo.has(repo)) return pinMemo.get(repo);
   const ident = remoteIdentity(repo);
-  if (!ident) return null;
+  if (!ident) { pinMemo.set(repo, null); return null; }
   const ls = git(repo, ['ls-remote', ident.url, 'refs/heads/develop']);
-  if (ls.status !== 0) return null;
+  if (ls.status !== 0) return null; // a failed draw is NOT cached: retry on the next judgement
   const sha = ls.stdout.split('\n')
     .map((l) => l.trim())
     .filter(Boolean)
     .map((l) => (l.split(/\s+/)[0] || ''))
     .find((s) => /^[0-9a-f]{7,64}$/i.test(s));
-  if (!sha) return null;
+  if (!sha) { pinMemo.set(repo, null); return null; }
   const verify = git(repo, ['cat-file', '-e', `${sha}^{commit}`]);
-  return verify.status === 0 ? sha : null;
+  const out = verify.status === 0 ? sha : null;
+  pinMemo.set(repo, out);
+  return out;
 }
 
 // Every commit whose message carries the exact trailer line `Fleet-Task: <task>`
 // (same trailer judgement as scripts/check-fleet-task-merged.js). Search is bounded so a
 // huge history cannot stall a reclaim: 200 newest matches across all refs.
+// Memoized per (repo, task): the loop callers (reclaimTicket, runAuto's ticket rule) search the
+// same repo for the same task repeatedly; a git failure stays uncached (null = no verdict).
 function trailerCommits(repo, task) {
+  let perRepo = trailerMemo.get(repo);
+  if (!perRepo) { perRepo = new Map(); trailerMemo.set(repo, perRepo); }
+  if (perRepo.has(task)) return perRepo.get(task);
   const r = git(repo, ['log', '--all', '-n', '200', '--format=%H%x00%B%x01', `--grep=${task}`], { timeout: 60000 });
-  if (r.status !== 0) return null; // git failed: no verdict, never a release
+  if (r.status !== 0) return null; // git failed: no verdict, never a release (not cached)
   const out = [];
   for (const raw of String(r.stdout || '').split('\x01')) {
     const record = raw.replace(/^\n/, '');
@@ -499,6 +517,7 @@ function trailerCommits(repo, task) {
     if (!message.split('\n').includes(`Fleet-Task: ${task}`)) continue; // prose is not a trailer
     out.push(sha);
   }
+  perRepo.set(task, out);
   return out;
 }
 
@@ -557,7 +576,14 @@ function commitPatchId(repo, sha) {
 // The squash/rebase re-land binding: the trailer commit's own patch must equal the patch of
 // a commit on develop_sha (the re-land that landed it). null = cannot draw, false = drawn
 // and not equal, true = bound.
+// Memoized per (repo, trailerSha, developSha): the `git log -p -n 500` + patch-id draw is the
+// heaviest call in the evidence chain and the loop callers re-run it for every judgement of the
+// same repo/pin. A true/false verdict is cached; a null (cannot draw) stays uncached.
 function patchBindsToDevelop(repo, trailerSha, developSha) {
+  let perRepo = patchBindMemo.get(repo);
+  if (!perRepo) { perRepo = new Map(); patchBindMemo.set(repo, perRepo); }
+  const key = `${trailerSha}\u0000${developSha}`;
+  if (perRepo.has(key)) return perRepo.get(key);
   const want = commitPatchId(repo, trailerSha);
   if (!want) return null;
   const log = git(repo, ['log', '-p', '--no-merges', '-n', '500', '--format=commit %H', developSha], { timeout: 60000 });
@@ -565,7 +591,9 @@ function patchBindsToDevelop(repo, trailerSha, developSha) {
   const ids = git(repo, ['patch-id', '--stable'], { input: log.stdout });
   if (ids.status !== 0) return null;
   const have = new Set(ids.stdout.split('\n').map((l) => (l.split(/\s+/)[0] || '')).filter(Boolean));
-  return have.has(want);
+  const out = have.has(want);
+  perRepo.set(key, out);
+  return out;
 }
 
 // The revert check (the one thing merged-status.js documents it does NOT decide): the

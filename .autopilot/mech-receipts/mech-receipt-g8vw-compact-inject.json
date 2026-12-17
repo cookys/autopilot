@@ -1,0 +1,42 @@
+{
+  "plan": "autopilot:project/plans/2026-12-17-g8vw-compact-inject.md@8d19a8412397e71117cbaf2e32cd652917956572#g8vw-compact-inject",
+  "plan_base_sha": "8d19a8412397e71117cbaf2e32cd652917956572",
+  "trio_artifact": "trio-g8vw-compact-inject.json",
+  "pm_ruling": "01MA1DK8DC71QZEVEV6Y74HYNY",
+  "note": "PM ruling 01MA1DK8DC71QZEVEV6Y74HYNY: one single-seat SHIP-AS-IS review (of dbfc826b81f4aa50339bf21c438c153145ce0d3a) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "g8vw-compact-inject",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "dbfc826b81f4aa50339bf21c438c153145ce0d3a",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "dbfc826b81f4aa50339bf21c438c153145ce0d3a",
+      "run_id": "review-1797496157-793771-3588"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/pm-resume.js",
+      "mode": "100644",
+      "before": "c2dac2057afc1ef04f578a090701076ccae30bef",
+      "after": "83fdb2f8c72441733e1017a5126ae6552972ca87"
+    },
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "4001f4328fe781dad0bd3e331831e6c66bd07bc6",
+      "after": "b5176955bd6973d1edbd4f0551bb7c0796142bfb"
+    },
+    {
+      "path": "scripts/lib/seat-rule-layers.js",
+      "mode": "100644",
+      "before": "32f71b7b5cc159edaa2b6d59abb43fbd21b61e70",
+      "after": "d20882219a6b550dd8b734fa2d4a4ae15e090221"
+    }
+  ]
+}

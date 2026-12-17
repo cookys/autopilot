@@ -461,6 +461,13 @@ G commit -q -m "squash re-land t-merged
 
 Fleet-Task: $TK"
 mk_wt t-merged unintegrated
+# The unbound-squash-tip fix binds the landing proof only when the candidate tip's TREE equals the
+# trailer commit's tree (tipBindsCandidate). mk_wt's empty ahead commit keeps the BASE tree, so a
+# fixture whose tip never carried the landed content would bind nothing and keep at lease_not_expired
+# — the fixture must be a REAL merged shape: the tip carries the same content the landing carries
+# (the landing wrote t.txt with "t"; the tip's commit reproduces that tree).
+echo t > "$TEST_TMP/wt-t-merged/t.txt"; git -C "$TEST_TMP/wt-t-merged" -c user.email=t@t -c user.name=t add t.txt
+git -C "$TEST_TMP/wt-t-merged" -c user.email=t@t -c user.name=t commit -q -m "carry landed content t-merged"
 mk_marker "$TEST_TMP/wt-t-merged" t-merged root-t run-t "retention_reason=failure" "$FUTURE"
 mk_lock t-merged; rec run-t t-merged "$TEST_TMP/wt-t-merged" "$TK"
 # UNMERGED-ticket control: its own ticket id, which no commit in this repo ever carries. (The
@@ -515,6 +522,12 @@ printf '{"run_id":"run-tsb","branch":"t-sib","worktree":"%s","fleet_task":"%s","
 # dead leader (no /proc entry at all) and one live member carrying its pgid/sid. (A killed leader
 # would leave a zombie that /proc still lists; the fixture proves the dead-leader shape below.)
 mk_wt t-group unintegrated
+# Same merged-shape fix as t-merged above (unbound-squash-tip fix): the leg-disabled mutant below
+# must be able to REMOVE this worktree, so its tip tree must equal the trailer tree — the fixture
+# carries the same content the landing carries. With the group legs live the main run still keeps
+# it at live_process_group (the group leg fires before the ticket logic), which is the assertion.
+echo t > "$TEST_TMP/wt-t-group/t.txt"; git -C "$TEST_TMP/wt-t-group" -c user.email=t@t -c user.name=t add t.txt
+git -C "$TEST_TMP/wt-t-group" -c user.email=t@t -c user.name=t commit -q -m "carry landed content t-group"
 mk_marker "$TEST_TMP/wt-t-group" t-group root-tg run-tg "retention_reason=failure" "$FUTURE"
 mk_lock t-group; rec run-tg t-group "$TEST_TMP/wt-t-group" "$TK"
 setsid bash -c 'echo $$ > "$1"; sleep 600 & echo $! > "$2"; exit 0' _ "$TEST_TMP/tg-leader" "$TEST_TMP/tg-member"
@@ -578,15 +591,17 @@ mk_lock t-off; rec run-to t-off "$TEST_TMP/wt-t-off" "$TK"
 OUTTOFF="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
 keptT t-off "the automatic ticket remove is OFF by default"
 assert_eq "$(jx "$OUTTOFF" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-t-off")).why')" "lease_not_expired" "ticket: default-off keeps (lease not expired)"
-# negative control (red-before-green): with the group leg disabled in BOTH the scan-time gate and
-# the re-check, the very same fixture is removed — the live_process_group assertion above would
-# fail without the leg it guards. The ticket rule stays ON for this run: the fixture's FUTURE
-# retention makes the ticket rule its only release path, so the removal below can only happen
-# through the disabled leg (with the leg live, OUTT above kept it — that pair is red-before-green).
+# negative control (red-before-green): with the group leg disabled in ALL THREE sites — the
+# scan-time gate, the re-check AND the final re-read before removeMarkerWorktree (the
+# stale-pid-lease fix added the third) — the very same fixture is removed: the
+# live_process_group assertion above would fail without the leg it guards. The ticket rule stays
+# ON for this run: the fixture's FUTURE retention makes the ticket rule its only release path, so
+# the removal below can only happen through the disabled leg (with the leg live, OUTT above kept
+# it — that pair is red-before-green).
 MUTG="$TEST_TMP/mutg"; mkdir -p "$MUTG/scripts"; ln -s "$REPO_ROOT/src" "$MUTG/src"
 for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUTG/scripts/$(basename "$f")"; done
 rm -f "$MUTG/scripts/repo-residue-sweep.js"
-sed -e 's/ || group\.busy)/)/' -e 's/ || groupNow\.busy)/)/' "$SCRIPT" > "$MUTG/scripts/repo-residue-sweep.js"
+sed -e 's/ || group\.busy)/)/' -e 's/ || groupNow\.busy)/)/' -e 's/ || groupFinal\.busy//' "$SCRIPT" > "$MUTG/scripts/repo-residue-sweep.js"
 cmp -s "$SCRIPT" "$MUTG/scripts/repo-residue-sweep.js" && fail "ticket: g2(a) leg-disabled mutation did not apply"
 OUTGM="$(AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 node "$MUTG/scripts/repo-residue-sweep.js" reap --repo "$SBX" --auto --yes)"
 [ ! -d "$TEST_TMP/wt-t-group" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: leg-disabled mutant should have removed wt-t-group (the leg is what keeps it)"

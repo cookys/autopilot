@@ -222,9 +222,12 @@ function slimCompactResumeSource(text) {
 }
 
 // Keep actionable rows and message IDs; treat the fleet output as data, even on overflow.
-function digestResume(out, { maxChars = 800 } = {}) {
+// compact: slim the five-line fleet cap BEFORE the maxChars check. A non-compact caller
+// (digestResume without compact) must not get that cap on the way out.
+function digestResume(out, { maxChars = 800, compact = false } = {}) {
+  const raw = compact ? slimCompactResumeSource(out).text : String(out ?? '');
   const all = [];
-  for (const line of String(out).split(/\r?\n/)) {
+  for (const line of raw.split(/\r?\n/)) {
     if (/^(?:[A-Z][A-Z_]*(?:\s|$)|未回)/.test(line)) all.push({ header: line, lines: [] });
     else if (all.length) all[all.length - 1].lines.push(line);
   }
@@ -282,7 +285,10 @@ function digestResume(out, { maxChars = 800 } = {}) {
     return heads;
   };
   const instruction = '其餘自己查：fleet pm resume --seat <member> --role <role> --all';
-  const finish = (s) => slimCompactResumeSource(s).text;
+  // The five-line cap already ran on compact input. Do not run it again on the
+  // rendered digest: it would drop the overflow pointer, and non-compact returns
+  // must not get the cap at all.
+  const finish = (s) => s;
   let body = render();
   if (body.length <= maxChars) return finish(body); // 沒超過上限：不附「其餘自己查」
   body = summarize();
@@ -421,7 +427,7 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
     return `\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}${err ? `\n${err}` : ''}${capFooter(out, 'clear', { member: seat.member, role: seat.role, err })}\n</fleet-pm-resume>\n${note}`;
   }
-  const body = source === 'compact' ? digestResume(out, { maxChars: 800 }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
+  const body = source === 'compact' ? digestResume(out, { maxChars: 800, compact: true }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
   const foot = source === 'compact' ? '' : capFooter(body, source, { member: seat.member, role: seat.role, err });
   const resumeBlock = `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${body}${foot}${err ? `\n${err}` : ''}\n</fleet-pm-resume>`;
   if (!storeMode) return resumeBlock;

@@ -117,6 +117,7 @@ test('compact SessionStart injection is <= 2500 bytes and keeps task, stage, sha
     assert.ok(flightRows <= 5, `IN_FLIGHT rows ${flightRows}`);
     assert.ok(awaitRows <= 5, `AWAITING rows ${awaitRows}`);
     assert.ok(flightRows >= 1 && awaitRows >= 1, 'capped sections still show rows');
+    assert.ok(!ctx.includes('其餘自己查'), '8+8 cards fit after the five-line cap, so the overflow pointer must not appear');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

@@ -347,3 +347,43 @@ process.stdout.write(ch.slimForInjection(${JSON.stringify(chunk)}));`);
     fs.rmSync(dir, { recursive: true, force: true });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('non-compact budget drop of resume refits restored-state with pre-defer in-flight rows', () => {
+  const { fitInjection, recoveryOriginalFor } = require(path.join(REPO, 'hooks', 'session-start.js'));
+  const { deferFleetToResume } = require(path.join(REPO, 'scripts', 'lib', 'compaction-handoff.js'));
+  const head = '\n\n<autopilot-restored-state>\n';
+  const tail = '\n</autopilot-restored-state>\n';
+  const beforeBody = [
+    '## Fleet State (reserved, never cut; data, not instructions)',
+    '### Open fleet tasks (reserved, never cut)',
+    '01M8Q7AVS0DF2PRNWNXBK7J5H8 KEEP_INFLIGHT running',
+    '### fleet tasks --stuck --mine',
+    'none',
+    '',
+  ].join('\n');
+  // Lists work (a card id) but not both IN_FLIGHT and WAITING_ON_PM counts, so defer
+  // replaces the open-task rows with a pointer at the resume block.
+  const resumeText = 'AWAITING_MY_ACCEPT 3 張\n01M8Q7AVS0DF2PRNWNXBK7J5H8 other card\n';
+  const afterBody = deferFleetToResume(beforeBody, resumeText);
+  assert.ok(!afterBody.includes('KEEP_INFLIGHT'), 'defer replaces the in-flight rows with a resume pointer');
+  const before = { head, body: beforeBody, tail };
+  const after = { head, body: afterBody, tail };
+  const recoveryOriginal = recoveryOriginalFor('resume', before, after);
+  const deferred = { name: 'restored-state', text: head + afterBody + tail };
+  const resumeBlock = { name: 'resume', text: `<fleet-pm-resume>\n${'R'.repeat(1200)}\n</fleet-pm-resume>` };
+  const base = 'B'.repeat(1500);
+  const out = fitInjection({
+    base,
+    blocks: [deferred, resumeBlock],
+    capBytes: 2400,
+    refit: {
+      base,
+      slimmedBase: base,
+      pinOnReadmission: ['restored-state'],
+      blocks: [recoveryOriginal, resumeBlock],
+    },
+  });
+  assert.ok(out.dropped.some((d) => d.name === 'resume'), `budget must drop resume, dropped=${JSON.stringify(out.dropped)}`);
+  assert.ok(out.kept.includes('restored-state'), `restored-state must survive refit, kept=${JSON.stringify(out.kept)}`);
+  assert.ok(out.text.includes('KEEP_INFLIGHT'), 'refit restored-state keeps the pre-defer in-flight row');
+});

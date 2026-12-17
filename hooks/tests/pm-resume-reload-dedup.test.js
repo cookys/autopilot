@@ -41,10 +41,10 @@ try {
   assert(/已省略 \d+ 列/.test(over), 'fixture must overflow');
   assert(!over.includes('不要重跑'), 'overflow: must not say do not re-run');
   assert(over.includes('--all'), 'overflow: keeps the fetch-the-rest pointer');
-  // compact 摘要永遠省略內容：留補查指引。
+  // compact：五行上限塞得進 800 時不附「其餘自己查」（8+8 / 20×100 都屬這條）。
   const bigRunner = () => ({ status: 0, stdout: ['IN_FLIGHT (20)', ...Array.from({ length: 20 }, (_, i) => `01M9DQ3B45GFMMX21QWG6Y0P${String(i).padStart(2, '0')} ${'v'.repeat(100)}`)].join('\n'), stderr: '' });
   const compact = buildResumeBlock({ source: 'compact', session_id: 'sd2' }, { env, runner: bigRunner });
-  assert(!compact.includes('不要重跑') && compact.includes('--all'), 'compact overflow: keeps --all pointer');
+  assert(!compact.includes('不要重跑') && !compact.includes('其餘自己查'), 'compact five-line slim fits: no overflow pointer');
   assert(!digestResume(big, { maxChars: 800 }).includes('不要重跑'), 'digest: no do-not-re-run');
   // 3. digest 沒超過 maxChars：不附「其餘自己查」。
   assert(!digestResume(resumeOut, { maxChars: 800 }).includes('其餘自己查'), 'digest within cap: no pointer');

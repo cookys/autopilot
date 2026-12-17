@@ -555,6 +555,14 @@ const INJECT_MAX_BYTES = 2400;
 // a third time on refit.slimmedBase (the deduplicated prefix), re-asserting the retry's own choice for every name in
 // refit.pinOnReadmission (re-adjudicating the enlarged recovery under the smaller base would readmit it and push the
 // resume back out) and re-adjudicating the rest, so a block the smaller base frees rides (review refit-resume-readmission).
+// Compact refit rides the post-trim, 1200-byte block. Any other source rides the pre-defer
+// snapshot, so a budget drop of the resume block puts the in-flight fleet rows back.
+function recoveryOriginalFor(source, before, after) {
+  const rec = source === 'compact' ? after : before;
+  if (!rec || !rec.body) return null;
+  return { name: 'restored-state', text: rec.head + rec.body + rec.tail };
+}
+
 function fitInjection({ base, blocks, capBytes, refit = null }) {
   const bytes = (s) => Buffer.byteLength(s, 'utf8');
   // pin: block name -> 'kept' | 'dropped' — the sibling pass's choice, re-asserted instead of re-adjudicated. A pinned
@@ -965,9 +973,19 @@ function run() {
     // resume-before-selection: the defer below points the recovery's fleet section at the resume block.
     // source=compact keeps the summary-missing fields, or the first 1000 bytes of the body when
     // those labels are absent, then caps the wrapped block at 1200 bytes
-    // (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W). Both the emitted block and the refit original use that same text,
-    // so a dropped resume cannot put the duplicate fleet/model-note body back.
+    // (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W). Compact refit uses that trimmed text, so a dropped
+    // resume cannot put the duplicate fleet/model-note body back. A non-compact source snapshots
+    // head+body+tail BEFORE defer: if the budget then drops the resume block, refit still has the
+    // in-flight fleet rows the pointer replaced.
+    let recoveryBefore = null;
     if (compactionRecovery && compactionRecovery.body) {
+      if (source !== 'compact') {
+        recoveryBefore = {
+          head: compactionRecovery.head,
+          body: compactionRecovery.body,
+          tail: compactionRecovery.tail,
+        };
+      }
       try {
         compactionRecovery.body = require('../scripts/lib/compaction-handoff.js').deferFleetToResume(compactionRecovery.body, resumeBlock);
       } catch { /* keep the checkpoint text */ }
@@ -979,9 +997,10 @@ function run() {
         compactionRecovery.tail = capped.tail;
       }
     }
-    const recoveryOriginal = compactionRecovery && compactionRecovery.body
-      ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail }
+    const recoveryAfter = compactionRecovery && compactionRecovery.body
+      ? { head: compactionRecovery.head, body: compactionRecovery.body, tail: compactionRecovery.tail }
       : null;
+    const recoveryOriginal = recoveryOriginalFor(source, recoveryBefore, recoveryAfter);
     // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
     const slim = slimPrefixActive(payload, homeDir);
@@ -1097,4 +1116,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards, fitInjection };
+module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor };

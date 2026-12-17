@@ -883,3 +883,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-17 | [sdw7-base-reds](../plans/2026-12-17-sdw7-base-reds.md) | active | — | [plan](../plans/2026-12-17-sdw7-base-reds.md) |
 | 2026-12-17 | [0a-p008](../plans/2026-12-17-0a-p008.md) | active | — | [plan](../plans/2026-12-17-0a-p008.md) |
 | 2026-12-17 | [0a-c6](../plans/2026-12-17-0a-c6.md) | active | — | [plan](../plans/2026-12-17-0a-c6.md) |
+| 2026-12-17 | [th4350-ticketrun-lane](../plans/2026-12-17-th4350-ticketrun-lane.md) | active | — | [plan](../plans/2026-12-17-th4350-ticketrun-lane.md) |

@@ -266,5 +266,14 @@ assert_eq "$(count "$out")" "0" "try block with real work before return 0; is no
 printf 'function lone(): number {\n  return 0;\n}\n' > ei_lone2.ts
 out="$(bash "$SCAN" --files ei_lone2.ts 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "function body of only return 0; is still empty_impl"
+# 01MA0WRCX1SY0B3JQAT3CN0P64 round 3: statement presence is per block, not one scalar for the
+# file — a preceding statement in an outer or sibling block must not exempt a nested lone
+# `return 0;`, and a bare closing brace (an empty block) is not a statement.
+printf 'class C {\n  first() {\n    db.query(sql);\n  }\n  second() {\n    return 0;\n  }\n}\n' > ei_sibling.ts
+out="$(bash "$SCAN" --files ei_sibling.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "work in a sibling method does not exempt a later lone return 0; (per-depth flags)"
+printf 'function eblk(): number {\n  if (ok) { }\n  return 0;\n}\n' > ei_emptyblock.ts
+out="$(bash "$SCAN" --files ei_emptyblock.ts 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "an empty inline block before return 0; is not a preceding statement"
 
 finalize_test

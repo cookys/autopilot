@@ -963,6 +963,35 @@ test('fn-consumer edges: quoted/backtick substitution, consumer after an assignm
   allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }; export cwds="$(fn)"`, }, procEnv));
 });
 
+// grok review round 7 (01MA31PZADQNSC3742QTZXHPYC): function-kw-miscollect and capture-opener-misread.
+// (1) `echo function fn` registered a definition (the keyword branch accepted any non-name character before
+// `function`), and `function fn () { … }` / `function fn ( ) { … }` (whitespace around the parens) fell into
+// the no-`{` path that wrote an EMPTY body into the def map, so the call-site loop skipped it and the real
+// body's pattern slipped past. The keyword now requires the same command separator `name()` requires, `()`
+// allows whitespace inside the parens, and a missing `{` body returns -1 WITHOUT writing the map.
+// (2) The capture site stripped one extra byte from the text before the substitution
+// (`.replace(/[\$<`]$/, '')`) and `<(` pointed `start` at `<`, so `cwds=$(fn)` / `cwds=<(fn)` flipped from
+// composed to uncomposed and skipped pathArgs while bash still executed the substitution. The replace is
+// gone (slice already stops on the opener) and a `<`/`>` opener forces capture false.
+// Every /proc path is assembled by concatenation, never written as a literal.
+test('fn-edge deny cases: echo function fn, spaced parens, assignment capture, process substitution (01MA31PZADQNSC3742QTZXHPYC)', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const procRoot = '/' + 'proc';
+  const pidGlob = [procRoot, '[0' + '-' + '9' + ']*', 'cw' + 'd'].join('/');
+  const cfgPattern = pidGlob + '/' + ['.claud' + 'e', 'settings.json'].join('/');
+  // DENY: a non-definition `echo function fn` must not register a def; the real body still denies at the call.
+  denied(call('Bash', { command: `function fn { find ${procRoot} -path '${cfgPattern}' -print; }; echo function fn; cat $(fn)`, }, procEnv));
+  // DENY: `function fn () { … }` — whitespace before the parens is a real definition, judged at the call.
+  denied(call('Bash', { command: `function fn () { cat ${realCwd}/.${'claude'}/settings.json; }; cat $(fn)`, }, procEnv));
+  // DENY: `cwds=$(fn)` with a content-action body — the capture no longer masks a body that reads content.
+  denied(call('Bash', { command: `fn(){ find ${procRoot} -path '${cfgPattern}' -exec cat {} ';' ; }; cwds=$(fn)`, }, procEnv));
+  // DENY: `cwds=<(fn)` — a process substitution opener is never an assignment capture.
+  denied(call('Bash', { command: `fn(){ find ${procRoot} -path '${cfgPattern}' -exec cat {} ';' ; }; cwds=<(fn)`, }, procEnv));
+  // ALLOW regression: the quoted assignment capture with the names-only -printf body keeps its exemption.
+  allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }; cwds="$(fn)"`, }, procEnv));
+});
+
 test('single-segment trailing glob in populated directory (ls -d /tmp/hetero-*) is allowed without home/config symlinks', (t) => {
   const bigTmp = path.join(temp, 'populated-tmp');
   fs.mkdirSync(bigTmp, { recursive: true });

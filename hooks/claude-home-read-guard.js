@@ -1665,19 +1665,27 @@ function shellFunctionDefs(command) {
   const src = String(command || '');
   const defs = new Map();
   // Collect a definition starting at `i` (the name's first character). Returns the index after the body, or
-  // -1 when the text at `i` is not a definition (the caller then advances by one character).
+  // -1 when the text at `i` is not a definition (the caller then advances by one character). The caller
+  // guarantees the word boundary (command separator / start for `name()`; the separator rule for
+  // `function`, grok review function-kw-miscollect, 01MA31PZADQNSC3742QTZXHPYC).
   const collectDef = (i) => {
     // Name: `name()` form (the `()` follows) or `function name` / `function name()` form.
     let nameEnd = i;
     while (nameEnd < src.length && /[A-Za-z0-9_]/.test(src[nameEnd])) nameEnd++;
     const name = src.slice(i, nameEnd);
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return -1;
-    // The name must start a word: the character before it is not a name character (the caller guarantees this
-    // for the `name()` form; the `function` keyword branch checks the keyword boundary itself).
     let p = nameEnd;
-    if (src[p] === '(' && src[p + 1] === ')') p += 2;   // optional `()` in both forms
+    // Optional `()` in both forms, whitespace allowed around the parens (`fn ()`, `fn ( )`, `fn()`).
     while (p < src.length && /\s/.test(src[p])) p++;
-    if (src[p] !== '{') { defs.set(name, ''); return p; }
+    if (src[p] === '(') {
+      let q2 = p + 1;
+      while (q2 < src.length && /\s/.test(src[q2])) q2++;
+      if (src[q2] === ')') p = q2 + 1;
+    }
+    while (p < src.length && /\s/.test(src[p])) p++;
+    // No `{` body found: NOT a definition — return -1 WITHOUT writing the map (an empty `defs.set(name, '')`
+    // here made a later call site skip the empty body and miss the real definition's pattern).
+    if (src[p] !== '{') return -1;
     // Body: one balanced `{ ... }` (nested braces ok). Unterminated body: take the rest of the text.
     let depth = 0; let q = p;
     for (; q < src.length; q++) {
@@ -1697,13 +1705,19 @@ function shellFunctionDefs(command) {
       continue;
     }
     if (c === '#' && (i === 0 || /\s/.test(src[i - 1]))) { while (i < src.length && src[i] !== '\n') i++; continue; }
-    // `function name` / `function name()` at the start of the text or after a separator — not mid-word.
+    // `function name` / `function name()` at the start of the text or after a command separator — not
+    // mid-command: the separator test is the same one `name()` uses (back over the whitespace), so
+    // `echo function fn` registers no definition (grok review function-kw-miscollect, 01MA31PZADQNSC3742QTZXHPYC).
     if (src.startsWith('function', i) && (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])) && /\s/.test(src[i + 8] || '')) {
-      let j = i + 8;
-      while (j < src.length && /\s/.test(src[j])) j++;
-      if (j < src.length && /[A-Za-z_]/.test(src[j])) {
-        const after = collectDef(j);
-        if (after >= 0) { i = after - 1; continue; }
+      let j = i - 1;
+      while (j >= 0 && /\s/.test(src[j])) j--;
+      if (j < 0 || /[\n;&|()]/.test(src[j])) {
+        let k = i + 8;
+        while (k < src.length && /\s/.test(src[k])) k++;
+        if (k < src.length && /[A-Za-z_]/.test(src[k])) {
+          const after = collectDef(k);
+          if (after >= 0) { i = after - 1; continue; }
+        }
       }
     }
     if (c !== '(' || src[i + 1] !== ')') continue;
@@ -1861,15 +1875,22 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // `export name=` store; anything else consumes).
         const body = fnDefs.get(fnCallSubs.get(sub));
         if (body) {
-          // The text before the substitution minus its opener (`$(`, a backtick, `<(`): `cwds="$(fn` leaves `cwds="`.
-          const before = command.slice(0, sub.start).replace(/[\$<`]$/, '');
+          // The text before the substitution: `slice(0, sub.start)` ALREADY stops on the opener (`$(`, a
+          // backtick, `<(`), so it is used as-is — stripping one more byte with a replace made `cwds="$(fn`
+          // look like an assignment (`cwds`) and a `<(` opener point its `start` at `<` (grok review
+          // capture-opener-misread, 01MA31PZADQNSC3742QTZXHPYC): `cwds=$(fn)` and `cwds=<(fn)` flipped from
+          // composed to uncomposed and skipped pathArgs while bash still executed the substitution).
+          const before = command.slice(0, sub.start);
           // The word the substitution sits in: strip one layer of quotes, then look at what remains before it.
           const openQ = /(["'])$/.exec(before);
           const wordBefore = openQ ? before.slice(0, -1) : before;
           // An assignment word stores the output (uncomposed): the word the substitution sits in ends in
           // `=` (`name=`, or a declaration keyword such as `local`/`export` followed by `name=`). A bare
-          // quote, a pipe, a reader command or a bare word consumes it (composed).
-          const capture = /[A-Za-z_][A-Za-z0-9_]*=$/.test(wordBefore);
+          // quote, a pipe, a reader command or a bare word consumes it (composed). A process substitution
+          // (`<(`/`>(`) is NEVER an assignment capture: its `start` points at `<`/`>`, not at the `$` of an
+          // assignment value, so capture is forced false (composed) whatever precedes it.
+          const opener = command[sub.start];
+          const capture = (opener === '<' || opener === '>') ? false : /[A-Za-z_][A-Za-z0-9_]*=$/.test(wordBefore);
           const hit = bashDecision(body, payload, depth + 1, deadline, !capture);
           if (hit) return hit;
         }

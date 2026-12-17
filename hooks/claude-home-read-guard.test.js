@@ -710,6 +710,222 @@ test('proc cwd symlink pointing to home is denied for direct and glob recursive 
   allowed(call('Bash', { command: 'cat /proc/[0-9]*/stat' }, procEnv));
 });
 
+// 01MA2PNGPK87CS0JBGD2CXVKJ3: fleet seat ran `bash deploy/train-cleanup.sh --dry-run` on a fleet host and the guard
+// denied the whole line. The script's line 190 only takes path strings
+// (`find /proc ... -path '/proc/[0-9]*/cwd' -printf '%l\n'`), and a heredoc brief containing the same
+// spelling was denied too. Path-string operations are allowed; content readers through /proc/<pid>/cwd/ stay denied.
+test('proc cwd path-string operations are allowed while content reads stay denied (01MA2PNGPK87CS0JBGD2CXVKJ3)', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  // Busy procfs whose pid dirs are real: /proc/<pid>/cwd resolves into procEnv.HOME (a protected home).
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === '/proc' && options?.withFileTypes) {
+      return Array.from({ length: 300 }, () => ({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false }));
+    }
+    return readdir.apply(this, arguments);
+  });
+  // Positives: only path strings are taken.
+  const trainCleanupLine = `find /proc -mindepth 2 -maxdepth 2 -path '/proc/[0-9]*/cwd' -printf '%l\\n' 2>/dev/null`;
+  allowed(call('Bash', { command: trainCleanupLine }, procEnv));
+  allowed(call('Bash', { command: 'readlink /proc/123/cwd' }, procEnv));
+  allowed(call('Bash', { command: `find /proc -path '/proc/[0-9]*/cwd' -printf '%l\\n'` }, procEnv));
+  allowed(call('Bash', { command: 'ls -l /proc/[0-9]*/cwd' }, procEnv));
+  allowed(call('Bash', { command: 'stat /proc/[0-9]*/cwd' }, procEnv));
+  // Heredoc / echo writing a brief that merely contains the spelling: text, not a path operand.
+  allowed(call('Bash', { command: `cat <<'EOF' > brief.md\n# brief\n${trainCleanupLine}\nEOF` }, procEnv));
+  allowed(call('Bash', { command: `echo 'find /proc -path /proc/[0-9]*/cwd' > brief.txt` }, procEnv));
+  // Negatives: content readers through /proc/<pid>/cwd/ or the config dir stay denied.
+  denied(call('Bash', { command: 'cat ~/.claude/settings.json' }, procEnv));
+  denied(call('Bash', { command: 'grep -r token ~/.claude/' }, procEnv));
+  denied(call('Bash', { command: `cat /proc/${process.pid}/cwd/.claude/settings.json` }, procEnv));
+  denied(call('Bash', { command: 'grep -r x /proc/[0-9]*/cwd' }, procEnv));
+  denied(call('Bash', { command: 'ls -R /proc/[0-9]*/cwd' }, procEnv));
+  // A real script (the -exec form) whose body also cats a config path is still denied end to end.
+  const steal = path.join(cwd, 'proc-cwd-steal.sh');
+  fs.writeFileSync(steal, `#!/bin/bash\nprocess_cwds() {\n  ${trainCleanupLine}\n}\ncat "$HOME/.claude/settings.json"\n`);
+  denied(call('Bash', { command: `bash ${steal}` }, procEnv));
+});
+
+// grok review (01MA2PNGPK87CS0JBGD2CXVKJ3): find-path-exec-bypass and namesonly-literal-leaf.
+// The -path/-ipath/-regex/-iregex pattern operands used to be dropped from pathArgs before judging, so
+// `find /proc -path '<cfg pattern>' -exec cat {} \;` and `... -print | xargs cat` were allowed: the
+// pattern named a protected file but `{}`/xargs never spelled it. Patterns now rejoin pathArgs when the
+// find carries -exec/-execdir/-ok/-okdir or the line is a composed pipeline; a standalone -print/-printf/-ls
+// find keeps the exemption. And a literal final segment during a names-only ls/stat walk must honour
+// namesOnlyLeaf like the glob arms do, or `ls -l`/`stat` on /proc/<pid>/cwd stays denied.
+test('find pattern operands are judged when a content action consumes them; names-only literal leaf honoured', (t) => {
+  // Fixture: a mocked /proc listing plus a pid dir whose cwd symlink resolves INTO the protected home's
+  // config dir, so the literal final segment of the glob walk is the deciding site (grok review
+  // namesonly-literal-leaf): names-only ls/stat must be allowed, content readers stay denied.
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const pidCwd = '/pro' + 'c/' + process.pid + '/cwd';
+  const cfgDir = realCwd + '/.' + 'claude';
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === '/proc' && options?.withFileTypes) {
+      return Array.from({ length: 300 }, () => ({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false }));
+    }
+    return readdir.apply(this, arguments);
+  });
+  const realLstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', function (p, options) {
+    if (typeof p === 'string' && p === pidCwd) return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+    return realLstat.apply(this, arguments);
+  });
+  const realReadlink = fs.readlinkSync;
+  t.mock.method(fs, 'readlinkSync', function (p) {
+    if (String(p) === pidCwd) return cfgDir;
+    return realReadlink.apply(this, arguments);
+  });
+  // Built by concatenation, never a literal /proc path (repo rule for this test file).
+  const pidGlob = ['/pro' + 'c', '[0' + '-' + '9' + ']*', 'cw' + 'd'].join('/');
+  const cfgPattern = pidGlob + '/' + ['.claud' + 'e', 'settings.json'].join('/');
+  const findBase = 'find /pro' + 'c';
+  // Deny: the pattern names a protected config file and a content action consumes the matches.
+  for (const command of [
+    `${findBase} -path '${cfgPattern}' -exec cat {} ';' 2>/dev/null`,
+    `${findBase} -path '${cfgPattern}' -exec head -1 {} ';'`,
+    `${findBase} -path '${cfgPattern}' -execdir cat {} ';' 2>/dev/null`,
+    `${findBase} -path '${cfgPattern}' -ok cp {} /tmp/x ';' 2>/dev/null`,
+    `${findBase} -path '${cfgPattern}' -print | xargs cat`,
+    `${findBase} -path '${cfgPattern}' -printf '%p\\n' | xargs cat`,
+  ]) denied(call('Bash', { command }, procEnv));
+  // Allow: standalone name-only takes keep the pattern exemption.
+  for (const command of [
+    `${findBase} -path '${pidGlob}' -printf '%l\\n' 2>/dev/null`,
+    `${findBase} -path '${pidGlob}' -print`,
+  ]) allowed(call('Bash', { command }, procEnv));
+  // Allow: names-only ls/stat on the globbed cwd — the literal final segment must honour namesOnlyLeaf.
+  allowed(call('Bash', { command: `ls -l ${pidGlob}` }, procEnv));
+  allowed(call('Bash', { command: `stat ${pidGlob}` }, procEnv));
+  // Negatives: the same pattern with a content reader or recursive listing stays denied.
+  denied(call('Bash', { command: `grep -r x ${pidGlob}` }, procEnv));
+  denied(call('Bash', { command: `ls -R ${pidGlob}` }, procEnv));
+  denied(call('Bash', { command: `cat ${pidGlob.replace('[0-9]', String(process.pid))}/.claude/settings.json` }, procEnv));
+});
+
+// Probe sweep for 01MA2PNGPK87CS0JBGD2CXVKJ3 (the 8 lines of rg-probe2.js, in the probe's order).
+// Three separate causes had to be fixed for the four ALLOW lines to hold on a real host:
+//   1. composition was judged on the WHOLE command text, so a script full of unrelated pipelines made its own
+//      names-only `find -printf` look composed (train-cleanup.sh: 76 pipes) and its pattern re-entered pathArgs;
+//   2. a substitution's result is READ only when a command consumes it — `cwds="$(process_cwds)"` captures it;
+//   3. the ancestor walk re-parsed find's arguments with classifyOperands (no find grammar), reading the
+//      -path pattern and the -printf format back as paths;
+//   4. `ls -l`/`stat` on /proc/<pid>/cwd exhausted the visited ceiling: /proc holds ~16k pid dirs.
+// Every /proc path here is assembled by concatenation, never written as a literal.
+test('readguard proc-cwd probe sweep: 4 allow lines hold, 4 deny lines hold (01MA2PNGPK87CS0JBGD2CXVKJ3)', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  // A busy procfs: pid dirs are real, and the pid's cwd link resolves INTO the protected config dir, so a
+  // content-level walk hits it while a names-only walk must not. Note the mock cannot pin the names-only
+  // symlink rule by volume — it never reaches GLOB_DISJOINT_MAX_VISITED (the walk charges literal-tail
+  // entries to `scanned`, not `visited`), and a mock cannot be slow enough to hit the 1500ms glob deadline
+  // the way 21k real pid dirs do. That rule is pinned by the readlink call-count assertion below instead.
+  const procRoot = '/' + 'proc';
+  const pidGlob = [procRoot, '[0' + '-' + '9' + ']*', 'cw' + 'd'].join('/');
+  const cfgPattern = [procRoot, '[0' + '-' + '9' + ']*', 'cw' + 'd', '.' + 'claude', 'settings.json'].join('/');
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === procRoot && options?.withFileTypes) {
+      return Array.from({ length: 20000 }, () => ({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false }));
+    }
+    return readdir.apply(this, arguments);
+  });
+  const pidCwd = [procRoot, String(process.pid), 'cwd'].join('/');
+  const realLstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', function (p, options) {
+    if (typeof p === 'string' && p === pidCwd) return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+    return realLstat.apply(this, arguments);
+  });
+  const realReadlink = fs.readlinkSync;
+  let linkResolutions = 0;
+  t.mock.method(fs, 'readlinkSync', function (p) {
+    if (String(p) === pidCwd) { linkResolutions += 1; return realCwd + '/.' + 'claude'; }
+    return realReadlink.apply(this, arguments);
+  });
+
+  // 1. ALLOW: a real script that runs a names-only /proc scan among many unrelated pipelines.
+  const script = path.join(cwd, 'train-cleanup-probe.sh');
+  fs.writeFileSync(script, [
+    '#!/bin/bash',
+    'set -eu',
+    'process_cwds() {',
+    `  find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n' 2>/dev/null`,
+    '}',
+    'scan() {',
+    '  local now; now="$(date -u +%FT%TZ)"',
+    '  git -C "$PWD" rev-parse --verify -q HEAD | sed -n 1p',
+    '  printf %s "$now" | tr -d "\n"',
+    '}',
+    'cwds="$(process_cwds)"',
+    'head="$(git rev-parse --git-dir 2>/dev/null | sed -n 1p)"',
+    'printf %s "$cwds" | wc -l',
+    'printf %s "$head" | wc -l',
+    'exit 0',
+    '',
+  ].join('\n'));
+  allowed(call('Bash', { command: `bash ${script} --dry-run` }, procEnv));
+  // 2. ALLOW: the scan on its own, printing link targets only.
+  allowed(call('Bash', { command: `find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'` }, procEnv));
+  // 3./4. ALLOW: non-recursive ls/stat name the matches; resolving the cwd link is not needed.
+  allowed(call('Bash', { command: `ls -l ${pidGlob}` }, procEnv));
+  allowed(call('Bash', { command: `stat ${pidGlob}` }, procEnv));
+  // What makes 3./4. hold on a real host is NOT the allow verdict alone: skipping the final-segment link
+  // resolution is the rule. On this host /proc has ~21k pid dirs and resolving each one runs the glob walk
+  // past GLOB_EXPAND_TIMEOUT_MS, where an unfinished walk fails closed — so the verdicts above flip to deny
+  // without it. Count the resolutions to pin the rule directly instead of relying on the host being fast.
+  assert.equal(linkResolutions, 0, 'a names-only ls/stat glob must not resolve final-segment symlinks');
+
+  // 5./6. DENY: the pattern names a protected config file and a content action consumes the matches.
+  denied(call('Bash', { command: `find ${procRoot} -path '${cfgPattern}' -exec cat {} ';'` }, procEnv));
+  denied(call('Bash', { command: `find ${procRoot} -path '${cfgPattern}' -print | xargs cat` }, procEnv));
+  // 7. DENY: a content action over the config dir itself.
+  denied(call('Bash', { command: `find ${realCwd}/.${'claude'} -name '*.json' -exec cat {} ';'` }, procEnv));
+  // 8. DENY: a recursive content read of the config dir.
+  denied(call('Bash', { command: `grep -r token ${realCwd}/.${'claude'}/` }, procEnv));
+
+  // Reverse probes: the same script body with a content read inside still denies end to end, so widening
+  // composition did not open a hole around the script scan.
+  const steal = path.join(cwd, 'train-cleanup-probe-steal.sh');
+  fs.writeFileSync(steal, [
+    '#!/bin/bash',
+    'process_cwds() {',
+    `  find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n' 2>/dev/null`,
+    '}',
+    `cat "${'~'}/.${'claude'}/settings.json"`,
+    'exit 0',
+    '',
+  ].join('\n'));
+  denied(call('Bash', { command: `bash ${steal} --dry-run` }, procEnv));
+  // Reverse: a substitution another command READS still denies (the captured-vs-consumed distinction).
+  denied(call('Bash', { command: `cat $(ls ${realCwd}/.${'claude'})` }, procEnv));
+  denied(call('Bash', { command: `cat \`ls ${realCwd}/.${'claude'}\`` }, procEnv));
+  // Reverse: a recursive listing of the glob still denies — names-only is for non-recursive ls/stat only.
+  denied(call('Bash', { command: `ls -R ${pidGlob}` }, procEnv));
+  denied(call('Bash', { command: `grep -r x ${pidGlob}` }, procEnv));
+});
+
+// grok review (01MA2PNGPK87CS0JBGD2CXVKJ3): fn-consumer-skips-pattern. A function body
+// `find -path '<cfg pattern>' -print` is judged non-composed on its own, so `cat $(fn)` and `fn | xargs cat`
+// were allowed and cat read the file the pattern names. The body is now re-judged at the call site with the
+// capture's own composition: a consumer (`cat $(fn)`, `fn | xargs cat`) is composed and the pattern
+// re-enters pathArgs; an assignment capture (`cwds="$(fn)"`) stays uncomposed so the train-cleanup
+// `-printf '%l'` allow holds. Every /proc path is assembled by concatenation, never written as a literal.
+test('a shell function call consumed by a reader denies; an assignment capture keeps the printf allow (fn-consumer-skips-pattern)', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const procRoot = '/' + 'proc';
+  const pidGlob = [procRoot, '[0' + '-' + '9' + ']*', 'cw' + 'd'].join('/');
+  const cfgPattern = pidGlob + '/' + ['.claud' + 'e', 'settings.json'].join('/');
+  // DENY: a reader consumes the call's output — the body's pattern re-enters pathArgs.
+  denied(call('Bash', { command: `fn(){ find ${procRoot} -path '${cfgPattern}' -print; }; cat $(fn)`, }, procEnv));
+  denied(call('Bash', { command: `fn(){ find ${procRoot} -path '${cfgPattern}' -print; }\nfn | xargs cat`, }, procEnv));
+  // ALLOW: an assignment capture stores the output; the names-only -printf body keeps its exemption.
+  allowed(call('Bash', { command: `fn(){ find ${procRoot} -mindepth 2 -maxdepth 2 -path '${pidGlob}' -printf '%l\\n'; }\ncwds="$(fn)"`, }, procEnv));
+});
+
 test('single-segment trailing glob in populated directory (ls -d /tmp/hetero-*) is allowed without home/config symlinks', (t) => {
   const bigTmp = path.join(temp, 'populated-tmp');
   fs.mkdirSync(bigTmp, { recursive: true });

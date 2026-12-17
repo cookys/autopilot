@@ -122,6 +122,13 @@ const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff str
 
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
 function splitCommands(src) {
+  return splitCommandsWithSeps(src).map((s) => s.text);
+}
+// Same cut as splitCommands, but each item also carries the operator that FOLLOWED it. splitCommands throws
+// that away, and composition needs it: `find ... -print | xargs cat` arrives as two segments, and only the
+// producer knows its stdout is consumed. `&`/`&&`/`||` count as composition (the next command may read this
+// one's output); a bare `;` or newline does not — `cat a; ls b` leaves ls's stdout on the terminal.
+function splitCommandsWithSeps(src) {
   const out = []; let cur = ''; let quote = ''; let escaped = false;
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
@@ -133,13 +140,14 @@ function splitCommands(src) {
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
     if ((c === '|' && cur.endsWith('>')) || (c === '&' && (cur.endsWith('>') || src[i + 1] === '>'))) { cur += c; continue; }
     if (c === ';' || c === '\n' || c === '|' || c === '&') {
-      if (cur.trim()) out.push(cur.trim()); cur = '';
+      if (cur.trim()) out.push({ text: cur.trim(), sep: c });
+      cur = '';
       if ((c === '|' || c === '&') && src[i + 1] === c) i++;
       continue;
     }
     cur += c;
   }
-  if (cur.trim()) out.push(cur.trim());
+  if (cur.trim()) out.push({ text: cur.trim(), sep: '' });
   return out;
 }
 function words(src) {
@@ -1101,7 +1109,7 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
       // config dir still fails closed; a dir provably unrelated may be treated as empty.
       unrelatedDir: makeUnrelatedDir(cfgDirs),
     };
-    if (globWildReaches(cur, rest, 0, budget, inProtected, matchLeaf)) return true;
+    if (globWildReaches(cur, rest, 0, budget, inProtected, matchLeaf, Boolean(targetOpts?.namesOnly))) return true;
   }
   return false;
 }
@@ -1178,7 +1186,7 @@ function readGlobEntries(dir, budget, matchSeg) {
 // non-descending read without charging plain entries against budget.visited; any symlink
 // segment (e.g. /proc/<pid>/cwd or a planted leaf symlink) still counts against visited
 // and resolves canonically through globWildReaches, and deadline/error bounds still fail closed.
-function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf) {
+function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf, namesOnlyLeaf = false) {
   if (Date.now() >= budget.deadline) return true;
   if (inProtected(base)) return true;
   if (depth + tail.length > GLOB_EXPAND_MAX_DEPTH) return true;
@@ -1186,6 +1194,7 @@ function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf) {
   for (let j = 0; j < tail.length; j++) {
     const seg = tail[j];
     const next = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    const isLast = j === tail.length - 1;
     let st = null;
     try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; }
     catch (e) {
@@ -1193,11 +1202,17 @@ function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf) {
       st = null;
     }
     if (st && st.isSymbolicLink()) {
+      // A names-only walk (non-recursive ls/stat, no -R) never opens a match: it prints the entry name and
+      // its own metadata, so resolving where a final-segment link points is the content-level test and buys
+      // nothing here. Skipping it is also what keeps `ls -l /proc/[0-9]*/cwd` inside GLOB_EXPAND_TIMEOUT_MS:
+      // this host's /proc carries ~21k pid dirs, and lstat + readlink on each one is what pushed the walk
+      // past the deadline, where a walk that cannot finish fails closed. An unresolvable link (loop, >40
+      // hops) still fails closed on its own terms — the name is printed, but a later read through it is not.
+      if (namesOnlyLeaf && isLast) return false;
       if (budget.visited >= budget.maxVisited) return true;
-      return globWildReaches(cur, tail.slice(j), depth + j, budget, inProtected, matchLeaf);
+      return globWildReaches(cur, tail.slice(j), depth + j, budget, inProtected, matchLeaf, namesOnlyLeaf);
     }
-    const isLast = j === tail.length - 1;
-    if (isLast ? matchLeaf(next) : inProtected(next)) return true;
+    if (isLast ? (!namesOnlyLeaf && matchLeaf(next)) : inProtected(next)) return true;
     if (!st) {
       let lex = next;
       for (let k = j + 1; k < tail.length; k++) {
@@ -1211,7 +1226,7 @@ function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf) {
   }
   return false;
 }
-function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inProtected) {
+function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inProtected, namesOnlyLeaf = false) {
   if (Date.now() >= budget.deadline) return true;
   if (isUnresolvedPath(cur)) return true;
   if (depth > GLOB_EXPAND_MAX_DEPTH) return true;
@@ -1220,18 +1235,21 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   if (budget.seen.has(mark)) return false;
   budget.seen.add(mark);
   budget.visited += 1;
-  if (!rest.length) return matchLeaf(cur);
+  if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
   const seg = rest[0];
   const tail = rest.slice(1);
-  if (seg === '..') return globWildReaches(path.dirname(cur), tail, depth, budget, inProtected, matchLeaf);
+  if (seg === '..') return globWildReaches(path.dirname(cur), tail, depth, budget, inProtected, matchLeaf, namesOnlyLeaf);
   if (!HAS_GLOB.test(seg)) {
     const next = realOrLexical(seg, cur);
-    if (isUnresolvedPath(next) || (tail.length ? inProtected(next) : matchLeaf(next))) return true;
+    // namesOnlyLeaf (01MA2PNGPK87CS0JBGD2CXVKJ3): a literal final segment must honour the names-only
+    // exemption like the glob arms do; `ls -l`/`stat` on /proc/<pid>/cwd (a symlink) re-enters here and
+    // must not fall back to the content-level matchLeaf.
+    if (isUnresolvedPath(next) || (tail.length ? inProtected(next) : (!namesOnlyLeaf && matchLeaf(next)))) return true;
     if (!tail.length) return depth + 1 > GLOB_EXPAND_MAX_DEPTH;
-    return globWildReaches(next, tail, depth + 1, budget, inProtected, matchLeaf);
+    return globWildReaches(next, tail, depth + 1, budget, inProtected, matchLeaf, namesOnlyLeaf);
   }
   if (seg === '**') {
-    if (globWildReaches(cur, tail, depth, budget, inProtected, matchLeaf)) return true;
+    if (globWildReaches(cur, tail, depth, budget, inProtected, matchLeaf, namesOnlyLeaf)) return true;
     const ents = readGlobEntries(cur, budget);
     if (ents === null) return true;
     for (let i = 0; i < ents.length; i++) {
@@ -1241,7 +1259,7 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
       if (Date.now() >= budget.deadline) return true;
       const next = realOrLexical(ent.name, cur);
       if (isUnresolvedPath(next) || inProtected(next)) return true;
-      if (globWildReaches(next, rest, depth + 1, budget, inProtected, matchLeaf)) return true;
+      if (globWildReaches(next, rest, depth + 1, budget, inProtected, matchLeaf, namesOnlyLeaf)) return true;
     }
     return false;
   }
@@ -1261,12 +1279,15 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
     if (tail.length && tail[0] !== '..' && isRegFile) continue;
     if (fastPlainDir && isPlainDir) {
       const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
-      if (literalTailReaches(next, tail, depth + 1, budget, inProtected, matchLeaf)) return true;
+      if (literalTailReaches(next, tail, depth + 1, budget, inProtected, matchLeaf, namesOnlyLeaf)) return true;
       continue;
     }
     if (fastPlainLeaf && (isRegFile || isPlainDir)) {
       const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
-      if (matchLeaf(next) || depth + 1 > GLOB_EXPAND_MAX_DEPTH) return true;
+      // namesOnlyLeaf (01MA2PNGPK87CS0JBGD2CXVKJ3): a non-recursive ls/stat names the match; a final-segment
+      // resolution into a protected home leaks no content, so it is not a hit. Unresolved links never take this
+      // fast path (only reg files and plain dirs do) and still fail closed below.
+      if ((!namesOnlyLeaf && matchLeaf(next)) || depth + 1 > GLOB_EXPAND_MAX_DEPTH) return true;
       continue;
     }
     if (budget.visited >= budget.maxVisited) return true;
@@ -1277,7 +1298,7 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
       if (depth + 1 > GLOB_EXPAND_MAX_DEPTH) return true;
       continue;
     }
-    if (globWildReaches(next, tail, depth + 1, budget, inProtected, matchLeaf)) return true;
+    if (globWildReaches(next, tail, depth + 1, budget, inProtected, matchLeaf, namesOnlyLeaf)) return true;
   }
   return false;
 }
@@ -1626,6 +1647,58 @@ function commandSubstitutions(body) {
   }
   return out;
 }
+// Shell function definitions in the command text: `name() { body }` (the `function name { ... }` form too).
+// The body text is collected so a CALL of the name can be re-judged as if the body ran there (grok review
+// fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3): the definition segment on its own is not judged —
+// the body never runs at definition time — but a consumer of the call (`cat $(fn)`, `fn | xargs cat`) must
+// see the body's find patterns, or a pattern naming a protected path slips past the guard through the call.
+// A substitution body (`$(fn)`) is judged as its own text and carries no definition, so the depth-0 call
+// also latches its defs in `fnDefsAtDepth0` for those recursions to consult.
+let fnDefsAtDepth0 = null;
+function shellFunctionDefs(command) {
+  const src = String(command || '');
+  const defs = new Map();
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'" || c === '"') {
+      const end = src.indexOf(c, i + 1);
+      i = end < 0 ? src.length : end;
+      continue;
+    }
+    if (c === '#' && (i === 0 || /\s/.test(src[i - 1]))) { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (c !== '(' || src[i + 1] !== ')') continue;
+    // `name()` at the start of the text or after a newline, `;`, `|`, `&`, `(` or `)` — not mid-command.
+    let k = i - 1;
+    while (k >= 0 && /[A-Za-z0-9_]/.test(src[k])) k--;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(src.slice(k + 1, i))) continue;
+    let j = k;
+    while (j >= 0 && /\s/.test(src[j])) j--;
+    if (j >= 0 && !/[\n;&|()]/.test(src[j])) continue;
+    const name = src.slice(k + 1, i);
+    if (!name) continue;
+    // Body: one balanced `{ ... }` (nested braces ok). Unterminated body: take the rest of the text.
+    let p = i + 2;
+    while (p < src.length && /\s/.test(src[p])) p++;
+    if (src[p] !== '{') { defs.set(name, ''); continue; }
+    let depth = 0; let q = p;
+    for (; q < src.length; q++) {
+      const ch = src[q];
+      if (ch === "'" || ch === '"') { const e = src.indexOf(ch, q + 1); q = e < 0 ? src.length : e; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) { q++; break; }
+    }
+    defs.set(name, src.slice(p + 1, depth === 0 ? q - 1 : src.length));
+    i = q - 1;
+  }
+  return defs;
+}
+// A command name that DEFINES shell functions (`fn() { ... }` / `function fn { ... }`): the definition is
+// skipped here — the body is judged at its call sites instead (shellFunctionDefs), never at definition time.
+function definesShellFunctions(ws) {
+  if (!ws.length) return false;
+  if (ws[0] === 'function') return ws.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(ws[1] || '');
+  return /^[A-Za-z_][A-Za-z0-9_]*\(\)$/.test(ws[0]);
+}
 // The tilde-expansion helper idiom `f() { local p=$1; [ "${p:0:1}" = "~" ] && p="$HOME${p:1}"; ... }` (seen in hangar
 // seat-lifecycle.sh). `${p:1}` is opaque next to $HOME, so the bare-assignment rule failed closed on it. Exempt ONLY when
 // (a) the value is exactly "$HOME${NAME:1}", (b) NAME is assigned from a positional parameter and nowhere else (so it never
@@ -1724,13 +1797,54 @@ function shellListItems(src) {
   endItem('');
   return items;
 }
+// KNOWN LIMITATION (01MA31PZADQNSC3742QTZXHPYC): 函式消費判定有兩個邊角目前未處理——(1) 用雙引號或反引號包住的
+// 函式替換，例如 cat "$(fn)" 或 cat "`fn`"，capture 判定把閉引號當指派儲存，本體被判成未組合（未包引號的
+// cat $(fn) 不受影響）；指派之後才出現的消費 cat $(fn)（cwds=$(fn); cat $(fn)）也因替換前的文字看不到指派而判成未組合。
+// (2) `function name { ... }` 這種寫法的本體目前沒有判定：定義收集只認 name() { 形式，本體在替換與呼叫點都不進入判定。
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
-  if (depth === 0) cmdDotglob = false;
+  if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; }
   if (dotglobOn(command)) cmdDotglob = true;
+  // Function bodies defined in THIS text, collected once: a call of the name is re-judged against its body
+  // (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3). Definitions do not run, so the
+  // definition segment itself is skipped; the body is judged at the call site, composed when a consumer
+  // reads the call's output. Collected BEFORE the substitution pass: a `$(fn)` body is judged as its own
+  // text and carries no definition, so the depth-0 latch (fnDefsAtDepth0) must already be set when the
+  // pass recurses into it.
+  const fnDefs = shellFunctionDefs(command);
+  if (depth === 0) fnDefsAtDepth0 = fnDefs;
+  // Which substitutions are FUNCTION CALLS (`$(fn)`, a bare defined name): the body is re-judged from the
+  // definition with the capture's own composition (an assignment capture stays uncomposed, a `cat $(fn)`
+  // is composed), never through the forced-composed pass below (grok review fn-consumer-skips-pattern,
+  // 01MA2PNGPK87CS0JBGD2CXVKJ3).
+  const fnCallSubs = new Map();
+  if (fnDefs.size) for (const sub of commandSubstitutions(command)) {
+    const name = sub.trim();
+    if (fnDefs.has(name)) fnCallSubs.set(sub, name);
+  }
   if (depth < 4) {
     // Commands inside $(...), backticks and <(...) run with their stdout consumed by the outer command: judged with composed=true.
     for (const sub of commandSubstitutions(command)) {
+      if (fnCallSubs.has(sub)) {
+        // A fn-call substitution: judge the BODY, composed exactly when the capture site consumes it.
+        // `cat $(fn)` consumes (composed); an assignment capture `cwds="$(fn)"` stores and does not
+        // consume (uncomposed — the train-cleanup -printf allow stays). The capture site is the text
+        // immediately before the substitution: a pipe operator or a reader command word means consumed;
+        // an `=`-assignment word means stored.
+        const body = fnDefs.get(fnCallSubs.get(sub));
+        if (body) {
+          const at = command.indexOf('(' + sub + ')');
+          // The text before the substitution minus its `$(` opener: `cwds="$(fn)` leaves `cwds="`.
+          const before = (at > 0 ? command.slice(0, at) : command).replace(/\$$/, '');
+          // The capture site is the word the substitution sits in: `cwds="$(fn)"` / `cwds=$(fn)` store the
+          // output (uncomposed); a pipe, a reader command or a bare word consumes it (composed).
+          const wordM = /([A-Za-z_][A-Za-z0-9_]*=|["']?)$/.exec(before);
+          const capture = !!wordM && (wordM[1].endsWith('=') || wordM[1] === '"' || wordM[1] === "'");
+          const hit = bashDecision(body, payload, depth + 1, deadline, !capture);
+          if (hit) return hit;
+        }
+        continue;
+      }
       const hit = bashDecision(sub, payload, depth + 1, deadline, true);
       if (hit) return hit;
     }
@@ -1742,10 +1856,26 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
   }
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
-  const composed = forceComposed || stdoutComposed(command);
-  const segments = splitCommands(command);
+  const parts = splitCommandsWithSeps(command);
+  const segments = parts.map((p) => p.text);
+  // Composition is a property of ONE command, not of the whole text (01MA2PNGPK87CS0JBGD2CXVKJ3). Testing the
+  // joined text marked every segment composed as soon as any OTHER command on the line had a pipe or a
+  // `$(...)`: a shell script full of unrelated pipelines (hangar train-cleanup.sh has 76) made its own
+  // names-only `find ... -printf` look like `find ... | xargs cat`, so the pattern went back into pathArgs
+  // and a harmless `--dry-run` was denied. A segment is composed when its own text carries a pipe,
+  // substitution or process substitution, or when the operator after it feeds its stdout on (`|`, `&&`, `||`).
+  const composedAt = parts.map((p) => (p.sep === '|' || p.sep === '&') || stdoutComposed(p.text));
   for (let si = 0; si < segments.length; si++) {
     const segment = segments[si];
+    // This command's OWN composition. `forceComposed` marks a substitution body whose output another command
+    // reads; the recursion hands that body as the whole text, so it rides on its single segment there. It must
+    // NOT spread to sibling segments of a larger command — that is the same whole-text mistake as testing the
+    // joined text, in the other direction (01MA2PNGPK87CS0JBGD2CXVKJ3).
+    const segComposed = forceComposed || composedAt[si];
+    // A shell function DEFINITION leads the segment: the body does not run at definition time, so the
+    // definition itself is never judged. The body is judged where a CALL consumes it — see the fn-consumer
+    // block below (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3).
+    if (definesShellFunctions(words(segment))) continue;
     let ws = words(segment); if (!ws.length) continue;
     // A compound-command keyword (`then asg`, `do asg`, `else asg`) leads the first command of its block: judge that command, not the keyword.
     let kw = 0; while (kw < ws.length - 1 && (ws[kw] === 'then' || ws[kw] === 'do' || ws[kw] === 'else')) kw++;
@@ -1801,6 +1931,23 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     if (depth < 3 && SHELLS.has(cmd)) {
       const cIndex = ws.findIndex((w) => w === '--command' || (/^-[A-Za-z]+$/.test(w) && w.slice(1).includes('c')));
       if (cIndex >= 0 && ws[cIndex + 1]) { const nested = bashDecision(ws[cIndex + 1], { ...payload, cwd }, depth + 1, deadline); if (nested) return nested; }
+    }
+    // A shell function CALL: re-judge the body collected from the same text as if it ran here.
+    // A consumer of the output (`cat $(fn)`, `fn | xargs cat`) passes forceComposed down, so a find -path
+    // pattern in the body re-enters pathArgs (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3).
+    // The substitution pass above already judged `$(fn)` bodies with forceComposed=true; this covers the
+    // call sites that pass no substitution text: `fn | xargs cat` (a pipe segment, not a substitution) and
+    // a bare `fn`. An assignment capture (`cwds="$(fn)"`) is judged by the substitution pass uncomposed
+    // through this path, so the train-cleanup `-printf` allow stays. The defs come from this text, else
+    // from the depth-0 text a substitution body was extracted from (fnDefsAtDepth0): `$(fn)` arrives here
+    // as the bare word `fn` with no definition of its own.
+    const callDefs = fnDefs.size ? fnDefs : fnDefsAtDepth0;
+    if (depth < 3 && callDefs && callDefs.size && callDefs.has(cmd)) {
+      const body = callDefs.get(cmd);
+      if (body) {
+        const hit = bashDecision(body, { ...payload, cwd }, depth + 1, deadline, segComposed);
+        if (hit) return hit;
+      }
     }
     const here = { ...payload, cwd };
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
@@ -1863,8 +2010,21 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (cmd === 'find') {
         pathArgs = [];
         const args = ws.slice(1);
+        // Pattern operands (-path/-name/-regex/...) are matched against entry names, never opened as paths: find
+        // does not read the pattern text. The old walk judged the pattern as a path operand, which was the misfire
+        // (01MA2PNGPK87CS0JBGD2CXVKJ3): `-path '/proc/[0-9]*/cwd'` resolves each pid dir through its cwd symlink
+        // into a protected home even though the command only prints link targets. Patterns are filters: skipped —
+        // UNLESS the matched results are fed to a content action (grok review find-path-exec-bypass, same task):
+        // -exec/-execdir/-ok/-okdir consume the matches inside find, and a composed pipeline (| xargs ...) turns
+        // -print/-printf output into reads, so there a pattern naming a protected path is judged with pathArgs.
+        // A standalone -print/-printf/-ls find keeps the exemption.
+        const patternRe = /^-(?:path|ipath|regex|iregex|name|iname)(?:$|[!=])/;
+        const contentAction = args.some((a) => ['-exec', '-execdir', '-ok', '-okdir'].includes(a));
+        const patterns = [];
+        let pendingPattern = false;
         for (let i = 0; i < args.length; i++) {
           const a = args[i];
+          if (pendingPattern) { pendingPattern = false; if (!a.startsWith('-')) { patterns.push(a); continue; } }
           if (a === '-D') { i++; continue; }
           if (/^-(?:[HLP]+|O[0-9]+)$/.test(a)) continue;
           if (['-exec', '-execdir', '-ok', '-okdir'].includes(a)) {
@@ -1881,7 +2041,16 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
             }
             continue;
           }
+          if (patternRe.test(a)) {
+            const eq = a.indexOf('=');
+            if (eq >= 0) continue;   // `-name=pat` form: the value is part of the option token
+            pendingPattern = true;
+            continue;
+          }
           if (!a.startsWith('-') && !['!', '(', ')', ';', '+'].includes(a)) pathArgs.push(a);
+        }
+        if ((contentAction || segComposed) && patterns.length) {
+          for (const pat of patterns) pathArgs.push(unquote(pat));
         }
       } else {
         pathArgs = classifyOperands(cmd, ws.slice(1)).paths;
@@ -1890,7 +2059,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         if (/^(?:\d*[<>])/.test(arg)) continue;
         if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
         if (opaqueAdjacentProtected(arg)) return arg;
-        const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly: cmd === 'ls' && !descend && !composed };
+        // namesOnly (01MA2PNGPK87CS0JBGD2CXVKJ3): non-recursive ls/stat name entries and metadata, never file
+        // content. A glob match whose final segment resolves into a protected home (e.g. /proc/<pid>/cwd whose
+        // target is a seat home) leaks no setting content, so the walk treats such a leaf as a miss. find is
+        // excluded: -printf/-exec can emit content. Content readers keep the full leaf check.
+        const namesOnly = !write && !descend && !segComposed && ['ls', 'stat'].includes(cmd);
+        const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly };
         for (const variant of expandArgVariants(arg)) {
           // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal
           // path it names. Otherwise a long script on a loaded host fails closed on any word with `[`/`{` (01M9KT26PG).
@@ -1912,7 +2086,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         if (arg.startsWith('-')) continue;
         const p = expand(arg, cwd);
         // A non-red-line seat account listing names (find without exec/ok/fprint) from its OWN home is allowed.
-        if (cmd === 'find' && !composed && ownSeatHomeNamesOnly(p, ws)) continue;
+        if (cmd === 'find' && !segComposed && ownSeatHomeNamesOnly(p, ws)) continue;
         if (ancestorOfHome(p, homes)) return p;
       }
     }

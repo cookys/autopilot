@@ -914,6 +914,10 @@ writeback_result() { # terminal rc extra_json
   if [ -n "$results_dir" ]; then
     mkdir -p "$results_dir" 2>/dev/null || true
     if [ -d "$results_dir" ]; then
+      # The mv below consumes the temp name onto the record file (rm -f on the failure path); a
+      # kill between mktemp and the mv leaves a dot file for the registry's age sweep. The
+      # .ticket-run-result-* template is registered in scripts/lib/tmp-residue-registry.json —
+      # the gate cannot extract the prefix because the parent is a shell variable.
       results_tmp="$(mktemp "$results_dir/.ticket-run-result-XXXXXX.json" 2>/dev/null)" || results_tmp=""
       if [ -n "$results_tmp" ]; then
         printf '%s\n' "$WRITEBACK_JSON" >"$results_tmp" 2>/dev/null && \

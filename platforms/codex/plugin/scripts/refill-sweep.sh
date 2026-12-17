@@ -470,8 +470,17 @@ seat_queue_rows() {
           reasons.push({ id, reason: "umbrella" });
           continue;
         }
-        const waiting = r.waiting_on;
-        if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") {
+        // fleet stores waiting_on as an object; String({}) is "[object Object]", so the old
+        // String()-based check treated an emptied wait as present and stranded requeued tickets.
+        // A wait is present only when a string is non-empty or the object carries a non-empty
+        // kind/target/raw/id. For a queued ticket the wait was already cleared by task_requeue,
+        // so ignore waiting_on entirely. (No apostrophes in this comment: the program is
+        // single-quoted in the shell.)
+        const nonEmptyWaitValue = (v) => v !== null && v !== undefined && String(v).trim() !== "";
+        const hasWait = (w) => w === null || w === undefined ? false
+          : typeof w === "object" ? ["kind", "target", "raw", "id"].some((k) => nonEmptyWaitValue(w[k]))
+          : String(w).trim() !== "";
+        if (state !== "queued" && hasWait(r.waiting_on)) {
           reasons.push({ id, reason: "waiting_on" });
           continue;
         }

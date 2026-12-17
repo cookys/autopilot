@@ -246,7 +246,9 @@ unset REFILL_SWEEP_RESIDENT REFILL_CLAIM_PROC_ROOT
 TASK=01CCCCCCCCCCCCCCCCCCCCCCCC
 LEASE=leaseD2bypass01
 pid_c="$(hold_sleep)"
-ver="$(bash "$CLAIM" version --ticket "$TASK")"
+# The courier adapter resolves its claim key from the task show revision (same grammar as
+# refill-claim.sh version), so the held claim and the stub row must share ONE revision.
+ver="rev-d2-courier"
 bash "$CLAIM" acquire --ticket "$TASK" --version "$ver" --seat alpha --run held --executor "$pid_c" --ttl 0 >/dev/null
 cat > "$FAKE/fleet-adapter" <<'FLEET'
 #!/usr/bin/env bash
@@ -254,21 +256,11 @@ printf '%s\n' "$*" >> "$FAKE/adapter-calls"
 case "$1 $2" in
   "child start") exit 0 ;;
   "child end") exit 0 ;;
-  "task show") printf '%s\n' "{\"repo_root\":\"$REPO_ROOT\"}" ;;
+  "task show") printf '%s\n' '{"revision":"rev-d2-courier","repo_root":"REPO_PLACEHOLDER"}' ;;
   *) exit 0 ;;
 esac
 FLEET
-# repo_root must expand now.
-cat > "$FAKE/fleet-adapter" <<FLEET
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >> "$FAKE/adapter-calls"
-case "\$1 \$2" in
-  "child start") exit 0 ;;
-  "child end") exit 0 ;;
-  "task show") printf '%s\n' '{"repo_root":"$REPO_ROOT"}' ;;
-  *) exit 0 ;;
-esac
-FLEET
+sed -i "s|REPO_PLACEHOLDER|$REPO_ROOT|" "$FAKE/fleet-adapter"
 chmod +x "$FAKE/fleet-adapter"
 cat > "$FAKE/resolve" <<'RESOLVE'
 #!/usr/bin/env bash

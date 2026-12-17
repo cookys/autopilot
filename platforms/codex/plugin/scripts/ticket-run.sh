@@ -399,6 +399,10 @@ if [ "$DRY_RUN" -ne 1 ]; then
           const rev = [o.task?.revision, o.revision, o.task?.version, o.version].find(v => typeof v === "string" && v !== "") || "";
           process.stdout.write(rev);
         });')" || { echo "ticket-run: invalid task JSON" >&2; exit 4; }
+      # An EMPTY parsed revision (no revision/version field on the show row) is the same
+      # refusal as malformed JSON: exit 4 here, BEFORE any acquire/bind, so nothing is
+      # claimed and nothing is started against the digest fallback key.
+      [ -n "$claim_rev" ] || { echo "ticket-run: task show carries no revision" >&2; exit 4; }
     fi
     AUTOPILOT_TICKET_VERSION="$(bash "$CLAIM_SH" version --ticket "$FLEET_TASK" --revision "$claim_rev")" || {
       echo "ticket-run: claim version failed; nothing started" >&2

@@ -243,6 +243,115 @@ if [ -n "$child" ] && kill -0 "$child" 2>/dev/null; then child_live=1; else chil
 assert_eq "$child_live" "0" "bind failure does not leave the detached child running"
 assert_contains "$(cat "$TEST_TMP/sweep2.err")" "bind failed" "bind failure is reported"
 
+# ---- MUST-FIX claim-clear-unlocked: a concurrent same-lease re-send whose claim is REFUSED
+# must clear .started under the lease lock, so the refused attempt's re-send never reports
+# already_started for a dispatch that never ran (the courier must be able to 補位). ----
+# Negative control by construction: the lease lock must be HELD THROUGH the claim acquire. Under
+# the defect the unlock happens before the refusal cleanup, so a second same-lease process can run
+# its whole acquire-refuse-cleanup cycle (end the child, rm .started) while the first is still
+# inside that cleanup; the first then re-asserts a marker it never owns, and a third re-send sees
+# that orphan marker and exits 0 already_started. With the fix, the second process cannot even
+# read .started until the first has finished its cleanup under the lock.
+# Dedicated fleet stub: `child end` sleeps so the refusal-cleanup window is wide and deterministic.
+cat > "$FAKE/fleet-race" <<FLEETRACE
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "task show") printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"revision":"outer-revision","version":"outer-version","task":{"revision":"$REV","version":"nested-version"},"repo_root":"$REPO"}' ;;
+  "child start") exit 0 ;;
+  "child end") sleep 0.5; exit 0 ;;
+  "peers --json") printf '[]\n' ;;
+  *) exit 1 ;;
+esac
+FLEETRACE
+chmod +x "$FAKE/fleet-race"
+# Claim held at the revision the stub's task show resolves: every attempt's acquire must be refused.
+pid_holder="$(hold_sleep)"
+rm -rf "$REFILL_CLAIM_STORE"
+mkdir -p "$AUTOPILOT_STATE_DIR" "$REFILL_CLAIM_STORE"
+T_RACE=01AAAAAAMSTFXRACEKEY00000A
+bash "$CLAIM" acquire --ticket "$T_RACE" --version "$REV" --seat alpha --run race-held --executor "$pid_holder" >/dev/null
+rm -f "$FAKE/dispatch-calls" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter"
+run_race() { # <out-file> — one adapter run for leaseRace01 against the held claim
+  AUTOPILOT_FLEET_BIN="$FAKE/fleet-race" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" \
+    bash "$ADAPTER" --task "$T_RACE" --lease leaseRace01 --seat alpha --repo-root "$REPO" >"$1" 2>&1
+}
+run_race "$TEST_TMP/race1.out" & race1=$!
+run_race "$TEST_TMP/race2.out" & race2=$!
+wait "$race1" 2>/dev/null || true
+wait "$race2" 2>/dev/null || true
+race1_out="$(cat "$TEST_TMP/race1.out" 2>/dev/null || true)"
+race2_out="$(cat "$TEST_TMP/race2.out" 2>/dev/null || true)"
+assert_not_contains "$race1_out" "already_started" "a refused-claim concurrent re-send never reports already_started (run 1)"
+assert_not_contains "$race2_out" "already_started" "a refused-claim concurrent re-send never reports already_started (run 2)"
+assert_file_absent "$AUTOPILOT_STATE_DIR/refill-adapter/leaseRace01.started" "the refused concurrent attempts leave no .started marker behind"
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"claim_refused"' "the refused attempts record claim_refused"
+assert_file_absent "$FAKE/dispatch-calls" "a refused claim never dispatches"
+# Deterministic single-refusal shape: the same lease, refused once, clears its marker; the
+# re-send retries (refused again by the same held claim), never already_started.
+rm -f "$FAKE/dispatch-calls"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter"
+run_race "$TEST_TMP/seq1.out" && rc_seq=0 || rc_seq=$?
+out="$(cat "$TEST_TMP/seq1.out" 2>/dev/null || true)"
+assert_neq "$rc_seq" "0" "a refused claim never exits 0"
+assert_not_contains "$out" "already_started" "the refused attempt does not report already_started"
+run_race "$TEST_TMP/seq2.out" && rc_seq2=0 || rc_seq2=$?
+out="$(cat "$TEST_TMP/seq2.out" 2>/dev/null || true)"
+assert_neq "$rc_seq2" "0" "the re-send after a refused claim is not already_started (補位 stays free)"
+assert_not_contains "$out" "already_started" "the re-send retries instead of reporting already_started"
+assert_file_absent "$AUTOPILOT_STATE_DIR/refill-adapter/leaseRace01.started" "the refused claim clears .started under the lock"
+kill "$pid_holder" 2>/dev/null || true
+
+# ---- MUST-FIX absent-revision-proceeds: a task show with NO revision field must refuse with
+# exit 4 BEFORE any child starts and before .started exists — the empty parsed revision is
+# show_invalid, never a version invocation with --revision "" (which would fall through to the
+# ticket digest and dispatch against the wrong key). ----
+rm -rf "$REFILL_CLAIM_STORE"
+mkdir -p "$AUTOPILOT_STATE_DIR"
+cat > "$FAKE/fleet-norev" <<'FLEETNOREV'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "child start") printf 'started\n' >> "$FAKE/child-start-calls"; exit 0 ;;
+  "child end") exit 0 ;;
+  "task show") printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"repo_root":"REPO_PLACEHOLDER"}' ;;
+  "peers --json") printf '[]\n' ;;
+  *) exit 1 ;;
+esac
+FLEETNOREV
+sed -i "s|REPO_PLACEHOLDER|$REPO|" "$FAKE/fleet-norev"
+chmod +x "$FAKE/fleet-norev"
+rm -f "$FAKE/child-start-calls" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter"
+out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-norev" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" \
+  bash "$ADAPTER" --task "$T_RACE" --lease leaseNoRev01 --seat alpha 2>&1)" && rc_norev=0 || rc_norev=$?
+assert_eq "$rc_norev" "4" "a task show without a revision refuses with exit 4"
+assert_eq "$(cat "$FAKE/child-start-calls" 2>/dev/null | wc -l | tr -d ' ')" "0" "an absent revision starts no child"
+assert_file_absent "$AUTOPILOT_STATE_DIR/refill-adapter/leaseNoRev01.started" "an absent revision leaves no .started marker"
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"show_invalid"' "an absent revision records show_invalid"
+# The re-send retries (補位): refused the same way, never swallowed by already_started.
+out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-norev" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" \
+  bash "$ADAPTER" --task "$T_RACE" --lease leaseNoRev01 --seat alpha 2>&1)" && rc_norev2=0 || rc_norev2=$?
+assert_eq "$rc_norev2" "4" "the re-send after an absent revision is refused again"
+assert_not_contains "$out" "already_started" "the absent-revision re-send is never already_started"
+
+# ticket-run reads the same show field: a missing revision exits 4 BEFORE any acquire/bind.
+# The claim spy logs every subcommand and forwards to the real refill-claim.sh; with the fix it
+# must never be called at all. Pre-create the log so "0" is meaningful when it stays empty.
+: > "$FAKE/claim-calls"
+cat > "$FAKE/claim-spy" <<'CLAIMSPY'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FAKE/claim-calls"
+exec bash "$REPO_ROOT/scripts/refill-claim.sh" "$@"
+CLAIMSPY
+sed -i "s|$REPO_ROOT|$REPO_ROOT|" "$FAKE/claim-spy"
+chmod +x "$FAKE/claim-spy"
+brief_norev="$TEST_TMP/brief-norev.md"
+printf 'Fleet-Task: %s\n' "$T_RACE" > "$brief_norev"
+out="$(FLEET_BIN="$FAKE/fleet-norev" TICKET_RUN_CLAIM_SH="$FAKE/claim-spy" \
+  bash "$TICKET_RUN" --brief "$brief_norev" --fleet-task "$T_RACE" --branch "feat/norev" --repo-root "$REPO" --no-push 2>&1)" && rc_tr_norev=0 || rc_tr_norev=$?
+assert_eq "$rc_tr_norev" "4" "ticket-run refuses a task show without a revision (exit 4)"
+assert_eq "$(grep -c 'acquire\|bind' "$FAKE/claim-calls")" "0" "ticket-run does not acquire or bind on an absent revision"
+
 cleanup_pids
 remaining="$(pgrep -fc "^bash $FAKE/refill( |$)" || true)"
 assert_eq "$remaining" "0" "no fake refill processes remain after cleanup"

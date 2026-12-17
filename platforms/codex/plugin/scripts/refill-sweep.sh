@@ -445,9 +445,15 @@ seat_queue_rows() {
         const history = failures.get(id) || [];
         if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
         const state = String(r.state || "");
-        // Only `open` is pickable: task_accepted/accepted mean the assignee already owns it
-        // (re-picking would double-dispatch), result_reported means handed in.
-        if (state !== "open") continue;
+        // `open` and `queued` are pickable: task_requeue returns a ticket to `queued`, so a
+        // filter that only accepts `open` never re-enters such a ticket into the seat candidates.
+        // task_accepted/accepted mean the assignee already owns it (re-picking would
+        // double-dispatch), result_reported means handed in.
+        if (state !== "open" && state !== "queued") continue;
+        // A queued ticket the queue has already claimed is on another lane: picking it would
+        // double-dispatch, so name it and skip. Open tickets carry no claim, and an unclaimed
+        // queued ticket falls through to the same title/waiting/umbrella checks as an open one.
+        if (state === "queued" && r.queue_claimed) { reasons.push({ id, reason: "queue_claimed" }); continue; }
         const title = String(r.title || "").trim();
         const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
         const reason = !title || title.startsWith("--") ? "no_title"
@@ -523,7 +529,10 @@ sweep_seat() { # <member>
   if [ -n "$board_live" ]; then live="$board_live"; live_source=gateway; fi
 
   # The queue is read once and used for both the reasons list and the startable count, so the
-  # row never reports a count from a different read than the reasons beside it.
+  # row never reports a count from a different read than the reasons beside it. The assignee
+  # read returns every state (open, queued, running, …) for the seat — not just open — so a
+  # ticket returned to `queued` by task_requeue is already in queue_json and needs no separate
+  # queued-by-state query; only the candidate filter decides which states are startable.
   if queue_json="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>/dev/null)" && queue_ok=1; then
     :
   fi

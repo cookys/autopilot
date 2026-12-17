@@ -531,6 +531,46 @@ else
   assert_not_contains "$out_mut" '"reason":"umbrella"' 'umbrella mutant reports no umbrella reason'
 fi
 rm -f "$MUT_UMB"
+# ---- queued candidacy (PM 01MA0PMT7K point 4): task_requeue returns a ticket to `queued`, and the
+# sweep must pick it up alongside `open` in the same P0/P1/oldest order. The assignee read already
+# returns every state, so no separate queued-by-state query exists — only the candidate filter and
+# the queue_claimed guard change. Negative control: restore `state !== "open"` and the unclaimed
+# queued ticket leaves the candidates (case A goes red); remove the queue_claimed guard and the
+# claimed ticket enters the candidates (case B goes red).
+QUEUED_PICK="01QQQQQQQQQQQQQQQQQQQQQQQQ"     # queued, unclaimed -> a candidate
+OPEN_PICK="01PPPPPPPPPPPPPPPPPPPPPPPP"        # open, lower priority, for coexistence
+QUEUED_CLAIMED="01RRRRRRRRRRRRRRRRRRRRRRRR"   # queued, queue_claimed -> rejected
+printf 'process.exit(0);\n' > "$FAKE_DIR/check.js"
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+rm -f "$FAKE_DIR/child-live" "$FAKE_DIR/show"
+rm -f "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"/*.manifest.json 2>/dev/null
+make_locks 0
+board_live 0
+# A. an unclaimed queued ticket is a candidate, counted startable, ordered by priority before the
+#    lower-priority open ticket.
+printf '%s\n' "[{\"task_id\":\"$QUEUED_PICK\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"queued-pick\"},{\"task_id\":\"$OPEN_PICK\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open-pick\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":2' 'caseQ: queued and open are both startable'
+assert_contains "$out" '"title":"queued-pick"' 'caseQ: queued ticket appears in candidates'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$QUEUED_PICK"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseQ: unclaimed queued ticket is a candidate'
+fi
+# B. a queued ticket the queue already claimed is out, named by the queue_claimed reason, not a
+#    generic skip. The guard is the ONLY thing keeping it out, so this case is the negative control.
+printf '%s\n' "[{\"task_id\":\"$QUEUED_CLAIMED\",\"state\":\"queued\",\"queue_claimed\":true,\"priority\":\"P0\",\"title\":\"queued-claimed\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":0' 'caseQ: claimed queued ticket is not startable'
+assert_contains "$out" '"reason":"queue_claimed"' 'caseQ: claimed queued ticket reports queue_claimed'
+assert_not_contains "$out" '"title":"queued-claimed"' 'caseQ: claimed queued ticket is not a candidate'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$QUEUED_CLAIMED"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseQ: claimed queued ticket leaves the candidates'
+fi
+# Restore the default open queue the later gateway cases expect.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # Gateway capacity is independent of running state.
 board_live 8
 node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running"}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"

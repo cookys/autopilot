@@ -27,12 +27,31 @@
 # Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
 #        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
 #        bash scripts/refill-sweep.sh --writeback-report --seat MEMBER [--run-id ID] [--repo-root DIR] [--state-dir DIR]
+#        bash scripts/refill-sweep.sh --status [--seat MEMBER] [--runs-dir DIR] [--state-dir DIR] [--json]
 # --intake-snapshot reads that seat's open tickets (fleet tasks + task show), pins a run id,
 # ticket id and version, and prints one JSON snapshot. It does not start the refill round.
 # --writeback-report aggregates this batch's ticket-run result records (the AUTOPILOT_DISPATCH_RUNS_DIR
 # state files) into exactly ONE batch summary line plus ONE exception list for the main line;
 # per-ticket results stay on the original tickets. Read-only: it never creates a ticket and never
 # comments, so the task create/dispatch count stays 0 by construction.
+# --status is the READ-ONLY live reading (plan 2026-12-16 deliverable 4): per seat it prints the
+# number of tickets running RIGHT NOW and their original ticket ids, cross-checked between the
+# claim store (refill-claim.sh active/<ticket>/<version>/claim.json) and actual liveness evidence
+# (the executor pid: alive / dead / unknown, plus the dispatch manifests whose pid is alive).
+# A stale lease, a claim whose executor liveness is unknown, and a claim with no liveness proof
+# at all are LISTED and counted as undecidable — never as finished, never as active.
+# --batch-read prints this batch's readings: the main-line token total divided by the number of
+# tickets that were really accepted and closed, per seat and summed. A zero denominator or
+# missing usage prints 不可計算 with the reason and NEVER 0. "Missing" means the usage row carries
+# no numeric field at all, or ANY row in the window lacks usage: one unmeasured run makes the sum
+# an under-count, and an under-count divided by tickets reads as a real cost. An explicit numeric
+# 0 IS measured usage and still sums. New tickets during the window are counted through the
+# ticket-source query (RESIDENT_SOURCE_QUERY, default the fleet stub seam AUTOPILOT_FLEET_BIN/
+# FLEET_BIN `tasks --created-since`); a non-zero count is an acceptance FAILURE (exit 1), not a
+# note, and a reply holding a row that yields no ticket id is unparseable rather than a shorter
+# count. --window from_ms,to_ms pins the window (epoch ms, to > from); when it is not usable the
+# query is NOT run and acceptance fails with that window reason, because a zero measured against
+# no window proves nothing. Read-only: it starts, creates and comments on nothing.
 # RESIDENT_INTAKE_RESOLVE / RESIDENT_INTAKE_DISPATCH override the a3b resolver and the
 # dispatch-ticket entry (tests point both at stubs; nothing here calls a live fleet).
 # Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
@@ -47,6 +66,10 @@
 #   REFILL_SWEEP_BOARD_JS / REFILL_SWEEP_CHECK_MERGED_JS   the board and merged-check scripts
 #   AUTOPILOT_STATE_DIR / AUTOPILOT_HOME   the state dir (start logs and rows land under it)
 #   AUTOPILOT_REFILL_DISPATCH_RUN_DIRS   overrides the manifest scan dirs (isolation for tests)
+#   REFILL_CLAIM_STORE / REFILL_CLAIM_PROC_ROOT   the claim store and the liveness probe root
+#                            (--status reads both; REFILL_CLAIM_PROC_ROOT/<pid> = alive|dead|unknown)
+#   RESIDENT_SOURCE_QUERY    the ticket-source query --batch-read counts new tickets through
+#                            (default: $FLEET tasks --created-since <epoch-ms>, JSON array)
 
 set -uo pipefail
 
@@ -78,9 +101,24 @@ usage() {
 usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
        bash scripts/refill-sweep.sh --writeback-report --seat MEMBER [--run-id ID] [--repo-root DIR] [--state-dir DIR]
+       bash scripts/refill-sweep.sh --status [--seat MEMBER] [--runs-dir DIR] [--state-dir DIR] [--json]
+       bash scripts/refill-sweep.sh --batch-read [--seat MEMBER] [--state-dir DIR] [--runs-dir DIR] [--window from_ms,to_ms] [--json]
 --writeback-report aggregates this batch's ticket-run result records (the --out state files) into
 exactly ONE batch summary line plus ONE exception list for the main line; per-ticket results stay
 on the original tickets. It never creates a ticket and never comments (read-only aggregation).
+--status is read-only: per seat it prints the tickets running right now (count + original ticket
+ids), cross-checked between the claim store and actual liveness (executor pid alive/dead/unknown,
+plus live dispatch manifests). A stale lease, an unknown executor and a claim with no liveness
+proof are listed and counted as undecidable — never as finished, never as active. It claims,
+starts and releases nothing.
+--batch-read is read-only: this batch's main-line token total divided by the tickets really
+accepted and closed, per seat and summed. A zero denominator or missing usage prints 不可計算
+with its reason and never 0; new tickets found by the ticket-source query are an acceptance
+FAILURE (exit 1), not a note.
+--window from_ms,to_ms pins that batch window for --batch-read (epoch milliseconds, to > from):
+it scopes the token ledger and the ticket-source query. Without a usable window the token ratio
+is 不可計算 and the ticket-source query is NOT run, so acceptance fails instead of claiming the
+zero it never measured.
 EOF
   exit 2
 }
@@ -91,9 +129,13 @@ DRY_RUN=0
 JSON_OUT=0
 INTAKE=0
 REPORT=0
+STATUS=0
+BATCH_READ=0
 RUN_ID=""
 MAX_PER_SEAT=2
 SEAT_FILTER=""
+RUNS_DIR_ARG=""
+OBS_WINDOW_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo-root)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
@@ -102,6 +144,10 @@ while [ $# -gt 0 ]; do
     --json)         JSON_OUT=1; shift ;;
     --intake-snapshot) INTAKE=1; shift ;;
     --writeback-report) REPORT=1; shift ;;
+    --status)       STATUS=1; shift ;;
+    --batch-read)   BATCH_READ=1; shift ;;
+    --runs-dir)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; RUNS_DIR_ARG="$2"; shift 2 ;;
+    --window)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OBS_WINDOW_ARG="$2"; shift 2 ;;
     --run-id)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; RUN_ID="$2"; shift 2 ;;
     --state-dir)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPORT_STATE_DIR="$2"; shift 2 ;;
     --max-per-seat) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; MAX_PER_SEAT="$2"; shift 2 ;;
@@ -170,6 +216,380 @@ if [ "$REPORT" -eq 1 ]; then
     process.stdout.write(`[batch-exceptions] ${JSON.stringify(exceptions)}\n`);
     process.exit(exceptions.length > 0 ? 1 : 0);
   ' "$report_dir" "$RUN_ID" "$member"
+  exit $?
+fi
+
+# ---- resident observability (deliverable 4) ----------------------------------------------------------------------
+# The state dir for the read-only readings: --state-dir, else the contract's state/ under
+# AUTOPILOT_HOME/HOME, else lib/state-dir.js's own resolution. NEVER a shared temp root: a
+# reading taken from the wrong dir would report another batch's numbers.
+obs_state_dir="${REPORT_STATE_DIR:-}"
+if [ -z "$obs_state_dir" ]; then
+  obs_state_dir="$(node -e '
+    const { stateDir } = require(process.argv[1]);
+    process.stdout.write(stateDir());
+  ' "$SELF_DIR/lib/state-dir.js" 2>/dev/null)" || obs_state_dir=""
+fi
+if [ -z "$obs_state_dir" ]; then
+  obs_state_dir="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
+fi
+# The claim store and the liveness probe root refill-claim.sh reads; the same two seams the
+# claim script itself uses, so a fixture that fakes liveness moves both sides together.
+obs_claim_store="${REFILL_CLAIM_STORE:-$obs_state_dir/refill-claims}"
+obs_runs_dir="${RUNS_DIR_ARG:-${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-${AUTOPILOT_DISPATCH_RUNS_DIR:-}}}"
+# Split a colon-separated seat filter into shell words. Unset/empty means "every seat".
+obs_seats=()
+if [ -n "$SEAT_FILTER" ]; then
+  IFS=':' read -r -a obs_seats <<< "${SEAT_FILTER%%,*}"
+fi
+OBS_SEAT_ARGS=()
+for s in ${obs_seats[@]+"${obs_seats[@]}"}; do OBS_SEAT_ARGS+=(--seat "$s"); done
+
+# Deliverable 4a: --status. Read-only live reading — per seat, how many tickets are running
+# RIGHT NOW and which ones. Two independent sources are cross-checked and neither is trusted
+# alone: the claim store (what this rail believes it dispatched) and actual liveness evidence
+# (is the executor pid alive, is a dispatch manifest still open with a live pid).
+# A ticket is active only when a source positively proves liveness. Everything else — a lease
+# past lease_until, an executor whose state is unknown, a claim that carries no pid at all, a
+# claim the store cannot be read into — is LISTED as undecidable and counted in its own bucket.
+# Undecidable is never "finished" and never "active": the header and the row both say so.
+# It claims nothing, starts nothing, releases nothing, and takes the sweep's single-instance
+# lock neither (a reading must never be blocked by, nor block, a sweep round).
+if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
+  obs_mode="--status"
+  [ "$BATCH_READ" -eq 1 ] && obs_mode="--batch-read"
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const { execFileSync } = require("child_process");
+    const [mode, stateDir, storeDir, runsDirsArg, procRoot, sourceQuery, fleetBin, jsonOut, windowArg, ...seatArgs] = process.argv.slice(1);
+    const wantSeats = new Set();
+    for (let i = 0; i < seatArgs.length; i += 2) if (seatArgs[i] === "--seat") wantSeats.add(seatArgs[i + 1]);
+    const isJson = jsonOut === "1";
+    const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+    const member = (a) => { const s = String(a ?? ""); return s.includes("/") ? s.split("/").pop() : s; };
+
+    // ---- liveness: the same probe refill-claim.sh uses, so both sides agree ----------------------------
+    // REFILL_CLAIM_PROC_ROOT/<pid> = alive|dead|unknown when the fixture pins liveness; otherwise
+    // the real pid probe. A remaining /proc entry is NOT a confirmed exit (refill-claim.sh).
+    // The seam answers ONLY the pids it names. A pid it has no file for falls through to the real
+    // probe rather than reading "unknown": the fixture pins the executor of the CLAIM, and the
+    // second liveness source (the pid inside a dispatch manifest) is a different pid the fixture
+    // never wrote. Answering "unknown" there would leave the manifest unable to prove anything,
+    // which is the one thing this cross-check exists to test.
+    function pidState(pid) {
+      if (procRoot) {
+        const pinned = path.join(procRoot, String(pid));
+        try {
+          const s = fs.readFileSync(pinned, "utf8").split("\n")[0].trim();
+          return s === "alive" || s === "dead" || s === "unknown" ? s : "unknown";
+        } catch (e) {
+          if (e && e.code !== "ENOENT") return "unknown"; // unreadable file: not a confirmed state
+          // No file for this pid: the fixture did not pin it, so probe for real.
+        }
+      }
+      if (!/^[0-9]+$/.test(String(pid ?? ""))) return "unknown";
+      try { process.kill(Number(pid), 0); return "alive"; }
+      catch (err) {
+        if (err && err.code === "EPERM") return "unknown"; // another user pid: no confirmed exit
+        try { fs.statSync("/proc/" + pid); return "unknown"; } catch { return "dead"; }
+      }
+    }
+
+    // ---- the claim store: every active claim, grouped by seat ------------------------------------------
+    function readClaims() {
+      const rows = [];
+      const problems = [];
+      let active;
+      try { active = fs.readdirSync(path.join(storeDir, "active")); }
+      catch (e) { return { rows, problems: [{ seat: "-", ticket: "-", why: "claim_store_unreadable" }] }; }
+      const walk = (dir) => {
+        let names = [];
+        try { names = fs.readdirSync(dir); } catch { return; }
+        for (const name of names) {
+          const p = path.join(dir, name);
+          let st; try { st = fs.statSync(p); } catch { continue; }
+          if (!st.isDirectory()) continue;
+          const claim = path.join(p, "claim.json");
+          if (!fs.existsSync(claim)) { walk(p); continue; }
+          let j;
+          try { j = JSON.parse(fs.readFileSync(claim, "utf8")); }
+          catch { rows.push({ seat: "-", ticket: name, version: "-", why: "claim_unreadable", active: false, undecidable: true }); continue; }
+          rows.push({
+            seat: member(j && j.seat), ticket: (j && j.ticket) || name, version: (j && j.version) || "-",
+            run: (j && j.run) || null,
+            // The executor as it was written: a pid is a NUMBER in the store, and the reading must
+            // not silently retype it. A caller comparing this row to the store needs the same
+            // shape back. (No apostrophe in this comment: the program is single-quoted.)
+            executor: j && j.executor === undefined ? null : j.executor,
+            lease_until: j && j.lease_until,
+            acquired_at: j && j.acquired_at, active: true, undecidable: false,
+          });
+        }
+      };
+      walk(path.join(storeDir, "active"));
+      return { rows, problems };
+    }
+
+    // ---- live dispatch manifests: an open manifest with a live pid is liveness evidence ---------------
+    function liveManifests() {
+      const out = new Map();
+      const dirs = String(runsDirsArg || "").split(":").map((d) => d.trim()).filter(Boolean);
+      for (const dir of dirs) {
+        let names; try { names = fs.readdirSync(dir); } catch { continue; }
+        for (const name of names) {
+          if (!name.endsWith(".manifest.json")) continue;
+          let j; try { j = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { continue; }
+          if (!j || typeof j !== "object" || Array.isArray(j)) continue;
+          if (j.ended_at !== null && j.ended_at !== undefined && String(j.ended_at) !== "") continue;
+          const id = typeof j.fleet_task === "string" && ULID.test(j.fleet_task) ? j.fleet_task : null;
+          if (!id) continue;
+          if (typeof j.pid === "number" && j.pid > 0 && pidState(j.pid) === "alive") out.set(id, { pid: j.pid });
+        }
+      }
+      return out;
+    }
+
+    // ---- classify one claim against the liveness evidence ----------------------------------------------
+    function classifyClaim(c, manifests, nowMs) {
+      const manifestAlive = manifests.has(c.ticket);
+      if (c.executor === null || c.executor === undefined || c.executor === "") {
+        return { ...c, active: false, undecidable: true, why: "executor_missing" };
+      }
+      const st = pidState(c.executor);
+      const leaseStale = typeof c.lease_until === "number" && c.lease_until < nowMs;
+      // A stale lease never frees the slot (refill-claim.sh contract), but it IS listed: an
+      // expired lease whose executor is still alive is exactly the state the header calls out.
+      if (st === "alive" || manifestAlive) return { ...c, active: true, undecidable: false, why: null, executor_state: st, lease_stale: leaseStale };
+      if (st === "unknown") return { ...c, active: false, undecidable: true, why: "executor_unknown", executor_state: st, lease_stale: leaseStale };
+      // Confirmed dead with no open manifest: the claim is stale, not active — and never
+      // "finished" either, because nothing here verified an outcome. Listed as stale.
+      return { ...c, active: false, undecidable: true, why: leaseStale ? "lease_expired_executor_dead" : "executor_dead", executor_state: st, lease_stale: leaseStale };
+    }
+
+    // ---- the ticket-source query: new tickets during the window, counted, never assumed zero ----------
+    // The window is the scope of the query, so a window that is not pinned, or is malformed, means
+    // the query would run against literal null bounds and answer a question nobody asked. That is
+    // not zero, so the query does not run at all and the window reason is reported instead.
+    // A row that carries no Crockford ULID is not "zero tickets": dropping it would silently
+    // shorten the count, so the whole answer is unparseable.
+    function newTicketQuery(window) {
+      const q = sourceQuery || null;
+      if (!q) return { ok: false, reason: "source_query_not_configured", count: null, rows: [] };
+      if (!window || window.ok !== true) {
+        return { ok: false, reason: (window && window.reason) || "batch_window_not_pinned", count: null, rows: [] };
+      }
+      try {
+        const cmd = q.replace(/\{from_ms\}/g, String(window.from)).replace(/\{to_ms\}/g, String(window.to));
+        const text = execFileSync("/bin/sh", ["-c", cmd], { encoding: "utf8", timeout: 20000 });
+        let rows; try { rows = JSON.parse(text); } catch { return { ok: false, reason: "source_query_unparseable", count: null, rows: [] }; }
+        if (!Array.isArray(rows)) return { ok: false, reason: "source_query_not_a_list", count: null, rows: [] };
+        const ids = [];
+        for (const r of rows) {
+          const v = r && typeof r === "object" ? (r.task_id || r.id) : r;
+          if (!(typeof v === "string" && ULID.test(v))) return { ok: false, reason: "source_query_unparseable", count: null, rows: [] };
+          ids.push(v);
+        }
+        return { ok: true, reason: null, count: ids.length, rows: ids };
+      } catch (e) {
+        return { ok: false, reason: "source_query_failed", count: null, rows: [] };
+      }
+    }
+
+    const { rows: claims, problems } = readClaims();
+    const manifests = liveManifests();
+    const nowMs = Date.now();
+    const bySeat = new Map();
+    const addSeat = (s) => { if (!bySeat.has(s)) bySeat.set(s, { seat: s, running: 0, tickets: [], undecidable: [], stale: [] }); return bySeat.get(s); };
+    const inScope = (s) => wantSeats.size === 0 || wantSeats.has(s) || wantSeats.has(member(s));
+
+    if (mode === "--status") {
+      // Every seat named by a claim, plus every seat the filter asked for (an empty seat still
+      // prints a row with 0 rather than silently disappearing from the reading).
+      for (const c of claims) {
+        const seat = c.seat || "-";
+        if (!inScope(seat)) continue;
+        const row = addSeat(seat);
+        const cls = classifyClaim(c, manifests, nowMs);
+        if (cls.active) { row.running += 1; row.tickets.push({ ticket: cls.ticket, version: cls.version, run: cls.run, executor: cls.executor, lease_stale: cls.lease_stale === true }); }
+        else if (cls.why === "executor_dead" || cls.why === "lease_expired_executor_dead") row.stale.push({ ticket: cls.ticket, version: cls.version, why: cls.why });
+        else row.undecidable.push({ ticket: cls.ticket, version: cls.version, why: cls.why });
+      }
+      for (const s of wantSeats) addSeat(s);
+      const seats = [...bySeat.values()].sort((a, b) => (a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0));
+      if (isJson) {
+        process.stdout.write(JSON.stringify({ mode: "status", at: new Date(nowMs).toISOString(), store: storeDir, seats, exceptions: problems }) + "\n");
+      } else {
+        for (const s of seats) {
+          process.stdout.write(`[status] seat=${s.seat} running=${s.running} tickets=${s.tickets.map((t) => t.ticket).join(",") || "-"} stale=${s.stale.length} undecidable=${s.undecidable.length}\n`);
+          for (const t of s.tickets) process.stdout.write(`  active   ${t.ticket} version=${t.version} run=${t.run || "-"} executor=${t.executor}${t.lease_stale ? " lease_stale" : ""}\n`);
+          for (const u of s.undecidable) process.stdout.write(`  undecidable ${u.ticket} version=${u.version} why=${u.why}\n`);
+          for (const u of s.stale) process.stdout.write(`  stale    ${u.ticket} version=${u.version} why=${u.why}\n`);
+        }
+        for (const p of problems) process.stdout.write(`[status-exception] seat=${p.seat} ticket=${p.ticket} why=${p.why}\n`);
+        process.stdout.write(`[status-note] undecidable and stale rows are NOT completed and NOT active; they are listed for a human.\n`);
+      }
+      // The reading itself succeeded; an undecidable row is a listed state, not a failure.
+      process.exit(0);
+    }
+
+    // ---- --batch-read ----------------------------------------------------------------------------------
+    // Three readings: seat A, seat B, and the sum. Each is (main-line tokens) / (tickets really
+    // accepted and closed), with the raw measurement and the query scope attached.
+    // Denominator: the DISTINCT original tickets that were verified item-by-item AND really
+    // accepted and closed — a result record with verdict=success, writeback=written,
+    // terminal=merged, and every done_when item carrying its own evidence ref. Anything else
+    // (an exception record, a missing evidence ref, an unconfirmed writeback) never enters it,
+    // so "zero closures" stays zero and never turns into a free success.
+    // Numerator: the main-line tokens attributable to this batch window. Missing usage is
+    // missing: the ratio prints 不可計算 with its reason, never 0.
+    // Window: --window <from_ms>,<to_ms> when given (the caller pins batch start and report end).
+    // Absent or unreadable, usage is unattributable and every ratio says so.
+    const window = readBatchWindow(windowArg);
+    function readBatchWindow(arg) {
+      if (typeof arg === "string" && /^\d+,\d+$/.test(arg.trim())) {
+        const [from, to] = arg.trim().split(",").map(Number);
+        if (from >= 0 && to > from) return { from, to, source: "--window", ok: true, reason: null };
+        return { from: null, to: null, source: "--window", ok: false, reason: "window_malformed" };
+      }
+      return { from: null, to: null, source: "none", ok: false, reason: "batch_window_not_pinned" };
+    }
+
+    const runsDirs = String(runsDirsArg || "").split(":").map((d) => d.trim()).filter(Boolean);
+    const records = [];
+    const recordProblems = [];
+    for (const dir of runsDirs) {
+      let names;
+      try { names = fs.readdirSync(dir).filter((f) => /^ticket-run-.*\.json$/.test(f)); }
+      catch { recordProblems.push({ dir, why: "records_dir_unreadable" }); continue; }
+      for (const f of names.sort()) {
+        let j;
+        try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); }
+        catch { recordProblems.push({ file: f, why: "record_unreadable" }); continue; }
+        if (j && typeof j !== "object") { recordProblems.push({ file: f, why: "record_unreadable" }); continue; }
+        records.push({ file: f, ...(j || {}) });
+      }
+    }
+    // One seat per accepted ticket. A ticket accepted twice (a retry under a second run id)
+    // counts once: the denominator is distinct tickets, not records.
+    const acceptedBySeat = new Map(); // seat -> Set<ticket>
+    for (const r of records) {
+      const seat = member(r.owner) || "-";
+      if (!inScope(seat)) continue;
+      if (r.verdict !== "success" || r.writeback !== "written" || r.terminal !== "merged") continue;
+      if (typeof r.task !== "string" || !ULID.test(r.task)) continue;
+      const dw = Array.isArray(r.done_when) ? r.done_when : [];
+      const evidenced = dw.length > 0 && dw.every((d) => d && typeof d.ref === "string" && d.ref.trim() !== "");
+      if (!evidenced) continue; // an item without its own evidence ref is not "verified item by item"
+      if (!acceptedBySeat.has(seat)) acceptedBySeat.set(seat, new Set());
+      acceptedBySeat.get(seat).add(r.task);
+    }
+    const seatsInBatch = new Set(acceptedBySeat.keys());
+    for (const s of wantSeats) seatsInBatch.add(s);
+
+    // The token side: the dispatch usage ledger (dispatch-usage.js rows) filtered to the window.
+    // Rows of one run_id are read last-row-wins, then summed across every distinct run in the
+    // window. A ledger that cannot be read, or a window that is not pinned, leaves tokens null.
+    const tokenSource = { ledger: stateDir, window: window.source, from: window.from, to: window.to };
+    let ledgerNames = [];
+    try { ledgerNames = fs.readdirSync(stateDir).filter((f) => /^dispatch-usage-\d{6}\.jsonl$/.test(f)); }
+    catch { ledgerNames = []; }
+    const usageRows = [];
+    const usageProblems = [];
+    const lastByRun = new Map();
+    for (const f of ledgerNames.sort()) {
+      let text;
+      try { text = fs.readFileSync(path.join(stateDir, f), "utf8"); }
+      catch { usageProblems.push({ file: f, why: "ledger_unreadable" }); continue; }
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        let j; try { j = JSON.parse(line); } catch { usageProblems.push({ file: f, why: "ledger_row_unparseable" }); continue; }
+        if (!j || typeof j !== "object") continue;
+        lastByRun.set(String(j.run_id || "-"), j);
+      }
+    }
+    const usageKeys = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_tokens"];
+    // Every run inside the window; `usage_missing` counts the ones that carry no usage at all.
+    const inWindow = (row) => {
+      const at = typeof row.ended_at === "number" ? row.ended_at * 1000
+        : typeof row.started_at === "number" ? row.started_at * 1000 : null;
+      if (at === null) return false;
+      return at >= window.from && at <= window.to;
+    };
+    const rowsFor = (seat) => [...lastByRun.values()].filter((row) => !seat || member(row.seat) === seat || row.seat === seat);
+    // Usage counts as PRESENT only when the row carries at least one numeric field. An object
+    // with no numbers in it (a stub, a truncated write, a differently-named field) is a missing
+    // numerator, not a free 0; an explicit numeric 0 is real usage and does sum.
+    const hasNumericUsage = (u) => !!u && usageKeys.some((k) => typeof u[k] === "number" && u[k] >= 0);
+    const tokensFor = (seat) => {
+      const rows = rowsFor(seat);
+      const scoped = window.ok ? rows.filter(inWindow) : rows;
+      if (!window.ok || scoped.length === 0) return { tokens: null, reason: window.ok ? "token_usage_missing" : (window.reason || "batch_window_not_pinned"), runs: scoped.length };
+      let total = 0;
+      let missing = 0;
+      for (const row of scoped) {
+        const u = row.usage && typeof row.usage === "object" ? row.usage : null;
+        if (!hasNumericUsage(u)) { missing += 1; continue; }
+        for (const k of usageKeys) if (typeof u[k] === "number" && u[k] >= 0) total += u[k];
+      }
+      // Any missing numerator makes the sum an under-count, and an under-count divided by tickets
+      // reads as a real cost. Only a complete set of rows yields a number.
+      if (missing > 0) return { tokens: null, reason: "token_usage_missing", runs: scoped.length };
+      return { tokens: total, reason: null, runs: scoped.length };
+    };
+
+    const ratioRow = (label, seat) => {
+      const closed = acceptedBySeat.has(seat) ? acceptedBySeat.get(seat).size : 0;
+      const t = tokensFor(seat === null ? null : seat);
+      const base = { label, seat: seat || "-", closed, tokens: t.tokens, token_runs: t.runs, reason: t.reason };
+      if (closed <= 0) return { ...base, per_ticket: "不可計算", value_reason: "zero_accepted_tickets" };
+      if (t.tokens === null) return { ...base, per_ticket: "不可計算", value_reason: t.reason || "token_usage_missing" };
+      return { ...base, per_ticket: Math.round((t.tokens / closed) * 100) / 100, value_reason: null };
+    };
+    // The sum: every seat in the batch (or every seat the filter named), tokens summed the same way.
+    const sumClosed = [...acceptedBySeat.values()].reduce((n, s) => n + s.size, 0);
+    const sumTokens = tokensFor(null);
+    const sumRow = (() => {
+      const base = { label: "total", seat: "-", closed: sumClosed, tokens: sumTokens.tokens, token_runs: sumTokens.runs, reason: sumTokens.reason };
+      if (sumClosed <= 0) return { ...base, per_ticket: "不可計算", value_reason: "zero_accepted_tickets" };
+      if (sumTokens.tokens === null) return { ...base, per_ticket: "不可計算", value_reason: sumTokens.reason || "token_usage_missing" };
+      return { ...base, per_ticket: Math.round((sumTokens.tokens / sumClosed) * 100) / 100, value_reason: null };
+    })();
+    const readings = [];
+    for (const seat of [...seatsInBatch].sort()) readings.push(ratioRow(seat, seat));
+    readings.push(sumRow);
+
+    // New tickets during the window, through the ticket-source query. An unconfigured or failing
+    // query is NOT zero: it is an unknown, and an unknown fails acceptance the same way a
+    // non-zero count does — a reading that cannot prove zero may not claim zero.
+    const srcQuery = newTicketQuery(window);
+    const acceptanceOk = srcQuery.ok && srcQuery.count === 0;
+    if (isJson) {
+      process.stdout.write(JSON.stringify({
+        mode: "batch-read", at: new Date(nowMs).toISOString(),
+        window: { source: window.source, from: window.from, to: window.to, ok: window.ok, reason: window.reason },
+        token_source: tokenSource, readings, new_tickets: srcQuery,
+        raw: { records: records.length, records_dir: runsDirs, record_problems: recordProblems, usage_problems: usageProblems, ledger: stateDir },
+      }) + "\n");
+    } else {
+      process.stdout.write(`[batch-read-window] source=${window.source} from=${window.from === null ? "-" : window.from} to=${window.to === null ? "-" : window.to} ok=${window.ok ? "yes" : "no"} reason=${window.reason || "-"}\n`);
+      for (const r of readings) {
+        process.stdout.write(`[batch-read] ${r.label} seat=${r.seat} closed=${r.closed} tokens=${r.tokens === null ? "missing" : r.tokens} token_runs=${r.token_runs} per_ticket=${r.per_ticket} reason=${r.value_reason || "-"}\n`);
+      }
+      process.stdout.write(`[batch-read-new-tickets] count=${srcQuery.count === null ? "unknown" : srcQuery.count} query=${srcQuery.reason || "ok"} scope=${window.ok ? `${window.from}..${window.to}` : "unpinned"}\n`);
+      process.stdout.write(`[batch-read-scope] records_dir=${runsDirs.join(",") || "-"} records=${records.length} ledger=${stateDir}\n`);
+      for (const p of recordProblems) process.stdout.write(`[batch-read-exception] ${JSON.stringify(p)}\n`);
+      for (const p of usageProblems) process.stdout.write(`[batch-read-exception] ${JSON.stringify(p)}\n`);
+    }
+    if (!acceptanceOk) {
+      const why = !srcQuery.ok && !window.ok ? `batch window not usable (${window.reason}): the ticket-source query was not run, so zero new tickets is unproven`
+        : srcQuery.ok ? `new tickets during the window: ${srcQuery.count} (${srcQuery.rows.join(",")})` : `ticket-source query did not prove zero (${srcQuery.reason})`;
+      process.stdout.write(`[batch-read-failure] acceptance FAILS: ${why}\n`);
+      process.exit(1);
+    }
+    process.exit(0);
+  ' -- "$obs_mode" "$obs_state_dir" "$obs_claim_store" "$obs_runs_dir" "${REFILL_CLAIM_PROC_ROOT:-}" \
+    "${RESIDENT_SOURCE_QUERY:-}" "$FLEET" "$JSON_OUT" "$OBS_WINDOW_ARG" ${OBS_SEAT_ARGS[@]+"${OBS_SEAT_ARGS[@]}"}
   exit $?
 fi
 

@@ -891,3 +891,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-17 | [allowlist-llmpg](../plans/2026-12-17-allowlist-llmpg.md) | active | — | [plan](../plans/2026-12-17-allowlist-llmpg.md) |
 | 2026-12-17 | [disk-guard-reclaim](../plans/2026-12-17-disk-guard-reclaim.md) | active | — | [plan](../plans/2026-12-17-disk-guard-reclaim.md) |
 | 2026-12-17 | [resident-d2](../plans/2026-12-17-resident-d2.md) | active | — | [plan](../plans/2026-12-17-resident-d2.md) |
+| 2026-12-18 | [resident-d3](../plans/2026-12-18-resident-d3.md) | active | — | [plan](../plans/2026-12-18-resident-d3.md) |

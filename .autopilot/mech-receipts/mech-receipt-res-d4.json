@@ -1,0 +1,30 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-res-d4.md@ec4da6897c50ced679b024557aaea669d9776867#res-d4",
+  "plan_base_sha": "ec4da6897c50ced679b024557aaea669d9776867",
+  "trio_artifact": "trio-res-d4.json",
+  "pm_ruling": "01MA19CGKGP80DFR1CAAJJHXFH",
+  "note": "PM ruling 01MA19CGKGP80DFR1CAAJJHXFH: one single-seat SHIP-AS-IS review (of c2767c1f017e51282c3fa9fa28d8b22432c0a02e) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "res-d4",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c2767c1f017e51282c3fa9fa28d8b22432c0a02e",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "c2767c1f017e51282c3fa9fa28d8b22432c0a02e",
+      "run_id": "review-1797533275-1156146-30ae"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "8f3d741aa7381e0b2c2c1515a5e7a7df2b887fb6",
+      "after": "f32e24e7ff27145705c49f1511544a09b94ff7c9"
+    }
+  ]
+}

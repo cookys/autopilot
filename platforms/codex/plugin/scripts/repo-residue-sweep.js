@@ -68,6 +68,13 @@
 //      lease-expired (retention_expires_at, else created_at + residue.lease_hours), that do not
 //      hold an unexpired explicit `retention=lease`, and that do not belong to an unresolved
 //      campaign or Mission (root_run_id; see CAMPAIGN SIGNAL). The branch always stays;
+//      Ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ): a marker worktree whose
+//      residue record (<common>/autopilot/residue/<run_id>.json) carries a valid `fleet_task`
+//      whose merge record exists is released on the ticket even when its lease has not expired
+//      (reason ticket_merged); no record / no merge record keeps it (fail closed). Liveness also
+//      covers the process group: a live process sharing the PGID/SID of one that stands in the
+//      worktree (PM ruling g2 (a)) keeps it (reason live_process_group). Off with
+//      AUTOPILOT_RESIDUE_TICKET_RECLAIM=0.
 //   3. dispatch branches (^(hands|hetero|foreman)/ + residue.branch_prefixes) are NOT deleted
 //      and NOT archived unless --delete-branches or residue.delete_branches is set
 //      (env AUTOPILOT_RESIDUE_DELETE_BRANCHES=1). Without it, integrated ones idle >= 1 h and
@@ -940,6 +947,79 @@ function worktreeInUse(procs, dir) {
 // a fresh look right before a deletion (the scan may be seconds old)
 function busyNow(dir) { return worktreeInUse(readProcUse(), dir); }
 
+// Process-group / session leg of "no process uses the worktree" (PM ruling g2 (a), plan
+// project/plans/2026-12-17-worktree-lifecycle.md): a child dispatched from the worktree's rail
+// shares its PGID (and usually its SID). When the rail parent is dead but a child of the same
+// group/session still lives, a pid-cwd-only judgement reads "idle" and would delete work under
+// a running child. The identity guarded is the run family the marker's residue record
+// (<common>/autopilot/residue/<run_id>.json) REGISTERED at closeout (run_pgid / run_sid: closeout
+// runs inside the run's own family, and its pgid survives the leader's death) — never this
+// process's ancestry: the sweep runs from any family (the SessionStart hook, a rail), and an
+// ancestor walk would judge every marker "in use". Without a registration on the record the leg
+// falls back to the PGID/SID of the processes whose cwd stands inside the directory — narrow, but
+// it still catches a same-group child that outlives its parent while cwd remains. Processes whose
+// cwd is inside the directory never count here: the cwd leg already judged them. An unreadable
+// /proc fails closed.
+function processGroupBusy(dir, procRoot, registered) {
+  const root = procRoot || '/proc';
+  const ids = new Set();
+  const self = new Set([process.pid, process.ppid]);
+  const statOf = (pid) => {
+    try {
+      const text = fs.readFileSync(`${root}/${pid}/stat`, 'utf8');
+      const close = text.lastIndexOf(')');
+      if (close < 0) return null;
+      // After the comm field: state ppid pgrp session — fields[1] ppid, fields[2] pgid, fields[3] sid.
+      const fields = text.slice(close + 2).trim().split(/\s+/);
+      const pgid = Number(fields[2]);
+      const sid = Number(fields[3]);
+      if (!Number.isSafeInteger(pgid) || pgid <= 0 || !Number.isSafeInteger(sid) || sid <= 0) return null;
+      return { pgid, sid };
+    } catch { return null; } // gone or unreadable: not a liveness signal
+  };
+  let procReadable = true;
+  let pids = [];
+  try { pids = fs.readdirSync(root).filter((n) => /^[0-9]+$/.test(n)); } catch { procReadable = false; }
+  if (!procReadable) {
+    if (!registered || !registered.pgid || !registered.sid) return { busy: true, unknown: true, pids: [] };
+    // recorded ids known but /proc unreadable: cannot prove the group is empty.
+    return { busy: true, unknown: true, pids: [] };
+  }
+  const real = (() => { try { return fs.realpathSync(dir); } catch { return dir; } })().replace(/\/+$/, '');
+  const inside = [];
+  for (const pid of pids) {
+    const numPid = Number(pid);
+    if (self.has(numPid)) continue;
+    try {
+      const cwd = fs.readlinkSync(`${root}/${pid}/cwd`).replace(/\/+$/, '');
+      if (cwd === real || cwd.startsWith(`${real}/`)) inside.push(numPid);
+    } catch { /* gone or hidden */ }
+  }
+  // The identities to guard: the registered run family when present; otherwise the cwd-based group.
+  if (registered && registered.pgid && registered.sid) {
+    ids.add(`pgid:${registered.pgid}`);
+    ids.add(`sid:${registered.sid}`);
+  } else {
+    for (const pid of inside) {
+      const st = statOf(pid);
+      if (!st) continue;
+      ids.add(`pgid:${st.pgid}`);
+      ids.add(`sid:${st.sid}`);
+    }
+    if (ids.size === 0) return { busy: false, unknown: false, pids: [] }; // nothing registered, nobody inside
+  }
+  const live = [];
+  const insideSet = new Set(inside);
+  for (const pid of pids) {
+    const numPid = Number(pid);
+    if (self.has(numPid) || insideSet.has(numPid)) continue;
+    const st = statOf(numPid);
+    if (!st) continue; // gone or unreadable: not evidence of liveness
+    if (ids.has(`pgid:${st.pgid}`) || ids.has(`sid:${st.sid}`)) live.push(numPid);
+  }
+  return { busy: live.length > 0, unknown: false, pids: live.sort((a, b) => a - b) };
+}
+
 function loadCampaignSignal(commonDir) {
   const unresolved = new Set();
   const why = [];
@@ -1333,6 +1413,70 @@ function runTmpPrune(o, cfg) {
   } catch (e) { return { skipped: 'error', error: String(e.message).slice(0, 200) }; }
 }
 
+// Ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ), repo-wide leg. The release condition
+// is "the worktree's fleet task already has a merge record AND no process uses the worktree" —
+// judged by the ticket id, never by commit containment or branch name: a continuation branch renamed
+// fx-/cf-/-c<nonce>, or a seat rebuild under a new branch, carries no shape that either can read.
+// The ticket id is the `fleet_task` field of the residue record <common>/autopilot/residue/<run_id>.json
+// that closeout writes for the marker's run_id (the marker grammar is NOT extended: the schema-2
+// parser parity with scripts/lib/worktree-reap.sh stays untouched). A record without a valid 26-char
+// fleet_task id never reaches this rule. Merge record = a commit whose full message carries a line
+// that is exactly `Fleet-Task: <id>` (same judgement as scripts/check-fleet-task-merged.js) reachable
+// from any local branch other than the worktree's own branch and the checkout's HEAD. Only the
+// worktree is released; no branch is ever deleted here. Off with AUTOPILOT_RESIDUE_TICKET_RECLAIM=0.
+const TICKET_TASK_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+function ticketReclaimEnabled() {
+  return process.env.AUTOPILOT_RESIDUE_TICKET_RECLAIM !== '0';
+}
+function residueRecordFleetTask(common, runId) {
+  if (!ticketReclaimEnabled()) return '';
+  if (typeof runId !== 'string' || runId === '.' || runId === '..' || !/^[A-Za-z0-9._-]+$/.test(runId)) return '';
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(common, 'autopilot', 'residue', `${runId}.json`), 'utf8'));
+    const task = typeof rec.fleet_task === 'string' ? rec.fleet_task.trim() : '';
+    return TICKET_TASK_RE.test(task) ? task : '';
+  } catch { return ''; }
+}
+// The run family identity the record registered at closeout (run_pgid / run_sid), read for the
+// process-group leg (PM ruling g2 (a)). Null when the record carries no usable registration: the
+// group judgement then falls back to the cwd-based group of the processes inside the directory.
+function residueRecordRegisteredFamily(common, runId) {
+  if (typeof runId !== 'string' || runId === '.' || runId === '..' || !/^[A-Za-z0-9._-]+$/.test(runId)) return null;
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(common, 'autopilot', 'residue', `${runId}.json`), 'utf8'));
+    const pgid = Number(rec.run_pgid);
+    const sid = Number(rec.run_sid);
+    if (!Number.isSafeInteger(pgid) || pgid <= 0 || !Number.isSafeInteger(sid) || sid <= 0) return null;
+    return { pgid, sid };
+  } catch { return null; }
+}
+function taskMergeRecordedRepo(repo, task, excludeBranch) {
+  if (!TICKET_TASK_RE.test(task || '')) return false;
+  const r = git(repo, ['log', '--branches', '--format=%H%x00%B%x01', `--grep=${task}`]);
+  if (!r.ok) return false; // git failed: no verdict, never a release
+  const exclude = String(excludeBranch || '').replace(/^refs\/heads\//, '');
+  for (const raw of String(r.out || '').split('\x01')) {
+    // git appends a newline after each record's %x01 terminator: every record but the first starts with it.
+    const record = raw.replace(/^\n/, '');
+    if (!record) continue;
+    const sep = record.indexOf('\x00');
+    if (sep < 0) continue;
+    const sha = record.slice(0, sep);
+    const message = record.slice(sep + 1);
+    if (!message.split('\n').includes(`Fleet-Task: ${task}`)) continue; // prose is not a trailer
+    // Reachability, not `--points-at`: a squash/cherry re-land commit is pointed at by the
+    // integration branch but is not the tip of every branch containing it. A failed lookup
+    // fails closed (no release).
+    const branches = git(repo, ['branch', '--contains', sha]);
+    if (!branches.ok) return false; // cannot judge: never a release
+    const names = branches.out.split('\n')
+      .map((line) => line.replace(/^[*+]\s*/, '').trim())
+      .filter(Boolean);
+    if (names.some((name) => name !== exclude)) return true;
+  }
+  return false;
+}
+
 function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   const cfg = loadResidueConfig();
   const nowMs = Date.now();
@@ -1377,35 +1521,55 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     if (w.marker_valid !== true) { keep(w.marker_valid === false ? 'marker_invalid' : 'no_marker'); continue; }
     const m = w.marker_strict;
     const livePids = findLivePids(w.path, { procRoot: procRootDir() });
-    if (w.cwd_busy !== false || livePids.length > 0) {
+    // PM ruling g2 (a): a same-PGID/SID child of a dead rail parent is still "in use". The guarded
+    // identity is the one this marker's residue record registered at closeout (run_pgid / run_sid);
+    // without a registration the leg falls back to the cwd-based group. Checked with the
+    // registered-cwd pass so every automatic entry (auto reap, needs-human, closeout) shares the
+    // one judgement.
+    const registered = residueRecordRegisteredFamily(common, m.run_id);
+    const group = processGroupBusy(w.path, procRootDir(), registered);
+    if (w.cwd_busy !== false || livePids.length > 0 || group.busy) {
       const why = w.cwd_busy === null
         ? 'proc_unavailable'
         : (livePids.length > 0
           ? 'process_cwd_inside'
-          : (w.in_use && w.in_use.via && w.in_use.via !== 'cwd' ? 'process_in_use' : 'process_cwd_inside'));
-      keep(why, livePids.length > 0 ? { live_pids: livePids } : undefined);
+          : (group.busy
+            ? 'live_process_group'
+            : (w.in_use && w.in_use.via && w.in_use.via !== 'cwd' ? 'process_in_use' : 'process_cwd_inside')));
+      const whyPids = livePids.length > 0 ? livePids : group.pids;
+      keep(why, whyPids.length > 0 ? { live_pids: whyPids } : undefined);
       logWorktreeRemoval({
         remover: 'repo-residue-sweep.js',
         path: w.path,
         branch: w.branch,
         reason: why === 'process_cwd_inside' ? 'live_process_cwd' : why,
         lock: w.lock_held === false ? 'free' : 'unavailable',
-        live_pids: livePids,
+        live_pids: whyPids,
         outcome: 'skipped',
       });
       continue;
     }
     if (w.lease === 'lease' && !w.lease_expired) { keep('explicit_lease_unexpired'); continue; }
-    if (w.class !== 'clean-integrated' && !w.lease_expired) { keep('lease_not_expired'); continue; }
+    // Ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ): a clean, unlocked, process-free
+    // marker worktree whose residue record's fleet task already has a merge record is released on
+    // the ticket, not on commit containment or branch name. Evaluated BEFORE the lease/expiry rule:
+    // the ticket rule is the task's release condition; the lease rules below stay as they are.
+    const ticketTask = w.marker_strict && w.marker_strict.valid ? residueRecordFleetTask(common, w.marker_strict.run_id) : '';
+    const ticketMerged = Boolean(ticketTask)
+      && taskMergeRecordedRepo(mainPath, ticketTask, w.branch);
+    if (w.class !== 'clean-integrated' && !w.lease_expired && !ticketMerged) { keep('lease_not_expired'); continue; }
     if (w.detached || w.head_is_branch_tip !== true) { keep('detached_or_head_not_branch_tip'); continue; }
     if (m.branch !== w.branch) { keep('marker_branch_mismatch'); continue; }
     if (!sig.reliable && m.root_run_id !== m.run_id) { keep('campaign_signal_unavailable'); continue; }
     if (sig.reliable && heldByCampaign(m.root_run_id)) { keep('unresolved_campaign'); continue; }
     const livePidsNow = findLivePids(w.path, { procRoot: procRootDir() });
     const again = busyNow(w.path); // a process may have started since the scan above
-    if (livePidsNow.length > 0 || again.busy) {
-      const why = livePidsNow.length > 0 ? 'process_cwd_inside' : (again.unknown ? 'proc_unavailable' : 'process_in_use');
-      const pids = livePidsNow.length > 0 ? livePidsNow : (typeof again.pid === 'number' ? [again.pid] : []);
+    const groupNow = processGroupBusy(w.path, procRootDir(), registered); // PM ruling g2 (a): same re-check, group leg
+    if (livePidsNow.length > 0 || again.busy || groupNow.busy) {
+      const why = livePidsNow.length > 0 ? 'process_cwd_inside'
+        : (groupNow.busy ? 'live_process_group' : (again.unknown ? 'proc_unavailable' : 'process_in_use'));
+      const pids = livePidsNow.length > 0 ? livePidsNow
+        : (groupNow.busy ? groupNow.pids : (typeof again.pid === 'number' ? [again.pid] : []));
       keep(why, pids.length > 0 ? { live_pids: pids } : undefined);
       logWorktreeRemoval({
         remover: 'repo-residue-sweep.js',
@@ -1419,7 +1583,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       continue;
     }
     const r = removeMarkerWorktree(mainPath, w);
-    const reason = w.class === 'clean-integrated' ? 'integrated' : 'lease_expired';
+    const reason = ticketMerged ? 'ticket_merged' : (w.class === 'clean-integrated' ? 'integrated' : 'lease_expired');
     if (r.ok) {
       removed.push({ kind: 'worktree', path: w.path, class: w.class, reason, branch: w.branch });
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason, lock: r.lock, live_pids: [], outcome: 'removed' });

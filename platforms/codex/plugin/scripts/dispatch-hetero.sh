@@ -1528,6 +1528,7 @@ dispatch_residue_closeout() {
       --branch "${BRANCH:-}" --tip "$tip" --worktree "${OUTCOME_WT:-${WT:-}}" \
       --outcome "$outcome" --integration-ref "$integ" --size "${DISPATCH_SIZE_VALUE:-}" \
       --base-sha "${BASE_SHA:-}" \
+      --fleet-task "${HETERO_FLEET_TASK_ID:-}" \
       "${extra[@]}" 2>>"${ORPHAN_LOG:-/dev/stderr}")"; then
     printf 'dispatch-hetero: closeout fail-open (rc=%s)\n' "$?" >&2
   else
@@ -1537,6 +1538,17 @@ dispatch_residue_closeout() {
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
     local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
     echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
+    # Ticket-aware reclaim first: this run's own ticket, when it already has a merge record and
+    # nothing uses the worktree (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). Idempotent, never blocks
+    # the sweep, never changes this exit; the repo-wide sweep below owns the rest.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      (
+        [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+        [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+        exec setsid timeout 60 node "$js" reclaim --repo "$repo" --fleet-task "$HETERO_FLEET_TASK_ID"
+      ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
+      true
+    fi
     (
       [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
       [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true

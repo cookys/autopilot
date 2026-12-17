@@ -297,6 +297,127 @@ assert_eq "$(jx "$SCAN2" 'j.needs_human.filter(e=>e.kind==="worktree").every(e=>
 # idempotent: a second run removes nothing more
 OUT2="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
 assert_eq "$(jx "$OUT2" 'j.removed.length+j.archived.length')" "0" "second run is a no-op"
+
+# ------------------------------------------------------------ ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ)
+# Release condition: the residue record's fleet task has a merge record AND no process uses the
+# worktree. Judged by the ticket id, never by commit containment or branch name. Negative
+# controls: an UNMERGED ticket keeps; a merged ticket with a live lock / process cwd / dirty tree
+# keeps; the PM ruling g2 (a) group leg keeps a merged-ticket worktree whose registered run family
+# still has a live member; AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 disables the rule.
+# The keep fixtures carry a FUTURE retention_expires_at: the expired-lease removal path (which
+# would release them without the ticket rule) is off for them, so the ticket rule is the only
+# path that can release — a release is proof the rule fired. lib.sh exports
+# AUTOPILOT_RESIDUE_RECENT_HOURS=0 for every suite, so the 24h recent-activity guard is off here
+# like everywhere else (residue-recent-activity.test.sh owns that guard's own coverage).
+TK="01MA1SX5R37CNEKBH2T86BMMTQ"
+RESIDUE_DIR="$COMMON/autopilot/residue"; mkdir -p "$RESIDUE_DIR"
+rec() { # <run-id> <branch> <worktree> [fleet_task]
+  printf '{"run_id":"%s","branch":"%s","worktree":"%s","fleet_task":"%s","state":"open"}\n' \
+    "$1" "$2" "$3" "${4:-}" > "$RESIDUE_DIR/$1.json"
+}
+# the ticket lands as a squash re-land on develop: the trailer commit exists, the worktree branch
+# is not an ancestor — commit-containment judgement would miss it, the ticket judgement reads it.
+mk_wt t-merged unintegrated
+mk_marker "$TEST_TMP/wt-t-merged" t-merged root-t run-t "retention_reason=failure" "$FUTURE"
+rec run-t t-merged "$TEST_TMP/wt-t-merged" "$TK"
+G checkout -q develop
+echo t > "$SBX/t.txt"; G add t.txt
+G commit -q -m "squash re-land t-merged
+
+Fleet-Task: $TK"
+# UNMERGED-ticket control: its own ticket id, which no commit in this repo ever carries. (The
+# merged fixture's TK is this task's real id; reusing it here would make the unmerged fixture's
+# record match the very merge record the merged fixture created — the ticket judgement is per id.)
+TKU="01MA1SX5R37CNEKBH2T86BMMAT"
+TKU_OK=0
+printf '%s' "$TKU" | grep -qE '^[0-9A-HJKMNP-TV-Z]{26}$' && TKU_OK=1
+[ "$TKU_OK" = 1 ] || fail "ticket: unmerged-fixture id is not a valid 26-char ULID"
+git -C "$SBX" log --branches --format=%B --grep="$TKU" | grep -q "$TKU" && fail "ticket: unmerged-fixture id must not appear in any commit message" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+mk_wt t-unmerged unintegrated
+mk_marker "$TEST_TMP/wt-t-unmerged" t-unmerged root-tu run-tu "retention_reason=failure" "$FUTURE"
+rec run-tu t-unmerged "$TEST_TMP/wt-t-unmerged" "$TKU"
+mk_wt t-lock unintegrated
+mk_marker "$TEST_TMP/wt-t-lock" t-lock root-tl run-tl "retention_reason=failure" "$FUTURE"
+rec run-tl t-lock "$TEST_TMP/wt-t-lock" "$TK"
+exec 21>"$TEST_TMP/wt-t-lock/.autopilot-worktree.lock"; flock -n 21
+mk_wt t-busy unintegrated
+mk_marker "$TEST_TMP/wt-t-busy" t-busy root-tb run-tb "retention_reason=failure" "$FUTURE"
+rec run-tb t-busy "$TEST_TMP/wt-t-busy" "$TK"
+( cd "$TEST_TMP/wt-t-busy" && exec sleep 600 ) & T_BUSY_PID=$!
+mk_wt t-dirty unintegrated
+mk_marker "$TEST_TMP/wt-t-dirty" t-dirty root-td run-td "retention_reason=failure" "$FUTURE"
+rec run-td t-dirty "$TEST_TMP/wt-t-dirty" "$TK"; echo x > "$TEST_TMP/wt-t-dirty/new.txt"
+mk_wt t-norec unintegrated
+mk_marker "$TEST_TMP/wt-t-norec" t-norec root-tn run-tn "retention_reason=failure" "$FUTURE"
+# g2(a) negative control (PM ruling): the registered run family's leader is DEAD while a member of
+# the same group is alive, and the member's cwd stands OUTSIDE the worktree — the cwd leg cannot
+# see it, only the recorded-group leg can. The leader is a bash group leader spawned with setsid;
+# it forks `sleep 600` as a same-group member and then exits BY ITSELF, so the group really has a
+# dead leader (no /proc entry at all) and one live member carrying its pgid/sid. (A killed leader
+# would leave a zombie that /proc still lists; the fixture proves the dead-leader shape below.)
+mk_wt t-group unintegrated
+mk_marker "$TEST_TMP/wt-t-group" t-group root-tg run-tg "retention_reason=failure" "$FUTURE"
+rec run-tg t-group "$TEST_TMP/wt-t-group" "$TK"
+setsid bash -c 'echo $$ > "$1"; sleep 600 & echo $! > "$2"; exit 0' _ "$TEST_TMP/tg-leader" "$TEST_TMP/tg-member"
+T_GROUP_LEADER="$(cat "$TEST_TMP/tg-leader" 2>/dev/null)"
+T_GROUP_MEMBER="$(cat "$TEST_TMP/tg-member" 2>/dev/null)"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -n "$T_GROUP_MEMBER" ] && break; sleep 0.2; done
+[ -n "$T_GROUP_LEADER" ] && [ -n "$T_GROUP_MEMBER" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: g2(a) fixture never wrote its leader/member pids"
+# fixture proof (no timing dependence): the leader is really gone and the member really alive,
+# carrying the dead leader's pgid and sid.
+TG_LEADER_STATE="$(awk '{print $3}' "/proc/$T_GROUP_LEADER/stat" 2>/dev/null)"
+TG_MEMBER_STATE="$(awk '{print $3}' "/proc/$T_GROUP_MEMBER/stat" 2>/dev/null)"
+TG_MEMBER_PGRP="$(awk '{print $5}' "/proc/$T_GROUP_MEMBER/stat" 2>/dev/null)"
+TG_MEMBER_SESS="$(awk '{print $6}' "/proc/$T_GROUP_MEMBER/stat" 2>/dev/null)"
+[ -z "$TG_LEADER_STATE" ] && [ "$TG_MEMBER_STATE" != "Z" ] && [ -n "$TG_MEMBER_STATE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: g2(a) fixture: leader gone, member alive expected, got leader='$TG_LEADER_STATE' member='$TG_MEMBER_STATE'"
+[ "$TG_MEMBER_PGRP" = "$T_GROUP_LEADER" ] && [ "$TG_MEMBER_SESS" = "$T_GROUP_LEADER" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: g2(a) fixture: member must carry the dead leader pgid/sid, got pgrp='$TG_MEMBER_PGRP' sess='$TG_MEMBER_SESS'"
+# register that group on the record: the real closeout registration would be this test runner's own
+# family that every test shares, so the member could never be told apart from the runner.
+node -e 'const fs=require("fs"),f=process.argv[1],r=JSON.parse(fs.readFileSync(f,"utf8"));r.run_pgid=Number(process.argv[2]);r.run_sid=Number(process.argv[2]);fs.writeFileSync(f,JSON.stringify(r));' "$RESIDUE_DIR/run-tg.json" "$T_GROUP_LEADER"
+OUTT="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
+whyT() { jx "$OUTT" "j.kept.find(k=>k.path&&k.path.endsWith('/wt-$1')).why"; }
+gone() { [ ! -d "$TEST_TMP/wt-$1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: wt-$1 should be removed"; }
+keptT() { [ -d "$TEST_TMP/wt-$1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: wt-$1 must be kept ($2)"; }
+gone t-merged
+assert_eq "$(jx "$OUTT" 'j.removed.some(r=>r.path&&r.path.endsWith("/wt-t-merged")&&r.reason==="ticket_merged")')" "true" "ticket: removed with reason ticket_merged"
+keptT t-unmerged "the ticket has no merge record"; assert_eq "$(whyT t-unmerged)" "lease_not_expired" "ticket: unmerged ticket keeps (lease not expired)"
+keptT t-lock "lifetime lock held"; assert_eq "$(whyT t-lock)" "live" "ticket: live lock keeps"
+keptT t-busy "process cwd inside"; assert_eq "$(whyT t-busy)" "process_cwd_inside" "ticket: process cwd keeps"
+keptT t-dirty "dirty tree"; assert_eq "$(whyT t-dirty)" "dirty" "ticket: dirty keeps"
+keptT t-norec "no residue record"; assert_eq "$(whyT t-norec)" "lease_not_expired" "ticket: no record keeps"
+keptT t-group "a same-group member outlives the dead rail parent (g2(a))"; assert_eq "$(whyT t-group)" "live_process_group" "ticket: recorded-group member keeps (PM ruling g2 (a))"
+G rev-parse --verify -q refs/heads/t-merged >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: the branch survives its worktree"
+# the audit log carries the removal (done_when: attach the mechanism's audit log line count)
+LOGF="$HOME/.autopilot/autopilot/worktree-removals.jsonl"
+assert_contains "$(cat "$LOGF" 2>/dev/null)" "\"reason\":\"ticket_merged\"" "ticket: the audit log records the ticket_merged removal"
+assert_contains "$(cat "$LOGF" 2>/dev/null)" "\"remover\":\"repo-residue-sweep.js\"" "ticket: the audit log names the remover"
+# the off switch disables the rule: the same merged-ticket, unexpired fixture is kept when the
+# rule is off — its removal above proves the rule releases it, this proves the switch gates it.
+mk_wt t-off unintegrated
+mk_marker "$TEST_TMP/wt-t-off" t-off root-to run-to "retention_reason=failure" "$FUTURE"
+rec run-to t-off "$TEST_TMP/wt-t-off" "$TK"
+OUTTOFF="$(AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
+keptT t-off "AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 disables the rule"
+assert_eq "$(jx "$OUTTOFF" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-t-off")).why')" "lease_not_expired" "ticket: off switch keeps (lease not expired)"
+# negative control (red-before-green): with the group leg disabled in BOTH the scan-time gate and
+# the re-check, the very same fixture is removed — the live_process_group assertion above would
+# fail without the leg it guards. The ticket rule stays ON for this run: the fixture's FUTURE
+# retention makes the ticket rule its only release path, so the removal below can only happen
+# through the disabled leg (with the leg live, OUTT above kept it — that pair is red-before-green).
+MUTG="$TEST_TMP/mutg"; mkdir -p "$MUTG/scripts"; ln -s "$REPO_ROOT/src" "$MUTG/src"
+for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUTG/scripts/$(basename "$f")"; done
+rm -f "$MUTG/scripts/repo-residue-sweep.js"
+sed -e 's/ || group\.busy)/)/' -e 's/ || groupNow\.busy)/)/' "$SCRIPT" > "$MUTG/scripts/repo-residue-sweep.js"
+cmp -s "$SCRIPT" "$MUTG/scripts/repo-residue-sweep.js" && fail "ticket: g2(a) leg-disabled mutation did not apply"
+OUTGM="$(node "$MUTG/scripts/repo-residue-sweep.js" reap --repo "$SBX" --auto --yes)"
+[ ! -d "$TEST_TMP/wt-t-group" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: leg-disabled mutant should have removed wt-t-group (the leg is what keeps it)"
+# cleanup: the lock holder and the busy process. No RECENT_HOURS unset: lib.sh exports it 0 for
+# the whole suite and every later fixture depends on that.
+exec 21>&-
+kill "$T_BUSY_PID" 2>/dev/null; wait "$T_BUSY_PID" 2>/dev/null
+kill "$T_GROUP_MEMBER" 2>/dev/null; wait "$T_GROUP_MEMBER" 2>/dev/null
+G checkout -q develop 2>/dev/null
+
 # opt-in: print "<branch> <tip>" then compare-and-swap delete. Worktrees already judged above stay put.
 OUTD="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes --delete-branches 2>"$TEST_TMP/delete-branches.err")"; assert_eq "$?" "0" "--delete-branches exit 0"
 DELERR="$(cat "$TEST_TMP/delete-branches.err")"

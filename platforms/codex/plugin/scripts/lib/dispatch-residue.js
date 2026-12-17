@@ -5,6 +5,13 @@
 // Records live at <git-common-dir>/autopilot/residue/<run-id>.json.
 // A tip-sha index sits beside them. closeout never uses branch -D or
 // worktree remove --force, never deletes a remote ref, and fail-opens.
+//
+// Ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ): the release condition for a
+// kept worktree is "its fleet task already has a merge record AND no process uses the
+// worktree" — judged by the `fleet_task` id on the record, never by commit containment or
+// branch name (a continuation branch renamed fx-/cf-/-c<nonce> defeats both). `reclaim`
+// below is the idempotent one-ticket path; `repo-residue-sweep.js reap --auto` owns the
+// repo-wide sweep and the marker grammar. Plan (trio review): project/plans/2026-12-17-worktree-lifecycle.md.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -340,6 +347,257 @@ function decide(input, existing) {
   };
 }
 
+// One implementation of the release condition (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ):
+// "the fleet task already has a merge record AND no process uses the worktree". The task id
+// comes from the record (or the closeout input), never from the branch name: a continuation
+// branch renamed with fx-/cf-/-c<nonce>, or a seat rebuild that reuses a path under a new
+// branch, carries no shape that commit or name judgement can read. Merge record = a commit
+// whose full message carries a line that is exactly `Fleet-Task: <id>` (same trailer judgement
+// as scripts/check-fleet-task-merged.js: --grep also matches an id in prose) that is reachable
+// from a local branch OTHER than the worktree's own: develop/main/master/release/* merge to
+// develop (an ancestor, reachable), and a squash or cherry re-land lands as a new commit on the
+// integration branch (also reachable). A commit still only on the worktree's own branch — or on
+// no branch at all — has no merge record. Reachability uses `git branch --contains`, never
+// `--points-at`: a re-land commit is pointed at by the integration branch but is not the tip of
+// every branch that contains it. `reclaim` below is the idempotent one-ticket path;
+// `repo-residue-sweep.js reap --auto` owns the repo-wide sweep and the marker grammar. Plan
+// (trio review): project/plans/2026-12-17-worktree-lifecycle.md.
+const TASK_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+function taskMergeRecorded(repo, task, excludeBranch) {
+  if (!TASK_ID_RE.test(task || '')) return false;
+  // git failed: no verdict, never a release.
+  const r = git(repo, ['log', '--branches', '--format=%H%x00%B%x01', `--grep=${task}`]);
+  if (r.status !== 0) return false;
+  const exclude = branchShort(excludeBranch || '');
+  for (const raw of String(r.stdout || '').split('\x01')) {
+    // git appends a newline after each record's %x01 terminator: every record but the first starts with it.
+    const record = raw.replace(/^\n/, '');
+    if (!record) continue;
+    const sep = record.indexOf('\x00');
+    if (sep < 0) continue;
+    const sha = record.slice(0, sep);
+    const message = record.slice(sep + 1);
+    if (!message.split('\n').includes(`Fleet-Task: ${task}`)) continue; // prose is not a trailer
+    // The commit counts when some local branch OTHER than the worktree's own contains it: that
+    // is "the ticket merged". `git branch --contains` answers reachability; a failed lookup
+    // fails closed (no release).
+    const branches = git(repo, ['branch', '--contains', sha]);
+    if (branches.status !== 0) return false; // cannot judge: never a release
+    const names = branches.stdout.split('\n')
+      .map((line) => line.replace(/^[*+]\s*/, '').trim())
+      .filter(Boolean);
+    if (names.some((name) => name !== exclude)) return true;
+  }
+  return false;
+}
+
+// "No process uses the worktree": the lifetime lock is held, a process has its cwd inside, a
+// process of the run's registered process group/session is still alive (PM ruling g2 (a): the
+// registered parent may be dead while a child of the same PGID/SID is still alive), or the tree
+// is dirty. Every unknowable answer fails closed (in use = true, kept).
+function worktreeInUse(worktree, registered) {
+  if (!worktree || !fs.existsSync(worktree)) return { inUse: false, why: '' };
+  if (lockHeld(path.join(worktree, '.autopilot-worktree.lock'))) return { inUse: true, why: 'lock_held' };
+  const pids = livePids(worktree);
+  if (pids.length) return { inUse: true, why: 'live_pid', pids };
+  const group = processGroupInUse(worktree, registered);
+  if (group.inUse) return { inUse: true, why: 'live_process_group', pids: group.pids };
+  if (dirtyTree(worktree)) return { inUse: true, why: 'dirty' };
+  return { inUse: false, why: '' };
+}
+
+// A lock file is held when flock -n on it fails with conflict (1) — or succeeds, which
+// means nobody holds it, so NOT held. Unmeasurable (no flock binary) = held (fail closed).
+function lockHeld(lockPath) {
+  if (!lockPath || !fs.existsSync(lockPath)) return false;
+  const fd = fs.openSync(lockPath, 'a');
+  try {
+    const r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    if (r.error) return true; // cannot measure: fail closed
+    return r.status !== 0;
+  } finally {
+    try { fs.closeSync(fd); } catch { /* gone */ }
+  }
+}
+
+// The process-group / session leg of "no process uses the worktree" (PM ruling g2 (a)).
+// A rail child dispatched from the worktree shares its PGID (and usually its SID): when the rail
+// parent dies but the child lives on inside that group, a pid-cwd-only judgement reads "idle" and
+// would delete work under a running child. The group/session identity is the one closeout
+// REGISTERED on the residue record (run_pgid / run_sid: closeout runs inside the run's own family,
+// and its pgid survives the death of the run parent), so the check is against the recorded ids —
+// never against this process's ancestry: reclaim may run from any family (the rail calls it
+// detached, the test suite calls it from the runner), and an ancestor walk would make every
+// reclaim judge "in use" inside whatever family invoked it. When no id was registered (a record
+// written before this field existed), the leg falls back to the PGID/SID of the processes whose
+// cwd stands inside the worktree — a narrow group, but it still catches a same-group child that
+// outlives its parent while cwd remains. An unreadable /proc fails closed (in use); a pid that is
+// simply gone is not.
+function processGroupInUse(worktree, registered) {
+  const root = path.resolve(worktree);
+  let entries = [];
+  let procReadable = true;
+  try { entries = fs.readdirSync('/proc'); } catch { procReadable = false; }
+  const self = new Set([process.pid, process.ppid]);
+  const statOf = (pid) => {
+    try {
+      const statText = fs.readFileSync(path.join('/proc', String(pid), 'stat'), 'utf8');
+      const close = statText.lastIndexOf(')');
+      if (close < 0) return null;
+      // After the comm field: state ppid pgrp session — fields[1] ppid, fields[2] pgid, fields[3] sid.
+      const fields = statText.slice(close + 2).trim().split(/\s+/);
+      const pgid = Number(fields[2]);
+      const sid = Number(fields[3]);
+      if (!Number.isSafeInteger(pgid) || pgid <= 0 || !Number.isSafeInteger(sid) || sid <= 0) return null;
+      return { pgid, sid };
+    } catch { return null; } // gone or unreadable: not a liveness signal
+  };
+  // 1. every live process standing inside the worktree (its cwd), minus this process family.
+  const inside = [];
+  if (procReadable) {
+    for (const ent of entries) {
+      if (!/^\d+$/.test(ent)) continue;
+      const pid = Number(ent);
+      if (self.has(pid)) continue;
+      try {
+        const cwd = fs.readlinkSync(path.join('/proc', ent, 'cwd'));
+        if (cwd === root || cwd.startsWith(`${root}/`)) inside.push(pid);
+      } catch { /* gone or hidden: not a liveness signal */ }
+    }
+  } else {
+    const recIds = registered && registered.pgid && registered.sid;
+    if (!recIds) return { inUse: true, why: 'proc_unreadable', pids: [] }; // cannot measure the group at all
+  }
+  // 2. the identities to guard: the recorded run family when the record carries them; otherwise
+  //    the (narrow) group of the processes whose cwd is inside.
+  const ids = new Set();
+  const addId = (st) => { if (st) { ids.add(`pgid:${st.pgid}`); ids.add(`sid:${st.sid}`); } };
+  if (registered && registered.pgid && registered.sid) {
+    addId({ pgid: registered.pgid, sid: registered.sid });
+  } else {
+    for (const pid of inside) addId(statOf(pid));
+    if (ids.size === 0) return { inUse: false, why: '' }; // nothing registered, nobody inside: no group signal
+  }
+  // 3. any live process carrying one of those identities means "in use" (a same-group child
+  //    whose cwd is elsewhere still counts: PM ruling g2 (a)). Processes whose cwd stands
+  //    inside the worktree are skipped: the cwd leg already judged them (live_pid), and the
+  //    family that performs the judgement may itself stand inside the tree (a closeout run
+  //    in-tree, a test runner whose worktrees live under its own temp root) — counting it
+  //    would read every reclaim as "in use".
+  const live = [];
+  const insideSet = new Set(inside);
+  for (const ent of entries) {
+    if (!/^\d+$/.test(ent)) continue;
+    const pid = Number(ent);
+    if (self.has(pid) || insideSet.has(pid)) continue;
+    const st = statOf(pid);
+    if (!st) continue; // gone or unreadable: not evidence of liveness
+    if (ids.has(`pgid:${st.pgid}`) || ids.has(`sid:${st.sid}`)) live.push(pid);
+  }
+  return { inUse: live.length > 0, why: live.length > 0 ? 'live_process_group' : '', pids: live.sort((a, b) => a - b) };
+}
+
+// The run family identity registered by closeout (processGroupInUse's source of truth). The
+// pgid is the run rail's process-group leader; the pgid number survives the leader's death, so a
+// same-group child that outlives its parent is still caught. Returns null when the record carries
+// no usable id (a record written before run_pgid/run_sid existed, or a malformed one): the caller
+// then falls back to the cwd-based group.
+function recordRegisteredFamily(record) {
+  const pgid = Number(record && record.run_pgid);
+  const sid = Number(record && record.run_sid);
+  if (!Number.isSafeInteger(pgid) || pgid <= 0 || !Number.isSafeInteger(sid) || sid <= 0) return null;
+  return { pgid, sid };
+}
+
+// This process's process-group leader and session id, read from /proc/self/stat (after the comm
+// field: state ppid pgrp session → fields[2] pgid, fields[3] sid). closeout registers them on the
+// record; 0 when unreadable (the record then carries no registration and the reclaim falls back
+// to the cwd-based group — a record without a registration is never judged by an ancestor walk).
+function processGroupIds() {
+  try {
+    const statText = fs.readFileSync('/proc/self/stat', 'utf8');
+    const close = statText.lastIndexOf(')');
+    if (close < 0) return { pgid: 0, sid: 0 };
+    const fields = statText.slice(close + 2).trim().split(/\s+/);
+    const pgid = Number(fields[2]);
+    const sid = Number(fields[3]);
+    return {
+      pgid: Number.isSafeInteger(pgid) && pgid > 0 ? pgid : 0,
+      sid: Number.isSafeInteger(sid) && sid > 0 ? sid : 0,
+    };
+  } catch { return { pgid: 0, sid: 0 }; }
+}
+function processGroupLeaderId() { return processGroupIds().pgid; }
+function processGroupSessionId() { return processGroupIds().sid; }
+
+// Idempotent one-ticket reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). For every residue record
+// carrying the ticket, release its worktree when the release condition holds: the ticket has a
+// merge record AND no process uses the worktree. Only `git worktree remove` without --force —
+// dirty, locked, unregistered or path-reused trees are kept with a reason. Every decision is
+// appended to the shared audit log (scripts/lib/worktree-removal-log.js). Never deletes a branch.
+function reclaimTicket(repo, task) {
+  if (!TASK_ID_RE.test(String(task || '').trim())) {
+    return { ok: false, error: 'invalid fleet task id', task: String(task || '') };
+  }
+  const ticket = String(task).trim();
+  const dir = residueDir(repo);
+  if (!dir) {
+    failOpen(`reclaim: no residue dir for ${repo}`);
+    return { ok: false, fail_open: true, task: ticket };
+  }
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.json') && f !== 'index.json'); } catch { names = []; }
+  const released = [];
+  const kept = [];
+  for (const file of names.sort()) {
+    const runId = file.slice(0, -'.json'.length);
+    if (!isSafeRunId(runId)) continue;
+    const record = loadRecord(dir, runId);
+    if (!record || String(record.fleet_task || '').trim() !== ticket) continue;
+    const worktree = record.worktree || '';
+    const branch = record.branch || '';
+    const log = (outcome, reason, pids) => {
+      try {
+        const { logWorktreeRemoval } = require('./worktree-removal-log');
+        logWorktreeRemoval({ remover: 'dispatch-residue.js', path: worktree, branch, reason, lock: 'unavailable', live_pids: pids || [], outcome });
+      } catch { /* the audit log never fails the reclaim */ }
+    };
+    if (!worktree || !fs.existsSync(worktree)) {
+      kept.push({ run_id: runId, branch, why: 'worktree_absent' });
+      continue;
+    }
+    if (!taskMergeRecorded(repo, ticket, branch)) {
+      kept.push({ run_id: runId, branch, worktree, why: 'ticket_not_merged' });
+      log('skipped', 'ticket_not_merged');
+      continue;
+    }
+    const use = worktreeInUse(worktree, recordRegisteredFamily(record));
+    if (use.inUse) {
+      kept.push({ run_id: runId, branch, worktree, why: use.why });
+      log('skipped', use.why, use.pids);
+      continue;
+    }
+    // The path must still be this worktree's registration, on the recorded branch (or no branch
+    // at all): a seat rebuild that re-pointed the path under a new branch is not ours to remove.
+    const onBranch = worktreeBranch(repo, worktree);
+    if (onBranch && branch && onBranch !== branch) {
+      kept.push({ run_id: runId, branch, worktree, why: 'path_reused' });
+      log('skipped', 'path_reused');
+      continue;
+    }
+    const removed = git(repo, ['worktree', 'remove', '--', worktree]);
+    if (removed.status === 0 && !fs.existsSync(worktree)) {
+      released.push({ run_id: runId, branch, worktree });
+      log('removed', 'ticket_merged');
+    } else {
+      kept.push({ run_id: runId, branch, worktree, why: removed.stderr || 'worktree_remove_failed' });
+      log('failed', removed.stderr || 'worktree_remove_failed');
+    }
+  }
+  return { ok: true, task: ticket, released, kept };
+}
+
 function applyCloseout(repo, input) {
   const dir = residueDir(repo);
   if (!dir) {
@@ -359,6 +617,11 @@ function applyCloseout(repo, input) {
     const gitdir = worktree && fs.existsSync(worktree) ? expectedGitdir(path.dirname(path.dirname(dir)), worktree) : null;
     const tampered = Boolean(worktree && fs.existsSync(worktree) && (!gitdir || !gitfileIntact(worktree, gitdir)));
     const integrationRef = branchShort(input.integrationRef || existing.integration_ref || 'develop');
+    // The resolved fleet task id (rail passes --fleet-task; the record persists it). Only a
+    // 26-char ULID is stored: prose or an unset value never becomes a release key.
+    const fleetTask = TASK_ID_RE.test(String(input.fleetTask || '').trim())
+      ? String(input.fleetTask).trim()
+      : (TASK_ID_RE.test(String(existing.fleet_task || '').trim()) ? String(existing.fleet_task).trim() : null);
     const baseSha = String(input.baseSha || '').trim();
     input.baseSha = baseSha;
     input.noNewCommits = tampered ? false : noNewCommits(repo, tip, baseSha, worktree);
@@ -466,6 +729,18 @@ function applyCloseout(repo, input) {
       worktree,
       size: input.size || existing.size || null,
       integration_ref: integrationRef,
+      fleet_task: fleetTask,
+      // The run family identity (PM ruling g2 (a)): closeout runs inside the run's own process
+      // group, so this is the group the reclaim's liveness judgement must guard. The pgid number
+      // outlives the leader: a same-group child that survives a dead rail parent is still caught.
+      // A second closeout of the same run keeps the FIRST registration (existing): the pgid the
+      // record carries is the one the run's processes were dispatched under.
+      run_pgid: (Number.isSafeInteger(Number(existing.run_pgid)) && Number(existing.run_pgid) > 0)
+        ? Number(existing.run_pgid)
+        : processGroupLeaderId(),
+      run_sid: (Number.isSafeInteger(Number(existing.run_sid)) && Number(existing.run_sid) > 0)
+        ? Number(existing.run_sid)
+        : processGroupSessionId(),
       state: zero ? 'closed' : (branchState === 'awaiting_merge' ? 'awaiting_merge' : 'open'),
       reasons: uniqueReasons,
       zero_residue: zero,
@@ -585,6 +860,7 @@ function main(argv) {
         parentTransferred: flag(argv, '--parent-transferred'),
         dirty: flag(argv, '--dirty'),
         baseSha: arg(argv, '--base-sha'),
+        fleetTask: arg(argv, '--fleet-task'),
       });
       process.stdout.write(`${JSON.stringify(summary)}\n`);
       return 0;
@@ -594,7 +870,12 @@ function main(argv) {
       process.stdout.write(`${JSON.stringify(summaries)}\n`);
       return 0;
     }
-    failOpen('usage: dispatch-residue.js closeout|post-merge --repo <dir> --run <id> ...');
+    if (cmd === 'reclaim') {
+      const result = reclaimTicket(repo, arg(argv, '--fleet-task'));
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      return 0;
+    }
+    failOpen('usage: dispatch-residue.js closeout|post-merge|reclaim --repo <dir> ...');
     return 0;
   } catch (error) {
     failOpen(`fail-open ${error && error.message ? error.message : error}`);
@@ -610,6 +891,9 @@ if (require.main === module) {
 module.exports = {
   applyCloseout,
   postMerge,
+  reclaimTicket,
+  taskMergeRecorded,
+  worktreeInUse,
   isAncestor,
   isProtected,
   KEEP_OUTCOMES,

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# refill-sweep is inventory-only now: the pick-and-start retired with the resident timer, and a
-# non-dry-run run must print the courier handoff line, exit 0, and start no process at all.
-# Negative control: the fake dispatch-refill writes a marker file when called, and the fake fleet
-# logs every call; both must stay empty after a non-dry-run run. The --dry-run inventory cases
-# (running, candidates, reasons) are unchanged. 流水線執行負對照。
+# refill-sweep starts its capped candidates on a non-dry-run round: the fake dispatch-refill
+# records every call and the sweep appends one jsonl row per start, so both must show exactly
+# the capped starts (2 of the 3 startable) and nothing else. Negative control: restoring the
+# retired early-exit (one handoff line, exit 0, no process) or dropping the cap makes the
+# starts block red. The --dry-run inventory cases (running, candidates, reasons) are unchanged.
+# 流水線執行負對照。
 . "$(dirname "$0")/../../hooks/tests/lib.sh"
 SCRIPT="${REFILL_SWEEP_TEST_SCRIPT:-$REPO_ROOT/scripts/refill-sweep.sh}"
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
@@ -61,18 +62,33 @@ make_locks() {
 }
 mkdir -p "$AUTOPILOT_STATE_DIR"
 printf "alpha\t%s\nbeta\t%s\n" "$REPO_ROOT" "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
-# ---- the handoff: a non-dry-run run starts nothing and says where refills go now --------------------------------
-# Negative control: the fake dispatch-refill writes a marker file when called, and the fake fleet
-# logs every call; both must stay empty. Restoring the retired fill loop makes these red.
+# ---- the starts: a non-dry-run round starts its capped candidates, once each ---------------------------------------
+# Negative control: the fake dispatch-refill records every call ($FAKE_CALLS + the marker file)
+# and the sweep appends one jsonl row per start. Restoring the retired early-exit (one handoff
+# line, exit 0, no process) or removing the cap makes every assertion in this block red.
 board_live 0
 make_locks 0
-out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json 2>"$TEST_TMP/starts-stderr")"
 rc=$?
-assert_eq "$rc" '0' 'handoff: non-dry-run exits 0'
-assert_contains "$out" 'refill-adapter.sh' 'handoff: the line names scripts/refill-adapter.sh'
-assert_eq "$(printf '%s\n' "$out" | grep -c .)" '1' 'handoff: exactly one line'
-assert_file_absent "$FAKE_DIR/refill-called" 'handoff: dispatch-refill is never called'
-assert_eq "$(wc -l < "$FAKE_DIR/fleet-calls" | tr -d ' ')" '0' 'handoff: no process is started'
+assert_eq "$rc" '0' 'starts: non-dry-run exits 0'
+assert_contains "$out" '"started":2' 'starts: the row counts exactly the capped starts'
+# The spawns are detached: poll (bounded, ~5 s cap) until the fake dispatch-refill has
+# recorded both calls. The row's started counter is synchronous; the fake's append is not.
+starts_calls="" i=0
+while [ "$i" -lt 100 ]; do
+  starts_calls="$(cat "$FAKE_CALLS" 2>/dev/null)"
+  [ "$(printf '%s\n' "$starts_calls" | grep -c . || true)" -ge 2 ] && break
+  i=$((i + 1)); sleep 0.05
+done
+assert_eq "$(printf '%s\n' "$starts_calls" | grep -c . || true)" '2' 'starts: exactly two dispatch calls (cap 2 of the 3 startable)'
+assert_contains "$starts_calls" '--task 01AAAAAAAAAAAAAAAAAAAAAAAA --foreground' 'starts: first candidate pinned and foreground'
+assert_contains "$starts_calls" '--task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground' 'starts: second candidate pinned and foreground'
+assert_not_contains "$starts_calls" '01CCCCCCCCCCCCCCCCCCCCCCCC' 'starts: the third startable waits for the next round'
+assert_file_exists "$FAKE_DIR/refill-called" 'starts: the fake dispatch-refill ran'
+assert_eq "$(grep -c . "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" 2>/dev/null || true)" '2' 'starts: one jsonl row per start'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" 2>/dev/null)" '"task":"01AAAAAAAAAAAAAAAAAAAAAAAA"' 'starts: the jsonl row names the task'
+assert_contains "$(cat "$TEST_TMP/starts-stderr" 2>/dev/null)" 'started task=01AAAAAAAAAAAAAAAAAAAAAAAA' 'starts: the stderr line names the task'
+assert_file_exists "$AUTOPILOT_STATE_DIR/refill-sweep/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.log" 'starts: the per-task log exists'
 # case1: the dry-run inventory counts eight digest locks and reports the cap.
 board_live 8
 make_locks 8

@@ -22,28 +22,50 @@
 #   5. under the lock, `fleet child start ... --pid $$ --proc-start-time <field 22 of /proc/$$/stat>`.
 #      Failure → jsonl step=start_failed, exit 5, no .started, nothing launched. Success → write .started.
 #      The adapter's OWN pid is used, so start always precedes end (no wait loop).
-#   6. run the leased ticket in the FOREGROUND through scripts/dispatch-refill.sh --task <id> --foreground
-#      (that flag makes dispatch-refill process ONLY this ticket — same eligibility + capacity checks —
-#      and wait for ticket-run, returning its rc). The call is wrapped in `timeout <TTL>` (default 4h,
-#      $REFILL_ADAPTER_TIMEOUT, parsed base-10).
-#   7. regardless of 6's result, `fleet child end ...` with the result (rc 0 → ok, 124 → timeout, else
-#      failed), append one jsonl row, and the adapter exits with 6's rc. A jsonl write failure exits non-0.
+#   6. run the leased ticket in the FOREGROUND through scripts/dispatch-refill.sh --task <id>
+#      --foreground --repo-root <resolved> (that flag makes dispatch-refill process ONLY this
+#      ticket — same eligibility + capacity checks — and wait for ticket-run, returning its rc).
+#      The call is wrapped in `timeout <TTL>` (default 4h, $REFILL_ADAPTER_TIMEOUT, parsed base-10).
+#      <resolved> is the TICKET'S repo (plan v6 機制 5 / v3 修訂 5: never the script's own checkout
+#      by default), resolved in step 2c BEFORE the lock: `fleet task show <id> --json` repo fields
+#      (repo_root / repo / repo_path / cwd, absolute paths only) → else the seat map
+#      <state>/refill-sweep-seats.tsv (seat member → repo) → else the seat's own checkout
+#      (`fleet peers --json` cwd for the seat member) → else the script's own repo as the last
+#      resort. Every candidate must be an absolute path that IS a git checkout; when none verifies
+#      the ticket is refused BEFORE any child is registered and BEFORE any marker is written:
+#      jsonl step=repo_unresolved rc=6, exit 6 — a re-send of the same lease retries cleanly
+#      (補位). --repo-root DIR overrides the whole resolution (explicit wins; tests use it).
+#   7. regardless of 6's result, `fleet child end ...` with the result (rc 0 → ok, 124 → timeout,
+#      else error — the fleet enum is ok|error|killed|timeout), append one jsonl row, and the
+#      adapter exits with 6's rc. A jsonl write failure exits non-0. Every end is a RECEIPT: the
+#      child end call is retried (CHILD_END_ATTEMPTS, default 2) and its rc verified — a refused
+#      end keeps the lease held on the courier (its own TTL reclaims it; the adapter never
+#      fabricates a release) and says so on stderr, so a run is never reported ended when the
+#      courier refused. The lock + .started lifecycle: .started is written ONLY after child start
+#      and cleared on every path that leaves the lease without a COMPLETED dispatch — the
+#      post-start failures (marker write, start row) clear it under the lock, and a dispatch that
+#      does not end ok (a slots-full pinned refusal, a failed run) clears it right after the end
+#      is reported — so the lease slot is free for the next 補位 and a re-send never reports
+#      already_started for a lease that never completed.
 #
 # Every step appends one JSON row {at, task, lease, step, rc} to <state>/refill-adapter.jsonl (kept at
 # its historic location). The lock + .started flags live under <state>/refill-adapter/.
 #
 # USAGE:
-#   bash scripts/refill-adapter.sh --task <26-id> --lease <lease_id> [--seat <member>] [--expires-at <ms>] [--dry-run]
-#   bash scripts/refill-adapter.sh --from-chat "<whole chat text>" [--seat <member>] [--dry-run]
+#   bash scripts/refill-adapter.sh --task <26-id> --lease <lease_id> [--seat <member>] [--expires-at <ms>] [--repo-root DIR] [--dry-run]
+#   bash scripts/refill-adapter.sh --from-chat "<whole chat text>" [--seat <member>] [--repo-root DIR] [--dry-run]
 #
 #   --from-chat   parse the 26-id, the lease_id and the expiry (13-digit epoch ms) out of the chat;
 #                 a missing or malformed field is exit 2 with one line on stderr.
 #   --expires-at  the lease expiry in epoch ms (default: taken from the chat, or none).
+#   --repo-root   the ticket's checkout (v3 修訂 5: the ticket's repo, verified per ticket, not
+#                 the script's own). Overrides the task-show → seat-map → own-repo resolution.
 #   --dry-run     parse + validation, then print the dispatch and child-start commands and exit 0;
 #                 it launches nothing, calls fleet nothing, writes no jsonl, takes no lock.
 #
 # EXIT: 0 dispatched (or already_started); 2 usage/parse failure; 3 lease_expired; 4 lock/state dir
-# unwritable (fail closed); 5 child start failed; otherwise the dispatch-refill rc (step 6).
+# unwritable (fail closed); 5 child start failed; 6 the ticket's repo could not be resolved/verified;
+# otherwise the dispatch-refill rc (step 6).
 #
 # TEST SEAMS (env):
 #   REFILL_ADAPTER_DISPATCH_REFILL   the dispatch script (default <repo>/scripts/dispatch-refill.sh)
@@ -69,20 +91,24 @@ fi
 STATE_DIR="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
 JSONL="$STATE_DIR/refill-adapter.jsonl"
 LOCK_DIR="$STATE_DIR/refill-adapter"
-REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
+# The script's OWN checkout — the LAST-resort repo only (v3 修訂 5: the ticket's repo is resolved
+# per ticket in step 2c, from the ticket's show / the seat map / the seat's peers cwd; the seat
+# map file the sweep writes).
+OWN_REPO="$(cd "$SELF_DIR/.." && pwd)"
+SEATS_MAP="$STATE_DIR/refill-sweep-seats.tsv"
 SLOTS="${AUTOPILOT_REFILL_SLOTS:-8}"
 TTL="${REFILL_ADAPTER_TIMEOUT:-14400}"
 TASK_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
 
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/refill-adapter.sh --task <26-id> --lease <lease_id> [--seat <member>] [--expires-at <ms>] [--dry-run]
-       bash scripts/refill-adapter.sh --from-chat "<whole chat text>" [--seat <member>] [--dry-run]
+usage: bash scripts/refill-adapter.sh --task <26-id> --lease <lease_id> [--seat <member>] [--expires-at <ms>] [--repo-root DIR] [--dry-run]
+       bash scripts/refill-adapter.sh --from-chat "<whole chat text>" [--seat <member>] [--repo-root DIR] [--dry-run]
 EOF
   exit 2
 }
 
-TASK="" ; LEASE="" ; SEAT="" ; EXPIRES_AT="" ; FROM_CHAT="" ; DRY_RUN=0
+TASK="" ; LEASE="" ; SEAT="" ; EXPIRES_AT="" ; FROM_CHAT="" ; DRY_RUN=0 ; REPO_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --task)        [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; TASK="$2"; shift 2 ;;
@@ -90,6 +116,7 @@ while [ $# -gt 0 ]; do
     --seat)        [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT="$2"; shift 2 ;;
     --expires-at)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; EXPIRES_AT="$2"; shift 2 ;;
     --from-chat)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; FROM_CHAT="$2"; shift 2 ;;
+    --repo-root)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_OVERRIDE="$2"; shift 2 ;;
     --dry-run)     DRY_RUN=1; shift ;;
     -h|--help)     usage ;;
     *) echo "refill-adapter: unknown argument: $1" >&2; usage ;;
@@ -165,13 +192,27 @@ append_jsonl() { # <step> <rc>
   printf '%s\n' "$row" >> "$JSONL" || { echo "refill-adapter: cannot write jsonl: $JSONL" >&2; return 1; }
 }
 
-# Report the child's end to the courier. Best effort (a dead courier must not lose the run's rc),
-# so a failure here does not change the exit — the CALLER decides the exit. Used on the normal end
-# (section 7) and on post-registration failures (section 5) so a child that has started is ALWAYS
-# followed by an end: a started child is never left open without one.
+# Report the child's end to the courier — a RECEIPT, not best effort (plan v4/v5: 回報 error、核對回執、
+# 確實放掉租約並補位). The fleet enum is ok|error|killed|timeout; every non-clean dispatch reports
+# `error`. The call is retried once and its answer VERIFIED: rc 0 counts as acknowledged (the
+# shipped CLI prints its verdict on success), anything else is a refused end — the lease stays
+# held on the courier (its own reclaim/TTL expires it; the adapter never fabricates a release)
+# and one stderr line says the receipt was not verified. The CALLER decides the exit either way:
+# a dead courier must not lose the run's rc. Used on the normal end (section 7) and on
+# post-registration failures (section 5's marker-write / start-row paths) so a child that has
+# started is ALWAYS followed by an
+# end: a started child is never left open without one.
+CHILD_END_ATTEMPTS=2
 child_end() { # <status> <result>
-  timeout 10 "$FLEET" child end --seat "$SEAT_RESOLVED" --session "refill-adapter:$LEASE" --child "$LEASE" \
-    --source external --status "$1" --engine "$ENGINE" --task "$TASK" --result "$2" >/dev/null 2>&1 || true
+  local attempt=1 out rc
+  while [ "$attempt" -le "$CHILD_END_ATTEMPTS" ]; do
+    out="$(timeout 10 "$FLEET" child end --seat "$SEAT_RESOLVED" --session "refill-adapter:$LEASE" --child "$LEASE" \
+      --source external --status "$1" --engine "$ENGINE" --task "$TASK" --result "$2" 2>&1)" && rc=0 || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    attempt=$((attempt + 1))
+  done
+  echo "refill-adapter: child end receipt not verified (lease $LEASE status $1): the courier kept the lease; its TTL reclaims it" >&2
+  return 1
 }
 
 # The seat the child is reported under: --seat, else the seat address from the environment, else empty
@@ -203,13 +244,97 @@ proc_start_time() { # <pid> -> field 22 or 0
 
 ENGINE="$(resolve_engine)"
 
+# ---- 1b. the TICKET's repo (v3 修訂 5 / 機制 5): resolved per ticket, never assumed to be this script's
+# own checkout (the helpers are defined here; the CALL is step 2c, before the lock and before any
+# child is registered). Order: --repo-root (explicit override, verified) → `fleet task show <id> --json`
+# repo fields → the sweep's seat map (<state>/refill-sweep-seats.tsv, seat member → repo) → the
+# script's own repo as the last resort. Every candidate must be an absolute path that IS a git
+# checkout (`git -C <dir> rev-parse --git-dir`); a wrong-repo dispatch would run the ticket against
+# the wrong origin/develop, so an unresolved/invalid repo is a refusal (exit 6), never a guess.
+repo_is_git() { [ -n "$1" ] && [ -d "$1" ] && git -C "$1" rev-parse --git-dir >/dev/null 2>&1; }
+
+resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
+  # Both fallback maps key on the BARE member: the seat map's first column and peers[].member.
+  # Take the last address segment here so a full seat address (ns/box/member) can never miss
+  # both lookups and fall through to the script's own checkout (review round 1).
+  local candidate="" seat_member="${SEAT_RESOLVED##*/}"
+  if [ -n "$REPO_OVERRIDE" ]; then
+    repo_is_git "$REPO_OVERRIDE" || return 1
+    printf '%s' "$REPO_OVERRIDE"; return 0
+  fi
+  # 1. the ticket's own show: the repo fields the fleet carries, first absolute path wins.
+  candidate="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      const start = s.indexOf("{"); const end = s.lastIndexOf("}");
+      if (start === -1 || end <= start) process.exit(0);
+      let j; try { j = JSON.parse(s.slice(start, end + 1)); } catch { process.exit(0); }
+      const task = j && j.task && typeof j.task === "object" ? j.task : j;
+      if (!task || typeof task !== "object") process.exit(0);
+      for (const key of ["repo_root", "repo", "repo_path", "cwd"]) {
+        const v = task[key];
+        if (typeof v === "string" && v.startsWith("/")) { process.stdout.write(v); process.exit(0); }
+      }
+      process.exit(0);
+    });' 2>/dev/null)" || candidate=""
+  if repo_is_git "$candidate"; then printf '%s' "$candidate"; return 0; fi
+  # 2. the sweep's seat map: this seat's member (last segment of the address) → its mapped repo.
+  if [ -n "$SEAT_RESOLVED" ] && [ -f "$SEATS_MAP" ]; then
+    candidate="$(awk -F '\t' -v member="$seat_member" '$1 == member {print $2; exit}' "$SEATS_MAP" 2>/dev/null)" || candidate=""
+    if repo_is_git "$candidate"; then printf '%s' "$candidate"; return 0; fi
+  fi
+  # 3. the seat's OWN checkout (v3 修訂 5, the 靜止的席 clause): `fleet peers --json` cwd for this
+  #    seat's member — the machine the seat runs on is this machine, and its working copy is the
+  #    seat's repo even when the adapter script lives in another checkout. Verified like every
+  #    other candidate.
+  if [ -n "$SEAT_RESOLVED" ]; then
+    candidate="$(timeout 20 "$FLEET" peers --json 2>/dev/null | node -e '
+      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+        try {
+          const parsed = JSON.parse(s); const rows = Array.isArray(parsed) ? parsed : parsed.members;
+          if (Array.isArray(rows)) {
+            const row = rows.find(r => r && r.member === process.argv[1]);
+            if (row && typeof row.cwd === "string" && row.cwd.startsWith("/")) process.stdout.write(row.cwd);
+          }
+        } catch {}
+      });' "$seat_member" 2>/dev/null)" || candidate=""
+    if repo_is_git "$candidate"; then printf '%s' "$candidate"; return 0; fi
+  fi
+  # 4. last resort: the script's own checkout. Verified like every other candidate.
+  repo_is_git "$OWN_REPO" && { printf '%s' "$OWN_REPO"; return 0; }
+  return 1
+}
+
 # ---- 2. dry-run: print what would be done; never call fleet, take no lock, write no jsonl -----------
 if [ "$DRY_RUN" -eq 1 ]; then
   SEAT_DISPLAY="${SEAT_RESOLVED:-<seat>}"
+  REPO_DISPLAY="$REPO_OVERRIDE"
+  if [ -z "$REPO_DISPLAY" ]; then REPO_DISPLAY="$OWN_REPO (fallback: the ticket's repo is resolved per ticket at run time)"; fi
   echo "refill-adapter: dry-run task=$TASK lease=$LEASE seat=$SEAT_DISPLAY engine=$ENGINE"
-  echo "refill-adapter: dry-run would dispatch: bash $DISPATCH_REFILL --task $TASK --foreground --seat $SEAT_FOR_DISPATCH --repo-root $REPO_ROOT --slots $SLOTS"
+  echo "refill-adapter: dry-run would dispatch: bash $DISPATCH_REFILL --task $TASK --foreground --seat $SEAT_FOR_DISPATCH --repo-root <ticket repo: ${REPO_DISPLAY}> --slots $SLOTS"
   echo "refill-adapter: dry-run would run: $FLEET child start --seat $SEAT_RESOLVED --session refill-adapter:$LEASE --child $LEASE --source external --engine $ENGINE --task $TASK --pid \$\$"
   exit 0
+fi
+
+# ---- 2b. the state dir must be writable BEFORE any fleet traffic (fail closed, exit 4) ----------------
+# Section 3 re-checks this; the probe here is for ORDER: an unwritable state dir must fail closed
+# before the resolver talks to fleet at all (a run that cannot be recorded must not act), and the
+# repo-unresolved refusal below must be able to record its jsonl row.
+if ! mkdir -p "$LOCK_DIR" 2>/dev/null; then
+  echo "refill-adapter: state dir not writable: $LOCK_DIR" >&2
+  exit 4
+fi
+
+# ---- 2c. the ticket's repo, verified per ticket (v3 修訂 5 / 機制 5) ----------------------------------
+# Resolution is read-only fleet traffic and runs BEFORE the lock and the child start (helpers: 1b):
+# an unresolved repo refuses the lease with jsonl step=repo_unresolved rc=6 and exit 6 — no child
+# is ever registered and no .started marker exists, so a re-send of the same lease retries cleanly
+# (補位) and nothing is left open on the courier. A wrong-repo dispatch would run the ticket against
+# the wrong origin/develop, so this is a refusal, never a guess.
+TICKET_REPO="$(resolve_ticket_repo)"
+if [ -z "$TICKET_REPO" ]; then
+  echo "refill-adapter: the ticket's repo could not be resolved or verified (task $TASK): nothing dispatched" >&2
+  append_jsonl "repo_unresolved" 6 || true
+  exit 6
 fi
 
 # ---- 3. lock & dedup (fail closed) ------------------------------------------------------------------
@@ -257,12 +382,15 @@ if [ "$child_rc" -ne 0 ]; then
   exit 5
 fi
 # Success: the child is REGISTERED. From here on, any failure (marker write, start row) must still
-# END that child — a started child is never left open — and must NOT leave a .started marker for a
-# lease that never dispatched (or a later re-send would report already_started while dispatch never
-# ran). So both failures: child end (failed) + remove the marker + exit non-zero.
+# END that child with --status error and a VERIFIED receipt (plan v4/v5: 回報 error、核對回執), and
+# must NOT leave a .started marker for a lease that never dispatched (or a later re-send would
+# report already_started while dispatch never ran — 補位 would be blocked). So every path below:
+# child end error + remove the marker + exit non-zero. The marker is removed under the lock the
+# caller still holds; the lock is released on every exit. (The repo refusal is step 2c — BEFORE
+# the child is registered: it ends nothing because it started nothing.)
 if ! printf '%s\n' "$(now_ms)" > "$LOCK_DIR/$LEASE.started" 2>/dev/null; then
   echo "refill-adapter: cannot write .started" >&2
-  child_end failed "cannot write .started"
+  child_end error "cannot write .started" || true
   rm -f "$LOCK_DIR/$LEASE.started" 2>/dev/null || true
   flock -u "$LOCK_FD" 2>/dev/null
   { exec {LOCK_FD}>&-; } 2>/dev/null || true
@@ -270,27 +398,41 @@ if ! printf '%s\n' "$(now_ms)" > "$LOCK_DIR/$LEASE.started" 2>/dev/null; then
 fi
 append_jsonl "start" 0 || {
   echo "refill-adapter: cannot write the start row; ending the child and clearing the marker" >&2
-  child_end failed "telemetry start row failed"
+  child_end error "telemetry start row failed" || true
   rm -f "$LOCK_DIR/$LEASE.started" 2>/dev/null || true
   flock -u "$LOCK_FD" 2>/dev/null
   { exec {LOCK_FD}>&-; } 2>/dev/null || true
   exit 1
 }
-# Release the lock before the (long) foreground dispatch: a racing re-send now sees .started.
+# The ticket's repo was already resolved and verified in step 2c: release the lock before the
+# (long) foreground dispatch — a racing re-send now sees .started.
 flock -u "$LOCK_FD" 2>/dev/null
 { exec {LOCK_FD}>&-; } 2>/dev/null || true
 
 # ---- 6. run the leased ticket in the foreground (only this ticket; wait for ticket-run) --------------
 timeout "$TTL" bash "$DISPATCH_REFILL" --task "$TASK" --foreground \
-  --seat "$SEAT_FOR_DISPATCH" --repo-root "$REPO_ROOT" --slots "$SLOTS"
+  --seat "$SEAT_FOR_DISPATCH" --repo-root "$TICKET_REPO" --slots "$SLOTS"
 dispatch_rc=$?
 
 # ---- 7. report the end regardless of the dispatch result ----------------------------------------------
+# The fleet child-end enum is ok|error|killed|timeout: every non-clean result is `error` (a
+# slots-full pinned refusal, a failed run, an undecidable eligibility — all land here). The end is
+# a receipt (child_end verifies it and reports an unverified one on stderr); the run's own rc is
+# the adapter's exit either way.
 case "$dispatch_rc" in
   0)   end_status=ok ;;
   124) end_status=timeout ;;
-  *)   end_status=failed ;;
+  *)   end_status=error ;;
 esac
-child_end "$end_status" "refill rc=$dispatch_rc"
+child_end "$end_status" "refill rc=$dispatch_rc" || true
+if [ "$dispatch_rc" -ne 0 ]; then
+  # 租約釋放 + 補位 (plan v4/v5): the dispatch did not end ok — a slots-full pinned refusal, a
+  # failed run, an undecidable eligibility — so the ticket was NOT consumed by this lease. Free
+  # the lease slot: a re-send of the same lease retries instead of reporting already_started for
+  # a run that never completed (a NEW lease would dispatch regardless; the per-ticket digest
+  # lock, if a dying run still holds it, refuses the retry — the ticket is never double-run).
+  # Best effort: the lease lock is already released and the courier re-decides the ticket either way.
+  rm -f "$LOCK_DIR/$LEASE.started" 2>/dev/null || true
+fi
 append_jsonl "end" "$dispatch_rc" || exit 1
 exit "$dispatch_rc"

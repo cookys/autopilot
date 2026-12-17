@@ -2456,6 +2456,23 @@ assert_eq "$(node -e 'const a=JSON.parse(require("fs").readFileSync(0,"utf8"));p
 assert_artifact_schema "$OUT" "growth refusal artifact matches schema"
 assert_contains "$(cat "$TEST_TMP/growth-refuse.err")" "--confirm-growth" \
   "growth refusal prints the resume command carrying --confirm-growth"
+# The resume line replays the COMPLETE argv, every token single-quote shell-escaped, on its OWN
+# line ending with the --confirm-growth placeholder — pasting it (with <reason> replaced) re-runs
+# this exact round. The old line dropped every option that was not ticket/session/generation,
+# left <reason> unquoted (a shell read it as redirection) and glued a period onto the command.
+GROWTH_RESUME_LINE="$(grep -m1 "^'node' 'scripts/dispatch-plan-review\.js' " "$TEST_TMP/growth-refuse.err")"
+assert_contains "$GROWTH_RESUME_LINE" "'--plan-file'" \
+  "growth resume line carries --plan-file (the complete argv, not just ticket/session/generation)"
+assert_contains "$GROWTH_RESUME_LINE" "'--repo-root'" \
+  "growth resume line carries --repo-root"
+case "$GROWTH_RESUME_LINE" in
+  *"'--confirm-growth' '<reason>'") __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "growth resume line must end with --confirm-growth '<reason>': $GROWTH_RESUME_LINE" ;;
+esac
+GROWTH_RESUME_REPLACED="${GROWTH_RESUME_LINE//<reason>/scope grew to fold the generation-1 blocker fixes}"
+printf '%s\n' "$GROWTH_RESUME_REPLACED" | bash -n
+assert_eq "$?" "0" \
+  "growth resume line parses as shell once <reason> is replaced with an actual reason"
 assert_file_absent "$GROWTH_SESSION_DIR/terminal-plan_growth_hard_stop.json" \
   "growth refusal writes no terminal lock artifact"
 assert_eq "$(json_field "$(cat "$GROWTH_STATE")" terminal)" "false" \

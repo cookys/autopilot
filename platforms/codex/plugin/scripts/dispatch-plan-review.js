@@ -1423,6 +1423,12 @@ function seamEntry(sequence, seatId, attempt, legacyEnv) {
   return null;
 }
 
+// Single-quote shell escaping (' becomes '\''): one safe token per argv element, so a printed
+// resume command re-runs the SAME round verbatim no matter what the original values contained.
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
 function sleepMilliseconds(milliseconds) {
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || milliseconds > 10000) {
     throw new CliError('response seam delay_ms must be an integer from 0 to 10000', 4);
@@ -2850,19 +2856,18 @@ function main() {
             });
             early = { ...early, policy_version: 2, convergence: derivedGrowth.block };
           }
-          const resume = [
-            'node', 'scripts/dispatch-plan-review.js',
-            '--ticket', opts.ticket,
-            '--session-id', opts.sessionId,
-            '--generation', String(opts.generation),
-            '--confirm-growth', '<reason>',
-          ];
-          const line = resume.join(' ');
+          // The resume line replays the COMPLETE current argv, each token single-quote escaped, so
+          // pasting it re-runs exactly this round (the old line dropped every option that was not
+          // ticket/session/generation, left <reason> unquoted so a shell read it as redirection,
+          // and glued a period onto the command). It lives on its OWN line, so the line itself
+          // never carries a trailing period.
+          const resumeTokens = ['node', 'scripts/dispatch-plan-review.js', ...process.argv.slice(2)];
+          if (!resumeTokens.includes('--confirm-growth')) resumeTokens.push('--confirm-growth', '<reason>');
+          const line = resumeTokens.map(shellQuote).join(' ');
           process.stderr.write(`dispatch-plan-review: plan_growth_hard_stop: plan grew ${ratio.numerator}/${ratio.denominator} versus the frozen baseline (${state.baseline_plan_bytes} bytes), past the stop ratio ${state.growth_stop_ratio}. `
             + '0 seats dispatched; this refusal is NOT terminal — the same session stays resumable. '
-            + 'Depth-0 confirms the growth by re-running the same round with --confirm-growth "<reason>", e.g. '
-            + `${line}. `
-            + 'The reason is recorded in the generation artifact (growth_confirmation). Never raise the growth ratios.\n');
+            + `Depth-0 confirms the growth by re-running this exact round with --confirm-growth '<reason>':\n${line}\n`
+            + 'Replace <reason> with the confirmation text. The reason is recorded in the generation artifact (growth_confirmation). Never raise the growth ratios.\n');
         }
       }
 

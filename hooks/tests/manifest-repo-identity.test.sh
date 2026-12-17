@@ -156,8 +156,11 @@ eq "0" "$?" "resolver: no repo anywhere -> null/null (not a failure)"
 # consuming repository root" — because `git rev-parse --show-toplevel` ran against the
 # caller's (non-git) cwd, never against the --repo-root clone. The fix absolutizes the
 # provided relative file args (here the relative --prompt-file) against the caller's cwd,
-# then cd's into $REPO_ROOT, so the worktree is created against the target repo (registered in
-# its worktree list, under the default worktree parent) and the brief stays readable. (Section 2 above used a git cwd, so the bug did not reproduce.)
+# then cd's into $REPO_ROOT, so the worktree is created against the target repo and the brief
+# stays readable. (Section 2 above used a git cwd, so the bug did not reproduce.) The rail removes
+# the worktree at closeout, so `git worktree list` can no longer show it afterwards; the criterion
+# is instead that this run's manifest recorded the TARGET repo's identity (its path is the repo
+# root's pwd -P) — the field every other case in this file reads.
 NONGIT_CWD="$TEST_TMP/non-git-cwd"; mkdir -p "$NONGIT_CWD"
 echo "create ok.txt" > "$NONGIT_CWD/brief.txt"
 RUNS_NONGIT="$TEST_TMP/runs-hetero-nongit"
@@ -173,16 +176,9 @@ assert_not_contains "$NONGIT_OUT" "prompt file not readable" \
   "hetero non-git cwd + --repo-root: relative --prompt-file still resolves (absolutized before cd)"
 NONGIT_MF="$(one_manifest "$RUNS_NONGIT")"
 [ -n "$NONGIT_MF" ] || fail "hetero non-git cwd + --repo-root: no manifest written"
-NONGIT_WT="$(mf_get "$NONGIT_MF" worktree)"
-case "$NONGIT_WT" in
-  "<absent>"|"<null>"|"") fail "hetero non-git cwd + --repo-root: no worktree recorded in manifest" ;;
-  *)
-    # The worktree lives under the default worktree parent (e.g. hetero-wt/hetero-feat-ri-...),
-    # not inside the repo dir — the criterion is that it is registered in the target repo.
-    assert_contains "$(git -C "$SBX" worktree list --porcelain)" "$NONGIT_WT" \
-      "hetero non-git cwd + --repo-root: worktree registered in the target repo (got $NONGIT_WT)"
-    ;;
-esac
+NONGIT_ID="$(mf_get "$NONGIT_MF" repo_identity)"
+eq "$EXPECT_A" "$NONGIT_ID" \
+  "hetero non-git cwd + --repo-root: manifest repo_identity == target repo's identity (got $NONGIT_ID)"
 
 # --- 3. outside any git repo: review/author record null, no crash ---------------
 for rail in review author; do

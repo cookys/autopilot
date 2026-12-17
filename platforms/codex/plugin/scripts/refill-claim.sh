@@ -217,7 +217,7 @@ case "$CMD" in
     ;;
   reconcile)
     with_lock || exit 4
-    node - -- "$STORE" <<'NODE'
+    node - "$STORE" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const store = process.argv[2];

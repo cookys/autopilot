@@ -383,8 +383,11 @@ fi
 # When the dispatcher already acquired, REFILL_CLAIM_TOKEN re-enters that claim.
 if [ "$DRY_RUN" -ne 1 ]; then
   CLAIM_SH="${TICKET_RUN_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
-  claim_ver="${AUTOPILOT_TICKET_VERSION:-}"
-  if [ -z "$claim_ver" ]; then
+  if [ -z "${AUTOPILOT_TICKET_VERSION:-}" ]; then
+    # The claim version must be known BEFORE the child is registered, so a failed or
+    # malformed task show refuses with nothing started and no claim left behind
+    # (same ordering as refill-adapter.sh step 4). One version key for sweep,
+    # dispatch, adapter, and ticket-run.
     claim_rev="${REFILL_CLAIM_REVISION:-}"
     if [ -z "$claim_rev" ]; then
       fleet_bin="${FLEET_BIN:-${AUTOPILOT_FLEET_BIN:-fleet}}"
@@ -397,11 +400,13 @@ if [ "$DRY_RUN" -ne 1 ]; then
           process.stdout.write(rev);
         });')" || { echo "ticket-run: invalid task JSON" >&2; exit 4; }
     fi
-    claim_ver="$(bash "$CLAIM_SH" version --ticket "$FLEET_TASK" --revision "$claim_rev")" || {
+    AUTOPILOT_TICKET_VERSION="$(bash "$CLAIM_SH" version --ticket "$FLEET_TASK" --revision "$claim_rev")" || {
       echo "ticket-run: claim version failed; nothing started" >&2
       exit 4
     }
+    export AUTOPILOT_TICKET_VERSION
   fi
+  claim_ver="$AUTOPILOT_TICKET_VERSION"
   if [ -n "${REFILL_CLAIM_TOKEN:-}" ]; then
     hold_rc=0
     bash "$CLAIM_SH" bind --ticket "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" --executor "$$" >/dev/null || hold_rc=$?

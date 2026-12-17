@@ -148,34 +148,51 @@ begin_scratch_clone() { # <err-file>
 _SAVED_SETUP_SCRATCH="$(declare -f setup_scratch_clone)"
 _SAVED_TMPDIR="$TMPDIR"
 
-# 2f. Fallback success must clear the identity-gate refusal (CL_RC was 1).
-_STUB_N=0
-setup_scratch_clone() {
-  _STUB_N=$((_STUB_N + 1))
-  if [ "$_STUB_N" -eq 1 ]; then return 1; fi
-  return 0
-}
-begin_scratch_clone "$TEST_TMP/clone-rc.err"
-assert_eq "$CL_RC" "0" "case2f: /tmp fallback success resets CL_RC from 1 to 0"
-assert_eq "$_STUB_N" "2" "case2f: fallback calls setup_scratch_clone a second time"
-release_scratch_parents
-
-# 2g. The /tmp fallback parent is outside $TEST_TMP and the EXIT helper removes it.
-CL_ALT_PARENT="$(mktemp -d /tmp/scratch-clone-XXXXXX)"
-_ALT_LEAK="$CL_ALT_PARENT"
-case "$_ALT_LEAK" in
-  /tmp/scratch-clone-*) ;;
-  *) fail "case2g: fallback parent must be /tmp/scratch-clone-* (got $_ALT_LEAK)" ;;
-esac
-case "$_ALT_LEAK" in
-  "$TEST_TMP"/*) fail "case2g: fallback parent must sit outside TEST_TMP" ;;
-esac
-release_scratch_parents
-if [ -e "$_ALT_LEAK" ]; then
-  fail "case2g: fallback parent $_ALT_LEAK survived release_scratch_parents"
-else
-  assert_eq "gone" "gone" "case2g: /tmp fallback parent is removed by release_scratch_parents"
+# 2f/2g exercise the /tmp fallback, which needs a writable /tmp — the identity gate's own
+# fallback TMPDIR (it probes that path before trusting a fallback clone). A host whose /tmp is
+# read-only (sandboxed lane hosts) cannot host that fallback at all, so the two cases SKIP on
+# that precondition only — same guard shape as codex-plugin-package.test.sh's bwrap namespace
+# precondition; on a writable-/tmp host every assertion below runs unchanged.
+_TMP_FALLBACK_OK=""
+if _probe="$(mktemp /tmp/ctrr-wprobe-XXXXXX 2>/dev/null)"; then
+  rm -f "$_probe"
+  _TMP_FALLBACK_OK=1
 fi
+unset _probe
+
+if [ "$_TMP_FALLBACK_OK" != "1" ]; then
+  echo "SKIP [check-tmp-residue-registry] /tmp is not writable on this host (case2f/case2g precondition: the gate's /tmp fallback)"
+else
+  # 2f. Fallback success must clear the identity-gate refusal (CL_RC was 1).
+  _STUB_N=0
+  setup_scratch_clone() {
+    _STUB_N=$((_STUB_N + 1))
+    if [ "$_STUB_N" -eq 1 ]; then return 1; fi
+    return 0
+  }
+  begin_scratch_clone "$TEST_TMP/clone-rc.err"
+  assert_eq "$CL_RC" "0" "case2f: /tmp fallback success resets CL_RC from 1 to 0"
+  assert_eq "$_STUB_N" "2" "case2f: fallback calls setup_scratch_clone a second time"
+  release_scratch_parents
+
+  # 2g. The /tmp fallback parent is outside $TEST_TMP and the EXIT helper removes it.
+  CL_ALT_PARENT="$(mktemp -d /tmp/scratch-clone-XXXXXX)"
+  _ALT_LEAK="$CL_ALT_PARENT"
+  case "$_ALT_LEAK" in
+    /tmp/scratch-clone-*) ;;
+    *) fail "case2g: fallback parent must be /tmp/scratch-clone-* (got $_ALT_LEAK)" ;;
+  esac
+  case "$_ALT_LEAK" in
+    "$TEST_TMP"/*) fail "case2g: fallback parent must sit outside TEST_TMP" ;;
+  esac
+  release_scratch_parents
+  if [ -e "$_ALT_LEAK" ]; then
+    fail "case2g: fallback parent $_ALT_LEAK survived release_scratch_parents"
+  else
+    assert_eq "gone" "gone" "case2g: /tmp fallback parent is removed by release_scratch_parents"
+  fi
+fi
+unset _TMP_FALLBACK_OK
 
 # 2h. A failed primary mktemp is a hard failure and does not call setup_scratch_clone.
 _STUB_N=0

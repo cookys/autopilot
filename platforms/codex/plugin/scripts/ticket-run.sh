@@ -228,8 +228,9 @@ PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
 RESOLVE_SCRIPT="${TICKET_RUN_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
 [ -n "${AUTOPILOT_RESOLVE_DISPATCH:-}" ] && RESOLVE_SCRIPT="$AUTOPILOT_RESOLVE_DISPATCH"
 # Verified-writeback lib (plan 2026-12-16 deliverable 3): the idempotent comment path lives
-# in lib/fleet-task.js (writebackKey / readComments / writebackVerified).
-FLEET_TASK_JS="$SELF_DIR/lib/fleet-task.js"
+# in lib/fleet-task.js (writebackKey / readComments / writebackVerified). AUTOPILOT_FLEET_TASK_JS
+# overrides the path (test seam), same precedence as AUTOPILOT_STAGE_EVENT_JS / AUTOPILOT_ATTACH_RECEIPT_JS.
+FLEET_TASK_JS="${AUTOPILOT_FLEET_TASK_JS:-$SELF_DIR/lib/fleet-task.js}"
 # The merged-stage stage event (scripts/lib/stage-event.js): one progress line plus the typed
 # release wait the ticket parks on until the rollout goes live. AUTOPILOT_STAGE_EVENT_JS
 # overrides the path (test seam), same precedence as dispatch-hetero.sh / land-branch.js.
@@ -890,6 +891,21 @@ writeback_result() { # terminal rc extra_json
     "$terminal" "$rc" "$STEPS_JSON" "${COMMIT:-}" "${MERGE_SHA:-}" "${LAST_REVIEW:--:-}" 2>/dev/null)" || res_json=""
   if [ -z "$res_json" ]; then
     echo "ticket-run: writeback failed for $FLEET_TASK (judgement pass crashed); result stays on the state record" >&2
+    # A crashed node pass is an EXCEPTION like any refusal: persist the synthetic record into
+    # the batch results dir too, so the sweep's --writeback-report lists this run instead of
+    # reporting an empty exception list while the refusal lives only on the per-run --out file.
+    # verdict=exception / reason=writeback_crashed / writeback=not_written is the record shape
+    # the report's exception classifier reads.
+    WRITEBACK_JSON="$(node -e '
+      const [task, runId, version, terminal, rc] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({
+        run_id: runId, task, version: version || null, terminal,
+        verdict: "exception", reason: "writeback_crashed", done_when: [], gap: null,
+        next: "ticket", owner: null, commit: null, merge_sha: null, review: null,
+        comments: 0, writeback: "not_written",
+      }));
+    ' "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "$WRITEBACK_VER" "$terminal" "$rc" 2>/dev/null)" || WRITEBACK_JSON=""
+    persist_writeback_record
     return 0
   fi
   WRITEBACK_JSON="$res_json"
@@ -897,18 +913,29 @@ writeback_result() { # terminal rc extra_json
   verdict="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).verdict||""))}catch{process.stdout.write("")}' "$WRITEBACK_JSON" 2>/dev/null)" || verdict=""
   if [ "$verdict" != "success" ]; then
     # Exception (unreadable / version changed / evidence missing): one line, no comment, and
-    # the state carries the exception — a refused writeback is never a success claim.
+    # the state carries the exception — a refused writeback is never a success claim. The
+    # exception record also lands in the batch results dir: a refusal that exists only on the
+    # per-run --out file would let --writeback-report emit an empty exception list and exit 0.
     echo "ticket-run: writeback refused for $FLEET_TASK ($(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).reason||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null))" >&2
+    persist_writeback_record
     return 0
   fi
   if [ "$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).writeback||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null)" != "written" ]; then
     echo "ticket-run: writeback not confirmed for $FLEET_TASK; result stays on the state record" >&2
   fi
-  # The result record also lands in the batch results dir (AUTOPILOT_DISPATCH_RUNS_DIR, the
-  # same runs-dir rule dispatch-refill uses for its --out files) so the sweep's
-  # --writeback-report can aggregate it: per-ticket detail stays here and on the original
-  # ticket, the batch gets one summary + one exception list. Best effort: no runs dir means
-  # no batch aggregation this round, and a dir that cannot be written never fails the run.
+  persist_writeback_record
+}
+
+# The result record (WRITEBACK_JSON) lands in the batch results dir (AUTOPILOT_DISPATCH_RUNS_DIR,
+# the same runs-dir rule dispatch-refill uses for its --out files) so the sweep's
+# --writeback-report can aggregate it: per-ticket detail stays here and on the original ticket,
+# the batch gets one summary + one exception list. EVERY terminal path persists the record —
+# success, exception (version_changed / evidence_missing / ticket_unreadable) and a crashed
+# judgement pass alike — so the report's exception list is never empty while a refusal exists.
+# Best effort: no runs dir means no batch aggregation this round, and a dir that cannot be
+# written never fails the run.
+persist_writeback_record() {
+  [ -n "$WRITEBACK_JSON" ] || return 0
   local results_dir results_tmp
   results_dir="${AUTOPILOT_DISPATCH_RUNS_DIR:-}"
   if [ -n "$results_dir" ]; then

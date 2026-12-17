@@ -116,12 +116,16 @@ function readComments(taskId, opts = {}) {
   return { ok: true, comments: task.comments.map((c) => (c && typeof c.text === 'string' ? c.text : '')).filter(Boolean) };
 }
 
-// Idempotent writeback: verify against the ticket, then comment once. `verify` runs BEFORE any
-// fleet write and decides success/exception from the fresh show; `text` carries the key line
-// (writebackKey) as its first line. A write with an UNKNOWN outcome (timeout / signal / hub down)
-// re-reads the ticket first: the key already on the ticket means the write landed (result
-// present, no duplicate), otherwise ONE retry is sent. Every refusal returns {ok:false} — the
-// caller never treats a refused writeback as a delivered result.
+// Idempotent writeback: READ the ticket's comments FIRST, then comment once — no write is ever
+// blind. `verify` runs before the read and decides success/exception from the fresh show;
+// `text` carries the key line (writebackKey) as its first line, and a comment is skipped when a
+// SUCCESSFUL read already carries a comment whose FIRST line equals the key (a substring match
+// would read key ...|rev-1 as present inside ...|rev-10). A write with an UNKNOWN outcome
+// (timeout / signal / hub down) reads again: the key on the ticket means the write landed (no
+// duplicate); a second comment goes out ONLY when that new read succeeded AND the key is
+// absent — a failed or incomplete read after an unknown outcome returns {ok:false} (no second
+// comment), so a timeout that landed can never be duplicated by the retry. Every refusal
+// returns {ok:false} — the caller never treats a refused writeback as a delivered result.
 function writebackVerified(taskId, runId, version, text, verify, opts = {}) {
   const key = writebackKey(runId, taskId, version);
   if (!verify || typeof verify !== 'function') return { ok: false, reason: 'no_verifier', key };
@@ -134,7 +138,14 @@ function writebackVerified(taskId, runId, version, text, verify, opts = {}) {
   if (!v || v.ok !== true) {
     return { ok: false, key, verdict: null, exception: (v && v.reason) || 'verify_failed', detail: (v && v.detail) || null, comments: 0 };
   }
+  const keyLine = (c) => String(c).split('\n')[0].trim() === key;
   const body = `${key}\n${text}`;
+  // Read BEFORE any comment: a re-run whose comment already landed is recognized here and
+  // reports the delivery without posting a second [writeback] line.
+  const pre = readComments(taskId, { timeoutMs: opts.readTimeoutMs });
+  if (pre.ok && pre.comments.some(keyLine)) {
+    return { ok: true, key, verdict: v.verdict || null, comments: 0, already_present: true };
+  }
   const first = comment(taskId, body);
   if (first.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1 };
   // Unknown outcome: a spawn timeout, the hub breaker, a killed/no-status write, or a
@@ -142,9 +153,14 @@ function writebackVerified(taskId, runId, version, text, verify, opts = {}) {
   // real failure: report it, never retry.
   const unknown = Boolean(first.timedOut) || Boolean(first.hubDown) || !first.status || first.status === 124;
   if (!unknown) return { ok: false, reason: 'comment_failed', error: first.error, key };
-  // Unknown outcome: check the ticket before retrying (never blind-retry).
+  // Unknown outcome: check the ticket before retrying (never blind-retry). The retry needs a
+  // SUCCESSFUL new read that lacks the key; a read that failed (or came back without the
+  // comments array) leaves the outcome unknown — a second comment on top of a landed write
+  // would duplicate it — so report ok:false and let the caller treat the writeback as
+  // undelivered instead.
   const rc = readComments(taskId, { timeoutMs: opts.readTimeoutMs });
-  if (rc.ok && rc.comments.some((c) => c.includes(key))) {
+  if (!rc.ok) return { ok: false, reason: 'comment_timeout_unconfirmed', error: rc.error || rc.reason || 'read_failed', key, retried: false };
+  if (rc.comments.some(keyLine)) {
     return { ok: true, key, verdict: v.verdict || null, comments: 0, already_present: true };
   }
   const second = comment(taskId, body);

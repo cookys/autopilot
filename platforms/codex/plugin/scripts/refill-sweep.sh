@@ -134,7 +134,11 @@ esac
 if [ "$REPORT" -eq 1 ]; then
   [ -n "$SEAT_FILTER" ] || { echo "refill-sweep: --writeback-report requires --seat" >&2; exit 2; }
   member="${SEAT_FILTER##*/}"
-  report_dir="${REPORT_STATE_DIR:-${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}}}"
+  # The batch scope is explicit: --state-dir or AUTOPILOT_DISPATCH_RUNS_DIR. Neither set is a
+  # usage error -- falling through to the shared temp root would fold unrelated temp JSON (and
+  # dispatch-refill --out files sharing the runs dir) into this batch's one summary.
+  report_dir="${REPORT_STATE_DIR:-${AUTOPILOT_DISPATCH_RUNS_DIR:-}}"
+  [ -n "$report_dir" ] || { echo "refill-sweep: --writeback-report needs --state-dir or AUTOPILOT_DISPATCH_RUNS_DIR" >&2; exit 2; }
   node -e '
     const fs = require("fs");
     const path = require("path");
@@ -142,10 +146,14 @@ if [ "$REPORT" -eq 1 ]; then
     const exceptions = [];
     const summary = { batch: runId, seat, seen: 0, written: 0, not_written: 0, exception: 0 };
     let files = [];
-    try { files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort(); } catch { exceptions.push({ record: "-", reason: "results_dir_unreadable" }); }
+    // Only the records of THIS batch: ticket-run writes ticket-run-<task>-<run-id>.json. Every
+    // other *.json in the dir (unrelated temp files, dispatch-refill --out files sharing it) is
+    // not a ticket-run result and must never enter the summary - not as a seen record, not as
+    // an exception.
+    try { files = fs.readdirSync(dir).filter((f) => /^ticket-run-.*\.json$/.test(f)).sort(); } catch { exceptions.push({ record: "-", reason: "results_dir_unreadable" }); }
     for (const f of files) {
       const p = path.join(dir, f);
-      summary.seen += 1; // every record file in the dir is seen, even when it cannot be read
+      summary.seen += 1; // every ticket-run record file in the dir is seen, even when it cannot be read
       let doc;
       try { doc = JSON.parse(fs.readFileSync(p, "utf8")); } catch { exceptions.push({ record: f, reason: "record_unreadable" }); continue; }
       if (!doc || typeof doc !== "object") { exceptions.push({ record: f, reason: "record_unreadable" }); continue; }

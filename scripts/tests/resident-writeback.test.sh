@@ -22,6 +22,10 @@ T_EVI=01WBCKEV000000000000000000
 T_TO=01WBCKTM000000000000000000
 T_UNR=01WBCKNR000000000000000000
 T_IDEM=01WBCKDM000000000000000000
+T_TOFU=01WBCKTF000000000000000000
+T_TOFU2=01WBCKTG000000000000000000
+T_REV1=01WBCKR1000000000000000000
+T_CRASH=01WBCKCR000000000000000000
 
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
 mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR"
@@ -36,8 +40,9 @@ mkdir -p "$STUB"
 CALLS="$TEST_TMP/fleet-calls"
 SHOW="$TEST_TMP/show.json"
 COMMENTS="$TEST_TMP/comments.log"
-: > "$CALLS"; : > "$COMMENTS"
-export FAKE_CALLS="$CALLS" FAKE_SHOW_JSON="$SHOW" FAKE_COMMENTS="$COMMENTS"
+SHOW_TAGS="$TEST_TMP/show-tags"
+: > "$CALLS"; : > "$COMMENTS"; : > "$SHOW_TAGS"
+export FAKE_CALLS="$CALLS" FAKE_SHOW_JSON="$SHOW" FAKE_COMMENTS="$COMMENTS" FAKE_SHOW_TAGS="$SHOW_TAGS"
 cat > "$STUB/fleet" <<'FLEET'
 #!/usr/bin/env bash
 # Every verb is logged to $FAKE_CALLS; the tests count everything that is NOT task show /
@@ -65,8 +70,33 @@ case "$verb" in
     exit 0 ;;
   "task show")
     [ "${STUB_SHOW_FAIL:-0}" = 1 ] && exit 7
-    # STUB_FLIP_AFTER_SHOWN=1: serve the fixture as-is for the FIRST show, then a rev-2 copy
-    # for every show after it (deterministic version-change negative control).
+    # Phase-tagged fault knobs (a task show logs itself BEFORE the case runs, so $FAKE_CALLS
+    # already carries this call). Counting raw show calls is not enough: the ticket carries
+    # several reads before the writeback (claim gate, delivery receipt), so the knobs key on
+    # WHAT the caller is doing instead of on a call number. The stub appends one tag per show
+    # to $FAKE_SHOW_TAGS (one line each; the tag lines never enter $FAKE_CALLS).
+    if [ "${STUB_COMMENT_TIMEOUT:-0}" != 0 ] && grep -q '^task comment' "$FAKE_CALLS" 2>/dev/null; then
+      echo writeback-followup >> "$FAKE_SHOW_TAGS"
+      # STUB_SHOW_FAIL_AFTER_COMMENT=1: the follow-up read AFTER an unknown-outcome write
+      # fails (exit 7) — the outcome stays unconfirmed.
+      if [ "${STUB_SHOW_FAIL_AFTER_COMMENT:-0}" = 1 ]; then
+        exit 7
+      fi
+      # STUB_SHOW_NO_COMMENTS_AFTER_COMMENT=1: from the follow-up read onward the fixture is
+      # served WITHOUT its comments array — task show succeeds but readComments cannot confirm
+      # the key either way.
+      if [ "${STUB_SHOW_NO_COMMENTS_AFTER_COMMENT:-0}" = 1 ]; then
+        node -e '
+          const fs = require("fs");
+          const doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          delete doc.comments;
+          process.stdout.write(JSON.stringify(doc) + "\n");
+        ' "$FAKE_SHOW_JSON"
+        exit 0
+      fi
+    fi
+    # STUB_FLIP_AFTER_SHOWN=1: serve the fixture as-is for the FIRST task show, then a rev-2
+    # copy for every show after it (deterministic version-change negative control).
     if [ "${STUB_FLIP_AFTER_SHOWN:-0}" = 1 ]; then
       n="$(grep -c '^task show' "$FAKE_CALLS" 2>/dev/null)" || n=0
       if [ "${n:-0}" -ge 2 ]; then
@@ -79,6 +109,7 @@ case "$verb" in
         exit 0
       fi
     fi
+    echo plain >> "$FAKE_SHOW_TAGS"
     cat "$FAKE_SHOW_JSON"
     exit 0 ;;
 esac
@@ -180,6 +211,24 @@ writeback_comment_count() { # [key-substring]
     grep -c '^\[writeback\] key=' "$COMMENTS" 2>/dev/null || true
   fi
 }
+# The batch record ticket-run persisted into a run's AUTOPILOT_DISPATCH_RUNS_DIR. MUST-FIX
+# batch-exception-dropped: EVERY terminal path (success, version_changed, evidence_missing,
+# ticket_unreadable, a crashed judgement pass) persists a record there, so --writeback-report
+# never emits an empty exception list while a refusal exists.
+runs_record_field() { # runs_dir run_id json-field
+  local f
+  f="$(ls "$1"/ticket-run-*-"$2".json 2>/dev/null | head -1)"
+  [ -n "$f" ] || { echo ""; return; }
+  node -e '
+    const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    let v = d;
+    for (const k of process.argv[2].split(".")) v = v && v[k];
+    process.stdout.write(v === undefined || v === null ? "" : String(v));
+  ' "$f" "$3" 2>/dev/null
+}
+runs_record_count() { # runs_dir
+  ls "$1"/ticket-run-*.json 2>/dev/null | wc -l | tr -d ' '
+}
 state_field() { # state_path json-path
   node -e '
     const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -216,10 +265,12 @@ key="$(node -e '
 assert_contains "$key" "$T_OK|rev-ok" "comment key is (run ID, ticket, version)"
 assert_eq "$(create_dispatch_count)" "0" "positive run creates or dispatches no task"
 
-# ============================ retry idempotency: timeout then readback, no duplicate ============================
-# A re-entered run (fixed run id) whose comment ALREADY landed on the ticket: the write times
-# out, the readback finds the key, and NO second comment is posted. The ticket's comments
-# carry the EXACT key this run will compute, so the readback match is deterministic.
+# ============================ retry idempotency: read-first, no duplicate comment ============================
+# The writeback reads the ticket BEFORE any comment (MUST-FIX writeback-idempotency): a re-run
+# whose comment already landed is recognized by that read, and NO comment attempt is made at
+# all. The fixture carries the EXACT key this run will compute, so the pre-read match is
+# deterministic. (The old shape — blind write, timeout, readback — is now covered by the
+# post-timeout read sections below, which inject the fault through the stub.)
 IDEM_RUN_ID="ticket-run-fixed-idem"
 node -e '
   const fs = require("fs");
@@ -231,18 +282,91 @@ node -e '
 ' "$T_IDEM" "rev-ok" "$IDEM_RUN_ID" "$SHOW"
 : > "$CALLS"
 : > "$COMMENTS"
-rc="$(export REFILL_TICKET_RUN_ID="$IDEM_RUN_ID" STUB_COMMENT_TIMEOUT=1; run_ticket "$T_IDEM" idem feat/wb-idem)"
-unset REFILL_TICKET_RUN_ID STUB_COMMENT_TIMEOUT
+rc="$(export REFILL_TICKET_RUN_ID="$IDEM_RUN_ID"; run_ticket "$T_IDEM" idem feat/wb-idem)"
+unset REFILL_TICKET_RUN_ID
 assert_eq "$rc" "0" "re-entered run with a landed comment still exits merged"
 assert_eq "$(state_field "$TEST_TMP/state-idem.json" writeback.writeback)" "written" "idempotent re-run reports written"
 assert_eq "$(state_field "$TEST_TMP/state-idem.json" writeback.idempotent_hit)" "true" "idempotent re-run flags the readback hit"
 assert_eq "$(state_field "$TEST_TMP/state-idem.json" writeback.comments)" "0" "idempotent re-run posted no NEW comment"
-# The readback guard must fire: the run attempted the write ONCE (the timed-out attempt), found
-# the key already on the ticket, and posted NO second comment with the same key.
+# The read-first guard fires BEFORE any write attempt: zero comment attempts, so a landed
+# comment can never be duplicated by a retry.
 idem_attempts="$(grep -c '^task comment' "$CALLS" 2>/dev/null)" || idem_attempts=0
-assert_eq "$idem_attempts" "1" "idempotent re-run attempted the write exactly once (no blind retry)"
-assert_eq "$(writeback_comment_count "$IDEM_RUN_ID|$T_IDEM|rev-ok")" "1" "the key appears exactly once on the ticket (no duplicate)"
+assert_eq "$idem_attempts" "0" "idempotent re-run made no comment attempt (the pre-read found the key)"
+# The key appears exactly once on the ticket: the fixture carried it and the run posted
+# nothing, so the stub comment log stays EMPTY (no duplicate write). The old shape (blind
+# write, then readback) logged one attempt; read-first means zero.
+assert_eq "$(writeback_comment_count)" "0" "idempotent re-run posted no comment (the key was already on the ticket)"
 assert_eq "$(create_dispatch_count)" "0" "idempotent re-run creates or dispatches no task"
+
+# ============================ timeout with a FAILED follow-up read: no second comment ============================
+# MUST-FIX writeback-idempotency: after an unknown outcome (timeout) the follow-up read FAILS
+# (STUB_SHOW_FAIL_AFTER_COMMENT=1: the writeback's read after its own timed-out comment write
+# exits 7). The write timed out (STUB_COMMENT_TIMEOUT=1 lands it first, then exits 124) and the
+# readback cannot confirm, so the outcome stays unknown: NO second comment goes out, the record
+# says not_written with reason comment_timeout_unconfirmed, and the ticket carries exactly ONE
+# [writeback] line — the duplicate the old blind retry produced can never happen now.
+TOFU_RUN_ID="ticket-run-fixed-tofu"
+mk_show "rev-tofu" '["item one"]'
+: > "$CALLS"
+: > "$COMMENTS"
+rc="$(export REFILL_TICKET_RUN_ID="$TOFU_RUN_ID" STUB_COMMENT_TIMEOUT=1 STUB_SHOW_FAIL_AFTER_COMMENT=1; run_ticket "$T_TOFU" tofu feat/wb-tofu)"
+unset REFILL_TICKET_RUN_ID STUB_COMMENT_TIMEOUT STUB_SHOW_FAIL_AFTER_COMMENT
+assert_eq "$rc" "0" "timeout with an unreadable follow-up still exits merged"
+assert_eq "$(state_field "$TEST_TMP/state-tofu.json" writeback.writeback)" "not_written" "unconfirmed timeout after a failed read is not delivered"
+assert_eq "$(state_field "$TEST_TMP/state-tofu.json" writeback.reason)" "comment_timeout_unconfirmed" "failed follow-up read names the unconfirmed reason"
+tofu_attempts="$(grep -c '^task comment' "$CALLS" 2>/dev/null)" || tofu_attempts=0
+assert_eq "$tofu_attempts" "1" "failed follow-up read posts NO second comment (exactly one attempt)"
+assert_eq "$(writeback_comment_count "$TOFU_RUN_ID|$T_TOFU|rev-tofu")" "1" "the key appears exactly once on the ticket (no duplicate)"
+assert_eq "$(create_dispatch_count)" "0" "timeout-with-failed-read run creates or dispatches no task"
+
+# ============================ timeout with a read that omits comments: no second comment ============================
+# Same rule, other failure mode: the follow-up read SUCCEEDS but the ticket carries no comments
+# array, so the key can be neither confirmed present nor confirmed absent. One attempt, no
+# retry, not_written. STUB_SHOW_NO_COMMENTS_AFTER_COMMENT=1 serves the fixture WITHOUT its
+# comments array from the post-comment read onward (the earlier reads keep their comments).
+TOFU2_RUN_ID="ticket-run-fixed-tofu2"
+mk_show "rev-tofu2" '["item one"]'
+: > "$CALLS"
+: > "$COMMENTS"
+rc="$(export REFILL_TICKET_RUN_ID="$TOFU2_RUN_ID" STUB_COMMENT_TIMEOUT=1 STUB_SHOW_NO_COMMENTS_AFTER_COMMENT=1; run_ticket "$T_TOFU2" tofu2 feat/wb-tofu2)"
+unset REFILL_TICKET_RUN_ID STUB_COMMENT_TIMEOUT STUB_SHOW_NO_COMMENTS_AFTER_COMMENT
+assert_eq "$rc" "0" "timeout with a comments-less read still exits merged"
+assert_eq "$(state_field "$TEST_TMP/state-tofu2.json" writeback.writeback)" "not_written" "unconfirmed timeout after an incomplete read is not delivered"
+assert_eq "$(state_field "$TEST_TMP/state-tofu2.json" writeback.reason)" "comment_timeout_unconfirmed" "incomplete follow-up read names the unconfirmed reason"
+tofu2_attempts="$(grep -c '^task comment' "$CALLS" 2>/dev/null)" || tofu2_attempts=0
+assert_eq "$tofu2_attempts" "1" "incomplete follow-up read posts NO second comment (exactly one attempt)"
+assert_eq "$(writeback_comment_count "$TOFU2_RUN_ID|$T_TOFU2|rev-tofu2")" "1" "the key appears exactly once on the ticket (no duplicate)"
+assert_eq "$(create_dispatch_count)" "0" "timeout-with-incomplete-read run creates or dispatches no task"
+
+# ============================ first-line exactness: rev-1 is NOT rev-10 ============================
+# MUST-FIX writeback-idempotency: the readback match compares a comment's FIRST LINE to the key
+# exactly. A comment whose key is ...|rev-10 must NOT make ...|rev-1 look present: the run for
+# rev-1 posts its own comment instead of falsely reporting written. The fixture carries the
+# rev-10 key line (a different run id AND a different version); under the old includes() match
+# the pre-read would have called rev-1 present and skipped the post.
+REV1_RUN_ID="ticket-run-fixed-rev1"
+node -e '
+  const fs = require("fs");
+  const [task, runId] = process.argv.slice(1);
+  // A landed comment for a DIFFERENT key: run id rev-run, version rev-10.
+  const other = `[writeback] key=rev-run|${task}|rev-10\nverdict=success terminal=merged rc=0`;
+  fs.writeFileSync(process.argv[3], JSON.stringify({ revision: "rev-1",
+    done_when_items: [{ text: "item one", evidence: "ev-1" }],
+    assignee: "alpha--seat", comments: [{ text: other }] }) + "\n");
+' "$T_REV1" "$REV1_RUN_ID" "$SHOW"
+: > "$CALLS"
+: > "$COMMENTS"
+rc="$(export REFILL_TICKET_RUN_ID="$REV1_RUN_ID"; run_ticket "$T_REV1" rev1 feat/wb-rev1)"
+unset REFILL_TICKET_RUN_ID
+assert_eq "$rc" "0" "rev-1 run with only a rev-10 comment exits merged"
+assert_eq "$(state_field "$TEST_TMP/state-rev1.json" writeback.writeback)" "written" "rev-1 posts its own comment (rev-10 is not a match)"
+assert_eq "$(state_field "$TEST_TMP/state-rev1.json" writeback.idempotent_hit)" "" "rev-1 does not report an idempotent hit from rev-10's comment"
+assert_eq "$(writeback_comment_count "$REV1_RUN_ID|$T_REV1|rev-1")" "1" "the rev-1 key line appears exactly once (not satisfied by rev-10)"
+# The stub comment log only carries comments POSTED during the run: exactly the rev-1 line
+# (the fixture's rev-10 line lives in the show JSON, not in the log). Under the old includes()
+# match the pre-read would have counted the rev-10 line as a hit and posted nothing.
+assert_eq "$(writeback_comment_count)" "1" "the run posted exactly the rev-1 line (rev-10 is not a match)"
+assert_eq "$(create_dispatch_count)" "0" "rev-1-vs-rev-10 run creates or dispatches no task"
 
 # ============================ negative 1: version changed ============================
 # Claim rev-1, ticket moves to rev-2 before the writeback re-read. The fixture flip is driven
@@ -276,6 +400,14 @@ assert_neq "$(state_field "$TEST_TMP/state-ver.json" writeback.verdict)" "succes
 assert_eq "$(state_field "$TEST_TMP/state-ver.json" writeback.reason)" "version_changed" "version change is the recorded exception"
 assert_eq "$(writeback_comment_count)" "0" "version changed posts no comment"
 assert_eq "$(create_dispatch_count)" "0" "version-changed run creates or dispatches no task"
+# MUST-FIX batch-exception-dropped: the version_changed exception is persisted into the batch
+# results dir too (verdict=exception / reason=version_changed / writeback=not_written), so
+# --writeback-report lists it instead of reporting an empty exception list.
+ver_run_id="$(state_field "$TEST_TMP/state-ver.json" writeback.run_id)"
+assert_eq "$(runs_record_count "$TEST_TMP/runs-ver")" "1" "version_changed persists exactly one batch record"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-ver" "$ver_run_id" verdict)" "exception" "persisted version_changed record carries verdict=exception"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-ver" "$ver_run_id" reason)" "version_changed" "persisted version_changed record carries the reason"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-ver" "$ver_run_id" writeback)" "not_written" "persisted version_changed record is not_written"
 
 # ============================ negative 2: evidence missing ============================
 node -e '
@@ -293,6 +425,13 @@ assert_eq "$(state_field "$TEST_TMP/state-evi.json" writeback.reason)" "evidence
 assert_contains "$(state_field "$TEST_TMP/state-evi.json" writeback.gap)" "2" "gap names the unevidenced item number"
 assert_eq "$(writeback_comment_count)" "0" "missing evidence posts no comment"
 assert_eq "$(create_dispatch_count)" "0" "missing-evidence run creates or dispatches no task"
+# MUST-FIX batch-exception-dropped: the evidence_missing exception persists into the batch
+# results dir (run_ticket writes each run's records under runs-<label>).
+evi_run_id="$(state_field "$TEST_TMP/state-evi.json" writeback.run_id)"
+assert_eq "$(runs_record_count "$TEST_TMP/runs-evi")" "1" "evidence_missing persists exactly one batch record"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-evi" "$evi_run_id" verdict)" "exception" "persisted evidence_missing record carries verdict=exception"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-evi" "$evi_run_id" reason)" "evidence_missing" "persisted evidence_missing record carries the reason"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-evi" "$evi_run_id" writeback)" "not_written" "persisted evidence_missing record is not_written"
 
 # ============================ negative 3: comment timeout (write never lands) ============================
 mk_show "rev-to" '["item one"]'
@@ -307,6 +446,11 @@ assert_eq "$(state_field "$TEST_TMP/state-to.json" writeback.writeback)" "not_wr
 assert_eq "$(state_field "$TEST_TMP/state-to.json" writeback.reason)" "comment_timeout_unconfirmed" "timeout names the unconfirmed reason"
 assert_eq "$(writeback_comment_count)" "0" "unconfirmed timeout posts no duplicate comment"
 assert_eq "$(create_dispatch_count)" "0" "comment-timeout run creates or dispatches no task"
+# MUST-FIX batch-exception-dropped: the undelivered writeback persists into the batch results
+# dir (verdict=success but writeback=not_written), so --writeback-report lists it.
+to_run_id="$(state_field "$TEST_TMP/state-to.json" writeback.run_id)"
+assert_eq "$(runs_record_count "$TEST_TMP/runs-to")" "1" "unconfirmed timeout persists exactly one batch record"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-to" "$to_run_id" writeback)" "not_written" "persisted timeout record is not_written"
 
 # ============================ negative 4: ticket unreadable ============================
 : > "$CALLS"
@@ -318,6 +462,28 @@ unset STUB_SHOW_FAIL
 assert_eq "$rc" "4" "unreadable ticket refuses the run at the claim gate"
 assert_eq "$(writeback_comment_count)" "0" "unreadable ticket posts no comment"
 assert_eq "$(create_dispatch_count)" "0" "unreadable-ticket run creates or dispatches no task"
+
+# ============================ negative 5: crashed judgement pass still persists a record ============================
+# MUST-FIX batch-exception-dropped: when the writeback node pass CRASHES (here: a throwing lib
+# via the AUTOPILOT_FLEET_TASK_JS seam), writeback_result must still persist a SYNTHETIC record
+# (verdict=exception / reason=writeback_crashed / writeback=not_written) into the batch results
+# dir before returning — otherwise --writeback-report emits an empty exception list while a
+# refusal lives only on the per-run --out file.
+mk_show "rev-crash" '["item one"]'
+: > "$CALLS"
+: > "$COMMENTS"
+CRASH_LIB="$TEST_TMP/crash-lib.js"
+printf 'throw new Error("crash injected for the batch-exception-dropped control");\n' > "$CRASH_LIB"
+rc="$(export AUTOPILOT_FLEET_TASK_JS="$CRASH_LIB"; run_ticket "$T_CRASH" crash feat/wb-crash)"
+unset AUTOPILOT_FLEET_TASK_JS
+assert_eq "$rc" "0" "a crashed judgement pass still exits merged"
+crash_run_id="$(state_field "$TEST_TMP/state-crash.json" writeback.run_id)"
+assert_eq "$(runs_record_count "$TEST_TMP/runs-crash")" "1" "crashed judgement pass persists exactly one batch record"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-crash" "$crash_run_id" verdict)" "exception" "persisted crash record carries verdict=exception"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-crash" "$crash_run_id" reason)" "writeback_crashed" "persisted crash record carries reason=writeback_crashed"
+assert_eq "$(runs_record_field "$TEST_TMP/runs-crash" "$crash_run_id" writeback)" "not_written" "persisted crash record is not_written"
+assert_eq "$(writeback_comment_count)" "0" "crashed judgement pass posts no comment"
+assert_eq "$(create_dispatch_count)" "0" "crashed judgement pass creates or dispatches no task"
 
 # ============================ batch report: one summary + one exception list ============================
 runs="$TEST_TMP/runs-batch"
@@ -343,5 +509,15 @@ assert_contains "$report_out" '"reason":"version_changed"' "exception list carri
 assert_contains "$report_out" '"reason":"record_unreadable"' "unreadable record is an exception"
 assert_eq "$(create_dispatch_count)" "0" "the batch report creates no task"
 assert_eq "$(writeback_comment_count)" "$comments_before" "the batch report posts no comment"
+
+# ============================ report scoping: no dir is a usage error, not a temp-root fallback ============================
+# MUST-FIX report-unscoped-json: --writeback-report with NEITHER --state-dir NOR
+# AUTOPILOT_DISPATCH_RUNS_DIR must exit 2 (a usage error). It must NOT fall through to a shared
+# temp root and fold unrelated *.json into this batch's summary.
+scope_err="$TEST_TMP/report-scope.err"
+env -u AUTOPILOT_DISPATCH_RUNS_DIR timeout 60 bash "$SWEEP" --writeback-report --seat alpha --run-id scope-1 2>"$scope_err"
+scope_rc=$?
+assert_eq "$scope_rc" "2" "report with no dir set exits 2 (usage error)"
+assert_contains "$(cat "$scope_err")" "needs --state-dir or AUTOPILOT_DISPATCH_RUNS_DIR" "the no-dir refusal names the missing scope"
 
 finalize_test

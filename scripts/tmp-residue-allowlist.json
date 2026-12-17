@@ -699,11 +699,6 @@
    "reason": "The .ticket-run-result-* prefix is registered in scripts/lib/tmp-residue-registry.json; the gate cannot extract it because the parent is a shell variable (AUTOPILOT_DISPATCH_RUNS_DIR), not a temp-root literal. The mv consumes the temp onto the record file and the failure path rm -f's it."
   },
   {
-   "file": "scripts/refill-sweep.sh",
-   "match": "report_dir=\"${REPORT_STATE_DIR:-${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}}}\"",
-   "reason": "Read-only aggregation parent selection for --writeback-report; the assignment allocates nothing. Its ${TMPDIR:-/tmp} fallback is nested inside two other defaults, so the gate's prefix extraction cannot see a literal; the node pass below only reads the directory."
-  },
-  {
    "file": "scripts/convergence-readout.js",
    "match": "const base = (env && env.TMPDIR) || os.tmpdir();",
    "reason": "Selects the temp-root parent only; the mkdtemp on the next line allocates the registered convergence-readout-* prefix."

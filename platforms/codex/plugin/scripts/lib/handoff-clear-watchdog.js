@@ -12,9 +12,12 @@
  *
  * Behaviour: wait `timeout-secs` (the deadline was already spent by the time dispatch spawned this), then
  * under the same handoff-clear.lock the dispatch side writes under, read <state-dir>/handoff-clear.jsonl
- * once. When a `session_read` or `resume_ok` for the same seat
- * (same seatArg value) is recorded at or after the clear_sent ts, the pause is lifted or already
- * lifted: exit without sending anything. Rows from before this clear (an older cycle's resume) are
+ * once. When a `resume_ok` for the same seat (same seatArg value) is recorded at or after the clear_sent
+ * ts — a resume the pause's own owner (`--owner handoff-clear`) already sent and the courier accepted —
+ * the pause is already lifted: exit without sending anything. Read-only telemetry such as
+ * `session_read` NEVER counts as a lift (P0-08: only an explicit owner lift event stands the watchdog
+ * down; a session merely reading its state did not lift anything). Rows from before this clear (an
+ * older cycle's resume) are
  * history and never count. Otherwise send `seat resume <seat>` through
  * seat-auto-restart's seatControl (which records resume_ok / resume_failed itself) and append one
  * `resume_watchdog` row to the same jsonl. The read AND the resume travel under that lock, closing the
@@ -55,15 +58,19 @@ function readHandoffRows(stateDir) {
   // seat that was never paused is harmless; a leaked pause holds it until its cap).
 }
 
-// A `session_read` OR `resume_ok` for the same seat at or after the clear_sent ts: the handoff reader
-// ran for THIS clear, or a resume already lifted the pause since it. Rows from before the clear are
+// A `resume_ok` for the same seat at or after the clear_sent ts: a resume the pause's own owner
+// (--owner handoff-clear, sent by seatControl) already sent and the courier accepted, so the pause is
+// lifted. Read-only telemetry NEVER counts as a lift (P0-08 owner ruling: only the paused owner's own
+// explicit lift event stands a watchdog down — `session_read` is a session merely reading its state;
+// after a resume_failed the pause is still held, so the watchdog must resume).
+// Rows from before the clear are
 // history — an older cycle's 04:00 resume_ok says nothing about a pause this clear created (a stale
 // resume_ok must never suppress the backstop for a later clear).
 function pauseLifted(rows, seat, clearTs) {
   const clearMs = Date.parse(clearTs);
   return rows.some((row) => {
     if (row.seat !== seat) return false;
-    if (row.event !== 'session_read' && row.event !== 'resume_ok') return false;
+    if (row.event !== 'resume_ok') return false;
     const rowMs = Date.parse(row.ts);
     return Number.isFinite(clearMs) && Number.isFinite(rowMs) && rowMs >= clearMs;
   });
@@ -113,7 +120,8 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
   }
   const { withHandoffLock, seatControl, appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
   // Stand down when the journal says this worker no longer owns the pause: a newer clear_sent
-  // (its own watchdog owns the current pause) or a session_read / resume_ok at or after this clear's ts.
+  // (its own watchdog owns the current pause) or a resume_ok at or after this clear's ts. Read-only
+  // telemetry (session_read) never stands a worker down (P0-08).
   const standDown = (fresh) => {
     const newer = fresh.find((row) => row.seat === seat && row.event === 'clear_sent' && Date.parse(row.ts) > Date.parse(clearTs));
     if (newer) {

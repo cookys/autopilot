@@ -366,7 +366,9 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
             appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
             // Accepted clear: the same-trip finally resume is the guarantee; this watchdog is the backstop
             // for the case where no session ever starts (the 06:03 updater leak): it resumes the seat
-            // after the deadline unless session_read / resume_ok at or after this clear lifted the pause.
+            // after the deadline unless a resume_ok at or after this clear lifted the pause. Read-only
+            // telemetry (session_read) is never a lift (P0-08: only the pause's owner's explicit resume
+            // stands the watchdog down).
             // 0 disables it; invalid overrides fall back to the default with one telemetry row.
             const watchdogSecs = watchdogSpawnSeconds(env, stateDir, addr);
             if (watchdogSecs > 0) spawnClearWatchdog({ stateDir, member, ts, timeoutSecs: watchdogSecs, env, sid, spawnImpl });

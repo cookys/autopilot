@@ -39,14 +39,15 @@
  *    binding mismatch (empty raw -> null reference) rather than a timeout;
  *    check the scratch dir's stderr for a bare prompt echo before trusting
  *    that classification.
- *  - A `plan_growth_hard_stop` rejection dispatches ZERO seats and reaches no
- *    semantic verdict, but still writes a terminal lock that blocks resubmission.
- *    The fix is shrinking the plan (never raising the growth ratio) and then a
- *    state operation: set `terminal:false, terminal_verdict:null` in
- *    `~/.autopilot/plan-review/<session_key>/state.json` and rename the
- *    `terminal-plan_growth_hard_stop.json` artifact aside for the record. This
- *    is safe specifically because a policy-stop round consumed zero seats — a
- *    round that reached a real semantic verdict must not be reopened this way.
+ *  - A `plan_growth_hard_stop` (plan grew past the growth-stop ratio versus the frozen baseline)
+ *    dispatches ZERO seats. Depth-0 confirms the growth by re-invoking the SAME session with
+ *    `--confirm-growth "<reason>"`: the round then proceeds as an ordinary review and the
+ *    generation artifact records the reason under `growth_confirmation`. Without the flag the
+ *    refusal artifact carries `terminal: false` and writes NO terminal lock — the round consumed
+ *    zero seats, so the session stays resumable and the printed resume command (the same
+ *    invocation plus `--confirm-growth`) re-runs the very same round. Never raise the ratios to
+ *    make a stop disappear. A session that reached a REAL semantic verdict stays terminal and
+ *    cannot be reopened with this flag.
  */
 
 const crypto = require('crypto');
@@ -123,7 +124,7 @@ function usage() {
     --manifest-file <manifest.json> [--disposition-file <decisions.json>] \\
     [--context-file <repo-source-file>]... [--timeout <Ns|Nm>] [--state-dir <dir>] [--now <ISO-8601>] \\
     [--allow-unregistered] [--no-topology-fallbacks] [--expect-revision <git-rev>] \\
-    [--panel-change "<reason>"] \\
+    [--panel-change "<reason>"] [--confirm-growth "<reason>"] \\
     [--same-family-exception "<d-xxxxxxxx|fleet message id>: <reason>"]
   node scripts/dispatch-plan-review.js --repair-recheck <g2-artifact.json> --plan-file <repaired plan> \\
     --manifest-file <manifest.json> --implementer-family <family[,family]> [--dispositions <g2-dispositions.json>] [--timeout <Ns|Nm>] [--out <file>]
@@ -136,6 +137,15 @@ function usage() {
 
 --expect-revision: refuse to start (exit 2, 0 seats dispatched) unless the plan file's git blob
   sha equals that of <git-rev>:<plan path>; the message names both shas.
+
+--confirm-growth "<reason>": depth-0 confirmation of a plan_growth_hard_stop refusal (plan grew
+  past the growth-stop ratio versus the frozen baseline). With the flag the round passes the
+  growth check and dispatches as an ordinary review; the reason and the growth ratio are recorded
+  in the generation artifact (growth_confirmation). Without it the refusal stands but is NOT
+  terminal: 0 seats are dispatched, no terminal lock is written, the session stays resumable, and
+  the message prints a copy-pasteable resume command carrying --confirm-growth. A session that
+  already reached a real semantic verdict stays terminal; the flag cannot reopen it. Never raise
+  the growth ratios to avoid the stop.
 
 Cross-family rule: READY needs at least one reviewed seat whose model family is not Claude's (the depth-0
   family). Claude-only reviewed seats downgrade the verdict to CONDITIONAL (policy_reason
@@ -220,6 +230,7 @@ function parseArgs(argv) {
     ['--now', 'now'],
     ['--same-family-exception', 'sameFamilyExceptionRaw'],
     ['--panel-change', 'panelChangeReason'],
+    ['--confirm-growth', 'confirmGrowthRaw'],
     ['--fleet-task', 'fleetTask'],
   ]);
   for (let index = 0; index < argv.length; index += 1) {
@@ -289,6 +300,14 @@ function parseArgs(argv) {
       throw new CliError('--panel-change requires a non-empty reason');
     }
     opts.panelChangeReason = opts.panelChangeReason.trim();
+  }
+  if (opts.confirmGrowthRaw !== undefined) {
+    // Depth-0 confirmation of a plan_growth_hard_stop refusal: the reason is recorded verbatim
+    // (trimmed) in the generation artifact as growth_confirmation.
+    if (opts.confirmGrowthRaw.trim() === '') {
+      throw new CliError('--confirm-growth requires a non-empty reason');
+    }
+    opts.confirmGrowth = opts.confirmGrowthRaw.trim();
   }
   opts.timeoutSeconds = parseTimeoutSeconds(opts.timeout);
   if (opts.timeoutSeconds > opts.maxWallSeconds) {
@@ -1404,6 +1423,12 @@ function seamEntry(sequence, seatId, attempt, legacyEnv) {
   return null;
 }
 
+// Single-quote shell escaping (' becomes '\''): one safe token per argv element, so a printed
+// resume command re-runs the SAME round verbatim no matter what the original values contained.
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
 function sleepMilliseconds(milliseconds) {
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || milliseconds > 10000) {
     throw new CliError('response seam delay_ms must be an integer from 0 to 10000', 4);
@@ -2018,7 +2043,12 @@ function policyArtifact(context, reason, details = {}) {
 
 function artifactExitCode(artifact) {
   if (artifact.transport_status === 'transport_exhausted') return 4;
-  return artifact.verdict === 'STOP' ? 3 : 0;
+  // A zero-seat growth refusal is resumable (same session, --confirm-growth), never terminal:
+  // exit 2 is the CLI-refusal class, not the STOP/terminal class (3). Checked before the
+  // verdict test because the refusal artifact still carries verdict STOP from policyArtifact.
+  if (artifact.policy_reason === 'plan_growth_hard_stop' && artifact.terminal === false) return 2;
+  if (artifact.verdict === 'STOP') return 3;
+  return 0;
 }
 
 function emitPlanStage(opts, stage, sha, detail) {
@@ -2036,7 +2066,19 @@ function emitPlanStage(opts, stage, sha, detail) {
 }
 
 function finish(payload, code) {
-  process.stdout.write(`${JSON.stringify(publicArtifact(payload), null, 2)}\n`);
+  // One synchronous fs.writeSync of the WHOLE payload, then process.exit. An async
+  // process.stdout.write plus an immediate process.exit can lose tail bytes when the
+  // pipe is large or the host is loaded (observed: artifacts >8192 bytes cut at exact
+  // 4096 multiples, red mainline 01M9E7214EB4450HE5XH3CGBDT). fs.writeSync loops
+  // internally until the buffer is consumed; nothing is left in the libuv queue for
+  // process.exit to skip.
+  const payloadBytes = Buffer.from(`${JSON.stringify(publicArtifact(payload), null, 2)}\n`);
+  let written = 0;
+  while (written < payloadBytes.length) {
+    const bytes = fs.writeSync(1, payloadBytes, written, payloadBytes.length - written);
+    if (!bytes) break;
+    written += bytes;
+  }
   process.exit(cnRefusedSeats.length > 0 ? 2 : code);
 }
 
@@ -2341,7 +2383,15 @@ async function runRepairRecheck(argv) {
     ? path.resolve(opts.out)
     : `${opts.planFile.replace(/\.md$/, '')}.g2-recheck.json`;
   atomicWriteJson(outPath, artifact);
-  process.stdout.write(`${JSON.stringify(publicArtifact(artifact), null, 2)}\n`);
+  // Same synchronous whole-buffer emission as finish(): async write + immediate exit
+  // can truncate large artifacts on a loaded host (01M9E7214EB4450HE5XH3CGBDT).
+  const payloadBytes = Buffer.from(`${JSON.stringify(publicArtifact(artifact), null, 2)}\n`);
+  let written = 0;
+  while (written < payloadBytes.length) {
+    const bytes = fs.writeSync(1, payloadBytes, written, payloadBytes.length - written);
+    if (!bytes) break;
+    written += bytes;
+  }
   process.exit(cnRefusedSeats.length > 0 ? 2 : (passed ? 0 : (run.status === 'failed' ? 0 : 5)));
 }
 
@@ -2514,6 +2564,7 @@ function main() {
   let state;
   let growthRatio = 1;
   let growthWarning = false;
+  let growthConfirmation = null;
   let panelChangeRecord = null;
   const context = {
     opts,
@@ -2769,26 +2820,54 @@ function main() {
         early = policyArtifact(context, 'wall_clock_expired');
       }
       if (!early && growthRatio > state.growth_stop_ratio) {
-        early = policyArtifact(context, 'plan_growth_hard_stop');
-        if (opts.policyVersion === 2 && state.convergence) {
-          // the growth stop is a handoff: account the open items through the same convergence path, so the terminal
-          // receipt lists them and the checker can re-derive it
-          const derivedGrowth = planConvergence.derivePlanConvergence({
-            generation: opts.generation,
-            findings: [],
-            planText: planBytes.toString('utf8'),
-            planSha256: planSha,
-            rubricIds,
-            state: state.convergence,
-            priorCheckResults: null,
-            handoffReason: 'plan_growth_hard_stop',
-            handoffThreshold: {
-              growth_ratio: context.growthRatioValue,
-              growth_stop_ratio: state.growth_stop_ratio,
-            },
-          });
-          early = { ...early, policy_version: 2, convergence: derivedGrowth.block };
-          state.convergence = derivedGrowth.next;
+        // PM ruling A (01M9E7214EB4450HE5XH3CGBDT): a growth stop is depth-0's call, not a terminal
+        // lock. --confirm-growth "<reason>" admits the round (the reason is recorded in the
+        // generation artifact as growth_confirmation); without it the refusal is resumable —
+        // zero seats, no terminal lock, and the resume command printed below re-runs this round.
+        if (opts.confirmGrowth) {
+          growthConfirmation = { reason: opts.confirmGrowth, growth_ratio: context.growthRatioValue };
+          process.stderr.write(`dispatch-plan-review: --confirm-growth accepted: growth ${context.growthRatioValue.numerator}/${context.growthRatioValue.denominator} confirmed by depth-0; the round proceeds as an ordinary review\n`);
+        } else {
+          const ratio = context.growthRatioValue;
+          early = {
+            ...policyArtifact(context, 'plan_growth_hard_stop'),
+            // Resumable, not terminal: the round consumed zero seats (see the header comment).
+            terminal: false,
+            semantic_verdict: null,
+            growth_confirmation: null,
+          };
+          if (opts.policyVersion === 2 && state.convergence) {
+            // the growth refusal is a handoff: attach the derived block so the receipt lists the
+            // open items, but do NOT advance state.convergence — no seat consumed content, so the
+            // session is left exactly as it was (the refusal writes no state).
+            const derivedGrowth = planConvergence.derivePlanConvergence({
+              generation: opts.generation,
+              findings: [],
+              planText: planBytes.toString('utf8'),
+              planSha256: planSha,
+              rubricIds,
+              state: state.convergence,
+              priorCheckResults: null,
+              handoffReason: 'plan_growth_hard_stop',
+              handoffThreshold: {
+                growth_ratio: ratio,
+                growth_stop_ratio: state.growth_stop_ratio,
+              },
+            });
+            early = { ...early, policy_version: 2, convergence: derivedGrowth.block };
+          }
+          // The resume line replays the COMPLETE current argv, each token single-quote escaped, so
+          // pasting it re-runs exactly this round (the old line dropped every option that was not
+          // ticket/session/generation, left <reason> unquoted so a shell read it as redirection,
+          // and glued a period onto the command). It lives on its OWN line, so the line itself
+          // never carries a trailing period.
+          const resumeTokens = ['node', 'scripts/dispatch-plan-review.js', ...process.argv.slice(2)];
+          if (!resumeTokens.includes('--confirm-growth')) resumeTokens.push('--confirm-growth', '<reason>');
+          const line = resumeTokens.map(shellQuote).join(' ');
+          process.stderr.write(`dispatch-plan-review: plan_growth_hard_stop: plan grew ${ratio.numerator}/${ratio.denominator} versus the frozen baseline (${state.baseline_plan_bytes} bytes), past the stop ratio ${state.growth_stop_ratio}. `
+            + '0 seats dispatched; this refusal is NOT terminal — the same session stays resumable. '
+            + `Depth-0 confirms the growth by re-running this exact round with --confirm-growth '<reason>':\n${line}\n`
+            + 'Replace <reason> with the confirmation text. The reason is recorded in the generation artifact (growth_confirmation). Never raise the growth ratios.\n');
         }
       }
 
@@ -2835,6 +2914,12 @@ function main() {
         }
       }
       if (early) {
+        // A resumable refusal (terminal:false — the zero-seat growth stop) leaves the session
+        // exactly as it was: no lock, no claim, no convergence mutation. The refusal artifact
+        // still prints and exits, and the same round can be re-run with --confirm-growth.
+        if (early.terminal === false) {
+          return;
+        }
         state.terminal = true;
         state.terminal_verdict = early.verdict;
         state.terminal_reason = early.policy_reason;
@@ -3103,6 +3188,7 @@ function main() {
         transport_status: 'complete',
         policy_version: loopConvergence.POLICY_VERSION,
         convergence: derived.block,
+        ...(growthConfirmation ? { growth_confirmation: growthConfirmation } : {}),
         ...(panelChangeRecord ? { panel_change: panelChangeRecord } : {}),
         ...(seatSelectionRecord ? { seat_selection: seatSelectionRecord } : {}),
         dropped_findings: [],
@@ -3283,6 +3369,7 @@ function main() {
         ...provenance,
         growth_ratio: context.growthRatioValue,
         growth_warning: growthWarning,
+        ...(growthConfirmation ? { growth_confirmation: growthConfirmation } : {}),
         transport_status: 'complete',
         attempts,
         substitutions,

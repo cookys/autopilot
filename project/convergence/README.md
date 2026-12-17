@@ -2,7 +2,7 @@
 
 Fleet-Task: 01MA137GF1QA62J3P8J7XXJ8QK
 
-`projects/convergence/steps.tsv` 是收斂計畫步驟的上線讀回帳本：每張步驟單一列，
+`project/convergence/steps.tsv` 是收斂計畫步驟的上線讀回帳本：每張步驟單一列，
 類別、合併 sha、一句理由，以及一條可直接重跑的唯讀讀回指令。PM 以此標 live；
 讀回指令在 live checkout（`~/projects/autopilot`）跑得出 rc，才算可重跑的憑據。
 

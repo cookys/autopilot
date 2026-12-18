@@ -32,7 +32,7 @@ test('bounded tail retains the last complete turn and its excerpt', () => {
 function setup(rows) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-fault-test-'));
   const file = path.join(dir, 'fixture.jsonl'); fs.writeFileSync(file, rows.map(JSON.stringify).join('\n') + '\n');
-  return { dir, file, raw: JSON.stringify({ transcript_path: file }), env: { HOME: dir, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/pm--claude@host' } };
+  return { dir, file, raw: JSON.stringify({ transcript_path: file }), env: { HOME: dir, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/ctl/pm--claude@host' } };
 }
 test('unmatched evaluation records one content-free row', () => {
   const f = setup([user(), assistant(text('done'))]);
@@ -120,4 +120,63 @@ test('aggregator runs this gate and releases a repeated block', () => {
   const run = (active) => spawnSync(process.execPath, [path.join(root,'hooks/stop-aggregator.js'),'pm-own-fault-gate'], {input:JSON.stringify({session_id:'synthetic',transcript_path:f.file,stop_hook_active:active}),encoding:'utf8',env});
   const first = run(false); assert.equal(first.status,0); assert.equal(JSON.parse(first.stdout).decision,'block');
   const next = run(true); assert.equal(next.status,0); assert.equal(next.stdout.trim(),'');
+});
+// --- seat resolution via lib/pm-seat.js thisSeat (Fleet-Task 01M9QYW4XSG9YYVZ8RDM9Q79Y0) ---
+// A seat session sets only FLEET_SEAT — neither FLEET_ADDRESS nor AUTOPILOT_FLEET_ADDRESS is
+// defined — so the env-only seat read returned '' and main() returned before record(): the gate
+// never evaluated on the PM seat. thisSeat() now resolves the seat, falling back to
+// `fleet whoami --session` (ownerAddress) when NEITHER env var is defined. A DEFINED env address
+// stays authoritative (malformed = unresolvable, never repaired by the fallback).
+// Save/restore process.env keys around an in-process call (the whoami fallback reads process.env).
+function withProcessEnv(vars, fn) {
+  const old = {};
+  for (const [k, v] of Object.entries(vars)) {
+    old[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try { return fn(); } finally {
+    for (const [k, v] of Object.entries(vars)) {
+      if (old[k] === undefined) delete process.env[k];
+      else process.env[k] = old[k];
+    }
+  }
+}
+// A stub fleet bin answering `whoami --session <sid>` with one address line (first stdout line wins).
+function stubWhoamiBin(dir, address) {
+  const fleetBin = path.join(dir, 'fleet');
+  fs.writeFileSync(fleetBin, `#!/bin/sh\nif [ "$1" = whoami ]; then echo '${address}'; exit 0; fi\nexit 1\n`);
+  fs.chmodSync(fleetBin, 0o755);
+  return fleetBin;
+}
+// Seat-session env: only FLEET_SEAT, no fleet address var; state lands under AUTOPILOT_STATE_DIR.
+// The whoami fallback needs process.env: a unique session id per test (the in-process whoami memo
+// is keyed by bin+sid) and the identity cache off (no cache file, no cross-test reuse).
+function seatSession(f, address) {
+  const fleetBin = stubWhoamiBin(f.dir, address);
+  return withProcessEnv({
+    FLEET_ADDRESS: undefined, AUTOPILOT_FLEET_ADDRESS: undefined,
+    FLEET_BIN: fleetBin, CLAUDE_CODE_SESSION_ID: `seat-sid-${address.replace(/[^A-Za-z0-9]+/g, '-')}`,
+    AUTOPILOT_IDENTITY_CACHE: '0',
+  }, () => gate.main(f.raw, { HOME: f.dir, AUTOPILOT_STATE_DIR: f.dir, FLEET_SEAT: 'pm--claude', AUTOPILOT_PM_OWN_FAULT_GATE: 'block' }));
+}
+test('seat session (no address env, FLEET_SEAT only) resolves the PM seat via whoami and records', () => {
+  const f = setup([user(), assistant(text('done'))]);
+  assert.equal(seatSession(f, 'cookys/cookys-ctl/pm--claude'), null);
+  const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 1);
+  assert.deepEqual({ evaluated: rows[0].evaluated, hit: rows[0].hit, mode: rows[0].mode }, { evaluated: true, hit: false, mode: 'block' });
+});
+test('seat session whose whoami resolves a non-PM seat writes nothing', () => {
+  const f = setup([user(), assistant(text('done'))]);
+  assert.equal(seatSession(f, 'cookys/host/worker--claude'), null);
+  assert.equal(fs.existsSync(path.join(f.dir, 'state')), false);
+});
+test('defined FLEET_ADDRESS PM seat still records (authoritative env seat)', () => {
+  const f = setup([user(), assistant(text('done'))]);
+  const env = { HOME: f.dir, AUTOPILOT_STATE_DIR: f.dir, FLEET_SEAT: 'pm--claude', AUTOPILOT_PM_OWN_FAULT_GATE: 'block', FLEET_ADDRESS: 'cookys/cookys-ctl/pm--claude' };
+  assert.equal(gate.main(f.raw, env), null);
+  const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].evaluated, true);
 });

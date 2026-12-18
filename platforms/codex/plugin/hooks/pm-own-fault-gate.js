@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const { parse, splitTurns, judge, readTail } = require('./lib/pm-own-fault-judge.js');
 const { gateHint } = require('./lib/gate-hint.js');
+const { thisSeat } = require('./lib/pm-seat.js');
 function record(env, result, blocked, mode) {
   try {
     const base = env.AUTOPILOT_STATE_DIR || path.join(env.HOME || os.homedir(), '.autopilot');
@@ -20,7 +21,12 @@ function record(env, result, blocked, mode) {
 function main(raw, env = process.env) {
   const mode = String(env.AUTOPILOT_PM_OWN_FAULT_GATE || 'block').trim().toLowerCase();
   if (mode === 'off') return null;
-  const addr = String(env.AUTOPILOT_FLEET_ADDRESS || env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '').split('/').pop();
+  // Seat via the shared resolver: a DEFINED FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS env is
+  // authoritative (malformed = unresolvable, never repaired); when NEITHER is defined the
+  // resolver falls back to `fleet whoami --session` (seat sessions set only FLEET_SEAT, so the
+  // old env-only read returned '' here and the gate never evaluated on the PM seat).
+  const seat = thisSeat(env);
+  const addr = seat ? seat.split('/').pop() : '';
   if (addr !== 'pm--claude') return null;
   let payload; try { payload = JSON.parse(raw || '{}'); } catch { return null; }
   let turns; try { turns = splitTurns(parse(readTail(payload.transcript_path))); } catch { return null; }

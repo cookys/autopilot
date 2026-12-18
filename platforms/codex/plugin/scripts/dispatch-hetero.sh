@@ -9765,11 +9765,52 @@ _watchdog_worker_alive() {
 }
 
 _watchdog_signal_worker() {
-  local sig="$1" pid="${WORKER_RP:-}" expected="${WORKER_RP_START:-}" actual
-  case "$pid:$expected" in *[!0-9:]*|:*|*:) return 1 ;; esac
-  actual="$(_watchdog_proc_starttime "$pid")" || return 1
-  [ "$actual" = "$expected" ] || return 1
-  kill "-$sig" "$pid" 2>/dev/null
+  local sig="$1"
+  if [ -n "${SCOPE_UNIT:-}" ]; then
+    local sc=0
+    # test-only: HETERO_TEST_SYSTEMCTL_KILL_FAIL=1 skips systemctl kill and
+    # takes the failure / pgid-fallback branch.
+    if [ "${HETERO_TEST_SYSTEMCTL_KILL_FAIL:-}" = "1" ]; then
+      sc=1
+    else
+      systemctl --user kill "$SCOPE_UNIT" --signal="$sig" >/dev/null 2>&1 || sc=$?
+      if [ "$sc" -ne 0 ]; then
+        # One bounded retry: a transient failure must not leave the run unbounded.
+        sleep 0.3
+        sc=0
+        systemctl --user kill "$SCOPE_UNIT" --signal="$sig" >/dev/null 2>&1 || sc=$?
+      fi
+    fi
+    if [ "$sc" -eq 0 ]; then
+      return 0
+    fi
+    local target="${WORKER_FALLBACK_PGID:-}"
+    local selfpg=""
+    selfpg="$(_self_pgid)" || selfpg=""
+    if [ -n "$target" ] && [ "$target" != "$$" ] \
+       && [ -n "$selfpg" ] && [ "$target" != "$selfpg" ]; then
+      if kill "-$sig" "-$target" 2>/dev/null; then
+        return 0
+      fi
+      return 1
+    fi
+    return 1
+  fi
+  local target="${WORKER_SID:-}"
+  [ -n "$target" ] || return 1
+  local selfpg=""
+  selfpg="$(_self_pgid)" || selfpg=""
+  if [ "$target" = "$$" ]; then
+    return 1
+  fi
+  if [ -n "$selfpg" ] && [ "$target" = "$selfpg" ]; then
+    return 1
+  fi
+  # Group-kill only. A failed group-kill (kill -SIG -$target) means that
+  # process group is already gone. r5 guarantees WORKER_SID is always a
+  # session/process-group leader, so a bare-pid fallback here could only ever
+  # hit a dead or recycled pid — never the live worker.
+  kill "-$sig" "-$target" 2>/dev/null
 }
 
 _watchdog_sleep_sample() {
@@ -9941,12 +9982,13 @@ _worker_has_busy_descendant() {
   local pid="$1" f children found=0
   case "$pid" in ''|*[!0-9]*) return 0 ;; esac
   for f in /proc/"$pid"/task/*/children; do
+    [ -e "$f" ] || continue
     found=1
     [ -r "$f" ] || return 0
-    IFS= read -r children < "$f" || return 0
+    children="$(cat "$f")" || return 0
     [ -z "$children" ] || return 0
   done
-  [ "$found" -eq 1 ] || return 0
+  if [ "$found" -eq 0 ] && [ -d "/proc/$pid" ]; then return 0; fi
   return 1
 }
 

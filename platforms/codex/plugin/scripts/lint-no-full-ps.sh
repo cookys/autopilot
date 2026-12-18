@@ -66,6 +66,7 @@ re_ax='(^|[^A-Za-z0-9_])\b(/[^[:space:]]*/)?ps[[:space:]]+ax([^A-Za-z0-9]|$)'
 # Standalone exemption line: optional whitespace, `#` or `//`, optional
 # whitespace, `allow-full-ps:`, optional whitespace, then a non-space reason.
 re_exempt='^[[:space:]]*#[[:space:]]*allow-full-ps:[[:space:]]*[^[:space:]]'
+re_js_exempt='^[[:space:]]*//[[:space:]]*allow-full-ps:[[:space:]]*[^[:space:]]'
 for d in "${scan_dirs[@]}"; do
   [ -d "$root/$d" ] || continue
   while IFS= read -r -d '' f; do
@@ -89,7 +90,7 @@ for d in "${scan_dirs[@]}"; do
       if [ "$slash_is_comment" -eq 1 ]; then
         case "$trimmed" in
           '//'*)
-            if [[ "$text" =~ $re_exempt ]]; then prev_comment_exempt=1; else prev_comment_exempt=0; fi
+            if [[ "$text" =~ $re_js_exempt ]]; then prev_comment_exempt=1; else prev_comment_exempt=0; fi
             continue ;;
         esac
       fi

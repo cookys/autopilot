@@ -1,0 +1,40 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-pms-summary-per-sha.md@e9dba98c126ac515250e19c740ca6602a1b77dc6#pms-summary-per-sha",
+  "plan_base_sha": "e9dba98c126ac515250e19c740ca6602a1b77dc6",
+  "trio_artifact": "trio-pms-summary-per-sha.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of cd20e6a5b46de535f5f270d03855ec1af5bfbb8d) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "pms-summary-per-sha",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "cd20e6a5b46de535f5f270d03855ec1af5bfbb8d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=per-sha summary plus latest copy in scripts/post-merge-suite.sh and platforms/codex/plugin/scripts/post-merge-suite.sh, completion notify and exits (GREEN / NEW red / BASE COMPARE FAILED), timeout still exiting 3 before that line, over-90 line sent first, help sed 2,38 through the Contract line, inventory row, and post-merge-suite.test.js all-green, over-90, back-to-back, and wide-cap cases; evidence=both scripts write $OUT/post-merge-${short}.json then cp it to post-merge.json, every finished non-timeout run fleet-sends one line and exits 0 only when that line is \"post-merge GREEN on <short>: N suite(s)\", the new back-to-back test keeps both per-sha files and asserts post-merge.json.merged is the second sha with one GREEN send each, and the spec's mainline run has hooks/tests/post-merge-suite.test.sh green while the 7 reds in scripts/post-merge-suite.test.js are the pre-existing develop timeout cases; conclusion=done_when holds (same OUT, two merged shas, both summaries, green notification, assertions fail if the write or the GREEN send is removed) and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-xYuD6k",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "6c667c3f543b3a13544936f0c5fece026417f31303315648b9d45a65b28034f6",
+      "head_sha": "cd20e6a5b46de535f5f270d03855ec1af5bfbb8d",
+      "read_sha": "cd20e6a5b46de535f5f270d03855ec1af5bfbb8d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "cee843f231bc499f6757dc7b6ab2439a38661847",
+      "after": "874246e31e1a50301781e3416838e3b64cf08659"
+    }
+  ]
+}

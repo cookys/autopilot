@@ -154,10 +154,13 @@ function quotaHuman(rows, stdout) {
 // --- runs ---------------------------------------------------------------------
 
 function collectRuns({ enrichCap = DEFAULT_ENRICH_CAP, env = process.env, project = null } = {}) {
-  const dispatch = path.join(ROOT, 'scripts', 'dispatch-status.js');
-  const listRun = sh('node', [dispatch, '--list']);
-  const list = parseJsonSafe(listRun.stdout);
-  const runs = Array.isArray(list) ? list : (list && Array.isArray(list.runs) ? list.runs : []);
+  // CPU4 S4: the manifest reads are in-process. The watcher used to spawn `node dispatch-status.js --list`
+  // once per tick (and one more `--run` per probed live run) — a node boot every 10 s to read files this
+  // process can read itself. `listRuns`/`runStatus` are the same code the CLI runs, so the argv contract and
+  // the row shape are unchanged; only the process boundary is gone. Required lazily like runs-fields below.
+  const { listRuns, runStatus } = require('../../scripts/dispatch-status');
+  const listed = listRuns();
+  const runs = Array.isArray(listed.rows) ? listed.rows : [];
   // Each probe is a liveness check, so enrichment is capped per call with bounded
   // rotation (src/status/runs-fields.js): the next call resumes where this one stopped.
   const ensured = require('../../scripts/lib/runtime-paths').ensureRunsDir(process.env);
@@ -176,10 +179,12 @@ function collectRuns({ enrichCap = DEFAULT_ENRICH_CAP, env = process.env, projec
     dir,
     env,
     project,
-    probeRun: (runId) => parseJsonSafe(sh('node', [dispatch, '--run', runId, '--stall-secs', '180']).stdout),
+    // --stall-secs 180 is the CLI's own default (DEFAULT_STALL_SECS), so leaving it out keeps the probe's
+    // stall verdict identical without restating the number here.
+    probeRun: (runId) => (runStatus(runId).status || null),
   });
   // An unusable runs directory is not "no dispatches": carry the reason with the (empty) rows and say it once.
-  const dirError = ensured.ok ? (listRun.status === 4 ? (listRun.stderr.trim().split('\n').pop() || 'dispatch-status exit 4') : null) : `runs directory unusable: ${ensured.reason}`;
+  const dirError = ensured.ok ? (listed.dir ? null : `runs directory unusable: ${listed.reason}`) : `runs directory unusable: ${ensured.reason}`;
   if (dirError) {
     rows.runs_dir_error = dirError;
     if (collectRuns.warned !== dirError) { collectRuns.warned = dirError; process.stderr.write(`status runs: ${dirError}\n`); }

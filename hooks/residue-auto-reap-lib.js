@@ -5,7 +5,7 @@
  *
  * Two roles in one file (a `-lib.js` name keeps check-hook-inventory from counting it as a hook):
  *   - helpers the hook calls (`disabled`, `gitFacts`, `stampFresh`, `buildSpawn`, `sweepRepoForCommon`,
- *     `dispatchedRepos`): cheap, no sweep work;
+ *     `dispatchedRepos`, `lastResult`, `injectionText`, `openNeedsHumanTicket`): cheap, no sweep work;
  *   - the runner, `node residue-auto-reap-lib.js run --repo <main worktree> --common <git-common-dir> --sid <sid>
  *     [--sweep <sweep.js>]`, started detached by the hook under `flock -n <common>/autopilot-residue-auto.lock`. Under that
  *     lock it re-checks the 24 h stamp, writes the stamp, runs `repo-residue-sweep.js reap --auto --yes --repo <repo>`,
@@ -27,6 +27,13 @@ const RESULT_NAME = 'autopilot-residue-auto.json';
 const THROTTLE_MS = 24 * 60 * 60 * 1000;
 const SWEEP_TIMEOUT_MS = 10 * 60 * 1000;
 const OFF_WORDS = ['0', 'false', 'off', 'no'];
+// Fleet ticket opened when a round leaves needs_human items (Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF).
+// Dedupe state: <git-common-dir>/residue-needs-human-ticket.json { repo, task_id, opened_at }.
+const TICKET_TITLE_PREFIX = 'repo 殘留待清：';
+const TICKET_STATE_NAME = 'residue-needs-human-ticket.json';
+const TICKET_TIMEOUT_MS = 3000;
+const TICKET_MAX_BUFFER = 1024 * 1024;
+const TASK_ID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 
 function isOff(v) {
   if (v === false || v === 0) return true;
@@ -180,6 +187,113 @@ function advisoryText(result) {
   return `${n} worktree/branch leftover${n === 1 ? '' : 's'} need you${size}. Open the Hygiene tab of the live pane for what and the exact commands.`;
 }
 
+// The result file of the LAST round (this round's detached sweep cannot finish inside the fast hook budget).
+// Returns { needs_human_count, needs_human_bytes } when the file parses and carries a positive integer count,
+// otherwise null. Never throws.
+function lastResult(common) {
+  try {
+    const result = JSON.parse(fs.readFileSync(path.join(common, RESULT_NAME), 'utf8'));
+    if (!result || result.schema !== 'autopilot.residue-auto/1') return null;
+    if (!Number.isInteger(result.needs_human_count) || result.needs_human_count <= 0) return null;
+    return result;
+  } catch (_error) {
+    return null;
+  }
+}
+
+// ONE injected line for the session: repo, the count, the remediation command, the skill name.
+function injectionText(repo, result) {
+  const scanCmd = `node scripts/repo-residue-sweep.js scan --repo ${repo} --json`;
+  return `repo-hygiene: ${result.needs_human_count} worktree/branch leftover(s) in ${repo} need a human (see the Hygiene tab). Run ${scanCmd} and follow the repo-hygiene skill.`;
+}
+
+// Dedupe state of one repo: { repo, task_id, opened_at } from <common>/residue-needs-human-ticket.json, else null.
+function readTicketState(common) {
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(common, TICKET_STATE_NAME), 'utf8'));
+    return state && typeof state === 'object' && typeof state.task_id === 'string' ? state : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function writeTicketState(common, state) {
+  try {
+    const file = path.join(common, TICKET_STATE_NAME);
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(state)}\n`);
+    fs.renameSync(tmp, file);
+  } catch (_error) {
+    // the state file is dedupe memory only: a failed write means the next session re-checks the hub
+  }
+}
+
+// Opens ONE fleet ticket for a repo whose last round left needs_human items, deduped by the repo:
+// a marker file under the repo's own git-common-dir names the opened ticket, and the hub is asked
+// (through scripts/lib/fleet-task.js, the existing fleet CLI wrapper) whether that ticket is still
+// open — `fleet tasks --mine --json` lists open tasks; a listed id means no second ticket. Every
+// failure (no fleet binary, hub down, timeout, unreadable list) is silent: the SessionStart hook
+// must never fail because the fleet is unavailable. Returns the ticket id, or null.
+// `env` is a required argument (no process.env default): the hook passes its own env explicitly.
+function openNeedsHumanTicket({ repo, common, count, env, nodeBin = process.execPath }) {
+  const fleetBin = fleetTaskBin(env);
+  const title = `${TICKET_TITLE_PREFIX}${repo}（${count} 項待清）`.slice(0, 120);
+  const state = readTicketState(common);
+  if (state && state.repo === repo && state.task_id) {
+    if (ticketStillOpen({ taskId: state.task_id, fleetBin, nodeBin })) return state.task_id; // deduped: already open
+    // the recorded ticket is closed (or its state cannot be read): fall through and open a new one
+  }
+  const opened = spawnTicketOpen(title, { fleetBin, nodeBin });
+  if (!opened) return null;
+  writeTicketState(common, { repo, task_id: opened, opened_at: new Date().toISOString() });
+  return opened;
+}
+
+function ticketStillOpen({ taskId, fleetBin, nodeBin }) {
+  const rows = listOpenTasks({ fleetBin, nodeBin });
+  if (!rows) return null; // unknown: never reopen on an unknown state, the marker stands
+  return rows.some((r) => r && String(r.task_id || r.id || '') === taskId);
+}
+
+// `fleet tasks --mine --json` through the wrapper's binary resolution; an array of open task rows,
+// or null when the list could not be read (fleet unavailable, hub down, timeout, bad JSON).
+// exit 3/4 (truncated / failed read) is unknown, never an empty list.
+function listOpenTasks({ fleetBin, nodeBin }) {
+  try {
+    const r = spawnSync(fleetBin, ['tasks', '--mine', '--json'], {
+      encoding: 'utf8', timeout: TICKET_TIMEOUT_MS, maxBuffer: TICKET_MAX_BUFFER,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (r.error || r.signal || r.status === 3 || r.status === 4 || r.status !== 0) return null;
+    const rows = JSON.parse(r.stdout || '');
+    return Array.isArray(rows) ? rows : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function spawnTicketOpen(title, { fleetBin, nodeBin }) {
+  try {
+    const r = spawnSync(fleetBin, ['task', 'open', title, '--kind', 'ops'], {
+      encoding: 'utf8', timeout: TICKET_TIMEOUT_MS, maxBuffer: TICKET_MAX_BUFFER,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (r.error || r.signal || r.status !== 0) return null;
+    const ids = String(r.stdout || '').match(new RegExp(TASK_ID_RE.source, 'g')) || [];
+    return ids[0] || null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+// The fleet binary the wrapper would use (FLEET_BIN, else ~/.local/bin/fleet when it exists, else
+// `fleet` on PATH): scripts/lib/fleet-task.js IS the existing fleet CLI wrapper; its bin() is the
+// one resolution every caller shares, so the hook and the wrapper never disagree about which
+// fleet binary to spawn. The caller passes its own env in (no process.env default here).
+function fleetTaskBin(env) {
+  return require('../scripts/lib/fleet-task.js').bin(env);
+}
+
 function runOnce({ repo, common, sid, sweep, nodeBin = process.execPath, nowMs = Date.now, writeAdvisory }) {
   if (stampFresh(common, nowMs())) return { ran: false, reason: 'throttled' };
   const started = nowMs();
@@ -211,7 +325,9 @@ function argValue(argv, name) {
 
 module.exports = {
   STEM, STAMP_NAME, LOCK_NAME, RESULT_NAME, THROTTLE_MS,
+  TICKET_TITLE_PREFIX, TICKET_STATE_NAME, TICKET_TIMEOUT_MS, TICKET_MAX_BUFFER,
   disabled, gitFacts, insideDispatchWorktree, sweepRepo, sweepRepoForCommon, dispatchedRepos, isGitCommonDir, stampFresh, onPath, buildSpawn, advisoryText, runOnce,
+  lastResult, injectionText, openNeedsHumanTicket, readTicketState, listOpenTasks, fleetTaskBin,
 };
 
 if (require.main === module && process.argv[2] === 'run') {

@@ -64,6 +64,7 @@ const WHITELIST = {
   'hooks/per-turn-gate.js': 2,
   'hooks/pm-resume-stop.js': 1,
   'hooks/post-tool-chain-lib.js': 2,
+  'hooks/residue-auto-reap.js': 1, // env passed explicitly to the residue ticket lib (spawn children only)
   'hooks/residue-auto-reap-lib.js': 3, // disabled + onPath default env, dispatchedRepos default env (runs dirs)
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,

@@ -3,9 +3,11 @@
  * residue-auto-reap — SessionStart startup|resume|clear|compact (default-on; residue auto-reap R3, 3.0.0-alpha.3).
  *
  * Starts the canonical automatic reaper, `scripts/repo-residue-sweep.js reap --auto --yes --repo <repo>`, DETACHED and
- * without waiting, at most once per repo per 24 h, then returns at once: no stdout, no model context, budget < 50 ms
- * (one git process + a few stats). The sweep only removes what the contract allows (missing-dir worktrees, lease-expired
+ * without waiting, at most once per repo per 24 h, then returns at once: budget < 50 ms (one git process + a few
+ * stats). The sweep only removes what the contract allows (missing-dir worktrees, lease-expired
  * or integrated clean marker worktrees, long-idle archived dispatch branches); everything else is listed for the owner.
+ * The hook's own stdout is at most ONE injection line: when the previous round left needs_human items it names the
+ * repo, the count, the scan command and the repo-hygiene skill (see Injection below).
  *
  * Repos swept (Fleet-Task 01M9WDS16WZ3Y39S6JA05JB6V0): the repo the session cwd sits in, PLUS every repo this seat
  * dispatched into within the last 7 days — read from the dispatch run manifests through the same runs-dir resolution
@@ -23,13 +25,20 @@
  *     (hooks/residue-auto-reap-lib.js `run`, started under `flock -n <git-common-dir>/autopilot-residue-auto.lock`) re-checks
  *     and writes it under the lock, so two sessions never run two sweeps.
  *   - After the sweep, needs_human_count > 0 appends ONE advisory to `<live>/advisories/<sid>.jsonl` (P7a bridge,
- *     hooks/_shared/advisory-sink.js) pointing at the Hygiene tab. The hook itself never injects context.
+ *     hooks/_shared/advisory-sink.js) pointing at the Hygiene tab.
+ *   - Injection (Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF): when the LAST round's result file
+ *     (`<git-common-dir>/autopilot-residue-auto.json`, previous round — this round's detached sweep cannot finish
+ *     inside the fast budget) carries needs_human_count > 0, the hook injects ONE additionalContext line naming the
+ *     repo, the count, the remediation command (`repo-residue-sweep.js scan`) and the repo-hygiene skill, and opens
+ *     ONE deduplicated fleet ticket per repo through scripts/lib/fleet-task.js's binary resolution (`fleet tasks
+ *     --mine --json` / `fleet task open`, marker `<common>/residue-needs-human-ticket.json`); fleet unavailable is
+ *     silent. Opt out with env AUTOPILOT_RESIDUE_REAP_TICKET=0 (ticket only; the injection stays).
  *   - Skipped when: not a git repo; cwd inside a dispatch worktree (top-level `.autopilot-worktree` marker); the stamp is
  *     younger than 24 h; flock(1) is not on PATH (one stderr line).
  *   - Opt out (default-on convention): env AUTOPILOT_HOOK_RESIDUE_AUTO_REAP=0, ~/.autopilot/config.json
  *     {"hooks":{"residue-auto-reap":false}}, or {"residue":{"auto_reap":false}} / env AUTOPILOT_RESIDUE_AUTO_REAP=0.
  *   - Test seam: AUTOPILOT_RESIDUE_AUTO_SWEEP names the sweep script to run instead of the shipped one.
- *   - Fail-open: any problem is at most ONE stderr line, exit 0, no stdout.
+ *   - Fail-open: any problem is at most ONE stderr line, exit 0; stdout carries at most the one injection JSON.
  */
 'use strict';
 
@@ -37,6 +46,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const lib = require('./residue-auto-reap-lib.js');
+const { additionalContextJson } = require('./_shared/hook-output.js');
 
 const TAG = 'residue-auto-reap';
 
@@ -56,6 +66,13 @@ function run(payload) {
   const facts = lib.gitFacts(cwd);
   if (!facts) return; // not a git repo
   if (lib.insideDispatchWorktree(facts.toplevel)) return; // a dispatch worktree is a leaf, never the place to sweep from
+  // Injection + fleet ticket first: they read the PREVIOUS round's result and must happen even when this round's
+  // sweep is throttled or flock(1) is missing. One repo (the cwd repo) per session; fail-open everywhere.
+  try {
+    needsHumanNotice(facts);
+  } catch (_error) {
+    // the notice is best-effort: the sweep below still runs
+  }
   if (!lib.onPath('flock')) {
     process.stderr.write(`${TAG}: not run: flock(1) (util-linux) is not available on PATH\n`);
     return;
@@ -81,6 +98,28 @@ function run(payload) {
     child.on('error', () => { /* flock vanished between probe and spawn: nothing to do */ });
     child.unref();
   }
+}
+
+// ONE additionalContext line + ONE deduplicated fleet ticket when the previous round's result carries
+// needs_human_count > 0. The ticket is per repo (the cwd repo's main worktree) and deduped by the marker
+// under its git-common-dir plus an open-task check through the fleet wrapper's binary; every fleet
+// failure is silent. AUTOPILOT_RESIDUE_REAP_TICKET=0 turns the ticket off, the injection stays.
+function needsHumanNotice(facts) {
+  const result = lib.lastResult(facts.common);
+  if (!result) return;
+  const repo = lib.sweepRepo(facts);
+  process.stdout.write(`${additionalContextJson('SessionStart', lib.injectionText(repo, result))}\n`);
+  if (isOff(process.env.AUTOPILOT_RESIDUE_REAP_TICKET)) return;
+  try {
+    lib.openNeedsHumanTicket({ repo, common: facts.common, count: result.needs_human_count, env: process.env });
+  } catch (_error) {
+    // fleet unavailable: silent, the SessionStart never fails on it
+  }
+}
+
+function isOff(v) {
+  if (v === false || v === 0) return true;
+  return typeof v === 'string' && ['0', 'false', 'off', 'no'].includes(v.trim().toLowerCase());
 }
 
 module.exports = { run };

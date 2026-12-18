@@ -617,3 +617,165 @@ test('wiring: hooks.json names the hook under SessionStart, hook-classes lists i
   const classes = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'profiles', 'hook-classes.json'), 'utf8'));
   assert.ok(classes.hooks.some((h) => h.stem === 'residue-auto-reap'));
 });
+
+// --- injection + deduplicated needs-human fleet ticket (Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF) ---
+// The notice reads the PREVIOUS round's result file, so these tests write it into the fixture's git-common-dir
+// directly and disable the detached sweep (stub with needs 0), keeping the assertion about stdout only.
+
+// The last round left `needs` items; written as the sweep would have written it.
+function seedResult(fx, { needs = 2, bytes = 5 * 1048576, schema = 'autopilot.residue-auto/1', ranAt = new Date().toISOString() } = {}) {
+  fs.writeFileSync(path.join(fx.common, 'autopilot-residue-auto.json'),
+    JSON.stringify({ schema, ran_at: ranAt, removed: [], archived: [], needs_human: [], needs_human_count: needs, needs_human_bytes: bytes }));
+}
+
+// A fake fleet binary (the seam the wrapper itself uses: FLEET_BIN). It records every argv line, answers
+// `tasks --mine --json` from <root>/open-ids.txt (one task id per line) and answers `task open` with a fresh
+// id. opts.listStatus makes the list call fail (hub down); opts.openStatus makes the open call fail.
+function fakeFleet(root, opts = {}) {
+  const file = path.join(root, 'fake-fleet.js');
+  fs.writeFileSync(file, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs'); const path = require('path');
+const root = ${JSON.stringify(root)};
+const argv = process.argv.slice(2);
+fs.appendFileSync(path.join(root, 'fleet.log'), argv.join(' ') + '\\n');
+const idsFile = path.join(root, 'open-ids.txt');
+if (argv[0] === 'tasks' && argv[1] === '--mine') {
+  if (${opts.listStatus ? JSON.stringify(opts.listStatus) : 'false'}) process.exit(${opts.listStatus || 1});
+  let lines = [];
+  try { lines = fs.readFileSync(idsFile, 'utf8').split('\\n').filter(Boolean); } catch (_e) { /* no open tasks */ }
+  process.stdout.write(JSON.stringify(lines.map((id) => ({ task_id: id }))) + '\\n');
+  process.exit(0);
+}
+if (argv[0] === 'task' && argv[1] === 'open') {
+  if (${opts.openStatus ? JSON.stringify(opts.openStatus) : 'false'}) process.exit(${opts.openStatus || 1});
+  const seq = fs.existsSync(path.join(root, 'seq')) ? Number(fs.readFileSync(path.join(root, 'seq'), 'utf8')) : 0;
+  fs.writeFileSync(path.join(root, 'seq'), String(seq + 1));
+  process.stdout.write('opened task 01MA45CWV6YNMVG0D1305XGGGF' + '\\n');
+  process.exit(0);
+}
+process.exit(0);
+`);
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+function fleetCalls(fx) {
+  try { return fs.readFileSync(path.join(fx.root, 'fleet.log'), 'utf8').split('\n').filter(Boolean); } catch (_e) { return []; }
+}
+
+test('injection: no needs_human result (file absent, zero count, wrong schema) injects nothing', () => {
+  const none = fixture({ sweep: { needs: 0 } });
+  const r0 = runHook(none, { hook_event_name: 'SessionStart', session_id: SID, cwd: none.repo });
+  assert.strictEqual(r0.status, 0);
+  assert.strictEqual(r0.stdout, '', 'no result file at hook time: no injection');
+
+  const zero = fixture({ sweep: { needs: 0 } });
+  seedResult(zero, { needs: 0 });
+  const r1 = runHook(zero, { hook_event_name: 'SessionStart', session_id: SID, cwd: zero.repo });
+  assert.strictEqual(r1.status, 0);
+  assert.strictEqual(r1.stdout, '', 'needs_human_count = 0: no injection');
+
+  const wrongSchema = fixture({ sweep: { needs: 2 } });
+  seedResult(wrongSchema, { schema: 'autopilot.residue-auto/0', needs: 2 });
+  const r2 = runHook(wrongSchema, { hook_event_name: 'SessionStart', session_id: SID, cwd: wrongSchema.repo });
+  assert.strictEqual(r2.status, 0);
+  assert.strictEqual(r2.stdout, '', 'a foreign schema never injects');
+});
+
+test('injection: needs_human_count > 0 injects ONE SessionStart line naming repo, count, scan command and skill', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  seedResult(fx, { needs: 3, bytes: 5 * 1048576 });
+  const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+  assert.strictEqual(r.status, 0);
+  const lines = r.stdout.split('\n').filter(Boolean);
+  assert.strictEqual(lines.length, 1, 'at most ONE injected line');
+  const j = JSON.parse(lines[0]);
+  assert.strictEqual(j.hookSpecificOutput.hookEventName, 'SessionStart');
+  const text = j.hookSpecificOutput.additionalContext;
+  assert.match(text, /repo-hygiene/);
+  assert.match(text, /\b3 worktree\/branch leftover/);
+  assert.ok(text.includes(fs.realpathSync(fx.repo)), `the repo path is named: ${text}`);
+  assert.ok(text.includes('node scripts/repo-residue-sweep.js scan --repo'), 'the remediation scan command is named');
+  assert.match(text, /repo-hygiene skill/);
+});
+
+test('ticket: one fleet ticket per repo, deduplicated — a still-open ticket is never re-opened', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  seedResult(fx, { needs: 2 });
+  const fleet = fakeFleet(fx.root);
+  fx.env.FLEET_BIN = fleet;
+  const r1 = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+  assert.strictEqual(r1.status, 0);
+  const opens1 = fleetCalls(fx).filter((c) => c.startsWith('task open'));
+  assert.strictEqual(opens1.length, 1, 'first session with leftovers opens ONE ticket');
+  const state1 = JSON.parse(fs.readFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME), 'utf8'));
+  assert.strictEqual(state1.task_id, '01MA45CWV6YNMVG0D1305XGGGF');
+  assert.strictEqual(state1.repo, fs.realpathSync(fx.repo));
+  assert.match(opens1[0], /--kind ops/);
+  // second session: the marker names the ticket and the fake hub still lists it open -> no second open
+  fs.writeFileSync(path.join(fx.root, 'open-ids.txt'), '01MA45CWV6YNMVG0D1305XGGGF\n');
+  const r2 = runHook(fx, { hook_event_name: 'SessionStart', session_id: 'sess-2', cwd: fx.repo });
+  assert.strictEqual(r2.status, 0);
+  assert.strictEqual(fleetCalls(fx).filter((c) => c.startsWith('task open')).length, 1, 'deduped: the open ticket is not re-opened');
+  // the ticket is closed on the hub: a NEW round's leftovers may open a fresh one
+  fs.writeFileSync(path.join(fx.root, 'open-ids.txt'), '');
+  seedResult(fx, { needs: 4 });
+  const r3 = runHook(fx, { hook_event_name: 'SessionStart', session_id: 'sess-3', cwd: fx.repo });
+  assert.strictEqual(r3.status, 0);
+  assert.strictEqual(fleetCalls(fx).filter((c) => c.startsWith('task open')).length, 2, 'a closed ticket does not block the next round');
+});
+
+test('ticket: AUTOPILOT_RESIDUE_REAP_TICKET=0 keeps the injection, opens no ticket', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  seedResult(fx, { needs: 2 });
+  fx.env.AUTOPILOT_RESIDUE_REAP_TICKET = '0';
+  const fleet = fakeFleet(fx.root);
+  fx.env.FLEET_BIN = fleet;
+  const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+  assert.strictEqual(r.status, 0);
+  assert.match(r.stdout, /repo-hygiene/, 'the injection stays');
+  assert.deepStrictEqual(fleetCalls(fx), [], 'no fleet call at all');
+  assert.strictEqual(fs.existsSync(path.join(fx.common, LIB.TICKET_STATE_NAME)), false, 'no marker written');
+});
+
+test('ticket: a failing or missing fleet is silent — the hook still exits 0 with the injection', () => {
+  // hub down: the list call fails; the open call answers with a ticket id (the hook does not fail on it)
+  const down = fixture({ sweep: { needs: 0 } });
+  seedResult(down, { needs: 2 });
+  down.env.FLEET_BIN = fakeFleet(down.root, { listStatus: 1 });
+  const r1 = runHook(down, { hook_event_name: 'SessionStart', session_id: SID, cwd: down.repo });
+  assert.strictEqual(r1.status, 0);
+  assert.match(r1.stdout, /repo-hygiene/, 'the injection survives a fleet failure');
+
+  // fleet binary missing: the spawn fails with ENOENT
+  const missing = fixture({ sweep: { needs: 0 } });
+  seedResult(missing, { needs: 1 });
+  missing.env.FLEET_BIN = path.join(missing.root, 'no-such-fleet');
+  const r2 = runHook(missing, { hook_event_name: 'SessionStart', session_id: SID, cwd: missing.repo });
+  assert.strictEqual(r2.status, 0);
+  assert.match(r2.stdout, /repo-hygiene/);
+});
+
+test('NEG: the injection mutant (notice call removed) leaves stdout empty while the real hook injects', () => {
+  // The mutant lives in hooks/ so its relative requires resolve; the test is red when the real hook
+  // stops injecting (mutant stdout must stay empty AND the real stdout must carry the line).
+  const mutant = path.join(__dirname, `.rar-mutant-${process.pid}.js`);
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const needle = '  try {\n    needsHumanNotice(facts);';
+  assert.ok(src.includes(needle), 'the mutant anchor exists in the hook');
+  fs.writeFileSync(mutant, src.replace(needle, '  try {\n    /* mutant: needsHumanNotice removed */ if (false) needsHumanNotice(facts);'));
+  try {
+    const fx = fixture({ sweep: { needs: 0 } });
+    seedResult(fx, { needs: 2 });
+    fx.env.AUTOPILOT_RESIDUE_REAP_TICKET = '0'; // stdout only: no fleet in this probe
+    const real = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+    const mut = spawnSync(process.execPath, [mutant], { input: JSON.stringify({ cwd: fx.repo }), encoding: 'utf8', env: fx.env, cwd: fx.repo, timeout: 30000 });
+    assert.strictEqual(real.status, 0, real.stderr);
+    assert.strictEqual(mut.status, 0, mut.stderr);
+    assert.strictEqual(mut.stdout, '', 'the mutant (injection removed) injects nothing');
+    assert.match(real.stdout, /repo-hygiene/, 'the real hook injects the line — remove it and this test goes red');
+  } finally {
+    fs.rmSync(mutant, { force: true });
+  }
+});

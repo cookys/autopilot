@@ -1,0 +1,40 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-p11-gate-seat.md@5d64309d214bbee46a52856b005bb41f0adeb141#p11-gate-seat",
+  "plan_base_sha": "5d64309d214bbee46a52856b005bb41f0adeb141",
+  "trio_artifact": "trio-p11-gate-seat.json",
+  "pm_ruling": "01MA3E3MN7E2R5QSQX3NDRYV02",
+  "note": "PM ruling 01MA3E3MN7E2R5QSQX3NDRYV02: one single-seat SHIP-AS-IS review (of bf6a04188cbe70f018c3c1e26770f410124633d9) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "p11-gate-seat",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "bf6a04188cbe70f018c3c1e26770f410124633d9",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/pm-own-fault-gate.js main() seat branch and off-mode return, hooks/tests/pm-own-fault-gate.test.js (14 existing tests plus the 3 new seat cases), platforms/codex/plugin/hooks/pm-own-fault-gate.js mirror, hooks/lib/pm-seat.js thisSeat, scripts/lib/fleet-task.js ownerAddress/whoamiSession; evidence=mode off still returns before thisSeat; thisSeat keeps a defined address authoritative, strips @host, and returns null unless the value is exactly three segments, and the gate writes state/pm-own-fault-gate.jsonl only when the last segment is pm--claude; the seat-session test leaves both address envs unset and stubs process.env.FLEET_BIN plus CLAUDE_CODE_SESSION_ID with AUTOPILOT_IDENTITY_CACHE=0 because ownerAddress() reads process.env and does not take the env argument; a non-PM whoami answer and a null seat return before record; FLEET_ADDRESS=cookys/cookys-ctl/pm--claude still records evaluated true; the fixture is now team/ctl/pm--claude@host so the old 14 tests still resolve; reverting only the gate address lines makes the whoami PM test miss the jsonl (16/1) while that 3-segment fixture still passes the old pop() check; both hook copies share the hunk and the codex lib already exports thisSeat; conclusion=spec seat resolution, off mode, non-PM and unresolvable no-write/no-block, mirror, and negative control all hold, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-qfppui",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d6d7850dd24497b49b6cc4a633303c60315109cdae1efb3e5f4ce2a118835231",
+      "head_sha": "bf6a04188cbe70f018c3c1e26770f410124633d9",
+      "read_sha": "bf6a04188cbe70f018c3c1e26770f410124633d9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/pm-own-fault-gate.js",
+      "mode": "100644",
+      "before": "4b614d8b58db1e6a7a351ee2acb1c891017d04e8",
+      "after": "0c6d4b5788f687a86672562a06702d38e2385eed"
+    }
+  ]
+}

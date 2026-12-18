@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-refill2-admission.md@b6db2be17146483383d7332356734453246f432b#refill2-admission",
+  "plan_base_sha": "b6db2be17146483383d7332356734453246f432b",
+  "trio_artifact": "trio-refill2-admission.json",
+  "pm_ruling": "01M9YTBGYBD0MBGRYV9THQRB6E",
+  "note": "PM ruling 01M9YTBGYBD0MBGRYV9THQRB6E: one single-seat SHIP-AS-IS review (of 5f0ed01942119a0ba38f9f1fb0e5528b9220cadb) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "refill2-admission",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "5f0ed01942119a0ba38f9f1fb0e5528b9220cadb",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=detached renewal argv and live-wrapper pid refresh in both dispatch-refill.sh copies; foreground and wrapper EXIT/TERM traps (default failure rc, renewal and worker kill, stop when the parent pid is gone); LOCAL_START_CAP census versus the digest-slot walk; admission cases A–E and the local-cap case evidence=the renewal printf passes LEASE_TTL_SECS into node as ttl and $_lr_parent as pid, and a pre-loop write stores wrapper $$; wrapper rc=1 and foreground fg_rc=1 are set before the traps, cleanup kills the renewal and the setsid worker, and the loop exits before renewing once the parent pid is gone; LOCAL_START_CAP=4 runs under the admission flock, excludes the ticket just taken, and the slot walk still stops at SLOTS (default 8); spec reports hooks/tests/dispatch-refill-admission.test.sh and dispatch-refill-branch.test.sh green, with the two scripts/tests/dispatch-refill.test.sh failures unchanged from develop conclusion=the three prior MUST-FIX items are fixed in both script copies and covered by those green admission tests, and no new in-scope failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3hJ9Mf",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d1e6ca26c3f1a014030e5662c4d7acb7cdfe3ad38eca962da610979b6c404b2a",
+      "head_sha": "5f0ed01942119a0ba38f9f1fb0e5528b9220cadb",
+      "read_sha": "5f0ed01942119a0ba38f9f1fb0e5528b9220cadb"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/affected-suites.js",
+      "mode": "100755",
+      "before": "843f82cf8a4a64cbed62a694bcd55d0447e467f4",
+      "after": "a294aebb45b1b63e2aacc704e97ac6e96aabe52f"
+    },
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "ad27e50257c65f0c5efe4e56d7ca44bb0de71853",
+      "after": "9c15770fd28221017a104e821f3ee208d325a4f4"
+    }
+  ]
+}

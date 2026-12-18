@@ -652,21 +652,20 @@ MODE_DIR="$TEST_TMP/modes"
 mkdir -p "$MODE_DIR"
 # Fake fleet for the [intake] task comments (Q2b): every call lands one line in
 # $FAKE_FLEET_LOG. run_ticket resets the log, so each case reads only its own lines.
+# D2 (merge 068833c393) made ticket-run's claim gate read `task show --json` BEFORE
+# anything starts and exit 4 on a failed or revision-less answer, so the fake must
+# answer that read with a fixture row carrying a revision (same shape as
+# refill-adapter-ticket.test.sh's own D2 adaptation). FAKE_FLEET_FAIL=1 fails ONLY
+# the write verbs — a dead courier would trip the gate's "task show failed" exit 4
+# and mask the failure these cases mean to exercise (comment/progress failures).
 FAKE_FLEET="$TEST_TMP/fake-fleet.sh"
-cat > "$FAKE_FLEET" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
-if [ "${FAKE_FLEET_FAIL:-0}" = 1 ]; then exit 1; fi
-# ticket-run's (ticket, version) claim gate reads `task show <id> --json` and needs a
-# revision/version string on the row (REFILL_CLAIM_REVISION would skip this); every
-# other subcommand stays a bare exit 0. A fake without the show row failed EVERY case
-# at the gate ("invalid task JSON", exit 4) before any step ran.
-if [ "${1:-}" = "task" ] && [ "${2:-}" = "show" ]; then
-  printf '{"task":{"task_id":"%s","revision":"rev-fixture-1"}}\n' "${3:-}"
-  exit 0
-fi
-exit 0
-EOF
+printf '%s\n' \
+  '#!/usr/bin/env bash' \
+  'printf '"'"'%s\n'"'"' "$*" >> "$FAKE_FLEET_LOG"' \
+  'if [ "$1 $2" = "task show" ]; then printf '"'"'%s\n'"'"' '"'"'{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"open","revision":"rev-ticketrun","comments":[]}'"'"'; exit 0; fi' \
+  'if [ "${FAKE_FLEET_FAIL:-0}" = 1 ]; then exit 1; fi' \
+  'exit 0' \
+  > "$FAKE_FLEET"
 chmod +x "$FAKE_FLEET"
 # Fake resolve-dispatch for the Q2b second-round ladder: answers with the next implementer
 # seat after round 1's. Defined once here so EVERY case runs hermetic: ticket-run never

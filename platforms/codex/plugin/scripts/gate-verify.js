@@ -744,4 +744,7 @@ if (require.main === module) {
   process.exitCode = code;
 }
 
-module.exports = { readWorktreeFile, MAX_WALK_ENTRIES, matchGlob, normaliseRel, KIND_FIELDS, RULE_KEYS, GATE_KEYS, ALLOWED_FLAGS };
+// completion-repair.js (unit 3) reuses the built-in's exact standard for residual
+// conflict markers: same walk, same forms, same prose exception. The walk needs a
+// base tree; a repair worktree always has one (HEAD after the repair commit).
+module.exports = { readWorktreeFile, MAX_WALK_ENTRIES, matchGlob, normaliseRel, KIND_FIELDS, RULE_KEYS, GATE_KEYS, ALLOWED_FLAGS, builtinNoConflictMarkers, git };

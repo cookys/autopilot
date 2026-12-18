@@ -1147,4 +1147,9 @@ function writebackMergeResult(opts, git, { cleanup, target, releaseWait }) {
   };
 }
 
-main();
+// completion-repair.js (unit 3, plan 2026-12-19-refill-own-completion.md) reuses the
+// conflict-paths shape for its conflict-repair kind: same `git diff --diff-filter=U` +
+// `git status --porcelain` merge-state reading. The CLI path (main) is unchanged.
+if (require.main === module) main();
+
+module.exports = { conflictPaths, merging, commitMessage, failEventId, tail, headSha, extractFleetTask };

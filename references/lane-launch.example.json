@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "seat": "example-seat",
+  "session": "00000000-0000-0000-0000-000000000000",
+  "paths": {
+    "repo": "/srv/lead/repo",
+    "hetero_clone": "/srv/clone/hetero",
+    "worktree_parent": "/srv/wt",
+    "state": "/srv/lanestate",
+    "runs": "/srv/lanestate/runs",
+    "briefs": "/srv/lanestate/briefs",
+    "sandbox_note": "/srv/lanestate/sandbox-note.md",
+    "dispatch": "/srv/autopilot/scripts/dispatch-hetero.sh",
+    "ticket_run": "/srv/autopilot/scripts/ticket-run.sh",
+    "lane_log": "/srv/lanestate/runs/lane.log"
+  },
+  "base": "origin/develop",
+  "branch_template": "lane/{short}-{task}",
+  "child_template": "{prefix}/{short}-{task}",
+  "size": "M",
+  "timeouts": {
+    "wall": "20m",
+    "idle": "10m",
+    "hard": "3h",
+    "closeout": "10m"
+  },
+  "env": {
+    "FLEET_GATE_BUDGET_S": "900"
+  },
+  "dispatch_flags": ["no-campaign"],
+  "after_run": "/srv/autopilot/scripts/lane-pipe/after-run.sh",
+  "lifecycle_adapter": "/srv/fleet/child-adapter.sh",
+  "profiles": {
+    "short": {
+      "wall": "10m",
+      "idle": "5m",
+      "engines": {
+        "kimi": { "wall": "15m" }
+      }
+    }
+  },
+  "engines": {
+    "kimi": {
+      "runner": "kimi",
+      "binary": "/usr/local/bin/kimi",
+      "endpoint": "qwen_local",
+      "model_by_size": {
+        "XS": "kimi-for-coding",
+        "S": "kimi-for-coding",
+        "M": "k3.1-pro",
+        "L": "k3.1-pro",
+        "XL": "k3.1-pro"
+      },
+      "prefix": "qk",
+      "max_parallel": 3,
+      "stagger_ms": 5000,
+      "fallback": ["terra"],
+      "env": {
+        "KIMI_LOCAL_ALLOW": "1",
+        "CARGO_BUILD_JOBS": "8"
+      }
+    },
+    "terra": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "low",
+      "prefix": "q4l",
+      "max_parallel": 1,
+      "fallback": []
+    }
+  }
+}

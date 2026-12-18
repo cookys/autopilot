@@ -1,10 +1,197 @@
 #!/usr/bin/env bash
+# after-run.sh — the fleet closeout adapter (plan 2026-12-18-lane-launch.md §收尾與分支交接;
+# Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB).
+#
+# TWO interfaces, one file:
+#
+# 1. HOOK mode (new — invoked by dispatch-hetero.sh's --after-run hook, once per
+#    accepted attempt):
+#      after-run.sh <impl-json-abs> <branch> <ticket>
+#    with the LANE_* env block (LANE_IMPL_JSON LANE_BRANCH LANE_TICKET
+#    LANE_DISPATCH_RC LANE_REPO_ROOT LANE_HETERO_CLONE LANE_PREPARED_BRIEF
+#    LANE_BASE_SHA LANE_TICKET_RUN LANE_RECEIPT LANE_RUN_ID LANE_ATTEMPT_ID
+#    LANE_ATTEMPT_CLASS LANE_RUNS_DIR). Classification (LANE_ATTEMPT_CLASS)
+#    decides:
+#      candidate            -> verify the candidate commit in the closing repo
+#                               (exists, ahead of base, branch matches), then
+#                               delegate to ticket-run --from-branch for the
+#                               review/gate/merge; wt-merge/hot-path receipts
+#                               stay OUTSIDE this adapter (fleet periphery).
+#      retryable_no_commit  -> write a SUCCESSFUL skipped receipt; never call
+#                               ticket-run (the launcher owns the fallback).
+#      terminal / unknown   -> terminal receipt only; no ticket-run, no redispatch.
+#      empty ticket         -> terminal no_ticket receipt; never call ticket-run
+#                               (it requires a fleet task).
+#    The adapter's OWN result lands in a SIBLING file (<receipt>.adapter.json),
+#    never on the dispatcher's after-run.json: the dispatcher overwrites that
+#    after the hook, and an empty ticket with a commit used to be reported
+#    closeout_ok once the adapter marker was gone. no_ticket is terminal manual
+#    handling: the adapter exits 1 so the dispatcher's receipt records
+#    closeout_failed, never a clean closeout.
+#    Exit 0 on a completed closeout (including a skipped receipt); non-zero on a
+#    failed closeout — the dispatcher records closeout_rc in its own receipt and
+#    the dispatcher's stdout JSON/exit are never rewritten.
+#
+# 2. LEGACY mode (positional, the pre-lane-launch interface used by
+#    launch.sh/queue-owner): after-run.sh <task> <short> <log> [brief] [runner]
+#    [cid] [base] — unchanged behavior (child end, lane.log event, boundary
+#    retry, pipe4 handoff for committed runs). Kept so the existing queue-owner
+#    and its tests keep working during the migration observation period.
 set -eu
 source "$(dirname "$0")/common.sh"
+
+# --- interface detection: HOOK mode carries LANE_IMPL_JSON -------------------------------
+if [ -n "${LANE_IMPL_JSON:-}" ]; then
+  impl=${LANE_IMPL_JSON:?}
+  branch=${LANE_BRANCH:-${2:-}}
+  ticket=${LANE_TICKET:-${3:-}}
+  class=${LANE_ATTEMPT_CLASS:-unknown}
+  receipt=${LANE_RECEIPT:-}
+  repo=${LANE_REPO_ROOT:-$REPO}
+  clone=${LANE_HETERO_CLONE:-$HETERO_CLONE}
+  base=${LANE_BASE_SHA:-}
+  prepared_brief=${LANE_PREPARED_BRIEF:-}
+  ticket_run=${LANE_TICKET_RUN:-$AP/scripts/ticket-run.sh}
+
+  # The adapter's own result lands in a SIBLING of the dispatcher's receipt,
+  # never on after-run.json itself: the dispatcher overwrites that file after
+  # the hook returns (MUST-FIX receipt-clobber), so an adapter marker written
+  # there vanished and an empty ticket with a commit reported closeout_ok.
+  # <receipt>.adapter.json keeps the adapter verdict durable and separate.
+  adapter_receipt=""
+  [ -n "$receipt" ] && adapter_receipt="$receipt.adapter.json"
+
+  # Write one terminal/skipped receipt file. Atomic: tmp + mv. Extra JSON fields
+  # arrive as ONE pre-built fragment starting with a comma (or empty): a bare
+  # concatenation used to drop the comma before extra fields and emit invalid
+  # JSON (MUST-FIX receipt-clobber).
+  write_receipt() { # $1=status $2=extra-json-fields (comma-led or empty)
+    [ -n "$adapter_receipt" ] || return 0
+    local dir tmp
+    dir=$(dirname "$adapter_receipt")
+    mkdir -p "$dir" 2>/dev/null || return 0
+    tmp="$dir/.after-run-adapter.json.tmp.$$"
+    printf '{"status":"%s","adapter":"lane-pipe","class":"%s","branch":"%s","ticket":"%s"%s,"at":"%s"}\n' \
+      "$1" "$class" "$branch" "$ticket" "${2:-}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null || return 0
+    mv -f "$tmp" "$adapter_receipt" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    return 0
+  }
+
+  # Empty ticket: the adapter must NOT call ticket-run (it requires a fleet task).
+  # no_ticket is TERMINAL manual handling: exit 1 so the dispatcher's own receipt
+  # records closeout_failed — an exit 0 here let the dispatcher stamp a clean
+  # closeout over an unhandled ticket (MUST-FIX receipt-clobber).
+  if [ -z "$ticket" ]; then
+    echo "lane-pipe after-run: empty ticket — terminal no_ticket, manual handling required" >&2
+    write_receipt no_ticket
+    exit 1
+  fi
+
+  case "$class" in
+    retryable_no_commit)
+      # A successful skipped receipt: the fallback belongs to the launcher.
+      write_receipt skipped
+      exit 0
+      ;;
+    terminal|unknown)
+      write_receipt terminal
+      exit 0
+      ;;
+    candidate) ;;
+    *)
+      echo "lane-pipe after-run: unknown class '$class' — terminal receipt, no ticket-run" >&2
+      write_receipt terminal
+      exit 0
+      ;;
+  esac
+
+  # Candidate: verify before delegating. The impl JSON must be parseable; the
+  # commit must exist in the closing repo, be ahead of base, and the branch
+  # must match. Anything unverifiable stops (boundary_rejected family).
+  if ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$impl" 2>/dev/null; then
+    echo "lane-pipe after-run: impl JSON unreadable — stop" >&2
+    write_receipt failed_unreadable_impl
+    exit 1
+  fi
+  commit=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.commit?String(j.commit):"")}catch{process.stdout.write("")}' "$impl" 2>/dev/null || true)
+  impl_branch=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.branch?String(j.branch):"")}catch{process.stdout.write("")}' "$impl" 2>/dev/null || true)
+  if [ -z "$commit" ] || ! [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]]; then
+    echo "lane-pipe after-run: no verifiable candidate commit — stop" >&2
+    write_receipt failed_no_commit
+    exit 1
+  fi
+  if [ -n "$impl_branch" ] && [ -n "$branch" ] && [ "$impl_branch" != "$branch" ]; then
+    echo "lane-pipe after-run: branch mismatch impl=$impl_branch arg=$branch — stop" >&2
+    write_receipt failed_branch_mismatch
+    exit 1
+  fi
+  if ! git -C "$repo" cat-file -e "${commit}^{commit}" 2>/dev/null; then
+    # Fetch the branch from the hetero clone WITHOUT force, then re-verify the
+    # fetched SHA equals the receipt's (plan: 非 force fetch, 核對取回 SHA).
+    if [ -n "$clone" ] && [ -d "$clone" ]; then
+      git -C "$repo" fetch --no-tags "$clone" "refs/heads/$branch:refs/heads/$branch" 2>/dev/null || true
+    fi
+    if ! git -C "$repo" cat-file -e "${commit}^{commit}" 2>/dev/null; then
+      echo "lane-pipe after-run: candidate commit $commit not found in the closing repo — stop" >&2
+      write_receipt failed_commit_missing
+      exit 1
+    fi
+  fi
+  # The branch ref must RESOLVE to exactly the receipt commit: a mere object
+  # existence check let ticket-run --branch follow a DIFFERENT branch tip than
+  # the one reviewed and merged (MUST-FIX fetch-sha-unpinned). Fail closed.
+  branch_tip="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+  if [ -z "$branch_tip" ]; then
+    echo "lane-pipe after-run: refs/heads/$branch does not resolve in the closing repo — stop" >&2
+    write_receipt failed_branch_ref_missing
+    exit 1
+  fi
+  if [ "$branch_tip" != "$commit" ]; then
+    echo "lane-pipe after-run: refs/heads/$branch resolves to $branch_tip, not the receipt commit $commit — stop" >&2
+    write_receipt failed_branch_tip_mismatch
+    exit 1
+  fi
+  # The candidate must be ahead of base: base SHA visible and an ancestor check.
+  if [ -n "$base" ]; then
+    if ! git -C "$repo" cat-file -e "${base}^{commit}" 2>/dev/null; then
+      echo "lane-pipe after-run: base $base not visible — stop" >&2
+      write_receipt failed_base_missing
+      exit 1
+    fi
+    if ! git -C "$repo" merge-base --is-ancestor "$base" "$commit" 2>/dev/null; then
+      echo "lane-pipe after-run: candidate $commit is not ahead of base $base — stop" >&2
+      write_receipt failed_not_ahead
+      exit 1
+    fi
+  fi
+
+  # Delegate to ticket-run --from-branch: review, tip/affected-suites gate,
+  # fix rounds and merge are ticket-run's state machine (plan §收尾與分支交接).
+  brief_arg=${prepared_brief:-$impl}
+  out_receipt="$repo/.lane-after-run-ticket.json"
+  set +e
+  bash "$ticket_run" --brief "$brief_arg" --fleet-task "$ticket" --branch "$branch" \
+    --from-branch "$branch" --repo-root "$repo" ${base:+--base "$base"} --out "$out_receipt" \
+    >&2
+  tr_rc=$?
+  set -e
+  if [ "$tr_rc" = 0 ]; then
+    write_receipt ok
+    exit 0
+  fi
+  # A non-zero ticket-run keeps its own --out terminal state; this adapter
+  # reports the failure without re-dispatching (only the launcher redispatches,
+  # and only on retryable_no_commit).
+  echo "lane-pipe after-run: ticket-run exited $tr_rc — terminal receipt" >&2
+  write_receipt failed_ticket_run ",\"ticket_run_rc\":$tr_rc"
+  exit 1
+fi
+
+# --- LEGACY positional interface (unchanged; queue-owner/launch.sh migration period) ------
 # field <log> <key> — one field of the LAST status-bearing JSON record. All
 # fields come from that single object: a per-key scan across records would
 # carry fields of earlier records (e.g. a failed attempt's worktree) into the
-# final receipt.
+# final receipt. (Legacy mode only; HOOK mode reads the impl JSON directly.)
 field() { node -e 'const fs=require("fs");const[k]=process.argv.slice(2);let r;for(const l of fs.readFileSync(process.argv[1],"utf8").split("\n")){try{const o=JSON.parse(l);if(typeof o.status==="string")r=o}catch{}}console.log(r&&k in r?String(r[k]??""):"")' "$1" "$2"; }
 task=$1 short=$2 log=$3 brief=${4:-} runner=${5:-} cid=${6:-} base=${7:-$BASE}
 status=$(field "$log" status) || status=""

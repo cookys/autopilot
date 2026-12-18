@@ -1,0 +1,1074 @@
+#!/usr/bin/env bash
+# test-lane-launch.sh — isolated tests for scripts/lane-launch.sh (plan
+# 2026-12-18-lane-launch.md §遷移與驗收; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB).
+#
+# Run:  bash scripts/test-lane-launch.sh
+# Every case runs in its own /dev/shm (or TMPDIR) world with stub dispatch,
+# stub ticket-run, stub after-run adapter and a stub fleet; nothing touches
+# live settings, state or credentials. Negative controls are marked and must
+# be witnessed red before their gate goes green.
+set -eu
+
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+AP="$(cd "$SCRIPTS/.." && pwd -P)"
+LANE_LAUNCH="$SCRIPTS/lane-launch.sh"
+LANE_CONFIG="$SCRIPTS/lib/lane-config.js"
+LANE_EVENT="$SCRIPTS/lib/lane-event.js"
+
+# HOME to a scratch dir: never the live one.
+WORLD_BASE="${TMPDIR:-/tmp}"
+case "$(realpath -m "$WORLD_BASE")" in
+  "$AP"|"$AP"/*) WORLD_BASE=/dev/shm ;;
+esac
+if ! mkdir -p "$WORLD_BASE" 2>/dev/null || [ ! -w "$WORLD_BASE" ]; then WORLD_BASE=/dev/shm; fi
+TOP=$(mktemp -d "$WORLD_BASE/lane-launch-test-XXXXXX")
+trap 'rm -rf "$TOP"' EXIT
+export HOME="$TOP/home"
+mkdir -p "$HOME"
+# The REAL lane-pipe adapter (scripts/lane-pipe/after-run.sh) sources common.sh,
+# which REQUIRES the installed config file (${XDG_CONFIG_HOME:-$HOME/.config}/
+# autopilot/lane-pipe.env) with a non-empty STATE. Seed it under the scratch HOME
+# so the real-rail cases can run the real adapter without touching live config.
+mkdir -p "$HOME/.config/autopilot"
+printf 'STATE=%q\nSEAT=%q\nREPO=%q\nHETERO_CLONE=%q\nWORKTREE_ROOT=%q\n' \
+  "$TOP/state" "fixture-seat" "$TOP/repo" "$TOP/clone" "$TOP/worktrees" \
+  > "$HOME/.config/autopilot/lane-pipe.env"
+
+FAILURES=0
+pass() { printf 'PASS %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
+
+# make_world <prefix> — one isolated lane world.
+# Layout: repo (closing repo, git, identity), clone (hetero dispatch clone),
+# state, runs, briefs, worktrees, bin (stubs), config.json.
+make_world() {
+  local prefix="$1"
+  local w="$TOP/$prefix"
+  mkdir -p "$w"/{repo,clone,state,runs,briefs,worktrees,bin,livedir,locks,cap-store}
+  chmod 700 "$w/state"
+  # The rail requires the ticket lock dir to be a real 0700 dir owned by us
+  # (dispatch-hetero.sh _ticket_lock_dir_safe); a plain mkdir leaves 755 and the
+  # real-rail cases would die on that precondition instead of the behaviour under test.
+  chmod 700 "$w/locks"
+  printf '{"free_pct":50}\n' > "$w/disk-guard-fake-statfs.json"
+  # Closing repo with a base commit and an identity (the rail snapshot needs one).
+  git -C "$w/repo" init -q -b develop
+  git -C "$w/repo" config user.name lane-test
+  git -C "$w/repo" config user.email t@t
+  git -C "$w/repo" commit -q --allow-empty -m base
+  git -C "$w/repo" update-ref refs/remotes/origin/develop HEAD
+  # Hetero clone: same base, origin pointing at the repo.
+  git -C "$w/clone" init -q -b develop
+  git -C "$w/clone" config user.name lane-test
+  git -C "$w/clone" config user.email t@t
+  git -C "$w/clone" remote add origin "$w/repo"
+  git -C "$w/clone" commit -q --allow-empty -m base
+  git -C "$w/clone" update-ref refs/remotes/origin/develop HEAD
+  git -C "$w/clone" fetch -q origin 'refs/remotes/origin/*:refs/remotes/origin/*' 2>/dev/null || true
+  printf 'Make a small clean update.\n' > "$w/brief.md"
+  # A lane-pipe config for THIS world, so the REAL adapter (after-run.sh sources
+  # common.sh, which requires the file with a non-empty STATE) can run hermetically
+  # under the real-rail cases. run_lane_real exports LANE_PIPE_CONFIG at this path.
+  mkdir -p "$w/state"
+  printf 'STATE=%q\nSEAT=%q\nREPO=%q\nHETERO_CLONE=%q\nWORKTREE_ROOT=%q\n' \
+    "$w/state" "fixture-seat" "$w/repo" "$w/clone" "$w/worktrees" \
+    > "$w/lane-pipe.env"
+  printf '%s\n' "$w"
+}
+
+# write_config <world> — a minimal valid schema-v1 config for the world.
+write_config() {
+  local w="$1"
+  cat > "$w/config.json" <<CFG
+{
+  "schema": 1,
+  "seat": "fixture-seat",
+  "session": "00000000-0000-0000-0000-000000000001",
+  "paths": {
+    "repo": "$w/repo",
+    "hetero_clone": "$w/clone",
+    "worktree_parent": "$w/worktrees",
+    "state": "$w/state",
+    "runs": "$w/runs",
+    "briefs": "$w/briefs",
+    "dispatch": "$w/bin/dispatch-stub.sh",
+    "ticket_run": "$w/bin/ticket-run-stub.sh",
+    "lane_log": "$w/runs/lane.log"
+  },
+  "base": "origin/develop",
+  "branch_template": "lane/{short}-{task}",
+  "child_template": "{prefix}/{short}-{task}",
+  "timeouts": { "wall": "20s", "idle": "10s", "hard": "60s", "closeout": "30s" },
+  "dispatch_flags": ["no-campaign"],
+  "after_run": "$w/bin/after-run-stub.sh",
+  "engines": {
+    "alpha": { "runner": "grok", "prefix": "qa", "max_parallel": 1, "fallback": [] }
+  }
+}
+CFG
+}
+
+# write_stubs <world> — dispatch/ticket-run/after-run/fleet stubs.
+# The dispatch stub's behavior is controlled by DISPATCH_MODE:
+#   committed  — writes a commit on the branch, prints a committed result JSON
+#   quota      — prints a rate-limited no-commit result JSON (rc 1)
+#   dirty      — prints a dirty no-commit result JSON (rc 1)
+#   busy       — prints lane_busy (rc 0)
+write_stubs() {
+  local w="$1"
+  cat > "$w/bin/dispatch-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+# Records the argv the launcher passed; behavior per $DISPATCH_MODE.
+set -eu
+printf '%s\n' "$@" > "$LANE_TEST_ARGS_FILE"
+branch="" base="" task=""
+# One parse loop: every flag the launcher passes, including the hook flags.
+hook="" hook_tmo=600 lane_runs="" rid="" aid="" tr=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) branch="$2"; shift 2 ;;
+    --base) base="$2"; shift 2 ;;
+    --fleet-task) task="$2"; shift 2 ;;
+    --after-run) hook="$2"; shift 2 ;;
+    --after-run-timeout) hook_tmo="$2"; shift 2 ;;
+    --lane-runs) lane_runs="$2"; shift 2 ;;
+    --run-id) rid="$2"; shift 2 ;;
+    --attempt-id) aid="$2"; shift 2 ;;
+    --after-run-ticket-run) tr="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+run_id="${rid:-${LANE_TEST_RUN_ID:-hetero-test-run}}"
+attempt="${aid:-${LANE_TEST_ATTEMPT_ID:-attempt-1}}"
+runs="${lane_runs:-${LANE_TEST_RUNS_DIR:-$PWD}}"
+mode="${DISPATCH_MODE:-committed}"
+impl="$runs/$run_id/$attempt/impl.json"
+mkdir -p "$runs/$run_id/$attempt"
+emit() { printf '{ "status": "%s", "runner": "grok", "model": "grok-4.5", "branch": "%s", "base": "%s", "commit": %s, "error": %s, "run_id": "%s" }\n' \
+  "$1" "$branch" "$base" "${2:-null}" "${3:-null}" "$run_id"; }
+# The stub IS the dispatcher for hook purposes: it honors the same flags the
+# launcher passed (--run-id --attempt-id --lane-runs --after-run
+# --after-run-timeout --after-run-ticket-run) and calls the hook exactly once
+# per accepted attempt after the result JSON is final and before exit — the
+# rail's contract (dispatch-hetero.sh lane_after_run_hook). Early refusals
+# (busy) never call it. The receipt the hook path writes is the launcher's
+# classification source.
+maybe_call_hook() { # $1=class $2=dispatch_rc
+  local cls="$1" drc="$2"
+  [ -n "$hook" ] && [ -x "$hook" ] || return 0
+  local receipt="$lane_runs/$rid/$aid/after-run.json"
+  local hook_rc=0
+  local tmo_num="${hook_tmo%s}"
+  # The hook tree gets the test's tracing env explicitly: setsid+timeout+env
+  # start a clean environment, and a hook that dies on an unbound variable
+  # would silently skip its own recording.
+  setsid timeout -k 10s "${tmo_num:-600}" env \
+    LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+    LANE_DISPATCH_RC="$drc" LANE_REPO_ROOT="${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \
+    LANE_PREPARED_BRIEF="${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \
+    LANE_RECEIPT="$receipt" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \
+    LANE_ATTEMPT_CLASS="$cls" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="${LANE_TEST_TICKETRUN_ARGS_FILE:-/dev/null}" \
+    LANE_TEST_OUT_FILE="${LANE_TEST_OUT_FILE:-/dev/null}" \
+    LANE_TEST_HOOK_ARGS_FILE="${LANE_TEST_HOOK_ARGS_FILE:-/dev/null}" \
+    LANE_TEST_HOOK_ENV_FILE="${LANE_TEST_HOOK_ENV_FILE:-/dev/null}" \
+    LANE_TEST_REPO_ROOT="${LANE_TEST_REPO_ROOT:-/}" LANE_TEST_BRIEF="${LANE_TEST_BRIEF:-/dev/null}" \
+    "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+  local hstatus="closeout_ok"
+  case "$hook_rc" in 0) ;; 124|137) hstatus="closeout_timeout";; *) hstatus="closeout_failed";; esac
+  mkdir -p "$(dirname "$receipt")"
+  printf '{ "status": "%s", "closeout_rc": %s, "attempt_class": "%s", "dispatch_rc": %s }\n' \
+    "$hstatus" "$hook_rc" "$cls" "$drc" > "$receipt"
+}
+case "$mode" in
+  committed)
+    # Deliver a commit on the branch inside the clone (the stub IS the engine).
+    git -C "$LANE_TEST_CLONE" checkout -q --detach "$base" 2>/dev/null || true
+    git -C "$LANE_TEST_CLONE" checkout -q -b "$branch" 2>/dev/null || true
+    echo shipped > "$LANE_TEST_CLONE/deliverable.txt"
+    git -C "$LANE_TEST_CLONE" add deliverable.txt
+    git -C "$LANE_TEST_CLONE" -c user.name=lane-test -c user.email=t@t commit -q -m "dispatch-hetero(grok): edits on $branch"
+    sha=$(git -C "$LANE_TEST_CLONE" rev-parse HEAD)
+    printf '%s\n' "$sha" > "$impl"
+    emit committed "\"$sha\""
+    maybe_call_hook candidate 0
+    exit 0
+    ;;
+  quota)
+    printf '%s\n' '{"status":"engine_unavailable","error_category":"rate_limited","commit":null}' > "$impl"
+    emit engine_unavailable null '"HTTP 429: rate limit reached, too many requests"'
+    maybe_call_hook retryable_no_commit 1
+    exit 1
+    ;;
+  dirty)
+    printf '%s\n' '{"status":"dirty","commit":null}' > "$impl"
+    emit dirty null '"edits left uncommitted"'
+    maybe_call_hook terminal 1
+    exit 1
+    ;;
+  busy)
+    printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$task"
+    exit 0
+    ;;
+esac
+STUB
+  chmod +x "$w/bin/dispatch-stub.sh"
+  cat > "$w/bin/ticket-run-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+# Records its argv; the test asserts what the adapter passed.
+set -eu
+printf '%s\n' "$@" > "$LANE_TEST_TICKETRUN_ARGS_FILE"
+printf '{"terminal":"dry_run"}\n' > "${LANE_TEST_OUT_FILE:-/dev/null}" 2>/dev/null || true
+exit 0
+STUB
+  chmod +x "$w/bin/ticket-run-stub.sh"
+  cat > "$w/bin/after-run-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+# The fleet adapter stand-in: records the hook contract it received.
+set -eu
+printf '%s\n' "$@" > "$LANE_TEST_HOOK_ARGS_FILE"
+printf '%s\n' "class=${LANE_ATTEMPT_CLASS:-} ticket=${LANE_TICKET:-} branch=${LANE_BRANCH:-}" > "$LANE_TEST_HOOK_ENV_FILE"
+# A candidate with a ticket delegates to ticket-run (the real adapter does);
+# everything else writes its own receipt line.
+if [ "${LANE_ATTEMPT_CLASS:-}" = candidate ] && [ -n "${LANE_TICKET:-}" ]; then
+  bash "${LANE_TICKET_RUN:-/bin/true}" --brief "${LANE_PREPARED_BRIEF:-/dev/null}" \
+    --fleet-task "$LANE_TICKET" --branch "$LANE_BRANCH" --from-branch "$LANE_BRANCH" \
+    --repo-root "${LANE_REPO_ROOT:-/}" ${LANE_BASE_SHA:+--base "$LANE_BASE_SHA"} \
+    --out "$LANE_TEST_OUT_FILE" || exit $?
+fi
+exit 0
+STUB
+  chmod +x "$w/bin/after-run-stub.sh"
+  # fleet stub: the adapter's child-end calls answer.
+  cat > "$w/bin/fleet" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$w/bin/fleet"
+}
+
+run_lane() { # <world> <engine> [extra args...]
+  local w="$1" engine="$2"; shift 2
+  local task="${LANE_TASK:-01MA1HY7AEYEPF35RGCFV7XERG}"
+  local short="${LANE_SHORT:-smoke}"
+  env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" \
+    TMPDIR="$w" LANE_TEST_CLONE="$w/clone" LANE_TEST_ARGS_FILE="$w/args.txt" \
+    LANE_TEST_REPO_ROOT="$w/repo" LANE_TEST_BRIEF="$w/brief.md" \
+    LANE_TEST_HOOK_ARGS_FILE="$w/hook-args.txt" LANE_TEST_HOOK_ENV_FILE="$w/hook-env.txt" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="$w/ticketrun-args.txt" LANE_TEST_OUT_FILE="$w/ticketrun-out.json" \
+    ${LANE_TEST_TICKETRUN_SEQ:+LANE_TEST_TICKETRUN_SEQ="$LANE_TEST_TICKETRUN_SEQ"} \
+    ${LANE_TEST_GROK_MARKER:+GROK_FIXTURE_HELPER="$LANE_TEST_GROK_MARKER"} \
+    ${LANE_TEST_SLOT_PROBE_FILE:+LANE_TEST_SLOT_PROBE_FILE="$LANE_TEST_SLOT_PROBE_FILE"} \
+    LANE_TEST_STATE="$w/state" \
+    LANE_TEST_RUNS_DIR="$w/runs" DISPATCH_MODE="${DISPATCH_MODE:-committed}" \
+    bash "$LANE_LAUNCH" --config "$w/config.json" --engine "$engine" \
+      --task "$task" --short "$short" --brief "$w/brief.md" "$@" 2>&1
+}
+
+# run_lane_real — run_lane for the REAL-rail cases: the same env, but the rail's own
+# test-harness knobs are set so the real dispatch-hetero.sh runs hermetically (no
+# live settings, no capability store writes, no endpoint pre-probe, no cloud
+# fallback, disk guard faked). The grok binary is the world's real executable.
+# The launcher runs in the world's CLONE dir: the rail resolves the dispatch clone
+# (LANE_HETERO_CLONE, item 11) from its PRE-cd cwd, and in production that cwd IS
+# the dispatch clone lane-launch runs from. Running from the world repo instead
+# would make the intake repo and the dispatch clone the same directory and the
+# rail would (correctly) refuse.
+run_lane_real() {
+  local w="$1" engine="$2"; shift 2
+  local task="${LANE_TASK:-01MA1HY7AEYEPF35RGCFV7XERG}"
+  local short="${LANE_SHORT:-smoke}"
+  ( cd "$w/clone" && \
+  env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" \
+    TMPDIR="$w" LANE_TEST_CLONE="$w/clone" LANE_TEST_ARGS_FILE="$w/args.txt" \
+    LANE_TEST_REPO_ROOT="$w/repo" LANE_TEST_BRIEF="$w/brief.md" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="$w/ticketrun-args.txt" LANE_TEST_OUT_FILE="$w/ticketrun-out.json" \
+    ${LANE_TEST_GROK_MARKER:+GROK_FIXTURE_HELPER="$LANE_TEST_GROK_MARKER"} \
+    ${LANE_TEST_SLOT_PROBE_FILE:+LANE_TEST_SLOT_PROBE_FILE="$LANE_TEST_SLOT_PROBE_FILE"} \
+    LANE_TEST_STATE="$w/state" \
+    LANE_TEST_RUNS_DIR="$w/runs" \
+    LANE_PIPE_CONFIG="$w/lane-pipe.env" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_DATA_CLASS_LANE_MODE=off \
+    AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_DISPATCH_RUNS_DIR="$w/runs" \
+    AUTOPILOT_TICKET_LOCK_DIR="$w/locks" AUTOPILOT_DISPATCH_USAGE=off \
+    AUTOPILOT_RUNNER_HOME_FALLBACK=off AUTOPILOT_GROK_EFFORT_PROBE=0 \
+    AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_STRIKE_WRITER=off \
+    ENGINE_CAPABILITY_DIR="$w/cap-store" AUTOPILOT_HUB_BREAKER=0 \
+    AUTOPILOT_LIVE_DIR="$w/livedir" DISPATCH_QUIET=1 DISPATCH_DETACH=0 \
+    AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_MS=0 AUTOPILOT_STABLE_POLLS=1 \
+    AUTOPILOT_DISK_GUARD_FAKE_STATFS="$w/disk-guard-fake-statfs.json" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$SCRIPTS/lib/test-gitconfig" \
+    bash "$LANE_LAUNCH" --config "$w/config.json" --engine "$engine" \
+      --task "$task" --short "$short" --brief "$w/brief.md" "$@" 2>&1 )
+}
+
+# write_quota_then_committed_stub <world> — the dispatch stub counts attempts:
+# the FIRST is a quota no-commit, every later one delivers a commit on the
+# branch. Deterministic (no wall-clock dependence); used by the fallback cases.
+write_quota_then_committed_stub() {
+  local w="$1"
+  cat > "$w/bin/dispatch-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "$LANE_TEST_ARGS_FILE"
+branch="" task=""
+hook="" hook_tmo=600 lane_runs="" rid="" aid="" tr="" base=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) branch="$2"; shift 2 ;;
+    --fleet-task) task="$2"; shift 2 ;;
+    --base) base="$2"; shift 2 ;;
+    --after-run) hook="$2"; shift 2 ;;
+    --after-run-timeout) hook_tmo="$2"; shift 2 ;;
+    --lane-runs) lane_runs="$2"; shift 2 ;;
+    --run-id) rid="$2"; shift 2 ;;
+    --attempt-id) aid="$2"; shift 2 ;;
+    --after-run-ticket-run) tr="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+run_id="${rid:-${LANE_TEST_RUN_ID:-hetero-test-run}}"
+attempt="${aid:-${LANE_TEST_ATTEMPT_ID:-attempt-1}}"
+runs="${lane_runs:-${LANE_TEST_RUNS_DIR:-$PWD}}"
+impl="$runs/$run_id/$attempt/impl.json"
+mkdir -p "$runs/$run_id/$attempt"
+# Same hook contract as the committed stub: one call per accepted attempt.
+maybe_call_hook() { # $1=class $2=dispatch_rc
+  local cls="$1" drc="$2"
+  [ -n "$hook" ] && [ -x "$hook" ] || return 0
+  local receipt="$lane_runs/$rid/$aid/after-run.json"
+  local hook_rc=0
+  local tmo_num="${hook_tmo%s}"
+  setsid timeout -k 10s "${tmo_num:-600}" env \
+    LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+    LANE_DISPATCH_RC="$drc" LANE_REPO_ROOT="${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \
+    LANE_PREPARED_BRIEF="${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \
+    LANE_RECEIPT="$receipt" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \
+    LANE_ATTEMPT_CLASS="$cls" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="${LANE_TEST_TICKETRUN_ARGS_FILE:-/dev/null}" \
+    LANE_TEST_OUT_FILE="${LANE_TEST_OUT_FILE:-/dev/null}" \
+    LANE_TEST_HOOK_ARGS_FILE="${LANE_TEST_HOOK_ARGS_FILE:-/dev/null}" \
+    LANE_TEST_HOOK_ENV_FILE="${LANE_TEST_HOOK_ENV_FILE:-/dev/null}" \
+    "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+  local hstatus="closeout_ok"
+  case "$hook_rc" in 0) ;; 124|137) hstatus="closeout_timeout";; *) hstatus="closeout_failed";; esac
+  mkdir -p "$(dirname "$receipt")"
+  printf '{ "status": "%s", "closeout_rc": %s, "attempt_class": "%s", "dispatch_rc": %s }\n' \
+    "$hstatus" "$hook_rc" "$cls" "$drc" > "$receipt"
+}
+# First attempt: quota, no commit. Later attempts: committed.
+marker="$runs/.attempt-count"
+n=$(cat "$marker" 2>/dev/null || echo 0)
+n=$((n + 1)); echo "$n" > "$marker"
+if [ "$n" = 1 ]; then
+  printf '%s\n' '{"status":"engine_unavailable","error_category":"rate_limited","commit":null}' > "$impl"
+  printf '{ "status": "engine_unavailable", "error_category": "rate_limited", "commit": null, "branch": "%s" }\n' "$branch"
+  maybe_call_hook retryable_no_commit 1
+  exit 1
+fi
+# Later attempts branch off the CURRENT checkout (the first attempt left the
+# clone mid-tree); every attempt starts from the base SHA.
+git -C "$LANE_TEST_CLONE" checkout -q --detach "$base" 2>/dev/null || true
+git -C "$LANE_TEST_CLONE" checkout -q -b "$branch" 2>/dev/null || true
+echo shipped > "$LANE_TEST_CLONE/deliverable.txt"
+git -C "$LANE_TEST_CLONE" add deliverable.txt
+git -C "$LANE_TEST_CLONE" -c user.name=lane-test -c user.email=t@t commit -q -m "dispatch-hetero(grok): edits on $branch"
+sha=$(git -C "$LANE_TEST_CLONE" rev-parse HEAD)
+printf '{ "status": "committed", "commit": "%s", "branch": "%s" }\n' "$sha" "$branch"
+maybe_call_hook candidate 0
+exit 0
+STUB
+  chmod +x "$w/bin/dispatch-stub.sh"
+}
+
+# write_real_dispatch_passthrough <world> <first-engine-key> <second-engine-key> — replaces the
+# dispatch STUB with a thin PASSTHROUGH that execs the REAL rail (scripts/dispatch-hetero.sh)
+# behind it, logging one argv line per call. This is the item redispatch-test-stub fixture: the
+# redispatch test must not stub the contract under test (the hook classification, the no-commit
+# closeout result, the lock-release condition), so the quota no-commit and the fallback run go
+# through the real dispatch-hetero.sh + the real after-run adapter. The passthrough is NOT a
+# fake engine and NOT a fake ps: it is the real dispatcher invoked with the launcher's argv,
+# plus a slot probe that records whether the FIRST engine's capacity slot is still held when
+# the SECOND engine's attempt starts (the lock-release condition; the same flock(2) primitive
+# the launcher itself uses, over the same slot file). Engine behaviour comes from the REAL grok
+# binary the rail execs: the double counts its own invocations through a file the test owns
+# (quota-shaped failure with no files on the FIRST, a clean commit from the second on). Both
+# engines are runner grok, so the probe identifies the attempt by the --model the launcher
+# passed (the per-engine model).
+write_real_dispatch_passthrough() {
+  local w="$1" first="$2" second="$3"
+  local first_model second_model
+  first_model="$(node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((c.engines[process.argv[2]]||{}).model||""))' "$w/config.json" "$first")"
+  second_model="$(node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((c.engines[process.argv[2]]||{}).model||""))' "$w/config.json" "$second")"
+  # The holder dump the probe calls: a REAL /proc scan (no fake ps, no PATH shim)
+  # written next to the probe output; best-effort, never fails the run.
+  cat > "$w/bin/slot-holder-dump.sh" <<DUMP
+#!/usr/bin/env bash
+# Append every process holding an fd over the first engine's slot files to
+# \${DUMP_OUT:-<default>}. Pure /proc readlink scan. Exit 0 always.
+out="\${DUMP_OUT:-$w/state/holder-dump.txt}"
+{
+  echo "=== \$(date -u +%s.%N) probe-time holder dump ==="
+  for p in /proc/[0-9]*; do
+    pid="\${p##*/}"
+    for f in "\$p"/fd/*; do
+      t=\$(readlink "\$f" 2>/dev/null) || continue
+      case "\$t" in
+        */engines/$first/slot*)
+          echo "pid=\$pid fd=\${f##*/} comm=\$(cat "\$p/comm" 2>/dev/null) target=\$t"
+          ;;
+      esac
+    done
+  done
+} >> "\$out" 2>/dev/null
+exit 0
+DUMP
+  chmod +x "$w/bin/slot-holder-dump.sh"
+  cat > "$w/bin/dispatch-stub.sh" <<STUB
+#!/usr/bin/env bash
+# Passthrough to the REAL rail; logs argv; probes the first engine's slot at the second
+# engine's attempt start. NOT a stub of the tested contract: the real dispatch-hetero.sh
+# runs, classifies, calls the real adapter, and writes the real receipt.
+set -eu
+# Snapshot the FULL argv before any parsing: the model-probe loop below shifts
+# \$@ down, and on this bash build an exec "\$@" after that consumption can pass
+# an empty argv to the child (reproduced: shift-loop then exec "\$@" -> empty;
+# array snapshot -> intact). The rail must receive the launcher's argv verbatim.
+RAIL_ARGS=("\$@")
+printf '%s\\n' "\$*" >> "\$LANE_TEST_ARGS_FILE"
+# Which engine is this attempt? The launcher passes --model <per-engine model>.
+model=""
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --model) model="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "\$model" = "$second_model" ]; then
+  # The SECOND engine's attempt is starting: is the FIRST engine's slot still held?
+  # Two traps, both reproduced in the debug harness:
+  #  1. This passthrough INHERITS the launcher's open fds (the slot fd included —
+  #     the launcher holds it across the dispatch call). An inherited fd over the
+  #     slot file keeps its open file description alive, so ANY probe from this
+  #     shell or its children reads "held" even after the launcher released.
+  #     Close every inherited fd over the slot file BEFORE the rail starts.
+  #  2. The probe itself must run in a FRESH process (env -i): a probe child of
+  #     this shell would inherit whatever fds are still open here.
+  for _f in /proc/\$\$/fd/*; do
+    _t=\$(readlink "\$_f" 2>/dev/null)
+    case "\$_t" in
+      */engines/$first/slot.*) _n=\${_f##*/}; eval "exec \$_n>&-" ;;
+    esac
+  done
+  # Holder dump at probe time (best effort): who still references the slot files.
+  DUMP_OUT="\$LANE_TEST_STATE/holder-dump.txt" bash "$w/bin/slot-holder-dump.sh" 2>/dev/null || true
+  probe_script="\$LANE_TEST_STATE/slot-probe.sh"
+  cat > "\$probe_script" <<'PROBE'
+#!/usr/bin/env bash
+# \$1 = slot file. Exit 0 = released, 1 = held, 2 = missing.
+slot="\$1"
+[ -f "\$slot" ] || exit 2
+exec 9>"\$slot"
+if flock -n 9; then exit 0; fi
+exit 1
+PROBE
+  chmod +x "\$probe_script"
+  probe_out=""
+  probe_rc=0
+  env -i PATH="/usr/bin:/bin" bash "\$probe_script" "\$LANE_TEST_STATE/engines/$first/slot.1" || probe_rc=\$?
+  case "\$probe_rc" in
+    0) probe_out="released" ;;
+    2) probe_out="missing" ;;
+    *) probe_out="held" ;;
+  esac
+  printf '%s\\n' "\$probe_out" >> "\$LANE_TEST_SLOT_PROBE_FILE"
+fi
+exec bash "$SCRIPTS/dispatch-hetero.sh" "\${RAIL_ARGS[@]}"
+STUB
+  chmod +x "$w/bin/dispatch-stub.sh"
+}
+
+# --- Case 1: happy path — committed candidate reaches the adapter, run ends, events land.
+w=$(make_world happy)
+write_config "$w"
+write_stubs "$w"
+rc=0
+out=$(run_lane "$w" alpha) || rc=$?
+run_id=$(ls "$w/runs" | grep -v lane.log | head -1)
+if [ "$rc" = 0 ] && [ -f "$w/runs/$run_id/events.jsonl" ] && grep -q '"event":"end"' "$w/runs/$run_id/events.jsonl"; then
+  pass "happy path: run end event + rc 0"
+else
+  fail "happy path: rc=$rc out=$out"
+fi
+if [ -f "$w/hook-args.txt" ] && grep -q candidate "$w/hook-env.txt"; then
+  pass "happy path: adapter saw candidate class"
+else
+  fail "happy path: adapter contract missing (hook-env: $(cat "$w/hook-env.txt" 2>/dev/null))"
+fi
+# The adapter delegates candidates to ticket-run --from-branch (item: closeout path).
+if [ -f "$w/ticketrun-args.txt" ] && grep -qx -- '--from-branch' "$w/ticketrun-args.txt"; then
+  pass "happy path: candidate delegated to ticket-run --from-branch"
+else
+  fail "happy path: ticket-run not called with --from-branch ($(cat "$w/ticketrun-args.txt" 2>/dev/null))"
+fi
+# Receipt: the run receipt carries the resolved config (reproduction independence).
+if [ -f "$w/runs/$run_id/run.json" ]; then
+  pass "happy path: run receipt written"
+else
+  fail "happy path: run receipt missing"
+fi
+
+# --- Case 2: lane_busy is a rejection, never an attempt.
+w=$(make_world busy)
+write_config "$w"
+write_stubs "$w"
+rc=0
+# set +e: the suite runs under set -eu; a failing launcher rc must be
+# captured, not abort the capture (|| rc=$? is only reached with -e off).
+set +e
+out=$(DISPATCH_MODE=busy run_lane "$w" alpha 2>&1)
+rc=$?
+set -e
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q lane_busy; then
+  pass "lane_busy: rc 0 with lane_busy"
+else
+  fail "lane_busy: rc=$rc out=$out"
+fi
+run_id=$(ls "$w/runs" | grep -v lane.log | head -1 || true)
+if [ -n "$run_id" ] && grep -q '"event":"rejected"' "$w/runs/$run_id/events.jsonl" 2>/dev/null \
+  && ! grep -q '"event":"start"' "$w/runs/$run_id/events.jsonl" 2>/dev/null; then
+  pass "lane_busy: rejected event, no start fabricated"
+else
+  fail "lane_busy: event stream wrong (run_id=$run_id)"
+fi
+if [ ! -f "$w/hook-args.txt" ]; then
+  pass "lane_busy: no hook call"
+else
+  fail "lane_busy: hook was called on a refusal"
+fi
+
+# --- Case 3 (item 1): quota no-commit -> ordered fallback within the run.
+# The dispatch stub counts attempts: the FIRST is a quota no-commit, later
+# ones deliver a commit — deterministic, no wall-clock dependence.
+w=$(make_world fallback)
+write_config "$w"
+write_stubs "$w"
+# A second engine with a fallback chain alpha -> beta.
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.engines.beta = { runner: "codex", prefix: "qb", max_parallel: 1, fallback: [] };
+  c.engines.alpha.fallback = ["beta"];
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json"
+write_quota_then_committed_stub "$w"
+rc=0
+out=$(run_lane "$w" alpha) || rc=$?
+# Both attempts share ONE run_id (plan: supervisor keeps the same run_id).
+runs_seen=$(ls "$w/runs" | grep -c '^lane-' || true)
+attempt_dirs=$(find "$w/runs" -maxdepth 2 -name 'a[0-9]*' -type d 2>/dev/null | wc -l)
+if [ "$runs_seen" = 1 ] && [ "$attempt_dirs" -ge 2 ]; then
+  pass "item 1: one run_id, two attempts (quota then committed fallback)"
+else
+  fail "item 1: runs=$runs_seen attempts=$attempt_dirs out=$out"
+fi
+# Events: start once, attempt twice, end once.
+ev_file=$(find "$w/runs" -name events.jsonl | head -1)
+starts=$(grep -c '"event":"start"' "$ev_file" 2>/dev/null || echo 0)
+attempts=$(grep -c '"event":"attempt"' "$ev_file" 2>/dev/null || echo 0)
+ends=$(grep -c '"event":"end"' "$ev_file" 2>/dev/null || echo 0)
+if [ "$starts" = 1 ] && [ "$attempts" -ge 2 ] && [ "$ends" = 1 ]; then
+  pass "item 1: events start=1 attempt>=2 end=1"
+else
+  fail "item 1: events start=$starts attempt=$attempts end=$ends"
+fi
+
+# --- Case 4 (item 7 negative control): ticket-run must NOT run before the
+# second engine starts. With quota on attempt 1, ticket-run stays at zero
+# calls until a committed candidate exists; the quota attempt's adapter
+# writes a skipped receipt WITHOUT ticket-run.
+w=$(make_world ordering)
+write_config "$w"
+write_stubs "$w"
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.engines.beta = { runner: "codex", prefix: "qb", max_parallel: 1, fallback: [] };
+  c.engines.alpha.fallback = ["beta"];
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json"
+# ticket-run stub records EVERY call with a sequence marker.
+cat > "$w/bin/ticket-run-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+n_file="$LANE_TEST_TICKETRUN_SEQ"
+n=$(cat "$n_file" 2>/dev/null || echo 0)
+n=$((n + 1)); echo "$n" > "$n_file"
+printf '%s\n' "call=$n argv=$*" >> "$LANE_TEST_TICKETRUN_ARGS_FILE"
+exit 0
+STUB
+chmod +x "$w/bin/ticket-run-stub.sh"
+write_quota_then_committed_stub "$w"
+out=$(LANE_TEST_TICKETRUN_SEQ="$w/tr-seq" run_lane "$w" alpha) || true
+tr_calls=$(cat "$w/tr-seq" 2>/dev/null || echo 0)
+if [ "$tr_calls" -ge 1 ]; then
+  pass "item 7: ticket-run called only for the committed candidate ($tr_calls call(s))"
+else
+  fail "item 7: ticket-run never called"
+fi
+# Negative control witness: with a quota-only run (no committed fallback),
+# ticket-run must stay at ZERO calls. Every attempt is quota: the run must
+# end fallback_exhausted with NO ticket-run call.
+w2=$(make_world ordering-neg)
+write_config "$w2"
+write_stubs "$w2"
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.engines.alpha.fallback = [];
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w2/config.json"
+cat > "$w2/bin/dispatch-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "$LANE_TEST_ARGS_FILE"
+branch="" task=""
+hook="" hook_tmo=600 lane_runs="" rid="" aid="" tr="" base=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) branch="$2"; shift 2 ;;
+    --fleet-task) task="$2"; shift 2 ;;
+    --base) base="$2"; shift 2 ;;
+    --after-run) hook="$2"; shift 2 ;;
+    --after-run-timeout) hook_tmo="$2"; shift 2 ;;
+    --lane-runs) lane_runs="$2"; shift 2 ;;
+    --run-id) rid="$2"; shift 2 ;;
+    --attempt-id) aid="$2"; shift 2 ;;
+    --after-run-ticket-run) tr="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+impl="$lane_runs/$rid/$aid/impl.json"
+mkdir -p "$(dirname "$impl")"
+printf '%s\n' '{"status":"engine_unavailable","error_category":"rate_limited","commit":null}' > "$impl"
+printf '{ "status": "engine_unavailable", "error_category": "rate_limited", "commit": null }\n'
+# The rail's contract: even a quota attempt is ACCEPTED, so the hook runs once
+# and classifies retryable_no_commit — the launcher skips ticket-run on it.
+hook_rc=0
+setsid timeout -k 10s "${hook_tmo%s}" env \
+  LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+  LANE_DISPATCH_RC=1 LANE_REPO_ROOT="${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \
+  LANE_PREPARED_BRIEF="${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \
+  LANE_RECEIPT="$lane_runs/$rid/$aid/after-run.json" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \
+  LANE_ATTEMPT_CLASS=retryable_no_commit \
+  "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+mkdir -p "$(dirname "$impl")"
+printf '{ "status": "closeout_ok", "closeout_rc": %s, "attempt_class": "retryable_no_commit", "dispatch_rc": 1 }\n' "$hook_rc" > "$lane_runs/$rid/$aid/after-run.json"
+exit 1
+STUB
+chmod +x "$w2/bin/dispatch-stub.sh"
+rc=0
+out=$(LANE_TEST_TICKETRUN_SEQ="$w2/tr-seq" run_lane "$w2" alpha) || rc=$?
+if [ ! -f "$w2/tr-seq" ]; then
+  pass "item 7 negative control: quota-only run never calls ticket-run (rc=$rc)"
+else
+  fail "item 7 negative control: ticket-run called on a quota-only run"
+fi
+
+# --- Case 4b (item redispatch-test-stub): the REAL rail behind lane-launch — a quota
+# no-commit on the first engine, then the fallback engine, through the REAL
+# dispatch-hetero.sh + the REAL after-run adapter. Nothing under test is stubbed:
+# the hook classification comes from the rail's own classify, the receipt is the
+# rail's, and the lock-release condition is probed with the same flock primitive
+# the launcher uses. The grok binary the rail execs is a REAL executable whose
+# behaviour is keyed on a marker file (quota-shaped failure with no files while
+# the marker exists; a clean commit once it is removed) — not a fake ps, not a
+# PATH shim, no recursion.
+w=$(make_world realredispatch)
+write_config "$w"
+write_stubs "$w"
+# Two grok engines with distinct models (the passthrough probe keys on --model);
+# alpha falls back to beta. The models differ so the probe can tell the attempts.
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.engines.alpha = { runner: "grok", model: "grok-4.5-lane-a", prefix: "qa", max_parallel: 1, fallback: ["beta"] };
+  c.engines.beta = { runner: "grok", model: "grok-4.5-lane-b", prefix: "qb", max_parallel: 1, fallback: [] };
+  c.after_run = "'"$SCRIPTS"'/lane-pipe/after-run.sh";
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json"
+# The REAL grok binary the rail execs: marker-driven. Marker present -> quota-shaped
+# failure, no files (the rail classifies rate_limited/engine_unavailable, no commit).
+# Marker absent -> a clean commit in the worktree. The behaviour file path reaches the
+# worker through GROK_FIXTURE_HELPER (the grok test-fixture seam in the rail's worker
+# env allowlist): the worker spawn is `env -i` + allowlist, so a bare LANE_TEST_* var
+# would never arrive. Not a fake ps, not a PATH shim: the real executable, driven by a
+# file the test owns.
+cat > "$w/bin/grok" <<'GROK'
+#!/usr/bin/env bash
+set -eu
+counter="${GROK_FIXTURE_HELPER:-}"
+n=0
+if [ -n "$counter" ] && [ -f "$counter" ]; then
+  n="$(cat "$counter" 2>/dev/null || echo 0)"
+  case "$n" in (*[!0-9]*|'') n=0 ;; esac
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$counter"
+fi
+if [ "$n" -eq 1 ]; then
+  printf 'HTTP 429: rate limit reached, too many requests\n' >&2
+  exit 1
+fi
+echo shipped-from-the-lane-fixture > deliverable.txt
+exit 0
+GROK
+chmod +x "$w/bin/grok"
+# The counter file IS the behaviour state: the double quota-fails its FIRST
+# invocation and commits from the second on. The test never has to reach between
+# attempts (the rail worker is env -i; the state lives in the file, not in env).
+printf '0\n' > "$w/grok-calls"
+write_real_dispatch_passthrough "$w" alpha beta
+rc=0
+out=$(LANE_TEST_GROK_MARKER="$w/grok-calls" LANE_TEST_SLOT_PROBE_FILE="$w/slot-probe.txt" \
+  run_lane_real "$w" alpha) || rc=$?
+# (1) The REAL receipt classifies the first attempt retryable_no_commit and the run
+# ends with the fallback's committed candidate.
+run_id=$(ls "$w/runs" | grep '^lane-' | head -1)
+attempt_dirs=$(find "$w/runs/$run_id" -maxdepth 1 -name 'a[0-9]*' -type d 2>/dev/null | wc -l)
+first_receipt="$w/runs/$run_id/$(ls "$w/runs/$run_id" | grep '^a[0-9]*' | head -1)/after-run.json"
+first_class=""
+[ -f "$first_receipt" ] && first_class="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.attempt_class||""))}catch{}' "$first_receipt" 2>/dev/null || true)"
+if [ "$attempt_dirs" -ge 2 ] && [ "$first_class" = "retryable_no_commit" ]; then
+  pass "redispatch-test-stub: real rail receipt class retryable_no_commit on the quota attempt (attempts=$attempt_dirs)"
+else
+  fail "redispatch-test-stub: attempts=$attempt_dirs first_class='$first_class' rc=$rc out=$out"
+fi
+# (2) The first engine's slot was RELEASED before the second engine's attempt started.
+probe="$(cat "$w/slot-probe.txt" 2>/dev/null | head -1)"
+if [ "$probe" = "released" ]; then
+  pass "redispatch-test-stub: first engine slot released before the second engine's slot"
+else
+  fail "redispatch-test-stub: slot probe='$probe' (expected released)"
+fi
+# (2b) The REAL adapter's own verdicts (the dispatcher receipt records closeout only):
+# the quota attempt is a SUCCESSFUL skipped receipt; the fallback candidate is verified
+# and delegated to ticket-run. This is the no-stub proof that the real closeout path ran.
+second_dir="$w/runs/$run_id/$(ls "$w/runs/$run_id" | grep '^a[0-9]*' | tail -1)"
+first_adapter="$w/runs/$run_id/$(ls "$w/runs/$run_id" | grep '^a[0-9]*' | head -1)/after-run.json.adapter.json"
+second_adapter="$second_dir/after-run.json.adapter.json"
+first_ad_status="" second_ad_status=""
+[ -f "$first_adapter" ] && first_ad_status="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.status||""))}catch{}' "$first_adapter" 2>/dev/null || true)"
+[ -f "$second_adapter" ] && second_ad_status="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.status||""))}catch{}' "$second_adapter" 2>/dev/null || true)"
+tr_calls=""
+[ -f "$w/ticketrun-args.txt" ] && tr_calls="$(grep -c -- '--from-branch' "$w/ticketrun-args.txt" 2>/dev/null || true)"
+tr_calls="${tr_calls:-0}"
+if [ "$first_ad_status" = "skipped" ] && [ "$second_ad_status" = "ok" ] && [ "$tr_calls" -ge 1 ]; then
+  pass "redispatch-test-stub: real adapter skipped the quota attempt, closed the candidate, ticket-run called ($tr_calls)"
+else
+  fail "redispatch-test-stub: adapter1='$first_ad_status' adapter2='$second_ad_status' ticket-run=$tr_calls"
+fi
+# (3) The second engine's --runner reached the real rail (argv log, per call).
+second_runner=""
+if [ -f "$w/args.txt" ]; then
+  second_runner="$(grep -c -- "--runner grok" "$w/args.txt" 2>/dev/null || true)"
+  second_runner="${second_runner:-0}"
+fi
+if [ "$second_runner" -ge 2 ]; then
+  pass "redispatch-test-stub: second engine dispatched with its own --runner (calls=$second_runner)"
+else
+  fail "redispatch-test-stub: --runner grok calls=$second_runner (expected >=2)"
+fi
+# (4) Negative control: with the fallback queue EMPTY, the same quota attempt must NOT
+# redispatch — the run ends fallback_exhausted with ONE attempt and NO second slot probe.
+# The end event's terminal token is checked too: rc=4 alone is shared with
+# terminal_unknown, so the token is what distinguishes "exhausted, stop" from "unknown".
+w2=$(make_world realredispatch-neg)
+write_config "$w2"
+write_stubs "$w2"
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.engines.alpha = { runner: "grok", model: "grok-4.5-lane-a", prefix: "qa", max_parallel: 1, fallback: [] };
+  c.after_run = "'"$SCRIPTS"'/lane-pipe/after-run.sh";
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w2/config.json"
+cp "$w/bin/grok" "$w2/bin/grok"
+printf '0\n' > "$w2/grok-calls"
+write_real_dispatch_passthrough "$w2" alpha alpha-neg-second
+rc=0
+out=$(LANE_TEST_GROK_MARKER="$w2/grok-calls" LANE_TEST_SLOT_PROBE_FILE="$w2/slot-probe.txt" \
+  run_lane_real "$w2" alpha) || rc=$?
+neg_attempts=$(find "$w2/runs" -maxdepth 2 -name 'a[0-9]*' -type d 2>/dev/null | wc -l)
+neg_probe="$(cat "$w2/slot-probe.txt" 2>/dev/null | head -1)"
+neg_run=$(ls "$w2/runs" 2>/dev/null | grep '^lane-' | head -1)
+neg_terminal=""
+if [ -n "$neg_run" ] && [ -f "$w2/runs/$neg_run/events.jsonl" ]; then
+  neg_terminal="$(node -e 'try{for(const l of require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n")){const e=JSON.parse(l);if(e.event==="end")process.stdout.write(String(e.terminal||""))}}catch{}' "$w2/runs/$neg_run/events.jsonl" 2>/dev/null || true)"
+fi
+if [ "$rc" = 4 ] && [ "$neg_attempts" = 1 ] && [ -z "$neg_probe" ] && [ "$neg_terminal" = "fallback_exhausted" ]; then
+  pass "redispatch-test-stub negative control: empty fallback queue does not redispatch (rc=$rc attempts=$neg_attempts probe='$neg_probe' terminal=$neg_terminal)"
+else
+  fail "redispatch-test-stub negative control: rc=$rc attempts=$neg_attempts probe='$neg_probe' terminal='$neg_terminal' out=$out"
+fi
+
+# --- Case 5: config refusal — unknown field refuses before any dispatch.
+w=$(make_world badcfg)
+write_config "$w"
+write_stubs "$w"
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.bogus_field = 1;
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json"
+rc=0
+out=$(run_lane "$w" alpha) || rc=$?
+if [ "$rc" = 2 ] && ! ls "$w/runs" | grep -q '^lane-'; then
+  pass "config refusal: unknown field refuses (rc=$rc), no run created"
+else
+  fail "config refusal: rc=$rc out=$out"
+fi
+
+# --- Case 6: item 8 — seat required only when lifecycle_adapter is set.
+w=$(make_world seat)
+write_config "$w"
+write_stubs "$w"
+# Without lifecycle_adapter: dropping seat must still validate.
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  delete c.seat;
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json"
+rc=0
+out=$(node "$SCRIPTS/lib/lane-config.js" validate --file "$w/config.json" >/dev/null 2>&1) || rc=$?
+if [ "$rc" = 0 ]; then
+  pass "item 8: seat optional without lifecycle_adapter"
+else
+  fail "item 8: seat wrongly required without lifecycle_adapter (rc=$rc)"
+fi
+# With lifecycle_adapter: dropping seat must refuse.
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.lifecycle_adapter = "/bin/true";
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json"
+rc=0
+out=$(node "$SCRIPTS/lib/lane-config.js" validate --file "$w/config.json" 2>/dev/null) || rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'seat'; then
+  pass "item 8: seat required with lifecycle_adapter"
+else
+  fail "item 8: seat not enforced with lifecycle_adapter (rc=$rc out=$out)"
+fi
+
+# --- Case 7: lane-event watcher — end-without-start / duplicate errors, and
+# a start-without-end must NOT match (item: watcher never assumes completion).
+w=$(make_world events)
+ev="$w/events.jsonl"
+node "$LANE_EVENT" append --file "$ev" --event start run_id=r1 task=t1 short=s1 engine=e1 >/dev/null
+verdict=$(node "$LANE_EVENT" match --run-id r1 --file "$ev" 2>/dev/null) || true
+if printf '%s' "$verdict" | grep -q '"status":"unknown"' && printf '%s' "$verdict" | grep -q '"matched":false'; then
+  pass "events: start without end matches unknown (never completed)"
+else
+  fail "events: unknown verdict wrong: $verdict"
+fi
+node "$LANE_EVENT" append --file "$ev" --event end run_id=r1 task=t1 short=s1 engine=e1 impl_status=committed dispatch_rc=0 terminal=committed closeout_rc=0 >/dev/null
+verdict=$(node "$LANE_EVENT" match --run-id r1 --file "$ev" 2>/dev/null) || true
+if printf '%s' "$verdict" | grep -q '"matched":true' && printf '%s' "$verdict" | grep -q '"status":"end"'; then
+  pass "events: end matches after start+end"
+else
+  fail "events: end verdict wrong: $verdict"
+fi
+# Negative control: a changed event word or run_id must NOT match.
+rc=0
+verdict=$(node "$LANE_EVENT" match --run-id r2 --file "$ev" 2>/dev/null) || rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$verdict" | grep -q 'run_id_not_found'; then
+  pass "events negative control: unknown run_id errors (rc=2)"
+else
+  fail "events negative control: rc=$rc verdict=$verdict"
+fi
+
+# --- Case 8 (MUST-FIX manual-restart-open): a closeout_failed/unknown marker of the SAME
+# task+branch REFUSES a new run (no new run_id minted); another task's marker does not.
+# Hand-crafted marker: runs/lane-<run>/<attempt>/after-run.json with status closeout_failed
+# plus the attempt's result.stdout carrying the recorded branch (the attribution source).
+w=$(make_world manualrestart)
+write_config "$w"
+write_stubs "$w"
+task="01MA1HY7AEYEPF35RGCFV7XERG"
+short="smoke"
+branch="lane/${short}-${task}"   # what expand() produces from branch_template "lane/{short}-{task}"
+run_dir="$w/runs/lane-20251218T000000Z-4242"
+att_dir="$run_dir/a1"
+mkdir -p "$att_dir"
+printf '{ "status": "closeout_failed", "closeout_rc": 1, "attempt_class": "candidate" }\n' > "$att_dir/after-run.json"
+printf '{ "status": "committed", "runner": "grok", "model": "grok-4.5", "branch": "%s", "base": "x", "commit": null, "error": null }\n' "$branch" > "$att_dir/result.stdout"
+rc=0
+out=$(LANE_TASK="$task" run_lane "$w" alpha) || rc=$?
+# Refusal: exit 2, the marker run's tree untouched, and NO new lane-* run dir minted.
+runs_now=$(find "$w/runs" -maxdepth 1 -name 'lane-*' -type d | wc -l)
+if [ "$rc" = 2 ] && [ "$runs_now" = 1 ] && grep -q 'manual handling required' <<<"$out"; then
+  pass "item manual-restart-open: same-task closeout_failed marker refuses a new run (rc=$rc)"
+else
+  fail "item manual-restart-open: rc=$rc runs=$runs_now out=$out"
+fi
+# Negative control: the OLD comparison (recorded branch vs the UNEXPANDED template) never
+# matches, so the marker was skipped and a new run was minted. Reproduce with a mutant
+# launcher: same world state, mutant in a copied tree.
+mut="$TOP/manualrestart-mut"
+mkdir -p "$mut"
+cp "$SCRIPTS/lane-launch.sh" "$mut/lane-launch.sh"
+ln -s "$SCRIPTS/lib" "$mut/lib"
+MUT_LAUNCH="$mut/lane-launch.sh" node <<'NODE'
+'use strict';
+const fs = require('fs');
+const p = process.env.MUT_LAUNCH;
+let s = fs.readFileSync(p, 'utf8');
+const fixed = [
+  '  rbtpl="$(expand "$tpl")"',
+  '  btpl="${btpl//\\{short\\}/$SHORT}"; btpl="${btpl//\\{task\\}/$TASK}"; btpl="${btpl//\\{run_id\\}/}"',
+  '  [ -n "$rbtpl" ] || rbtpl="$tpl"',
+  '  short="${rbtpl%%\\{*}"          # the EXPANDED branch\'s literal prefix',
+].join('\n');
+if (!s.includes(fixed)) { process.stderr.write('mutation anchor not found\n'); process.exit(1); }
+// Replace the fixed expansion block with the OLD one: prefix taken from the RAW
+// template, no rbtpl anywhere.
+const old = [
+  '  btpl="${btpl//\\{short\\}/$SHORT}"; btpl="${btpl//\\{task\\}/$TASK}"; btpl="${btpl//\\{run_id\\}/}"',
+  '  short="${tpl%%\\{*}"          # the template\'s literal prefix: "lane/" for lane/{short}-{task}"',
+].join('\n');
+s = s.replace(fixed, old);
+// The case arms compare against $tpl again, not $rbtpl.
+const armOld = '    "$rbtpl"|"$rbtpl"-*) return 0 ;;';
+const armNew = '    "$tpl"|"$tpl"-*) return 0 ;;';
+if (!s.includes(armOld)) { process.stderr.write('case-arm anchor not found\n'); process.exit(1); }
+s = s.replace(armOld, armNew);
+fs.writeFileSync(p, s);
+NODE
+if [ $? -ne 0 ]; then
+  fail "item manual-restart-open negative control: mutant build failed"
+else
+  rc=0
+  out=$(env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" \
+    TMPDIR="$w" LANE_TEST_CLONE="$w/clone" LANE_TEST_ARGS_FILE="$w/args.txt" \
+    LANE_TEST_REPO_ROOT="$w/repo" LANE_TEST_BRIEF="$w/brief.md" \
+    LANE_TEST_HOOK_ARGS_FILE="$w/hook-args.txt" LANE_TEST_HOOK_ENV_FILE="$w/hook-env.txt" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="$w/ticketrun-args.txt" LANE_TEST_OUT_FILE="$w/ticketrun-out.json" \
+    LANE_TEST_STATE="$w/state" LANE_TEST_RUNS_DIR="$w/runs" DISPATCH_MODE=committed \
+    bash "$mut/lane-launch.sh" --config "$w/config.json" --engine alpha \
+      --task "$task" --short "$short" --brief "$w/brief.md" 2>&1) || rc=$?
+  # The mutant skips the marker: it mints a NEW run and dispatches (the red witness — the
+  # fixed launcher above refused).
+  runs_after_mut=$(find "$w/runs" -maxdepth 1 -name 'lane-*' -type d | wc -l)
+  if [ "$runs_after_mut" -gt 1 ]; then
+    pass "item manual-restart-open negative control: the old unexpanded comparison skips the marker and mints a new run (runs=$runs_after_mut, rc=$rc)"
+  else
+    fail "item manual-restart-open negative control: mutant did NOT mint a new run (runs=$runs_after_mut rc=$rc out=$out)"
+  fi
+fi
+
+# --- Case 9 (MUST-FIX receipt-clobber): ticket-run rc!=0 must still leave a VALID
+# adapter receipt: after-run.json.adapter.json JSON.parse-able with ticket_run_rc=<rc>
+# and status failed_ticket_run. The leading comma used to be dropped -> invalid JSON.
+w=$(make_world ticketfail)
+write_config "$w"
+write_stubs "$w"
+# ticket-run stub exits 3 (a terminal failure keeps its own --out state; the adapter
+# reports failed_ticket_run WITHOUT re-dispatching).
+cat > "$w/bin/ticket-run-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "${LANE_TEST_TICKETRUN_ARGS_FILE:-/dev/null}"
+printf '{"terminal":"dry_run"}\n' > "${LANE_TEST_OUT_FILE:-/dev/null}" 2>/dev/null || true
+exit 3
+STUB
+chmod +x "$w/bin/ticket-run-stub.sh"
+# Run the REAL adapter in HOOK mode directly (the same env block the rail's hook passes),
+# class candidate with a verified commit on the branch, ticket-run fails rc 3.
+task="01MA1HY7AEYEPF35RGCFV7XERG"
+branch="lane/smoke-$task"
+git -C "$w/clone" checkout -q -b "$branch" 2>/dev/null || true
+echo receipt-clobber > "$w/clone/deliverable.txt"
+git -C "$w/clone" add deliverable.txt
+git -C "$w/clone" -c user.name=lane-test -c user.email=t@t commit -q -m "dispatch-hetero(grok): edits on $branch"
+sha="$(git -C "$w/clone" rev-parse HEAD)"
+# The closing repo must see the commit: fetch the branch (the adapter does this itself
+# when the commit is missing, but make it deterministic: push via fetch into repo).
+git -C "$w/repo" fetch -q "$w/clone" "refs/heads/${branch}:refs/heads/${branch}" 2>/dev/null || true
+base="$(git -C "$w/repo" rev-parse origin/develop)"
+impl="$w/runs/lane-x/a1/impl.json"
+mkdir -p "$(dirname "$impl")"
+printf '{ "status": "committed", "branch": "%s", "commit": "%s" }\n' "$branch" "$sha" > "$impl"
+receipt="$w/runs/lane-x/a1/after-run.json"
+rc=0
+env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" TMPDIR="$w" \
+  LANE_PIPE_CONFIG="$w/lane-pipe.env" \
+  LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+  LANE_DISPATCH_RC=1 LANE_REPO_ROOT="$w/repo" LANE_HETERO_CLONE="$w/clone" \
+  LANE_PREPARED_BRIEF="$w/brief.md" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$w/bin/ticket-run-stub.sh" \
+  LANE_RECEIPT="$receipt" LANE_RUN_ID="lane-x" LANE_ATTEMPT_ID="a1" \
+  LANE_ATTEMPT_CLASS="candidate" \
+  bash "$SCRIPTS/lane-pipe/after-run.sh" "$impl" "$branch" "$task" >/dev/null 2>&1 || rc=$?
+adapter="$receipt.adapter.json"
+ad_status="" ad_trrc="" ad_ok=0
+if [ -f "$adapter" ]; then
+  parsed="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.status+" "+String(j.ticket_run_rc))}catch(e){process.stdout.write("UNPARSEABLE")}' "$adapter" 2>/dev/null)" || parsed="UNPARSEABLE"
+  if [ "$parsed" != "UNPARSEABLE" ]; then
+    ad_ok=1
+    ad_status="${parsed%% *}"
+    ad_trrc="${parsed##* }"
+  fi
+fi
+if [ "$rc" = 1 ] && [ "$ad_ok" = 1 ] && [ "$ad_status" = "failed_ticket_run" ] && [ "$ad_trrc" = 3 ]; then
+  pass "item receipt-clobber: ticket-run rc=3 leaves a valid adapter receipt (status=$ad_status ticket_run_rc=$ad_trrc, adapter rc=$rc)"
+else
+  fail "item receipt-clobber: adapter_rc=$rc ok=$ad_ok status='$ad_status' tr_rc='$ad_trrc' content=$(cat "$adapter" 2>/dev/null)"
+fi
+# Negative control: the OLD write (no leading comma) must produce UNPARSEABLE JSON —
+# witness red on a mutant adapter copy. The mutant lands NEXT TO the real adapter
+# (lane-pipe/): after-run.sh sources common.sh from its own dirname and common.sh
+# derives AP from the same dirname, so a copy in another tree resolves a different
+# AP and would not exercise the real write path. The fixed receipt is moved aside
+# first so the mutant cannot be judged on it.
+mv "$adapter" "$adapter.fixed-witness"
+mut_adapter="$SCRIPTS/lane-pipe/.after-run-clobber-negctl.$$.sh"
+cp "$SCRIPTS/lane-pipe/after-run.sh" "$mut_adapter"
+chmod +x "$mut_adapter"
+MUT_ADAPTER="$mut_adapter" node <<'NODE'
+'use strict';
+const fs = require('fs');
+const p = process.env.MUT_ADAPTER;
+const s = fs.readFileSync(p, 'utf8');
+// The fixed line carries the leading comma; the mutant drops it (the OLD shape).
+const fixed = 'write_receipt failed_ticket_run ",\\"ticket_run_rc\\":$tr_rc"';
+const old = 'write_receipt failed_ticket_run "\\"ticket_run_rc\\":$tr_rc"';
+if (!s.includes(fixed)) { process.stderr.write('comma-fix anchor not found\n'); process.exit(1); }
+fs.writeFileSync(p, s.replace(fixed, old));
+NODE
+mut_build_rc=$?
+if [ $mut_build_rc -ne 0 ]; then
+  rm -f "$mut_adapter"
+  fail "item receipt-clobber negative control: mutant build failed"
+else
+  rc=0
+  env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" TMPDIR="$w" \
+    LANE_PIPE_CONFIG="$w/lane-pipe.env" \
+    LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+    LANE_DISPATCH_RC=1 LANE_REPO_ROOT="$w/repo" LANE_HETERO_CLONE="$w/clone" \
+    LANE_PREPARED_BRIEF="$w/brief.md" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$w/bin/ticket-run-stub.sh" \
+    LANE_RECEIPT="$receipt" LANE_RUN_ID="lane-x" LANE_ATTEMPT_ID="a1" \
+    LANE_ATTEMPT_CLASS="candidate" \
+    bash "$mut_adapter" "$impl" "$branch" "$task" >/dev/null 2>&1 || rc=$?
+  rm -f "$mut_adapter"
+  if [ -f "$adapter" ] && ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$adapter" 2>/dev/null; then
+    pass "item receipt-clobber negative control: the old no-comma write yields unparseable JSON (red on the mutant)"
+  else
+    fail "item receipt-clobber negative control: mutant receipt parsed anyway (rc=$rc content=$(cat "$adapter" 2>/dev/null))"
+  fi
+  # Restore the fixed witness for the record.
+  mv -f "$adapter.fixed-witness" "$adapter" 2>/dev/null || true
+fi
+
+printf '\n%s\n' "test-lane-launch: $FAILURES failure(s)"
+[ "$FAILURES" = 0 ]

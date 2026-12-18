@@ -423,4 +423,21 @@ else
   fi
 fi
 
+# The local limit counts live leases independently of the eight global slots.
+setup_fleet
+write_stub_queue
+clear_lease_store
+mkdir -p "$LEASE_DIR"
+for i in 1 2 3 4; do
+  id="$(stub_id "$i")"
+  printf '{"task_id":"%s","stage":"running","pid":%s,"lease_until":9999999999}\n' "$id" "$$" > "$LEASE_DIR/$id.json"
+done
+cap_out="$(run_refill --task "$(stub_id 9)" --dry-run 2>&1)"; cap_rc=$?
+assert_eq "$cap_rc" "0" "local cap: refusal exits 0"
+assert_contains "$cap_out" "local start cap reached" "local cap: four live leases refuse a fifth"
+rm -f "$LEASE_DIR/$(stub_id 4).json"
+cap_out="$(run_refill --task "$(stub_id 9)" --dry-run 2>&1)"; cap_rc=$?
+assert_eq "$cap_rc" "0" "local cap: fourth start exits 0"
+assert_contains "$cap_out" "refill: dry-run" "local cap: three live leases permit a fourth"
+
 finalize_test

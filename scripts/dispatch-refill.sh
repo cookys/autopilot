@@ -170,7 +170,7 @@ LEASE_RENEW_SECS=2000
 # store (a record counts only while its pid is alive; a dead holder's record is abandoned).
 # scripts/refill-sweep.sh's per-seat budget is the sweep's own eight-wide round bound, NOT this
 # machine-wide local cap.
-LOCAL_START_CAP="${AUTOPILOT_REFILL_LOCAL_START_CAP:-4}"
+LOCAL_START_CAP=4
 # Liveness probe seam (same shape as refill-claim.sh's REFILL_CLAIM_PROC_ROOT): tests point it at
 # a dir whose <pid> file says alive|dead|unknown; production reads /proc.
 REFILL_LEASE_PROC_ROOT="${REFILL_CLAIM_PROC_ROOT:-}"
@@ -647,6 +647,7 @@ fi
 release_all_claims() {
   [ -n "${claim_slot:-}" ] && lock_release "$claim_slot"
   [ -n "${claim_ticket:-}" ] && lock_release "digest:$claim_ticket"
+  [ -n "${lease_owned:-}" ] && lease_release "$lease_owned" recovery
   [ -n "${LOCK_ERR_FILE:-}" ] && rm -f "$LOCK_ERR_FILE"
   return 0
 }
@@ -704,9 +705,12 @@ fi
 # reaches ticket-run). An expired lease whose pid is confirmed gone is taken over with the
 # ORIGINAL attempt_id. The gate sits AFTER the fleet locks so a refused admission releases them
 # through the same EXIT trap as every other early exit.
+mkdir -p "$LEASE_DIR" || { echo "dispatch-refill: lease store unavailable" >&2; exit 1; }
+exec {admission_fd}>"$LEASE_DIR/.admission.lock" || exit 1
+flock -w 60 "$admission_fd" || { echo "dispatch-refill: admission lock unavailable" >&2; exit 1; }
 lease_attempt="$(lease_try "$pick_id")"; lease_rc=$?
 case "$lease_rc" in
-  0) : ;;
+  0) lease_owned="$pick_id" ;;
   1) echo "refill: blocked task=$pick_id (lease held; admission refused, nothing started)"
      exit 0 ;;
   *) echo "dispatch-refill: lease store unreadable ($LEASE_DIR); nothing dispatched" >&2
@@ -725,10 +729,13 @@ if [ "$lease_rc" -eq 0 ]; then
   case "$live_local" in ''|*[!0-9]*) live_local=0 ;; esac
   if [ "$live_local" -ge "$LOCAL_START_CAP" ]; then
     echo "dispatch-refill: local start cap reached ($live_local live local leases of $LOCAL_START_CAP); task=$pick_id refused, nothing started" >&2
-    lease_release "$pick_id" done
+    lease_release "$pick_id" recovery
+    lease_owned=""
     exit 0
   fi
 fi
+flock -u "$admission_fd"
+exec {admission_fd}>&-
 
 id8="$(printf '%s' "$pick_id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
 base_branch="feat/auto-${id8}"
@@ -764,6 +771,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   # Nothing is dispatched: the EXIT trap releases both claims this dry run took and the lease
   # record this dry run took is ended (stage=done — a dry run must never hold a ticket's lease).
   lease_release "$pick_id" done
+  lease_owned=""
   exit 0
 fi
 
@@ -836,12 +844,13 @@ if [ "$FOREGROUND" -eq 1 ]; then
   fg_worker_pid=""
   fg_cleanup() {
     local rc="${fg_rc:-1}"
-    release_all_claims
-    [ -n "$lease_renew_pid" ] && kill -- "-$lease_renew_pid" 2>/dev/null
-    [ -n "$lease_renew_pid" ] && kill "$lease_renew_pid" 2>/dev/null
+    [ -n "$lease_renew_pid" ] && { kill "$lease_renew_pid" 2>/dev/null || true; wait "$lease_renew_pid" 2>/dev/null || true; }
     if [ -n "$fg_worker_pid" ]; then
       kill -- "-$fg_worker_pid" 2>/dev/null || kill "$fg_worker_pid" 2>/dev/null || true
+      wait "$fg_worker_pid" 2>/dev/null || true
     fi
+    lease_owned=""
+    release_all_claims
     if [ "$rc" -eq 0 ]; then lease_release "$pick_id" done; else lease_release "$pick_id" recovery; fi
     rm -f "$brief_file"
     return 0
@@ -860,13 +869,13 @@ if [ "$FOREGROUND" -eq 1 ]; then
       # The parent wrapper is gone (killed, or its run ended): stop renewing — a loop that
       # outlives the worker keeps lease_until in the future with nobody behind it.
       kill -0 "$parent" 2>/dev/null || exit 0
-      lease_set_stage "$1" running >/dev/null 2>&1 || true
+      lease_set_stage "$2" running >/dev/null 2>&1 || true
     done
   }
   lease_renew_loop "$LEASE_DIR" "$pick_id" "$$" {rotation_fd}>&- </dev/null >/dev/null 2>&1 &
   lease_renew_pid=$!
   AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
-    bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+    setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     --impl-runner "$impl_runner" --impl-model "$impl_model" \
     ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
@@ -949,14 +958,12 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   # attempt); a non-zero rc leaves it EXPIRED at stage=recovery so the next admission takes it
   # over with the SAME attempt_id.
   printf 'cleanup() {\n'
-  printf '  local rc="${rc:-1}"\n'
-  printf '  echo "CLEAN-UNCOND enter rc=${rc:-1} LEASE_DIR=$LEASE_DIR t=$(date +%s.%%N)" >> "/fast/seats-twgame/tmp/dispatch-hetero-sandbox-tor0zn/tmp/dbg3/baked-trace.log" 2>/dev/null || true\n'
   # The group kill and the per-pid kill are BOTH needed: the group kill takes the loop's
   # sleeping child with it; the per-pid kill reaches the loop when it is not a group leader
   # (a wrapper that never went through setsid). The loop's own TERM trap then takes its
   # sleeper down and it exits — neither survives the trap.
   printf '  [ -n "${lease_renew_pid:-}" ] && { kill -- "-$lease_renew_pid" 2>/dev/null || true; kill "$lease_renew_pid" 2>/dev/null || true; wait "$lease_renew_pid" 2>/dev/null || true; }\n'
-  printf '  [ -n "${worker_pid:-}" ] && { kill -- "-$worker_pid" 2>/dev/null || true; kill "$worker_pid" 2>/dev/null || true; }\n'
+  printf '  [ -n "${worker_pid:-}" ] && { kill -- "-$worker_pid" 2>/dev/null || kill "$worker_pid" 2>/dev/null || true; wait "$worker_pid" 2>/dev/null || true; }\n'
   printf '  fleet_bin=%q\n' "$FLEET"
   printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "$claim_slot"
   printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "digest:$pick_id"
@@ -968,7 +975,6 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   printf '    node -e %q %q %q >/dev/null 2>&1 || true\n' \
     'const fs=require("fs"),path=require("path");const [dir,ticket]=process.argv.slice(1);try{const rec=JSON.parse(fs.readFileSync(path.join(dir,ticket+".json"),"utf8"));rec.stage="recovery";rec.lease_until=0;fs.writeFileSync(path.join(dir,ticket+".json"),JSON.stringify(rec)+"\n");}catch{}' \
     "$LEASE_DIR" "$pick_id"
-  printf '  echo "CLEAN-UNCOND after-recovery record-exists? $([ -e \"$LEASE_DIR/$pick_id.json\" ] && echo yes || echo no) dir-exists? $([ -d \"$LEASE_DIR\" ] && echo yes || echo no) t=$(date +%s.%%N)" >> "/fast/seats-twgame/tmp/dispatch-hetero-sandbox-tor0zn/tmp/dbg3/baked-trace.log" 2>/dev/null || true\n'
   printf '  fi\n'
   printf '  rm -f %q %q\n' "$brief_file" "$wrapper_file"
   printf '  return 0\n'
@@ -983,12 +989,15 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   # wrapper died BEFORE assigning lease_renew_pid (the cleanup's group kill then has no pid to
   # aim at, but the loop's own self-exit check — the wrapper pid captured at loop start — takes
   # it down at its next tick).
-  printf 'lease_renew & lease_renew_pid=$!; disown 2>/dev/null || true\n'
+  printf 'node -e %q %q %q "$$" >/dev/null 2>&1 || true\n' \
+    'const fs=require("fs"),path=require("path");const [dir,ticket,pid]=process.argv.slice(1);try{const f=path.join(dir,ticket+".json"),rec=JSON.parse(fs.readFileSync(f,"utf8"));rec.pid=Number(pid);fs.writeFileSync(f,JSON.stringify(rec)+"\n");}catch{}' \
+    "$LEASE_DIR" "$pick_id"
+  printf 'lease_renew & lease_renew_pid=$!\n'
   # NOT exec: exec replaces this shell and drops the EXIT trap, so the claim release, the renewal
   # kill and the lease outcome would never fire. Run ticket-run as a CHILD, record its pid, wait
   # for it; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q' "$rotation_fd"
-  printf ' %q' bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+  printf ' %q' setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
   printf ' &\nworker_pid=$!\nwait "$worker_pid"\nrc=$?\nworker_pid=""\n'

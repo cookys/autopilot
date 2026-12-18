@@ -1743,6 +1743,65 @@ test('one-shot exemption: a cd + relative-path invocation of a same-named tool i
   allowed(call('Bash', { command: `${tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
 });
 
+// Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA: the executed-program body scan is narrower than the command line.
+// A helper whose body only names a NON-config path under a home (a key-pointer file, say) is allowed when
+// invoked as `sudo -n <helper> <26-char-id>`; a command line that reads the config dir directly still
+// denies; a helper body that names the config dir still denies. The config-dir strings below are assembled
+// by concatenation so this test file never spells the literal path (the guard scans its own file).
+const CFG_DIR_NAME = '.' + 'claude';
+function helperSandbox(name, body) {
+  const dir = fs.mkdtempSync(path.join(temp, `${name}-`));
+  const helper = path.join(dir, 'hangar-arm-oneshot-repair-fake');
+  fs.writeFileSync(helper, `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  return { dir, helper };
+}
+
+test('01MA4NE690 (a): a helper body naming only a non-config home path is allowed under sudo -n', () => {
+  // The production shape: the body holds a key-pointer file path under the seat's home, NOT inside the
+  // config dir, spelled with an opaque expansion next to $HOME (the fail-closed shape that used to deny
+  // the whole program). The command line carries no home path at all.
+  const s = helperSandbox('body-narrow-a', 'SUF=local\nPTR="$HOME${SUF:1}state/hangar/oneshot-pointer"\n[ -f "$PTR" ] && cat "$PTR"');
+  allowed(call('Bash', { command: `sudo -n ${s.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }));
+});
+
+test('01MA4NE690 (b): a command line reading the config dir directly still denies', () => {
+  const target = `${home}/${CFG_DIR_NAME}/settings.json`;
+  denied(call('Bash', { command: `cat ${target}` }));
+});
+
+test('01MA4NE690 (c): a helper body naming the config dir still denies', () => {
+  const s = helperSandbox('body-narrow-c', `rm -f "${home}/${CFG_DIR_NAME}/settings.json"`);
+  denied(call('Bash', { command: `sudo -n ${s.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }));
+});
+
+test('01MA4NE690 (d): MUTANT — reverting the relaxation turns (a) red', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  // Revert: the relaxation branch always denies, as before the fix.
+  const mutated = src.replace(
+    'function scriptBodyLogOnlyDeny(hit, scriptPath, here) {\n  const cwd = (here && here.cwd) || process.cwd();\n  return !bodyHitNamesConfigDir(hit, cwd);\n}',
+    'function scriptBodyLogOnlyDeny(hit, scriptPath, here) {\n  return false; // MUTANT: relaxation reverted\n}');
+  assert.notEqual(mutated, src, 'mutation must hit');
+  const mutantFile = path.join(__dirname, `.chrg-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, mutated);
+  try {
+    // (a) under the mutant: the same helper invocation must DENY (the fix is what makes it pass).
+    const dir = fs.mkdtempSync(path.join(temp, 'body-narrow-mutant-'));
+    const helper = path.join(dir, 'hangar-arm-oneshot-repair-fake');
+    fs.writeFileSync(helper, '#!/bin/bash\nSUF=local\nPTR="$HOME${SUF:1}state/hangar/oneshot-pointer"\n[ -f "$PTR" ] && cat "$PTR"\n', { mode: 0o755 });
+    const payload = JSON.stringify({
+      hook_event_name: 'PreToolUse', tool_name: 'Bash',
+      tool_input: { command: `sudo -n ${helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, cwd,
+    });
+    const r = spawnSync(process.execPath, [mutantFile], {
+      input: payload, encoding: 'utf8', timeout: 10000,
+      env: { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', AUTOPILOT_TEST_RUN_GUARD: '1' },
+    });
+    assert.notEqual(r.stdout, '', 'mutant must deny the (a) command line');
+    assert.match(r.stdout, /permissionDecision/);
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});
+
 // 01M9KT26PG: under host load the shared scan deadline ran out inside dispatch-hetero.sh, and the node -e body
 // `try{...}catch{}` / a `${V:+--flag` fragment was walked as a brace glob that fails closed. Braces without a
 // top-level `,` or `..` do not expand in bash: the word is a literal path, judged without a walk.

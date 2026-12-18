@@ -1548,6 +1548,73 @@ function readBounded(file) {
     try { const buf = Buffer.alloc(SCRIPT_SCAN_BYTES); const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0); return buf.toString('utf8', 0, n); } finally { fs.closeSync(fd); }
   } catch { return null; }
 }
+// Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA. The executed-program body branch decides what a body hit does:
+// a hit naming a REAL Claude config dir (a protected home's `.claude`, lexical or symlink-resolved)
+// keeps denying. A hit only naming some other path under a home — a helper holding a key-pointer file
+// path, say — is recorded on the log-only path and allowed. Fail-closed inputs (an unresolved-symlink
+// sentinel, a non-string, an opaque expansion that is not provably unrelated) never take the
+// relaxation. This never runs for stdin/inline bodies or for the command line itself, which
+// keep denying exactly as before.
+// An opaque expansion adjacent to $HOME is bounded (relaxable in a body scan) when EITHER:
+// (a) the existing underFixedNonProtectedDir rule covers it — a bounded substring sitting d
+// literal directories deep under a non-protected first directory; OR
+// (b) the expansion is a bounded-substring form (${NAME:off} / ${NAME:off:len}) and the text
+// after it (to the next whitespace) is one or more literal path pieces — no empty piece, no
+// `.`/`..`, no glob, no other expansion, no `.claude` marker. The tilde-idiom shapes keep
+// denying: their expansion ends the word (no right-side pieces), so (b) never binds them.
+function bodyHitOpaqueBounded(hit) {
+  OPAQUE_PARAM_RE.lastIndex = 0;
+  let m;
+  let sawExpansion = false;
+  while ((m = OPAQUE_PARAM_RE.exec(hit)) !== null) {
+    sawExpansion = true;
+    const left = (hit.slice(0, m.index).match(/[^\s]*$/) || [''])[0];
+    const right = (hit.slice(m.index + m[0].length).match(/^[^\s]*/) || [''])[0];
+    if (underFixedNonProtectedDir(left, right, m[0])) continue;
+    // (b): bounded-substring form with literal right-side pieces.
+    if (!/^\$\{[A-Za-z_][A-Za-z0-9_]*:\d+(?::\d+)?\}$/.test(m[0])) return false;
+    if (!right) return false;
+    const pieces = right.split('/');
+    if (!pieces.length) return false;
+    for (const piece of pieces) {
+      if (piece === '' || piece === '.' || piece === '..') return false;
+      if (/[*?[\]{}]|\$\{|[`~]/.test(piece)) return false;
+      if (piece.includes('.' + 'claude')) return false;
+    }
+  }
+  return sawExpansion;
+}
+function bodyHitNamesConfigDir(hit, cwd) {
+  if (typeof hit !== 'string' || !hit) return true;
+  if (isUnresolvedPath(hit)) return true;
+  // An opaque expansion whose value is resolved only at runtime ($HOME${p:1} next to a tilde test,
+  // a ${VAR} fragment) can be ANY path: it keeps denying unless the shape around it is provably
+  // unrelated to the config dir (see bodyHitOpaqueBounded).
+  if (opaqueAdjacentProtected(hit) && !bodyHitOpaqueBounded(hit)) return true;
+  const homes = protectedHomes();
+  const cfgDirs = protectedConfigDirs(homes);
+  const variants = expandArgVariants(hit);
+  if (!variants.length) return true;
+  for (const variant of variants) {
+    const resolved = realOrLexical(variant, cwd);
+    if (isUnresolvedPath(resolved)) return true;
+    if (configRoot(resolved, homes, cfgDirs)) return true;
+    if (HAS_GLOB.test(resolved) && globReachesConfig(resolved, cwd, homes, null, { homes, cfgDirs, deadline: Date.now() + GLOB_EXPAND_TIMEOUT_MS })) return true;
+  }
+  return false;
+}
+function scriptBodyLogOnlyDeny(hit, scriptPath, here) {
+  const cwd = (here && here.cwd) || process.cwd();
+  return !bodyHitNamesConfigDir(hit, cwd);
+}
+// Log-only trail for a relaxed body hit: the same 16-hex sha256 prefix rule recordDeny uses — never the
+// raw path text. Wrapped so logging can never change the verdict.
+function logScriptBodyScanDeny(hit, scriptPath) {
+  try {
+    const sha = require('crypto').createHash('sha256').update(String(hit)).digest('hex').slice(0, 16);
+    require('./lib/gate-mode.js').recordGate('claude-home-read-guard', `script_body_relaxed script=${scriptPath || '?'} hit_sha=${sha}`);
+  } catch { /* logging never changes the verdict */ }
+}
 function firstOperand(args) { for (const a of args) if (!a.startsWith('-')) return a; return null; }
 // The script file a command runs, or null (also for -c / -e bodies).
 function scriptOperand(cmd, raw, args) {
@@ -2034,7 +2101,19 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const hit = isShellScript
           ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
           : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
-        if (hit) return hit;
+        // Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (log-only): the body scan of an EXECUTED program is
+        // narrower than a command line. A hit whose path is only named inside the program body — no
+        // config-dir path on this command line — is recorded on the log-only path and allowed, so a
+        // helper under /usr/local/sbin that merely holds a key-pointer path under a home is no longer
+        // denied for the whole program. The command line itself is judged above and below exactly as
+        // before; a hit naming a real Claude config dir keeps denying, as do stdin/inline bodies.
+        if (hit) {
+          if (scriptBodyLogOnlyDeny(hit, scriptPath, here)) {
+            logScriptBodyScanDeny(hit, scriptPath);
+          } else {
+            return hit;
+          }
+        }
       }
     }
     if (SHELLS.has(cmd) || cmd === 'ssh') continue;

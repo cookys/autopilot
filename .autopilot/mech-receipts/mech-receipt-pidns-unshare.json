@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-pidns-unshare.md@00e256aefd9c0ab02e0c317ad00be1ae812b3517#pidns-unshare",
+  "plan_base_sha": "00e256aefd9c0ab02e0c317ad00be1ae812b3517",
+  "trio_artifact": "trio-pidns-unshare.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of 08a7b9c1f8dfa73312ae61d179c3cf03daf0fe28) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "pidns-unshare",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "08a7b9c1f8dfa73312ae61d179c3cf03daf0fe28",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=SANDBOX_ARGV in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; both NONCLAUDE_HOME_DENY_PREFIX arms in scripts/lib/nonclaude-home-deny.sh and the plugin mirror; orphan spawn, ORPHAN_PAT pgrep, and the no---unshare-pid control in hooks/tests/dispatch-hetero-bwrap-pidns.test.sh; evidence=argv is bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc with --proc kept, and each deny arm places --unshare-pid on the next line after --die-with-parent; spawn_marker_orphan runs exec -a \"$ORPHAN_MARK\" /usr/bin/sleep 300 so argv[0] is the marker; the host judge is pgrep -f \"$ORPHAN_PAT\" (last character classed, so the pattern text cannot self-match); an empty NEG_SEEN on the shared-namespace control SKIPs; spec records mainline rc=0 with 11 assertions and only the behavioral increment is the 11th after 10 static passes, so that control saw the orphan and the --unshare-pid probe saw zero; conclusion=the prior blind zero-count is closed because a miss on the shared-namespace orphan cannot pass, and the delta has no remaining in-scope correctness, security, or completeness failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-vL52S4",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "95ef911ce6c89d20f77fcd508214e98e9ae850f34414fb792b7b765856e431d9",
+      "head_sha": "08a7b9c1f8dfa73312ae61d179c3cf03daf0fe28",
+      "read_sha": "08a7b9c1f8dfa73312ae61d179c3cf03daf0fe28"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "017370721031e1cfcbafae326638ff27c2cc6dec",
+      "after": "60ea1b20869c0309fefb02cfc19df44362cb8899"
+    },
+    {
+      "path": "scripts/lib/nonclaude-home-deny.sh",
+      "mode": "100644",
+      "before": "1be22b8262cb33107a5a921e370e6c3e4c9ac88b",
+      "after": "57345e66a16847d76d25cb53dcf07b24b86d75ea"
+    }
+  ]
+}

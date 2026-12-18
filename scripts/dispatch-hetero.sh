@@ -32,7 +32,12 @@
 #                                             #   The per-ticket lock is taken on the FINAL resolved ticket
 #                                             #   (after the fill list), before any worktree is created.
 #       [--allow-parallel]                    # bypass the per-ticket implementation lock
-#                                             #   (a second run of the same ticket prints lane_busy and exits 0).
+#                                             #   (a second run of the same ticket prints lane_busy and exits 0)
+#                                             #   and the digest:<ticket> fleet lock (the refill-sweep half of
+#                                             #   the same per-ticket lock: refill-sweep only sees the fleet's
+#                                             #   ACTIVE digest:<id> locks, so a direct lane holding no digest
+#                                             #   lock is invisible to it and gets re-dispatched on top of this
+#                                             #   one). Bypassing is the operator's explicit parallel claim.
 #                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
 #                                             #   Before any worktree: check-fleet-task-merged.js
 #                                             #   (--repo-root this checkout, --target origin/develop, --json).
@@ -1182,6 +1187,31 @@ reap_sandbox_config_dir() {
   SANDBOX_ARGV=()
   return 0
 }
+# digest:<ticket> fleet lock (Fleet-Task 01MA3KT48NYV9H48F120K2QM96): refill-sweep's skip list
+# only knows the fleet's digest:<id> locks, so a direct-dispatch lane that holds none is
+# invisible to it and refill re-dispatches a ticket the main line is already dispatching. This
+# lane therefore takes the SAME name dispatch-refill.sh claims (its per-ticket claim) for the
+# lane's whole lifetime: acquired after ticket resolution (same gate as the per-ticket lock),
+# released by cleanup on EVERY exit path (success, failure, timeout). Defined here, before the
+# EXIT trap, so an early exit can release. Refill's own children (AUTOPILOT_REFILL_CHILD=1)
+# skip the acquire: their wrapper already holds the name for the whole ticket-run and releases
+# it when the run ends — the child releasing on its own end would free the name mid-run.
+DIGEST_LOCK_NAME=""   # non-empty while this process holds the digest:<ticket> fleet lock
+_digest_lock_release() {
+  [ -n "${DIGEST_LOCK_NAME:-}" ] || return 0
+  local fleet
+  fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  # Best effort, bounded: a failed release is reported once, and the TTL (86400 s) expires the
+  # name. Reading stdout only — the shipped CLI puts `released: <name>` there.
+  local out
+  out="$(timeout 10 "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
+  case "$out" in
+    "released:"*) : ;;
+    *) echo "digest-lock: could not release $DIGEST_LOCK_NAME; the TTL expires it" >&2 ;;
+  esac
+  DIGEST_LOCK_NAME=""
+  return 0
+}
 CONTEXT_WINDOW_GATE=""     # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
 IS_CODEX=0            # set in runner-selection; init early so emit/die before that are -u-safe
 RUNNER_RESOLVED=0     # 1 only after set_runner_flags completes; die_precondition uses this to
@@ -1565,6 +1595,9 @@ dispatch_residue_closeout() {
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # Release the digest:<ticket> fleet lock FIRST: from the moment the lane ends, a refill
+  # round must be able to see the ticket as free (success, failure and timeout alike).
+  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
   dispatch_residue_closeout || true
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_entry_rc"
   release_local_lease || true
@@ -5616,6 +5649,67 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   flock -u "$_ticket_meta_fd"
   exec {_ticket_meta_fd}>&-
   export AUTOPILOT_TICKET_LOCK_PATH="$_ticket_lock_path"
+fi
+# ---- digest:<ticket> fleet lock: the refill-sweep half of the per-ticket lock above --------------
+# The local flock serializes the dispatchers of THIS host; refill-sweep (any seat, any clone)
+# only sees the fleet's ACTIVE digest:<id> locks. Take the same name dispatch-refill.sh claims
+# (per-ticket, TTL 6000 s) for this lane's whole lifetime, so a sweep round counts the ticket
+# as running and never re-dispatches it:
+#   - the SAME gate as the per-ticket lock: a resolved ticket, no --allow-parallel, a
+#     writable fleet, an implementer-class run;
+#   - refill's own children skip (AUTOPILOT_REFILL_CHILD=1): their wrapper holds the name for
+#     the whole ticket-run and releases it when the run ends (see _digest_lock_release);
+#   - held by someone else: REFUSE the start — lane_busy, exit 0, the holder printed — the
+#     same verdict the local lock above uses for the same race, now across hosts;
+#   - a fleet that cannot answer (missing binary, hub unreachable, CLI error): one warning
+#     line, continue WITHOUT the lock — the same degrade the bench-window wait uses. A sweep
+#     whose lock census is unreadable fails closed (exit 3), so a broken hub cannot refill.
+# The verdict on a non-acquired answer comes from the lock LIST, never from the acquire line
+# alone: a hung acquire killed by the timeout must not be read as "held", and a held refusal
+# names its holder (dispatch-refill's lock_acquire makes the same held-vs-broken split).
+# Re-acquiring a name the SAME member already holds answers `acquired:` (hub-verified), so a
+# re-exec of this script (bench window, cloud fallback, busy redispatch) refreshes instead of
+# refusing itself, and cleanup releases once, on the final process's exit.
+if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEET_READONLY:-0}" -eq 0 ] \
+    && [ "${AUTOPILOT_REFILL_CHILD:-0}" != "1" ] \
+    && ! dispatch_is_review_class && [[ "${_ticket_lock_role,,}" != review* ]] && [[ "${_ticket_lock_role,,}" != readback ]]; then
+  _digest_fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  if [ ! -x "$_digest_fleet" ] && ! command -v "$_digest_fleet" >/dev/null 2>&1; then
+    echo "digest-lock: fleet binary unavailable; continuing without the digest lock" >&2
+  else
+    # 86400 s TTL: a backstop for a killed process (the release in cleanup is the norm). It
+    # must outlive the longest lane (the local hard timeout defaults to 4 h), and it bounds
+    # how long a leaked name blocks a refill.
+    _digest_out="$(timeout 20 "$_digest_fleet" lock acquire "digest:${FLEET_TASK_RESOLVED}" --ttl 86400 2>/dev/null)"
+    case "$_digest_out" in
+      "acquired:"*)
+        DIGEST_LOCK_NAME="digest:${FLEET_TASK_RESOLVED}"
+        ;;
+      *)
+        _digest_holder_rc=0
+        _digest_holder="$(printf '%s\n' "$(timeout 20 "$_digest_fleet" lock list --json 2>/dev/null)" | node -e '
+  const s = require("fs").readFileSync(0, "utf8");
+  const want = "digest:" + process.argv[1];
+  let held = null;
+  for (const line of s.split(/\n/)) {
+    if (!line.trim()) continue;
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    if (o && o.name === want && (!o.state || o.state === "ACTIVE")) held = o;
+  }
+  if (!held) { try { const v = JSON.parse(s); for (const o of Array.isArray(v) ? v : [v]) { if (o && o.name === want && (!o.state || o.state === "ACTIVE")) held = o; } } catch {} }
+  if (!held) process.exit(1);
+  const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+  process.stdout.write(one(held.holder));
+' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
+        if [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
+          echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
+          printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
+          exit 0
+        fi
+        echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
+        ;;
+    esac
+  fi
 fi
 _HETERO_AEE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=lib/agent-event-emit.sh

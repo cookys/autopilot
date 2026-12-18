@@ -83,6 +83,14 @@
 - `docs/dev/scripts-index.md`, `docs/scripts-inventory.md`、相關 skill 的 Available Scripts 表或 inline reference：登錄新入口及使用契約；`references/hetero-dispatch.md`、使用者設定範例與 CHANGELOG：介面和遷移。實作前確認適用 skill 與實際路徑。
 - `platforms/codex/plugin/` 中由 `bash scripts/sync-codex-plugin-skills.sh` 產生的受影響鏡像，包括 `platforms/codex/plugin/scripts/dispatch-hetero.sh`；不可手改。fleet repo 的 adapter、watch 與部署設定為下游獨立 managed paths，需 fleet 自行列清並審查，不納入本 repo 的寫入授權。
 
+```yaml
+scope:
+  - { id: dispatch, repo: autopilot, paths: [scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/dispatch-hetero.sh, scripts/dispatch-hetero-*.test.js] }
+  - { id: launch, repo: autopilot, paths: [scripts/lane-launch.sh, scripts/lib/lane-config.js, scripts/lib/lane-event.js, scripts/test-lane-launch.sh] }
+  - { id: closeout, repo: autopilot, paths: [scripts/lane-pipe/launch.sh, scripts/lane-pipe/after-run.sh, scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/README.md, scripts/lane-pipe/test/, scripts/ticket-run.sh, scripts/*ticket-run*test*] }
+  - { id: docs, repo: autopilot, paths: [docs/dev/scripts-index.md, docs/scripts-inventory.md, skills/, references/hetero-dispatch.md, CHANGELOG.md, platforms/codex/plugin/] }
+```
+
 實作驗收命令至少包括受影響 shell 的 `bash -n`、相應隔離測試、生成同步後的 `cmp scripts/dispatch-hetero.sh platforms/codex/plugin/scripts/dispatch-hetero.sh`，以及 `bash scripts/validate.sh`；各測試的確切命令及負控制由 M6 實作者根據新增測試檔固定，並留 exit code、結果 JSON 和 SHA。此計畫交件不執行行為測試。
 
 ## 不做、風險與回滾

@@ -219,11 +219,11 @@ function isProtected(branch, integrationRef, headBranch, originHead) {
 
 // Returns null when /proc itself cannot be listed (an unreadable process table is UNKNOWN =
 // in use, never "no processes": proc-unreadable-idle fix). A list of pids, possibly empty.
-// Both sides of the comparison are realpath'd (cwd-realpath-miss fix): /proc/<pid>/cwd is
-// symlink-resolved by the kernel, while a recorded worktree path may still contain a symlink
-// component — comparing the raw strings hides a live process standing in the canonical
-// directory. A trailing " (deleted)" (the cwd's directory was removed while the process lives)
-// is stripped before the prefix test.
+// The ONE definition of a process cwd read (sweep-cwd-realpath fix): strip a trailing " (deleted)"
+// (the cwd's directory was removed while the process lives) and realpath the result. /proc/<pid>/cwd
+// is symlink-resolved by the kernel, so comparing the raw strings against a registered path that
+// still carries a symlink component hides a live process standing in the canonical directory.
+// Exported so repo-residue-sweep.js's cwd legs judge with the same canonicalisation.
 function procCwdReal(cwdRaw) {
   const clean = String(cwdRaw || '').replace(/ \(deleted\)$/, '');
   if (!clean) return '';
@@ -1431,6 +1431,7 @@ module.exports = {
   worktreeInUse,
   isAncestor,
   isProtected,
+  procCwdReal,
   KEEP_OUTCOMES,
   REMOVE_OUTCOMES,
 };

@@ -195,6 +195,22 @@ const {
   logWorktreeRemoval,
   logWorktreeRemovalDurable,
 } = require('./lib/worktree-removal-log');
+// sweep-cwd-realpath fix: the sweep's cwd legs judge with the SAME canonicalisation
+// scripts/lib/dispatch-residue.js owns — every /proc/<pid>/cwd string gets a trailing
+// " (deleted)" stripped and a realpath before the prefix test. dispatch-residue lazily
+// requires this module (changePresentAtTip), so the require sits here at load time only
+// through a lazy accessor below: no cycle is ever closed.
+let _procCwdReal = null;
+function procCwdReal(cwdRaw) {
+  if (_procCwdReal === null) {
+    try {
+      // eslint-disable-next-line global-require
+      const dr = require('./lib/dispatch-residue.js');
+      _procCwdReal = typeof dr.procCwdReal === 'function' ? dr.procCwdReal : (p) => String(p || '').replace(/ \(deleted\)$/, '');
+    } catch { _procCwdReal = (p) => String(p || '').replace(/ \(deleted\)$/, ''); }
+  }
+  return _procCwdReal(cwdRaw);
+}
 // The merged judgement is shared: scripts/lib/merged-status.js's isMerged. This script keeps only the
 // reporting on top of it (which branch commit matched which target) and the one check the module
 // documents it does not own: the reverse-apply revert check at the tip.
@@ -892,6 +908,10 @@ function parseSchema2Marker(file) {
 // The proc root is injectable (AUTOPILOT_RESIDUE_PROC_ROOT) so tests can simulate an unreadable or odd /proc.
 function procRootDir() { return process.env.AUTOPILOT_RESIDUE_PROC_ROOT || '/proc'; }
 // One pass over /proc, shared by every worktree of a scan: null when unreadable, else { items: [{pid, via, file}] }.
+// sweep-cwd-realpath fix: the cwd side of every item is canonicalised through the shared
+// procCwdReal (strip " (deleted)" + realpath) BEFORE worktreeInUse compares it, exactly like the
+// cmdline side's realpath above: a registered path carrying a symlink component must still see
+// the kernel-resolved cwd as standing inside it.
 function readProcUse() {
   const root = procRootDir();
   let pids;
@@ -906,8 +926,9 @@ function readProcUse() {
     const numPid = Number(pid);
     const me = numPid === process.pid;
     const add = (via, file) => items.push({ pid: numPid, via, file });
-    const cwd = cwdMap.has(numPid) ? cwdMap.get(numPid) : null;
-    if (cwd !== null) { readable++; add('cwd', cwd); }
+    const cwdRaw = cwdMap.has(numPid) ? cwdMap.get(numPid) : null;
+    const cwd = cwdRaw !== null ? procCwdReal(cwdRaw) : null;
+    if (cwd !== null && cwd !== '') { readable++; add('cwd', cwd); }
     for (const via of ['exe', 'root']) {
       try {
         const t = clean(fs.readlinkSync(`${root}/${pid}/${via}`)); readable++;
@@ -1020,6 +1041,11 @@ function processGroupBusy(dir, procRoot, registered, snapshot = null) {
     try { pids = fs.readdirSync(root).filter((n) => /^[0-9]+$/.test(n)); } catch { procReadable = false; }
   }
   if (!procReadable) return { busy: true, unknown: true, pids: [] }; // cannot measure the group at all (finding 3)
+  // sweep-cwd-realpath fix: BOTH sides of the prefix test are canonical before comparison.
+  // The recorded worktree path may carry a symlink component (registered via a link path),
+  // while /proc/<pid>/cwd is kernel symlink-resolved: comparing the raw strings hides a
+  // live process standing in the canonical directory. " (deleted)" is stripped and both
+  // sides realpath'd through the shared procCwdReal (scripts/lib/dispatch-residue.js).
   const real = (() => { try { return fs.realpathSync(dir); } catch { return dir; } })().replace(/\/+$/, '');
   const inside = [];
   for (const pid of pids) {
@@ -1028,7 +1054,7 @@ function processGroupBusy(dir, procRoot, registered, snapshot = null) {
     try {
       const cwdRaw = snapshot ? (snapshot.get(numPid) || {}).cwd : fs.readlinkSync(`${root}/${pid}/cwd`);
       if (!cwdRaw) continue;
-      const cwd = cwdRaw.replace(/\/+$/, '');
+      const cwd = procCwdReal(cwdRaw).replace(/\/+$/, '');
       if (cwd === real || cwd.startsWith(`${real}/`)) inside.push(numPid);
     } catch { /* gone or hidden */ }
   }
@@ -1766,21 +1792,41 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     const busyFinal = busyNow(w.path); // a process may have started since the re-check above
     const registeredFinal = residueRecordRegisteredFamily(common, m.run_id); // the record can change
     const groupFinal = processGroupBusy(w.path, procRootDir(), registeredFinal);
-    let markerFinal = w.marker_strict;
-    try { markerFinal = parseSchema2Marker(path.join(w.path, '.autopilot-worktree')); } catch { markerFinal = null; }
+    // lease-reread-fail-open fix: the marker re-read must fail CLOSED. parseSchema2Marker returning
+    // null means the file is ABSENT (its lstat failed) — the marker may legitimately have been
+    // removed between scan and re-read, and the removal proceeds as before. A THROWN parse or an
+    // INVALID marker object means the file EXISTS but could not be read (half-written JSON, a
+    // repointed file, an unexpected read error): the lease rule cannot be judged, so the tree is
+    // kept ('marker_reread_failed') and the pending decision row is closed — never deleted on an
+    // unreadable marker.
+    const markerFile = path.join(w.path, '.autopilot-worktree');
+    let markerFinal = null;
+    let markerRereadFailed = false;
+    try { markerFinal = parseSchema2Marker(markerFile); } catch { markerRereadFailed = true; }
+    if (!markerRereadFailed && markerFinal === null) {
+      // parseSchema2Marker returned null: the file is gone. Confirm before trusting it — a marker
+      // that still exists under a failed lstat (EACCES on the directory, a transient error) is a
+      // failed re-read, not an absent marker.
+      let markerStillThere = false;
+      try { fs.lstatSync(markerFile); markerStillThere = true; } catch { markerStillThere = false; }
+      if (markerStillThere) markerRereadFailed = true;
+    }
+    if (!markerRereadFailed && markerFinal && markerFinal.valid === false) markerRereadFailed = true;
     let leaseFinalUnexpired = false;
-    if (markerFinal && markerFinal.valid) {
+    if (!markerRereadFailed && markerFinal && markerFinal.valid) {
       // stale-pid-lease fix: the marker lease is re-read as the last step before the remove. An
       // EXPLICIT lease rewritten (or extended) after the scan keeps the tree; the default
       // created_at + lease_hours window is the scan's expiry rule and is NOT re-judged here —
       // a wall clock passing between scan and delete is not a lease rewrite.
       if (markerFinal.lease && Number(markerFinal.retention_expires_at) > Date.now() / 1000) leaseFinalUnexpired = true;
     }
-    if (busyFinal.busy || groupFinal.busy || leaseFinalUnexpired) {
-      const why = groupFinal.busy ? (groupFinal.why || 'live_process_group')
-        : (leaseFinalUnexpired ? 'lease_unexpired_at_remove'
-          : (busyFinal.unknown ? 'proc_unavailable' : 'process_in_use'));
-      const pids = groupFinal.busy ? groupFinal.pids : (typeof busyFinal.pid === 'number' ? [busyFinal.pid] : []);
+    if (markerRereadFailed || busyFinal.busy || groupFinal.busy || leaseFinalUnexpired) {
+      const why = markerRereadFailed ? 'marker_reread_failed'
+        : (groupFinal.busy ? (groupFinal.why || 'live_process_group')
+          : (leaseFinalUnexpired ? 'lease_unexpired_at_remove'
+            : (busyFinal.unknown ? 'proc_unavailable' : 'process_in_use')));
+      const pids = markerRereadFailed ? []
+        : (groupFinal.busy ? groupFinal.pids : (typeof busyFinal.pid === 'number' ? [busyFinal.pid] : []));
       keep(why, pids.length > 0 ? { live_pids: pids } : undefined);
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: why, lock: 'held_by_us', live_pids: pids, outcome: 'skipped' });
       const closeOk = logWorktreeRemovalDurable({

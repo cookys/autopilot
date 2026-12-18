@@ -3,7 +3,7 @@
 require('./lib/test-git-env');
 
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -718,6 +718,265 @@ test('scan --deadline-ms: expiry inside the branch phase skips annotation and pa
     const argv = argvOf(callsOf(log));
     assert.equal(argv.filter((a) => a.includes('reflog')).length, 0, `no reflog git call after the crossing (the partition phase never started): ${JSON.stringify(callText(argv))}`);
     assert.match(run.stderr, /scan deadline 1500 ms reached after/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------ auto-reap process legs (sweep-cwd-realpath / lease-reread-fail-open fixes)
+// The auto reaper's cwd legs must canonicalise a /proc/<pid>/cwd string the way
+// scripts/lib/dispatch-residue.js's procCwdReal owns: strip a trailing " (deleted)" and realpath
+// before the prefix test. A worktree registered through a symlink path is listed by git under
+// the SYMLINK path while the kernel-resolved cwd of a process standing inside it is the CANONICAL
+// path: comparing the raw strings hides the process, and the reaper deletes the tree under it.
+// The judged shape below is the same one hooks/tests/repo-residue-busy.test.sh's auto_case and
+// hooks/tests/repo-residue-auto.test.sh use: expired-lease marker + lifetime lock + residue
+// record with dead run-family ids + identity-verified remote wiring, so the ONLY thing keeping
+// the tree is the process leg under test.
+
+// <root> — a repo whose identity-verified remote is the repo itself (the pin resolves to develop's
+// tip) and whose .git/info/exclude whitelists the marker/lock names the release rule re-checks.
+function makeAutoRepo(root) {
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  git(repo, ['init', '-q', '-b', 'develop']);
+  git(repo, ['remote', 'add', 'origin', repo]);
+  git(repo, ['config', 'autopilot.identityRemote', 'origin']);
+  git(repo, ['config', 'autopilot.identityRemoteUrl', repo]);
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  git(repo, ['add', 'a.txt']);
+  git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '.autopilot-worktree\n.autopilot-worktree.lock\n');
+  return repo;
+}
+
+// <repo, dir, branch, baseSha, runId, expiresAt> — the judged marker shape: created 1 h ago,
+// retention_reason=failure, the lease expired `expiresAt` seconds from now.
+function writeMarker(dir, branch, baseSha, runId, expiresAt) {
+  const now = Math.floor(Date.now() / 1000);
+  fs.writeFileSync(path.join(dir, '.autopilot-worktree'), [
+    `created_at=${now - 3600}`,
+    `branch=${branch}`,
+    `base_sha=${baseSha}`,
+    `run_id=${runId}`,
+    `root_run_id=${runId}`,
+    `loop_id=${runId}`,
+    'retention_reason=failure',
+    `retention_expires_at=${expiresAt}`,
+    'schema=2',
+    '',
+  ].join('\n'));
+}
+
+// <repo, runId, worktree> — the residue record of a finished rail: a DEAD registered run family
+// (pgid/sid the /proc listing never carries), so the process-group leg reads idle and only the
+// cwd legs can keep the tree.
+function writeResidueRecord(repo, runId, worktree) {
+  const dir = path.join(repo, '.git', 'autopilot', 'residue');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${runId}.json`), `${JSON.stringify({
+    run_id: runId, branch: 'b-fx', worktree, state: 'open', run_pgid: 2147483647, run_sid: 2147483646,
+  })}\n`);
+}
+
+// The auto reap run against the fixture repo: sandbox HOME (the audit log lands under it, never
+// in live state), recent-activity guard off, no branch deletion, no ticket reclaim.
+// `hookFile` (optional) is passed to the sweep child with --require: the hook runs BEFORE the
+// sweep module loads and can wrap the fs functions the sweep's marker re-read uses, injecting a
+// state no external fixture can produce deterministically (see the marker re-read tests below).
+// `hookEnv` carries the hook's own knobs.
+function runAutoReap(repo, root, hookFile, hookEnv) {
+  const configFile = writeConfig(root, {});
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const env = {
+    ...process.env,
+    HOME: home,
+    AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+    AUTOPILOT_CONFIG_FILE: configFile,
+    AUTOPILOT_RESIDUE_DELETE_BRANCHES: '0',
+    AUTOPILOT_RESIDUE_TICKET_RECLAIM: '0',
+    ...(hookEnv || {}),
+  };
+  delete env.AUTOPILOT_RESIDUE_AUTO_REAP;
+  delete env.AUTOPILOT_RESIDUE_PROC_ROOT;
+  const args = [];
+  if (hookFile) args.push('--require', hookFile);
+  args.push(SWEEP, 'reap', '--repo', repo, '--auto', '--yes', '--integration-ref', 'develop');
+  const result = spawnSync(process.execPath, args, {
+    encoding: 'utf8', env, timeout: 120000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return { report: JSON.parse(result.stdout), home };
+}
+
+test('auto reap keeps a worktree registered via a symlink path when a process stands inside at the canonical path (sweep-cwd-realpath)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-sym-'));
+  let sleeper = null;
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    // 1. Register under a path whose parent does not exist yet: git records the path AS GIVEN,
+    //    symlink components and all.
+    const regParent = path.join(root, 'reg');
+    const listed = path.join(regParent, 'wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-fx', listed, base]);
+    // 2. Move the real directory aside and put a symlink at the registered parent: git still
+    //    lists the SYMLINK path, the canonical directory now lives elsewhere.
+    const canParent = path.join(root, 'can');
+    const canonical = path.join(canParent, 'wt');
+    fs.mkdirSync(canParent, { recursive: true });
+    fs.renameSync(listed, canonical);
+    fs.rmSync(regParent, { recursive: true, force: true }); // git created reg/ during the add
+    fs.symlinkSync(canParent, regParent);
+    // 3. The judged shape under the canonical directory (the rail wrote it before the move).
+    writeMarker(canonical, 'b-fx', base, 'run-fx', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(canonical, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-fx', listed);
+    // 4. A process stands INSIDE the worktree: its kernel-resolved cwd is the canonical path.
+    //    spawnSync blocks, so the sleeper is a detached async child whose cwd is the canonical
+    //    directory; its pid is killed in the finally. (timeout: is required by the test lint even
+    //    though spawn does not block — the option is inert for a non-blocking call.)
+    sleeper = spawn('sleep', ['600'], { cwd: canonical, detached: true, stdio: 'ignore', timeout: 600000 });
+    sleeper.unref();
+    // Wait for the kernel-resolved cwd of the sleeper to settle on the canonical path.
+    const deadline = Date.now() + 5000;
+    let cwdRaw = '';
+    while (Date.now() < deadline) {
+      try { cwdRaw = fs.readlinkSync(`/proc/${sleeper.pid}/cwd`); } catch { cwdRaw = ''; }
+      if (cwdRaw === canonical) break;
+      spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},200)'], { timeout: 5000 });
+    }
+    assert.equal(cwdRaw, canonical, `sleeper cwd must be the canonical path, got ${cwdRaw}`);
+    const { report, home } = runAutoReap(repo, root);
+    const kept = report.kept.find((k) => k.kind === 'worktree' && k.path === listed);
+    assert.ok(kept, `the symlink-listed worktree must be kept, report: ${JSON.stringify(report.kept)}`);
+    assert.equal(/^process_/.test(kept.why), true, `kept with a process_* reason, got ${kept.why}`);
+    assert.equal(fs.existsSync(canonical), true, 'the canonical directory must survive');
+    assert.equal(fs.existsSync(listed), true, 'the symlink-listed path must survive');
+    // The audit log names the keep.
+    const logFile = path.join(home, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
+    const rows = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    const skip = rows.find((r) => r.path === listed && r.outcome === 'skipped');
+    assert.ok(skip, 'the audit log records the skipped removal');
+  } finally {
+    if (sleeper && sleeper.pid) { try { process.kill(sleeper.pid, 'SIGKILL'); } catch { /* already gone */ } }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The marker re-read under test is a RACE-WINDOW leg: the scan keeps a worktree whose marker is
+// invalid or absent (`marker_invalid` / `no_marker` gates run before the removal decision), so the
+// failure can only be injected AT the re-read itself — the marker is valid at scan time and its
+// state changes underneath. The injection is a --require hook file that wraps the fs functions
+// the sweep's marker re-read calls (readFileSync / lstatSync) and fires on the Nth call for the
+// marker file. Measured sequence for one judged worktree (stack-traced): #1 readMarker (age),
+// #2 parseSchema2Marker (scan), #3 parseSchema2Marker (the FINAL re-read before removeMarkerWorktree).
+// Modes:
+//   throw    — the Nth readFileSync throws: parseSchema2Marker catches it and returns
+//              {valid:false, why:'marker unreadable'} — the marker EXISTS but cannot be judged.
+//   invalid  — the Nth readFileSync returns half-written marker content (no trailing newline):
+//              parseSchema2Marker returns {valid:false} — same contract, different injection.
+//   absent   — the Nth lstatSync throws ENOENT: parseSchema2Marker returns null (file absent) and
+//              the reaper's confirming lstat also fails — the removal must PROCEED.
+function markerHookFile(root, mode) {
+  const file = path.join(root, `fx-hook-${mode}.js`);
+  fs.writeFileSync(file, `
+'use strict';
+const fs = require('fs');
+const target = process.env.FX_MARKER;
+const nth = Number(process.env.FX_NTH || '3');
+const mode = ${JSON.stringify(mode)};
+const origRead = fs.readFileSync;
+const origLstat = fs.lstatSync;
+let n = 0;
+fs.readFileSync = function (p, opts) {
+  if (String(p) === target) {
+    n += 1;
+    if (n === nth) {
+      if (mode === 'throw') throw new Error('fx: injected read failure');
+      if (mode === 'invalid') return 'created_at=1700000000\\nbranch=b-x\\n'; // half-written: no schema, no trailing newline
+    }
+  }
+  return origRead.call(this, p, opts);
+};
+fs.lstatSync = function (p) {
+  if (String(p) === target && mode === 'absent') {
+    n += 1;
+    if (n === nth) { const e = new Error('fx: injected absent marker'); e.code = 'ENOENT'; throw e; }
+  }
+  return origLstat.call(this, p);
+};
+`);
+  return file;
+}
+
+function runAutoReapMarkerHooked(repo, root, markerFile, mode, nth = 3) {
+  const hook = markerHookFile(root, mode);
+  return runAutoReap(repo, root, hook, { FX_MARKER: markerFile, FX_NTH: String(nth) });
+}
+
+function auditRowsOf(home) {
+  const logFile = path.join(home, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
+  return fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+}
+
+test('auto reap keeps a worktree whose marker re-read fails at the last step (lease-reread-fail-open)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-reread-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = path.join(root, 'wt-reread');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-reread', wt, base]);
+    writeMarker(wt, 'b-reread', base, 'run-reread', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-reread', wt);
+    const markerFile = path.join(wt, '.autopilot-worktree');
+    // One contract, two injections: the marker EXISTS but cannot be judged at the final re-read —
+    // a thrown read or half-written content — keeps the tree with reason marker_reread_failed and
+    // closes the pending decision row. (Pre-fix code deleted the tree on either.)
+    for (const mode of ['throw', 'invalid']) {
+      const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, mode);
+      const kept = report.kept.find((k) => k.kind === 'worktree' && k.path === wt);
+      assert.ok(kept, `[${mode}] the worktree must be kept, report: ${JSON.stringify(report.kept)}`);
+      assert.equal(kept.why, 'marker_reread_failed', `[${mode}] kept with marker_reread_failed, got ${kept.why}`);
+      assert.equal(fs.existsSync(wt), true, `[${mode}] the directory must survive`);
+      // The pending decision row is closed: a result/skipped row follows the decision row.
+      const mine = auditRowsOf(home).filter((r) => r.path === wt);
+      const decision = mine.find((r) => r.phase === 'decision' && r.outcome === 'pending' && r.decision === 'remove');
+      const result = mine.find((r) => r.phase === 'result' && r.outcome === 'skipped' && r.reason === 'marker_reread_failed');
+      assert.ok(decision, `[${mode}] the pending decision row was written before the keep decision`);
+      assert.ok(result, `[${mode}] the pending decision row is closed with a skipped result, rows: ${JSON.stringify(mine)}`);
+      assert.ok(mine.indexOf(result) > mine.indexOf(decision), `[${mode}] the result row follows the decision row`);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('auto reap removes a worktree whose marker is absent at the last re-read (lease-reread-fail-open)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-absent-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = path.join(root, 'wt-absent');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-absent', wt, base]);
+    writeMarker(wt, 'b-absent', base, 'run-absent', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-absent', wt);
+    const markerFile = path.join(wt, '.autopilot-worktree');
+    // The marker is valid at scan time and GONE at the final re-read (the marker may legitimately
+    // have been removed between scan and re-read): the removal proceeds as before — the fail-closed
+    // rule must not turn an absent marker into a keep.
+    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'absent');
+    const removed = report.removed.find((r) => r.kind === 'worktree' && r.path === wt);
+    assert.ok(removed, `the worktree must be removed, report: ${JSON.stringify(report.removed)}/${JSON.stringify(report.kept)}`);
+    assert.equal(fs.existsSync(wt), false, 'the directory is gone');
+    const mine = auditRowsOf(home).filter((r) => r.path === wt);
+    const decision = mine.find((r) => r.phase === 'decision' && r.outcome === 'pending' && r.decision === 'remove');
+    const result = mine.find((r) => r.phase === 'result' && r.outcome === 'removed');
+    assert.ok(decision && result, `the durable decision/result pair is written, rows: ${JSON.stringify(mine)}`);
+    assert.ok(mine.indexOf(result) > mine.indexOf(decision), 'the result row follows the decision row');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

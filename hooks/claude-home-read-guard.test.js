@@ -1842,10 +1842,11 @@ test('01MA4NE690-B (e): a symlink in a writable dir to a qualified sbin helper i
 test('01MA4NE690-B (f): MUTANT — removing the exception turns (a) red', () => {
   const { spawnSync } = require('node:child_process');
   const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
-  // Remove the exception: the qualification check never skips, so the body scan always runs.
+  // Remove the exception: the qualification check never skips, so the body scan always runs. The mutant
+  // forces skipBodyScan false; it must never force it TRUE (that would skip the body scan for everyone).
   const mutated = src.replace(
-    '      if (scriptPath && rootSbinHelperSkip(scriptPath, cwd)) continue;\n',
-    '      // MUTANT: root-sbin exception removed\n');
+    '      skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);\n',
+    '      skipBodyScan = false; // MUTANT: root-sbin exception removed\n');
   assert.notEqual(mutated, src, 'mutation must hit');
   const mutantFile = path.join(__dirname, `.chrg-mutant-${process.pid}.js`);
   fs.writeFileSync(mutantFile, mutated);
@@ -1863,6 +1864,134 @@ test('01MA4NE690-B (f): MUTANT — removing the exception turns (a) red', () => 
     });
     assert.notEqual(r.stdout, '', 'mutant must deny the (a) command line');
     assert.match(r.stdout, /permissionDecision/);
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});
+
+// g2 MUST-FIX 1: the demanded owner uid. Production demands uid 0; AUTOPILOT_CLAUDE_HOME_ROOT_UID only
+// OVERRIDES it for tests (a test cannot chown to 0). It must never become the default: a hook running as a
+// normal user demanded its own uid and so denied every real root helper. These cases inject fs.statSync so
+// the fixture really reads as uid-0 owned with NO uid env set — the production shape, judged in-process.
+function fakeStat(paths) {
+  const real = fs.statSync;
+  const table = new Map(Object.entries(paths));
+  fs.statSync = (p, ...rest) => { const k = String(p); return table.has(k) ? table.get(k) : real(p, ...rest); };
+  return () => { fs.statSync = real; };
+}
+const statIs = (uid, mode, kind) => ({ uid, mode, isDirectory: () => kind === 'dir', isFile: () => kind === 'file' });
+
+test('01MA4NE690-g2-1: with no uid env the demanded owner is uid 0, not the judging process uid', () => {
+  // (a) production shape: fixture owned by uid 0, no AUTOPILOT_CLAUDE_HOME_ROOT_UID, non-root judge → allowed.
+  const s = sbinSandbox('sbin-g2-1-root');
+  writeHelper(s.helper, 'SUF=local\nPTR="$HOME${SUF:1}state/hangar/oneshot-pointer"\n[ -f "$PTR" ] && cat "$PTR"');
+  const restore = fakeStat({ [s.root]: statIs(0, 0o755, 'dir'), [s.helper]: statIs(0, 0o555, 'file') });
+  try {
+    // The judging uid is pinned to a normal user so the old default (process.getuid()) cannot pass by luck.
+    const realGetuid = process.getuid;
+    process.getuid = () => 1002;
+    try { allowed(call('Bash', { command: `sudo -n ${s.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, { AUTOPILOT_CLAUDE_HOME_SBIN_ROOT: s.root })); }
+    finally { process.getuid = realGetuid; }
+  } finally { restore(); }
+  // (b) the env override still works: a fixture owned by the judging user qualifies when the env names it.
+  const u = sbinSandbox('sbin-g2-1-self');
+  writeHelper(u.helper, 'echo hi');
+  const me = process.getuid();
+  const restore2 = fakeStat({ [u.root]: statIs(me, 0o755, 'dir'), [u.helper]: statIs(me, 0o555, 'file') });
+  try {
+    allowed(call('Bash', { command: `sudo -n ${u.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, { ...SBIN_ENV(u.root) }));
+  } finally { restore2(); }
+  // (c) a fixture NOT owned by uid 0 does not qualify with no env set → the body scan runs → deny.
+  const v = sbinSandbox('sbin-g2-1-noroot');
+  writeHelper(v.helper, `rm -f "${home}/${CFG_DIR_NAME}/settings.json"`);
+  const restore3 = fakeStat({ [v.root]: statIs(process.getuid(), 0o755, 'dir'), [v.helper]: statIs(process.getuid(), 0o555, 'file') });
+  try {
+    denied(call('Bash', { command: `sudo -n ${v.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, { AUTOPILOT_CLAUDE_HOME_SBIN_ROOT: v.root }));
+  } finally { restore3(); }
+});
+
+test('01MA4NE690-g2-1 MUTANT: demanding the judging uid instead of 0 turns (a) red', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  // Mutate the production default back to process.getuid(): the old defect.
+  const mutated = src.replace(
+    '  else { uid = 0; }\n',
+    '  else { try { uid = process.getuid(); } catch { return false; } } // MUTANT: demand the judge\'s uid\n');
+  assert.notEqual(mutated, src, 'mutation must hit');
+  const mutantFile = path.join(__dirname, `.chrg-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, mutated);
+  try {
+    const s = sbinSandbox('sbin-g2-1-mutant');
+    writeHelper(s.helper, 'SUF=local\nPTR="$HOME${SUF:1}state/hangar/oneshot-pointer"\n[ -f "$PTR" ] && cat "$PTR"');
+    // The judged shape is case (a): a uid-0 fixture, the judging process pinned to a NON-zero uid, and no
+    // AUTOPILOT_CLAUDE_HOME_ROOT_UID. The fixed guard demands 0, the fixture matches, so it ALLOWS. The
+    // mutant demands the pinned uid instead, the uid-0 fixture no longer matches, so it DENIES. The two
+    // verdicts differ on exactly the line under test, which is what makes this a control rather than a
+    // tautology. `node -e` injects statSync/getuid into the mutant, which cannot be mocked across a
+    // spawnSync of the hook file itself.
+    const payload = JSON.stringify({
+      hook_event_name: 'PreToolUse', tool_name: 'Bash',
+      tool_input: { command: `sudo -n ${s.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, cwd,
+    });
+    const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', AUTOPILOT_TEST_RUN_GUARD: '1', AUTOPILOT_CLAUDE_HOME_SBIN_ROOT: s.root };
+    const r = spawnSync(process.execPath, ['-e', `
+      const fs = require('node:fs');
+      const guard = process.argv[1]; const root = process.argv[2]; const helper = process.argv[3];
+      const real = fs.statSync;
+      fs.statSync = (p, ...rest) => { const k = String(p);
+        if (k === root) return { uid: 0, mode: 0o755, isDirectory: () => true, isFile: () => false };
+        if (k === helper) return { uid: 0, mode: 0o555, isDirectory: () => false, isFile: () => true };
+        return real(p, ...rest); };
+      process.getuid = () => 1002;
+      const mod = require(guard);
+      const out = mod.handle(JSON.parse(fs.readFileSync(0, 'utf8')));
+      process.stdout.write(out ? 'DENY' : 'ALLOW');
+    `, mutantFile, s.root, s.helper], {
+      input: payload, encoding: 'utf8', timeout: 10000, env,
+    });
+    assert.equal(r.stdout.trim(), 'DENY', 'mutant must deny a uid-0 fixture (it demands the judge\'s uid, not 0)');
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});
+
+test('01MA4NE690-g2-2: a qualified helper skips only its body scan; its command-line operands are still judged', () => {
+  const cfgArg = `${home}/${CFG_DIR_NAME}/settings.json`;
+  // (a) interpreter + qualified helper + a config-dir operand → DENY. The operand is the user's word, not
+  // the program's body: the helper's ownership must not vouch for it.
+  const s = sbinSandbox('sbin-g2-2-operand');
+  writeHelper(s.helper, 'import sys\nprint(sys.argv)\n');
+  denied(call('Bash', { command: `python3 ${s.helper} ${cfgArg}` }, SBIN_ENV(s.root)));
+  // (b) the same helper with no config-dir operand → still allowed (the relaxation still works).
+  allowed(call('Bash', { command: `python3 ${s.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, SBIN_ENV(s.root)));
+  // (c) a write operand through the helper also denies: the operand check runs, not just the read one.
+  denied(call('Bash', { command: `cp /etc/hostname ${cfgArg}` }, SBIN_ENV(s.root)));
+  // (d) the helper's own body naming the config dir stays allowed (body scan still skipped).
+  const t = sbinSandbox('sbin-g2-2-body');
+  writeHelper(t.helper, `rm -f "${home}/${CFG_DIR_NAME}/settings.json"`);
+  allowed(call('Bash', { command: `sudo -n ${t.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, SBIN_ENV(t.root)));
+});
+
+test('01MA4NE690-g2-2 MUTANT: continuing the whole segment turns the operand case green when it must be red', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  // Mutate back to the old defect: skip the REST of the segment, not just the body scan.
+  const mutated = src.replace(
+    '      skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);\n',
+    '      if (scriptPath && rootSbinHelperSkip(scriptPath, cwd)) continue; // MUTANT: skip the whole segment\n      skipBodyScan = false;\n');
+  assert.notEqual(mutated, src, 'mutation must hit');
+  const mutantFile = path.join(__dirname, `.chrg-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, mutated);
+  try {
+    const s = sbinSandbox('sbin-g2-2-mutant');
+    writeHelper(s.helper, 'import sys\nprint(sys.argv)\n');
+    const cfgArg = `${home}/${CFG_DIR_NAME}/settings.json`;
+    const payload = JSON.stringify({
+      hook_event_name: 'PreToolUse', tool_name: 'Bash',
+      tool_input: { command: `python3 ${s.helper} ${cfgArg}` }, cwd,
+    });
+    const r = spawnSync(process.execPath, [mutantFile], {
+      input: payload, encoding: 'utf8', timeout: 10000,
+      env: { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', AUTOPILOT_TEST_RUN_GUARD: '1', ...SBIN_ENV(s.root) },
+    });
+    // The mutant lets the operand through: the negative control is that it is SILENT where the real guard denies.
+    assert.equal(r.stdout.trim(), '', 'mutant must ALLOW the config-dir operand (that is the defect)');
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });
 

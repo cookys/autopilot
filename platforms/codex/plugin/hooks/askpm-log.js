@@ -30,6 +30,14 @@
 // Stop records no reply. A fleet channel notification has no UserPromptSubmit;
 // Stop then skips the reply when the transcript's last real user text is not the
 // open ask. A payload that carries agent_id appends nothing.
+//
+// A scheduled prompt is not an ask either (Fleet-Task 01MA58W264K9D3BTW7GRM87NHY,
+// PM ruling): a /loop or cron wake, a ScheduleWakeup wake (payload turnOrigin
+// "scheduled" or wakeupSource "schedule_wakeup", same fields scheduled-wakeup-guard
+// reads), the `<<autonomous-loop` sentinel and a fleet-watch/courier wake all get
+// the same {kind:'turn'} marker with no ask_id — the register has no such id, so
+// close/supersede would answer unknown while the Stop gate still demanded a
+// disposition.
 'use strict';
 
 const crypto = require('crypto');
@@ -129,6 +137,33 @@ function isInjected(prompt) {
   if (FLEET_CHANNEL.test(typed)) return true;
   if (isHandoffResume(typed)) return true;
   if (typed.startsWith('{') && (typed.includes('"additionalContext"') || typed.includes('"hookSpecificOutput"'))) return true;
+  return false;
+}
+
+// A scheduled prompt is machine-driven, not a question from the operator: a /loop or cron wake, a
+// ScheduleWakeup wake (payload turnOrigin "scheduled" or wakeupSource "schedule_wakeup" — the same
+// fields scheduled-wakeup-guard.js reads), the `<<autonomous-loop` sentinel, or a fleet-watch/courier
+// wake (the <channel source="fleet"> form isInjected already covers; a bare wake line is matched here).
+// Like an injected prompt it gets a {kind:'turn'} row with no ask_id: the pm-ask register has no such
+// id, so close/supersede would answer unknown while the Stop gate still demanded a disposition.
+const AUTONOMOUS_LOOP_SENTINEL = '<<autonomous-loop';
+const FLEET_WATCH_WAKE_RE = /^\[fleet (?:watch|courier) wake\b/i;
+// The /loop skill and session crons deliver their prompt as a user turn whose first line
+// starts with "/loop" (the slash command itself, echoed back) — a scheduled wake, not an
+// operator question. The word "cron" alone is not matched: an operator may legitimately
+// ask about crons; the wake lines carry the /loop form or the payload fields above.
+const LOOP_PROMPT_RE = /^\/loop\b/i;
+
+// Pure: returns true when this UserPromptSubmit input is a scheduled (machine-driven) prompt.
+function isScheduledPrompt(input) {
+  if (!input || typeof input !== 'object') return false;
+  if (input.turnOrigin === 'scheduled' || input.wakeupSource === 'schedule_wakeup') return true;
+  const typed = typedText(input.prompt);
+  if (typed === '') return false; // empty: isInjected already treats it as injected
+  const first = typed.split(/\r?\n/, 1)[0].trim();
+  if (first.startsWith(AUTONOMOUS_LOOP_SENTINEL)) return true;
+  if (LOOP_PROMPT_RE.test(first)) return true;
+  if (FLEET_WATCH_WAKE_RE.test(first)) return true;
   return false;
 }
 
@@ -366,6 +401,13 @@ function onPrompt(input, env) {
     append(env, { schema: SCHEMA, kind: 'turn', at, injected: true });
     return { kind: 'turn' };
   }
+  // A scheduled prompt (loop/cron wake, ScheduleWakeup wake, `<<autonomous-loop` sentinel,
+  // fleet-watch/courier wake) gets the same turn treatment as an injected prompt: no ask_id,
+  // so the Stop gate never demands a disposition for a turn no one asked.
+  if (isScheduledPrompt(input)) {
+    append(env, { schema: SCHEMA, kind: 'turn', at, scheduled: true });
+    return { kind: 'turn' };
+  }
   const text = normClip(typedText(input.prompt));
   if (!isPmConsole(input.cwd)) {
     append(env, { schema: SCHEMA, kind: 'ask', at, text: maskSecrets(text) });
@@ -536,6 +578,7 @@ module.exports = {
   isHandoffResume,
   isPmSession,
   isInjected,
+  isScheduledPrompt,
   typedText,
   isOperatorEntry,
   handle,

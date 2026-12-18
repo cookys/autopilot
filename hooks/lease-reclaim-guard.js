@@ -16,11 +16,10 @@
  * Everything else allows: not a subagent, no file, unreadable dir or file, bad JSON, wrong shape, another task_id,
  * a subagent bound to no task. A reclaim file for another runner never matches (the file name is this agent's own id).
  *
- * Mode: AUTOPILOT_LEASE_RECLAIM_GUARD=deny (default) | warn | off. deny blocks the call with the reclaim message.
+ * Mode: AUTOPILOT_LEASE_RECLAIM_GUARD=deny | warn (default) | off. deny blocks the call with the reclaim message.
  * warn records the would-be reclaim and adds the message as context, never blocking; off disables the guard.
- * Only `warn` and `off` relax the guard: any other value, unset included, keeps `deny`, the enforcing default this
- * hook shipped as an action-guard. A downgrade to `warn` needs an explicit env/config setting and is a gate-default
- * change, not a silent fallback.
+ * Default warn (PM ruling msg 01MA58VTX6): the reclaim guard only warns, it never blocks. Only an explicit
+ * `deny` enforces; `off` disables. Any other value, unset included, falls back to `warn`.
  *
  * Every would-be reclaim — file path and heartbeat path alike — appends one JSONL row to
  * <fleet state dir>/reclaim-guard.jsonl: {at, runner_id, task_id, mode, last_progress_ms, has_live_bg}.
@@ -44,7 +43,9 @@ let lastRunnerId = null;
 
 function mode(env) {
   const v = String(env.AUTOPILOT_LEASE_RECLAIM_GUARD || '').toLowerCase();
-  return v === 'warn' || v === 'off' ? v : 'deny'; // default deny: only an explicit warn/off relaxes this action-guard
+  // Default warn (PM ruling msg 01MA58VTX6): the reclaim guard only warns, it never blocks. Only an explicit
+  // `deny` enforces; `off` disables. Empty, unset and any other value fall back to `warn`.
+  return v === 'deny' || v === 'off' ? v : 'warn';
 }
 
 // Returns 'p0' | 'parked' when fleet task show succeeds and the ticket is exempt, else ''.

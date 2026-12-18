@@ -182,32 +182,39 @@ test('garbage stdin does not block', () => {
   assert.equal(r.stdout, '');
 });
 
-// Negative control for the enforcing default: the guard is an action-guard, so anything that is not an explicit
-// `warn` or `off` — unset, empty, the legacy `on`, a typo — must still block. Reverting mode() to
-// `v === 'off' || v === 'deny' ? v : 'warn'` turns this red.
-test('unset, empty and legacy values all enforce deny; only explicit warn/off relax', () => {
-  for (const v of ['', 'on', 'warn', 'off', 'DENY', 'deny', 'garbage']) {
+// Negative control for the warn default (PM ruling msg 01MA58VTX6): the reclaim guard only warns, it never blocks.
+// Anything that is not an explicit `deny` or `off` — unset, empty, a typo — falls back to `warn`. Reverting mode()
+// to `v === 'warn' || v === 'off' ? v : 'deny'` turns this red.
+test('unset, empty and legacy values all warn; only explicit deny enforces, off is silent', () => {
+  for (const v of ['', 'on', 'deny', 'DENY', 'warn', 'WARN', 'off', 'garbage']) {
     const ctx = setup({ reclaimAs: 'claude-agent-a1' });
     const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: v } });
-    const relaxed = v === 'warn' || v === 'off';
-    if (relaxed) {
-      assert.notEqual(out && JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny', `${v} should not deny`);
-    } else {
+    const norm = v.toLowerCase();
+    if (norm === 'off') {
+      assert.equal(out, '', `${v} should be silent`);
+    } else if (norm === 'deny') {
       assert.equal(denied(out), true, `${JSON.stringify(v)} should deny`);
+    } else {
+      const j = out ? JSON.parse(out) : null;
+      assert.ok(j, `${JSON.stringify(v)} should still answer with a warn, got ${JSON.stringify(out)}`);
+      assert.equal(j.hookSpecificOutput.permissionDecision, undefined, `${v} must not deny`);
+      assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/, `${v} should warn with context`);
     }
   }
 });
 
-test('default mode (env unset) denies and logs one jsonl row', () => {
+test('default mode (env unset) warns without denying and logs one jsonl row', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
   const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } });
-  assert.equal(denied(out), true);
+  const j = JSON.parse(out);
+  assert.equal(j.hookSpecificOutput.permissionDecision, undefined);
+  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
   const rows = guardLog(ctx);
   assert.equal(rows.length, 1);
   const row = rows[0];
   assert.equal(row.runner_id, 'claude-agent-a1');
   assert.equal(row.task_id, TASK);
-  assert.equal(row.mode, 'deny');
+  assert.equal(row.mode, 'warn');
   assert.equal(row.last_progress_ms, 1); // the reclaim file's stamp
   // No bg-quiet receipts dir for this session under the default runtime dir and no background_tasks in the
   // payload: neither source is checkable -> null, never a guess.

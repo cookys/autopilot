@@ -5,8 +5,8 @@
 #   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>] [--max-min <n>]
 #
 # --max-min caps the whole run (default 90, or AUTOPILOT_POST_MERGE_MAX_MIN): the affected run and every base rerun share
-# one deadline. Past it the running process group is killed, the merge counts as red (receipt red, exit 3), post-merge.json
-# still gets written (timed_out:true, not_finished:[paths, base reruns as base:<path>]), gate-time-watch still runs, and
+# one deadline. Past it the running process group is killed, the merge counts as red (receipt red, exit 3), the summary
+# (post-merge-<short>.json, and post-merge.json) still gets written (timed_out:true, not_finished:[paths, base reruns as base:<path>]), gate-time-watch still runs, and
 # the notify address gets one
 #   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; not finished: <paths>; red: <paths>; new red: <paths>; rerun or revert ...
 # line, so an unfinished run never lingers on the host for hours. not_finished comes from the run's own
@@ -26,12 +26,14 @@
 # Every red is rerun once, alone, in a detached worktree of <base>. A red that is green on base
 # (or absent there) is NEW. Any red that never finishes its base comparison (cut run, deadline
 # spent before the rerun, rerun timed out, base worktree add failed) leaves new_red_unknown
-# true, so the verdict fails closed (never green). Writes <out>/post-merge.json:
+# true, so the verdict fails closed (never green). Writes <out>/post-merge-<short>.json and keeps <out>/post-merge.json as a copy of
+# the latest (back-to-back runs on the same clone do not overwrite each other):
 #   {merged, base, selected, red, new_red:[paths], wall_s, timed_out, not_finished:[paths, base reruns as base:<path>], new_red_unknown, base_error}
-# When new_red is non-empty, runs
-#   fleet send <notify> "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>"
+# Every finished run sends one completion line to <notify> (the TIMEOUT line above when cut):
+#   green: "post-merge GREEN on <short>: N suite(s)"; new red: "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>";
+#   a failed base comparison sends its BASE COMPARE FAILED line; the over-90-min line, when set, is sent before the completion line.
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
-# AUTOPILOT_GATE_RECEIPT=off skips it. If the fleet binary is not on PATH, prints that line and exits 4.
+# AUTOPILOT_GATE_RECEIPT=off skips it. If the fleet binary is not on PATH, prints the line and exits 4.
 # Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 3 timed out, 4 fleet absent, 143/130 stopped by TERM/INT (child group killed, worktrees removed).
 # Contract: this header. Called by the lane right after a merge (CLAUDE.md Process rules).
 
@@ -45,7 +47,7 @@ while [ $# -gt 0 ]; do
     --notify) [ $# -ge 2 ] || { echo "post-merge-suite: --notify needs a value" >&2; exit 2; }; NOTIFY=${2:-}; shift 2 ;;
     --out) [ $# -ge 2 ] || { echo "post-merge-suite: --out needs a value" >&2; exit 2; }; OUT=${2:-}; shift 2 ;;
     --max-min) [ $# -ge 2 ] || { echo "post-merge-suite: --max-min needs a value" >&2; exit 2; }; MAX_MIN=${2:-}; shift 2 ;;
-    --help|-h) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --help|-h) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "post-merge-suite: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -271,7 +273,7 @@ if [ "${AUTOPILOT_GATE_RECEIPT:-on}" != off ]; then
   node "$SCRIPT_ROOT/scripts/gate-receipt.js" --sha "$full_m" --result "$receipt_result" --repo "$ROOT" >&2 || echo "post-merge-suite: gate-receipt exited non-zero (ignored)" >&2
 fi
 
-node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" "$timed_out" "$tmp/nf.list" "$base_unknown" "$base_err" <<'JS'
+node - "$OUT/post-merge-${short}.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" "$timed_out" "$tmp/nf.list" "$base_unknown" "$base_err" <<'JS'
 const fs = require('fs');
 const [out, merged, base, wall, selected, redFile, newFile, timedOut, nfFile, baseUnknown, baseError] = process.argv.slice(2);
 const lines = (f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
@@ -281,6 +283,9 @@ fs.writeFileSync(out, JSON.stringify({
   new_red_unknown: baseUnknown === '1', base_error: baseError,
 }) + '\n');
 JS
+# post-merge.json keeps pointing at the latest run; the per-sha file is what back-to-back runs
+# on the same clone must not overwrite (01MA3VE0BY90MYRCHKKQAGH0XP).
+cp "$OUT/post-merge-${short}.json" "$OUT/post-merge.json"
 
 if [ "$timed_out" -eq 1 ]; then
   nf=$(IFS=' '; echo "${not_finished[*]+"${not_finished[*]}"}")
@@ -292,30 +297,22 @@ if [ "$timed_out" -eq 1 ]; then
   exit 3
 fi
 
-if [ -n "$over_line" ] || [ "${#new_red[@]}" -gt 0 ] || [ "$base_unknown" -eq 1 ]; then
-  new_line=
-  if [ "${#new_red[@]}" -gt 0 ]; then
-    paths=$(IFS=' '; echo "${new_red[*]}")
-    new_line="post-merge NEW red on ${short}: ${paths}; revert with git revert -m 1 ${full_m}"
-  fi
-  unknown_line=
-  if [ "$base_unknown" -eq 1 ]; then
-    unknown_line="post-merge BASE COMPARE FAILED on ${short}: ${base_err}; new_red unknown (treated as red); rerun or revert with git revert -m 1 ${short}"
-  fi
-  if ! command -v fleet >/dev/null 2>&1; then
-    if [ -n "$over_line" ]; then printf '%s\n' "$over_line"; fi
-    if [ -n "$new_line" ]; then printf '%s\n' "$new_line"; fi
-    if [ -n "$unknown_line" ]; then printf '%s\n' "$unknown_line"; fi
-    exit 4
-  fi
-  if [ -n "$over_line" ]; then fleet send "$NOTIFY" "$over_line"; fi
-  if [ -n "$new_line" ]; then
-    fleet send "$NOTIFY" "$new_line"
-    exit 1
-  fi
-  if [ -n "$unknown_line" ]; then
-    fleet send "$NOTIFY" "$unknown_line"
-    exit 1
-  fi
+# Every finished run sends exactly one completion line, so the caller can tell green from
+# "not done yet" (01MA3VE0BY90MYRCHKKQAGH0XP).
+green_line="post-merge GREEN on ${short}: ${#order[@]} suite(s)"
+line="$green_line"
+if [ "${#new_red[@]}" -gt 0 ]; then
+  paths=$(IFS=' '; echo "${new_red[*]}")
+  line="post-merge NEW red on ${short}: ${paths}; revert with git revert -m 1 ${full_m}"
+elif [ "$base_unknown" -eq 1 ]; then
+  line="post-merge BASE COMPARE FAILED on ${short}: ${base_err}; new_red unknown (treated as red); rerun or revert with git revert -m 1 ${short}"
 fi
-exit 0
+if ! command -v fleet >/dev/null 2>&1; then
+  if [ -n "$over_line" ]; then printf '%s\n' "$over_line"; fi
+  printf '%s\n' "$line"
+  exit 4
+fi
+if [ -n "$over_line" ]; then fleet send "$NOTIFY" "$over_line"; fi
+fleet send "$NOTIFY" "$line"
+[ "$line" = "$green_line" ] && exit 0
+exit 1

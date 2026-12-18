@@ -1010,7 +1010,7 @@ seat_queue_rows() {
         if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
         const state = String(r.state || "");
         // The 不可派 classes, from the ONE shared predicate (scripts/lib/dispatch-skip.js),
-        // named before the pickable-state guard so an operator can tell "parked" apart from
+        // where appropriate so an operator can tell "parked" apart from
         // "already owned" in the reason list: state_waiting (state is `waiting`),
         // not_dispatchable (an explicit 不可派 marker: intake/long-running ticket, no
         // implementation content) and waiting_on (a typed wait). Order matters: a parked row
@@ -1023,13 +1023,13 @@ seat_queue_rows() {
         // the shared predicate reads a wait only when its value is demonstrably non-empty.
         // (No apostrophes in this comment: the program is single-quoted in the shell.)
         if (state === "waiting") { reasons.push({ id, reason: "state_waiting" }); continue; }
+        if (state !== "open" && state !== "queued") continue;
         if (notDispatchable(r)) { reasons.push({ id, reason: "not_dispatchable" }); continue; }
         if (state !== "queued" && hasWait(r.waiting_on)) { reasons.push({ id, reason: "waiting_on" }); continue; }
         // `open` and `queued` are pickable: task_requeue returns a ticket to `queued`, so a
         // filter that only accepts `open` never re-enters such a ticket into the seat candidates.
         // task_accepted/accepted mean the assignee already owns it (re-picking would
         // double-dispatch), result_reported means handed in.
-        if (state !== "open" && state !== "queued") continue;
         // A queued ticket the queue has already claimed is on another lane: picking it would
         // double-dispatch, so name it and skip. Open tickets carry no claim, and an unclaimed
         // queued ticket falls through to the same title/marker/umbrella checks as an open one.

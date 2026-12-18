@@ -635,6 +635,13 @@ if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(
 else
   fail 'caseX: an EMPTIED wait is not a wait — the requeued ticket stays a candidate'
 fi
+# Non-pickable tickets must not pollute the skip reasons, even if marked or waiting.
+printf '%s\n' '[{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"accepted","title":"不可派","waiting_on":"dependency"}]' > "$FAKE_DIR/queue"
+out_nonpick="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_not_contains "$out_nonpick" '"reason":"not_dispatchable"' 'caseX: accepted marker has no skip reason'
+assert_not_contains "$out_nonpick" '"reason":"waiting_on"' 'caseX: accepted wait has no skip reason'
+# Restore the caseX fixture for both mutants.
+printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"}]" > "$FAKE_DIR/queue"
 # Negative control A: the state check is the only thing naming the waiting ticket. Remove it and
 # the ticket falls through to the pickable-state guard, unnamed.
 MUT_X="$TEST_TMP/refill-sweep-mutant-x.sh"
@@ -658,6 +665,11 @@ else
   chmod +x "$MUT_X"
   out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_X" bash "$MUT_X" --seat alpha --dry-run)"
   assert_not_contains "$out_mut" '"reason":"not_dispatchable"' 'caseX mutant B: the intake ticket is no longer named'
+  if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut" "$X_QUEUED_MARKED"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'caseX mutant B: queued marked ticket reaches the candidates when marker check is gone'
+  fi
   if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut" "$X_INTAKE"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else

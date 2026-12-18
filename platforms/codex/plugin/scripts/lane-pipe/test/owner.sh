@@ -214,6 +214,8 @@ if [ "$1" = task ] && [ "$2" = show ]; then
     01SSSSSSSSSSSSSSSSSSSSSSSS) printf '%s' '{"task_id":"01SSSSSSSSSSSSSSSSSSSSSSSS","title":"parked ticket","body":"do the work","state":"waiting"}' ;;
     01WWWWWWWWWWWWWWWWWWWWWWWW) printf '%s' '{"task_id":"01WWWWWWWWWWWWWWWWWWWWWWWW","title":"blocked ticket","body":"do the work","state":"open","waiting_on":{"kind":"task","target":"01MA2Y7MEE"}}' ;;
     01VVVVVVVVVVVVVVVVVVVVVVVV) printf '%s' '{"task_id":"01VVVVVVVVVVVVVVVVVVVVVVVV","title":"plain implementable ticket","body":"do the work","state":"open"}' ;;
+    01BBBBBBBBBBBBBBBBBBBBBBBB) printf '%s' 'not json' ;;
+    01CCCCCCCCCCCCCCCCCCCCCCCC) printf '%s' 'null' ;;
     *) exit 1 ;;
   esac
   exit 0
@@ -293,8 +295,10 @@ fi
 : > "$tmp/state/queue.jsonl"
 printf '%s\n' \
   "$stamp end 01AAAAAAAAAAAAAAAAAAAAAAAA aerr timeout" \
+  "$stamp end 01BBBBBBBBBBBBBBBBBBBBBBBB bbad timeout" \
+  "$stamp end 01CCCCCCCCCCCCCCCCCCCCCCCC cnull timeout" \
   "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/state/runs/lane.log"
-out=$("$bin/queue-owner.sh" --dry-run); rc=$?
+out=$("$bin/queue-owner.sh" --dry-run 2>"$tmp/unreadable.err"); rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "FAIL unreadable ticket aborted the owner run (rc=$rc) instead of blocking its row"
   exit 8
@@ -303,6 +307,13 @@ if ! grep -Eq '^01AAAAAAAAAAAAAAAAAAAAAAAA aerr blocked ticket_unreadable' <<<"$
   echo "FAIL unreadable ticket not reported blocked/ticket_unreadable"
   exit 8
 fi
+for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC; do
+  if ! grep -Eq "^$id .* blocked ticket_unreadable" <<<"$out" ||
+     ! grep -Eq "^$id: ticket_unreadable:" "$tmp/unreadable.err"; then
+    echo "FAIL unreadable ticket $id missing blocked row or stderr reason"
+    exit 8
+  fi
+done
 if ! grep -Eq '^01VVVVVVVVVVVVVVVVVVVVVVVV vok [0-9]+ retry ' <<<"$out"; then
   echo "FAIL schedule() did not continue past the unreadable ticket (control row unscheduled)"
   exit 8

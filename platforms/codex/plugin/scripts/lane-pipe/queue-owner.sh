@@ -523,7 +523,8 @@ function schedule() {
         let t=null
         try { t=JSON.parse(command('fleet','task','show',r.task,'--json')) } catch (e) {
           r.stage='blocked'
-          r.reason='ticket_unreadable: '+e.message
+          r.reason='ticket_unreadable: '+String(e.message).replace(/[\r\n]+/g, ' ')
+          console.error(`${r.task}: ${r.reason}`)
           counts.blocked++
           report(r)
           continue
@@ -531,6 +532,7 @@ function schedule() {
         if (!t || typeof t!=='object' || Array.isArray(t)) {
           r.stage='blocked'
           r.reason='ticket_unreadable: task show returned no ticket object'
+          console.error(`${r.task}: ${r.reason}`)
           counts.blocked++
           report(r)
           continue

@@ -8,9 +8,9 @@
 
 ## 介面：dispatcher 收尾鉤子
 
-新增 `--after-run <cmd> --after-run-timeout <duration> --run-id <id>`；cmd 為單一可執行檔，不經 shell。無旗標時既有 stdout 與退出碼不變；啟用後 dispatcher stdout JSON 和退出碼仍只代表派工結果，hook 失敗不改寫二者。同步呼叫者讀 `<runs>/<run_id>/after-run.json` 的獨立 `closeout_rc` 與狀態，lane-launch 對 closeout_failed 回非零；detached 初始回覆只表接受，最終結果查同一 receipt。原子寫 receipt、記 stderr 路徑；無法持久化結果或 receipt 時不呼叫 hook，人工核對。
+新增 `--after-run <cmd> --after-run-timeout <duration> --run-id <id> --attempt-id <id>`；cmd 為單一可執行檔，不經 shell。無旗標時既有 stdout 與退出碼不變；啟用後 dispatcher stdout JSON 和退出碼仍只代表派工結果，hook 失敗不改寫二者。同步呼叫者讀 `<runs>/<run_id>/<attempt_id>/after-run.json` 的獨立 `closeout_rc` 與狀態，lane-launch 對 closeout_failed 回非零；detached 初始回覆只表接受，最終結果查同一 receipt。原子寫 receipt、記 stderr 路徑；無法持久化結果或 receipt 時不呼叫 hook，人工核對。
 
-每個已接受嘗試在結果與 branch 同步定稿後、資源釋放前呼叫一次；早期拒絕不呼叫。執行 `cmd <impl-json-absolute-path> <branch> <ticket>`，環境提供 `LANE_IMPL_JSON`、`LANE_BRANCH`、`LANE_TICKET`、`LANE_DISPATCH_RC`、`LANE_REPO_ROOT`、`LANE_HETERO_CLONE`、`LANE_PREPARED_BRIEF`、`LANE_BASE_SHA`、`LANE_TICKET_RUN`、`LANE_RECEIPT`、`LANE_RUN_ID`、`LANE_ATTEMPT_CLASS`；路徑均絕對且驗證。空 ticket 傳空字串，通用 adapter 不呼叫需要 fleet-task 的 ticket-run，記 terminal `no_ticket` 待人工處理。run ID 鎖與 receipt 去重；呼叫後 crash 而無 receipt 為 unknown，禁止自動重跑 hook 或實作。timeout 終止並回收 hook process group，記 timeout；訊號或無可靠 JSON 時不呼叫，記 unknown 並保留資源；detached 由 supervisor 完成相同流程，supervisor 崩潰由監控標 unknown，不假稱 exactly-once。
+每個已接受嘗試在結果與 branch 同步定稿後、資源釋放前呼叫一次；早期拒絕不呼叫。執行 `cmd <impl-json-absolute-path> <branch> <ticket>`，環境提供 `LANE_IMPL_JSON`、`LANE_BRANCH`、`LANE_TICKET`、`LANE_DISPATCH_RC`、`LANE_REPO_ROOT`、`LANE_HETERO_CLONE`、`LANE_PREPARED_BRIEF`、`LANE_BASE_SHA`、`LANE_TICKET_RUN`、`LANE_RECEIPT`、`LANE_RUN_ID`、`LANE_ATTEMPT_ID`、`LANE_ATTEMPT_CLASS`；路徑均絕對且驗證。空 ticket 傳空字串，通用 adapter 不呼叫需要 fleet-task 的 ticket-run，記 terminal `no_ticket` 待人工處理。run ID 加 attempt ID 鎖與 receipt 去重；呼叫後 crash 而無 receipt 為 unknown，禁止自動重跑 hook 或實作。timeout 終止並回收 hook process group，記 timeout；訊號或無可靠 JSON 時不呼叫，記 unknown 並保留資源；detached 由 supervisor 完成相同流程，supervisor 崩潰由監控標 unknown，不假稱 exactly-once。
 
 ## 介面：lane-launch 與資料檔
 
@@ -26,7 +26,7 @@
 | `paths.sandbox_note` | 可選可讀檔；原樣附加到 brief；不覆寫原檔。 |
 | `paths.dispatch`, `paths.ticket_run`, `paths.lane_log` | dispatcher、ticket-run 的絕對路徑及共用事件日誌。 |
 | `base` | 預設 base ref；必須在 dispatch clone 可解析且固定為 SHA。 |
-| `branch_template`, `child_template` | 含 `{short}`、`{task}`、`{run_id}`、`{engine}`、`{prefix}` 的受限模板；每個 engine 配置 `prefix`（如 impl/qk、qc、qm、q4l）；生成值驗證，run ID 唯一。 |
+| `branch_template`, `child_template` | 含 `{short}`、`{task}`、`{run_id}`、`{engine}`、`{prefix}` 的受限模板；每個 engine 配置 `prefix`（如 impl/qk、qc、qm、q4l）；生成值驗證，run ID 唯一；fallback branch 另含 attempt ID 以避免碰撞。 |
 | `timeouts.wall`, `timeouts.idle`, `timeouts.hard`, `timeouts.closeout` | 正 duration；全域預設，`engines.<key>.timeouts` 可逐欄覆蓋；`profiles.<key>` 可覆蓋全域及各 engine 欄位，CLI 選擇 profile，最終值寫 receipt。 |
 | `env` | 可選明確允許的非機密環境字串，如 disk guard、gate budget、cargo slots；不接受任意 shell。 |
 | `dispatch_flags` | 可選、經 allowlist 驗證的旗標陣列，例如 no-campaign、allow-umbrella、allow-merged；不支援自由 shell 字串。 |
@@ -63,38 +63,46 @@
 
 ## 機器可核對的 start/end 與 watch
 
-由同一個事件 writer 產生 version 1 JSON Lines，單筆鎖定 append、換行結尾：`{"v":1,"event":"start","run_id":"…","task":"…","short":"…","engine":"…","at":"UTC"}`；end 使用同樣欄位加 `"event":"end","impl_status":"…","dispatch_rc":0,"terminal":"…","closeout_rc":0`。每個 admitted run 一個 start 與一個 end；拒絕的 lane_busy 寫獨立 `rejected`，不偽造 start/end。rejected 必填 `v,event,run_id,task,short,engine,at,reason,dispatch_rc`。lane-launch supervisor（含 detached）對每次 accepted attempt 於 hook receipt 定稿後經同一 writer 寫 end；fallback 每次有獨立 run_id，另以 parent_run_id 關聯。crash 缺 end 保持 unknown，監控不補造。`lane-event.js match --run-id <id> --file <jsonl>` 使用同一 parser/schema 產生 watcher 判定：以 `v`、`event=end` 和唯一 `run_id` 等值比對，驗證必填欄位及型別，不能靠 grep 行尾。崩潰缺 end 則狀態 unknown 並由監控報警，不推定完成；重複或格式錯誤報錯而非收集。測試變更 event 字樣、版本或 run_id 的負控制必須不匹配；舊 watch 消費者先雙讀、比對，再切換並停止舊格式寫入。
+由同一個事件 writer 產生 version 1 JSON Lines，單筆鎖定 append、換行結尾：`{"v":1,"event":"start","run_id":"…","task":"…","short":"…","engine":"…","at":"UTC"}`；end 使用同樣欄位加 `"event":"end","impl_status":"…","dispatch_rc":0,"terminal":"…","closeout_rc":0`。每個 admitted run 一個 start 與一個 end；拒絕的 lane_busy 寫獨立 `rejected`，不偽造 start/end。rejected 必填 `v,event,run_id,task,short,engine,at,reason,dispatch_rc`。lane-launch supervisor（含 detached）為整個 admitted run 保持同一 run_id；每次 attempt 使用獨立 attempt_id，並在各自 hook receipt 定稿後記錄 attempt 結果（不是 run end）。所有 fallback 完成或停止後才由同一 writer 寫唯一 run end；receipt 與鎖以 run_id 加 attempt_id 區分。crash 缺 end 保持 unknown，監控不補造。`lane-event.js match --run-id <id> --file <jsonl>` 使用同一 parser/schema 產生 watcher 判定：以 `v`、`event=end` 和唯一 `run_id` 等值比對，驗證必填欄位及型別，不能靠 grep 行尾。崩潰缺 end 則狀態 unknown 並由監控報警，不推定完成；重複或格式錯誤報錯而非收集。測試首個 attempt 結束而 fallback 未結束時 watcher 不得完成，最終 run end 才匹配；變更 event 字樣、版本或 run_id 的負控制必須不匹配；舊 watch 消費者先雙讀、比對，再切換並停止舊格式寫入。
 
 ## 三個故障案例與驗收設計
 
 1. **lane_busy**：重用既有 per-ticket admission，解析 dispatcher 的結構化 `lane_busy`，即使 rc=0 仍視為未啟動，記 rejected、通知 owner，禁止收尾及重複開 lane；持有者 PID 與開始時間的既有保守規則不削弱。測試同 ticket 活 holder、PID 重用、完成後釋放；反例令 rc=0 的 busy 誤判為成功，測試必紅。
 2. **clone 分支**：事前核對 base SHA，事後從 hetero clone 非 force fetch 並比對 commit SHA；目的 ref 衝突或 base 不可見即停止，不在 lead 寫 clone。測試兩個獨立 clone、只存在 lead 的 base、只存在 hetero 的 branch、錯誤 SHA 和已 checkout 目標；反例跳過 SHA 檢查必紅。
-3. **額度與改派**：讀取最終 JSON 的 `error_category`，識別 quota_exhausted、rate_limited、overloaded、network_failed；有可驗證候選 commit 先走上述保全/收尾，無 commit 才按有序 fallback 及每引擎容量鎖改派，記錄每次嘗試、上限與原因；每次以獨立 run_id 生成新 branch，碰撞即停止，舊 branch 和 receipt 保留、不刪除；fallback 容量滿時有界等待至配置 deadline，逾時 terminal，不跳過順序或超額。detached 由 supervisor 執行相同序列，supervisor 死亡則 unknown，禁止自動改派。fallback 耗盡或分類不明停止，避免無限重試。測試所有類別、有/無 commit、容量上限和同 ticket 並發；反例對有 commit 改派必紅。具體類別名稱與 dispatcher 實際輸出在實作時以 fixtures 校對。
+3. **額度與改派**：讀取最終 JSON 的 `error_category`，識別 quota_exhausted、rate_limited、overloaded、network_failed；有可驗證候選 commit 先走上述保全/收尾，無 commit 才按有序 fallback 及每引擎容量鎖改派，記錄每次嘗試、上限與原因；每次以獨立 attempt_id 生成新 branch，碰撞即停止，舊 branch 和 receipt 保留、不刪除；fallback 容量滿時有界等待至配置 deadline，逾時 terminal，不跳過順序或超額。detached 由 supervisor 執行相同序列，supervisor 死亡則 unknown，禁止自動改派。fallback 耗盡或分類不明停止，避免無限重試。測試所有類別、有/無 commit、容量上限和同 ticket 並發；反例對有 commit 改派必紅。具體類別名稱與 dispatcher 實際輸出在實作時以 fixtures 校對。
 
 此外測試同步/ detached 的 hook 一次性、失敗/timeout、crash 復原、非法設定、JSON 行 parser 與 watcher；無 hook 的既有介面回歸。測試使用隔離 repo 和 stub，實施時在 `heavy-run` 下執行專案規定的重型測試；故意破壞每個新 gate 確認負控制為紅。
 
 ## 遷移與驗收
 
-先建立兩個 seat 的私有 JSON 和 fleet adapter，以 stub 跑完整三案例及事件格式，再在單個非關鍵 ticket 試行，核對 child、receipt、branch SHA、review/gate/merge 或明確 terminal。既有 ap-lane 的實作 `launch-*.sh` 與 `lane-local.sh` 改為設定加通用入口，保留舊 wrapper 一段觀察期並使其轉呼叫新入口；逐一盤點仍有 caller、避免同時雙跑，同等行為確認後退休 wrapper。review launcher 不在本範圍。fleet 以自己的 adapter 接 child 與 wt-merge/receipt/班車；先影子驗證事件與既有 watch 的判定，再切換單 lane 和逐步擴大。切換前凍結所有舊入口並等在途 run 結束，五支 lanekit launcher、ap-lane launcher 和 lane-local 均先改為共用新入口後才開放；無法原子切換則維持全停，避免舊入口繞過容量鎖。盤點 caller 後逐一退休 lanekit after-run、pipe4、repipe，由新 adapter/ticket-run 接替；repo 的 lane-pipe/launch.sh 保留為薄 fleet 入口並移除舊派工實作，queue-owner 保留。兩邊均保留回切設定與未完成 run 的收尾方式。
+先建立兩個 seat 的私有 JSON 和 fleet adapter，以 stub 跑完整三案例及事件格式。既有 ap-lane 的實作 `launch-*.sh` 與 `lane-local.sh` 改為設定加通用入口，保留舊 wrapper 一段觀察期並使其轉呼叫新入口；逐一盤點仍有 caller、避免同時雙跑，同等行為確認後退休 wrapper。review launcher 不在本範圍。fleet 以自己的 adapter 接 child 與 wt-merge/receipt/班車；先影子驗證事件與既有 watch 的判定。切換前凍結所有舊入口並等在途 run 結束，五支 lanekit launcher、ap-lane launcher 和 lane-local 均先改為共用新入口後先只開放單 lane 的非關鍵 ticket 試行，核對 child、receipt、branch SHA、review/gate/merge 或明確 terminal，驗證通過後逐步擴大；無法原子切換則維持全停，避免舊入口繞過容量鎖。盤點 caller 後逐一退休 lanekit after-run、pipe4、repipe，由新 adapter/ticket-run 接替；repo 的 lane-pipe/launch.sh 保留為薄 fleet 入口並移除舊派工實作，queue-owner 保留。兩邊均保留回切設定與未完成 run 的收尾方式。
 
 ## M6 managed paths（提議）
 
 - `scripts/dispatch-hetero.sh`：可選 hook 與 receipt；`scripts/lane-launch.sh`：新入口。
 - `scripts/lane-pipe/launch.sh`, `scripts/lane-pipe/after-run.sh`, `scripts/lane-pipe/queue-owner.sh`, `scripts/lane-pipe/README.md`：必要的整合及現有 owner 相容，避免複製排程；`scripts/ticket-run.sh` 僅在驗收暴露缺口時修改。
-- `scripts/lib/lane-event.js`, `scripts/lib/lane-config.js`：共用格式、驗證與事件 parser；`scripts/lane-pipe/test/` 與 `scripts/test-lane-launch.sh`、dispatcher/ticket-run 對應現有測試：隔離 fixtures 和負控制，具體測試檔以實作盤點為準。
-- `docs/dev/scripts-index.md`, `docs/scripts-inventory.md`、相關 skill 的 Available Scripts 表或 inline reference：登錄新入口及使用契約；`references/hetero-dispatch.md`、使用者設定範例放 `references/lane-launch.example.json`，與 CHANGELOG 記介面和遷移。範例新增時須先補進下方 scope；鏡像已由 docs 範圍涵蓋，dispatch 明確列出的鏡像由 dispatch 擁有，docs 排除該檔；若同步腳本需修改，先將其補入 scope。實作前確認適用 skill 與實際路徑。
-- `platforms/codex/plugin/` 中由 `bash scripts/sync-codex-plugin-skills.sh` 產生的受影響鏡像，包括 `platforms/codex/plugin/scripts/dispatch-hetero.sh`；不可手改。fleet repo 的 adapter、watch 與部署設定為下游獨立 managed paths，需 fleet 自行列清並審查，不納入本 repo 的寫入授權。
+- `scripts/lib/lane-event.js`, `scripts/lib/lane-config.js`：共用格式、驗證與事件 parser；`scripts/lane-pipe/test/lane-launch.test.js`、`scripts/test-lane-launch.sh`、`scripts/dispatch-hetero-lane.test.js`、`scripts/ticket-run-lane.test.js`：隔離 fixtures 和負控制。
+- `docs/dev/scripts-index.md`, `docs/scripts-inventory.md`, `skills/dev-flow/SKILL.md`：登錄新入口及使用契約；`references/hetero-dispatch.md`、`references/lane-launch.example.json` 與 `CHANGELOG.md` 記介面和遷移。若需其他檔案，實作前先明確補入唯一 scope。
+- 下列 scope 明列的 `platforms/codex/plugin/` 鏡像由 `bash scripts/sync-codex-plugin-skills.sh` 產生，不可手改；各鏡像由其來源檔同一 scope 擁有。fleet repo 的 adapter、watch 與部署設定為下游獨立 managed paths，需 fleet 自行列清並審查，不納入本 repo 的寫入授權。
 
 ```yaml
 scope:
-  - { id: dispatch, repo: autopilot, paths: [scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/dispatch-hetero.sh, scripts/dispatch-hetero-*.test.js] }
-  - { id: launch, repo: autopilot, paths: [scripts/lane-launch.sh, scripts/lib/lane-config.js, scripts/lib/lane-event.js, scripts/test-lane-launch.sh] }
-  - { id: closeout, repo: autopilot, paths: [scripts/lane-pipe/launch.sh, scripts/lane-pipe/after-run.sh, scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/README.md, scripts/lane-pipe/test/, scripts/ticket-run.sh, scripts/*ticket-run*test*] }
-  - { id: docs, repo: autopilot, paths: [docs/dev/scripts-index.md, docs/scripts-inventory.md, skills/, references/hetero-dispatch.md, CHANGELOG.md, platforms/codex/plugin/] }
+  - id: dispatch
+    repo: autopilot
+    paths: [scripts/dispatch-hetero.sh, scripts/dispatch-hetero-lane.test.js, platforms/codex/plugin/scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/dispatch-hetero-lane.test.js]
+  - id: launch
+    repo: autopilot
+    paths: [scripts/lane-launch.sh, scripts/lib/lane-config.js, scripts/lib/lane-event.js, scripts/test-lane-launch.sh, platforms/codex/plugin/scripts/lane-launch.sh, platforms/codex/plugin/scripts/lib/lane-config.js, platforms/codex/plugin/scripts/lib/lane-event.js, platforms/codex/plugin/scripts/test-lane-launch.sh]
+  - id: closeout
+    repo: autopilot
+    paths: [scripts/lane-pipe/launch.sh, scripts/lane-pipe/after-run.sh, scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/README.md, scripts/lane-pipe/test/lane-launch.test.js, scripts/ticket-run.sh, scripts/ticket-run-lane.test.js, platforms/codex/plugin/scripts/lane-pipe/launch.sh, platforms/codex/plugin/scripts/lane-pipe/after-run.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh, platforms/codex/plugin/scripts/lane-pipe/README.md, platforms/codex/plugin/scripts/lane-pipe/test/lane-launch.test.js, platforms/codex/plugin/scripts/ticket-run.sh, platforms/codex/plugin/scripts/ticket-run-lane.test.js]
+  - id: docs
+    repo: autopilot
+    paths: [docs/dev/scripts-index.md, docs/scripts-inventory.md, skills/dev-flow/SKILL.md, references/hetero-dispatch.md, references/lane-launch.example.json, CHANGELOG.md, platforms/codex/plugin/skills/dev-flow/SKILL.md, platforms/codex/plugin/references/hetero-dispatch.md, platforms/codex/plugin/references/lane-launch.example.json]
 ```
 
 實作驗收命令至少包括受影響 shell 的 `bash -n`、相應隔離測試、生成同步後的 `cmp scripts/dispatch-hetero.sh platforms/codex/plugin/scripts/dispatch-hetero.sh`，以及 `bash scripts/validate.sh`；各測試的確切命令及負控制由 M6 實作者根據新增測試檔固定，並留 exit code、結果 JSON 和 SHA。此計畫交件不執行行為測試。
 
 ## 不做、風險與回滾
 
-本輪不改程式、同步鏡像、部署、提交、執行行為測試或操作 fleet；不重造 queue-owner、review/merge pipeline、wt-merge、班車或 quota provider。風險包括 hook crash 後重複副作用、跨 clone ref 漂移、watch 遷移漏收及錯誤分類造成重派；以 receipt、SHA、格式雙讀與 fail-closed 降低。部署前以 `cp -p` 將每個舊 wrapper 和 watch 備份至版本化部署備份目錄，記 SHA256 與原路徑；另記部署前 repo commit。故障時先停止所有入口並等待在途 run 終結，以設定檔將每個 engine 的 `fallback` 改為 `[]`，啟動前確認生效。以 `find <runs> -name after-run.json -print` 列 receipts，逐一核對每個已接受 run 與 hook log；缺 receipt 或 unknown 必須人工查副作用，不自動重跑。以 `sha256sum -c <manifest>` 驗證後用 `cp -p` 還原舊 wrapper/watch；保留 JSON 與 branch。以部署前 commit 建立回退版本（既有 revert 流程），執行 `bash scripts/sync-codex-plugin-skills.sh`、`cmp scripts/dispatch-hetero.sh platforms/codex/plugin/scripts/dispatch-hetero.sh` 和兩者 `bash -n`；確認舊容量協定單獨運作後才恢復入口，不刪 receipt 或強制重設 refs。
+本輪不改程式、同步鏡像、部署、提交、執行行為測試或操作 fleet；不重造 queue-owner、review/merge pipeline、wt-merge、班車或 quota provider。風險包括 hook crash 後重複副作用、跨 clone ref 漂移、watch 遷移漏收及錯誤分類造成重派；以 receipt、SHA、格式雙讀與 fail-closed 降低。部署前以 `cp -p` 將每個舊 wrapper、watch 及待退休的 lanekit after-run、pipe4、repipe 備份至版本化部署備份目錄，記 SHA256 與原路徑；另記部署前 repo commit。故障時先停止所有入口並等待在途 run 終結，以設定檔將每個 engine 的 `fallback` 改為 `[]`，啟動前確認生效。以 `find <runs> -name after-run.json -print` 列 receipts，逐一核對每個已接受 run 與 hook log；缺 receipt 或 unknown 必須人工查副作用，不自動重跑。以 `sha256sum -c <manifest>` 驗證後用 `cp -p` 還原舊 wrapper、watch、after-run、pipe4、repipe；保留 JSON 與 branch。以部署前 commit 建立回退版本（既有 revert 流程），執行 `bash scripts/sync-codex-plugin-skills.sh`、`cmp scripts/dispatch-hetero.sh platforms/codex/plugin/scripts/dispatch-hetero.sh` 和兩者 `bash -n`；確認舊容量協定單獨運作後才恢復入口，不刪 receipt 或強制重設 refs。

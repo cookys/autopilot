@@ -546,8 +546,11 @@ fi
 # recovery branch in queue-owner pipeline() and this case goes red: neither L
 # nor the dispatch clone has the ref, rewt resolves the branch name and dies
 # with `ambiguous argument 'impl/q-ext'` (the row lands in queue-blocked.txt).
+# The EXIT trap is installed BEFORE the $ext allocation below (guarded ${VAR:-}),
+# so the gate's guaranteed-cleanup rule sees it even though $ext is unset until
+# mktemp returns.
+trap 'rm -rf "${tmp:-}" "${pool:-}" "${ext:-}" 2>/dev/null || true' EXIT
 ext=$(mktemp -d)
-trap 'rm -rf "$tmp" "$pool" "$ext" 2>/dev/null || true' EXIT
 export LANE_PIPE_CONFIG=$ext/config
 mkdir -p "$ext/state/runs" "$ext/work" "$ext/clone"
 cat > "$LANE_PIPE_CONFIG" <<ENV

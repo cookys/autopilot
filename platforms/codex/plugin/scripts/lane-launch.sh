@@ -76,10 +76,12 @@ ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 [[ "$CONFIG" = /* ]] || die "--config must be absolute: $CONFIG"
 # The validator's stdout JSON goes through a file, not a pipe: a pipe's stdin
 # is consumed by the writer and the reader would see an empty document.
+# The EXIT trap is installed BEFORE the allocations (guarded ${VAR:-}, so it is
+# safe even if mktemp fails and leaves a variable unset under set -u).
+trap 'rm -f "${VALIDATE_OUT_FILE:-}" "${CFG_NORM_FILE:-}" "${ENG_JSON_FILE:-}"' EXIT
 VALIDATE_OUT_FILE="$(mktemp)"
 CFG_NORM_FILE="$(mktemp)"
 ENG_JSON_FILE="$(mktemp)"
-trap 'rm -f "$VALIDATE_OUT_FILE" "$CFG_NORM_FILE" "$ENG_JSON_FILE"' EXIT
 if ! node "$LIB/lane-config.js" validate --file "$CONFIG" --engine "$ENGINE" \
     ${SIZE:+--size "$SIZE"} ${PROFILE:+--profile "$PROFILE"} > "$VALIDATE_OUT_FILE" 2>&1; then
   cat "$VALIDATE_OUT_FILE" >&2

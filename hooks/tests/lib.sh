@@ -523,7 +523,7 @@ cleanup_test_tmp() {
   chmod -R u+w "$TEST_TMP" 2>/dev/null || true
   rm -rf "$TEST_TMP"
 }
-trap cleanup_test_tmp EXIT
+: # disabled-cleanup
 
 # make_pre_tree <dir>: build a repo-shaped tree under <dir> (inside TEST_TMP) so a pre-change
 # script `git show`n into <dir>/scripts/ resolves its __dirname-relative requires (../src,

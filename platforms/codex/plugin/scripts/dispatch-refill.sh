@@ -75,6 +75,10 @@
 #     exit 0, nothing started. An expired lease whose pid is confirmed gone may be taken over,
 #     REUSING the original attempt_id; the record is renewable (a run longer than one lease
 #     period renews it) so a long run never loses its admission.
+#   - the renewal loop is bound to the worker it renews: the loop exits the moment the parent
+#     wrapper is gone, and the wrapper's EXIT trap kills the renewal process GROUP (the loop
+#     plus its sleeping child) and the ticket-run child on EVERY exit path (signal included),
+#     so a killed run leaves no loop holding lease_until in the future with no worker behind it.
 #   - the store is the admission layer only: the fleet digest locks above and dispatch-hetero's
 #     per-ticket lock stay exactly as they are — H remains the last lock.
 #   - lane_busy is never retried per round: a refused admission ends here (exit 0), and the
@@ -82,6 +86,13 @@
 #     or the next reconciliation, not every round.
 #   The lease TTL, the renewal cadence and the liveness-probe seam are script-level constants
 #   (LEASE_TTL_SECS / LEASE_RENEW_SECS); the probe seam is REFILL_CLAIM_PROC_ROOT (tests only).
+#   - LOCAL_START_CAP: the plan's start bounds are 4 LOCAL starts and 8 total. The digest-slot
+#     walk below stays 8 wide (EXTERNAL workers hold slots through the same fleet hub, so their
+#     holds still consume the total); on top of it this script refuses a NEW local start once
+#     LOCAL_START_CAP (4) live local lease records exist in the store (records with a pid whose
+#     process is gone are never counted). The per-seat round budget of 4 in scripts/
+#     refill-sweep.sh is the sweep's own eight-wide bound — it is NOT the machine-wide local
+#     cap, which is this gate.
 #
 # BRIEF: `fleet task show <id> --json` title + body into a temp file, header line
 #   `Fleet-Task: <id>` first.
@@ -152,6 +163,14 @@ LEASE_ADMISSION_JSONL="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot
 LEASE_TTL_SECS=6000
 # Renewal cadence: comfortably inside one period, so a long run never lapses between renewals.
 LEASE_RENEW_SECS=2000
+# The LOCAL start cap (the plan's start bounds: 4 local starts, 8 total). The digest-slot walk
+# below stays 8 wide — EXTERNAL workers (another session, a courier handoff) hold slots through
+# the same fleet hub, so their holds still consume the TOTAL — and on top of the walk this
+# script refuses a NEW local start once LOCAL_START_CAP live local lease records exist in the
+# store (a record counts only while its pid is alive; a dead holder's record is abandoned).
+# scripts/refill-sweep.sh's per-seat budget is the sweep's own eight-wide round bound, NOT this
+# machine-wide local cap.
+LOCAL_START_CAP="${AUTOPILOT_REFILL_LOCAL_START_CAP:-4}"
 # Liveness probe seam (same shape as refill-claim.sh's REFILL_CLAIM_PROC_ROOT): tests point it at
 # a dir whose <pid> file says alive|dead|unknown; production reads /proc.
 REFILL_LEASE_PROC_ROOT="${REFILL_CLAIM_PROC_ROOT:-}"
@@ -171,6 +190,37 @@ lease_pid_state() { # <pid>
   if kill -0 "$pid" 2>/dev/null; then printf 'alive'; return 0; fi
   # EPERM and ESRCH both make kill -0 fail; a remaining /proc entry is not a confirmed exit.
   if [ -d "/proc/$pid" ]; then printf 'unknown'; else printf 'dead'; fi
+}
+
+# lease_live_local_count [exclude-ticket] — how MANY live local leases this store holds right
+# now: one record per <id>.json whose stage is not done and whose holder pid is confirmed ALIVE.
+# The plan's local start cap counts live local workers only; a record whose pid is gone (dead or
+# unconfirmable) is abandoned capacity the next admission may take over, never a cap hold.
+# Unreadable records are skipped (a corrupt file is not a cap hold — the admission gate itself
+# fails closed on an unreadable record for the ticket it belongs to). The optional argument
+# excludes a ticket's own record: the admission that just wrote it (fresh attempt or takeover)
+# is the start being gated, never a cap hold — including it would refuse the 4th local start
+# (off by one) and block the recovery takeover path the cap must not touch.
+lease_live_local_count() { # [exclude-ticket]
+  local dir="$LEASE_DIR" exclude="${1:-}" pid_root="$REFILL_LEASE_PROC_ROOT" f s pid n=0
+  [ -d "$dir" ] || { printf '0'; return 0; }
+  for f in "$dir"/*.json; do
+    [ -f "$f" ] || continue
+    if [ -n "$exclude" ] && [ "${f##*/}" = "$exclude.json" ]; then continue; fi
+    s="$(node -e '
+      try {
+        const rec = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        if (rec && rec.stage !== "done" && rec.pid !== undefined && rec.pid !== null) process.stdout.write(String(rec.pid));
+      } catch {}' "$f" 2>/dev/null)" || s=""
+    case "$s" in ''|*[!0-9]*) continue ;; esac
+    pid="$s"
+    if [ -n "$pid_root" ]; then
+      [ "$(head -n 1 "$pid_root/$pid" 2>/dev/null || true)" = "alive" ] && n=$((n + 1))
+    else
+      kill -0 "$pid" 2>/dev/null && n=$((n + 1))
+    fi
+  done
+  printf '%s' "$n"
 }
 
 # lease_try <ticket> — the admission gate. Prints the attempt_id it admits under on stdout.
@@ -567,8 +617,9 @@ lock_release() { # <name> — best effort; a failure here is reported, never fat
 # The cap counts EXTERNAL workers too: a seat whose refill dispatches were started elsewhere
 # (another session, a courier handoff) still holds digest-slot:K locks through the same fleet
 # hub, so this walk sees them as held and this call starts nothing while the cap is full. The
-# local-start half of the plan's cap (4 local starts per round, 8 total) lives in
-# scripts/refill-sweep.sh's per-seat census; this script enforces the TOTAL cap only.
+# walk deliberately stays 8 wide — the plan's TOTAL bound — and the LOCAL bound (4 local
+# starts) is enforced separately by the LOCAL_START_CAP lease census in section 4b: a free
+# slot alone does NOT license a new local start once 4 live local leases are held.
 claim_slot=""
 slot_k=0
 while [ "$slot_k" -lt "$SLOTS" ]; do
@@ -662,6 +713,23 @@ case "$lease_rc" in
      exit 1 ;;
 esac
 
+# The LOCAL start cap (the plan's bounds: 4 local starts, 8 total): the digest-slot walk above
+# stays 8 wide — external workers hold slots through the same fleet hub, so their holds still
+# consume the TOTAL — and this gate refuses a NEW local start once LOCAL_START_CAP live local
+# leases are held (a record with a dead/unconfirmable holder is abandoned capacity, never a
+# hold). This ticket's own record was just taken over by lease_try above and is excluded from
+# the count: a takeover of an expired record must never be blocked by the cap (that is the
+# recovery path), and a fresh record is the start itself.
+if [ "$lease_rc" -eq 0 ]; then
+  live_local="$(lease_live_local_count "$pick_id")"
+  case "$live_local" in ''|*[!0-9]*) live_local=0 ;; esac
+  if [ "$live_local" -ge "$LOCAL_START_CAP" ]; then
+    echo "dispatch-refill: local start cap reached ($live_local live local leases of $LOCAL_START_CAP); task=$pick_id refused, nothing started" >&2
+    lease_release "$pick_id" done
+    exit 0
+  fi
+fi
+
 id8="$(printf '%s' "$pick_id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
 base_branch="feat/auto-${id8}"
 # The detached rail inherits this open file description and unlocks it
@@ -749,29 +817,67 @@ if [ "$FOREGROUND" -eq 1 ]; then
   #     the write end keeps that pipe open forever and the substitution never sees EOF.
   # The loop's TERM trap takes its sleeping child with it, so the kill at the end of the run
   # leaves NO orphan at all (the redirections above are the belt-and-braces for the gap).
+  # The loop ALSO exits by itself when this wrapper (its parent) is gone: a SIGTERM to D during
+  # the run otherwise leaves the renewal loop alive past ticket-run's death, and its
+  # lease_set_stage keeps lease_until in the future with no worker behind it — every later
+  # admission of the ticket stays blocked. $PPID is re-read each tick: on a pid-reuse or an
+  # adoption race the loop must not kill a stranger, so the loop only ever EXITS itself.
   # (The wrapper path does the same with a generated `exec <fd>&-` first statement — the wrapper
   # shell itself must KEEP the fd for ticket-run's AUTOPILOT_REFILL_ROTATION_FD.)
-  lease_renew_loop() { # $1 = lease dir, $2 = ticket
-    local renew_sleep=""
+  #
+  # The renewal loop AND the ticket-run child are killed from the EXIT trap on EVERY exit path,
+  # signals included: a TERM to D must not leave the loop renewing a dead run's lease (the
+  # trap's `exit 0` on the default rc is what makes that safe — the trap fires on the signal
+  # exit too, and rc defaults to failure BEFORE the trap so an interrupted run is never
+  # recorded as a success). The trap releases the two holds first, then kills the loop's
+  # process GROUP (the loop plus its sleeping child) and the worker.
+  fg_rc=1
+  lease_renew_pid=""
+  fg_worker_pid=""
+  fg_cleanup() {
+    local rc="${fg_rc:-1}"
+    release_all_claims
+    [ -n "$lease_renew_pid" ] && kill -- "-$lease_renew_pid" 2>/dev/null
+    [ -n "$lease_renew_pid" ] && kill "$lease_renew_pid" 2>/dev/null
+    if [ -n "$fg_worker_pid" ]; then
+      kill -- "-$fg_worker_pid" 2>/dev/null || kill "$fg_worker_pid" 2>/dev/null || true
+    fi
+    if [ "$rc" -eq 0 ]; then lease_release "$pick_id" done; else lease_release "$pick_id" recovery; fi
+    rm -f "$brief_file"
+    return 0
+  }
+  trap fg_cleanup EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  lease_renew_loop() { # $1 = lease dir, $2 = ticket, $3 = wrapper pid to outlive
+    local renew_sleep="" parent="$3"
     # TERM interrupts `wait` and the handler runs: kill the sleeping child, then exit.
     trap '[ -n "$renew_sleep" ] && kill "$renew_sleep" 2>/dev/null; exit 0' TERM INT
     while :; do
       sleep "$LEASE_RENEW_SECS" &
       renew_sleep=$!
       wait "$renew_sleep"
-      lease_set_stage "$2" running >/dev/null 2>&1 || true
+      # The parent wrapper is gone (killed, or its run ended): stop renewing — a loop that
+      # outlives the worker keeps lease_until in the future with nobody behind it.
+      kill -0 "$parent" 2>/dev/null || exit 0
+      lease_set_stage "$1" running >/dev/null 2>&1 || true
     done
   }
-  lease_renew_loop "$LEASE_DIR" "$pick_id" {rotation_fd}>&- </dev/null >/dev/null 2>&1 &
+  lease_renew_loop "$LEASE_DIR" "$pick_id" "$$" {rotation_fd}>&- </dev/null >/dev/null 2>&1 &
   lease_renew_pid=$!
   AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
     bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     --impl-runner "$impl_runner" --impl-model "$impl_model" \
-    ${impl_endpoint:+--impl-endpoint "$impl_endpoint"}
+    ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
+  fg_worker_pid=$!
+  wait "$fg_worker_pid"
   fg_rc=$?
-  kill "$lease_renew_pid" 2>/dev/null || true
+  fg_worker_pid=""
+  kill -- "-$lease_renew_pid" 2>/dev/null
+  kill "$lease_renew_pid" 2>/dev/null
   wait "$lease_renew_pid" 2>/dev/null || true
+  lease_renew_pid=""
   if [ "$fg_rc" -ne 0 ]; then
     FG_STATE_DIR="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
     mkdir -p "$FG_STATE_DIR" && node -e '
@@ -780,11 +886,8 @@ if [ "$FOREGROUND" -eq 1 ]; then
   fi
   # Best effort; never changes the exit.
   timeout 10 "$FLEET" task comment "$pick_id" "[refill] run $run_id 自動補位派出（ticket-run）" >/dev/null 2>&1 || true
-  rm -f "$brief_file"
-  # The run ended: the lease record's stage follows the outcome. A failed foreground run leaves
-  # the record EXPIRED (not done) so the next admission can take it over with the SAME attempt_id
-  # (recovery); a completed run ends it outright.
-  if [ "$fg_rc" -eq 0 ]; then lease_release "$pick_id" done; else lease_release "$pick_id" recovery; fi
+  # The EXIT trap (fg_cleanup) ends the lease record with the run's outcome — done on rc 0,
+  # expired at stage=recovery otherwise — releases the holds and removes the brief.
   echo "refill: foreground task=$pick_id branch=$branch slot=$claim_slot rc=$fg_rc out=$out_file"
   exit "$fg_rc"
 fi
@@ -792,12 +895,15 @@ fi
 wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 {
   printf '#!/usr/bin/env bash\nset -u\n'
-  # The renewal loop pid is unset until it starts below; cleanup may run before that (a failed
-  # redirection kills the wrapper first), hence the :- guard.
-  printf 'lease_renew_pid=""\n'
+  # rc defaults to FAILURE before the trap is armed: the EXIT trap reads rc on every exit path,
+  # including a signal that kills the wrapper mid-run (rc would be unset under set -u, and an
+  # interrupted run must never be recorded as a success). The worker and renewal-loop pids are
+  # empty until they start; cleanup may run before that (a failed redirection kills the wrapper
+  # first), hence the :- guards.
+  printf 'rc=1\n'
+  printf 'lease_renew_pid=""\nworker_pid=""\n'
   # The lease renewal loop: the detached run renews its lease every LEASE_RENEW_SECS so a long
-  # run never loses its admission to a second one. Defined BEFORE cleanup redefines it, so the
-  # final cleanup can kill the loop. Two details:
+  # run never loses its admission to a second one. Two details:
   #   - the loop's FIRST statement closes the rotation fd it inherited (`exec <fd>&-`, literal
   #     number): neither the loop's `sleep` nor its `node` renewals hold a copy of the flock's
   #     open file description — an orphan would keep the flock alive and the NEXT dispatch would
@@ -806,23 +912,53 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   #     background child, so the close lands in the child only;
   #   - the TERM trap takes the loop's sleeping child with it, so cleanup's kill leaves no
   #     orphaned `sleep` behind (same shape as the foreground loop).
+  # The loop exits ITSELF each tick once the wrapper pid it captured at start is gone: a renewal
+  # loop that outlives the wrapper keeps lease_until in the future with no worker behind it, and
+  # every later admission stays blocked. The pid is read ONCE, as a literal `$$` emitted into
+  # the generated file — it expands in the WRAPPER's own shell when the wrapper runs, so it is
+  # the wrapper's pid. It is NOT baked by the generator (the generator exits right after the
+  # healthy-detach verdict — a baked pid would be dead before the first tick, and the loop would
+  # exit unrenewed), and NOT read as `$$` inside the loop body (the loop runs as a background
+  # CHILD, where bash would expand $$ to the wrapper's pid only by luck of context — the
+  # captured variable is the one pid that is the loop's real parent for its whole life).
   printf 'lease_renew() {\n'
   printf '  exec %d>&-\n' "$rotation_fd"
+  printf '  _lr_parent=$$\n'
   printf '  _lr_sleep=""\n'
   printf '  trap %q TERM INT\n' '[ -n "$_lr_sleep" ] && kill "$_lr_sleep" 2>/dev/null; exit 0'
-  printf '  while :; do sleep %q & _lr_sleep=$!; wait "$_lr_sleep"; node -e %q %q %q running >/dev/null 2>&1 || true; done\n' \
+  # Each tick renews the lease AND refreshes the record's pid to the LIVE wrapper pid (the first
+  # record write carries the parent shell's pid, which is already gone on the detached path):
+  # an expired record whose pid is confirmed dead is exactly the shape a second admission takes
+  # over, so the record must always name a process that is really in flight. The loop exits
+  # itself when the wrapper is gone — after its sleep, before renewing: a loop that outlives the
+  # wrapper keeps lease_until in the future with no worker behind it.
+  printf '  while :; do sleep %q & _lr_sleep=$!; wait "$_lr_sleep"; kill -0 "$_lr_parent" 2>/dev/null || exit 0; node -e %q %q %q %q running "$_lr_parent" >/dev/null 2>&1 || true; done\n' \
     "$LEASE_RENEW_SECS" \
-    'const fs=require("fs"),path=require("path");const [dir,ticket,ttl]=process.argv.slice(1);try{const rec=JSON.parse(fs.readFileSync(path.join(dir,ticket+".json"),"utf8"));rec.lease_until=Math.floor(Date.now()/1000)+Number(ttl||0);fs.writeFileSync(path.join(dir,ticket+".json"),JSON.stringify(rec)+"\n");}catch{}' \
+    'const fs=require("fs"),path=require("path");const [dir,ticket,ttl,stage,pidStr]=process.argv.slice(1);const pid=Number(pidStr);try{const rec=JSON.parse(fs.readFileSync(path.join(dir,ticket+".json"),"utf8"));rec.lease_until=Math.floor(Date.now()/1000)+Number(ttl||0);if(Number.isFinite(pid)&&pid>0)rec.pid=pid;fs.writeFileSync(path.join(dir,ticket+".json"),JSON.stringify(rec)+"\n");}catch{}' \
     "$LEASE_DIR" "$pick_id" "$LEASE_TTL_SECS"
   printf '}\n'
+  # cleanup runs on EVERY exit path, signals included: the generated wrapper traps TERM/INT to
+  # `exit` (a default-disposition signal kills bash WITHOUT running the EXIT trap), so the EXIT
+  # trap fires after the signal's `exit`, and rc defaulted to 1 above — a killed wrapper is never
+  # recorded as a success.
+  # It kills the renewal loop's process GROUP (the loop plus its sleeping child) and the
+  # ticket-run worker — the worker runs as a CHILD of this shell, so a TERM to D during the run
+  # would otherwise leave both alive: the loop keeps renewing a dead run's lease and the worker
+  # keeps running past its wrapper. The record then follows the outcome: rc 0 ends it
+  # (stage=done, the record is removed so a later admission of the same ticket starts a FRESH
+  # attempt); a non-zero rc leaves it EXPIRED at stage=recovery so the next admission takes it
+  # over with the SAME attempt_id.
   printf 'cleanup() {\n'
-  printf '  [ -n "${lease_renew_pid:-}" ] && { kill "$lease_renew_pid" 2>/dev/null || true; wait "$lease_renew_pid" 2>/dev/null || true; }\n'
+  printf '  local rc="${rc:-1}"\n'
+  # The group kill and the per-pid kill are BOTH needed: the group kill takes the loop's
+  # sleeping child with it; the per-pid kill reaches the loop when it is not a group leader
+  # (a wrapper that never went through setsid). The loop's own TERM trap then takes its
+  # sleeper down and it exits — neither survives the trap.
+  printf '  [ -n "${lease_renew_pid:-}" ] && { kill -- "-$lease_renew_pid" 2>/dev/null || true; kill "$lease_renew_pid" 2>/dev/null || true; wait "$lease_renew_pid" 2>/dev/null || true; }\n'
+  printf '  [ -n "${worker_pid:-}" ] && { kill -- "-$worker_pid" 2>/dev/null || true; kill "$worker_pid" 2>/dev/null || true; }\n'
   printf '  fleet_bin=%q\n' "$FLEET"
   printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "$claim_slot"
   printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "digest:$pick_id"
-  # The lease record follows the run's outcome: rc 0 ends it (stage=done, the record is removed
-  # so a later admission of the same ticket starts a FRESH attempt); a non-zero rc leaves it
-  # EXPIRED at stage=recovery so the next admission takes it over with the SAME attempt_id.
   printf '  if [ "$rc" -eq 0 ]; then\n'
   printf '    node -e %q %q %q >/dev/null 2>&1 || true\n' \
     'const fs=require("fs"),path=require("path");const [dir,ticket]=process.argv.slice(1);try{const rec=JSON.parse(fs.readFileSync(path.join(dir,ticket+".json"),"utf8"));rec.stage="done";fs.rmSync(path.join(dir,ticket+".json"),{force:true});}catch{}' \
@@ -833,15 +969,27 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
     "$LEASE_DIR" "$pick_id"
   printf '  fi\n'
   printf '  rm -f %q %q\n' "$brief_file" "$wrapper_file"
-  printf '}\ntrap cleanup EXIT\n'
-  printf 'lease_renew & lease_renew_pid=$!\n'
-  # NOT exec: exec replaces this shell and drops the EXIT trap, so the claim release would never
-  # fire. Run ticket-run as a child; cleanup runs when the wrapper exits after it.
+  printf '  return 0\n'
+  printf '}\n'
+  # cleanup runs on signals too: a default-disposition TERM/INT kills bash WITHOUT running the
+  # EXIT trap, so both signals are trapped to `exit` — that exit fires the EXIT trap above, rc
+  # already defaulted to 1, and the interrupted run is recorded as a failure (recovery), never
+  # as a success, with the loop and worker taken down by the same cleanup.
+  printf 'trap %q TERM INT\n' 'exit 143'
+  printf 'trap cleanup EXIT\n'
+  # The loop is disowned the moment it starts: it must survive the wrapper's exit even if the
+  # wrapper died BEFORE assigning lease_renew_pid (the cleanup's group kill then has no pid to
+  # aim at, but the loop's own self-exit check — the wrapper pid captured at loop start — takes
+  # it down at its next tick).
+  printf 'lease_renew & lease_renew_pid=$!; disown 2>/dev/null || true\n'
+  # NOT exec: exec replaces this shell and drops the EXIT trap, so the claim release, the renewal
+  # kill and the lease outcome would never fire. Run ticket-run as a CHILD, record its pid, wait
+  # for it; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q' "$rotation_fd"
   printf ' %q' bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
-  printf '\nrc=$?\n'
+  printf ' &\nworker_pid=$!\nwait "$worker_pid"\nrc=$?\nworker_pid=""\n'
   printf 'if [ "$rc" -ne 0 ]; then\n'
   printf '  mkdir -p %q && node -e %q %q %q %q "$rc" %q || echo "refill: cannot record failure" >&2\n' \
     "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}" \

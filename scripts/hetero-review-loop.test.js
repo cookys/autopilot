@@ -1219,12 +1219,19 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
 // never called from a test.
 
 // A ledger whose g2 (the cap) carries `g2Findings` and whose g1 carries a resolved Minor note, so
-// only the g2 blocker is under test. Returns the review-phase dir and the recorded prompt path.
-function setupCapRecheckLedger(ctx, phase, g2Findings) {
+// only the g2 blocker is under test. `g1Opts.findings` overrides the g1 findings (and its
+// resolutions) when a case needs an earlier-generation blocker. Returns the review-phase dir and
+// the recorded prompt path.
+function setupCapRecheckLedger(ctx, phase, g2Findings, g1Opts) {
   const reviewPhaseDir = path.join(ctx.ledgerDir, `review-${phase}`);
   fs.mkdirSync(path.join(reviewPhaseDir, 'g1'), { recursive: true });
   fs.mkdirSync(path.join(reviewPhaseDir, 'g2'), { recursive: true });
-  const g1Findings = [{ id: 'f-g1', severity: 'Minor', class: 'logic-drift', class_sites: ['a.js:1'], text: 'g1 style note' }];
+  const g1Findings = (g1Opts && Array.isArray(g1Opts.findings))
+    ? g1Opts.findings
+    : [{ id: 'f-g1', severity: 'Minor', class: 'logic-drift', class_sites: ['a.js:1'], text: 'g1 style note' }];
+  const g1Resolutions = (g1Opts && Array.isArray(g1Opts.resolutions))
+    ? g1Opts.resolutions
+    : [{ id: 'f-g1', rationale: 'fixed in g2' }];
   const writeGen = (g, findings, resolutions) => {
     fs.writeFileSync(path.join(reviewPhaseDir, `g${g}`, 'findings.json'), `${JSON.stringify({ findings }, null, 2)}\n`);
     fs.writeFileSync(path.join(reviewPhaseDir, `g${g}`, 'dispositions.json'), JSON.stringify({
@@ -1233,7 +1240,7 @@ function setupCapRecheckLedger(ctx, phase, g2Findings) {
       resolutions,
     }, null, 2));
   };
-  writeGen(1, g1Findings, [{ id: 'f-g1', rationale: 'fixed in g2' }]);
+  writeGen(1, g1Findings, g1Resolutions);
   writeGen(2, g2Findings, []);
   const chain = [
     { generation: 1, head: ctx.g1Head, status: 'finalized', implementer_engine: 'claude-sonnet-4-6' },
@@ -1320,11 +1327,12 @@ function runCapRecheck(ctx, phase) {
   return { res, prompt, calls: readFleetDispatchCalls(fleetLog) };
 }
 
-// One shared case: build the ledger, run the cap recheck, return the outcome.
-function runCapRecheckCase(phase, g2Findings) {
+// One shared case: build the ledger, run the cap recheck, return the outcome. `g1Opts` is passed
+// through to setupCapRecheckLedger when a case needs earlier-generation findings.
+function runCapRecheckCase(phase, g2Findings, g1Opts) {
   return withTempRepo((ctx) => {
     setupCapRecheckRepo(ctx);
-    setupCapRecheckLedger(ctx, phase, g2Findings);
+    setupCapRecheckLedger(ctx, phase, g2Findings, g1Opts);
     return runCapRecheck(ctx, phase);
   });
 }
@@ -1332,8 +1340,8 @@ function runCapRecheckCase(phase, g2Findings) {
 test('(q) cap recheck: a coverage-class blocker alone is not dispatched to the repair seat', () => {
   // The ruling's first class: a test/coverage-shaped blocker at the cap is a coverage note, so the
   // repair recheck has nothing to fix and no seat is asked. Negative control: drop the
-  // `atCap && capDemoteDecision(f).demoted` skip in collectRecheckBlockers and f-cov is dispatched
-  // (the prompt carries it) — red.
+  // `g >= CODE_CAP && capDemoteDecision(f).demoted` skip in collectRecheckBlockers and f-cov is
+  // dispatched (the prompt carries it) — red.
   const { res, prompt } = runCapRecheckCase('q-cov', [
     { id: 'f-cov', severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: 'input X -> wrong result', text: 'coverage gap in a.js' },
   ]);
@@ -1385,4 +1393,54 @@ test('(s) negative control: a reachable-scenario product defect at the cap is st
   assert.equal(out.policy_reason, 'generation_cap_repair_recheck_passed', `got ${out.policy_reason}`);
   // The follow-up ticket belongs to demoted blockers only: a defect that keeps blocking opens none.
   assert.equal(calls.length, 0, `a blocking defect must not open a cap follow-up ticket, got ${JSON.stringify(calls)}`);
+});
+
+test('(t) cap recheck: the demotion skip is scoped to the cap generation — a pre-cap verified blocker is still dispatched', () => {
+  // recheck-cap-scope: the cap demotion the ruling decides applies only to the generation being
+  // finalized (finalize rewrites the cap generation's findings only); an EARLIER generation's
+  // coverage-class Major was never demoted and stays a blocker in the receipt. The recheck must
+  // therefore still dispatch it — otherwise the receipt carries an open blocker the recheck omits
+  // and check-phase-review-receipt can never adopt the repair. g1 (pre-cap) carries the coverage
+  // Major, verified with no resolution; g2 (the cap) carries nothing.
+  // Negative control: widen the skip to every generation (`generation >= CODE_CAP` instead of
+  // `g >= CODE_CAP`) and the prompt carries no blocker while the recheck exits 1 "nothing to recheck" — red.
+  const { res, prompt } = runCapRecheckCase('t-prescope', [], {
+    findings: [
+      { id: 'f-g1cov', severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: 'input X -> wrong result', text: 'pre-cap coverage blocker g1 never demoted' },
+    ],
+    resolutions: [],
+  });
+  assert.ok(/id="f-g1cov"/.test(prompt),
+    `a verified pre-cap coverage blocker must still be dispatched to the repair seat (the cap skip applies only to the cap generation), got prompt: ${prompt.slice(0, 300)}`);
+  assert.equal(res.status, 0, `the recheck must run for the pre-cap blocker, got ${res.status}: ${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.verdict, 'SHIP-AS-IS', `the repaired pre-cap blocker freezes as SHIP-AS-IS, got ${out.verdict}`);
+});
+
+test('(u) cap recheck: a later demoted occurrence of the same id supersedes the earlier verified blocker', () => {
+  // recheck-skip-supersede: the same id re-occurs at the cap and capDemoteDecision marks it
+  // demoted (admission-stamped note). The re-occurrence supersedes the earlier verified Critical,
+  // so the id must leave the recheck set and the repair seat must NOT be asked for it.
+  // Negative control: move the skip's `continue` before `active.delete(f.id)` and the earlier
+  // verified Critical survives in the set — the prompt still carries id="f-sup" — red.
+  const { res, prompt } = runCapRecheckCase('u-supersede', [
+    {
+      id: 'f-sup',
+      severity: 'Major',
+      class: 'logic-drift',
+      class_sites: ['a.js:1'],
+      text: 're-occurrence of the earlier blocker, now stamped demoted',
+      demoted_to_note: true,
+      demotion_reason: 'no_reachable_scenario',
+    },
+  ], {
+    findings: [
+      { id: 'f-sup', severity: 'Critical', class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: 'empty input list -> uncaught TypeError', text: 'earlier blocker verified Critical' },
+    ],
+    resolutions: [],
+  });
+  assert.ok(!/id="f-sup"/.test(prompt),
+    `a later demoted occurrence of the same id supersedes the earlier verified blocker; the repair seat must not be asked for it, but the prompt carries it: ${prompt.slice(0, 300)}`);
+  assert.equal(res.status, 1, `with nothing left to recheck the recheck exits 1, got ${res.status}: ${res.stderr}`);
+  assert.match(res.stderr, /no unresolved Critical or Major finding/, 'the recheck reports there is nothing to recheck');
 });

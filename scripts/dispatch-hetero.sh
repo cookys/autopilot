@@ -7912,19 +7912,24 @@ function compareOnBase(cmd, tipResult, tipRc) {
   if (!cwd) return refusedBaseline(tipResult, "base worktree unavailable");
   let baseResult;
   try {
-    // Group kill (01MA4B4HHM): setsid makes the verify command's bash the leader of
-    // its own process group, so when `timeout` fires it signals the whole GROUP
-    // (`kill -- -$pgid`), not just the leader pid — the command's grandchildren
-    // (test runners, spawned builds) die with it instead of surviving the kill.
+    // Group kill (01MA4B4HHM, must-fix psfix2): setsid makes the verify command's
+    // bash the leader of its own session AND process group, so when `timeout`
+    // fires it signals the whole GROUP (`kill -- -$pgid`) inside that new session —
+    // the command's grandchildren die with it, and the kill can never reach the
+    // dispatcher. NO `detached:true` here: Node's detached option already makes
+    // the direct child a session leader, so setsid(1) would fail its own
+    // setsid() with EPERM and return without ever exec'ing `timeout` (measured:
+    // rc 0, command output dropped). Spawned plain, setsid forks once, execs
+    // `timeout` as the new session leader, and spawnSync waits for the real rc.
     baseResult = cp.spawnSync("setsid", ["timeout", "--kill-after=5", String(timeoutSec), "bash", "-c", pinBase(cmd, true)], {
       cwd,
       env,
       stdio: [devnull, "pipe", "pipe"],
       // Backstop only: `timeout` above owns the deadline. If the group somehow
-      // outlives it, SIGKILL the new session leader's whole group.
+      // outlives it, SIGKILL the direct child (setsid's own pid); the new
+      // session's group was already signalled by `timeout`.
       timeout: (timeoutSec + 20) * 1000,
       killSignal: "SIGKILL",
-      detached: true,
       maxBuffer: 64 * 1024 * 1024,
     });
   } catch (e) {
@@ -7997,9 +8002,10 @@ for (const cmd of cmds) {
   const started = Date.now();
   let result;
   try {
-    // Group kill (01MA4B4HHM), same construction as the base run above: setsid
-    // makes the verify command its own process-group leader, so `timeout` firing
-    // kills the whole group (`kill -- -$pgid`), never just the leader pid.
+    // Group kill (01MA4B4HHM, must-fix psfix2), same construction as the base run
+    // above: setsid makes the verify command its own session/process-group leader
+    // so `timeout` firing kills the whole group; NO `detached:true` — with it,
+    // setsid(1) EPERM-exits before exec'ing `timeout` and the real rc is lost.
     result = cp.spawnSync("setsid", ["timeout", "--kill-after=5", String(timeoutSec), "bash", "-c", pinBase(cmd, false)], {
       cwd: worktree,
       env,
@@ -8007,7 +8013,6 @@ for (const cmd of cmds) {
       // Backstop only: `timeout` above owns the deadline.
       timeout: (timeoutSec + 20) * 1000,
       killSignal: "SIGKILL",
-      detached: true,
       maxBuffer: 64 * 1024 * 1024,
     });
   } catch (e) {
@@ -9660,40 +9665,75 @@ _watchdog_proc_stat_rest() {
 # rc 0: a live (non-zombie) member of process group $1 exists — the old
 # whole-table scan's "group_dead=0" condition, per-pid. Fail-closed: an
 # unreadable stat counts as a possible member.
-# Reachability (probe-verified on this host): a group member is either the
-# target pid itself (the group leader is always a member of its own group) or,
-# once the leader is gone, an orphan reparented to PID 1 that still carries the
-# group's pgid. So: check the target; when it is gone or a zombie, walk the
-# bounded tree under PID 1 for a pid whose pgrp equals the target. Hitting a
-# bound fails closed (return 0).
+# Membership (must-fix psfix2, 01MA4B4HHM): a pid is a member ONLY when its own
+# stat shows pgrp == target and a non-zombie state. /proc/<target> existing is
+# NOT membership: the pid may already be reused by an unrelated process, and a
+# zombie leader holds no runnable member. After the leader is gone the walk
+# inspects PID 1's DIRECT children and keeps only descendants that still carry
+# the target pgrp — the walk never expands into processes of other groups, so a
+# dead group is proven empty on a big host instead of hitting the bound.
+# Unreadable task dirs / children files / child stats fail closed (rc 0).
 # Bounds are inlined with defaults at every use site below: the detached child
 # runs under `set -u` and sources only the declare -p/-f state file, which
 # carries functions, not these scalars.
 _watchdog_group_has_live_member() {
-  local target="$1" rest rc=0
+  local target="$1" rest rc=0 pgrp state kids_txt
   local depth_max="${WATCHDOG_PROC_MAX_DEPTH:-24}" nodes_max="${WATCHDOG_PROC_MAX_NODES:-4096}"
   local -A seen=()
-  local roots next c kid n depth=0 nodes=0
+  local roots next c kid n depth=0 nodes=0 unreadable=0 f
   rc=0
   rest="$(_watchdog_proc_stat_rest "$target")" || rc=$?
   if [ "$rc" -eq 2 ]; then
     return 0    # unknown: fail closed
   fi
   if [ "$rc" -eq 0 ]; then
-    # A live target is a live member; a ZOMBIE target is not (a zombie holds no
-    # runnable member of its own — old ps scan skipped state Z rows).
-    case "${rest%% *}" in Z*|'') ;; *) return 0 ;; esac
+    # Accept the target pid as a member ONLY with a verified non-zombie pgrp:
+    # fields after comm are 1=state 2=ppid 3=pgrp. A reused pid (pgrp != target)
+    # or a zombie leader is NOT a member.
+    [ -n "$rest" ] || return 1
+    set -- $rest
+    state="${1:-}"
+    pgrp="${3:-}"
+    case "$state" in Z*|'') return 1 ;; esac
+    [ "$pgrp" = "$target" ] || return 1
+    return 0
   fi
-  # Target gone or zombie: surviving members are orphans reparented to init.
-  roots=(1)
+  # Target gone: surviving members are orphans reparented to init. Seeds are
+  # PID 1's direct children; each seed is stat'd once and kept in the frontier
+  # ONLY when it still carries the target pgrp (a non-member seed must not
+  # descend the walk into another group's processes), and the frontier keeps
+  # only members of the target group at every hop.
+  roots=()
+  for c in /proc/1/task/*/children; do
+    [ -e "$c" ] || continue
+    if [ ! -r "$c" ]; then unreadable=1; continue; fi
+    if ! kids_txt="$(cat "$c" 2>/dev/null)"; then unreadable=1; continue; fi
+    for kid in $kids_txt; do
+      [ -n "$kid" ] || continue
+      [ -n "${seen[$kid]:-}" ] && continue
+      seen[$kid]=1
+      nodes=$((nodes + 1))
+      [ "$nodes" -le "$nodes_max" ] || return 0   # bound hit: fail closed
+      rc=0
+      rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
+      if [ "$rc" -eq 2 ]; then return 0; fi   # unknown: fail closed
+      if [ "$rc" -eq 1 ]; then continue; fi   # gone
+      [ -n "$rest" ] || continue              # zombie seed
+      set -- $rest
+      case "${1:-}" in Z*|'') continue ;; esac
+      if [ "${3:-}" = "$target" ]; then return 0; fi
+      roots+=("$kid")
+    done
+  done
   while [ "${#roots[@]}" -gt 0 ]; do
     depth=$((depth + 1))
     [ "$depth" -le "$depth_max" ] || return 0   # bound hit: fail closed
     next=()
     for n in "${roots[@]}"; do
-      for c in /proc/"$n"/task/*/children; do
-        [ -r "$c" ] || continue
-        for kid in $(cat "$c" 2>/dev/null); do
+      for f in /proc/"$n"/task/*/children; do
+        [ -e "$f" ] || continue
+        if [ ! -r "$f" ]; then unreadable=1; continue; fi
+        for kid in $(cat "$f" 2>/dev/null); do
           [ -n "$kid" ] || continue
           [ -n "${seen[$kid]:-}" ] && continue
           seen[$kid]=1
@@ -9703,10 +9743,10 @@ _watchdog_group_has_live_member() {
           rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
           if [ "$rc" -eq 2 ]; then return 0; fi   # unknown: fail closed
           if [ "$rc" -eq 1 ]; then continue; fi   # gone
-          [ -z "$rest" ] && continue              # zombie member
           # fields after comm: 1=state 2=ppid 3=pgrp
+          [ -n "$rest" ] || continue              # zombie member
           set -- $rest
-          case "${1:-}" in Z*) continue ;; esac
+          case "${1:-}" in Z*|'') continue ;; esac
           if [ "${3:-}" = "$target" ]; then return 0; fi
           next+=("$kid")
         done
@@ -9714,6 +9754,7 @@ _watchdog_group_has_live_member() {
     done
     roots=(${next[@]+"${next[@]}"})
   done
+  [ "$unreadable" -eq 0 ] || return 0   # an unreadable children file may hide a member
   return 1
 }
 
@@ -9968,8 +10009,9 @@ _arm_worker_watchdog() {
 _worker_has_busy_descendant() {
   local rp="$1"
   case "$rp" in ''|*[!0-9]*) return 1 ;; esac
-  local root="$rp" rest name rc=0 kid n
+  local root="$rp" rest name rc=0 kid n kids_txt
   local -a kids
+  local unreadable=0 f
   # Wrapper hop (old awk: name[r] in setsid|sudo && kids[r]==1 -> r=kid[r]).
   while :; do
     rc=0
@@ -9983,20 +10025,33 @@ _worker_has_busy_descendant() {
     name="$(cat "/proc/$root/comm" 2>/dev/null || true)"
     case "$name" in setsid|sudo) ;; *) break ;; esac
     kids=()
-    for n in /proc/"$root"/task/*/children; do
-      [ -r "$n" ] || continue
-      for kid in $(cat "$n" 2>/dev/null); do
+    # Must-fix psfix2 (01MA4B4HHM): a task dir / children file that exists but
+    # cannot be read (or whose listing cannot be read) is UNKNOWN, not "no
+    # children" — the wrapper hop must fail closed instead of pretending the
+    # wrapper has zero children and breaking out of the hop.
+    for f in /proc/"$root"/task/*/children; do
+      [ -e "$f" ] || continue
+      if [ ! -r "$f" ]; then unreadable=1; continue; fi
+      if ! kids_txt="$(cat "$f" 2>/dev/null)"; then unreadable=1; continue; fi
+      for kid in $kids_txt; do
         [ -n "$kid" ] || continue
         kids+=("$kid")
       done
     done
+    [ "$unreadable" -eq 0 ] || return 0                  # unknown: fail closed (busy)
     [ "${#kids[@]}" -eq 1 ] || break
     root="${kids[0]}"
   done
   # Any live (non-zombie) child of the (possibly unwrapped) root = busy.
-  for n in /proc/"$root"/task/*/children; do
-    [ -r "$n" ] || continue
-    for kid in $(cat "$n" 2>/dev/null); do
+  # Must-fix psfix2: unreadable children files fail closed (busy), never
+  # "empty child list".
+  unreadable=0
+  for f in /proc/"$root"/task/*/children; do
+    [ -e "$f" ] || continue
+    if [ ! -r "$f" ]; then unreadable=1; continue; fi
+    if ! kids_txt="$(cat "$f" 2>/dev/null)"; then unreadable=1; continue; fi
+    for kid in $kids_txt; do
+      [ -n "$kid" ] || continue
       [ -d "/proc/$kid" ] || continue
       rc=0
       rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
@@ -10007,6 +10062,7 @@ _worker_has_busy_descendant() {
       return 0                            # live descendant: busy
     done
   done
+  [ "$unreadable" -eq 0 ] || return 0     # unknown: fail closed (busy)
   return 1
 }
 

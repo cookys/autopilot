@@ -63,7 +63,7 @@ old_worker_alive() {
   if [ -z "$rp" ] && [ -z "$target" ]; then
     return 0
   fi
-  out="$(/usr/bin/ps -e -o pid=,pgid=,state= 2>/dev/null)" || ps_rc=$?
+  out="$(/usr/bin/ps -e -o pid=,pgid=,state= 2>/dev/null)" || ps_rc=$?  # allow-full-ps: parity baseline — the OLD whole-table implementation under test, by design; the gate must see this call
   if [ "$ps_rc" -ne 0 ] || [ -z "$out" ]; then
     return 0
   fi
@@ -95,7 +95,7 @@ EOF
 
 old_busy_descendant() {
   local rp="$1" out ps_rc=0
-  out="$(/usr/bin/ps -e -o pid=,ppid=,stat=,comm= 2>/dev/null)" || ps_rc=$?
+  out="$(/usr/bin/ps -e -o pid=,ppid=,stat=,comm= 2>/dev/null)" || ps_rc=$?  # allow-full-ps: parity baseline — the OLD whole-table implementation under test, by design; the gate must see this call
   { [ "$ps_rc" -eq 0 ] && [ -n "$out" ]; } || return 0
   printf '%s\n' "$out" | awk -v root="$rp" '
     { pid=$1; ppid=$2; st=$3; comm=$4
@@ -165,6 +165,136 @@ run_scenario() {
   done
   unset WORKER_RP WORKER_SID WORKER_FALLBACK_PGID
 }
+
+# --- must-fix psfix2 negative controls (test-only, deterministic) -----------------
+# PARITY_NEG=<name> replaces ONE fixed judgment with its PRE-FIX (round-1) shape,
+# run against a fake /proc tree in the sandbox. The matching assertion below must
+# then FAIL (the pre-fix shape gives the wrong answer), proving the fix is
+# load-bearing. With the fix in place the test is green; with the fix removed the
+# assertion goes red. Never set in a normal run.
+#   pwalk1    group walk accepts /proc/<target> without the pgrp==target check
+#   busyopen  unreadable children files are skipped (fail-open), not busy
+# Each control builds its fixture under $SANDBOX and calls the REPLACED function,
+# so no real process and no real /proc write is involved.
+neg_pwalk1() {
+  local fake="$SANDBOX/neg-proc" rc=0
+  rm -rf "$fake"
+  mkdir -p "$fake/555555/task/555555"
+  # A LIVE process at pid 555555 whose pgrp is 999999: the pid-reuse shape. The
+  # pre-fix walk accepts it as a member of group 555555 (no pgrp check); the
+  # fixed walk rejects it (pgrp != target).
+  printf '555555 (sleep) S 1 999999 555555 0 -1 4194304 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0\n' > "$fake/555555/stat"
+  _watchdog_proc_stat_rest() {
+    local s=""
+    if [ ! -d "$fake/$1" ]; then return 1; fi
+    IFS= read -r s < "$fake/$1/stat" 2>/dev/null || s=""
+    case "$s" in
+      *") "*) printf '%s' "${s##*) }" ; return 0 ;;
+    esac
+    if [ ! -d "$fake/$1" ]; then return 1; fi
+    return 2
+  }
+  # PRE-FIX group walk (round-1 shape): /proc/<target> live+non-zombie => member.
+  _watchdog_group_has_live_member() {
+    local target="$1" rest rc=0
+    rc=0
+    rest="$(_watchdog_proc_stat_rest "$target")" || rc=$?
+    if [ "$rc" -eq 2 ]; then return 0; fi
+    if [ "$rc" -eq 0 ]; then
+      case "${rest%% *}" in Z*|'') ;; *) return 0 ;; esac
+    fi
+    return 1
+  }
+  _watchdog_group_has_live_member 555555; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "  NEG pwalk1: pre-fix shape ACCEPTS the reused pid as a member (wrong; the fix rejects it)" >&2
+    return 1
+  fi
+  echo "  NEG pwalk1: UNEXPECTED — pre-fix shape rejected the reused pid" >&2
+  return 1
+}
+neg_busyopen() {
+  local fake="$SANDBOX/neg-proc2" rc=0
+  rm -rf "$fake"
+  mkdir -p "$fake/777777/task/777777"
+  printf '777777 (bash) S 1 777777 777777 0 -1 4194304 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0\n' > "$fake/777777/stat"
+  printf 'bash\n' > "$fake/777777/comm"
+  printf '666666\n' > "$fake/777777/task/777777/children"
+  chmod 000 "$fake/777777/task/777777/children"
+  _watchdog_proc_stat_rest() {
+    local s=""
+    if [ ! -d "$fake/$1" ]; then return 1; fi
+    IFS= read -r s < "$fake/$1/stat" 2>/dev/null || s=""
+    case "$s" in
+      *") "*) printf '%s' "${s##*) }" ; return 0 ;;
+    esac
+    if [ ! -d "$fake/$1" ]; then return 1; fi
+    return 2
+  }
+  # PRE-FIX busy-descendant scan: unreadable children file skipped (fail-open).
+  _worker_has_busy_descendant() {
+    local rp="$1"
+    case "$rp" in ''|*[!0-9]*) return 1 ;; esac
+    local root="$rp" rest name rc=0 kid n kids_txt
+    local -a kids
+    local f
+    while :; do
+      rc=0
+      rest="$(_watchdog_proc_stat_rest "$root")" || rc=$?
+      if [ "$rc" -eq 1 ]; then return 1; fi
+      { [ "$rc" -eq 0 ] && [ -n "$rest" ]; } || return 0
+      case "${rest%% *}" in Z*) return 1 ;; esac
+      name="$(cat "$fake/$root/comm" 2>/dev/null || true)"
+      case "$name" in setsid|sudo) ;; *) break ;; esac
+      kids=()
+      for f in "$fake/$root"/task/*/children; do
+        [ -e "$f" ] || continue
+        [ -r "$f" ] || continue          # pre-fix: unreadable skipped (fail-open)
+        kids_txt="$(cat "$f" 2>/dev/null)" || kids_txt=""
+        for kid in $kids_txt; do
+          [ -n "$kid" ] || continue
+          kids+=("$kid")
+        done
+      done
+      [ "${#kids[@]}" -eq 1 ] || break
+      root="${kids[0]}"
+    done
+    for f in "$fake/$root"/task/*/children; do
+      [ -e "$f" ] || continue
+      [ -r "$f" ] || continue            # pre-fix: unreadable skipped (fail-open)
+      kids_txt="$(cat "$f" 2>/dev/null)" || kids_txt=""
+      for kid in $kids_txt; do
+        [ -n "$kid" ] || continue
+        [ -d "$fake/$kid" ] || continue
+        rc=0
+        rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
+        [ "$rc" -eq 2 ] && return 0
+        [ "$rc" -eq 1 ] && continue
+        [ -z "$rest" ] && continue
+        case "${rest%% *}" in Z*) continue ;; esac
+        return 0
+      done
+    done
+    return 1
+  }
+  _worker_has_busy_descendant 777777; rc=$?
+  if [ "$rc" -eq 1 ]; then
+    echo "  NEG busyopen: pre-fix shape judges the unreadable tree NOT busy (wrong; the fix fails closed)" >&2
+    return 1
+  fi
+  echo "  NEG busyopen: UNEXPECTED — pre-fix shape returned busy" >&2
+  return 1
+}
+case "${PARITY_NEG:-}" in
+  pwalk1)   neg_pwalk1   || exit 1 ;;
+  busyopen) neg_busyopen || exit 1 ;;
+  '')
+    ;;
+  *)
+    echo "watchdog-proc-parity: unknown PARITY_NEG switch: $PARITY_NEG" >&2
+    exit 2
+    ;;
+esac
 
 # --- scenario 1: live root (own group) with ONE live sleep child -------------------
 # setsid makes bash the group leader; its single sleep child keeps the pgid.
@@ -245,6 +375,106 @@ else
   echo "  skipped: host reaped the zombie before it could be observed (state=$(pid_state "$Z_PID"))"
   SCENARIOS_RAN=3
 fi
+
+# --- scenario 5 (must-fix psfix2): orphan keeps its group alive after the leader dies -
+# setsid bash leader forks one sleep and exits; the sleep is reparented to PID 1 but
+# keeps the leader's pgid. Old group scan: a live row with pgid=target -> alive.
+# New walk: target gone, PID 1's direct children include the orphan, its pgrp ==
+# target -> alive. This is the reachability the fixed walk must KEEP (the fix
+# narrowed the seeds, not the membership rule). Negative controls for the pgrp
+# check live in PARITY_NEG=pwalk1 (deterministic fake-proc fixture, below).
+echo "== building scenario 5: orphan keeps the group alive =="
+O_PARENT_LOG="$SANDBOX/oparent"
+/usr/bin/setsid /bin/bash -c '
+  /usr/bin/sleep 60 &
+  o=$!
+  printf "%s" "$o" > "$1"
+  exit 0
+' _ "$O_PARENT_LOG" >/dev/null 2>&1 &
+O_PARENT=$!
+PIDS="$PIDS $O_PARENT"
+wait_for "orphan pid file" 50 test -s "$O_PARENT_LOG"
+ORPHAN_PID="$(cat "$O_PARENT_LOG")"
+PIDS="$PIDS $ORPHAN_PID"
+wait_for "orphan reparented" 50 sh -c "[ \"\$(awk '{print \$4}' /proc/$ORPHAN_PID/stat 2>/dev/null)\" = 1 ]"
+pgid_of "$ORPHAN_PID"
+ORPHAN_PGID="$PGID_OF"
+[ -n "$ORPHAN_PGID" ] || fail "orphan pgid unreadable"
+# Group-only liveness: the orphan is the only member left and it is alive.
+unset SCOPE_UNIT
+WORKER_RP="" WORKER_SID="$ORPHAN_PGID" WORKER_FALLBACK_PGID=""
+export WORKER_RP WORKER_SID WORKER_FALLBACK_PGID
+compare "alive[orphan-group]" old_worker_alive _watchdog_worker_alive
+unset WORKER_RP WORKER_SID WORKER_FALLBACK_PGID
+# Busy-descendant on the orphan: it has no children (it IS the leaf).
+compare "busy-descendant[orphan]" old_busy_descendant _worker_has_busy_descendant "$ORPHAN_PID"
+SCENARIOS_RAN=$(( ${SCENARIOS_RAN:-3} + 1 ))
+/bin/kill -9 "$ORPHAN_PID" 2>/dev/null
+wait_for "orphan gone" 50 test ! -d "/proc/$ORPHAN_PID"
+
+# --- scenario 6 (must-fix psfix2): reused pid / other-group pid are NOT members -----
+# Deterministic fixture: a fake /proc tree (sandbox only, never the real /proc).
+#   555555: a LIVE process whose pgrp is 999999 — the pid-reuse shape. Targeting
+#   group 555555 must be DEAD: the fixed walk checks pgrp==target before accepting
+#   /proc/<pid>; the pre-fix walk accepted any live /proc/<target> (PARITY_NEG=pwalk1
+#   shows that shape returning alive — the divergent negative control).
+# The extracted fixed function reads the REAL /proc, so the fixture is exercised
+# through a PROC_ROOT-rebindable copy of the same body; the copy is generated from
+# the extracted source by substituting the /proc prefix, so it cannot drift.
+echo "== scenario 6: reused pid is not a group member (fake-proc fixture) =="
+FP="$SANDBOX/fake-proc"
+rm -rf "$FP"
+mkdir -p "$FP/555555/task/555555"
+printf '555555 (sleep) S 1 999999 555555 0 -1 4194304 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0\n' > "$FP/555555/stat"
+# Build the rebindable copy: replace the absolute /proc/ prefix with $FP/.
+sed 's|/proc/|"$FP"/|g' "$NEW_SRC" > "$SANDBOX/fake-proc-fns.sh"
+# shellcheck disable=SC1090
+. "$SANDBOX/fake-proc-fns.sh"
+FP_RC=1
+FP_RC_OUT="$(_watchdog_group_has_live_member 555555; echo $?)"
+if [ "$FP_RC_OUT" = "1" ]; then
+  echo "  ok: reused-pid target judged dead (pgrp != target)"
+else
+  echo "  MISMATCH reused-pid target: fixed walk returned $FP_RC_OUT, expected 1 (dead)" >&2
+  COMPARE_RC=1
+fi
+# And the orphan-reachability fixture: /proc/1/task/1/children lists 313131 whose
+# pgrp is 222222 (the dead leader). Targeting 222222 must be ALIVE via the seeds.
+mkdir -p "$FP/1/task/1" "$FP/313131/task/313131"
+printf '313131\n' > "$FP/1/task/1/children"
+printf '313131 (sleep) S 1 222222 313131 0 -1 4194304 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0\n' > "$FP/313131/stat"
+FP_RC_OUT="$(_watchdog_group_has_live_member 222222; echo $?)"
+if [ "$FP_RC_OUT" = "0" ]; then
+  echo "  ok: orphan of a dead leader found through PID 1's direct children"
+else
+  echo "  MISMATCH orphan group: fixed walk returned $FP_RC_OUT, expected 0 (alive)" >&2
+  COMPARE_RC=1
+fi
+SCENARIOS_RAN=$(( ${SCENARIOS_RAN:-3} + 1 ))
+
+# --- scenario 7 (must-fix psfix2): unreadable children file fails closed (busy) ----
+# Same fake-proc technique: a task dir whose children file is chmod 000. The fixed
+# busy-descendant scan must judge the tree BUSY (fail closed), never "no children".
+# The PARITY_NEG=busyopen control shows the pre-fix shape judging it NOT busy.
+echo "== scenario 7: unreadable children file fails closed (fake-proc fixture) =="
+FP2="$SANDBOX/fake-proc2"
+rm -rf "$FP2"
+mkdir -p "$FP2/777777/task/777777"
+printf '777777 (bash) S 1 777777 777777 0 -1 4194304 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0\n' > "$FP2/777777/stat"
+printf 'bash\n' > "$FP2/777777/comm"
+printf '666666\n' > "$FP2/777777/task/777777/children"
+chmod 000 "$FP2/777777/task/777777/children"
+sed 's|/proc/|"$FP2"/|g' "$NEW_SRC" > "$SANDBOX/fake-proc2-fns.sh"
+# shellcheck disable=SC1090
+. "$SANDBOX/fake-proc2-fns.sh"
+FP_RC_OUT="$(_worker_has_busy_descendant 777777; echo $?)"
+if [ "$FP_RC_OUT" = "0" ]; then
+  echo "  ok: unreadable children file judged busy (fail closed)"
+else
+  echo "  MISMATCH fail-closed: fixed busy-descendant returned $FP_RC_OUT, expected 0 (busy)" >&2
+  COMPARE_RC=1
+fi
+SCENARIOS_RAN=$(( ${SCENARIOS_RAN:-3} + 1 ))
 
 echo "watchdog-proc-parity: scenarios compared = ${SCENARIOS_RAN:-3}"
 [ "$COMPARE_RC" -eq 0 ] || { echo "watchdog-proc-parity: FAIL: old/new divergence above" >&2; exit 1; }

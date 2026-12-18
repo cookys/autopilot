@@ -9,13 +9,20 @@
 # scripts/lib/idle-watch.js readChildren, scripts/run-ledger.sh process_group_has_live_members).
 # Single-pid forms (`ps -o pgid= -p N`, `ps -o pid= --ppid N`) are NOT violations.
 #
-# WHAT: scans scripts/ (incl. lib/) and hooks/ for executable `ps -e`, `ps -eo`,
-# `ps aux`, `ps -A` (and long forms --eselect/--all; option clusters like
-# `ps -eO ...` count). A pure comment line (`# ...`, `// ...`) never trips the
-# gate; a one-off diagnostic that genuinely needs the whole table (test leak
-# snapshot, orphan sweep by tag) is exempted with an in-file comment
+# WHAT: scans scripts/ (incl. lib/) and hooks/ for executable whole-table `ps`
+# calls — `ps -e`, `ps -eo`, `ps aux`, `ps -A` (long forms --eselect/--all;
+# option clusters like `ps -eO ...` count), WITH or WITHOUT an absolute path
+# (`/usr/bin/ps -e`, `/bin/ps -eo`, `./ps aux` — must-fix psfix2: the old
+# leading class excluded `/`, so path-prefixed forms never hit). A pure comment
+# line (`# ...`, `// ...`) never trips the gate.
+#
+# EXEMPTION (must-fix psfix2: the old gate honored any same-line substring
+# `allow-full-ps:`, so the marker inside an argv string exempted the line):
+# the exemption is valid ONLY when a same-line `#` (shell) or `//` (js) comment
+# contains `allow-full-ps:` followed by a non-empty reason. The marker must be
+# in a real comment, never in quoted argv/data. A previous line that is itself
+# a pure comment carrying `allow-full-ps: <reason>` also exempts the next line.
 #   # allow-full-ps: <reason>        (or // allow-full-ps: <reason> in .js)
-# on the SAME line as the violation.
 #
 # USAGE: bash scripts/lint-no-full-ps.sh [root] [subdir ...]
 #   root defaults to the repo; subdirs default to "scripts hooks".
@@ -41,36 +48,68 @@ else
 fi
 
 found=0
+# Whole-table ps forms, path-prefixed or bare. The leading class keeps
+# `psycopg`, `wpes` and bare words out; it ALLOWS `/`, `.` and `-` before
+# `ps` so `/usr/bin/ps -e`, `/bin/ps -eo`, `./ps aux` are caught, while
+# `ps -o pgid= -p N` / `ps -o pid= --ppid N` (single-pid forms) still never
+# match. Option clusters like `-eO` count (no trailing boundary).
+# The regexes live in VARIABLES: an inline `[[ =~ \b... ]]` pattern has its
+# backslash consumed by word processing (\b becomes a literal b), so the
+# word-boundary class silently matched nothing.
+re_ps='(^|[^A-Za-z0-9_])\b(/[^[:space:]]*/)?ps[[:space:]]+(-[A-Za-z]*[eA]|--(eselect|all))'
+re_aux='(^|[^A-Za-z0-9_])\b(/[^[:space:]]*/)?ps[[:space:]]+aux([^A-Za-z0-9]|$)'
 for d in "${scan_dirs[@]}"; do
   [ -d "$root/$d" ] || continue
   while IFS= read -r -d '' f; do
-    # Whole-table ps forms: `ps -e`, `ps -eo ...`, `ps -A`, `ps -eO ...`
-    # (option cluster containing e or A — no trailing boundary, so the cluster
-    # itself is the match), `ps --eselect`, `ps --all`, `ps aux`.
-    # The leading class keeps `psycopg`, `wpes`, paths out.
-    hits="$(grep -nE '(^|[^A-Za-z0-9_./-])ps[[:space:]]+(-[A-Za-z]*[eA]|--(eselect|all))|(^|[^A-Za-z0-9_./-])ps[[:space:]]+aux([^A-Za-z0-9]|$)' "$f" 2>/dev/null)" || continue
-    [ -n "$hits" ] || continue
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      ln="${line%%:*}"
-      text="${line#*:}"
-      case "$text" in
-        *allow-full-ps:*) continue ;;   # in-file exemption with a reason
-      esac
-      # Skip pure comment lines: optional whitespace then `#` or `//`.
+    # Scan EVERY line so a pure-comment exemption line is seen even when the
+    # violation is on the NEXT line (must-fix psfix2: the old loop iterated only
+    # grep hits, so the previous-line exemption could never fire).
+    prev_comment_exempt=0
+    ln=0
+    while IFS= read -r text || [ -n "$text" ]; do
+      ln=$((ln + 1))
+      # Pure comment line: optional whitespace then `#` or `//`. It never trips
+      # the gate; a pure comment carrying `allow-full-ps: <reason>` exempts the
+      # NEXT line too.
       trimmed="${text#"${text%%[![:space:]]*}"}"
       case "$trimmed" in
-        '#'*) continue ;;
-        '//'*) continue ;;
+        '#'*)
+          case "$trimmed" in
+            *allow-full-ps:*) prev_comment_exempt=1 ;;
+            *) prev_comment_exempt=0 ;;
+          esac
+          continue ;;
+        '//'*)
+          case "$trimmed" in
+            *allow-full-ps:*) prev_comment_exempt=1 ;;
+            *) prev_comment_exempt=0 ;;
+          esac
+          continue ;;
       esac
+      if ! [[ "$text" =~ $re_ps ]] && ! [[ "$text" =~ $re_aux ]]; then
+        prev_comment_exempt=0
+        continue
+      fi
+      # Exemption: a same-line `#` or `//` comment (shell or js) carrying
+      # `allow-full-ps:` plus a non-empty reason. Marker inside argv/quotes
+      # (no comment opener before it) does NOT exempt. Must-fix psfix2.
+      if [[ "$text" =~ (^|[^A-Za-z0-9_])(#|//)[[:space:]]*allow-full-ps:[[:space:]]*[^[:space:]] ]]; then
+        prev_comment_exempt=0
+        continue
+      fi
+      if [ "$prev_comment_exempt" -eq 1 ]; then
+        prev_comment_exempt=0
+        continue
+      fi
+      prev_comment_exempt=0
       echo "$f:$ln:$text"
       found=$((found + 1))
-    done <<< "$hits"
+    done < "$f"
   done < <(find "$root/$d" -type f \( -name '*.sh' -o -name '*.js' -o -name '*.bash' -o -name '*.zsh' \) -print0 2>/dev/null)
 done
 
 if [ "$found" -gt 0 ]; then
-  echo "lint-no-full-ps: $found whole-table ps call(s) above — read per-pid instead (/proc/<pid>/stat, /proc/<pid>/task/*/children), or exempt a one-off diagnostic with '# allow-full-ps: <reason>' on the violating line." >&2
+  echo "lint-no-full-ps: $found whole-table ps call(s) above — read per-pid instead (/proc/<pid>/stat, /proc/<pid>/task/*/children), or exempt a one-off diagnostic with '# allow-full-ps: <reason>' in a same-line comment." >&2
   exit 1
 fi
 exit 0

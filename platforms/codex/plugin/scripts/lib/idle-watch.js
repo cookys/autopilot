@@ -70,14 +70,24 @@ function readStat(pid, root) {
 // Children of pid via /proc/<pid>/task/*/children (per-pid walk; the old
 // whole-/proc readdirSync + readStat-everything version scanned every process
 // on the host each sample — 01MA4B4HHM). Returns null when the children
-// listing is unreadable (unknown), an array of live child pids otherwise.
+// listing is unknown (must-fix psfix2: a missing task dir, an unreadable
+// children file, or a vanished-but-not-ENOENT read is UNKNOWN, never "no
+// children" — callers fail closed via ticks null), an array of live child pids
+// otherwise. ENOENT on the task dir or a children file means the pid (or that
+// thread) is gone: the empty list is then proven, not unknown.
 function readChildren(pid, root) {
   const kids = [];
   let taskDir;
-  try { taskDir = fs.readdirSync(path.join(root, String(pid), 'task')); } catch { return null; }
+  try { taskDir = fs.readdirSync(path.join(root, String(pid), 'task')); } catch (e) {
+    if (e && e.code === 'ENOENT') return []; // pid gone: proven no children
+    return null;                             // unknown: fail closed
+  }
   for (const t of taskDir) {
     let listing;
-    try { listing = fs.readFileSync(path.join(root, String(pid), 'task', t, 'children'), 'utf8'); } catch { continue; }
+    try { listing = fs.readFileSync(path.join(root, String(pid), 'task', t, 'children'), 'utf8'); } catch (e) {
+      if (e && e.code === 'ENOENT') continue; // that thread is gone
+      return null;                           // unknown: fail closed
+    }
     for (const tok of listing.split(/\s+/)) {
       const n = Number(tok);
       if (Number.isInteger(n) && n > 0 && !kids.includes(n)) kids.push(n);
@@ -96,12 +106,23 @@ function treeInfo(pid, root) {
   const seen = new Set([pid]);
   while (stack.length) {
     const kids = readChildren(stack.pop(), root);
-    if (!kids) continue; // unknown: skip (fail-closed handled by callers via ticks null)
+    // Must-fix psfix2 (01MA4B4HHM): an unknown subtree is not skipped silently —
+    // ticks go null so idle-watch fails closed (the watchdog treats a null cpu
+    // sample as no progress and never counts it as idle-safe).
+    if (!kids) return { ticks: null, pids, alive: true };
     for (const k of kids) {
       if (seen.has(k) || k <= 0) continue;
       seen.add(k);
       const r = readStat(k, root);
-      if (!r) continue;
+      if (!r) {
+        // The child vanished between listing and stat: ENOENT is proven gone;
+        // any other read error is unknown and fails closed.
+        try { fs.statSync(path.join(root, String(k))); } catch (e) {
+          if (e && e.code === 'ENOENT') continue;
+          return { ticks: null, pids, alive: true };
+        }
+        continue;
+      }
       total += r.ticks;
       pids.push(k);
       stack.push(k);

@@ -289,9 +289,12 @@ nonclaude_home_deny_build_prefix() {
       fi
     fi
 
+    # --unshare-pid: private PID namespace so orphaned worker children cannot reparent
+    # to the host PID 1 (same incident class as dispatch-hetero SANDBOX_ARGV, 2026-12-18).
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
+      --unshare-pid
       --ro-bind / /
       --dev-bind /dev /dev
       --proc /proc
@@ -315,9 +318,12 @@ nonclaude_home_deny_build_prefix() {
     if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
       tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
     fi
+    # --unshare-pid: private PID namespace so orphaned worker children cannot reparent
+    # to the host PID 1 (same incident class as dispatch-hetero SANDBOX_ARGV, 2026-12-18).
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
+      --unshare-pid
       --bind / /
       --dev-bind /dev /dev
       --proc /proc

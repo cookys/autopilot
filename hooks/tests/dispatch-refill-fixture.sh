@@ -223,6 +223,9 @@ setup_fleet() {
   : > "$FLEET_ARGS_FILE"
   : > "$TICKET_RUN_ARGS_FILE"
   rm -f "$TICKET_RUN_BRIEF_SNAPSHOT"
+  # A fresh case starts from an EMPTY admission lease store: a prior case's detached wrapper
+  # writes its lease outcome asynchronously, and several cases dispatch the same ticket twice.
+  clear_lease_store
 }
 
 # The dispatch is detached (setsid nohup & disown), so the child's effects land after
@@ -236,6 +239,16 @@ settle() { # poll_until_cmd — returns 0 as soon as the command succeeds
     sleep 0.05
   done
   return 1
+}
+
+# A prior case's detached wrapper ends ASYNCHRONOUSLY (it writes its lease outcome after the
+# dispatch has already returned), and some cases dispatch the same ticket twice on purpose.
+# A fresh case must start from an EMPTY admission lease store, or a stale live record from a
+# previous case would refuse this one (blocked row instead of a dispatch). Call at case start.
+# NOTE: also called from setup_fleet — every case resets its modes AND its lease store.
+clear_lease_store() {
+  rm -rf "${AUTOPILOT_STATE_DIR:-$HOME/.autopilot/state}/refill-leases"
+  rm -f "${AUTOPILOT_STATE_DIR:-$HOME/.autopilot/state}/refill-admission.jsonl"
 }
 
 run_refill_stdout() { # extra args

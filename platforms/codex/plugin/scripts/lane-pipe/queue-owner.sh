@@ -22,6 +22,13 @@ exec node - "$@" <<'JS'
 const fs = require('node:fs')
 const {spawn, spawnSync} = require('node:child_process')
 const args = process.argv.slice(2)
+// ONE definition of "must not be auto-dispatched", shared with the courier's seat sweep
+// (scripts/refill-sweep.sh reads the same module). A copy here would have fixed this entry and
+// left the sweep starting a lane the owner already refused. The module sits one level up: this
+// script lives in lane-pipe/, the module in scripts/lib/. The program runs from stdin (`node -`),
+// so argv[1] is "-" and not the script path: BIN (exported by common.sh, the directory of this
+// script) is the only reliable anchor.
+const {hasWait, notDispatchable} = require(process.env.BIN + '/../lib/dispatch-skip.js')
 const index=args.indexOf('--since')
 const hours=index<0 ? 12 : Number(args.splice(index,2)[1])
 if (!Number.isFinite(hours) || hours<0) throw Error('invalid --since hours')
@@ -505,6 +512,41 @@ function schedule() {
       const isLane=lanes.includes(r.stage)
       if (isLane) {
         if (total>=Math.min(quota,state.limit)) continue
+        // The three 不可派 classes, read through the SAME ticket read the brief would make
+        // (fleet task show) and judged by the SAME shared predicate the courier's seat sweep
+        // reads (scripts/lib/dispatch-skip.js), so the two entries cannot disagree about one
+        // ticket: state_waiting (parked), waiting_on (a typed wait blocks it), not_dispatchable
+        // (an intake/long-running ticket with no implementation content). A lane started on any
+        // of them burns a seat on work that cannot move. Fail closed: an unreadable ticket
+        // (missing, transient CLI error, invalid or null JSON) blocks THAT row with a named
+        // reason and the loop moves on — it must never abort schedule() for the whole queue.
+        let t=null
+        try { t=JSON.parse(command('fleet','task','show',r.task,'--json')) } catch (e) {
+          r.stage='blocked'
+          r.reason='ticket_unreadable: '+String(e.message).replace(/[\r\n]+/g, ' ')
+          console.error(`${r.task}: ${r.reason}`)
+          counts.blocked++
+          report(r)
+          continue
+        }
+        if (!t || typeof t!=='object' || Array.isArray(t)) {
+          r.stage='blocked'
+          r.reason='ticket_unreadable: task show returned no ticket object'
+          console.error(`${r.task}: ${r.reason}`)
+          counts.blocked++
+          report(r)
+          continue
+        }
+        const skip=t.state==='waiting' ? 'state_waiting'
+          : notDispatchable(t) ? 'not_dispatchable'
+          : hasWait(t.waiting_on) ? 'waiting_on' : null
+        if (skip) {
+          r.stage='blocked'
+          r.reason=skip
+          counts.blocked++
+          report(r)
+          continue
+        }
         total++
       } else if (gates.includes(r.stage)) {
         if (green<=0) continue

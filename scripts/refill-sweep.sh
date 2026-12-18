@@ -990,6 +990,11 @@ seat_queue_rows() {
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       let rows; try { rows = JSON.parse(s); } catch { process.exit(1); }
       if (!Array.isArray(rows)) process.exit(1);
+      // ONE definition of "must not be auto-dispatched", shared with lane-pipe/queue-owner.sh
+      // (scripts/lib/dispatch-skip.js). A copy here would have fixed this entry and left the
+      // owner disagreeing about the same ticket. node -e argv: [node, ...args], so argv[1] is
+      // the failures ledger and argv[2] this module.
+      const { hasWait, notDispatchable } = require(process.argv[2]);
       const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
       const cands = [], reasons = [], failures = new Map();
       try {
@@ -1004,14 +1009,30 @@ seat_queue_rows() {
         const history = failures.get(id) || [];
         if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
         const state = String(r.state || "");
+        // The 不可派 classes, from the ONE shared predicate (scripts/lib/dispatch-skip.js),
+        // where appropriate so an operator can tell "parked" apart from
+        // "already owned" in the reason list: state_waiting (state is `waiting`),
+        // not_dispatchable (an explicit 不可派 marker: intake/long-running ticket, no
+        // implementation content) and waiting_on (a typed wait). Order matters: a parked row
+        // that ALSO carries the marker is named state_waiting. The marker is checked for BOTH
+        // open and queued rows — requeue clears the wait, it does not un-mark — while the wait
+        // class applies to non-queued rows only: task_requeue already cleared a requeued
+        // ticket wait and an unclaimed queued ticket is still pickable. fleet stores
+        // waiting_on as an object, so String({}) reads as "[object Object]": the retired
+        // String() shape read an EMPTIED wait as present and stranded every requeued ticket;
+        // the shared predicate reads a wait only when its value is demonstrably non-empty.
+        // (No apostrophes in this comment: the program is single-quoted in the shell.)
+        if (state === "waiting") { reasons.push({ id, reason: "state_waiting" }); continue; }
+        if (state !== "open" && state !== "queued") continue;
+        if (notDispatchable(r)) { reasons.push({ id, reason: "not_dispatchable" }); continue; }
+        if (state !== "queued" && hasWait(r.waiting_on)) { reasons.push({ id, reason: "waiting_on" }); continue; }
         // `open` and `queued` are pickable: task_requeue returns a ticket to `queued`, so a
         // filter that only accepts `open` never re-enters such a ticket into the seat candidates.
         // task_accepted/accepted mean the assignee already owns it (re-picking would
         // double-dispatch), result_reported means handed in.
-        if (state !== "open" && state !== "queued") continue;
         // A queued ticket the queue has already claimed is on another lane: picking it would
         // double-dispatch, so name it and skip. Open tickets carry no claim, and an unclaimed
-        // queued ticket falls through to the same title/waiting/umbrella checks as an open one.
+        // queued ticket falls through to the same title/marker/umbrella checks as an open one.
         if (state === "queued" && r.queue_claimed) { reasons.push({ id, reason: "queue_claimed" }); continue; }
         const title = String(r.title || "").trim();
         const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
@@ -1031,22 +1052,12 @@ seat_queue_rows() {
         }
         // fleet stores waiting_on as an object; String({}) is "[object Object]", so the old
         // String()-based check treated an emptied wait as present and stranded requeued tickets.
-        // A wait is present only when a string is non-empty or the object carries a non-empty
-        // kind/target/raw/id. For a queued ticket the wait was already cleared by task_requeue,
-        // so ignore waiting_on entirely. (No apostrophes in this comment: the program is
-        // single-quoted in the shell.)
-        const nonEmptyWaitValue = (v) => v !== null && v !== undefined && String(v).trim() !== "";
-        const hasWait = (w) => w === null || w === undefined ? false
-          : typeof w === "object" ? ["kind", "target", "raw", "id"].some((k) => nonEmptyWaitValue(w[k]))
-          : String(w).trim() !== "";
-        if (state !== "queued" && hasWait(r.waiting_on)) {
-          reasons.push({ id, reason: "waiting_on" });
-          continue;
-        }
+        // The wait shape now comes from the shared module (hasWait above), so this entry and
+        // lane-pipe/queue-owner.sh cannot drift apart on what counts as a wait.
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
         const revision = [r.task?.revision, r.revision, r.task?.version, r.version].find(v => typeof v === "string" && v !== "") || "";
-        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120), revision });
+        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].replace(/[\t\n]/g, " ").slice(0, 120), revision });
       }
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       for (const c of cands) {
@@ -1054,7 +1065,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-    });' "$state_dir/refill-sweep-failures.jsonl" 2>"$REFILL_SWEEP_REASONS_FILE"
+    });' "$state_dir/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" 2>"$REFILL_SWEEP_REASONS_FILE"
 }
 
 # One merged-check for one ticket, the same call dispatch-refill's pick makes: rc 3 merged,
@@ -1234,7 +1245,17 @@ sweep_seat() { # <member>
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
     startable=0
-    while IFS=$'\t' read -r cid _crev _ctitle; do
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      # The stream line is id<TAB>revision<TAB>title: split on the tabs explicitly so an EMPTY
+      # revision stays empty (bash `read -r cid _crev _ctitle` with IFS=tab collapses the empty
+      # middle field and lets the TITLE land in _crev, which then reaches refill-claim as a
+      # --revision and is refused by its charset). cid/rev/title below keep that contract.
+      cid="${row%%$'\t'*}"
+      row="${row#*$'\t'}"
+      _crev="${row%%$'\t'*}"
+      _ctitle="${row#*$'\t'}"
+      [ "$row" = "$_ctitle" ] && _ctitle=""
       [ -n "$cid" ] || continue
       if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then continue; fi
       # A version that already completed or failed confirmed stays settled.

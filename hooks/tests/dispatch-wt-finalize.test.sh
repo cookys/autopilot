@@ -24,6 +24,11 @@ export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR
 # lib.sh exports a fleet-task sentinel, so dispatch takes the ticket-lock path; keep the lock
 # dir inside TEST_TMP (repo pattern: cursor-broker-runner.test.sh, dispatch-hetero-disk-guard)
 # so the suite never depends on the host's /tmp being writable.
+# bwrap is unavailable on some hosts (unprivileged user namespaces denied); the Claude-home deny
+# sandbox would then die before any worktree, and every Layer-2 case would report the bwrap
+# refusal instead of the registry behaviour under test. Same override the sibling hetero suites
+# use (_keep-tmp.test.sh). The deny sandbox is not the subject of this suite.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.t/locks"; mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 
 FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures"

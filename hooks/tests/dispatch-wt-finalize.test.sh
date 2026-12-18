@@ -155,6 +155,16 @@ export AUTOPILOT_DISPATCH_END_SWEEP=0
 # user). Give each suite run its own so a host-wide default can never sink the cases.
 export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/wtf-orphan-state"; mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
 chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+# Worktree placement goes through resolve-repo-placement.js, which prefers the host fast disk
+# (AUTOPILOT_FAST_ROOT, else ~/.config/autopilot/fast-root, else /fast/<user> when writable) over
+# the <main>/.claude/worktrees placement. On a host WITH a usable fast disk the fixture worktree —
+# and the registry record's `path` case2 asserts on — would land OUTSIDE the fixture repo
+# (e.g. <fast>/hetero-wt/hetero-<slug>-XXXXXX) and the "record path under the fixture repo"
+# assertion would fail for a placement reason, not a registry one. This suite never tests
+# placement itself: switch the fast-root candidate off (same pattern as
+# resolve-repo-placement.test.sh) so every case's worktree stays under its fixture repo on ANY
+# host, with or without a host fast disk.
+export AUTOPILOT_FAST_ROOT=off
 
 # agy stub machinery (same canonical envelope the lifecycle suite uses).
 PROMPT="$TEST_TMP/wtf-prompt.txt"

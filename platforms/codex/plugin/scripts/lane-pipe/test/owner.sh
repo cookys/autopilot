@@ -275,6 +275,10 @@ chmod +x "$mut_owner"
 # The config is sourced after the environment, so override the quota in a
 # separate fixture. The empty queue initializes its limit from this quota.
 cp "$LANE_PIPE_CONFIG" "$tmp/mut-config"
+mkdir -p "$tmp/mut-state"
+cp -R "$tmp/state/runs" "$tmp/mut-state/"
+cp "$tmp/state/pipe.result" "$tmp/mut-state/"
+echo "STATE=$tmp/mut-state" >> "$tmp/mut-config"
 echo 'LANE_TARGET=4' >> "$tmp/mut-config"
 if out_mut=$(LANE_PIPE_CONFIG="$tmp/mut-config" "$mut_owner" --dry-run 2>"$tmp/mut-owner.err"); then :; else
   cat "$tmp/mut-owner.err" >&2

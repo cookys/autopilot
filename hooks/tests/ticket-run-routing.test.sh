@@ -126,6 +126,9 @@ if cmp -s "$SCRIPT" "$MUT_SEAT_DIR/ticket-run.sh"; then
   fail "review-seat negative control: mutant identical to the real script (seat-resolution anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_SEAT_DIR/lib"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393) and the mutant's
+  # SELF_DIR is this dir: without the copy the mutant dies exit 4 before any dispatch.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_SEAT_DIR/refill-claim.sh"
   : > "$FAKE_FLEET_LOG"
   rm -f "$MODE_DIR/review-calls"
   : > "$TEST_TMP/fake-args.txt"
@@ -505,6 +508,9 @@ if cmp -s "$SCRIPT" "$LF_MUT_DIR/ticket-run.sh"; then
   fail "case34: mutant identical to the real script (lane_retried guard anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$LF_MUT_DIR/lib"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393) and the mutant's
+  # SELF_DIR is this dir: without the copy the mutant dies exit 4 before any dispatch.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$LF_MUT_DIR/refill-claim.sh"
   : > "$TEST_TMP/fake-args.txt.lfmut"
   rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-lane-calls" "$LF_JUMPSTATE"
   (
@@ -617,6 +623,10 @@ else
   # here the mutant run dies with MODULE_NOT_FOUND before it can land, and BOTH assertions
   # below would go red for the wrong reason. Same convention as case 22's attach-receipt copy.
   cp "$REPO_ROOT/scripts/land-branch.js" "$GEN_MUT_DIR/land-branch.js"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393) too: without the
+  # copy the mutant dies exit 4 before any dispatch, and the assertion below would go red
+  # for the wrong reason.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$GEN_MUT_DIR/refill-claim.sh"
   : > "$FAKE_FLEET_LOG"
   rm -f "$MODE_DIR/review-calls"
   : > "$TEST_TMP/fake-args.txt.gen2m"
@@ -706,6 +716,9 @@ if cmp -s "$SCRIPT" "$KR_MUT_DIR/ticket-run.sh"; then
   fail "case38: mutant identical to the real script (absorbed-red reset anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$KR_MUT_DIR/lib"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393) and the mutant's
+  # SELF_DIR is this dir: without the copy the mutant dies exit 4 before any dispatch.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$KR_MUT_DIR/refill-claim.sh"
   : > "$TEST_TMP/fake-args.txt.krm"
   rm -f "$MODE_DIR/review-calls"
   (

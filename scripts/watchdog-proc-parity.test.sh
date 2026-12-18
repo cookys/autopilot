@@ -697,6 +697,7 @@ chmod 000 "$FP2/777777/task/777777/children"
 sed 's|/proc/|"$FP2"/|g' "$NEW_SRC" > "$SANDBOX/fake-proc2-fns.sh"
 # shellcheck disable=SC1090
 . "$SANDBOX/fake-proc2-fns.sh"
+WORKER_RP=777777; WORKER_RP_START="$(_watchdog_proc_starttime 777777)"
 FP_RC_OUT="$(_worker_has_busy_descendant 777777; echo $?)"
 if [ "$FP_RC_OUT" = "0" ]; then
   echo "  ok: unreadable children file judged busy (fail closed)"
@@ -705,6 +706,34 @@ else
   COMPARE_RC=1
 fi
 SCENARIOS_RAN=$(( ${SCENARIOS_RAN:-3} + 1 ))
+
+# --- scenarios 8–10: wrapper, zombie-only and reused leader (fake /proc) --------
+echo "== scenarios 8–10: wrapper, zombie and pid reuse =="
+FP3="$SANDBOX/fake-proc3"
+mkdir -p "$FP3/800001/task/800001" "$FP3/800002/task/800002" "$FP3/800003/task/800003"
+printf '800001 (setsid) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1000 0\n' > "$FP3/800001/stat"
+printf '800002 (agent) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2000 0\n' > "$FP3/800002/stat"
+printf '800003 (tool) Z 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 3000 0\n' > "$FP3/800003/stat"
+printf 'setsid\n' > "$FP3/800001/comm"
+printf 'agent\n' > "$FP3/800002/comm"
+printf '800002\n' > "$FP3/800001/task/800001/children"
+: > "$FP3/800002/task/800002/children"
+sed 's|/proc/|"$FP3"/|g' "$NEW_SRC" > "$SANDBOX/fake-proc3-fns.sh"
+# shellcheck disable=SC1090
+. "$SANDBOX/fake-proc3-fns.sh"
+WORKER_RP=800001; WORKER_RP_START=1000
+FP_RC_OUT="$(_worker_has_busy_descendant 800001; echo $?)"
+[ "$FP_RC_OUT" = 1 ] || { echo "  MISMATCH wrapper: expected idle, got $FP_RC_OUT" >&2; COMPARE_RC=1; }
+printf '800003\n' > "$FP3/800002/task/800002/children"
+FP_RC_OUT="$(_worker_has_busy_descendant 800001; echo $?)"
+[ "$FP_RC_OUT" = 1 ] || { echo "  MISMATCH zombie: expected idle, got $FP_RC_OUT" >&2; COMPARE_RC=1; }
+printf '800003 (tool) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 3000 0\n' > "$FP3/800003/stat"
+FP_RC_OUT="$(_worker_has_busy_descendant 800001; echo $?)"
+[ "$FP_RC_OUT" = 0 ] || { echo "  MISMATCH live tool: expected busy, got $FP_RC_OUT" >&2; COMPARE_RC=1; }
+WORKER_RP_START=999
+FP_RC_OUT="$(_worker_has_busy_descendant 800001; echo $?)"
+[ "$FP_RC_OUT" = 1 ] || { echo "  MISMATCH reused pid: expected idle, got $FP_RC_OUT" >&2; COMPARE_RC=1; }
+SCENARIOS_RAN=$(( ${SCENARIOS_RAN:-3} + 3 ))
 
 # --- item-3 reverse test (mandatory): the unrelated setsid sleeper survived ALL
 # kill-path judgments above; the test kills it ITSELF now (own pid, starttime

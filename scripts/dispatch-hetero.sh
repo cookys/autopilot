@@ -10617,17 +10617,40 @@ _arm_worker_watchdog() {
 # Per-pid reads only (01MA4B4HHM): no whole-table `ps -e`; children come from
 # /proc/<pid>/task/*/children, one hop per wrapper level.
 _worker_has_busy_descendant() {
-  local pid="$1" f children found=0
+  local pid="$1" f children found kid rest rc current comm live sole
   case "$pid" in ''|*[!0-9]*) return 0 ;; esac
-  for f in /proc/"$pid"/task/*/children; do
-    [ -e "$f" ] || continue
-    found=1
-    [ -r "$f" ] || return 0
-    children="$(cat "$f")" || return 0
-    [ -z "$children" ] || return 0
+  rc=0
+  current="$(_watchdog_proc_starttime "$pid")" || rc=$?
+  case "$rc" in 1) return 1 ;; 2) return 0 ;; esac
+  if [ -n "${WORKER_RP_START:-}" ] && [ "$current" != "$WORKER_RP_START" ]; then return 1; fi
+  while :; do
+    found=0; live=0; sole=""
+    for f in /proc/"$pid"/task/*/children; do
+      [ -e "$f" ] || continue
+      found=1
+      [ -r "$f" ] || return 0
+      children="$(cat "$f")" || return 0
+      for kid in $children; do
+        case "$kid" in ''|*[!0-9]*) return 0 ;; esac
+        rc=0
+        rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
+        case "$rc" in 1) continue ;; 2) return 0 ;; esac
+        [ "${rest%% *}" = Z ] && continue
+        live=$((live + 1)); sole="$kid"
+      done
+    done
+    if [ "$found" -eq 0 ]; then
+      [ -d "/proc/$pid" ] && return 0
+      return 1
+    fi
+    [ "$live" -eq 0 ] && return 1
+    comm="$(cat "/proc/$pid/comm" 2>/dev/null)" || return 0
+    if { [ "$comm" = setsid ] || [ "$comm" = sudo ]; } && [ "$live" -eq 1 ]; then
+      pid="$sole"
+      continue
+    fi
+    return 0
   done
-  if [ "$found" -eq 0 ] && [ -d "/proc/$pid" ]; then return 0; fi
-  return 1
 }
 
 # Commit-quiescence: while the runner lives, poll cheaply; once HEAD is a strict descendant of base AND the
@@ -14181,7 +14204,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout 2>/dev/null || true
+      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook 2>/dev/null || true
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.

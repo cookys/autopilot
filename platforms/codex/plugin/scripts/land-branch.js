@@ -48,12 +48,15 @@
 // gate's verdict on the landing.
 //
 // Review-receipt head pin (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A): the merge takes the
-// SHA the review receipt names, never the branch tip. When the review JSON carries a
-// head_sha (40 or 64 lowercase hex — the dispatch-review result's own echo), the merge
-// runs at that exact commit and the branch ref must STILL point at it: a tip that moved
-// past the reviewed head (review A, merge B) is status review_head_moved (exit 1) with
-// the reason, before any merge git write. A receipt without a usable head_sha merges by
-// branch name as before.
+// SHA the review receipt names, never the branch tip. The review JSON must carry a
+// head_sha of 40 or 64 lowercase hex (the dispatch-review result's own echo; case-folded
+// here): the merge runs at that exact commit and the branch ref must STILL point at it —
+// a tip that moved past the reviewed head (review A, merge B) is status
+// review_head_moved (exit 1) with the reason, before any merge git write. Round 2 (fail
+// closed): a receipt WITHOUT a usable head_sha (absent, blank, uppercase, short) is
+// refused the same way — status review_head_moved, exit 1, before any merge write. There
+// is no branch-name fallback: merging an unreviewed branch name would let review A land
+// at tip B.
 //
 // Exit: 0 only for status landed or merged_not_pushed. Usage errors exit 2. Every other
 // failure exits 1. Never force-pushes and never passes --no-verify.
@@ -771,31 +774,48 @@ function main() {
   const detached = git(['checkout', '--detach', opts.baseRef]);
   if (detached.status !== 0) finish({ status: 'checkout_failed', detail: tail(detached.stderr || detached.stdout) }, 1);
 
-  // Review-receipt head pin: the merge takes the reviewed SHA itself, and the branch
-  // ref must still sit on it. A receipt head_sha that no longer matches the tip means
-  // the branch moved after the review (review A, merge B) — refuse before any merge
-  // write. An absent/unusable head_sha keeps the branch-name merge as before.
-  const receiptHead = typeof opts.review.head_sha === 'string' ? opts.review.head_sha.trim().toLowerCase() : '';
-  let mergeTarget = verifiedTip || opts.branch;
-  if (/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(receiptHead)) {
-    const resolvedReceipt = git(['rev-parse', '--verify', `${receiptHead}^{commit}`]);
-    if (resolvedReceipt.status !== 0) {
-      finish({ status: 'review_head_moved', detail: `review receipt head_sha ${receiptHead.slice(0, 12)}… does not resolve to a commit in this repo; refusing to merge` }, 1);
-    }
-    const receiptSha = resolvedReceipt.stdout.trim().toLowerCase();
-    const tipNow = git(['rev-parse', '--verify', `refs/heads/${branchLabel(opts.branch)}^{commit}`]);
-    if (tipNow.status !== 0) {
-      finish({ status: 'review_head_moved', detail: `review receipt pins ${receiptSha.slice(0, 12)}… but branch ref ${opts.branch} no longer exists; refusing to merge` }, 1);
-    }
-    if (tipNow.stdout.trim().toLowerCase() !== receiptSha) {
-      finish({
-        status: 'review_head_moved',
-        detail: `review receipt head_sha ${receiptSha.slice(0, 12)}… is not the branch tip ${tipNow.stdout.trim().slice(0, 12)}… (the branch moved after the review; merging the tip would merge unreviewed commits)`,
-      }, 1);
-    }
-    mergeTarget = receiptSha;
-    fs.appendFileSync(log.logPath, `review receipt head_sha ${receiptSha} == branch tip; merging the reviewed sha itself\n`);
+  // Review-receipt head pin (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A, round 2 fail closed):
+  // the merge takes the reviewed SHA itself, and the branch ref must still sit on it.
+  // A receipt WITHOUT a usable head_sha (absent, blank, not 40/64 lowercase hex — the
+  // echo is case-folded here) is refused with review_head_moved BEFORE any merge write:
+  // there is no branch-name / verifiedTip fallback, because merging an unreviewed branch
+  // name would let review A land at tip B. A receipt head_sha that no longer matches the
+  // tip means the branch moved after the review (review A, merge B) — same refusal.
+  const receiptHeadRaw = typeof opts.review.head_sha === 'string' ? opts.review.head_sha.trim() : '';
+  const receiptHead = receiptHeadRaw.toLowerCase();
+  if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(receiptHead)) {
+    finish({
+      status: 'review_head_moved',
+      detail: receiptHeadRaw
+        ? `review receipt head_sha ${receiptHeadRaw.slice(0, 12)}… is not 40/64 lowercase hex; refusing to merge (no branch-name fallback)`
+        : 'review receipt carries no usable head_sha; refusing to merge (no branch-name fallback)',
+    }, 1);
   }
+  const resolvedReceipt = git(['rev-parse', '--verify', `${receiptHead}^{commit}`]);
+  if (resolvedReceipt.status !== 0) {
+    finish({ status: 'review_head_moved', detail: `review receipt head_sha ${receiptHead.slice(0, 12)}… does not resolve to a commit in this repo; refusing to merge` }, 1);
+  }
+  const receiptSha = resolvedReceipt.stdout.trim().toLowerCase();
+  const tipNow = git(['rev-parse', '--verify', `refs/heads/${branchLabel(opts.branch)}^{commit}`]);
+  if (tipNow.status !== 0) {
+    finish({ status: 'review_head_moved', detail: `review receipt pins ${receiptSha.slice(0, 12)}… but branch ref ${opts.branch} no longer exists; refusing to merge` }, 1);
+  }
+  if (tipNow.stdout.trim().toLowerCase() !== receiptSha) {
+    finish({
+      status: 'review_head_moved',
+      detail: `review receipt head_sha ${receiptSha.slice(0, 12)}… is not the branch tip ${tipNow.stdout.trim().slice(0, 12)}… (the branch moved after the review; merging the tip would merge unreviewed commits)`,
+    }, 1);
+  }
+  // The adopted tip green (--result-file) is only usable when it IS the pinned sha:
+  // a mismatch means the receipt and the verify ran at different heads.
+  if (verifiedTip && verifiedTip.toLowerCase() !== receiptSha) {
+    finish({
+      status: 'review_head_moved',
+      detail: `tip_verify adopted at ${verifiedTip.slice(0, 12)}… but the review receipt pins ${receiptSha.slice(0, 12)}…; refusing to merge (the receipt does not name the verified tip)`,
+    }, 1);
+  }
+  const mergeTarget = receiptSha;
+  fs.appendFileSync(log.logPath, `review receipt head_sha ${receiptSha} == branch tip; merging the reviewed sha itself\n`);
 
   const merged = git(['merge', '--no-ff', '--no-commit', mergeTarget]);
   const inMerge = merging(git);

@@ -302,7 +302,15 @@ chmod +x "$FAKE_RAIL"
 REVIEW_STUB="$TEST_TMP/fake-review.sh"
 cat > "$REVIEW_STUB" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' '{"verdict":"SHIP-AS-IS","model":"fixture"}'
+# Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt must carry the
+# reviewed tip or the merge refuses — echo the --head-sha argv the run handed us.
+_prev=""
+_head=""
+for _a in "$@"; do
+  if [ "$_prev" = "--head-sha" ]; then _head="$_a"; fi
+  _prev="$_a"
+done
+printf '{"verdict":"SHIP-AS-IS","model":"fixture","head_sha":"%s"}\n' "$_head"
 exit 0
 EOF
 chmod +x "$REVIEW_STUB"

@@ -501,7 +501,15 @@ cat > "$FAKE_REVIEW_CWD" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
 printf 'CWD=%s\n' "$(pwd -P)" >> "$TICKET_RUN_FAKE_ARGS_FILE"
-printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+# Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): echo the reviewed tip like
+# the real rail — the merge refuses a receipt with no usable head_sha.
+_prev=""
+_head=""
+for _a in "$@"; do
+  if [ "$_prev" = "--head-sha" ]; then _head="$_a"; fi
+  _prev="$_a"
+done
+printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head"
 exit 0
 EOF
 chmod +x "$FAKE_REVIEW_CWD"

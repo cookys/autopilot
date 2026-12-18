@@ -109,7 +109,9 @@
 #              merge_ok=0, never an update-ref overwrite); then git merge --no-ff
 #              <review receipt head_sha> (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the
 #              reviewed SHA itself, never the mutable branch name; a tip that moved past
-#              the receipt sha refuses the merge — terminal review_head_moved),
+#              the receipt sha refuses the merge — terminal review_head_moved; round 2:
+#              a receipt with NO usable head_sha (40/64 lowercase hex) refuses too —
+#              there is no branch-name fallback),
 #              a worktree-list detection (a failed listing aborts with merge_ok=0 BEFORE
 #              the push, so origin/develop is never moved while the reported state says
 #              merge_failed), then push origin HEAD:develop, and repo-root's develop
@@ -131,9 +133,12 @@
 #              land-branch.js (TICKET_RUN_LAND seam): it re-checks the red set from THIS
 #              run's tests log (--suites-result — no suites re-run), applies the same
 #              --known-red list, merges --no-ff and pushes develop unless --no-push.
-#              Its refusal is classified by land-branch's own status, never a blanket red:
-#              new_red → red, push_failed → push_failed, conflict/merge_failed →
-#              merge_failed, an unparseable status → red (fail closed).
+#              The handoff carries the receipt head_sha and refuses (terminal
+#              review_head_moved) when the receipt has none usable — before land-branch
+#              is called. Its refusal is classified by land-branch's own status, never a
+#              blanket red: new_red → red, push_failed → push_failed,
+#              conflict/merge_failed → merge_failed, an unparseable status → red (fail
+#              closed).
 #   5. live    (only when --live <name>=<sha> was given) pins-json readback, run after
 #              the merge step — including when the merge failed or was skipped, so the
 #              readback always reflects what is actually live. The executable is
@@ -1639,10 +1644,11 @@ run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVI
   REVIEW_RUNNER_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the review receipt's head_sha — the tip the
   # SHIP-AS-IS verdict was actually given. The merge block below merges THIS sha (never
-  # the mutable branch name) and refuses when the branch tip has moved past it. Empty
-  # when the rail echoed no usable head_sha (40/64 lowercase hex); the merge block then
-  # falls back to the pre-pin branch-name merge.
-  REVIEW_HEAD_SHA_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.head_sha==="string"?j.head_sha:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+  # the mutable branch name) and refuses when the branch tip has moved past it. The echo
+  # is case-folded and kept only when it is 40/64 lowercase hex; anything else (absent,
+  # blank, uppercase, short) leaves it empty and BOTH merge blocks refuse (fail closed —
+  # they never fall back to the branch-name merge).
+  REVIEW_HEAD_SHA_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);const s=typeof j.head_sha==="string"?j.head_sha.trim().toLowerCase():"";process.stdout.write(/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s)?s:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   # Copy the review's usage object verbatim into tokens.review (same rule as local:
   # missing or non-object → null).
   if [ -n "$REVIEW_JSON" ]; then
@@ -2325,13 +2331,27 @@ MSG_FILE="$(mktemp -t ticket-run-merge-msg-XXXXXX)"
 MERGE_SHA=""
 merge_ok=1
 if [ -n "$KNOWN_RED" ]; then
+  # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt's head_sha
+  # must be usable BEFORE the handoff is built. run_review's echo is kept only when it is
+  # 40/64 lowercase hex (case-folded), so anything else here — absent, blank, uppercase,
+  # short — means the receipt pins nothing mergeable. The old rebuild dropped such a sha
+  # silently and land-branch fell back to the mutable branch name (review A, merge B);
+  # the run now refuses with terminal review_head_moved before land-branch is called.
+  if [[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    echo "ticket-run: review receipt carries no usable head_sha (40/64 lowercase hex); refusing to merge (the branch-name fallback is gone — review_head_moved)" >>"$MERGE_LOG"
+    MERGE_ENDED="$(now_iso)"
+    record_step "merge" "land_review_head_moved" "" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+    finish "review_head_moved" 1 "$(node -e '
+      const [log, receipt] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{merge_log:log, review_head_sha:receipt||null, branch_tip:null, reason:"the review receipt carries no usable head_sha (40/64 lowercase hex); the branch-name fallback is gone"}}));
+    ' "$MERGE_LOG" "${REVIEW_HEAD_SHA_ECHO:-}")"
+  fi
   REVIEW_JSON_FILE="$(mktemp -t ticket-run-review-json-XXXXXX.json)"
   # land-branch refuses a SHIP-AS-IS review with an empty model (usage exit 2), so an
   # unresolved review model rides as the runner name, never as an empty string.
   # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the rebuilt handoff JSON also carries the
-  # review receipt's head_sha (when the rail echoed one) — land-branch merges that SHA
-  # itself and refuses when the branch tip moved past it. The old rebuild dropped it,
-  # leaving land-branch to merge the mutable branch name (review A, merge B).
+  # review receipt's head_sha (validated above — an unusable one already refused here) —
+  # land-branch merges that SHA itself and refuses when the branch tip moved past it.
   node -e '
     const [model, runner, headSha] = process.argv.slice(1);
     const j = {verdict:"SHIP-AS-IS", model: model.trim() || "ticket-run", runner: runner.trim() || "ticket-run"};
@@ -2458,11 +2478,14 @@ else
     # branch name. When the branch tip has moved past the reviewed sha (review A, merge
     # B) the run refuses BEFORE the merge: the reason goes to the merge log and the
     # terminal is review_head_moved with the receipt sha and the current tip named.
-    # A receipt with no usable head_sha (the rail echoed none) keeps the branch-name
-    # merge, byte-identical to the pre-pin behaviour.
-    MERGE_TARGET="$BRANCH"
-    REVIEW_HEAD_MOVER=""
-    if [[ "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    # Round 2 (fail closed): a receipt with NO usable head_sha (absent, blank, not 40/64
+    # lowercase hex after the case-fold) ALSO refuses here — the branch-name fallback is
+    # gone; merging an unreviewed branch name would let review A land at tip B.
+    if [[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+      merge_ok=0
+      REVIEW_HEAD_MOVER=1
+      echo "ticket-run: review receipt carries no usable head_sha (40/64 lowercase hex); refusing to merge — the branch-name fallback is gone (review_head_moved)" >>"$MERGE_LOG"
+    else
       RECEIVED_HEAD_SHA="$REVIEW_HEAD_SHA_ECHO"
       BRANCH_TIP_SHA="$(wt_git rev-parse --verify --quiet "refs/heads/$BRANCH^{commit}" 2>>"$MERGE_LOG" | tr -d ' \n')" || BRANCH_TIP_SHA=""
       if [ -z "$BRANCH_TIP_SHA" ]; then
@@ -2633,14 +2656,15 @@ if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
   # checkout/pull/merge failed (the task names only push_failed for push; a failed
   # merge gets its own terminal so the state file never claims a push problem).
   # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: a review-receipt head refusal (the branch
-  # moved past the reviewed sha, or the receipt sha no longer resolves) gets its own
-  # terminal review_head_moved — the merge log carries the reason, the detail names the
+  # moved past the reviewed sha, the receipt sha no longer resolves, or the receipt
+  # carries NO usable head_sha — round 2 fail closed) gets its own terminal
+  # review_head_moved — the merge log carries the reason, the detail names the
   # receipt sha and the current tip so the ticket line says WHY it blocked.
   if [ -n "${REVIEW_HEAD_MOVER:-}" ]; then
     finish "review_head_moved" 1 "$(node -e '
-      const [log, receipt, tip] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{merge_log:log, review_head_sha:receipt||null, branch_tip:tip||null, reason:"the branch tip moved past the reviewed head; merging the tip would merge unreviewed commits"}}));
-    ' "$MERGE_LOG" "${REVIEW_HEAD_SHA_ECHO:-}" "${BRANCH_TIP_SHA:-}")"
+      const [log, receipt, tip, reason] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{merge_log:log, review_head_sha:receipt||null, branch_tip:tip||null, reason}}));
+    ' "$MERGE_LOG" "${REVIEW_HEAD_SHA_ECHO:-}" "${BRANCH_TIP_SHA:-}" "the review receipt does not pin the branch tip the verdict was given (moved past, unresolvable, or no usable head_sha); refusing to merge")"
   fi
   finish "merge_failed" 1 "$(node -e '
     const [log] = process.argv.slice(1);

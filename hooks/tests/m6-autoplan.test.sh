@@ -517,6 +517,14 @@ OUT_BODY10="$TEST_TMP/out-body-n10.txt"
 R10_OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$WORK10" --branch feat/planned --plan "${P10_PATH}@${P10_SHA}" --id planned --review-json "$REV_PLANNED" --base origin/develop --body-file "$BODY1" --out-body "$OUT_BODY10" 2>"$TEST_TMP/n10-rcpt.err")"
 assert_eq "$?" "0" "N10 positive: receipt succeeds (err=$(cat "$TEST_TMP/n10-rcpt.err"))"
 
+# Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt command advances
+# the branch tip (receipt commit) and reports it as receipt_commit. land-branch now merges the
+# receipt's head_sha and refuses when it no longer matches the tip — there is no branch-name /
+# verifiedTip fallback — so the review must name the tip it is handed, exactly like the real
+# rail (review --head-sha = the branch tip). Re-echo the post-receipt tip as head_sha.
+R10_TIP="$(jget "$R10_OUT" receipt_commit)"
+write_review_json "$REV_PLANNED" "grok" "grok-4.7" "SHIP-AS-IS" "$R10_TIP"
+
 LAND10_OUT="$(cd "$WORK10" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/planned --review-json "$REV_PLANNED" --fleet-task "$FLEET_ID" --body-file "$OUT_BODY10" --review-generation 1 --suites none --push 2>"$TEST_TMP/n10-land.err")"
 assert_eq "$?" "0" "N10 positive: land-branch lands autoplan branch through real M6 gate ($LAND10_OUT)"
 assert_eq "$(jget "$LAND10_OUT" status)" "landed" "N10 positive: status=landed"

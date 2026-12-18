@@ -1002,4 +1002,176 @@ assert_eq "$(detail_field "$TICKET_OUT" land_status)" "review_head_moved" \
 [ "$DEVELOP_BEFORE_KR" = "$(git -C "$WORK" rev-parse develop)" ] \
   || fail "merge pin known-red stale: develop moved on a refused landing"
 
+# ---- 44. round 2 (fail closed): a receipt with NO usable head_sha refuses BOTH merge
+# points — there is no branch-name fallback (review A would land at tip B ----
+# (a) direct path: a blank head_sha (the receipt echoes none) refuses with terminal
+# review_head_moved, exit 1, develop unmoved, and the merge log names the refusal.
+# (b) known-red handoff: the SAME receipt refuses BEFORE land-branch is called — the
+# fake land's call log stays empty.
+# (c) negative controls: strip the fail-closed check from a copy of the script (one
+# sed per merge point; sed_mutant/sed_mutate refuse an anchor that missed, and the
+# cmp guard below catches a no-op) and the SAME fixtures merge by branch name — the
+# pre-round-2 fail-open behaviour. RED before the fix means green by construction.
+make_repo mergepin_nohead_direct
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship_head_echo\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$MODE_DIR/review-head-sha"   # blank plant: the receipt echoes "head_sha":"" (absent/blank)
+DEVELOP_BEFORE_NOHEAD="$(git -C "$WORK" rev-parse develop)"
+run_ticket "$WORK" "$TEST_TMP/state-mergepin-nohead-direct.json"
+assert_eq "$TICKET_RC" "1" "no usable head_sha direct: the run exits 1 — the branch-name fallback is gone"
+assert_eq "review_head_moved" "$(jfield "$TICKET_OUT" terminal)" "no usable head_sha direct: terminal review_head_moved"
+[ "$DEVELOP_BEFORE_NOHEAD" = "$(git -C "$WORK" rev-parse develop)" ] \
+  || fail "no usable head_sha direct: develop moved on a receipt without a usable head_sha"
+MERGE_LOG_NOHEAD="$(node -e '
+  const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const s = (j.steps || []).find((x) => x.step === "merge");
+  process.stdout.write(String((s && s.log) || ""));
+' "$TEST_TMP/state-mergepin-nohead-direct.json" 2>/dev/null)"
+assert_contains "$(cat "$MERGE_LOG_NOHEAD" 2>/dev/null)" "no usable head_sha" \
+  "no usable head_sha direct: the merge log names the refusal"
+rm -f "$MODE_DIR/review-head-sha"
+
+# (b) known-red handoff: the run refuses before land-branch is called. The fake land
+# below records one line per call; after a refused run the log must be EMPTY.
+FAKE_LAND_NOHEAD="$TEST_TMP/fake-land-nohead.js"
+FAKE_LAND_NOHEAD_LOG="$TEST_TMP/fake-land-nohead.log"
+cat > "$FAKE_LAND_NOHEAD" <<'EOF'
+#!/usr/bin/env node
+// Records every call (the handoff head_sha), then replays land-branch's landed shape.
+const fs = require('fs');
+let reviewJson = '';
+for (let i = 0; i < process.argv.length; i += 1) {
+  if (process.argv[i] === '--review-json') reviewJson = process.argv[i + 1] || '';
+}
+let headSha = '';
+try { headSha = String(JSON.parse(fs.readFileSync(reviewJson, 'utf8')).head_sha || ''); } catch {}
+fs.appendFileSync(process.env.FAKE_LAND_NOHEAD_LOG, `${headSha}\n`);
+process.stdout.write(JSON.stringify({ status: 'landed', sha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' }) + '\n');
+EOF
+make_repo mergepin_nohead_knownred
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship_head_echo\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$MODE_DIR/review-head-sha"   # blank plant: absent/blank receipt
+: > "$FAKE_LAND_NOHEAD_LOG"
+export TICKET_RUN_LAND="$FAKE_LAND_NOHEAD" FAKE_LAND_NOHEAD_LOG
+DEVELOP_BEFORE_NOHEAD_KR="$(git -C "$WORK" rev-parse develop)"
+run_ticket "$WORK" "$TEST_TMP/state-mergepin-nohead-kr.json" --known-red "$KNOWN_RED_TO"
+# Clear the land seam so later cases never ride the fake land, but KEEP FAKE_LAND_NOHEAD_LOG
+# defined: the assertions below read it, and the (c2) negative control re-uses the same path.
+unset TICKET_RUN_LAND
+rm -f "$MODE_DIR/review-head-sha"
+assert_eq "$TICKET_RC" "1" "no usable head_sha known-red: the run exits 1 before the handoff"
+assert_eq "review_head_moved" "$(jfield "$TICKET_OUT" terminal)" "no usable head_sha known-red: terminal review_head_moved"
+# Line count, not content: the fake records one line per call, but this fixture's head_sha
+# is BLANK, so a call would append an EMPTY line — $(cat) strips it and reads as "never
+# called". The line count is the true discriminator: 0 = never called, >=1 = called.
+assert_eq "0" "$(wc -l < "$FAKE_LAND_NOHEAD_LOG" 2>/dev/null || echo 0)" \
+  "no usable head_sha known-red: land-branch was NEVER called (the refusal precedes the handoff)"
+[ "$DEVELOP_BEFORE_NOHEAD_KR" = "$(git -C "$WORK" rev-parse develop)" ] \
+  || fail "no usable head_sha known-red: develop moved on a receipt without a usable head_sha"
+
+# (c1) negative control, direct path: neuter the fail-closed refusal in a copy of the
+# script and re-run the blank-receipt fixture. WITHOUT the check the mutant falls back
+# to the branch-name merge (the pre-round-2 fail-open shape): terminal merged.
+# The mutation is THREE seds (sed_mutant for the first, sed_mutate on the result for the
+# rest — the case-20/22 two-sed shape), because a single `if false` on the guard is NOT
+# enough: `if false; then <refuse>; else <tip-check>; fi` still RUNS the else, and the
+# else's receipt-vs-tip comparison refuses a blank echo. So:
+#   1. guard → `if false`  — the no-head_sha refusal branch is skipped, the else runs;
+#   2. the receipt-vs-tip `elif` → `elif false` — that comparison no longer refuses;
+#   3. the final `MERGE_TARGET="$RECEIVED_HEAD_SHA"` → `MERGE_TARGET="$BRANCH"` — the
+#      merge target is the branch name, the pre-round-2 target, so the merge block below
+#      runs `git merge --no-ff "$BRANCH"` exactly as before the fix.
+# `@` is the sed delimiter (neither the regex `|` nor the `# MUTANT` comment collides),
+# and the guard's character classes are escaped (`\[0-9a-f\]`) so sed matches them as
+# literal text, not as single-char classes.
+NOHEAD_MUT_DIR="$TEST_TMP/mutant-scripts-nohead"; mkdir -p "$NOHEAD_MUT_DIR"
+sed_mutant "$SCRIPT" "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^    if \[\[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^(\[0-9a-f\]{40}|\[0-9a-f\]{64})$ ]]; then$@    if false; then # MUTANT: the no-head_sha refusal is gone@'
+sed_mutate "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^      elif \[ "$BRANCH_TIP_SHA" != "$RECEIVED_HEAD_SHA" \]; then$@      elif false; then # MUTANT: the receipt-vs-tip check is gone@'
+sed_mutate "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^        MERGE_TARGET="$RECEIVED_HEAD_SHA"$@        MERGE_TARGET="$BRANCH" # MUTANT: merge the branch name, the pre-fix target@'
+if cmp -s "$SCRIPT" "$NOHEAD_MUT_DIR/ticket-run.sh"; then
+  fail "case44: mutant identical to the real script (direct fail-closed anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$NOHEAD_MUT_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$NOHEAD_MUT_DIR/refill-claim.sh"
+  make_repo mergepin_nohead_mut
+  printf 'committed\n' > "$MODE_DIR/hetero"
+  printf 'ship_head_echo\n' > "$MODE_DIR/review"
+  printf 'pass\n' > "$MODE_DIR/suites"
+  : > "$MODE_DIR/review-head-sha"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt.noheadmut"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.noheadmut" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$NOHEAD_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-mergepin-noheadmut.json" --no-push
+  ) >"$TEST_TMP/ticket-run-noheadmut.out" 2>/dev/null
+  NOHEAD_MUT_RC=$?
+  rm -f "$MODE_DIR/review-head-sha"
+  assert_eq "$NOHEAD_MUT_RC" "0" "case44 direct negative control: RED (intended) — without the fail-closed check the mutant merges by branch name (the pre-fix fail-open shape)"
+  assert_eq "$(jfield "$(cat "$TEST_TMP/state-mergepin-noheadmut.json" 2>/dev/null)" terminal)" "merged" \
+    "case44 direct negative control: the mutant's terminal is merged — the fail-closed check is what refused"
+fi
+rm -f "$TEST_TMP/fake-args.txt.noheadmut"
+
+# (c2) negative control, known-red handoff: strip the pre-handoff refusal in a copy of
+# the script and re-run the blank-receipt fixture. WITHOUT it the handoff is built
+# without a head_sha, the fake land answers landed, and the run merges — land-branch
+# was called after all.
+NOHEAD_KR_DIR="$TEST_TMP/mutant-scripts-nohead-kr"; mkdir -p "$NOHEAD_KR_DIR"
+# As (c1), the anchor escapes the guard's character classes (`\[0-9a-f\]`) and uses `@`
+# as the delimiter. Here `if false` is enough: with the pre-handoff refusal gone the
+# handoff is still built and land-branch is still called (the fake answers landed), so
+# the run merges — the pre-round-2 fail-open shape. (The direct path needed the extra
+# `MERGE_TARGET="$BRANCH"` because its else branch would still refuse on a blank echo.)
+sed_mutant "$SCRIPT" "$NOHEAD_KR_DIR/ticket-run.sh" 's@^  if \[\[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^(\[0-9a-f\]{40}|\[0-9a-f\]{64})$ ]]; then$@  if false; then # MUTANT: pre-handoff refusal off@'
+if cmp -s "$SCRIPT" "$NOHEAD_KR_DIR/ticket-run.sh"; then
+  fail "case44: mutant identical to the real script (known-red fail-closed anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$NOHEAD_KR_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$NOHEAD_KR_DIR/refill-claim.sh"
+  make_repo mergepin_nohead_krm
+  printf 'committed\n' > "$MODE_DIR/hetero"
+  printf 'ship_head_echo\n' > "$MODE_DIR/review"
+  printf 'pass\n' > "$MODE_DIR/suites"
+  : > "$MODE_DIR/review-head-sha"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$FAKE_LAND_NOHEAD_LOG"
+  : > "$TEST_TMP/fake-args.txt.noheadkrm"
+  export TICKET_RUN_LAND="$FAKE_LAND_NOHEAD" FAKE_LAND_NOHEAD_LOG
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.noheadkrm" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$NOHEAD_KR_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-mergepin-noheadkrm.json" --no-push --known-red "$KNOWN_RED_TO"
+  ) >"$TEST_TMP/ticket-run-noheadkrm.out" 2>/dev/null
+  NOHEAD_KRM_RC=$?
+  # Clear the land seam; keep FAKE_LAND_NOHEAD_LOG so the assertion below can read it.
+  unset TICKET_RUN_LAND
+  rm -f "$MODE_DIR/review-head-sha"
+  assert_eq "$NOHEAD_KRM_RC" "0" "case44 known-red negative control: RED (intended) — without the pre-handoff refusal the mutant hands off and merges (the pre-fix fail-open shape)"
+  assert_eq "$(jfield "$(cat "$TEST_TMP/state-mergepin-noheadkrm.json" 2>/dev/null)" terminal)" "merged" \
+    "case44 known-red negative control: the mutant's terminal is merged — the pre-handoff refusal is what stopped it"
+  # Line count, not content: the mutant hands off with a BLANK head_sha, so the fake records
+  # one call as an EMPTY line — $(cat) strips it. The line count proves the call happened
+  # (>=1), which is what the negative control must show (44(b) above shows 0).
+  [ "$(wc -l < "$FAKE_LAND_NOHEAD_LOG" 2>/dev/null || echo 0)" -ge 1 ] \
+    || fail "case44 known-red negative control: the mutant never called land-branch (the control proves nothing)"
+fi
+rm -f "$TEST_TMP/fake-args.txt.noheadkrm"
+rm -rf "$NOHEAD_MUT_DIR" "$NOHEAD_KR_DIR"
+
 finalize_test

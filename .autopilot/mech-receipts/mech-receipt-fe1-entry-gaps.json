@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-fe1-entry-gaps.md@6d7c2d3be75068f8dda86836e507178a82876f8e#fe1-entry-gaps",
+  "plan_base_sha": "6d7c2d3be75068f8dda86836e507178a82876f8e",
+  "trio_artifact": "trio-fe1-entry-gaps.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of 23c497b6401847ca75ae7f2bcfe810dff6abd1b9) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "fe1-entry-gaps",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "23c497b6401847ca75ae7f2bcfe810dff6abd1b9",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=case 44's four sed anchors in hooks/tests/ticket-run-routing.test.sh (direct no-head if, receipt-vs-tip elif, MERGE_TARGET, known-red pre-handoff if) against the ticket-run.sh guards; evidence=regex dollar before ` ]]; then` is `\\$` on both ifs, elif uses `\\$BRANCH_TIP_SHA` and `\\$RECEIVED_HEAD_SHA` in the case-42 shape, MERGE_TARGET uses `\\$RECEIVED_HEAD_SHA` with the final `$` left as the EOL anchor after the closing quote, indents 4/6/8/2 match those four source lines, the `${REVIEW_HEAD_SHA_ECHO:-}` dollar sits before `{` so BRE keeps it literal and the anchor still matches, cmp still rejects an identical mutant, and tip verification passed; conclusion=the blank-receipt negative control can rewrite those guards into a branch-name merge, case44-sed-dollar is resolved, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SvqEJA",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f57939198e7b223db956a210872c32e88a1213d77190d46d2d8232663b128cc7",
+      "head_sha": "23c497b6401847ca75ae7f2bcfe810dff6abd1b9",
+      "read_sha": "23c497b6401847ca75ae7f2bcfe810dff6abd1b9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "ab6dbe638e829cba8a2faeb7bcd15f3ce6171aa8",
+      "after": "cb83a64bd04c92420fb147c4b1b1b3a47f5cf733"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "f48f5fd81266d8c86e64e704d1b3659c3db56202",
+      "after": "717730fb2d8e1e424169d278242770e7f87b2155"
+    }
+  ]
+}

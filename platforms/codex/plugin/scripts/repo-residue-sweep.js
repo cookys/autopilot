@@ -1804,11 +1804,17 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     let markerRereadFailed = false;
     try { markerFinal = parseSchema2Marker(markerFile); } catch { markerRereadFailed = true; }
     if (!markerRereadFailed && markerFinal === null) {
-      // parseSchema2Marker returned null: the file is gone. Confirm before trusting it — a marker
-      // that still exists under a failed lstat (EACCES on the directory, a transient error) is a
-      // failed re-read, not an absent marker.
+      // parseSchema2Marker returned null: the file is gone. Confirm before trusting it — the
+      // confirming lstat must only read ENOENT/ENOTDIR (the path components genuinely absent) as
+      // "absent"; ANY other error (EACCES, EIO, EPERM, ...) leaves the marker's state unknowable
+      // and its lease unjudged, so markerRereadFailed is set and the tree is KEPT (lstat-error-
+      // as-absent fix: before this, every error was read as absent and a live-lease marker under a
+      // failing lstat was deleted).
       let markerStillThere = false;
-      try { fs.lstatSync(markerFile); markerStillThere = true; } catch { markerStillThere = false; }
+      try { fs.lstatSync(markerFile); markerStillThere = true; }
+      catch (e) {
+        if (!(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'))) markerRereadFailed = true;
+      }
       if (markerStillThere) markerRereadFailed = true;
     }
     if (!markerRereadFailed && markerFinal && markerFinal.valid === false) markerRereadFailed = true;

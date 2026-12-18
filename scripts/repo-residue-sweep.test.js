@@ -877,8 +877,16 @@ test('auto reap keeps a worktree registered via a symlink path when a process st
 //              {valid:false, why:'marker unreadable'} — the marker EXISTS but cannot be judged.
 //   invalid  — the Nth readFileSync returns half-written marker content (no trailing newline):
 //              parseSchema2Marker returns {valid:false} — same contract, different injection.
-//   absent   — the Nth lstatSync throws ENOENT: parseSchema2Marker returns null (file absent) and
-//              the reaper's confirming lstat also fails — the removal must PROCEED.
+//   absent   — from the Nth lstatSync EVERY call throws ENOENT: parseSchema2Marker returns null
+//              (file absent) and the reaper's confirming lstat also fails — the removal must
+//              PROCEED. The counter is lstat-only and sticky from the Nth call: sharing one
+//              counter with readFileSync (or firing on a single call) let the confirming lstat
+//              see the real marker, so the test never proved absent-marker removal — verified by
+//              mutant: the old single-shot hook on this fixture keeps the tree (the confirming
+//              lstat succeeds, marker_reread_failed) and the test goes red.
+//   error    — from the Nth lstatSync EVERY call throws the FX_ERR code (default EACCES): the
+//              reaper's confirming lstat fails with a NON-absence error — the marker's state is
+//              unknowable, so the tree must be KEPT with why=marker_reread_failed.
 function markerHookFile(root, mode) {
   const file = path.join(root, `fx-hook-${mode}.js`);
   fs.writeFileSync(file, `
@@ -886,12 +894,14 @@ function markerHookFile(root, mode) {
 const fs = require('fs');
 const target = process.env.FX_MARKER;
 const nth = Number(process.env.FX_NTH || '3');
+const errCode = process.env.FX_ERR || 'EACCES';
 const mode = ${JSON.stringify(mode)};
 const origRead = fs.readFileSync;
 const origLstat = fs.lstatSync;
 let n = 0;
+let m = 0;
 fs.readFileSync = function (p, opts) {
-  if (String(p) === target) {
+  if (String(p) === target && (mode === 'throw' || mode === 'invalid')) {
     n += 1;
     if (n === nth) {
       if (mode === 'throw') throw new Error('fx: injected read failure');
@@ -901,9 +911,9 @@ fs.readFileSync = function (p, opts) {
   return origRead.call(this, p, opts);
 };
 fs.lstatSync = function (p) {
-  if (String(p) === target && mode === 'absent') {
-    n += 1;
-    if (n === nth) { const e = new Error('fx: injected absent marker'); e.code = 'ENOENT'; throw e; }
+  if (String(p) === target && (mode === 'absent' || mode === 'error')) {
+    m += 1;
+    if (m >= nth) { const e = new Error('fx: injected ' + mode + ' marker'); e.code = mode === 'absent' ? 'ENOENT' : errCode; throw e; }
   }
   return origLstat.call(this, p);
 };
@@ -911,9 +921,9 @@ fs.lstatSync = function (p) {
   return file;
 }
 
-function runAutoReapMarkerHooked(repo, root, markerFile, mode, nth = 3) {
+function runAutoReapMarkerHooked(repo, root, markerFile, mode, nth = 3, hookEnv = {}) {
   const hook = markerHookFile(root, mode);
-  return runAutoReap(repo, root, hook, { FX_MARKER: markerFile, FX_NTH: String(nth) });
+  return runAutoReap(repo, root, hook, { FX_MARKER: markerFile, FX_NTH: String(nth), ...hookEnv });
 }
 
 function auditRowsOf(home) {
@@ -967,8 +977,10 @@ test('auto reap removes a worktree whose marker is absent at the last re-read (l
     const markerFile = path.join(wt, '.autopilot-worktree');
     // The marker is valid at scan time and GONE at the final re-read (the marker may legitimately
     // have been removed between scan and re-read): the removal proceeds as before — the fail-closed
-    // rule must not turn an absent marker into a keep.
-    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'absent');
+    // rule must not turn an absent marker into a keep. nth=2: the marker-file lstat sequence is
+    // #1 scan parseSchema2Marker, #2 the FINAL re-read, #3 the reaper's confirming lstat — sticky
+    // ENOENT from #2 makes BOTH the re-read and the confirmation see an absent marker.
+    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'absent', 2);
     const removed = report.removed.find((r) => r.kind === 'worktree' && r.path === wt);
     assert.ok(removed, `the worktree must be removed, report: ${JSON.stringify(report.removed)}/${JSON.stringify(report.kept)}`);
     assert.equal(fs.existsSync(wt), false, 'the directory is gone');
@@ -976,6 +988,40 @@ test('auto reap removes a worktree whose marker is absent at the last re-read (l
     const decision = mine.find((r) => r.phase === 'decision' && r.outcome === 'pending' && r.decision === 'remove');
     const result = mine.find((r) => r.phase === 'result' && r.outcome === 'removed');
     assert.ok(decision && result, `the durable decision/result pair is written, rows: ${JSON.stringify(mine)}`);
+    assert.ok(mine.indexOf(result) > mine.indexOf(decision), 'the result row follows the decision row');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('auto reap keeps a worktree whose marker confirming lstat fails with a non-absence error (lstat-error-as-absent)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-lstat-err-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = path.join(root, 'wt-lstat-err');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-lstat-err', wt, base]);
+    writeMarker(wt, 'b-lstat-err', base, 'run-lstat-err', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-lstat-err', wt);
+    const markerFile = path.join(wt, '.autopilot-worktree');
+    // The marker is valid at scan time; at the final re-read its lstat fails with EACCES (FX_ERR,
+    // default): parseSchema2Marker's internal lstat catches the error and returns null — read as
+    // "absent" the reaper would delete a worktree whose lease it could not judge. The confirming
+    // lstat hits the same sticky injection and must NOT read EACCES as absence: the tree is kept
+    // with why=marker_reread_failed. nth=2: #1 scan lstat (clean), #2 the final re-read lstat and
+    // every lstat after it throw. (Pre-fix code deleted the tree on any lstat error.)
+    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'error', 2);
+    const kept = report.kept.find((k) => k.kind === 'worktree' && k.path === wt);
+    assert.ok(kept, `the worktree must be kept, report: ${JSON.stringify(report.kept)}`);
+    assert.equal(kept.why, 'marker_reread_failed', `kept with marker_reread_failed, got ${kept.why}`);
+    assert.equal(fs.existsSync(wt), true, 'the directory must survive');
+    // The pending decision row is closed: a result/skipped row follows the decision row.
+    const mine = auditRowsOf(home).filter((r) => r.path === wt);
+    const decision = mine.find((r) => r.phase === 'decision' && r.outcome === 'pending' && r.decision === 'remove');
+    const result = mine.find((r) => r.phase === 'result' && r.outcome === 'skipped' && r.reason === 'marker_reread_failed');
+    assert.ok(decision, 'the pending decision row was written before the keep decision');
+    assert.ok(result, `the pending decision row is closed with a skipped result, rows: ${JSON.stringify(mine)}`);
     assert.ok(mine.indexOf(result) > mine.indexOf(decision), 'the result row follows the decision row');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

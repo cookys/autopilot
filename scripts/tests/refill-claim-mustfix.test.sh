@@ -365,10 +365,29 @@ assert_eq "$(cat "$FAKE/child-start-freetext" 2>/dev/null | wc -l | tr -d ' ')" 
 digest_free="$(bash "$CLAIM" version --ticket "$T_RACE")"
 assert_eq "$digest_free" "$(bash "$CLAIM" version --ticket "$T_RACE" --revision "")" "the free-text version resolves to the same digest key as an empty revision"
 assert_not_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"show_invalid"' "a free-text version is no longer show_invalid"
-assert_file_exists "$REFILL_CLAIM_STORE/active/$T_RACE/$digest_free/claim.json" "the claim lands on the digest key, not on the free-text version"
+# The stub dispatch-refill exits 0, so the adapter RELEASES with outcome=complete — which archives
+# the claim under archive/<ticket>/<version>/<token>/. The claim key is still the digest: assert
+# the digest key under active/ OR archive/ (with the old defect the version grammar exits 2 and no
+# claim ever exists; the free text can never be a directory name).
+digest_claim_found=0
+for d in "$REFILL_CLAIM_STORE/active/$T_RACE/$digest_free" "$REFILL_CLAIM_STORE/archive/$T_RACE/$digest_free"; do
+  if [ -e "$d" ]; then digest_claim_found=1; break; fi
+done
+assert_eq "$digest_claim_found" "1" "the claim lands on the digest key (active/ or archive/ after a clean release), not on the free-text version"
 assert_file_absent "$REFILL_CLAIM_STORE/active/$T_RACE/has space free text" "no claim directory is named by the free-text version"
 # ticket-run reads the same show field: free text in the version fields does not exit 2 at the
 # claim gate either (the run proceeds past it — a missing engine/stub exits non-0 but never 2).
+# The claim spy logs the version subcommand and forwards to the real refill-claim.sh; it must
+# EXIST before this first ticket-run case references it, or TICKET_RUN_CLAIM_SH points at a
+# missing file and the version call dies 127 ("claim version failed") for the wrong reason.
+# Unquoted heredoc: $FAKE/$REPO_ROOT bake in at CREATION time (not exported); runtime vars escaped.
+: > "$FAKE/claim-calls"
+cat > "$FAKE/claim-spy" <<CLAIMSPY
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$FAKE/claim-calls"
+exec bash "$REPO_ROOT/scripts/refill-claim.sh" "\$@"
+CLAIMSPY
+chmod +x "$FAKE/claim-spy"
 brief_free="$TEST_TMP/brief-freetext.md"
 printf 'Fleet-Task: %s\n' "$T_RACE" > "$brief_free"
 out="$(FLEET_BIN="$FAKE/fleet-freetext" TICKET_RUN_CLAIM_SH="$FAKE/claim-spy" \
@@ -376,6 +395,20 @@ out="$(FLEET_BIN="$FAKE/fleet-freetext" TICKET_RUN_CLAIM_SH="$FAKE/claim-spy" \
 assert_neq "$rc_tr_free" "2" "ticket-run does not exit 2 on a free-text version show"
 assert_not_contains "$out" "claim version failed" "ticket-run gets past the version call on the digest key"
 assert_contains "$(cat "$FAKE/claim-calls" 2>/dev/null)" "version" "ticket-run resolves the version on the digest fallback with a free-text show"
+# The claim the adapter just released must be the DIGEST key: a completed run archives the claim
+# (archive/<ticket>/<version>/<token>/claim.json), so assert the digest key under active/ OR the
+# archive — never the free text. (With the old defect the claim would sit at active/<T_RACE>/
+# "has space free text" — or never exist: the version grammar exits 2 first.)
+digest_claim_found=0
+for d in "$REFILL_CLAIM_STORE/active/$T_RACE/$digest_free" "$REFILL_CLAIM_STORE/archive/$T_RACE/$digest_free"; do
+  if [ -e "$d" ]; then digest_claim_found=1; break; fi
+done
+assert_eq "$digest_claim_found" "1" "the free-text ticket's claim key is the digest, under active/ or archive/"
+freetext_claim_found=0
+for d in "$REFILL_CLAIM_STORE/active/$T_RACE/has space free text" "$REFILL_CLAIM_STORE/archive/$T_RACE/has space free text"; do
+  if [ -e "$d" ]; then freetext_claim_found=1; break; fi
+done
+assert_eq "$freetext_claim_found" "0" "no claim directory anywhere is named by the free-text version"
 
 # A malformed JSON show STILL refuses with exit 4 (show_invalid) — the digest fallback only covers
 # a well-formed show row that carries no revision.
@@ -398,16 +431,10 @@ assert_eq "$rc_badjson" "4" "a malformed task show still refuses with exit 4"
 assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"show_invalid"' "a malformed show records show_invalid"
 
 # ticket-run reads the same show field: a hub row with NO revision proceeds past the claim gate on
-# the digest key (the claim spy logs the version subcommand and forwards to the real
-# refill-claim.sh); a malformed show still exits 4 BEFORE any acquire/bind.
+# the digest key (the claim spy was created once, before the free-text ticket-run case above —
+# one creation site, so a case can never reference it before it exists); a malformed show still
+# exits 4 BEFORE any acquire/bind. The log is re-truncated per case so "0" below stays meaningful.
 : > "$FAKE/claim-calls"
-# Unquoted heredoc: $FAKE/$REPO_ROOT bake in at CREATION time (not exported); runtime vars escaped.
-cat > "$FAKE/claim-spy" <<CLAIMSPY
-#!/usr/bin/env bash
-printf '%s\n' "\$1" >> "$FAKE/claim-calls"
-exec bash "$REPO_ROOT/scripts/refill-claim.sh" "\$@"
-CLAIMSPY
-chmod +x "$FAKE/claim-spy"
 brief_norev="$TEST_TMP/brief-norev.md"
 printf 'Fleet-Task: %s\n' "$T_RACE" > "$brief_norev"
 out="$(FLEET_BIN="$FAKE/fleet-norev" TICKET_RUN_CLAIM_SH="$FAKE/claim-spy" \

@@ -1112,7 +1112,10 @@ function forcedSuites(changed, present) {
     const cands = [`${HOOK_TESTS_DIR}/${stem}.test.sh`, `${SCRIPTS_DIR}/${stem}.test.js`, `${SCRIPTS_LIB_DIR}/${stem}.test.js`, `${HOOKS_DIR}/${stem}.test.js`,
       `${dir}/${stem}.test.js`, `${dir}/${stem}.test.sh`];
     for (const c of cands) add(c, [raw]);
-    if (p === `${SCRIPTS_DIR}/dispatch-refill.sh`) add(`${HOOK_TESTS_DIR}/dispatch-refill-branch.test.sh`, [raw]);
+    if (p === `${SCRIPTS_DIR}/dispatch-refill.sh`) {
+      add(`${HOOK_TESTS_DIR}/dispatch-refill-branch.test.sh`, [raw]);
+      add(`${HOOK_TESTS_DIR}/dispatch-refill-admission.test.sh`, [raw]);
+    }
   }
   return out;
 }

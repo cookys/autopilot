@@ -3,7 +3,7 @@
 set -euo pipefail
 bin=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp" 2>/dev/null || true' EXIT
+trap 'rm -f "$bin/.queue-owner-mutant.$$.sh"; rm -rf "$tmp" 2>/dev/null || true' EXIT
 # The owner runs from a scratch cwd that is NOT its state directory. The
 # queue lock must stay inside STATE: a cwd-relative write would drop it here.
 cwd=$tmp/cwd
@@ -265,14 +265,23 @@ if ! grep -Eq '^01VVVVVVVVVVVVVVVVVVVVVVVV vok [0-9]+ retry ' <<<"$out"; then
 fi
 # Negative control (the skip block itself): disable the `if (skip)` guard and all three rows reach
 # their lanes — the assertions above would go red. Shown red before green.
-mut_owner="$tmp/queue-owner-mutant.sh"
+mut_owner="$bin/.queue-owner-mutant.$$.sh"
 sed 's|if (skip) {|if (false) {|' "$bin/queue-owner.sh" > "$mut_owner"
 if cmp -s "$bin/queue-owner.sh" "$mut_owner"; then
   echo "FAIL 不可派 mutant identical to the real script (mutation anchor missed)"
   exit 7
 fi
 chmod +x "$mut_owner"
-out_mut=$("$mut_owner" --dry-run)
+if out_mut=$("$mut_owner" --dry-run 2>"$tmp/mut-owner.err"); then :; else
+  cat "$tmp/mut-owner.err" >&2
+  echo "FAIL mutant owner execution failed" >&2
+  exit 7
+fi
+if [ -z "$out_mut" ]; then
+  echo "FAIL mutant owner produced no output" >&2
+  cat "$tmp/mut-owner.err" >&2
+  exit 7
+fi
 if ! grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint [0-9]+ retry ' <<<"$out_mut"; then
   echo "FAIL 不可派 mutant did NOT put the intake ticket back on a lane (control is not load-bearing)"
   exit 7

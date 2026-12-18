@@ -18,6 +18,14 @@ export HOME="$TEST_TMP/home"
 mkdir -p "$HOME"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
+# dispatch-hetero's per-ticket lock lives at /tmp/autopilot-ticket-locks-<uid> by design
+# (environment-independent: every dispatcher of one ticket must lock the SAME directory). The
+# override seam exists for tests only; without it a suite whose environment cannot write the
+# shared /tmp dir dies precondition_failed ("cannot open ticket lock metadata") before any
+# failure line is exercised. Same shape as dispatch-hetero-digest-lock.test.sh.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 
 FLEET_STUB="$TEST_TMP/fleet-stub"
 cat > "$FLEET_STUB" <<'EOF'

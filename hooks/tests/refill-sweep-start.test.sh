@@ -187,6 +187,11 @@ assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((
 MUT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUT_DIR"
 sed_mutant "$SCRIPT" "$MUT_DIR/refill-sweep.sh" 's/\[ -n "\$start_ids" \]/[ -n "" ]/' \
   || fail 'negative control: mutation anchor missed'
+# The sweep resolves its claim helper relative to ITS OWN directory (SELF_DIR/refill-claim.sh,
+# D2 seam REFILL_SWEEP_CLAIM_SH); a mutant copied elsewhere would fail closed ("claim store
+# unreadable", exit 4) before the start gate ever runs, and the RED below would prove nothing
+# about the mutation. Point the seam at the real helper instead.
+export REFILL_SWEEP_CLAIM_SH="$REPO_ROOT/scripts/refill-claim.sh"
 # Fresh queue state: the real script on this state starts two (round 1 proved it), so a RED
 # below is attributable to the mutant, not to leftover claims from rounds 1-2.
 : > "$FAKE_CALLS"

@@ -259,7 +259,7 @@ node -e '
 FAKE_MEMBER=refill "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null
 : > "$DL_STARTED_FILE"
 control=a
-mkdir -p "$T_ROOT/locks-$control"
+mkdir -m 700 "$T_ROOT/locks-$control"
 (cd "$TEST_TMP/repo" && exec env AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$control" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
   timeout 60 bash "$mut_a" --no-verify-tip --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
@@ -290,7 +290,7 @@ git -C "$TEST_TMP/repo" branch -D feat/muta >/dev/null 2>&1 || rm -f "$TEST_TMP/
 : > "$FAKE_DIR/locks"
 : > "$DL_STARTED_FILE"
 control=b
-mkdir -p "$T_ROOT/locks-$control"
+mkdir -m 700 "$T_ROOT/locks-$control"
 (cd "$TEST_TMP/repo" && exec env AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$control" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
   timeout 60 bash "$mut_a" --no-verify-tip --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \

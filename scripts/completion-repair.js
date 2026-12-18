@@ -13,11 +13,13 @@
 //                    (conflictPaths); the merge is committed.
 //
 // Reservation: (task, rejected_sha, class_key) is claimed atomically — at most ONE
-// repair per group, ever. The reservation file is created same-dir temp + fsync +
-// rename(wx) under the store lock; an existing reservation is never overwritten.
-// When the outcome is unknown the owner/operator queries the reservation's
-// operation_id FIRST and never re-dispatches: a second repair for the same group is
-// refused with exit 6 (already_reserved) no matter what.
+// repair per group, ever. The reservation file is created with O_EXCL (fs.openSync
+// 'wx') under the store lock: EEXIST is the refusal, and no rename ever replaces an
+// existing reservation (the existsSync-then-rename race is gone). When the outcome is
+// unknown the owner/operator queries the reservation's operation_id FIRST and never
+// re-dispatches: a second repair for the same group is refused with exit 6
+// (already_reserved) no matter what. The store lock fails closed: a busy or unusable
+// lock refuses with exit 4 after a bounded retry — it is never skipped.
 //
 // New SHA discipline: the repaired tip gets a NEW (task, new_sha) row (stage
 // committed); the old row keeps its stage and gains superseded_by=<new_sha> plus a
@@ -124,7 +126,10 @@ function fsyncDir(dir) {
 }
 
 // Atomic create (wx semantics): same-dir temp + fsync + rename, under the store lock.
-// Never overwrites an existing file: the caller checks existence first (inside the lock).
+// rename() OVERWRITES an existing target, so this is only safe for terminal in-place
+// replacements (reservationFinish's record write, row/attempt terminal writes) — NEVER
+// for the reservation itself, which must be created with O_EXCL (openExclusiveCreate)
+// so two overlapping repairs of one group can never both land.
 function atomicCreateWrite(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const dir = path.dirname(file);
@@ -136,6 +141,23 @@ function atomicCreateWrite(file, obj) {
   } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, file);
   fsyncDir(dir);
+}
+
+// O_EXCL create: the ONLY way the reservation is ever written. fs.openSync(file, 'wx')
+// fails with EEXIST when the file already exists, so two concurrent creators can never
+// both succeed — the race the existsSync-then-rename shape had (rename replaces an
+// existing file, so both overlapping repairs would return reserved). Returns true on
+// create, null on EEXIST; any other error is thrown (the verb's reservationOpen catch
+// turns it into exit 4 — fail closed).
+function openExclusiveCreate(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(file, 'wx', 0o600);
+  try {
+    fs.writeSync(fd, JSON.stringify(obj, null, 2) + '\n');
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+  fsyncDir(path.dirname(file));
+  return true;
 }
 
 function appendJournal(file, obj) {
@@ -173,18 +195,60 @@ function writeRowUpdate(store, task, sha, state) {
   appendJournal(journalPath(store, task, sha), { u: true, task, commit_sha: sha, state: Object.assign({ updated_at: Date.now() }, state) });
 }
 
-// The claim store's own .lock — the same file lib/completion-queue.js flocks.
+// The claim store's own lock — FAIL CLOSED, never skipped. The lock dir is created
+// with mkdir (atomic O_EXCL semantics on every platform, including the ones whose
+// node lacks fs.flockSync); when flock IS available it is taken on the same fd as an
+// additional cross-process exclusion hint. The dir name (.repair-lock) is distinct
+// from the store's .lock FILE (lib/completion-queue.js keeps that one open for its
+// own best-effort flock) — a mkdir over an existing FILE fails EEXIST forever, which
+// would read as "lock busy" even when nothing holds it. A stuck lock (dir already
+// there, holder never released) is retried a bounded number of times
+// (COMPLETION_REPAIR_LOCK_RETRIES, default 50; COMPLETION_REPAIR_LOCK_RETRY_MS apart,
+// default 10) and then refused with exit 4 — proceeding unlocked is never an option:
+// two overlapping repairs could then double-write the rows around their reservations.
+const LOCK_RETRY_MS = Math.max(0, Number(process.env.COMPLETION_REPAIR_LOCK_RETRY_MS) || 10);
+const LOCK_RETRIES = process.env.COMPLETION_REPAIR_LOCK_RETRIES !== undefined
+  ? Math.max(0, Number(process.env.COMPLETION_REPAIR_LOCK_RETRIES))
+  : 50;
+function sleepBusy(ms) {
+  // Bounded spin with no async in this sync path: burn the interval through a busy
+  // loop. ms is small (default 10) and the retry count is capped, so the total wait
+  // is bounded by LOCK_RETRIES * ms.
+  const until = Date.now() + ms;
+  let x = 0;
+  while (Date.now() < until) x = (x + 1) % 1000003;
+}
 function withStoreLock(store, fn) {
   fs.mkdirSync(store, { recursive: true });
-  const lockPath = path.join(store, '.lock');
+  const lockDir = path.join(store, '.repair-lock');
+  const lockPath = path.join(store, '.repair-lockfd');
   let fd;
-  try { fd = fs.openSync(lockPath, 'a'); } catch { die(4, `store lock unusable: ${lockPath}`); }
-  let locked = false;
-  try {
-    if (typeof fs.flockSync === 'function') { fs.flockSync(fd, require('constants').LOCK_EX | require('constants').LOCK_NB); locked = true; }
-  } catch { /* no flock: proceed without; atomic-create is still crash-safe */ }
+  try { fd = fs.openSync(lockPath, 'a'); } catch { die(4, `store lock file unusable: ${lockPath}`); }
+  const C = require('constants');
+  const canFlock = typeof fs.flockSync === 'function';
+  let acquired = false;
+  for (let attempt = 0; ; attempt++) {
+    let dirOk = false;
+    try { fs.mkdirSync(lockDir); dirOk = true; }
+    catch (e) { if (!e || e.code !== 'EEXIST') die(4, `store lock error: ${e && e.message ? e.message : e} (${lockDir})`); }
+    if (dirOk) {
+      // Lock dir is ours. Take flock on it as an extra exclusion hint when available.
+      acquired = true;
+      if (canFlock) { try { fs.flockSync(fd, C.LOCK_EX | C.LOCK_NB); } catch { /* the mkdir IS the lock; flock is a hint */ } }
+      break;
+    }
+    // Dir exists: another holder owns it (or a dead holder left it). Retry bounded.
+    if (attempt >= LOCK_RETRIES) {
+      try { fs.closeSync(fd); } catch {}
+      die(4, `store lock busy after ${LOCK_RETRIES} retries (fail closed, ${lockDir})`);
+    }
+    sleepBusy(LOCK_RETRY_MS);
+  }
   try { return fn(); } finally {
-    if (locked) { try { fs.flockSync(fd, require('constants').LOCK_UN); } catch {} }
+    if (acquired) {
+      if (canFlock) { try { fs.flockSync(fd, C.LOCK_UN); } catch {} }
+      try { fs.rmdirSync(lockDir); } catch { /* a stale lock dir is retried, never forced */ }
+    }
     try { fs.closeSync(fd); } catch {}
   }
 }
@@ -252,6 +316,13 @@ function reservationOpen(opts, store, task, rejectedSha, classKey) {
     result_sha: null,
     detail: null,
   };
+  // The reservation is created with O_EXCL (fs.openSync 'wx') — NEVER existsSync-then-
+  // rename: rename replaces an existing file, so two overlapping repairs of one group
+  // would BOTH pass the existsSync check (both see no file) and both return reserved.
+  // openExclusiveCreate is atomic at the filesystem level: exactly one creator gets the
+  // file, the other gets EEXIST => already_reserved (exit 6), no matter the interleaving.
+  // The store lock still wraps the create so the record write and the row writes that
+  // follow it cannot interleave with another repair's row work.
   // TEST-ONLY seam (negative control): COMPLETION_REPAIR_NO_RESERVE=1 removes the atomic
   // reservation GATE — an existing reservation no longer blocks a re-dispatch (two
   // concurrent repairs of one group then both proceed; the corrupted reading). The
@@ -261,13 +332,17 @@ function reservationOpen(opts, store, task, rejectedSha, classKey) {
   // load-bearing.
   if (process.env.COMPLETION_REPAIR_NO_RESERVE === '1') {
     return withStoreLock(store, () => {
-      if (!fs.existsSync(file)) atomicCreateWrite(file, rec);
+      try { openExclusiveCreate(file, rec); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
       return { ok: true, reserved: true, rec: fs.existsSync(file) ? readJsonFile(file) : rec };
     });
   }
   return withStoreLock(store, () => {
-    if (fs.existsSync(file)) return { ok: false, existing: readJsonFile(file) };
-    atomicCreateWrite(file, rec);
+    try {
+      openExclusiveCreate(file, rec);
+    } catch (e) {
+      if (e && e.code === 'EEXIST') return { ok: false, existing: readJsonFile(file) };
+      throw e; // any other create error: fail closed (the verb turns it into exit 4)
+    }
     return { ok: true, reserved: true, rec };
   });
 }
@@ -404,6 +479,38 @@ function runRepair(opts, store, task, rsha, ckey, operationId) {
       cleanup();
       process.stdout.write(JSON.stringify({ ok: false, code: 'residual_conflict_markers', evidence: markers.evidence, operation_id: operationId }) + '\n');
       process.exit(5);
+    }
+    // Unit 3 (superseded-tip-merges, fail closed): after the marker check passes and
+    // BEFORE the worktree removal, point the row's branch ref at the repaired tip —
+    // when the branch is checked out in another worktree, detach that checkout first,
+    // then update-ref. Without this the branch keeps pointing at the rejected sha:
+    // the next ticket-run's merge-time check sees the OLD tip with its green review/
+    // gate receipts and merges the rejected sha, never re-reviewing the new sha or
+    // re-running its gates. Fail closed: a refused move dies (exit 7) BEFORE the row
+    // writes — a clean repair never leaves the branch on the rejected sha.
+    const rowBranch = (() => { const r = readRow(store, task, rsha); return r && typeof r.branch === 'string' ? r.branch : null; })();
+    if (rowBranch) {
+      const branchRef = `refs/heads/${rowBranch}`;
+      let checkedOutHere = null;
+      const wl = git(repo, ['worktree', 'list', '--porcelain']);
+      if (wl.status === 0) {
+        let cur = null;
+        for (const line of String(wl.stdout).split('\n')) {
+          if (line.startsWith('worktree ')) cur = line.slice('worktree '.length).trim();
+          else if (line.startsWith('branch ') && cur) {
+            if (line.slice('branch '.length).trim() === branchRef) { checkedOutHere = cur; break; }
+          }
+        }
+      }
+      if (checkedOutHere) {
+        // The branch is checked out in another worktree: detach it first, then move the
+        // ref — update-ref under a checkout would leave that worktree's index staged
+        // against the moved ref (the same corruption ticket-run.sh's merge side avoids).
+        const det = git(checkedOutHere, ['checkout', '--detach']);
+        if (det.status !== 0) { reservationFinish(store, task, rsha, ckey, { status: 'failed', detail: 'branch_detach_failed:' + checkedOutHere }); cleanup(); die(7, `could not detach ${checkedOutHere} holding ${rowBranch}: ${det.stderr.trim()}`); }
+      }
+      const mv = git(repo, ['update-ref', branchRef, newSha]);
+      if (mv.status !== 0) { reservationFinish(store, task, rsha, ckey, { status: 'failed', detail: 'branch_ref_move_failed' }); cleanup(); die(7, `could not move ${branchRef} to the repaired tip: ${mv.stderr.trim()}`); }
     }
     // New row for the new sha (stage committed — re-review and every gate re-run from
     // scratch). The old row keeps its stage and gains superseded_by + its own repair

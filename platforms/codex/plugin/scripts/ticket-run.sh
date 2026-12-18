@@ -607,7 +607,12 @@ completion_merge_check() { # <review-sha> [gate-sha] — 0 ok, non-zero refuse
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       try {
         const row = (JSON.parse(s).rows || []).find((r) => r.commit_sha === process.argv[1]);
-        if (!row || !row.review || row.review.sha !== process.argv[1] || !row.gate || row.gate.sha !== process.argv[1] || row.gate.status !== "green") process.stdout.write("bad");
+        // Unit 3 (superseded-tip-merges, fail closed): a row that was SUPERSEDED by a
+        // repair never merges on its own evidence — the repair produced a NEW sha whose
+        // review and gates must run from scratch. Merging the superseded sha would merge
+        // the rejected tip and never re-review the new sha.
+        if (row && row.superseded_by) process.stdout.write("superseded");
+        else if (!row || !row.review || row.review.sha !== process.argv[1] || !row.gate || row.gate.sha !== process.argv[1] || row.gate.status !== "green") process.stdout.write("bad");
         else process.stdout.write("ok");
       } catch { process.stdout.write("bad"); }
     });' "$review_sha")" || rows="bad"
@@ -620,12 +625,72 @@ completion_merge_check() { # <review-sha> [gate-sha] — 0 ok, non-zero refuse
 # Push/merge succeeded but the receipt never landed: the destination ref's ancestry
 # decides whether the merge already happened (never merge twice); undecidable => the
 # caller persists blocked (fail closed).
+# FAIL-CLOSED CAPTURE: check-merge exits 4 (indeterminate) AFTER printing its JSON, and
+# the script runs under `set -o pipefail` — a pipe into the parser would make the whole
+# command substitution "failed" and the `|| echo undecidable` fallback would APPEND a
+# second line, so the captured value matched neither "already_merged" nor "indeterminate"
+# and the merge ran anyway. Capture check-merge's output and exit code WITHOUT a pipe:
+# the exit code is judged first (0 = the code line on stdout is real; non-zero = the
+# tool itself could not decide => undecidable), and any unparseable output is
+# undecidable too. Never merges on an unknown answer.
 completion_check_merge_already() { # <review-sha> <dest-ref> [dest-sha] — prints the code
   [ -r "$COMPLETION_REPAIR_JS" ] || { echo "repair_script_missing"; return 1; }
-  node "$COMPLETION_REPAIR_JS" check-merge --repo "$REPO_ROOT" --review-sha "$1" --dest-ref "$2" ${3:+--dest-sha "$3"} 2>/dev/null | node -e '
+  local out rc code
+  out="$(node "$COMPLETION_REPAIR_JS" check-merge --repo "$REPO_ROOT" --review-sha "$1" --dest-ref "$2" ${3:+--dest-sha "$3"} 2>/dev/null)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "undecidable"
+    return 0
+  fi
+  code="$(printf '%s\n' "$out" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       try { const j = JSON.parse(s); process.stdout.write(typeof j.code === "string" ? j.code : "undecidable"); } catch { process.stdout.write("undecidable"); }
-    });' || echo "undecidable"
+    });')" || code="undecidable"
+  case "$code" in
+    already_merged|not_merged|indeterminate) printf '%s\n' "$code" ;;
+    *) printf '%s\n' "undecidable" ;;
+  esac
+  return 0
+}
+# Unit 3 (push/merge succeeded but the receipt never landed): when the row's merge
+# receipt is missing, the destination ref's ancestry decides whether the merge already
+# happened — review_sha an ancestor of the destination => already merged, never merge
+# again (the row closes merged with the ancestry evidence); undecidable => blocked,
+# fail closed. The decision runs BEFORE either merge path launches (the direct merge AND
+# land-branch): a lost receipt on the known-red/land-branch path used to be retried as
+# merge_failed with no ancestry question asked. Fail-closed capture (see
+# completion_check_merge_already): anything other than a real already_merged/not_merged
+# answer stops the merge — already_merged closes the row merged with no second merge,
+# undecidable/indeterminate persists blocked.
+completion_ancestry_precheck() { # sets MERGE_ALREADY / MERGE_INDECIDE; returns 1 when the merge must not run
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  DEST_REF_FULL="refs/remotes/${REMOTE_NAME}/develop"
+  MERGE_RECEIPT_LOST="$(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
+    let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
+      try {
+        const row = (JSON.parse(s).rows||[]).find((r)=>r.commit_sha===process.argv[1]);
+        process.stdout.write(row && row.merge && row.merge.sha ? "no" : "yes");
+      } catch { process.stdout.write("yes"); }
+    });' "${REVIEW_HEAD_SHA_ECHO:-}")" || MERGE_RECEIPT_LOST="yes"
+  [ "$MERGE_RECEIPT_LOST" = "yes" ] || return 0
+  ALREADY="$(completion_check_merge_already "${REVIEW_HEAD_SHA_ECHO:-}" "$DEST_REF_FULL")" || ALREADY=""
+  case "$ALREADY" in
+    already_merged)
+      MERGE_ALREADY=1
+      echo "ticket-run: review sha ${REVIEW_HEAD_SHA_ECHO:0:12}… is already an ancestor of ${DEST_REF_FULL} — the merge already happened; refusing a duplicate merge" >>"$MERGE_LOG"
+      return 1
+      ;;
+    not_merged)
+      return 0
+      ;;
+    *)
+      # indeterminate | undecidable | repair_script_missing | anything else: the answer
+      # is not a real decision => blocked, fail closed. Never merge on an unknown.
+      MERGE_INDECIDE=1
+      echo "ticket-run: destination ancestry undecidable (${ALREADY:-no_answer}); refusing to merge — blocked, fail closed" >>"$MERGE_LOG"
+      return 1
+      ;;
+  esac
 }
 
 # ---- verified writeback (plan 2026-12-16 deliverable 3) ----
@@ -2575,6 +2640,11 @@ MSG_FILE="$(mktemp -t ticket-run-merge-msg-XXXXXX)"
 # review_head_moved; the direct path below: terminal review_head_moved).
 MERGE_SHA=""
 merge_ok=1
+# A detached worktree has no upstream of its own; the remote branch is named by BASE's
+# remote prefix (origin/develop -> origin develop). Computed for BOTH merge paths: the
+# ancestry pre-check below decides on refs/remotes/<remote>/develop whichever path runs.
+REMOTE_NAME="${BASE%%/*}"
+[ "$REMOTE_NAME" = "$BASE" ] && REMOTE_NAME=origin
 # Unit 3 (merge-time triple check, fail closed): the CURRENT branch tip must equal the
 # sha the review receipt pinned AND the sha the green gate certified; any mismatch or
 # any missing reviewed/gated receipt on the durable row refuses BOTH merge paths before
@@ -2604,7 +2674,25 @@ if [ "$COMPLETION_ENABLED" -eq 1 ]; then
     ' "$MERGE_LOG" "$MERGE_CHECK_REFUSE")"
   fi
 fi
-if [ -n "$KNOWN_RED" ]; then
+# Unit 3 (ancestry fail-closed, both merge paths): BEFORE the land-branch/direct split,
+# ask the destination ref's ancestry whether the reviewed sha already landed. already_merged
+# closes the run merged with no second merge (the shared failure handler below); anything
+# other than a real not_merged answer stops the merge — undecidable persists blocked. A
+# lost merge receipt on the known-red/land-branch path used to skip this question entirely
+# and retry as merge_failed. A refused precheck sets merge_ok=0 AND bypasses BOTH merge
+# paths so the shared handler's MERGE_ALREADY/MERGE_INDECIDE branches run.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+  if ! completion_ancestry_precheck; then
+    merge_ok=0
+  fi
+fi
+# Unit 3 (ancestry fail-closed, known-red path): when the ancestry precheck above refused
+# the merge (MERGE_ALREADY / MERGE_INDECIDE set, merge_ok=0), land-branch must NOT run —
+# fall through to the else (direct) branch, whose merge ops are all guarded on merge_ok and
+# whose shared failure handler closes the row: already_merged => merged with no second
+# merge, undecidable => blocked (fail closed) — instead of retrying a lost receipt as
+# merge_failed.
+if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
   # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt's head_sha
   # must be usable BEFORE the handoff is built. run_review's echo is kept only when it is
   # 40/64 lowercase hex (case-folded), so anything else here — absent, blank, uppercase,
@@ -2726,22 +2814,29 @@ if [ -n "$KNOWN_RED" ]; then
     echo "ticket-run: land-branch answered rc=$LAND_RC without a merge sha" >>"$MERGE_LOG"
   fi
 else
+  # The ancestry precheck above may have refused the merge (known-red path with
+  # merge_ok=0): land-branch was skipped; log it, and let the guarded merge ops below
+  # fall straight to the shared failure handler (MERGE_ALREADY / MERGE_INDECIDE).
+  if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -ne 1 ]; then
+    echo "ticket-run: ancestry precheck refused the merge (already/indeterminate); land-branch skipped — fail closed" >>"$MERGE_LOG"
+  fi
   # lev-trgap2 gap 3 (01M9YRR4CV): the direct merge runs in the run worktree, detached
   # on develop — repo-root is never checked out, so untracked files it carries cannot
   # block the merge. The merge commit lands in the shared object DB; with a push the
   # remote develop moves and the local develop ref follows best-effort, so the merge
   # never sits only in the worktree.
   wt_git() { timeout "$TIMEOUT_GIT" git -C "$RUN_WT" "$@"; }
-  # A detached worktree has no upstream of its own; the remote branch is named by BASE's
-  # remote prefix (origin/develop -> origin develop).
-  REMOTE_NAME="${BASE%%/*}"
-  [ "$REMOTE_NAME" = "$BASE" ] && REMOTE_NAME=origin
   # Sync by ANCESTRY only, never by ref overwrite: an update-ref of develop onto the
   # remote would discard unpushed local commits (a prior --no-push merge) or paper over
   # diverged history. Three cases, judged with merge-base --is-ancestor:
   #   develop is an ancestor of the fetch → the remote moved: detach onto FETCH_HEAD;
   #   the fetch is an ancestor of develop  → local is ahead: detach onto develop;
-  #   neither                               → diverged: merge_ok=0, fail closed.
+#   neither                               → diverged: merge_ok=0, fail closed.
+  # The ancestry precheck above already decided for BOTH paths; this flag is kept only so
+  # the merge sync below does not run on a refused precheck (merge_ok=0).
+  if [ -n "${MERGE_ALREADY:-}" ] || [ -n "${MERGE_INDECIDE:-}" ]; then
+    merge_ok=0
+  fi
   wt_git checkout --detach develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
   if [ "$merge_ok" -eq 1 ]; then
     if ! wt_git fetch "$REMOTE_NAME" develop >>"$MERGE_LOG" 2>&1; then
@@ -2791,37 +2886,8 @@ else
       fi
     fi
   fi
-  # Unit 3 (push/merge succeeded but the receipt never landed): when the row's merge
-  # receipt is missing but the durable record already says the merge landed, the
-  # destination ref's ancestry decides whether the merge already happened —
-  # review_sha an ancestor of the destination => already merged, never merge again
-  # (the row closes merged with the ancestry evidence); undecidable => blocked, fail
-  # closed. The check runs only when the merge would otherwise proceed (merge_ok=1).
-  if [ "$merge_ok" -eq 1 ] && [ "$COMPLETION_ENABLED" -eq 1 ]; then
-    DEST_REF_FULL="refs/remotes/${REMOTE_NAME}/develop"
-    MERGE_RECEIPT_LOST="$(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
-      let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
-        try {
-          const row = (JSON.parse(s).rows||[]).find((r)=>r.commit_sha===process.argv[1]);
-          process.stdout.write(row && row.merge && row.merge.sha ? "no" : "yes");
-        } catch { process.stdout.write("yes"); }
-      });' "${REVIEW_HEAD_SHA_ECHO:-}")" || MERGE_RECEIPT_LOST="yes"
-    if [ "$MERGE_RECEIPT_LOST" = "yes" ]; then
-      ALREADY="$(completion_check_merge_already "${REVIEW_HEAD_SHA_ECHO:-}" "$DEST_REF_FULL")" || ALREADY=""
-      case "$ALREADY" in
-        already_merged)
-          merge_ok=0
-          MERGE_ALREADY=1
-          echo "ticket-run: review sha ${REVIEW_HEAD_SHA_ECHO:0:12}… is already an ancestor of ${DEST_REF_FULL} — the merge already happened; refusing a duplicate merge" >>"$MERGE_LOG"
-          ;;
-        indeterminate|undecidable|"")
-          merge_ok=0
-          MERGE_INDECIDE=1
-          echo "ticket-run: destination ancestry undecidable (${ALREADY:-no_answer}); refusing to merge — blocked, fail closed" >>"$MERGE_LOG"
-          ;;
-      esac
-    fi
-  fi
+  # The ancestry decision already ran BEFORE this path was chosen (completion_ancestry_precheck,
+  # above the land-branch/direct split) — see the merge_ok sync in the merge sync above.
   if [ "$merge_ok" -eq 1 ]; then
     # AUTOPILOT_MERGE_MESSAGE_FILE: repo hooks (.githooks/pre-merge-commit and friends)
     # read the merge message from this file when set; keep it in the environment of the

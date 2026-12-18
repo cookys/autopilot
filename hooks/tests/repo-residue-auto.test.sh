@@ -222,6 +222,89 @@ assert_eq "$(jx "$SIZED" 'j.needs_human.filter(e=>e.kind==="worktree").every(e=>
 assert_eq "$(jx "$SIZED" 'j.needs_human_bytes>0')" "true" "scan --sizes totals bytes"
 [ ! -e "$COMMON/autopilot-residue-auto.json" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "scan must not write the auto result file"
 
+# ------------------------------------------------------------ item 1: worktree-creation intent scan
+# Stale creation-intent records (<common>/autopilot-worktree-creation/, written by the rail BEFORE
+# `git worktree add`) ride needs_human (kind "intent") with a clear condition and a controlled
+# cleanup command; the sweep NEVER deletes one. The registry seam (AUTOPILOT_WT_REGISTRY_CLI)
+# supplies the registry verdict; an isolated state root keeps the fixture off the real registry.
+INTENT_DIR="$COMMON/autopilot-worktree-creation"
+INTENT_STATE="$TEST_TMP/int-reg-state"; mkdir -p "$INTENT_STATE"
+mkdir -p "$INTENT_DIR"
+intent_rec() { # <file> <run> <branch> <planned-path>
+  printf '{"schema":1,"root_run_id":"root-int","run_id":"%s","loop_id":"%s","branch":"%s","base_sha":"%s","planned_path":"%s"}\n' "$2" "$2" "$3" "$BASE" "$4" > "$1"
+}
+# (a) registry says the record is ABSENT (create never persisted): leg 1 clears with evidence.
+G branch feat/int-absent "$BASE"
+intent_rec "$INTENT_DIR/run-int-absent.aaaaaa.json" "run-int-absent" "feat/int-absent" "$TEST_TMP/int-absent-wt"
+# (b) registry state finished (released): leg 1 clears — the lifecycle finished, the file is stale.
+# The fixture's release only accepts an ACTIVE record whose recorded owner is alive: create ->
+# activate (this shell's pid) -> finish -> release (same identity) walks the real state machine.
+INTENT_REG="$REPO_ROOT/hooks/tests/fixtures/fake-wt-registry.sh"
+export WT_REGISTRY_STATE="$INTENT_STATE"
+bash "$INTENT_REG" create \
+  --id run-int-finished --path "$TEST_TMP/int-finished-wt" --source test --resource-type worktree \
+  --owner-seat seat-int --run-id run-int-finished --branch-ref feat/int-finished --integration-ref develop >/dev/null
+bash "$INTENT_REG" activate \
+  --id run-int-finished --expect-revision 1 --expect-generation 1 \
+  --path "$TEST_TMP/int-finished-wt" --repo "$SBX" --git-common-dir "$COMMON" --git-dir "$COMMON" \
+  --device 1 --inode 1 --branch-ref feat/int-finished --integration-ref develop \
+  --owner-seat seat-int --run-id run-int-finished --pid "$$" >/dev/null
+bash "$INTENT_REG" finish \
+  --id run-int-finished --expect-revision 2 --expect-generation 1 --exit-code 0 --reason test >/dev/null
+bash "$INTENT_REG" release \
+  --id run-int-finished --owner-generation 1 --handoff complete --expect-revision 3 --seat seat-int --pid "$$" >/dev/null
+bash "$INTENT_REG" get --id run-int-finished --json | jq -e '.state=="released"' >/dev/null \
+  || fail "intent fixture: run-int-finished must be released before the scan"
+unset WT_REGISTRY_STATE
+G branch feat/int-finished "$BASE"
+intent_rec "$INTENT_DIR/run-int-finished.bbbbbb.json" "run-int-finished" "feat/int-finished" "$TEST_TMP/int-finished-wt-gone"
+# (c) broken record: unparseable JSON; never cleared, named for a human.
+printf '{"schema":1,"run_id": broken json' > "$INTENT_DIR/run-int-broken.cccccc.json"
+# Owner-liveness fixtures: planned paths that exist with a lock file, so the OWNER-DEAD leg (leg 2)
+# can judge them. Leg 2 runs only when the registry gives no verdict — i.e. with the seam UNSET or
+# a non-terminal registry state — so these records are asserted under SCAN_NOSEAM, not SCAN_INT.
+#   (d) owner provably dead: lock file present but NOT held, no process inside, branch resolves.
+G branch feat/int-dead "$BASE"
+mkdir -p "$TEST_TMP/int-dead-wt"; : > "$TEST_TMP/int-dead-wt/.autopilot-worktree.lock"
+intent_rec "$INTENT_DIR/run-int-dead.eeeeee.json" "run-int-dead" "feat/int-dead" "$TEST_TMP/int-dead-wt"
+#   (e) owner not provably dead: lock file HELD by this shell (flock -n fails on the fixture).
+mkdir -p "$TEST_TMP/int-live-wt"; exec 8>"$TEST_TMP/int-live-wt/.autopilot-worktree.lock"; flock -n 8
+intent_rec "$INTENT_DIR/run-int-live.ffffff.json" "run-int-live" "feat/int-live" "$TEST_TMP/int-live-wt"
+#   (f) planned path missing: owner liveness unknowable; kept.
+intent_rec "$INTENT_DIR/run-int-lost.dddddd.json" "run-int-lost" "feat/int-lost" "$TEST_TMP/int-lost-wt-gone"
+# SCAN_INT — the registry seam IS configured. Leg 1 fires first: a run id with NO registry record
+# reads `get` rc 22 => registry_absent_with_evidence, so the owner-liveness records (dead/live)
+# and the planned-missing record all classify through leg 1 here. Only the registry evidence is
+# asserted under this scan; the broken record has no run id and skips leg 1 entirely.
+SCAN_INT="$(AUTOPILOT_WT_REGISTRY_CLI="$REPO_ROOT/hooks/tests/fixtures/fake-wt-registry.sh" WT_REGISTRY_STATE="$INTENT_STATE" node "$SCRIPT" scan --repo "$SBX")"
+# find() predicates guard with e.kind==="intent"&&e.path&&: the needs_human list also carries
+# branch/archive-ref entries that have no .path, and an unguarded e.path.endsWith would throw.
+assert_eq "$(jx "$SCAN_INT" 'j.needs_human.some(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-absent.aaaaaa.json")&&e.class==="registry_absent_with_evidence")')" "true" "intent: registry-absent record carries the clear condition"
+assert_eq "$(jx "$SCAN_INT" 'j.needs_human.find(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-absent.aaaaaa.json")).command.startsWith("rm -f --")')" "true" "intent: clear condition ships a controlled rm command"
+assert_eq "$(jx "$SCAN_INT" 'j.needs_human.some(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-finished.bbbbbb.json")&&e.class==="registry_finished")')" "true" "intent: registry-finished record carries the clear condition"
+assert_eq "$(jx "$SCAN_INT" 'j.needs_human.find(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-broken.cccccc.json")).class')" "intent-broken" "intent: broken record is intent-broken"
+assert_eq "$(jx "$SCAN_INT" 'j.needs_human.find(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-broken.cccccc.json")).command')" "null" "intent: broken record carries no command"
+# The sweep deletes nothing: every intent file is still there after the scan.
+assert_eq "$(find "$INTENT_DIR" -name '*.json' | wc -l)" "6" "intent: scan leaves every record file in place"
+# Negative control 1: with the seam pointing at a CLI that does not exist, no registry verdict is
+# possible and the absent-run record must NOT be cleared (leg 1 impossible); it is named for a
+# human instead (intent-seam-unusable).
+SCAN_BADSEAM="$(AUTOPILOT_WT_REGISTRY_CLI="$TEST_TMP/no-such-registry-cli" node "$SCRIPT" scan --repo "$SBX")"
+assert_eq "$(jx "$SCAN_BADSEAM" 'j.needs_human.some(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-absent.aaaaaa.json")&&e.class==="registry_absent_with_evidence")')" "false" "intent: unusable seam never clears (negative control)"
+assert_eq "$(jx "$SCAN_BADSEAM" 'j.needs_human.find(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-absent.aaaaaa.json")).class')" "intent-seam-unusable" "intent: unusable seam named for a human"
+# Negative control 2 — the OWNER-DEAD leg (leg 2), reached only when the seam is UNSET: leg 1
+# cannot fire, so the planned-path / lock / branch evidence decides.
+SCAN_NOSEAM="$(node "$SCRIPT" scan --repo "$SBX")"
+#   planned path missing, no registry verdict: kept (owner liveness unknowable).
+assert_eq "$(jx "$SCAN_NOSEAM" 'j.needs_human.some(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-lost.dddddd.json")&&e.class==="intent-planned-missing")')" "true" "intent: missing planned path without registry verdict is kept"
+assert_eq "$(jx "$SCAN_NOSEAM" 'j.needs_human.find(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-lost.dddddd.json")).command')" "null" "intent: planned-missing record carries no command"
+#   owner provably dead: lock free, no process, branch resolves => clear with a controlled rm.
+assert_eq "$(jx "$SCAN_NOSEAM" 'j.needs_human.some(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-dead.eeeeee.json")&&e.class==="owner_provably_dead")')" "true" "intent: dead-owner record carries the clear condition"
+assert_eq "$(jx "$SCAN_NOSEAM" 'j.needs_human.find(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-dead.eeeeee.json")).command.startsWith("rm -f --")')" "true" "intent: dead-owner clear ships a controlled rm command"
+#   owner not provably dead: lock HELD by this shell => kept (intent-owner-live).
+assert_eq "$(jx "$SCAN_NOSEAM" 'j.needs_human.some(e=>e.kind==="intent"&&e.path&&e.path.endsWith("run-int-live.ffffff.json")&&e.class==="intent-owner-live")')" "true" "intent: held-lock owner record is kept"
+exec 8>&-
+
 # ------------------------------------------------------------ disabled by config → nothing happens
 OUT="$(AUTOPILOT_RESIDUE_AUTO_REAP=0 node "$SCRIPT" reap --repo "$SBX" --auto --yes)"; RC=$?
 assert_eq "$RC" "0" "auto_reap=false exits 0"

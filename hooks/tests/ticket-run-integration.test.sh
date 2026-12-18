@@ -386,8 +386,12 @@ printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
 STATE="$TEST_TMP/state-from-branch-missing.json"
 # run_ticket hardcodes --branch feat/ticket, so invoke the script directly for this case.
+# The D2 claim gate (merge 068833c393) reads `task show` BEFORE anything starts, so this
+# raw subshell needs the same FLEET_BIN seam run_ticket passes — without it the gate calls
+# the lib.sh sentinel and the run dies exit 4 before the missing-branch path is reached.
 (
   cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
   TICKET_RUN_HETERO="$FAKE_HETERO" \
   TICKET_RUN_REVIEW="$FAKE_REVIEW" \
   TICKET_RUN_SUITES="$FAKE_SUITES" \
@@ -581,7 +585,7 @@ assert_eq "null" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.
 # Only the bare one may be attached, with the merge sha, on the merged terminal only. ----
 FAKE_SHOW="$TEST_TMP/fake-show.json"
 cat > "$FAKE_SHOW" <<EOF
-{"task_id":"$FLEET_ID","state":"running","done_when":{"total":2,"checked":0},
+{"task_id":"$FLEET_ID","state":"running","revision":"rev-ticketrun","done_when":{"total":2,"checked":0},
  "done_when_items":[{"text":"bare item"},{"text":"has ref","evidence":"aa","evidence_by_assignee":true}]}
 EOF
 FAKE_FLEET_SHOW="$TEST_TMP/fake-fleet-show.sh"
@@ -656,6 +660,10 @@ if cmp -s "$SCRIPT" "$MUT_R_DIR/ticket-run.sh"; then
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_R_DIR/lib"
   cp "$REPO_ROOT/scripts/attach-receipt.js" "$MUT_R_DIR/attach-receipt.js"
+  # Same SELF_DIR convention as case20's land-branch copy: the claim gate reads
+  # "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393); without it the mutant dies
+  # "claim version failed; nothing started" (exit 4) before any dispatch.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_R_DIR/refill-claim.sh"
   : > "$FAKE_FLEET_LOG"
   rm -f "$MODE_DIR/review-calls"
   : > "$TEST_TMP/fake-args.txt"
@@ -710,6 +718,9 @@ if cmp -s "$SCRIPT" "$MUT4E_DIR/ticket-run.sh"; then
   fail "case20: mutant identical to the real script (merged-branch call anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$MUT4E_DIR/lib"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393) and the mutant's
+  # SELF_DIR is this dir: without the copy the mutant dies exit 4 before any dispatch.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT4E_DIR/refill-claim.sh"
   : > "$FAKE_FLEET_LOG"
   rm -f "$MODE_DIR/review-calls"
   : > "$TEST_TMP/fake-args.txt"

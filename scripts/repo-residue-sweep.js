@@ -1299,7 +1299,7 @@ function ownerBranchEntry(b, ctx, archive) {
   return { kind: 'branch', branch: b.branch, tip: b.tip, class: b.class, age_days: age, bytes: null, reason: 'delete_branches_off', command };
 }
 
-// ctx: { mainPath, cfg, nowMs, sig, scriptPath, failedWorktrees:Set, failedBranches:Set, deleteBranches }
+// ctx: { mainPath, cfg, nowMs, sig, scriptPath, failedWorktrees:Set, failedBranches:Set, deleteBranches, common? }
 function computeNeedsHuman(rows, branches, ctx) {
   // The phase actually consuming the budget when the deadline lands: the reminder loop and the
   // dispatch partition name themselves, so the one stderr line does not always say `needs_human`.
@@ -1422,8 +1422,110 @@ function computeNeedsHuman(rows, branches, ctx) {
   return list;
 }
 
+// --- worktree-creation intent scan (plan 2026-12-18-wt-registry-a01-a02.md item 1) -------
+// A rail publishes <git-common-dir>/autopilot-worktree-creation/<run>.XXXXXX.json BEFORE
+// `git worktree add` (scripts/lib/worktree-intent.sh) and removes it once the worktree is
+// registered. A record that SURVIVES is residue: the create crashed between publish and
+// registration (or the registration never ran). The scan entry below reports every such
+// record with a clear condition and a controlled cleanup command; it never deletes.
+// Clear conditions (the record may be cleared only when one holds):
+//   - registry_absent_with_evidence: the H01 registry (AUTOPILOT_WT_REGISTRY_CLI, when set)
+//     answers `get --id <run> --json` with rc 22 — the create never persisted. The registry
+//     record, when present, is authoritative: state released/removed also clears (the
+//     lifecycle finished; only the record file is stale).
+//   - owner_provably_dead: the record's planned path exists, its lifetime lock is NOT held,
+//     no process uses the path (/proc), and its git branch still resolves — the dead rail
+//     left an add-before-marker artifact; the record is the only creation evidence.
+// Everything else keeps the record: the planned path missing with no registry evidence, an
+// owner that cannot be judged (lock unverifiable, /proc unreadable, branch gone), a broken
+// record (unparseable JSON: never cleared, named for a human), or the seam unset (no
+// registry evidence is possible; only the owner-dead leg can clear).
+function readIntentRecordsSweep(commonDir) {
+  const dir = path.join(commonDir, 'autopilot-worktree-creation');
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const name of names.sort()) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, name);
+    let rec = null; let broken = false;
+    try { rec = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { broken = true; }
+    out.push({ file, name, rec: broken ? null : rec, broken });
+  }
+  return out;
+}
+function registrySeamSweep() {
+  const cli = process.env.AUTOPILOT_WT_REGISTRY_CLI || '';
+  if (!cli) return null;
+  if (!path.isAbsolute(cli)) return { unusable: `AUTOPILOT_WT_REGISTRY_CLI is not absolute: ${cli}` };
+  if (!fs.existsSync(cli)) return { unusable: `AUTOPILOT_WT_REGISTRY_CLI not found: ${cli}` };
+  return { cli };
+}
+// registry state for a run id through the seam: 'absent' (rc 22), a state string, or null when
+// no verdict is possible (seam unset/unusable, spawn failure, unexpected rc). Never guessed.
+function registryStateSweep(seam, runId) {
+  if (!seam || seam.unusable) return null;
+  const r = spawnSync(seam.cli, ['get', '--id', runId, '--json'], { encoding: 'utf8', timeout: 20000 });
+  if (r.status === 22) return 'absent';
+  if (r.status !== 0) return null;
+  try {
+    const rec = JSON.parse(r.stdout || '');
+    return typeof rec.state === 'string' && rec.state ? rec.state : null;
+  } catch { return null; }
+}
+function computeIntentEntries(common, rows, ctx) {
+  const entries = [];
+  const seam = registrySeamSweep();
+  const records = readIntentRecordsSweep(common);
+  for (const { file, name, rec, broken } of records) {
+    if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit('intentScan'); break; }
+    if (broken || !rec || typeof rec !== 'object') {
+      entries.push({ kind: 'intent', path: file, class: 'intent-broken', age_days: null, bytes: null, reason: 'unparseable worktree-creation record; never cleared automatically', command: null });
+      continue;
+    }
+    const runId = typeof rec.run_id === 'string' ? rec.run_id : '';
+    const planned = typeof rec.planned_path === 'string' ? rec.planned_path : '';
+    const branch = typeof rec.branch === 'string' ? rec.branch : '';
+    const clear = (condition, reason) => entries.push({ kind: 'intent', path: file, class: condition, age_days: null, bytes: null, reason, command: `rm -f -- ${shq(file)}  # controlled clear: ${condition}` });
+    // Leg 1 — registry evidence (only when the seam is configured; the record is the trace the
+    // registry create never persisted, so an absent record with a live owner is kept).
+    const state = runId ? registryStateSweep(seam, runId) : null;
+    if (state === 'absent') { clear('registry_absent_with_evidence', `registry get rc 22 for run ${runId}: create never persisted`); continue; }
+    if (state === 'released' || state === 'removed') { clear('registry_finished', `registry state ${state} for run ${runId}: lifecycle finished, the record file is stale`); continue; }
+    if (seam && seam.unusable) { entries.push({ kind: 'intent', path: file, class: 'intent-seam-unusable', age_days: null, bytes: null, reason: seam.unusable, command: null }); continue; }
+    // Leg 2 — owner provably dead: the planned path exists, its lock is free, no process uses
+    // it, and its branch still resolves (the add happened; the rail died before registering).
+    if (!planned || !fs.existsSync(planned)) {
+      entries.push({ kind: 'intent', path: file, class: 'intent-planned-missing', age_days: null, bytes: null, reason: 'planned path absent and no registry verdict: owner liveness unknowable; kept for a human', command: null });
+      continue;
+    }
+    const row = rows.find((w) => w.path === path.resolve(planned));
+    if (row && (row.lock_held === true || row.lock_held === null)) {
+      entries.push({ kind: 'intent', path: file, class: 'intent-owner-live', age_days: null, bytes: null, reason: row.lock_held === true ? 'lifetime lock held: a rail may still be running' : 'lock state unverifiable: liveness unknowable', command: null });
+      continue;
+    }
+    const use = busyNow(planned);
+    if (use.busy) {
+      entries.push({ kind: 'intent', path: file, class: 'intent-owner-live', age_days: null, bytes: null, reason: `a process uses the planned path (${use.why || 'in use'})`, command: null });
+      continue;
+    }
+    if (!ctx.deadline && branch && git(ctx.mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).ok) {
+      clear('owner_provably_dead', `lock free, no process uses ${planned}, branch ${branch} resolves: the dead rail's add-before-marker artifact`);
+      continue;
+    }
+    entries.push({ kind: 'intent', path: file, class: 'intent-kept', age_days: null, bytes: null, reason: 'owner liveness not provable (branch missing or deadline reached); kept', command: null });
+  }
+  return entries;
+}
+
 function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes, deadline = null) {
   const list = computeNeedsHuman(rows, branches, ctx);
+  // Plan item 1 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): stale worktree-creation intent records
+  // ride the same needs_human list (kind "intent", counted in needs_human_count). They are
+  // remind-only: the sweep never deletes an intent record or a worktree for them.
+  if (ctx.common) {
+    for (const e of computeIntentEntries(ctx.common, rows, ctx)) list.push(e);
+  }
   const sizes = sizeMode === 'measure' ? measureSizes(list.filter((e) => e.kind === 'worktree').map((e) => e.path), deadline) : cachedSizes;
   for (const e of list) if (e.kind === 'worktree') e.bytes = sizes.has(e.path) ? sizes.get(e.path) : null;
   report.needs_human = list;
@@ -1955,7 +2057,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha, integrationBranch);
   const tmp_prune = runTmpPrune(o, cfg);
   const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, notes, anchors, ledger, tmp_prune };
-  const ctx = { mainPath, cfg, nowMs: Date.now(), sig, failedWorktrees, failedBranches, deleteBranches: branchDelete };
+  const ctx = { mainPath, cfg, nowMs: Date.now(), sig, failedWorktrees, failedBranches, deleteBranches: branchDelete, common };
   attachNeedsHuman(report, rows, branches, ctx, 'measure', null);
   const tmp = `${resultPath}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, `${JSON.stringify({ schema: report.schema, ran_at: report.ran_at, ran_at_epoch: report.ran_at_epoch, removed, archived, tmp_prune, needs_human: report.needs_human, needs_human_count: report.needs_human_count, needs_human_bytes: report.needs_human_bytes })}\n`);
@@ -2313,7 +2415,7 @@ function main() {
         if (!(deadline && deadline.over())) {
           const cached = readCachedSizes(common);
           if (!(deadline && deadline.over())) {
-            const ctx = { mainPath, cfg, nowMs, sig, failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches, deadline };
+            const ctx = { mainPath, cfg, nowMs, sig, failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches, deadline, common };
             attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', cached, deadline);
           }
         }

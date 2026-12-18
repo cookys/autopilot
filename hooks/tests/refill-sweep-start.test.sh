@@ -12,9 +12,26 @@
 #            leaves the open state — NEITHER suppresses the seat's other startable tickets: the
 #            two plain open tickets still start, the waiting row is reported as reason
 #            waiting_on and the non-open row simply never enters the candidates.
+#   round 5 (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA): one ticket in state=waiting, one 不可派
+#            intake ticket (title tag, no implementation content) and one carrying an EMPTY wait
+#            object — the first two are NAMED as skips (state_waiting / not_dispatchable) and
+#            never start; the third STAYS STARTABLE (an emptied wait is not a wait: the retired
+#            String() shape read String({}) as "[object Object]" and stranded requeued tickets).
+#            The two plain tickets still start: one parked ticket never idles the seat. A QUEUED
+#            ticket marked 不可派 also never starts: requeue clears the wait, not the marker.
+#            The marker check therefore runs for open AND queued rows; only the wait class is
+#            exempt for queued.
 #   negative control: a mutant that restores the retired early-exit shape (the start gate
 #            never collects) starts NOTHING in a fresh round — the started count, the dispatch
 #            calls and the jsonl rows all go RED. Shown red before green.
+#   negative control (round 5): a mutant that drops the 不可派 skip block from the shared
+#            predicate's call site starts the intake ticket and reports no reason — RED.
+#            The mutants below run as dot-files BESIDE the real script (scripts/.refill-sweep-
+#            mutantN.$$.sh), never from a scratch copy: the sweep resolves its claim helper and
+#            the shared predicate ($SELF_DIR/lib/dispatch-skip.js) relative to its own location,
+#            so a TMP copy dies on the missing lib instead of isolating the marker class. Each
+#            mutant run is asserted to have produced a row (exit 0 and nonempty output), so a
+#            broken mutant can never masquerade as a green control.
 # 流水線執行負對照。
 . "$(dirname "$0")/lib.sh"
 
@@ -23,6 +40,12 @@ if [ ! -f "$SCRIPT" ]; then
   echo "FAIL [$TEST_NAME] scripts/refill-sweep.sh does not exist" >&2
   exit 1
 fi
+# The mutants are dot-files beside the real script, removed on EXIT (cleanup_test_tmp goes first
+# so the harness tmp cleanup is never skipped by the mutant removal).
+SCRIPT_DIR="$(dirname "$SCRIPT")"
+MUT5="$SCRIPT_DIR/.refill-sweep-mutant5.$$.sh"
+MUTG="$SCRIPT_DIR/.refill-sweep-mutant.$$.sh"
+trap 'rm -f "$MUT5" "$MUTG"; cleanup_test_tmp' EXIT
 
 # ---- isolation: sandboxed HOME/state/TMPDIR, empty manifest dirs, fake fleet -------------------------------
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
@@ -180,20 +203,132 @@ assert_contains "$(cat "$FAKE_CALLS")" '--task 01EEEEEEEEEEEEEEEEEEEEEEEE --fore
 assert_contains "$(cat "$FAKE_CALLS")" '--task 01FFFFFFFFFFFFFFFFFFFFFFFF --foreground' 'round4: the second plain open ticket starts'
 assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((jsonl_before_r4 + 2))" 'round4: one jsonl row per start'
 
+# ---- round 5 (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA): the 不可派 classes are NAMED, never started -------
+# A ticket in state=waiting, a 不可派 intake ticket (title tag, no implementation content), one
+# QUEUED ticket carrying the same 不可派 marker, and one carrying an EMPTY waiting_on object.
+# The first three are reported as skips and never dispatched — requeue clears a WAIT, never the
+# marker —; the fourth STAYS startable: an emptied wait is not a wait (the retired String() shape
+# read String({}) as "[object Object]" and stranded every requeued ticket). The two plain tickets
+# still start: one parked ticket must never idle the seat.
+cat > "$FAKE_DIR/queue" <<'QUEUE5'
+[{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"waiting","priority":"P0","title":"parked ticket"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","priority":"P0","title":"長期用量收件 不可派"},{"task_id":"01ZZZZZZZZZZZZZZZZZZZZZZZZ","state":"queued","priority":"P0","title":"長期用量收件 不可派"},{"task_id":"01YYYYYYYYYYYYYYYYYYYYYYYY","state":"open","priority":"P1","waiting_on":{},"title":"requeued empty wait"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"open","priority":"P1","title":"plain seventh"},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","priority":"P2","title":"plain eighth"}]
+QUEUE5
+: > "$FAKE_CALLS"
+: > "$FAKE_DIR/locked"
+jsonl_before_r5="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
+rc=$?
+assert_eq "$rc" '0' 'round5: sweep exits 0'
+assert_contains "$out" '"reason":"state_waiting"' 'round5: the waiting ticket is NAMED state_waiting'
+assert_contains "$out" '"reason":"not_dispatchable"' 'round5: the 不可派 intake ticket is NAMED not_dispatchable'
+# Every parked ticket leaves the candidates BY ID: reasons are {id, reason} pairs, so a
+# whole-row not-contains would false-positive on the pair itself.
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01JJJJJJJJJJJJJJJJJJJJJJJJ'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'round5: the waiting ticket leaves the candidates'
+fi
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01KKKKKKKKKKKKKKKKKKKKKKKK'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'round5: the 不可派 intake ticket leaves the candidates'
+fi
+# The QUEUED ticket carrying the marker is refused too: it is otherwise pickable, so only the
+# marker check keeps it out — requeue cleared no wait here, the marker alone decides.
+if node -e 'const j=JSON.parse(process.argv[1]); const p=(j.reasons||[]).find(x=>x.id===process.argv[2]); process.exit(p && p.reason==="not_dispatchable" ? 0 : 1)' "$out" '01ZZZZZZZZZZZZZZZZZZZZZZZZ'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'round5: the queued 不可派 ticket is NAMED not_dispatchable'
+fi
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01ZZZZZZZZZZZZZZZZZZZZZZZZ'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'round5: the queued 不可派 ticket leaves the candidates'
+fi
+# The emptied wait is NOT a wait: this ticket must stay a candidate.
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" '01YYYYYYYYYYYYYYYYYYYYYYYY'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'round5: an EMPTIED wait is not a wait — the requeued ticket stays a candidate'
+fi
+assert_contains "$out" '"startable":3' 'round5: the requeued ticket and the two plain tickets are startable'
+assert_contains "$out" '"started":2' 'round5: the cap still starts two despite the parked tickets'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 2 ]; do i=$((i + 1)); sleep 0.05; done
+assert_not_contains "$(cat "$FAKE_CALLS")" '01JJJJJJJJJJJJJJJJJJJJJJJJ' 'round5: the waiting ticket is never dispatched'
+assert_not_contains "$(cat "$FAKE_CALLS")" '01KKKKKKKKKKKKKKKKKKKKKKKK' 'round5: the 不可派 intake ticket is never dispatched'
+assert_not_contains "$(cat "$FAKE_CALLS")" '01ZZZZZZZZZZZZZZZZZZZZZZZZ' 'round5: the queued 不可派 ticket is never dispatched'
+assert_contains "$(cat "$FAKE_CALLS")" '--task 01YYYYYYYYYYYYYYYYYYYYYYYY --foreground' 'round5: the requeued ticket starts (emptied wait is not a wait)'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((jsonl_before_r5 + 2))" 'round5: one jsonl row per start'
+
+# ---- negative control (round 5): dropping the 不可派 marker class goes RED -------------------------------------
+# The mutant keeps the wait class (state_waiting / waiting_on) and removes ONLY the marker check
+# from the skip block. The intake ticket then reaches the candidates and no reason names it, so
+# the marker assertions go RED while the wait assertions stay GREEN — the control isolates the
+# marker class instead of collapsing all three. RED before GREEN. The replacement is EMPTY-safe:
+# the marker check is a standalone `if (notDispatchable(r)) ...` line, so the mutation forces its
+# condition to false and leaves the program syntactically whole.
+MUT5="$SCRIPT_DIR/.refill-sweep-mutant5.$$.sh"
+sed_mutant "$SCRIPT" "$MUT5" \
+  's/if (notDispatchable(r)) {/if (false) {/' \
+  || fail 'negative control (round 5): mutation anchor missed'
+: > "$FAKE_CALLS"
+: > "$FAKE_DIR/locked"
+out_m5="$(bash "$MUT5" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
+rc_m5=$?
+# The mutant must have PRODUCED a row: an empty output means the mutant itself broke (e.g. a
+# scratch copy that cannot resolve $SELF_DIR/lib/dispatch-skip.js), not that the marker class
+# flipped — that would make the RED assertions below pass for the wrong reason.
+if [ -n "$out_m5" ] && node -e 'JSON.parse(process.argv[1])' "$out_m5"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'mutant5: output must be nonempty valid JSON (the mutant ran)'
+fi
+assert_eq "$rc_m5" '0' 'mutant5: exits 0 (the marker check removed)'
+# The wait class is untouched by this mutant and must still be named.
+assert_contains "$out_m5" '"reason":"state_waiting"' 'mutant5: the wait class survives the marker mutant'
+# The marker class flips: no reason names the intake ticket, and it reaches the candidates.
+assert_not_contains "$out_m5" '"reason":"not_dispatchable"' 'mutant5: RED — the intake ticket is no longer named'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id==="01KKKKKKKKKKKKKKKKKKKKKKKK")?0:1)' "$out_m5"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'mutant5: RED — the intake ticket reaches the candidates once the marker check is gone'
+fi
+# The QUEUED marked row flips the same way: with the marker check gone it is pickable and the
+# mutant starts it — proof the marker check (not the state guard) is what held it back.
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id==="01ZZZZZZZZZZZZZZZZZZZZZZZZ")?0:1)' "$out_m5"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'mutant5: RED — the queued 不可派 ticket reaches the candidates once the marker check is gone'
+fi
+
 # ---- negative control: the retired early-exit shape goes RED ------------------------------------------------------
 # The mutant makes the start gate never collect — the 2026-12-17 handoff-only behavior (a
 # non-dry-run round starts nothing). Against a fresh queue the mutant starts nothing: the
 # started count stays 0, no dispatch call happens, no new jsonl row is appended. RED before GREEN.
-MUT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUT_DIR"
-sed_mutant "$SCRIPT" "$MUT_DIR/refill-sweep.sh" 's/\[ -n "\$start_ids" \]/[ -n "" ]/' \
+MUTG="$SCRIPT_DIR/.refill-sweep-mutant.$$.sh"
+sed_mutant "$SCRIPT" "$MUTG" 's/\[ -n "\$start_ids" \]/[ -n "" ]/' \
   || fail 'negative control: mutation anchor missed'
+# The sweep resolves its claim helper relative to ITS OWN directory (SELF_DIR/refill-claim.sh,
+# D2 seam REFILL_SWEEP_CLAIM_SH); a mutant copied elsewhere would fail closed ("claim store
+# unreadable", exit 4) before the start gate ever runs, and the RED below would prove nothing
+# about the mutation. Point the seam at the real helper instead.
+export REFILL_SWEEP_CLAIM_SH="$REPO_ROOT/scripts/refill-claim.sh"
 # Fresh queue state: the real script on this state starts two (round 1 proved it), so a RED
 # below is attributable to the mutant, not to leftover claims from rounds 1-2.
 : > "$FAKE_CALLS"
 : > "$FAKE_DIR/locked"
 jsonl_before="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
-out_m="$(bash "$MUT_DIR/refill-sweep.sh" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
+out_m="$(bash "$MUTG" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
 rc_m=$?
+# Same guard as mutant5: the mutant must have produced a row — a broken mutant (e.g. a scratch
+# copy that cannot resolve $SELF_DIR/lib/dispatch-skip.js) would make '"started":0' and the
+# zero-dispatch assertions pass without the gate mutation ever being exercised.
+if [ -n "$out_m" ] && node -e 'JSON.parse(process.argv[1])' "$out_m"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'mutant: output must be nonempty valid JSON (the mutant ran)'
+fi
 assert_eq "$rc_m" '0' 'mutant: exits 0 (the old early-exit shape)'
 assert_contains "$out_m" '"started":0' 'mutant: RED — nothing starts when the gate never collects'
 assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'mutant: RED — no dispatch call happens'

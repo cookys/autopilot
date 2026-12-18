@@ -104,7 +104,10 @@ git -C "$WORK" add b.txt
 git -C "$WORK" -c user.email=t@local -c user.name=t commit -qm feature
 git -C "$WORK" checkout -q develop
 printf '%s\n' 'land it' > "$TEST_TMP/body.txt"
-node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({verdict:"SHIP-AS-IS", model:"grok-4.7", runner:"t"}))' "$TEST_TMP/review.json"
+# Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt must carry the
+# branch tip it was given — land-branch refuses a SHIP-AS-IS review with no usable head_sha.
+LAND_TIP="$(git -C "$WORK" rev-parse 'feat/land^{commit}')"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({verdict:"SHIP-AS-IS", model:"grok-4.7", runner:"t", head_sha:process.argv[2]}))' "$TEST_TMP/review.json" "$LAND_TIP"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "$TEST_TMP/ok.sh"
 chmod +x "$TEST_TMP/ok.sh"
 SUITES_JSON="$(node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "$TEST_TMP/ok.sh")"

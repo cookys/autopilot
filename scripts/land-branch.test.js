@@ -116,7 +116,11 @@ function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push =
   const body = path.join(work, '..', 'body.txt');
   const review = path.join(work, '..', 'review.json');
   fs.writeFileSync(body, 'land the reviewed branch\n');
-  fs.writeFileSync(review, JSON.stringify({ verdict: 'SHIP-AS-IS', model: 'grok-4.7', runner: 'test-runner' }));
+  // The review-receipt head pin is fail closed (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A
+  // round 2): the receipt must carry the branch tip it was given, or land-branch refuses
+  // with review_head_moved before any merge write.
+  const headSha = git(['rev-parse', 'refs/heads/feat/land^{commit}'], work);
+  fs.writeFileSync(review, JSON.stringify({ verdict: 'SHIP-AS-IS', model: 'grok-4.7', runner: 'test-runner', head_sha: headSha }));
   const env = {
     ...gitEnv(),
     HOME: home,
@@ -352,7 +356,9 @@ test('no FLEET_BIN: the fake fleet resolves through PATH under a temp HOME', (t)
     const body = path.join(work, '..', 'body-path.txt');
     const review = path.join(work, '..', 'review-path.json');
     fs.writeFileSync(body, 'land the reviewed branch\n');
-    fs.writeFileSync(review, JSON.stringify({ verdict: 'SHIP-AS-IS', model: 'grok-4.7', runner: 'test-runner' }));
+    // Same head-pin receipt as runLand: the fail-closed pin needs the branch tip.
+    const headSha = git(['rev-parse', 'refs/heads/feat/land^{commit}'], work);
+    fs.writeFileSync(review, JSON.stringify({ verdict: 'SHIP-AS-IS', model: 'grok-4.7', runner: 'test-runner', head_sha: headSha }));
     const env = {
       ...gitEnv(),
       HOME: home,

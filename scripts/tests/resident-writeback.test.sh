@@ -134,7 +134,15 @@ printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"comm
 HETERO
 cat > "$RAILS/review" <<'REVIEW'
 #!/usr/bin/env bash
-printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+# Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt must carry the
+# reviewed tip or the merge refuses — echo the --head-sha argv the run handed us.
+_prev=""
+_head=""
+for _a in "$@"; do
+  if [ "$_prev" = "--head-sha" ]; then _head="$_a"; fi
+  _prev="$_a"
+done
+printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head"
 REVIEW
 cat > "$RAILS/suites.js" <<'SUITES'
 #!/usr/bin/env node

@@ -903,4 +903,11 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-18 | [refill2-admission](../plans/2026-12-18-refill2-admission.md) | active | — | [plan](../plans/2026-12-18-refill2-admission.md) |
 | 2026-12-18 | [pms-summary-per-sha](../plans/2026-12-18-pms-summary-per-sha.md) | active | — | [plan](../plans/2026-12-18-pms-summary-per-sha.md) |
 | 2026-12-18 | [digest-lock-direct-lane](../plans/2026-12-18-digest-lock-direct-lane.md) | active | — | [plan](../plans/2026-12-18-digest-lock-direct-lane.md) |
-| 2026-12-18 | [通用 lane 啟動器](../plans/2026-12-18-lane-launch.md) | active | — | [plan](../plans/2026-12-18-lane-launch.md) |
+| 2026-12-18 | [refill-skipwait](../plans/2026-12-18-refill-skipwait.md) | active | — | [plan](../plans/2026-12-18-refill-skipwait.md) |
+| 2026-12-18 | [ops-retire](../plans/2026-12-18-ops-retire.md) | active | — | [plan](../plans/2026-12-18-ops-retire.md) |
+| 2026-12-18 | [rf3e-refill-pins](../plans/2026-12-18-rf3e-refill-pins.md) | active | — | [plan](../plans/2026-12-18-rf3e-refill-pins.md) |
+| 2026-12-18 | [pidns-unshare](../plans/2026-12-18-pidns-unshare.md) | active | — | [plan](../plans/2026-12-18-pidns-unshare.md) |
+| 2026-12-18 | [fe2-write-scope](../plans/2026-12-18-fe2-write-scope.md) | active | — | [plan](../plans/2026-12-18-fe2-write-scope.md) |
+| 2026-12-18 | [repo-hygiene-entry](../plans/2026-12-18-repo-hygiene-entry.md) | active | — | [plan](../plans/2026-12-18-repo-hygiene-entry.md) |
+| 2026-12-18 | [wta-registry](../plans/2026-12-18-wta-registry.md) | active | — | [plan](../plans/2026-12-18-wta-registry.md) |
+| 2026-12-18 | [fe1-entry-gaps](../plans/2026-12-18-fe1-entry-gaps.md) | active | — | [plan](../plans/2026-12-18-fe1-entry-gaps.md) |

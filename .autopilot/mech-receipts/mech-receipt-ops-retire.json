@@ -1,0 +1,40 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-ops-retire.md@0d7db7f1c5545bf19823c88421658f51cdcee7f5#ops-retire",
+  "plan_base_sha": "0d7db7f1c5545bf19823c88421658f51cdcee7f5",
+  "trio_artifact": "trio-ops-retire.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of c79e7c99df6f26fb13259a280795c2bdcd11e816) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "ops-retire",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c79e7c99df6f26fb13259a280795c2bdcd11e816",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=INFRA_SEAT_MEMBERS in hooks/subagent-budget.js and the three infra-seat loops in hooks/tests/subagent-budget.test.sh; evidence=ops--claude, ops-2--claude, and capacity--claude are deleted from the set while pm--claude and hangar--claude stay, and the same three seats are dropped from the warn, remind, and per-ticket assertion loops so those assertions run for hangar; spec records subagent-budget.test.sh rc=0; conclusion=retirement matches 01MA44YBFS and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-KqLvVk",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "eecd0b13e951872d23cf9b4a53f8dca769b457aaa1527792361a62b514d76098",
+      "head_sha": "c79e7c99df6f26fb13259a280795c2bdcd11e816",
+      "read_sha": "c79e7c99df6f26fb13259a280795c2bdcd11e816"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/subagent-budget.js",
+      "mode": "100644",
+      "before": "905b31e05b02596df33dcf1208702bafd13d2e18",
+      "after": "4b039183bfc7dd5d7f48509db2f40f4b2757c189"
+    }
+  ]
+}

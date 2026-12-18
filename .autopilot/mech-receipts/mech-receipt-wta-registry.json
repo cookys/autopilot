@@ -1,0 +1,52 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-wta-registry.md@1a6e67fe519df1de4939f7c536f485df57cfdd3e#wta-registry",
+  "plan_base_sha": "1a6e67fe519df1de4939f7c536f485df57cfdd3e",
+  "trio_artifact": "trio-wta-registry.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of a10863d0713160447b7506578ab411ab847cfa74) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "wta-registry",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a10863d0713160447b7506578ab411ab847cfa74",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=intent-write failure binding in scripts/dispatch-hetero.sh and the codex mirror; recover() rec.planned_path handoff and the closeout path sentinel before fail; activate $$ stored in WT_REG_ACTIVATE_PID and _wt_reg_closeout --owner-pid sent as release --pid; _wt_reg_record_existing get-only skip; evidence=worktree_intent_write clears WORKTREE_INTENT_RECORD at entry and sets it only after a successful mv, so the post-call copy stores empty on a registry-on intent failure and set -u does not abort (case6 rc 0, no wtf-p6-1 file, seed kept); recover passes the first rec.planned_path as closeout's worktree and a registry-path mismatch returns path_sentinel_mismatch before fail (case7 revision unchanged); release argv uses that shell pid (case8a registry pid equals the dispatch shell pid, case8c action released while the process.pid mutant gets rc 22); a reuse get miss prints one stderr line and writes no row (case9 state root is only wtf-p9-1:retained); dispatch-wt-finalize 122 assertions rc=0; conclusion=all four prior MUST-FIX items are resolved in this delta and no in-scope failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-EaQ2Yh",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "efa140da5964db8738ee630ec6b1b41d5cd9810912ce08aa46e9493cde5955e5",
+      "head_sha": "a10863d0713160447b7506578ab411ab847cfa74",
+      "read_sha": "a10863d0713160447b7506578ab411ab847cfa74"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "06d4701cc640a8eeafbb1777f1cecc1e94924386",
+      "after": "a971cf81f3e11e960375829c80557f0de6aa42d3"
+    },
+    {
+      "path": "scripts/lib/wt-registry-closeout.js",
+      "mode": "100644",
+      "before": null,
+      "after": "c25b62442e18dcde783beec447e7ef173b3951e8"
+    },
+    {
+      "path": "scripts/repo-residue-sweep.js",
+      "mode": "100755",
+      "before": "7ce78fd0327ddcbd012ff375ba58bf6b1b4b276e",
+      "after": "5a0e0b5111baf8ab0c5d69f3b9992aeb4a82475d"
+    }
+  ]
+}

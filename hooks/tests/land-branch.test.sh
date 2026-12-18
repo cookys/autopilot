@@ -33,9 +33,18 @@ FAIL_SUITES_JSON="$(argv_json "$FAIL_SUITE")"
 OK_CHECKS_JSON="$(checks_json "$OK_CHECK")"
 FAIL_CHECKS_JSON="$(checks_json "$FAIL_CHECK")"
 
-reset_env() { unset LAND_SUITES_CMD LAND_CHECK_CMDS LAND_NO_SUITES; }
-write_review() { # $1 path $2 verdict
-  node -e 'const fs=require("fs"); fs.writeFileSync(process.argv[1], JSON.stringify({verdict:process.argv[2], model:"grok-4.7", runner:"test-runner"}));' "$1" "$2"
+reset_env() { unset LAND_SUITES_CMD LAND_CHECK_CMDS LAND_NO_SUITES PIN_BRANCH; }
+# write_review <path> <verdict> [head_sha]. The receipt pins the tip of the branch being
+# merged (PIN_BRANCH, default feat/land — read live, so a branch the caller has since moved
+# is pinned at its NEW tip): the review-receipt head pin is fail closed (Fleet-Task
+# 01MA4CK8DK2PTVWADQ2H1QCV9A round 2), so a SHIP-AS-IS case that must REACH the merge has
+# to carry a usable head_sha equal to that branch's tip. Cases that must never reach the
+# pin (review_not_ship, usage) may pass an empty sha. Set PIN_BRANCH=<ref> before the call
+# when the merge branch is not feat/land (renamed, or develop itself).
+write_review() { # $1 path $2 verdict [$3 head_sha]
+  local pin="${PIN_BRANCH:-feat/land}"
+  local sha="${3-$(git -C "$WORK" rev-parse "${pin}^{commit}" 2>/dev/null || true)}"
+  node -e 'const fs=require("fs"); const j={verdict:process.argv[2], model:"grok-4.7", runner:"test-runner"}; if(process.argv[3]) j.head_sha=process.argv[3]; fs.writeFileSync(process.argv[1], JSON.stringify(j));' "$1" "$2" "$sha"
 }
 
 # make_repo <label> — bare remote + clone, develop pushed, feat/land one commit ahead, clone left on develop.
@@ -214,6 +223,8 @@ printf 'develop-side\n' > "$WORK/a.txt"
 git -C "$WORK" commit -qam 'develop edit'
 git -C "$WORK" push -q origin develop
 REVIEW="$TEST_TMP/review-conflict.json"
+# The branch moved after make_repo: the receipt must pin feat/land's NEW tip (read live)
+# for the run to reach the merge (and then conflict on the develop-side edit).
 write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
@@ -689,7 +700,8 @@ for protected in main master; do
   make_repo "reap_protect_${protected}"
   git -C "$WORK" branch -m feat/land "$protected"
   REVIEW="$TEST_TMP/review-reap-protect-${protected}.json"
-  write_review "$REVIEW" SHIP-AS-IS
+  # The merge branch was renamed feat/land -> $protected: the receipt pins its tip.
+  PIN_BRANCH="$protected" write_review "$REVIEW" SHIP-AS-IS
   LAND_SUITES_CMD="$OK_SUITES_JSON"
   LAND_CHECK_CMDS="$OK_CHECKS_JSON"
   run_land "$WORK" --branch "$protected" --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
@@ -706,7 +718,8 @@ printf 'extra\n' >> "$WORK/a.txt"
 git -C "$WORK" add a.txt
 git -C "$WORK" commit -qm 'develop extra'
 REVIEW="$TEST_TMP/review-reap-protect-develop.json"
-write_review "$REVIEW" SHIP-AS-IS
+# The merge branch IS develop here (with its own extra commit): the receipt pins develop's tip.
+PIN_BRANCH=develop write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 run_land "$WORK" --branch develop --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
@@ -721,7 +734,8 @@ make_repo reap_protect_target
 git -C "$WORK" branch -m feat/land release
 git -C "$WORK" push -q origin develop:release
 REVIEW="$TEST_TMP/review-reap-protect-target.json"
-write_review "$REVIEW" SHIP-AS-IS
+# The merge branch was renamed feat/land -> release: the receipt pins the release tip.
+PIN_BRANCH=release write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 run_land "$WORK" --branch release --base-ref origin/release --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
@@ -854,6 +868,8 @@ git -C "$WORK" checkout -q develop
 RESULT_STALE="$TEST_TMP/result-adopt-stale.json"
 node -e 'const fs=require("fs"); fs.writeFileSync(process.argv[1], JSON.stringify({status:"committed", branch:"feat/land", commit:process.argv[2], tip_verify:{status:"pass", commit:process.argv[2], source:"flag", commands:[]}}))' "$RESULT_STALE" "$FEAT_SHA"
 REVIEW="$TEST_TMP/review-adopt-stale.json"
+# The receipt pins feat/land's tip (which moved past FEAT_SHA, read live): the run must
+# reach the tip-verify adoption, which then refuses the stale result.
 write_review "$REVIEW" SHIP-AS-IS
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 BEFORE="$(git -C "$BARE" rev-parse develop)"
@@ -1190,6 +1206,8 @@ printf 'branch-side\n' > "$WORK/a.txt"
 git -C "$WORK" commit -qam 'branch edit'
 git -C "$WORK" checkout -q develop
 REVIEW="$TEST_TMP/review-absorb-conflict.json"
+# The branch moved after make_repo: the receipt must pin feat/land's NEW tip (read live)
+# for the run to reach the merge (and then conflict when the moved base is absorbed).
 write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
 LAND_CHECK_CMDS="$(checks_json "$MOVE_CHECK2")"
@@ -1222,6 +1240,8 @@ printf 'develop-side\n' > "$WORK/a.txt"
 git -C "$WORK" commit -qam 'develop edit'
 git -C "$WORK" push -q origin develop
 REVIEW="$TEST_TMP/review-fail-conflict.json"
+# The branch moved after make_repo: the receipt must pin feat/land's NEW tip (read live)
+# for the run to reach the merge (and then conflict on the develop-side edit).
 write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
@@ -1257,6 +1277,8 @@ git -C "$WORK" commit -qam 'branch edit'
 STALE_TIP="$(git -C "$WORK" rev-parse --short HEAD)"
 git -C "$WORK" checkout -q develop
 REVIEW="$TEST_TMP/review-fail-stale.json"
+# The branch moved after make_repo: the receipt must pin feat/land's NEW tip (read live)
+# for the run to reach the merge (and then conflict against the prior merge commit on develop).
 write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
@@ -1367,6 +1389,7 @@ git -C "$WORK" add scripts/affected-suites.js
 git -C "$WORK" commit -qm 'recording affected-suites stub'
 git -C "$WORK" checkout -q develop
 REVIEW="$TEST_TMP/review-fastargv.json"
+# The stub commit moved feat/land after make_repo: the receipt must pin feat/land's NEW tip.
 write_review "$REVIEW" SHIP-AS-IS
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
@@ -1398,6 +1421,8 @@ git -C "$WORK" add scripts/affected-suites.js
 git -C "$WORK" commit -qm 'recording affected-suites stub'
 git -C "$WORK" checkout -q develop
 rm -f "$SUITES_ARGV_LOG"
+# The stub commit moved feat/land after make_repo: the receipt must pin feat/land's NEW tip.
+write_review "$REVIEW" SHIP-AS-IS
 (
   cd "$WORK" || exit 99
   unset LAND_BRANCH_SUITES_CMD
@@ -1420,5 +1445,86 @@ assert_not_contains "$FASTARGV_MUT_ARGS" "--fast" \
   "fastargv negative control: RED (intended) — without the flag in the argv the call runs bare"
 rm -rf "$FASTARGV_MUT_DIR"
 unset SUITES_ARGV_LOG
+
+# --- round 2 (fail closed): a receipt with NO usable head_sha refuses BEFORE any merge
+# write (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A). The merge point is land-branch.js itself:
+# the fail-closed check lowercases the echoed head_sha and refuses with status
+# review_head_moved (exit 1) when it is absent, blank, or not 40/64 hex — there is no
+# branch-name / verifiedTip fallback. (a) blank/absent head_sha refuses; (b) an uppercase
+# FULL 40-hex sha case-folds to valid and still merges (the fold is what makes upper-case
+# legal, per the round-1 contract); (c) an uppercase SHORT / malformed sha refuses;
+# (d) negative control: with the fail-closed check removed the SAME blank fixture merges
+# by branch name — the pre-round-2 fail-open shape.
+#
+# (a) blank head_sha: the receipt echoes none -> review_head_moved, exit 1, remote unmoved.
+reset_env
+make_repo nohead_blank
+REVIEW="$TEST_TMP/review-nohead-blank.json"
+write_review "$REVIEW" SHIP-AS-IS ""   # explicit empty head_sha
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "nohead-blank"
+assert_neq "$LAND_RC" "0" "nohead-blank exits non-zero — the branch-name fallback is gone"
+assert_eq "$(jfield status)" "review_head_moved" "nohead-blank status review_head_moved"
+assert_contains "$(jfield detail)" "no usable head_sha" "nohead-blank names the refusal"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "nohead-blank remote unchanged"
+
+# (b) case-fold positive: an UPPERCASE full 40-hex tip is folded to lowercase, which IS
+# 40-hex, so the run merges. The receipt pins the tip (FEAT_SHA) upper-cased.
+reset_env
+make_repo nohead_upper_full
+REVIEW="$TEST_TMP/review-nohead-upperfull.json"
+write_review "$REVIEW" SHIP-AS-IS "$(printf '%s' "$FEAT_SHA" | tr 'a-f' 'A-F')"
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "nohead-upperfull"
+assert_eq "$LAND_RC" "0" "nohead-upperfull exits 0 — the case-fold makes an upper-case full sha legal"
+assert_eq "$(jfield status)" "landed" "nohead-upperfull landed"
+
+# (c) malformed head_sha: an upper-case SHORT code (not 40/64 hex after folding) refuses.
+reset_env
+make_repo nohead_malformed
+REVIEW="$TEST_TMP/review-nohead-malformed.json"
+write_review "$REVIEW" SHIP-AS-IS "DEADBEEF"   # 8 chars, upper-case: short + not full hex
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "nohead-malformed"
+assert_neq "$LAND_RC" "0" "nohead-malformed exits non-zero"
+assert_eq "$(jfield status)" "review_head_moved" "nohead-malformed status review_head_moved"
+assert_contains "$(jfield detail)" "not 40/64 lowercase hex" "nohead-malformed names the refusal"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "nohead-malformed remote unchanged"
+
+# (d) negative control: strip the fail-closed refusal from a copy of land-branch.js and
+# re-run the blank fixture. WITHOUT the check the mutant falls back to the branch name
+# (the pre-round-2 fail-open shape): it merges. Two seds (sed_mutant for the first,
+# sed_mutate on the result for the rest — the case-20/22 shape): the guard is neutered,
+# and the receipt rev-parse falls back to the branch tip so a blank head_sha still
+# resolves. `@` is the delimiter (the guard's regex has `|` and `$`); the guard pattern
+# matches on its unique `.test(receiptHead)) {` tail.
+NOHEAD_LB_DIR="$TEST_TMP/mutant-land-branch-nohead"; mkdir -p "$NOHEAD_LB_DIR"
+sed_mutant "$SCRIPT" "$NOHEAD_LB_DIR/land-branch.js" 's@if (!/.*\.test(receiptHead)) {@if (false) { // MUTANT: the fail-closed head_sha refusal is gone@'
+sed_mutate "$NOHEAD_LB_DIR/land-branch.js" 's@`\${receiptHead}\^{commit}`@`\${receiptHead || branchLabel(opts.branch)}^{commit}`@'
+ln -sfn "$REPO_ROOT/scripts/lib" "$NOHEAD_LB_DIR/lib"
+make_repo nohead_lb_mut
+REVIEW="$TEST_TMP/review-nohead-lbmut.json"
+write_review "$REVIEW" SHIP-AS-IS ""   # blank head_sha again
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+(
+  cd "$WORK" || exit 99
+  if [ -n "${LAND_SUITES_CMD+x}" ]; then export LAND_BRANCH_SUITES_CMD="$LAND_SUITES_CMD"; fi
+  if [ -n "${LAND_CHECK_CMDS+x}" ]; then export LAND_BRANCH_CHECK_CMDS="$LAND_CHECK_CMDS"; fi
+  env -u AUTOPILOT_SESSION_ID node "$NOHEAD_LB_DIR/land-branch.js" \
+    --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+) >"$TEST_TMP/land-nohead-lbmut.out" 2>"$TEST_TMP/land-nohead-lbmut.err"
+NOHEAD_LB_RC=$?
+NOHEAD_LB_OUT="$(cat "$TEST_TMP/land-nohead-lbmut.out")"
+assert_neq "$NOHEAD_LB_RC" "1" "case44 negative control: RED (intended) — without the fail-closed check the mutant does NOT refuse with review_head_moved"
+assert_eq "$(printf '%s' "$NOHEAD_LB_OUT" | node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))' "$NOHEAD_LB_OUT" 2>/dev/null)" "landed" \
+  "case44 negative control: the mutant merges by branch name — the fail-closed check is what refused"
+rm -rf "$NOHEAD_LB_DIR"
 
 finalize_test

@@ -3,7 +3,7 @@
 set -euo pipefail
 bin=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp" 2>/dev/null || true' EXIT
+trap 'rm -f "$bin/.queue-owner-mutant.$$.sh"; rm -rf "$tmp" 2>/dev/null || true' EXIT
 # The owner runs from a scratch cwd that is NOT its state directory. The
 # queue lock must stay inside STATE: a cwd-relative write would drop it here.
 cwd=$tmp/cwd
@@ -23,6 +23,27 @@ SESSION=fixture
 ENDPOINT=fixture
 MODEL=fixture
 ENV
+fleet_bin=$tmp/bin
+mkdir -p "$fleet_bin"
+cat > "$fleet_bin/fleet" <<'FLEET'
+#!/usr/bin/env bash
+if [ "$1" = task ] && [ "$2" = show ]; then
+  case "$3" in
+    01TTTTTTTTTTTTTTTTTTTTTTTT) printf '%s' '{"task_id":"01TTTTTTTTTTTTTTTTTTTTTTTT","title":"長期用量收件 不可派","body":"collect usage","state":"open"}' ;;
+    01SSSSSSSSSSSSSSSSSSSSSSSS) printf '%s' '{"task_id":"01SSSSSSSSSSSSSSSSSSSSSSSS","title":"parked ticket","body":"do the work","state":"waiting"}' ;;
+    01WWWWWWWWWWWWWWWWWWWWWWWW) printf '%s' '{"task_id":"01WWWWWWWWWWWWWWWWWWWWWWWW","title":"blocked ticket","body":"do the work","state":"open","waiting_on":{"kind":"task","target":"01MA2Y7MEE"}}' ;;
+    01VVVVVVVVVVVVVVVVVVVVVVVV) printf '%s' '{"task_id":"01VVVVVVVVVVVVVVVVVVVVVVVV","title":"plain implementable ticket","body":"do the work","state":"open"}' ;;
+    01BBBBBBBBBBBBBBBBBBBBBBBB) printf '%s' 'not json' ;;
+    01CCCCCCCCCCCCCCCCCCCCCCCC) printf '%s' 'null' ;;
+    01AAAAAAAAAAAAAAAAAAAAAAAA) exit 1 ;;
+    *) printf '{"task_id":"%s","title":"fixture ticket","body":"do the work","state":"open"}' "$3" ;;
+  esac
+  exit 0
+fi
+exit 1
+FLEET
+chmod +x "$fleet_bin/fleet"
+export PATH="$fleet_bin:$PATH"
 stamp=$(date -u +%FT%TZ)
 cat > "$tmp/state/runs/lane.log" <<LOG
 $stamp external skip one committed
@@ -191,6 +212,148 @@ out=$("$bin/queue-owner.sh" --dry-run)
 if grep -Eq '^bound six [0-9]+ pipe ' <<<"$out"; then
   echo "FAIL uncommitted boundary_rejected reached the pipe"
   exit 3
+fi
+
+# Negative control (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA — the 不可派 classes): a lane row whose
+# ticket is (a) marked 不可派 (an intake/long-running ticket with no implementation content),
+# (b) in state=waiting, (c) carrying a typed wait, or (d) UNREADABLE (fleet task show fails: a
+# missing/deleted ticket or a transient CLI error) must NEVER reach a lane. The owner reads the
+# ticket through `fleet task show` in schedule() before starting the lane; the shared predicate
+# (scripts/lib/dispatch-skip.js) refuses the first three there and the guarded read refuses the
+# fourth, so each row is reported blocked with its reason instead of starting a dispatch — and
+# one unreadable row must never abort schedule() for the rest of the queue. Remove the skip block
+# from schedule() and the first three go green (lanes start); remove the guarded read and the
+# fourth aborts the whole schedule instead of blocking its row.
+# lane.log format: stamp kind task short status — task is column 3, short is column 4.
+: > "$tmp/state/queue.jsonl"
+printf '%s\n' \
+  "$stamp end 01TTTTTTTTTTTTTTTTTTTTTTTT tint timeout" \
+  "$stamp end 01SSSSSSSSSSSSSSSSSSSSSSSS swait timeout" \
+  "$stamp end 01WWWWWWWWWWWWWWWWWWWWWWWW wown timeout" \
+  "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/state/runs/lane.log"
+echo '{}' > "$tmp/state/pipe.result"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint [0-9]+ (retry|repair|fix) ' <<<"$out"; then
+  echo "FAIL 不可派 intake ticket reached a lane"
+  exit 7
+fi
+if ! grep -Eq '^queue-blocked\.txt 01TTTTTTTTTTTTTTTTTTTTTTTT tint blocked not_dispatchable' <<<"$out"; then
+  echo "FAIL 不可派 intake ticket not reported blocked/not_dispatchable"
+  exit 7
+fi
+if grep -Eq '^01SSSSSSSSSSSSSSSSSSSSSSSS swait [0-9]+ (retry|repair|fix) ' <<<"$out"; then
+  echo "FAIL waiting ticket reached a lane"
+  exit 7
+fi
+if ! grep -Eq '^queue-blocked\.txt 01SSSSSSSSSSSSSSSSSSSSSSSS swait blocked state_waiting' <<<"$out"; then
+  echo "FAIL waiting ticket not reported blocked/state_waiting"
+  exit 7
+fi
+if grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown [0-9]+ (retry|repair|fix) ' <<<"$out"; then
+  echo "FAIL typed-wait ticket reached a lane"
+  exit 7
+fi
+if ! grep -Eq '^queue-blocked\.txt 01WWWWWWWWWWWWWWWWWWWWWWWW wown blocked waiting_on' <<<"$out"; then
+  echo "FAIL typed-wait ticket not reported blocked/waiting_on"
+  exit 7
+fi
+# The control: an UNMARKED, un-parked, un-waited ticket on the same queue still reaches its lane,
+# so the refusals above are the predicate's, not a general block.
+if ! grep -Eq '^01VVVVVVVVVVVVVVVVVVVVVVVV vok [0-9]+ retry ' <<<"$out"; then
+  echo "FAIL unmarked ticket did not reach its retry lane (control)"
+  exit 7
+fi
+# Negative control (the skip block itself): disable the `if (skip)` guard and all three rows reach
+# their lanes — the assertions above would go red. Shown red before green.
+# The mutant fixture must be a FRESH state whose lane.log carries ONLY these four rows, and its
+# queue.jsonl must be pre-seeded with a limit that survives the timeout backoff. Two fixture
+# traps made swait/wown vanish:
+#   (1) The inherited $tmp/state/runs also holds the boundary case's row (bound five). Every
+#       timeout row feeds timeoutBackoff() (limit-2, floor 1) during ingest, and the lane gate is
+#       total>=min(quota,state.limit): with the boundary row the limit decays 4->2->1 BEFORE the
+#       four rows are scheduled, so exactly ONE row is admitted and the other three never reach
+#       the scheduling loop at all. Raising LANE_TARGET cannot help: the gate is min(quota,limit).
+#   (2) Even with only the four rows, the four timeouts decay the limit 4->2->1->1->1 during
+#       ingest, so the gate again admits one row. A pre-seeded checkpoint with limit >= quota + 2*4
+#       keeps min(quota,limit) at the quota for the whole run; in dry-run no lane ever starts, so
+#       total stays 0 and every row passes the gate.
+mut_owner="$bin/.queue-owner-mutant.$$.sh"
+sed 's|if (skip) {|if (false) {|' "$bin/queue-owner.sh" > "$mut_owner"
+if cmp -s "$bin/queue-owner.sh" "$mut_owner"; then
+  echo "FAIL 不可派 mutant identical to the real script (mutation anchor missed)"
+  exit 7
+fi
+chmod +x "$mut_owner"
+# The config is sourced after the environment, so override the quota in a
+# separate fixture. The pre-seeded checkpoint fixes the limit above the quota so
+# the timeout backoff cannot decay min(quota,limit) below the row count.
+cp "$LANE_PIPE_CONFIG" "$tmp/mut-config"
+mkdir -p "$tmp/mut-state/runs"
+# ONLY the four 不可派-class rows: no boundary receipts, no earlier rows.
+printf '%s\n' \
+  "$stamp end 01TTTTTTTTTTTTTTTTTTTTTTTT tint timeout" \
+  "$stamp end 01SSSSSSSSSSSSSSSSSSSSSSSS swait timeout" \
+  "$stamp end 01WWWWWWWWWWWWWWWWWWWWWWWW wown timeout" \
+  "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/mut-state/runs/lane.log"
+echo '{}' > "$tmp/mut-state/pipe.result"
+printf '%s\n' '{"rows":[],"offset":{},"limit":64,"alerts":{},"serial":0}' > "$tmp/mut-state/queue.jsonl"
+echo "STATE=$tmp/mut-state" >> "$tmp/mut-config"
+echo 'LANE_TARGET=4' >> "$tmp/mut-config"
+if out_mut=$(LANE_PIPE_CONFIG="$tmp/mut-config" "$mut_owner" --dry-run 2>"$tmp/mut-owner.err"); then :; else
+  cat "$tmp/mut-owner.err" >&2
+  echo "FAIL mutant owner execution failed" >&2
+  exit 7
+fi
+if [ -z "$out_mut" ]; then
+  echo "FAIL mutant owner produced no output" >&2
+  cat "$tmp/mut-owner.err" >&2
+  exit 7
+fi
+if ! grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint [0-9]+ retry ' <<<"$out_mut"; then
+  echo "FAIL 不可派 mutant did NOT put the intake ticket back on a lane (control is not load-bearing)"
+  exit 7
+fi
+if ! grep -Eq '^01SSSSSSSSSSSSSSSSSSSSSSSS swait [0-9]+ retry ' <<<"$out_mut"; then
+  echo "FAIL waiting mutant did NOT put the parked ticket back on a lane"
+  exit 7
+fi
+if ! grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown [0-9]+ retry ' <<<"$out_mut"; then
+  echo "FAIL typed-wait mutant did NOT put the blocked ticket back on a lane"
+  exit 7
+fi
+
+# Negative control (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA — the unreadable ticket): the lane row
+# whose ticket `fleet task show` FAILS (the stub exits 1 for the designated task id: a
+# missing/deleted ticket or a transient CLI error) must be reported blocked on its OWN row and
+# the schedule() loop must CONTINUE past it — one unreadable row must never abort the queue.
+# Remove the guarded read (revert to a bare unguarded JSON.parse) and this row throws inside
+# schedule(): the run dies (rc!=0), the blocked line is missing and the plain control row is
+# never scheduled — all three assertions below go red. Shown red before green.
+: > "$tmp/state/queue.jsonl"
+printf '%s\n' \
+  "$stamp end 01AAAAAAAAAAAAAAAAAAAAAAAA aerr timeout" \
+  "$stamp end 01BBBBBBBBBBBBBBBBBBBBBBBB bbad timeout" \
+  "$stamp end 01CCCCCCCCCCCCCCCCCCCCCCCC cnull timeout" \
+  "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/state/runs/lane.log"
+if out=$("$bin/queue-owner.sh" --dry-run 2>"$tmp/unreadable.err"); then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ]; then
+  echo "FAIL unreadable ticket aborted the owner run (rc=$rc) instead of blocking its row"
+  exit 8
+fi
+if ! grep -Eq '^queue-blocked\.txt 01AAAAAAAAAAAAAAAAAAAAAAAA aerr blocked ticket_unreadable' <<<"$out"; then
+  echo "FAIL unreadable ticket not reported blocked/ticket_unreadable"
+  exit 8
+fi
+for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC; do
+  if ! grep -Eq "^queue-blocked\\.txt $id .* blocked ticket_unreadable" <<<"$out" ||
+     ! grep -Eq "^$id: ticket_unreadable:" "$tmp/unreadable.err"; then
+    echo "FAIL unreadable ticket $id missing blocked row or stderr reason"
+    exit 8
+  fi
+done
+if ! grep -Eq '^01VVVVVVVVVVVVVVVVVVVVVVVV vok [0-9]+ retry ' <<<"$out"; then
+  echo "FAIL schedule() did not continue past the unreadable ticket (control row unscheduled)"
+  exit 8
 fi
 
 # Negative control (interrupted gate): an interrupted gate (rc=137/143) whose

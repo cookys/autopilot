@@ -229,6 +229,7 @@
 #                                              #   § Context-window gate.
 #       [--skill-mode off|prompt|native|auto]  # skill transport mode (default: off)
 #       [--skill <name>]                       # repeatable skill name (0+)
+#       [--approved-sha <sha>]                 # require base to resolve to this commit
 #       [--base develop]                       # default; a repo without develop falls back to its
 #                                              #   own default branch (origin/HEAD, then main, then master)
 #       [--timeout 9m]                         # wall deadline (default 9m). It kills the worker
@@ -306,11 +307,17 @@
 #                                               #   paths. When absent, the scope is derived
 #                                               #   from the --prompt-file brief's
 #                                               #   "SCOPE: You may create or modify ONLY these
-#                                               #   paths: ..." line (scripts/lib/write-scope.js).
-#                                               #   Neither given: no check (existing behavior).
-#                                               #   A staged change outside the scope refuses the
-#                                               #   wrapper commit before it happens: status
-#                                               #   scope_violation, worktree kept (fail closed).
+#                                               #   paths: ..." line or a bare "Scope: a, b"
+#                                               #   line (scripts/lib/write-scope.js).
+#                                               #   Neither given: the run is NOT blocked —
+#                                               #   it just logs scope=absent.
+#                                               #   A change outside the scope refuses the
+#                                               #   round: status scope_violation, worktree
+#                                               #   kept (fail closed). Both commit paths are
+#                                               #   checked over the round's base..HEAD diff:
+#                                               #   the wrapper's staged delta before its
+#                                               #   capture commit, and the implementer's own
+#                                               #   committed range in classify_outcome.
 #       [--conformance-intent <path>]           # REQUIRED when the contract carries
 #                                               #   frozen_four_tuple: the round's declared
 #                                               #   intent, gated pre-spawn by
@@ -861,6 +868,7 @@ unset TMUX TMUX_PANE TMUX_TMPDIR
 MODEL=""
 MODEL_IS_DEFAULT=1
 BASE="develop"
+APPROVED_SHA=""
 BASE_INPUT="develop"
 TIMEOUT="9m"
 # Local runner, no limit flags at all: progress-based limits instead of the 9m wall
@@ -1409,6 +1417,21 @@ WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the wor
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
 REUSE_BRANCH_LOCK_FD=""  # common-dir flock spanning a --reuse-branch attach: tip read, occupancy check, -c<nonce> pick, worktree add (closed when the block ends)
 WT_PENDING_RECORD=""  # crash-recovery record published before git worktree add
+# --- H01 worktree-registry wiring (plan 2026-12-18-wt-registry-a01-a02.md; Fleet-Task
+# 01M9WEXAGS9AX4Q7F35MHZ5E3B). Seam: AUTOPILOT_WT_REGISTRY_CLI (absolute path to the registry
+# CLI). UNSET = the rail is disabled: every registry step below is a no-op and the dispatch
+# behaves exactly as before this wiring. A configured-but-broken registry is fail-open: the
+# steps warn on stderr, never change the dispatch rc, and never delete anything.
+AUTOPILOT_WT_REGISTRY_SEAT="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-${FLEET_MEMBER:-${FLEET_SEAT:-}}}}"
+WT_REGISTRY_ACTIVE=0            # 1 only when the seam is set AND the CLI passed the version probe
+WT_REG_CLI=""
+WT_REG_ID=""                    # registry resource id == WT_RUN_ID (set once, post-add)
+WT_REG_REV=1                    # revision read from the CLI's last successful get/create
+WT_REG_GEN=1                    # owner_generation likewise (create always starts at 1/1)
+WT_REG_CREATE_OK=0              # registry create persisted (rc 0) before the add ran
+WT_REG_ACTIVATE_OK=0            # registry activate persisted after the add ran
+WT_REG_ACTIVATE_PID=""          # the shell pid activate recorded as owner ($$ at activate time)
+WT_REG_CREATE_ERROR=""          # last registry create failure text (closeout --create-error)
 # --- R1 detach / durable-result plumbing (all OPTIONAL; absent ⇒ byte-identical legacy behavior) ---
 # When --ledger/--run-id/--stage are ALL supplied AND detach is on (DISPATCH_DETACH!=0, the
 # default), the long-running engine worker is run inside a `setsid` session that SURVIVES the
@@ -1617,6 +1640,16 @@ dispatch_residue_closeout() {
     printf 'dispatch-hetero: closeout fail-open (rc=%s)\n' "$?" >&2
   else
     CLOSEOUT_EMIT_JSON="$out"
+  fi
+  # Plan step 5 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the H01 registry closeout rides the
+  # SAME one-shot guard (DISPATCH_CLOSEOUT_DONE above), runs after the residue record so a
+  # residue failure cannot skip it, and is fail-open: the seam unset is the disabled case, and
+  # any registry/closeout failure only prints — this function's rc and the dispatch rc never
+  # change. Runs on every terminal path: cleanup EXIT trap, detached_main, inline path.
+  # WT_RUN_ID is the resource id the create/activate wrote; the empty case is the pre-worktree
+  # exit (no add ever ran), where there is nothing to close out through the registry.
+  if [ -n "${WT_RUN_ID:-}" ]; then
+    _wt_reg_closeout || true
   fi
   # Reap expired hetero-clone worktrees without blocking or changing this exit.
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
@@ -3980,7 +4013,12 @@ sandbox_setup() {
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_TMUX_UID_DIR:-}" ]; then
     _ap_tmux_uid_dir="$HETERO_TEST_TMUX_UID_DIR"
   fi
-  SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
+  # --unshare-pid: the worker gets a private PID namespace, so a background child or
+  # orphan it leaves behind dies with the sandbox instead of reparenting to the host's
+  # PID 1 (2026-12-18: a sandboxed fake ps recursed and ~170k processes leaked to the
+  # host, load 3187). --proc /proc stays: with pid unshared it mounts the NEW pid
+  # namespace's proc, which is exactly what the worker should see.
+  SANDBOX_ARGV=(bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc
     --tmpfs /dev/shm --tmpfs /run/user
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   [ -d "$_ap_tmux_uid_dir" ] && SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")
@@ -5068,6 +5106,7 @@ while [ $# -gt 0 ]; do
     --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;
     --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
     --base) BASE="${2:-}"; BASE_INPUT="$BASE"; BASE_SUPPLIED=1; shift 2 ;;
+    --approved-sha) [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--approved-sha requires a value"; APPROVED_SHA="$2"; shift 2 ;;
     --timeout) TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
     --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; IDLE_TIMEOUT_SOURCE="flag"; shift 2 ;;
     --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--hard-timeout requires a duration"; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; HARD_TIMEOUT_SOURCE="flag"; shift 2 ;;
@@ -5263,6 +5302,18 @@ if [ -n "$REPO_ROOT" ]; then
   # we never cd, so caller behaviour is unchanged.
   cd "$REPO_ROOT" || die_precondition "cannot cd to --repo-root: $REPO_ROOT"
   REPO_ROOT="$(pwd -P)"
+fi
+
+if [ -n "$APPROVED_SHA" ]; then
+  _approved_base="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git rev-parse --verify --end-of-options "${BASE}^{commit}" 2>/dev/null)" || _approved_base=""
+  if [ -z "$_approved_base" ]; then
+    printf '%s\n' '{"status":"blocked","reason":"ref_missing","model_calls":0}'
+    exit 1
+  fi
+  if [ "$_approved_base" != "$APPROVED_SHA" ]; then
+    printf '%s\n' '{"status":"blocked","reason":"ref_moved","model_calls":0}'
+    exit 1
+  fi
 fi
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then
@@ -8929,6 +8980,194 @@ _wt_repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die_precondition "cannot resolve consuming repository root"
 _wt_common_dir="$(_wt_resolve_common_dir "$_wt_repo_root")" \
   || die_precondition "cannot resolve canonical git common directory"
+# --- H01 registry helpers (seam: AUTOPILOT_WT_REGISTRY_CLI; unset = rail disabled) ---------
+# Every function below is fail-open: a registry that is misconfigured, broken, or refuses is
+# one stderr line and nothing else — the dispatch rc never changes and nothing is ever deleted
+# here (plan 2026-12-18-wt-registry-a01-a02.md, 錯誤策略). The helpers share the WT_REG_* state
+# initialized near the top; WT_RUN_ID is already tr-ed to [A-Za-z0-9._-].
+_wt_reg_cli() {
+  # The seam value must be an absolute path to an existing file; anything else disables the rail.
+  printf '%s' "${AUTOPILOT_WT_REGISTRY_CLI:-}"
+}
+_wt_reg_probe() { # version probe once per process; sets WT_REGISTRY_ACTIVE / WT_REG_CLI.
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] && return 0
+  local cli; cli="$(_wt_reg_cli)"
+  [ -n "$cli" ] || return 0
+  case "$cli" in /*) ;; *) printf 'dispatch-hetero: wt-registry: AUTOPILOT_WT_REGISTRY_CLI is not absolute (%s); registry rail disabled\n' "$cli" >&2; return 0 ;; esac
+  [ -f "$cli" ] && [ -x "$cli" ] || { printf 'dispatch-hetero: wt-registry: CLI not executable (%s); registry rail disabled\n' "$cli" >&2; return 0; }
+  local out rc=0
+  out="$("$cli" version --json 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'dispatch-hetero: wt-registry: version probe failed (rc=%s): %s; registry rail disabled\n' "$rc" "${out%%$'\n'*}" >&2
+    return 0
+  fi
+  if ! printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.exit(j.registry_schema===1?0:1)}catch{process.exit(1)}})' 2>/dev/null; then
+    printf 'dispatch-hetero: wt-registry: version probe output is not registry_schema 1; registry rail disabled\n' >&2
+    return 0
+  fi
+  WT_REG_CLI="$cli"
+  WT_REGISTRY_ACTIVE=1
+  return 0
+}
+_wt_reg_create() { # plan step 1: create BEFORE any add; fail-open. Sets WT_REG_CREATE_OK/_ERROR/_REV/_GEN.
+  WT_REG_CREATE_OK=0
+  WT_REG_CREATE_ERROR=""
+  _wt_reg_probe || return 0
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] || return 0
+  local out rc=0
+  out="$("$WT_REG_CLI" create \
+    --id "$WT_RUN_ID" \
+    --path "$WT" \
+    --source dispatch-hetero \
+    --resource-type worktree \
+    --owner-seat "${AUTOPILOT_WT_REGISTRY_SEAT:-}" \
+    --run-id "$WT_RUN_ID" \
+    --session-id "${CHILD_SESSION_ID:-}" \
+    --branch-ref "$BRANCH" \
+    --integration-ref "${BASE:-develop}" 2>&1)" || rc=$?
+  case "$rc" in
+    0)
+      WT_REG_CREATE_OK=1
+      WT_REG_REV=1
+      WT_REG_GEN=1
+      ;;
+    22)
+      # Duplicate id: a previous create for this run id already persisted. Read it back and
+      # adopt its revision/generation; the closeout CASes from there.
+      local got rc2=0
+      got="$("$WT_REG_CLI" get --id "$WT_RUN_ID" --json 2>&1)" || rc2=$?
+      if [ "$rc2" -eq 0 ]; then
+        WT_REG_CREATE_OK=1
+        WT_REG_REV="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).revision??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+        WT_REG_GEN="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).owner_generation??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+        [[ "$WT_REG_REV" =~ ^[0-9]+$ ]] || WT_REG_REV=1
+        [[ "$WT_REG_GEN" =~ ^[0-9]+$ ]] || WT_REG_GEN=1
+      else
+        WT_REG_CREATE_ERROR="create refused (22) and read-back failed (rc=$rc2): ${got%%$'\n'*}"
+      fi
+      ;;
+    *)
+      WT_REG_CREATE_ERROR="create failed (rc=$rc): ${out%%$'\n'*}"
+      ;;
+  esac
+  return 0
+}
+_wt_reg_activate() { # plan step 2: after a successful add; values from real Git/file identity.
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] || return 0
+  [ "$WORKTREE_REUSED" -eq 0 ] || return 0
+  local gcd gd dev ino tip="" rc=0 out
+  gcd="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || gcd=""
+  gd="$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+  dev="$(stat -c %d "$WT" 2>/dev/null)" || dev=""
+  ino="$(stat -c %i "$WT" 2>/dev/null)" || ino=""
+  tip="$(git -C "$WT" rev-parse --verify --quiet HEAD 2>/dev/null)" || tip=""   # orphan add: no HEAD, never fabricate one
+  if [ -z "$gcd" ] || [ -z "$gd" ] || [ -z "$dev" ] || [ -z "$ino" ]; then
+    WT_REG_CREATE_ERROR="activate skipped: cannot read git/file identity for $WT"
+    printf 'dispatch-hetero: wt-registry: %s\n' "$WT_REG_CREATE_ERROR" >&2
+    return 0
+  fi
+  local -a act_args=(activate \
+    --id "$WT_RUN_ID" \
+    --expect-revision "$WT_REG_REV" \
+    --expect-generation "$WT_REG_GEN" \
+    --path "$WT" \
+    --repo "$_wt_repo_root" \
+    --git-common-dir "$gcd" \
+    --git-dir "$gd" \
+    --device "$dev" \
+    --inode "$ino" \
+    --branch-ref "$BRANCH")
+  [ -n "$tip" ] && act_args+=(--tip-sha "$tip")
+  act_args+=(--integration-ref "${BASE:-develop}" \
+    --owner-seat "${AUTOPILOT_WT_REGISTRY_SEAT:-}" \
+    --run-id "$WT_RUN_ID" \
+    --session-id "${CHILD_SESSION_ID:-}" \
+    --pid "$$")
+  out="$("$WT_REG_CLI" "${act_args[@]}" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    WT_REG_ACTIVATE_OK=1
+    # release-owner-pid fix: remember the shell pid activate recorded as owner ($$ here is
+    # the dispatch shell). The exit closeout presents THIS pid as `release --pid`; the
+    # registry refuses a presented pid that differs from the stored owner.
+    WT_REG_ACTIVATE_PID="$$"
+    WT_REG_REV=$((WT_REG_REV + 1))
+  else
+    WT_REG_CREATE_ERROR="activate failed (rc=$rc): ${out%%$'\n'*}"
+    printf 'dispatch-hetero: wt-registry: %s\n' "$WT_REG_CREATE_ERROR" >&2
+  fi
+  return 0
+}
+_wt_reg_record_existing() { # plan item 3 / step 3: an ALREADY-existing resource (--reuse-worktree).
+  # The resource exists; this rail only RECORDS it — it never creates a new row for it.
+  # reuse-creating-orphan fix: the old shape called `create` for the new run id; a create
+  # returning 0 INSERTED a `creating` row that nothing would ever activate or fail
+  # (_wt_reg_closeout returns immediately when WORKTREE_REUSED=1, and this path never runs
+  # _wt_reg_activate) — a permanent orphan record. The only registry state this path may
+  # touch is a record for THIS run id that already exists (the normal redispatch case):
+  # read it back and adopt its revision/generation for the closeout CAS. When `get` finds
+  # no row, print ONE stderr line and return without any registry write. Never a delete,
+  # never a dispatch failure, never a state change on the existing resource (plan step 3:
+  # only a verified live owner may transfer; this rail does not transfer, it records).
+  _wt_reg_probe || return 0
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] || return 0
+  local got rc=0
+  got="$("$WT_REG_CLI" get --id "$WT_RUN_ID" --json 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    WT_REG_CREATE_OK=1
+    WT_REG_REV="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).revision??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+    WT_REG_GEN="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).owner_generation??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+    [[ "$WT_REG_REV" =~ ^[0-9]+$ ]] || WT_REG_REV=1
+    [[ "$WT_REG_GEN" =~ ^[0-9]+$ ]] || WT_REG_GEN=1
+    return 0
+  fi
+  # rc 22 = no such record (the normal first-reuse case); anything else is an environment
+  # failure. Both are one stderr line and NO registry write.
+  printf 'dispatch-hetero: wt-registry: existing-resource record skipped (no record for this run id, get rc=%s); resource kept, no registry write: %s\n' "$rc" "${got%%$'\n'*}" >&2
+  return 0
+}
+_wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never changes rc.
+  # Only a worktree that was actually created/attached in THIS process has a registry record to
+  # close out. A pre-worktree die never arms this; the seam unset is the disabled case.
+  [ "${WORKTREE_REUSED:-0}" -eq 0 ] || return 0
+  [ -n "${WT:-}" ] || return 0
+  local cli; cli="$(_wt_reg_cli)"
+  [ -n "$cli" ] || return 0
+  local js="$SELF_DIR/lib/wt-registry-closeout.js"
+  [ -f "$js" ] || return 0
+  local seat="${AUTOPILOT_WT_REGISTRY_SEAT:-}" session="${CHILD_SESSION_ID:-}"
+  # release-owner-pid fix: activate recorded THIS shell's $$ as the owner pid; the registry
+  # release refuses (22) a presented pid that differs from the stored owner. The closeout node
+  # child is a DIFFERENT process — presenting its pid (the old closeout lib default) made every
+  # proven-reclaimable release fail. Present the recorded owner pid: WT_REG_ACTIVATE_PID (the
+  # $$ activate stored; inline and detached child alike this is the shell owning the record),
+  # falling back to this shell's $$ when no activate was recorded.
+  local owner_pid="${WT_REG_ACTIVATE_PID:-$$}"
+  [[ "$owner_pid" =~ ^[0-9]+$ ]] || owner_pid="$$"
+  local outcome="${OUTCOME_STATUS:-interrupted}"
+  # The integration ref travels like the residue closeout sends it: origin//refs-heads-
+  # stripped, the closeout lib resolves it against the repo itself.
+  local integ="${BASE:-develop}"
+  case "$integ" in
+    origin/*) integ="${integ#origin/}" ;;
+    refs/heads/*) integ="${integ#refs/heads/}" ;;
+  esac
+  local repo="${IDENTITY_REPO_ROOT:-${_wt_repo_root:-}}"
+  [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$repo" ] || return 0
+  local -a args=(closeout --repo "$repo" --run "${WT_RUN_ID:-}"
+    --worktree "${OUTCOME_WT:-$WT}" --branch "${BRANCH:-}" --outcome "$outcome"
+    --exit-code "${OUTCOME_EXIT:-0}" --integration-ref "$integ"
+    --registry-cli "$cli" --owner-pid "$owner_pid")
+  [ -n "$seat" ] && args+=(--seat "$seat")
+  [ -n "$session" ] && args+=(--session "$session")
+  [ -n "${WT_REG_CREATE_ERROR:-}" ] && args+=(--create-error "$WT_REG_CREATE_ERROR")
+  local rc=0
+  timeout 30 node "$js" "${args[@]}" >>"${ORPHAN_LOG:-/dev/stderr}" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'dispatch-hetero: wt-registry closeout fail-open (rc=%s)\n' "$rc" >&2
+  fi
+  return 0
+}
 if [ -n "$REUSE_WORKTREE" ]; then
   WT="$(realpath "$REUSE_WORKTREE" 2>/dev/null)" \
     || die_precondition "cannot canonicalize retained worktree path"
@@ -8983,6 +9222,10 @@ NODE
       || die_precondition "retained worktree lease expiry mismatch"
   fi
   WORKTREE_REUSED=1
+  # Item 3 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the retained worktree ALREADY exists —
+  # a registry recording failure here is a stderr warning only, never a delete, never a
+  # dispatch failure. The seam unset (rail disabled) is the normal case: no output at all.
+  _wt_reg_record_existing
 else
   # Under <main checkout>/.claude/worktrees/ (resolve-repo-placement.js; temp dir on its fallback).
   _wt_template="$(node "$SELF_DIR/resolve-repo-placement.js" worktree --prefix hetero --slug "$BRANCH" --from "$_wt_repo_root")" \
@@ -9217,12 +9460,31 @@ if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$WORKTREE_MANAGED" -eq 1 ]; then
     die_resource_budget "$WT_BUDGET_COUNT" "$_wt_budget_limit"
   fi
 
+  # Plan step 1 / item 3 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the pre-add durability rule.
+  # The intent record is the crash-recovery record; the registry create is the H01 record.
+  # `add` is FORBIDDEN only when BOTH fail to persist (no durable trace of this creation
+  # anywhere => an orphan would be undiscoverable). Intent-only failure with the registry
+  # persisted continues with a stderr warning (the registry carries the recovery trace);
+  # registry failure with the intent persisted continues as before (fail-open, the intent is
+  # the discovery path). When both fail: no add, no orphan.
+  _wt_reg_create
   worktree_intent_write "$_wt_common_dir" "$WORKTREE_ROOT_RUN_ID" "$WT_RUN_ID" "$WT_LOOP_ID" "$BRANCH" "$BASE_SHA" "$WT" \
     || {
-      exec {WT_BUDGET_LOCK_FD}>&-
-      WT_BUDGET_LOCK_FD=""
-      die_precondition "cannot publish worktree creation record: $WORKTREE_INTENT_ERROR"
+      if [ "$WT_REG_CREATE_OK" -ne 1 ]; then
+        exec {WT_BUDGET_LOCK_FD}>&-
+        WT_BUDGET_LOCK_FD=""
+        die_precondition "cannot publish worktree creation record ($WORKTREE_INTENT_ERROR) and registry create did not persist ($WT_REG_CREATE_ERROR); add forbidden: no durable creation trace"
+      fi
+      # Item 3: the resource is being recorded through the registry even though the intent
+      # could not be written; keep going, but say so (never silent, never delete).
+      printf 'dispatch-hetero: wt-registry: intent record not writable (%s); registry create persisted, continuing without the intent record\n' "$WORKTREE_INTENT_ERROR" >&2
+      # pending-record-undone fix: the record did NOT persist. WT_PENDING_RECORD stays empty
+      # here and the fallback below must NOT copy WORKTREE_INTENT_RECORD back — under set -u an
+      # unset variable would abort before the add (intent-only failure forbids add), and a path
+      # left set would point crash recovery at a file that was never written.
     }
+  # Assign ONLY from a write that actually published (worktree_intent_write clears the
+  # variable on every failure path); an empty value here means "no pending record".
   WT_PENDING_RECORD="$WORKTREE_INTENT_RECORD"
   _wt_creation_test_checkpoint after-pending
 elif [ "$WORKTREE_REUSED" -eq 0 ]; then
@@ -9534,6 +9796,19 @@ fi
 # Arm residue closeout as soon as the worktree exists (created or attached).
 # A later SIGINT/SIGTERM must still write an interrupted record from cleanup().
 DISPATCH_CLOSEOUT_ARMED=1
+# Plan step 2 / item 1 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the add SUCCEEDED — the worktree
+# directory exists. Activate the registry record now with the real Git/file identity (read inside
+# _wt_reg_activate; an orphan add has no HEAD and gets no fabricated tip-sha). Fail-open in both
+# directions:
+#   - activate ok        -> record `active`; the exit closeout finish/retain/release classifies it.
+#   - activate refused   -> record stays `creating`; WT_REG_CREATE_ERROR carries the reason and the
+#                           exit closeout's create_or_activate_failed class fails it with that error
+#                           (never pretend active, never fabricate a handoff).
+#   - seam disabled      -> nothing happens here at all; the closeout is likewise a no-op.
+if [ "$WORKTREE_REUSED" -eq 0 ]; then
+  WT_REG_ID="$WT_RUN_ID"
+  _wt_reg_activate
+fi
 DIFF_BASE_SHA="$BASE_SHA"
 # --reuse-branch: the per-attempt base (wrapper-commit detection, shortstat, tip_verify)
 # is the branch tip this attempt attaches onto (re-read under the branch-existence lock
@@ -12180,21 +12455,33 @@ run_wrapper_diff_secret_scan() {
 }
 
 # Pre-commit write-scope check: the worker may create or modify ONLY the paths the brief
-# declares (or --write-scope names). Runs scripts/lib/write-scope.js check against $WT's
-# staged diff before the wrapper commit. A path outside the scope (rc=1) or a checker
-# failure (rc=2, fail closed) refuses the commit; the error names ONLY the offending
-# paths, never file contents. No scope declared (no --write-scope and no SCOPE line in the
-# brief) → the check is a no-op and the run behaves exactly as before.
+# declares (or --write-scope names). Runs scripts/lib/write-scope.js check against the
+# round's diff — $WT's STAGED diff before the wrapper commit (compute_artifacts), or the
+# committed CONTENT_BASE..HEAD range when the implementer committed itself
+# (classify_outcome; fleet 01MA4CKV1SKE1M9S2FGT6AP5FG). A path outside the scope (rc=1) or
+# a checker failure (rc=2, fail closed) refuses the round; the error names ONLY the
+# offending paths, never file contents. No scope declared (no --write-scope and no
+# `SCOPE: You may create or modify ONLY these paths:` / bare `Scope:` line in the brief) →
+# the check never blocks; the run just logs scope=absent.
 WRAPPER_SCOPE_REJECTED=0
 WRAPPER_SCOPE_ERROR=""
 WRAPPER_SCOPE_OUTSIDE_JSON="[]"   # JSON array of the offending paths, for the manifest sidecar
+WRAPPER_SCOPE_ABSENT_LOGGED=0     # 1 once the scope=absent log line has been written
+write_scope_absent_log() {
+  # A brief without a declared scope is not a refusal: record scope=absent once, in $LOG.
+  [ "${WRAPPER_SCOPE_ABSENT_LOGGED:-0}" -eq 1 ] && return 0
+  WRAPPER_SCOPE_ABSENT_LOGGED=1
+  if [ -n "${LOG:-}" ] && [ -w "${LOG:-}" ]; then
+    printf '[dispatch-hetero] write-scope: scope=absent (no --write-scope and no SCOPE line in the brief; not checked)\n' >> "$LOG" 2>/dev/null || true
+  fi
+}
 run_wrapper_write_scope_check() {
   WRAPPER_SCOPE_REJECTED=0
   WRAPPER_SCOPE_ERROR=""
   WRAPPER_SCOPE_OUTSIDE_JSON="[]"
   # Resolve the declared scope ONCE per run: --write-scope wins; otherwise the brief's
-  # SCOPE line (scripts/lib/write-scope.js scope). Empty result = no scope declared = no
-  # check at all (existing behavior untouched).
+  # SCOPE line (scripts/lib/write-scope.js scope). Empty result = no scope declared →
+  # log scope=absent and run no check.
   if [ "$WRITERESOLVE_DONE" -eq 0 ]; then
     WRITERESOLVE_DONE=1
     WRITE_SCOPE_PATHS=()
@@ -12210,10 +12497,10 @@ run_wrapper_write_scope_check() {
       done
       WRITE_SCOPE_PATHS=(${_ws_clean[@]+"${_ws_clean[@]}"})
     elif [ -n "${PROMPT_FILE:-}" ]; then
-      # An unreadable brief makes the parser below exit non-zero, which refuses the commit.
+      # An unreadable brief makes the parser below exit non-zero, which refuses the round.
       # Derive from the brief: one node call prints the comma-separated paths (empty
-      # stdout = no SCOPE line → no check). A parser failure is not "no scope": the brief
-      # may declare one we could not read, so refuse the commit (fail closed).
+      # stdout = no SCOPE line → scope=absent, never a refusal). A parser failure is not
+      # "no scope": the brief may declare one we could not read, so refuse (fail closed).
       local _ws_scope="" _ws_ifs="$IFS"
       if ! _ws_scope="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)"; then
         WRAPPER_SCOPE_REJECTED=1
@@ -12223,17 +12510,25 @@ run_wrapper_write_scope_check() {
       if [ -n "$_ws_scope" ]; then
         IFS=',' read -r -a WRITE_SCOPE_PATHS <<< "$_ws_scope"
         IFS="$_ws_ifs"
+      else
+        write_scope_absent_log
       fi
     fi
   fi
-  [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ] || return 0   # no scope declared → existing behavior, no check
+  [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ] || { write_scope_absent_log; return 0; }   # no scope declared → scope=absent, no check
   # Join with an explicit comma: ${arr[*]} would join with $IFS's first char (a space here),
   # which the CLI would read as ONE mangled path.
-  local ws_paths_csv="" ws_first=1 ws_out="" ws_out_json="" ws_rc=0 ws_p
+  local ws_paths_csv="" ws_first=1 ws_out="" ws_out_json="" ws_rc=0 ws_p ws_range_args=()
   for ws_p in ${WRITE_SCOPE_PATHS[@]+"${WRITE_SCOPE_PATHS[@]}"}; do
     if [ "$ws_first" -eq 1 ]; then ws_paths_csv="$ws_p"; ws_first=0; else ws_paths_csv="$ws_paths_csv,$ws_p"; fi
   done
-  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --git-dir "$WT_GITFILE_EXPECTED" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
+  # The committed-range mode ($1) checks base..HEAD instead of the staged diff: the
+  # implementer's own commit (classify_outcome), same unverified range as the delivery
+  # secret scan. With no argument the staged check is unchanged.
+  if [ "${1:-}" = "range" ]; then
+    ws_range_args=(--base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" --head "$HEAD_SHA")
+  fi
+  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --git-dir "$WT_GITFILE_EXPECTED" --paths "$ws_paths_csv" ${ws_range_args[@]+"${ws_range_args[@]}"} 2>/dev/null)" || ws_rc=$?
   if [ "$ws_rc" -eq 0 ]; then
     return 0
   fi
@@ -12270,10 +12565,17 @@ run_wrapper_write_scope_check() {
       });
     ' 2>/dev/null)" || ws_csv=""
     [ -n "$ws_csv" ] || ws_csv="<unparsed>"
-    WRAPPER_SCOPE_ERROR="scope_violation: changes outside write scope: ${ws_csv}; commit refused, worktree kept"
+    local ws_verdict="commit refused, worktree kept"
+    [ "${1:-}" = "range" ] && ws_verdict="agent commit contains out-of-scope changes; do not push, worktree kept"
+    WRAPPER_SCOPE_ERROR="scope_violation: changes outside write scope: ${ws_csv}; ${ws_verdict}"
     return 1
   fi
-  WRAPPER_SCOPE_ERROR="scope_violation: write-scope check could not verify staged diff (rc=${ws_rc}); commit refused (fail closed), worktree kept"
+  local ws_what="staged diff" ws_verdict2="commit refused (fail closed), worktree kept"
+  if [ "${1:-}" = "range" ]; then
+    ws_what="committed range ${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}..$HEAD_SHA"
+    ws_verdict2="round refused (fail closed), worktree kept"
+  fi
+  WRAPPER_SCOPE_ERROR="scope_violation: write-scope check could not verify ${ws_what} (rc=${ws_rc}); ${ws_verdict2}"
   return 1
 }
 
@@ -13029,6 +13331,24 @@ classify_outcome() {
     OUTCOME_STATUS="secret_in_diff"
     OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
     OUTCOME_ERR="$WRAPPER_SECRET_ERROR"; OUTCOME_EXIT=1
+  elif [ "$HEAD_SHA" != "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" ] \
+       && [ "${WRAPPER_COMMITTED:-0}" -ne 1 ] \
+       && [ "${WRAPPER_SCOPE_REJECTED:-0}" -eq 0 ] \
+       && ! run_wrapper_write_scope_check range; then
+    # The implementer committed ITSELF (HEAD moved past the content base) — the
+    # wrapper-commit staged check in compute_artifacts never ran for this round, so the
+    # SAME write-scope contract now covers the complete unverified CONTENT_BASE..HEAD
+    # range here (fleet 01MA4CKV1SKE1M9S2FGT6AP5FG), the range the delivery secret scan
+    # above just checked. Precedence: the wrapper-capture path (WRAPPER_COMMITTED=1)
+    # already ran the staged check in compute_artifacts — the staged delta IS the
+    # base..HEAD diff there — and a staged refusal already stands via
+    # WRAPPER_SCOPE_REJECTED; an out-of-scope or unverifiable committed range refuses
+    # the round as scope_violation — the commit is kept in the worktree for inspection,
+    # never pushed.
+    passive_capture "scope_violation"
+    OUTCOME_STATUS="scope_violation"
+    OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
+    OUTCOME_ERR="$WRAPPER_SCOPE_ERROR"; OUTCOME_EXIT=1
   elif [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && ! run_hands_content_gate; then
     # --- a new commit exists and its CONTENT is unsafe or unverifiable: authoritative on
     # every committed round, dirty or not, exit code or not (review, 2026-09-13). Precedence:
@@ -13640,7 +13960,7 @@ dispatch_detached_run() {
     declare -p MAIN_CHECKOUT_FP_REF_SCOPE 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PATHS 2>/dev/null || true
-    declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR WRAPPER_SCOPE_REJECTED WRAPPER_SCOPE_ERROR WRAPPER_SCOPE_OUTSIDE_JSON 2>/dev/null || true
+    declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR WRAPPER_SCOPE_REJECTED WRAPPER_SCOPE_ERROR WRAPPER_SCOPE_OUTSIDE_JSON WRAPPER_SCOPE_ABSENT_LOGGED 2>/dev/null || true
     declare -p REPO_ROOT REPO_ROOT_BRANCH_JSON REPO_ROOT_BRANCH_ERROR 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
@@ -13671,6 +13991,13 @@ dispatch_detached_run() {
     # is durable. The parent's cleanup writes the unknown verdict ONLY when the child died
     # before running the hook, so at most one process ever calls it (receipt + DONE dedup).
     declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN LANE_ADMISSION_REPO_ROOT LANE_ADMISSION_HETERO_CLONE 2>/dev/null || true
+    # H01 registry wiring state + seam (plan 2026-12-18-wt-registry-a01-a02.md step 5): the
+    # detached child runs the closeout (dispatch_residue_closeout -> _wt_reg_closeout), so the
+    # seam env, the resource identity and the create/activate trace must cross the setsid
+    # boundary with the parent's reads. declare -p on a possibly-unset name prints nothing
+    # (the || true keeps set -u safe); the child then sees the same disabled-or-active state.
+    declare -p AUTOPILOT_WT_REGISTRY_CLI WT_REGISTRY_STATE AUTOPILOT_WT_REGISTRY_SEAT 2>/dev/null || true
+    declare -p WT_REGISTRY_ACTIVE WT_REG_CLI WT_REG_ID WT_REG_REV WT_REG_GEN WT_REG_CREATE_OK WT_REG_ACTIVATE_OK WT_REG_ACTIVATE_PID WT_REG_CREATE_ERROR 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
@@ -13683,11 +14010,15 @@ dispatch_detached_run() {
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".
     declare -f note_first_gateway_request _end_sweep_integration_ref _no_op_kind extract_file_json_value _job_control_on _job_control_off 2>/dev/null || true
+    # The registry helpers the closeout calls from inside the detached child (all defined before
+    # the state file is written; a missing name degrades the closeout to "command not found" and
+    # the fail-open line, so they must cross like the rest).
+    declare -f _wt_reg_cli _wt_reg_probe _wt_reg_create _wt_reg_activate _wt_reg_record_existing _wt_reg_closeout 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

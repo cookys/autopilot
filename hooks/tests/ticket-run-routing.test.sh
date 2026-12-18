@@ -1086,11 +1086,19 @@ assert_eq "0" "$(wc -l < "$FAKE_LAND_NOHEAD_LOG" 2>/dev/null || echo 0)" \
 #      runs `git merge --no-ff "$BRANCH"` exactly as before the fix.
 # `@` is the sed delimiter (neither the regex `|` nor the `# MUTANT` comment collides),
 # and the guard's character classes are escaped (`\[0-9a-f\]`) so sed matches them as
-# literal text, not as single-char classes.
+# literal text, not as single-char classes. Every literal `$` INSIDE the matched text is
+# escaped as `\$` (case 42's `\$BRANCH_TIP_SHA` shape): an unescaped `$` mid-pattern is
+# literal only on GNU sed — other seds read it as end-of-line and the anchor matches
+# nothing. The trailing anchor `$` stays unescaped (that one IS end-of-line); the `$`
+# characters in the REPLACEMENT text stay literal too (only `&`, `\` and the delimiter
+# are special there).
 NOHEAD_MUT_DIR="$TEST_TMP/mutant-scripts-nohead"; mkdir -p "$NOHEAD_MUT_DIR"
-sed_mutant "$SCRIPT" "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^    if \[\[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^(\[0-9a-f\]{40}|\[0-9a-f\]{64})$ ]]; then$@    if false; then # MUTANT: the no-head_sha refusal is gone@'
-sed_mutate "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^      elif \[ "$BRANCH_TIP_SHA" != "$RECEIVED_HEAD_SHA" \]; then$@      elif false; then # MUTANT: the receipt-vs-tip check is gone@'
-sed_mutate "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^        MERGE_TARGET="$RECEIVED_HEAD_SHA"$@        MERGE_TARGET="$BRANCH" # MUTANT: merge the branch name, the pre-fix target@'
+sed_mutant "$SCRIPT" "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^    if \[\[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^(\[0-9a-f\]{40}|\[0-9a-f\]{64})\$ ]]; then$@    if false; then # MUTANT: the no-head_sha refusal is gone@'
+sed_mutate "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^      elif \[ "\$BRANCH_TIP_SHA" != "\$RECEIVED_HEAD_SHA" \]; then$@      elif false; then # MUTANT: the receipt-vs-tip check is gone@'
+sed_mutate "$NOHEAD_MUT_DIR/ticket-run.sh" 's@^        MERGE_TARGET="\$RECEIVED_HEAD_SHA"$@        MERGE_TARGET="$BRANCH" # MUTANT: merge the branch name, the pre-fix target@'
+# The mutation is THREE seds; each helper already refuses a missed anchor, and the cmp
+# guard below catches a no-op — assert the file really differs so a silently unapplied
+# mutation can never read as a passing negative control.
 if cmp -s "$SCRIPT" "$NOHEAD_MUT_DIR/ticket-run.sh"; then
   fail "case44: mutant identical to the real script (direct fail-closed anchor missed)"
 else
@@ -1103,6 +1111,7 @@ else
   : > "$MODE_DIR/review-head-sha"
   rm -f "$MODE_DIR/review-calls"
   : > "$TEST_TMP/fake-args.txt.noheadmut"
+  DEVELOP_BEFORE_NOHEAD_MUT="$(git -C "$WORK" rev-parse develop)"
   (
     cd "$WORK" || exit 99
     FLEET_BIN="$FAKE_FLEET" \
@@ -1119,6 +1128,13 @@ else
   assert_eq "$NOHEAD_MUT_RC" "0" "case44 direct negative control: RED (intended) — without the fail-closed check the mutant merges by branch name (the pre-fix fail-open shape)"
   assert_eq "$(jfield "$(cat "$TEST_TMP/state-mergepin-noheadmut.json" 2>/dev/null)" terminal)" "merged" \
     "case44 direct negative control: the mutant's terminal is merged — the fail-closed check is what refused"
+  # The merge must be the BRANCH-NAME merge, not some other success: develop moves onto a
+  # new merge commit (second parent = the feat/ticket tip the mutant merged by name).
+  NOHEAD_MUT_MERGE_SHA="$(jfield "$(cat "$TEST_TMP/state-mergepin-noheadmut.json" 2>/dev/null)" merge_sha)"
+  [ "$DEVELOP_BEFORE_NOHEAD_MUT" != "$(git -C "$WORK" rev-parse develop)" ] \
+    || fail "case44 direct negative control: develop never moved — the mutant did not really merge"
+  assert_eq "$(git -C "$WORK" rev-parse feat/ticket)" "$(git -C "$WORK" rev-parse "$NOHEAD_MUT_MERGE_SHA^2" 2>/dev/null)" \
+    "case44 direct negative control: the mutant merged the branch's tip by NAME (second parent is feat/ticket) — the pre-fix branch-name merge shape"
 fi
 rm -f "$TEST_TMP/fake-args.txt.noheadmut"
 
@@ -1128,11 +1144,13 @@ rm -f "$TEST_TMP/fake-args.txt.noheadmut"
 # was called after all.
 NOHEAD_KR_DIR="$TEST_TMP/mutant-scripts-nohead-kr"; mkdir -p "$NOHEAD_KR_DIR"
 # As (c1), the anchor escapes the guard's character classes (`\[0-9a-f\]`) and uses `@`
-# as the delimiter. Here `if false` is enough: with the pre-handoff refusal gone the
-# handoff is still built and land-branch is still called (the fake answers landed), so
-# the run merges — the pre-round-2 fail-open shape. (The direct path needed the extra
-# `MERGE_TARGET="$BRANCH"` because its else branch would still refuse on a blank echo.)
-sed_mutant "$SCRIPT" "$NOHEAD_KR_DIR/ticket-run.sh" 's@^  if \[\[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^(\[0-9a-f\]{40}|\[0-9a-f\]{64})$ ]]; then$@  if false; then # MUTANT: pre-handoff refusal off@'
+# as the delimiter; every literal `$` inside the matched text is escaped as `\$` too (the
+# trailing anchor `$` stays end-of-line). Here `if false` is enough: with the pre-handoff
+# refusal gone the handoff is still built and land-branch is still called (the fake answers
+# landed), so the run merges — the pre-round-2 fail-open shape. (The direct path needed the
+# extra `MERGE_TARGET="$BRANCH"` because its else branch would still refuse on a blank echo.)
+sed_mutant "$SCRIPT" "$NOHEAD_KR_DIR/ticket-run.sh" 's@^  if \[\[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^(\[0-9a-f\]{40}|\[0-9a-f\]{64})\$ ]]; then$@  if false; then # MUTANT: pre-handoff refusal off@'
+# Same cmp guard as (c1): the mutant file must really differ from the real script.
 if cmp -s "$SCRIPT" "$NOHEAD_KR_DIR/ticket-run.sh"; then
   fail "case44: mutant identical to the real script (known-red fail-closed anchor missed)"
 else
@@ -1165,11 +1183,21 @@ else
   assert_eq "$NOHEAD_KRM_RC" "0" "case44 known-red negative control: RED (intended) — without the pre-handoff refusal the mutant hands off and merges (the pre-fix fail-open shape)"
   assert_eq "$(jfield "$(cat "$TEST_TMP/state-mergepin-noheadkrm.json" 2>/dev/null)" terminal)" "merged" \
     "case44 known-red negative control: the mutant's terminal is merged — the pre-handoff refusal is what stopped it"
+  # The merge must be a REAL merge: a merge commit sha in the state. (The mutant's handoff
+  # carries no head_sha, so land-branch takes its branch-name target — the pre-fix shape;
+  # the fake land answers landed with a fixed sha, which the state must carry as merge_sha.)
+  NOHEAD_KRM_MERGE_SHA="$(jfield "$(cat "$TEST_TMP/state-mergepin-noheadkrm.json" 2>/dev/null)" merge_sha)"
+  [ -n "$NOHEAD_KRM_MERGE_SHA" ] \
+    || fail "case44 known-red negative control: no merge_sha in the state — the mutant never really merged"
   # Line count, not content: the mutant hands off with a BLANK head_sha, so the fake records
   # one call as an EMPTY line — $(cat) strips it. The line count proves the call happened
   # (>=1), which is what the negative control must show (44(b) above shows 0).
   [ "$(wc -l < "$FAKE_LAND_NOHEAD_LOG" 2>/dev/null || echo 0)" -ge 1 ] \
     || fail "case44 known-red negative control: the mutant never called land-branch (the control proves nothing)"
+  # And the call really carried NO head_sha (the first recorded line is empty): the handoff
+  # left land-branch with the branch name as its only target — the pre-fix branch-name shape.
+  [ -z "$(head -n 1 "$FAKE_LAND_NOHEAD_LOG" 2>/dev/null)" ] \
+    || fail "case44 known-red negative control: the handoff carried a head_sha — not the branch-name shape"
 fi
 rm -f "$TEST_TMP/fake-args.txt.noheadkrm"
 rm -rf "$NOHEAD_MUT_DIR" "$NOHEAD_KR_DIR"

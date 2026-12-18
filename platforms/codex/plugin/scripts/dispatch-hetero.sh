@@ -3696,7 +3696,12 @@ sandbox_setup() {
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_TMUX_UID_DIR:-}" ]; then
     _ap_tmux_uid_dir="$HETERO_TEST_TMUX_UID_DIR"
   fi
-  SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
+  # --unshare-pid: the worker gets a private PID namespace, so a background child or
+  # orphan it leaves behind dies with the sandbox instead of reparenting to the host's
+  # PID 1 (2026-12-18: a sandboxed fake ps recursed and ~170k processes leaked to the
+  # host, load 3187). --proc /proc stays: with pid unshared it mounts the NEW pid
+  # namespace's proc, which is exactly what the worker should see.
+  SANDBOX_ARGV=(bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc
     --tmpfs /dev/shm --tmpfs /run/user
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   [ -d "$_ap_tmux_uid_dir" ] && SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")

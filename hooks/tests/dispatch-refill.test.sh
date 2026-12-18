@@ -20,8 +20,12 @@
 #      timeout as busy — RED.
 #  12. a non-held lock error (hub unreachable, no `held` refusal) is a hard error, never `slots full`.
 #  13. criterion 2 (dispatch side): the pinned ticket's OWN show row decides eligibility — a
-#      typed-wait or non-open pin is refused non-zero with no claim taken; a mutant that drops
-#      both checks dispatches the waiting ticket — RED before GREEN.
+#      typed-wait pin or a pin in a state OTHER than open/queued is refused non-zero with no claim
+#      taken; a mutant that drops both checks dispatches the waiting ticket — RED before GREEN.
+#  14. a pinned ticket the hub parks in `queued` IS refillable (the hub's freshly dispatched seats
+#      land in queued; refusing it failed every pinned fleet seat), while `done` stays refused.
+#  10c. a child that exits non-zero inside the detach window reports its rc AND the tail of its
+#      dispatch log verbatim — the real reason is never masked by a generic "log not started".
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/dispatch-refill-fixture.sh"
 
@@ -253,23 +257,52 @@ rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
 
 # 10b. the runs dir exists but the dispatch LOG path is a directory: the background job dies on
 # the failed redirection before the wrapper runs — the detach FAILED (no child, no releaser).
+# The redirection failure lands within milliseconds, inside the poll window, so the verdict is the
+# early one: the report says the child exited (no log was ever written — the path is a directory).
 setup_fleet
 mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR/refill-$ID_B.dispatch.log"
 out10b="$(run_refill)"; rc10b=$?
 assert_eq "$rc10b" "1" "case10b: detach failure exits 1"
 assert_not_contains "$out10b" "refill: dispatched" "case10b: never claims dispatched when the detach failed"
-assert_contains "$out10b" "detach failed" "case10b: says why"
+assert_contains "$out10b" "before detach" "case10b: says the child exited before detach"
+assert_contains "$out10b" "dispatch log does not exist" "case10b: the log was never started (the path is a directory)"
 args10b="$(cat "$FLEET_ARGS_FILE")"
 assert_contains "$args10b" "lock release digest-slot:1" "case10b: GREEN — the slot is released, not leaked to the TTL"
 assert_contains "$args10b" "lock release digest:$ID_B" "case10b: GREEN — the ticket hold is released too"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case10b: nothing dispatched"
 rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR/refill-$ID_B.dispatch.log"
 
+# 10c. the child WRAPPer ran but ticket-run exited non-zero INSIDE the detach window: the real
+# reason (ticket-run's own stderr, e.g. a claim-gate refusal) must survive verbatim into refill's
+# stderr together with the child's exit code — the old fixed "dispatch log not started" line
+# masked it. The fake ticket-run prints the reason and exits 4, like the pre-fix ticket-run's
+# revision-less show refusal did. It must exit within the 0.5s detach poll window: a wrapper that
+# outlives the window is read as healthy-detached (exit 0), which would vacuously satisfy the
+# "child exited" assertions below.
+setup_fleet
+cat > "$TEST_TMP/fake-ticket-run-norev.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "ticket-run: task show carries no revision" >&2
+exit 4
+EOF
+chmod +x "$TEST_TMP/fake-ticket-run-norev.sh"
+out10c="$(DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/fake-ticket-run-norev.sh" run_refill)"; rc10c=$?
+assert_eq "$rc10c" "1" "case10c: a child that exited non-zero before detach fails the refill"
+assert_not_contains "$out10c" "refill: dispatched" "case10c: never claims dispatched"
+assert_contains "$out10c" "child exited rc=4 before detach" "case10c: the child's exit code is reported"
+assert_contains "$out10c" "ticket-run: task show carries no revision" "case10c: the child's real reason survives verbatim"
+assert_contains "$out10c" "last 20 lines of" "case10c: the dispatch log tail is pointed at"
+args10c="$(cat "$FLEET_ARGS_FILE")"
+assert_contains "$args10c" "lock release digest-slot:1" "case10c: GREEN — the slot is released, not leaked to the TTL"
+assert_contains "$args10c" "lock release digest:$ID_B" "case10c: GREEN — the ticket hold is released too"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case10c: the real ticket-run was not called (the fake ran instead)"
+rm -f "$TEST_TMP/fake-ticket-run-norev.sh"
+
 # RED (10a): a mutant that keeps the old `mkdir ... || true` prints dispatched and releases
 # nothing on the runs-dir-failure path. (Plain sed with the file's own cmp guard: sed_mutant
 # refuses expressions containing `||`.)
 MUTANT10A_DIR="$TEST_TMP/mutant10a-scripts"; mkdir -p "$MUTANT10A_DIR"
-sed -e 's|^mkdir -p "\$out_dir" 2>/dev/null .*$|mkdir -p "$out_dir" 2>/dev/null \|\| true|' -e 's|^  if ! wait "\$dispatch_pid"; then$|  if false; then|' "$SCRIPT" > "$MUTANT10A_DIR/dispatch-refill.sh"
+sed -e 's|^mkdir -p "\$out_dir" 2>/dev/null .*$|mkdir -p "$out_dir" 2>/dev/null \|\| true|' -e 's|^  if \[ "\$detach_child_rc" -ne 0 \]; then$|  if false; then|' "$SCRIPT" > "$MUTANT10A_DIR/dispatch-refill.sh"
 if cmp -s "$SCRIPT" "$MUTANT10A_DIR/dispatch-refill.sh"; then
   fail "case10a: mutant identical to the real script (mutation anchor missed)"
 else
@@ -376,12 +409,13 @@ assert_contains "$out13a" "typed wait" "case13a: the refusal names the typed wai
 # which this test suite once read as a failed assertion instead of a clean zero).
 assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case13a: ticket-run not called"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case13a: no claim is taken for a refused pinned ticket"
-# 13b. the pinned ticket's own row left the open state:
+# 13b. the pinned ticket's own row left the refillable states (done is the live shape the old
+# state-is-not-open refusal caught):
 setup_fleet
-printf '{"title":"accepted","body":"do the thing","state":"task_accepted"}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"done","body":"do the thing","state":"done"}\n' > "$FLEET_MODE_DIR/show_body"
 rm -f "$TICKET_RUN_ARGS_FILE"
 out13b="$(run_refill_stdout --task "$ID_F" --foreground 2>&1)"; rc13b=$?
-assert_eq "$rc13b" "1" "case13b: a pinned non-open ticket is refused non-zero"
+assert_eq "$rc13b" "1" "case13b: a pinned done ticket is refused non-zero"
 assert_contains "$out13b" "state is not open" "case13b: the refusal names the state"
 assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case13b: ticket-run not called"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case13b: no claim is taken for a refused pinned ticket"
@@ -399,7 +433,7 @@ assert_contains "$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null)" "--fleet-task $ID_B
 # RED: the mutant drops BOTH eligibility checks (the state gate and the typed-wait gate) — the
 # pinned waiting ticket then dispatches like any other startable one. Shown RED before GREEN.
 MUT13_DIR="$TEST_TMP/mutant13-scripts"; mkdir -p "$MUT13_DIR"
-sed_mutant "$SCRIPT" "$MUT13_DIR/dispatch-refill.sh" 's|if (state !== "open") { process.stdout.write|if (false) { process.stdout.write|' \
+sed_mutant "$SCRIPT" "$MUT13_DIR/dispatch-refill.sh" 's|if (state !== "open" \&\& state !== "queued") { process.stdout.write|if (false) { process.stdout.write|' \
   || fail "case13: negative control: mutation anchor missed (state gate)"
 sed_mutate "$MUT13_DIR/dispatch-refill.sh" 's|if (raw !== null && raw !== undefined && String(raw).trim() !== "")|if (false)|' \
   || fail "case13: negative control: mutation anchor missed (typed-wait gate)"
@@ -420,5 +454,45 @@ rm -f "$TICKET_RUN_ARGS_FILE"
 out13g="$(run_refill_stdout --task "$ID_C" --foreground 2>&1)"; rc13g=$?
 assert_eq "$rc13g" "1" "case13: GREEN — the real script refuses the typed-wait ticket"
 assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case13: GREEN — ticket-run not called"
+
+# ---- case 14: a pinned ticket the hub parks in `queued` IS refillable; `done` stays refused ----------
+# The hub's `fleet task show <id> --json` row for a freshly dispatched seat carries state "queued":
+# the pre-fix gate (state must be exactly `open`) refused it with "state is not open" and every
+# pinned fleet dispatch failed. The gate now accepts open OR queued; every other state (done) is
+# still refused on its own row. Shown RED before GREEN: the mutant restores the open-only gate.
+# 14a. the pinned ticket's own row says queued:
+setup_fleet
+printf '{"title":"queued ticket","body":"do the thing","state":"queued","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out14a="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc14a=$?
+assert_eq "$rc14a" "0" "case14a: a pinned queued ticket dispatches"
+assert_contains "$out14a" "refill: foreground task=$ID_B" "case14a: the pinned ticket is the one dispatched"
+assert_not_contains "$out14a" "state is not open" "case14a: never refused as not-open"
+settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+assert_contains "$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null)" "--fleet-task $ID_B" "case14a: ticket-run carries the pinned ticket"
+# 14b. the pinned ticket's own row says done — still refused (the gate widens, it does not open):
+setup_fleet
+printf '{"title":"done ticket","body":"do the thing","state":"done"}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out14b="$(run_refill_stdout --task "$ID_C" --foreground 2>&1)"; rc14b=$?
+assert_eq "$rc14b" "1" "case14b: a pinned done ticket is refused non-zero"
+assert_contains "$out14b" "state is not open" "case14b: the refusal names the state"
+assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case14b: ticket-run not called"
+assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case14b: no claim is taken for a refused pinned ticket"
+
+# RED: the mutant restores the open-only gate — the queued pin is refused again (the pre-fix
+# failure shape), proving the queued acceptance is what makes 14a green.
+MUT14_DIR="$TEST_TMP/mutant14-scripts"; mkdir -p "$MUT14_DIR"
+sed_mutant "$SCRIPT" "$MUT14_DIR/dispatch-refill.sh" 's|if (state !== "open" \&\& state !== "queued") { process.stdout.write|if (state !== "open") { process.stdout.write|' \
+  || fail "case14: negative control: mutation anchor missed"
+ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT14_DIR/check-fleet-task-merged.js"
+ln -s "$REPO_ROOT/scripts/lib" "$MUT14_DIR/lib"
+setup_fleet
+printf '{"title":"queued ticket","body":"do the thing","state":"queued","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+rm -f "$TICKET_RUN_ARGS_FILE"
+out14m="$(bash "$MUT14_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" --task "$ID_B" --foreground 2>&1)"; rc14m=$?
+assert_eq "$rc14m" "1" "case14: RED — the open-only mutant refuses the queued pin"
+assert_contains "$out14m" "state is not open" "case14: RED — the mutant refuses with the pre-fix message"
+assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case14: RED — the mutant dispatched nothing"
 
 finalize_test

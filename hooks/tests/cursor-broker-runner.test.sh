@@ -160,6 +160,11 @@ if case_enabled c2; then
   assert_eq "$((G47_BEFORE + 3))" "$G47_AFTER" '(c2) exactly the three allowed dispatches connected; refusals never did'
 fi
 if case_enabled d; then
+  # Fleet task 01M8Z0DYY49F0DDHG6TQA7W326 retired cursor and opencode-go from the live routing table
+  # (fa9a9ed2af). Case (d) exercises the still-shipped cursor observer + behind-pace selection, so it
+  # loads the frozen pre-retirement table fixture, the same seam pace-select.test.js uses
+  # (AUTOPILOT_ROUTING_TABLE_PATH -> scripts/lib/routing-table.js resolvePath).
+  export AUTOPILOT_ROUTING_TABLE_PATH="$REPO_ROOT/scripts/fixtures/pace-select/routing-table-with-cursor.json"
   node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'
 const fs=require('fs'),path=require('path'),assert=require('assert/strict'),cp=require('child_process');
 const repo=process.argv[2],root=process.argv[3],q=require(path.join(repo,'scripts/lib/cursor-quota-observe'));
@@ -182,6 +187,9 @@ assert.equal(pace.selectEngine({pace:measured,role:'implementer',checkEndpoint:(
 console.log('PASS (d) observed Cursor fallback; exhaustion blocks; recheck expires; clean done clears; implementer only');
 NODE
   assert_eq "$?" 0 '(d) pace availability and exhaustion verified'
+  # The fixture pins the table for the selector block only; the auto dispatch below must run on the
+  # live table, where cursor is _disabled (pin-only per the PM ruling), so unset before dispatching.
+  unset AUTOPILOT_ROUTING_TABLE_PATH
   run_dispatch d --runner auto
   # PM ruling 2026-11-27: an unpinned auto dispatch picks only among the seats the documented policy lists; Cursor is pin-only.
   assert_not_contains "$(cat "$TEST_TMP/d.json" 2>/dev/null)" '"runner": "cursor"' '(d) auto dispatch never selects Cursor'

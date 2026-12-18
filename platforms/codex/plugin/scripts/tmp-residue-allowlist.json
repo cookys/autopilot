@@ -817,6 +817,16 @@
    "file": "scripts/ticket-run.sh",
    "match": "ticket-run-wt-XXXXXX",
    "reason": "mktemp -u (name-only, creates nothing) probe for the run worktree dir; its prefix is registered as ticket-run-wt-* and cleanup_run_wt removes it on every exit."
+  },
+  {
+   "file": "scripts/test-lane-launch.sh",
+   "match": "WORLD_BASE=\"${TMPDIR:-/tmp}\"",
+   "reason": "Test harness: resolves the temp-root parent for the isolated world (falling back to /dev/shm when TMPDIR sits inside the repo); this line allocates nothing — the mktemp on the next block uses it."
+  },
+  {
+   "file": "scripts/test-lane-launch.sh",
+   "match": "lane-launch-test-XXXXXX",
+   "reason": "Test world scratch root under the resolved $WORLD_BASE (temp root or /dev/shm, never a literal template so the repo-containment fallback survives); the EXIT trap on the next line rm -rf's it."
   }
  ]
 }

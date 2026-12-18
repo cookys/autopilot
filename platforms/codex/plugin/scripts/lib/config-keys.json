@@ -13249,6 +13249,214 @@
       "note": "Set to 1 to suppress the fleet intake/merged comments (and the merged stage event) entirely, for a caller that keeps the run off the hub."
     },
     {
+      "name": "AUTOPILOT_CLAUDE_HOME_SBIN_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": "/usr/local/sbin",
+      "readers": [
+        "hooks/claude-home-read-guard.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_CLAUDE_HOME_ROOT_UID"
+      ],
+      "note": "Overrides the sbin root the root-owned-helper body-scan skip looks under (default /usr/local/sbin); must be absolute. A path override, not a user knob: the production rule still demands uid 0 under this root."
+    },
+    {
+      "name": "AUTOPILOT_CLAUDE_HOME_ROOT_UID",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/claude-home-read-guard.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_CLAUDE_HOME_SBIN_ROOT"
+      ],
+      "note": "Overrides the uid the root-owned-helper skip DEMANDS; a test injection only (a test cannot chown to 0) so a fixture owned by the judging user stands in for a root-owned one. Production always demands uid 0 whatever process.getuid() returns."
+    },
+    {
+      "name": "AUTOPILOT_COMPLETION_LEASE_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_COMPLETION_QUEUE_JS"
+      ],
+      "note": "Optional completion-lease duration (ms) ticket-run.sh exports to the completion queue writer; unset means the queue's own default."
+    },
+    {
+      "name": "AUTOPILOT_COMPLETION_QUEUE_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of the completion-queue writer lib; defaults to scripts/lib/completion-queue.js relative to the script. Completion stays off when the path is unreadable, so a test can pin a stub or force the off shape."
+    },
+    {
+      "name": "AUTOPILOT_FLEET_TASK_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of the fleet-task library lib/fleet-task.js ticket-run.sh uses for writebackKey/readComments/writebackVerified; defaults to $SELF_DIR/lib/fleet-task.js."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_CLASSIFY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_CLASSIFY_TEST"
+      ],
+      "note": "Pre-claim classifier command the refill sweep runs (e.g. \"python3 -B /path/classify.py\"); unset means the current local-only path runs exactly as before. An internal rail command, not a user knob."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_CLASSIFY_TEST",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_CLASSIFY"
+      ],
+      "note": "Test seam overriding the classifier command (and the runner of it) with a literal fixture script path, so the decision is the fixture's and never the environment's. Production leaves it empty."
+    },
+    {
+      "name": "AUTOPILOT_RESIDUE_TICKET_RECLAIM",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/repo-residue-sweep.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 to let the automatic residue sweep also reclaim this run's own ticket once it has a merge record and nothing uses the worktree (the repo-wide ticket release reads the same opt-in); off by default — the automatic ticket remove stays off until asked for."
+    },
+    {
+      "name": "AUTOPILOT_SH_EARLY_EXIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": "1",
+      "readers": [
+        "hooks/fleet-hook-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 0 to disable the pure-sh post-tool-chain early-exit scan and restore the pre-S5 shape where everything goes to node (rollback switch, exercised by the early-exit test's negative control)."
+    },
+    {
+      "name": "AUTOPILOT_TASK_",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "prefix": "AUTOPILOT_TASK_",
+      "readers": [
+        "scripts/engine-qualify.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TASK_SIZE"
+      ],
+      "note": "Dynamic-name prefix: engine-qualify.js forwards every AUTOPILOT_TASK_* fleet-task-context token (BL-0475) to the qualification child; any token starting with it is covered by this entry. The individual members are registered under their own names."
+    },
+    {
+      "name": "AUTOPILOT_TICKET_ATTEMPT_ID",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "One attempt id per ticket-run invocation (att-<random>), generated and persisted BEFORE the first dispatch when completion is enabled, so recovery reconciles exactly these attempts (never a scan-and-guess)."
+    },
+    {
+      "name": "AUTOPILOT_TICKET_VERSION",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-ticket.sh",
+        "scripts/refill-adapter.sh",
+        "scripts/refill-sweep.sh",
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "REFILL_CLAIM_TOKEN"
+      ],
+      "note": "The claim gate's ticket version (claim_rev): the claim step computes it, ticket-run.sh exports it, and the refill paths pass it alongside REFILL_CLAIM_TOKEN so every completion writeback names the claim's version."
+    },
+    {
+      "name": "AUTOPILOT_WT_REGISTRY_CLI",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/wt-registry-closeout.js",
+        "scripts/repo-residue-sweep.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_WT_REGISTRY_SEAT"
+      ],
+      "note": "Absolute path to the worktree-registry CLI; unset disables the H01 registry rail (every step a no-op, dispatch behaves as before). A non-absolute value disables the rail with a stderr warning; a configured-but-broken registry is fail-open."
+    },
+    {
+      "name": "AUTOPILOT_WT_REGISTRY_SEAT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_WT_REGISTRY_CLI"
+      ],
+      "note": "Seat id dispatch-hetero.sh derives from FLEET_ADDRESS/AUTOPILOT_FLEET_ADDRESS/FLEET_MEMBER/FLEET_SEAT and passes as --owner-seat on every registry call."
+    },
+    {
       "name": "role_endpoints",
       "kind": "config_key",
       "audience": "user",

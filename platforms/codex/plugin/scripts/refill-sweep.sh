@@ -1325,7 +1325,10 @@ seat_queue_rows() {
         // lane-pipe/queue-owner.sh cannot drift apart on what counts as a wait.
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
-        const revision = [r.task?.revision, r.revision, r.task?.version, r.version].find(v => typeof v === "string" && v !== "") || "";
+        // task.version is the fleet admit dedup key (free text), NOT a revision: only the
+        // revision fields are claim keys, so a version with spaces can never reach the
+        // version grammar and fail the ticket.
+        const revision = [r.task?.revision, r.revision].find(v => typeof v === "string" && v !== "") || "";
         cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].replace(/[\t\n]/g, " ").slice(0, 120), revision });
       }
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

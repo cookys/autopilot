@@ -653,7 +653,8 @@ mkdir -p "$MODE_DIR"
 # Fake fleet for the [intake] task comments (Q2b): every call lands one line in
 # $FAKE_FLEET_LOG. run_ticket resets the log, so each case reads only its own lines.
 # D2 (merge 068833c393) made ticket-run's claim gate read `task show --json` BEFORE
-# anything starts and exit 4 on a failed or revision-less answer, so the fake must
+# anything starts and exit 4 on a FAILED or malformed-JSON answer (an empty parsed
+# revision falls through to the digest-key version instead), so the fake must
 # answer that read with a fixture row carrying a revision (same shape as
 # refill-adapter-ticket.test.sh's own D2 adaptation). FAKE_FLEET_FAIL=1 fails ONLY
 # the write verbs — a dead courier would trip the gate's "task show failed" exit 4

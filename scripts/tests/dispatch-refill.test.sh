@@ -102,6 +102,10 @@ printf '%s\n' "$*" > "$HOME/impl-args"
 STUB
 eval "$(sed -n '/^run_impl() {/,/^}/p' "$REPO_ROOT/scripts/ticket-run.sh")"
 now_iso() { :; }
+# run_impl reads APPROVED_SHA (--approved-sha passthrough) and LANE_BUSY_TIMEOUT (the lane-busy
+# retry deadline) beyond the vars this case sets; under lib.sh's `set -u` an unset one kills the
+# suite mid-run. Give both their script defaults: empty sha (no passthrough), 600s lane bound.
+APPROVED_SHA= LANE_BUSY_TIMEOUT=600 \
 FLEET_TASK=x BRANCH=x BASE=x REPO_ROOT="$TEST_TMP/repo" IMPL_RUNNER=local IMPL_MODEL=qwen IMPL_ENDPOINT=http://localhost:1234 ROUNDS=2 ALLOW_MERGED=0 TIMEOUT_IMPL=10 HETERO_SCRIPT="$TEST_TMP/impl-stub" WORKTREE_PARENT=
 run_impl "$TEST_TMP/prompt"
 assert_contains "$(cat "$HOME/impl-args")" '--endpoint http://localhost:1234' 'second round preserves implementation endpoint'

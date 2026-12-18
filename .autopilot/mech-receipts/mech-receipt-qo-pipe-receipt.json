@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-qo-pipe-receipt.md@b179fd54f84fb3244fe52ae5c6006b49ea94f379#qo-pipe-receipt",
+  "plan_base_sha": "b179fd54f84fb3244fe52ae5c6006b49ea94f379",
+  "trio_artifact": "trio-qo-pipe-receipt.json",
+  "pm_ruling": "01MA3GCMFY820ESWPK9GV4KDWY",
+  "note": "PM ruling 01MA3GCMFY820ESWPK9GV4KDWY: one single-seat SHIP-AS-IS review (of 3318ef8825f14daa9b55e62ed5493cb73fc5a635) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "qo-pipe-receipt",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3318ef8825f14daa9b55e62ed5493cb73fc5a635",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=pipeline() receipt recovery in scripts/lane-pipe/queue-owner.sh and platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh; rewt.sh local fetch in both trees; owner.sh external-repo case in both trees; evidence=acceptance owner.sh PASS, and restoring queue-owner.sh to develop yields rc=6 with FAIL lane repo branch impl/q-ext missing or not at the receipt commit; recovery reads the receipt worktree with rev-parse --verify only, fetches --no-tags by SHA into L, creates br there, and mirrors that local ref into H with a local refspec (no push); a missing commit or worktree throws; after rewt, HEAD must equal that sha or pipeline throws unverified worktree; an existing refs/heads/br is left in place and still fails that HEAD check when the tip differs; both mirrors match; conclusion=the external-repo commit is recovered onto the receipt sha, the supplied acceptance evidence passes, and no in-scope correctness, safety, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wWWqvW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "340c67bca6c8ccf0d47bc72045d508b23d5f8c80970e91a873fc36ba39e6d557",
+      "head_sha": "3318ef8825f14daa9b55e62ed5493cb73fc5a635",
+      "read_sha": "3318ef8825f14daa9b55e62ed5493cb73fc5a635"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lane-pipe/queue-owner.sh",
+      "mode": "100755",
+      "before": "9b087ee1ab3da57c007b86a08aa3f88e7974d072",
+      "after": "3dc0201730b87b68791a3d6b82da738347566211"
+    },
+    {
+      "path": "scripts/lane-pipe/rewt.sh",
+      "mode": "100755",
+      "before": "5178a023c68140b642b07515612f6db3cc36adac",
+      "after": "1f0f05aa5867a7a26615faf46109e36fab29e3ee"
+    }
+  ]
+}

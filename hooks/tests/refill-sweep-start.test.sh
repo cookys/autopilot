@@ -26,6 +26,12 @@
 #            calls and the jsonl rows all go RED. Shown red before green.
 #   negative control (round 5): a mutant that drops the 不可派 skip block from the shared
 #            predicate's call site starts the intake ticket and reports no reason — RED.
+#            The mutants below run as dot-files BESIDE the real script (scripts/.refill-sweep-
+#            mutantN.$$.sh), never from a scratch copy: the sweep resolves its claim helper and
+#            the shared predicate ($SELF_DIR/lib/dispatch-skip.js) relative to its own location,
+#            so a TMP copy dies on the missing lib instead of isolating the marker class. Each
+#            mutant run is asserted to have produced a row (exit 0 and nonempty output), so a
+#            broken mutant can never masquerade as a green control.
 # 流水線執行負對照。
 . "$(dirname "$0")/lib.sh"
 
@@ -34,6 +40,12 @@ if [ ! -f "$SCRIPT" ]; then
   echo "FAIL [$TEST_NAME] scripts/refill-sweep.sh does not exist" >&2
   exit 1
 fi
+# The mutants are dot-files beside the real script, removed on EXIT (cleanup_test_tmp goes first
+# so the harness tmp cleanup is never skipped by the mutant removal).
+SCRIPT_DIR="$(dirname "$SCRIPT")"
+MUT5="$SCRIPT_DIR/.refill-sweep-mutant5.$$.sh"
+MUTG="$SCRIPT_DIR/.refill-sweep-mutant.$$.sh"
+trap 'rm -f "$MUT5" "$MUTG"; cleanup_test_tmp' EXIT
 
 # ---- isolation: sandboxed HOME/state/TMPDIR, empty manifest dirs, fake fleet -------------------------------
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
@@ -256,14 +268,22 @@ assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((
 # marker class instead of collapsing all three. RED before GREEN. The replacement is EMPTY-safe:
 # the marker check is a standalone `if (notDispatchable(r)) ...` line, so the mutation forces its
 # condition to false and leaves the program syntactically whole.
-MUT5_DIR="$TEST_TMP/mutant-scripts-5"; mkdir -p "$MUT5_DIR"
-sed_mutant "$SCRIPT" "$MUT5_DIR/refill-sweep.sh" \
+MUT5="$SCRIPT_DIR/.refill-sweep-mutant5.$$.sh"
+sed_mutant "$SCRIPT" "$MUT5" \
   's/if (notDispatchable(r)) {/if (false) {/' \
   || fail 'negative control (round 5): mutation anchor missed'
 : > "$FAKE_CALLS"
 : > "$FAKE_DIR/locked"
-out_m5="$(bash "$MUT5_DIR/refill-sweep.sh" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
+out_m5="$(bash "$MUT5" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
 rc_m5=$?
+# The mutant must have PRODUCED a row: an empty output means the mutant itself broke (e.g. a
+# scratch copy that cannot resolve $SELF_DIR/lib/dispatch-skip.js), not that the marker class
+# flipped — that would make the RED assertions below pass for the wrong reason.
+if [ -n "$out_m5" ] && node -e 'JSON.parse(process.argv[1])' "$out_m5"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'mutant5: output must be nonempty valid JSON (the mutant ran)'
+fi
 assert_eq "$rc_m5" '0' 'mutant5: exits 0 (the marker check removed)'
 # The wait class is untouched by this mutant and must still be named.
 assert_contains "$out_m5" '"reason":"state_waiting"' 'mutant5: the wait class survives the marker mutant'
@@ -286,16 +306,24 @@ fi
 # The mutant makes the start gate never collect — the 2026-12-17 handoff-only behavior (a
 # non-dry-run round starts nothing). Against a fresh queue the mutant starts nothing: the
 # started count stays 0, no dispatch call happens, no new jsonl row is appended. RED before GREEN.
-MUT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUT_DIR"
-sed_mutant "$SCRIPT" "$MUT_DIR/refill-sweep.sh" 's/\[ -n "\$start_ids" \]/[ -n "" ]/' \
+MUTG="$SCRIPT_DIR/.refill-sweep-mutant.$$.sh"
+sed_mutant "$SCRIPT" "$MUTG" 's/\[ -n "\$start_ids" \]/[ -n "" ]/' \
   || fail 'negative control: mutation anchor missed'
 # Fresh queue state: the real script on this state starts two (round 1 proved it), so a RED
 # below is attributable to the mutant, not to leftover claims from rounds 1-2.
 : > "$FAKE_CALLS"
 : > "$FAKE_DIR/locked"
 jsonl_before="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
-out_m="$(bash "$MUT_DIR/refill-sweep.sh" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
+out_m="$(bash "$MUTG" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
 rc_m=$?
+# Same guard as mutant5: the mutant must have produced a row — a broken mutant (e.g. a scratch
+# copy that cannot resolve $SELF_DIR/lib/dispatch-skip.js) would make '"started":0' and the
+# zero-dispatch assertions pass without the gate mutation ever being exercised.
+if [ -n "$out_m" ] && node -e 'JSON.parse(process.argv[1])' "$out_m"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'mutant: output must be nonempty valid JSON (the mutant ran)'
+fi
 assert_eq "$rc_m" '0' 'mutant: exits 0 (the old early-exit shape)'
 assert_contains "$out_m" '"started":0' 'mutant: RED — nothing starts when the gate never collects'
 assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'mutant: RED — no dispatch call happens'

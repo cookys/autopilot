@@ -1057,7 +1057,7 @@ seat_queue_rows() {
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
         const revision = [r.task?.revision, r.revision, r.task?.version, r.version].find(v => typeof v === "string" && v !== "") || "";
-        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120), revision });
+        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].replace(/[\t\n]/g, " ").slice(0, 120), revision });
       }
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       for (const c of cands) {
@@ -1245,7 +1245,17 @@ sweep_seat() { # <member>
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
     startable=0
-    while IFS=$'\t' read -r cid _crev _ctitle; do
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      # The stream line is id<TAB>revision<TAB>title: split on the tabs explicitly so an EMPTY
+      # revision stays empty (bash `read -r cid _crev _ctitle` with IFS=tab collapses the empty
+      # middle field and lets the TITLE land in _crev, which then reaches refill-claim as a
+      # --revision and is refused by its charset). cid/rev/title below keep that contract.
+      cid="${row%%$'\t'*}"
+      row="${row#*$'\t'}"
+      _crev="${row%%$'\t'*}"
+      _ctitle="${row#*$'\t'}"
+      [ "$row" = "$_ctitle" ] && _ctitle=""
       [ -n "$cid" ] || continue
       if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then continue; fi
       # A version that already completed or failed confirmed stays settled.

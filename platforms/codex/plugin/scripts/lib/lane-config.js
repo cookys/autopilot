@@ -113,12 +113,17 @@ function validateConfig(raw) {
     for (const k of reqPaths) {
       if (!isAbs(P[k])) errors.push(`paths.${k}: required absolute path`);
     }
-    const PALLOW = new Set([...reqPaths, 'sandbox_note']);
+    const PALLOW = new Set([...reqPaths, 'sandbox_note', 'engine_stats']);
     for (const k of Object.keys(P)) if (!PALLOW.has(k)) errors.push(`paths: unknown field ${k}`);
     if ('sandbox_note' in P) {
       // Shape only: readability is checked by the launcher when it assembles
       // the brief (the config file is data and must validate on its own).
       if (!isAbs(P.sandbox_note)) errors.push('paths.sandbox_note: must be absolute');
+    }
+    if ('engine_stats' in P) {
+      // Shape only: the launcher appends one JSON line per finished run; an
+      // unset key keeps the launcher silent (no stats file is created).
+      if (!isAbs(P.engine_stats)) errors.push('paths.engine_stats: must be absolute');
     }
   }
 

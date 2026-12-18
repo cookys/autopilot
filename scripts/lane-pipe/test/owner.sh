@@ -374,4 +374,98 @@ if ! grep -Eq '^POOL_SCRIPTS=\(a\.sh c\.sh d\.sh\)$' <<<"$merged"; then
   echo "FAIL pool union not rendered as the complete deduplicated set: $merged"
   exit 4
 fi
+
+# Regression (receipt SHA): a lane commit whose worktree belongs to an external
+# repo (common dir is not L/.git) and whose branch exists only there must be
+# recovered from the receipt: the commit is fetched into L by SHA (no ref is
+# published), the branch is rebuilt at that SHA, mirrored clone-ward so rewt
+# can resolve it, and rewt lands HEAD on the receipt commit. Remove the receipt
+# recovery branch in queue-owner pipeline() and this case goes red: neither L
+# nor the dispatch clone has the ref, rewt resolves the branch name and dies
+# with `ambiguous argument 'impl/q-ext'` (the row lands in queue-blocked.txt).
+ext=$(mktemp -d)
+trap 'rm -rf "$tmp" "$pool" "$ext" 2>/dev/null || true' EXIT
+export LANE_PIPE_CONFIG=$ext/config
+mkdir -p "$ext/state/runs" "$ext/work" "$ext/clone"
+cat > "$LANE_PIPE_CONFIG" <<ENV
+STATE=$ext/state
+REPO=$ext/repo
+HETERO_CLONE=$ext/clone
+WORKTREE_ROOT=$ext/work
+LANE_TARGET=2
+BASE=origin/develop
+SEAT=fixture
+SESSION=fixture
+ENDPOINT=fixture
+MODEL=fixture
+CANDIDATE_SANDBOX=0
+ENV
+# The lane repo L: base commit plus the origin/develop marker.
+git init -q -b develop "$ext/repo"
+git -C "$ext/repo" config user.email f@example.org
+git -C "$ext/repo" config user.name Fixture
+cd "$ext/repo"
+echo base > base.txt
+git add . && git commit -qm base
+git update-ref refs/remotes/origin/develop HEAD
+# The external repo the worker really committed in: a clone of L, so its
+# history shares the lane base (rewt.sh diffs BASE...branch in the dispatch
+# clone, which is a full clone of L carrying every branch).
+GIT_ALLOW_PROTOCOL=file git clone -q "$ext/repo" "$ext/external"
+git -C "$ext/external" config user.email f@example.org
+git -C "$ext/external" config user.name Fixture
+git -C "$ext/external" checkout -q --detach
+git -C "$ext/external" checkout -qb impl/q-ext
+echo cand > "$ext/external/cand.txt"
+git -C "$ext/external" add . && git -C "$ext/external" commit -qm cand
+CAND_SHA=$(git -C "$ext/external" rev-parse HEAD)
+# Retire the branch from the external main checkout so the worker worktree can
+# hold it (a branch is checked out by exactly one worktree per repo).
+git -C "$ext/external" checkout -q --detach
+# The worker worktree: lives outside L, common dir is the external repo's.
+git -C "$ext/external" worktree add -q "$ext/work/hetero-impl-q-ext" impl/q-ext
+# The dispatch clone: a full clone of L (as install.sh wires it). It carries no
+# ref for impl/q-ext: the branch exists only in the external repo, which is the
+# whole point of the case.
+GIT_ALLOW_PROTOCOL=file git clone -q "$ext/repo" "$ext/clone"
+cd "$ext/state"
+printf '%s\n' '{"status":"committed","branch":"impl/q-ext","commit":"'"$CAND_SHA"'","worktree":"'"$ext/work/hetero-impl-q-ext"'"}' \
+  > runs/T.ext.qwen4.log
+printf '%s\n' "$stamp end T ext committed" > runs/lane.log
+echo '{}' > pipe.result
+printf '%s\n' '{"rows":[{"task":"T","short":"ext","gen":0,"history":[],"job":null,"name":"qo-p1-T","cloud":false,"stage":"pipe","wt":"'"$ext/work/hetero-impl-q-ext"'","branch":"impl/q-ext","base":"origin/develop","reason":"committed","at":'"$(date +%s)"'000}],"offset":{},"limit":2,"alerts":{},"serial":0}' > queue.jsonl
+# The owner spawns a detached pipe worker; give it a bounded moment to run
+# before asserting on the rebuilt worktree.
+timeout 120 "$bin/queue-owner.sh" --once >/dev/null 2>&1 || true
+for _ in $(seq 1 50); do
+  [[ -d $ext/work/rewt-qo-p1-T ]] && break
+  sleep 0.1
+done
+# The branch must exist in L at the receipt commit (never a published ref: the
+# fetch above is by SHA only). The recovery itself happens synchronously inside
+# the owner before it spawns the pipe worker; the worker's own gate is out of
+# scope for this case (a real fleet target is not part of the fixture).
+if [[ $(git -C "$ext/repo" rev-parse impl/q-ext 2>/dev/null) != "$CAND_SHA" ]]; then
+  echo "FAIL lane repo branch impl/q-ext missing or not at the receipt commit"
+  exit 6
+fi
+if [[ ! -d $ext/work/rewt-qo-p1-T ]]; then
+  echo "FAIL rewt worktree for the pipe was never created"
+  exit 6
+fi
+rewt_wt=$ext/work/rewt-qo-p1-T
+if [[ $(git -C "$rewt_wt" rev-parse HEAD 2>/dev/null) != "$CAND_SHA" ]]; then
+  echo "FAIL rewt worktree HEAD is not the receipt commit"
+  exit 6
+fi
+if [[ $(git -C "$rewt_wt" branch --show-current) != impl/q-ext ]]; then
+  echo "FAIL rewt worktree is not on impl/q-ext"
+  exit 6
+fi
+# The row must have left the blocked stage: pipeline() recovered the worktree
+# and handed it to the pipe worker instead of blocking on the missing ref.
+if grep -q '^T ext blocked' "$ext/state/queue-blocked.txt" 2>/dev/null; then
+  echo "FAIL external-repo lane row stayed blocked instead of reaching the pipe"
+  exit 6
+fi
 echo 'PASS owner'

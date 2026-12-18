@@ -14,7 +14,10 @@ if [[ -z $wt ]]; then
     echo "rewt: refusing build artifacts on $branch" >&2
     exit 9
   fi
-  git -C "$REPO" fetch -q "$HETERO_CLONE" "refs/heads/$branch:refs/heads/$branch"
+  # The dispatch clone is a local path: allow the file transport even where an
+  # inherited environment denies it (GIT_ALLOW_PROTOCOL wins over protocol.*
+  # config, so this also covers a GIT_CONFIG_* injection).
+  GIT_ALLOW_PROTOCOL=file git -C "$REPO" fetch -q "$HETERO_CLONE" "refs/heads/$branch:refs/heads/$branch"
   git -C "$REPO" worktree add -q "$wt" "$branch"
 fi
 if [[ ${3:-} == --merge-develop ]]; then

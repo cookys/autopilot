@@ -19,9 +19,10 @@ mkdir -p "$FAKE_DIR"
 # Fake fleet: record every call; `child start` exits $FAKE_START_RC (default 0) so a start failure
 # can be injected. Placed in front of PATH AND pointed at through the documented seam, so a stray
 # bare `fleet` cannot reach the real courier. `task show` answers with a revision (step 4 of the
-# adapter refuses the lease with exit 4 when the show row carries none): every case below is a
-# NORMAL lease, so the row carries one; the deliberate no-revision refusal is pinned in
-# refill-claim-mustfix.test.sh (its fleet-norev stub, exit 4, step show_invalid).
+# adapter refuses the lease with exit 4 when the show row is FAILED or MALFORMED JSON): every case
+# below is a NORMAL lease, so the row carries one; the digest-key fallback (a well-formed show
+# carrying no revision proceeds on the ticket digest version) and the malformed-show refusal are
+# pinned in refill-claim-mustfix.test.sh (its fleet-norev / fleet-badjson stubs).
 cat > "$FAKE_DIR/fleet" <<FLEET
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\$FAKE_CALLS"

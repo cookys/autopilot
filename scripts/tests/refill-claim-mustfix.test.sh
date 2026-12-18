@@ -140,9 +140,11 @@ cat > "$FAKE/resolve" <<'RESOLVE'
 printf '%s\n' '{"runner":"fleet","model":"m"}'
 RESOLVE
 chmod +x "$FAKE/resolve"
-cat > "$FAKE/dispatch-refill" <<'DISPATCH'
+# Unquoted heredoc: $FAKE/$REPO_ROOT bake in at CREATION time (they are not exported, so a quoted
+# heredoc would leave the stub expanding them to empty at runtime). Runtime vars stay escaped.
+cat > "$FAKE/dispatch-refill" <<DISPATCH
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$FAKE/dispatch-calls"
+printf '%s\n' "\$*" >> "$FAKE/dispatch-calls"
 exit 0
 DISPATCH
 chmod +x "$FAKE/dispatch-refill"
@@ -302,55 +304,82 @@ assert_not_contains "$out" "already_started" "the re-send retries instead of rep
 assert_file_absent "$AUTOPILOT_STATE_DIR/refill-adapter/leaseRace01.started" "the refused claim clears .started under the lock"
 kill "$pid_holder" 2>/dev/null || true
 
-# ---- MUST-FIX absent-revision-proceeds: a task show with NO revision field must refuse with
-# exit 4 BEFORE any child starts and before .started exists — the empty parsed revision is
-# show_invalid, never a version invocation with --revision "" (which would fall through to the
-# ticket digest and dispatch against the wrong key). ----
+# ---- MUST-FIX absent-revision-digest-key: a task show with NO revision field is NOT a refusal —
+# the hub's show row carries no version, so the version falls back to the ticket digest key
+# (refill-claim.sh's --revision "" fallback: first 32 hex of sha256 of the ticket id) and both the
+# adapter and ticket-run proceed. A malformed JSON show still refuses with exit 4 (show_invalid). ----
 rm -rf "$REFILL_CLAIM_STORE"
 mkdir -p "$AUTOPILOT_STATE_DIR"
-cat > "$FAKE/fleet-norev" <<'FLEETNOREV'
+cat > "$FAKE/fleet-norev" <<FLEETNOREV
 #!/usr/bin/env bash
-case "$1 $2" in
+case "\$1 \$2" in
   "child start") printf 'started\n' >> "$FAKE/child-start-calls"; exit 0 ;;
   "child end") exit 0 ;;
-  "task show") printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"repo_root":"REPO_PLACEHOLDER"}' ;;
+  "task show") printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"repo_root":"$REPO"}' ;;
   "peers --json") printf '[]\n' ;;
   *) exit 1 ;;
 esac
 FLEETNOREV
-sed -i "s|REPO_PLACEHOLDER|$REPO|" "$FAKE/fleet-norev"
 chmod +x "$FAKE/fleet-norev"
 rm -f "$FAKE/child-start-calls" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
 rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter"
 out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-norev" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" \
   bash "$ADAPTER" --task "$T_RACE" --lease leaseNoRev01 --seat alpha 2>&1)" && rc_norev=0 || rc_norev=$?
-assert_eq "$rc_norev" "4" "a task show without a revision refuses with exit 4"
-assert_eq "$(cat "$FAKE/child-start-calls" 2>/dev/null | wc -l | tr -d ' ')" "0" "an absent revision starts no child"
-assert_file_absent "$AUTOPILOT_STATE_DIR/refill-adapter/leaseNoRev01.started" "an absent revision leaves no .started marker"
-assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"show_invalid"' "an absent revision records show_invalid"
-# The re-send retries (補位): refused the same way, never swallowed by already_started.
+assert_eq "$rc_norev" "0" "a task show without a revision dispatches on the digest key (no exit-4 refusal)"
+assert_eq "$(cat "$FAKE/child-start-calls" 2>/dev/null | wc -l | tr -d ' ')" "1" "an absent revision still registers the child"
+assert_not_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"show_invalid"' "an absent revision is no longer show_invalid"
+# The digest fallback version is 32 hex chars — refill-claim.sh's sha256(ticket) prefix.
+digest_norev="$(bash "$CLAIM" version --ticket "$T_RACE" --revision "")"
+assert_eq "$(printf '%s' "$digest_norev" | grep -c '^[0-9a-f]\{32\}$')" "1" "the digest fallback version is 32 hex chars"
+# The re-send of the SAME lease is deduped by .started (the dispatch ran), not refused show_invalid.
 out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-norev" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" \
   bash "$ADAPTER" --task "$T_RACE" --lease leaseNoRev01 --seat alpha 2>&1)" && rc_norev2=0 || rc_norev2=$?
-assert_eq "$rc_norev2" "4" "the re-send after an absent revision is refused again"
-assert_not_contains "$out" "already_started" "the absent-revision re-send is never already_started"
+assert_not_contains "$out" "show_invalid" "the absent-revision re-send never reports show_invalid"
 
-# ticket-run reads the same show field: a missing revision exits 4 BEFORE any acquire/bind.
-# The claim spy logs every subcommand and forwards to the real refill-claim.sh; with the fix it
-# must never be called at all. Pre-create the log so "0" is meaningful when it stays empty.
-: > "$FAKE/claim-calls"
-cat > "$FAKE/claim-spy" <<'CLAIMSPY'
+# A malformed JSON show STILL refuses with exit 4 (show_invalid) — the digest fallback only covers
+# a well-formed show row that carries no revision.
+rm -f "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter"
+cat > "$FAKE/fleet-badjson" <<'FLEETBAD'
 #!/usr/bin/env bash
-printf '%s\n' "$1" >> "$FAKE/claim-calls"
-exec bash "$REPO_ROOT/scripts/refill-claim.sh" "$@"
+case "$1 $2" in
+  "child start") exit 0 ;;
+  "child end") exit 0 ;;
+  "task show") printf '%s\n' 'not json at all' ;;
+  "peers --json") printf '[]\n' ;;
+  *) exit 1 ;;
+esac
+FLEETBAD
+chmod +x "$FAKE/fleet-badjson"
+out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-badjson" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" \
+  bash "$ADAPTER" --task "$T_RACE" --lease leaseBadJson1 --seat alpha 2>&1)" && rc_badjson=0 || rc_badjson=$?
+assert_eq "$rc_badjson" "4" "a malformed task show still refuses with exit 4"
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"show_invalid"' "a malformed show records show_invalid"
+
+# ticket-run reads the same show field: a hub row with NO revision proceeds past the claim gate on
+# the digest key (the claim spy logs the version subcommand and forwards to the real
+# refill-claim.sh); a malformed show still exits 4 BEFORE any acquire/bind.
+: > "$FAKE/claim-calls"
+# Unquoted heredoc: $FAKE/$REPO_ROOT bake in at CREATION time (not exported); runtime vars escaped.
+cat > "$FAKE/claim-spy" <<CLAIMSPY
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$FAKE/claim-calls"
+exec bash "$REPO_ROOT/scripts/refill-claim.sh" "\$@"
 CLAIMSPY
-sed -i "s|$REPO_ROOT|$REPO_ROOT|" "$FAKE/claim-spy"
 chmod +x "$FAKE/claim-spy"
 brief_norev="$TEST_TMP/brief-norev.md"
 printf 'Fleet-Task: %s\n' "$T_RACE" > "$brief_norev"
 out="$(FLEET_BIN="$FAKE/fleet-norev" TICKET_RUN_CLAIM_SH="$FAKE/claim-spy" \
   bash "$TICKET_RUN" --brief "$brief_norev" --fleet-task "$T_RACE" --branch "feat/norev" --repo-root "$REPO" --no-push 2>&1)" && rc_tr_norev=0 || rc_tr_norev=$?
-assert_eq "$rc_tr_norev" "4" "ticket-run refuses a task show without a revision (exit 4)"
-assert_eq "$(grep -c 'acquire\|bind' "$FAKE/claim-calls")" "0" "ticket-run does not acquire or bind on an absent revision"
+assert_not_contains "$out" "carries no revision" "ticket-run no longer refuses a revision-less show"
+assert_neq "$rc_tr_norev" "4" "ticket-run does not exit 4 on a revision-less show (it proceeds past the claim gate)"
+assert_contains "$(cat "$FAKE/claim-calls" 2>/dev/null)" "version" "ticket-run resolves the version on the digest fallback"
+# Negative control: a malformed show still exits 4 before any acquire/bind.
+: > "$FAKE/claim-calls"
+out="$(FLEET_BIN="$FAKE/fleet-badjson" TICKET_RUN_CLAIM_SH="$FAKE/claim-spy" \
+  bash "$TICKET_RUN" --brief "$brief_norev" --fleet-task "$T_RACE" --branch "feat/norev2" --repo-root "$REPO" --no-push 2>&1)" && rc_tr_bad=0 || rc_tr_bad=$?
+assert_eq "$rc_tr_bad" "4" "ticket-run still refuses a malformed task show (exit 4)"
+assert_eq "$(grep -c 'acquire\|bind' "$FAKE/claim-calls")" "0" "ticket-run does not acquire or bind on a malformed show"
 
 cleanup_pids
 remaining="$(pgrep -fc "^bash $FAKE/refill( |$)" || true)"

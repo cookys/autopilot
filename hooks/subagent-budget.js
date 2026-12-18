@@ -100,9 +100,6 @@ const TICKET_REOPEN_BLOCK_AT = 3;
 const INFRA_SEAT_MEMBERS = new Set([
   'pm--claude',
   'hangar--claude',
-  'ops--claude',
-  'ops-2--claude',
-  'capacity--claude',
 ]);
 const { LANE_RE, headerDenialSuffix } = require('./lib/brief-header-template.js');
 const { dedupe } = require('./_shared/hook-output.js');

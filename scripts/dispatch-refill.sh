@@ -35,9 +35,15 @@
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
 #   Nothing startable → exit 0 printing `refill: none`.
 #
-# PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state-open-or-queued +
-#   no-typed-wait rule runs against the pinned ticket's OWN `fleet task show <id> --json` row
-#   before any claim: a pinned ticket in any other state, or carrying a non-empty waiting_on, is
+# PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state rule runs against the
+#   pinned ticket's OWN `fleet task show <id> --json` row before any claim. The refillable states
+#   are open, queued, task_accepted and running: the hub parks freshly dispatched tickets in
+#   `queued`, and task_accepted/running are the seat's OWN ticket — a seat whose courier accepted
+#   it must be able to refill it itself (fleet 01MA5AK0K3HWX02JVDS3B8V4NF). A LIVE dispatch on
+#   such a ticket is still refused by the existing machinery: the per-ticket digest claim refuses
+#   `per-ticket lock held elsewhere` (non-zero) and the admission lease refuses `refill: blocked`
+#   (exit 0) — the widened gate never double-dispatches. A pinned ticket in any OTHER state
+#   (result_reported, done, failed, cancelled, waiting, …), or carrying a non-empty waiting_on, is
 #   refused non-zero with a reason (never dispatched, the relay reports child end error). One
 #   waiting ticket never blocks another: the rule is per ticket, and the queue mode filters each
 #   row on its own.
@@ -496,10 +502,16 @@ if [ -n "$TASK_PIN" ]; then
   pick_id="$TASK_PIN"
   pick_title=""
   # The pinned ticket's OWN state/waiting row (the same eligibility the queue mode's filter applies
-  # per row): state must be `open` or `queued` (the hub parks freshly pinned tickets in `queued`)
-  # and waiting_on must be empty. An unreadable show is undecidable and refuses (fail closed, like
-  # a failed merged-check): dispatching a lease whose state cannot be read could double-dispatch or
-  # ignore a typed wait the courier registered.
+  # per row): state must be one of `open`, `queued`, `task_accepted` or `running` and waiting_on
+  # must be empty. The two held states are the seat's OWN ticket: a seat that accepted it (or has
+  # it running) must be able to refill it itself (fleet 01MA5AK0K3HWX02JVDS3B8V4NF — the pre-fix
+  # gate refused every pinned fleet seat the moment its courier accepted the ticket). "No LIVE
+  # dispatch holds the ticket" is NOT decided here: it is the existing machinery's job — the
+  # per-ticket digest claim below refuses `per-ticket lock held elsewhere` (non-zero, reason), and
+  # the admission lease (4b) refuses a live lease (`refill: blocked`) — so a held state with a
+  # live dispatch still never double-dispatches. An unreadable show is undecidable and refuses
+  # (fail closed, like a failed merged-check): dispatching a lease whose state cannot be read could
+  # double-dispatch or ignore a typed wait the courier registered.
   pinned_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || pinned_json=""
   pinned_verdict="$(printf '%s' "$pinned_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
@@ -509,9 +521,14 @@ if [ -n "$TASK_PIN" ]; then
       const task = j && j.task && typeof j.task === "object" ? j.task : j;
       if (!task || typeof task !== "object") { process.stdout.write("unreadable"); process.exit(0); }
       const state = String(task.state || "");
-      // open AND queued are refillable: the hub parks freshly dispatched tickets in `queued`, and
-      // refusing it would fail every pinned fleet seat (the typed-wait check below is unchanged).
-      if (state !== "open" && state !== "queued") { process.stdout.write("state=" + (state || "unknown")); process.exit(0); }
+      // open, queued, task_accepted and running are refillable in pinned mode: the hub parks
+      // freshly dispatched tickets in `queued`, and task_accepted/running are the seats OWN
+      // ticket — a seat whose courier accepted the ticket must be able to refill it itself
+      // (fleet 01MA5AK0K3HWX02JVDS3B8V4NF). A LIVE dispatch on a held-state ticket is still
+      // refused by the existing machinery downstream: the per-ticket digest claim refuses
+      // "per-ticket lock held elsewhere" (non-zero), the admission lease refuses "refill:
+      // blocked". The typed-wait check below is unchanged.
+      if (state !== "open" && state !== "queued" && state !== "task_accepted" && state !== "running") { process.stdout.write("state=" + (state || "unknown")); process.exit(0); }
       const waiting = task.waiting_on;
       const raw = waiting && typeof waiting === "object" ? waiting.raw : waiting;
       if (raw !== null && raw !== undefined && String(raw).trim() !== "") { process.stdout.write("typed_wait"); process.exit(0); }
@@ -521,7 +538,7 @@ if [ -n "$TASK_PIN" ]; then
     ok) : ;;
     unreadable) pinned_refusal "state unreadable (fail closed)" ;;
     typed_wait) pinned_refusal "carries a typed wait (waiting_on non-empty); only open tickets without a wait are refillable" ;;
-    *) pinned_refusal "state is not open ($pinned_verdict)" ;;
+    *) pinned_refusal "state not dispatchable ($pinned_verdict)" ;;
   esac
   if ! candidate_is_startable "$pick_id"; then
     pinned_refusal "is not startable (merged or undecidable)"
@@ -898,7 +915,9 @@ if [ -z "$claim_ticket" ]; then
     # The pinned ticket's per-ticket lock is held elsewhere: it is already being dispatched. In
     # pinned mode this call must REFUSE the leased ticket (non-zero, with a reason) so the relay
     # reports child end error — never ok for an undispatched lease (never re-selects a
-    # different ticket, never walks a candidate list).
+    # different ticket, never walks a candidate list). The reason names the ticket's state too:
+    # for a held-state pin (task_accepted/running) it is the live dispatch that holds the ticket
+    # lock, which is exactly why the widened pinned gate may admit those states at all.
     echo "dispatch-refill: pinned task $pick_id: per-ticket lock held elsewhere; nothing dispatched" >&2
     exit 1                                                # the EXIT trap releases the slot
   fi

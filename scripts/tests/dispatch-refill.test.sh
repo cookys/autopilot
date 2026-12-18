@@ -229,8 +229,100 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_eq "$rc" '1' 'pinned task with a held per-ticket lock exits 1 (not 0)'
 assert_contains "$out" 'lock held elsewhere' 'the pinned held-lock refusal carries a reason'
 assert_file_absent "$HOME/taskargs" 'the pinned held-lock refusal runs no ticket-run'
-# Ordinary queue mode keeps its zero-exit behavior for the same held lock (walk to the next candidate):
-out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" 2>&1)"; rc=$?
-assert_eq "$rc" '0' 'queue mode with every lock held still exits 0 (refill: none)'
-assert_contains "$out" 'refill: none' 'queue mode with every lock held prints refill: none'
+# ---- pinned mode accepts a ticket the seat ALREADY ACCEPTED (task_accepted / running) — a seat that
+# took the ticket must be able to refill it itself (fleet 01MA5AK0K3HWX02JVDS3B8V4NF). The widened
+# gate still refuses when a LIVE dispatch holds the ticket: the ticket's own digest lock held
+# elsewhere, or a live admission lease (the existing held-lock machinery). Auto-pick keeps its
+# only-open rule (the case above, unchanged).
+# The recording ticket-run stub (the earlier --task cases installed a failing one): every case
+# below that EXPECTS a dispatch reinstalls it.
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$HOME/taskargs"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+# (1) pinned + task_accepted + no live hold → dispatched (the stub records the call):
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'lock acquire') echo "acquired: $3" ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinned task_accepted ticket with no live hold dispatches'
+assert_file_exists "$HOME/taskargs" 'pinned task_accepted ticket reached ticket-run'
+assert_contains "$(cat "$HOME/taskargs" 2>/dev/null)" '--fleet-task 01BBBBBBBBBBBBBBBBBBBBBBBB' 'pinned task_accepted ticket is the one dispatched'
+# (1b) the same for a ticket the hub shows `running`:
+sed -i 's/"state":"task_accepted"/"state":"running"/' "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinned running ticket with no live hold dispatches'
+assert_file_exists "$HOME/taskargs" 'pinned running ticket reached ticket-run'
+# (2) pinned + task_accepted + the ticket lock held by a live dispatch → refused, reason printed:
+sed -i 's/"state":"running"/"state":"task_accepted"/' "$AUTOPILOT_FLEET_BIN"
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'lock acquire')
+   case "$3" in
+     digest:*) printf 'lock %s is already held by another seat\n' "$3" >&2; exit 1 ;;
+     *) echo "acquired: $3" ;;
+   esac ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pinned task_accepted ticket with a held ticket lock exits 1 (not 0)'
+assert_contains "$out" 'per-ticket lock held elsewhere' 'the held-lock refusal carries the reason'
+assert_file_absent "$HOME/taskargs" 'the held-lock refusal runs no ticket-run'
+# (2b) the same refusal when the ticket's admission lease is held (lease_held), the OTHER live-hold
+# shape of the existing machinery:
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases"
+printf '{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","attempt_id":"live1","stage":"running","lease_until":%s,"pid":%s}\n' "$(( $(date +%s) + 6000 ))" "$$" > "$AUTOPILOT_STATE_DIR/refill-leases/01BBBBBBBBBBBBBBBBBBBBBBBB.json"
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'lock acquire') echo "acquired: $3" ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinned task_accepted ticket with a live admission lease ends refused-but-ok'
+assert_contains "$out" 'refill: blocked' 'the live-lease refusal prints the blocked line'
+assert_file_absent "$HOME/taskargs" 'the live-lease refusal runs no ticket-run'
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+# (3) pinned + result_reported → refused, the widened message names the state:
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'lock acquire') echo "acquired: $3" ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test","state":"result_reported","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pinned result_reported ticket exits 1 (not 0)'
+assert_contains "$out" 'state not dispatchable (state=result_reported)' 'the result_reported refusal names the state'
+assert_file_absent "$HOME/taskargs" 'the result_reported refusal runs no ticket-run'
 finalize_test

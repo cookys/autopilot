@@ -1,0 +1,64 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-psfix-per-pid-proc.md@c7cae3cab2ab4082f3f81e4cf5e0fb3c87c36c7a#psfix-per-pid-proc",
+  "plan_base_sha": "c7cae3cab2ab4082f3f81e4cf5e0fb3c87c36c7a",
+  "trio_artifact": "trio-psfix-per-pid-proc.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of 70071814f51f8cdcd45779bfde87872d741ac054) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "psfix-per-pid-proc",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "70071814f51f8cdcd45779bfde87872d741ac054",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=declare -f lists in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; _worker_has_busy_descendant starttime, children, zombie, setsid/sudo hop, and fail-closed returns; parity scenarios for unreadable children, wrapper, zombie-only, live tool, and reused starttime; delta kill/ps/BFS and wta export lines; evidence=both copies add _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook beside dispatch_residue_closeout while the _wt_* helpers stay on that list; rc 1 or WORKER_RP_START mismatch returns 1, rc 2 or unreadable children returns 0, state Z is skipped, hop continues only when comm is setsid or sudo and live==1, and any other live non-zombie child returns 0; those five expectations are what the new/updated parity checks assert, and the delta adds no ps/pgrep, no pid/pgid walk, and no kill; conclusion=both MUST-FIX items are fixed in the two script copies, the new branches do not mis-kill or stick always-busy or always-idle under the spec, and wta/lanekit closeout exports stay intact, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-vHnAkm",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9963536c91918893538ec532a148384b753ddc4c9daf6ed2ef81f262d483e4c3",
+      "head_sha": "70071814f51f8cdcd45779bfde87872d741ac054",
+      "read_sha": "70071814f51f8cdcd45779bfde87872d741ac054"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "7e7c3d142833575d251c0bff923689ad67295ff9",
+      "after": "2537d1a0136853199ffe995fdf022d491ee4ef2d"
+    },
+    {
+      "path": "scripts/lib/idle-watch.js",
+      "mode": "100644",
+      "before": "2bf459bd6d6eb688732954fd78a757078c7c6dca",
+      "after": "b02669cacceb01e2504e308b4bd4adc852083b01"
+    },
+    {
+      "path": "scripts/lib/idle-watch.sh",
+      "mode": "100755",
+      "before": "a7e61be8f335d4e76fce881ef3a69bc4b9da6b4e",
+      "after": "09941a044068eef4ceae985055b04c46ac1e1a42"
+    },
+    {
+      "path": "scripts/lint-no-full-ps.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "b3aae097c8470e3ecc42b4dd119322362eb3bc49"
+    },
+    {
+      "path": "scripts/run-ledger.sh",
+      "mode": "100755",
+      "before": "5f70d0cd2d09e14a9efa9a7630d41711b34d3911",
+      "after": "5f7fd2fa6559dbcc8b4e7c2b05a5d1398e44af54"
+    }
+  ]
+}

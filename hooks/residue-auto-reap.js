@@ -29,10 +29,12 @@
  *   - Injection (Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF): when the LAST round's result file
  *     (`<git-common-dir>/autopilot-residue-auto.json`, previous round — this round's detached sweep cannot finish
  *     inside the fast budget) carries needs_human_count > 0, the hook injects ONE additionalContext line naming the
- *     repo, the count, the remediation command (`repo-residue-sweep.js scan`) and the repo-hygiene skill, and opens
- *     ONE deduplicated fleet ticket per repo through scripts/lib/fleet-task.js's binary resolution (`fleet tasks
- *     --mine --json` / `fleet task open`, marker `<common>/residue-needs-human-ticket.json`); fleet unavailable is
- *     silent. Opt out with env AUTOPILOT_RESIDUE_REAP_TICKET=0 (ticket only; the injection stays).
+ *     repo, the count, the remediation command (`repo-residue-sweep.js scan`) and the repo-hygiene skill (see Injection
+ *     below), and starts ONE detached, unref'd child (`node residue-auto-reap.js --needs-human-ticket ...`) that opens
+ *     the deduplicated fleet ticket per repo through scripts/lib/fleet-task.js's binary resolution (`fleet tasks
+ *     --mine --json` / `fleet task open`, marker `<common>/residue-needs-human-ticket.json`); the SessionStart process
+ *     itself NEVER waits on fleet (must-fix 1, 01MA45CWV6YNMVG0D1305XGGGF). fleet unavailable is silent. Opt out with
+ *     env AUTOPILOT_RESIDUE_REAP_TICKET=0 (ticket only; the injection stays).
  *   - Skipped when: not a git repo; cwd inside a dispatch worktree (top-level `.autopilot-worktree` marker); the stamp is
  *     younger than 24 h; flock(1) is not on PATH (one stderr line).
  *   - Opt out (default-on convention): env AUTOPILOT_HOOK_RESIDUE_AUTO_REAP=0, ~/.autopilot/config.json
@@ -49,6 +51,8 @@ const lib = require('./residue-auto-reap-lib.js');
 const { additionalContextJson } = require('./_shared/hook-output.js');
 
 const TAG = 'residue-auto-reap';
+// Detached needs-human ticket child: the hook itself never waits on fleet (Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF).
+const TICKET_MODE = '--needs-human-ticket';
 
 function readPayload() {
   try {
@@ -61,13 +65,18 @@ function readPayload() {
 }
 
 function run(payload) {
+  // Detached ticket child (started by needsHumanNotice below): does the fleet work HERE, off the SessionStart budget.
+  if (process.argv[2] === TICKET_MODE) {
+    runTicketChild();
+    return;
+  }
   if (lib.disabled()) return;
   const cwd = path.resolve(typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd());
   const facts = lib.gitFacts(cwd);
   if (!facts) return; // not a git repo
   if (lib.insideDispatchWorktree(facts.toplevel)) return; // a dispatch worktree is a leaf, never the place to sweep from
-  // Injection + fleet ticket first: they read the PREVIOUS round's result and must happen even when this round's
-  // sweep is throttled or flock(1) is missing. One repo (the cwd repo) per session; fail-open everywhere.
+  // Injection + detached ticket child first: they read the PREVIOUS round's result and must happen even when this
+  // round's sweep is throttled or flock(1) is missing. One repo (the cwd repo) per session; fail-open everywhere.
   try {
     needsHumanNotice(facts);
   } catch (_error) {
@@ -100,10 +109,13 @@ function run(payload) {
   }
 }
 
-// ONE additionalContext line + ONE deduplicated fleet ticket when the previous round's result carries
-// needs_human_count > 0. The ticket is per repo (the cwd repo's main worktree) and deduped by the marker
-// under its git-common-dir plus an open-task check through the fleet wrapper's binary; every fleet
-// failure is silent. AUTOPILOT_RESIDUE_REAP_TICKET=0 turns the ticket off, the injection stays.
+// ONE additionalContext line + ONE detached fleet-ticket child when the previous round's result carries
+// needs_human_count > 0. The hook process itself only reads the local result file and writes the ONE injection
+// line, then spawns `node <this file> --needs-human-ticket ...` DETACHED and unref'd: the fleet work (open-task
+// check + task open, 3 s caps each) happens in the child and NEVER blocks SessionStart (must-fix 1, Fleet-Task
+// 01MA45CWV6YNMVG0D1305XGGGF). The child dedupes per repo through the O_EXCL claim file under the repo's
+// git-common-dir; every fleet failure is silent. AUTOPILOT_RESIDUE_REAP_TICKET=0 turns the ticket off, the
+// injection stays.
 function needsHumanNotice(facts) {
   const result = lib.lastResult(facts.common);
   if (!result) return;
@@ -111,10 +123,34 @@ function needsHumanNotice(facts) {
   process.stdout.write(`${additionalContextJson('SessionStart', lib.injectionText(repo, result))}\n`);
   if (isOff(process.env.AUTOPILOT_RESIDUE_REAP_TICKET)) return;
   try {
-    lib.openNeedsHumanTicket({ repo, common: facts.common, count: result.needs_human_count, env: process.env });
+    spawnTicketChild({ repo, common: facts.common, count: result.needs_human_count });
   } catch (_error) {
-    // fleet unavailable: silent, the SessionStart never fails on it
+    // the ticket child is best-effort: the injection already went out
   }
+}
+
+// Detached, unref'd child: `node <this file> --needs-human-ticket --repo <repo> --common <common> --count <n>`.
+// stdio is fully ignored (the child must never write into the SessionStart pipe), and the hook does not wait:
+// unref() lets the hook exit while the child runs. The child inherits the hook's env (default), so it reads
+// the same AUTOPILOT_* configuration; FLEET_BIN resolves inside lib.fleetTaskBin.
+function spawnTicketChild({ repo, common, count }) {
+  const args = [__filename, TICKET_MODE, '--repo', repo, '--common', common, '--count', String(count)];
+  const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore', cwd: repo });
+  child.on('error', () => { /* the ticket is best-effort: nothing to do when the child cannot start */ });
+  child.unref();
+}
+
+// The detached ticket child's body: opens (or dedupes away) the ONE fleet ticket for the repo named in argv.
+// The result file is NOT re-read (the count comes in argv); `disabled()` is re-checked here so the knob still
+// wins when the child runs. Exits with the process so a lingering fleet child cannot hold the parent pipe.
+function runTicketChild() {
+  const argv = process.argv.slice(3);
+  const repo = lib.argValue(argv, '--repo');
+  const common = lib.argValue(argv, '--common');
+  const count = Number(lib.argValue(argv, '--count'));
+  if (!repo || !common || !Number.isInteger(count) || count <= 0) return;
+  if (lib.disabled()) return;
+  lib.openNeedsHumanTicket({ repo, common, count });
 }
 
 function isOff(v) {
@@ -130,5 +166,7 @@ if (require.main === module) {
   } catch (error) {
     process.stderr.write(`${TAG}: ${error.message}\n`);
   }
+  // exit explicitly (both modes): the detached ticket child holds no pipe the SessionStart waits on, and
+  // no lingering spawnSync'd fleet child should keep anything alive
   process.exit(0);
 }

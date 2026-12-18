@@ -5,7 +5,10 @@
  *
  * Two roles in one file (a `-lib.js` name keeps check-hook-inventory from counting it as a hook):
  *   - helpers the hook calls (`disabled`, `gitFacts`, `stampFresh`, `buildSpawn`, `sweepRepoForCommon`,
- *     `dispatchedRepos`, `lastResult`, `injectionText`, `openNeedsHumanTicket`): cheap, no sweep work;
+ *     `dispatchedRepos`, `lastResult`, `injectionText`, `openNeedsHumanTicket`): cheap, no sweep work.
+ *     `openNeedsHumanTicket` runs ONLY in the hook's detached ticket child (`--needs-human-ticket`), never
+ *     in the SessionStart process: its fleet spawnSync calls (3 s caps) must not block the hook (must-fix 1,
+ *     Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF);
  *   - the runner, `node residue-auto-reap-lib.js run --repo <main worktree> --common <git-common-dir> --sid <sid>
  *     [--sweep <sweep.js>]`, started detached by the hook under `flock -n <common>/autopilot-residue-auto.lock`. Under that
  *     lock it re-checks the 24 h stamp, writes the stamp, runs `repo-residue-sweep.js reap --auto --yes --repo <repo>`,
@@ -229,26 +232,60 @@ function writeTicketState(common, state) {
 }
 
 // Opens ONE fleet ticket for a repo whose last round left needs_human items, deduped by the repo:
-// a marker file under the repo's own git-common-dir names the opened ticket, and the hub is asked
-// (through scripts/lib/fleet-task.js, the existing fleet CLI wrapper) whether that ticket is still
-// open — `fleet tasks --mine --json` lists open tasks; a listed id means no second ticket. Every
-// failure (no fleet binary, hub down, timeout, unreadable list) is silent: the SessionStart hook
-// must never fail because the fleet is unavailable. Returns the ticket id, or null.
-// `env` is a required argument (no process.env default): the hook passes its own env explicitly.
-function openNeedsHumanTicket({ repo, common, count, env, nodeBin = process.execPath }) {
+// a claim file under the repo's own git-common-dir is created with O_EXCL BEFORE any fleet call — an
+// exclusive claim per repo, so two concurrent openers (two SessionStarts in the same second) cannot both
+// open (must-fix 2, Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF). The winner then asks the hub (through
+// scripts/lib/fleet-task.js, the existing fleet CLI wrapper) whether a RECORDED ticket is still open —
+// `fleet tasks --mine --json` lists open tasks. Only an explicit false (the hub answered with a clean
+// list that does not contain the recorded id) falls through to a new open; null (timeout, non-zero exit,
+// non-array JSON, unreadable list) is UNKNOWN and never opens a second ticket (the claim/marker stands).
+// Every failure (no fleet binary, hub down, timeout, unreadable list) is silent. Returns the ticket id,
+// or null. `env` is a required argument (no process.env default): in the detached ticket child the hook
+// does NOT hand the env over (that would be one whole-process.env use in the hook); the child inherits
+// it, so the lib resolves it here from its own env instead.
+// This function runs in the DETACHED ticket child (hooks/residue-auto-reap.js --needs-human-ticket), never
+// in the SessionStart process: its spawnSync calls (3 s caps) must not block the hook.
+function openNeedsHumanTicket({ repo, common, count, env = process.env, nodeBin = process.execPath }) {
   const fleetBin = fleetTaskBin(env);
   const title = `${TICKET_TITLE_PREFIX}${repo}（${count} 項待清）`.slice(0, 120);
   const state = readTicketState(common);
   if (state && state.repo === repo && state.task_id) {
-    if (ticketStillOpen({ taskId: state.task_id, fleetBin, nodeBin })) return state.task_id; // deduped: already open
-    // the recorded ticket is closed (or its state cannot be read): fall through and open a new one
+    if (ticketStillOpen({ taskId: state.task_id, fleetBin, nodeBin }) !== false) return state.task_id; // open, or unknown: never reopen
+    // the recorded ticket is EXPLICITLY closed on the hub: fall through and open a new one. The claim file
+    // IS the state file (same name), so the stale marker is dropped first — otherwise claimTicket would
+    // hit EEXIST on it and the reopen would never happen.
+    releaseClaim(common);
   }
+  if (!claimTicket(common)) return null; // another opener claimed this repo first (O_EXCL loser): skip silently
   const opened = spawnTicketOpen(title, { fleetBin, nodeBin });
-  if (!opened) return null;
-  writeTicketState(common, { repo, task_id: opened, opened_at: new Date().toISOString() });
+  if (!opened) {
+    releaseClaim(common); // the open did not yield a ticket id: drop the claim so the next session may retry
+    return null;
+  }
+  writeTicketState(common, { repo, task_id: opened, opened_at: new Date().toISOString() }); // claim file replaced by the marker
   return opened;
 }
 
+// Exclusive claim: O_EXCL create of <common>/residue-needs-human-ticket.json. true when THIS call created it
+// (the winner); false when the file already exists (another opener or marker is ahead — skip). Never throws.
+function claimTicket(common) {
+  try {
+    const fd = fs.openSync(path.join(common, TICKET_STATE_NAME), 'wx', 0o644);
+    fs.closeSync(fd);
+    return true;
+  } catch (error) {
+    return error && error.code === 'EEXIST' ? false : true; // unreadable common dir etc.: let the caller try, it is fail-silent anyway
+  }
+}
+
+// Drop the claim file when the open that followed it produced no ticket id (must-fix 2): without this the
+// claim would block every later session from ever opening. Best-effort; never throws.
+function releaseClaim(common) {
+  try { fs.unlinkSync(path.join(common, TICKET_STATE_NAME)); } catch (_error) { /* best-effort */ }
+}
+
+// true only when the hub's CLEAN list proves the recorded id is NOT open. null (unknown: timeout, non-zero
+// exit, non-array JSON, unreadable list) stays null — the caller must not treat unknown as closed.
 function ticketStillOpen({ taskId, fleetBin, nodeBin }) {
   const rows = listOpenTasks({ fleetBin, nodeBin });
   if (!rows) return null; // unknown: never reopen on an unknown state, the marker stands
@@ -327,7 +364,7 @@ module.exports = {
   STEM, STAMP_NAME, LOCK_NAME, RESULT_NAME, THROTTLE_MS,
   TICKET_TITLE_PREFIX, TICKET_STATE_NAME, TICKET_TIMEOUT_MS, TICKET_MAX_BUFFER,
   disabled, gitFacts, insideDispatchWorktree, sweepRepo, sweepRepoForCommon, dispatchedRepos, isGitCommonDir, stampFresh, onPath, buildSpawn, advisoryText, runOnce,
-  lastResult, injectionText, openNeedsHumanTicket, readTicketState, listOpenTasks, fleetTaskBin,
+  lastResult, injectionText, openNeedsHumanTicket, readTicketState, listOpenTasks, fleetTaskBin, ticketStillOpen, claimTicket, releaseClaim, argValue,
 };
 
 if (require.main === module && process.argv[2] === 'run') {

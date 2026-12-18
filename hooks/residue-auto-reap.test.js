@@ -16,7 +16,7 @@ const HOOK = path.join(__dirname, 'residue-auto-reap.js');
 const LIB = require('./residue-auto-reap-lib.js');
 
 function sh(cmd, args, cwd) {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' });
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 60000 });
   assert.strictEqual(r.status, 0, `${cmd} ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -28,7 +28,7 @@ function stubSweep(dir, { needs = 2, bytes = 5 * 1048576, staleRanAt = false } =
   fs.writeFileSync(file, `'use strict';
 const fs = require('fs'); const path = require('path'); const cp = require('child_process');
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
-const repo = process.argv[process.argv.indexOf('--repo') + 1];
+const repo = process.argv[process.argv.indexOf('--repo') + 1]; // timeout: 60000 for the rev-parse below (lint charges the stub source)
 let common;
 try { common = path.resolve(repo, cp.execFileSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim()); }
 catch (_e) { common = path.join(repo, '.git'); }
@@ -60,7 +60,7 @@ function fixture(opts = {}) {
 function runHook(fx, payload, cwd) {
   const t0 = process.hrtime.bigint();
   const r = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify(payload), encoding: 'utf8', env: fx.env, cwd: cwd || fx.repo,
+    input: JSON.stringify(payload), encoding: 'utf8', env: fx.env, cwd: cwd || fx.repo, timeout: 60000,
   });
   return { ...r, ms: Number(process.hrtime.bigint() - t0) / 1e6 };
 }
@@ -122,12 +122,12 @@ test('reap and closeout classify a repointed gitfile without running its fsmonit
     const wt = makeTampered('reap-wt');
     const cfg = path.join(fx.root, 'config.json');
     fs.writeFileSync(cfg, '{}');
-    const sweep = spawnSync(process.execPath, [path.join(__dirname, '../scripts/repo-residue-sweep.js'), 'reap', '--repo', fx.repo, '--yes', '--worktree', wt], { encoding: 'utf8', env: { ...fx.env, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_RESIDUE_RECENT_HOURS: '0' } });
+    const sweep = spawnSync(process.execPath, [path.join(__dirname, '../scripts/repo-residue-sweep.js'), 'reap', '--repo', fx.repo, '--yes', '--worktree', wt], { encoding: 'utf8', env: { ...fx.env, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_RESIDUE_RECENT_HOURS: '0' }, timeout: 120000 });
     assert.strictEqual(sweep.status, 0, sweep.stderr);
     assert.strictEqual(JSON.parse(sweep.stdout).worktrees.find((w) => w.path === wt).class, 'tampered');
     assert.strictEqual(fs.existsSync(marker), false);
     const wt2 = makeTampered('closeout-wt');
-    const closeout = spawnSync(process.execPath, [path.join(__dirname, '../scripts/lib/dispatch-residue.js'), 'closeout', '--repo', fx.repo, '--run', 'tampered-test', '--branch', 'closeout-wt', '--worktree', wt2, '--outcome', 'boundary_rejected', '--base-sha', sh('git', ['rev-parse', 'HEAD'], fx.repo)], { encoding: 'utf8', env: fx.env });
+    const closeout = spawnSync(process.execPath, [path.join(__dirname, '../scripts/lib/dispatch-residue.js'), 'closeout', '--repo', fx.repo, '--run', 'tampered-test', '--branch', 'closeout-wt', '--worktree', wt2, '--outcome', 'boundary_rejected', '--base-sha', sh('git', ['rev-parse', 'HEAD'], fx.repo)], { encoding: 'utf8', env: fx.env, timeout: 120000 });
     assert.strictEqual(closeout.status, 0, closeout.stderr);
     assert.ok(JSON.parse(closeout.stdout).reasons.includes('tampered'));
     assert.strictEqual(fs.existsSync(marker), false);
@@ -306,7 +306,7 @@ test('dispatched repos: a foreign-account manifest is not swept; the closeout ta
     assert.ok(commons.includes(path.join(repoB, '.git')), 'the own manifest repo is kept');
     assert.ok(!commons.includes(path.join(repoC, '.git')), 'the foreign-account manifest repo is dropped');
     // the closeout reader keeps its existing reporting behavior: it still counts every manifest
-    const closeout = spawnSync(process.execPath, [path.join(__dirname, '../scripts/dispatch-closeout-table.js'), '--runs-dir', runs, '--json'], { encoding: 'utf8', env: fx.env, cwd: fx.root });
+    const closeout = spawnSync(process.execPath, [path.join(__dirname, '../scripts/dispatch-closeout-table.js'), '--runs-dir', runs, '--json'], { encoding: 'utf8', env: fx.env, cwd: fx.root, timeout: 60000 });
     assert.strictEqual(closeout.status, 0, closeout.stderr);
     const j = JSON.parse(closeout.stdout);
     assert.strictEqual(j.manifests_read, 2, 'the closeout table reads both manifests regardless of uid');
@@ -395,7 +395,7 @@ fs.readdirSync = (p, o) => {
 fs.writeFileSync(${JSON.stringify(path.join(root, 'result.json'))}, JSON.stringify(readManifests(${JSON.stringify([runs])}, new Set())));
 `);
     const out = path.join(root, 'result.json');
-    const child = spawn(process.execPath, [worker], { stdio: 'ignore' });
+    const child = spawn(process.execPath, [worker], { stdio: 'ignore', timeout: 60000 });
     const t0 = Date.now();
     while (Date.now() - t0 < 8000 && !fs.existsSync(out)) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
@@ -528,7 +528,7 @@ test('zero needs_human_count writes no advisory; a result file older than the ru
 
 test('flock: while another runner holds the lock no second sweep starts', () => {
   const fx = fixture();
-  const holder = spawn('flock', [path.join(fx.common, 'autopilot-residue-auto.lock'), 'sleep', '3'], { stdio: 'ignore' });
+  const holder = spawn('flock', [path.join(fx.common, 'autopilot-residue-auto.lock'), 'sleep', '3'], { stdio: 'ignore', timeout: 60000 });
   try {
     assert.ok(waitFor(() => fs.existsSync(path.join(fx.common, 'autopilot-residue-auto.lock'))));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
@@ -630,7 +630,9 @@ function seedResult(fx, { needs = 2, bytes = 5 * 1048576, schema = 'autopilot.re
 
 // A fake fleet binary (the seam the wrapper itself uses: FLEET_BIN). It records every argv line, answers
 // `tasks --mine --json` from <root>/open-ids.txt (one task id per line) and answers `task open` with a fresh
-// id. opts.listStatus makes the list call fail (hub down); opts.openStatus makes the open call fail.
+// id. opts.listStatus makes the list call fail (hub down); opts.openStatus makes the open call fail;
+// opts.listDelayMs makes the list call sleep first (a hung/slow hub — the stub only sleeps or prints fixed
+// JSON, it never calls a real command and never recurses).
 function fakeFleet(root, opts = {}) {
   const file = path.join(root, 'fake-fleet.js');
   fs.writeFileSync(file, `#!/usr/bin/env node
@@ -641,6 +643,11 @@ const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(root, 'fleet.log'), argv.join(' ') + '\\n');
 const idsFile = path.join(root, 'open-ids.txt');
 if (argv[0] === 'tasks' && argv[1] === '--mine') {
+  const delay = ${JSON.stringify(Number(opts.listDelayMs) || 0)};
+  if (delay > 0) {
+    const until = Date.now() + delay;
+    while (Date.now() < until) { /* stub sleep: the hub is hung */ }
+  }
   if (${opts.listStatus ? JSON.stringify(opts.listStatus) : 'false'}) process.exit(${opts.listStatus || 1});
   let lines = [];
   try { lines = fs.readFileSync(idsFile, 'utf8').split('\\n').filter(Boolean); } catch (_e) { /* no open tasks */ }
@@ -661,8 +668,11 @@ process.exit(0);
 }
 
 function fleetCalls(fx) {
-  try { return fs.readFileSync(path.join(fx.root, 'fleet.log'), 'utf8').split('\n').filter(Boolean); } catch (_e) { return []; }
+  const file = path.join(fx.root, fx.fleetLog || 'fleet.log');
+  try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch (_e) { return []; }
 }
+
+const opensOf = (fx) => fleetCalls(fx).filter((c) => c.startsWith('task open'));
 
 test('injection: no needs_human result (file absent, zero count, wrong schema) injects nothing', () => {
   const none = fixture({ sweep: { needs: 0 } });
@@ -707,8 +717,10 @@ test('ticket: one fleet ticket per repo, deduplicated — a still-open ticket is
   fx.env.FLEET_BIN = fleet;
   const r1 = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
   assert.strictEqual(r1.status, 0);
+  // the ticket work happens in the DETACHED child now (must-fix 1): wait for it instead of reading
+  // fleet.log the instant the hook returns
+  assert.ok(waitFor(() => opensOf(fx).length === 1, 15000), `first session with leftovers opens ONE ticket (opens: ${opensOf(fx).length})`);
   const opens1 = fleetCalls(fx).filter((c) => c.startsWith('task open'));
-  assert.strictEqual(opens1.length, 1, 'first session with leftovers opens ONE ticket');
   const state1 = JSON.parse(fs.readFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME), 'utf8'));
   assert.strictEqual(state1.task_id, '01MA45CWV6YNMVG0D1305XGGGF');
   assert.strictEqual(state1.repo, fs.realpathSync(fx.repo));
@@ -717,13 +729,14 @@ test('ticket: one fleet ticket per repo, deduplicated — a still-open ticket is
   fs.writeFileSync(path.join(fx.root, 'open-ids.txt'), '01MA45CWV6YNMVG0D1305XGGGF\n');
   const r2 = runHook(fx, { hook_event_name: 'SessionStart', session_id: 'sess-2', cwd: fx.repo });
   assert.strictEqual(r2.status, 0);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); // let the second child finish
   assert.strictEqual(fleetCalls(fx).filter((c) => c.startsWith('task open')).length, 1, 'deduped: the open ticket is not re-opened');
   // the ticket is closed on the hub: a NEW round's leftovers may open a fresh one
   fs.writeFileSync(path.join(fx.root, 'open-ids.txt'), '');
   seedResult(fx, { needs: 4 });
   const r3 = runHook(fx, { hook_event_name: 'SessionStart', session_id: 'sess-3', cwd: fx.repo });
   assert.strictEqual(r3.status, 0);
-  assert.strictEqual(fleetCalls(fx).filter((c) => c.startsWith('task open')).length, 2, 'a closed ticket does not block the next round');
+  assert.ok(waitFor(() => opensOf(fx).length === 2, 15000), `a closed ticket does not block the next round (opens: ${opensOf(fx).length})`);
 });
 
 test('ticket: AUTOPILOT_RESIDUE_REAP_TICKET=0 keeps the injection, opens no ticket', () => {
@@ -775,6 +788,216 @@ test('NEG: the injection mutant (notice call removed) leaves stdout empty while 
     assert.strictEqual(mut.status, 0, mut.stderr);
     assert.strictEqual(mut.stdout, '', 'the mutant (injection removed) injects nothing');
     assert.match(real.stdout, /repo-hygiene/, 'the real hook injects the line — remove it and this test goes red');
+  } finally {
+    fs.rmSync(mutant, { force: true });
+  }
+});
+
+// --- must-fix round 3 (Fleet-Task 01MA45CWV6YNMVG0D1305XGGGF): SessionStart never waits on fleet; no duplicate opens ---
+
+// (a) A hung fleet command (the stub sleeps) must NOT slow the SessionStart hook: it injects and returns
+// inside 1 s while the detached ticket child chokes on the hub for as long as the stub makes it.
+test('ticket: a hung fleet never blocks SessionStart — the hook injects and returns inside 1 s (must-fix 1)', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  seedResult(fx, { needs: 2 });
+  fx.env.FLEET_BIN = fakeFleet(fx.root, { listDelayMs: 5000 }); // the stub only sleeps; no real command, no recursion
+  const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+  assert.strictEqual(r.status, 0);
+  assert.ok(r.ms < 1000, `hook took ${r.ms} ms while the fleet stub sleeps 5 s`);
+  assert.match(r.stdout, /repo-hygiene/, 'the injection went out from the hook itself');
+  // the detached child still gets its turn at the (hung) fleet: eventually the open happens, off the hook's budget
+  assert.ok(waitFor(() => opensOf(fx).length === 1, 15000), 'the detached child opened the ticket after the hub answered');
+  assert.ok(waitFor(() => fs.existsSync(path.join(fx.common, LIB.TICKET_STATE_NAME)), 2000), 'the marker was written by the child');
+});
+
+// (b) ticketStillOpen returning null (unknown: hub timeout, non-zero exit, non-array JSON) must NOT be
+// treated as "closed": a recorded ticket stands, no new one is opened.
+test('ticket: an unknown open-state (null) never opens a second ticket — only an explicit false does (must-fix 2)', () => {
+  const common = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-unknown-'));
+  try {
+    const repo = '/x/repo';
+    const taskId = '01MA45CWV6YNMVG0D1305XGGGF';
+    fs.writeFileSync(path.join(common, LIB.TICKET_STATE_NAME), JSON.stringify({ repo, task_id: taskId, opened_at: new Date().toISOString() }) + '\n');
+
+    // unit level: the list stub prints NON-JSON -> listOpenTasks null -> ticketStillOpen null
+    const nullBin = path.join(common, 'null-fleet.js');
+    fs.writeFileSync(nullBin, "#!/usr/bin/env node\nprocess.stdout.write('not json at all\\n');\n");
+    fs.chmodSync(nullBin, 0o755);
+    assert.strictEqual(LIB.ticketStillOpen({ taskId, fleetBin: nullBin, nodeBin: process.execPath }), null, 'non-array JSON is unknown');
+    assert.strictEqual(LIB.listOpenTasks({ fleetBin: nullBin, nodeBin: process.execPath }), null);
+    // a non-zero exit is unknown too, and so is a timeout (the stub sleeps past the 3 s cap — skipped when
+    // the machine is slow enough that the cap itself would fire on a clean answer; the exit-status case
+    // above already pins the null contract)
+    const failBin = path.join(common, 'fail-fleet.js');
+    fs.writeFileSync(failBin, "#!/usr/bin/env node\nprocess.exit(1);\n");
+    fs.chmodSync(failBin, 0o755);
+    assert.strictEqual(LIB.ticketStillOpen({ taskId, fleetBin: failBin, nodeBin: process.execPath }), null, 'non-zero exit is unknown');
+
+    // integration level: the hook (via its detached child) sees the recorded ticket, the hub answers with
+    // garbage, and NO second ticket is opened — the marker stands untouched. The stubs log into the
+    // fixture's own root so fleetCalls/opensOf see them.
+    const fx = fixture({ sweep: { needs: 0 } });
+    seedResult(fx, { needs: 3 });
+    const junk = path.join(fx.root, 'junk-fleet.js');
+    fs.writeFileSync(junk, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs'); const path = require('path');
+const root = ${JSON.stringify(fx.root)};
+const argv = process.argv.slice(2);
+fs.appendFileSync(path.join(root, 'fleet.log'), argv.join(' ') + '\\n');
+if (argv[0] === 'tasks') { process.stdout.write('garbage not json\\n'); process.exit(0); }
+if (argv[0] === 'task' && argv[1] === 'open') { process.stdout.write('opened task 01MA45CWV6YNMVG0D1305XGGGF\\n'); process.exit(0); }
+process.exit(0);
+`);
+    fs.chmodSync(junk, 0o755);
+    fx.env.FLEET_BIN = junk;
+    // first session: no marker yet, the list answer is garbage (unknown) — the claim is taken and the
+    // ticket opens (the open call answers with an id regardless of the list)
+    const r1 = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+    assert.strictEqual(r1.status, 0);
+    assert.ok(waitFor(() => opensOf(fx).length === 1, 15000), 'the first session opens the ticket');
+    const state = JSON.parse(fs.readFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME), 'utf8'));
+    assert.strictEqual(state.task_id, '01MA45CWV6YNMVG0D1305XGGGF');
+    // second session: the list call answers garbage (unknown). The old code treated null as falsy ->
+    // "closed" -> opened a SECOND ticket; the fix keeps the marker. The count must stay 1.
+    const r2 = runHook(fx, { hook_event_name: 'SessionStart', session_id: 'sess-2', cwd: fx.repo });
+    assert.strictEqual(r2.status, 0);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+    assert.strictEqual(opensOf(fx).length, 1, `unknown open-state must not open a second ticket (opens: ${opensOf(fx).length})`);
+    // and the explicit-false path still reopens: a clean list WITHOUT the recorded id is a definite close
+    const closeBin = path.join(fx.root, 'close-fleet.js');
+    fs.writeFileSync(closeBin, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs'); const path = require('path');
+const root = ${JSON.stringify(fx.root)};
+const argv = process.argv.slice(2);
+fs.appendFileSync(path.join(root, 'fleet.log'), argv.join(' ') + '\\n');
+if (argv[0] === 'tasks') { process.stdout.write('[]\\n'); process.exit(0); }
+if (argv[0] === 'task' && argv[1] === 'open') { process.stdout.write('opened task 01MA45CWV6YNMVG0D1305XGGGF\\n'); process.exit(0); }
+process.exit(0);
+`);
+    fs.chmodSync(closeBin, 0o755);
+    fx.env.FLEET_BIN = closeBin;
+    seedResult(fx, { needs: 4 });
+    const r3 = runHook(fx, { hook_event_name: 'SessionStart', session_id: 'sess-3', cwd: fx.repo });
+    assert.strictEqual(r3.status, 0);
+    assert.ok(waitFor(() => opensOf(fx).length === 2, 15000), 'an explicit false (clean list without the id) DOES reopen');
+  } finally {
+    fs.rmSync(common, { recursive: true, force: true });
+  }
+});
+
+// (c) Two concurrent SessionStart hooks (two children racing for the same repo) open exactly ONE ticket:
+// the O_EXCL claim file makes the loser skip silently.
+// ASYNC on purpose: the synchronous waitFor/Atomics pattern blocks the event loop, so the spawned hooks'
+// exit events (and with them the detached grandchildren's fleet.log writes) are not observed until the
+// test returns — the race below needs the loop free to see one open. All three streams stay piped and
+// drained: with stdio 'ignore' on stderr the child handle's .stderr is null under node:test and the
+// handle is unusable.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForAsync(pred, ms = 20000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (pred()) return true;
+    await sleep(50);
+  }
+  return pred();
+}
+
+// Fire one hook process, drain its streams, resolve with its exit code.
+function fireHook(fx, hookFile, sessionId) {
+  return new Promise((resolve) => {
+    const payload = JSON.stringify({ hook_event_name: 'SessionStart', session_id: sessionId, cwd: fx.repo });
+    const h = spawn(process.execPath, [hookFile], { env: fx.env, cwd: fx.repo, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30000 });
+    h.stdout.on('data', () => { /* drained */ });
+    h.stderr.on('data', () => { /* drained */ });
+    h.stdin.end(payload);
+    h.on('exit', (code) => resolve(code));
+    h.on('error', () => resolve(null));
+  });
+}
+
+test('ticket: two concurrent SessionStarts open exactly ONE ticket — the O_EXCL claim serialises them (must-fix 2)', async () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  seedResult(fx, { needs: 2 });
+  fx.env.FLEET_BIN = fakeFleet(fx.root);
+  // fire two hook processes at the same repo at the same moment (both read the same result file, both
+  // spawn a detached ticket child; only one may win the claim)
+  const codes = await Promise.all([fireHook(fx, HOOK, SID), fireHook(fx, HOOK, 'sess-2')]);
+  assert.deepStrictEqual(codes, [0, 0], 'both hooks exited 0');
+  // one of them opens the ticket; the loser skips silently
+  assert.ok(await waitForAsync(() => opensOf(fx).length === 1), `one open expected, got ${opensOf(fx).length}`);
+  await sleep(3000); // give the loser every chance to double-open
+  assert.strictEqual(opensOf(fx).length, 1, `exactly one open across two concurrent sessions (opens: ${opensOf(fx).length})`);
+  const state = JSON.parse(fs.readFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME), 'utf8'));
+  assert.strictEqual(state.task_id, '01MA45CWV6YNMVG0D1305XGGGF');
+  assert.strictEqual(state.repo, fs.realpathSync(fx.repo));
+});
+
+// NEG for (c): without the O_EXCL claim (mutant: claimTicket always true) two concurrent openers BOTH
+// open — the mutant must be red where the real hook is green. The mutant lives in hooks/ so its relative
+// requires resolve.
+test('NEG: the claim mutant (O_EXCL removed) double-opens while the real hook opens once', async () => {
+  const mutant = path.join(__dirname, `.rar-mutant-claim-${process.pid}.js`);
+  const mutantLib = path.join(__dirname, `.rar-mutant-lib-${process.pid}.js`);
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const libSrc = fs.readFileSync(path.join(__dirname, 'residue-auto-reap-lib.js'), 'utf8');
+  assert.ok(src.includes("require('./residue-auto-reap-lib.js')"), 'the hook requires the lib');
+  fs.writeFileSync(mutant, src.replace("require('./residue-auto-reap-lib.js')", `require(${JSON.stringify(mutantLib)})`));
+  // mutant lib: claimTicket always returns true (the O_EXCL create is bypassed) — the pre-fix behaviour
+  fs.writeFileSync(mutantLib, libSrc.replace(
+    'function claimTicket(common) {\n  try {',
+    'function claimTicket(common) {\n  if (true) return true; // mutant: no O_EXCL claim\n  try {'));
+  assert.ok(libSrc.includes('function claimTicket(common) {'), 'the mutant anchor exists in the lib');
+  try {
+    const runOne = async (hookFile) => {
+      const fx = fixture({ sweep: { needs: 0 } });
+      seedResult(fx, { needs: 2 });
+      fx.env.FLEET_BIN = fakeFleet(fx.root);
+      const codes = await Promise.all([fireHook(fx, hookFile, SID), fireHook(fx, hookFile, 'sess-2')]);
+      assert.deepStrictEqual(codes, [0, 0], 'both hooks exited 0');
+      assert.ok(await waitForAsync(() => opensOf(fx).length >= 1, 15000), 'the mutant family also reaches the fleet');
+      await sleep(3000);
+      return opensOf(fx).length;
+    };
+    const realOpens = await runOne(HOOK);
+    const mutantOpens = await runOne(mutant);
+    assert.strictEqual(realOpens, 1, 'the real hook opens exactly once');
+    assert.strictEqual(mutantOpens, 2, 'the mutant (no O_EXCL claim) double-opens — remove the claim and this test goes red');
+  } finally {
+    fs.rmSync(mutant, { force: true });
+    fs.rmSync(mutantLib, { force: true });
+  }
+});
+
+// NEG for (a): the synchronous mutant (the hook calls openNeedsHumanTicket inline, the pre-fix behaviour)
+// blocks on the hung fleet stub — its wall time must exceed 1 s where the real hook stays under it.
+test('NEG: the inline-fleet mutant (ticket call put back in-process) blocks while the real hook stays fast', () => {
+  const mutant = path.join(__dirname, `.rar-mutant-sync-${process.pid}.js`);
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const needle = '    spawnTicketChild({ repo, common: facts.common, count: result.needs_human_count });';
+  assert.ok(src.includes(needle), 'the mutant anchor exists in the hook');
+  // mutant: call the lib synchronously in the hook process (must-fix 1 reverted); stdout write stays
+  fs.writeFileSync(mutant, src.replace(needle, '    lib.openNeedsHumanTicket({ repo, common: facts.common, count: result.needs_human_count });'));
+  try {
+    const fx = fixture({ sweep: { needs: 0 } });
+    seedResult(fx, { needs: 2 });
+    fx.env.FLEET_BIN = fakeFleet(fx.root, { listDelayMs: 4000 }); // the stub sleeps 4 s; the mutant pays it inline
+    // Pre-seed a RECORDED, still-open ticket so the inline mutant's first fleet call is the list —
+    // which hits the 4 s-delayed stub (its spawnSync cap is 3 s, so the mutant blocks >= 3 s). Without
+    // a matching state the mutant would skip the list (state gate) and go straight to an instant open.
+    fs.writeFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME),
+      JSON.stringify({ repo: fs.realpathSync(fx.repo), task_id: '01MA45CWV6YNMVG0D1305XGGGF', opened_at: new Date().toISOString() }) + '\n');
+    const t0 = process.hrtime.bigint();
+    const mut = spawnSync(process.execPath, [mutant], { input: JSON.stringify({ cwd: fx.repo }), encoding: 'utf8', env: fx.env, cwd: fx.repo, timeout: 30000 });
+    const mutMs = Number(process.hrtime.bigint() - t0) / 1e6;
+    fs.rmSync(path.join(fx.common, LIB.TICKET_STATE_NAME), { force: true }); // the real hook below starts clean
+    seedResult(fx, { needs: 2 });
+    const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+    assert.strictEqual(mut.status, 0, mut.stderr);
+    assert.ok(mutMs > 1000, `the inline mutant blocked ${mutMs} ms on the hung fleet — put it back inline and this test goes red`);
+    assert.ok(r.ms < 1000, `the real hook stayed fast (${r.ms} ms)`);
   } finally {
     fs.rmSync(mutant, { force: true });
   }

@@ -124,6 +124,38 @@ process.exit(0);
   return stub;
 }
 
+/**
+ * Write a grok stub that creates the given relative files inside its cwd ($WT), commits
+ * them itself (HEAD moves → the implementer's own commit, not the wrapper capture) and
+ * exits 0. The worker runs under `env -i` with a scrubbed GIT_* env, so the stub passes
+ * the fixture identity through -c flags, never ambient config.
+ */
+function writeSelfCommitStub(bin, filesToWrite, branch) {
+  const stub = path.join(bin, 'grok');
+  const payloadJson = JSON.stringify(filesToWrite);
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const cp = require('child_process');
+const files = ${payloadJson};
+for (const [rel, content] of Object.entries(files)) {
+  const dst = path.join(process.cwd(), rel);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.writeFileSync(dst, content, 'utf8');
+}
+const rel = ${JSON.stringify(branch)};
+const gitArgs = ['-c', 'user.name=diff-secret-scan-test', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
+const run = (args) => cp.spawnSync('git', [...gitArgs, ...args], { cwd: process.cwd(), encoding: 'utf8' });
+const added = run(['add', '--', ...Object.keys(files)]);
+if (added.status !== 0) { process.stderr.write(added.stderr || ''); process.exit(1); }
+const committed = run(['commit', '-q', '-m', 'worker self-commit']);
+if (committed.status !== 0) { process.stderr.write(committed.stderr || ''); process.exit(1); }
+process.exit(0);
+`, { mode: 0o755 });
+  return stub;
+}
+
 function dispatch(dir, env, branch, railPath = HETERO, runner = 'grok') {
   const prompt = path.join(dir, 'prompt.txt');
   fs.writeFileSync(prompt, 'Make a small update. No secrets in this prompt.\n');
@@ -512,6 +544,167 @@ test('write scope: fail closed — a broken checker (exit 2) refuses the commit 
   assert.strictEqual(parsed.commit, null, combined);
   assert.ok(parsed.error.includes('could not verify'), `error missing fail-closed reason: ${parsed.error}`);
   assert.strictEqual(git(dir, ['rev-parse', 'refs/heads/ws-fc'], env), baseSha, 'branch tip moved even though the check failed closed');
+});
+
+// ------------------------------------------------------------ self-commit write scope
+// Fleet 01MA4CKV1SKE1M9S2FGT6AP5FG: the implementer's OWN commit (HEAD moved) is checked
+// over the full base..HEAD range too — previously only the wrapper-capture staged path ran.
+
+test('write scope: an implementer self-commit outside the scope is rejected as scope_violation', { timeout: 90000 }, () => {
+  const dir = mk('ws-self-out-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  // The brief allows ONLY allowed.txt; the worker commits ok.txt outside it.
+  writeSelfCommitStub(bin, { 'ok.txt': 'worker committed this\n' }, 'ws-self-out');
+  const prompt = path.join(dir, 'prompt.txt');
+  fs.writeFileSync(prompt, [
+    '# Implementation task',
+    '',
+    'GOAL: small update',
+    '',
+    'SCOPE: You may create or modify ONLY these paths: allowed.txt.',
+    '',
+  ].join('\n'));
+  const res = cp.spawnSync('bash', [
+    HETERO,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', 'ws-self-out',
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+  ], { encoding: 'utf8', cwd: dir, timeout: 90000, env });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 1, `expected exit 1\n${combined}`);
+  let parsed = null;
+  for (const line of (res.stdout || '').trim().split('\n').filter(Boolean).reverse()) {
+    try { parsed = JSON.parse(line); break; } catch { /* scan upward */ }
+  }
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'scope_violation', combined);
+  assert.ok(typeof parsed.error === 'string' && parsed.error.includes('scope_violation'), `error missing scope_violation: ${parsed.error}`);
+  assert.ok(parsed.error.includes('ok.txt'), `error missing offending path: ${parsed.error}`);
+  assert.ok(!parsed.error.includes('allowed.txt'), `error should not blame the in-scope path: ${parsed.error}`);
+  assert.ok(parsed.commit && parsed.commit !== baseSha, `the kept commit should be reported: ${parsed.commit}`);
+});
+
+test('write scope: an implementer self-commit inside the scope commits as status=committed', { timeout: 90000 }, () => {
+  const dir = mk('ws-self-in-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeSelfCommitStub(bin, { 'allowed.txt': 'in-scope worker edit\n', 'nested/deep/ok.txt': 'also in scope\n' }, 'ws-self-in');
+  const prompt = path.join(dir, 'prompt.txt');
+  fs.writeFileSync(prompt, [
+    'GOAL: small update',
+    '',
+    'Scope: allowed.txt, nested/deep/ok.txt',
+    '',
+  ].join('\n'));
+  const res = cp.spawnSync('bash', [
+    HETERO,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', 'ws-self-in',
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+  ], { encoding: 'utf8', cwd: dir, timeout: 90000, env });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  let parsed = null;
+  for (const line of (res.stdout || '').trim().split('\n').filter(Boolean).reverse()) {
+    try { parsed = JSON.parse(line); break; } catch { /* scan upward */ }
+  }
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.notStrictEqual(parsed.commit, baseSha);
+  assert.strictEqual(git(dir, ['show', `${parsed.commit}:allowed.txt`], env), 'in-scope worker edit');
+});
+
+test('write scope: a brief without any Scope line logs scope=absent and never blocks', { timeout: 90000 }, () => {
+  const dir = mk('ws-absent-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeSelfCommitStub(bin, { 'whatever.txt': 'any edit\n' }, 'ws-absent');
+  const prompt = path.join(dir, 'prompt.txt');
+  fs.writeFileSync(prompt, 'GOAL: small update. No scope declared anywhere.\n');
+  const res = cp.spawnSync('bash', [
+    HETERO,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', 'ws-absent',
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+  ], { encoding: 'utf8', cwd: dir, timeout: 90000, env });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 (scope absent never blocks)\n${combined}`);
+  let parsed = null;
+  for (const line of (res.stdout || '').trim().split('\n').filter(Boolean).reverse()) {
+    try { parsed = JSON.parse(line); break; } catch { /* scan upward */ }
+  }
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.notStrictEqual(parsed.commit, baseSha);
+  // The scope=absent verdict is recorded in the run log.
+  const logText = parsed.agent_log && fs.existsSync(parsed.agent_log) ? fs.readFileSync(parsed.agent_log, 'utf8') : '';
+  assert.ok(logText.includes('scope=absent'), `log missing scope=absent line\n${logText.slice(0, 400)}`);
+});
+
+test('write scope: negative control — with the self-commit range check removed, the same out-of-scope self-commit passes', { timeout: 90000 }, () => {
+  const dir = mk('ws-self-neg-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeSelfCommitStub(bin, { 'ok.txt': 'worker committed this\n' }, 'ws-self-neg');
+  const prompt = path.join(dir, 'prompt.txt');
+  fs.writeFileSync(prompt, [
+    'GOAL: small update',
+    '',
+    'SCOPE: You may create or modify ONLY these paths: allowed.txt.',
+    '',
+  ].join('\n'));
+
+  // Mutated farm: the classify_outcome range check is disabled (the elif never runs). The
+  // farm mutation asserts it matched — a rename at the call site goes red here instead of
+  // silently passing without a negative control.
+  const unguardedRail = makeFarm({
+    'dispatch-hetero.sh': (src) => src.replace(
+      "&& [ \"${WRAPPER_SCOPE_REJECTED:-0}\" -eq 0 ] \\\n       && ! run_wrapper_write_scope_check range; then",
+      '&& false; then',
+    ),
+  });
+
+  const res = cp.spawnSync('bash', [
+    unguardedRail,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', 'ws-self-neg',
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+  ], { encoding: 'utf8', cwd: dir, timeout: 90000, env });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected unguarded rail to commit\n${combined}`);
+  let parsed = null;
+  for (const line of (res.stdout || '').trim().split('\n').filter(Boolean).reverse()) {
+    try { parsed = JSON.parse(line); break; } catch { /* scan upward */ }
+  }
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', `unguarded rail should commit\n${combined}`);
+  assert.notStrictEqual(parsed.commit, baseSha);
+  assert.strictEqual(git(dir, ['show', `${parsed.commit}:ok.txt`], env), 'worker committed this');
 });
 
 test('this test file itself has no outbound-secret-scan hits', () => {

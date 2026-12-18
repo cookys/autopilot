@@ -193,6 +193,93 @@ if grep -Eq '^bound six [0-9]+ pipe ' <<<"$out"; then
   exit 3
 fi
 
+# Negative control (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA — the 不可派 classes): a lane row whose
+# ticket is (a) marked 不可派 (an intake/long-running ticket with no implementation content),
+# (b) in state=waiting, or (c) carrying a typed wait must NEVER reach a lane. The owner reads the
+# ticket through `fleet task show` in schedule() before starting the lane; the shared predicate
+# (scripts/lib/dispatch-skip.js) refuses all three there, so the row is reported blocked with its
+# reason instead of starting a dispatch. Remove the skip block from schedule() and these cases go
+# green (lanes start).
+# lane.log format: stamp kind task short status — task is column 3, short is column 4.
+fleet_bin=$tmp/bin
+mkdir -p "$fleet_bin"
+cat > "$fleet_bin/fleet" <<'FLEET'
+#!/usr/bin/env bash
+if [ "$1" = task ] && [ "$2" = show ]; then
+  case "$3" in
+    01TTTTTTTTTTTTTTTTTTTTTTTT) printf '%s' '{"task_id":"01TTTTTTTTTTTTTTTTTTTTTTTT","title":"長期用量收件 不可派","body":"collect usage","state":"open"}' ;;
+    01SSSSSSSSSSSSSSSSSSSSSSSS) printf '%s' '{"task_id":"01SSSSSSSSSSSSSSSSSSSSSSSS","title":"parked ticket","body":"do the work","state":"waiting"}' ;;
+    01WWWWWWWWWWWWWWWWWWWWWWWW) printf '%s' '{"task_id":"01WWWWWWWWWWWWWWWWWWWWWWWW","title":"blocked ticket","body":"do the work","state":"open","waiting_on":{"kind":"task","target":"01MA2Y7MEE"}}' ;;
+    01VVVVVVVVVVVVVVVVVVVVVVVV) printf '%s' '{"task_id":"01VVVVVVVVVVVVVVVVVVVVVVVV","title":"plain implementable ticket","body":"do the work","state":"open"}' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+exit 1
+FLEET
+chmod +x "$fleet_bin/fleet"
+export PATH="$fleet_bin:$PATH"
+: > "$tmp/state/queue.jsonl"
+printf '%s\n' \
+  "$stamp end 01TTTTTTTTTTTTTTTTTTTTTTTT tint timeout" \
+  "$stamp end 01SSSSSSSSSSSSSSSSSSSSSSSS swait timeout" \
+  "$stamp end 01WWWWWWWWWWWWWWWWWWWWWWWW wown timeout" \
+  "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/state/runs/lane.log"
+echo '{}' > "$tmp/state/pipe.result"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint [0-9]+ (retry|repair|fix) ' <<<"$out"; then
+  echo "FAIL 不可派 intake ticket reached a lane"
+  exit 7
+fi
+if ! grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint blocked not_dispatchable' <<<"$out"; then
+  echo "FAIL 不可派 intake ticket not reported blocked/not_dispatchable"
+  exit 7
+fi
+if grep -Eq '^01SSSSSSSSSSSSSSSSSSSSSSSS swait [0-9]+ (retry|repair|fix) ' <<<"$out"; then
+  echo "FAIL waiting ticket reached a lane"
+  exit 7
+fi
+if ! grep -Eq '^01SSSSSSSSSSSSSSSSSSSSSSSS swait blocked state_waiting' <<<"$out"; then
+  echo "FAIL waiting ticket not reported blocked/state_waiting"
+  exit 7
+fi
+if grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown [0-9]+ (retry|repair|fix) ' <<<"$out"; then
+  echo "FAIL typed-wait ticket reached a lane"
+  exit 7
+fi
+if ! grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown blocked waiting_on' <<<"$out"; then
+  echo "FAIL typed-wait ticket not reported blocked/waiting_on"
+  exit 7
+fi
+# The control: an UNMARKED, un-parked, un-waited ticket on the same queue still reaches its lane,
+# so the refusals above are the predicate's, not a general block.
+if ! grep -Eq '^01VVVVVVVVVVVVVVVVVVVVVVVV vok [0-9]+ retry ' <<<"$out"; then
+  echo "FAIL unmarked ticket did not reach its retry lane (control)"
+  exit 7
+fi
+# Negative control (the skip block itself): disable the `if (skip)` guard and all three rows reach
+# their lanes — the assertions above would go red. Shown red before green.
+mut_owner="$tmp/queue-owner-mutant.sh"
+sed 's|if (skip) {|if (false) {|' "$bin/queue-owner.sh" > "$mut_owner"
+if cmp -s "$bin/queue-owner.sh" "$mut_owner"; then
+  echo "FAIL 不可派 mutant identical to the real script (mutation anchor missed)"
+  exit 7
+fi
+chmod +x "$mut_owner"
+out_mut=$("$mut_owner" --dry-run)
+if ! grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint [0-9]+ retry ' <<<"$out_mut"; then
+  echo "FAIL 不可派 mutant did NOT put the intake ticket back on a lane (control is not load-bearing)"
+  exit 7
+fi
+if ! grep -Eq '^01SSSSSSSSSSSSSSSSSSSSSSSS swait [0-9]+ retry ' <<<"$out_mut"; then
+  echo "FAIL waiting mutant did NOT put the parked ticket back on a lane"
+  exit 7
+fi
+if ! grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown [0-9]+ retry ' <<<"$out_mut"; then
+  echo "FAIL typed-wait mutant did NOT put the blocked ticket back on a lane"
+  exit 7
+fi
+
 # Negative control (interrupted gate): an interrupted gate (rc=137/143) whose
 # output contains an expected negative-control failure line must be classified
 # interrupted (regate retry), never as a code repair (fix). The row name must

@@ -990,6 +990,11 @@ seat_queue_rows() {
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       let rows; try { rows = JSON.parse(s); } catch { process.exit(1); }
       if (!Array.isArray(rows)) process.exit(1);
+      // ONE definition of "must not be auto-dispatched", shared with lane-pipe/queue-owner.sh
+      // (scripts/lib/dispatch-skip.js). A copy here would have fixed this entry and left the
+      // owner disagreeing about the same ticket. node -e argv: [node, ...args], so argv[1] is
+      // the failures ledger and argv[2] this module.
+      const { hasWait, notDispatchable } = require(process.argv[2]);
       const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
       const cands = [], reasons = [], failures = new Map();
       try {
@@ -1004,6 +1009,24 @@ seat_queue_rows() {
         const history = failures.get(id) || [];
         if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
         const state = String(r.state || "");
+        // The 不可派 classes, from the ONE shared predicate (scripts/lib/dispatch-skip.js): a
+        // `waiting` ticket, a ticket carrying a typed wait, and a ticket marked 不可派 (an
+        // intake/long-running ticket with no implementation content). These run BEFORE the
+        // pickable-state guard below so each is NAMED as a skip instead of vanishing into the
+        // generic "not pickable" drop: the reason list is how an operator tells "parked" apart
+        // from "already owned". The shared predicate reads waiting_on only for a non-empty
+        // value. fleet stores waiting_on as an object, so String({}) reads as "[object Object]":
+        // the retired String() shape read an EMPTIED wait as present and stranded every requeued
+        // ticket. A `queued` ticket is exempt from the WAIT class alone: task_requeue already
+        // cleared that wait and an unclaimed queued ticket is still pickable. The marker is not
+        // exempt: requeue clears the wait, it does not un-mark.
+        // (No apostrophes in this comment: the program is single-quoted in the shell.)
+        if (state !== "queued") {
+          const skip = state === "waiting" ? "state_waiting"
+            : notDispatchable(r) ? "not_dispatchable"
+            : hasWait(r.waiting_on) ? "waiting_on" : null;
+          if (skip) { reasons.push({ id, reason: skip }); continue; }
+        }
         // `open` and `queued` are pickable: task_requeue returns a ticket to `queued`, so a
         // filter that only accepts `open` never re-enters such a ticket into the seat candidates.
         // task_accepted/accepted mean the assignee already owns it (re-picking would
@@ -1011,7 +1034,7 @@ seat_queue_rows() {
         if (state !== "open" && state !== "queued") continue;
         // A queued ticket the queue has already claimed is on another lane: picking it would
         // double-dispatch, so name it and skip. Open tickets carry no claim, and an unclaimed
-        // queued ticket falls through to the same title/waiting/umbrella checks as an open one.
+        // queued ticket falls through to the same title/marker/umbrella checks as an open one.
         if (state === "queued" && r.queue_claimed) { reasons.push({ id, reason: "queue_claimed" }); continue; }
         const title = String(r.title || "").trim();
         const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
@@ -1031,18 +1054,8 @@ seat_queue_rows() {
         }
         // fleet stores waiting_on as an object; String({}) is "[object Object]", so the old
         // String()-based check treated an emptied wait as present and stranded requeued tickets.
-        // A wait is present only when a string is non-empty or the object carries a non-empty
-        // kind/target/raw/id. For a queued ticket the wait was already cleared by task_requeue,
-        // so ignore waiting_on entirely. (No apostrophes in this comment: the program is
-        // single-quoted in the shell.)
-        const nonEmptyWaitValue = (v) => v !== null && v !== undefined && String(v).trim() !== "";
-        const hasWait = (w) => w === null || w === undefined ? false
-          : typeof w === "object" ? ["kind", "target", "raw", "id"].some((k) => nonEmptyWaitValue(w[k]))
-          : String(w).trim() !== "";
-        if (state !== "queued" && hasWait(r.waiting_on)) {
-          reasons.push({ id, reason: "waiting_on" });
-          continue;
-        }
+        // The wait shape now comes from the shared module (hasWait above), so this entry and
+        // lane-pipe/queue-owner.sh cannot drift apart on what counts as a wait.
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
         const revision = [r.task?.revision, r.revision, r.task?.version, r.version].find(v => typeof v === "string" && v !== "") || "";
@@ -1054,7 +1067,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-    });' "$state_dir/refill-sweep-failures.jsonl" 2>"$REFILL_SWEEP_REASONS_FILE"
+    });' "$state_dir/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" 2>"$REFILL_SWEEP_REASONS_FILE"
 }
 
 # One merged-check for one ticket, the same call dispatch-refill's pick makes: rc 3 merged,

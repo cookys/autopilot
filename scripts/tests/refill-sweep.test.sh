@@ -594,6 +594,62 @@ if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(
 else
   fail 'caseW: open ticket with real wait object leaves the candidates'
 fi
+# caseX (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA): the 不可派 classes are NAMED skips, never silent
+# drops. A ticket in state=waiting and a 不可派 intake ticket (title tag, no implementation
+# content) each leave the candidates WITH a reason; a requeued ticket carrying an EMPTIED wait
+# object stays a candidate. Negative controls: removing the state check makes the waiting ticket
+# fall through unnamed; removing the marker check lets the intake ticket reach the candidates.
+X_WAITING="01SSSSSSSSSSSSSSSSSSSSSSSS"        # state=waiting -> state_waiting
+X_INTAKE="01TTTTTTTTTTTTTTTTTTTTTTTT"         # open, title carries 不可派 -> not_dispatchable
+X_REQUEUED="01YYYYYYYYYYYYYYYYYYYYYYYY"       # open, waiting_on:{} -> a candidate (U is excluded from Crockford base32; Y is valid)
+printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":1' 'caseX: only the requeued ticket stays startable'
+assert_contains "$out" '"reason":"state_waiting"' 'caseX: the waiting ticket is NAMED state_waiting'
+assert_contains "$out" '"reason":"not_dispatchable"' 'caseX: the 不可派 intake ticket is NAMED not_dispatchable'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$X_WAITING"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseX: the waiting ticket leaves the candidates'
+fi
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$X_INTAKE"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseX: the 不可派 intake ticket leaves the candidates'
+fi
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$X_REQUEUED"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseX: an EMPTIED wait is not a wait — the requeued ticket stays a candidate'
+fi
+# Negative control A: the state check is the only thing naming the waiting ticket. Remove it and
+# the ticket falls through to the pickable-state guard, unnamed.
+MUT_X="$TEST_TMP/refill-sweep-mutant-x.sh"
+sed 's|const skip = state === "waiting" ? "state_waiting"|const skip = false ? "state_waiting"|' "$SCRIPT" > "$MUT_X"
+if cmp -s "$SCRIPT" "$MUT_X"; then
+  fail 'caseX: state mutant identical to the real script (mutation anchor missed)'
+else
+  chmod +x "$MUT_X"
+  out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_X" bash "$MUT_X" --seat alpha --dry-run)"
+  assert_not_contains "$out_mut" '"reason":"state_waiting"' 'caseX mutant A: the waiting ticket is no longer named'
+fi
+rm -f "$MUT_X"
+# Negative control B: the marker check is the only thing keeping the intake ticket out. Remove it
+# and the ticket reaches the candidates.
+sed 's|: notDispatchable(r) ? "not_dispatchable"|:|' "$SCRIPT" > "$MUT_X"
+if cmp -s "$SCRIPT" "$MUT_X"; then
+  fail 'caseX: marker mutant identical to the real script (mutation anchor missed)'
+else
+  chmod +x "$MUT_X"
+  out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_X" bash "$MUT_X" --seat alpha --dry-run)"
+  assert_not_contains "$out_mut" '"reason":"not_dispatchable"' 'caseX mutant B: the intake ticket is no longer named'
+  if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut" "$X_INTAKE"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'caseX mutant B: the intake ticket reaches the candidates once the marker check is gone'
+  fi
+fi
+rm -f "$MUT_X"
 # Restore the default open queue the later gateway cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # Gateway capacity is independent of running state.

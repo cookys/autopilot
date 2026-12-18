@@ -13,12 +13,26 @@
 #   refill-claim.sh bind --ticket ID --version VER --token TOKEN --executor PID
 #   refill-claim.sh hold --ticket ID --version VER --token TOKEN
 #   refill-claim.sh release --ticket ID --version VER --token TOKEN --outcome complete|failed
+#   refill-claim.sh guard --ticket ID --version VER --token TOKEN
 #   refill-claim.sh count --seat SEAT
 #   refill-claim.sh settled --ticket ID --version VER
 #   refill-claim.sh reconcile
+#   refill-claim.sh completion-enqueue --ticket ID --version VER --token TOKEN --sha SHA [--attempt A] [--branch B] [--base-sha S] [--repo R]
+#   refill-claim.sh completion-guard --ticket ID --version VER --token TOKEN
+#   refill-claim.sh completion-gc --task ID [--max-age-days N]
 #
 # Exit: 0 ok; 2 usage; 4 store unreadable; 10 held by a live executor;
 #       11 liveness unknown (kept); 12 archive would overwrite; 13 token mismatch.
+#
+# Fencing (plan 2026-12-19-refill-own-completion.md unit 2): every claim carries a
+# CAS fencing_generation, bumped on every acquire of the key. bind/hold/release/
+# guard re-check the token before writing or answering; `guard` and
+# `completion-guard` answer whether a token may still produce side effects
+# (exit 0 yes + prints the generation / 13 no) without writing. completion-enqueue
+# is the claim-script entry that hands a token to the durable completion queue
+# (lib/completion-queue.js) — it re-checks the claim under the store lock first.
+# completion-gc reaps old terminal rows of one task's queue so it never grows
+# unbounded (blocked rows are kept for the operator).
 #
 # TEST SEAM: REFILL_CLAIM_PROC_ROOT/<pid> contains alive|dead|unknown.
 # Store: REFILL_CLAIM_STORE, else $AUTOPILOT_STATE_DIR/refill-claims,
@@ -37,10 +51,10 @@ if [ "${1:-}" = "" ]; then usage; fi
 CMD="$1"
 shift
 
-TICKET="" VERSION="" SEAT="" RUN="" EXECUTOR="" TOKEN="" TTL="600" OUTCOME="" REVISION=""
+TICKET="" VERSION="" SEAT="" RUN="" EXECUTOR="" TOKEN="" TTL="600" OUTCOME="" REVISION="" MAX_AGE_DAYS="" ATTEMPT="" ATTEMPT_STATE="" DETAIL="" SHA="" BRANCH="" BASE_SHA="" REPO=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --ticket) [ $# -ge 2 ] || usage; TICKET="$2"; shift 2 ;;
+    --ticket|--task) [ $# -ge 2 ] || usage; TICKET="$2"; shift 2 ;;
     --version) [ $# -ge 2 ] || usage; VERSION="$2"; shift 2 ;;
     --seat) [ $# -ge 2 ] || usage; SEAT="$2"; shift 2 ;;
     --run) [ $# -ge 2 ] || usage; RUN="$2"; shift 2 ;;
@@ -49,6 +63,14 @@ while [ $# -gt 0 ]; do
     --ttl) [ $# -ge 2 ] || usage; TTL="$2"; shift 2 ;;
     --outcome) [ $# -ge 2 ] || usage; OUTCOME="$2"; shift 2 ;;
     --revision) [ $# -ge 2 ] || usage; REVISION="$2"; shift 2 ;;
+    --max-age-days) [ $# -ge 2 ] || usage; MAX_AGE_DAYS="$2"; shift 2 ;;
+    --attempt) [ $# -ge 2 ] || usage; ATTEMPT="$2"; shift 2 ;;
+    --state) [ $# -ge 2 ] || usage; ATTEMPT_STATE="$2"; shift 2 ;;
+    --detail) [ $# -ge 2 ] || usage; DETAIL="$2"; shift 2 ;;
+    --sha) [ $# -ge 2 ] || usage; SHA="$2"; shift 2 ;;
+    --branch) [ $# -ge 2 ] || usage; BRANCH="$2"; shift 2 ;;
+    --base-sha) [ $# -ge 2 ] || usage; BASE_SHA="$2"; shift 2 ;;
+    --repo) [ $# -ge 2 ] || usage; REPO="$2"; shift 2 ;;
     *) echo "refill-claim: unknown argument: $1" >&2; usage ;;
   esac
 done
@@ -163,6 +185,23 @@ with_lock() {
 }
 
 case "$CMD" in
+  completion-enqueue|completion-guard)
+    # These two name (ticket, version) directly; ACTIVE is assigned after the case
+    # below, so resolve it here — with the same component validation the rest gets.
+    safe_part "$TICKET" || exit 2
+    safe_part "$VERSION" || exit 2
+    ACTIVE="$STORE/active/$TICKET/$VERSION"
+    ;;
+  settled|completion-gc|count|reconcile|version)
+    ;;
+  *)
+    safe_part "$TICKET" || { echo "refill-claim: ticket is not a safe id" >&2; exit 2; }
+    safe_part "$VERSION" || { echo "refill-claim: version is not a safe component" >&2; exit 2; }
+    ACTIVE="$STORE/active/$TICKET/$VERSION"
+    ;;
+esac
+
+case "$CMD" in
   settled)
     [ -n "$TICKET" ] && [ -n "$VERSION" ] || usage
     safe_part "$TICKET" || exit 2
@@ -183,6 +222,100 @@ case "$CMD" in
       process.exit(1);
     ' -- "$STORE" "$TICKET" "$VERSION"
     exit $?
+    ;;
+  completion-gc)
+    # Reap terminal rows of one task's durable completion queue (plan unit 2:
+    # the queue must not grow unbounded). A row is terminal when its stage is a
+    # completed or dead end (handed_in / failed / blocked-forever are NOT reaped:
+    # blocked rows stay for the operator). Rows past --max-age-days (default 7)
+    # whose updated_at is older than the age are removed together with their
+    # journal. Read of the queue is via lib/completion-queue.js list; removal is
+    # unlink of the row + journal files only — never another task's files.
+    [ -n "$TICKET" ] || usage
+    safe_part "$TICKET" || exit 2
+    # The default (7) applies BEFORE the integer check: omitting --max-age-days is the
+    # documented default reap, not a usage error. Only a NON-empty value must be a
+    # non-negative integer.
+    AGE_DAYS="${MAX_AGE_DAYS:-7}"
+    case "$AGE_DAYS" in
+      ''|*[!0-9]*) echo "refill-claim: max-age-days must be a non-negative integer" >&2; exit 2 ;;
+    esac
+    CQ_JS="$SELF_DIR/lib/completion-queue.js"
+    [ -r "$CQ_JS" ] || { echo "refill-claim: completion queue lib missing: $CQ_JS" >&2; exit 4; }
+    rows_json="$(node "$CQ_JS" list --store "$STORE" --task "$TICKET" 2>/dev/null)" || {
+      echo "refill-claim: completion queue unreadable for task=$TICKET" >&2
+      exit 4
+    }
+    node -e '
+      const fs = require("fs"), path = require("path");
+      const [store, task, ageDays, listJson] = process.argv.slice(1);
+      const TERMINAL = new Set(["handed_in"]);
+      const cutoff = Date.now() - ageDays * 86400000;
+      let rows = [];
+      try { rows = (JSON.parse(listJson).rows) || []; } catch { rows = []; }
+      let reaped = 0;
+      for (const r of rows) {
+        if (!TERMINAL.has(r.stage)) continue;
+        const updated = Number(r.updated_at || r.created_at || 0);
+        if (!(updated > 0) || updated > cutoff) continue;
+        const dir = path.join(store, "completion", task);
+        for (const f of [`${r.commit_sha}.json`, `${r.commit_sha}.journal.jsonl`]) {
+          try { fs.unlinkSync(path.join(dir, f)); reaped += 1; } catch {}
+        }
+      }
+      process.stdout.write(String(reaped));
+    ' -- "$STORE" "$TICKET" "$AGE_DAYS" "$rows_json" || exit 4
+    echo
+    exit 0
+    ;;
+  completion-enqueue)
+    # Fenced enqueue of one (task, sha) row: the claim script is the only entry
+    # that may hand a token to the queue, and it re-checks the claim under the
+    # store lock first. --attempt/--branch/--base/--repo ride through to the row.
+    [ -n "$TICKET" ] && [ -n "$VERSION" ] && [ -n "$TOKEN" ] && [ -n "$SHA" ] || usage
+    safe_part "$TICKET" || exit 2
+    safe_part "$VERSION" || exit 2
+    CQ_JS="$SELF_DIR/lib/completion-queue.js"
+    [ -r "$CQ_JS" ] || { echo "refill-claim: completion queue lib missing: $CQ_JS" >&2; exit 4; }
+    with_lock || exit 4
+    if [ ! -r "$ACTIVE/claim.json" ]; then
+      echo "refill-claim: no active claim ticket=$TICKET version=$VERSION" >&2
+      exit 11
+    fi
+    have_tok="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing||""))}catch{process.exit(1)}' -- "$ACTIVE/claim.json")" || {
+      note_exception "claim_unreadable" "$TICKET" "$VERSION"
+      exit 11
+    }
+    if [ "$have_tok" != "$TOKEN" ]; then
+      echo "refill-claim: fencing token mismatch ticket=$TICKET version=$VERSION" >&2
+      exit 13
+    fi
+    node "$CQ_JS" enqueue --store "$STORE" --task "$TICKET" --version "$VERSION" --token "$TOKEN" \
+      --sha "$SHA" ${ATTEMPT:+--attempt "$ATTEMPT"} ${BRANCH:+--branch "$BRANCH"} ${BASE_SHA:+--base "$BASE_SHA"} ${REPO:+--repo "$REPO"}
+    exit $?
+    ;;
+  completion-guard)
+    # Read-only fence check: exit 0 when the token may still produce side effects
+    # (prints the generation), 13 when it may not. Never writes.
+    [ -n "$TICKET" ] && [ -n "$VERSION" ] && [ -n "$TOKEN" ] || usage
+    safe_part "$TICKET" || exit 2
+    safe_part "$VERSION" || exit 2
+    with_lock || exit 4
+    if [ ! -r "$ACTIVE/claim.json" ]; then
+      echo "refill-claim: no active claim ticket=$TICKET version=$VERSION" >&2
+      exit 11
+    fi
+    have_tok="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing||""))}catch{process.exit(1)}' -- "$ACTIVE/claim.json")" || {
+      note_exception "claim_unreadable" "$TICKET" "$VERSION"
+      exit 11
+    }
+    if [ "$have_tok" != "$TOKEN" ]; then
+      echo "refill-claim: fencing token mismatch ticket=$TICKET version=$VERSION" >&2
+      exit 13
+    fi
+    node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing_generation==null?0:j.fencing_generation))}catch{process.stdout.write("0")}' -- "$ACTIVE/claim.json"
+    echo
+    exit 0
     ;;
   count)
     [ -n "$SEAT" ] || usage
@@ -343,23 +476,46 @@ case "$CMD" in
     token="$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')" || exit 4
     now_ms="$(date +%s%3N)"
     lease_until=$((now_ms + TTL * 1000))
+    # CAS fencing generation: the highest fencing_generation ever used for this
+    # (ticket, version) key (archive/<ticket>/<version>/*/claim.json) plus one. A
+    # re-acquire after a dead executor therefore invalidates every older token for
+    # good — the completion queue (lib/completion-queue.js) refuses mutations whose
+    # token no longer matches the CURRENT claim.
+    gen_base="$(node -e '
+      const fs = require("fs"), path = require("path");
+      const [store, ticket, version] = process.argv.slice(1);
+      const dir = path.join(store, "archive", ticket, version);
+      let max = 0;
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { names = []; }
+      for (const n of names) {
+        try {
+          const j = JSON.parse(fs.readFileSync(path.join(dir, n, "claim.json"), "utf8"));
+          const g = Number(j.fencing_generation);
+          if (Number.isFinite(g) && g > max) max = g;
+        } catch {}
+      }
+      process.stdout.write(String(max));
+    ' -- "$STORE" "$TICKET" "$VERSION")" || gen_base=0
+    case "$gen_base" in ''|*[!0-9]*) gen_base=0 ;; esac
+    fencing_generation=$((gen_base + 1))
     node -e '
       const fs = require("fs");
-      const [ticket, version, seat, run, executor, fencing, acquired, lease] = process.argv.slice(1);
+      const [ticket, version, seat, run, executor, fencing, generation, acquired, lease] = process.argv.slice(1);
       const body = {
         ticket, version, seat, run,
         executor: /^[0-9]+$/.test(executor) ? Number(executor) : null,
-        fencing, acquired_at: Number(acquired), lease_until: Number(lease), outcome: null
+        fencing, fencing_generation: Number(generation), acquired_at: Number(acquired), lease_until: Number(lease), outcome: null
       };
-      fs.writeFileSync(process.argv[9], JSON.stringify(body) + "\n");
-    ' -- "$TICKET" "$VERSION" "$SEAT" "$RUN" "$EXECUTOR" "$token" "$now_ms" "$lease_until" "$ACTIVE/claim.json" || {
+      fs.writeFileSync(process.argv[10], JSON.stringify(body) + "\n");
+    ' -- "$TICKET" "$VERSION" "$SEAT" "$RUN" "$EXECUTOR" "$token" "$fencing_generation" "$now_ms" "$lease_until" "$ACTIVE/claim.json" || {
       rm -rf "$ACTIVE"
       exit 4
     }
     printf '%s\n' "$token"
     exit 0
     ;;
-  bind|hold|release)
+  bind|hold|release|guard)
     [ -n "$TOKEN" ] || usage
     with_lock || exit 4
     if [ ! -r "$ACTIVE/claim.json" ]; then
@@ -371,8 +527,17 @@ case "$CMD" in
       exit 11
     }
     if [ "$have" != "$TOKEN" ]; then
+      # An invalidated token (a re-acquire bumped fencing_generation) can no longer
+      # produce side effects: guard, bind, hold and release all refuse here.
       echo "refill-claim: fencing token mismatch ticket=$TICKET version=$VERSION" >&2
       exit 13
+    fi
+    if [ "$CMD" = "guard" ]; then
+      # Read-only: the token is current and the claim exists. Print the generation
+      # so a writer can stamp it on the row it is about to touch.
+      node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.fencing_generation==null?0:j.fencing_generation))}catch{process.stdout.write("0")}' -- "$ACTIVE/claim.json"
+      echo
+      exit 0
     fi
     ;;
   *) usage ;;

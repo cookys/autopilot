@@ -17,8 +17,11 @@
 #   Part 2 (behavioral, real bwrap only): a background orphan (ONE `sleep 300`, unique
 #     marker) started inside `bwrap --unshare-pid ... sh -c 'sleep 300 & echo $!'` must
 #     NOT be visible to the host's /usr/bin/pgrep after bwrap returns. Skipped with a
-#     printed reason when this host cannot start bwrap user namespaces. No fake ps, no
-#     PATH shim, no recursive anything; the orphan is reaped with /usr/bin/pkill -F.
+#     printed reason when this host cannot start bwrap user namespaces, or when the
+#     host-side pgrep visibility control is blind (host PID namespace hidden from
+#     this environment), so the segment can neither pass nor fail on judgment. No
+#     fake ps, no PATH shim, no recursive anything; the orphan is reaped with
+#     /usr/bin/pkill -F.
 #   Part 3 (negative control): the same argv judgment fed a copy of the assembled argv
 #     with --unshare-pid removed must judge RED; and the mutant script (flag deleted)
 #     must produce an argv without it. Both directions proven here, before trusting
@@ -139,11 +142,47 @@ assert_eq "$(_deny_pidns_hits "$MUT_LIB")" "0" \
 ORPHAN_MARK="ap-pidns-orphan-$$-$(date +%s)"
 ORPHAN_PID_FILE="$TEST_TMP/orphan.pid"
 BWRAP_BIN="$(command -v bwrap 2>/dev/null || true)"
+# Host-side pgrep visibility control: the same pgrep must see a host-side sleep
+# carrying a marker, or the orphan check's zero count proves nothing (the judge
+# could be blind — e.g. this verification environment already runs in its own
+# PID namespace and cannot see host processes). The marker rides as the argv[0]
+# of a single sleep via bash's exec -a (dash has no exec -a). The pgrep pattern
+# puts LIVE_MARK's last char in a character class so the pattern text sitting in
+# a command line can never match itself (dispatch-author-agy-timeout.test.sh
+# sleep_pat convention; a full-wrap bracket like [ap-…] spans the marker's
+# PID-EPOCH dashes as an invalid range and pgrep errors, which || true would
+# misread as blind). Reaped immediately.
+LIVE_MARK="${ORPHAN_MARK}-livecheck"
+LIVE_PID=""
+LIVE_PIDNS_CONTROL="" # "" = not probed; 0 = pgrep sees the marker; 1 = blind
+livecheck_probe() {
+  /bin/bash -c "exec -a '$LIVE_MARK' sleep 30" >/dev/null 2>&1 &
+  LIVE_PID=$!
+  sleep 0.3
+  if [ -n "$(/usr/bin/pgrep -f "${LIVE_MARK%?}[${LIVE_MARK: -1}]" 2>/dev/null || true)" ]; then
+    LIVE_PIDNS_CONTROL=0
+  else
+    LIVE_PIDNS_CONTROL=1
+  fi
+  /usr/bin/pkill -f "$LIVE_MARK" >/dev/null 2>&1 || true
+  kill "$LIVE_PID" >/dev/null 2>&1 || true
+  wait "$LIVE_PID" >/dev/null 2>&1 || true
+  LIVE_PID=""
+}
 if [ -z "$BWRAP_BIN" ]; then
   echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: bwrap not on PATH"
 elif ! timeout 30 "$BWRAP_BIN" --unshare-pid --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: bwrap --unshare-pid cannot start here (user namespaces blocked?)"
 else
+  livecheck_probe
+  if [ "$LIVE_PIDNS_CONTROL" -ne 0 ]; then
+    # The behavioral segment can neither pass nor fail here: with host-side
+    # marker processes invisible to /usr/bin/pgrep, a zero-count orphan verdict
+    # would be a blind judgment, not evidence. Skip the whole segment (same
+    # SKIP style as nonclaude-home-deny-rossock.test.sh); static parts 1/1b/3
+    # above still ran and still gate.
+    echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: host pgrep cannot see a host-side marker sleep (PID namespace hidden from this environment?)"
+  else
   # Belt for any earlier run on this host that leaked: kill only our marker.
   /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
   timeout 30 "$BWRAP_BIN" --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc \
@@ -160,25 +199,9 @@ echo $ORPHAN_MARK" >/dev/null 2>&1 || fail "behavioral: bwrap sandbox with --uns
   else
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   fi
-  # Control: the same pgrep DOES see a host-side process carrying the marker, so a
-  # zero count above is not pgrep being blind. bash's exec -a renames the process
-  # (dash has no exec -a); the marker rides as the argv[0] of a single sleep. The
-  # pgrep pattern starts with a character class so this very command line can never
-  # match itself (dispatch-author-agy-timeout.test.sh pattern). Reaped immediately.
-  /bin/bash -c "exec -a '$ORPHAN_MARK-livecheck' sleep 30" >/dev/null 2>&1 &
-  LIVE_PID=$!
-  sleep 0.3
-  LIVE_PAT="[$ORPHAN_MARK]-livecheck"
-  if [ -n "$(/usr/bin/pgrep -f "$LIVE_PAT" 2>/dev/null || true)" ]; then
-    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-  else
-    fail "behavioral control: host pgrep cannot see a host-side marker sleep (judgment blind)"
-  fi
-  /usr/bin/pkill -f "$LIVE_PAT" >/dev/null 2>&1 || true
-  kill "$LIVE_PID" >/dev/null 2>&1 || true
-  wait "$LIVE_PID" >/dev/null 2>&1 || true
   # Final reap of anything the check itself left.
   /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
+  fi
 fi
 
 finalize_test

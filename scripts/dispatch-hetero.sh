@@ -224,6 +224,7 @@
 #                                              #   § Context-window gate.
 #       [--skill-mode off|prompt|native|auto]  # skill transport mode (default: off)
 #       [--skill <name>]                       # repeatable skill name (0+)
+#       [--approved-sha <sha>]                 # require base to resolve to this commit
 #       [--base develop]                       # default; a repo without develop falls back to its
 #                                              #   own default branch (origin/HEAD, then main, then master)
 #       [--timeout 9m]                         # wall deadline (default 9m). It kills the worker
@@ -856,6 +857,7 @@ unset TMUX TMUX_PANE TMUX_TMPDIR
 MODEL=""
 MODEL_IS_DEFAULT=1
 BASE="develop"
+APPROVED_SHA=""
 BASE_INPUT="develop"
 TIMEOUT="9m"
 # Local runner, no limit flags at all: progress-based limits instead of the 9m wall
@@ -4737,6 +4739,7 @@ while [ $# -gt 0 ]; do
     --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;
     --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
     --base) BASE="${2:-}"; BASE_INPUT="$BASE"; BASE_SUPPLIED=1; shift 2 ;;
+    --approved-sha) [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--approved-sha requires a value"; APPROVED_SHA="$2"; shift 2 ;;
     --timeout) TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
     --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; IDLE_TIMEOUT_SOURCE="flag"; shift 2 ;;
     --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--hard-timeout requires a duration"; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; HARD_TIMEOUT_SOURCE="flag"; shift 2 ;;
@@ -4873,6 +4876,18 @@ if [ -n "$REPO_ROOT" ]; then
   # we never cd, so caller behaviour is unchanged.
   cd "$REPO_ROOT" || die_precondition "cannot cd to --repo-root: $REPO_ROOT"
   REPO_ROOT="$(pwd -P)"
+fi
+
+if [ -n "$APPROVED_SHA" ]; then
+  _approved_base="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git rev-parse --verify --end-of-options "${BASE}^{commit}" 2>/dev/null)" || _approved_base=""
+  if [ -z "$_approved_base" ]; then
+    printf '%s\n' '{"status":"blocked","reason":"ref_missing","model_calls":0}'
+    exit 1
+  fi
+  if [ "$_approved_base" != "$APPROVED_SHA" ]; then
+    printf '%s\n' '{"status":"blocked","reason":"ref_moved","model_calls":0}'
+    exit 1
+  fi
 fi
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then

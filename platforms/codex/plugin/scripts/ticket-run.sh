@@ -268,7 +268,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>]
-       [--review-runner <runner>] [--review-model <id>] [--base <ref>]
+       [--review-runner <runner>] [--review-model <id>] [--base <ref>] [--approved-sha <sha>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
        [--worktree-parent <abs dir>] [--live <name>=<sha>] [--known-red <file>] [--dry-run]
 
@@ -295,7 +295,7 @@ EOF
 }
 
 # ---- args ----
-BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
+BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop" ; APPROVED_SHA=""
 IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL="" ; REVIEW_ENDPOINT=""
 WORKTREE_PARENT=""
 KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
@@ -315,6 +315,7 @@ while [ $# -gt 0 ]; do
     --review-runner) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_RUNNER="$2"; shift 2 ;;
     --review-model)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_MODEL="$2"; shift 2 ;;
     --base)          [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE="$2"; shift 2 ;;
+    --approved-sha)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; APPROVED_SHA="$2"; shift 2 ;;
     --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
     --from-branch)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; FROM_BRANCH=1; FROM_BRANCH_ARG="$2"; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
@@ -1127,6 +1128,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   # Gap 3 (worktree placement): the operator can ask for the implementer worktree to live
   # under a per-uid directory (e.g. /run/user/<uid>); passed through only when given, so
   # the rail's own placement default is untouched otherwise.
+  [ -n "$APPROVED_SHA" ] && impl_args+=(--approved-sha "$APPROVED_SHA")
   [ -n "$WORKTREE_PARENT" ] && impl_args+=(--worktree-parent "$WORKTREE_PARENT")
   [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
   [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")

@@ -174,6 +174,26 @@ LOCAL_START_CAP=4
 # Liveness probe seam (same shape as refill-claim.sh's REFILL_CLAIM_PROC_ROOT): tests point it at
 # a dir whose <pid> file says alive|dead|unknown; production reads /proc.
 REFILL_LEASE_PROC_ROOT="${REFILL_CLAIM_PROC_ROOT:-}"
+# ---- refill-unification step 3: 釘住輸入 (pin the inputs) ------------------------------------------------
+# The pre-claim classifier (AUTOPILOT_REFILL_CLASSIFY, e.g. "python3 -B /path/classify.py") answers
+# one decision per ticket BEFORE any claim, joined by task id:
+#   disabled  FLEET_REFILL_SEAT unset or unequal to the seat → the current path is untouched;
+#   triage    no classification: hold — neither dispatch nor claim;
+#   route     non-implementation class: no dispatch, only the route + spec.consumer_owner are logged;
+#   candidate a launch candidate: the spec PINS the inputs the dispatch rides —
+#             brief = spec.brief, base = spec.base, approved_sha (when present) is passed on,
+#             engine = spec.engine_req when present, else the ticket body's 「引擎需求：…」 line.
+#   invalid   non-zero exit, timeout, or invalid JSON: hold and report the error; the ticket text
+#             is NEVER substituted for a classification.
+# AUTOPILOT_REFILL_CLASSIFY unset → the current path runs exactly as before (no classifier call).
+# The decision is read AFTER the pick and BEFORE any claim: triage/hold/route/invalid touch nothing
+# (no lock, no lease); candidate passes eligibility first, then claims.
+CLASSIFY_CMD="${AUTOPILOT_REFILL_CLASSIFY:-}"
+# Test seams (production leaves both empty): the classification command, and the runner of it.
+# Both default to the env above when empty; tests pin a literal script path so the decision is
+# the fixture's, never the environment's.
+REFILL_CLASSIFY_CMD_OVERRIDE="${AUTOPILOT_REFILL_CLASSIFY_TEST:-}"
+CLASSIFY_TIMEOUT_SECS=10
 
 # ---- the renewable per-ticket lease ---------------------------------------------------------------
 # lease_pid_state <pid> — alive | dead | unknown (same rules as refill-claim.sh's executor_state).
@@ -343,6 +363,10 @@ EOF
 
 EXCLUDE="" ; TASK_PIN="" ; FOREGROUND=0
 SEAT="" ; REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)" ; DRY_RUN=0
+# The classifier's pins (step 3, 釘住輸入): empty unless a `candidate` decision set them. The
+# dispatch below rides these ONLY when set — the current path (no classifier / disabled) keeps
+# the ticket body, the rail's default base and the default engine.
+REFILL_PIN_BRIEF="" ; REFILL_PIN_BASE="" ; REFILL_PIN_SHA="" ; REFILL_ENGINE_REQ=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --exclude)    [ $# -ge 2 ] || usage; EXCLUDE="$2"; shift 2 ;;
@@ -380,35 +404,59 @@ runs_dir() {
   fi
 }
 
-# Resolve the implementation seat before claiming work.
-route="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer 2>/dev/null)" || route=""
-route_fields="$(node -e '
-  try {
-    const r=JSON.parse(process.argv[1]), runner=String(r.runner||""), model=String(r.model||""), endpoint=String(r.endpoint||"");
-    const gate=require(process.argv[2]);
-    let localEndpoint=false;
-    if (endpoint) {
-      const resolved=gate.resolveEndpoint(endpoint, process.env);
-      const host=gate.hostOf((resolved && resolved.base_url) || endpoint);
-      localEndpoint=!!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
-    }
-    const isLocal = endpoint ? localEndpoint : /^(local|qwen|qwen4)$/i.test(runner);
-    if (!runner || !model || !isLocal) process.exit(1);
-    if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
-    console.log([runner,model,endpoint].join("\t"));
-  } catch { process.exit(1); }
-' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || {
-  if [ -n "$TASK_PIN" ]; then
-    # Pinned (courier-lease) mode: the leased ticket was NOT dispatched. Return non-zero with a
-    # reason so the relay reports child end error — a zero here would make the relay report ok
-    # for an undispatched lease. Ordinary queue mode keeps its `refill: none` behavior.
-    echo "dispatch-refill: pinned task $TASK_PIN: no local engine available; nothing dispatched" >&2
-    exit 1
-  fi
-  echo 'refill: none reason=no_local_engine'
-  exit 0
+# ---- the implementation engine: resolve, then pin -----------------------------------------------------
+# The "only a LOCAL engine" restriction is REMOVED (refill-unification step 3): an implementer
+# dispatch may ride ANY engine resolve-dispatch resolves — the local qwen seat, grok, cursor, …
+# The order of decision:
+#   1. spec.engine_req (the candidate spec's engine requirement) wins;
+#   2. with no engine_req, the ticket body's 「引擎需求：…」 line is parsed;
+#   3. with neither, the default path resolves the implementer role through resolve-dispatch.
+# A NAMED engine that resolve-dispatch cannot resolve (non-zero exit, no model) is
+# engine_unavailable: the dispatch is blocked with model_calls=0 — it is NEVER substituted with
+# the local engine (the ticket asked for a named engine; riding a different one would be a
+# silent substitution the spec forbids).
+# resolve_engine <engine-name> — one resolve-dispatch call; sets impl_runner/impl_model/impl_endpoint
+# (empty on failure) and returns 0 when the seat resolved. A resolve failure is the caller's
+# engine_unavailable (or, on the default path, the pre-existing no-engine handling).
+resolve_engine() { # <engine-name>
+  local eng="$1" rj
+  rj="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer --engine "$eng" 2>/dev/null)" || rj=""
+  impl_runner="" impl_model="" impl_endpoint=""
+  [ -n "$rj" ] || return 1
+  local fields
+  fields="$(node -e '
+    try {
+      const r=JSON.parse(process.argv[1]), runner=String(r.runner||""), model=String(r.model||""), endpoint=String(r.endpoint||"");
+      if (!runner || !model) process.exit(1);
+      if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
+      console.log([runner,model,endpoint].join("\t"));
+    } catch { process.exit(1); }
+  ' "$rj" 2>/dev/null)" || return 1
+  IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$fields"
+  [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
-IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$route_fields"
+
+# resolve_default_engine — the no-engine_req path: the implementer role's default seat through
+# resolve-dispatch, local-first as the resolver decides. The LOCAL-ONLY filter that used to sit
+# here is REMOVED: any runner the resolver names (local, grok, cursor, …) rides. A resolver
+# failure keeps the pre-existing handling (pinned: exit 1; queue: `refill: none`).
+resolve_default_engine() {
+  local route
+  route="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer 2>/dev/null)" || route=""
+  impl_runner="" impl_model="" impl_endpoint=""
+  [ -n "$route" ] || return 1
+  local fields
+  fields="$(node -e '
+    try {
+      const r=JSON.parse(process.argv[1]), runner=String(r.runner||""), model=String(r.model||""), endpoint=String(r.endpoint||"");
+      if (!runner || !model) process.exit(1);
+      if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
+      console.log([runner,model,endpoint].join("\t"));
+    } catch { process.exit(1); }
+  ' "$route" 2>/dev/null)" || return 1
+  IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$fields"
+  [ -n "$impl_runner" ] && [ -n "$impl_model" ]
+}
 
 # One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
 # failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
@@ -548,6 +596,132 @@ done <<< "$candidates"
 
   if [ -z "$pick_id" ]; then
     echo "refill: none"
+    exit 0
+  fi
+fi
+
+# ---- 3b. the pre-claim classification (refill-unification step 3, 釘住輸入) -------------------------------
+# ONE classifier call per refill, joined by task id, AFTER the pick and BEFORE any claim. The
+# decision decides what this refill does with the picked ticket:
+#   disabled  the current path is untouched (no pin, no engine_req, the default seat);
+#   candidate the spec PINS the inputs: brief = spec.brief, base = spec.base, approved_sha on,
+#             engine = spec.engine_req (else the ticket body's 「引擎需求：…」 line);
+#   triage    hold: no dispatch, no claim — the ticket is not classified yet;
+#   route     no dispatch: only the route + spec.consumer_owner are logged (non-implementation);
+#   invalid   hold and report the error (non-zero exit, timeout, invalid JSON); the ticket text
+#             is NEVER substituted for a classification.
+# AUTOPILOT_REFILL_CLASSIFY unset → this whole block is skipped: the current path runs exactly
+# as before. The decision is read before the claims, so triage/hold/route/invalid touch nothing
+# (no lock taken, no lease written) — a hold must never consume the slot cap.
+# classify_decision <ticket> — prints the one JSON line on stdout; rc 0 = the classifier answered
+# (any action), rc 1 = the classifier could not be run or answered invalidly (hold + report).
+classify_decision() { # <ticket>
+  local cmd="$1" ticket="$2" out rc
+  out="$(timeout "$CLASSIFY_TIMEOUT_SECS" bash -c "$cmd --seat \"\$1\" --task \"\$2\"" bash "$SEAT" "$ticket" 2>/dev/null)"
+  rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$out" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try { const j = JSON.parse(s); if (j && typeof j === "object" && typeof j.action === "string") process.stdout.write(JSON.stringify(j)); else process.exit(1); }
+      catch { process.exit(1); }
+    });' || return 1
+  return 0
+}
+
+if [ -n "$CLASSIFY_CMD" ]; then
+  classify_cmd="$CLASSIFY_CMD"
+  [ -n "$REFILL_CLASSIFY_CMD_OVERRIDE" ] && classify_cmd="$REFILL_CLASSIFY_CMD_OVERRIDE"
+  classify_json="$(classify_decision "$classify_cmd" "$pick_id")"; classify_rc=$?
+  if [ "$classify_rc" -ne 0 ]; then
+    # Invalid: hold and report. Nothing is dispatched, claimed or leased; the ticket stays open
+    # for the next round (a hold is not a failure of the ticket — the classifier is unavailable).
+    echo "dispatch-refill: classifier unavailable for task=$pick_id; hold, nothing dispatched" >&2
+    exit 1
+  fi
+  classify_action="$(printf '%s' "$classify_json" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).action||""))}catch{process.stdout.write("")}});')"
+  case "$classify_action" in
+    disabled)
+      # FLEET_REFILL_SEAT unset or unequal to this seat: the current path, untouched.
+      : ;;
+    triage)
+      # No classification: hold — neither dispatch nor claim. The ticket stays open.
+      echo "refill: hold task=$pick_id (triage: no classification; nothing dispatched, nothing claimed)"
+      exit 0 ;;
+    route)
+      # Non-implementation class: no dispatch. Record the route + consumer owner, then end.
+      route_info="$(printf '%s' "$classify_json" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{try{const sp=JSON.parse(s).spec||{};process.stdout.write(String(sp.route||"")+"\t"+String(sp.consumer_owner||""))}catch{process.stdout.write("\t")}});')"
+      IFS=$'\t' read -r route_name route_owner <<< "$route_info"
+      echo "refill: route task=$pick_id route=${route_name:-<none>} consumer_owner=${route_owner:-<none>} (not dispatched)"
+      exit 0 ;;
+    candidate)
+      # A launch candidate: the spec pins the inputs this dispatch rides.
+      spec_json="$(printf '%s' "$classify_json" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{try{process.stdout.write(JSON.stringify(JSON.parse(s).spec||{}))}catch{process.stdout.write("{}")}});')"
+      spec_brief="$(printf '%s' "$spec_json" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).brief||""))}catch{process.stdout.write("")}});')"
+      spec_base="$(printf '%s' "$spec_json" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).base||""))}catch{process.stdout.write("")}});')"
+      spec_sha="$(printf '%s' "$spec_json" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{try{const v=JSON.parse(s).approved_sha;process.stdout.write(v==null?"":String(v))}catch{process.stdout.write("")}});')"
+      spec_engine_req="$(printf '%s' "$spec_json" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{try{const v=JSON.parse(s).engine_req;process.stdout.write(v==null?"":String(v))}catch{process.stdout.write("")}});')"
+      REFILL_PIN_BRIEF="$spec_brief"
+      REFILL_PIN_BASE="$spec_base"
+      REFILL_PIN_SHA="$spec_sha"
+      REFILL_ENGINE_REQ="$spec_engine_req"
+      ;;
+    *)
+      # An unknown action is invalid: hold and report (never guess an action).
+      echo "dispatch-refill: classifier returned unknown action '$classify_action' for task=$pick_id; hold, nothing dispatched" >&2
+      exit 1 ;;
+  esac
+fi
+
+# ---- 3c. the engine decision (step 3: engine_req 優先，內文「引擎需求：…」次之) -------------------------------
+# The order of decision is fixed: spec.engine_req first; with no engine_req, the ticket body's
+# 「引擎需求：…」 line; with neither, the default seat (resolve-dispatch, local-first as the
+# resolver decides). A NAMED engine that resolve-dispatch cannot resolve is engine_unavailable:
+# blocked with model_calls=0, exit 1 — NEVER substituted with the local engine.
+# The body's engine line is read from the ticket's OWN show row (the same row the brief reads);
+# an unreadable body simply has no engine line and falls to the default.
+engine_blocked() { # <reason> — the engine_unavailable block every named-engine failure shares
+  echo "dispatch-refill: task=$pick_id blocked reason=$1 model_calls=0; nothing dispatched" >&2
+  exit 1
+}
+# engine_req_of <text> — the first 「引擎需求：…」 line's value (the rest of that line, trimmed).
+engine_req_of() {
+  printf '%s' "$1" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      const m = s.match(/引擎需求[：:][ \t]*(\S+)/);
+      process.stdout.write(m ? m[1] : "");
+    });'
+}
+if [ -n "$REFILL_ENGINE_REQ" ]; then
+  # spec.engine_req wins.
+  engine_name="$REFILL_ENGINE_REQ"
+  engine_source="spec.engine_req"
+else
+  # No engine_req: the ticket body's 「引擎需求：…」 line, read from the ticket's OWN show row.
+  # An unreadable body simply has no engine line and falls to the default seat.
+  engine_body="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      let j; try { j = JSON.parse(s); } catch { process.exit(0); }
+      if (!j || typeof j !== "object") process.exit(0);
+      process.stdout.write(String(j.body || ""));
+    });' 2>/dev/null)" || engine_body=""
+  engine_name="$(engine_req_of "$engine_body")"
+  engine_source="ticket body 引擎需求"
+fi
+if [ -n "$engine_name" ]; then
+  if resolve_engine "$engine_name"; then
+    : # the named seat resolved; impl_* now name it
+  else
+    engine_blocked "engine_unavailable"
+  fi
+else
+  # No engine_req: the default seat. The local-only filter is gone; any runner the resolver
+  # names rides. A resolver failure keeps the pre-existing handling.
+  if ! resolve_default_engine; then
+    if [ -n "$TASK_PIN" ]; then
+      echo "dispatch-refill: pinned task $TASK_PIN: no engine available; nothing dispatched" >&2
+      exit 1
+    fi
+    echo 'refill: none reason=no_engine'
     exit 0
   fi
 fi
@@ -780,23 +954,33 @@ brief_file="$(mktemp -t dispatch-refill-brief-XXXXXX)" || { echo "dispatch-refil
 # The lease moves to `running` the moment the run starts, and the ticket-run child renews it
 # every LEASE_RENEW_SECS (a renewable lease: the hold outlives one lease period of a long run).
 lease_set_stage "$pick_id" running
-show_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null || true)"
-{
-  printf 'Fleet-Task: %s\n\n' "$pick_id"
-  if [ -n "$show_json" ]; then
-    printf '%s' "$show_json" | node -e '
-      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-        let j; try { j = JSON.parse(s); } catch { process.exit(0); }
-        if (!j || typeof j !== "object") process.exit(0);
-        const title = String(j.title || "").trim();
-        const body = String(j.body || "").trim();
-        if (title) process.stdout.write(title + "\n\n");
-        if (body) process.stdout.write(body + "\n");
-      });'
-  fi
-  # A ticket whose body could not be read still gets its header line: the trailer stays
-  # traceable and ticket-run gets a non-empty brief.
-} > "$brief_file"
+# A candidate spec's brief IS the brief (step 3): the classifier's spec.brief replaces the
+# ticket body — the ticket text is never substituted for a classification. The header line stays
+# first so the Fleet-Task trailer remains traceable.
+if [ -n "$REFILL_PIN_BRIEF" ]; then
+  {
+    printf 'Fleet-Task: %s\n\n' "$pick_id"
+    printf '%s\n' "$REFILL_PIN_BRIEF"
+  } > "$brief_file"
+else
+  show_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null || true)"
+  {
+    printf 'Fleet-Task: %s\n\n' "$pick_id"
+    if [ -n "$show_json" ]; then
+      printf '%s' "$show_json" | node -e '
+        let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+          let j; try { j = JSON.parse(s); } catch { process.exit(0); }
+          if (!j || typeof j !== "object") process.exit(0);
+          const title = String(j.title || "").trim();
+          const body = String(j.body || "").trim();
+          if (title) process.stdout.write(title + "\n\n");
+          if (body) process.stdout.write(body + "\n");
+        });'
+    fi
+    # A ticket whose body could not be read still gets its header line: the trailer stays
+    # traceable and ticket-run gets a non-empty brief.
+  } > "$brief_file"
+fi
 
 # ---- 6. dispatch (detached; the child releases both claims on exit) ------------------------------------
 # Every failure below exits 1 WHILE the EXIT trap is still armed, so the slot and ticket holds are
@@ -877,6 +1061,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
   AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
     setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
+    ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
     --impl-runner "$impl_runner" --impl-model "$impl_model" \
     ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
   fg_worker_pid=$!
@@ -1000,6 +1185,8 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   printf ' %q' setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
+  [ -n "$REFILL_PIN_BASE" ] && printf ' %q' --base "$REFILL_PIN_BASE"
+  [ -n "$REFILL_PIN_SHA" ] && printf ' %q' --approved-sha "$REFILL_PIN_SHA"
   printf ' &\nworker_pid=$!\nwait "$worker_pid"\nrc=$?\nworker_pid=""\n'
   printf 'if [ "$rc" -ne 0 ]; then\n'
   printf '  mkdir -p %q && node -e %q %q %q %q "$rc" %q || echo "refill: cannot record failure" >&2\n' \

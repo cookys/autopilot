@@ -599,12 +599,14 @@ const STANDALONE = ['context-budget', 'subagent-refill', 'native-msg-flush', 'wo
 function runWiring(scripts) {
   const dir = fakeDir(scripts);
   const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500' });
-  const { parseChainCommand } = require('../scripts/lib/chain-command.js');
+  const { parseChainCommand, unwrapHookCommand } = require('../scripts/lib/chain-command.js');
   const results = [];
   for (const g of require('./hooks.json').hooks.PostToolUse) {
     if (!new RegExp(`^(?:${g.matcher})$`).test('Bash')) continue;
     for (const h of g.hooks) {
-      const chain = parseChainCommand(h.command);
+      // Wrapped forms (`sh <p>hooks/fleet-hook-run.sh post-tool-chain ...`) unwrap first: the wrapper's node
+      // fallback runs hooks/<name>.js, so the chain the registration hosts is the unwrapped command's chain.
+      const chain = parseChainCommand(unwrapHookCommand(h.command));
       if (chain) {
         const members = chain.members.filter((s) => s in scripts);
         if (!members.length) continue;

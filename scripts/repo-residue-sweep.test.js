@@ -467,7 +467,7 @@ test('partition is entered without a deadline and skipped on expiry', () => {
   const source = fs.readFileSync(SWEEP, 'utf8')
     .replace('function partitionDispatchBranches(branches, {', 'function partitionDispatchBranches(branches, {')
     .replace('  const doomedIntegrated = [];', '  globalThis.__partitionEntries++;\n  const doomedIntegrated = [];')
-    .replace('module.exports = { parseSchema2Marker };', 'module.exports = { parseSchema2Marker, computeNeedsHuman };');
+    .replace('module.exports = { parseSchema2Marker', 'module.exports = { parseSchema2Marker, computeNeedsHuman');
   const mod = new Module(SWEEP, module);
   mod.filename = SWEEP;
   mod.paths = module.paths;
@@ -487,7 +487,7 @@ test('needs-human deadline reports the active reminder and partition phases', ()
   const Module = require('node:module');
   const original = fs.readFileSync(SWEEP, 'utf8');
   for (const phase of ['archiveReminders', 'partitionDispatch']) {
-    let source = original.replace('module.exports = { parseSchema2Marker };', 'module.exports = { parseSchema2Marker, computeNeedsHuman };');
+    let source = original.replace('module.exports = { parseSchema2Marker', 'module.exports = { parseSchema2Marker, computeNeedsHuman');
     if (phase === 'archiveReminders') source = source.replace("const fe = git(ctx.mainPath, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']);", "ctx.deadline.expired = true; const fe = { ok: false };");
     else source = source.replace('    const part = partitionDispatchBranches(branches, {', '    ctx.deadline.expired = true; const part = partitionDispatchBranches(branches, {');
     const mod = new Module(SWEEP, module); mod.filename = SWEEP; mod.paths = module.paths; mod._compile(source, SWEEP);
@@ -622,9 +622,10 @@ test('scan --deadline-ms: expiry during the branch-phase worktree listing publis
     // under a 2000 ms deadline, so the deadline crosses INSIDE that mandatory lookup. mustGit must
     // treat the refusal as a deadline (partial report, completed rows kept), not as a git failure:
     // with a plain Error the process exits 2 and publishes nothing. Red without the fix.
-    // The sweep calls git as `-c v -c v -C <repo> <sub> ...`, so the subcommand sits at $7/$8 — a
-    // `case "$*"` pattern joins the args into one string and never matches " worktree list".
-    // The case pattern quotes only its literal prefix: a fully quoted pattern globs nothing in sh.
+    // The sweep calls git as `-c v -c v -c v -C <repo> <sub> ...`: a fully quoted `case "$*"` pattern
+    // joins the args into one string and never matches " worktree list". Positional indices ($7/$8,
+    // $9/$10, ...) are brittle — they shift when git()'s -c prefix grows — so the shim matches by
+    // VALUE position instead: the subcommand pair is the only adjacent "worktree"/"list" in argv.
     const { repo, bin } = makeDeadlineRepo(root);
     fs.mkdirSync(bin, { recursive: true });
     const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
@@ -634,7 +635,12 @@ test('scan --deadline-ms: expiry during the branch-phase worktree listing publis
     const lines = [
       '#!/bin/sh',
       `for a in ${Q}${D}@${Q}; do printf '%s\\n' "$a" >> ${log}; done`,
-      `if [ ${Q}${D}7${Q} = worktree ] && [ ${Q}${D}8${Q} = list ]; then`,
+      `prev=; hit=0`,
+      `for a in ${Q}${D}@${Q}; do`,
+      `  if [ "$prev" = worktree ] && [ "$a" = list ]; then hit=1; fi`,
+      `  prev="$a"`,
+      `done`,
+      `if [ $hit -eq 1 ]; then`,
       `  n=$(( $(cat ${path.join(root, 'match-count')} 2>/dev/null || echo 0) + 1 )); echo $n > ${path.join(root, 'match-count')}`,
       `  if [ $n -eq 3 ]; then sleep 3; fi`,
       `fi`,

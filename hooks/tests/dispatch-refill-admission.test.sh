@@ -326,6 +326,10 @@ fi
 # wrapper is gone. Proven on the DETACHED path (the wrapper file's own traps do the killing):
 # a detached dispatch runs a slow stub, the wrapper gets SIGTERM mid-run, and afterwards the
 # stub (the worker) AND the renewal loop must both be gone.
+# Earlier detached wrappers may still clean up their records; isolate this case's store.
+STATE="$TEST_TMP/caseE-state"
+LEASE_DIR="$STATE/refill-leases"
+export AUTOPILOT_STATE_DIR="$STATE"
 setup_fleet
 write_stub_queue
 printf '{"title":"term ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
@@ -426,6 +430,7 @@ fi
 # The local limit counts live leases independently of the eight global slots.
 setup_fleet
 write_stub_queue
+printf '{"title":"cap ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store
 mkdir -p "$LEASE_DIR"
 for i in 1 2 3 4; do

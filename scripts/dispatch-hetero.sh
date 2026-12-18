@@ -307,11 +307,17 @@
 #                                               #   paths. When absent, the scope is derived
 #                                               #   from the --prompt-file brief's
 #                                               #   "SCOPE: You may create or modify ONLY these
-#                                               #   paths: ..." line (scripts/lib/write-scope.js).
-#                                               #   Neither given: no check (existing behavior).
-#                                               #   A staged change outside the scope refuses the
-#                                               #   wrapper commit before it happens: status
-#                                               #   scope_violation, worktree kept (fail closed).
+#                                               #   paths: ..." line or a bare "Scope: a, b"
+#                                               #   line (scripts/lib/write-scope.js).
+#                                               #   Neither given: the run is NOT blocked —
+#                                               #   it just logs scope=absent.
+#                                               #   A change outside the scope refuses the
+#                                               #   round: status scope_violation, worktree
+#                                               #   kept (fail closed). Both commit paths are
+#                                               #   checked over the round's base..HEAD diff:
+#                                               #   the wrapper's staged delta before its
+#                                               #   capture commit, and the implementer's own
+#                                               #   committed range in classify_outcome.
 #       [--conformance-intent <path>]           # REQUIRED when the contract carries
 #                                               #   frozen_four_tuple: the round's declared
 #                                               #   intent, gated pre-spawn by
@@ -1411,6 +1417,21 @@ WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the wor
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
 REUSE_BRANCH_LOCK_FD=""  # common-dir flock spanning a --reuse-branch attach: tip read, occupancy check, -c<nonce> pick, worktree add (closed when the block ends)
 WT_PENDING_RECORD=""  # crash-recovery record published before git worktree add
+# --- H01 worktree-registry wiring (plan 2026-12-18-wt-registry-a01-a02.md; Fleet-Task
+# 01M9WEXAGS9AX4Q7F35MHZ5E3B). Seam: AUTOPILOT_WT_REGISTRY_CLI (absolute path to the registry
+# CLI). UNSET = the rail is disabled: every registry step below is a no-op and the dispatch
+# behaves exactly as before this wiring. A configured-but-broken registry is fail-open: the
+# steps warn on stderr, never change the dispatch rc, and never delete anything.
+AUTOPILOT_WT_REGISTRY_SEAT="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-${FLEET_MEMBER:-${FLEET_SEAT:-}}}}"
+WT_REGISTRY_ACTIVE=0            # 1 only when the seam is set AND the CLI passed the version probe
+WT_REG_CLI=""
+WT_REG_ID=""                    # registry resource id == WT_RUN_ID (set once, post-add)
+WT_REG_REV=1                    # revision read from the CLI's last successful get/create
+WT_REG_GEN=1                    # owner_generation likewise (create always starts at 1/1)
+WT_REG_CREATE_OK=0              # registry create persisted (rc 0) before the add ran
+WT_REG_ACTIVATE_OK=0            # registry activate persisted after the add ran
+WT_REG_ACTIVATE_PID=""          # the shell pid activate recorded as owner ($$ at activate time)
+WT_REG_CREATE_ERROR=""          # last registry create failure text (closeout --create-error)
 # --- R1 detach / durable-result plumbing (all OPTIONAL; absent ⇒ byte-identical legacy behavior) ---
 # When --ledger/--run-id/--stage are ALL supplied AND detach is on (DISPATCH_DETACH!=0, the
 # default), the long-running engine worker is run inside a `setsid` session that SURVIVES the
@@ -1442,6 +1463,32 @@ OUTCOME_GATE_ATTEMPTS=0
 OUTCOME_RESOURCES_CREATED=0
 OUTCOME_ZERO_DIFF_RECEIPT_DIGEST=""
 CLASSIFIED_ERROR=""   # set by passive_capture (classify-error once per outcome); read by classify_outcome
+# --- lane closeout hook (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
+# All OPTIONAL: without these flags the stdout JSON and exit code are byte-identical to before.
+# With them, the dispatcher calls the hook ONCE per ACCEPTED attempt, after the result and the
+# branch sync are final and before the EXIT cleanup releases the ticket/digest locks. The hook's
+# outcome lands in an atomic receipt at <runs>/<run_id>/<attempt_id>/after-run.json with an
+# INDEPENDENT closeout_rc; a hook failure NEVER rewrites the stdout JSON or the exit code, and a
+# redispatch re-exec (endpoint fallback, busy retry, bench-window) does NOT fire it when it is
+# NON-FINAL — only the final accepted process does (item 4: a mid-run redispatch must not trigger
+# closeout). MUST-FIX reexec-closeout-owner: the re-exec chain REPLACES this process, so a marker
+# process that reaches a classified FINAL result (OUTCOME_STATUS non-empty) IS the final process
+# and owns the hook; only a non-final re-exec stands down.
+AFTER_RUN_CMD=""            # --after-run: single executable path, never run through a shell
+AFTER_RUN_TIMEOUT_INPUT=""  # --after-run-timeout: duration; default 10m (item 2), written to the receipt
+AFTER_RUN_TIMEOUT_SECS=""   # resolved seconds, recorded in the receipt
+LANE_ATTEMPT_ID=""          # --attempt-id: unique per attempt; receipts and locks are keyed run_id+attempt_id
+LANE_RUNS_DIR=""            # --lane-runs: <runs> root for the receipt; the receipt is <runs>/<run_id>/<attempt_id>/after-run.json
+AFTER_RUN_RECEIPT=""        # <runs>/<run_id>/<attempt_id>/after-run.json once resolved
+AFTER_RUN_IMPL_JSON=""      # absolute path of the final result JSON handed to the hook
+AFTER_RUN_CLASS=""          # candidate | retryable_no_commit | terminal | unknown (plan classification)
+AFTER_RUN_DONE=0            # 1 once the hook path ran to completion (or the receipt was deduped)
+AFTER_RUN_REEXEC=0          # 1 when this process is a redispatch re-exec: only a NON-FINAL re-exec stands down (a marker that reaches a classified final result IS the final process — MUST-FIX reexec-closeout-owner)
+AFTER_RUN_TICKET_RUN=""     # --after-run-ticket-run: the ticket-run path handed to the hook as LANE_TICKET_RUN
+AFTER_RUN_SIGNALLED=0       # 1 when an INT/TERM/HUP interrupted this process mid-attempt: the hook must not run (unknown)
+LANE_ADMISSION_REPO_ROOT="" # item 11 admission snapshot: the absolute intake repo (--repo-root), frozen at flag validation
+LANE_ADMISSION_HETERO_CLONE="" # item 11 admission snapshot: the absolute dispatch clone (main checkout), frozen at flag validation
+LANE_CALLER_CHECKOUT=""     # item 11: the dispatch clone's toplevel, captured from the caller's cwd BEFORE cd "$REPO_ROOT" (after the cd it would always equal REPO_ROOT)
 EFFORT_REJECTED_ERR_LINE=""   # verbatim effort-rejection line (<=300 chars) for the manifest error field; set by passive_capture, consumed by classify_outcome
 # FINDING 6 fix (2026-08-22 review repair): AUTOPILOT_STRIKE_WRITER=off is a debug
 # escape hatch that suppresses seat_strike_capture's write. Left silent, a suppressed
@@ -1529,11 +1576,25 @@ _end_sweep_integration_ref() {
 # that already transferred the worktree skips. A second call is a no-op.
 dispatch_residue_closeout() {
   [ "${DISPATCH_CLOSEOUT_DONE:-0}" = 1 ] && return 0
+  # A lane-hook closeout attempt that ended in a receipt-less crash is UNKNOWN: the worktree is
+  # evidence for the manual verification the plan requires (缺 receipt 或 unknown 必須人工查),
+  # so the automatic residue closeout must not reap it. The receipt itself is the signal.
+  if [ -n "${AFTER_RUN_CMD:-}" ] && [ "${AFTER_RUN_REEXEC:-0}" -ne 1 ] \
+     && [ -n "${DISPATCH_RUN_ID:-}" ] && [ -n "${LANE_ATTEMPT_ID:-}" ]; then
+    local _ar_dir="${LANE_RUNS_DIR:-}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}"
+    if [ -d "$_ar_dir" ] && [ ! -f "$_ar_dir/after-run.json" ]; then
+      printf 'dispatch-hetero: residue closeout skipped: lane attempt %s/%s has no after-run receipt (unknown; manual verification required)\n' \
+        "$DISPATCH_RUN_ID" "$LANE_ATTEMPT_ID" >&2
+      return 0
+    fi
+  fi
   if [ "${_CONT_WO_PARENT_TRANSFERRED:-0}" = 1 ] && [ "${IN_DETACHED_CHILD:-0}" != 1 ]; then
     return 0
   fi
   [ "${DISPATCH_CLOSEOUT_ARMED:-0}" = 1 ] || return 0
   DISPATCH_CLOSEOUT_DONE=1
+  # The lane-hook unknown guard above already returned without marking DONE when the receipt is
+  # missing; from here the closeout either ran or is a no-op — mark it done for this process.
   local repo="${IDENTITY_REPO_ROOT:-}"
   [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$repo" ] || return 0
@@ -1580,6 +1641,16 @@ dispatch_residue_closeout() {
   else
     CLOSEOUT_EMIT_JSON="$out"
   fi
+  # Plan step 5 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the H01 registry closeout rides the
+  # SAME one-shot guard (DISPATCH_CLOSEOUT_DONE above), runs after the residue record so a
+  # residue failure cannot skip it, and is fail-open: the seam unset is the disabled case, and
+  # any registry/closeout failure only prints — this function's rc and the dispatch rc never
+  # change. Runs on every terminal path: cleanup EXIT trap, detached_main, inline path.
+  # WT_RUN_ID is the resource id the create/activate wrote; the empty case is the pre-worktree
+  # exit (no add ever ran), where there is nothing to close out through the registry.
+  if [ -n "${WT_RUN_ID:-}" ]; then
+    _wt_reg_closeout || true
+  fi
   # Reap expired hetero-clone worktrees without blocking or changing this exit.
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
     local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
@@ -1608,9 +1679,250 @@ dispatch_residue_closeout() {
   return 0
 }
 
+# ============================ lane closeout hook (plan 2026-12-18-lane-launch.md) ============================
+# One call per ACCEPTED attempt, after the result JSON and the branch sync are final and BEFORE
+# the EXIT cleanup releases the ticket/digest locks. Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB.
+# Contract (plan § 介面：dispatcher 收尾鉤子):
+#   - the hook is a SINGLE executable, never run through a shell:
+#       cmd <impl-json-abs-path> <branch> <ticket>   (empty ticket = empty-string argument)
+#   - env: LANE_IMPL_JSON LANE_BRANCH LANE_TICKET LANE_DISPATCH_RC LANE_REPO_ROOT LANE_HETERO_CLONE
+#     LANE_PREPARED_BRIEF LANE_BASE_SHA LANE_TICKET_RUN LANE_RECEIPT LANE_RUN_ID LANE_ATTEMPT_ID
+#     LANE_ATTEMPT_CLASS — all paths absolute and validated. LANE_REPO_ROOT is the absolute
+#     intake repo (--repo-root) and LANE_HETERO_CLONE the absolute dispatch clone (main
+#     checkout): both frozen at flag validation into the admission snapshot (distinct required;
+#     no live fallback, MUST-FIX lane-repo-root-unspecified) and carried on the receipt.
+#   - the stdout JSON and the exit code stay the DISPATCH result only: a hook failure, timeout or
+#     crash NEVER rewrites them. The hook's own outcome lands in the atomic receipt
+#     <runs>/<run_id>/<attempt_id>/after-run.json with an independent closeout_rc.
+#   - early refusals (lane_busy, die_precondition, die_probe_unavailable, capability_refused,
+#     blocked) never call the hook. A NON-FINAL redispatch re-exec never calls it either: the
+#     mid-run attempt is not the accepted attempt (item 4). MUST-FIX reexec-closeout-owner: a
+#     marker process that reaches a classified FINAL result IS the final process (the re-exec
+#     chain replaces it) and DOES call the hook — the old unconditional skip lost that receipt.
+#   - a signal that interrupted the attempt suppresses the hook call (unknown receipt, resources
+#     kept); the run+attempt lock and the receipt dedup make the call once-per-attempt even
+#     across a crashed-caller retry.
+# ADMISSION: the ticket lock is taken NON-BLOCKING (flock -n): a held lock is a refusal shape —
+# one lane_busy JSON on stdout, exit 0, before any worktree or receipt exists, and cleanup()
+# never calls the hook on that path (the exit-0 happens before the locks are taken; the hook's
+# own guards keep it hook-free and receipt-free as a second layer). An attempt that WAS
+# accepted (the ticket lock held, the run identity final) and is then interrupted by a
+# catchable signal — worktree exists, impl JSON may not — is the plan's unknown verdict: the
+# cleanup-pass guard below creates the attempt tree and lands the unknown receipt.
+#
+# PLACEMENT: cleanup() calls lane_after_run_hook FIRST, before the digest/ticket locks are
+# released. cleanup() is the one process-wide exit funnel: it fires after the inline path's
+# final emit, after the detached parent relays the child's result, and on every early exit and
+# signal path (the re-trapped INT/TERM/HUP traps all `exit`, and exit runs the EXIT trap).
+# That gives one call site with exactly the plan's ordering — result + branch sync final,
+# resources still held — with NO hook call on lane_busy (exit 0 happens before the locks are
+# taken and no worktree exists), on any die_* early refusal (nothing was accepted; the plan
+# says early refusals never call the hook), or on a NON-FINAL redispatch re-exec
+# (AFTER_RUN_REEXEC=1 with no classified outcome; MUST-FIX reexec-closeout-owner).
+# The detached child calls the hook itself after its result + exit sidecar are durable and sets
+# AFTER_RUN_DONE=1, so the parent's cleanup pass (which also sources the state file) skips; a
+# child that died before that point leaves the receipt absent and the parent's cleanup writes
+# the plan's crash-without-receipt unknown verdict — never an auto-rerun.
+
+_lane_hook_state_dir() { # <runs>/<run_id>/<attempt_id>
+  local runs="${LANE_RUNS_DIR:-}"
+  [ -n "$runs" ] || return 1
+  printf '%s/%s/%s' "$runs" "$DISPATCH_RUN_ID" "$LANE_ATTEMPT_ID"
+}
+
+_lane_hook_write_receipt() { # status closeout_rc extra_stderr_path
+  # Atomic write: tmp in the same dir, then mv. Best-effort by contract — a failure is reported
+  # on stderr (manual verification path) and NEVER changes the dispatch result or exit.
+  # Refusal shape (see lane_after_run_hook): no attempt tree exists => nothing was accepted =>
+  # no receipt is written here either (a refusal never produces a receipt of any status).
+  local dir status="$1" rc="$2" errpath="${3:-}"
+  dir="$(_lane_hook_state_dir)" || return 0
+  [ -d "$dir" ] || return 0
+  mkdir -p "$dir" 2>/dev/null || {
+    echo "dispatch-hetero: after-run receipt dir not creatable: $dir (manual verification required)" >&2
+    return 0
+  }
+  local tmp="$dir/.after-run.json.tmp.$$" err_json="null"
+  [ -n "$errpath" ] && err_json="\"$(_flat_json_escape "$errpath")\""
+  # Item 11: the attempt receipt carries the admission snapshot (the roots the hook was handed),
+  # so a later reader can prove which repo/clone the closeout ran against.
+  printf '{ "status": "%s", "closeout_rc": %s, "run_id": "%s", "attempt_id": "%s", "attempt_class": "%s", "dispatch_rc": %s, "hook": "%s", "repo_root": "%s", "hetero_clone": "%s", "stderr_log": %s, "at": "%s" }\n' \
+    "$status" "$rc" "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$(_flat_json_escape "$LANE_ATTEMPT_ID")" \
+    "$(_flat_json_escape "${AFTER_RUN_CLASS:-unknown}")" "${OUTCOME_EXIT:-1}" \
+    "$(_flat_json_escape "$AFTER_RUN_CMD")" "$(_flat_json_escape "${LANE_ADMISSION_REPO_ROOT:-}")" "$(_flat_json_escape "${LANE_ADMISSION_HETERO_CLONE:-}")" \
+    "$err_json" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null || {
+    rm -f "$tmp" 2>/dev/null
+    echo "dispatch-hetero: after-run receipt not writable: $dir (manual verification required)" >&2
+    return 0
+  }
+  mv -f "$tmp" "$dir/after-run.json" 2>/dev/null || {
+    rm -f "$tmp" 2>/dev/null
+    echo "dispatch-hetero: after-run receipt not movable: $dir (manual verification required)" >&2
+  }
+  return 0
+}
+
+lane_after_run_hook() {
+  [ -n "${AFTER_RUN_CMD:-}" ] || return 0
+  # MUST-FIX reexec-closeout-owner: only a NON-FINAL redispatch re-exec stands down. A marker
+  # carried into a process that reached a FINAL result (classify_outcome ran: OUTCOME_STATUS
+  # non-empty) IS that final process — the re-exec chain (endpoint fallback, busy retry,
+  # bench-window) replaces this process, so nothing later owns the hook: the final result must
+  # persist impl.json and call the hook (receipt + closeout), never skip them. The marker alone
+  # no longer suppresses: a process that never classified (died, refused) still stands down.
+  if [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && [ -z "${OUTCOME_STATUS:-}" ]; then
+    return 0
+  fi
+  [ "${AFTER_RUN_DONE:-0}" -eq 1 ] && return 0
+  # The run identity must be final before anything is keyed on it (DISPATCH_RUN_ID is set in the
+  # top-level flow; a precondition that dies before that has no run identity and never accepted
+  # an attempt — early refusals never call the hook).
+  [ -n "${DISPATCH_RUN_ID:-}" ] || return 0
+  local dir receipt
+  dir="$(_lane_hook_state_dir)" || return 0
+  # Refusal shape: no attempt tree exists => this process never accepted an attempt (early
+  # refusal, lane_busy, or a signal BEFORE the ticket lock was taken). It must neither call the
+  # hook nor write a receipt: a refused attempt never started. An ACCEPTED attempt (the ticket
+  # lock held — AUTOPILOT_TICKET_LOCK_PATH is exported right after acquisition) that is
+  # interrupted mid-run by a catchable signal reaches cleanup with no attempt dir yet (the tree
+  # is only mkdir'd at impl-JSON persistence time): that is the plan's unknown verdict, so the
+  # dir is created here before the receipt — a signal after admission is NEVER a refusal shape.
+  if [ ! -d "$dir" ]; then
+    if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ] && [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+      mkdir -p "$dir" 2>/dev/null || true
+    fi
+    if [ ! -d "$dir" ]; then
+      return 0
+    fi
+  fi
+  receipt="$dir/after-run.json"
+  # Dedup: a final receipt means this attempt's closeout already landed (a crashed caller
+  # retrying cleanup, or a second closeout pass). Never call the hook twice; never overwrite
+  # the receipt. A crash WITHOUT a receipt stays unknown — the caller must not auto-rerun.
+  if [ -f "$receipt" ]; then
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  # The result is final iff classify_outcome ran (it always assigns OUTCOME_STATUS on the
+  # accepted path, even for a failure verdict). An empty status means the process died before
+  # classification — a hard kill, an OOM, or a signal: no reliable JSON, no hook call, unknown,
+  # resources kept (plan § 訊號或無可靠 JSON 時不呼叫). This is the SIGKILL-uncatchable case;
+  # a catchable INT/TERM/HUP is marked by the signal traps (AFTER_RUN_SIGNALLED=1) and lands
+  # here too: the trap's `exit` runs cleanup with no classified outcome.
+  if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ] || [ -z "${OUTCOME_STATUS:-}" ]; then
+    echo "dispatch-hetero: after-run skipped: the attempt was interrupted before a reliable result (unknown; manual verification required)" >&2
+    _lane_hook_write_receipt "unknown" 124 ""
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  local impl_json="${AFTER_RUN_IMPL_JSON:-}" branch="${BRANCH:-}" ticket="${HETERO_FLEET_TASK_ID:-}"
+  # The impl JSON must exist and be reliable, and the ticket must be a ULID or empty. Anything
+  # else is unknown without a call (manual verification), never a fabricated receipt success.
+  if [ ! -f "$impl_json" ] || ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$impl_json" 2>/dev/null; then
+    echo "dispatch-hetero: after-run skipped: no reliable result JSON at ${impl_json:-<unset>} (unknown; manual verification required)" >&2
+    _lane_hook_write_receipt "unknown" 1 ""
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  if [ -n "$ticket" ] && ! [[ "$ticket" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+    echo "dispatch-hetero: after-run skipped: resolved ticket is not a ULID (unknown; manual verification required)" >&2
+    _lane_hook_write_receipt "unknown" 1 ""
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  # Run+attempt lock across processes; the receipt above is the cross-process dedup.
+  mkdir -p "$dir" 2>/dev/null || true
+  local lock_fd=""
+  if { exec {lock_fd}>"$dir/after-run.lock"; } 2>/dev/null; then
+    flock -x "$lock_fd" 2>/dev/null || true
+    # Re-check under the lock: a racing sibling may have landed the receipt.
+    if [ -f "$receipt" ]; then
+      exec {lock_fd}>&- 2>/dev/null || true
+      AFTER_RUN_DONE=1
+      return 0
+    fi
+  fi
+  # Classification (plan § 收尾與分支交接): candidate = a commit that exists (a verified
+  # commit ahead of base is the normal case; the adapter re-verifies it against the base);
+  # retryable_no_commit = a KNOWN quota/rate/overload/network failure AND confirmed no commit;
+  # terminal = everything else that ran to a verdict; unknown = no verdict at all.
+  local cls="unknown"
+  if [ -n "${OUTCOME_STATUS:-}" ]; then
+    # A commit that exists is a candidate whatever the engine said: a recoverable commit is never
+    # redispatched over, and the adapter's boundary/intake check stops what must stop (plan §
+    # 可恢復的 commit 即使引擎非零也不重派覆蓋). verify_failed is the one committed status that is
+    # NOT handed over: its gate failed at the tip and 不自動繞過原 gate — terminal, no auto-rerun.
+    if [ -n "${OUTCOME_COMMIT:-}" ] && [ "${OUTCOME_COMMIT:-}" != "null" ]; then
+      if [ "$OUTCOME_STATUS" = "verify_failed" ]; then
+        cls="terminal"
+      else
+        cls="candidate"
+      fi
+    else
+      case "$OUTCOME_STATUS" in
+        committed|verify_timeout)
+          cls="candidate" ;;
+        no_op|question_suspected|failure|engine_unavailable)
+          case "${CLASSIFIED_ERROR:-}" in
+            quota_exhausted|rate_limited|overloaded|network_failed|endpoint_unreachable)
+              cls="retryable_no_commit" ;;
+            *) cls="terminal" ;;
+          esac ;;
+        dirty|boundary_rejected|secret_in_diff|scope_violation)
+          # No commit survived these gates; the verdict stands, nothing is redispatched.
+          cls="terminal" ;;
+        *) cls="terminal" ;;
+      esac
+    fi
+  fi
+  AFTER_RUN_CLASS="$cls"
+  local err_log="$dir/hook.stderr.log"
+  local hook_rc=0
+  # timeout in its OWN process group (setsid): on expiry the whole hook tree is signalled and
+  # reaped, never just the direct child (plan § timeout 終止並回收 hook process group).
+  # stdin /dev/null: the hook never waits on the caller.
+  setsid timeout -k 10s "${AFTER_RUN_TIMEOUT_SECS:-600}" \
+    env \
+    LANE_IMPL_JSON="$impl_json" \
+    LANE_BRANCH="$branch" \
+    LANE_TICKET="$ticket" \
+    LANE_DISPATCH_RC="${OUTCOME_EXIT:-1}" \
+    LANE_REPO_ROOT="${LANE_ADMISSION_REPO_ROOT:-}" \
+    LANE_HETERO_CLONE="${LANE_ADMISSION_HETERO_CLONE:-}" \
+    LANE_PREPARED_BRIEF="${PROMPT_FILE:-}" \
+    LANE_BASE_SHA="${BASE_SHA:-}" \
+    LANE_TICKET_RUN="${AFTER_RUN_TICKET_RUN:-$SELF_DIR/ticket-run.sh}" \
+    LANE_RECEIPT="$receipt" \
+    LANE_RUN_ID="$DISPATCH_RUN_ID" \
+    LANE_ATTEMPT_ID="$LANE_ATTEMPT_ID" \
+    LANE_ATTEMPT_CLASS="$cls" \
+    "$AFTER_RUN_CMD" "$impl_json" "$branch" "$ticket" >>"$err_log" 2>&1 </dev/null || hook_rc=$?
+  local status="closeout_ok"
+  case "$hook_rc" in
+    0) ;;
+    124|137) status="closeout_timeout" ;;
+    *) status="closeout_failed" ;;
+  esac
+  _lane_hook_write_receipt "$status" "$hook_rc" "$err_log"
+  [ -n "$lock_fd" ] && { exec {lock_fd}>&- 2>/dev/null || true; }
+  AFTER_RUN_DONE=1
+  # The hook's outcome NEVER rewrites the dispatch result: one stderr line only. Later stages
+  # point fd 2 at the worker log (the HETERO_ORIG_STDERR dup above exists for exactly this),
+  # so the line goes through the original-stderr dup, same idiom as _task_fail_note.
+  printf 'dispatch-hetero: after-run %s (rc=%s) receipt=%s\n' "$status" "$hook_rc" "$receipt" >&"${HETERO_ORIG_STDERR:-2}"
+  return 0
+}
+
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # Lane closeout hook: runs BEFORE the ticket/digest locks below are released, so the hook
+  # observes the same admission the attempt held. Never changes _cleanup_entry_rc. The hook's
+  # own guards make this exactly-once: the inline path and the early-exit paths call it here;
+  # the detached child calls it explicitly after its result is durable and sets AFTER_RUN_DONE,
+  # so this cleanup pass skips; a child that died before that point writes the plan's unknown
+  # verdict here (receipt absent => no double call, worktree kept for manual verification).
+  lane_after_run_hook || true
   # Release the digest:<ticket> fleet lock FIRST: from the moment the lane ends, a refill
   # round must be able to see the ticket as free (success, failure and timeout alike).
   declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
@@ -2637,6 +2949,9 @@ NODE
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
+  # Lane hook (plan 2026-12-18-lane-launch.md): remember the final result JSON so the caller
+  # can persist it as the hook's LANE_IMPL_JSON. Telemetry only; emit's contract is unchanged.
+  _LAST_EMIT_JSON="$_emit_json"
   record_task_fail_line "$1" "${6:-}" "${7:-}"
   # No-commit ledger row (fleet 01M9PJ17S9AGZKT9KGARFA7MSH, lib/disk-refused-dispatches.js): every
   # emitted outcome that produced no commit leaves ONE listable row (task, branch, one-line reason,
@@ -3698,7 +4013,12 @@ sandbox_setup() {
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_TMUX_UID_DIR:-}" ]; then
     _ap_tmux_uid_dir="$HETERO_TEST_TMUX_UID_DIR"
   fi
-  SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
+  # --unshare-pid: the worker gets a private PID namespace, so a background child or
+  # orphan it leaves behind dies with the sandbox instead of reparenting to the host's
+  # PID 1 (2026-12-18: a sandboxed fake ps recursed and ~170k processes leaked to the
+  # host, load 3187). --proc /proc stays: with pid unshared it mounts the NEW pid
+  # namespace's proc, which is exactly what the worker should see.
+  SANDBOX_ARGV=(bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc
     --tmpfs /dev/shm --tmpfs /run/user
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   [ -d "$_ap_tmux_uid_dir" ] && SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")
@@ -4870,6 +5190,11 @@ while [ $# -gt 0 ]; do
     --store) export ENGINE_CAPABILITY_DIR="${2:-}"; shift 2 ;;
     --ledger) LEDGER="${2:-}"; shift 2 ;;
     --run-id) RUN_ID="${2:-}"; shift 2 ;;
+    --after-run) AFTER_RUN_CMD="${2:-}"; shift 2 ;;
+    --after-run-timeout) AFTER_RUN_TIMEOUT_INPUT="${2:-}"; shift 2 ;;
+    --attempt-id) LANE_ATTEMPT_ID="${2:-}"; shift 2 ;;
+    --lane-runs) LANE_RUNS_DIR="${2:-}"; shift 2 ;;
+    --after-run-ticket-run) AFTER_RUN_TICKET_RUN="${2:-}"; shift 2 ;;
     --stage) STAGE="${2:-}"; shift 2 ;;
     --continuation-checkpoint) CONTINUATION_CHECKPOINT="${2:-}"; shift 2 ;;
     --continuation-durable) CONTINUATION_DURABLE="${2:-}"; shift 2 ;;
@@ -4878,6 +5203,53 @@ while [ $# -gt 0 ]; do
     *) die_precondition "unknown argument: $1" ;;
   esac
 done
+
+# --- lane closeout hook: flag validation (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
+# A redispatch re-exec (endpoint fallback, busy retry, bench-window) carries the hook flags but
+# the hook belongs to the FINAL accepted process only: a mid-run redispatch must not trigger
+# closeout (item 4). Mark it so the preconditions below and the hook gate both stand down.
+if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
+  AFTER_RUN_REEXEC=1
+fi
+# A redispatch re-exec carries the hook flags but a NON-FINAL one stands down entirely (item 4):
+# no validation refusals, no hook. It NEVER creates the run/attempt tree (only the final accepted
+# process owns it) and never rmdir's the --lane-runs root either: the root is SHARED with the final
+# accepted process's tree and an earlier pass of the same world (MUST-FIX reexec-closeout-owner), so
+# a blind rmdir can only race the final process. Leaving an empty root is harmless; deleting one
+# that belongs to another pass is not. The finalizer-downgrade and inline persists below persist
+# even for a marker process: by then classify_outcome has run, and a marker process with a
+# classified result IS the final process (MUST-FIX reexec-closeout-owner).
+if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  [[ "$AFTER_RUN_CMD" == /* ]] || die_precondition "--after-run must be an absolute path (got: $AFTER_RUN_CMD)"
+  [ -x "$AFTER_RUN_CMD" ] && [ ! -d "$AFTER_RUN_CMD" ] || die_precondition "--after-run is not an executable file: $AFTER_RUN_CMD"
+  [[ "$LANE_ATTEMPT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || die_precondition "--attempt-id is required with --after-run and must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ (got: '$LANE_ATTEMPT_ID')"
+  [ -n "$LANE_RUNS_DIR" ] || die_precondition "--lane-runs is required with --after-run (the receipt root: <runs>/<run_id>/<attempt_id>/after-run.json)"
+  [[ "$LANE_RUNS_DIR" == /* ]] || die_precondition "--lane-runs must be an absolute path (got: $LANE_RUNS_DIR)"
+  # Item 11 (lane-repo-root-unspecified), fail-closed: the hook contract names LANE_REPO_ROOT
+  # (the ABSOLUTE intake repo — the --repo-root the run was admitted against, never a live
+  # shell fallback) and LANE_HETERO_CLONE (the dispatch clone — the main checkout the worker
+  # edited). Both must be absolute AND distinct: the old live fallbacks could both collapse to
+  # IDENTITY_REPO_ROOT and hand the adapter a different root than the admitted one. The values
+  # are snapshotted ONCE here (the admission snapshot) and read from the snapshot at hook time,
+  # never from the live variables. MAIN_CHECKOUT resolves at line ~9247 (after the cd into
+  # --repo-root), so the snapshot is taken THERE; this block only requires the intake root.
+  if [ -z "${REPO_ROOT:-}" ] || [[ "${REPO_ROOT:-}" != /* ]]; then
+    die_precondition "--after-run requires an absolute intake repo for LANE_REPO_ROOT (pass --repo-root <abs dir>; the hook contract has no fallback, MUST-FIX lane-repo-root-unspecified)"
+  fi
+  mkdir -p "$LANE_RUNS_DIR" 2>/dev/null || die_precondition "--lane-runs is not a creatable directory: $LANE_RUNS_DIR"
+  # Item 2: the default when --after-run-timeout is absent is 10m, and the value that was
+  # actually used is recorded in the receipt (source default|flag) so a run never hides it.
+  if [ -n "$AFTER_RUN_TIMEOUT_INPUT" ]; then
+    AFTER_RUN_TIMEOUT_SECS="$(normalize_timeout_seconds "$AFTER_RUN_TIMEOUT_INPUT" 2>/dev/null)" \
+      || die_precondition "--after-run-timeout requires a positive duration (got: $AFTER_RUN_TIMEOUT_INPUT)"
+    [ "$AFTER_RUN_TIMEOUT_SECS" -ge 1 ] 2>/dev/null || die_precondition "--after-run-timeout requires a positive duration (got: $AFTER_RUN_TIMEOUT_INPUT)"
+    AFTER_RUN_TIMEOUT_SOURCE="flag"
+  else
+    AFTER_RUN_TIMEOUT_SECS=600
+    AFTER_RUN_TIMEOUT_SOURCE="default"
+    AFTER_RUN_TIMEOUT_INPUT="10m"
+  fi
+fi
 
 if [ -n "$REPO_ROOT" ]; then
   [ -d "$REPO_ROOT" ] || die_precondition "--repo-root is not an existing directory: $REPO_ROOT"
@@ -4915,6 +5287,13 @@ if [ -n "$REPO_ROOT" ]; then
   QODER_CONFIG_DIR="$(_rr_abs "${QODER_CONFIG_DIR:-}")"
   ENGINE_CAPABILITY_DIR="$(_rr_abs "${ENGINE_CAPABILITY_DIR:-}")"
   unset -f _rr_abs; unset _rr_cwd
+
+  # Item 11 (lane-repo-root-unspecified): capture the DISPATCH CLONE's toplevel from the
+  # CALLER's cwd BEFORE the cd below — after the cd, every cwd-based git probe lands inside
+  # $REPO_ROOT and MAIN_CHECKOUT would always equal REPO_ROOT, making the distinctness
+  # requirement unsatisfiable. Empty when the caller's cwd is not a git checkout (the hook
+  # validation then refuses: LANE_HETERO_CLONE must be absolute).
+  LANE_CALLER_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
   # Drop the process into the consuming repository so that every subsequent
   # cwd-based git probe — most importantly the worktree root resolved by
@@ -5717,9 +6096,10 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
         [ "$DIGEST_LOCK_HOLDER" != "$_digest_out" ] || DIGEST_LOCK_HOLDER=""
         DIGEST_LOCK_HOLDER="${DIGEST_LOCK_HOLDER%% *}"
         # Early signals must exit through the existing EXIT cleanup, before abort_dispatch exists.
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        trap 'exit 129' HUP
+        # AFTER_RUN_SIGNALLED marks the interrupt so the lane hook writes unknown, never calls.
+        trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+        trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+        trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
         ;;
       *)
         _digest_holder_rc=0
@@ -7227,6 +7607,14 @@ base_repo_git rev-parse --verify --quiet "$BASE" >/dev/null \
   || die_precondition "base ref not found: $BASE — hint: pass --base <ref> that exists in this repo (git branch -a), or create develop; the repo has no origin/HEAD, main or master either"
 BASE_SHA="$(base_repo_git rev-parse "$BASE")"
 
+# Lane hook: resolve the receipt path now that the run identity is final (DISPATCH_RUN_ID is set
+# above; LANE_ATTEMPT_ID/--lane-runs were validated after the arg loop). Empty = no hook flags.
+# (Informational only — the hook resolves its own receipt dir via _lane_hook_state_dir; the
+# marker-process finality check lives at the hook and persist sites, not here.)
+if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  AFTER_RUN_RECEIPT="$LANE_RUNS_DIR/$DISPATCH_RUN_ID/$LANE_ATTEMPT_ID/after-run.json"
+fi
+
 # Mandatory whenever an active Mission/root work order exists under git-common-dir,
 # or when durable/checkpoint/reconcile inputs are present. Cannot be disabled by
 # omitting continuation env when work orders exist — absence/stale/forged reconcile
@@ -8611,6 +8999,194 @@ _wt_repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die_precondition "cannot resolve consuming repository root"
 _wt_common_dir="$(_wt_resolve_common_dir "$_wt_repo_root")" \
   || die_precondition "cannot resolve canonical git common directory"
+# --- H01 registry helpers (seam: AUTOPILOT_WT_REGISTRY_CLI; unset = rail disabled) ---------
+# Every function below is fail-open: a registry that is misconfigured, broken, or refuses is
+# one stderr line and nothing else — the dispatch rc never changes and nothing is ever deleted
+# here (plan 2026-12-18-wt-registry-a01-a02.md, 錯誤策略). The helpers share the WT_REG_* state
+# initialized near the top; WT_RUN_ID is already tr-ed to [A-Za-z0-9._-].
+_wt_reg_cli() {
+  # The seam value must be an absolute path to an existing file; anything else disables the rail.
+  printf '%s' "${AUTOPILOT_WT_REGISTRY_CLI:-}"
+}
+_wt_reg_probe() { # version probe once per process; sets WT_REGISTRY_ACTIVE / WT_REG_CLI.
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] && return 0
+  local cli; cli="$(_wt_reg_cli)"
+  [ -n "$cli" ] || return 0
+  case "$cli" in /*) ;; *) printf 'dispatch-hetero: wt-registry: AUTOPILOT_WT_REGISTRY_CLI is not absolute (%s); registry rail disabled\n' "$cli" >&2; return 0 ;; esac
+  [ -f "$cli" ] && [ -x "$cli" ] || { printf 'dispatch-hetero: wt-registry: CLI not executable (%s); registry rail disabled\n' "$cli" >&2; return 0; }
+  local out rc=0
+  out="$("$cli" version --json 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'dispatch-hetero: wt-registry: version probe failed (rc=%s): %s; registry rail disabled\n' "$rc" "${out%%$'\n'*}" >&2
+    return 0
+  fi
+  if ! printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.exit(j.registry_schema===1?0:1)}catch{process.exit(1)}})' 2>/dev/null; then
+    printf 'dispatch-hetero: wt-registry: version probe output is not registry_schema 1; registry rail disabled\n' >&2
+    return 0
+  fi
+  WT_REG_CLI="$cli"
+  WT_REGISTRY_ACTIVE=1
+  return 0
+}
+_wt_reg_create() { # plan step 1: create BEFORE any add; fail-open. Sets WT_REG_CREATE_OK/_ERROR/_REV/_GEN.
+  WT_REG_CREATE_OK=0
+  WT_REG_CREATE_ERROR=""
+  _wt_reg_probe || return 0
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] || return 0
+  local out rc=0
+  out="$("$WT_REG_CLI" create \
+    --id "$WT_RUN_ID" \
+    --path "$WT" \
+    --source dispatch-hetero \
+    --resource-type worktree \
+    --owner-seat "${AUTOPILOT_WT_REGISTRY_SEAT:-}" \
+    --run-id "$WT_RUN_ID" \
+    --session-id "${CHILD_SESSION_ID:-}" \
+    --branch-ref "$BRANCH" \
+    --integration-ref "${BASE:-develop}" 2>&1)" || rc=$?
+  case "$rc" in
+    0)
+      WT_REG_CREATE_OK=1
+      WT_REG_REV=1
+      WT_REG_GEN=1
+      ;;
+    22)
+      # Duplicate id: a previous create for this run id already persisted. Read it back and
+      # adopt its revision/generation; the closeout CASes from there.
+      local got rc2=0
+      got="$("$WT_REG_CLI" get --id "$WT_RUN_ID" --json 2>&1)" || rc2=$?
+      if [ "$rc2" -eq 0 ]; then
+        WT_REG_CREATE_OK=1
+        WT_REG_REV="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).revision??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+        WT_REG_GEN="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).owner_generation??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+        [[ "$WT_REG_REV" =~ ^[0-9]+$ ]] || WT_REG_REV=1
+        [[ "$WT_REG_GEN" =~ ^[0-9]+$ ]] || WT_REG_GEN=1
+      else
+        WT_REG_CREATE_ERROR="create refused (22) and read-back failed (rc=$rc2): ${got%%$'\n'*}"
+      fi
+      ;;
+    *)
+      WT_REG_CREATE_ERROR="create failed (rc=$rc): ${out%%$'\n'*}"
+      ;;
+  esac
+  return 0
+}
+_wt_reg_activate() { # plan step 2: after a successful add; values from real Git/file identity.
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] || return 0
+  [ "$WORKTREE_REUSED" -eq 0 ] || return 0
+  local gcd gd dev ino tip="" rc=0 out
+  gcd="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || gcd=""
+  gd="$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+  dev="$(stat -c %d "$WT" 2>/dev/null)" || dev=""
+  ino="$(stat -c %i "$WT" 2>/dev/null)" || ino=""
+  tip="$(git -C "$WT" rev-parse --verify --quiet HEAD 2>/dev/null)" || tip=""   # orphan add: no HEAD, never fabricate one
+  if [ -z "$gcd" ] || [ -z "$gd" ] || [ -z "$dev" ] || [ -z "$ino" ]; then
+    WT_REG_CREATE_ERROR="activate skipped: cannot read git/file identity for $WT"
+    printf 'dispatch-hetero: wt-registry: %s\n' "$WT_REG_CREATE_ERROR" >&2
+    return 0
+  fi
+  local -a act_args=(activate \
+    --id "$WT_RUN_ID" \
+    --expect-revision "$WT_REG_REV" \
+    --expect-generation "$WT_REG_GEN" \
+    --path "$WT" \
+    --repo "$_wt_repo_root" \
+    --git-common-dir "$gcd" \
+    --git-dir "$gd" \
+    --device "$dev" \
+    --inode "$ino" \
+    --branch-ref "$BRANCH")
+  [ -n "$tip" ] && act_args+=(--tip-sha "$tip")
+  act_args+=(--integration-ref "${BASE:-develop}" \
+    --owner-seat "${AUTOPILOT_WT_REGISTRY_SEAT:-}" \
+    --run-id "$WT_RUN_ID" \
+    --session-id "${CHILD_SESSION_ID:-}" \
+    --pid "$$")
+  out="$("$WT_REG_CLI" "${act_args[@]}" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    WT_REG_ACTIVATE_OK=1
+    # release-owner-pid fix: remember the shell pid activate recorded as owner ($$ here is
+    # the dispatch shell). The exit closeout presents THIS pid as `release --pid`; the
+    # registry refuses a presented pid that differs from the stored owner.
+    WT_REG_ACTIVATE_PID="$$"
+    WT_REG_REV=$((WT_REG_REV + 1))
+  else
+    WT_REG_CREATE_ERROR="activate failed (rc=$rc): ${out%%$'\n'*}"
+    printf 'dispatch-hetero: wt-registry: %s\n' "$WT_REG_CREATE_ERROR" >&2
+  fi
+  return 0
+}
+_wt_reg_record_existing() { # plan item 3 / step 3: an ALREADY-existing resource (--reuse-worktree).
+  # The resource exists; this rail only RECORDS it — it never creates a new row for it.
+  # reuse-creating-orphan fix: the old shape called `create` for the new run id; a create
+  # returning 0 INSERTED a `creating` row that nothing would ever activate or fail
+  # (_wt_reg_closeout returns immediately when WORKTREE_REUSED=1, and this path never runs
+  # _wt_reg_activate) — a permanent orphan record. The only registry state this path may
+  # touch is a record for THIS run id that already exists (the normal redispatch case):
+  # read it back and adopt its revision/generation for the closeout CAS. When `get` finds
+  # no row, print ONE stderr line and return without any registry write. Never a delete,
+  # never a dispatch failure, never a state change on the existing resource (plan step 3:
+  # only a verified live owner may transfer; this rail does not transfer, it records).
+  _wt_reg_probe || return 0
+  [ "$WT_REGISTRY_ACTIVE" -eq 1 ] || return 0
+  local got rc=0
+  got="$("$WT_REG_CLI" get --id "$WT_RUN_ID" --json 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    WT_REG_CREATE_OK=1
+    WT_REG_REV="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).revision??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+    WT_REG_GEN="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).owner_generation??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+    [[ "$WT_REG_REV" =~ ^[0-9]+$ ]] || WT_REG_REV=1
+    [[ "$WT_REG_GEN" =~ ^[0-9]+$ ]] || WT_REG_GEN=1
+    return 0
+  fi
+  # rc 22 = no such record (the normal first-reuse case); anything else is an environment
+  # failure. Both are one stderr line and NO registry write.
+  printf 'dispatch-hetero: wt-registry: existing-resource record skipped (no record for this run id, get rc=%s); resource kept, no registry write: %s\n' "$rc" "${got%%$'\n'*}" >&2
+  return 0
+}
+_wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never changes rc.
+  # Only a worktree that was actually created/attached in THIS process has a registry record to
+  # close out. A pre-worktree die never arms this; the seam unset is the disabled case.
+  [ "${WORKTREE_REUSED:-0}" -eq 0 ] || return 0
+  [ -n "${WT:-}" ] || return 0
+  local cli; cli="$(_wt_reg_cli)"
+  [ -n "$cli" ] || return 0
+  local js="$SELF_DIR/lib/wt-registry-closeout.js"
+  [ -f "$js" ] || return 0
+  local seat="${AUTOPILOT_WT_REGISTRY_SEAT:-}" session="${CHILD_SESSION_ID:-}"
+  # release-owner-pid fix: activate recorded THIS shell's $$ as the owner pid; the registry
+  # release refuses (22) a presented pid that differs from the stored owner. The closeout node
+  # child is a DIFFERENT process — presenting its pid (the old closeout lib default) made every
+  # proven-reclaimable release fail. Present the recorded owner pid: WT_REG_ACTIVATE_PID (the
+  # $$ activate stored; inline and detached child alike this is the shell owning the record),
+  # falling back to this shell's $$ when no activate was recorded.
+  local owner_pid="${WT_REG_ACTIVATE_PID:-$$}"
+  [[ "$owner_pid" =~ ^[0-9]+$ ]] || owner_pid="$$"
+  local outcome="${OUTCOME_STATUS:-interrupted}"
+  # The integration ref travels like the residue closeout sends it: origin//refs-heads-
+  # stripped, the closeout lib resolves it against the repo itself.
+  local integ="${BASE:-develop}"
+  case "$integ" in
+    origin/*) integ="${integ#origin/}" ;;
+    refs/heads/*) integ="${integ#refs/heads/}" ;;
+  esac
+  local repo="${IDENTITY_REPO_ROOT:-${_wt_repo_root:-}}"
+  [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$repo" ] || return 0
+  local -a args=(closeout --repo "$repo" --run "${WT_RUN_ID:-}"
+    --worktree "${OUTCOME_WT:-$WT}" --branch "${BRANCH:-}" --outcome "$outcome"
+    --exit-code "${OUTCOME_EXIT:-0}" --integration-ref "$integ"
+    --registry-cli "$cli" --owner-pid "$owner_pid")
+  [ -n "$seat" ] && args+=(--seat "$seat")
+  [ -n "$session" ] && args+=(--session "$session")
+  [ -n "${WT_REG_CREATE_ERROR:-}" ] && args+=(--create-error "$WT_REG_CREATE_ERROR")
+  local rc=0
+  timeout 30 node "$js" "${args[@]}" >>"${ORPHAN_LOG:-/dev/stderr}" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'dispatch-hetero: wt-registry closeout fail-open (rc=%s)\n' "$rc" >&2
+  fi
+  return 0
+}
 if [ -n "$REUSE_WORKTREE" ]; then
   WT="$(realpath "$REUSE_WORKTREE" 2>/dev/null)" \
     || die_precondition "cannot canonicalize retained worktree path"
@@ -8665,6 +9241,10 @@ NODE
       || die_precondition "retained worktree lease expiry mismatch"
   fi
   WORKTREE_REUSED=1
+  # Item 3 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the retained worktree ALREADY exists —
+  # a registry recording failure here is a stderr warning only, never a delete, never a
+  # dispatch failure. The seam unset (rail disabled) is the normal case: no output at all.
+  _wt_reg_record_existing
 else
   # Under <main checkout>/.claude/worktrees/ (resolve-repo-placement.js; temp dir on its fallback).
   _wt_template="$(node "$SELF_DIR/resolve-repo-placement.js" worktree --prefix hetero --slug "$BRANCH" --from "$_wt_repo_root")" \
@@ -8899,12 +9479,31 @@ if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$WORKTREE_MANAGED" -eq 1 ]; then
     die_resource_budget "$WT_BUDGET_COUNT" "$_wt_budget_limit"
   fi
 
+  # Plan step 1 / item 3 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the pre-add durability rule.
+  # The intent record is the crash-recovery record; the registry create is the H01 record.
+  # `add` is FORBIDDEN only when BOTH fail to persist (no durable trace of this creation
+  # anywhere => an orphan would be undiscoverable). Intent-only failure with the registry
+  # persisted continues with a stderr warning (the registry carries the recovery trace);
+  # registry failure with the intent persisted continues as before (fail-open, the intent is
+  # the discovery path). When both fail: no add, no orphan.
+  _wt_reg_create
   worktree_intent_write "$_wt_common_dir" "$WORKTREE_ROOT_RUN_ID" "$WT_RUN_ID" "$WT_LOOP_ID" "$BRANCH" "$BASE_SHA" "$WT" \
     || {
-      exec {WT_BUDGET_LOCK_FD}>&-
-      WT_BUDGET_LOCK_FD=""
-      die_precondition "cannot publish worktree creation record: $WORKTREE_INTENT_ERROR"
+      if [ "$WT_REG_CREATE_OK" -ne 1 ]; then
+        exec {WT_BUDGET_LOCK_FD}>&-
+        WT_BUDGET_LOCK_FD=""
+        die_precondition "cannot publish worktree creation record ($WORKTREE_INTENT_ERROR) and registry create did not persist ($WT_REG_CREATE_ERROR); add forbidden: no durable creation trace"
+      fi
+      # Item 3: the resource is being recorded through the registry even though the intent
+      # could not be written; keep going, but say so (never silent, never delete).
+      printf 'dispatch-hetero: wt-registry: intent record not writable (%s); registry create persisted, continuing without the intent record\n' "$WORKTREE_INTENT_ERROR" >&2
+      # pending-record-undone fix: the record did NOT persist. WT_PENDING_RECORD stays empty
+      # here and the fallback below must NOT copy WORKTREE_INTENT_RECORD back — under set -u an
+      # unset variable would abort before the add (intent-only failure forbids add), and a path
+      # left set would point crash recovery at a file that was never written.
     }
+  # Assign ONLY from a write that actually published (worktree_intent_write clears the
+  # variable on every failure path); an empty value here means "no pending record".
   WT_PENDING_RECORD="$WORKTREE_INTENT_RECORD"
   _wt_creation_test_checkpoint after-pending
 elif [ "$WORKTREE_REUSED" -eq 0 ]; then
@@ -8946,6 +9545,28 @@ fi
 #     checkout discards the round with the worktree retained. Re-dispatch once the main
 #     checkout is quiescent.
 MAIN_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+# Item 11 (lane-repo-root-unspecified) admission snapshot: REPO_ROOT is final after the cd
+# above; the dispatch clone is the CALLER's checkout captured BEFORE that cd
+# (LANE_CALLER_CHECKOUT — post-cd MAIN_CHECKOUT would always equal REPO_ROOT and the
+# distinctness requirement would be unsatisfiable). Fail-closed: both must be absolute
+# and DISTINCT, or the hook flags refuse. A redispatch re-exec (AFTER_RUN_REEXEC=1)
+# stands down and never snapshots: a re-exec's caller's cwd is the re-exec invoker, not the
+# lane-launch clone, so a live snapshot would be wrong AND its refusal would kill the process
+# (MUST-FIX reexec-closeout-owner). The original argv (re-execs replay it, hook flags
+# included) re-validates and re-snapshots in the process that actually runs the worker, which
+# is where the roots must come from. A marker process that reaches hook time with no snapshot
+# hands the adapter empty LANE_REPO_ROOT/LANE_HETERO_CLONE (the adapter falls back to its own
+# config roots) rather than fabricating a wrong one.
+if [ -n "${AFTER_RUN_CMD:-}" ] && [ "${AFTER_RUN_REEXEC:-0}" -eq 0 ]; then
+  LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"
+  LANE_ADMISSION_HETERO_CLONE="${LANE_CALLER_CHECKOUT:-$MAIN_CHECKOUT}"
+  if [ -z "$LANE_ADMISSION_HETERO_CLONE" ] || [[ "$LANE_ADMISSION_HETERO_CLONE" != /* ]]; then
+    die_precondition "--after-run requires an absolute dispatch clone for LANE_HETERO_CLONE (the caller's cwd is not a git checkout; run lane-launch from the dispatch clone, or pass --repo-root pointing elsewhere; MUST-FIX lane-repo-root-unspecified)"
+  fi
+  if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then
+    die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"
+  fi
+fi
 # The fingerprint and the env block are ONE implementation shared with dispatch-foreman.sh:
 # scripts/lib/main-checkout-boundary.sh (extracted 2026-09-13, behaviour unchanged).
 # shellcheck source=lib/main-checkout-boundary.sh
@@ -9194,6 +9815,19 @@ fi
 # Arm residue closeout as soon as the worktree exists (created or attached).
 # A later SIGINT/SIGTERM must still write an interrupted record from cleanup().
 DISPATCH_CLOSEOUT_ARMED=1
+# Plan step 2 / item 1 (Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B): the add SUCCEEDED — the worktree
+# directory exists. Activate the registry record now with the real Git/file identity (read inside
+# _wt_reg_activate; an orphan add has no HEAD and gets no fabricated tip-sha). Fail-open in both
+# directions:
+#   - activate ok        -> record `active`; the exit closeout finish/retain/release classifies it.
+#   - activate refused   -> record stays `creating`; WT_REG_CREATE_ERROR carries the reason and the
+#                           exit closeout's create_or_activate_failed class fails it with that error
+#                           (never pretend active, never fabricate a handoff).
+#   - seam disabled      -> nothing happens here at all; the closeout is likewise a no-op.
+if [ "$WORKTREE_REUSED" -eq 0 ]; then
+  WT_REG_ID="$WT_RUN_ID"
+  _wt_reg_activate
+fi
 DIFF_BASE_SHA="$BASE_SHA"
 # --reuse-branch: the per-attempt base (wrapper-commit detection, shortstat, tip_verify)
 # is the branch tip this attempt attaches onto (re-read under the branch-existence lock
@@ -9440,6 +10074,10 @@ record_interrupted_worktree() {
 }
 
 abort_dispatch() {
+  # A catchable signal marks the attempt interrupted BEFORE any reaping: the EXIT cleanup's lane
+  # hook must write the plan's unknown verdict (no call, resources kept), never read the post-
+  # reap state as a refusal shape.
+  AFTER_RUN_SIGNALLED=1
   reap_container
   cleanup_managed_codex_home
   [ "${SANDBOX:-off}" != bwrap ] || sandbox_teardown
@@ -10243,6 +10881,10 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #   codex         — OPENAI_API_KEY, OPENAI_BASE_URL, CODEX_API_KEY (CODEX_HOME is set
 #                   explicitly by the codex arm).
 #   grok          — XAI_API_KEY, GROK_API_KEY, XAI_BASE_URL, GROK_BASE_URL.
+#                   GROK_FIXTURE_HELPER is the grok test-fixture seam (same shape as
+#                   AGY_FIXTURE_HELPER above): the suite's marker-driven grok double reads
+#                   its behaviour file from this path, which the worker's `env -i` would
+#                   otherwise drop. Set ONLY by test harnesses; production never sets it.
 #   agy           — GEMINI_API_KEY, GOOGLE_API_KEY, AGY_FIXTURE_HELPER plus the agy-stream-json.js
 #                   transport bounds listed in WORKER_ENV_ALLOWLIST_AGY. AGY_FIXTURE_HELPER is the
 #                   test-fixture seam: the suite stubs (via lib.sh make_agy_stub_versioned) emit
@@ -10290,6 +10932,7 @@ WORKER_ENV_ALLOWLIST_GROK=(
   GROK_API_KEY
   XAI_BASE_URL
   GROK_BASE_URL
+  GROK_FIXTURE_HELPER
 )
 WORKER_ENV_ALLOWLIST_AGY=(
   GEMINI_API_KEY
@@ -11969,21 +12612,33 @@ run_wrapper_diff_secret_scan() {
 }
 
 # Pre-commit write-scope check: the worker may create or modify ONLY the paths the brief
-# declares (or --write-scope names). Runs scripts/lib/write-scope.js check against $WT's
-# staged diff before the wrapper commit. A path outside the scope (rc=1) or a checker
-# failure (rc=2, fail closed) refuses the commit; the error names ONLY the offending
-# paths, never file contents. No scope declared (no --write-scope and no SCOPE line in the
-# brief) → the check is a no-op and the run behaves exactly as before.
+# declares (or --write-scope names). Runs scripts/lib/write-scope.js check against the
+# round's diff — $WT's STAGED diff before the wrapper commit (compute_artifacts), or the
+# committed CONTENT_BASE..HEAD range when the implementer committed itself
+# (classify_outcome; fleet 01MA4CKV1SKE1M9S2FGT6AP5FG). A path outside the scope (rc=1) or
+# a checker failure (rc=2, fail closed) refuses the round; the error names ONLY the
+# offending paths, never file contents. No scope declared (no --write-scope and no
+# `SCOPE: You may create or modify ONLY these paths:` / bare `Scope:` line in the brief) →
+# the check never blocks; the run just logs scope=absent.
 WRAPPER_SCOPE_REJECTED=0
 WRAPPER_SCOPE_ERROR=""
 WRAPPER_SCOPE_OUTSIDE_JSON="[]"   # JSON array of the offending paths, for the manifest sidecar
+WRAPPER_SCOPE_ABSENT_LOGGED=0     # 1 once the scope=absent log line has been written
+write_scope_absent_log() {
+  # A brief without a declared scope is not a refusal: record scope=absent once, in $LOG.
+  [ "${WRAPPER_SCOPE_ABSENT_LOGGED:-0}" -eq 1 ] && return 0
+  WRAPPER_SCOPE_ABSENT_LOGGED=1
+  if [ -n "${LOG:-}" ] && [ -w "${LOG:-}" ]; then
+    printf '[dispatch-hetero] write-scope: scope=absent (no --write-scope and no SCOPE line in the brief; not checked)\n' >> "$LOG" 2>/dev/null || true
+  fi
+}
 run_wrapper_write_scope_check() {
   WRAPPER_SCOPE_REJECTED=0
   WRAPPER_SCOPE_ERROR=""
   WRAPPER_SCOPE_OUTSIDE_JSON="[]"
   # Resolve the declared scope ONCE per run: --write-scope wins; otherwise the brief's
-  # SCOPE line (scripts/lib/write-scope.js scope). Empty result = no scope declared = no
-  # check at all (existing behavior untouched).
+  # SCOPE line (scripts/lib/write-scope.js scope). Empty result = no scope declared →
+  # log scope=absent and run no check.
   if [ "$WRITERESOLVE_DONE" -eq 0 ]; then
     WRITERESOLVE_DONE=1
     WRITE_SCOPE_PATHS=()
@@ -11999,10 +12654,10 @@ run_wrapper_write_scope_check() {
       done
       WRITE_SCOPE_PATHS=(${_ws_clean[@]+"${_ws_clean[@]}"})
     elif [ -n "${PROMPT_FILE:-}" ]; then
-      # An unreadable brief makes the parser below exit non-zero, which refuses the commit.
+      # An unreadable brief makes the parser below exit non-zero, which refuses the round.
       # Derive from the brief: one node call prints the comma-separated paths (empty
-      # stdout = no SCOPE line → no check). A parser failure is not "no scope": the brief
-      # may declare one we could not read, so refuse the commit (fail closed).
+      # stdout = no SCOPE line → scope=absent, never a refusal). A parser failure is not
+      # "no scope": the brief may declare one we could not read, so refuse (fail closed).
       local _ws_scope="" _ws_ifs="$IFS"
       if ! _ws_scope="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)"; then
         WRAPPER_SCOPE_REJECTED=1
@@ -12012,17 +12667,25 @@ run_wrapper_write_scope_check() {
       if [ -n "$_ws_scope" ]; then
         IFS=',' read -r -a WRITE_SCOPE_PATHS <<< "$_ws_scope"
         IFS="$_ws_ifs"
+      else
+        write_scope_absent_log
       fi
     fi
   fi
-  [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ] || return 0   # no scope declared → existing behavior, no check
+  [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ] || { write_scope_absent_log; return 0; }   # no scope declared → scope=absent, no check
   # Join with an explicit comma: ${arr[*]} would join with $IFS's first char (a space here),
   # which the CLI would read as ONE mangled path.
-  local ws_paths_csv="" ws_first=1 ws_out="" ws_out_json="" ws_rc=0 ws_p
+  local ws_paths_csv="" ws_first=1 ws_out="" ws_out_json="" ws_rc=0 ws_p ws_range_args=()
   for ws_p in ${WRITE_SCOPE_PATHS[@]+"${WRITE_SCOPE_PATHS[@]}"}; do
     if [ "$ws_first" -eq 1 ]; then ws_paths_csv="$ws_p"; ws_first=0; else ws_paths_csv="$ws_paths_csv,$ws_p"; fi
   done
-  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --git-dir "$WT_GITFILE_EXPECTED" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
+  # The committed-range mode ($1) checks base..HEAD instead of the staged diff: the
+  # implementer's own commit (classify_outcome), same unverified range as the delivery
+  # secret scan. With no argument the staged check is unchanged.
+  if [ "${1:-}" = "range" ]; then
+    ws_range_args=(--base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" --head "$HEAD_SHA")
+  fi
+  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --git-dir "$WT_GITFILE_EXPECTED" --paths "$ws_paths_csv" ${ws_range_args[@]+"${ws_range_args[@]}"} 2>/dev/null)" || ws_rc=$?
   if [ "$ws_rc" -eq 0 ]; then
     return 0
   fi
@@ -12059,10 +12722,17 @@ run_wrapper_write_scope_check() {
       });
     ' 2>/dev/null)" || ws_csv=""
     [ -n "$ws_csv" ] || ws_csv="<unparsed>"
-    WRAPPER_SCOPE_ERROR="scope_violation: changes outside write scope: ${ws_csv}; commit refused, worktree kept"
+    local ws_verdict="commit refused, worktree kept"
+    [ "${1:-}" = "range" ] && ws_verdict="agent commit contains out-of-scope changes; do not push, worktree kept"
+    WRAPPER_SCOPE_ERROR="scope_violation: changes outside write scope: ${ws_csv}; ${ws_verdict}"
     return 1
   fi
-  WRAPPER_SCOPE_ERROR="scope_violation: write-scope check could not verify staged diff (rc=${ws_rc}); commit refused (fail closed), worktree kept"
+  local ws_what="staged diff" ws_verdict2="commit refused (fail closed), worktree kept"
+  if [ "${1:-}" = "range" ]; then
+    ws_what="committed range ${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}..$HEAD_SHA"
+    ws_verdict2="round refused (fail closed), worktree kept"
+  fi
+  WRAPPER_SCOPE_ERROR="scope_violation: write-scope check could not verify ${ws_what} (rc=${ws_rc}); ${ws_verdict2}"
   return 1
 }
 
@@ -12818,6 +13488,24 @@ classify_outcome() {
     OUTCOME_STATUS="secret_in_diff"
     OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
     OUTCOME_ERR="$WRAPPER_SECRET_ERROR"; OUTCOME_EXIT=1
+  elif [ "$HEAD_SHA" != "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" ] \
+       && [ "${WRAPPER_COMMITTED:-0}" -ne 1 ] \
+       && [ "${WRAPPER_SCOPE_REJECTED:-0}" -eq 0 ] \
+       && ! run_wrapper_write_scope_check range; then
+    # The implementer committed ITSELF (HEAD moved past the content base) — the
+    # wrapper-commit staged check in compute_artifacts never ran for this round, so the
+    # SAME write-scope contract now covers the complete unverified CONTENT_BASE..HEAD
+    # range here (fleet 01MA4CKV1SKE1M9S2FGT6AP5FG), the range the delivery secret scan
+    # above just checked. Precedence: the wrapper-capture path (WRAPPER_COMMITTED=1)
+    # already ran the staged check in compute_artifacts — the staged delta IS the
+    # base..HEAD diff there — and a staged refusal already stands via
+    # WRAPPER_SCOPE_REJECTED; an out-of-scope or unverifiable committed range refuses
+    # the round as scope_violation — the commit is kept in the worktree for inspection,
+    # never pushed.
+    passive_capture "scope_violation"
+    OUTCOME_STATUS="scope_violation"
+    OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
+    OUTCOME_ERR="$WRAPPER_SCOPE_ERROR"; OUTCOME_EXIT=1
   elif [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && ! run_hands_content_gate; then
     # --- a new commit exists and its CONTENT is unsafe or unverifiable: authoritative on
     # every committed round, dirty or not, exit code or not (review, 2026-09-13). Precedence:
@@ -13276,6 +13964,10 @@ detached_main() {
   fi
   set -uo pipefail
   IN_DETACHED_CHILD=1
+  # The hook runs at most once per attempt, ever: the child snapshots AFTER_RUN_DONE=0 for its
+  # own post-result call; the parent's cleanup (which also sources this state file) only writes
+  # the unknown verdict when the child died before running it (receipt absent => no double call).
+  AFTER_RUN_DONE=0
   local run_ledger="$SELF_DIR/run-ledger.sh"
   # Keep the worktree in detach mode: it is the git-truth a `resume` uses to adopt the work,
   # and the orchestrator (not this leaf) owns its later cleanup.
@@ -13342,6 +14034,24 @@ detached_main() {
   rm -f "$payload_tmp"
   # exit-code sidecar (atomic) so the supervising parent relays the SAME exit code
   printf '%s' "$OUTCOME_EXIT" > "$EXIT_FILE.tmp.$$" && mv "$EXIT_FILE.tmp.$$" "$EXIT_FILE"
+  # Lane hook (plan 2026-12-18-lane-launch.md): the detached child owns the hook. Result and
+  # exit sidecar are now durable; persist the impl JSON and run the hook BEFORE the EXIT cleanup
+  # releases the ticket/digest locks. The hook never changes OUTCOME_EXIT (the dispatch result).
+  # On a crash path (the child dies before this point) no receipt exists: the plan's
+  # unknown verdict, and dispatch_residue_closeout above already kept the worktree as evidence.
+  # MUST-FIX reexec-closeout-owner: a re-exec marker that reached a classified FINAL result IS
+  # the final process (the re-exec chain replaces this process — nothing later owns the hook),
+  # so a final marker process persists and calls the hook too; only a non-final re-exec stands down.
+  if [ -n "${AFTER_RUN_CMD:-}" ] && { [ "$AFTER_RUN_REEXEC" -eq 0 ] || [ -n "${OUTCOME_STATUS:-}" ]; }; then
+    AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
+    mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
+    printf '%s\n' "${_LAST_EMIT_JSON:-$json}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \
+      || echo "dispatch-hetero: warn: could not persist the impl JSON for the after-run hook at $AFTER_RUN_IMPL_JSON" >&2
+    lane_after_run_hook || true
+    # Mark done explicitly: the hook sets AFTER_RUN_DONE only after the receipt path ran; an
+    # early return (reexec/dedup guards) must not leave cleanup calling it a second time.
+    AFTER_RUN_DONE=1
+  fi
   # Record the committed stage so the work is recoverable via `run-ledger resume` (git-truth).
   if [ "$OUTCOME_STATUS" = "committed" ] && [ -n "$DETACH_GEN" ] && [ -n "$DETACH_NONCE" ]; then
     bash "$run_ledger" stage-transition --ledger "$LEDGER" --run-id "$RUN_ID" --stage "$STAGE" \
@@ -13407,7 +14117,7 @@ dispatch_detached_run() {
     declare -p MAIN_CHECKOUT_FP_REF_SCOPE 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PATHS 2>/dev/null || true
-    declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR WRAPPER_SCOPE_REJECTED WRAPPER_SCOPE_ERROR WRAPPER_SCOPE_OUTSIDE_JSON 2>/dev/null || true
+    declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR WRAPPER_SCOPE_REJECTED WRAPPER_SCOPE_ERROR WRAPPER_SCOPE_OUTSIDE_JSON WRAPPER_SCOPE_ABSENT_LOGGED 2>/dev/null || true
     declare -p REPO_ROOT REPO_ROOT_BRANCH_JSON REPO_ROOT_BRANCH_ERROR 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
@@ -13433,6 +14143,18 @@ dispatch_detached_run() {
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
     declare -p DISPATCH_CLOSEOUT_DONE DISPATCH_CLOSEOUT_ARMED CLOSEOUT_EMIT_JSON 2>/dev/null || true
+    # Lane closeout hook (plan 2026-12-18-lane-launch.md): the hook state must cross the setsid
+    # boundary so the detached child can run the same one-call-per-attempt hook after its result
+    # is durable. The parent's cleanup writes the unknown verdict ONLY when the child died
+    # before running the hook, so at most one process ever calls it (receipt + DONE dedup).
+    declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN LANE_ADMISSION_REPO_ROOT LANE_ADMISSION_HETERO_CLONE 2>/dev/null || true
+    # H01 registry wiring state + seam (plan 2026-12-18-wt-registry-a01-a02.md step 5): the
+    # detached child runs the closeout (dispatch_residue_closeout -> _wt_reg_closeout), so the
+    # seam env, the resource identity and the create/activate trace must cross the setsid
+    # boundary with the parent's reads. declare -p on a possibly-unset name prints nothing
+    # (the || true keeps set -u safe); the child then sees the same disabled-or-active state.
+    declare -p AUTOPILOT_WT_REGISTRY_CLI WT_REGISTRY_STATE AUTOPILOT_WT_REGISTRY_SEAT 2>/dev/null || true
+    declare -p WT_REGISTRY_ACTIVE WT_REG_CLI WT_REG_ID WT_REG_REV WT_REG_GEN WT_REG_CREATE_OK WT_REG_ACTIVATE_OK WT_REG_ACTIVATE_PID WT_REG_CREATE_ERROR 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
@@ -13445,11 +14167,15 @@ dispatch_detached_run() {
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".
     declare -f note_first_gateway_request _end_sweep_integration_ref _no_op_kind extract_file_json_value _job_control_on _job_control_off 2>/dev/null || true
+    # The registry helpers the closeout calls from inside the detached child (all defined before
+    # the state file is written; a missing name degrades the closeout to "command not found" and
+    # the fail-open line, so they must cross like the rest).
+    declare -f _wt_reg_cli _wt_reg_probe _wt_reg_create _wt_reg_activate _wt_reg_record_existing _wt_reg_closeout 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
@@ -13459,8 +14185,9 @@ dispatch_detached_run() {
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
-  trap 'record_interrupted_worktree INT; exit 143' INT
-  trap 'record_interrupted_worktree TERM; exit 143' TERM
+  # AFTER_RUN_SIGNALLED marks the interrupt so the child's cleanup writes unknown, never calls.
+  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree INT; exit 143' INT
+  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree TERM; exit 143' TERM
   # Prevent the top-level EXIT cleanup from deleting the prompt temp under a detached child.
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP
@@ -13471,6 +14198,8 @@ dispatch_detached_run() {
   # parent so its EXIT cleanup does not close out the worktree the child now owns.
   _CONT_WO_PARENT_TRANSFERRED=1
   DISPATCH_CLOSEOUT_ARMED=0
+  # Lane hook: the child snapshots AFTER_RUN_DONE=0 and runs the hook itself after its result is
+  # durable; the parent's cleanup only ever writes the unknown verdict if the child died first.
   # The child removes the state file right after sourcing (before the long run) so a caller-kill
   # of the parent — which skips the parent's own cleanup below — cannot leak it.
   # Preserve WT_LOCK_FD across setsid/execve via POSIX fd 9, then re-dup to a CLOEXEC shell fd
@@ -13621,13 +14350,22 @@ _ep_dir="${AUTOPILOT_DISPATCH_RUNS_DIR:-${MANIFEST_DIR_PATH:-${SCRATCH_DIR:-${WO
 mkdir -p "$_ep_dir" 2>/dev/null || true
 EVIDENCE_PACK_FILE="$_ep_dir/${DISPATCH_RUN_ID:-$$}.evidence-pack.json"
 export AUTOPILOT_EVIDENCE_NOTES="$_ep_dir/${DISPATCH_RUN_ID:-$$}.evidence-notes.md"
+# Lane hook (item 6): the interrupt traps go in BEFORE the worker runs — the earlier `trap`
+# below (kept for the post-worker phase) would otherwise install too late, and a SIGTERM
+# mid-run_agent would kill the shell with the default disposition: no cleanup, no unknown
+# receipt. The post-worker block resets them, so the finalization phase keeps its own shape.
+if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+  trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+  trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
+fi
 run_agent
 capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 mirror_sync
 compute_artifacts
 classify_outcome
@@ -13643,6 +14381,14 @@ fi
 dispatch_residue_closeout || true
 if [ "$_cont_finalizer_failed" = 1 ]; then
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+  # Lane hook: the finalizer-downgrade path also finalizes the result; persist the impl JSON
+  # for the hook (cleanup calls lane_after_run_hook on this exit). MUST-FIX reexec-closeout-owner:
+  # a marker process that classified a FINAL result is the final process — it persists too.
+  if [ -n "${AFTER_RUN_CMD:-}" ] && { [ "$AFTER_RUN_REEXEC" -eq 0 ] || [ -n "${OUTCOME_STATUS:-}" ]; }; then
+    AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
+    mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
+    printf '%s\n' "${_LAST_EMIT_JSON:-}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null || true
+  fi
   manifest_stamp_usage "$OUTCOME_STATUS"
   exit 1
 fi
@@ -13650,6 +14396,19 @@ if [ "$OUTCOME_STATUS" = "committed" ]; then
   sync_branch_to_repo_root
 fi
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+# Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,
+# AFTER the emit and the branch sync are final. The hook itself runs in cleanup() on the exit
+# below — before the ticket/digest locks are released — so exactly one process calls it once.
+# A NON-FINAL redispatch re-exec stands down: no tree under --lane-runs at all (only the accepted
+# process owns the tree). MUST-FIX reexec-closeout-owner: a marker process that reached a
+# classified FINAL result IS the final process (the re-exec chain replaces this process), so it
+# persists too — the old unconditional marker skip left a final result with no receipt at all.
+if [ -n "${AFTER_RUN_CMD:-}" ] && { [ "$AFTER_RUN_REEXEC" -eq 0 ] || [ -n "${OUTCOME_STATUS:-}" ]; }; then
+  AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
+  mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
+  printf '%s\n' "${_LAST_EMIT_JSON:-}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \
+    || echo "dispatch-hetero: warn: could not persist the impl JSON for the after-run hook at $AFTER_RUN_IMPL_JSON" >&2
+fi
 # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
 manifest_stamp_usage "$OUTCOME_STATUS"
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || node "$SELF_DIR/lib/dispatch-strike.js" --task "$HETERO_FLEET_TASK_ID" >&2 || true

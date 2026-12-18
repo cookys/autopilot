@@ -337,6 +337,11 @@ if cmp -s "$SCRIPT" "$MUT_DIR/ticket-run.sh"; then
   fail "case4d: mutant identical to the real script (cap anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR/lib"
+  # The mutant's SELF_DIR is the mutant dir: ticket-run.sh resolves the claim helper as
+  # "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393), and without a copy here the mutant
+  # dies "claim version failed; nothing started" (exit 4) before any dispatch — the cap
+  # assertions below would then go red for the wrong reason.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_DIR/refill-claim.sh"
   : > "$TEST_TMP/fake-args.txt"
   rm -f "$MODE_DIR/review-calls"
   (

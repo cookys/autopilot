@@ -100,6 +100,48 @@ test('parseScopeFromBrief only matches a line-initial SCOPE (not an indented men
   assert.strictEqual(WS.parseScopeFromBrief('  SCOPE: You may create or modify ONLY these paths: a.js'), null);
 });
 
+// Fleet 01MA4CKV1SKE1M9S2FGT6AP5FG: the bare planner-style `Scope:` wording parses too.
+test('parseScopeFromBrief extracts the declared paths from a bare Scope line', () => {
+  const text = [
+    '# Implementation task',
+    '',
+    'GOAL: do a thing',
+    '',
+    'Scope: allowed.txt, scripts/lib/write-scope.js',
+    '',
+  ].join('\n');
+  assert.deepStrictEqual(WS.parseScopeFromBrief(text), ['allowed.txt', 'scripts/lib/write-scope.js']);
+});
+
+test('parseScopeFromBrief accepts a bare Scope line with a trailing period', () => {
+  assert.deepStrictEqual(
+    WS.parseScopeFromBrief('Scope: x/y.js, z.md.'),
+    ['x/y.js', 'z.md'],
+  );
+});
+
+test('parseScopeFromBrief does NOT read a prose Scope sentence as a path list', () => {
+  // The six-element element 2 is "exact file paths"; a prose sentence (a plan's Scope
+  // paragraph) must read as no-scope, never as a set of mangled allowlist entries.
+  assert.strictEqual(
+    WS.parseScopeFromBrief('Scope: run manifests, the dispatch rails\' child launch, and one read-only renderer.'),
+    null,
+  );
+  assert.strictEqual(WS.parseScopeFromBrief('Scope: applies to a session that dispatched other members.'), null);
+});
+
+test('parseScopeFromBrief prefers the canonical SCOPE line when a brief carries both', () => {
+  const text = [
+    'Scope: prose-like.js',
+    'SCOPE: You may create or modify ONLY these paths: canonical.js, other.md.',
+  ].join('\n');
+  assert.deepStrictEqual(WS.parseScopeFromBrief(text), ['canonical.js', 'other.md']);
+});
+
+test('parseScopeFromBrief only matches a line-initial bare Scope (not an indented mention)', () => {
+  assert.strictEqual(WS.parseScopeFromBrief('  Scope: a.js, b.md'), null);
+});
+
 // ------------------------------------------------------------ stagedPaths
 
 test('stagedPaths lists staged paths with renames split into old and new', (t) => {
@@ -127,6 +169,47 @@ test('stagedPaths ignores an ambient GIT_DIR override', (t) => {
   const r = spawnSync(process.execPath, ['-e', `
     const ws = require(${JSON.stringify(path.join(__dirname, 'write-scope.js'))});
     process.stdout.write(JSON.stringify(ws.stagedPaths(${JSON.stringify(dir)})));
+  `], { encoding: 'utf8', env: { ...ENV, GIT_DIR: path.join(other, '.git') } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout), ['in-scope.txt']);
+});
+
+// ------------------------------------------------------------ diffPaths (base..HEAD range)
+
+test('diffPaths lists the committed paths between base and head', (t) => {
+  const dir = repo(t);
+  const base = git(dir, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'x\n');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+  git(dir, 'add', 'new.txt', 'a.txt');
+  git(dir, 'commit', '-q', '-m', 'worker commit');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  assert.deepStrictEqual(WS.diffPaths(dir, base, head).sort(), ['a.txt', 'new.txt']);
+});
+
+test('diffPaths is empty when base == head', (t) => {
+  const dir = repo(t);
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  assert.deepStrictEqual(WS.diffPaths(dir, sha, sha), []);
+});
+
+test('diffPaths throws on a bad base (fail closed)', (t) => {
+  const dir = repo(t);
+  const head = git(dir, 'rev-parse', 'HEAD');
+  assert.throws(() => WS.diffPaths(dir, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef', head), /write-scope/);
+});
+
+test('diffPaths ignores an ambient GIT_DIR override', (t) => {
+  const dir = repo(t);
+  const base = git(dir, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'in-scope.txt'), 'x\n');
+  git(dir, 'add', 'in-scope.txt');
+  git(dir, 'commit', '-q', '-m', 'x');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  const other = repo(t);
+  const r = spawnSync(process.execPath, ['-e', `
+    const ws = require(${JSON.stringify(path.join(__dirname, 'write-scope.js'))});
+    process.stdout.write(JSON.stringify(ws.diffPaths(${JSON.stringify(dir)}, ${JSON.stringify(base)}, ${JSON.stringify(head)})));
   `], { encoding: 'utf8', env: { ...ENV, GIT_DIR: path.join(other, '.git') } });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(JSON.parse(r.stdout), ['in-scope.txt']);
@@ -196,6 +279,39 @@ test('CLI check: --brief derives the scope from the brief file', (t) => {
   const r = cli(['check', '--repo', dir, '--brief', brief]);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(JSON.parse(r.stdout), { scope: ['a.txt'], outside: [] });
+});
+
+// Fleet 01MA4CKV1SKE1M9S2FGT6AP5FG: --base/--head check the committed range, not the index.
+test('CLI check: --base/--head checks the committed range and names the out-of-scope path', (t) => {
+  const dir = repo(t);
+  const base = git(dir, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'ok.txt'), 'allowed\n');
+  fs.writeFileSync(path.join(dir, 'ok2.txt'), 'also allowed\n');
+  git(dir, 'add', 'ok.txt', 'ok2.txt');
+  git(dir, 'commit', '-q', '-m', 'worker commit');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  // Nothing staged: only the range mode sees the worker's files.
+  const r = cli(['check', '--repo', dir, '--paths', 'ok.txt', '--base', base, '--head', head]);
+  assert.strictEqual(r.status, 1, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout), { scope: ['ok.txt'], outside: ['ok2.txt'] });
+});
+
+test('CLI check: --base/--head in-scope committed range exits 0', (t) => {
+  const dir = repo(t);
+  const base = git(dir, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'ok.txt'), 'allowed\n');
+  git(dir, 'add', 'ok.txt');
+  git(dir, 'commit', '-q', '-m', 'worker commit');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  const r = cli(['check', '--repo', dir, '--paths', 'ok.txt,a.txt', '--base', base, '--head', head]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout), { scope: ['ok.txt', 'a.txt'], outside: [] });
+});
+
+test('CLI check: --base without --head (or vice versa) exits 2', (t) => {
+  const dir = repo(t);
+  assert.strictEqual(cli(['check', '--repo', dir, '--paths', 'a.txt', '--base', 'abc']).status, 2);
+  assert.strictEqual(cli(['check', '--repo', dir, '--paths', 'a.txt', '--head', 'abc']).status, 2);
 });
 
 test('CLI check: git failure exits 2 (fail closed), never 0', () => {

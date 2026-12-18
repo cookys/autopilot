@@ -2,13 +2,13 @@
 
 > Part of [Autopilot](../../README.md). Detail docs: [Skills](skills.md) · [Coexistence](coexistence.md) · [Configuration](configuration.md) · [Installation](installation.md) · [Architecture](../dev/architecture.md) · [Hooks](../../hooks/README.md)
 
-The full catalog of all 32 skills, the three primary cognitive modes, how skills compose, and the decision table for which to reach for.
+The full catalog of all 33 skills, the three primary cognitive modes, how skills compose, and the decision table for which to reach for.
 
 ---
 
 ## The Solution
 
-Autopilot ships **32 skills** covering lifecycle orchestration, strategic intelligence, methodology, quality gates, persistent-peer coordination, cross-harness maintenance, and fleet CLI conventions. Works standalone; coexists with the optional `superpowers` plugin (see [Superpowers Coexistence](coexistence.md)).
+Autopilot ships **33 skills** covering lifecycle orchestration, strategic intelligence, methodology, quality gates, persistent-peer coordination, cross-harness maintenance, and fleet CLI conventions. Works standalone; coexists with the optional `superpowers` plugin (see [Superpowers Coexistence](coexistence.md)).
 
 The catalog is layered by how central a skill is to the daily loop — **core** (the seven you touch on almost every task), **delegation** (the CEO autonomy ladder), and **pioneer** (specialized / lower-frequency capabilities, each with its own owner scenario). Layering is presentation only: every skill is equally installed and invocable.
 
@@ -48,6 +48,7 @@ The catalog is layered by how central a skill is to the daily loop — **core** 
 | **retro** | Engineering retrospective from git history | — (no equivalent) |
 | **distill** | Distills recurring procedures/corrections from your conversation history into *your own* personal skills (routed to a private `@skills-dir` pack / project dirs, never into autopilot) | — (no equivalent) |
 | **audit** | Systematic comparison between implementations | — (no equivalent) |
+| **repo-hygiene** | Repo residue cleanup: 清分支、清 worktree、prune、磁碟與 disk 空間回收. One entry — `scripts/repo-residue-sweep.js` scan → preserve → reap; the other `reap-*` scripts are sub-modes it points at | — (no equivalent) |
 | **test-strategy** | Test pyramid, baseline 守則, failure investigation funnel — **not** TDD (orthogonal scope) | `superpowers:test-driven-development` (coding loop, complementary not equivalent) |
 | **team** | Team allocation decisions: when to組隊, role selection, dependency analysis | `superpowers:dispatching-parallel-agents` (dispatch mechanism — the verb to autopilot:team's noun) |
 | **agent-call** | Exact-target messaging to an already-running persistent peer. Prefers Claude native messaging when available; otherwise sends through fleet messaging v2 (`fleet` CLI / MCP) and fails closed without spawning a worker | fleet messaging v2 (transport) |

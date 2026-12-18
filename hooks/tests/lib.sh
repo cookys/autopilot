@@ -183,7 +183,34 @@ unset FORCE_COLOR 2>/dev/null || true
 
 TEST_NAME="${TEST_NAME:-$(basename "${BASH_SOURCE[1]:-$0}" .test.sh)}"
 __TEST_ORIG_TMPDIR="${TMPDIR:-/tmp}"
-TEST_TMP=$(mktemp -d -t "autopilot-test-${TEST_NAME}-XXXXXX")
+# An unwritable TMPDIR must never silently become an empty TEST_TMP. `set -u` does not catch it
+# (the assignment succeeds with an empty value), and an empty TEST_TMP rewrites every sandbox
+# path below to an absolute one under `/`: the suite then reports dozens of unrelated assertion
+# failures (a fake CLI "not found", a registry "no such resource", a mutant "cannot copy") and
+# never names the real cause. Recover through the repo's big-scratch resolver the way
+# post-merge-suite.sh does (big-tmp.js, then $TMPDIR), and die loudly only when both fail.
+__test_alloc_tmp() { # <template-basename> -> absolute dir on stdout, "" when every root failed
+  local base="$1" root candidate
+  for root in "$__TEST_ORIG_TMPDIR" "$__TEST_BIG_TMP" "${TMPDIR:-}" /tmp "$__LIB_REPO_ROOT"; do
+    [ -n "$root" ] || continue
+    candidate="$(mktemp -d "$root/$base-XXXXXX" 2>/dev/null)" || continue
+    [ -n "$candidate" ] && [ -d "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  done
+  return 1
+}
+# Same resolver the bash callers use (scripts/post-merge-suite.sh:81): the big-scratch disk, not
+# the root partition. Resolved before the first attempt so a host with an unwritable TMPDIR still
+# lands its sandbox on the disk with room for it. __LIB_REPO_ROOT (above) is absolute: BASH_SOURCE
+# is relative when a suite sources lib.sh by a relative path, and a relative resolver path would
+# make the lookup fail from the wrong directory.
+__TEST_BIG_TMP="$(node "$__LIB_REPO_ROOT/scripts/lib/big-tmp.js" 2>/dev/null)" || __TEST_BIG_TMP=""
+TEST_TMP="$(__test_alloc_tmp "autopilot-test-${TEST_NAME}")" || TEST_TMP=""
+if [ -z "$TEST_TMP" ]; then
+  echo "lib.sh: FATAL: cannot allocate the per-test sandbox under any candidate root." >&2
+  echo "lib.sh:        tried: '$__TEST_ORIG_TMPDIR' '$__TEST_BIG_TMP' /tmp '$__LIB_REPO_ROOT' (all unwritable for this user)." >&2
+  echo "lib.sh:        every sandbox path derives from TEST_TMP; set AUTOPILOT_BIG_TMP or TMPDIR to a writable directory." >&2
+  exit 1
+fi
 # A suite must never reach the real fleet courier (a card notice / decision answer once went to the PM for real). Every suite gets a
 # sentinel `fleet` first on PATH and no inherited fleet identity; a suite with its own stub sets AUTOPILOT_FLEET_BIN/FLEET_BIN after this line.
 # Any send/dispatch that lands on the sentinel is recorded and fails finalize_test.

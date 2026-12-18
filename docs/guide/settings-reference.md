@@ -301,6 +301,7 @@ The merge gate reads a local clone of the plan repo when a `Plan:` trailer names
 | `residue.lease_hours` (config.json) | Hours a dispatch worktree is kept before it may be reaped. | `72` | `AUTOPILOT_RESIDUE_LEASE_HOURS`: Positive number; environment override of residue.lease_hours. |
 | `residue.archive_branch_days` (config.json) | Days before an archive branch is cleaned up. | `14` | `AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS`: Positive number; environment override of residue.archive_branch_days. |
 | `residue.archive_remind_days` (config.json) | Age in days after which an old archive ref is only listed as needing a human, never deleted. | `90` | `AUTOPILOT_RESIDUE_ARCHIVE_REMIND_DAYS`: Positive number; environment override of residue.archive_remind_days. |
+| `AUTOPILOT_RESIDUE_REAP_TICKET` | Set to 0, false, off or no to skip the fleet ticket the residue SessionStart hook opens for needs_human leftovers; the injected notice line stays. | on |  |
 | `residue.branch_prefixes` (config.json) | Extra branch prefixes the reaper treats as dispatch branches (letters, digits, . _ - and an optional trailing /). | `[]` |  |
 | `AUTOPILOT_TMP_LOG_RETENTION_DAYS` | Days dispatch scripts keep their temp logs; 0 disables the prune. | `3` |  |
 | `AUTOPILOT_DISK_GUARD_MIN_FREE_PCT` | Minimum free percent on disks smaller than 500 GiB; disks of 500 GiB or more require 100 GiB free instead. Before refusing to create a worktree, dispatch rails sweep declared idle build output and re-check. | `20` |  |

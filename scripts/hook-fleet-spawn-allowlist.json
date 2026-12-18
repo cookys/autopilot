@@ -175,6 +175,11 @@
     "reason": "Stop: `fleet task show` reads the assignee for a rejected task"
   },
   {
+    "file": "residue-auto-reap-lib.js",
+    "sites": 3,
+    "reason": "SessionStart chain (residue-auto-reap hook, 01MA45CWV6YNMVG0D1305XGGGF): `tasks --mine --json` open-check + `task open` for the deduplicated needs-human ticket (3 s caps, fail-silent, at most one repo per session, behind the marker file); +1 the detached runner's spawn of the sweep script itself (matched by the bin-variable heuristic, not a fleet call). Worst case per SessionStart: 2 fleet reads, within the 2-connection budget"
+  },
+  {
     "file": "session-start.js",
     "sites": 1,
     "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); not a tool call"

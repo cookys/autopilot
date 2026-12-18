@@ -218,6 +218,15 @@ function command(...argv) {
   return p.stdout.trim()
 }
 const git=(dir,...args)=>command('git','-C',dir,...args)
+// A fetch from a local receipt worktree path needs the file transport even
+// where an inherited environment denies it; GIT_ALLOW_PROTOCOL is consulted
+// before protocol.* config, so setting it wins over inherited GIT_CONFIG_*.
+const gitFetch=(dir,...args)=>{
+  const p=spawnSync('git',['-C',dir,...args],{encoding:'utf8',timeout:60000,maxBuffer:32<<20,
+    env:{...process.env,GIT_ALLOW_PROTOCOL:'file'}})
+  if (p.status!==0) throw Error(p.stderr || p.error || 'command failed')
+  return p.stdout.trim()
+}
 const one=s=>String(s).replace(/\s+/g,' ').trim().slice(0,400)
 
 const validWT=w=>typeof w==='string' && require('node:path').dirname(w)===W && safe(require('node:path').basename(w))
@@ -359,8 +368,30 @@ function pipeline(r) {
       git(wt,'rev-parse','--path-format=absolute','--git-common-dir')!==L+'/.git') wt=''
 
   if (!wt) {
+    // A lane commit can live outside L (receipt worktree of an external repo):
+    // L then has no ref for br and rewt would resolve the branch name in L
+    // and die on `ambiguous argument`. Recover from the receipt: fetch the
+    // receipt commit by SHA into L (no ref is published; the fix-stage
+    // transfer below is the same shape) and build br at that SHA before rewt.
+    // A receipt without commit or worktree is never guessed: throw as before.
+    // The receipt path follows lane(): runs/<task>.<short>.<q4l|qwen4>.log.
+    const a=receipt('runs/'+r.task+'.'+r.short+'.'+(r.cloud?'q4l':'qwen4')+'.log')
+    if (!/^[a-f0-9]{40}$/.test(a.commit || '') || !validWT(a.worktree) ||
+        !fs.existsSync(a.worktree)) throw Error('missing receipt commit or worktree')
+    const sha=git(a.worktree,'rev-parse','--verify',a.commit+'^{commit}')
+    let inL=true
+    try { git(L,'rev-parse','--verify','--quiet','refs/heads/'+br) } catch { inL=false }
+    if (!inL) {
+      // The receipt worktree is a local path: the file transport must be
+      // allowed even where an inherited environment denies it.
+      gitFetch(L,'fetch','--no-tags',a.worktree,sha)
+      git(L,'branch',br,'FETCH_HEAD')
+      // rewt resolves the branch in the dispatch clone; mirror the rebuilt
+      // ref clone-ward so its diff and fetch can resolve it (local-only).
+      gitFetch(H,'fetch','--no-tags',L,'refs/heads/'+br+':refs/heads/'+br)
+    }
     wt=command('bash',BIN+'/rewt.sh',n,br).split('\n').at(-1).split('|')[1]
-    if (!validWT(wt) || git(wt,'rev-parse','HEAD')!==git(H,'rev-parse',br))
+    if (!validWT(wt) || git(wt,'rev-parse','HEAD')!==sha)
       throw Error('unverified worktree')
   }
   if (git(wt,'branch','--show-current')!==br) throw Error('wrong worktree branch')

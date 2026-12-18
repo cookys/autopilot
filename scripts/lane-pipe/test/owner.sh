@@ -265,6 +265,18 @@ if ! grep -Eq '^01VVVVVVVVVVVVVVVVVVVVVVVV vok [0-9]+ retry ' <<<"$out"; then
 fi
 # Negative control (the skip block itself): disable the `if (skip)` guard and all three rows reach
 # their lanes — the assertions above would go red. Shown red before green.
+# The mutant fixture must be a FRESH state whose lane.log carries ONLY these four rows, and its
+# queue.jsonl must be pre-seeded with a limit that survives the timeout backoff. Two fixture
+# traps made swait/wown vanish:
+#   (1) The inherited $tmp/state/runs also holds the boundary case's row (bound five). Every
+#       timeout row feeds timeoutBackoff() (limit-2, floor 1) during ingest, and the lane gate is
+#       total>=min(quota,state.limit): with the boundary row the limit decays 4->2->1 BEFORE the
+#       four rows are scheduled, so exactly ONE row is admitted and the other three never reach
+#       the scheduling loop at all. Raising LANE_TARGET cannot help: the gate is min(quota,limit).
+#   (2) Even with only the four rows, the four timeouts decay the limit 4->2->1->1->1 during
+#       ingest, so the gate again admits one row. A pre-seeded checkpoint with limit >= quota + 2*4
+#       keeps min(quota,limit) at the quota for the whole run; in dry-run no lane ever starts, so
+#       total stays 0 and every row passes the gate.
 mut_owner="$bin/.queue-owner-mutant.$$.sh"
 sed 's|if (skip) {|if (false) {|' "$bin/queue-owner.sh" > "$mut_owner"
 if cmp -s "$bin/queue-owner.sh" "$mut_owner"; then
@@ -273,11 +285,18 @@ if cmp -s "$bin/queue-owner.sh" "$mut_owner"; then
 fi
 chmod +x "$mut_owner"
 # The config is sourced after the environment, so override the quota in a
-# separate fixture. The empty queue initializes its limit from this quota.
+# separate fixture. The pre-seeded checkpoint fixes the limit above the quota so
+# the timeout backoff cannot decay min(quota,limit) below the row count.
 cp "$LANE_PIPE_CONFIG" "$tmp/mut-config"
-mkdir -p "$tmp/mut-state"
-cp -R "$tmp/state/runs" "$tmp/mut-state/"
-cp "$tmp/state/pipe.result" "$tmp/mut-state/"
+mkdir -p "$tmp/mut-state/runs"
+# ONLY the four 不可派-class rows: no boundary receipts, no earlier rows.
+printf '%s\n' \
+  "$stamp end 01TTTTTTTTTTTTTTTTTTTTTTTT tint timeout" \
+  "$stamp end 01SSSSSSSSSSSSSSSSSSSSSSSS swait timeout" \
+  "$stamp end 01WWWWWWWWWWWWWWWWWWWWWWWW wown timeout" \
+  "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/mut-state/runs/lane.log"
+echo '{}' > "$tmp/mut-state/pipe.result"
+printf '%s\n' '{"rows":[],"offset":{},"limit":64,"alerts":{},"serial":0}' > "$tmp/mut-state/queue.jsonl"
 echo "STATE=$tmp/mut-state" >> "$tmp/mut-config"
 echo 'LANE_TARGET=4' >> "$tmp/mut-config"
 if out_mut=$(LANE_PIPE_CONFIG="$tmp/mut-config" "$mut_owner" --dry-run 2>"$tmp/mut-owner.err"); then :; else

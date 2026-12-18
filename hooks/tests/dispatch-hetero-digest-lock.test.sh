@@ -55,7 +55,7 @@ TASK=01MA3KT48NYV9H48F120K2QM96
 # commands the sweep needs; without it every non-lock call exits 1, exactly like the lib.sh
 # sentinel — dispatch-hetero's own fleet reads (pm-check, merged check) stay on the fail-open
 # path they already use in the ticket-lock suite.
-FAKE_DIR="$T_ROOT/fakefleet"; mkdir -p "$FAKE_DIR"
+export FAKE_DIR="$T_ROOT/fakefleet"; mkdir -p "$FAKE_DIR"
 : > "$FAKE_DIR/locks"
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash

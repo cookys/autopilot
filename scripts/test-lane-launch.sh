@@ -889,5 +889,186 @@ else
   fail "events negative control: rc=$rc verdict=$verdict"
 fi
 
+# --- Case 8 (MUST-FIX manual-restart-open): a closeout_failed/unknown marker of the SAME
+# task+branch REFUSES a new run (no new run_id minted); another task's marker does not.
+# Hand-crafted marker: runs/lane-<run>/<attempt>/after-run.json with status closeout_failed
+# plus the attempt's result.stdout carrying the recorded branch (the attribution source).
+w=$(make_world manualrestart)
+write_config "$w"
+write_stubs "$w"
+task="01MA1HY7AEYEPF35RGCFV7XERG"
+short="smoke"
+branch="lane/${short}-${task}"   # what expand() produces from branch_template "lane/{short}-{task}"
+run_dir="$w/runs/lane-20251218T000000Z-4242"
+att_dir="$run_dir/a1"
+mkdir -p "$att_dir"
+printf '{ "status": "closeout_failed", "closeout_rc": 1, "attempt_class": "candidate" }\n' > "$att_dir/after-run.json"
+printf '{ "status": "committed", "runner": "grok", "model": "grok-4.5", "branch": "%s", "base": "x", "commit": null, "error": null }\n' "$branch" > "$att_dir/result.stdout"
+rc=0
+out=$(LANE_TASK="$task" run_lane "$w" alpha) || rc=$?
+# Refusal: exit 2, the marker run's tree untouched, and NO new lane-* run dir minted.
+runs_now=$(find "$w/runs" -maxdepth 1 -name 'lane-*' -type d | wc -l)
+if [ "$rc" = 2 ] && [ "$runs_now" = 1 ] && grep -q 'manual handling required' <<<"$out"; then
+  pass "item manual-restart-open: same-task closeout_failed marker refuses a new run (rc=$rc)"
+else
+  fail "item manual-restart-open: rc=$rc runs=$runs_now out=$out"
+fi
+# Negative control: the OLD comparison (recorded branch vs the UNEXPANDED template) never
+# matches, so the marker was skipped and a new run was minted. Reproduce with a mutant
+# launcher: same world state, mutant in a copied tree.
+mut="$TOP/manualrestart-mut"
+mkdir -p "$mut"
+cp "$SCRIPTS/lane-launch.sh" "$mut/lane-launch.sh"
+ln -s "$SCRIPTS/lib" "$mut/lib"
+MUT_LAUNCH="$mut/lane-launch.sh" node <<'NODE'
+'use strict';
+const fs = require('fs');
+const p = process.env.MUT_LAUNCH;
+let s = fs.readFileSync(p, 'utf8');
+const fixed = [
+  '  rbtpl="$(expand "$tpl")"',
+  '  btpl="${btpl//\\{short\\}/$SHORT}"; btpl="${btpl//\\{task\\}/$TASK}"; btpl="${btpl//\\{run_id\\}/}"',
+  '  [ -n "$rbtpl" ] || rbtpl="$tpl"',
+  '  short="${rbtpl%%\\{*}"          # the EXPANDED branch\'s literal prefix',
+].join('\n');
+if (!s.includes(fixed)) { process.stderr.write('mutation anchor not found\n'); process.exit(1); }
+// Replace the fixed expansion block with the OLD one: prefix taken from the RAW
+// template, no rbtpl anywhere.
+const old = [
+  '  btpl="${btpl//\\{short\\}/$SHORT}"; btpl="${btpl//\\{task\\}/$TASK}"; btpl="${btpl//\\{run_id\\}/}"',
+  '  short="${tpl%%\\{*}"          # the template\'s literal prefix: "lane/" for lane/{short}-{task}"',
+].join('\n');
+s = s.replace(fixed, old);
+// The case arms compare against $tpl again, not $rbtpl.
+const armOld = '    "$rbtpl"|"$rbtpl"-*) return 0 ;;';
+const armNew = '    "$tpl"|"$tpl"-*) return 0 ;;';
+if (!s.includes(armOld)) { process.stderr.write('case-arm anchor not found\n'); process.exit(1); }
+s = s.replace(armOld, armNew);
+fs.writeFileSync(p, s);
+NODE
+if [ $? -ne 0 ]; then
+  fail "item manual-restart-open negative control: mutant build failed"
+else
+  rc=0
+  out=$(env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" \
+    TMPDIR="$w" LANE_TEST_CLONE="$w/clone" LANE_TEST_ARGS_FILE="$w/args.txt" \
+    LANE_TEST_REPO_ROOT="$w/repo" LANE_TEST_BRIEF="$w/brief.md" \
+    LANE_TEST_HOOK_ARGS_FILE="$w/hook-args.txt" LANE_TEST_HOOK_ENV_FILE="$w/hook-env.txt" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="$w/ticketrun-args.txt" LANE_TEST_OUT_FILE="$w/ticketrun-out.json" \
+    LANE_TEST_STATE="$w/state" LANE_TEST_RUNS_DIR="$w/runs" DISPATCH_MODE=committed \
+    bash "$mut/lane-launch.sh" --config "$w/config.json" --engine alpha \
+      --task "$task" --short "$short" --brief "$w/brief.md" 2>&1) || rc=$?
+  # The mutant skips the marker: it mints a NEW run and dispatches (the red witness — the
+  # fixed launcher above refused).
+  runs_after_mut=$(find "$w/runs" -maxdepth 1 -name 'lane-*' -type d | wc -l)
+  if [ "$runs_after_mut" -gt 1 ]; then
+    pass "item manual-restart-open negative control: the old unexpanded comparison skips the marker and mints a new run (runs=$runs_after_mut, rc=$rc)"
+  else
+    fail "item manual-restart-open negative control: mutant did NOT mint a new run (runs=$runs_after_mut rc=$rc out=$out)"
+  fi
+fi
+
+# --- Case 9 (MUST-FIX receipt-clobber): ticket-run rc!=0 must still leave a VALID
+# adapter receipt: after-run.json.adapter.json JSON.parse-able with ticket_run_rc=<rc>
+# and status failed_ticket_run. The leading comma used to be dropped -> invalid JSON.
+w=$(make_world ticketfail)
+write_config "$w"
+write_stubs "$w"
+# ticket-run stub exits 3 (a terminal failure keeps its own --out state; the adapter
+# reports failed_ticket_run WITHOUT re-dispatching).
+cat > "$w/bin/ticket-run-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "${LANE_TEST_TICKETRUN_ARGS_FILE:-/dev/null}"
+printf '{"terminal":"dry_run"}\n' > "${LANE_TEST_OUT_FILE:-/dev/null}" 2>/dev/null || true
+exit 3
+STUB
+chmod +x "$w/bin/ticket-run-stub.sh"
+# Run the REAL adapter in HOOK mode directly (the same env block the rail's hook passes),
+# class candidate with a verified commit on the branch, ticket-run fails rc 3.
+task="01MA1HY7AEYEPF35RGCFV7XERG"
+branch="lane/smoke-$task"
+git -C "$w/clone" checkout -q -b "$branch" 2>/dev/null || true
+echo receipt-clobber > "$w/clone/deliverable.txt"
+git -C "$w/clone" add deliverable.txt
+git -C "$w/clone" -c user.name=lane-test -c user.email=t@t commit -q -m "dispatch-hetero(grok): edits on $branch"
+sha="$(git -C "$w/clone" rev-parse HEAD)"
+# The closing repo must see the commit: fetch the branch (the adapter does this itself
+# when the commit is missing, but make it deterministic: push via fetch into repo).
+git -C "$w/repo" fetch -q "$w/clone" "refs/heads/${branch}:refs/heads/${branch}" 2>/dev/null || true
+base="$(git -C "$w/repo" rev-parse origin/develop)"
+impl="$w/runs/lane-x/a1/impl.json"
+mkdir -p "$(dirname "$impl")"
+printf '{ "status": "committed", "branch": "%s", "commit": "%s" }\n' "$branch" "$sha" > "$impl"
+receipt="$w/runs/lane-x/a1/after-run.json"
+rc=0
+env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" TMPDIR="$w" \
+  LANE_PIPE_CONFIG="$w/lane-pipe.env" \
+  LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+  LANE_DISPATCH_RC=1 LANE_REPO_ROOT="$w/repo" LANE_HETERO_CLONE="$w/clone" \
+  LANE_PREPARED_BRIEF="$w/brief.md" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$w/bin/ticket-run-stub.sh" \
+  LANE_RECEIPT="$receipt" LANE_RUN_ID="lane-x" LANE_ATTEMPT_ID="a1" \
+  LANE_ATTEMPT_CLASS="candidate" \
+  bash "$SCRIPTS/lane-pipe/after-run.sh" "$impl" "$branch" "$task" >/dev/null 2>&1 || rc=$?
+adapter="$receipt.adapter.json"
+ad_status="" ad_trrc="" ad_ok=0
+if [ -f "$adapter" ]; then
+  parsed="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.status+" "+String(j.ticket_run_rc))}catch(e){process.stdout.write("UNPARSEABLE")}' "$adapter" 2>/dev/null)" || parsed="UNPARSEABLE"
+  if [ "$parsed" != "UNPARSEABLE" ]; then
+    ad_ok=1
+    ad_status="${parsed%% *}"
+    ad_trrc="${parsed##* }"
+  fi
+fi
+if [ "$rc" = 1 ] && [ "$ad_ok" = 1 ] && [ "$ad_status" = "failed_ticket_run" ] && [ "$ad_trrc" = 3 ]; then
+  pass "item receipt-clobber: ticket-run rc=3 leaves a valid adapter receipt (status=$ad_status ticket_run_rc=$ad_trrc, adapter rc=$rc)"
+else
+  fail "item receipt-clobber: adapter_rc=$rc ok=$ad_ok status='$ad_status' tr_rc='$ad_trrc' content=$(cat "$adapter" 2>/dev/null)"
+fi
+# Negative control: the OLD write (no leading comma) must produce UNPARSEABLE JSON —
+# witness red on a mutant adapter copy. The mutant lands NEXT TO the real adapter
+# (lane-pipe/): after-run.sh sources common.sh from its own dirname and common.sh
+# derives AP from the same dirname, so a copy in another tree resolves a different
+# AP and would not exercise the real write path. The fixed receipt is moved aside
+# first so the mutant cannot be judged on it.
+mv "$adapter" "$adapter.fixed-witness"
+mut_adapter="$SCRIPTS/lane-pipe/.after-run-clobber-negctl.$$.sh"
+cp "$SCRIPTS/lane-pipe/after-run.sh" "$mut_adapter"
+chmod +x "$mut_adapter"
+MUT_ADAPTER="$mut_adapter" node <<'NODE'
+'use strict';
+const fs = require('fs');
+const p = process.env.MUT_ADAPTER;
+const s = fs.readFileSync(p, 'utf8');
+// The fixed line carries the leading comma; the mutant drops it (the OLD shape).
+const fixed = 'write_receipt failed_ticket_run ",\\"ticket_run_rc\\":$tr_rc"';
+const old = 'write_receipt failed_ticket_run "\\"ticket_run_rc\\":$tr_rc"';
+if (!s.includes(fixed)) { process.stderr.write('comma-fix anchor not found\n'); process.exit(1); }
+fs.writeFileSync(p, s.replace(fixed, old));
+NODE
+mut_build_rc=$?
+if [ $mut_build_rc -ne 0 ]; then
+  rm -f "$mut_adapter"
+  fail "item receipt-clobber negative control: mutant build failed"
+else
+  rc=0
+  env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" TMPDIR="$w" \
+    LANE_PIPE_CONFIG="$w/lane-pipe.env" \
+    LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+    LANE_DISPATCH_RC=1 LANE_REPO_ROOT="$w/repo" LANE_HETERO_CLONE="$w/clone" \
+    LANE_PREPARED_BRIEF="$w/brief.md" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$w/bin/ticket-run-stub.sh" \
+    LANE_RECEIPT="$receipt" LANE_RUN_ID="lane-x" LANE_ATTEMPT_ID="a1" \
+    LANE_ATTEMPT_CLASS="candidate" \
+    bash "$mut_adapter" "$impl" "$branch" "$task" >/dev/null 2>&1 || rc=$?
+  rm -f "$mut_adapter"
+  if [ -f "$adapter" ] && ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$adapter" 2>/dev/null; then
+    pass "item receipt-clobber negative control: the old no-comma write yields unparseable JSON (red on the mutant)"
+  else
+    fail "item receipt-clobber negative control: mutant receipt parsed anyway (rc=$rc content=$(cat "$adapter" 2>/dev/null))"
+  fi
+  # Restore the fixed witness for the record.
+  mv -f "$adapter.fixed-witness" "$adapter" 2>/dev/null || true
+fi
+
 printf '\n%s\n' "test-lane-launch: $FAILURES failure(s)"
 [ "$FAILURES" = 0 ]

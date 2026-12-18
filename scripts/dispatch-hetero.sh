@@ -1446,8 +1446,11 @@ CLASSIFIED_ERROR=""   # set by passive_capture (classify-error once per outcome)
 # branch sync are final and before the EXIT cleanup releases the ticket/digest locks. The hook's
 # outcome lands in an atomic receipt at <runs>/<run_id>/<attempt_id>/after-run.json with an
 # INDEPENDENT closeout_rc; a hook failure NEVER rewrites the stdout JSON or the exit code, and a
-# redispatch re-exec (endpoint fallback, busy retry, bench-window) does NOT fire it — only the
-# final accepted process does (item 4: a mid-run redispatch must not trigger closeout).
+# redispatch re-exec (endpoint fallback, busy retry, bench-window) does NOT fire it when it is
+# NON-FINAL — only the final accepted process does (item 4: a mid-run redispatch must not trigger
+# closeout). MUST-FIX reexec-closeout-owner: the re-exec chain REPLACES this process, so a marker
+# process that reaches a classified FINAL result (OUTCOME_STATUS non-empty) IS the final process
+# and owns the hook; only a non-final re-exec stands down.
 AFTER_RUN_CMD=""            # --after-run: single executable path, never run through a shell
 AFTER_RUN_TIMEOUT_INPUT=""  # --after-run-timeout: duration; default 10m (item 2), written to the receipt
 AFTER_RUN_TIMEOUT_SECS=""   # resolved seconds, recorded in the receipt
@@ -1457,7 +1460,7 @@ AFTER_RUN_RECEIPT=""        # <runs>/<run_id>/<attempt_id>/after-run.json once r
 AFTER_RUN_IMPL_JSON=""      # absolute path of the final result JSON handed to the hook
 AFTER_RUN_CLASS=""          # candidate | retryable_no_commit | terminal | unknown (plan classification)
 AFTER_RUN_DONE=0            # 1 once the hook path ran to completion (or the receipt was deduped)
-AFTER_RUN_REEXEC=0          # 1 when this process is a redispatch re-exec: the hook belongs to the final process only
+AFTER_RUN_REEXEC=0          # 1 when this process is a redispatch re-exec: only a NON-FINAL re-exec stands down (a marker that reaches a classified final result IS the final process — MUST-FIX reexec-closeout-owner)
 AFTER_RUN_TICKET_RUN=""     # --after-run-ticket-run: the ticket-run path handed to the hook as LANE_TICKET_RUN
 AFTER_RUN_SIGNALLED=0       # 1 when an INT/TERM/HUP interrupted this process mid-attempt: the hook must not run (unknown)
 LANE_ADMISSION_REPO_ROOT="" # item 11 admission snapshot: the absolute intake repo (--repo-root), frozen at flag validation
@@ -1659,8 +1662,10 @@ dispatch_residue_closeout() {
 #     crash NEVER rewrites them. The hook's own outcome lands in the atomic receipt
 #     <runs>/<run_id>/<attempt_id>/after-run.json with an independent closeout_rc.
 #   - early refusals (lane_busy, die_precondition, die_probe_unavailable, capability_refused,
-#     blocked) never call the hook. A redispatch re-exec never calls it either: the mid-run
-#     attempt is not the accepted attempt (item 4).
+#     blocked) never call the hook. A NON-FINAL redispatch re-exec never calls it either: the
+#     mid-run attempt is not the accepted attempt (item 4). MUST-FIX reexec-closeout-owner: a
+#     marker process that reaches a classified FINAL result IS the final process (the re-exec
+#     chain replaces it) and DOES call the hook — the old unconditional skip lost that receipt.
 #   - a signal that interrupted the attempt suppresses the hook call (unknown receipt, resources
 #     kept); the run+attempt lock and the receipt dedup make the call once-per-attempt even
 #     across a crashed-caller retry.
@@ -1679,7 +1684,8 @@ dispatch_residue_closeout() {
 # That gives one call site with exactly the plan's ordering — result + branch sync final,
 # resources still held — with NO hook call on lane_busy (exit 0 happens before the locks are
 # taken and no worktree exists), on any die_* early refusal (nothing was accepted; the plan
-# says early refusals never call the hook), or on a redispatch re-exec (AFTER_RUN_REEXEC=1).
+# says early refusals never call the hook), or on a NON-FINAL redispatch re-exec
+# (AFTER_RUN_REEXEC=1 with no classified outcome; MUST-FIX reexec-closeout-owner).
 # The detached child calls the hook itself after its result + exit sidecar are durable and sets
 # AFTER_RUN_DONE=1, so the parent's cleanup pass (which also sources the state file) skips; a
 # child that died before that point leaves the receipt absent and the parent's cleanup writes
@@ -1725,7 +1731,15 @@ _lane_hook_write_receipt() { # status closeout_rc extra_stderr_path
 
 lane_after_run_hook() {
   [ -n "${AFTER_RUN_CMD:-}" ] || return 0
-  [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && return 0        # a redispatch re-exec: the final process owns the hook (item 4)
+  # MUST-FIX reexec-closeout-owner: only a NON-FINAL redispatch re-exec stands down. A marker
+  # carried into a process that reached a FINAL result (classify_outcome ran: OUTCOME_STATUS
+  # non-empty) IS that final process — the re-exec chain (endpoint fallback, busy retry,
+  # bench-window) replaces this process, so nothing later owns the hook: the final result must
+  # persist impl.json and call the hook (receipt + closeout), never skip them. The marker alone
+  # no longer suppresses: a process that never classified (died, refused) still stands down.
+  if [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && [ -z "${OUTCOME_STATUS:-}" ]; then
+    return 0
+  fi
   [ "${AFTER_RUN_DONE:-0}" -eq 1 ] && return 0
   # The run identity must be final before anything is keyed on it (DISPATCH_RUN_ID is set in the
   # top-level flow; a precondition that dies before that has no run identity and never accepted
@@ -5158,12 +5172,14 @@ done
 if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
   AFTER_RUN_REEXEC=1
 fi
-# A redispatch re-exec carries the hook flags but stands down entirely (item 4): no validation
-# refusals, no hook. It NEVER creates the run/attempt tree (only the final accepted process owns
-# it) and never rmdir's the --lane-runs root either: the root is SHARED with the final accepted
-# process's tree and an earlier pass of the same world (MUST-FIX reexec-closeout-owner), so a
-# blind rmdir can only race the final process. Leaving an empty root is harmless; deleting one
-# that belongs to another pass is not.
+# A redispatch re-exec carries the hook flags but a NON-FINAL one stands down entirely (item 4):
+# no validation refusals, no hook. It NEVER creates the run/attempt tree (only the final accepted
+# process owns it) and never rmdir's the --lane-runs root either: the root is SHARED with the final
+# accepted process's tree and an earlier pass of the same world (MUST-FIX reexec-closeout-owner), so
+# a blind rmdir can only race the final process. Leaving an empty root is harmless; deleting one
+# that belongs to another pass is not. The finalizer-downgrade and inline persists below persist
+# even for a marker process: by then classify_outcome has run, and a marker process with a
+# classified result IS the final process (MUST-FIX reexec-closeout-owner).
 if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
   [[ "$AFTER_RUN_CMD" == /* ]] || die_precondition "--after-run must be an absolute path (got: $AFTER_RUN_CMD)"
   [ -x "$AFTER_RUN_CMD" ] && [ ! -d "$AFTER_RUN_CMD" ] || die_precondition "--after-run is not an executable file: $AFTER_RUN_CMD"
@@ -7542,6 +7558,8 @@ BASE_SHA="$(base_repo_git rev-parse "$BASE")"
 
 # Lane hook: resolve the receipt path now that the run identity is final (DISPATCH_RUN_ID is set
 # above; LANE_ATTEMPT_ID/--lane-runs were validated after the arg loop). Empty = no hook flags.
+# (Informational only — the hook resolves its own receipt dir via _lane_hook_state_dir; the
+# marker-process finality check lives at the hook and persist sites, not here.)
 if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
   AFTER_RUN_RECEIPT="$LANE_RUNS_DIR/$DISPATCH_RUN_ID/$LANE_ATTEMPT_ID/after-run.json"
 fi
@@ -9251,8 +9269,13 @@ MAIN_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 # (LANE_CALLER_CHECKOUT — post-cd MAIN_CHECKOUT would always equal REPO_ROOT and the
 # distinctness requirement would be unsatisfiable). Fail-closed: both must be absolute
 # and DISTINCT, or the hook flags refuse. A redispatch re-exec (AFTER_RUN_REEXEC=1)
-# stands down and never snapshots. The snapshot is the ONLY source the hook env reads
-# at call time.
+# stands down and never snapshots: a re-exec's caller's cwd is the re-exec invoker, not the
+# lane-launch clone, so a live snapshot would be wrong AND its refusal would kill the process
+# (MUST-FIX reexec-closeout-owner). The original argv (re-execs replay it, hook flags
+# included) re-validates and re-snapshots in the process that actually runs the worker, which
+# is where the roots must come from. A marker process that reaches hook time with no snapshot
+# hands the adapter empty LANE_REPO_ROOT/LANE_HETERO_CLONE (the adapter falls back to its own
+# config roots) rather than fabricating a wrong one.
 if [ -n "${AFTER_RUN_CMD:-}" ] && [ "${AFTER_RUN_REEXEC:-0}" -eq 0 ]; then
   LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"
   LANE_ADMISSION_HETERO_CLONE="${LANE_CALLER_CHECKOUT:-$MAIN_CHECKOUT}"
@@ -13539,7 +13562,10 @@ detached_main() {
   # releases the ticket/digest locks. The hook never changes OUTCOME_EXIT (the dispatch result).
   # On a crash path (the child dies before this point) no receipt exists: the plan's
   # unknown verdict, and dispatch_residue_closeout above already kept the worktree as evidence.
-  if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  # MUST-FIX reexec-closeout-owner: a re-exec marker that reached a classified FINAL result IS
+  # the final process (the re-exec chain replaces this process — nothing later owns the hook),
+  # so a final marker process persists and calls the hook too; only a non-final re-exec stands down.
+  if [ -n "${AFTER_RUN_CMD:-}" ] && { [ "$AFTER_RUN_REEXEC" -eq 0 ] || [ -n "${OUTCOME_STATUS:-}" ]; }; then
     AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
     mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
     printf '%s\n' "${_LAST_EMIT_JSON:-$json}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \
@@ -13869,8 +13895,9 @@ dispatch_residue_closeout || true
 if [ "$_cont_finalizer_failed" = 1 ]; then
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
   # Lane hook: the finalizer-downgrade path also finalizes the result; persist the impl JSON
-  # for the hook (cleanup calls lane_after_run_hook on this exit).
-  if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  # for the hook (cleanup calls lane_after_run_hook on this exit). MUST-FIX reexec-closeout-owner:
+  # a marker process that classified a FINAL result is the final process — it persists too.
+  if [ -n "${AFTER_RUN_CMD:-}" ] && { [ "$AFTER_RUN_REEXEC" -eq 0 ] || [ -n "${OUTCOME_STATUS:-}" ]; }; then
     AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
     mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
     printf '%s\n' "${_LAST_EMIT_JSON:-}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null || true
@@ -13885,9 +13912,11 @@ emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCO
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,
 # AFTER the emit and the branch sync are final. The hook itself runs in cleanup() on the exit
 # below — before the ticket/digest locks are released — so exactly one process calls it once.
-# A redispatch re-exec stands down: no tree under --lane-runs at all (only the accepted
-# process owns the tree), so this inline persist is guarded by AFTER_RUN_REEXEC.
-if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+# A NON-FINAL redispatch re-exec stands down: no tree under --lane-runs at all (only the accepted
+# process owns the tree). MUST-FIX reexec-closeout-owner: a marker process that reached a
+# classified FINAL result IS the final process (the re-exec chain replaces this process), so it
+# persists too — the old unconditional marker skip left a final result with no receipt at all.
+if [ -n "${AFTER_RUN_CMD:-}" ] && { [ "$AFTER_RUN_REEXEC" -eq 0 ] || [ -n "${OUTCOME_STATUS:-}" ]; }; then
   AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
   mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
   printf '%s\n' "${_LAST_EMIT_JSON:-}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \

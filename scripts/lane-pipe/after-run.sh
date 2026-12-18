@@ -183,7 +183,7 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
   # reports the failure without re-dispatching (only the launcher redispatches,
   # and only on retryable_no_commit).
   echo "lane-pipe after-run: ticket-run exited $tr_rc — terminal receipt" >&2
-  write_receipt failed_ticket_run "\"ticket_run_rc\":$tr_rc"
+  write_receipt failed_ticket_run ",\"ticket_run_rc\":$tr_rc"
   exit 1
 fi
 

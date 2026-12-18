@@ -457,23 +457,79 @@ test('lane_busy (exit 0 before the locks): no hook call, no receipt, no attempt 
   }
 });
 
-// ---------- 5. redispatch re-exec marker: the mid-run process never fires the hook (item 4) ----------
+// ---------- 5. redispatch re-exec marker: a NON-FINAL re-exec stands down; a FINAL one owns the hook ----------
 
-test('re-exec marker (AUTOPILOT_HETERO_FELL_BACK=1): the mid-run process validates nothing and never calls the hook', { timeout: 120000 }, () => {
+// Negative control (MUST-FIX reexec-closeout-owner): a mutant that restores the OLD
+// unconditional marker skip (the hook gate returns on the marker alone, without checking
+// OUTCOME_STATUS) must NOT land the receipt on a marker process with a classified FINAL
+// result — proving the receipt comes from the finality-aware guard, not something else.
+test('negative control: the old unconditional marker skip loses the final receipt (red on the mutant)', { timeout: 240000 }, () => {
+  const w = makeWorld('lane-reexec-neg-');
+  const lane = laneArgs(w, { runsDir: path.join(w.runs, 'farm'), attemptId: 'attempt-neg' });
+  // Mutant: every AFTER_RUN_REEXEC guard reverts to the unconditional marker skip — the hook
+  // gate AND both inline persists (the finality-aware `{ marker -eq 0 || OUTCOME_STATUS }`
+  // form becomes the bare `-eq 0` test again).
+  const farmRail = makeFarm((src) => {
+    const fixed = src.replace(
+      '  if [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && [ -z "${OUTCOME_STATUS:-}" ]; then\n    return 0\n  fi',
+      '  [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && return 0        # NEGATIVE CONTROL: unconditional marker skip');
+    assert.notEqual(fixed, src, 'hook-guard mutation matched nothing');
+    const fixed2 = fixed.split('{ [ "$AFTER_RUN_REEXEC" -eq 0 ] || [ -n "${OUTCOME_STATUS:-}" ]; }').join('[ "$AFTER_RUN_REEXEC" -eq 0 ]');
+    assert.notEqual(fixed2, fixed, 'persist-guard mutation matched nothing');
+    return fixed2;
+  });
+  // Mutant rail: the marker process classifies a FINAL result but must NOT land a receipt —
+  // the old skip drops it (this is the red witness for the fix).
+  const rFarm = runDispatch(farmRail, w, { AUTOPILOT_HETERO_FELL_BACK: '1' }, ['--branch', 'feat/lane-reexec-neg', ...lane.args]);
+  assert.strictEqual(rFarm.rc, 0, rFarm.out);
+  const parsedFarm = resultJson(rFarm.stdout);
+  assert.ok(parsedFarm, rFarm.out);
+  assert.strictEqual(parsedFarm.status, 'committed', rFarm.out);
+  const farmRunDirs = fs.existsSync(lane.runsDir)
+    ? fs.readdirSync(lane.runsDir).filter((d) => fs.statSync(path.join(lane.runsDir, d)).isDirectory())
+    : [];
+  for (const runDir of farmRunDirs) {
+    assert.strictEqual(fs.existsSync(path.join(lane.runsDir, runDir, 'attempt-neg', 'after-run.json')), false,
+      `negative control failed: the mutant marker process still landed a receipt under ${runDir}`);
+  }
+  // Fixed rail, same scenario: the receipt lands (the control proves it comes from the fix).
+  const w2 = makeWorld('lane-reexec-neg2-');
+  const lane2 = laneArgs(w2, { runsDir: path.join(w2.runs, 'fixed'), attemptId: 'attempt-fixed' });
+  const rFixed = runDispatch(HETERO, w2, { AUTOPILOT_HETERO_FELL_BACK: '1' }, ['--branch', 'feat/lane-reexec-fixed', ...lane2.args]);
+  assert.strictEqual(rFixed.rc, 0, rFixed.out);
+  const runIdFixed = findRunDir(lane2.runsDir);
+  const receiptFixed = readReceipt(lane2.runsDir, runIdFixed, 'attempt-fixed');
+  assert.ok(receiptFixed, `fixed rail must land the marker process's receipt\n${rFixed.out}`);
+  assert.strictEqual(receiptFixed.status, 'closeout_ok', JSON.stringify(receiptFixed));
+});
+
+test('re-exec marker (AUTOPILOT_HETERO_FELL_BACK=1) reaching a FINAL result: the marker process IS the final process — hook fires, receipt lands; only NON-FINAL re-execs stand down', { timeout: 120000 }, () => {
   const w = makeWorld('lane-reexec-');
   const lane = laneArgs(w);
-  // A redispatch re-exec carries the hook flags but is NOT the accepted process: the rail must
-  // stand down (no receipt, no hook), because the final process owns the one call.
+  // MUST-FIX reexec-closeout-owner: the re-exec chain REPLACES this process, so a marker
+  // carried into a process that classified a FINAL result IS the final process — the final
+  // result must persist impl.json and call the hook (receipt + closeout), never skip them.
   const r = runDispatch(HETERO, w, { AUTOPILOT_HETERO_FELL_BACK: '1' }, ['--branch', 'feat/lane-reexec', ...lane.args]);
   const combined = r.out;
   assert.strictEqual(r.rc, 0, `the re-exec'd dispatch still produces its own result\n${combined}`);
   const parsed = resultJson(r.stdout);
   assert.ok(parsed, combined);
   assert.strictEqual(parsed.status, 'committed', combined);
-  assert.strictEqual(fs.existsSync(path.join(w.root, 'hook-call.json')), false, 'hook must not run on a redispatch re-exec');
+  assert.ok(fs.existsSync(path.join(w.root, 'hook-call.json')),
+    `a marker process with a classified FINAL result owns the hook\n${combined}`);
+  // The receipt landed under the marker process's own run/attempt key.
+  const runDirs = fs.existsSync(lane.runsDir)
+    ? fs.readdirSync(lane.runsDir).filter((d) => fs.statSync(path.join(lane.runsDir, d)).isDirectory())
+    : [];
+  assert.strictEqual(runDirs.length, 1,
+    `the final marker process owns its tree: ${JSON.stringify(fs.readdirSync(lane.runsDir))}`);
+  const receipt = readReceipt(lane.runsDir, runDirs[0], lane.attemptId);
+  assert.ok(receipt, `receipt missing for ${runDirs[0]}\n${combined}`);
+  assert.strictEqual(receipt.status, 'closeout_ok', JSON.stringify(receipt));
+  assert.strictEqual(receipt.attempt_class, 'candidate', JSON.stringify(receipt));
   // MUST-FIX reexec-closeout-owner: the re-exec NEVER rmdir's the shared --lane-runs root (a
-  // blind rmdir races the final accepted process's tree and an earlier pass of the same world).
-  // An earlier pass left a populated tree behind: the re-exec must leave it EXACTLY as it was.
+  // blind rmdir races another pass's tree). An earlier pass left a populated tree behind:
+  // the marker process must leave it EXACTLY as it was.
   const earlierRun = path.join(lane.runsDir, 'lane-earlier-pass', lane.attemptId);
   fs.mkdirSync(earlierRun, { recursive: true });
   fs.writeFileSync(path.join(earlierRun, 'impl.json'), '{"status":"committed"}\n');
@@ -481,38 +537,32 @@ test('re-exec marker (AUTOPILOT_HETERO_FELL_BACK=1): the mid-run process validat
   const r2 = runDispatch(HETERO, w, { AUTOPILOT_HETERO_FELL_BACK: '1' }, ['--branch', 'feat/lane-reexec2', ...lane.args]);
   const combined2 = r2.out;
   assert.strictEqual(r2.rc, 0, combined2);
-  // The earlier tree survived untouched, and the re-exec created no run/attempt dir of its own.
   assert.ok(fs.existsSync(path.join(earlierRun, 'impl.json')),
     `re-exec must not rmdir the shared runs root: earlier impl.json gone\n${combined2}`);
   assert.ok(fs.existsSync(path.join(earlierRun, 'after-run.json')),
     `re-exec must not rmdir the shared runs root: earlier receipt gone\n${combined2}`);
-  const runDirs = fs.readdirSync(lane.runsDir).filter((d) => d !== 'lane-earlier-pass');
-  assert.strictEqual(runDirs.length, 0,
-    `re-exec must create no run/attempt tree: ${JSON.stringify(fs.readdirSync(lane.runsDir))}`);
-  assert.strictEqual(fs.existsSync(path.join(w.root, 'hook-call.json')), false, 'hook must not run on a redispatch re-exec');
 });
 
-// ---------- 5b. parent-plus-reexec: exactly ONE receipt, from the FINAL accepted process ----------
+// ---------- 5b. parent-plus-reexec: each FINAL process owns its own attempt's receipt ----------
 
-test('parent-plus-reexec: the mid-run re-exec fires no hook and the FINAL accepted process lands exactly one receipt', { timeout: 180000 }, () => {
-  // The parent process runs with the fallback marker set (it is the re-exec'd mid-run attempt):
-  // it must stand down — no validation, no hook, no tree. The FINAL accepted process runs
-  // WITHOUT the marker on the same runs root and a different attempt-id: it owns the single
-  // hook call and the single receipt. Exactly one receipt across both processes.
+test('parent-plus-reexec: the marker process and the FINAL process each land exactly one receipt — one per attempt', { timeout: 180000 }, () => {
+  // MUST-FIX reexec-closeout-owner: the marker process reaches a classified FINAL result, so it
+  // IS the final process for its attempt: it persists impl.json and calls the hook. The FINAL
+  // accepted process (no marker) owns its own attempt. One receipt PER ATTEMPT — the old
+  // unconditional marker skip left the marker attempt with no receipt at all.
   const w = makeWorld('lane-reexec-both-');
   const laneMid = laneArgs(w, { attemptId: 'attempt-mid', runsDir: path.join(w.runs, 'lane') });
   const laneFinal = laneArgs(w, { attemptId: 'attempt-final', runsDir: path.join(w.runs, 'lane') });
-  // The mid-run (re-exec'd) process: marker set, stands down entirely.
+  // The marker process: classified FINAL result, so it owns its attempt's hook call.
   const rMid = runDispatch(HETERO, w, { AUTOPILOT_HETERO_FELL_BACK: '1' }, ['--branch', 'feat/lane-reexec-mid', ...laneMid.args]);
   assert.strictEqual(rMid.rc, 0, `mid-run process still produces a result\n${rMid.out}`);
   assert.strictEqual(resultJson(rMid.stdout).status, 'committed', rMid.out);
-  assert.strictEqual(fs.existsSync(path.join(w.root, 'hook-call.json')), false, 'the re-exec must not call the hook');
-  // The final accepted process: no marker, owns the hook and the receipt.
+  // The final accepted process: no marker, owns its attempt's hook call and receipt.
   const rFinal = runDispatch(HETERO, w, {}, ['--branch', 'feat/lane-reexec-final', ...laneFinal.args]);
   assert.strictEqual(rFinal.rc, 0, `final process result\n${rFinal.out}`);
   const parsedFinal = resultJson(rFinal.stdout);
   assert.ok(parsedFinal, rFinal.out);
-  // Exactly ONE receipt under the shared runs root, and it belongs to the FINAL process.
+  // Exactly TWO receipts under the shared runs root — one per attempt (attempt-mid, attempt-final).
   const receipts = [];
   for (const runDir of fs.readdirSync(laneFinal.runsDir)) {
     const attemptDirs = fs.readdirSync(path.join(laneFinal.runsDir, runDir)).filter((d) => d.startsWith('attempt-'));
@@ -520,13 +570,22 @@ test('parent-plus-reexec: the mid-run re-exec fires no hook and the FINAL accept
       if (fs.existsSync(path.join(laneFinal.runsDir, runDir, ad, 'after-run.json'))) receipts.push(path.join(runDir, ad));
     }
   }
-  assert.strictEqual(receipts.length, 1,
-    `expected exactly one receipt, got ${JSON.stringify(receipts)}\n${rFinal.out}`);
-  assert.ok(receipts[0].endsWith('attempt-final'),
-    `the single receipt must belong to the FINAL process, got ${receipts[0]}`);
-  const receipt = readReceipt(laneFinal.runsDir, receipts[0].split(path.sep)[0], 'attempt-final');
-  assert.strictEqual(receipt.status, 'closeout_ok', JSON.stringify(receipt));
-  assert.strictEqual(receipt.attempt_class, 'candidate', JSON.stringify(receipt));
+  assert.strictEqual(receipts.length, 2,
+    `expected one receipt per attempt (mid + final), got ${JSON.stringify(receipts)}\n${rMid.out}\n${rFinal.out}`);
+  assert.ok(receipts.some((r) => r.endsWith('attempt-mid')),
+    `the marker process must land its own receipt, got ${JSON.stringify(receipts)}`);
+  assert.ok(receipts.some((r) => r.endsWith('attempt-final')),
+    `the FINAL process must land its own receipt, got ${JSON.stringify(receipts)}`);
+  const runIdOfMid = receipts.find((r) => r.endsWith('attempt-mid')).split(path.sep)[0];
+  const receiptMid = readReceipt(laneMid.runsDir, runIdOfMid, 'attempt-mid');
+  assert.strictEqual(receiptMid.status, 'closeout_ok', JSON.stringify(receiptMid));
+  assert.strictEqual(receiptMid.attempt_class, 'candidate', JSON.stringify(receiptMid));
+  const receiptMidImpl = path.join(laneMid.runsDir, runIdOfMid, 'attempt-mid', 'impl.json');
+  assert.ok(fs.existsSync(receiptMidImpl),
+    `the final marker process must persist impl.json for the hook: ${receiptMidImpl}`);
+  const receiptFinal = readReceipt(laneFinal.runsDir, receipts.find((r) => r.endsWith('attempt-final')).split(path.sep)[0], 'attempt-final');
+  assert.strictEqual(receiptFinal.status, 'closeout_ok', JSON.stringify(receiptFinal));
+  assert.strictEqual(receiptFinal.attempt_class, 'candidate', JSON.stringify(receiptFinal));
 });
 
 // ---------- 5c. item 11: LANE_REPO_ROOT / LANE_HETERO_CLONE are the admission snapshot, absolute and distinct ----------

@@ -217,14 +217,23 @@ marker_branch() { # $1=attempt-dir
 # provably belongs to another task+branch, 2 when unattributable (fail closed: the caller
 # treats 2 as a match and refuses).
 match_task_branch() { # $1=attempt-dir $2=task $3=branch-template
-  local att="$1" task="$2" tpl="$3" btpl short
+  local att="$1" task="$2" tpl="$3" btpl rbtpl short
   btpl="$(marker_branch "$att")"
+  # No result.stdout branch: unattributable — fail closed (the caller treats 2 as a match).
   [ -n "$btpl" ] || return 2
-  short="${tpl%%\{*}"          # the template's literal prefix: "lane/" for lane/{short}-{task}
-  case "$btpl" in "$short"*) : ;; *) return 1 ;; esac
+  # MUST-FIX manual-restart-open: BOTH sides expand to a concrete branch name before the
+  # comparison. tpl arrives as the raw config template ("lane/{short}-{task}"); comparing the
+  # recorded branch against the UNEXPANDED template can never match ("lane/smoke-<task>" !=
+  # "lane/{short}-{task}"), so the closeout_failed/unknown marker was always skipped and the
+  # next lane-launch minted a new run_id into the manual-handling state. The recorded branch
+  # is already concrete; expanding it again is a no-op unless it still carries a placeholder.
+  rbtpl="$(expand "$tpl")"
   btpl="${btpl//\{short\}/$SHORT}"; btpl="${btpl//\{task\}/$TASK}"; btpl="${btpl//\{run_id\}/}"
+  [ -n "$rbtpl" ] || rbtpl="$tpl"
+  short="${rbtpl%%\{*}"          # the EXPANDED branch's literal prefix: "lane/" for lane/{short}-{task}
+  case "$btpl" in "$short"*) : ;; *) return 1 ;; esac
   case "$btpl" in
-    "$tpl"|"$tpl"-*) return 0 ;;
+    "$rbtpl"|"$rbtpl"-*) return 0 ;;
   esac
   return 1
 }

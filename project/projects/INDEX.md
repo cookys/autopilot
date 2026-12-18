@@ -905,3 +905,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-18 | [digest-lock-direct-lane](../plans/2026-12-18-digest-lock-direct-lane.md) | active | — | [plan](../plans/2026-12-18-digest-lock-direct-lane.md) |
 | 2026-12-18 | [refill-skipwait](../plans/2026-12-18-refill-skipwait.md) | active | — | [plan](../plans/2026-12-18-refill-skipwait.md) |
 | 2026-12-18 | [ops-retire](../plans/2026-12-18-ops-retire.md) | active | — | [plan](../plans/2026-12-18-ops-retire.md) |
+| 2026-12-18 | [rf3e-refill-pins](../plans/2026-12-18-rf3e-refill-pins.md) | active | — | [plan](../plans/2026-12-18-rf3e-refill-pins.md) |

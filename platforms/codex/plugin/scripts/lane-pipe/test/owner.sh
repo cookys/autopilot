@@ -237,7 +237,7 @@ if grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint [0-9]+ (retry|repair|fix) ' <<<"$o
   echo "FAIL 不可派 intake ticket reached a lane"
   exit 7
 fi
-if ! grep -Eq '^01TTTTTTTTTTTTTTTTTTTTTTTT tint blocked not_dispatchable' <<<"$out"; then
+if ! grep -Eq '^queue-blocked\.txt 01TTTTTTTTTTTTTTTTTTTTTTTT tint blocked not_dispatchable' <<<"$out"; then
   echo "FAIL 不可派 intake ticket not reported blocked/not_dispatchable"
   exit 7
 fi
@@ -245,7 +245,7 @@ if grep -Eq '^01SSSSSSSSSSSSSSSSSSSSSSSS swait [0-9]+ (retry|repair|fix) ' <<<"$
   echo "FAIL waiting ticket reached a lane"
   exit 7
 fi
-if ! grep -Eq '^01SSSSSSSSSSSSSSSSSSSSSSSS swait blocked state_waiting' <<<"$out"; then
+if ! grep -Eq '^queue-blocked\.txt 01SSSSSSSSSSSSSSSSSSSSSSSS swait blocked state_waiting' <<<"$out"; then
   echo "FAIL waiting ticket not reported blocked/state_waiting"
   exit 7
 fi
@@ -253,7 +253,7 @@ if grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown [0-9]+ (retry|repair|fix) ' <<<"$o
   echo "FAIL typed-wait ticket reached a lane"
   exit 7
 fi
-if ! grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown blocked waiting_on' <<<"$out"; then
+if ! grep -Eq '^queue-blocked\.txt 01WWWWWWWWWWWWWWWWWWWWWWWW wown blocked waiting_on' <<<"$out"; then
   echo "FAIL typed-wait ticket not reported blocked/waiting_on"
   exit 7
 fi
@@ -304,12 +304,12 @@ if [ "$rc" -ne 0 ]; then
   echo "FAIL unreadable ticket aborted the owner run (rc=$rc) instead of blocking its row"
   exit 8
 fi
-if ! grep -Eq '^01AAAAAAAAAAAAAAAAAAAAAAAA aerr blocked ticket_unreadable' <<<"$out"; then
+if ! grep -Eq '^queue-blocked\.txt 01AAAAAAAAAAAAAAAAAAAAAAAA aerr blocked ticket_unreadable' <<<"$out"; then
   echo "FAIL unreadable ticket not reported blocked/ticket_unreadable"
   exit 8
 fi
 for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC; do
-  if ! grep -Eq "^$id .* blocked ticket_unreadable" <<<"$out" ||
+  if ! grep -Eq "^queue-blocked\\.txt $id .* blocked ticket_unreadable" <<<"$out" ||
      ! grep -Eq "^$id: ticket_unreadable:" "$tmp/unreadable.err"; then
     echo "FAIL unreadable ticket $id missing blocked row or stderr reason"
     exit 8

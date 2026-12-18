@@ -913,3 +913,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-18 | [fe1-entry-gaps](../plans/2026-12-18-fe1-entry-gaps.md) | active | — | [plan](../plans/2026-12-18-fe1-entry-gaps.md) |
 | 2026-12-18 | [lanekit-launcher](../plans/2026-12-18-lanekit-launcher.md) | active | — | [plan](../plans/2026-12-18-lanekit-launcher.md) |
 | 2026-12-18 | [rhg-root-helper](../plans/2026-12-18-rhg-root-helper.md) | active | — | [plan](../plans/2026-12-18-rhg-root-helper.md) |
+| 2026-12-19 | [psfix-per-pid-proc](../plans/2026-12-19-psfix-per-pid-proc.md) | active | — | [plan](../plans/2026-12-19-psfix-per-pid-proc.md) |

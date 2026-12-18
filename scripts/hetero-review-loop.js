@@ -3355,6 +3355,13 @@ function loadRecheckAddendum(ledgerDir, phase) {
 // scripts/lib/review-chain-derive.js (explicit dispositions `resolutions` + pinned
 // resolutions-addendum.json; later re-occurrence of the same id supersedes the earlier one).
 // Returns [{ finding: { ...f, from_generation }, from_generation, head }].
+// depth0-R (PM ruling 01M9SS39Q6 item 3): for a finding COLLECTED AT THE CAP, a blocker the ruling
+// auto-demotes (a coverage class, or an admission-stamped note) is NOT a recheck blocker — it does
+// not hold the merge and is not sent to the repair seat. The scope is per-finding generation, the
+// same boundary finalize uses (it demotes only the generation being finalized): a pre-cap
+// generation's blocker was never demoted and still holds the merge. The same capDemoteDecision the
+// finalize cap judgment uses decides, so the two paths never disagree on which blockers survive. A
+// reachable product defect still blocks.
 function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase) {
   const entries = (Array.isArray(chain) ? chain : [])
     .filter((c) => c && Number.isInteger(c.generation) && c.generation >= 1 && c.generation <= generation && c.status !== 'aborted')
@@ -3430,6 +3437,20 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
     for (const f of genFindings) {
       if (!f || typeof f.id !== 'string') continue;
       const isBlockingSeverity = f.severity === 'Critical' || f.severity === 'Major';
+      // depth0-R: for a finding collected AT THE CAP (g >= CODE_CAP — the same per-generation
+      // boundary finalize's cap judgment uses; a pre-cap generation's blocker was never demoted and
+      // still holds the merge), an auto-demotable blocker is not a recheck blocker at all — the
+      // ruling demotes it to a note and the merge is not held for it, so asking a repair seat to
+      // fix it is the same hold by another route. A reachable product defect keeps its blocking
+      // severity and stays a candidate. capDemoteDecision returns { demoted: false } for anything
+      // it cannot rule on, so an undecidable finding stays a candidate (fail closed). The delete
+      // before the continue carries the superseding rule: a later occurrence capDemoteDecision
+      // marks demoted supersedes an earlier verified occurrence of the same id, so the repair seat
+      // is not asked for an id the ruling already demoted.
+      if (g >= repairRecheck.CODE_CAP && capDemoteDecision(f).demoted) {
+        active.delete(f.id);
+        continue;
+      }
       if (dispData === null) {
         // Requested generation has no readable dispositions: every Critical/Major is a candidate.
         if (g === generation) {

@@ -177,15 +177,20 @@ REFILL_LEASE_PROC_ROOT="${REFILL_CLAIM_PROC_ROOT:-}"
 # ---- refill-unification step 3: 釘住輸入 (pin the inputs) ------------------------------------------------
 # The pre-claim classifier (AUTOPILOT_REFILL_CLASSIFY, e.g. "python3 -B /path/classify.py") answers
 # one decision per ticket BEFORE any claim, joined by task id:
-#   disabled  FLEET_REFILL_SEAT unset or unequal to the seat → the current path is untouched;
+#   disabled  FLEET_REFILL_SEAT unset or unequal to the seat → the current path is untouched
+#             (no pin, no engine_req, the ticket body's 「引擎需求：…」 line is NOT parsed, the
+#             local-only engine resolution below runs unchanged);
 #   triage    no classification: hold — neither dispatch nor claim;
 #   route     non-implementation class: no dispatch, only the route + spec.consumer_owner are logged;
 #   candidate a launch candidate: the spec PINS the inputs the dispatch rides —
 #             brief = spec.brief, base = spec.base, approved_sha (when present) is passed on,
 #             engine = spec.engine_req when present, else the ticket body's 「引擎需求：…」 line.
+#             ONLY a candidate decision unlocks the step-3 engine decision (3c below); every
+#             other action (and the unset path) keeps the local-only gate.
 #   invalid   non-zero exit, timeout, or invalid JSON: hold and report the error; the ticket text
 #             is NEVER substituted for a classification.
-# AUTOPILOT_REFILL_CLASSIFY unset → the current path runs exactly as before (no classifier call).
+# AUTOPILOT_REFILL_CLASSIFY unset → the current path runs exactly as before (no classifier call,
+# local-only engine resolution).
 # The decision is read AFTER the pick and BEFORE any claim: triage/hold/route/invalid touch nothing
 # (no lock, no lease); candidate passes eligibility first, then claims.
 CLASSIFY_CMD="${AUTOPILOT_REFILL_CLASSIFY:-}"
@@ -405,9 +410,9 @@ runs_dir() {
 }
 
 # ---- the implementation engine: resolve, then pin -----------------------------------------------------
-# The "only a LOCAL engine" restriction is REMOVED (refill-unification step 3): an implementer
-# dispatch may ride ANY engine resolve-dispatch resolves — the local qwen seat, grok, cursor, …
-# The order of decision:
+# The "only a LOCAL engine" restriction is REMOVED (refill-unification step 3) ONLY on the
+# candidate path: an implementer dispatch that rode a `candidate` classification may ride ANY
+# engine resolve-dispatch resolves — the local qwen seat, grok, cursor, … The order of decision:
 #   1. spec.engine_req (the candidate spec's engine requirement) wins;
 #   2. with no engine_req, the ticket body's 「引擎需求：…」 line is parsed;
 #   3. with neither, the default path resolves the implementer role through resolve-dispatch.
@@ -415,6 +420,9 @@ runs_dir() {
 # engine_unavailable: the dispatch is blocked with model_calls=0 — it is NEVER substituted with
 # the local engine (the ticket asked for a named engine; riding a different one would be a
 # silent substitution the spec forbids).
+# EVERY other path (classifier unset, or action=disabled) keeps the pre-step-3 local-only gate:
+# the resolve in 3c's else branch (the cn-model-dispatch-gate local check), no body parse, and
+# `reason=no_local_engine` when no local engine answers.
 # resolve_engine <engine-name> — one resolve-dispatch call; sets impl_runner/impl_model/impl_endpoint
 # (empty on failure) and returns 0 when the seat resolved. A resolve failure is the caller's
 # engine_unavailable (or, on the default path, the pre-existing no-engine handling).
@@ -436,10 +444,12 @@ resolve_engine() { # <engine-name>
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
-# resolve_default_engine — the no-engine_req path: the implementer role's default seat through
-# resolve-dispatch, local-first as the resolver decides. The LOCAL-ONLY filter that used to sit
-# here is REMOVED: any runner the resolver names (local, grok, cursor, …) rides. A resolver
-# failure keeps the pre-existing handling (pinned: exit 1; queue: `refill: none`).
+# resolve_default_engine — the CANDIDATE path's no-engine_req resolution: the implementer role's
+# default seat through resolve-dispatch, local-first as the resolver decides. The LOCAL-ONLY
+# filter that used to sit here is REMOVED on this path only: any runner the resolver names
+# (local, grok, cursor, …) rides. A resolver failure keeps the pre-existing handling (pinned:
+# exit 1; queue: `refill: none`). The unset/disabled path does NOT call this — 3c's else branch
+# runs the pre-step-3 local-only resolve instead.
 resolve_default_engine() {
   local route
   route="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer 2>/dev/null)" || route=""
@@ -672,13 +682,14 @@ if [ -n "$CLASSIFY_CMD" ]; then
   esac
 fi
 
-# ---- 3c. the engine decision (step 3: engine_req 優先，內文「引擎需求：…」次之) -------------------------------
-# The order of decision is fixed: spec.engine_req first; with no engine_req, the ticket body's
-# 「引擎需求：…」 line; with neither, the default seat (resolve-dispatch, local-first as the
-# resolver decides). A NAMED engine that resolve-dispatch cannot resolve is engine_unavailable:
-# blocked with model_calls=0, exit 1 — NEVER substituted with the local engine.
-# The body's engine line is read from the ticket's OWN show row (the same row the brief reads);
-# an unreadable body simply has no engine line and falls to the default.
+# ---- 3c. the engine decision --------------------------------------------------------------------------
+# The step-3 engine decision (spec.engine_req 優先，內文「引擎需求：…」次之) runs ONLY when the
+# classifier said `candidate`. Every other path — AUTOPILOT_REFILL_CLASSIFY unset, or the
+# classifier's action `disabled` — keeps the pre-step-3 gate: the local-only resolve below, no
+# parse of the ticket body's 「引擎需求：…」 line, and `reason=no_local_engine` when no local
+# engine answers. A seat that has not opted into the classifier must never have a remote engine
+# dispatched on its path, and must never be blocked engine_unavailable by a body parse it never
+# opted into.
 engine_blocked() { # <reason> — the engine_unavailable block every named-engine failure shares
   echo "dispatch-refill: task=$pick_id blocked reason=$1 model_calls=0; nothing dispatched" >&2
   exit 1
@@ -691,39 +702,77 @@ engine_req_of() {
       process.stdout.write(m ? m[1] : "");
     });'
 }
-if [ -n "$REFILL_ENGINE_REQ" ]; then
-  # spec.engine_req wins.
-  engine_name="$REFILL_ENGINE_REQ"
-  engine_source="spec.engine_req"
-else
-  # No engine_req: the ticket body's 「引擎需求：…」 line, read from the ticket's OWN show row.
-  # An unreadable body simply has no engine line and falls to the default seat.
-  engine_body="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      let j; try { j = JSON.parse(s); } catch { process.exit(0); }
-      if (!j || typeof j !== "object") process.exit(0);
-      process.stdout.write(String(j.body || ""));
-    });' 2>/dev/null)" || engine_body=""
-  engine_name="$(engine_req_of "$engine_body")"
-  engine_source="ticket body 引擎需求"
-fi
-if [ -n "$engine_name" ]; then
-  if resolve_engine "$engine_name"; then
-    : # the named seat resolved; impl_* now name it
+if [ "${classify_action:-}" = "candidate" ]; then
+  # The order of decision is fixed: spec.engine_req first; with no engine_req, the ticket body's
+  # 「引擎需求：…」 line; with neither, the default seat (resolve-dispatch, local-first as the
+  # resolver decides). A NAMED engine that resolve-dispatch cannot resolve is engine_unavailable:
+  # blocked with model_calls=0, exit 1 — NEVER substituted with the local engine.
+  # The body's engine line is read from the ticket's OWN show row (the same row the brief reads);
+  # an unreadable body simply has no engine line and falls to the default.
+  if [ -n "$REFILL_ENGINE_REQ" ]; then
+    # spec.engine_req wins.
+    engine_name="$REFILL_ENGINE_REQ"
   else
-    engine_blocked "engine_unavailable"
+    # No engine_req: the ticket body's 「引擎需求：…」 line, read from the ticket's OWN show row.
+    # An unreadable body simply has no engine line and falls to the default seat.
+    engine_body="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null | node -e '
+      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+        let j; try { j = JSON.parse(s); } catch { process.exit(0); }
+        if (!j || typeof j !== "object") process.exit(0);
+        process.stdout.write(String(j.body || ""));
+      });' 2>/dev/null)" || engine_body=""
+    engine_name="$(engine_req_of "$engine_body")"
+  fi
+  if [ -n "$engine_name" ]; then
+    if resolve_engine "$engine_name"; then
+      : # the named seat resolved; impl_* now name it
+    else
+      engine_blocked "engine_unavailable"
+    fi
+  else
+    # No engine_req: the default seat. The local-only filter is gone; any runner the resolver
+    # names rides. A resolver failure keeps the pre-existing handling.
+    if ! resolve_default_engine; then
+      if [ -n "$TASK_PIN" ]; then
+        echo "dispatch-refill: pinned task $TASK_PIN: no engine available; nothing dispatched" >&2
+        exit 1
+      fi
+      echo 'refill: none reason=no_engine'
+      exit 0
+    fi
   fi
 else
-  # No engine_req: the default seat. The local-only filter is gone; any runner the resolver
-  # names rides. A resolver failure keeps the pre-existing handling.
-  if ! resolve_default_engine; then
+  # The unset/disabled path: the pre-step-3 local-only gate, verbatim. No body parse, no named
+  # engine — a resolver answer that is not a local engine is refused exactly as before, and the
+  # refusal keeps the pre-existing reason vocabulary (pinned: exit 1; queue: no_local_engine).
+  route="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer 2>/dev/null)" || route=""
+  route_fields="$(node -e '
+    try {
+      const r=JSON.parse(process.argv[1]), runner=String(r.runner||""), model=String(r.model||""), endpoint=String(r.endpoint||"");
+      const gate=require(process.argv[2]);
+      let localEndpoint=false;
+      if (endpoint) {
+        const resolved=gate.resolveEndpoint(endpoint, process.env);
+        const host=gate.hostOf((resolved && resolved.base_url) || endpoint);
+        localEndpoint=!!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
+      }
+      const isLocal = endpoint ? localEndpoint : /^(local|qwen|qwen4)$/i.test(runner);
+      if (!runner || !model || !isLocal) process.exit(1);
+      if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
+      console.log([runner,model,endpoint].join("\t"));
+    } catch { process.exit(1); }
+  ' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || {
     if [ -n "$TASK_PIN" ]; then
-      echo "dispatch-refill: pinned task $TASK_PIN: no engine available; nothing dispatched" >&2
+      # Pinned (courier-lease) mode: the leased ticket was NOT dispatched. Return non-zero with a
+      # reason so the relay reports child end error — a zero here would make the relay report ok
+      # for an undispatched lease. Ordinary queue mode keeps its `refill: none` behavior.
+      echo "dispatch-refill: pinned task $TASK_PIN: no local engine available; nothing dispatched" >&2
       exit 1
     fi
-    echo 'refill: none reason=no_engine'
+    echo 'refill: none reason=no_local_engine'
     exit 0
-  fi
+  }
+  IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$route_fields"
 fi
 
 # ---- 4. claims --------------------------------------------------------------------------------------

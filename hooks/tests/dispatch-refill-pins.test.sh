@@ -23,6 +23,13 @@
 #      substituted for a classification.
 #   H. route: non-implementation class logs route + spec.consumer_owner, dispatches nothing.
 #   I. no classifier configured: the current path runs with no classifier call at all.
+#   J. unset + body 「引擎需求：cursor」: the local-only gate holds — the body is NOT parsed, the
+#      dispatch rides the local seat, and the resolver is never asked for the named engine.
+#   K. disabled + body 「引擎需求：cursor」: same as J — action=disabled keeps the local-only
+#      path untouched (no body parse, local seat rides).
+#   RED (negative control, J/K): a mutant with the candidate gate removed runs the step-3 engine
+#      block on the unset/disabled paths too: it parses the body, asks the resolver for cursor,
+#      and blocks engine_unavailable — J's and K's assertions go RED on the mutant.
 # Sandbox HOME, fake fleet, fake ticket-run stub, fake classifier, fake resolver. Every path is
 # hardcoded to the fixture's own dirs — no ambient environment decides anything.
 . "$(dirname "$0")/lib.sh"
@@ -37,6 +44,15 @@ export AUTOPILOT_STATE_DIR="$STATE"
 mkdir -p "$STATE"
 LEASE_DIR="$STATE/refill-leases"
 ADMISSION="$STATE/refill-admission.jsonl"
+
+# The resolver stubs below answer the local seat as cc-shim on endpoint qwen4_35b_local. The
+# unset/disabled path's local-only gate resolves that endpoint NAME through the CN gate, which
+# needs AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL to see a local host (a loopback URL resolves
+# local; an unresolved name does not). Without this the gate would reject the fixture's own
+# local seat and every disabled/unset dispatch case would read no_local_engine. The step-3
+# change had removed the gate entirely, so the suite never needed this; restoring the gate on
+# the unset/disabled path brings it back. A loopback port that is never dialed.
+export AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL="http://127.0.0.1:9"
 
 # ---- the counting ticket-run stub -------------------------------------------------------------------------------
 # One line per call into $TICKET_RUN_ARGS_FILE; the brief is snapshotted before the parent's
@@ -293,6 +309,49 @@ assert_eq "$rc_i" "0" "caseI: with no classifier the current path runs (exit 0)"
 assert_contains "$out_i" "refill: foreground task=$ID_B" "caseI: the ticket was dispatched"
 assert_file_absent "$CLF_SEE" "caseI: the classifier was never called"
 
+# ---- case J: unset + body 「引擎需求：cursor」 — the local-only gate holds ------------------------------------------
+# The unset path (no AUTOPILOT_REFILL_CLASSIFY) must stay the pre-step-3 local-only gate even
+# when the ticket body names an engine: the body is NOT parsed, the resolver is NEVER asked for
+# the named engine, and the dispatch rides the local seat. A remote answer from the resolver is
+# refused with reason=no_local_engine (the queue shape); this case proves the positive half —
+# the body's cursor line changes nothing on the unset path.
+setup_pins ""
+printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+no_classifier
+RESOLVER_SEE_J="$TEST_TMP/resolver-see-j.txt"; : > "$RESOLVER_SEE_J"
+cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$RESOLVER_SEE_J"
+printf '%s\n' '{"runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local"}'
+EOF
+chmod +x "$DISPATCH_REFILL_RESOLVE_DISPATCH"
+out_j="$(run_refill --foreground --task "$ID_B" 2>&1)"; rc_j=$?
+assert_eq "$rc_j" "0" "caseJ: the unset path with a body engine line still dispatches (exit 0)"
+assert_contains "$out_j" "refill: foreground task=$ID_B" "caseJ: the ticket was dispatched on the local seat"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "1" "caseJ: ticket-run was called exactly once"
+assert_not_contains "$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "cursor" "caseJ: the body's cursor line never reached the dispatch"
+assert_not_contains "$(cat "$RESOLVER_SEE_J" 2>/dev/null || true)" "--engine" "caseJ: the resolver was never asked for the body's engine (the body is not parsed)"
+
+# ---- case K: disabled + body 「引擎需求：cursor」 — action=disabled keeps the local-only path -------------------------
+# Same contract as J, on the disabled decision: the classifier answered, the answer is
+# `disabled`, and the path must be the pre-step-3 local-only gate — no body parse, local seat.
+setup_pins ""
+printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+use_classifier "$CLF_DISABLED"
+RESOLVER_SEE_K="$TEST_TMP/resolver-see-k.txt"; : > "$RESOLVER_SEE_K"
+cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$RESOLVER_SEE_K"
+printf '%s\n' '{"runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local"}'
+EOF
+chmod +x "$DISPATCH_REFILL_RESOLVE_DISPATCH"
+out_k="$(run_refill --foreground --task "$ID_B" 2>&1)"; rc_k=$?
+assert_eq "$rc_k" "0" "caseK: the disabled decision with a body engine line still dispatches (exit 0)"
+assert_contains "$out_k" "refill: foreground task=$ID_B" "caseK: the ticket was dispatched on the local seat"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "1" "caseK: ticket-run was called exactly once"
+assert_not_contains "$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "cursor" "caseK: the body's cursor line never reached the dispatch"
+assert_not_contains "$(cat "$RESOLVER_SEE_K" 2>/dev/null || true)" "--engine" "caseK: the resolver was never asked for the body's engine (the body is not parsed)"
+
 # ---- RED (negative control): the engine_req handling removed → the mutant substitutes the local seat ---------------
 # The mutant drops the spec.engine_req branch, so the decision falls to the ticket body's engine
 # line (absent here) and then to the DEFAULT seat. The resolver here answers EVERY request with
@@ -340,6 +399,48 @@ args_f_mut="$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)"
 assert_contains "$args_f_mut" "qwen4-a3b" "caseF-red: the mutant substituted the local qwen4-a3b seat (the silent substitution the pin forbids)"
 assert_not_contains "$(cat "$RESOLVER_SEE" 2>/dev/null || true)" "--engine" "caseF-red: the mutant never asked the resolver for the pinned engine (case F's --engine assertion is RED on it)"
 cleanup_mutant
+trap - EXIT
+
+# ---- RED (negative control): the candidate gate removed → J's and K's assertions go RED -------------------------------
+# The mutant flips the step-3 gate from `classify_action = candidate` to always-run, so the
+# unset/disabled paths parse the ticket body's engine line too. On a body naming cursor, the
+# mutant asks the resolver for --engine cursor; with the substitution resolver below (answers
+# EVERY request with the local seat) the mutant dispatches, so case J's and K's "the resolver was
+# never asked for the body's engine" assertions are RED on the mutant — proving the candidate
+# gate is load-bearing. Same run-tree construction as the caseF-red mutant above.
+MUT_GATE_FILE="$REPO_ROOT/hooks/tests/.dispatch-refill-pins-gate-mutant.sh"
+MUT_GATE_RUN_DIR="$TEST_TMP/mutant-gate-scripts"
+cleanup_gate_mutant() { rm -f "$MUT_GATE_FILE"; rm -rf "$MUT_GATE_RUN_DIR"; }
+trap cleanup_gate_mutant EXIT
+sed_mutant "$SCRIPT" "$MUT_GATE_FILE" \
+  's|if \[ "\${classify_action:-}" = "candidate" \]; then|if true; then|' \
+  || fail "caseJK-red: could not build the gate-free mutant"
+mkdir -p "$MUT_GATE_RUN_DIR"
+mkdir -p "$MUT_GATE_RUN_DIR/scripts"
+for f in "$REPO_ROOT/scripts"/*; do
+  ln -s "$f" "$MUT_GATE_RUN_DIR/scripts/$(basename "$f")"
+done
+rm -f "$MUT_GATE_RUN_DIR/scripts/dispatch-refill.sh"
+cp "$MUT_GATE_FILE" "$MUT_GATE_RUN_DIR/scripts/dispatch-refill.sh"
+
+# The substitution resolver (case F's shape): answers EVERY request with the local qwen4-a3b
+# seat. The gate-free mutant asks for the body's cursor engine and rides the answer; the real
+# script never asks (the body is not parsed on the unset/disabled paths).
+setup_pins ""
+printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+no_classifier
+RESOLVER_SEE_JM="$TEST_TMP/resolver-see-jm.txt"; : > "$RESOLVER_SEE_JM"
+cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$RESOLVER_SEE_JM"
+printf '%s\n' '{"runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local"}'
+EOF
+chmod +x "$DISPATCH_REFILL_RESOLVE_DISPATCH"
+out_jm="$(bash "$MUT_GATE_RUN_DIR/scripts/dispatch-refill.sh" --seat "$SEAT_NAME" --repo-root "$WORK" --task "$ID_B" --foreground 2>&1)"; rc_jm=$?
+# RED: the gate-free mutant asked the resolver for the body's engine — the local-only gate is gone.
+assert_eq "$rc_jm" "0" "caseJK-red: the gate-free mutant dispatched (J's/K's assertions go RED on it)"
+assert_contains "$(cat "$RESOLVER_SEE_JM" 2>/dev/null || true)" "--engine cursor" "caseJK-red: the mutant asked the resolver for the body's engine (case J's/K's --engine assertion is RED on it)"
+cleanup_gate_mutant
 trap - EXIT
 
 finalize_test

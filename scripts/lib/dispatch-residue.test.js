@@ -24,6 +24,15 @@ function initRepo() {
   git(root, ['config', 'user.email', 't@t']);
   git(root, ['config', 'user.name', 't']);
   git(root, ['commit', '-q', '--allow-empty', '-m', 'base']);
+  // Identity-verified remote (weak-merge-proof fix): the release condition pins ONE develop_sha
+  // from a remote whose URL the repo's own config confirms (autopilot.identityRemote +
+  // autopilot.identityRemoteUrl must equal remote.<name>.url). The fixture uses the repo ITSELF
+  // as the remote path: a local path remote is identity-verifiable exactly like a real one, and
+  // `git ls-remote <path> refs/heads/develop` reads the authoritative tip. Without this wiring
+  // no pin can be drawn and every merge evidence check reads "no verdict = skip".
+  git(root, ['remote', 'add', 'origin', root]);
+  git(root, ['config', 'autopilot.identityRemote', 'origin']);
+  git(root, ['config', 'autopilot.identityRemoteUrl', root]);
   return root;
 }
 
@@ -31,6 +40,15 @@ function addWorktree(repo, branch) {
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-wt-'));
   git(repo, ['worktree', 'add', '-q', '-b', branch, wt]);
   return wt;
+}
+
+// The lifetime lock file: a registered worktree ALWAYS carries .autopilot-worktree.lock (the rail
+// creates it at worktree creation and holds it across the run). The release condition treats a
+// MISSING lock as "registration gone" (finding 4: unregistered-cwd-idle), so every fixture that
+// stands for a registered run creates the lock exactly as the rail does. The file is whitelisted
+// by the release-condition status --ignored check, so it never reads as dirty content.
+function createLifetimeLock(wt) {
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
 }
 
 function commitFile(wt, name) {
@@ -46,6 +64,22 @@ function closeout(repo, fields, env = process.env) {
     args.push(`--${key}`, String(value));
   }
   const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+// The closeout CLI spawns its subprocesses (flock, git) as children of its own process family, so
+// the ids it registers on the record are the RUNNER's pgid/sid — alive while the suite runs. The
+// reclaim group leg (PM ruling g2 (a)) therefore reads those live ids as "in use" before the
+// merge/dirty verdict can be reached. A completed run's closeout is long dead, so the two tests
+// that must exercise the release/dirty verdict run closeout DETACHED (setsid: a new session whose
+// group dies with the CLI), leaving dead registered ids — exactly what a finished rail run leaves.
+function closeoutDetached(repo, fields, env = process.env) {
+  const args = ['closeout', '--repo', repo];
+  for (const [key, value] of Object.entries(fields)) {
+    args.push(`--${key}`, String(value));
+  }
+  const result = spawnSync('setsid', [process.execPath, script, ...args], { encoding: 'utf8', env });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -295,8 +329,9 @@ test('negative: a tip that is not an ancestor is not deleted', () => {
   const integ = git(repo, ['rev-parse', 'HEAD']);
   git(repo, ['branch', 'integ', integ]);
   const wt = addWorktree(repo, 'fix/unmerged');
+  createLifetimeLock(wt);
   const tip = commitFile(wt, 'new.txt');
-  git(repo, ['worktree', 'remove', wt]);
+  git(repo, ['worktree', 'remove', '--force', wt]); // the fixture's lifetime lock file is untracked: plain remove refuses on it
   git(repo, ['merge', '--ff-only', 'fix/unmerged']);
   const summary = closeout(repo, {
     run: 'run-unmerged', branch: 'fix/unmerged', tip, worktree: wt,
@@ -487,4 +522,356 @@ test('dirty tree is kept', () => {
   });
   assert.equal(summary.worktree.kept, true);
   assert.ok(summary.reasons.includes('dirty'));
+});
+
+// ---------------------------------------------------------------- ticket-aware reclaim
+// Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ: the release condition is "the fleet task already has a
+// merge record AND no process uses the worktree" — judged by the ticket id on the record, never by
+// commit containment or branch name. Negative controls: an UNMERGED ticket keeps the worktree, and
+// a merged ticket with a live process cwd / dirty tree / same-PGID child keeps it too (PM ruling
+// g2 (a)).
+const TASK = '01MA1SX5R37CNEKBH2T86BMMTQ';
+
+function reclaim(repo, task, env = process.env) {
+  const result = spawnSync(process.execPath, [script, 'reclaim', '--repo', repo, '--fleet-task', task], { encoding: 'utf8', env });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+function removalLogLines(env) {
+  const base = (env && env.XDG_RUNTIME_DIR) || path.join((env && env.HOME) || os.homedir(), '.autopilot');
+  const file = path.join(base, 'autopilot', 'worktree-removals.jsonl');
+  try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+}
+
+// The process-group leg (PM ruling g2 (a)) counts the test runner's own process family, so every
+// case that must reach the merge/dirty/path judgement runs the reclaim CLI detached: a new
+// session, no shared PGID/SID with the runner. The worktree is created in the runner's family,
+// so its cwd is never seen by the detached reclaim anyway.
+function reclaimDetached(repo, task, env = process.env) {
+  const result = spawnSync('setsid', [process.execPath, script, 'reclaim', '--repo', repo, '--fleet-task', task], { encoding: 'utf8', env });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+// Squash re-land the worktree branch on develop with the ticket trailer: the trailer commit
+// exists, the worktree's own branch is not an ancestor (commit containment would miss it).
+function squashLandWithTrailer(repo, branch, task) {
+  git(repo, ['checkout', '-q', 'develop']);
+  git(repo, ['merge', '-q', '--squash', branch]);
+  git(repo, ['commit', '-q', '-m', `squash re-land\n\nFleet-Task: ${task}`]);
+  git(repo, ['checkout', '-q', '-']);
+}
+
+// The registered run family (PM ruling g2 (a)): closeout registers the pgid/sid of the process
+// that ran it. A fixture that must simulate a DEAD rail parent with a live same-group child
+// registers a fabricated group and spawns the child inside it via setsid — the real registration
+// would be the test runner's own family, which every test shares, so the child could never be
+// told apart from the runner. The fabricated ids point at a group the runner is NOT in.
+function registerRunFamily(repo, runId, pgid, sid) {
+  const common = git(repo, ['rev-parse', '--git-common-dir']);
+  const abs = path.isAbsolute(common) ? common : path.resolve(repo, common);
+  const file = path.join(abs, 'autopilot', 'residue', `${runId}.json`);
+  const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  rec.run_pgid = pgid;
+  rec.run_sid = sid;
+  fs.writeFileSync(file, JSON.stringify(rec, null, 2));
+}
+
+// The fixture for PM ruling g2 (a) — "the registered parent process is dead, a child of the same
+// group is still alive" — must produce a group with a DEAD leader and an ALIVE member. Spawning
+// `sleep 600` directly and killing it would leave only a zombie (state Z, still in /proc), which
+// the group leg counts as live — the test would pass on timing, not on the shape it claims. So a
+// bash leader is spawned in its own session (setsid); it forks `sleep 600` as a same-group member
+// and then exits BY ITSELF. The sleep stays in the group with the leader's pgid/sid; the leader
+// leaves no entry at all (double-fork orphan, reparented and reaped). No kill needed: the dead
+// parent is the fixture, not a side effect.
+function spawnDeadLeaderGroup(cwd, pidFile) {
+  const child = spawn('setsid', ['bash', '-c', `echo $$ > "${pidFile}"; sleep 600 & echo $! >> "${pidFile}.member"; exit 0`], { cwd, stdio: 'ignore' });
+  let leaderPid = 0;
+  let memberPid = 0;
+  for (let i = 0; i < 200; i += 1) {
+    try {
+      leaderPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      memberPid = Number(fs.readFileSync(`${pidFile}.member`, 'utf8').trim());
+    } catch { leaderPid = 0; memberPid = 0; }
+    if (leaderPid > 0 && memberPid > 0) break;
+    spawnSync('sleep', ['0.05']);
+  }
+  assert.ok(leaderPid > 0 && memberPid > 0, 'the fixture never wrote its leader/member pids');
+  return { leaderPid, memberPid, wrapper: child };
+}
+
+function groupIsDeadMemberAlive(leaderPid, memberPid) {
+  // Dead leader: gone from /proc (or a zombie — a zombie is dead, it runs nothing).
+  // Alive member: in /proc, not a zombie, still carrying the leader's pgid AND sid.
+  const statOf = (pid) => {
+    try {
+      const statText = fs.readFileSync(path.join('/proc', String(pid), 'stat'), 'utf8');
+      const close = statText.lastIndexOf(')');
+      if (close < 0) return null;
+      const fields = statText.slice(close + 2).trim().split(/\s+/);
+      return { state: fields[0], pgid: Number(fields[2]), sid: Number(fields[3]) };
+    } catch { return null; }
+  };
+  const leader = statOf(leaderPid);
+  const member = statOf(memberPid);
+  assert.ok(!leader || leader.state === 'Z', `fixture: the group leader must be dead, got ${JSON.stringify(leader)}`);
+  assert.ok(member && member.state !== 'Z', `fixture: the member must be alive, got ${JSON.stringify(member)}`);
+  assert.equal(member.pgid, leaderPid, 'fixture: the member must carry the dead leader pgid');
+  assert.equal(member.sid, leaderPid, 'fixture: the member must carry the dead leader sid');
+  return member;
+}
+
+test('closeout persists the resolved fleet task id on the record', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/task-field');
+  commitFile(wt, 'f.txt');
+  closeout(repo, {
+    run: 'run-task-field', branch: 'fix/task-field', tip: git(wt, ['rev-parse', 'HEAD']), worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  assert.equal(recordOf(repo, 'run-task-field').fleet_task, TASK);
+});
+
+test('closeout refuses a non-ULID fleet task as the release key', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/task-bad');
+  closeout(repo, {
+    run: 'run-task-bad', branch: 'fix/task-bad', tip: '', worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': 'prose 01MA1SX5R37CNEKBH2T86BMMTQ',
+  });
+  assert.equal(recordOf(repo, 'run-task-bad').fleet_task, null);
+});
+
+test('reclaim releases a worktree whose ticket has a merge record (renamed branch)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fx/renamed-branch');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-merge', branch: 'fx/renamed-branch', tip, worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fx/renamed-branch', TASK);
+  const env = { ...process.env, XDG_RUNTIME_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'residue-log-')) };
+  const result = reclaimDetached(repo, TASK, env);
+  assert.equal(result.ok, true);
+  assert.equal(result.released.length, 1);
+  assert.equal(fs.existsSync(wt), false);
+  const log = removalLogLines(env);
+  // The legacy removed line AND the durable decision/result rows (finding 5: audit-delete-anyway)
+  // all carry reason ticket_merged + outcome removed; the count is the audit trail's, not one row.
+  assert.equal(log.filter((l) => l.reason === 'ticket_merged' && l.outcome === 'removed').length, 2);
+});
+
+test('reclaim keeps a worktree whose ticket has no merge record (negative control)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/unmerged');
+  createLifetimeLock(wt);
+  commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-unmerged', branch: 'fix/unmerged', tip: '', worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  const result = reclaimDetached(repo, TASK);
+  assert.equal(result.ok, true);
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept.length, 1);
+  assert.equal(result.kept[0].why, 'ticket_not_merged');
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('reclaim keeps a merged-ticket worktree when a process holds its cwd (negative control)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/busy-reclaim');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  // Detached: the registered family must be DEAD so the cwd leg (not the group leg) is the reason.
+  closeoutDetached(repo, {
+    run: 'run-reclaim-busy', branch: 'fix/busy-reclaim', tip, worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fix/busy-reclaim', TASK);
+  // A child of the runner's family holds the cwd: the pid leg sees it from the detached reclaim.
+  const holder = spawn('sleep', ['600'], { cwd: wt });
+  try {
+    const result = reclaimDetached(repo, TASK);
+    assert.equal(result.released.length, 0);
+    assert.equal(result.kept.length, 1);
+    assert.equal(result.kept[0].why, 'live_pid');
+    assert.equal(fs.existsSync(wt), true);
+  } finally {
+    holder.kill('SIGKILL');
+  }
+});
+
+test('reclaim keeps a merged-ticket worktree when its tree is dirty (negative control)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/dirty-reclaim');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-dirty', branch: 'fix/dirty-reclaim', tip, worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fix/dirty-reclaim', TASK);
+  fs.writeFileSync(path.join(wt, 'uncommitted.txt'), 'x\n');
+  const result = reclaimDetached(repo, TASK);
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept.length, 1);
+  // The dirty tree is content outside the release whitelist: status --ignored reads it as
+  // unmerged_content (finding 2: the release condition is "status --ignored has no non-whitelist
+  // line", which subsumes the old plain-dirty check).
+  assert.equal(result.kept[0].why, 'unmerged_content');
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('reclaim keeps a merged-ticket worktree when a same-PGID child outlives the rail parent (negative control, PM ruling g2 (a))', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/group-reclaim');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  closeout(repo, {
+    run: 'run-reclaim-group', branch: 'fix/group-reclaim', tip, worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fix/group-reclaim', TASK);
+  // Simulate the rail: the record registers the run's process group. A bash group leader is spawned
+  // in its own session (setsid), forks `sleep 600` as a same-group member, and exits BY ITSELF —
+  // the registered parent is dead, the member lives (PM ruling g2 (a)). The record's registered ids
+  // are rewritten to that group: the real closeout registration would be the test runner's own
+  // family that every test shares, so the member could never be told apart from the runner. The
+  // member's cwd stands OUTSIDE the worktree — the pid-cwd leg cannot see it, only the recorded-
+  // group leg can. The pid files live OUTSIDE the worktree so the tree stays clean and `dirty`
+  // cannot be the reason.
+  const pidDir = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-group-'));
+  const pidFile = path.join(pidDir, 'child-pid');
+  const { leaderPid, memberPid } = spawnDeadLeaderGroup(pidDir, pidFile);
+  registerRunFamily(repo, 'run-reclaim-group', leaderPid, leaderPid);
+  const member = groupIsDeadMemberAlive(leaderPid, memberPid); // fixture proof: dead leader, alive same-group member
+  try {
+    const result = reclaimDetached(repo, TASK);
+    assert.equal(result.released.length, 0);
+    assert.equal(result.kept.length, 1);
+    assert.equal(result.kept[0].why, 'live_process_group');
+    assert.equal(fs.existsSync(wt), true);
+  } finally {
+    spawnSync('bash', ['-c', `kill -9 ${memberPid} 2>/dev/null || true`], { stdio: 'ignore' });
+  }
+});
+
+test('reclaim ignores prose mentions of the ticket id (trailer judgement)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/prose-only');
+  createLifetimeLock(wt);
+  commitFile(wt, 'work.txt');
+  // Detached: the registered family must be DEAD so the verdict is the trailer judgement.
+  closeoutDetached(repo, {
+    run: 'run-reclaim-prose', branch: 'fix/prose-only', tip: '', worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  git(repo, ['checkout', '-q', 'develop']);
+  fs.writeFileSync(path.join(repo, 'prose.txt'), `mentions ${TASK} in the body only\n`);
+  git(repo, ['add', 'prose.txt']);
+  git(repo, ['commit', '-q', '-m', 'a commit that mentions the ticket in prose, not as a trailer']);
+  const result = reclaimDetached(repo, TASK);
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept[0].why, 'ticket_not_merged');
+});
+
+test('reclaim with an invalid ticket id refuses', () => {
+  const repo = initRepo();
+  const result = reclaim(repo, 'not-a-task-id');
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'invalid fleet task id');
+});
+
+// unbound-squash-tip fix: the merge binding must not release a tip whose TREE differs from the
+// landing commit's tree. The old judgement let a single-parent trailer already ON develop_sha
+// patch-match its own patch-id, so mergeRecorded was true for EVERY candidate tip of that ticket
+// and headOutsideVerdict short-circuited to 'none' — force-removing a clean idle worktree whose
+// tip carried a later same-ticket commit that never landed.
+test('reclaim keeps a merged-ticket worktree whose tip carries a later unlanded commit (unbound-squash-tip)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/later-commit');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-later', branch: 'fix/later-commit', tip: '', worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  // The ticket lands as a squash re-land of the worktree branch's content...
+  squashLandWithTrailer(repo, 'fix/later-commit', TASK);
+  // ...and the worktree tip then carries a LATER commit on the same ticket that never landed.
+  commitFile(wt, 'later.txt');
+  const result = reclaimDetached(repo, TASK);
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept.length, 1);
+  // The candidate tip's tree (work.txt + later.txt) differs from the trailer commit's tree
+  // (work.txt): the patch binding does NOT bind this tip, so there is no merge record and the
+  // short-circuit never fires — the worktree is kept, later.txt survives.
+  assert.equal(result.kept[0].why, 'ticket_not_merged');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(path.join(wt, 'later.txt')), true);
+});
+
+// lock-missing-created fix: an absent lifetime lock file is no registration evidence. The reclaim
+// keeps the tree with 'lock_missing' and must NOT create the file — creating it would register
+// the tree the judgement then removes (or leaves it re-apable by a later sweep).
+test('reclaim keeps a worktree with no lock file and never creates one (lock-missing-created)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/no-lock');
+  // Deliberately NO createLifetimeLock: the tree carries no registration.
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-nolock', branch: 'fix/no-lock', tip: '', worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fix/no-lock', TASK);
+  const result = reclaimDetached(repo, TASK);
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept.length, 1);
+  assert.equal(result.kept[0].why, 'lock_missing');
+  assert.equal(fs.existsSync(wt), true);
+  // The judgement must never have opened the lock file with O_CREAT: it stays absent.
+  assert.equal(fs.existsSync(path.join(wt, '.autopilot-worktree.lock')), false);
+});
+
+// cwd-realpath-miss fix: /proc/<pid>/cwd is kernel symlink-resolved, so a recorded path that still
+// contains a symlink component hides a live process standing in the canonical directory when the
+// two sides are compared lexically. Both sides must be realpath'd before the prefix test.
+test('reclaim keeps a worktree registered via a symlink path when a process stands inside (cwd-realpath-miss)', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/symlink-reclaim');
+  createLifetimeLock(wt);
+  const tip = commitFile(wt, 'work.txt');
+  closeoutDetached(repo, {
+    run: 'run-reclaim-symlink', branch: 'fix/symlink-reclaim', tip, worktree: wt,
+    outcome: 'keep', 'integration-ref': 'develop', 'fleet-task': TASK,
+  });
+  squashLandWithTrailer(repo, 'fix/symlink-reclaim', TASK);
+  // The residue record names the worktree through a SYMLINK path: a different string than the
+  // canonical directory, so path.resolve alone never matches the kernel-resolved cwd.
+  const linkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-link-'));
+  const linkPath = path.join(linkDir, 'wt-link');
+  fs.symlinkSync(wt, linkPath);
+  const common = git(repo, ['rev-parse', '--git-common-dir']);
+  const absCommon = path.isAbsolute(common) ? common : path.resolve(repo, common);
+  const recFile = path.join(absCommon, 'autopilot', 'residue', 'run-reclaim-symlink.json');
+  const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
+  rec.worktree = linkPath;
+  fs.writeFileSync(recFile, JSON.stringify(rec, null, 2));
+  // A child of the runner's family holds the cwd of the CANONICAL worktree dir; the detached
+  // reclaim sees it only if both sides of the comparison are realpath'd.
+  const holder = spawn('sleep', ['600'], { cwd: wt });
+  try {
+    const result = reclaimDetached(repo, TASK);
+    assert.equal(result.released.length, 0);
+    assert.equal(result.kept.length, 1);
+    assert.equal(result.kept[0].why, 'live_pid');
+    assert.equal(fs.existsSync(wt), true);
+  } finally {
+    holder.kill('SIGKILL');
+  }
 });

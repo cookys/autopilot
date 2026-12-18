@@ -121,6 +121,50 @@ NODE
   fi
 }
 
+# assert_audit_removal_rows <xdg_dir> <remover> <wt_path> <branch> <msg>
+# Finding 5 (audit-delete-anyway): an automatic removal writes THREE rows in order — a durable
+# pending decision row (fsynced BEFORE the delete), the legacy removed row, then the durable
+# result row. The durable rows carry the full proof key set (19 keys), the legacy row the 9-key
+# legacy set. This asserts the triple, in order, with the legacy row's legacy keys intact.
+assert_audit_removal_rows() {
+  local xdg="$1" remover="$2" wt="$3" branch="$4" msg="$5"
+  local logf="$xdg/autopilot/worktree-removals.jsonl"
+  if ! node - "$logf" "$remover" "$wt" "$branch" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [logf, remover, wt, branch] = process.argv.slice(2);
+if (!fs.existsSync(logf)) { console.error(`missing log file: ${logf}`); process.exit(1); }
+const lines = fs.readFileSync(logf, 'utf8').trim().split('\n').filter(Boolean);
+if (lines.length !== 3) { console.error(`expected 3 rows, got ${lines.length}: ${lines.join(' | ')}`); process.exit(2); }
+const [dec, leg, res] = lines.map((l) => JSON.parse(l));
+const canonParent = (p) => {
+  const abs = path.resolve(p);
+  try { return fs.realpathSync(abs); } catch {
+    try { return path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); } catch { return abs; }
+  }
+};
+// row 0: durable pending decision, remove, before the delete
+if (dec.phase !== 'decision' || dec.outcome !== 'pending' || dec.decision !== 'remove') { console.error(`row0 not a pending remove decision: ${JSON.stringify(dec)}`); process.exit(3); }
+if (!dec.develop_sha) { console.error('row0 decision carries no develop_sha'); process.exit(4); }
+if (!dec.tip || !dec.preservation) { console.error('row0 decision carries no tip/preservation'); process.exit(5); }
+// row 1: legacy removed row with the exact legacy key set
+const legacyKeys = ['ts', 'host', 'remover', 'path', 'branch', 'reason', 'lock', 'live_pids', 'outcome'].sort();
+if (Object.keys(leg).sort().join(',') !== legacyKeys.join(',')) { console.error(`row1 not legacy keys: ${Object.keys(leg).join(',')}`); process.exit(6); }
+if (leg.remover !== remover) { console.error(`row1 remover=${leg.remover}`); process.exit(7); }
+if (canonParent(leg.path) !== canonParent(wt)) { console.error(`row1 path mismatch: ${leg.path} vs ${wt}`); process.exit(8); }
+if (branch !== '*' && (leg.branch || '') !== branch) { console.error(`row1 branch mismatch: ${leg.branch} vs ${branch}`); process.exit(9); }
+if (leg.outcome !== 'removed') { console.error(`row1 outcome=${leg.outcome}`); process.exit(10); }
+if (!Array.isArray(leg.live_pids) || leg.live_pids.length !== 0) { console.error(`row1 live_pids not empty: ${JSON.stringify(leg.live_pids)}`); process.exit(11); }
+// row 2: durable result row, removed, AFTER the legacy row
+if (res.phase !== 'result' || res.outcome !== 'removed' || res.decision !== 'remove') { console.error(`row2 not a removed result: ${JSON.stringify(res)}`); process.exit(12); }
+NODE
+  then
+    fail "$msg"
+  else
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
+}
+
 # =========================================================================================
 # 1. repo-residue-sweep.js reap on a fixture worktree whose cwd is held by background sleep:
 #    skipped with live_pids set; after killing sleep by PID, re-run removes it and logs.
@@ -201,6 +245,14 @@ init_fixture_repo "$R_AUTO"
 BASE_AUTO="$(git -C "$R_AUTO" rev-parse HEAD)"
 git -C "$R_AUTO" worktree add -q -b hetero/auto-live "$WT_AUTO" develop
 write_schema2_marker "$WT_AUTO" "hetero/auto-live" "$BASE_AUTO" "auto-root" "auto-run" 1
+# The release condition (findings 2/4) only judges a marker worktree that carries an
+# identity-verified pin AND a residue record with a DEAD registered run family. Wire the judged
+# shape so this case still proves the automatic remover logs each removal it performs.
+git -C "$R_AUTO" remote add origin "$R_AUTO"
+git -C "$R_AUTO" config autopilot.identityRemote origin
+git -C "$R_AUTO" config autopilot.identityRemoteUrl "$R_AUTO"
+mkdir -p "$R_AUTO/.git/autopilot/residue"
+printf '{"run_id":"auto-run","branch":"hetero/auto-live","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$WT_AUTO" > "$R_AUTO/.git/autopilot/residue/auto-run.json"
 
 start_live_sleep "$WT_AUTO"
 SLP_AUTO="$LIVE_SLEEP_PID"
@@ -214,8 +266,10 @@ stop_live_sleep "$SLP_AUTO"
 XDG_AUTO_RM="$TEST_TMP/xdg-auto-rm"
 XDG_RUNTIME_DIR="$XDG_AUTO_RM" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_AUTO" --auto --yes < /dev/null > /dev/null
 assert_file_absent "$WT_AUTO" "3a: reap --auto removes dead expired-lease worktree"
-assert_audit_line "$XDG_AUTO_RM" 1 0 "repo-residue-sweep.js" "$WT_AUTO" "hetero/auto-live" "removed" 0 \
-  "3a: reap --auto writes 1 removed JSONL line"
+# Finding 5 (audit-delete-anyway): a released removal writes THREE rows — a durable pending
+# decision row FIRST (fsynced), then the legacy removed row, then the durable result row.
+assert_audit_removal_rows "$XDG_AUTO_RM" "repo-residue-sweep.js" "$WT_AUTO" "hetero/auto-live" \
+  "3a: reap --auto writes the pending-decision + removed + result row triple"
 
 # --- 3b. scripts/reap-dispatch-worktrees.sh reap --yes ---
 R_RDW="$TEST_TMP/rrdw-repo"

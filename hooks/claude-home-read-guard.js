@@ -1548,6 +1548,72 @@ function readBounded(file) {
     try { const buf = Buffer.alloc(SCRIPT_SCAN_BYTES); const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0); return buf.toString('utf8', 0, n); } finally { fs.closeSync(fd); }
   } catch { return null; }
 }
+// Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (做法 B). The ONE relaxation of the executed-program body scan:
+// the program that runs must be a root-owned, non-writable helper under the sbin root. `sudo -n <path>`
+// is the shape that gets here — unwrapCommand strips sudo's flags, so scriptPath is the first executable
+// after sudo. All conditions hold on the realpath-resolved path (a symlink in a writable dir pointing at
+// a qualified helper resolves INTO the sbin root and qualifies; the reverse does not):
+//   (i)   under the sbin root (default /usr/local/sbin; AUTOPILOT_CLAUDE_HOME_SBIN_ROOT overrides it),
+//   (ii)  the file AND its containing directory are owned by uid 0. AUTOPILOT_CLAUDE_HOME_ROOT_UID
+//         overrides the DEMANDED uid and is a TEST injection only (a test cannot chown to 0): it lets a
+//         fixture owned by the judging user stand in for a root-owned one. It never changes what the
+//         production rule demands, which is uid 0 whatever process.getuid() returns.
+//   (iii) neither the file nor its containing directory is group/other-writable, and the file is not
+//         owner-writable when it belongs to the judging user (in production the demanded uid is 0 and
+//         the judging user is not root, so the owner-write bit never binds; it binds only in the
+//         test-injection shape where the judged uid IS this user).
+// Any condition failing, or any stat failing, returns false: the content scan runs as usual (fail closed).
+// Only the BODY scan is skipped — the command line itself is judged above and below exactly as before,
+// so a line that reads the config dir directly still denies.
+function rootSbinHelperSkip(scriptPath, cwd) {
+  if (!scriptPath || isUnresolvedPath(scriptPath)) return false;
+  const rootRaw = (process.env.AUTOPILOT_CLAUDE_HOME_SBIN_ROOT || '/usr/local/sbin').trim();
+  if (!rootRaw || !path.isAbsolute(rootRaw)) return false;
+  const root = path.resolve(rootRaw);
+  if (!root || root === path.sep) return false;
+  let resolved;
+  try { resolved = realOrLexical(scriptPath, cwd); } catch { return false; }
+  if (isUnresolvedPath(resolved)) return false;
+  if (resolved === root || !resolved.startsWith(root + path.sep)) return false;
+  let uid;
+  const uidEnv = (process.env.AUTOPILOT_CLAUDE_HOME_ROOT_UID || '').trim();
+  if (uidEnv) { if (!/^\d+$/.test(uidEnv)) return false; uid = Number(uidEnv); }
+  // Production default: the demanded owner is uid 0, NOT the uid this hook process runs as. A hook that
+  // happens to run as root demanded its own uid and so let a root-owned helper through, but one that runs
+  // as a normal user demanded that user's uid and denied every real root helper — the condition existed to
+  // be met, not to track the judge.
+  else { uid = 0; }
+  // (iii) part 1: the file's containing directory and every ancestor up to (but excluding) the sbin
+  // root must be non-writable for group/other. A user-writable directory anywhere on that chain is a
+  // smuggling channel: the user could replace the helper or drop one in beside it.
+  let anc = path.dirname(resolved);
+  while (true) {
+    let st;
+    try { st = fs.statSync(anc); } catch { return false; }
+    if (!st.isDirectory()) return false;
+    if (st.mode & 0o022) return false;
+    if (anc === root) break;
+    if (!anc.startsWith(root + path.sep)) return false;
+    anc = path.dirname(anc);
+  }
+  let fst;
+  try { fst = fs.statSync(resolved); } catch { return false; }
+  if (!fst.isFile()) return false;
+  if (fst.uid !== uid) return false;
+  if (fst.mode & 0o022) return false;
+  // (iii) part 2: not writable by the judging user. When the file belongs to this user (the
+  // test-injection shape, where the judged uid IS this user), the OWNER-write bit 0o200 disqualifies
+  // it — group/other write bits are already excluded by 0o022 above. A production root-owned helper
+  // (uid 0) never reaches this branch for a non-root user: the uid check above already required uid 0.
+  let me = null;
+  try { me = process.getuid(); } catch { me = null; }
+  if (me !== null && fst.uid === me && (fst.mode & 0o200)) return false;
+  let dst;
+  try { dst = fs.statSync(path.dirname(resolved)); } catch { return false; }
+  if (!dst.isDirectory()) return false;
+  if (dst.uid !== uid) return false;
+  return true;
+}
 function firstOperand(args) { for (const a of args) if (!a.startsWith('-')) return a; return null; }
 // The script file a command runs, or null (also for -c / -e bodies).
 function scriptOperand(cmd, raw, args) {
@@ -2012,6 +2078,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const hit = textWriteDecision(text, here); if (hit) return hit;
     }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
+    let skipBodyScan = false;
     if (depth < 3) {
       const script = scriptOperand(cmd, parsed.raw, ws.slice(1));
       const scriptPath = script ? expand(script, cwd) : null;
@@ -2021,7 +2088,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // segment's body scan. Everything else on the line — the operands judged above and below, the other
       // segments — is still judged as usual. A registered tool that fails a condition falls through to the scan.
       if (depth === 0 && scriptPath && oneshotExemptionDecision(segWords, scriptPath) === 'skip') continue;
-      const content = script ? readBounded(scriptPath) : null;
+      // Root-owned, non-writable sbin helper (Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA 做法 B): skip ONLY the
+      // body scan below. The user cannot write to the program, so what its body names is not a smuggling
+      // channel; the command line is judged above and below exactly as before. Any condition failing (or a
+      // stat failing) falls through to the scan. This must NOT `continue` the segment: that also skipped the
+      // operand checks below, so `python3 <qualified helper> <config-dir path>` was waved through on the
+      // strength of the helper's ownership — the argument is the user's word on the command line, not the
+      // program's body, and is judged like any other operand.
+      skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
+      const content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.

@@ -97,6 +97,7 @@ if [ "${FAKE_SWEEP:-0}" = "1" ]; then
     'child live') printf '{"seats":[]}\n' ;;
     *) exit 1 ;;
   esac
+  exit 0
 fi
 exit 1
 FLEET

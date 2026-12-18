@@ -117,12 +117,30 @@ function makeWorld(prefix, grokOpts = {}) {
   const worktrees = path.join(root, 'worktrees');
   const capStore = path.join(root, 'cap-store');
   const livedir = path.join(root, 'livedir');
+  // The dispatch clone: a real git repo DISTINCT from the intake repo. Item 11 requires
+  // LANE_REPO_ROOT (intake) and LANE_HETERO_CLONE (dispatch clone) absolute AND distinct, so a
+  // fixture that points --repo-root at the same checkout the rail resolves would die the
+  // precondition; the clone gives the rail a second, distinct root to name.
+  const clone = path.join(root, 'clone');
   const prompt = path.join(root, 'prompt.txt');
-  for (const d of [repo, home, tmp, bin, runs, locks, worktrees, capStore, livedir]) {
+  for (const d of [repo, home, tmp, bin, runs, locks, worktrees, capStore, livedir, clone]) {
     fs.mkdirSync(d, { recursive: true });
   }
   fs.chmodSync(locks, 0o700);
   fs.writeFileSync(prompt, 'Make a small clean update.\n');
+  {
+    const genv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(SCRIPTS, 'lib', 'test-gitconfig'), HOME: home };
+    const g = (args) => cp.spawnSync('git', args, { cwd: clone, encoding: 'utf8', env: genv });
+    for (const args of [
+      ['init', '-q', '-b', 'develop'],
+      ['config', 'user.name', 'lane-hook-test'],
+      ['config', 'user.email', 't@t'],
+      ['-c', 'user.name=lane-hook-test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base'],
+    ]) {
+      const r = g(args);
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} in clone failed: ${r.stderr}`);
+    }
+  }
 
   const env = {
     PATH: bin + path.delimiter + (process.env.PATH || '/usr/bin:/bin'),
@@ -188,7 +206,7 @@ function makeWorld(prefix, grokOpts = {}) {
     '',
   ].join('\n'), { mode: 0o755 });
 
-  return { root, repo, home, tmp, bin, runs, locks, worktrees, prompt, env };
+  return { root, repo, clone, home, tmp, bin, runs, locks, worktrees, prompt, env };
 }
 
 function laneArgs(w, opts = {}) {
@@ -206,6 +224,11 @@ function laneArgs(w, opts = {}) {
 }
 
 function runDispatch(railPath, w, extraEnv, args) {
+  // cwd = the dispatch CLONE (w.clone), never the intake repo: item 11 snapshots the
+  // caller's checkout as LANE_HETERO_CLONE and refuses when it equals LANE_REPO_ROOT
+  // (the intake --repo-root). Running from the intake repo would make every fixture
+  // dispatch die the distinctness precondition. The production caller (lane-launch)
+  // runs the rail from the clone for the same reason.
   const res = cp.spawnSync('bash', [
     railPath,
     '--no-verify-tip',
@@ -224,7 +247,7 @@ function runDispatch(railPath, w, extraEnv, args) {
     '--worktree-parent', w.worktrees,
     ...args,
   ], {
-    cwd: w.repo,
+    cwd: w.clone || w.repo,
     env: { ...w.env, ...extraEnv },
     encoding: 'utf8',
     timeout: 120000,
@@ -448,16 +471,129 @@ test('re-exec marker (AUTOPILOT_HETERO_FELL_BACK=1): the mid-run process validat
   assert.ok(parsed, combined);
   assert.strictEqual(parsed.status, 'committed', combined);
   assert.strictEqual(fs.existsSync(path.join(w.root, 'hook-call.json')), false, 'hook must not run on a redispatch re-exec');
-  // The re-exec process carries the hook flags but AFTER_RUN_REEXEC=1 stands the validation and
-  // the hook down: no attempt tree under the root (the root itself may or may not have been
-  // mkdir'd by an earlier pass of this same world; what must not exist is any run/attempt dir).
-  if (fs.existsSync(lane.runsDir)) {
-    assert.strictEqual(fs.readdirSync(lane.runsDir).length, 0,
-      `re-exec must leave no run/attempt tree: ${JSON.stringify(fs.readdirSync(lane.runsDir))}`);
-  }
+  // MUST-FIX reexec-closeout-owner: the re-exec NEVER rmdir's the shared --lane-runs root (a
+  // blind rmdir races the final accepted process's tree and an earlier pass of the same world).
+  // An earlier pass left a populated tree behind: the re-exec must leave it EXACTLY as it was.
+  const earlierRun = path.join(lane.runsDir, 'lane-earlier-pass', lane.attemptId);
+  fs.mkdirSync(earlierRun, { recursive: true });
+  fs.writeFileSync(path.join(earlierRun, 'impl.json'), '{"status":"committed"}\n');
+  fs.writeFileSync(path.join(earlierRun, 'after-run.json'), '{"status":"closeout_ok"}\n');
+  const r2 = runDispatch(HETERO, w, { AUTOPILOT_HETERO_FELL_BACK: '1' }, ['--branch', 'feat/lane-reexec2', ...lane.args]);
+  const combined2 = r2.out;
+  assert.strictEqual(r2.rc, 0, combined2);
+  // The earlier tree survived untouched, and the re-exec created no run/attempt dir of its own.
+  assert.ok(fs.existsSync(path.join(earlierRun, 'impl.json')),
+    `re-exec must not rmdir the shared runs root: earlier impl.json gone\n${combined2}`);
+  assert.ok(fs.existsSync(path.join(earlierRun, 'after-run.json')),
+    `re-exec must not rmdir the shared runs root: earlier receipt gone\n${combined2}`);
+  const runDirs = fs.readdirSync(lane.runsDir).filter((d) => d !== 'lane-earlier-pass');
+  assert.strictEqual(runDirs.length, 0,
+    `re-exec must create no run/attempt tree: ${JSON.stringify(fs.readdirSync(lane.runsDir))}`);
+  assert.strictEqual(fs.existsSync(path.join(w.root, 'hook-call.json')), false, 'hook must not run on a redispatch re-exec');
 });
 
-// ---------- 6. quota stub: retryable_no_commit classification, no commit ----------
+// ---------- 5b. parent-plus-reexec: exactly ONE receipt, from the FINAL accepted process ----------
+
+test('parent-plus-reexec: the mid-run re-exec fires no hook and the FINAL accepted process lands exactly one receipt', { timeout: 180000 }, () => {
+  // The parent process runs with the fallback marker set (it is the re-exec'd mid-run attempt):
+  // it must stand down — no validation, no hook, no tree. The FINAL accepted process runs
+  // WITHOUT the marker on the same runs root and a different attempt-id: it owns the single
+  // hook call and the single receipt. Exactly one receipt across both processes.
+  const w = makeWorld('lane-reexec-both-');
+  const laneMid = laneArgs(w, { attemptId: 'attempt-mid', runsDir: path.join(w.runs, 'lane') });
+  const laneFinal = laneArgs(w, { attemptId: 'attempt-final', runsDir: path.join(w.runs, 'lane') });
+  // The mid-run (re-exec'd) process: marker set, stands down entirely.
+  const rMid = runDispatch(HETERO, w, { AUTOPILOT_HETERO_FELL_BACK: '1' }, ['--branch', 'feat/lane-reexec-mid', ...laneMid.args]);
+  assert.strictEqual(rMid.rc, 0, `mid-run process still produces a result\n${rMid.out}`);
+  assert.strictEqual(resultJson(rMid.stdout).status, 'committed', rMid.out);
+  assert.strictEqual(fs.existsSync(path.join(w.root, 'hook-call.json')), false, 'the re-exec must not call the hook');
+  // The final accepted process: no marker, owns the hook and the receipt.
+  const rFinal = runDispatch(HETERO, w, {}, ['--branch', 'feat/lane-reexec-final', ...laneFinal.args]);
+  assert.strictEqual(rFinal.rc, 0, `final process result\n${rFinal.out}`);
+  const parsedFinal = resultJson(rFinal.stdout);
+  assert.ok(parsedFinal, rFinal.out);
+  // Exactly ONE receipt under the shared runs root, and it belongs to the FINAL process.
+  const receipts = [];
+  for (const runDir of fs.readdirSync(laneFinal.runsDir)) {
+    const attemptDirs = fs.readdirSync(path.join(laneFinal.runsDir, runDir)).filter((d) => d.startsWith('attempt-'));
+    for (const ad of attemptDirs) {
+      if (fs.existsSync(path.join(laneFinal.runsDir, runDir, ad, 'after-run.json'))) receipts.push(path.join(runDir, ad));
+    }
+  }
+  assert.strictEqual(receipts.length, 1,
+    `expected exactly one receipt, got ${JSON.stringify(receipts)}\n${rFinal.out}`);
+  assert.ok(receipts[0].endsWith('attempt-final'),
+    `the single receipt must belong to the FINAL process, got ${receipts[0]}`);
+  const receipt = readReceipt(laneFinal.runsDir, receipts[0].split(path.sep)[0], 'attempt-final');
+  assert.strictEqual(receipt.status, 'closeout_ok', JSON.stringify(receipt));
+  assert.strictEqual(receipt.attempt_class, 'candidate', JSON.stringify(receipt));
+});
+
+// ---------- 5c. item 11: LANE_REPO_ROOT / LANE_HETERO_CLONE are the admission snapshot, absolute and distinct ----------
+
+test('item 11 (lane-repo-root-unspecified): the hook env carries the absolute admission snapshot; equal roots refuse (fail-closed)', { timeout: 120000 }, () => {
+  const w = makeWorld('lane-admission-');
+  const lane = laneArgs(w);
+  const r = runDispatch(HETERO, w, {}, ['--branch', 'feat/lane-admission', ...lane.args]);
+  const combined = r.out;
+  assert.strictEqual(r.rc, 0, combined);
+  const parsed = resultJson(r.stdout);
+  assert.ok(parsed, combined);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const runId = findRunDir(lane.runsDir, parsed.branch);
+  // The receipt records the admission snapshot (MUST-FIX lane-repo-root-unspecified: the roots
+  // were absent from the receipt before).
+  const receipt = readReceipt(lane.runsDir, runId, lane.attemptId);
+  assert.ok(receipt, combined);
+  assert.ok(receipt.repo_root === w.repo || receipt.repo_root === fs.realpathSync(w.repo),
+    `receipt repo_root must be the intake repo, got ${receipt.repo_root}`);
+  assert.ok(receipt.hetero_clone && receipt.hetero_clone.startsWith('/'),
+    `receipt hetero_clone must be absolute, got ${receipt.hetero_clone}`);
+  assert.notStrictEqual(receipt.repo_root, receipt.hetero_clone,
+    'the admission roots must be distinct');
+  // The hook env carries the SAME snapshot values (absolute, distinct).
+  const call = JSON.parse(fs.readFileSync(path.join(w.root, 'hook-call.json'), 'utf8'));
+  assert.ok(call.env.LANE_REPO_ROOT.startsWith('/'), `LANE_REPO_ROOT not absolute: ${call.env.LANE_REPO_ROOT}`);
+  assert.ok(call.env.LANE_HETERO_CLONE.startsWith('/'), `LANE_HETERO_CLONE not absolute: ${call.env.LANE_HETERO_CLONE}`);
+  assert.notStrictEqual(call.env.LANE_REPO_ROOT, call.env.LANE_HETERO_CLONE,
+    'LANE_REPO_ROOT and LANE_HETERO_CLONE must be distinct');
+
+  // Fail-closed: when the intake repo and the dispatch clone resolve to the SAME absolute path,
+  // the hook flags refuse with a precondition error (exit 2) — no silent collapse. The dispatch
+  // clone is the toplevel of the rail's PRE-cd cwd (the caller's checkout), so run the rail with
+  // its cwd INSIDE the repo it is told to intake (--repo-root = that repo): both admissions then
+  // name one directory.
+  const w2 = makeWorld('lane-admission-same-');
+  const lane2 = laneArgs(w2, { runsDir: path.join(w2.runs, 'same') });
+  // clone = repo: the caller's checkout (cwd) IS the intake repo, so both admissions name it.
+  const r2 = runDispatch(HETERO, { ...w2, repo: w2.repo, clone: w2.repo }, {}, ['--branch', 'feat/lane-admission-same', ...lane2.args]);
+  assert.strictEqual(r2.rc, 2, `equal roots must refuse with exit 2\n${r2.out}`);
+  const p2 = resultJson(r2.stdout);
+  assert.ok(p2 && p2.status === 'precondition_failed', `expected precondition_failed JSON\n${r2.out}`);
+  assert.match(String(p2.error || ''), /LANE_REPO_ROOT == LANE_HETERO_CLONE|distinct/, String(p2.error || ''));
+  // Nothing was accepted: no hook call, no attempt tree.
+  assert.strictEqual(fs.existsSync(path.join(w2.root, 'hook-call.json')), false, 'a refusal must not call the hook');
+});
+
+// ---------- 5d. item 11 negative control: the distinctness refusal is load-bearing ----------
+
+test('item 11 negative control: a mutant that drops the distinctness refusal accepts the equal-roots case (red on mutant)', { timeout: 120000 }, () => {
+  const w = makeWorld('lane-admission-neg-');
+  const farmRail = makeFarm((src) => src.replace(
+    '  if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then\n    die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"\n  fi',
+    '  : # NEGATIVE CONTROL: distinctness refusal removed',
+  ));
+  const lane = laneArgs(w, { runsDir: path.join(w.runs, 'neg') });
+  // The mutant rail accepts the equal-roots case: it must NOT refuse with the distinctness
+  // error. (It may refuse for an unrelated reason — the assertion is that the DISTINCTNESS
+  // refusal specifically is gone, proving the real check is load-bearing.) The equal-roots
+  // construction matches 5c: rail cwd inside the intake repo (clone = repo).
+  const r = runDispatch(farmRail, { ...w, repo: w.repo, clone: w.repo }, {}, ['--branch', 'feat/lane-admission-neg', ...lane.args]);
+  const p = resultJson(r.stdout);
+  const err = String((p && p.error) || r.out);
+  assert.ok(!/LANE_REPO_ROOT == LANE_HETERO_CLONE|must be distinct/.test(err),
+    `mutant must not carry the distinctness refusal\n${r.out}`);
+});
 
 test('quota-shaped failure with no commit: class retryable_no_commit; hook still runs; dispatch rc unchanged', { timeout: 120000 }, () => {
   const w = makeWorld('lane-quota-', {
@@ -513,7 +649,10 @@ setTimeout(() => process.exit(0), 60000);
     '--fleet-task', TASK, '--repo-root', w.repo, '--worktree-parent', w.worktrees,
     '--branch', 'feat/lane-signal', ...lane.args,
   ], {
-    cwd: w.repo,
+    // cwd = the dispatch clone: item 11 refuses a caller checkout equal to the intake
+    // repo (LANE_HETERO_CLONE == LANE_REPO_ROOT), so the signal test must not run the
+    // rail from inside the repo it intakes.
+    cwd: w.clone || w.repo,
     env: { ...w.env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

@@ -1460,6 +1460,9 @@ AFTER_RUN_DONE=0            # 1 once the hook path ran to completion (or the rec
 AFTER_RUN_REEXEC=0          # 1 when this process is a redispatch re-exec: the hook belongs to the final process only
 AFTER_RUN_TICKET_RUN=""     # --after-run-ticket-run: the ticket-run path handed to the hook as LANE_TICKET_RUN
 AFTER_RUN_SIGNALLED=0       # 1 when an INT/TERM/HUP interrupted this process mid-attempt: the hook must not run (unknown)
+LANE_ADMISSION_REPO_ROOT="" # item 11 admission snapshot: the absolute intake repo (--repo-root), frozen at flag validation
+LANE_ADMISSION_HETERO_CLONE="" # item 11 admission snapshot: the absolute dispatch clone (main checkout), frozen at flag validation
+LANE_CALLER_CHECKOUT=""     # item 11: the dispatch clone's toplevel, captured from the caller's cwd BEFORE cd "$REPO_ROOT" (after the cd it would always equal REPO_ROOT)
 EFFORT_REJECTED_ERR_LINE=""   # verbatim effort-rejection line (<=300 chars) for the manifest error field; set by passive_capture, consumed by classify_outcome
 # FINDING 6 fix (2026-08-22 review repair): AUTOPILOT_STRIKE_WRITER=off is a debug
 # escape hatch that suppresses seat_strike_capture's write. Left silent, a suppressed
@@ -1648,7 +1651,10 @@ dispatch_residue_closeout() {
 #       cmd <impl-json-abs-path> <branch> <ticket>   (empty ticket = empty-string argument)
 #   - env: LANE_IMPL_JSON LANE_BRANCH LANE_TICKET LANE_DISPATCH_RC LANE_REPO_ROOT LANE_HETERO_CLONE
 #     LANE_PREPARED_BRIEF LANE_BASE_SHA LANE_TICKET_RUN LANE_RECEIPT LANE_RUN_ID LANE_ATTEMPT_ID
-#     LANE_ATTEMPT_CLASS — all paths absolute and validated.
+#     LANE_ATTEMPT_CLASS — all paths absolute and validated. LANE_REPO_ROOT is the absolute
+#     intake repo (--repo-root) and LANE_HETERO_CLONE the absolute dispatch clone (main
+#     checkout): both frozen at flag validation into the admission snapshot (distinct required;
+#     no live fallback, MUST-FIX lane-repo-root-unspecified) and carried on the receipt.
 #   - the stdout JSON and the exit code stay the DISPATCH result only: a hook failure, timeout or
 #     crash NEVER rewrites them. The hook's own outcome lands in the atomic receipt
 #     <runs>/<run_id>/<attempt_id>/after-run.json with an independent closeout_rc.
@@ -1699,10 +1705,13 @@ _lane_hook_write_receipt() { # status closeout_rc extra_stderr_path
   }
   local tmp="$dir/.after-run.json.tmp.$$" err_json="null"
   [ -n "$errpath" ] && err_json="\"$(_flat_json_escape "$errpath")\""
-  printf '{ "status": "%s", "closeout_rc": %s, "run_id": "%s", "attempt_id": "%s", "attempt_class": "%s", "dispatch_rc": %s, "hook": "%s", "stderr_log": %s, "at": "%s" }\n' \
+  # Item 11: the attempt receipt carries the admission snapshot (the roots the hook was handed),
+  # so a later reader can prove which repo/clone the closeout ran against.
+  printf '{ "status": "%s", "closeout_rc": %s, "run_id": "%s", "attempt_id": "%s", "attempt_class": "%s", "dispatch_rc": %s, "hook": "%s", "repo_root": "%s", "hetero_clone": "%s", "stderr_log": %s, "at": "%s" }\n' \
     "$status" "$rc" "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$(_flat_json_escape "$LANE_ATTEMPT_ID")" \
     "$(_flat_json_escape "${AFTER_RUN_CLASS:-unknown}")" "${OUTCOME_EXIT:-1}" \
-    "$(_flat_json_escape "$AFTER_RUN_CMD")" "$err_json" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null || {
+    "$(_flat_json_escape "$AFTER_RUN_CMD")" "$(_flat_json_escape "${LANE_ADMISSION_REPO_ROOT:-}")" "$(_flat_json_escape "${LANE_ADMISSION_HETERO_CLONE:-}")" \
+    "$err_json" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null || {
     rm -f "$tmp" 2>/dev/null
     echo "dispatch-hetero: after-run receipt not writable: $dir (manual verification required)" >&2
     return 0
@@ -1831,8 +1840,8 @@ lane_after_run_hook() {
     LANE_BRANCH="$branch" \
     LANE_TICKET="$ticket" \
     LANE_DISPATCH_RC="${OUTCOME_EXIT:-1}" \
-    LANE_REPO_ROOT="${REPO_ROOT:-${IDENTITY_REPO_ROOT:-}}" \
-    LANE_HETERO_CLONE="${MAIN_CHECKOUT:-${IDENTITY_REPO_ROOT:-}}" \
+    LANE_REPO_ROOT="${LANE_ADMISSION_REPO_ROOT:-}" \
+    LANE_HETERO_CLONE="${LANE_ADMISSION_HETERO_CLONE:-}" \
     LANE_PREPARED_BRIEF="${PROMPT_FILE:-}" \
     LANE_BASE_SHA="${BASE_SHA:-}" \
     LANE_TICKET_RUN="${AFTER_RUN_TICKET_RUN:-$SELF_DIR/ticket-run.sh}" \
@@ -5150,18 +5159,28 @@ if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" =
   AFTER_RUN_REEXEC=1
 fi
 # A redispatch re-exec carries the hook flags but stands down entirely (item 4): no validation
-# refusals, no hook, and NO run/attempt tree under --lane-runs (only the final accepted process
-# owns the tree). The re-exec process never creates the root; if an earlier pass of the same
-# world left an EMPTY root behind, remove it — a non-empty tree is never touched.
-if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 1 ] && [ -n "$LANE_RUNS_DIR" ] && [[ "$LANE_RUNS_DIR" == /* ]]; then
-  rmdir "$LANE_RUNS_DIR" 2>/dev/null || true
-fi
+# refusals, no hook. It NEVER creates the run/attempt tree (only the final accepted process owns
+# it) and never rmdir's the --lane-runs root either: the root is SHARED with the final accepted
+# process's tree and an earlier pass of the same world (MUST-FIX reexec-closeout-owner), so a
+# blind rmdir can only race the final process. Leaving an empty root is harmless; deleting one
+# that belongs to another pass is not.
 if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
   [[ "$AFTER_RUN_CMD" == /* ]] || die_precondition "--after-run must be an absolute path (got: $AFTER_RUN_CMD)"
   [ -x "$AFTER_RUN_CMD" ] && [ ! -d "$AFTER_RUN_CMD" ] || die_precondition "--after-run is not an executable file: $AFTER_RUN_CMD"
   [[ "$LANE_ATTEMPT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || die_precondition "--attempt-id is required with --after-run and must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ (got: '$LANE_ATTEMPT_ID')"
   [ -n "$LANE_RUNS_DIR" ] || die_precondition "--lane-runs is required with --after-run (the receipt root: <runs>/<run_id>/<attempt_id>/after-run.json)"
   [[ "$LANE_RUNS_DIR" == /* ]] || die_precondition "--lane-runs must be an absolute path (got: $LANE_RUNS_DIR)"
+  # Item 11 (lane-repo-root-unspecified), fail-closed: the hook contract names LANE_REPO_ROOT
+  # (the ABSOLUTE intake repo — the --repo-root the run was admitted against, never a live
+  # shell fallback) and LANE_HETERO_CLONE (the dispatch clone — the main checkout the worker
+  # edited). Both must be absolute AND distinct: the old live fallbacks could both collapse to
+  # IDENTITY_REPO_ROOT and hand the adapter a different root than the admitted one. The values
+  # are snapshotted ONCE here (the admission snapshot) and read from the snapshot at hook time,
+  # never from the live variables. MAIN_CHECKOUT resolves at line ~9247 (after the cd into
+  # --repo-root), so the snapshot is taken THERE; this block only requires the intake root.
+  if [ -z "${REPO_ROOT:-}" ] || [[ "${REPO_ROOT:-}" != /* ]]; then
+    die_precondition "--after-run requires an absolute intake repo for LANE_REPO_ROOT (pass --repo-root <abs dir>; the hook contract has no fallback, MUST-FIX lane-repo-root-unspecified)"
+  fi
   mkdir -p "$LANE_RUNS_DIR" 2>/dev/null || die_precondition "--lane-runs is not a creatable directory: $LANE_RUNS_DIR"
   # Item 2: the default when --after-run-timeout is absent is 10m, and the value that was
   # actually used is recorded in the receipt (source default|flag) so a run never hides it.
@@ -5213,6 +5232,13 @@ if [ -n "$REPO_ROOT" ]; then
   QODER_CONFIG_DIR="$(_rr_abs "${QODER_CONFIG_DIR:-}")"
   ENGINE_CAPABILITY_DIR="$(_rr_abs "${ENGINE_CAPABILITY_DIR:-}")"
   unset -f _rr_abs; unset _rr_cwd
+
+  # Item 11 (lane-repo-root-unspecified): capture the DISPATCH CLONE's toplevel from the
+  # CALLER's cwd BEFORE the cd below — after the cd, every cwd-based git probe lands inside
+  # $REPO_ROOT and MAIN_CHECKOUT would always equal REPO_ROOT, making the distinctness
+  # requirement unsatisfiable. Empty when the caller's cwd is not a git checkout (the hook
+  # validation then refuses: LANE_HETERO_CLONE must be absolute).
+  LANE_CALLER_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
   # Drop the process into the consuming repository so that every subsequent
   # cwd-based git probe — most importantly the worktree root resolved by
@@ -9220,6 +9246,23 @@ fi
 #     checkout discards the round with the worktree retained. Re-dispatch once the main
 #     checkout is quiescent.
 MAIN_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+# Item 11 (lane-repo-root-unspecified) admission snapshot: REPO_ROOT is final after the cd
+# above; the dispatch clone is the CALLER's checkout captured BEFORE that cd
+# (LANE_CALLER_CHECKOUT — post-cd MAIN_CHECKOUT would always equal REPO_ROOT and the
+# distinctness requirement would be unsatisfiable). Fail-closed: both must be absolute
+# and DISTINCT, or the hook flags refuse. A redispatch re-exec (AFTER_RUN_REEXEC=1)
+# stands down and never snapshots. The snapshot is the ONLY source the hook env reads
+# at call time.
+if [ -n "${AFTER_RUN_CMD:-}" ] && [ "${AFTER_RUN_REEXEC:-0}" -eq 0 ]; then
+  LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"
+  LANE_ADMISSION_HETERO_CLONE="${LANE_CALLER_CHECKOUT:-$MAIN_CHECKOUT}"
+  if [ -z "$LANE_ADMISSION_HETERO_CLONE" ] || [[ "$LANE_ADMISSION_HETERO_CLONE" != /* ]]; then
+    die_precondition "--after-run requires an absolute dispatch clone for LANE_HETERO_CLONE (the caller's cwd is not a git checkout; run lane-launch from the dispatch clone, or pass --repo-root pointing elsewhere; MUST-FIX lane-repo-root-unspecified)"
+  fi
+  if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then
+    die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"
+  fi
+fi
 # The fingerprint and the env block are ONE implementation shared with dispatch-foreman.sh:
 # scripts/lib/main-checkout-boundary.sh (extracted 2026-09-13, behaviour unchanged).
 # shellcheck source=lib/main-checkout-boundary.sh
@@ -10399,6 +10442,10 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #   codex         — OPENAI_API_KEY, OPENAI_BASE_URL, CODEX_API_KEY (CODEX_HOME is set
 #                   explicitly by the codex arm).
 #   grok          — XAI_API_KEY, GROK_API_KEY, XAI_BASE_URL, GROK_BASE_URL.
+#                   GROK_FIXTURE_HELPER is the grok test-fixture seam (same shape as
+#                   AGY_FIXTURE_HELPER above): the suite's marker-driven grok double reads
+#                   its behaviour file from this path, which the worker's `env -i` would
+#                   otherwise drop. Set ONLY by test harnesses; production never sets it.
 #   agy           — GEMINI_API_KEY, GOOGLE_API_KEY, AGY_FIXTURE_HELPER plus the agy-stream-json.js
 #                   transport bounds listed in WORKER_ENV_ALLOWLIST_AGY. AGY_FIXTURE_HELPER is the
 #                   test-fixture seam: the suite stubs (via lib.sh make_agy_stub_versioned) emit
@@ -10446,6 +10493,7 @@ WORKER_ENV_ALLOWLIST_GROK=(
   GROK_API_KEY
   XAI_BASE_URL
   GROK_BASE_URL
+  GROK_FIXTURE_HELPER
 )
 WORKER_ENV_ALLOWLIST_AGY=(
   GEMINI_API_KEY
@@ -13596,7 +13644,7 @@ dispatch_detached_run() {
     # boundary so the detached child can run the same one-call-per-attempt hook after its result
     # is durable. The parent's cleanup writes the unknown verdict ONLY when the child died
     # before running the hook, so at most one process ever calls it (receipt + DONE dedup).
-    declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN 2>/dev/null || true
+    declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN LANE_ADMISSION_REPO_ROOT LANE_ADMISSION_HETERO_CLONE 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true

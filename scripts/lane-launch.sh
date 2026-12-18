@@ -26,12 +26,22 @@
 # lane_busy from the dispatcher is a refusal, never an attempt: one `rejected`
 # event, exit 0, no hook call, no closeout, no start event.
 #
+# Fail-closed refusals (MUST-FIX, handled as refusals — not feature expansion):
+#   - a previous run of the SAME task AND branch ended closeout_failed or unknown
+#     (or has a durable impl.json with no after-run.json — the signal window): a
+#     NEW lane-launch refuses with exit 2 instead of minting a new run_id and
+#     dispatching again; the existing impl.json/receipt is kept untouched. The
+#     marker is attributed to a task+branch from the attempt's own result.stdout
+#     (branch field) against this run's branch template; another task's or
+#     branch's marker never blocks this lane, and an unattributable one fails
+#     closed (refuses).
+#
 # Events: one locked JSONL writer, scripts/lib/lane-event.js (start/attempt/
 # end/rejected). A crash without an end stays unknown; nothing fabricates one.
 #
 # Exit: 0 admitted run finished (or refused as lane_busy); 2 config/usage
-# refusal; 3 closeout_failed (plan: lane-launch 對 closeout_failed 回非零);
-# 4 fallback stopped/terminal; 5 unknown.
+# refusal or a manual-handling marker refusal; 3 closeout_failed (plan:
+# lane-launch 對 closeout_failed 回非零); 4 fallback stopped/terminal; 5 unknown.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -102,43 +112,164 @@ CFG_SEAT="$(cfg seat)"
 CFG_SESSION="$(cfg session)"
 CFG_SIZE_CFG="$(cfg size)"
 
-# Effective settings of the requested engine (global+engine resolution).
+# expand() and CHILD_ID are defined BEFORE the first load_engine_fields call below: the loader
+# ends with CHILD_ID="$(expand ...)", and a function definition is not a call-time binding —
+# under set -u an unbound variable in a substitution kills the script at startup (bash -n cannot
+# see this). {run_id} is empty until the run is admitted (the marker guard runs before RUN_ID is
+# minted); the child template never uses {run_id} in practice, and the value is recomputed after
+# every load_engine_fields anyway.
+expand() { # $1=template -> {short} {task} {run_id} {engine} {prefix} substituted
+  local t="$1"
+  t="${t//\{short\}/$SHORT}"
+  t="${t//\{task\}/$TASK}"
+  t="${t//\{run_id\}/${RUN_ID:-}}"
+  t="${t//\{engine\}/$ENGINE}"
+  t="${t//\{prefix\}/$ENG_PREFIX}"
+  printf '%s' "$t"
+}
+
+# Effective settings of the requested engine (global+engine resolution). The FIRST engine's
+# fields seed the receipt (engine_config) and the model_by_size check below; every attempt (the
+# first AND each fallback) re-reads them from engines/$cur right before dispatching — a
+# retryable_no_commit fallback must redispatch the CURRENT engine's runner/model/endpoint/
+# effort/sandbox/binary/prefix and take engines/$cur's capacity dir, never the first engine's
+# stale set (MUST-FIX fallback-engine-stale).
 node -e '
   const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
   require("fs").writeFileSync(process.argv[2], JSON.stringify(n.engines[process.argv[3]]));
 ' "$CFG_NORM_FILE" "$ENG_JSON_FILE" "$ENGINE"
 eng() { node -e 'const e=JSON.parse(require("fs").readFileSync(0,"utf8"));const k=process.argv.slice(1);let v=e;for(const p of k){v=v==null?null:v[p]}process.stdout.write(v==null?"":String(v))' "$@" <"$ENG_JSON_FILE"; }
-ENG_RUNNER="$(eng runner)"
-ENG_MODEL="$(eng model)"
-ENG_ENDPOINT="$(eng endpoint)"
-ENG_EFFORT="$(eng effort)"
-ENG_SANDBOX="$(eng sandbox)"
-ENG_BINARY="$(eng binary)"
-ENG_PIN="$(eng pin_reason)"
-ENG_PREFIX="$(eng prefix)"
-ENG_MAX_PAR="$(eng max_parallel)"
+# load_engine_fields <engine-key>: point ENG_JSON_FILE at engines/<key> and reload every
+# per-engine field the dispatch consumes. Called before EACH attempt.
+load_engine_fields() { # $1=engine key
+  local key="$1"
+  node -e '
+    const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+    const e=n.engines[process.argv[2]];
+    if (!e) { process.stderr.write("lane-launch: engine not in config: "+process.argv[2]+"\n"); process.exit(2); }
+    require("fs").writeFileSync(process.argv[3], JSON.stringify(e));
+  ' "$CFG_NORM_FILE" "$key" "$ENG_JSON_FILE" || die "engine not in config: $key" 2
+  ENG_RUNNER="$(eng runner)"
+  ENG_MODEL="$(eng model)"
+  ENG_ENDPOINT="$(eng endpoint)"
+  ENG_EFFORT="$(eng effort)"
+  ENG_SANDBOX="$(eng sandbox)"
+  ENG_BINARY="$(eng binary)"
+  ENG_PIN="$(eng pin_reason)"
+  ENG_PREFIX="$(eng prefix)"
+  ENG_MAX_PAR="$(eng max_parallel)"
+  # model_by_size: the caller size picks the model; missing/unknown size refused (validate already checked).
+  if [ "$(eng model_by_size)" != "" ] && [ "$(eng model_by_size)" != "null" ]; then
+    ENG_MODEL="$(node -e 'const e=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write((e.model_by_size||{})[process.argv[1]]||"")' "$EFF_SIZE" <"$ENG_JSON_FILE")"
+    [ -n "$ENG_MODEL" ] || die "size '$EFF_SIZE' has no model for engine $key" 2
+  fi
+  # Per-engine timeouts (global -> engine override -> profile overlay), resolved for THIS engine.
+  RESOLVED_TO="$(node -e '
+    const { resolveEngineTimeouts } = require(process.argv[2] + "/lane-config.js");
+    const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    process.stdout.write(JSON.stringify(resolveEngineTimeouts(r, process.argv[3], process.argv[4])));
+  ' "$VALIDATE_OUT_FILE" "$LIB" "$PROFILE" "$key")"
+  TO_WALL="$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.wall))' "$RESOLVED_TO")"
+  TO_IDLE="$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.idle))' "$RESOLVED_TO")"
+  TO_HARD="$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.hard))' "$RESOLVED_TO")"
+  TO_CLOSEOUT="$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.closeout))' "$RESOLVED_TO")"
+  # The child id follows the CURRENT engine's prefix (expand reads {prefix}).
+  CHILD_ID="$(expand "$CFG_CHILD_TPL")"
+}
 # model_by_size: the caller size picks the model; missing/unknown size refused (validate already checked).
 EFF_SIZE="${SIZE:-$CFG_SIZE_CFG}"
-if [ "$(eng model_by_size)" != "" ] && [ "$(eng model_by_size)" != "null" ]; then
-  ENG_MODEL="$(node -e 'const e=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write((e.model_by_size||{})[process.argv[1]]||"")' "$EFF_SIZE" <"$ENG_JSON_FILE")"
-  [ -n "$ENG_MODEL" ] || die "size '$EFF_SIZE' has no model for engine $ENGINE" 2
-fi
+load_engine_fields "$ENGINE"
 
-# Timeout resolution: global → engine → profile (seconds). Written to the run receipt.
-RESOLVED_TO="$(node -e '
-  const { resolveEngineTimeouts } = require(process.argv[2] + "/lane-config.js");
-  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-  process.stdout.write(JSON.stringify(resolveEngineTimeouts(r, process.argv[3], process.argv[4])));
-' "$VALIDATE_OUT_FILE" "$LIB" "$PROFILE" "$ENGINE")"
-RESOLVED_TO_FILE="$(mktemp)"
-printf '%s' "$RESOLVED_TO" > "$RESOLVED_TO_FILE"
-TO_WALL="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).wall))' <"$RESOLVED_TO_FILE")"
-TO_IDLE="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).idle))' <"$RESOLVED_TO_FILE")"
-TO_HARD="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).hard))' <"$RESOLVED_TO_FILE")"
-TO_CLOSEOUT="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).closeout))' <"$RESOLVED_TO_FILE")"
+# The child id (child_template expanded) is a property of the REQUESTED engine; load_engine_fields
+# recomputes it (above) so the lifecycle adapter always carries the current engine's id.
+CHILD_ID="$(expand "$CFG_CHILD_TPL")"
+
+# --- manual restart guard (MUST-FIX manual-restart-open, fail-closed) -----------------------------------------
+# A previous run of this task+branch that ended closeout_failed or unknown is a MANUAL-handling
+# state: a new lane-launch refuses a new attempt while that marker exists, instead of minting a
+# new run_id and dispatching again. The marker scan also covers the signal window: a durable
+# impl.json with no after-run.json (an INT/TERM between the two writes) is unknown — the
+# EXISTING impl.json/receipt is kept untouched and the new run refuses.
+# marker_branch <attempt-dir> -> the branch that attempt ran, or empty. The attempt's own
+# result.stdout (the rail's emitted JSON — every result carries "branch") is the ONLY source:
+# an UNATTRIBUTABLE marker (no result.stdout, e.g. a pre-result signal death) stays unfiltered
+# and refuses fail-closed.
+marker_branch() { # $1=attempt-dir
+  local res="$1/result.stdout"
+  [ -f "$res" ] || return 0
+  node -e '
+    const fs = require("fs");
+    const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const t = lines[i].trim();
+      if (!t.startsWith("{")) continue;
+      try {
+        const o = JSON.parse(t);
+        if (typeof o.branch === "string" && o.branch) { process.stdout.write(o.branch); break; }
+      } catch {}
+    }
+  ' "$res" 2>/dev/null || true
+}
+
+# match_task_branch <attempt-dir> <task> <branch-template> -> 0 when the attempt's recorded
+# branch matches this task+branch (template placeholders substituted with THIS run's values;
+# a fallback branch carries a -<attempt> suffix, which the "$tpl"-* arm tolerates), 1 when it
+# provably belongs to another task+branch, 2 when unattributable (fail closed: the caller
+# treats 2 as a match and refuses).
+match_task_branch() { # $1=attempt-dir $2=task $3=branch-template
+  local att="$1" task="$2" tpl="$3" btpl short
+  btpl="$(marker_branch "$att")"
+  [ -n "$btpl" ] || return 2
+  short="${tpl%%\{*}"          # the template's literal prefix: "lane/" for lane/{short}-{task}
+  case "$btpl" in "$short"*) : ;; *) return 1 ;; esac
+  btpl="${btpl//\{short\}/$SHORT}"; btpl="${btpl//\{task\}/$TASK}"; btpl="${btpl//\{run_id\}/}"
+  case "$btpl" in
+    "$tpl"|"$tpl"-*) return 0 ;;
+  esac
+  return 1
+}
+
+find_closeout_marker() { # <task> <branch-template> -> first runs/<run_id> dir with a manual-handling marker for THIS task+branch, else empty
+  local runs="$CFG_PATHS_RUNS" task="$1" tpl="$2" run_dir receipt st mrc btpl
+  [ -d "$runs" ] || return 0
+  for run_dir in "$runs"/lane-*/; do
+    [ -d "$run_dir" ] || continue
+    for receipt in "$run_dir"*/after-run.json; do
+      [ -f "$receipt" ] || continue
+      st="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.status||""))}catch{}' "$receipt" 2>/dev/null || true)"
+      if [ "$st" = "closeout_failed" ] || [ "$st" = "unknown" ]; then
+        # This task AND branch: another task's or branch's marker is another lane's business.
+        match_task_branch "${receipt%/after-run.json}" "$task" "$tpl"; mrc=$?
+        [ "$mrc" = 1 ] && continue    # provably another lane
+        printf '%s' "${run_dir%/}"
+        return 0
+      fi
+    done
+    # Signal window: a durable impl.json with NO after-run.json is an unknown verdict.
+    for impl in "$run_dir"*/impl.json; do
+      [ -f "$impl" ] || continue
+      if [ ! -f "${impl%impl.json}after-run.json" ]; then
+        match_task_branch "${impl%impl.json}" "$task" "$tpl"; mrc=$?
+        [ "$mrc" = 1 ] && continue    # provably another lane
+        printf '%s' "${run_dir%/}"
+        return 0
+      fi
+    done
+  done
+  return 0
+}
 
 # --- run identity ------------------------------------------------------------------------------------
 # run_id: ONE for the whole admitted run; every attempt uses its own attempt_id.
+# MUST-FIX manual-restart-open (fail-closed): refuse BEFORE minting a new run_id while a previous
+# run of THIS task+branch ended closeout_failed or unknown — a new lane-launch must not dispatch
+# again into a manual-handling state. The existing impl.json/receipt of that run is kept untouched.
+MARKER_RUN="$(find_closeout_marker "$TASK" "$CFG_BRANCH_TPL")"
+if [ -n "$MARKER_RUN" ]; then
+  printf 'lane-launch: refusing a new attempt: run %s of task %s ended closeout_failed/unknown (manual handling required; MUST-FIX manual-restart-open)\n' \
+    "${MARKER_RUN##*/}" "$TASK" >&2
+  exit 2
+fi
 RUN_ID="lane-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 [[ "$RUN_ID" =~ $ID_RE ]] || die "run id invalid"
 ATTEMPT_IDS=()
@@ -157,10 +288,16 @@ write_rejection() { # $1=reason $2=dispatch_rc
 }
 
 # --- engine capacity lock (per engine, cross-process; never nested two-engine) --------------------------
-# max_parallel slots as N per-slot flock files under paths.state/engines/<key>/.
-# One slot is held for ONE attempt and released before the next engine's lock is taken.
-CAP_DIR="$CFG_PATHS_STATE/engines/$ENGINE"
-mkdir -p "$CAP_DIR" 2>/dev/null || die "cannot create capacity dir $CAP_DIR" 2
+# max_parallel slots as N per-slot flock files under paths.state/engines/<key>/, where <key> is
+# the engine of the CURRENT attempt (MUST-FIX fallback-engine-stale: a fallback engine takes
+# ITS OWN engines/$cur dir, never the first engine's). One slot is held for ONE attempt and
+# released before the next engine's lock is taken.
+CAP_DIR=""
+cap_dir_for() { # $1=engine key -> CAP_DIR
+  CAP_DIR="$CFG_PATHS_STATE/engines/$1"
+  mkdir -p "$CAP_DIR" 2>/dev/null || die "cannot create capacity dir $CAP_DIR" 2
+}
+cap_dir_for "$ENGINE"
 CAP_FD=""
 cap_acquire() { # $1=wait_deadline_epoch; 0 acquired (CAP_FD set), 1 deadline reached
   local deadline="$1" slot
@@ -184,15 +321,6 @@ cap_release() {
 }
 
 # --- template expansion -----------------------------------------------------------------------------------
-expand() { # $1=template -> {short} {task} {run_id} {engine} {prefix} substituted
-  local t="$1"
-  t="${t//\{short\}/$SHORT}"
-  t="${t//\{task\}/$TASK}"
-  t="${t//\{run_id\}/$RUN_ID}"
-  t="${t//\{engine\}/$ENGINE}"
-  t="${t//\{prefix\}/$ENG_PREFIX}"
-  printf '%s' "$t"
-}
 BRANCH_REF_RE='^[A-Za-z0-9][A-Za-z0-9._/-]*$'
 BRANCH_REF="${BRANCH_CLI:-}"
 if [ -n "$BRANCH_REF" ]; then
@@ -223,10 +351,32 @@ AFTER_RUN_CMD="${CFG_AFTER_RUN:-$SCRIPT_DIR/lane-pipe/after-run.sh}"
 [ -x "$AFTER_RUN_CMD" ] || die "after_run adapter is not executable: $AFTER_RUN_CMD" 2
 
 # --- lifecycle adapter (structured start/end notification; the fleet runs its child command) -------------------
+# MUST-FIX lifecycle-handoff: the adapter is handed the identity fields the fleet child lifecycle
+# needs (seat, session, child id from child_template) — without them the required seat never
+# reaches the fleet adapter. A non-zero exit records a lifecycle RECEIPT under runs/<run_id>/
+# (durable, one line per failure) in addition to the lane log; the adapter's exit never changes
+# the run's own exit code.
 lifecycle() { # $1=event
   [ -n "$CFG_LIFECYCLE" ] && [ "$CFG_LIFECYCLE" != "null" ] || return 0
-  "$CFG_LIFECYCLE" "$@" >/dev/null 2>&1 || lane_log "lifecycle_failed $1 $TASK"
+  local rc=0
+  "$CFG_LIFECYCLE" "$@" \
+    --seat "$CFG_SEAT" \
+    --session "$CFG_SESSION" \
+    --child "$CHILD_ID" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    lane_log "lifecycle_failed $1 $TASK rc=$rc"
+    lifecycle_receipt "$1" "$rc"
+  fi
   return 0
+}
+lifecycle_receipt() { # $1=event $2=rc — one JSON line per failed lifecycle call, append-only.
+  local dir="$CFG_PATHS_RUNS/$RUN_ID" tmp
+  mkdir -p "$dir" 2>/dev/null || return 0
+  tmp="$dir/.lifecycle-receipt.jsonl.tmp.$$"
+  printf '{"event":"%s","task":"%s","short":"%s","engine":"%s","run_id":"%s","adapter_rc":%s,"at":"%s"}\n' \
+    "$1" "$TASK" "$SHORT" "${ENGINE}" "$RUN_ID" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null || return 0
+  cat "$tmp" >> "$dir/lifecycle-receipt.jsonl" 2>/dev/null || true
+  rm -f "$tmp" 2>/dev/null || true
 }
 
 # --- run state for the final receipt -------------------------------------------------------------------------
@@ -270,8 +420,13 @@ attempt_loop() {
 
   while [ ${#queue[@]} -gt 0 ]; do
     cur="${queue[0]}"; queue=("${queue[@]:1}")
-    # Capacity lock BEFORE the attempt; released before the next engine's lock.
-    # Bounded wait to the closeout deadline; over it the run is terminal.
+    # MUST-FIX fallback-engine-stale: BEFORE the attempt, reload every per-engine field
+    # (runner/model/endpoint/effort/sandbox/binary/prefix/prefix/timeouts) from engines/$cur —
+    # a fallback attempt dispatches the CURRENT engine, never the first engine's stale set.
+    load_engine_fields "$cur"
+    # Capacity lock BEFORE the attempt, under the CURRENT engine's dir (engines/$cur); released
+    # before the next engine's lock. Bounded wait to the closeout deadline; over it terminal.
+    cap_dir_for "$cur"
     if ! cap_acquire "$(( $(date +%s) + TO_CLOSEOUT ))"; then
       FINAL_STATUS="fallback_capacity_timeout"
       return 4
@@ -407,6 +562,10 @@ attempt_loop() {
     ATTEMPT_CLASS="${class:-unknown}"
     CLOSEOUT_RC="${close_rc:-0}"
     DISPATCH_RC="$rc"
+    # A durable result is recorded BEFORE the classification branch; the existing impl.json and
+    # receipt are never overwritten (MUST-FIX manual-restart-open: a signal arriving after the
+    # impl.json is durable and before after-run.json must keep both, and the marker scan above
+    # dedups a restart on them instead of dispatching a second implementation).
     cp -f "$RESULT_JSON_FILE" "$CFG_PATHS_RUNS/$RUN_ID/$attempt/impl.json" 2>/dev/null || true
     ev --event attempt run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$cur" impl_status="$IMPL_STATUS" dispatch_rc="$rc"
     lane_log "attempt $SHORT engine=$cur class=$ATTEMPT_CLASS status=$IMPL_STATUS rc=$rc"
@@ -437,7 +596,18 @@ attempt_loop() {
         continue
         ;;
       *)
-        FINAL_STATUS="terminal:$ATTEMPT_CLASS"
+        # MUST-FIX manual-restart-open (second half): closeout_failed is recorded on the marker
+        # (the receipt's status) and the closeout_timeout/unknown family stops the run — no
+        # fallback, no auto re-run; a restart refuses on the marker above.
+        if [ "$CLOSEOUT_RC" != 0 ]; then
+          FINAL_STATUS="closeout_failed"
+          cap_release
+          return 3
+        fi
+        # MUST-FIX terminal-event-schema: lane-event.js validates `terminal` against
+        # ^[a-z_]+$ — "terminal:$ATTEMPT_CLASS" (colon) was rejected and the end line
+        # dropped, leaving the watcher unknown forever. Schema-safe token instead.
+        FINAL_STATUS="terminal_unknown"
         cap_release
         return 4
         ;;

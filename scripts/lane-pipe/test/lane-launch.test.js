@@ -51,7 +51,8 @@ const LANE_EVENT = path.join(SCRIPTS, 'lib', 'lane-event.js');
 const TASK = '01MA1HY7AEYEPF35RGCFV7XERG';
 
 // Scratch base: never the repo, never the live HOME. Mirror test-lane-launch.sh:
-// fall back to /dev/shm when TMPDIR is unset or lands inside the repo.
+// fall back to /dev/shm when TMPDIR is unset, lands inside the repo, or is not
+// writable (a read-only sandbox TMPDIR would otherwise fail every mkdtemp).
 function scratchBase() {
   let base = process.env.TMPDIR || os.tmpdir();
   try {
@@ -59,6 +60,9 @@ function scratchBase() {
     if (real === REPO_ROOT || real.startsWith(REPO_ROOT + path.sep)) base = '/dev/shm';
   } catch { base = '/dev/shm'; }
   if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) base = '/dev/shm';
+  try {
+    fs.accessSync(base, fs.constants.W_OK);
+  } catch { base = '/dev/shm'; }
   return base;
 }
 

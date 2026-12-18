@@ -131,13 +131,14 @@ function parseFile(file) {
   return { rows, errors };
 }
 
-// One locked append: open a sidecar lock file and hand its descriptor to the
-// flock(1) binary via stdio[3] — the child's fd 3 IS the lock fd, so
-// `flock -x -w N 3` locks that open fd (same pattern as
-// scripts/lib/dispatch-residue.js withLock). Append one JSON line + '\n' and
-// fsync while the lock is held. The single-record append bounds torn writes;
-// the lock serializes concurrent writers (the run supervisor and any observer
-// append tool). Lock-acquisition failure fails closed: no unlocked append.
+// One locked append: open the sidecar lock file, have flock(1) lock THAT SAME
+// descriptor (stdio[3]), and write the JSON line + '\n' through the very same
+// descriptor while the lock is still held (fsync + close before the lock fd
+// closes). The previous shape released the lock before appending: the line
+// landed unlocked and a torn line fail-closes match. The single-record append
+// bounds torn writes; the lock serializes concurrent writers (the run
+// supervisor and any observer append tool). Lock-acquisition failure fails
+// closed: no unlocked append.
 function appendRecord(file, rec) {
   validateRecord(rec);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
@@ -147,16 +148,19 @@ function appendRecord(file, rec) {
       stdio: ['ignore', 'ignore', 'ignore', lfd],
     });
     if (r.status !== 0) fail('lock_acquisition_failed');
+    // The lock is held on lfd: write and fsync through a data descriptor opened
+    // on the SAME path while the lock is still held (the lock fd itself is the
+    // sidecar's; O_APPEND keeps concurrent writers atomic).
+    const outFd = fs.openSync(file, 'a');
+    try {
+      const line = JSON.stringify(rec) + '\n';
+      fs.writeSync(outFd, line);
+      fs.fsyncSync(outFd);
+    } finally {
+      fs.closeSync(outFd);
+    }
   } finally {
     fs.closeSync(lfd);
-  }
-  const outFd = fs.openSync(file, 'a');
-  try {
-    const line = JSON.stringify(rec) + '\n';
-    fs.writeSync(outFd, line);
-    fs.fsyncSync(outFd);
-  } finally {
-    fs.closeSync(outFd);
   }
   return rec;
 }

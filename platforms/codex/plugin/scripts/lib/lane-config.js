@@ -423,7 +423,10 @@ function main(argv) {
       }
     }
   }
-  process.stdout.write(JSON.stringify({ ok: true, errors: [], normalized: result.normalized }) + '\n');
+  // `profiles` rides the stdout JSON too: resolveEngineTimeouts() consumes it, and a
+  // consumer that only got `normalized` silently kept the engine base timeouts and
+  // ignored --profile. (MUST-FIX profile-timeouts-dropped.)
+  process.stdout.write(JSON.stringify({ ok: true, errors: [], normalized: result.normalized, profiles: result.profiles ?? null }) + '\n');
   return 0;
 }
 

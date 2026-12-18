@@ -10,7 +10,8 @@
 #    with the LANE_* env block (LANE_IMPL_JSON LANE_BRANCH LANE_TICKET
 #    LANE_DISPATCH_RC LANE_REPO_ROOT LANE_HETERO_CLONE LANE_PREPARED_BRIEF
 #    LANE_BASE_SHA LANE_TICKET_RUN LANE_RECEIPT LANE_RUN_ID LANE_ATTEMPT_ID
-#    LANE_ATTEMPT_CLASS). Classification (LANE_ATTEMPT_CLASS) decides:
+#    LANE_ATTEMPT_CLASS LANE_RUNS_DIR). Classification (LANE_ATTEMPT_CLASS)
+#    decides:
 #      candidate            -> verify the candidate commit in the closing repo
 #                               (exists, ahead of base, branch matches), then
 #                               delegate to ticket-run --from-branch for the
@@ -21,6 +22,12 @@
 #      terminal / unknown   -> terminal receipt only; no ticket-run, no redispatch.
 #      empty ticket         -> terminal no_ticket receipt; never call ticket-run
 #                               (it requires a fleet task).
+#    The adapter's OWN result lands in a SIBLING file (<receipt>.adapter.json),
+#    never on the dispatcher's after-run.json: the dispatcher overwrites that
+#    after the hook, and an empty ticket with a commit used to be reported
+#    closeout_ok once the adapter marker was gone. no_ticket is terminal manual
+#    handling: the adapter exits 1 so the dispatcher's receipt records
+#    closeout_failed, never a clean closeout.
 #    Exit 0 on a completed closeout (including a skipped receipt); non-zero on a
 #    failed closeout — the dispatcher records closeout_rc in its own receipt and
 #    the dispatcher's stdout JSON/exit are never rewritten.
@@ -46,24 +53,38 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
   prepared_brief=${LANE_PREPARED_BRIEF:-}
   ticket_run=${LANE_TICKET_RUN:-$AP/scripts/ticket-run.sh}
 
-  # Write one terminal/skipped receipt file. Atomic: tmp + mv.
-  write_receipt() { # $1=status $2=extra-json-fields
-    [ -n "$receipt" ] || return 0
+  # The adapter's own result lands in a SIBLING of the dispatcher's receipt,
+  # never on after-run.json itself: the dispatcher overwrites that file after
+  # the hook returns (MUST-FIX receipt-clobber), so an adapter marker written
+  # there vanished and an empty ticket with a commit reported closeout_ok.
+  # <receipt>.adapter.json keeps the adapter verdict durable and separate.
+  adapter_receipt=""
+  [ -n "$receipt" ] && adapter_receipt="$receipt.adapter.json"
+
+  # Write one terminal/skipped receipt file. Atomic: tmp + mv. Extra JSON fields
+  # arrive as ONE pre-built fragment starting with a comma (or empty): a bare
+  # concatenation used to drop the comma before extra fields and emit invalid
+  # JSON (MUST-FIX receipt-clobber).
+  write_receipt() { # $1=status $2=extra-json-fields (comma-led or empty)
+    [ -n "$adapter_receipt" ] || return 0
     local dir tmp
-    dir=$(dirname "$receipt")
+    dir=$(dirname "$adapter_receipt")
     mkdir -p "$dir" 2>/dev/null || return 0
     tmp="$dir/.after-run-adapter.json.tmp.$$"
     printf '{"status":"%s","adapter":"lane-pipe","class":"%s","branch":"%s","ticket":"%s"%s,"at":"%s"}\n' \
       "$1" "$class" "$branch" "$ticket" "${2:-}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null || return 0
-    mv -f "$tmp" "$receipt" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    mv -f "$tmp" "$adapter_receipt" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     return 0
   }
 
   # Empty ticket: the adapter must NOT call ticket-run (it requires a fleet task).
+  # no_ticket is TERMINAL manual handling: exit 1 so the dispatcher's own receipt
+  # records closeout_failed — an exit 0 here let the dispatcher stamp a clean
+  # closeout over an unhandled ticket (MUST-FIX receipt-clobber).
   if [ -z "$ticket" ]; then
     echo "lane-pipe after-run: empty ticket — terminal no_ticket, manual handling required" >&2
     write_receipt no_ticket
-    exit 0
+    exit 1
   fi
 
   case "$class" in
@@ -115,6 +136,20 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
       write_receipt failed_commit_missing
       exit 1
     fi
+  fi
+  # The branch ref must RESOLVE to exactly the receipt commit: a mere object
+  # existence check let ticket-run --branch follow a DIFFERENT branch tip than
+  # the one reviewed and merged (MUST-FIX fetch-sha-unpinned). Fail closed.
+  branch_tip="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+  if [ -z "$branch_tip" ]; then
+    echo "lane-pipe after-run: refs/heads/$branch does not resolve in the closing repo — stop" >&2
+    write_receipt failed_branch_ref_missing
+    exit 1
+  fi
+  if [ "$branch_tip" != "$commit" ]; then
+    echo "lane-pipe after-run: refs/heads/$branch resolves to $branch_tip, not the receipt commit $commit — stop" >&2
+    write_receipt failed_branch_tip_mismatch
+    exit 1
   fi
   # The candidate must be ahead of base: base SHA visible and an ancestor check.
   if [ -n "$base" ]; then

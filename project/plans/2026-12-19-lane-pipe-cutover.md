@@ -60,13 +60,13 @@ Fleet-Task: 01MA5P35TD47ZYS64P6YQDVNYV
 - **(A) 不選**：合併 hook 是事件源之一，不是水位控制器。事件漏發（席位重啟、hook 超時、terminal 分類）時沒有對帳點；要修復就得再加 sweep，等於把 (C) 的 sweep 重寫一遍。hook 路徑保留為「觸發源之一」（現行 AUTOPILOT_AUTO_REFILL 已存在），但水位正確性由 `--target` 的對帳迴圈保證，不依賴 hook 恰好 fires。
 - **(B) 不選**：租約語意正確（courier 已有 lease transfer），但「lane 釋放時補位」假設每個釋放點都有呼叫者——私有 `refill.sh` 正是因為 after-run 不總跑才存在的 log-sweep 补丁。把補位責任上移 courier 等於改共用基礎設施的契約，範圍外；courier 側保留現行 `refill-adapter.sh --task` 單票轉接即可。
 
-實作契約（u2 單位）：`dispatch-refill.sh --target N [--slots N] [--once] [--dry-run]`——`--target` 讀席上 active 計數（六 signals + digest locks，與 sweep 同一 census），差額逐一 claim 補位直到水位或無可派單；`--once` 單輪不常駐；`--dry-run` 只印命令。`refill-sweep.sh` 增加 `--gate-slots`（每席每輪上限沿用 `max_start_per_round`）並把水位來源從私有 todo.txt 改為 `fleet task list --assignee <seat>` 既有讀取（`dispatch-refill.sh` 頭註的兩段 fallback）。全程無 sleep 迴圈：週期觸點只有 courier timer 與 hook 事件。
+實作契約（u1 單位）：`dispatch-refill.sh --target N [--slots N] [--once] [--dry-run]`——`--target` 讀席上 active 計數（六 signals + digest locks，與 sweep 同一 census），差額逐一 claim 補位直到水位或無可派單；`--once` 單輪不常駐；`--dry-run` 只印命令。`refill-sweep.sh` 增加 `--gate-slots`（每席每輪上限沿用 `max_start_per_round`）並把水位來源從私有 todo.txt 改為 `fleet task list --assignee <seat>` 既有讀取（`dispatch-refill.sh` 頭註的兩段 fallback）。全程無 sleep 迴圈：週期觸點只有 courier timer 與 hook 事件。
 
 ## 3. 審查與修正迴圈
 
 現行：`pipe4.sh` 的 `fix_round()` 上限 2 次（名稱 pattern 計數），cap 到達即 `record "fix-cap reached"` 並回 1，整個同步迴圈 fail（`pipe4.sh:16-18`）；OWNER_MODE=1 時提前 return，交由 owner 管理。
 
-目標契約（u3 單位）：
+目標契約（u2 單位）：
 
 - **上限 2 輪後升級**：同一 `(task, class)` 的修復輪上限 2；第 3 個候選 SHA 出現前必須升級——升級動作是「寫帶型別的 waiting_on（`needs_review_escalation` 或具名接手單）＋停止自動重派」，不是無限换引擎重试。計數持久化在 run state（沿用 ticket-run `--out` / `AUTOPILOT_DISPATCH_RUNS_DIR` 慣例）， Seat 重啟不歸零。
 - **跨家族 fallback**：第 1 輪修復失敗（同一家族第 2 次被拒）後，第 2 輪改用**不同模型家族**的審查者重審＋不同 implementer 引擎重做；家族清單由 `scripts/resolve-dispatch.sh` 解析，不寫死模型（repo 規則）。審查者順序沿用 `lane-pipe` 設定 `REVIEWERS`（runner:model 有序對）。
@@ -115,7 +115,7 @@ repo 側不刪任何共用工具：lane-pipe 全目錄保留（它就是替代�
 | u1 | 共用補位水位：`dispatch-refill.sh --target N --once --dry-run` ＋ `refill-sweep.sh --gate-slots` 接線；queue-owner 狀態機（quota/ready/blocked/alert）併入；隔離測試＋負對照（水位不足、claim 冲突、無可派單三案例） | M |
 | u2 | 修正迴圈契約：fix cap 2 持久計數＋跨家族 fallback（resolve-dispatch 解析）；pipe4 fix_round 改讀持久狀態；測試釘「第 3 輪前必升級」 | M |
 | u3 | 重啟恢復對帳：崩潰點對帳（runs/pipe.result/starts.jsonl/git refs 三向對帳）＋租約 reconcile 測試；queue-owner-sup 退役路徑文件化 | S |
-| u4 | 切換 runbook＋刪除清單執行：§5 步驟寫成可執行 checklist、observe 度量腳本（讀 usage ledger／starts.jsonl／pipe.result）、封存與回滾指令；fleet 席私有排程停開證據 | S |
+| u4 | 切換 runbook＋刪除清單準備（observe 通過後才執行刪除，刪除在 u5）：§5 步驟寫成可執行 checklist、observe 度量腳本（讀 usage ledger／starts.jsonl／pipe.result）、封存與回滾指令；fleet 席私有排程停開證據 | S |
 | u5 | 刪除執行：observe 通過後刪私有清單、移植 test-qo 斷言、封存目錄、`git worktree prune`；INDEX/CHANGELOG 收尾 | S |
 
 每單位一個可驗收交付物；測試一律隔離 fixture、stub 外部 Fleet，不觸碰真票真合併（沿用 refill-own-completion 計畫的測試紀律）。
@@ -126,12 +126,12 @@ repo 側不刪任何共用工具：lane-pipe 全目錄保留（它就是替代�
 scope:
   - { id: lane-pipe-cutover-u1, repo: autopilot, paths: [scripts/dispatch-refill.sh, scripts/refill-sweep.sh, scripts/lane-pipe/queue-owner.sh, scripts/dispatch-refill.test.sh, scripts/tests/refill-adapter.test.sh, platforms/codex/plugin/scripts/dispatch-refill.sh, platforms/codex/plugin/scripts/refill-sweep.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh] }
   - { id: lane-pipe-cutover-u2, repo: autopilot, paths: [scripts/lane-pipe/pipe4.sh, scripts/lane-pipe/test/pipe.sh, scripts/ticket-run.sh, scripts/lib/lane-event.js, platforms/codex/plugin/scripts/lane-pipe/pipe4.sh, platforms/codex/plugin/scripts/lane-pipe/test/pipe.sh, platforms/codex/plugin/scripts/ticket-run.sh, platforms/codex/plugin/scripts/lib/lane-event.js] }
-  - { id: lane-pipe-cutover-u3, repo: autopilot, paths: [scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/queue-owner-sup.sh, scripts/lane-pipe/test/owner.sh, scripts/refill-claim.sh, scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner-sup.sh, platforms/codex/plugin/scripts/lane-pipe/test/owner.sh, platforms/codex/plugin/scripts/refill-claim.sh, platforms/codex/plugin/scripts/dispatch-hetero.sh] }
-  - { id: lane-pipe-cutover-u4, repo: autopilot, paths: [project/plans/2026-12-19-lane-pipe-cutover.md, scripts/lane-pipe/README.md, docs/scripts-inventory.md, docs/dev/scripts-index.md] }
-  - { id: lane-pipe-cutover-u5, repo: autopilot, paths: [scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/queue-owner-sup.sh, scripts/lane-pipe/test/owner.sh, CHANGELOG.md, project/projects/INDEX.md] }
+  - { id: lane-pipe-cutover-u3, repo: autopilot, paths: [scripts/dispatch-refill.sh, scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/queue-owner-sup.sh, scripts/lane-pipe/test/owner.sh, scripts/refill-claim.sh, scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/dispatch-refill.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner-sup.sh, platforms/codex/plugin/scripts/lane-pipe/test/owner.sh, platforms/codex/plugin/scripts/refill-claim.sh, platforms/codex/plugin/scripts/dispatch-hetero.sh] }
+  - { id: lane-pipe-cutover-u4, repo: autopilot, paths: [project/plans/2026-12-19-lane-pipe-cutover.md, scripts/lane-pipe/README.md, scripts/lane-pipe/observe.sh, platforms/codex/plugin/scripts/lane-pipe/README.md, platforms/codex/plugin/scripts/lane-pipe/observe.sh, docs/scripts-inventory.md, docs/dev/scripts-index.md] }
+  - { id: lane-pipe-cutover-u5, repo: autopilot, paths: [scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/queue-owner-sup.sh, scripts/lane-pipe/test/owner.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner-sup.sh, platforms/codex/plugin/scripts/lane-pipe/test/owner.sh, CHANGELOG.md, project/projects/INDEX.md] }
 ```
 
-（`*.test.js` 依 sync 政策不進 codex 鏡像，不在鏡像 paths 內；u1/u3 的 `dispatch-refill.test.sh` 等不符 `*.test.js` 排除式樣，在鏡像配對內——實作前以 `scripts/sync-codex-plugin-skills.sh` 的實際配對為準。）
+（鏡像配對以 `scripts/sync-codex-plugin-skills.sh` 為準：`tests/` 目錄與 `*.test.js`／`*.test.sh`／`*.test.mjs` 一律不進 codex 套件（PM 01M7XRRV），故 u1 新增的 `scripts/dispatch-refill.test.sh` 與既有 `scripts/tests/refill-adapter.test.sh` 沒有鏡像檔、不列入鏡像 paths；u2–u5 涉及鏡像的腳本（`pipe4.sh`、`ticket-run.sh`、`queue-owner*.sh`、`test/owner.sh`、`refill-claim.sh`、`dispatch-hetero.sh`、`dispatch-refill.sh`、`refill-sweep.sh`、`lane-pipe/README.md`）都已在本 scope 各單的鏡像 paths 內（含 u4 新增的 `observe.sh`，若實作最終改走 README 內嵌指令而非獨立腳本，該路徑隨之移除）；實作前仍以 sync 腳本的實際配對為準。）
 
 ## 9. 前置
 

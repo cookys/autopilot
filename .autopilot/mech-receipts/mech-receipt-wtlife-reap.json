@@ -1,0 +1,70 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-wtlife-reap.md@36ea00ed24cbd71d91accbdb2125d966a3ba069d#wtlife-reap",
+  "plan_base_sha": "36ea00ed24cbd71d91accbdb2125d966a3ba069d",
+  "trio_artifact": "trio-wtlife-reap.json",
+  "pm_ruling": "01MA1SX5R37CNEKBH2T86BMMTQ",
+  "note": "PM ruling 01MA1SX5R37CNEKBH2T86BMMTQ: one single-seat SHIP-AS-IS review (of 08d3e521c5db642b2892f3ff8ac372576c7dd316) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "wtlife-reap",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "08d3e521c5db642b2892f3ff8ac372576c7dd316",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=runAuto confirming lstat in scripts/repo-residue-sweep.js and platforms/codex/plugin/scripts/repo-residue-sweep.js (same markerFinal===null branch); absent/error lstat hooks and both auto-reap tests; computeNeedsHuman export injection; deadline git shim worktree/list match; evidence=only ENOENT/ENOTDIR leave markerRereadFailed clear, any other lstat error including a missing code sets it and the later valid===false line does not clear it, and lstat success still sets markerStillThere so the delete set only shrinks; sticky lstat-only injection from the Nth call makes the confirming lstat see ENOENT (removal) or EACCES (keep why=marker_reread_failed, dir survives, skipped result after pending remove); spec run repo-residue-sweep.test.js 24/0 and dispatch-residue 44/0; export replace is a prefix so changePresentAtTip still parses and computeNeedsHuman is still injected; shim matches adjacent argv worktree/list so a third -c still hits the 3rd-call sleep; conclusion=lstat-error-as-absent and absent-hook-misses-confirm hold, and this delta adds no mis-delete or permanent never-reap path",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-FCqLdG",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d7defc5b8e3e1c2357c719bca50baa0dc59af1b663acec559d297ff080faa203",
+      "head_sha": "08d3e521c5db642b2892f3ff8ac372576c7dd316",
+      "read_sha": "08d3e521c5db642b2892f3ff8ac372576c7dd316"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "edef368453b23152d539dce523ab0e012f52bd61",
+      "after": "109550f7af3907649eba86653f97de7fdbb11f9c"
+    },
+    {
+      "path": "scripts/lib/dispatch-residue.js",
+      "mode": "100644",
+      "before": "764a5154e20ecd8b45419a097e73ccc12bb7de7d",
+      "after": "b0d691db8c85d50f1703cc706a61f22ae67a8f16"
+    },
+    {
+      "path": "scripts/lib/worktree-removal-log.js",
+      "mode": "100644",
+      "before": "075fd38209f6c3e73c288ad6f9f4b33657ad3dad",
+      "after": "9cdc436c7bd2463379484d505164ea7a284559ce"
+    },
+    {
+      "path": "scripts/reap-main-wt.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "6e05dba52905682a8374ade3e067a0d5bef6a2cd"
+    },
+    {
+      "path": "scripts/reap-unmerged.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "78d3d8798ad67924fa4bfea9a09949963e1724d5"
+    },
+    {
+      "path": "scripts/repo-residue-sweep.js",
+      "mode": "100755",
+      "before": "09991c9d19cab776656c1f5c8ecb6bbe98e34992",
+      "after": "7ce78fd0327ddcbd012ff375ba58bf6b1b4b276e"
+    }
+  ]
+}

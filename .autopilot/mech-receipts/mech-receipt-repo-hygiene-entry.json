@@ -1,0 +1,70 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-repo-hygiene-entry.md@15c205352c4a6a139f37da070adc234cb6b77648#repo-hygiene-entry",
+  "plan_base_sha": "15c205352c4a6a139f37da070adc234cb6b77648",
+  "trio_artifact": "trio-repo-hygiene-entry.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of c3f45843398975897686893f11fa350b67d88cd2) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "repo-hygiene-entry",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c3f45843398975897686893f11fa350b67d88cd2",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=repo-hygiene skill entry, SessionStart injection and fleet ticket when needs_human_count>0, prior must-fix 1 (SessionStart must not wait on fleet), prior must-fix 2 (O_EXCL dedupe and unknown hub state must not open a second ticket); evidence=skills/repo-hygiene/SKILL.md and the codex copy add the scan/preserve/reap entry and docs/guide/skills.md lists it while published counts move 32 to 33; needsHumanNotice writes one additionalContext line from lastResult and tests require the repo, count, scan command, and repo-hygiene, with zero, absent, and foreign schema injecting nothing; spawnTicketChild is detached with stdio ignore and unref, fleet spawnSync stays in the ticket child, and the NEG inline mutant blocks on a delayed list while the hook path does not call openNeedsHumanTicket; openNeedsHumanTicket O_EXCL-claims before fleet, treats ticketStillOpen null as not closed via !== false, releases the claim only for an explicit closed list or a failed open, and tests cover one open, no reopen while listed, reopen on [], garbage JSON, non-zero exit, and two concurrent SessionStarts; conclusion=both prior MUST-FIX items are fixed in the delta and the skill entry plus needs_human injection and ticket match the spec, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BMGeF8",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "836cbffb99edfc4514918706e2637564a57bedf633d548188b07eaea906e3f15",
+      "head_sha": "c3f45843398975897686893f11fa350b67d88cd2",
+      "read_sha": "c3f45843398975897686893f11fa350b67d88cd2"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "97700a954cc7298c01defc173815aebc13444f49",
+      "after": "691f7a9f8880996c6bcbb41b3c5786e495e8bea0"
+    },
+    {
+      "path": "hooks/residue-auto-reap-lib.js",
+      "mode": "100644",
+      "before": "4da31ebbbeb20e202f5ba5cf657670defbfa3213",
+      "after": "7abd090658009333481eb8875a4b0e81924e38a0"
+    },
+    {
+      "path": "hooks/residue-auto-reap.js",
+      "mode": "100644",
+      "before": "05ae3a04ddff22a128c26dbe2fba2e8235e571b0",
+      "after": "4fabbd2a09d049dead4458d0bd6951db3e0eb0e9"
+    },
+    {
+      "path": "scripts/check-test-cli-timeout.baseline.json",
+      "mode": "100644",
+      "before": "8f049e152a015abf19d383c1636cb32cf7de98f0",
+      "after": "2e430ea2f70fe870737381f655489cf817c1fb8f"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "ee078e6b4acd485812416744b6fceae45241f08f",
+      "after": "b6683591839034fc6ad1adf61df94510f20bb56c"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "2f97917caf0eb96a14bf984688937717dc954364",
+      "after": "45c99d1fce36e351d34c7c0aebf3cae5f790179c"
+    }
+  ]
+}

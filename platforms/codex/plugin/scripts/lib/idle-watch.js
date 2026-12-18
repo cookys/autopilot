@@ -67,30 +67,44 @@ function readStat(pid, root) {
   }
 }
 
+// Children of pid via /proc/<pid>/task/*/children (per-pid walk; the old
+// whole-/proc readdirSync + readStat-everything version scanned every process
+// on the host each sample — 01MA4B4HHM). Returns null when the children
+// listing is unreadable (unknown), an array of live child pids otherwise.
+function readChildren(pid, root) {
+  const kids = [];
+  let taskDir;
+  try { taskDir = fs.readdirSync(path.join(root, String(pid), 'task')); } catch { return null; }
+  for (const t of taskDir) {
+    let listing;
+    try { listing = fs.readFileSync(path.join(root, String(pid), 'task', t, 'children'), 'utf8'); } catch { continue; }
+    for (const tok of listing.split(/\s+/)) {
+      const n = Number(tok);
+      if (Number.isInteger(n) && n > 0 && !kids.includes(n)) kids.push(n);
+    }
+  }
+  return kids;
+}
+
 function treeInfo(pid, root) {
   if (!Number.isInteger(pid) || pid <= 0) return { ticks: null, pids: [], alive: false };
   const self = readStat(pid, root);
   if (!self) return { ticks: null, pids: [], alive: false };
-  const kids = new Map();
-  let names = [];
-  try { names = fs.readdirSync(root).filter((n) => /^\d+$/.test(n)); } catch { /* no procfs */ }
-  for (const n of names) {
-    const r = readStat(n, root);
-    if (!r) continue;
-    if (!kids.has(r.ppid)) kids.set(r.ppid, []);
-    kids.get(r.ppid).push({ pid: Number(n), ticks: r.ticks });
-  }
   let total = self.ticks;
   const pids = [pid];
   const stack = [pid];
   const seen = new Set([pid]);
   while (stack.length) {
-    for (const k of kids.get(stack.pop()) || []) {
-      if (seen.has(k.pid) || k.pid <= 0) continue;
-      seen.add(k.pid);
-      total += k.ticks;
-      pids.push(k.pid);
-      stack.push(k.pid);
+    const kids = readChildren(stack.pop(), root);
+    if (!kids) continue; // unknown: skip (fail-closed handled by callers via ticks null)
+    for (const k of kids) {
+      if (seen.has(k) || k <= 0) continue;
+      seen.add(k);
+      const r = readStat(k, root);
+      if (!r) continue;
+      total += r.ticks;
+      pids.push(k);
+      stack.push(k);
     }
   }
   return { ticks: total, pids, alive: true };

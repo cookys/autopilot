@@ -363,7 +363,7 @@ for _ in $(seq 1 100); do [ -d "$FPK/ptc-fixed-sandbox/home" ] && break; sleep 0
 [ -d "$FPK/ptc-fixed-sandbox/home" ] || fail "first harness never created its sandbox"
 # SIGKILL the whole tree (outer, flock chain, holder, their children): nothing gets a chance to clean up
 kill -9 -- "-$FIRST" 2>/dev/null
-for pg in $(ps -eo pgid,args | grep -e "[-]-tag $KTAG" | awk '{print $1}' | sort -u); do kill -9 -- "-$pg" 2>/dev/null; done
+for pg in $(ps -eo pgid,args | grep -e "[-]-tag $KTAG" | awk '{print $1}' | sort -u); do kill -9 -- "-$pg" 2>/dev/null; done  # allow-full-ps: one-off test sweep — finds orphaned group members of the SIGKILLed harness by tag; their pids are unknown (setsid escapers), so no known-pid /proc walk can see them
 sleep 0.5
 [ -d "$FPK/ptc-fixed-sandbox" ] || fail "the SIGKILLed harness left no residue, so the takeover cleanup is not exercised"
 K_OUT="$(PTC_LOCK_WAIT_SEC=5 HOME="$HOOK_HOME" node "$KHR" check --only-overlap --overlap-n 0 2>&1 < /dev/null)"; K_RC=$?
@@ -387,10 +387,10 @@ sig_probe() { # <harness source js> <signal> <dir> [pre-signal delay s] [extra e
   # no sleep: everything must already be gone when the outer has exited
   flock -n "$d/ptc-fixed-harness.lock" true || lf=0
   for x in ptc-fixed-sandbox ptc-fixed-scratch ptc-fixed-live; do [ -e "$d/$x" ] && res=1; done
-  left="$(ps -eo args | grep -c -e "[-]-tag $tag")"
+  left="$(ps -eo args | grep -c -e "[-]-tag $tag")"  # allow-full-ps: one-off test residue count — leftover-process count by tag; the pids are unknown, no /proc walk can enumerate them
   n="$(grep -c '^signal-' "$tr" 2>/dev/null)"; echo "${n:-0}" > "$SIG_TERM_FILE"
   # reap what a broken forwarder would leave behind
-  for x in $(ps -eo pgid,args | grep -e "[-]-tag $tag" | awk '{print $1}' | sort -u); do kill -9 -- "-$x" 2>/dev/null; done
+  for x in $(ps -eo pgid,args | grep -e "[-]-tag $tag" | awk '{print $1}' | sort -u); do kill -9 -- "-$x" 2>/dev/null; done  # allow-full-ps: one-off test cleanup — reaps what a broken signal forwarder left behind; unknown pids, tag-keyed
   echo "rc=$rc lockfree=$lf residue=$res leftover=$left"
 }
 CLEAN_SIG="lockfree=1 residue=0 leftover=0"

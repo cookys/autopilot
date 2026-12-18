@@ -50,10 +50,16 @@ watch_size() {
 case "$idle" in ''|*[!0-9]*|0) exec 3>&- 4>&-; exec "$@" ;; esac
 if [ ! -f /dev/fd/3 ] && [ ! -f /dev/fd/4 ]; then exec 3>&- 4>&-; exec "$@"; fi
 
+# Per-pid children walk (01MA4B4HHM): no whole-table `ps -e`; children come from
+# /proc/<pid>/task/*/children. Depth-first, same order as the old ps version.
 descendants() { # <pid>: print every descendant pid, depth first
-  local c
-  for c in $(ps -e -o pid=,ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do
-    descendants "$c"; printf '%s\n' "$c"
+  local c f
+  for f in /proc/"$1"/task/*/children; do
+    [ -r "$f" ] || continue
+    for c in $(cat "$f" 2>/dev/null); do
+      [ -n "$c" ] || continue
+      descendants "$c"; printf '%s\n' "$c"
+    done
   done
 }
 

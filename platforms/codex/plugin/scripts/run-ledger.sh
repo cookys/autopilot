@@ -405,8 +405,79 @@ process_parent_id() {
   printf '%s' "${value:-0}"
 }
 
+# Reads /proc/<pid>/stat, prints the fields AFTER the last ')' (comm may hold
+# spaces/parens). Fields after comm: 1=state 2=ppid 3=pgrp.
+# rc 0: printed (a zombie prints its fields with an empty state).
+# rc 1: no /proc entry for the pid (proven gone).
+# rc 2: entry exists but stat is unreadable/short (unknown; caller fails closed).
+process_stat_rest() {
+  local s=""
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  IFS= read -r s < "/proc/$1/stat" 2>/dev/null || s=""
+  case "$s" in
+    *") "*) printf '%s' "${s##*) }" ; return 0 ;;
+  esac
+  return 2
+}
+
+# Per-pid only (01MA4B4HHM): no whole-table `ps -eo`. The old scan matched ANY
+# pid whose pgid equals the argument, including orphaned group members
+# reparented to init after the group leader died (probe-verified: orphan keeps
+# the pgid, ppid becomes 1). Per-pid equivalent: the pgid pid itself (the group
+# leader is always a member of its own group) plus a bounded walk of the tree
+# under PID 1 for a pid whose pgrp equals the argument. An unreadable stat
+# fails closed (counts as a live member — the conservative side); hitting a
+# bound also fails closed.
+RUN_LEDGER_GROUP_MAX_DEPTH="${RUN_LEDGER_GROUP_MAX_DEPTH:-24}"
+RUN_LEDGER_GROUP_MAX_NODES="${RUN_LEDGER_GROUP_MAX_NODES:-4096}"
+
 process_group_has_live_members() {
-  ps -eo pgid=,stat= 2>/dev/null | awk -v pgid="$1" '$1==pgid && $2 !~ /^Z/ { found=1 } END { exit !found }'
+  local pgid="$1" rest rc=0
+  local -A seen=()
+  local roots next c kid n depth=0 nodes=0
+  case "$pgid" in ''|*[!0-9]*) return 1 ;; esac
+  rc=0
+  rest="$(process_stat_rest "$pgid")" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    return 0   # unknown: fail closed (a member may exist)
+  fi
+  if [ "$rc" -eq 0 ] && [ -n "${rest%% *}" ]; then
+    case "${rest%% *}" in Z*) ;; *) return 0 ;; esac
+  fi
+  # The leader is gone or a zombie: surviving members are orphans reparented
+  # to init. Bounded walk; a bound hit fails closed.
+  roots=(1)
+  while [ "${#roots[@]}" -gt 0 ]; do
+    depth=$((depth + 1))
+    [ "$depth" -le "$RUN_LEDGER_GROUP_MAX_DEPTH" ] || return 0
+    next=()
+    for n in "${roots[@]}"; do
+      for c in /proc/"$n"/task/*/children; do
+        [ -r "$c" ] || continue
+        for kid in $(cat "$c" 2>/dev/null); do
+          [ -n "$kid" ] || continue
+          [ -n "${seen[$kid]:-}" ] && continue
+          seen[$kid]=1
+          nodes=$((nodes + 1))
+          [ "$nodes" -le "$RUN_LEDGER_GROUP_MAX_NODES" ] || return 0
+          rc=0
+          rest="$(process_stat_rest "$kid")" || rc=$?
+          if [ "$rc" -eq 2 ]; then return 0; fi
+          if [ "$rc" -eq 1 ]; then continue; fi
+          [ -z "$rest" ] && continue
+          # fields after comm: 1=state 2=ppid 3=pgrp
+          set -- $rest
+          case "${1:-}" in Z*) continue ;; esac
+          if [ "${3:-}" = "$pgid" ]; then return 0; fi
+          next+=("$kid")
+        done
+      done
+    done
+    roots=(${next[@]+"${next[@]}"})
+  done
+  return 1
 }
 
 # Set global STAGE_IDENTITY_STATUS / STAGE_IDENTITY_START / STAGE_IDENTITY_STATE.

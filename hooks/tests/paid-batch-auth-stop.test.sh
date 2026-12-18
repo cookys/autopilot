@@ -110,7 +110,7 @@ procs_left() { # number of claude fakes / mirror processes of this layout still 
   sleep 1
   local n=0 p
   for p in $(cat "$1/pids" 2>/dev/null); do [ -d "/proc/$p" ] && ! grep -q '^State:.*Z' "/proc/$p/status" 2>/dev/null && n=$((n + 1)); done
-  n=$(( n + $(ps -eo args | awk -v pat="$1/skill-creator-workspace" '$1 != "awk" && index($0, pat) > 0' | wc -l) ))
+  n=$(( n + $(ps -eo args | awk -v pat="$1/skill-creator-workspace" '$1 != "awk" && index($0, pat) > 0' | wc -l) ))  # allow-full-ps: one-off test residue count — a stand-in's workspace path only appears in argv, which /proc/<pid> reads of KNOWN pids cannot see
   echo "$n"
 }
 kill_grandchildren() { for p in $(cat "$1/pids2" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; for p in $(cat "$1/pids" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; }

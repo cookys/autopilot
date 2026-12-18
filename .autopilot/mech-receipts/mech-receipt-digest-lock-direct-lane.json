@@ -1,0 +1,40 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-digest-lock-direct-lane.md@ad3ac8ce9c475af28fc5e01cde15226251759c79#digest-lock-direct-lane",
+  "plan_base_sha": "ad3ac8ce9c475af28fc5e01cde15226251759c79",
+  "trio_artifact": "trio-digest-lock-direct-lane.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of 3f3789c85bd9806ed2e99330399cfca2378b2ab2) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "digest-lock-direct-lane",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3f3789c85bd9806ed2e99330399cfca2378b2ab2",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh digest acquire gate, holder-checked release in cleanup, INT/TERM/HUP traps at acquire, abort_dispatch, and post-run_agent, plus hooks/tests/dispatch-hetero-digest-lock.test.sh sections 1–5; evidence=direct lane sets DIGEST_LOCK_NAME only on acquired: output and cleanup calls _digest_lock_release on every exit; a foreign ACTIVE holder prints lane_busy JSON and exits 0 with no branch; traps are exit 130/143/129 or abort_dispatch so TERM/INT/HUP still run EXIT cleanup (post-run no longer clears INT/TERM); the suite holds the lock through a live runner, asserts refill-sweep digest_locks 1 and startable 0, refuses a second dispatch and a pre-held lock, releases after kill, and negative controls A/B go red with the gate removed; spec records that suite rc=0; conclusion=hold, sweep skip, second-dispatch lane_busy, and release on TERM/INT/HUP are all present on the direct-dispatch path and covered by the passing suite, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-eW8sdu",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "645e836bb9fb35dfbda91f343d0b3826aec891004d6909d6fc84525ded292c62",
+      "head_sha": "3f3789c85bd9806ed2e99330399cfca2378b2ab2",
+      "read_sha": "3f3789c85bd9806ed2e99330399cfca2378b2ab2"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "109550f7af3907649eba86653f97de7fdbb11f9c",
+      "after": "7203614a04b99ff7c702917551be8c7cf49fabb2"
+    }
+  ]
+}

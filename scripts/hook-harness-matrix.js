@@ -66,7 +66,7 @@ function registered(block) {
     for (const m of matchers) {
       for (const h of m.hooks || []) {
         let chain = null;
-        try { chain = parseChainCommand(h.command || ''); } catch (e) { die(`hooks.json ${event}: ${e.message}`); }
+        try { chain = parseChainCommand(unwrapHookCommand(h.command || '')); } catch (e) { die(`hooks.json ${event}: ${e.message}`); }
         if (chain) { // guard port (BL-0241): the chain hosts these stems; each stays a registered stem
           for (const stem of [chain.chain || 'post-tool-chain', ...chain.members]) {
             if (!out.has(stem)) out.set(stem, new Set());

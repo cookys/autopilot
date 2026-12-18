@@ -233,10 +233,16 @@ test('large: several MB of matching and unterminated input completes within hook
 });
 
 test('wiring: default-on Bash hook is registered exactly once and retained in profiles', () => {
-  const { parseChainCommand } = require('../scripts/lib/chain-command.js');
+  const { parseChainCommand, unwrapHookCommand } = require('../scripts/lib/chain-command.js');
   const manifest = require('./hooks.json');
+  // Match both registration shapes: the pre-wrap `node .../hooks/post-tool-chain.js ... secret-output-redact ...`
+  // argv (direct .js hit, or the chain parser on the raw command) and the wrapped
+  // `sh .../hooks/fleet-hook-run.sh post-tool-chain ... secret-output-redact ...` form (chain parser after
+  // unwrapHookCommand — the wrapper's node fallback runs hooks/<name>.js). Exactly one registration either way.
   const entries = Object.entries(manifest.hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks
-    .filter(h => h.command.includes('/secret-output-redact.js') || (parseChainCommand(h.command)?.members || []).includes('secret-output-redact'))
+    .filter(h => h.command.includes('/secret-output-redact.js')
+      || (parseChainCommand(h.command)?.members || []).includes('secret-output-redact')
+      || (parseChainCommand(unwrapHookCommand(h.command))?.members || []).includes('secret-output-redact'))
     .map(h => ({ event, matcher: group.matcher, ...h }))));
   assert.equal(entries.length, 1);
   assert.equal(entries[0].event, 'PostToolUse');

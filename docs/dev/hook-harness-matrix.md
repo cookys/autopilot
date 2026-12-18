@@ -15,11 +15,18 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `audit-log` | PostToolUse<br>未驗證 | — | — | — |
 | `awaiting-owner` | Notification, PermissionRequest, SessionEnd, Stop, StopFailure, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
 | `bash-test-timeout-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `bash-workdir-prefix` | PreToolUse<br>未驗證 | — | — | — |
 | `bg-quiet-sweep` | Stop, UserPromptSubmit<br>未驗證 | — | — | — |
+| `class-close-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `claude-home-read-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `cn-cli-outbound-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `context-budget` | PostToolUse<br>未驗證 | — | — | — |
 | `context-land-gate` | Stop<br>未驗證 | — | — | — |
 | `cost-tracker` | Stop<br>未驗證 | — | — | — |
+| `decision-gate-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `decision-recall-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `decision-unbound-stop` | Stop<br>未驗證 | — | — | — |
+| `depth0-delegate-gate` | PreToolUse<br>未驗證 | — | — | — |
 | `dirty-protected-paths` | Stop<br>未驗證 | SessionEnd, Stop<br>未驗證 | — | — |
 | `dispatch-model-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `failure-escalation` | PostToolUse<br>未驗證 | — | — | — |
@@ -27,30 +34,34 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `fleet-quota-wait-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `fleet-send-work-order-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `fleet-stop` | Stop<br>未驗證 | — | — | — |
+| `foreman-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `inbox-drain-gate` | Stop<br>未驗證 | — | — | — |
 | `intent-capture` | PostToolUse<br>未驗證 | — | — | — |
 | `lane-rule-landing-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `lead-judge-prefilter` | PreToolUse<br>未驗證 | — | — | — |
-| `lease-progress-emit` | PostToolUse, PostToolUseFailure, SubagentStart<br>未驗證 | — | — | — |
+| `lease-progress-emit` | PostToolUse, PostToolUseFailure, PreToolUse, SubagentStart<br>未驗證 | — | — | — |
+| `lease-reclaim-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `log-error` | PostToolUse<br>未驗證 | — | — | — |
 | `native-msg-flush` | PostToolUse<br>未驗證 | — | — | — |
 | `native-msg-record` | PostToolUse, Stop<br>未驗證 | — | — | — |
 | `no-op-rerun-guard` | PostToolUse, PreToolUse, Stop<br>未驗證 | — | — | — |
 | `operator-quote-source-guard` | PreToolUse, Stop<br>未驗證 | — | — | — |
-| `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, Stop, UserPromptSubmit<br>未驗證 | — | — | — |
+| `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, PreToolUse, Stop, UserPromptSubmit<br>未驗證 | — | — | — |
 | `owner-question-guard` | Stop<br>未驗證 | — | — | — |
 | `past-reference-recall` | UserPromptSubmit<br>未驗證 | — | — | — |
+| `patrol-retire-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `per-turn-gate` | Stop, SubagentStop<br>未驗證 | — | — | — |
 | `pii-read-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `plan-receipt` | PostToolUse<br>未驗證 | — | — | — |
 | `pm-backlog-stop-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-intake-a` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `pm-intake-b` | Stop<br>未驗證 | — | — | — |
+| `pm-intake-c` | PreToolUse<br>未驗證 | — | — | — |
 | `pm-output-cap` | PostToolUse<br>未驗證 | — | — | — |
 | `pm-own-fault-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-p0-stop-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-resume-stop` | Stop<br>未驗證 | — | — | — |
-| `pm-terminal-call-guard` | PostToolUse<br>未驗證 | — | — | — |
+| `pm-terminal-call-guard` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `post-compact` | — | PostCompact<br>已打包（未驗證觸發）: PostCompact 2026-08-05 | — | — |
 | `post-tool-chain` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `promise-needs-id-guard` | PreToolUse<br>未驗證 | — | — | — |

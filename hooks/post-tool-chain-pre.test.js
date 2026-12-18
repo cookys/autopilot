@@ -127,7 +127,7 @@ test('permissionDecision: deny beats ask beats allow; additionalContext is joine
 test('PRE_SPEC covers every member and the hooks.json registration lists exactly PRE_MEMBERS', () => {
   assert.deepStrictEqual(Object.keys(PRE_SPEC), PRE_MEMBERS);
   const hooks = JSON.parse(fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8')).hooks.PreToolUse;
-  const cmds = hooks.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => c.includes('post-tool-chain.js --pre'));
+  const cmds = hooks.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => c.includes('post-tool-chain --pre'));
   assert.strictEqual(cmds.length, 1);
   assert.deepStrictEqual(cmds[0].split('--pre ')[1].split(' '), PRE_MEMBERS);
 });

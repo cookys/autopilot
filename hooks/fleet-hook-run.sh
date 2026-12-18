@@ -46,8 +46,158 @@ node_fallback() {
   exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
 }
 
-if [ "${FLEET_HOOK_OFF:-}" = 1 ] || [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+# The early-exit scan below consumes stdin into $ptreplay (a temp file holding the ORIGINAL bytes, trailing
+# newlines included); every node_fallback after it must hand node those bytes (task: "stdin 已經讀掉了,要
+# 轉交給 node 時必須原樣接回"). node_fallback_replay points stdin at $ptreplay ONLY when that file exists and
+# is readable (a failed mktemp leaves the variable empty but still set — ${ptreplay+x} would then be true and
+# `exec 0<""` is a failed special builtin that aborts a POSIX sh before node ever runs). Otherwise stdin is
+# untouched, so node_fallback still sees the original. exec node replaces this shell, so an EXIT trap never
+# fires: the file is unlinked right after the dup instead.
+node_fallback_replay() {
+  if [ -n "$ptreplay" ] && [ -f "$ptreplay" ] && [ -r "$ptreplay" ]; then
+    exec 0<"$ptreplay"
+    rm -f "$ptreplay"
+    ptreplay=
+  fi
   node_fallback "$@"
+}
+
+# S5a/S5b sh-side early exit (cpu4-plan S5): post-tool-chain registrations (--pre and --parallel) reach here on EVERY
+# tool call, but each member only acts when tool_name matches its matcher. When the payload names a tool no member
+# matcher matches, no member would run: exit 0 without spawning node. Pure sh: stdin is read into one variable and
+# scanned with builtins; the matcher set is DERIVED at runtime from hooks/post-tool-chain-lib.js (the one source of
+# PARALLEL_SPEC/PRE_SPEC; hooks/tests/fleet-hook-run-early-exit.test.sh turns red when the derivation drifts), so this
+# can never diverge from what the chain actually runs. Fail-safe, every doubt falls through to node (one extra node
+# startup beats a missed guard): only post-tool-chain early-exits; only a PreToolUse payload with a parseable
+# tool_name; only when the derived matcher set is non-empty and no entry matches. The --parallel set carries `.*`
+# matchers (intent-capture, audit-log, log-error, failure-escalation, opt-in-multiplexer), so that event can never
+# declare a match-less tool. AUTOPILOT_SH_EARLY_EXIT=0 is the rollback switch (pre-S5 shape: everything goes to node).
+if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
+  # Read stdin into a temp file (preserving every byte, including trailing newlines that $(cat) strips),
+  # then read the variable back from that file for the pure-sh scan below. The replay path uses the same
+  # file so node gets the original bytes. If the temp file cannot be created, stdin is left untouched and
+  # the scan simply does not run (fail-safe: one extra node startup beats a missed guard). A failed mktemp
+  # leaves $ptreplay empty but SET, so every replay site below tests the file itself (-n && -f && -r),
+  # never ${ptreplay+x}: `exec 0<""` is a failed special builtin that aborts a POSIX sh before node runs.
+  # A failed copy leaves a partial file: it is removed and $ptreplay cleared, so no half-written hook
+  # payload leaks into TMPDIR and the replay sites fall back to the untouched-stdin path.
+  ptreplay=$(mktemp "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null) || ptreplay=
+  if [ -n "$ptreplay" ] && cat >"$ptreplay" 2>/dev/null; then
+    ptpayload=$(cat "$ptreplay") || ptpayload=
+  else
+    rm -f "$ptreplay" 2>/dev/null
+    ptreplay=
+  fi
+  ptclib="${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain-lib.js"
+  # argv[1] selects the spec, the executor's rule: --pre -> PRE_SPEC, anything else -> PARALLEL_SPEC.
+  case "$2" in
+    --pre) ptspec=PRE_SPEC ;;
+    *) ptspec=PARALLEL_SPEC ;;
+  esac
+  # Event gate: only PreToolUse payloads early-exit. The --pre set's `.*` members (opt-in-multiplexer,
+  # lease-progress-emit, lease-reclaim-guard) also act on other events (PostToolUse progress, SubagentStart,
+  # heartbeats), so a payload of another event never early-exits even when its tool matches nothing here.
+  case $ptpayload in
+    *'"hook_event_name"'*'"PreToolUse"'*)
+      # tool_name: the first "tool_name":"<value>" pair in the payload, whitespace-tolerant. Not a real JSON
+      # parse: any doubt (no pair, empty value) leaves pttool empty, and an empty tool matches no matcher but
+      # `.*`, which every spec here has — so the exit below cannot fire on an unparseable payload anyway.
+      pttool=
+      case $ptpayload in
+        *'"tool_name"'*)
+          ptrest=${ptpayload#*'"tool_name"'}
+          ptrest=${ptrest#*:}
+          ptrest=${ptrest#\"}
+          case $ptrest in
+            *\"*) pttool=${ptrest%%\"*} ;;
+          esac
+          ;;
+      esac
+      # Matcher union: the quoted matcher value of every spec entry between the `const <spec> = {` anchor and its
+      # closing `};`, read as text. bashPre(...) entries expand through their first argument the same way.
+      if [ -r "$ptclib" ]; then
+        ptmatchers=
+        ptsaw=0
+        while IFS= read -r ptline || [ -n "$ptline" ]; do
+          case $ptline in
+            *"const $ptspec = {"*) ptsaw=1; continue ;;
+          esac
+          [ "$ptsaw" = 1 ] || continue
+          case $ptline in
+            *'};'*) break ;;
+            *matcher:*)
+              ptrest=${ptline#*matcher:}
+              case $ptrest in
+                *\'*)
+                  ptm=${ptrest#*\'}
+                  ptm=${ptm%%\'*}
+                  ptmatchers="$ptmatchers $ptm"
+                  ;;
+              esac
+              ;;
+            *bashPre\(\'*)
+              ptrest=${ptline#*bashPre\(}
+              ptrest=${ptrest#*\'}
+              ptm=${ptrest%%\'*}
+              ptmatchers="$ptmatchers $ptm"
+              ;;
+          esac
+        done <"$ptclib"
+        # A spec we cannot read (no anchor, no matchers) early-exits nothing. `set -f` keeps the matchers' glob
+        # characters (`*`, `?`, `[`) literal; each entry is split on `|` (the regex alternation separator) with
+        # unquoted %/# — in a case pattern an unquoted expansion treats `|` as alternation, but in an expansion
+        # result it stays one literal character, so a matcher's `|` can never leak back into the pattern. Any
+        # alternative containing `.` (every `.*` member) makes the early exit refuse: node's regex `.` matches
+        # every character including none, dash's `.*` pattern demands a literal leading dot, so the two disagree
+        # — a glob could miss a node-side match, and one extra node startup beats a missed guard.
+        if [ -n "$ptmatchers" ]; then
+          ptmiss=1
+          ptrefuse=
+          set -f
+          for ptentry in $ptmatchers; do
+            case $ptentry in
+              *'.*'*) ptrefuse=1; break ;;
+            esac
+          done
+          if [ -z "$ptrefuse" ]; then
+            for ptentry in $ptmatchers; do
+              ptalt=$ptentry
+              while :; do
+                case $ptalt in
+                  *'|'*)
+                    ptone=${ptalt%%|*}
+                    ptalt=${ptalt#*|}
+                    ;;
+                  *)
+                    ptone=$ptalt
+                    ptalt=
+                    ;;
+                esac
+                if [ -n "$ptone" ]; then
+                  case $pttool in
+                    $ptone) ptmiss=; break ;;
+                  esac
+                fi
+                [ -n "$ptalt" ] || break
+              done
+              [ -z "$ptmiss" ] && break
+            done
+          fi
+          set +f
+          if [ -z "$ptrefuse" ] && [ -n "$ptmiss" ]; then
+            # No trap is installed yet at this point: unlink the replay file here or every early-exit
+            # leaves the hook payload in TMPDIR (the sweeper only removes autopilot-fleet-hook.* dirs).
+            rm -f "$ptreplay" 2>/dev/null
+            exit 0
+          fi
+        fi
+      fi
+      ;;
+  esac
+fi
+
+if [ "${FLEET_HOOK_OFF:-}" = 1 ] || [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+  node_fallback_replay "$@"
 fi
 
 tmp=
@@ -60,7 +210,7 @@ tmp_root=${TMPDIR:-/tmp}
 tmp=$(mktemp -d "$tmp_root/autopilot-fleet-hook.XXXXXX" 2>/dev/null) || {
   tmp=
   trap - EXIT HUP INT TERM
-  node_fallback "$@"
+  node_fallback_replay "$@"
 }
 # A run killed with SIGKILL (hook timeout) never reaches cleanup. About one call in ten sweeps such leftovers older than
 # 10 minutes, in the background so the hook budget is not spent on it.
@@ -79,12 +229,33 @@ esac
 if ! printf '%4096s' '' >"$tmp/probe"; then
   cleanup
   trap - EXIT HUP INT TERM
-  node_fallback "$@"
+  # The early-exit scan may already have consumed stdin: replay it, or node reads EOF and the
+  # PreToolUse guards never see the tool call.
+  node_fallback_replay "$@"
 fi
 
 save_to=$tmp/in
 [ -z "${FLEET_HOOK_RUN_TEST_FAIL_SAVE:-}" ] || save_to=/dev/full
-if ! cat >"$save_to"; then
+# The early-exit scan above consumed stdin into $ptpayload; replay it here so the save, hookq, fleet-hook and the
+# node fallback all still see the original bytes. Without the early-exit branch running, stdin is untouched.
+# `$(cat)` strips trailing newlines; the replay re-appends exactly the number that was lost (the difference
+# between the byte count taken before the read and after it), so a multi-line or trailing-newline payload is
+# preserved byte-for-byte. A payload whose count cannot be established falls to the untouched-stdin branch.
+# $ptreplay holds the original stdin bytes (trailing newlines included) when the early-exit scan ran.
+# Copy it to $save_to so the hookq / fleet-hook stages below read the same bytes node would see.
+# The replay file is unlinked right after the copy: every exit path below (the save-fail exit 0, the
+# successful stages, exec node) would otherwise leave the hook payload in TMPDIR, and the sweeper only
+# removes autopilot-fleet-hook.* dirs. When no usable temp file exists (mktemp failed), stdin is
+# untouched: the plain cat path still works.
+if [ -n "$ptreplay" ] && [ -f "$ptreplay" ]; then
+  if ! cat "$ptreplay" >"$save_to"; then
+    rm -f "$ptreplay"
+    printf '%s\n' "fleet-hook-run: $name: could not save hook input (disk full?); allowed without checking" >&2
+    exit 0
+  fi
+  rm -f "$ptreplay"
+  ptreplay=
+elif ! cat >"$save_to"; then
   # stdin is partly consumed and cannot be replayed: allow the call and leave one line, never block on a full disk.
   printf '%s\n' "fleet-hook-run: $name: could not save hook input (disk full?); allowed without checking" >&2
   exit 0

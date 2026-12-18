@@ -295,6 +295,24 @@ EOF
 
 cat > "$FAKE_REVIEW" <<'EOF'
 #!/usr/bin/env bash
+# Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): every SHIP-AS-IS verdict
+# must carry the reviewed tip the run handed the review via --head-sha, and a value planted
+# in $MODE_DIR/review-head-sha overrides it verbatim (blank, uppercase, short code — the
+# malformed/absent receipt fixtures ride this seam). Without a usable head_sha the merge
+# refuses, so a verdict that names no tip cannot merge.
+fake_review_head_sha() {
+  _head_sha=""
+  _prev=""
+  for _a in "$@"; do
+    if [ "$_prev" = "--head-sha" ]; then _head_sha="$_a"; fi
+    _prev="$_a"
+  done
+  unset _prev _a
+  if [ -f "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" ]; then
+    _head_sha="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" 2>/dev/null | tr -d ' \n')"
+  fi
+  printf '%s' "$_head_sha"
+}
 printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
 # Mid-review snapshot of --out: step 1 must already be on disk before review returns.
 if [ -n "${TICKET_RUN_OUT_SNAPSHOT:-}" ] && [ -n "${TICKET_RUN_OUT:-}" ]; then
@@ -389,12 +407,48 @@ if [ "$MODE" = retry_ship ]; then
 fi
 case "$MODE" in
   ship)
-    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+    # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the merge takes the
+    # receipt's head_sha and refuses when it is absent or unusable — so the plain ship mode
+    # echoes the --head-sha argv like the real rail does (cases whose only interest is the
+    # verdict still merge). A case that plants $MODE_DIR/review-head-sha overrides the
+    # echo with the planted value VERBATIM (valid sha, uppercase sha, short code, blank —
+    # ship_head_echo's seam): that is how the "review A, tip B" and the malformed/absent
+    # receipt fixtures are built.
+    _head_sha=""
+    _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--head-sha" ]; then _head_sha="$_a"; fi
+      _prev="$_a"
+    done
+    unset _prev _a
+    if [ -f "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" ]; then
+      _head_sha="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" 2>/dev/null | tr -d ' \n')"
+    fi
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head_sha"
+    exit 0 ;;
+  ship_head_echo)
+    # Same echo shape as ship (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A round 2): the verdict
+    # names the tip the run handed the review via --head-sha; a value planted in
+    # $MODE_DIR/review-head-sha overrides it verbatim. The merge-pin cases (routing 42/43/44)
+    # use this mode explicitly.
+    _head_sha=""
+    _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--head-sha" ]; then _head_sha="$_a"; fi
+      _prev="$_a"
+    done
+    unset _prev _a
+    if [ -f "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" ]; then
+      _head_sha="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" 2>/dev/null | tr -d ' \n')"
+    fi
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head_sha"
     exit 0 ;;
   ship_usage)
     # Same SHIP-AS-IS verdict, but the result JSON carries a usage object: the state
-    # file must copy it verbatim into tokens.review.
-    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","usage":{"input_tokens":7}}\n'
+    # file must copy it verbatim into tokens.review. It also echoes the reviewed tip like
+    # ship mode does (fail-closed pin), so the verdict still merges.
+    _q_head="$(fake_review_head_sha "$@")"
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","usage":{"input_tokens":7},"head_sha":"%s"}\n' "$_q_head"
     exit 0 ;;
   fix)
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"FIX-THEN-SHIP","findings":"missing edge case in the parser"}\n'
@@ -412,7 +466,8 @@ case "$MODE" in
   quota_drain_stdin)
     if [ "$REVIEW_CALLS" -ge 2 ]; then cat > /dev/null; fi
     if [ "$REVIEW_CALLS" -ge 3 ]; then
-      printf '{"status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      _q_head="$(fake_review_head_sha "$@")"
+      printf '{"status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_q_head"
       exit 0
     fi
     _q_raw="$(mktemp -t ticket-run-fake-drain-XXXXXX.log)"
@@ -421,7 +476,8 @@ case "$MODE" in
     exit 1 ;;
   quota_large_log)
     if [ "$REVIEW_CALLS" -ge 2 ]; then
-      printf '{"status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      _q_head="$(fake_review_head_sha "$@")"
+      printf '{"status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_q_head"
       exit 0
     fi
     _q_raw="$(mktemp -t ticket-run-fake-large-XXXXXX.log)"
@@ -444,7 +500,18 @@ case "$MODE" in
     # depth0-E (2): the FIRST call answers no_verdict, the re-send ships. Keyed on the call
     # counter, not on ROUND: the resend override above has already replaced ROUND.
     if [ "$REVIEW_CALLS" -ge 2 ]; then
-      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      # The ship leg echoes the reviewed tip like ship mode does (fail-closed pin).
+      _head_sha=""
+      _prev=""
+      for _a in "$@"; do
+        if [ "$_prev" = "--head-sha" ]; then _head_sha="$_a"; fi
+        _prev="$_a"
+      done
+      unset _prev _a
+      if [ -f "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" ]; then
+        _head_sha="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" 2>/dev/null | tr -d ' \n')"
+      fi
+      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head_sha"
       exit 0
     fi
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
@@ -470,7 +537,18 @@ case "$MODE" in
     # The FIRST call answers the 402 shape; the fallback re-review ships. Keyed on the
     # call counter, not on ROUND: the quota branch must not consume the same-seat resend.
     if [ "$REVIEW_CALLS" -ge 2 ]; then
-      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      # The ship leg echoes the reviewed tip like ship mode does (fail-closed pin).
+      _head_sha=""
+      _prev=""
+      for _a in "$@"; do
+        if [ "$_prev" = "--head-sha" ]; then _head_sha="$_a"; fi
+        _prev="$_a"
+      done
+      unset _prev _a
+      if [ -f "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" ]; then
+        _head_sha="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" 2>/dev/null | tr -d ' \n')"
+      fi
+      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head_sha"
       exit 0
     fi
     _q_raw="$(mktemp -t ticket-run-fake-quota-XXXXXX.log)"
@@ -480,7 +558,18 @@ case "$MODE" in
   stderr_verdict)
     # Poison stderr with a verdict JSON and no trailing newline. stdout is authoritative.
     printf '{"verdict":"FIX-THEN-SHIP"}' >&2
-    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+    # The stdout ship echoes the reviewed tip like ship mode does (fail-closed pin).
+    _head_sha=""
+    _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--head-sha" ]; then _head_sha="$_a"; fi
+      _prev="$_a"
+    done
+    unset _prev _a
+    if [ -f "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" ]; then
+      _head_sha="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" 2>/dev/null | tr -d ' \n')"
+    fi
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head_sha"
     exit 0 ;;
 esac
 EOF

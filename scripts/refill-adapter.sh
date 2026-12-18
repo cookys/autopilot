@@ -20,9 +20,12 @@
 #      writable → exit 4, fail closed). Under the lock, <lease>.started exists → exit 0 already_started.
 #   4. under the lock, re-check the expiry (now ≥ expiry → exit 3 lease_expired), then resolve the
 #      claim version from `fleet task show <id> --json` (REFILL_CLAIM_REVISION overrides): a failed
-#      show (jsonl step=show_failed) or a malformed/absent revision (jsonl step=show_invalid) refuses
+#      show (jsonl step=show_failed) or a malformed JSON show (jsonl step=show_invalid) refuses
 #      the lease with exit 4 BEFORE the child is registered and BEFORE .started is written, so a
-#      re-send of the same lease retries cleanly instead of reporting already_started.
+#      re-send of the same lease retries cleanly instead of reporting already_started. An EMPTY
+#      revision is not a refusal: the version falls back to the ticket digest key (refill-claim.sh's
+#      --revision "" fallback), so a hub that carries no revision still dispatches. task.version
+#      is the fleet admit dedup key (free text), never a claim key.
 #   5. under the lock, `fleet child start ... --pid $$ --proc-start-time <field 22 of /proc/$$/stat>`.
 #      Failure → jsonl step=start_failed, exit 5, no .started, nothing launched. Success → write .started.
 #      The adapter's OWN pid is used, so start always precedes end (no wait loop).
@@ -399,7 +402,10 @@ if [ -z "$claim_rev" ]; then
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       let o; try { o = JSON.parse(s); } catch { process.exit(1); }
       if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(1);
-      const rev = [o.task?.revision, o.revision, o.task?.version, o.version].find(v => typeof v === "string" && v !== "") || "";
+      // task.version is the fleet admit dedup key (free text), NOT a revision: only the
+      // revision fields are claim keys, so a version with spaces can never reach the
+      // version grammar and fail the ticket.
+      const rev = [o.task?.revision, o.revision].find(v => typeof v === "string" && v !== "") || "";
       process.stdout.write(rev);
     });')" || {
     echo "refill-adapter: invalid task JSON" >&2
@@ -408,16 +414,12 @@ if [ -z "$claim_rev" ]; then
     { exec {LOCK_FD}>&-; } 2>/dev/null || true
     exit 4
   }
-  # An EMPTY parsed revision (no revision/version field on the show row) is the same refusal as
-  # malformed JSON: version would fall back to the ticket digest and the child would run against
-  # the wrong key. Refuse as show_invalid — exit 4, no child, no .started — BEFORE any child start.
-  if [ -z "$claim_rev" ]; then
-    echo "refill-adapter: task show carries no revision" >&2
-    append_jsonl "show_invalid" 4 || true
-    flock -u "$LOCK_FD" 2>/dev/null
-    { exec {LOCK_FD}>&-; } 2>/dev/null || true
-    exit 4
-  fi
+  # An EMPTY parsed revision (the hub's show row carries no revision field — task.version is
+  # the admit dedup key and is never a claim key) is NOT a refusal: claim_rev stays empty and
+  # the version call below falls back to the digest key —
+  # refill-claim.sh derives a stable version from the ticket id alone (first 32 hex of sha256)
+  # when --revision is empty, so the hub-less fleet dispatches as usual. A failed show and
+  # malformed JSON above still exit 4 before any child start.
 fi
 claim_ver="$(bash "$CLAIM_SH" version --ticket "$TASK" --revision "$claim_rev")" || {
   echo "refill-adapter: claim version failed; not dispatching" >&2

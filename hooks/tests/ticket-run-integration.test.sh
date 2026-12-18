@@ -744,5 +744,45 @@ else
 fi
 rm -f "$TEST_TMP/fake-args.txt"
 
+# ---- 23. the hub's show row carries NO revision (version:null shape): the claim gate no longer
+# refuses with exit 4 — the version falls back to the ticket digest key (refill-claim.sh's
+# --revision "" fallback) and the run proceeds. The fake fleet answers `task show` with a
+# version:null row; the run must get past the claim gate (into the impl ladder) and merge. ----
+make_repo norev
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+NOREV_SHOW="$TEST_TMP/fake-show-norev.json"
+printf '{"task_id":"%s","state":"open","version":null,"comments":[]}\n' "$FLEET_ID" > "$NOREV_SHOW"
+cat > "$TEST_TMP/fake-fleet-norev.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+if [ "$1 $2" = "task show" ]; then cat "$FAKE_SHOW_JSON_NOREV"; fi
+exit 0
+EOF
+chmod +x "$TEST_TMP/fake-fleet-norev.sh"
+: > "$FAKE_FLEET_LOG"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$TEST_TMP/fake-fleet-norev.sh" \
+  FAKE_SHOW_JSON_NOREV="$NOREV_SHOW" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-norev.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+NOREV_RC=$?
+NOREV_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+NOREV_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+assert_neq "4" "$NOREV_RC" "norev: the claim gate no longer exits 4 on a revision-less show"
+assert_eq "merged" "$(jfield "$NOREV_OUT" terminal)" "norev: the run proceeds past the claim gate and merges"
+assert_not_contains "$NOREV_ERR" "carries no revision" "norev: no revision-less refusal is printed"
+assert_contains "$(fleet_log)" "task show $FLEET_ID" "norev: the claim gate still consulted task show"
+rm -f "$TEST_TMP/fake-args.txt"
 
 finalize_test

@@ -1,0 +1,70 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-lanekit-launcher.md@0318232be27f56c5dc80413b6039d4a0b93b5c55#lanekit-launcher",
+  "plan_base_sha": "0318232be27f56c5dc80413b6039d4a0b93b5c55",
+  "trio_artifact": "trio-lanekit-launcher.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of 8bae7570152fcd4b8ddeaa4c647cef8c7ca53580) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "lanekit-launcher",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8bae7570152fcd4b8ddeaa4c647cef8c7ca53580",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh (dispatch_residue_closeout, cleanup, INT/TERM/HUP traps, detached declare -f, three AFTER_RUN_REEXEC persist sites); both lane-launch.sh match_task_branch; both lane-pipe/after-run.sh write_receipt; evidence=both hetero blobs are a971cf81f3..7e7c3d1428; the only deletions are trap lines replaced by AFTER_RUN_SIGNALLED plus the same exit, and detached traps still call record_interrupted_worktree before exit; explicit dispatch_residue_closeout remains before emit/mkdir so the new no-receipt return does not run on that call and DISPATCH_CLOSEOUT_DONE makes a later call a no-op, while lane_after_run_hook is only in cleanup() after that closeout (|| true, so a hook return cannot skip the rest); wta helper names stay on the setsid declare -f list with the lane hook fns added; hook stand-down is only REEXEC=1 and empty OUTCOME_STATUS, and detached/finalizer/post-emit persists use REEXEC=0 or non-empty OUTCOME_STATUS; match_task_branch still does rbtpl=\"$(expand \"$tpl\")\" before the case compare; failed_ticket_run still passes \",\\\"ticket_run_rc\\\":$tr_rc\"; conclusion=wta termination closeout still runs on these exits, the accepted-attempt --after-run hook still runs after it, and the three g3 fixes are intact, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-35UOLh",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3a656431332ec54ecaca308bf78069223e5b81e38db03a6e7ce618f98c5f5ff5",
+      "head_sha": "8bae7570152fcd4b8ddeaa4c647cef8c7ca53580",
+      "read_sha": "8bae7570152fcd4b8ddeaa4c647cef8c7ca53580"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "a971cf81f3e11e960375829c80557f0de6aa42d3",
+      "after": "7e7c3d142833575d251c0bff923689ad67295ff9"
+    },
+    {
+      "path": "scripts/lane-launch.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "b66a1e28b447b20cf5820cf22330b4096809d88b"
+    },
+    {
+      "path": "scripts/lane-pipe/after-run.sh",
+      "mode": "100755",
+      "before": "28fc589f9d7da2f39f9fcc480bf17eba3f752e14",
+      "after": "c6e57a7ac7d0ad03bc86d24e65f16152631fbdce"
+    },
+    {
+      "path": "scripts/lib/lane-config.js",
+      "mode": "100644",
+      "before": null,
+      "after": "d53eee79cf0dd6be3b5e3a200b23aa13aa1967df"
+    },
+    {
+      "path": "scripts/lib/lane-event.js",
+      "mode": "100644",
+      "before": null,
+      "after": "3cfc275265c4236660c06315dcd684e3a8003af7"
+    },
+    {
+      "path": "scripts/test-lane-launch.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "12e616dbf255c69bf18fe453a028ed696f71a32a"
+    }
+  ]
+}

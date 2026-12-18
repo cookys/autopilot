@@ -336,6 +336,47 @@ out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-norev" REFILL_ADAPTER_DISPATCH_REFILL="$
   bash "$ADAPTER" --task "$T_RACE" --lease leaseNoRev01 --seat alpha 2>&1)" && rc_norev2=0 || rc_norev2=$?
 assert_not_contains "$out" "show_invalid" "the absent-revision re-send never reports show_invalid"
 
+# ---- MUST-FIX free-text-version-not-revision: task.version is the fleet admit dedup key (free
+# text), NOT a revision. A show row whose version fields carry free text with spaces is NOT a
+# claim key: the revision resolves empty (the outer/inner revision fields are absent) and the
+# version falls back to the digest key — no exit 2 from refill-claim.sh's version grammar, no
+# ticket failure. Negative control: with the defect (o.task?.version / o.version in the candidate
+# list) the free text reaches refill-claim.sh version and exits 2. ----
+rm -rf "$REFILL_CLAIM_STORE"
+mkdir -p "$AUTOPILOT_STATE_DIR"
+cat > "$FAKE/fleet-freetext" <<FLEETFREETEXT
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "child start") printf 'started\n' >> "$FAKE/child-start-freetext"; exit 0 ;;
+  "child end") exit 0 ;;
+  "task show") printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"version":"has space free text","task":{"version":"has space free text"}}' ;;
+  "peers --json") printf '[]\n' ;;
+  *) exit 1 ;;
+esac
+FLEETFREETEXT
+chmod +x "$FAKE/fleet-freetext"
+rm -f "$FAKE/child-start-freetext" "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter"
+out="$(AUTOPILOT_FLEET_BIN="$FAKE/fleet-freetext" REFILL_ADAPTER_DISPATCH_REFILL="$FAKE/dispatch-refill" REFILL_ADAPTER_RESOLVE_DISPATCH="$FAKE/resolve" \
+  bash "$ADAPTER" --task "$T_RACE" --lease leaseFreeTxt1 --seat alpha 2>&1)" && rc_free=0 || rc_free=$?
+assert_eq "$rc_free" "0" "a free-text version (spaces) never fails the ticket — the digest key carries it"
+assert_neq "$rc_free" "2" "a free-text version is not passed to the version grammar (no exit 2)"
+assert_eq "$(cat "$FAKE/child-start-freetext" 2>/dev/null | wc -l | tr -d ' ')" "1" "a free-text version still registers the child"
+digest_free="$(bash "$CLAIM" version --ticket "$T_RACE")"
+assert_eq "$digest_free" "$(bash "$CLAIM" version --ticket "$T_RACE" --revision "")" "the free-text version resolves to the same digest key as an empty revision"
+assert_not_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl" 2>/dev/null)" '"step":"show_invalid"' "a free-text version is no longer show_invalid"
+assert_file_exists "$REFILL_CLAIM_STORE/active/$T_RACE/$digest_free/claim.json" "the claim lands on the digest key, not on the free-text version"
+assert_file_absent "$REFILL_CLAIM_STORE/active/$T_RACE/has space free text" "no claim directory is named by the free-text version"
+# ticket-run reads the same show field: free text in the version fields does not exit 2 at the
+# claim gate either (the run proceeds past it — a missing engine/stub exits non-0 but never 2).
+brief_free="$TEST_TMP/brief-freetext.md"
+printf 'Fleet-Task: %s\n' "$T_RACE" > "$brief_free"
+out="$(FLEET_BIN="$FAKE/fleet-freetext" TICKET_RUN_CLAIM_SH="$FAKE/claim-spy" \
+  bash "$TICKET_RUN" --brief "$brief_free" --fleet-task "$T_RACE" --branch "feat/freetext" --repo-root "$REPO" --no-push 2>&1)" && rc_tr_free=0 || rc_tr_free=$?
+assert_neq "$rc_tr_free" "2" "ticket-run does not exit 2 on a free-text version show"
+assert_not_contains "$out" "claim version failed" "ticket-run gets past the version call on the digest key"
+assert_contains "$(cat "$FAKE/claim-calls" 2>/dev/null)" "version" "ticket-run resolves the version on the digest fallback with a free-text show"
+
 # A malformed JSON show STILL refuses with exit 4 (show_invalid) — the digest fallback only covers
 # a well-formed show row that carries no revision.
 rm -f "$AUTOPILOT_STATE_DIR/refill-adapter.jsonl"

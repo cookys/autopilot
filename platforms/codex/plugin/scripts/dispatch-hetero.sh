@@ -1378,6 +1378,7 @@ WT_REG_REV=1                    # revision read from the CLI's last successful g
 WT_REG_GEN=1                    # owner_generation likewise (create always starts at 1/1)
 WT_REG_CREATE_OK=0              # registry create persisted (rc 0) before the add ran
 WT_REG_ACTIVATE_OK=0            # registry activate persisted after the add ran
+WT_REG_ACTIVATE_PID=""          # the shell pid activate recorded as owner ($$ at activate time)
 WT_REG_CREATE_ERROR=""          # last registry create failure text (closeout --create-error)
 # --- R1 detach / durable-result plumbing (all OPTIONAL; absent ⇒ byte-identical legacy behavior) ---
 # When --ledger/--run-id/--stage are ALL supplied AND detach is on (DISPATCH_DETACH!=0, the
@@ -8592,6 +8593,10 @@ _wt_reg_activate() { # plan step 2: after a successful add; values from real Git
   out="$("$WT_REG_CLI" "${act_args[@]}" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ]; then
     WT_REG_ACTIVATE_OK=1
+    # release-owner-pid fix: remember the shell pid activate recorded as owner ($$ here is
+    # the dispatch shell). The exit closeout presents THIS pid as `release --pid`; the
+    # registry refuses a presented pid that differs from the stored owner.
+    WT_REG_ACTIVATE_PID="$$"
     WT_REG_REV=$((WT_REG_REV + 1))
   else
     WT_REG_CREATE_ERROR="activate failed (rc=$rc): ${out%%$'\n'*}"
@@ -8600,49 +8605,31 @@ _wt_reg_activate() { # plan step 2: after a successful add; values from real Git
   return 0
 }
 _wt_reg_record_existing() { # plan item 3 / step 3: an ALREADY-existing resource (--reuse-worktree).
-  # The resource exists; this rail only RECORDS it. Two outcomes, both non-fatal:
-  #   - a record for this run id already exists (create -> 22): read it back and adopt its
-  #     revision/generation for the closeout CAS — the normal redispatch case;
-  #   - any other failure (create rc, read-back rc): ONE stderr warning. Never a delete, never
-  #     a dispatch failure, never a state change on the existing resource (plan step 3: only a
-  #     verified live owner may transfer; this rail does not transfer, it records).
+  # The resource exists; this rail only RECORDS it — it never creates a new row for it.
+  # reuse-creating-orphan fix: the old shape called `create` for the new run id; a create
+  # returning 0 INSERTED a `creating` row that nothing would ever activate or fail
+  # (_wt_reg_closeout returns immediately when WORKTREE_REUSED=1, and this path never runs
+  # _wt_reg_activate) — a permanent orphan record. The only registry state this path may
+  # touch is a record for THIS run id that already exists (the normal redispatch case):
+  # read it back and adopt its revision/generation for the closeout CAS. When `get` finds
+  # no row, print ONE stderr line and return without any registry write. Never a delete,
+  # never a dispatch failure, never a state change on the existing resource (plan step 3:
+  # only a verified live owner may transfer; this rail does not transfer, it records).
   _wt_reg_probe || return 0
   [ "$WT_REGISTRY_ACTIVE" -eq 1 ] || return 0
-  local out rc=0
-  out="$("$WT_REG_CLI" create \
-    --id "$WT_RUN_ID" \
-    --path "$WT" \
-    --source dispatch-hetero \
-    --resource-type worktree \
-    --owner-seat "${AUTOPILOT_WT_REGISTRY_SEAT:-}" \
-    --run-id "$WT_RUN_ID" \
-    --session-id "${CHILD_SESSION_ID:-}" \
-    --branch-ref "$BRANCH" \
-    --integration-ref "${BASE:-develop}" 2>&1)" || rc=$?
+  local got rc=0
+  got="$("$WT_REG_CLI" get --id "$WT_RUN_ID" --json 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    # First record for this run id on an existing path: the record starts at creating; the
-    # closeout's create_or_activate_failed class (step 5) is the correct terminal for a path
-    # this rail never activated — never pretend active.
     WT_REG_CREATE_OK=1
-    WT_REG_REV=1
-    WT_REG_GEN=1
+    WT_REG_REV="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).revision??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+    WT_REG_GEN="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).owner_generation??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
+    [[ "$WT_REG_REV" =~ ^[0-9]+$ ]] || WT_REG_REV=1
+    [[ "$WT_REG_GEN" =~ ^[0-9]+$ ]] || WT_REG_GEN=1
     return 0
   fi
-  if [ "$rc" -eq 22 ]; then
-    local got rc2=0
-    got="$("$WT_REG_CLI" get --id "$WT_RUN_ID" --json 2>&1)" || rc2=$?
-    if [ "$rc2" -eq 0 ]; then
-      WT_REG_CREATE_OK=1
-      WT_REG_REV="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).revision??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
-      WT_REG_GEN="$(printf '%s' "$got" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).owner_generation??1))}catch{process.stdout.write("1")}})' 2>/dev/null)"
-      [[ "$WT_REG_REV" =~ ^[0-9]+$ ]] || WT_REG_REV=1
-      [[ "$WT_REG_GEN" =~ ^[0-9]+$ ]] || WT_REG_GEN=1
-      return 0
-    fi
-    printf 'dispatch-hetero: wt-registry: existing-resource record failed (create 22, read-back rc=%s); resource kept, no delete: %s\n' "$rc2" "${got%%$'\n'*}" >&2
-    return 0
-  fi
-  printf 'dispatch-hetero: wt-registry: existing-resource record failed (rc=%s); resource kept, no delete: %s\n' "$rc" "${out%%$'\n'*}" >&2
+  # rc 22 = no such record (the normal first-reuse case); anything else is an environment
+  # failure. Both are one stderr line and NO registry write.
+  printf 'dispatch-hetero: wt-registry: existing-resource record skipped (no record for this run id, get rc=%s); resource kept, no registry write: %s\n' "$rc" "${got%%$'\n'*}" >&2
   return 0
 }
 _wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never changes rc.
@@ -8655,6 +8642,14 @@ _wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never 
   local js="$SELF_DIR/lib/wt-registry-closeout.js"
   [ -f "$js" ] || return 0
   local seat="${AUTOPILOT_WT_REGISTRY_SEAT:-}" session="${CHILD_SESSION_ID:-}"
+  # release-owner-pid fix: activate recorded THIS shell's $$ as the owner pid; the registry
+  # release refuses (22) a presented pid that differs from the stored owner. The closeout node
+  # child is a DIFFERENT process — presenting its pid (the old closeout lib default) made every
+  # proven-reclaimable release fail. Present the recorded owner pid: WT_REG_ACTIVATE_PID (the
+  # $$ activate stored; inline and detached child alike this is the shell owning the record),
+  # falling back to this shell's $$ when no activate was recorded.
+  local owner_pid="${WT_REG_ACTIVATE_PID:-$$}"
+  [[ "$owner_pid" =~ ^[0-9]+$ ]] || owner_pid="$$"
   local outcome="${OUTCOME_STATUS:-interrupted}"
   # The integration ref travels like the residue closeout sends it: origin//refs-heads-
   # stripped, the closeout lib resolves it against the repo itself.
@@ -8669,7 +8664,7 @@ _wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never 
   local -a args=(closeout --repo "$repo" --run "${WT_RUN_ID:-}"
     --worktree "${OUTCOME_WT:-$WT}" --branch "${BRANCH:-}" --outcome "$outcome"
     --exit-code "${OUTCOME_EXIT:-0}" --integration-ref "$integ"
-    --registry-cli "$cli")
+    --registry-cli "$cli" --owner-pid "$owner_pid")
   [ -n "$seat" ] && args+=(--seat "$seat")
   [ -n "$session" ] && args+=(--session "$session")
   [ -n "${WT_REG_CREATE_ERROR:-}" ] && args+=(--create-error "$WT_REG_CREATE_ERROR")
@@ -8990,9 +8985,14 @@ if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$WORKTREE_MANAGED" -eq 1 ]; then
       # Item 3: the resource is being recorded through the registry even though the intent
       # could not be written; keep going, but say so (never silent, never delete).
       printf 'dispatch-hetero: wt-registry: intent record not writable (%s); registry create persisted, continuing without the intent record\n' "$WORKTREE_INTENT_ERROR" >&2
-      WT_PENDING_RECORD=""
+      # pending-record-undone fix: the record did NOT persist. WT_PENDING_RECORD stays empty
+      # here and the fallback below must NOT copy WORKTREE_INTENT_RECORD back — under set -u an
+      # unset variable would abort before the add (intent-only failure forbids add), and a path
+      # left set would point crash recovery at a file that was never written.
     }
-  if [ -z "$WT_PENDING_RECORD" ]; then WT_PENDING_RECORD="$WORKTREE_INTENT_RECORD"; fi
+  # Assign ONLY from a write that actually published (worktree_intent_write clears the
+  # variable on every failure path); an empty value here means "no pending record".
+  WT_PENDING_RECORD="$WORKTREE_INTENT_RECORD"
   _wt_creation_test_checkpoint after-pending
 elif [ "$WORKTREE_REUSED" -eq 0 ]; then
   _wt_prepare_common_excludes \
@@ -13400,7 +13400,7 @@ dispatch_detached_run() {
     # boundary with the parent's reads. declare -p on a possibly-unset name prints nothing
     # (the || true keeps set -u safe); the child then sees the same disabled-or-active state.
     declare -p AUTOPILOT_WT_REGISTRY_CLI WT_REGISTRY_STATE AUTOPILOT_WT_REGISTRY_SEAT 2>/dev/null || true
-    declare -p WT_REGISTRY_ACTIVE WT_REG_CLI WT_REG_ID WT_REG_REV WT_REG_GEN WT_REG_CREATE_OK WT_REG_ACTIVATE_OK WT_REG_CREATE_ERROR 2>/dev/null || true
+    declare -p WT_REGISTRY_ACTIVE WT_REG_CLI WT_REG_ID WT_REG_REV WT_REG_GEN WT_REG_CREATE_OK WT_REG_ACTIVATE_OK WT_REG_ACTIVATE_PID WT_REG_CREATE_ERROR 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true

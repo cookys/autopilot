@@ -27,9 +27,14 @@
 //   closeout   --repo <dir> --run <run-id> [--worktree <path>] [--outcome <o>]
 //              [--exit-code <rc>] [--retain-reason <r>] [--lease-until <epoch>]
 //              [--integration-ref <ref>] [--registry-cli <path>] [--seat <s>] [--session <id>]
-//              [--create-error <text>]
+//              [--create-error <text>] [--owner-pid <pid>]
 //   recover    --repo <dir> --run <run-id> [--registry-cli <path>] [--seat <s>] [--session <id>] [--force]
 //   inventory  [--registry-cli <path>]            # read-only list of registry resources
+//
+// `--owner-pid` (closeout) is the pid the rail recorded as the registry owner (the dispatch
+// shell's $$, what `activate --pid` stored). The release step presents it as `release --pid`
+// so the registry's owner check matches; without it the closeout child's own pid would be
+// presented and the release refused (rc 22). Absent => the child's own pid (legacy shape).
 //
 // `recover` is the CLI-recovery entry: it re-runs the closeout for a run whose records still
 // carry a `create_or_activate_failed` / owner-dead trace (the persistent-intent retry the plan
@@ -234,6 +239,12 @@ function readIntentRecords(repo, runId) {
 function closeout(input) {
   const repo = path.resolve(input.repo || process.cwd());
   const runId = input.run || '';
+  // The rail passes --owner-pid: the dispatch shell pid that `activate` recorded as the
+  // registry owner. The registry release refuses (rc 22) a presented pid that differs from
+  // the stored owner, so the release below must present THIS value, never process.pid (the
+  // node closeout child is a different process). Absent => fall back to process.pid (the
+  // pre-wiring shape: an owner-less record, or a caller that recorded this pid).
+  const ownerPid = Number.isInteger(input.ownerPid) && input.ownerPid > 0 ? input.ownerPid : process.pid;
   const worktree = input.worktree ? path.resolve(input.worktree) : '';
   const outcome = input.outcome || 'interrupted';
   const exitCode = input.exitCode || '';
@@ -396,7 +407,7 @@ function closeout(input) {
     '--expect-revision', String(rev2),
     ...(input.seat ? ['--seat', input.seat] : []),
     ...(input.session ? ['--session', input.session] : []),
-    ...(Number.isInteger(process.pid) && process.pid > 0 ? ['--pid', String(process.pid)] : []),
+    ...(Number.isInteger(ownerPid) && ownerPid > 0 ? ['--pid', String(ownerPid)] : []),
   ]);
   if (rel.rc !== 0) {
     // A release refusal (owner mismatch, CAS) is a failure to keep — never delete.
@@ -421,7 +432,14 @@ function recover(input) {
   if (intents.length === 0) {
     return { schema: SCHEMA, ok: true, action: 'noop', why: 'no intent records for run' };
   }
-  const planned = (intents.find((i) => i.rec && i.rec.planned_path) || {}).planned_path || '';
+  // recover-path-sentinel fix: readIntentRecords returns {file, rec} WRAPPERS —
+  // planned_path lives on rec, not on the wrapper. The old `(intents.find(...) || {}).
+  // planned_path` read the wrapper, so planned was ALWAYS empty and closeout ran with no
+  // worktree: both path-sentinel comparisons inside closeout were skipped before fail.
+  // Take rec.planned_path from the first intent that actually carries one and pass that
+  // ABSOLUTE path as closeout's worktree, so a mismatch returns path_sentinel_mismatch
+  // without mutating. An explicit --worktree still wins (the caller bound the path).
+  const planned = (intents.find((i) => i.rec && typeof i.rec.planned_path === 'string' && i.rec.planned_path) || { rec: {} }).rec.planned_path || '';
   const worktree = input.worktree || planned;
 
   // Owner-alive guard (the recovery must never race a live owner): the registry record's pid is
@@ -442,7 +460,7 @@ function recover(input) {
   const result = closeout({
     repo,
     run: runId,
-    worktree,
+    worktree: input.worktree || planned,
     outcome: input.outcome || 'interrupted',
     retainReason: 'create_or_activate_failed',
     integrationRef: input.integrationRef || 'develop',
@@ -492,6 +510,8 @@ function inventory(input) {
 
 function main(argv) {
   const cmd = argv[2];
+  const ownerPidRaw = arg(argv, '--owner-pid');
+  const ownerPid = ownerPidRaw !== '' && Number.isInteger(Number(ownerPidRaw)) ? Number(ownerPidRaw) : null;
   const input = {
     repo: arg(argv, '--repo'),
     run: arg(argv, '--run'),
@@ -506,6 +526,7 @@ function main(argv) {
     seat: arg(argv, '--seat'),
     session: arg(argv, '--session'),
     createError: arg(argv, '--create-error'),
+    ownerPid,
     force: argv.includes('--force'),
   };
   if (cmd === 'closeout') {

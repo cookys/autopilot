@@ -539,4 +539,425 @@ SIG_OK_REC="$(WT_REGISTRY_STATE="$SIG_OK_STATE_ROOT" bash "$REG" get --id wtf-si
 assert_eq "$(jget "$SIG_OK_REC" state)" "retained" "negctl signal-exit GREEN: real script retains the interrupted record"
 assert_eq "$(jget "$SIG_OK_REC" retain_reason)" "interrupted" "negctl signal-exit GREEN: retain reason is interrupted"
 
+# Round-2 section replacement for hooks/tests/dispatch-wt-finalize.test.sh
+# (lines 542-874 of the current file are the flawed draft; replace with this.)
+# Fleet-Task 01M9WEXAGS9AX4Q7F35MHZ5E3B — grok MUST-FIX 1-4, each with a
+# negative control that turns RED when the fix is removed. No fake ps, no PATH
+# shim, no signal to a process this suite did not start. pid 99999999 below is
+# only ever READ through /proc (never signalled) and is above pid_max, so it can
+# never name a real process.
+
+# ============================================================================
+# Round-2 shared machinery
+# ============================================================================
+
+# reg_all_states <state-root> — "<resource_id>:<state>" per line, sorted.
+reg_all_states() {
+  local root="$1"
+  WT_REGISTRY_STATE="$root" bash "$REG" list --json 2>/dev/null | node -e '
+    let s=""; process.stdin.on("data", (d) => { s += d; }).on("end", () => {
+      let rows; try { rows = JSON.parse(s); } catch { rows = []; }
+      const out = (Array.isArray(rows) ? rows : []).map((r) => String(r.resource_id) + ":" + String(r.state)).sort();
+      process.stdout.write(out.join("\n"));
+    });
+  '
+}
+
+# wt_instance_sha <worktree-dir> — the --expected-worktree-instance attestation,
+# the same shape the reuse rail itself hashes (schema/birthtime/device/inode/path).
+wt_instance_sha() {
+  node - "$1" <<'NODE'
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const worktree = path.resolve(process.argv[2]);
+const stat = fs.statSync(worktree, { bigint: true });
+process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
+  birthtime_ns: stat.birthtimeNs.toString(),
+  device: stat.dev.toString(),
+  inode: stat.ino.toString(),
+  schema: 1,
+  worktree,
+})).digest('hex'));
+NODE
+}
+
+# MUT tree for mutant dispatch scripts. dispatch-hetero.sh resolves its libs and every helper
+# from $SELF_DIR (its own scripts/ dir), so a mutant placed in <mut-root>/scripts must find the
+# real siblings there: case-5's tree shape (top-level dir symlinks + one symlink per scripts/*
+# entry, lib/ among them) with ONLY dispatch-hetero.sh replaced by the mutant copy.
+MUT2_ROOT="$TEST_TMP/wtf-r2-mut"
+mkdir -p "$MUT2_ROOT/scripts"
+ln -s "$REPO_ROOT/src" "$MUT2_ROOT/src"
+for d in agents bin config docs evals evidence hooks mods platforms profiles project project-config-template references schemas skills tests tools website; do
+  [ -e "$MUT2_ROOT/$d" ] || ln -s "$REPO_ROOT/$d" "$MUT2_ROOT/$d"
+done
+for f in "$REPO_ROOT"/scripts/*; do ln -sfn "$f" "$MUT2_ROOT/scripts/$(basename "$f")"; done
+rm -f "$MUT2_ROOT/scripts/dispatch-hetero.sh"
+
+# dispatch_r2 <script> <repo> <run> <branch> <state-root> <agy-bin> <root-run-id>
+#   [KEY=VAL env assignments...] [-- dispatch args...]
+# dispatch_wtf with the script and the marker root identity as parameters: a red
+# side runs the MUTANT script, and a reuse dispatch must present the FIRST
+# dispatch's root id (the marker root-identity precondition compares against
+# AUTOPILOT_WORKTREE_ROOT_RUN_ID). Env assignments before the `--` marker go to
+# `env` (later assignments win); words after it go to dispatch.
+dispatch_r2() {
+  local script="$1" repo="$2" run="$3" branch="$4" state_root="$5" agy_bin="$6" root="$7"; shift 7
+  local -a envs=() dispatch_args=() seen_marker=0
+  for a in "$@"; do
+    if [ "$a" = "--" ]; then seen_marker=1; continue; fi
+    if [ "$seen_marker" -eq 1 ]; then dispatch_args+=("$a"); else envs+=("$a"); fi
+  done
+  (
+    cd "$repo" || exit 98
+    env HOME="$HOOK_HOME" \
+      AUTOPILOT_DISPATCH_MANIFEST=0 \
+      AUTOPILOT_PARENT_RUN_ID="wtf-parent-p0" \
+      AUTOPILOT_ROOT_RUN_ID="wtf-root-$run" \
+      AUTOPILOT_WORKTREE_ROOT_RUN_ID="$root" \
+      AUTOPILOT_DISPATCH_DEPTH=1 \
+      AUTOPILOT_WT_REGISTRY_CLI="$REG" \
+      WT_REGISTRY_STATE="$state_root" \
+      "${envs[@]}" \
+      "$script" --no-verify-tip \
+        --branch "$branch" \
+        --prompt-file "$PROMPT" \
+        --runner agy \
+        --agy-bin "$agy_bin" \
+        --context-window off \
+        --run-id "$run" \
+        ${dispatch_args[@]+"${dispatch_args[@]}"}
+  )
+}
+
+# ============================================================================
+# case 6 — pending-record-undone (MUST-FIX 1). The intent dir is pre-created READ-ONLY
+# (case 1's proven fixture shape) while the registry create PERSISTS: mktemp cannot
+# allocate inside the unwritable dir, the write returns 1 with nothing published, and the
+# dispatch continues (rc 0, the registry carries the recovery trace). The pre-existing
+# crash-recovery record inside that dir is NEVER deleted (the reconcile's foreign-record
+# rm fails on the same EACCES — an unchecked rc, the same shape case 1 relies on), and
+# WT_PENDING_RECORD stays empty — the post-marker cleanup
+# ([ -n "$WT_PENDING_RECORD" ] && rm -f -- ...) must have nothing to consume.
+# ============================================================================
+PR6_REPO="$TEST_TMP/wtf-p6-repo"; init_wtf_repo "$PR6_REPO"
+git -C "$PR6_REPO" config user.email wtf@test; git -C "$PR6_REPO" config user.name wtf
+PR6_STATE="$TEST_TMP/wtf-p6-state"; mkdir -p "$PR6_STATE"
+PR6_INTENT="$PR6_REPO/.git/autopilot-worktree-creation"; mkdir -p "$PR6_INTENT"
+# A crash-recovery record that predates this dispatch: crash recovery's file, not
+# ours. The rail must leave it alone.
+PR6_SEED="$PR6_INTENT/wtf-p6-seed.abc123.json"
+printf '%s\n' '{"schema":1,"root_run_id":"wtf-root-wtf-p6-seed","run_id":"wtf-p6-seed","loop_id":"wtf-p6-seed","branch":"hetero/wtf-p6-seed","base_sha":"0000000000000000000000000000000000000000","planned_path":"/nonexistent"}' > "$PR6_SEED"
+# The write's mktemp cannot allocate inside a read-only dir: the write returns 1 with
+# nothing published, and the registry seam (a working fake) persists create.
+chmod 555 "$PR6_INTENT"
+PR6_OUT="$TEST_TMP/wtf-p6.out"
+dispatch_wtf "$PR6_REPO" "wtf-p6-1" "hetero/wtf-p6-1" "" \
+  AUTOPILOT_WT_REGISTRY_CLI="$REG" \
+  WT_REGISTRY_STATE="$PR6_STATE" > "$PR6_OUT" 2>&1
+PR6_RC=$?
+chmod 755 "$PR6_INTENT"
+if [ "$PR6_RC" != 0 ]; then echo "--- case6 dispatch output unexpectedly failed (first 20 lines) ---" >&2; head -20 "$PR6_OUT" >&2; fi
+assert_eq "$PR6_RC" "0" "case6 intent-write failure with persisted create continues (rc 0)"
+assert_contains "$(cat "$PR6_OUT")" "intent record not writable" "case6 warned the intent record was not published"
+assert_contains "$(cat "$PR6_OUT")" '"status": "committed"' "case6 dispatch committed without the intent record"
+# The orphan-add HEAD is a root commit, never an ancestor of develop, so the
+# release class cannot prove reclaimability: the closeout retains at the floor.
+assert_eq "$(reg_get_state "$PR6_STATE" "wtf-p6-1")" "retained" "case6 registry record closed out at the retained floor"
+assert_file_exists "$PR6_SEED" "case6 the pre-existing recovery record was NOT deleted"
+PR6_PUBLISHED="$(find "$PR6_INTENT" -name 'wtf-p6-1.*' 2>/dev/null | wc -l)"
+assert_eq "$PR6_PUBLISHED" "0" "case6 the failed write published no phantom record (dir held only the seed)"
+PR6_REC="$(WT_REGISTRY_STATE="$PR6_STATE" bash "$REG" get --id wtf-p6-1 --json)"
+assert_eq "$(jget "$PR6_REC" source)" "dispatch-hetero" "case6 registry create persisted (source dispatch-hetero)"
+
+# case 6 negative control: remove the pending binding (the fix line). The write-FAILS
+# fixture cannot show the removal (the lib clears WORKTREE_INTENT_RECORD on every
+# failure, so the mutant and the fix agree there). The binding's load-bearing pair is a
+# PUBLISHED file: green twin = the real script on a writable intent dir — the write
+# publishes and the post-marker cleanup CONSUMES the record (nothing of this run remains
+# in the dir); red side = the mutant (binding removed) on the same shape — the published
+# record is NEVER consumed and LEAKS in the intent dir. The mutant runs WITH the registry
+# seam (same as the green twin, so the two sides differ only in the mutated line): the
+# mutant's intent write fails the same way the real script's does, the warning branch
+# keeps going, and the mutant — missing the binding — leaves WT_PENDING_RECORD carrying
+# whatever an earlier step set. sed_mutant refuses a missed anchor, so a silent no-op
+# mutation can never masquerade as a red.
+PR6_MUT="$MUT2_ROOT/scripts/dispatch-mut6.sh"
+sed_mutant "$DISPATCH" "$PR6_MUT" \
+  's@^  WT_PENDING_RECORD="$WORKTREE_INTENT_RECORD"$@  true  # MUTANT: pending binding removed@'
+assert_neq "$(grep -c 'MUTANT: pending binding removed' "$PR6_MUT")" "0" "case6 negctl mutant carries the injected marker"
+assert_eq "$(grep -c 'WT_PENDING_RECORD="$WORKTREE_INTENT_RECORD"' "$PR6_MUT")" "0" "case6 negctl the real binding line is gone from the mutant"
+PR6_OK_REPO="$TEST_TMP/wtf-p6-ok-repo"; init_wtf_repo "$PR6_OK_REPO"
+git -C "$PR6_OK_REPO" config user.email wtf@test; git -C "$PR6_OK_REPO" config user.name wtf
+PR6_OK_STATE="$TEST_TMP/wtf-p6-ok-state"; mkdir -p "$PR6_OK_STATE"
+PR6_OK_INTENT="$PR6_OK_REPO/.git/autopilot-worktree-creation"; mkdir -p "$PR6_OK_INTENT"
+PR6_OK_OUT="$TEST_TMP/wtf-p6-ok.out"
+dispatch_r2 "$DISPATCH" "$PR6_OK_REPO" "wtf-p6-3" "hetero/wtf-p6-3" "$PR6_OK_STATE" "$STUB_AGY" "wtf-root-wtf-p6-3" \
+  > "$PR6_OK_OUT" 2>&1
+PR6_OK_RC=$?
+if [ "$PR6_OK_RC" != 0 ]; then echo "--- case6 negctl green-twin output (first 20 lines) ---" >&2; head -20 "$PR6_OK_OUT" >&2; fi
+assert_eq "$PR6_OK_RC" "0" "case6 negctl green twin (real script) rc 0"
+PR6_OK_LEFT="$(find "$PR6_OK_INTENT" -name 'wtf-p6-3.*' 2>/dev/null | wc -l)"
+assert_eq "$PR6_OK_LEFT" "0" "case6 negctl GREEN: the real script consumed the published record at the post-marker cleanup"
+PR6_MUT_REPO="$TEST_TMP/wtf-p6-mut-repo"; init_wtf_repo "$PR6_MUT_REPO"
+git -C "$PR6_MUT_REPO" config user.email wtf@test; git -C "$PR6_MUT_REPO" config user.name wtf
+PR6_MUT_STATE="$TEST_TMP/wtf-p6-mut-state"; mkdir -p "$PR6_MUT_STATE"
+PR6_MUT_OUT="$TEST_TMP/wtf-p6-mut.out"
+dispatch_r2 "$PR6_MUT" "$PR6_MUT_REPO" "wtf-p6-4" "hetero/wtf-p6-4" "$PR6_MUT_STATE" "$STUB_AGY" "wtf-root-wtf-p6-4" \
+  > "$PR6_MUT_OUT" 2>&1
+PR6_MUT_RC=$?
+if [ "$PR6_MUT_RC" != 0 ]; then echo "--- case6 negctl output (first 20 lines) ---" >&2; head -20 "$PR6_MUT_OUT" >&2; fi
+assert_eq "$PR6_MUT_RC" "0" "case6 negctl mutant run also continues (the binding removal must not break the dispatch)"
+PR6_MUT_LEFT="$(find "$PR6_MUT_REPO/.git/autopilot-worktree-creation" -name 'wtf-p6-4.*' 2>/dev/null | wc -l)"
+assert_neq "$PR6_MUT_LEFT" "0" "case6 negctl RED: without the binding the published intent record LEAKS (the post-marker cleanup never consumed it)"
+
+# ============================================================================
+# case 7 — recover-path-sentinel (MUST-FIX 2). recover() must read rec.planned_path
+# from the {file, rec} wrapper and pass it as closeout's worktree, so a record
+# whose registry path differs from the intent's planned path fails closed with
+# path_sentinel_mismatch and NEVER mutates the record.
+# ============================================================================
+RS_REPO="$TEST_TMP/wtf-p7-repo"; init_wtf_repo "$RS_REPO"
+git -C "$RS_REPO" config user.email wtf@test; git -C "$RS_REPO" config user.name wtf
+RS_STATE="$TEST_TMP/wtf-p7-state"; mkdir -p "$RS_STATE"
+RS_INTENT="$RS_REPO/.git/autopilot-worktree-creation"; mkdir -p "$RS_INTENT"
+RS_WT="$TEST_TMP/wtf-p7-wt"; mkdir -p "$RS_WT"
+RS_OTHER="$TEST_TMP/wtf-p7-elsewhere"   # the registry record's path, deliberately different
+# A dead-owner record (pid 99999999 never exists; /proc read only) whose registry
+# path differs from the intent's planned_path.
+WT_REGISTRY_STATE="$RS_STATE" bash "$REG" create \
+  --id "wtf-p7-1" --path "$RS_OTHER" --source test --resource-type worktree \
+  --owner-seat "$REG_SEAT" --run-id "wtf-p7-1" --branch-ref "hetero/wtf-p7-1" \
+  --integration-ref develop >/dev/null
+WT_REGISTRY_STATE="$RS_STATE" bash "$REG" activate \
+  --id "wtf-p7-1" --expect-revision 1 --expect-generation 1 \
+  --path "$RS_OTHER" --repo "$RS_REPO" --git-common-dir "$RS_REPO/.git" --git-dir "$RS_REPO/.git" \
+  --device 1 --inode 1 --branch-ref "hetero/wtf-p7-1" --integration-ref develop \
+  --owner-seat "$REG_SEAT" --run-id "wtf-p7-1" --pid 99999999 >/dev/null
+printf '{"schema":1,"root_run_id":"wtf-root-wtf-p7-1","run_id":"wtf-p7-1","loop_id":"wtf-p7-1","branch":"hetero/wtf-p7-1","base_sha":"%s","planned_path":"%s"}\n' \
+  "$(git -C "$RS_REPO" rev-parse HEAD)" "$RS_WT" > "$RS_INTENT/wtf-p7-1.aaaaaa.json"
+RS_REV_BEFORE="$(WT_REGISTRY_STATE="$RS_STATE" bash "$REG" get --id wtf-p7-1 --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).revision)))')"
+RS_OUT="$(WT_REGISTRY_STATE="$RS_STATE" node "$CLOSEOUT_JS" recover \
+  --repo "$RS_REPO" --run "wtf-p7-1" --registry-cli "$REG" --seat "$REG_SEAT" 2>/dev/null)"
+assert_eq "$(jget "$RS_OUT" why)" "path_sentinel_mismatch" "case7 recover binds rec.planned_path and the sentinel refuses the mismatch"
+assert_eq "$(reg_get_state "$RS_STATE" "wtf-p7-1")" "active" "case7 the mismatched record was NOT mutated by recover"
+RS_REV_AFTER="$(WT_REGISTRY_STATE="$RS_STATE" bash "$REG" get --id wtf-p7-1 --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).revision)))')"
+assert_eq "$RS_REV_AFTER" "$RS_REV_BEFORE" "case7 the record revision did not move (no mutation at all)"
+
+# case 7 negative control: read planned_path from the WRAPPER again (the old
+# shape). planned is then always empty, closeout runs with NO worktree, both
+# path-sentinel comparisons are skipped, and the fail class mutates the record —
+# the case-7 assertions turn RED.
+RS_MUT_JS="$TEST_TMP/wtf-p7-mut-closeout.js"
+sed_mutant "$CLOSEOUT_JS" "$RS_MUT_JS" \
+  's@^  const planned = .*@  const planned = (intents.find((i) => i.file) || {}).planned_path || "";// MUTANT: wrapper read@'
+assert_neq "$(grep -c 'MUTANT: wrapper read' "$RS_MUT_JS")" "0" "case7 negctl mutant carries the injected marker"
+# The mutant run mutates the record; give it its OWN copy of the fixture so the
+# green side's record stays pristine for any later reader.
+RS_MUT_REPO="$TEST_TMP/wtf-p7-mut-repo"; init_wtf_repo "$RS_MUT_REPO"
+git -C "$RS_MUT_REPO" config user.email wtf@test; git -C "$RS_MUT_REPO" config user.name wtf
+RS_MUT_STATE="$TEST_TMP/wtf-p7-mut-state"; mkdir -p "$RS_MUT_STATE"
+RS_MUT_INTENT="$RS_MUT_REPO/.git/autopilot-worktree-creation"; mkdir -p "$RS_MUT_INTENT"
+WT_REGISTRY_STATE="$RS_MUT_STATE" bash "$REG" create \
+  --id "wtf-p7-2" --path "$RS_OTHER" --source test --resource-type worktree \
+  --owner-seat "$REG_SEAT" --run-id "wtf-p7-2" --branch-ref "hetero/wtf-p7-2" \
+  --integration-ref develop >/dev/null
+WT_REGISTRY_STATE="$RS_MUT_STATE" bash "$REG" activate \
+  --id "wtf-p7-2" --expect-revision 1 --expect-generation 1 \
+  --path "$RS_OTHER" --repo "$RS_MUT_REPO" --git-common-dir "$RS_MUT_REPO/.git" --git-dir "$RS_MUT_REPO/.git" \
+  --device 1 --inode 1 --branch-ref "hetero/wtf-p7-2" --integration-ref develop \
+  --owner-seat "$REG_SEAT" --run-id "wtf-p7-2" --pid 99999999 >/dev/null
+printf '{"schema":1,"root_run_id":"wtf-root-wtf-p7-2","run_id":"wtf-p7-2","loop_id":"wtf-p7-2","branch":"hetero/wtf-p7-2","base_sha":"%s","planned_path":"%s"}\n' \
+  "$(git -C "$RS_MUT_REPO" rev-parse HEAD)" "$RS_WT" > "$RS_MUT_INTENT/wtf-p7-2.aaaaaa.json"
+RS_MUT_OUT="$(WT_REGISTRY_STATE="$RS_MUT_STATE" node "$RS_MUT_JS" recover \
+  --repo "$RS_MUT_REPO" --run "wtf-p7-2" --registry-cli "$REG" --seat "$REG_SEAT" 2>/dev/null)"
+assert_neq "$(jget "$RS_MUT_OUT" why)" "path_sentinel_mismatch" "case7 negctl RED: the wrapper read loses the sentinel (the mutant does not refuse)"
+assert_neq "$(reg_get_state "$RS_MUT_STATE" "wtf-p7-2")" "active" "case7 negctl RED: the mutant mutated the record the real lib refuses to touch"
+
+# ============================================================================
+# case 8 — release-owner-pid (MUST-FIX 3). activate stored the DISPATCH SHELL pid
+# ($$) as the registry owner; the registry release refuses (22) a presented pid
+# that differs from the stored owner. The exit closeout must present that pid
+# (--owner-pid from _wt_reg_closeout, carried across the setsid detach), never
+# its own node child pid. 8a: end-to-end dispatch. 8c: the closeout lib directly.
+# ============================================================================
+# case 8a — end-to-end pid identity (the observable the fixture CAN see). The fixture's
+# argv trace only records CLI invocations (rail → node lib never passes through it), and a
+# committed dispatch never reaches `release` (the record's HEAD is not an ancestor of
+# develop → integration_unproven → retain), so the release presentation itself is proven
+# at the lib level in 8c. What 8a proves: activate stored the DISPATCH SHELL pid as the
+# registry owner (the closeout's --owner-pid source), and the record still reached its
+# terminal retained state through the real closeout path.
+RO8_REPO="$TEST_TMP/wtf-p8-repo"; init_wtf_repo "$RO8_REPO"
+git -C "$RO8_REPO" config user.email wtf@test; git -C "$RO8_REPO" config user.name wtf
+RO8_STATE="$TEST_TMP/wtf-p8-state"; mkdir -p "$RO8_STATE"
+RO8_PIDFILE="$TEST_TMP/wtf-p8-pid"
+rm -f "$RO8_PIDFILE"
+RO8_OUT="$TEST_TMP/wtf-p8.out"
+# dispatch_with's launcher subshell writes $BASHPID to the pidfile and then
+# exec-optimizes the trailing `env` command, so the pidfile value IS the dispatch
+# shell pid — the same $$ activate records as the registry owner.
+dispatch_with "$DISPATCH" "$RO8_REPO" "wtf-p8-1" "hetero/wtf-p8-1" "$RO8_STATE" "$STUB_AGY" \
+  --env "$RO8_PIDFILE" --keep-worktree --retain-owner "wtf-root-wtf-p8-1" \
+  --retain-reason wtf-p8 --retain-until "$(( $(date +%s) + 3600 ))" > "$RO8_OUT" 2>&1
+RO8_RC=$?
+assert_eq "$RO8_RC" "0" "case8a dispatch rc 0"
+RO8_PID="$(cat "$RO8_PIDFILE" 2>/dev/null || true)"
+assert_neq "$RO8_PID" "" "case8a launcher pidfile carries the dispatch shell pid"
+RO8_REC="$(WT_REGISTRY_STATE="$RO8_STATE" bash "$REG" get --id wtf-p8-1 --json)"
+RO8_REG_PID="$(jget "$RO8_REC" pid)"
+assert_eq "$RO8_REG_PID" "$RO8_PID" "case8a the registry record's owner pid IS the dispatch shell pid (activate stored $$)"
+assert_neq "$RO8_REG_PID" "$$" "case8a the stored owner pid is not this test shell's pid (the closeout child could not have been it either)"
+assert_eq "$(jget "$RO8_REC" state)" "retained" "case8a keep-lease record retained at closeout"
+# The retained record must have gone THROUGH finish+retain (a terminal state reached by the
+# real closeout, not a fail-open warning): the fake records every legal transition.
+RO8_REC_JSON="$(WT_REGISTRY_STATE="$RO8_STATE" bash "$REG" get --id wtf-p8-1 --json)"
+assert_eq "$(jget "$RO8_REC_JSON" reason)" "retained" "case8a the record's terminal transition ran (reason retained — the closeout did not fail open)"
+
+# --- 8c: the closeout lib directly. A proven-reclaimable record (HEAD is an
+# ancestor of develop, no live pid in the worktree, dead recorded owner) with
+# --owner-pid = the stored owner releases; the mutant (pre-fix default
+# process.pid) presents the node child pid and the registry refuses 22.
+RL_REPO="$TEST_TMP/wtf-p8c-repo"; init_wtf_repo "$RL_REPO"
+git -C "$RL_REPO" config user.email wtf@test; git -C "$RL_REPO" config user.name wtf
+RL_WT="$TEST_TMP/wtf-p8c-wt"
+git -C "$RL_REPO" worktree add -q -b hetero/wtf-p8c-1 "$RL_WT" develop
+RL_STATE="$TEST_TMP/wtf-p8c-state"; mkdir -p "$RL_STATE"
+rl_prepare() { # <state-root> <id> — create+activate+finish, recorded owner = $$
+  local root="$1" id="$2"
+  WT_REGISTRY_STATE="$root" bash "$REG" create \
+    --id "$id" --path "$RL_WT" --source dispatch-hetero --resource-type worktree \
+    --owner-seat "$REG_SEAT" --run-id "$id" --branch-ref "hetero/wtf-p8c-1" \
+    --integration-ref develop >/dev/null
+  WT_REGISTRY_STATE="$root" bash "$REG" activate \
+    --id "$id" --expect-revision 1 --expect-generation 1 \
+    --path "$RL_WT" --repo "$RL_REPO" --git-common-dir "$RL_REPO/.git" --git-dir "$RL_REPO/.git" \
+    --device 1 --inode 1 --branch-ref "hetero/wtf-p8c-1" --integration-ref develop \
+    --owner-seat "$REG_SEAT" --run-id "$id" --pid "$$" >/dev/null
+  WT_REGISTRY_STATE="$root" bash "$REG" finish \
+    --id "$id" --expect-revision 2 --expect-generation 1 --exit-code 0 --reason "closeout:committed" >/dev/null
+}
+rl_prepare "$RL_STATE" "wtf-p8c-1"
+RL_OUT="$(WT_REGISTRY_STATE="$RL_STATE" node "$CLOSEOUT_JS" closeout \
+  --repo "$RL_REPO" --run "wtf-p8c-1" --worktree "$RL_WT" --outcome committed \
+  --exit-code 0 --integration-ref develop --registry-cli "$REG" --seat "$REG_SEAT" --owner-pid "$$" 2>/dev/null)"
+assert_eq "$(jget "$RL_OUT" action)" "released" "case8c the real lib presents the recorded owner pid and releases"
+assert_eq "$(reg_get_state "$RL_STATE" "wtf-p8c-1")" "released" "case8c record released"
+# Negative control: the pre-fix ownerPid default (process.pid). Same record shape,
+# a second record in the same state root.
+RL_MUT_JS="$TEST_TMP/wtf-p8c-mut-closeout.js"
+sed_mutant "$CLOSEOUT_JS" "$RL_MUT_JS" \
+  's@^  const ownerPid = Number.isInteger(input.ownerPid) \&\& input.ownerPid > 0 ? input.ownerPid : process.pid;$@  const ownerPid = process.pid;  // MUTANT: pre-fix ownerPid default@'
+assert_neq "$(grep -c 'MUTANT: pre-fix ownerPid default' "$RL_MUT_JS")" "0" "case8c negctl mutant carries the injected marker"
+rl_prepare "$RL_STATE" "wtf-p8c-2"
+RL_MUT_OUT="$(WT_REGISTRY_STATE="$RL_STATE" node "$RL_MUT_JS" closeout \
+  --repo "$RL_REPO" --run "wtf-p8c-2" --worktree "$RL_WT" --outcome committed \
+  --exit-code 0 --integration-ref develop --registry-cli "$REG" --seat "$REG_SEAT" --owner-pid "$$" 2>/dev/null)"
+assert_eq "$(jget "$RL_MUT_OUT" why)" "release_failed: rc=22" "case8c negctl RED: presenting the child pid makes release refuse (22)"
+assert_neq "$(reg_get_state "$RL_STATE" "wtf-p8c-2")" "released" "case8c negctl RED: the refused release did not release the record"
+
+# ============================================================================
+# case 9 — reuse-creating-orphan (MUST-FIX 4). A --reuse-worktree whose run id has
+# NO registry record must NOT insert a `creating` row: _wt_reg_record_existing is
+# get-only, prints ONE stderr line, and writes nothing when no row exists. The
+# worktree stays; the dispatch stays green.
+# ============================================================================
+RU_REPO="$TEST_TMP/wtf-p9-repo"; init_wtf_repo "$RU_REPO"
+git -C "$RU_REPO" config user.email wtf@test; git -C "$RU_REPO" config user.name wtf
+RU_STATE="$TEST_TMP/wtf-p9-state"; mkdir -p "$RU_STATE"
+# The retention lease must be BYTE-IDENTICAL across the two dispatches (the reuse
+# preconditions compare owner/reason-sha/expiry by string equality).
+RU_UNTIL="$(( $(date +%s) + 7200 ))"
+RU_OUT1="$TEST_TMP/wtf-p9-1.out"
+dispatch_r2 "$DISPATCH" "$RU_REPO" "wtf-p9-1" "hetero/wtf-p9-1" "$RU_STATE" "$STUB_AGY" "wtf-root-wtf-p9-1" \
+  -- --keep-worktree --retain-owner "wtf-root-wtf-p9-1" --retain-reason wtf-p9 \
+     --retain-until "$RU_UNTIL" > "$RU_OUT1" 2>&1
+RU_RC1=$?
+if [ "$RU_RC1" != 0 ]; then echo "--- case9 first dispatch output (first 25 lines) ---" >&2; head -25 "$RU_OUT1" >&2; fi
+assert_eq "$RU_RC1" "0" "case9 first dispatch (prepare) rc 0"
+RU_JSON1="$(grep '^{' "$RU_OUT1" | tail -n 1)"
+RU_WT="$(jget "$RU_JSON1" worktree)"
+RU_COMMIT="$(jget "$RU_JSON1" commit)"
+assert_neq "$RU_WT" "" "case9 first dispatch worktree path reported"
+assert_neq "$RU_COMMIT" "" "case9 first dispatch commit reported"
+assert_eq "$(reg_get_state "$RU_STATE" "wtf-p9-1")" "retained" "case9 prepare record retained"
+RU_INSTANCE="$(wt_instance_sha "$RU_WT")"
+assert_neq "$RU_INSTANCE" "" "case9 instance attestation computed"
+# The reuse dispatch: NEW run id (no registry record for it), the FIRST dispatch's
+# root identity, --base = the commit the first dispatch reported (the reuse
+# precondition compares worktree HEAD against --base), the SAME retention lease.
+# A committing stub for the reuse dispatch: a NEW file so HEAD moves past RU_COMMIT
+# (STUB_AGY's wtf-leaf.txt already exists with identical content — re-running it would
+# leave nothing to commit and the outcome would be no_op, exit 1).
+RU_STUB="$TEST_TMP/wtf-p9-agy"
+cat > "$RU_STUB" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "fixture p9" > wtf-p9-leaf2.txt
+git add wtf-p9-leaf2.txt
+git -c user.email=wtf@test -c user.name=wtf commit -q -m "test: wtf p9 reuse leaf"
+"$AGY_FIXTURE_HELPER"
+STUB
+chmod +x "$RU_STUB"
+make_agy_stub_versioned "$RU_STUB"
+RU_OUT2="$TEST_TMP/wtf-p9-2.out"
+# --base goes AFTER the `--` marker: a dispatch arg, not an `env` assignment (words
+# before the marker land in the env array and env tries to exec them → rc 127).
+dispatch_r2 "$DISPATCH" "$RU_REPO" "wtf-p9-2" "hetero/wtf-p9-1" "$RU_STATE" "$RU_STUB" "wtf-root-wtf-p9-1" \
+  -- --base "$RU_COMMIT" \
+     --keep-worktree --reuse-worktree "$RU_WT" \
+     --expected-worktree-instance "$RU_INSTANCE" \
+     --retain-owner "wtf-root-wtf-p9-1" --retain-reason wtf-p9 \
+     --retain-until "$RU_UNTIL" > "$RU_OUT2" 2>&1
+RU_RC2=$?
+if [ "$RU_RC2" != 0 ]; then echo "--- case9 reuse output (first 25 lines) ---" >&2; head -25 "$RU_OUT2" >&2; fi
+assert_eq "$RU_RC2" "0" "case9 reuse dispatch rc 0"
+assert_contains "$(cat "$RU_OUT2")" '"worktree_reused": true' "case9 the worktree was reused"
+assert_contains "$(cat "$RU_OUT2")" "existing-resource record skipped" "case9 the skip printed exactly one stderr line"
+RU_ORPH="$(reg_get_state "$RU_STATE" "wtf-p9-2")"
+assert_eq "$RU_ORPH" "" "case9 NO creating row for the new run id (the registry write was skipped)"
+RU_ALL="$(reg_all_states "$RU_STATE")"
+assert_eq "$RU_ALL" "wtf-p9-1:retained" "case9 the state root carries exactly one record: the prepared run, retained"
+
+# case 9 negative control: restore the create-for-new-id shape (the pre-fix behaviour: a
+# `create` for the new run id whose rc-0 branch inserted a `creating` row). The sed command
+# must be ONE line (lib.sh __sed_one_command rejects literal newlines in the expression):
+# a single `s` command anchored on the skip printf replaces it with the pre-fix create
+# block, using & to re-embed the matched line. The mutant's reuse inserts a `creating`
+# orphan row nothing will ever activate or fail (_wt_reg_closeout returns immediately when
+# WORKTREE_REUSED=1): the RED side.
+RU_MUT="$MUT2_ROOT/scripts/dispatch-mut9.sh"
+sed_mutant "$DISPATCH" "$RU_MUT" \
+  's@^  printf .*existing-resource record skipped.*$@  out="$("$WT_REG_CLI" create --id "$WT_RUN_ID" --path "$WT" --source dispatch-hetero --resource-type worktree --owner-seat "${AUTOPILOT_WT_REGISTRY_SEAT:-}" --run-id "$WT_RUN_ID" --session-id "${CHILD_SESSION_ID:-}" --branch-ref "$BRANCH" --integration-ref "${BASE:-develop}" 2>\&1)" || rc=$?\n  if [ "$rc" -eq 0 ]; then\n    WT_REG_CREATE_OK=1\n    WT_REG_REV=1\n    WT_REG_GEN=1\n    return 0\n  fi\n&@'
+assert_neq "$(grep -c 'WT_REG_CREATE_OK=1' "$RU_MUT")" "0" "case9 negctl mutant carries the injected create (marker line present)"
+assert_eq "$(grep -c '"\$WT_REG_CLI" create --id' "$RU_MUT")" "1" "case9 negctl the mutant carries exactly one single-line create (the injected record_existing shape; the normal _wt_reg_create call is multi-line and does not match)"
+RU_MUT_REPO="$TEST_TMP/wtf-p9-mut-repo"; init_wtf_repo "$RU_MUT_REPO"
+git -C "$RU_MUT_REPO" config user.email wtf@test; git -C "$RU_MUT_REPO" config user.name wtf
+RU_MUT_STATE="$TEST_TMP/wtf-p9-mut-state"; mkdir -p "$RU_MUT_STATE"
+RU_MUT_OUT1="$TEST_TMP/wtf-p9-mut-1.out"
+dispatch_r2 "$RU_MUT" "$RU_MUT_REPO" "wtf-p9-m1" "hetero/wtf-p9-m1" "$RU_MUT_STATE" "$STUB_AGY" "wtf-root-wtf-p9-m1" \
+  -- --keep-worktree --retain-owner "wtf-root-wtf-p9-m1" --retain-reason wtf-p9-m \
+     --retain-until "$RU_UNTIL" > "$RU_MUT_OUT1" 2>&1
+RU_MUT_RC1=$?
+if [ "$RU_MUT_RC1" != 0 ]; then echo "--- case9 negctl prepare output (first 25 lines) ---" >&2; head -25 "$RU_MUT_OUT1" >&2; fi
+assert_eq "$RU_MUT_RC1" "0" "case9 negctl prepare dispatch rc 0"
+RU_MUT_JSON1="$(grep '^{' "$RU_MUT_OUT1" | tail -n 1)"
+RU_MUT_WT="$(jget "$RU_MUT_JSON1" worktree)"
+RU_MUT_COMMIT="$(jget "$RU_MUT_JSON1" commit)"
+assert_neq "$RU_MUT_WT" "" "case9 negctl prepare worktree reported"
+RU_MUT_INSTANCE="$(wt_instance_sha "$RU_MUT_WT")"
+RU_MUT_OUT2="$TEST_TMP/wtf-p9-mut-2.out"
+# Same shape as the green side: --base is a dispatch arg (after the `--` marker).
+dispatch_r2 "$RU_MUT" "$RU_MUT_REPO" "wtf-p9-m2" "hetero/wtf-p9-m1" "$RU_MUT_STATE" "$RU_STUB" "wtf-root-wtf-p9-m1" \
+  -- --base "$RU_MUT_COMMIT" \
+     --keep-worktree --reuse-worktree "$RU_MUT_WT" \
+     --expected-worktree-instance "$RU_MUT_INSTANCE" \
+     --retain-owner "wtf-root-wtf-p9-m1" --retain-reason wtf-p9-m \
+     --retain-until "$RU_UNTIL" > "$RU_MUT_OUT2" 2>&1
+RU_MUT_RC2=$?
+if [ "$RU_MUT_RC2" != 0 ]; then echo "--- case9 negctl reuse output (first 25 lines) ---" >&2; head -25 "$RU_MUT_OUT2" >&2; fi
+assert_eq "$RU_MUT_RC2" "0" "case9 negctl reuse dispatch rc 0 (the orphan insert must not break the run)"
+RU_MUT_ORPH="$(reg_get_state "$RU_MUT_STATE" "wtf-p9-m2")"
+assert_eq "$RU_MUT_ORPH" "creating" "case9 negctl RED: the mutant inserts a creating orphan row nothing will ever close"
+
 finalize_test

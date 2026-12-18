@@ -48,13 +48,16 @@ node_fallback() {
 
 # The early-exit scan below consumes stdin into $ptreplay (a temp file holding the ORIGINAL bytes, trailing
 # newlines included); every node_fallback after it must hand node those bytes (task: "stdin 已經讀掉了,要
-# 轉交給 node 時必須原樣接回"). node_fallback_replay points stdin at $ptreplay and falls back to the plain
-# path when no temp file was created (mktemp failed): stdin is untouched in that case, so node_fallback
-# still sees the original. The temp file is removed on EXIT.
+# 轉交給 node 時必須原樣接回"). node_fallback_replay points stdin at $ptreplay ONLY when that file exists and
+# is readable (a failed mktemp leaves the variable empty but still set — ${ptreplay+x} would then be true and
+# `exec 0<""` is a failed special builtin that aborts a POSIX sh before node ever runs). Otherwise stdin is
+# untouched, so node_fallback still sees the original. exec node replaces this shell, so an EXIT trap never
+# fires: the file is unlinked right after the dup instead.
 node_fallback_replay() {
-  if [ -n "${ptreplay+x}" ]; then
-    trap 'rm -f "$ptreplay"' EXIT
+  if [ -n "$ptreplay" ] && [ -f "$ptreplay" ] && [ -r "$ptreplay" ]; then
     exec 0<"$ptreplay"
+    rm -f "$ptreplay"
+    ptreplay=
   fi
   node_fallback "$@"
 }
@@ -73,10 +76,17 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
   # Read stdin into a temp file (preserving every byte, including trailing newlines that $(cat) strips),
   # then read the variable back from that file for the pure-sh scan below. The replay path uses the same
   # file so node gets the original bytes. If the temp file cannot be created, stdin is left untouched and
-  # the scan simply does not run (fail-safe: one extra node startup beats a missed guard).
+  # the scan simply does not run (fail-safe: one extra node startup beats a missed guard). A failed mktemp
+  # leaves $ptreplay empty but SET, so every replay site below tests the file itself (-n && -f && -r),
+  # never ${ptreplay+x}: `exec 0<""` is a failed special builtin that aborts a POSIX sh before node runs.
+  # A failed copy leaves a partial file: it is removed and $ptreplay cleared, so no half-written hook
+  # payload leaks into TMPDIR and the replay sites fall back to the untouched-stdin path.
   ptreplay=$(mktemp "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null) || ptreplay=
   if [ -n "$ptreplay" ] && cat >"$ptreplay" 2>/dev/null; then
     ptpayload=$(cat "$ptreplay") || ptpayload=
+  else
+    rm -f "$ptreplay" 2>/dev/null
+    ptreplay=
   fi
   ptclib="${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain-lib.js"
   # argv[1] selects the spec, the executor's rule: --pre -> PRE_SPEC, anything else -> PARALLEL_SPEC.
@@ -125,8 +135,9 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
                   ;;
               esac
               ;;
-            *bashPre\'*)
-              ptrest=${ptline#*bashPre\'}
+            *bashPre\(\'*)
+              ptrest=${ptline#*bashPre\(}
+              ptrest=${ptrest#*\'}
               ptm=${ptrest%%\'*}
               ptmatchers="$ptmatchers $ptm"
               ;;
@@ -174,6 +185,9 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
           fi
           set +f
           if [ -z "$ptrefuse" ] && [ -n "$ptmiss" ]; then
+            # No trap is installed yet at this point: unlink the replay file here or every early-exit
+            # leaves the hook payload in TMPDIR (the sweeper only removes autopilot-fleet-hook.* dirs).
+            rm -f "$ptreplay" 2>/dev/null
             exit 0
           fi
         fi
@@ -215,7 +229,9 @@ esac
 if ! printf '%4096s' '' >"$tmp/probe"; then
   cleanup
   trap - EXIT HUP INT TERM
-  node_fallback "$@"
+  # The early-exit scan may already have consumed stdin: replay it, or node reads EOF and the
+  # PreToolUse guards never see the tool call.
+  node_fallback_replay "$@"
 fi
 
 save_to=$tmp/in
@@ -227,12 +243,18 @@ save_to=$tmp/in
 # preserved byte-for-byte. A payload whose count cannot be established falls to the untouched-stdin branch.
 # $ptreplay holds the original stdin bytes (trailing newlines included) when the early-exit scan ran.
 # Copy it to $save_to so the hookq / fleet-hook stages below read the same bytes node would see.
-# When no temp file was created (mktemp failed), stdin is untouched: the plain cat path still works.
-if [ -n "${ptreplay+x}" ]; then
+# The replay file is unlinked right after the copy: every exit path below (the save-fail exit 0, the
+# successful stages, exec node) would otherwise leave the hook payload in TMPDIR, and the sweeper only
+# removes autopilot-fleet-hook.* dirs. When no usable temp file exists (mktemp failed), stdin is
+# untouched: the plain cat path still works.
+if [ -n "$ptreplay" ] && [ -f "$ptreplay" ]; then
   if ! cat "$ptreplay" >"$save_to"; then
+    rm -f "$ptreplay"
     printf '%s\n' "fleet-hook-run: $name: could not save hook input (disk full?); allowed without checking" >&2
     exit 0
   fi
+  rm -f "$ptreplay"
+  ptreplay=
 elif ! cat >"$save_to"; then
   # stdin is partly consumed and cannot be replayed: allow the call and leave one line, never block on a full disk.
   printf '%s\n' "fleet-hook-run: $name: could not save hook input (disk full?); allowed without checking" >&2

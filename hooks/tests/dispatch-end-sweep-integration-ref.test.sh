@@ -70,6 +70,19 @@ NOW="$(date +%s)"
     "$NOW" "$BASE_A"
   printf 'schema=2\n'; } > "$WT/.autopilot-worktree"
 printf '.autopilot-worktree\n.autopilot-worktree.lock\n' >> "$A/.git/info/exclude"
+# The wtlife reaper (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ) releases a marker worktree only with
+# the full registration shape a finished rail leaves: the lifetime lock FILE (its absence is
+# 'lock_missing'), a residue record carrying a DEAD registered run family (no usable
+# run_pgid/run_sid keeps 'unregistered_process_group'), and the identity-verified remote pin
+# (no autopilot.identityRemote/Url → no develop_sha pin → 'develop_sha_unverifiable'). The ids
+# below never appear in /proc, so the process-group leg reads idle — the shape repo-residue-auto
+# .test.sh's mk_lock/mk_rec build.
+: > "$WT/.autopilot-worktree.lock"
+git -C "$A" config autopilot.identityRemote origin
+git -C "$A" config autopilot.identityRemoteUrl "$ORIGIN"
+mkdir -p "$A/.git/autopilot/residue"
+printf '{"run_id":"r-e2e","branch":"feat/x","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' \
+  "$WT" > "$A/.git/autopilot/residue/r-e2e.json"
 
 # The other host merges feat/x and pushes it. clone-a only fetches: its local develop stays behind.
 git -C "$B" fetch -q origin

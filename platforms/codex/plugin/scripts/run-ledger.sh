@@ -405,8 +405,85 @@ process_parent_id() {
   printf '%s' "${value:-0}"
 }
 
+# Reads /proc/<pid>/stat, prints the fields AFTER the last ')' (comm may hold
+# spaces/parens). Fields after comm: 1=state 2=ppid 3=pgrp.
+# rc 0: printed (a zombie prints its fields with an empty state).
+# rc 1: no /proc entry for the pid (proven gone).
+# rc 2: entry exists but stat is unreadable/short (unknown; caller fails closed).
+process_stat_rest() {
+  local s=""
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  IFS= read -r s < "/proc/$1/stat" 2>/dev/null || s=""
+  case "$s" in
+    *") "*) printf '%s' "${s##*) }" ; return 0 ;;
+  esac
+  return 2
+}
+
+# psfix round 3 (01MA4B4HHMDXSX763M3ZHN8RHD): the pid-1 / arbitrary-pgid BFS walk
+# is DELETED — it mis-killed unrelated setsid sleepers on 2026-12-18. Lane
+# liveness and kills target ONLY the single leader the coordinator forked and
+# recorded as (pid, start_time); this function answers "is the recorded leader's
+# own group still occupied" from the leader's own identity alone:
+#   - the pgid pid is the leader (setsid makes pid == pgid), so the group is
+#     occupied exactly while the leader identity holds;
+#   - the leader identity is (pid, expected_start): /proc/<pid>/stat exists,
+#     start_time (EPOCH SECONDS, the unit get_process_start_time records) matches,
+#     state is not Z. A start_time mismatch (pid reused) means the leader is dead
+#     and the new process is NEVER treated as a member;
+#   - an unreadable stat fails closed (rc 0: a member may exist).
+# rc 0: the recorded leader's group is occupied (or unknown). rc 1: proven gone.
 process_group_has_live_members() {
-  ps -eo pgid=,stat= 2>/dev/null | awk -v pgid="$1" '$1==pgid && $2 !~ /^Z/ { found=1 } END { exit !found }'
+  local pgid="$1" expected_start="${2:-}" rest rc=0 state cur
+  case "$pgid" in ''|*[!0-9]*) return 1 ;; esac
+  case "$expected_start" in ''|*[!0-9]*) return 0 ;; esac   # no record: fail closed
+  rc=0
+  rest="$(process_stat_rest "$pgid")" || rc=$?
+  case "$rc" in
+    1) return 1 ;;   # proven gone
+    2) return 0 ;;   # unknown: fail closed
+  esac
+  [ -n "$rest" ] || return 0   # unreadable: fail closed
+  set -- $rest
+  state="${1:-}"
+  case "$state" in Z*|'') return 1 ;; esac   # zombie: the leader is dead
+  cur="$(get_process_start_epoch "$pgid")" || return 0   # unreadable: fail closed
+  [ "$cur" = "$expected_start" ] || return 1   # pid reused: the leader is dead
+  return 0
+}
+
+# Prints the start time of /proc/<pid>/stat as EPOCH SECONDS — field 22 (ticks)
+# converted with /proc/stat btime and CLK_TCK, the same unit get_process_start_time
+# records into the ledger. rc 0: printed. rc 1: no /proc entry. rc 2: unreadable
+# or clock evidence missing (caller fails closed).
+get_process_start_epoch() {
+  local s="" btime clock_ticks start_ticks rest
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  IFS= read -r s < "/proc/$1/stat" 2>/dev/null || s=""
+  case "$s" in
+    *") "*)
+      rest="${s##*) }"
+      set -- $rest
+      if [ "$#" -ge 20 ] && [ -n "${20:-}" ]; then
+        start_ticks="${20:-}"
+        btime="$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null || echo 0)"
+        clock_ticks="$(getconf CLK_TCK 2>/dev/null || echo 0)"
+        if [[ "$start_ticks" =~ ^[0-9]+$ ]] && [[ "$btime" =~ ^[0-9]+$ ]] \
+          && [ "$clock_ticks" -gt 0 ] && [ "$btime" -gt 0 ]; then
+          echo $((btime + start_ticks / clock_ticks))
+          return 0
+        fi
+      fi
+      ;;
+  esac
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  return 2
 }
 
 # Set global STAGE_IDENTITY_STATUS / STAGE_IDENTITY_START / STAGE_IDENTITY_STATE.
@@ -1695,7 +1772,7 @@ terminate_exact_process() {
   observe_process_identity "$pid" "$expected_start"
   if [ "$STAGE_IDENTITY_STATUS" = "absent" ]; then
     release_lock "$run_fd"
-    process_group_has_live_members "$pgid" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="already_absent"
+    process_group_has_live_members "$pgid" "$expected_start" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="already_absent"
     return 0
   fi
   if [ "$STAGE_IDENTITY_STATUS" != "exact" ]; then
@@ -1731,7 +1808,7 @@ terminate_exact_process() {
     fi
     release_lock "$check_fd"
     observe_process_identity "$pid" "$expected_start"
-    [ "$STAGE_IDENTITY_STATUS" = "absent" ] && { process_group_has_live_members "$pgid" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"; return 0; }
+    [ "$STAGE_IDENTITY_STATUS" = "absent" ] && { process_group_has_live_members "$pgid" "$expected_start" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"; return 0; }
     [ "$STAGE_IDENTITY_STATUS" = "d_state" ] && { TERMINATION_STATUS="d_state"; return 0; }
     [ "$STAGE_IDENTITY_STATUS" != "exact" ] && { TERMINATION_STATUS="identity_changed"; return 0; }
   done
@@ -1760,7 +1837,7 @@ terminate_exact_process() {
   else
     release_lock "$run_fd"
     if [ "$STAGE_IDENTITY_STATUS" = "absent" ]; then
-      process_group_has_live_members "$pgid" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"
+      process_group_has_live_members "$pgid" "$expected_start" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"
     else
       TERMINATION_STATUS="$STAGE_IDENTITY_STATUS"
     fi
@@ -1782,13 +1859,13 @@ terminate_exact_process() {
     fi
     release_lock "$check_fd"
     observe_process_identity "$pid" "$expected_start"
-    [ "$STAGE_IDENTITY_STATUS" = "absent" ] && { process_group_has_live_members "$pgid" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"; return 0; }
+    [ "$STAGE_IDENTITY_STATUS" = "absent" ] && { process_group_has_live_members "$pgid" "$expected_start" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"; return 0; }
     [ "$STAGE_IDENTITY_STATUS" = "d_state" ] && { TERMINATION_STATUS="d_state"; return 0; }
     [ "$STAGE_IDENTITY_STATUS" != "exact" ] && { TERMINATION_STATUS="identity_changed"; return 0; }
   done
   observe_process_identity "$pid" "$expected_start"
   if [ "$STAGE_IDENTITY_STATUS" = "absent" ]; then
-    process_group_has_live_members "$pgid" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"
+    process_group_has_live_members "$pgid" "$expected_start" && TERMINATION_STATUS="group_survived" || TERMINATION_STATUS="terminated"
   elif [ "$STAGE_IDENTITY_STATUS" = "d_state" ]; then
     TERMINATION_STATUS="d_state"
   else

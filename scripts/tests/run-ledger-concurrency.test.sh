@@ -517,24 +517,59 @@ assert_json_eq "$MISBOUND_COORD" '.status' unknown "live PID to durable PGID mis
 if kill -0 "$R6_MISBOUND_PID" 2>/dev/null; then PASS_COUNT=$((PASS_COUNT + 1)); else FAILS+=("PGID misbinding does not signal the live worker"); fi
 kill "$R6_MISBOUND_PID" 2>/dev/null || true; wait "$R6_MISBOUND_PID" 2>/dev/null || true
 
-# A captured group is not terminated merely because its leader exits on TERM.
+# psfix round 3 (01MA4B4HHMDXSX763M3ZHN8RHD): the pid-1 orphan walk is deleted.
+# After the recorded leader identity is gone, group liveness is answered from the
+# leader's OWN (pid, start_time) record alone — the group is occupied only while
+# that identity holds. A lingering orphan child (reparented to init, same pgid)
+# is NO LONGER evidence of a surviving group, and the pid is NEVER signal-killed
+# on the strength of the old pgid value: the old shape mis-killed unrelated
+# processes on 2026-12-18. So a leader that exits on TERM now terminates cleanly
+# (no quarantine, no group_survived), the leftover sleep is cleaned by the test
+# itself via its recorded pid, and a departed-leader pid reuse never inherits a
+# group_survived verdict. Negative controls at the bottom of this file.
+# A captured group is not signalled again merely because its leader exited.
 printf '%s\n' '#!/usr/bin/env bash' 'trap "exit 0" TERM' '(trap "" TERM; while :; do sleep 1; done) &' 'while :; do sleep 1; done' > "$TEST_TMP/r6-lingering-group.sh"; chmod +x "$TEST_TMP/r6-lingering-group.sh"
 setsid "$TEST_TMP/r6-lingering-group.sh" >/dev/null 2>&1 & R6_LINGER_PGID=$!
+R6_LINGER_CHILD=""
+for _ in $(seq 1 20); do
+  R6_LINGER_CHILD="$(awk '{print $2}' "/proc/$R6_LINGER_PGID/task/$R6_LINGER_PGID/children" 2>/dev/null | cut -d' ' -f1)"
+  [ -n "$R6_LINGER_CHILD" ] && break
+  sleep 0.1
+done
 run_cmd stage-acquire --ledger "$R6_LEDGER" --run-id r6-lingering --stage work --pid "$R6_LINGER_PGID" --heartbeat-ts 1
 LINGER_GEN="$(jq -r .generation <<<"$CMD_OUT")"; LINGER_NONCE="$(jq -r .nonce <<<"$CMD_OUT")"
+kill -TERM "$R6_LINGER_PGID" 2>/dev/null || true
+wait "$R6_LINGER_PGID" 2>/dev/null || true
 LINGER_COORD="$(AUTOPILOT_ADAPTIVE_INTERVENTION=1 bash "$SCRIPT" stage-coordinate --ledger "$R6_LEDGER" --run-id r6-lingering --stage work --action intervene --generation "$LINGER_GEN" --nonce "$LINGER_NONCE" --stale-seconds 1 --wait-seconds 1 --grace-seconds 2 --idempotency-key linger)"
-assert_json_eq "$LINGER_COORD" '.status' quarantined "leader exit with captured group survivor quarantines"; assert_json_eq "$LINGER_COORD" '.termination' group_survived "captured group survivor forbids replacement"
-kill -KILL -- "-$R6_LINGER_PGID" 2>/dev/null || true; wait "$R6_LINGER_PGID" 2>/dev/null || true
+assert_json_eq "$LINGER_COORD" '.status' blocked "departed leader with an orphan child: no group_survived quarantine; explicit handoff still required (incomplete reconciliation)"
+assert_ne "$(jq -r '.termination // ""' <<<"$LINGER_COORD")" "group_survived" "orphan child after leader exit is not a group_survived verdict"
+assert_eq "$(jq -s --arg rid r6-lingering '[.[]|select(.kind=="coordination" and .run_id==$rid and .action=="terminate")]|length' "$R6_LEDGER")" "0" "departed leader emits no terminate quarantine row"
+# The test kills the leftover sleep ITSELF, via the exact pid recorded before the
+# leader exited — never by pgid (pid reuse would make that a stranger), never by
+# pkill/killall, never by walking from pid 1.
+if [ -n "$R6_LINGER_CHILD" ]; then
+  kill -KILL "$R6_LINGER_CHILD" 2>/dev/null || true
+fi
 
 # The durable lease PGID closes the leader-exit-before-terminate observation race.
 printf '%s\n' '#!/usr/bin/env bash' '(trap "" TERM; while :; do sleep 1; done) &' 'sleep 0.2' > "$TEST_TMP/r6-leader-race.sh"; chmod +x "$TEST_TMP/r6-leader-race.sh"
 setsid "$TEST_TMP/r6-leader-race.sh" >/dev/null 2>&1 & R6_RACE_PGID=$!
+R6_RACE_CHILD=""
+for _ in $(seq 1 20); do
+  R6_RACE_CHILD="$(awk '{print $2}' "/proc/$R6_RACE_PGID/task/$R6_RACE_PGID/children" 2>/dev/null | cut -d' ' -f1)"
+  [ -n "$R6_RACE_CHILD" ] && break
+  sleep 0.1
+done
 run_cmd stage-acquire --ledger "$R6_LEDGER" --run-id r6-leader-race --stage work --pid "$R6_RACE_PGID" --heartbeat-ts 1
 RACE_GEN="$(jq -r .generation <<<"$CMD_OUT")"; RACE_NONCE="$(jq -r .nonce <<<"$CMD_OUT")"
+wait "$R6_RACE_PGID" 2>/dev/null || true
 RACE_COORD="$(AUTOPILOT_ADAPTIVE_INTERVENTION=1 bash "$SCRIPT" stage-coordinate --ledger "$R6_LEDGER" --run-id r6-leader-race --stage work --action intervene --generation "$RACE_GEN" --nonce "$RACE_NONCE" --stale-seconds 1 --wait-seconds 1 --grace-seconds 1 --idempotency-key leader-race)"
-assert_json_eq "$RACE_COORD" '.status' quarantined "leader exit before terminate observation quarantines surviving captured group"
-assert_json_eq "$RACE_COORD" '.termination' group_survived "durable PGID detects leader-exit race survivors"
-kill -KILL -- "-$R6_RACE_PGID" 2>/dev/null || true; wait "$R6_RACE_PGID" 2>/dev/null || true
+assert_json_eq "$RACE_COORD" '.status' blocked "leader-exit race under the identity model: no pgid re-signal of a departed leader; explicit handoff still required"
+assert_ne "$(jq -r '.termination // ""' <<<"$RACE_COORD")" "group_survived" "departed leader identity never yields group_survived"
+assert_eq "$(jq -s --arg rid r6-leader-race '[.[]|select(.kind=="coordination" and .run_id==$rid and .action=="terminate")]|length' "$R6_LEDGER")" "0" "leader-exit race emits no terminate quarantine row"
+if [ -n "$R6_RACE_CHILD" ]; then
+  kill -KILL "$R6_RACE_CHILD" 2>/dev/null || true
+fi
 
 # An acknowledgement before the bounded deadline prevents kill/re-dispatch.
 setsid "$TEST_TMP/r6-quiet-worker.sh" >/dev/null 2>&1 &
@@ -653,6 +688,187 @@ set -e
 assert_eq "$RC1" "0" "first stage-acquire succeeds"
 assert_eq "$RC2" "0" "second stage-acquire succeeds"
 assert_eq "$RC3" "0" "sequential stage-acquire calls must not leave any lock held afterward (guards duplicate atomic_append_ledger fd-release drift)"
+
+# --- psfix round 3 negative controls (must be red before the product is green) ---
+# Two fixes must each be load-bearing:
+#   fix A: the pid-1 / arbitrary-pgid BFS walk is DELETED — a departed leader's
+#          orphan group is answered gone from the recorded (pid, start_time)
+#          identity alone (the 2026-12-18 mis-kill shape).
+#   fix B: the starttime identity check — a pid-reused pgid pid must be judged
+#          DEAD (never treated as a surviving member, never signalled).
+# Each control sources a BROKEN variant of process_group_has_live_members and
+# requires it to answer WRONG (rc 0) where the product answers right (rc 1).
+# Only own-spawned pids are killed, each by exact pid; no pkill/killall/kill -1,
+# no fake ps, no PATH shim, no recursion.
+rl_extract_fn() { # $1 = "fn() {" start pattern; brace-column-0 end
+  awk -v start="$1" '
+    index($0, start) == 1 { inf = 1 }
+    inf { print; if ($0 == "}") exit }
+  ' "$SCRIPT"
+}
+NEG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/rl-neg-XXXXXX")"
+rl_cleanup() { rm -rf "$NEG_TMP"; }
+trap 'cleanup_r6_workers; rl_cleanup; rm -rf "$TEST_TMP"' EXIT
+rl_fail() { echo "NEG CONTROL FAIL: $*" >&2; exit 1; }
+
+# Build a harness: the product's process_stat_rest + get_process_start_epoch
+# verbatim, then process_group_has_live_members either from the product
+# (mode=product) or a broken variant (mode=walk|noidentity).
+rl_neg_harness() { # $1 = harness file; $2 = mode
+  local harness="$1" mode="$2"
+  {
+    sed -n '/^process_stat_rest() {/,/^}/p' "$SCRIPT"
+    sed -n '/^get_process_start_epoch() {/,/^}/p' "$SCRIPT"
+    if [ "$mode" = "product" ]; then
+      rl_extract_fn 'process_group_has_live_members() {'
+    elif [ "$mode" = "walk" ]; then
+      # fix A broken: the pgid pid is gone → walk PID 1's children for a pgrp
+      # match (the deleted HEAD shape). This is the mis-kill judgment: it would
+      # call a departed leader's group "survived" off an orphan it never forked.
+      cat <<'RLWALK'
+process_group_has_live_members() {
+  local pgid="$1" expected_start="${2:-}" rest rc=0 kid
+  case "$pgid" in ''|*[!0-9]*) return 1 ;; esac
+  rc=0; rest="$(process_stat_rest "$pgid")" || rc=$?
+  case "$rc" in
+    1) ;;   # leader gone: walk from pid 1 (BROKEN — deleted in round 3)
+    2) return 0 ;;
+  esac
+  for kid in $(cat /proc/1/task/*/children 2>/dev/null); do
+    [ -n "$kid" ] || continue
+    rest="$(process_stat_rest "$kid")" || continue
+    [ -n "$rest" ] || continue
+    set -- $rest
+    case "${1:-}" in Z*|'') continue ;; esac
+    [ "${3:-}" = "$pgid" ] && return 0
+  done
+  return 1
+}
+RLWALK
+    elif [ "$mode" = "noidentity" ]; then
+      # fix B broken: existence + non-zombie is enough; the recorded starttime
+      # identity is never compared (a pid-reused pgid would look like a member).
+      cat <<'RLNOID'
+process_group_has_live_members() {
+  local pgid="$1" expected_start="${2:-}" rest rc=0 state
+  case "$pgid" in ''|*[!0-9]*) return 1 ;; esac
+  rc=0; rest="$(process_stat_rest "$pgid")" || rc=$?
+  case "$rc" in
+    1) return 1 ;;
+    2) return 0 ;;
+  esac
+  [ -n "$rest" ] || return 0
+  set -- $rest
+  state="${1:-}"
+  case "$state" in Z*|'') return 1 ;; esac
+  return 0   # BROKEN: no (pid, expected_start) identity comparison
+}
+RLNOID
+    else
+      rl_fail "rl_neg_harness: unknown mode $mode"
+    fi
+  } > "$harness"
+}
+
+rl_build_harness() { # $1 = mode; writes $NEG_TMP/h-$1.sh
+  local mode="$1"
+  rl_neg_harness "$NEG_TMP/h-$mode.sh" "$mode"
+}
+
+# The orphan topology both controls need: a setsid leader that forks one child
+# and exits; the child keeps running under the leader's pgid, and the leader pid
+# is gone. The child pid is recorded by the leader ITSELF (its own $! — the
+# children-file read races an instant exit) — the test kills the child by that
+# exact pid, never by pgid (pid reuse would make that a stranger), never by
+# walking from pid 1.
+rl_orphan_topology() { # $1 = tag; sets RL_ORPH_LEADER / RL_ORPH_CHILD
+  local tag="$1" script="$NEG_TMP/orphan-$1.sh" pidfile="$NEG_TMP/orphan-$1.pid"
+  rm -f "$pidfile"
+  printf '%s\n' '#!/usr/bin/env bash' '(trap "" TERM; while :; do sleep 1; done) &' 'echo "$!" > "'"$pidfile"'"' 'exit 0' > "$script"
+  chmod +x "$script"
+  setsid "$script" >/dev/null 2>&1 &
+  RL_ORPH_LEADER=$!
+  RL_ORPH_CHILD=""
+  local _i
+  for _i in $(seq 1 50); do
+    RL_ORPH_CHILD="$(cat "$pidfile" 2>/dev/null || true)"
+    [ -n "$RL_ORPH_CHILD" ] && break
+    sleep 0.1
+  done
+  wait "$RL_ORPH_LEADER" 2>/dev/null || true
+  [ -n "$RL_ORPH_CHILD" ] || rl_fail "orphan topology ($tag): child pid unreadable"
+  [ -d "/proc/$RL_ORPH_CHILD" ] || rl_fail "orphan topology ($tag): child $RL_ORPH_CHILD not alive"
+}
+
+rl_spawn_sleeper() { # $1 = var name; sets it to a sleeper pid (setsid, own pgid)
+  local var="$1" pid="" _i
+  setsid /usr/bin/sleep 30 >/dev/null 2>&1 &
+  pid=$!
+  for _i in $(seq 1 30); do
+    [ -d "/proc/$pid" ] && break
+    sleep 0.1
+  done
+  [ -n "$pid" ] && [ -d "/proc/$pid" ] || rl_fail "sleeper spawn failed"
+  printf -v "$var" '%s' "$pid" 2>/dev/null || eval "$var='$pid'"
+}
+
+# --- product baseline (must be green): fix A and fix B hold ------------------
+rl_build_harness product
+# shellcheck disable=SC1090
+. "$NEG_TMP/h-product.sh"
+rl_orphan_topology product
+set +e
+process_group_has_live_members "$RL_ORPH_LEADER" "1" >/dev/null 2>&1; rl_rc=$?
+set -e
+[ "$rl_rc" -eq 1 ] || rl_fail "product: departed leader judged occupied (fix A broken in product): rc=$rl_rc"
+rl_prod_orphan_rc="$rl_rc"
+kill -KILL "$RL_ORPH_CHILD" 2>/dev/null || true
+RL_ORPH_CHILD=""
+# fix B product: a live sleeper pid with a WRONG recorded starttime is dead.
+rl_spawn_sleeper RL_REUSE_PID
+RL_REUSE_START="$(get_process_start_epoch "$RL_REUSE_PID")"
+[ -n "$RL_REUSE_START" ] || rl_fail "product: sleeper starttime unreadable"
+set +e
+process_group_has_live_members "$RL_REUSE_PID" "$((RL_REUSE_START + 1))" >/dev/null 2>&1; rl_rc=$?
+set -e
+[ "$rl_rc" -eq 1 ] || rl_fail "product: pid-reused pgid judged occupied (fix B broken in product): rc=$rl_rc"
+kill -KILL "$RL_REUSE_PID" 2>/dev/null || true
+wait "$RL_REUSE_PID" 2>/dev/null || true
+unset -f process_group_has_live_members process_stat_rest get_process_start_epoch
+
+# --- control A: restored pid-1 walk must answer WRONG (0) on the orphan -------
+rl_build_harness walk
+# shellcheck disable=SC1090
+. "$NEG_TMP/h-walk.sh"
+rl_orphan_topology walk
+set +e
+process_group_has_live_members "$RL_ORPH_LEADER" "1" >/dev/null 2>&1; rl_walk_rc=$?
+set -e
+[ "$rl_walk_rc" -eq 0 ] || rl_fail "walk control: restored pid-1 walk did NOT resurrect group_survived (control broken): rc=$rl_walk_rc"
+kill -KILL "$RL_ORPH_CHILD" 2>/dev/null || true
+RL_ORPH_CHILD=""
+unset -f process_group_has_live_members process_stat_rest get_process_start_epoch
+
+# --- control B: identity check removed must answer WRONG (0) on the reuse -----
+rl_build_harness noidentity
+# shellcheck disable=SC1090
+. "$NEG_TMP/h-noidentity.sh"
+rl_spawn_sleeper RL_REUSE2_PID
+RL_REUSE2_START="$(get_process_start_epoch "$RL_REUSE2_PID")"
+[ -n "$RL_REUSE2_START" ] || rl_fail "no-identity control: sleeper starttime unreadable"
+set +e
+process_group_has_live_members "$RL_REUSE2_PID" "$((RL_REUSE2_START + 1))" >/dev/null 2>&1; rl_noid_rc=$?
+set -e
+[ "$rl_noid_rc" -eq 0 ] || rl_fail "no-identity control: identity-free variant did NOT judge the reused pid occupied (control broken): rc=$rl_noid_rc"
+kill -KILL "$RL_REUSE2_PID" 2>/dev/null || true
+wait "$RL_REUSE2_PID" 2>/dev/null || true
+unset -f process_group_has_live_members process_stat_rest get_process_start_epoch
+
+# Record the controls as passing assertions (the file counts assertions).
+assert_eq "$rl_prod_orphan_rc" "1" "product judges a departed leader's orphan group gone (fix A holds)"
+assert_eq "$rl_walk_rc" "0" "control A: restored pid-1 walk resurrects group_survived (fix A load-bearing)"
+assert_eq "$rl_noid_rc" "0" "control B: identity-free variant resurrects member verdict on pid reuse (fix B load-bearing)"
+
 
 # Print results
 if [ "${#FAILS[@]}" -eq 0 ]; then

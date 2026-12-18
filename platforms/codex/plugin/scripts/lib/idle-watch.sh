@@ -50,21 +50,104 @@ watch_size() {
 case "$idle" in ''|*[!0-9]*|0) exec 3>&- 4>&-; exec "$@" ;; esac
 if [ ! -f /dev/fd/3 ] && [ ! -f /dev/fd/4 ]; then exec 3>&- 4>&-; exec "$@"; fi
 
-descendants() { # <pid>: print every descendant pid, depth first
-  local c
-  for c in $(ps -e -o pid=,ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do
-    descendants "$c"; printf '%s\n' "$c"
+# Per-pid children walk (01MA4B4HHM): no whole-table `ps -e`; children come from
+# /proc/<pid>/task/*/children. Depth-first, same order as the old ps version.
+# psfix round 3 (01MA4B4HHMDXSX763M3ZHN8RHD): an UNREADABLE task/children path is
+# fail-closed — the caller must judge "busy/unknown", never "empty". A path that
+# is GONE (the pid exited between glob and read) is skipped: that is proven, not
+# unknown.
+descendants() { # <pid>: print every descendant pid, depth first; rc 1 when any children listing was unreadable (fail-closed marker)
+  local c f kids_txt unreadable=0 found=0
+  for f in /proc/"$1"/task/*/children; do
+    [ -e "$f" ] || return 1
+    found=1
+    if [ ! -r "$f" ]; then unreadable=1; continue; fi
+    if ! kids_txt="$(cat "$f" 2>/dev/null)"; then unreadable=1; continue; fi
+    for c in $kids_txt; do
+      [ -n "$c" ] || continue
+      descendants "$c" || unreadable=1; printf '%s\n' "$c"
+    done
   done
+  [ "$unreadable" -eq 0 ] && [ "$found" -eq 1 ] || return 1
+  return 0
 }
 
-kill_seat() {
-  local pid pg
-  pg="$(ps -o pgid= -p "$CHILD" 2>/dev/null | tr -d ' ')"
-  if [ "$pg" = "$CHILD" ]; then
-    kill -KILL -- "-$CHILD" 2>/dev/null
-  else   # job control unavailable: walk the descendants instead
-    for pid in $(descendants "$CHILD"); do kill -KILL "$pid" 2>/dev/null; done
+# starttime ticks of /proc/<pid>/stat (field 22: the 20th field after the last
+# ')'). rc 0: printed. rc 1: no /proc entry. rc 2: unreadable/short.
+proc_starttime_ticks() {
+  local s=""
+  if [ ! -d "/proc/$1" ]; then
+    return 1
   fi
+  IFS= read -r s < "/proc/$1/stat" 2>/dev/null || s=""
+  case "$s" in
+    *") "*)
+      local rest="${s##*) }"
+      set -- $rest
+      if [ "$#" -ge 20 ] && [ -n "${20:-}" ]; then
+        printf '%s' "${20:-}"
+        return 0
+      fi
+      ;;
+  esac
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  return 2
+}
+
+# process group id (stat field 5: the 3rd field after the last ')') of /proc/<pid>/stat.
+# rc 0: printed. rc 1: no /proc entry. rc 2: unreadable/short.
+proc_pgid() {
+  local s=""
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  IFS= read -r s < "/proc/$1/stat" 2>/dev/null || s=""
+  case "$s" in
+    *") "*)
+      local rest="${s##*) }"
+      set -- $rest
+      if [ "$#" -ge 3 ] && [ -n "${3:-}" ]; then
+        printf '%s' "${3:-}"
+        return 0
+      fi
+      ;;
+  esac
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  return 2
+}
+
+# rc 0 when the recorded seat leader (CHILD, CHILD_START) is the pid alive now:
+# /proc/<pid>/stat exists, starttime matches, state is not Z. rc 1: gone, zombie,
+# or starttime mismatch (pid reused — NEVER signal it). rc 2: unknown
+# (unreadable): fail closed. No recorded starttime: rc 2 (fail closed).
+seat_leader_alive() {
+  local line tail state cur rc
+  case "${CHILD_START:-}" in ''|*[!0-9]*) return 2 ;; esac
+  if [ ! -d "/proc/$CHILD" ]; then
+    return 1
+  fi
+  rc=0
+  IFS= read -r line < "/proc/$CHILD/stat" 2>/dev/null || { rc=1; line=""; }
+  case "$line" in
+    *") "*) tail="${line##*) }" ;;
+    *) return 2 ;;
+  esac
+  [ -n "$tail" ] || return 2
+  set -- $tail
+  state="${1:-}"
+  case "$state" in Z*|'') return 1 ;; esac
+  cur="$(proc_starttime_ticks "$CHILD")" || return 2
+  [ "$cur" = "$CHILD_START" ] || return 1
+  return 0
+}
+
+# Signal only the forked leader when its recorded identity still matches.
+kill_seat() {
+  seat_leader_alive || return 1
   kill -KILL "$CHILD" 2>/dev/null
 }
 
@@ -79,15 +162,24 @@ now_us() { # sets NOW; no command substitution, a subshell would not see SECONDS
 
 # The seat leads a process group of its own (job control), so killing it never reaches this
 # watcher or the `timeout` above it: the 125 / 124 exit codes stay intact under GNU and uutils alike.
-# Job control makes bash print "Killed" / "Done" lines for the seat on ITS stderr; fd 2 is the shared
-# seat capture, so the seat keeps the original stderr (via fd 5) and the watcher's own fd 2 goes to
-# /dev/null from here on. The seat's stdout and stderr are untouched.
+# Job control makes bash print "Killed" / "Done" lines for the seat on ITS stderr; the watcher's
+# own fd 2 therefore goes to /dev/null BEFORE the fork, so those notices never land in the shared
+# seat capture. The seat keeps the original stderr (via fd 5, dup'd from the real stderr below).
+# The seat's stdout and stderr are untouched.
 exec 5>&2
+exec 2>/dev/null
 set -m
 "$@" <&0 2>&5 3>&- 4>&- 5>&- &
 CHILD=$!
+# psfix round 3: record the forked seat leader's starttime IMMEDIATELY, stored
+# with the pid. Liveness and kills verify this identity before signalling.
+# The pgid is recorded too: when job control gives the leader its own group,
+# pgid == pid, which is the recorded proof that `kill -- -$CHILD` can only
+# reach the seat's own group even after the leader exits (pgid reuse safety).
+CHILD_START="$(proc_starttime_ticks "$CHILD" 2>/dev/null || true)"
+CHILD_PGID="$(proc_pgid "$CHILD" 2>/dev/null || true)"
 set +m
-exec 2>/dev/null 5>&-
+exec 5>&-
 trap 'kill_seat; wait "$CHILD" 2>/dev/null; exit 143' TERM INT
 
 last="$(watch_size)"; now_us; since=$NOW
@@ -105,6 +197,4 @@ while kill -0 "$CHILD" 2>/dev/null; do
 done
 wait "$CHILD"
 rc=$?
-# The seat's own process has exited; whatever it left in its group (a stalled grandchild) goes too.
-kill -KILL -- "-$CHILD" 2>/dev/null
 exit "$rc"

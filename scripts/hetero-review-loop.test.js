@@ -1207,6 +1207,151 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
   });
 });
 
+// cap-stale-demotion-stamp (ticket 01M9T2T5ZT, astra item 1): the admission stamp is only evidence
+// while the severity it was written for is still on the finding. demoteNoScenario always rewrites
+// the severity to Minor when it stamps, so a demoted_to_note on a CURRENTLY blocking severity
+// (Critical/Major) is stale — an earlier decision the finding has since outgrown. A blocking
+// severity with such a stale stamp must block at the cap (FIX-THEN-SHIP, no draft, no receipt
+// demotion); only a stamp consistent with the current (non-blocking) severity keeps the old
+// demotion. The probe input (rb/probe 01M9T2T5ZT/1.json): a blocking severity plus a stale
+// demoted_to_note must read stale=false — the cap must not demote it.
+// Negative control: revert capDemoteDecision to honour the stamp regardless of severity and this
+// case's verdict flips to SHIP-AS-IS with a draft written (red).
+test('(v) cap demotion: a blocking severity with a stale demoted_to_note stamp still blocks at the cap', () => {
+  withTempRepo((ctx) => {
+    const phase = 'k-stale-stamp';
+    const g1Findings = [{ class: 'logic-drift', class_sites: ['file.txt:1'], severity: 'Minor', text: 'style note in file.txt' }];
+    fs.mkdirSync(path.join(ctx.ledgerDir, `review-${phase}`), { recursive: true });
+    fs.writeFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'class-scan.json'), JSON.stringify({
+      class_scan: [{ class: 'logic-drift', sites: [{ site: 'file.txt:1', test: 'file.test.js' }] }],
+    }));
+    const g1Stub = writeFindingsDispatchStub(ctx.dir, `k-${phase}-g1`, g1Findings);
+    const g1Collect = spawnSync(
+      process.execPath,
+      [
+        LOOP_SCRIPT, 'collect', '--phase', phase, '--generation', '1', '--branch', 'HEAD',
+        '--phase-base', ctx.baseSha, '--repo-root', ctx.dir, '--ledger', ctx.ledgerDir,
+        '--implementer-engine', 'claude-sonnet-4-6',
+        '--fleet-task', '01M80G8NR1KYG7ZVK5KJA80YX3',
+        '--seats', 'gpt-m1/low@codex',
+      ],
+      {
+        cwd: ctx.dir, encoding: 'utf8',
+        env: {
+          ...process.env,
+          AUTOPILOT_DISPATCH_REVIEW_SCRIPT: g1Stub,
+          FLEET_BIN: ctx.fleetStub,
+          AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
+        },
+      },
+    );
+    assert.equal(g1Collect.status, 0, `expected g1 collect exit 0, got ${g1Collect.status}: ${g1Collect.stderr}`);
+    const g1Dispositions = path.join(ctx.dir, `dispositions-${phase}-g1.json`);
+    const g1Collected = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'g1', 'findings.json'), 'utf8')).findings;
+    fs.writeFileSync(g1Dispositions, JSON.stringify({
+      schema_version: 1, phase, generation: 1,
+      findings: g1Collected.map((f) => ({ id: f.id, disposition: 'deferred', rationale: 'deferred in sandbox test' })),
+    }));
+    const g1Finalize = spawnSync(
+      process.execPath,
+      [
+        LOOP_SCRIPT, 'finalize', '--phase', phase, '--generation', '1',
+        '--dispositions', g1Dispositions, '--repo-root', ctx.dir, '--ledger', ctx.ledgerDir,
+      ],
+      {
+        cwd: ctx.dir, encoding: 'utf8',
+        env: { ...process.env, AUTOPILOT_FLEET_BIN: ctx.fleetGuardStub },
+      },
+    );
+    assert.equal(g1Finalize.status, 0, `expected g1 finalize exit 0, got ${g1Finalize.status}: ${g1Finalize.stderr}`);
+
+    // Generation 2 (the cap): a NEW commit, then a finding that enters the seat response as
+    // blocking Major WITH a reachable scenario AND a stale demoted_to_note stamp (the shape the
+    // probe feeds: blocking severity + expired demotion mark).
+    fs.writeFileSync(path.join(ctx.dir, `g2-${phase}.js`), 'const g2 = 1;\n');
+    const gitArgs = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
+    assert.equal(spawnSync('git', [...gitArgs, 'add', `g2-${phase}.js`], { cwd: ctx.dir, encoding: 'utf8' }).status, 0);
+    assert.equal(spawnSync('git', [...gitArgs, 'commit', '-m', `g2 work ${phase}`], { cwd: ctx.dir, encoding: 'utf8' }).status, 0);
+
+    const g2Stub = writeReviewStub(ctx.dir, `k-${phase}-g2`, [
+      {
+        id: 'f-stale',
+        class: 'logic-drift', class_sites: ['c.js:1'], severity: 'Major',
+        failure_scenario: 'empty input list -> uncaught TypeError',
+        text: 'real defect in c.js carrying a stale demoted_to_note stamp',
+        demoted_to_note: true,
+        demotion_reason: 'no_reachable_scenario',
+      },
+    ]);
+    const g2Collect = spawnSync(
+      process.execPath,
+      [
+        LOOP_SCRIPT, 'collect', '--phase', phase, '--generation', '2', '--branch', 'HEAD',
+        '--repo-root', ctx.dir, '--ledger', ctx.ledgerDir,
+        '--implementer-engine', 'claude-sonnet-4-6',
+        '--fleet-task', '01M80G8NR1KYG7ZVK5KJA80YX3',
+        '--seats', 'gpt-m1/low@codex',
+      ],
+      {
+        cwd: ctx.dir, encoding: 'utf8',
+        env: {
+          ...process.env,
+          AUTOPILOT_DISPATCH_REVIEW_SCRIPT: g2Stub,
+          FLEET_BIN: ctx.fleetStub,
+          AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
+        },
+      },
+    );
+    assert.equal(g2Collect.status, 0, `expected g2 collect exit 0, got ${g2Collect.status}: ${g2Collect.stderr}`);
+    const g2FindingsPath = path.join(ctx.ledgerDir, `review-${phase}`, 'g2', 'findings.json');
+    // Re-stamp the persisted finding the way an earlier decision would have left it: blocking
+    // severity Major WITH the stale demoted_to_note mark. The seat response alone cannot carry a
+    // consistent stamp (admission rewrites the severity to Minor when it stamps), so the stale
+    // shape is written here and the chain sha re-pinned, the same seam the legacy case uses.
+    const g2Data = JSON.parse(fs.readFileSync(g2FindingsPath, 'utf8'));
+    assert.equal(g2Data.findings.length, 1);
+    assert.equal(g2Data.findings[0].severity, 'Major',
+      `the seat's blocking Major with a scenario must survive collection, got ${g2Data.findings[0].severity}`);
+    g2Data.findings[0].demoted_to_note = true;
+    g2Data.findings[0].demotion_reason = 'no_reachable_scenario';
+    const g2Content = `${JSON.stringify(g2Data, null, 2)}\n`;
+    fs.writeFileSync(g2FindingsPath, g2Content);
+    const chainPath = path.join(ctx.ledgerDir, `review-${phase}`, 'chain.json');
+    const chain = JSON.parse(fs.readFileSync(chainPath, 'utf8'));
+    const entry = chain.find((c) => c && c.generation === 2);
+    assert.ok(entry, 'chain entry for generation 2 exists');
+    entry.findings_sha256 = require('node:crypto').createHash('sha256').update(g2Content).digest('hex');
+    fs.writeFileSync(chainPath, `${JSON.stringify(chain, null, 2)}\n`);
+
+    const g2Dispositions = path.join(ctx.dir, `dispositions-${phase}-g2.json`);
+    fs.writeFileSync(g2Dispositions, JSON.stringify({
+      schema_version: 1, phase, generation: 2,
+      findings: [{ id: 'f-stale', disposition: 'verified', rationale: 'verified in sandbox test' }],
+    }));
+    const fin2 = spawnSync(
+      process.execPath,
+      [
+        LOOP_SCRIPT, 'finalize', '--phase', phase, '--generation', '2',
+        '--dispositions', g2Dispositions, '--repo-root', ctx.dir, '--ledger', ctx.ledgerDir,
+      ],
+      {
+        cwd: ctx.dir, encoding: 'utf8',
+        env: { ...process.env, AUTOPILOT_FLEET_BIN: ctx.fleetGuardStub },
+      },
+    );
+    assert.equal(fin2.status, 0, `expected g2 finalize exit 0, got ${fin2.status}: ${fin2.stderr}`);
+    const receipt = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `receipt-${phase}.json`), 'utf8'));
+    assert.equal(receipt.verdict, 'FIX-THEN-SHIP',
+      `a blocking severity with a stale demoted_to_note must keep blocking at the cap (stale=false), got ${receipt.verdict}`);
+    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, `review-${phase}`, 'cap-followup-draft.json')), false,
+      'no follow-up draft when nothing was demoted');
+    assert.equal(receipt.cap_demotions, undefined, 'no cap demotion is recorded for a stale-stamp blocker');
+    assert.equal(receipt.open_findings.length, 1, 'the blocking finding rides in open_findings');
+    assert.equal(receipt.open_findings[0].severity, 'Major',
+      `the finding keeps its blocking severity, got ${receipt.open_findings[0].severity}`);
+  });
+});
+
 // ---- depth0-R (PM ruling 01M9SS39Q6 item 3): the cap demotion on the RE-CHECK path ----
 // finalize's cap judgment is the demotion's main path; the cap repair recheck is the second route a
 // remaining blocker takes to hold the merge. It reads the same on-disk findings, so without the same
@@ -1353,17 +1498,18 @@ test('(q) cap recheck: a coverage-class blocker alone is not dispatched to the r
 
 test('(r) cap recheck: a blocker with no reachable scenario is not dispatched to the repair seat', () => {
   // The ruling's second class: a blocking finding that names no reachable scenario is a note. It
-  // arrives here the way an earlier admission stamped it (demoted_to_note, Minor) and is not a
-  // blocker the repair seat should be asked to fix.
+  // arrives here the way an earlier admission stamped it (demoted_to_note, severity already
+  // rewritten to Minor — demoteNoScenario never stamps a blocking severity, ticket 01M9T2T5ZT
+  // cap-stale-demotion-stamp) and is not a blocker the repair seat should be asked to fix.
   // Negative control: replace the shared capDemoteDecision skip with a coverage-class-only test
   // (`isCoverageClass(f.class) && isBlockingSeverity(f.severity)`) — the shape finalize's own
-  // coverage branch uses — and a stamped scenario-less blocker is dispatched again: red. (A plain
+  // coverage branch uses — and a stamped scenario-less note is dispatched again: red. (A plain
   // Minor alone would prove nothing: the blocking-severity filter already skips it, so this case
-  // carries the blocking severity and the stamp together.)
+  // carries the admission stamp and its rewritten Minor severity together.)
   const { res, prompt } = runCapRecheckCase('r-noscenario', [
     {
       id: 'f-note',
-      severity: 'Major',
+      severity: 'Minor',
       class: 'logic-drift',
       class_sites: ['a.js:1'],
       text: 'unattached blocker with no reachable scenario',
@@ -1419,14 +1565,16 @@ test('(t) cap recheck: the demotion skip is scoped to the cap generation — a p
 
 test('(u) cap recheck: a later demoted occurrence of the same id supersedes the earlier verified blocker', () => {
   // recheck-skip-supersede: the same id re-occurs at the cap and capDemoteDecision marks it
-  // demoted (admission-stamped note). The re-occurrence supersedes the earlier verified Critical,
-  // so the id must leave the recheck set and the repair seat must NOT be asked for it.
+  // demoted (admission-stamped note: severity already rewritten to Minor — demoteNoScenario never
+  // stamps a blocking severity, ticket 01M9T2T5ZT cap-stale-demotion-stamp). The re-occurrence
+  // supersedes the earlier verified Critical, so the id must leave the recheck set and the repair
+  // seat must NOT be asked for it.
   // Negative control: move the skip's `continue` before `active.delete(f.id)` and the earlier
   // verified Critical survives in the set — the prompt still carries id="f-sup" — red.
   const { res, prompt } = runCapRecheckCase('u-supersede', [
     {
       id: 'f-sup',
-      severity: 'Major',
+      severity: 'Minor',
       class: 'logic-drift',
       class_sites: ['a.js:1'],
       text: 're-occurrence of the earlier blocker, now stamped demoted',

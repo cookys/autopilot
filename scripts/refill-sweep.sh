@@ -1009,24 +1009,22 @@ seat_queue_rows() {
         const history = failures.get(id) || [];
         if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
         const state = String(r.state || "");
-        // The 不可派 classes, from the ONE shared predicate (scripts/lib/dispatch-skip.js): a
-        // `waiting` ticket, a ticket carrying a typed wait, and a ticket marked 不可派 (an
-        // intake/long-running ticket with no implementation content). These run BEFORE the
-        // pickable-state guard below so each is NAMED as a skip instead of vanishing into the
-        // generic "not pickable" drop: the reason list is how an operator tells "parked" apart
-        // from "already owned". The shared predicate reads waiting_on only for a non-empty
-        // value. fleet stores waiting_on as an object, so String({}) reads as "[object Object]":
-        // the retired String() shape read an EMPTIED wait as present and stranded every requeued
-        // ticket. A `queued` ticket is exempt from the WAIT class alone: task_requeue already
-        // cleared that wait and an unclaimed queued ticket is still pickable. The marker is not
-        // exempt: requeue clears the wait, it does not un-mark.
+        // The 不可派 classes, from the ONE shared predicate (scripts/lib/dispatch-skip.js),
+        // named before the pickable-state guard so an operator can tell "parked" apart from
+        // "already owned" in the reason list: state_waiting (state is `waiting`),
+        // not_dispatchable (an explicit 不可派 marker: intake/long-running ticket, no
+        // implementation content) and waiting_on (a typed wait). Order matters: a parked row
+        // that ALSO carries the marker is named state_waiting. The marker is checked for BOTH
+        // open and queued rows — requeue clears the wait, it does not un-mark — while the wait
+        // class applies to non-queued rows only: task_requeue already cleared a requeued
+        // ticket wait and an unclaimed queued ticket is still pickable. fleet stores
+        // waiting_on as an object, so String({}) reads as "[object Object]": the retired
+        // String() shape read an EMPTIED wait as present and stranded every requeued ticket;
+        // the shared predicate reads a wait only when its value is demonstrably non-empty.
         // (No apostrophes in this comment: the program is single-quoted in the shell.)
-        if (state !== "queued") {
-          const skip = state === "waiting" ? "state_waiting"
-            : notDispatchable(r) ? "not_dispatchable"
-            : hasWait(r.waiting_on) ? "waiting_on" : null;
-          if (skip) { reasons.push({ id, reason: skip }); continue; }
-        }
+        if (state === "waiting") { reasons.push({ id, reason: "state_waiting" }); continue; }
+        if (notDispatchable(r)) { reasons.push({ id, reason: "not_dispatchable" }); continue; }
+        if (state !== "queued" && hasWait(r.waiting_on)) { reasons.push({ id, reason: "waiting_on" }); continue; }
         // `open` and `queued` are pickable: task_requeue returns a ticket to `queued`, so a
         // filter that only accepts `open` never re-enters such a ticket into the seat candidates.
         // task_accepted/accepted mean the assignee already owns it (re-picking would

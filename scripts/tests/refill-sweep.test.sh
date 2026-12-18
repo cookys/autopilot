@@ -602,7 +602,8 @@ fi
 X_WAITING="01SSSSSSSSSSSSSSSSSSSSSSSS"        # state=waiting -> state_waiting
 X_INTAKE="01TTTTTTTTTTTTTTTTTTTTTTTT"         # open, title carries 不可派 -> not_dispatchable
 X_REQUEUED="01YYYYYYYYYYYYYYYYYYYYYYYY"       # open, waiting_on:{} -> a candidate (U is excluded from Crockford base32; Y is valid)
-printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"}]" > "$FAKE_DIR/queue"
+X_QUEUED_MARKED="01ZZZZZZZZZZZZZZZZZZZZZZZZ"  # queued + 不可派 title -> not_dispatchable (requeue clears the wait, not the marker)
+printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":1' 'caseX: only the requeued ticket stays startable'
 assert_contains "$out" '"reason":"state_waiting"' 'caseX: the waiting ticket is NAMED state_waiting'
@@ -617,6 +618,18 @@ if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(
 else
   fail 'caseX: the 不可派 intake ticket leaves the candidates'
 fi
+# The queued row carrying the marker is refused too: task_requeue clears a WAIT, never the
+# 不可派 marker, and a queued row is pickable — so only the marker check keeps it out.
+if node -e 'const j=JSON.parse(process.argv[1]); const p=(j.reasons||[]).find(x=>x.id===process.argv[2]); process.exit(p && p.reason==="not_dispatchable" ? 0 : 1)' "$out" "$X_QUEUED_MARKED"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseX: a queued ticket marked 不可派 is NAMED not_dispatchable, not re-picked'
+fi
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$X_QUEUED_MARKED"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'caseX: a queued ticket marked 不可派 leaves the candidates'
+fi
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$X_REQUEUED"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
@@ -625,7 +638,7 @@ fi
 # Negative control A: the state check is the only thing naming the waiting ticket. Remove it and
 # the ticket falls through to the pickable-state guard, unnamed.
 MUT_X="$TEST_TMP/refill-sweep-mutant-x.sh"
-sed 's|const skip = state === "waiting" ? "state_waiting"|const skip = false ? "state_waiting"|' "$SCRIPT" > "$MUT_X"
+sed 's|if (state === "waiting") { reasons.push({ id, reason: "state_waiting" }); continue; }|if (false) continue;|' "$SCRIPT" > "$MUT_X"
 if cmp -s "$SCRIPT" "$MUT_X"; then
   fail 'caseX: state mutant identical to the real script (mutation anchor missed)'
 else
@@ -635,8 +648,10 @@ else
 fi
 rm -f "$MUT_X"
 # Negative control B: the marker check is the only thing keeping the intake ticket out. Remove it
-# and the ticket reaches the candidates.
-sed 's|: notDispatchable(r) ? "not_dispatchable"|:|' "$SCRIPT" > "$MUT_X"
+# and the ticket reaches the candidates. The mutation replaces the condition with `false`: the old
+# shape replaced a ternary middle branch with `:` and left `: hasWait(...) : null` — a SyntaxError
+# that crashed the whole row pass instead of flipping one class.
+sed 's|if (notDispatchable(r)) {|if (false) {|' "$SCRIPT" > "$MUT_X"
 if cmp -s "$SCRIPT" "$MUT_X"; then
   fail 'caseX: marker mutant identical to the real script (mutation anchor missed)'
 else

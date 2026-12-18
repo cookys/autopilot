@@ -517,9 +517,24 @@ function schedule() {
         // reads (scripts/lib/dispatch-skip.js), so the two entries cannot disagree about one
         // ticket: state_waiting (parked), waiting_on (a typed wait blocks it), not_dispatchable
         // (an intake/long-running ticket with no implementation content). A lane started on any
-        // of them burns a seat on work that cannot move. Fail closed: an unreadable ticket is a
-        // skip, never a lane.
-        const t=JSON.parse(command('fleet','task','show',r.task,'--json'))
+        // of them burns a seat on work that cannot move. Fail closed: an unreadable ticket
+        // (missing, transient CLI error, invalid or null JSON) blocks THAT row with a named
+        // reason and the loop moves on — it must never abort schedule() for the whole queue.
+        let t=null
+        try { t=JSON.parse(command('fleet','task','show',r.task,'--json')) } catch (e) {
+          r.stage='blocked'
+          r.reason='ticket_unreadable: '+e.message
+          counts.blocked++
+          report(r)
+          continue
+        }
+        if (!t || typeof t!=='object' || Array.isArray(t)) {
+          r.stage='blocked'
+          r.reason='ticket_unreadable: task show returned no ticket object'
+          counts.blocked++
+          report(r)
+          continue
+        }
         const skip=t.state==='waiting' ? 'state_waiting'
           : notDispatchable(t) ? 'not_dispatchable'
           : hasWait(t.waiting_on) ? 'waiting_on' : null

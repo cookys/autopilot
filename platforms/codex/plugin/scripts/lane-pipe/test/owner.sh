@@ -195,11 +195,14 @@ fi
 
 # Negative control (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA — the 不可派 classes): a lane row whose
 # ticket is (a) marked 不可派 (an intake/long-running ticket with no implementation content),
-# (b) in state=waiting, or (c) carrying a typed wait must NEVER reach a lane. The owner reads the
+# (b) in state=waiting, (c) carrying a typed wait, or (d) UNREADABLE (fleet task show fails: a
+# missing/deleted ticket or a transient CLI error) must NEVER reach a lane. The owner reads the
 # ticket through `fleet task show` in schedule() before starting the lane; the shared predicate
-# (scripts/lib/dispatch-skip.js) refuses all three there, so the row is reported blocked with its
-# reason instead of starting a dispatch. Remove the skip block from schedule() and these cases go
-# green (lanes start).
+# (scripts/lib/dispatch-skip.js) refuses the first three there and the guarded read refuses the
+# fourth, so each row is reported blocked with its reason instead of starting a dispatch — and
+# one unreadable row must never abort schedule() for the rest of the queue. Remove the skip block
+# from schedule() and the first three go green (lanes start); remove the guarded read and the
+# fourth aborts the whole schedule instead of blocking its row.
 # lane.log format: stamp kind task short status — task is column 3, short is column 4.
 fleet_bin=$tmp/bin
 mkdir -p "$fleet_bin"
@@ -278,6 +281,31 @@ fi
 if ! grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown [0-9]+ retry ' <<<"$out_mut"; then
   echo "FAIL typed-wait mutant did NOT put the blocked ticket back on a lane"
   exit 7
+fi
+
+# Negative control (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA — the unreadable ticket): the lane row
+# whose ticket `fleet task show` FAILS (the stub above exits 1 for an unknown task id: a
+# missing/deleted ticket or a transient CLI error) must be reported blocked on its OWN row and
+# the schedule() loop must CONTINUE past it — one unreadable row must never abort the queue.
+# Remove the guarded read (revert to a bare unguarded JSON.parse) and this row throws inside
+# schedule(): the run dies (rc!=0), the blocked line is missing and the plain control row is
+# never scheduled — all three assertions below go red. Shown red before green.
+: > "$tmp/state/queue.jsonl"
+printf '%s\n' \
+  "$stamp end 01AAAAAAAAAAAAAAAAAAAAAAAA aerr timeout" \
+  "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/state/runs/lane.log"
+out=$("$bin/queue-owner.sh" --dry-run); rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "FAIL unreadable ticket aborted the owner run (rc=$rc) instead of blocking its row"
+  exit 8
+fi
+if ! grep -Eq '^01AAAAAAAAAAAAAAAAAAAAAAAA aerr blocked ticket_unreadable' <<<"$out"; then
+  echo "FAIL unreadable ticket not reported blocked/ticket_unreadable"
+  exit 8
+fi
+if ! grep -Eq '^01VVVVVVVVVVVVVVVVVVVVVVVV vok [0-9]+ retry ' <<<"$out"; then
+  echo "FAIL schedule() did not continue past the unreadable ticket (control row unscheduled)"
+  exit 8
 fi
 
 # Negative control (interrupted gate): an interrupted gate (rc=137/143) whose

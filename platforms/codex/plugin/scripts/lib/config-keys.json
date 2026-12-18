@@ -13308,6 +13308,21 @@
       "note": "Path of the completion-queue writer lib; defaults to scripts/lib/completion-queue.js relative to the script. Completion stays off when the path is unreadable, so a test can pin a stub or force the off shape."
     },
     {
+      "name": "AUTOPILOT_COMPLETION_REPAIR_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_COMPLETION_QUEUE_JS"
+      ],
+      "note": "Path of the completion-repair tool ticket-run.sh's review-to-gate-to-merge stage drives; defaults to scripts/completion-repair.js relative to the script. Re-exported after resolution so child processes read the same path; a mutant copy whose SELF_DIR lacks the tool simply has no repair drive."
+    },
+    {
       "name": "AUTOPILOT_FLEET_TASK_JS",
       "kind": "env",
       "audience": "internal",

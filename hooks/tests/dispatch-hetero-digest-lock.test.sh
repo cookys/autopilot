@@ -213,7 +213,7 @@ fi
 # ---- 4. the lane ending (killed) RELEASES the lock -----------------------------------------------------------
 kill "$DL1" 2>/dev/null || true
 wait "$DL1" 2>/dev/null || true
-if ! wait_for 30 bash -c '! grep -q "^digest:'"$TASK"' " "'"$FAKE_DIR/locks"''; then
+if ! wait_for 30 bash -c '! grep -q "^digest:$1 " "$2"' _ "$TASK" "$FAKE_DIR/locks"; then
   echo 'FAIL killed lane retained the digest lock' >&2
   cat "$FAKE_DIR/locks" >&2
   exit 1

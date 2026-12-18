@@ -391,6 +391,31 @@ case "$MODE" in
   ship)
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
     exit 0 ;;
+  ship_head_echo)
+    # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the merge pin cases. The verdict echoes the
+    # --head-sha argv the run handed the review (the real rail's echo shape: the receipt
+    # names the tip the verdict was actually given) — UNLESS the case planted a stale sha
+    # in $MODE_DIR/review-head-sha (40-hex): then the receipt carries THAT sha instead,
+    # which is how the "review A, branch advanced to B" fixture is built (the case moves
+    # the branch ref after writing the file, so the run reviews tip B while the receipt
+    # still pins A).
+    _head_sha=""
+    _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--head-sha" ]; then _head_sha="$_a"; fi
+      _prev="$_a"
+    done
+    unset _prev _a
+    if [ -f "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" ]; then
+      _stale="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review-head-sha" 2>/dev/null | tr -d ' \n')"
+      if [[ "$_stale" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then _head_sha="$_stale"; fi
+    fi
+    if [[ "$_head_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","head_sha":"%s"}\n' "$_head_sha"
+    else
+      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+    fi
+    exit 0 ;;
   ship_usage)
     # Same SHIP-AS-IS verdict, but the result JSON carries a usage object: the state
     # file must copy it verbatim into tokens.review.
@@ -568,6 +593,14 @@ cat > "$FAKE_FLEET" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
 if [ "${FAKE_FLEET_FAIL:-0}" = 1 ]; then exit 1; fi
+# ticket-run's (ticket, version) claim gate reads `task show <id> --json` and needs a
+# revision/version string on the row (REFILL_CLAIM_REVISION would skip this); every
+# other subcommand stays a bare exit 0. A fake without the show row failed EVERY case
+# at the gate ("invalid task JSON", exit 4) before any step ran.
+if [ "${1:-}" = "task" ] && [ "${2:-}" = "show" ]; then
+  printf '{"task":{"task_id":"%s","revision":"rev-fixture-1"}}\n' "${3:-}"
+  exit 0
+fi
 exit 0
 EOF
 chmod +x "$FAKE_FLEET"

@@ -126,6 +126,7 @@ if cmp -s "$SCRIPT" "$MUT_SEAT_DIR/ticket-run.sh"; then
   fail "review-seat negative control: mutant identical to the real script (seat-resolution anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_SEAT_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_SEAT_DIR/refill-claim.sh"
   : > "$FAKE_FLEET_LOG"
   rm -f "$MODE_DIR/review-calls"
   : > "$TEST_TMP/fake-args.txt"
@@ -505,6 +506,7 @@ if cmp -s "$SCRIPT" "$LF_MUT_DIR/ticket-run.sh"; then
   fail "case34: mutant identical to the real script (lane_retried guard anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$LF_MUT_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$LF_MUT_DIR/refill-claim.sh"
   : > "$TEST_TMP/fake-args.txt.lfmut"
   rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-lane-calls" "$LF_JUMPSTATE"
   (
@@ -612,6 +614,7 @@ if cmp -s "$SCRIPT" "$GEN_MUT_DIR/ticket-run.sh"; then
   fail "gen2 negative control: mutant identical to the real script (review-generation anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$GEN_MUT_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$GEN_MUT_DIR/refill-claim.sh"
   # The mutant script's SELF_DIR is the mutant dir, and the --known-red merge path resolves
   # land-branch.js as "$SELF_DIR/land-branch.js" (ticket-run.sh LAND_SCRIPT): without a copy
   # here the mutant run dies with MODULE_NOT_FOUND before it can land, and BOTH assertions
@@ -706,6 +709,7 @@ if cmp -s "$SCRIPT" "$KR_MUT_DIR/ticket-run.sh"; then
   fail "case38: mutant identical to the real script (absorbed-red reset anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$KR_MUT_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$KR_MUT_DIR/refill-claim.sh"
   : > "$TEST_TMP/fake-args.txt.krm"
   rm -f "$MODE_DIR/review-calls"
   (
@@ -842,5 +846,160 @@ assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: merg
 run_land_classify usage "$TEST_TMP/state-landclass-usage.json"
 assert_eq "merge_failed" "$(jfield "$TICKET_OUT" terminal)" "land classify: an unknown status is a landing failure"
 
+# ---- 42. merge pin (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A): both merge points take the
+# review receipt's head_sha, not the mutable branch name ----
+# The direct merge path: the receipt echoes the tip the SHIP-AS-IS verdict was given;
+# (a) the normal run still merges that sha (the merge's second parent IS the receipt sha);
+# (b) review A, then the branch advances to B BEFORE the merge runs: the run refuses with
+# terminal review_head_moved, develop never moves, and the reason names both shas.
+make_repo mergepin_direct
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship_head_echo\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-mergepin-direct.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "merge pin direct: the normal run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "merge pin direct: the normal run merges the reviewed sha"
+MERGE_SHA_PIN="$(jfield "$TICKET_OUT" merge_sha)"
+RECEIPT_SHA_PIN="$(git -C "$WORK" rev-parse feat/ticket)"
+assert_eq "$RECEIPT_SHA_PIN" "$(git -C "$WORK" rev-parse "$MERGE_SHA_PIN^2")" \
+  "merge pin direct: the merge's second parent is the reviewed sha itself"
+MERGE_LOG_PIN="$(step_field "$TICKET_OUT" merge log)"
+assert_contains "$(cat "$MERGE_LOG_PIN" 2>/dev/null)" "merging the reviewed sha itself" \
+  "merge pin direct: the merge log says the pin matched and the sha was merged"
+# Stale shape (b): the receipt pins sha A while the branch tip is already B — the fake
+# review's stale-sha seam ($MODE_DIR/review-head-sha) makes the verdict carry A. The run
+# must refuse (terminal review_head_moved, exit 1), develop must never move, and the
+# merge log must name the receipt-vs-tip mismatch.
+make_repo mergepin_stale
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship_head_echo\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+# Review A, then the branch advances to B: the fixture commits B on feat/ticket BEFORE
+# the run starts, and plants A (the pre-B tip) as the receipt's stale sha.
+git -C "$WORK" checkout -q feat/ticket
+printf 'reviewed A\n' >> "$WORK/b.txt"
+git -C "$WORK" add b.txt
+git -C "$WORK" commit -qm "reviewed A"
+REVIEWED_SHA_A="$(git -C "$WORK" rev-parse HEAD)"
+printf 'unreviewed B\n' >> "$WORK/b.txt"
+git -C "$WORK" add b.txt
+git -C "$WORK" commit -qm "unreviewed B"
+SHA_B="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" checkout -q develop
+assert_neq "$REVIEWED_SHA_A" "$SHA_B" "merge pin stale: the fixture really moved the branch (A != B)"
+printf '%s\n' "$REVIEWED_SHA_A" > "$MODE_DIR/review-head-sha"
+STATE_STALE="$TEST_TMP/state-mergepin-stale.json"
+DEVELOP_BEFORE="$(git -C "$WORK" rev-parse develop)"
+run_ticket "$WORK" "$STATE_STALE"
+rm -f "$MODE_DIR/review-head-sha"
+assert_eq "$TICKET_RC" "1" "merge pin stale: the run exits 1 — a tip past the receipt sha never merges"
+assert_eq "$(jfield "$(cat "$STATE_STALE")" terminal)" "review_head_moved" "merge pin stale: terminal review_head_moved"
+[ "$DEVELOP_BEFORE" = "$(git -C "$WORK" rev-parse develop)" ] \
+  || fail "merge pin stale: develop moved although the receipt pinned an older sha"
+MERGE_LOG_STALE="$(node -e '
+  const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const s = (j.steps || []).find((x) => x.step === "merge");
+  process.stdout.write(String((s && s.log) || ""));
+' "$STATE_STALE" 2>/dev/null)"
+assert_contains "$(cat "$MERGE_LOG_STALE" 2>/dev/null)" "is not the branch tip" \
+  "merge pin stale: the merge log names the receipt-vs-tip mismatch"
+
+# Negative control on the direct pin: strip the receipt-vs-tip comparison from a copy of
+# the script and re-run the stale fixture — WITHOUT the check the mutant merges B (the
+# pre-fix behaviour, review A merge B). If the mutation does not apply, the control proves
+# nothing (cmp guard, same as cases 20/22/38).
+KR_PIN_DIR="$TEST_TMP/mutant-scripts-pin"; mkdir -p "$KR_PIN_DIR"
+sed_mutant "$SCRIPT" "$KR_PIN_DIR/ticket-run.sh" 's/^      elif \[ "\$BRANCH_TIP_SHA" != "\$RECEIVED_HEAD_SHA" \]; then$/      elif false; then # MUTANT: the receipt-vs-tip check is gone/'
+if cmp -s "$SCRIPT" "$KR_PIN_DIR/ticket-run.sh"; then
+  fail "case42: mutant identical to the real script (receipt-check anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$KR_PIN_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$KR_PIN_DIR/refill-claim.sh"
+  printf '%s\n' "$REVIEWED_SHA_A" > "$MODE_DIR/review-head-sha"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt.pinmut"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.pinmut" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$KR_PIN_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-mergepin-pinmut.json" --no-push
+  ) >"$TEST_TMP/ticket-run-pinmut.out" 2>/dev/null
+  PIN_MUT_RC=$?
+  rm -f "$MODE_DIR/review-head-sha"
+  assert_eq "$PIN_MUT_RC" "0" "case42 negative control: RED (intended) — without the check the mutant merges the moved tip (review A, merge B)"
+  assert_eq "$(jfield "$(cat "$TEST_TMP/state-mergepin-pinmut.json" 2>/dev/null)" terminal)" "merged" \
+    "case42 negative control: the mutant's terminal is merged — the check is what refused"
+fi
+rm -f "$TEST_TMP/fake-args.txt.pinmut"
+rm -rf "$KR_PIN_DIR"
+
+# ---- 43. merge pin on the --known-red / land-branch path ----
+# The handoff JSON must CARRY the receipt head_sha (the old rebuild dropped it), and
+# land-branch must refuse a moved tip with status review_head_moved — which ticket-run
+# classifies as its own terminal, never merge_failed. (a) normal run: the handoff JSON
+# carries the head_sha AND land-branch merges the reviewed sha itself (second parent).
+# (b) stale run: the receipt pins A, the tip is B — land-branch refuses, terminal
+# review_head_moved, develop never moves.
+FAKE_LAND_PIN="$TEST_TMP/fake-land-pin.js"
+FAKE_LAND_PIN_LOG="$TEST_TMP/fake-land-pin.log"
+cat > "$FAKE_LAND_PIN" <<'EOF'
+#!/usr/bin/env node
+// Records the --review-json the handoff carried, then replays the REAL land-branch
+// refusal shape for a moved tip: status review_head_moved, exit 1, no sha.
+const fs = require('fs');
+let reviewJson = '';
+for (let i = 0; i < process.argv.length; i += 1) {
+  if (process.argv[i] === '--review-json') reviewJson = process.argv[i + 1] || '';
+}
+let headSha = '';
+try { headSha = String(JSON.parse(fs.readFileSync(reviewJson, 'utf8')).head_sha || ''); } catch {}
+fs.appendFileSync(process.env.FAKE_LAND_PIN_LOG, `${headSha}\n`);
+if (process.env.FAKE_LAND_PIN_MOVED === '1') {
+  process.stdout.write(JSON.stringify({ status: 'review_head_moved', detail: 'review receipt head_sha is not the branch tip' }) + '\n');
+  process.exit(1);
+}
+process.stdout.write(JSON.stringify({ status: 'landed', sha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' }) + '\n');
+EOF
+make_repo mergepin_knownred
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship_head_echo\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+export TICKET_RUN_LAND="$FAKE_LAND_PIN" FAKE_LAND_PIN_LOG
+: > "$FAKE_LAND_PIN_LOG"
+run_ticket "$WORK" "$TEST_TMP/state-mergepin-kr.json" --known-red "$KNOWN_RED_TO"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "merge pin known-red: the normal run merges through land-branch"
+assert_eq "$(git -C "$WORK" rev-parse feat/ticket)" "$(head -1 "$FAKE_LAND_PIN_LOG" 2>/dev/null)" \
+  "merge pin known-red: the handoff JSON carries the receipt head_sha (the old rebuild dropped it)"
+# (b) stale: receipt pins A, tip is B — the fake land replays land-branch's refusal.
+git -C "$WORK" checkout -q feat/ticket
+printf 'reviewed A2\n' >> "$WORK/b.txt"
+git -C "$WORK" add b.txt
+git -C "$WORK" commit -qm "reviewed A2"
+REVIEWED_SHA_A2="$(git -C "$WORK" rev-parse HEAD)"
+printf 'unreviewed B2\n' >> "$WORK/b.txt"
+git -C "$WORK" add b.txt
+git -C "$WORK" commit -qm "unreviewed B2"
+git -C "$WORK" checkout -q develop
+printf '%s\n' "$REVIEWED_SHA_A2" > "$MODE_DIR/review-head-sha"
+rm -f "$MODE_DIR/review-calls"
+: > "$FAKE_LAND_PIN_LOG"
+DEVELOP_BEFORE_KR="$(git -C "$WORK" rev-parse develop)"
+export FAKE_LAND_PIN_MOVED=1
+run_ticket "$WORK" "$TEST_TMP/state-mergepin-kr-stale.json" --known-red "$KNOWN_RED_TO"
+unset FAKE_LAND_PIN_MOVED TICKET_RUN_LAND FAKE_LAND_PIN_LOG
+rm -f "$MODE_DIR/review-head-sha"
+assert_eq "$TICKET_RC" "1" "merge pin known-red stale: the run exits 1"
+assert_eq "$(jfield "$TICKET_OUT" terminal)" "review_head_moved" \
+  "merge pin known-red stale: land-branch's review_head_moved is its own terminal, never merge_failed"
+assert_eq "$(detail_field "$TICKET_OUT" land_status)" "review_head_moved" \
+  "merge pin known-red stale: the detail keeps land-branch's status"
+[ "$DEVELOP_BEFORE_KR" = "$(git -C "$WORK" rev-parse develop)" ] \
+  || fail "merge pin known-red stale: develop moved on a refused landing"
 
 finalize_test

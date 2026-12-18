@@ -106,7 +106,10 @@
 #              here). hot=false: the run worktree checks out develop detached, fetches
 #              the remote develop and syncs ONLY by ancestry (develop an ancestor of the
 #              fetch → onto the fetch; the fetch an ancestor of develop → stay; diverged →
-#              merge_ok=0, never an update-ref overwrite); then git merge --no-ff <branch>,
+#              merge_ok=0, never an update-ref overwrite); then git merge --no-ff
+#              <review receipt head_sha> (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the
+#              reviewed SHA itself, never the mutable branch name; a tip that moved past
+#              the receipt sha refuses the merge — terminal review_head_moved),
 #              a worktree-list detection (a failed listing aborts with merge_ok=0 BEFORE
 #              the push, so origin/develop is never moved while the reported state says
 #              merge_failed), then push origin HEAD:develop, and repo-root's develop
@@ -386,6 +389,9 @@ fi
 # Same (ticket, version) claim as refill-sweep. A dry-run precheck does not take one.
 # When the dispatcher already acquired, REFILL_CLAIM_TOKEN re-enters that claim.
 if [ "$DRY_RUN" -ne 1 ]; then
+  # TICKET_RUN_CLAIM_SH: test seam — mutant-dir fixtures (hooks/tests) run a copy of this
+  # script whose SELF_DIR holds only a lib/ symlink, so the SELF_DIR-relative refill-claim.sh
+  # would not resolve there; the suites point this at the real script instead.
   CLAIM_SH="${TICKET_RUN_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
   if [ -z "${AUTOPILOT_TICKET_VERSION:-}" ]; then
     # The claim version must be known BEFORE the child is registered, so a failed or
@@ -1631,6 +1637,12 @@ run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVI
   REVIEW_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.status==="string"?j.status:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   REVIEW_RUNNER_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+  # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the review receipt's head_sha — the tip the
+  # SHIP-AS-IS verdict was actually given. The merge block below merges THIS sha (never
+  # the mutable branch name) and refuses when the branch tip has moved past it. Empty
+  # when the rail echoed no usable head_sha (40/64 lowercase hex); the merge block then
+  # falls back to the pre-pin branch-name merge.
+  REVIEW_HEAD_SHA_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.head_sha==="string"?j.head_sha:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
   # Copy the review's usage object verbatim into tokens.review (same rule as local:
   # missing or non-object → null).
   if [ -n "$REVIEW_JSON" ]; then
@@ -1743,6 +1755,11 @@ review_with_retry() {
   REVIEW_FIRST_LOG="$1"
   REVIEW_RESEND_LOG=""
   REVIEW_FIRST_STATUS=""
+  # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the head-sha echo belongs to the attempt that
+  # produced the verdict, so clear it before every run_review call inside this function —
+  # a no_verdict or fallback attempt with no echo must never inherit the previous
+  # attempt's sha.
+  REVIEW_HEAD_SHA_ECHO=""
   run_review "$@"
   REVIEW_FIRST_STARTED="$REVIEW_STARTED"
   REVIEW_FIRST_ENDED="$REVIEW_ENDED"
@@ -2301,18 +2318,26 @@ MSG_FILE="$(mktemp -t ticket-run-merge-msg-XXXXXX)"
 # With --known-red the run's red decision is NOT a bare exit code any more (the list
 # deducted baseline reds), so the merge rides land-branch.js: it re-checks the red set
 # from the SAME tests log (--suites-result — no suites re-run), applies --known-red,
-# merges --no-ff and (unless --no-push) pushes develop. Without --known-red nothing
-# about the merge path changes: checkout develop, pull --ff-only, git merge --no-ff.
+# merges --no-ff and (unless --no-push) pushes develop. Both merge paths take the review
+# receipt's head_sha (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A) — the sha the SHIP-AS-IS
+# verdict was given — and refuse when the branch tip moved past it (land-branch: status
+# review_head_moved; the direct path below: terminal review_head_moved).
 MERGE_SHA=""
 merge_ok=1
 if [ -n "$KNOWN_RED" ]; then
   REVIEW_JSON_FILE="$(mktemp -t ticket-run-review-json-XXXXXX.json)"
   # land-branch refuses a SHIP-AS-IS review with an empty model (usage exit 2), so an
   # unresolved review model rides as the runner name, never as an empty string.
+  # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the rebuilt handoff JSON also carries the
+  # review receipt's head_sha (when the rail echoed one) — land-branch merges that SHA
+  # itself and refuses when the branch tip moved past it. The old rebuild dropped it,
+  # leaving land-branch to merge the mutable branch name (review A, merge B).
   node -e '
-    const [model, runner] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({verdict:"SHIP-AS-IS", model: model.trim() || "ticket-run", runner: runner.trim() || "ticket-run"}));
-  ' "$MERGE_MODEL" "$MERGE_RUNNER" > "$REVIEW_JSON_FILE"
+    const [model, runner, headSha] = process.argv.slice(1);
+    const j = {verdict:"SHIP-AS-IS", model: model.trim() || "ticket-run", runner: runner.trim() || "ticket-run"};
+    if (/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(headSha.trim())) j.head_sha = headSha.trim();
+    process.stdout.write(JSON.stringify(j));
+  ' "$MERGE_MODEL" "$MERGE_RUNNER" "${REVIEW_HEAD_SHA_ECHO:-}" > "$REVIEW_JSON_FILE"
   LAND_ARGS=(
     --branch "$BRANCH"
     --review-json "$REVIEW_JSON_FILE"
@@ -2373,6 +2398,7 @@ if [ -n "$KNOWN_RED" ]; then
     case "$LAND_STATUS" in
       new_red) LAND_TERMINAL="red" ;;
       push_failed) LAND_TERMINAL="push_failed" ;;
+      review_head_moved) LAND_TERMINAL="review_head_moved" ;;
       conflict|merge_failed) LAND_TERMINAL="merge_failed" ;;
       *) LAND_TERMINAL="merge_failed" ;;
     esac
@@ -2427,10 +2453,37 @@ else
     fi
   fi
   if [ "$merge_ok" -eq 1 ]; then
+    # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the direct merge takes the review receipt's
+    # head_sha — the sha the SHIP-AS-IS verdict was actually given — not the mutable
+    # branch name. When the branch tip has moved past the reviewed sha (review A, merge
+    # B) the run refuses BEFORE the merge: the reason goes to the merge log and the
+    # terminal is review_head_moved with the receipt sha and the current tip named.
+    # A receipt with no usable head_sha (the rail echoed none) keeps the branch-name
+    # merge, byte-identical to the pre-pin behaviour.
+    MERGE_TARGET="$BRANCH"
+    REVIEW_HEAD_MOVER=""
+    if [[ "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+      RECEIVED_HEAD_SHA="$REVIEW_HEAD_SHA_ECHO"
+      BRANCH_TIP_SHA="$(wt_git rev-parse --verify --quiet "refs/heads/$BRANCH^{commit}" 2>>"$MERGE_LOG" | tr -d ' \n')" || BRANCH_TIP_SHA=""
+      if [ -z "$BRANCH_TIP_SHA" ]; then
+        merge_ok=0
+        REVIEW_HEAD_MOVER=1
+        echo "ticket-run: review receipt pins ${RECEIVED_HEAD_SHA:0:12}… but branch $BRANCH no longer resolves; refusing to merge" >>"$MERGE_LOG"
+      elif [ "$BRANCH_TIP_SHA" != "$RECEIVED_HEAD_SHA" ]; then
+        merge_ok=0
+        REVIEW_HEAD_MOVER=1
+        echo "ticket-run: review receipt head_sha ${RECEIVED_HEAD_SHA:0:12}… is not the branch tip ${BRANCH_TIP_SHA:0:12}… (the branch moved after the review; merging the tip would merge unreviewed commits)" >>"$MERGE_LOG"
+      else
+        MERGE_TARGET="$RECEIVED_HEAD_SHA"
+        echo "ticket-run: review receipt head_sha ${RECEIVED_HEAD_SHA:0:12}… == branch tip; merging the reviewed sha itself" >>"$MERGE_LOG"
+      fi
+    fi
+  fi
+  if [ "$merge_ok" -eq 1 ]; then
     # AUTOPILOT_MERGE_MESSAGE_FILE: repo hooks (.githooks/pre-merge-commit and friends)
     # read the merge message from this file when set; keep it in the environment of the
     # merge so a hook gate sees the same text git records.
-    if ! AUTOPILOT_MERGE_MESSAGE_FILE="$MSG_FILE" wt_git merge --no-ff "$BRANCH" -F "$MSG_FILE" >>"$MERGE_LOG" 2>&1; then
+    if ! AUTOPILOT_MERGE_MESSAGE_FILE="$MSG_FILE" wt_git merge --no-ff "$MERGE_TARGET" -F "$MSG_FILE" >>"$MERGE_LOG" 2>&1; then
       wt_git merge --abort >>"$MERGE_LOG" 2>&1 || true
       merge_ok=0
     fi
@@ -2579,6 +2632,16 @@ intake_comment "merge" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "ticket"
 if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
   # checkout/pull/merge failed (the task names only push_failed for push; a failed
   # merge gets its own terminal so the state file never claims a push problem).
+  # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: a review-receipt head refusal (the branch
+  # moved past the reviewed sha, or the receipt sha no longer resolves) gets its own
+  # terminal review_head_moved — the merge log carries the reason, the detail names the
+  # receipt sha and the current tip so the ticket line says WHY it blocked.
+  if [ -n "${REVIEW_HEAD_MOVER:-}" ]; then
+    finish "review_head_moved" 1 "$(node -e '
+      const [log, receipt, tip] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{merge_log:log, review_head_sha:receipt||null, branch_tip:tip||null, reason:"the branch tip moved past the reviewed head; merging the tip would merge unreviewed commits"}}));
+    ' "$MERGE_LOG" "${REVIEW_HEAD_SHA_ECHO:-}" "${BRANCH_TIP_SHA:-}")"
+  fi
   finish "merge_failed" 1 "$(node -e '
     const [log] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({detail:{merge_log:log}}));

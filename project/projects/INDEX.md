@@ -902,3 +902,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-18 | [depth0r-cap-demote](../plans/2026-12-18-depth0r-cap-demote.md) | active | — | [plan](../plans/2026-12-18-depth0r-cap-demote.md) |
 | 2026-12-18 | [refill2-admission](../plans/2026-12-18-refill2-admission.md) | active | — | [plan](../plans/2026-12-18-refill2-admission.md) |
 | 2026-12-18 | [pms-summary-per-sha](../plans/2026-12-18-pms-summary-per-sha.md) | active | — | [plan](../plans/2026-12-18-pms-summary-per-sha.md) |
+| 2026-12-18 | [digest-lock-direct-lane](../plans/2026-12-18-digest-lock-direct-lane.md) | active | — | [plan](../plans/2026-12-18-digest-lock-direct-lane.md) |

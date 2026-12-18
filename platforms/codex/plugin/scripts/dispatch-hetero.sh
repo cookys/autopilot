@@ -1440,6 +1440,26 @@ OUTCOME_GATE_ATTEMPTS=0
 OUTCOME_RESOURCES_CREATED=0
 OUTCOME_ZERO_DIFF_RECEIPT_DIGEST=""
 CLASSIFIED_ERROR=""   # set by passive_capture (classify-error once per outcome); read by classify_outcome
+# --- lane closeout hook (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
+# All OPTIONAL: without these flags the stdout JSON and exit code are byte-identical to before.
+# With them, the dispatcher calls the hook ONCE per ACCEPTED attempt, after the result and the
+# branch sync are final and before the EXIT cleanup releases the ticket/digest locks. The hook's
+# outcome lands in an atomic receipt at <runs>/<run_id>/<attempt_id>/after-run.json with an
+# INDEPENDENT closeout_rc; a hook failure NEVER rewrites the stdout JSON or the exit code, and a
+# redispatch re-exec (endpoint fallback, busy retry, bench-window) does NOT fire it — only the
+# final accepted process does (item 4: a mid-run redispatch must not trigger closeout).
+AFTER_RUN_CMD=""            # --after-run: single executable path, never run through a shell
+AFTER_RUN_TIMEOUT_INPUT=""  # --after-run-timeout: duration; default 10m (item 2), written to the receipt
+AFTER_RUN_TIMEOUT_SECS=""   # resolved seconds, recorded in the receipt
+LANE_ATTEMPT_ID=""          # --attempt-id: unique per attempt; receipts and locks are keyed run_id+attempt_id
+LANE_RUNS_DIR=""            # --lane-runs: <runs> root for the receipt; the receipt is <runs>/<run_id>/<attempt_id>/after-run.json
+AFTER_RUN_RECEIPT=""        # <runs>/<run_id>/<attempt_id>/after-run.json once resolved
+AFTER_RUN_IMPL_JSON=""      # absolute path of the final result JSON handed to the hook
+AFTER_RUN_CLASS=""          # candidate | retryable_no_commit | terminal | unknown (plan classification)
+AFTER_RUN_DONE=0            # 1 once the hook path ran to completion (or the receipt was deduped)
+AFTER_RUN_REEXEC=0          # 1 when this process is a redispatch re-exec: the hook belongs to the final process only
+AFTER_RUN_TICKET_RUN=""     # --after-run-ticket-run: the ticket-run path handed to the hook as LANE_TICKET_RUN
+AFTER_RUN_SIGNALLED=0       # 1 when an INT/TERM/HUP interrupted this process mid-attempt: the hook must not run (unknown)
 EFFORT_REJECTED_ERR_LINE=""   # verbatim effort-rejection line (<=300 chars) for the manifest error field; set by passive_capture, consumed by classify_outcome
 # FINDING 6 fix (2026-08-22 review repair): AUTOPILOT_STRIKE_WRITER=off is a debug
 # escape hatch that suppresses seat_strike_capture's write. Left silent, a suppressed
@@ -1527,11 +1547,25 @@ _end_sweep_integration_ref() {
 # that already transferred the worktree skips. A second call is a no-op.
 dispatch_residue_closeout() {
   [ "${DISPATCH_CLOSEOUT_DONE:-0}" = 1 ] && return 0
+  # A lane-hook closeout attempt that ended in a receipt-less crash is UNKNOWN: the worktree is
+  # evidence for the manual verification the plan requires (缺 receipt 或 unknown 必須人工查),
+  # so the automatic residue closeout must not reap it. The receipt itself is the signal.
+  if [ -n "${AFTER_RUN_CMD:-}" ] && [ "${AFTER_RUN_REEXEC:-0}" -ne 1 ] \
+     && [ -n "${DISPATCH_RUN_ID:-}" ] && [ -n "${LANE_ATTEMPT_ID:-}" ]; then
+    local _ar_dir="${LANE_RUNS_DIR:-}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}"
+    if [ -d "$_ar_dir" ] && [ ! -f "$_ar_dir/after-run.json" ]; then
+      printf 'dispatch-hetero: residue closeout skipped: lane attempt %s/%s has no after-run receipt (unknown; manual verification required)\n' \
+        "$DISPATCH_RUN_ID" "$LANE_ATTEMPT_ID" >&2
+      return 0
+    fi
+  fi
   if [ "${_CONT_WO_PARENT_TRANSFERRED:-0}" = 1 ] && [ "${IN_DETACHED_CHILD:-0}" != 1 ]; then
     return 0
   fi
   [ "${DISPATCH_CLOSEOUT_ARMED:-0}" = 1 ] || return 0
   DISPATCH_CLOSEOUT_DONE=1
+  # The lane-hook unknown guard above already returned without marking DONE when the receipt is
+  # missing; from here the closeout either ran or is a no-op — mark it done for this process.
   local repo="${IDENTITY_REPO_ROOT:-}"
   [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$repo" ] || return 0
@@ -1606,9 +1640,233 @@ dispatch_residue_closeout() {
   return 0
 }
 
+# ============================ lane closeout hook (plan 2026-12-18-lane-launch.md) ============================
+# One call per ACCEPTED attempt, after the result JSON and the branch sync are final and BEFORE
+# the EXIT cleanup releases the ticket/digest locks. Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB.
+# Contract (plan § 介面：dispatcher 收尾鉤子):
+#   - the hook is a SINGLE executable, never run through a shell:
+#       cmd <impl-json-abs-path> <branch> <ticket>   (empty ticket = empty-string argument)
+#   - env: LANE_IMPL_JSON LANE_BRANCH LANE_TICKET LANE_DISPATCH_RC LANE_REPO_ROOT LANE_HETERO_CLONE
+#     LANE_PREPARED_BRIEF LANE_BASE_SHA LANE_TICKET_RUN LANE_RECEIPT LANE_RUN_ID LANE_ATTEMPT_ID
+#     LANE_ATTEMPT_CLASS — all paths absolute and validated.
+#   - the stdout JSON and the exit code stay the DISPATCH result only: a hook failure, timeout or
+#     crash NEVER rewrites them. The hook's own outcome lands in the atomic receipt
+#     <runs>/<run_id>/<attempt_id>/after-run.json with an independent closeout_rc.
+#   - early refusals (lane_busy, die_precondition, die_probe_unavailable, capability_refused,
+#     blocked) never call the hook. A redispatch re-exec never calls it either: the mid-run
+#     attempt is not the accepted attempt (item 4).
+#   - a signal that interrupted the attempt suppresses the hook call (unknown receipt, resources
+#     kept); the run+attempt lock and the receipt dedup make the call once-per-attempt even
+#     across a crashed-caller retry.
+# ADMISSION: the ticket lock is taken NON-BLOCKING (flock -n): a held lock is a refusal shape —
+# one lane_busy JSON on stdout, exit 0, before any worktree or receipt exists, and cleanup()
+# never calls the hook on that path (the exit-0 happens before the locks are taken; the hook's
+# own guards keep it hook-free and receipt-free as a second layer). An attempt that WAS
+# accepted (the ticket lock held, the run identity final) and is then interrupted by a
+# catchable signal — worktree exists, impl JSON may not — is the plan's unknown verdict: the
+# cleanup-pass guard below creates the attempt tree and lands the unknown receipt.
+#
+# PLACEMENT: cleanup() calls lane_after_run_hook FIRST, before the digest/ticket locks are
+# released. cleanup() is the one process-wide exit funnel: it fires after the inline path's
+# final emit, after the detached parent relays the child's result, and on every early exit and
+# signal path (the re-trapped INT/TERM/HUP traps all `exit`, and exit runs the EXIT trap).
+# That gives one call site with exactly the plan's ordering — result + branch sync final,
+# resources still held — with NO hook call on lane_busy (exit 0 happens before the locks are
+# taken and no worktree exists), on any die_* early refusal (nothing was accepted; the plan
+# says early refusals never call the hook), or on a redispatch re-exec (AFTER_RUN_REEXEC=1).
+# The detached child calls the hook itself after its result + exit sidecar are durable and sets
+# AFTER_RUN_DONE=1, so the parent's cleanup pass (which also sources the state file) skips; a
+# child that died before that point leaves the receipt absent and the parent's cleanup writes
+# the plan's crash-without-receipt unknown verdict — never an auto-rerun.
+
+_lane_hook_state_dir() { # <runs>/<run_id>/<attempt_id>
+  local runs="${LANE_RUNS_DIR:-}"
+  [ -n "$runs" ] || return 1
+  printf '%s/%s/%s' "$runs" "$DISPATCH_RUN_ID" "$LANE_ATTEMPT_ID"
+}
+
+_lane_hook_write_receipt() { # status closeout_rc extra_stderr_path
+  # Atomic write: tmp in the same dir, then mv. Best-effort by contract — a failure is reported
+  # on stderr (manual verification path) and NEVER changes the dispatch result or exit.
+  # Refusal shape (see lane_after_run_hook): no attempt tree exists => nothing was accepted =>
+  # no receipt is written here either (a refusal never produces a receipt of any status).
+  local dir status="$1" rc="$2" errpath="${3:-}"
+  dir="$(_lane_hook_state_dir)" || return 0
+  [ -d "$dir" ] || return 0
+  mkdir -p "$dir" 2>/dev/null || {
+    echo "dispatch-hetero: after-run receipt dir not creatable: $dir (manual verification required)" >&2
+    return 0
+  }
+  local tmp="$dir/.after-run.json.tmp.$$" err_json="null"
+  [ -n "$errpath" ] && err_json="\"$(_flat_json_escape "$errpath")\""
+  printf '{ "status": "%s", "closeout_rc": %s, "run_id": "%s", "attempt_id": "%s", "attempt_class": "%s", "dispatch_rc": %s, "hook": "%s", "stderr_log": %s, "at": "%s" }\n' \
+    "$status" "$rc" "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$(_flat_json_escape "$LANE_ATTEMPT_ID")" \
+    "$(_flat_json_escape "${AFTER_RUN_CLASS:-unknown}")" "${OUTCOME_EXIT:-1}" \
+    "$(_flat_json_escape "$AFTER_RUN_CMD")" "$err_json" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null || {
+    rm -f "$tmp" 2>/dev/null
+    echo "dispatch-hetero: after-run receipt not writable: $dir (manual verification required)" >&2
+    return 0
+  }
+  mv -f "$tmp" "$dir/after-run.json" 2>/dev/null || {
+    rm -f "$tmp" 2>/dev/null
+    echo "dispatch-hetero: after-run receipt not movable: $dir (manual verification required)" >&2
+  }
+  return 0
+}
+
+lane_after_run_hook() {
+  [ -n "${AFTER_RUN_CMD:-}" ] || return 0
+  [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && return 0        # a redispatch re-exec: the final process owns the hook (item 4)
+  [ "${AFTER_RUN_DONE:-0}" -eq 1 ] && return 0
+  # The run identity must be final before anything is keyed on it (DISPATCH_RUN_ID is set in the
+  # top-level flow; a precondition that dies before that has no run identity and never accepted
+  # an attempt — early refusals never call the hook).
+  [ -n "${DISPATCH_RUN_ID:-}" ] || return 0
+  local dir receipt
+  dir="$(_lane_hook_state_dir)" || return 0
+  # Refusal shape: no attempt tree exists => this process never accepted an attempt (early
+  # refusal, lane_busy, or a signal BEFORE the ticket lock was taken). It must neither call the
+  # hook nor write a receipt: a refused attempt never started. An ACCEPTED attempt (the ticket
+  # lock held — AUTOPILOT_TICKET_LOCK_PATH is exported right after acquisition) that is
+  # interrupted mid-run by a catchable signal reaches cleanup with no attempt dir yet (the tree
+  # is only mkdir'd at impl-JSON persistence time): that is the plan's unknown verdict, so the
+  # dir is created here before the receipt — a signal after admission is NEVER a refusal shape.
+  if [ ! -d "$dir" ]; then
+    if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ] && [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+      mkdir -p "$dir" 2>/dev/null || true
+    fi
+    if [ ! -d "$dir" ]; then
+      return 0
+    fi
+  fi
+  receipt="$dir/after-run.json"
+  # Dedup: a final receipt means this attempt's closeout already landed (a crashed caller
+  # retrying cleanup, or a second closeout pass). Never call the hook twice; never overwrite
+  # the receipt. A crash WITHOUT a receipt stays unknown — the caller must not auto-rerun.
+  if [ -f "$receipt" ]; then
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  # The result is final iff classify_outcome ran (it always assigns OUTCOME_STATUS on the
+  # accepted path, even for a failure verdict). An empty status means the process died before
+  # classification — a hard kill, an OOM, or a signal: no reliable JSON, no hook call, unknown,
+  # resources kept (plan § 訊號或無可靠 JSON 時不呼叫). This is the SIGKILL-uncatchable case;
+  # a catchable INT/TERM/HUP is marked by the signal traps (AFTER_RUN_SIGNALLED=1) and lands
+  # here too: the trap's `exit` runs cleanup with no classified outcome.
+  if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ] || [ -z "${OUTCOME_STATUS:-}" ]; then
+    echo "dispatch-hetero: after-run skipped: the attempt was interrupted before a reliable result (unknown; manual verification required)" >&2
+    _lane_hook_write_receipt "unknown" 124 ""
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  local impl_json="${AFTER_RUN_IMPL_JSON:-}" branch="${BRANCH:-}" ticket="${HETERO_FLEET_TASK_ID:-}"
+  # The impl JSON must exist and be reliable, and the ticket must be a ULID or empty. Anything
+  # else is unknown without a call (manual verification), never a fabricated receipt success.
+  if [ ! -f "$impl_json" ] || ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$impl_json" 2>/dev/null; then
+    echo "dispatch-hetero: after-run skipped: no reliable result JSON at ${impl_json:-<unset>} (unknown; manual verification required)" >&2
+    _lane_hook_write_receipt "unknown" 1 ""
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  if [ -n "$ticket" ] && ! [[ "$ticket" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+    echo "dispatch-hetero: after-run skipped: resolved ticket is not a ULID (unknown; manual verification required)" >&2
+    _lane_hook_write_receipt "unknown" 1 ""
+    AFTER_RUN_DONE=1
+    return 0
+  fi
+  # Run+attempt lock across processes; the receipt above is the cross-process dedup.
+  mkdir -p "$dir" 2>/dev/null || true
+  local lock_fd=""
+  if { exec {lock_fd}>"$dir/after-run.lock"; } 2>/dev/null; then
+    flock -x "$lock_fd" 2>/dev/null || true
+    # Re-check under the lock: a racing sibling may have landed the receipt.
+    if [ -f "$receipt" ]; then
+      exec {lock_fd}>&- 2>/dev/null || true
+      AFTER_RUN_DONE=1
+      return 0
+    fi
+  fi
+  # Classification (plan § 收尾與分支交接): candidate = a commit that exists (a verified
+  # commit ahead of base is the normal case; the adapter re-verifies it against the base);
+  # retryable_no_commit = a KNOWN quota/rate/overload/network failure AND confirmed no commit;
+  # terminal = everything else that ran to a verdict; unknown = no verdict at all.
+  local cls="unknown"
+  if [ -n "${OUTCOME_STATUS:-}" ]; then
+    # A commit that exists is a candidate whatever the engine said: a recoverable commit is never
+    # redispatched over, and the adapter's boundary/intake check stops what must stop (plan §
+    # 可恢復的 commit 即使引擎非零也不重派覆蓋). verify_failed is the one committed status that is
+    # NOT handed over: its gate failed at the tip and 不自動繞過原 gate — terminal, no auto-rerun.
+    if [ -n "${OUTCOME_COMMIT:-}" ] && [ "${OUTCOME_COMMIT:-}" != "null" ]; then
+      if [ "$OUTCOME_STATUS" = "verify_failed" ]; then
+        cls="terminal"
+      else
+        cls="candidate"
+      fi
+    else
+      case "$OUTCOME_STATUS" in
+        committed|verify_timeout)
+          cls="candidate" ;;
+        no_op|question_suspected|failure|engine_unavailable)
+          case "${CLASSIFIED_ERROR:-}" in
+            quota_exhausted|rate_limited|overloaded|network_failed|endpoint_unreachable)
+              cls="retryable_no_commit" ;;
+            *) cls="terminal" ;;
+          esac ;;
+        dirty|boundary_rejected|secret_in_diff|scope_violation)
+          # No commit survived these gates; the verdict stands, nothing is redispatched.
+          cls="terminal" ;;
+        *) cls="terminal" ;;
+      esac
+    fi
+  fi
+  AFTER_RUN_CLASS="$cls"
+  local err_log="$dir/hook.stderr.log"
+  local hook_rc=0
+  # timeout in its OWN process group (setsid): on expiry the whole hook tree is signalled and
+  # reaped, never just the direct child (plan § timeout 終止並回收 hook process group).
+  # stdin /dev/null: the hook never waits on the caller.
+  setsid timeout -k 10s "${AFTER_RUN_TIMEOUT_SECS:-600}" \
+    env \
+    LANE_IMPL_JSON="$impl_json" \
+    LANE_BRANCH="$branch" \
+    LANE_TICKET="$ticket" \
+    LANE_DISPATCH_RC="${OUTCOME_EXIT:-1}" \
+    LANE_REPO_ROOT="${REPO_ROOT:-${IDENTITY_REPO_ROOT:-}}" \
+    LANE_HETERO_CLONE="${MAIN_CHECKOUT:-${IDENTITY_REPO_ROOT:-}}" \
+    LANE_PREPARED_BRIEF="${PROMPT_FILE:-}" \
+    LANE_BASE_SHA="${BASE_SHA:-}" \
+    LANE_TICKET_RUN="${AFTER_RUN_TICKET_RUN:-$SELF_DIR/ticket-run.sh}" \
+    LANE_RECEIPT="$receipt" \
+    LANE_RUN_ID="$DISPATCH_RUN_ID" \
+    LANE_ATTEMPT_ID="$LANE_ATTEMPT_ID" \
+    LANE_ATTEMPT_CLASS="$cls" \
+    "$AFTER_RUN_CMD" "$impl_json" "$branch" "$ticket" >>"$err_log" 2>&1 </dev/null || hook_rc=$?
+  local status="closeout_ok"
+  case "$hook_rc" in
+    0) ;;
+    124|137) status="closeout_timeout" ;;
+    *) status="closeout_failed" ;;
+  esac
+  _lane_hook_write_receipt "$status" "$hook_rc" "$err_log"
+  [ -n "$lock_fd" ] && { exec {lock_fd}>&- 2>/dev/null || true; }
+  AFTER_RUN_DONE=1
+  # The hook's outcome NEVER rewrites the dispatch result: one stderr line only. Later stages
+  # point fd 2 at the worker log (the HETERO_ORIG_STDERR dup above exists for exactly this),
+  # so the line goes through the original-stderr dup, same idiom as _task_fail_note.
+  printf 'dispatch-hetero: after-run %s (rc=%s) receipt=%s\n' "$status" "$hook_rc" "$receipt" >&"${HETERO_ORIG_STDERR:-2}"
+  return 0
+}
+
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # Lane closeout hook: runs BEFORE the ticket/digest locks below are released, so the hook
+  # observes the same admission the attempt held. Never changes _cleanup_entry_rc. The hook's
+  # own guards make this exactly-once: the inline path and the early-exit paths call it here;
+  # the detached child calls it explicitly after its result is durable and sets AFTER_RUN_DONE,
+  # so this cleanup pass skips; a child that died before that point writes the plan's unknown
+  # verdict here (receipt absent => no double call, worktree kept for manual verification).
+  lane_after_run_hook || true
   # Release the digest:<ticket> fleet lock FIRST: from the moment the lane ends, a refill
   # round must be able to see the ticket as free (success, failure and timeout alike).
   declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
@@ -2635,6 +2893,9 @@ NODE
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
+  # Lane hook (plan 2026-12-18-lane-launch.md): remember the final result JSON so the caller
+  # can persist it as the hook's LANE_IMPL_JSON. Telemetry only; emit's contract is unchanged.
+  _LAST_EMIT_JSON="$_emit_json"
   record_task_fail_line "$1" "${6:-}" "${7:-}"
   # No-commit ledger row (fleet 01M9PJ17S9AGZKT9KGARFA7MSH, lib/disk-refused-dispatches.js): every
   # emitted outcome that produced no commit leaves ONE listable row (task, branch, one-line reason,
@@ -4867,6 +5128,11 @@ while [ $# -gt 0 ]; do
     --store) export ENGINE_CAPABILITY_DIR="${2:-}"; shift 2 ;;
     --ledger) LEDGER="${2:-}"; shift 2 ;;
     --run-id) RUN_ID="${2:-}"; shift 2 ;;
+    --after-run) AFTER_RUN_CMD="${2:-}"; shift 2 ;;
+    --after-run-timeout) AFTER_RUN_TIMEOUT_INPUT="${2:-}"; shift 2 ;;
+    --attempt-id) LANE_ATTEMPT_ID="${2:-}"; shift 2 ;;
+    --lane-runs) LANE_RUNS_DIR="${2:-}"; shift 2 ;;
+    --after-run-ticket-run) AFTER_RUN_TICKET_RUN="${2:-}"; shift 2 ;;
     --stage) STAGE="${2:-}"; shift 2 ;;
     --continuation-checkpoint) CONTINUATION_CHECKPOINT="${2:-}"; shift 2 ;;
     --continuation-durable) CONTINUATION_DURABLE="${2:-}"; shift 2 ;;
@@ -4875,6 +5141,41 @@ while [ $# -gt 0 ]; do
     *) die_precondition "unknown argument: $1" ;;
   esac
 done
+
+# --- lane closeout hook: flag validation (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
+# A redispatch re-exec (endpoint fallback, busy retry, bench-window) carries the hook flags but
+# the hook belongs to the FINAL accepted process only: a mid-run redispatch must not trigger
+# closeout (item 4). Mark it so the preconditions below and the hook gate both stand down.
+if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
+  AFTER_RUN_REEXEC=1
+fi
+# A redispatch re-exec carries the hook flags but stands down entirely (item 4): no validation
+# refusals, no hook, and NO run/attempt tree under --lane-runs (only the final accepted process
+# owns the tree). The re-exec process never creates the root; if an earlier pass of the same
+# world left an EMPTY root behind, remove it — a non-empty tree is never touched.
+if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 1 ] && [ -n "$LANE_RUNS_DIR" ] && [[ "$LANE_RUNS_DIR" == /* ]]; then
+  rmdir "$LANE_RUNS_DIR" 2>/dev/null || true
+fi
+if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  [[ "$AFTER_RUN_CMD" == /* ]] || die_precondition "--after-run must be an absolute path (got: $AFTER_RUN_CMD)"
+  [ -x "$AFTER_RUN_CMD" ] && [ ! -d "$AFTER_RUN_CMD" ] || die_precondition "--after-run is not an executable file: $AFTER_RUN_CMD"
+  [[ "$LANE_ATTEMPT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || die_precondition "--attempt-id is required with --after-run and must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ (got: '$LANE_ATTEMPT_ID')"
+  [ -n "$LANE_RUNS_DIR" ] || die_precondition "--lane-runs is required with --after-run (the receipt root: <runs>/<run_id>/<attempt_id>/after-run.json)"
+  [[ "$LANE_RUNS_DIR" == /* ]] || die_precondition "--lane-runs must be an absolute path (got: $LANE_RUNS_DIR)"
+  mkdir -p "$LANE_RUNS_DIR" 2>/dev/null || die_precondition "--lane-runs is not a creatable directory: $LANE_RUNS_DIR"
+  # Item 2: the default when --after-run-timeout is absent is 10m, and the value that was
+  # actually used is recorded in the receipt (source default|flag) so a run never hides it.
+  if [ -n "$AFTER_RUN_TIMEOUT_INPUT" ]; then
+    AFTER_RUN_TIMEOUT_SECS="$(normalize_timeout_seconds "$AFTER_RUN_TIMEOUT_INPUT" 2>/dev/null)" \
+      || die_precondition "--after-run-timeout requires a positive duration (got: $AFTER_RUN_TIMEOUT_INPUT)"
+    [ "$AFTER_RUN_TIMEOUT_SECS" -ge 1 ] 2>/dev/null || die_precondition "--after-run-timeout requires a positive duration (got: $AFTER_RUN_TIMEOUT_INPUT)"
+    AFTER_RUN_TIMEOUT_SOURCE="flag"
+  else
+    AFTER_RUN_TIMEOUT_SECS=600
+    AFTER_RUN_TIMEOUT_SOURCE="default"
+    AFTER_RUN_TIMEOUT_INPUT="10m"
+  fi
+fi
 
 if [ -n "$REPO_ROOT" ]; then
   [ -d "$REPO_ROOT" ] || die_precondition "--repo-root is not an existing directory: $REPO_ROOT"
@@ -5702,9 +6003,10 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
         [ "$DIGEST_LOCK_HOLDER" != "$_digest_out" ] || DIGEST_LOCK_HOLDER=""
         DIGEST_LOCK_HOLDER="${DIGEST_LOCK_HOLDER%% *}"
         # Early signals must exit through the existing EXIT cleanup, before abort_dispatch exists.
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        trap 'exit 129' HUP
+        # AFTER_RUN_SIGNALLED marks the interrupt so the lane hook writes unknown, never calls.
+        trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+        trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+        trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
         ;;
       *)
         _digest_holder_rc=0
@@ -7211,6 +7513,12 @@ fi
 base_repo_git rev-parse --verify --quiet "$BASE" >/dev/null \
   || die_precondition "base ref not found: $BASE — hint: pass --base <ref> that exists in this repo (git branch -a), or create develop; the repo has no origin/HEAD, main or master either"
 BASE_SHA="$(base_repo_git rev-parse "$BASE")"
+
+# Lane hook: resolve the receipt path now that the run identity is final (DISPATCH_RUN_ID is set
+# above; LANE_ATTEMPT_ID/--lane-runs were validated after the arg loop). Empty = no hook flags.
+if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  AFTER_RUN_RECEIPT="$LANE_RUNS_DIR/$DISPATCH_RUN_ID/$LANE_ATTEMPT_ID/after-run.json"
+fi
 
 # Mandatory whenever an active Mission/root work order exists under git-common-dir,
 # or when durable/checkpoint/reconcile inputs are present. Cannot be disabled by
@@ -9406,6 +9714,10 @@ record_interrupted_worktree() {
 }
 
 abort_dispatch() {
+  # A catchable signal marks the attempt interrupted BEFORE any reaping: the EXIT cleanup's lane
+  # hook must write the plan's unknown verdict (no call, resources kept), never read the post-
+  # reap state as a refusal shape.
+  AFTER_RUN_SIGNALLED=1
   reap_container
   cleanup_managed_codex_home
   [ "${SANDBOX:-off}" != bwrap ] || sandbox_teardown
@@ -13104,6 +13416,10 @@ detached_main() {
   fi
   set -uo pipefail
   IN_DETACHED_CHILD=1
+  # The hook runs at most once per attempt, ever: the child snapshots AFTER_RUN_DONE=0 for its
+  # own post-result call; the parent's cleanup (which also sources this state file) only writes
+  # the unknown verdict when the child died before running it (receipt absent => no double call).
+  AFTER_RUN_DONE=0
   local run_ledger="$SELF_DIR/run-ledger.sh"
   # Keep the worktree in detach mode: it is the git-truth a `resume` uses to adopt the work,
   # and the orchestrator (not this leaf) owns its later cleanup.
@@ -13170,6 +13486,21 @@ detached_main() {
   rm -f "$payload_tmp"
   # exit-code sidecar (atomic) so the supervising parent relays the SAME exit code
   printf '%s' "$OUTCOME_EXIT" > "$EXIT_FILE.tmp.$$" && mv "$EXIT_FILE.tmp.$$" "$EXIT_FILE"
+  # Lane hook (plan 2026-12-18-lane-launch.md): the detached child owns the hook. Result and
+  # exit sidecar are now durable; persist the impl JSON and run the hook BEFORE the EXIT cleanup
+  # releases the ticket/digest locks. The hook never changes OUTCOME_EXIT (the dispatch result).
+  # On a crash path (the child dies before this point) no receipt exists: the plan's
+  # unknown verdict, and dispatch_residue_closeout above already kept the worktree as evidence.
+  if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+    AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
+    mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
+    printf '%s\n' "${_LAST_EMIT_JSON:-$json}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \
+      || echo "dispatch-hetero: warn: could not persist the impl JSON for the after-run hook at $AFTER_RUN_IMPL_JSON" >&2
+    lane_after_run_hook || true
+    # Mark done explicitly: the hook sets AFTER_RUN_DONE only after the receipt path ran; an
+    # early return (reexec/dedup guards) must not leave cleanup calling it a second time.
+    AFTER_RUN_DONE=1
+  fi
   # Record the committed stage so the work is recoverable via `run-ledger resume` (git-truth).
   if [ "$OUTCOME_STATUS" = "committed" ] && [ -n "$DETACH_GEN" ] && [ -n "$DETACH_NONCE" ]; then
     bash "$run_ledger" stage-transition --ledger "$LEDGER" --run-id "$RUN_ID" --stage "$STAGE" \
@@ -13261,6 +13592,11 @@ dispatch_detached_run() {
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
     declare -p DISPATCH_CLOSEOUT_DONE DISPATCH_CLOSEOUT_ARMED CLOSEOUT_EMIT_JSON 2>/dev/null || true
+    # Lane closeout hook (plan 2026-12-18-lane-launch.md): the hook state must cross the setsid
+    # boundary so the detached child can run the same one-call-per-attempt hook after its result
+    # is durable. The parent's cleanup writes the unknown verdict ONLY when the child died
+    # before running the hook, so at most one process ever calls it (receipt + DONE dedup).
+    declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
@@ -13283,12 +13619,14 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
+      _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook \
       dispatch_residue_closeout 2>/dev/null || true
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
-  trap 'record_interrupted_worktree INT; exit 143' INT
-  trap 'record_interrupted_worktree TERM; exit 143' TERM
+  # AFTER_RUN_SIGNALLED marks the interrupt so the child's cleanup writes unknown, never calls.
+  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree INT; exit 143' INT
+  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree TERM; exit 143' TERM
   # Prevent the top-level EXIT cleanup from deleting the prompt temp under a detached child.
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP
@@ -13299,6 +13637,8 @@ dispatch_detached_run() {
   # parent so its EXIT cleanup does not close out the worktree the child now owns.
   _CONT_WO_PARENT_TRANSFERRED=1
   DISPATCH_CLOSEOUT_ARMED=0
+  # Lane hook: the child snapshots AFTER_RUN_DONE=0 and runs the hook itself after its result is
+  # durable; the parent's cleanup only ever writes the unknown verdict if the child died first.
   # The child removes the state file right after sourcing (before the long run) so a caller-kill
   # of the parent — which skips the parent's own cleanup below — cannot leak it.
   # Preserve WT_LOCK_FD across setsid/execve via POSIX fd 9, then re-dup to a CLOEXEC shell fd
@@ -13449,13 +13789,22 @@ _ep_dir="${AUTOPILOT_DISPATCH_RUNS_DIR:-${MANIFEST_DIR_PATH:-${SCRATCH_DIR:-${WO
 mkdir -p "$_ep_dir" 2>/dev/null || true
 EVIDENCE_PACK_FILE="$_ep_dir/${DISPATCH_RUN_ID:-$$}.evidence-pack.json"
 export AUTOPILOT_EVIDENCE_NOTES="$_ep_dir/${DISPATCH_RUN_ID:-$$}.evidence-notes.md"
+# Lane hook (item 6): the interrupt traps go in BEFORE the worker runs — the earlier `trap`
+# below (kept for the post-worker phase) would otherwise install too late, and a SIGTERM
+# mid-run_agent would kill the shell with the default disposition: no cleanup, no unknown
+# receipt. The post-worker block resets them, so the finalization phase keeps its own shape.
+if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+  trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+  trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
+fi
 run_agent
 capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 mirror_sync
 compute_artifacts
 classify_outcome
@@ -13471,6 +13820,13 @@ fi
 dispatch_residue_closeout || true
 if [ "$_cont_finalizer_failed" = 1 ]; then
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+  # Lane hook: the finalizer-downgrade path also finalizes the result; persist the impl JSON
+  # for the hook (cleanup calls lane_after_run_hook on this exit).
+  if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+    AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
+    mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
+    printf '%s\n' "${_LAST_EMIT_JSON:-}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null || true
+  fi
   manifest_stamp_usage "$OUTCOME_STATUS"
   exit 1
 fi
@@ -13478,6 +13834,17 @@ if [ "$OUTCOME_STATUS" = "committed" ]; then
   sync_branch_to_repo_root
 fi
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+# Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,
+# AFTER the emit and the branch sync are final. The hook itself runs in cleanup() on the exit
+# below — before the ticket/digest locks are released — so exactly one process calls it once.
+# A redispatch re-exec stands down: no tree under --lane-runs at all (only the accepted
+# process owns the tree), so this inline persist is guarded by AFTER_RUN_REEXEC.
+if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
+  AFTER_RUN_IMPL_JSON="${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}/impl.json"
+  mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
+  printf '%s\n' "${_LAST_EMIT_JSON:-}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \
+    || echo "dispatch-hetero: warn: could not persist the impl JSON for the after-run hook at $AFTER_RUN_IMPL_JSON" >&2
+fi
 # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
 manifest_stamp_usage "$OUTCOME_STATUS"
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || node "$SELF_DIR/lib/dispatch-strike.js" --task "$HETERO_FLEET_TASK_ID" >&2 || true

@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-fe2-write-scope.md@754af64a62f3b14626a72df591b25b62cf4b9f02#fe2-write-scope",
+  "plan_base_sha": "754af64a62f3b14626a72df591b25b62cf4b9f02",
+  "trio_artifact": "trio-fe2-write-scope.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of b038e74f015ce4b07c76f42da635bfb951ba798a) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "fe2-write-scope",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b038e74f015ce4b07c76f42da635bfb951ba798a",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=classify_outcome self-commit range gate and its WRAPPER_COMMITTED/WRAPPER_SCOPE_REJECTED precedence in both dispatch-hetero.sh copies; write-scope.js parseScopeFromBrief (canonical SCOPE vs bare Scope, PATH_TOKEN_RE prose boundary, canonical-wins, line-initial), diffPaths base..head fail-closed git contract, and CLI --base/--head pairing in both copies; scope=absent log-and-skip path plus detached declare -p/-f export; evidence=out-of-scope self-commit test requires status scope_violation naming ok.txt and keeping the commit, bare Scope in-scope self-commit requires status committed, negative control with the range elif removed requires the same ok.txt commit to pass, absent brief requires status committed plus a scope=absent log line and never scope_violation, unit tests pin trailing-period/prose/both-wordings/indented/diffPaths/CLI range; supplied counts tip 18 pass 15 vs base 14 pass 11 with the same 3 pre-existing reds (4 new tests, no new red); conclusion=self-committed base..HEAD paths are actually enforced, both Scope wordings and the prose-to-null boundary match the frozen contract, and scope=absent is recorded as not-checked rather than an in-scope clearance or a refusal, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-UMzhtP",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "81a654bd82c18223994510db5633ae56d0d4873f90ecd2476d7ee6c599497209",
+      "head_sha": "b038e74f015ce4b07c76f42da635bfb951ba798a",
+      "read_sha": "b038e74f015ce4b07c76f42da635bfb951ba798a"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "60ea1b20869c0309fefb02cfc19df44362cb8899",
+      "after": "06d4701cc640a8eeafbb1777f1cecc1e94924386"
+    },
+    {
+      "path": "scripts/lib/write-scope.js",
+      "mode": "100644",
+      "before": "313f28faaf57ca3dedfaf4817407c772cf9b833b",
+      "after": "0abfdc34fc17209877cec43bc5006ff00c630058"
+    }
+  ]
+}

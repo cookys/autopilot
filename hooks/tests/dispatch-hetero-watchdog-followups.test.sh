@@ -26,6 +26,17 @@
 install_cli_sentinels
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1   # HETERO_TEST_* seams in dispatch-hetero.sh are inert without it
 
+# The ticket-lock namespace is uid-only by design (9f47687c1a); the literal default
+# /tmp/autopilot-ticket-locks-<uid> cannot be created on a read-only /tmp host. The
+# suite pins it inside its own sandbox (same fix as dispatch-hetero-digest-lock.test.sh).
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+# Hosts without unprivileged user namespaces cannot run the bwrap Claude-home deny
+# sandbox (489214c616); the suite's grok workers would die precondition_failed. The
+# watchdog behavior under test is independent of the deny sandbox — same off-switch
+# dispatch-hetero.test.sh and dispatch-hetero-digest-lock.test.sh already use.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
@@ -422,8 +433,12 @@ assert_r6_cancel_kills_when_cmdline_has_tag() {
 # EXIT:1
 assert_r3_zombie_worker_not_stamped_timed_out() {
   set +e
-  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
   eval "$(sed -n '/^_self_pgid() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_proc_stat_rest() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_proc_starttime() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_group_has_live_member() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_worker_alive() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_signal_worker() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_fire() {/,/^}$/p' "$SCRIPT")"
@@ -451,8 +466,11 @@ assert_r3_zombie_worker_not_stamped_timed_out() {
     Z*) ;;
     *) reap_pid "$holder"; fail "assert_r3_zombie_worker_not_stamped_timed_out: pid ${zpid:-unset} never became zombie (state='${st:-gone}')"; return ;;
   esac
-  WORKER_SID="$zpid"
+  # psfix round 3: record the forked leader's starttime like run_worker does;
+  # an unrecorded identity would fail closed (alive) and never prove the zombie.
   WORKER_RP="$zpid"
+  WORKER_RP_START="$(_watchdog_proc_starttime "$zpid" 2>/dev/null || true)"
+  WORKER_SID="$zpid"
   _arm_worker_watchdog 1
   local tok="$WATCHDOG_TOKEN_FILE"
   sleep 3
@@ -470,8 +488,9 @@ assert_r3_zombie_worker_not_stamped_timed_out() {
   local live=""
   setsid /bin/sleep 30 &
   live=$!
-  WORKER_SID="$live"
   WORKER_RP="$live"
+  WORKER_RP_START="$(_watchdog_proc_starttime "$live" 2>/dev/null || true)"
+  WORKER_SID="$live"
   _arm_worker_watchdog 1
   tok="$WATCHDOG_TOKEN_FILE"
   local i=0
@@ -573,7 +592,11 @@ assert_r6_cancel_skips_kill_when_cmdline_lacks_tag
 assert_r6_cancel_kills_when_cmdline_has_tag
 assert_r3_alive_helper_matches_exact_pgid() {
   set +e
-  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
+  eval "$(sed -n '/^_watchdog_proc_stat_rest() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_proc_starttime() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_group_has_live_member() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_worker_alive() {/,/^}$/p' "$SCRIPT")"
   local live="" other="" holder="" zfile="$TEST_TMP/r3-pgid-z.pid"
   : > "$zfile"
@@ -581,12 +604,18 @@ assert_r3_alive_helper_matches_exact_pgid() {
   live=$!
   setsid /bin/sleep 30 &
   other=$!
-  local live_pg="" other_pg=""
+  local live_pg="" other_pg="" live_start=""
   live_pg="$(ps -o pgid= -p "$live" 2>/dev/null | tr -d '[:space:]')"
   other_pg="$(ps -o pgid= -p "$other" 2>/dev/null | tr -d '[:space:]')"
   [ -n "$live_pg" ] || { wait "$live" 2>/dev/null || true; wait "$other" 2>/dev/null || true; fail "assert_r3_alive_helper_matches_exact_pgid: live pgid empty"; return; }
   [ -n "$other_pg" ] || { wait "$live" 2>/dev/null || true; wait "$other" 2>/dev/null || true; fail "assert_r3_alive_helper_matches_exact_pgid: other pgid empty"; return; }
   [ "$live_pg" != "$other_pg" ] || { wait "$live" 2>/dev/null || true; wait "$other" 2>/dev/null || true; fail "assert_r3_alive_helper_matches_exact_pgid: live and other share pgid $live_pg"; return; }
+  # psfix round 3: the setsid child IS the forked leader (pid == pgid == rp), so
+  # record (pid, starttime) exactly like run_worker's setsid branch.
+  live_start="$(_watchdog_proc_starttime "$live" 2>/dev/null || true)"
+  [ -n "$live_start" ] || { wait "$live" 2>/dev/null || true; wait "$other" 2>/dev/null || true; fail "assert_r3_alive_helper_matches_exact_pgid: live starttime unreadable"; return; }
+  WORKER_RP="$live"
+  WORKER_RP_START="$live_start"
   WORKER_SID="$live_pg"
   if ! _watchdog_worker_alive; then
     wait "$live" 2>/dev/null || true
@@ -598,7 +627,7 @@ assert_r3_alive_helper_matches_exact_pgid() {
   # reaps a child that exits before the exec, and the zombie would never exist.
   bash -c 'setsid bash -c '"'"'c=; until [ "$c" = sleep ]; do read -r c < /proc/$PPID/comm 2>/dev/null || exit 0; done; exit 0'"'"' & echo $! > "'"$zfile"'"; exec sleep 30' &
   holder=$!
-  local n=0 zpid="" st=""
+  local n=0 zpid="" st="" zstart=""
   while [ "$n" -lt 50 ]; do
     zpid="$(tr -d '[:space:]' < "$zfile" 2>/dev/null || true)"
     if [ -n "$zpid" ]; then
@@ -615,6 +644,13 @@ assert_r3_alive_helper_matches_exact_pgid() {
     *) wait "$live" 2>/dev/null || true; wait "$other" 2>/dev/null || true; reap_pid "$holder"
        fail "assert_r3_alive_helper_matches_exact_pgid: pid ${zpid:-unset} never became zombie (state='${st:-gone}')"; return ;;
   esac
+  # psfix round 3: the zombie was the forked leader; record its (pid, starttime)
+  # while its stat is still readable. The zombie check fires on the recorded identity.
+  zstart="$(_watchdog_proc_starttime "$zpid" 2>/dev/null || true)"
+  [ -n "$zstart" ] || { wait "$live" 2>/dev/null || true; wait "$other" 2>/dev/null || true; reap_pid "$holder"
+    fail "assert_r3_alive_helper_matches_exact_pgid: zombie starttime unreadable"; return; }
+  WORKER_RP="$zpid"
+  WORKER_RP_START="$zstart"
   WORKER_SID="$zpid"
   if _watchdog_worker_alive; then
     wait "$live" 2>/dev/null || true
@@ -623,12 +659,15 @@ assert_r3_alive_helper_matches_exact_pgid() {
     fail "assert_r3_alive_helper_matches_exact_pgid: zombie-only group judged alive (helper always-alive would pass this)"
     return
   fi
-  WORKER_SID="999999999"
+  # A recorded-but-gone pid is proven dead (no pid-1 walk, no stranger signal).
+  WORKER_RP="999999999"
+  WORKER_RP_START="$zstart"
+  WORKER_SID=""
   if _watchdog_worker_alive; then
     wait "$live" 2>/dev/null || true
     wait "$other" 2>/dev/null || true
     reap_pid "$holder"
-    fail "assert_r3_alive_helper_matches_exact_pgid: missing pgid judged alive"
+    fail "assert_r3_alive_helper_matches_exact_pgid: gone recorded leader judged alive"
     return
   fi
   reap_pid "$holder"
@@ -800,7 +839,11 @@ assert_r8_detached_reaps_worker_session_descendants
 # EXIT:1
 assert_r6_alive_check_fails_open_to_firing() {
   set +e
-  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
+  eval "$(sed -n '/^_watchdog_proc_stat_rest() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_proc_starttime() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_group_has_live_member() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_worker_alive() {/,/^}$/p' "$SCRIPT")"
 
   local stubdir="$TEST_TMP/r6-ps-stub"
@@ -811,15 +854,20 @@ exit 1
 EOF
   chmod +x "$stubdir/ps"
 
+  # psfix round 3: the identity model reads /proc/<pid>/stat, NOT ps; a failing
+  # ps stub no longer changes the judgment. Fail-closed now comes from the
+  # recorded identity: an UNRECORDED starttime (or a group whose recorded leader
+  # is gone) must still answer alive/unknown, never "dead by assumption".
   local rc="" saved_path="$PATH"
   PATH="$stubdir:$PATH"
   unset SCOPE_UNIT
+  # Recorded group, unrecorded leader starttime: fail closed (alive).
   WORKER_SID="12345"
   WORKER_FALLBACK_PGID="12345"
   _watchdog_worker_alive
   rc=$?
   PATH="$saved_path"
-  assert_eq "$rc" "0" "plain empty-ps helper should return alive (fail open)"
+  assert_eq "$rc" "0" "plain unrecorded-starttime group should return alive (fail closed)"
 
   PATH="$stubdir:$PATH"
   SCOPE_UNIT="scope-unit.service"
@@ -830,7 +878,7 @@ EOF
   rc=$?
   PATH="$saved_path"
   unset SCOPE_UNIT WORKER_RP
-  assert_eq "$rc" "0" "SCOPE_UNIT empty-ps helper should return alive (fail open)"
+  assert_eq "$rc" "0" "SCOPE_UNIT unrecorded-starttime leader should return alive (fail closed)"
 
   local holder="" zfile="$TEST_TMP/r6-zombie.pid"
   : > "$zfile"
@@ -856,12 +904,18 @@ EOF
        fail "assert_r6_alive_check_fails_open_to_firing: pid ${zpid:-unset} never became zombie (state='${st:-gone}')"; return ;;
   esac
   unset SCOPE_UNIT WORKER_RP
+  # psfix round 3: the zombie was the forked leader; record (pid, starttime)
+  # while its stat is readable. The recorded identity is a zombie -> dead.
+  local zstart
+  zstart="$(_watchdog_proc_starttime "$zpid" 2>/dev/null || true)"
+  WORKER_RP="$zpid"
+  WORKER_RP_START="$zstart"
   WORKER_SID="$zpid"
   WORKER_FALLBACK_PGID="$zpid"
   _watchdog_worker_alive
   rc=$?
   reap_pid "$holder"
-  assert_eq "$rc" "1" "zombie-only group should still be dead"
+  assert_eq "$rc" "1" "zombie-only recorded leader should still be dead"
 }
 
 assert_r6_alive_check_fails_open_to_firing
@@ -873,7 +927,11 @@ assert_r6_alive_check_fails_open_to_firing
 # EXIT:1
 assert_r7_scope_unknown_state_no_fallback_fires() {
   set +e
-  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
+  eval "$(sed -n '/^_watchdog_proc_stat_rest() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_proc_starttime() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_group_has_live_member() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_worker_alive() {/,/^}$/p' "$SCRIPT")"
 
   local stubdir="$TEST_TMP/r7-ps-stub"
@@ -884,6 +942,8 @@ exit 1
 EOF
   chmod +x "$stubdir/ps"
 
+  # psfix round 3: identity model, not ps. An unrecorded leader starttime fails
+  # closed (alive) regardless of the ps stub.
   local rc="" saved_path="$PATH"
   PATH="$stubdir:$PATH"
   SCOPE_UNIT="scope-unit.service"
@@ -893,7 +953,7 @@ EOF
   rc=$?
   PATH="$saved_path"
   unset SCOPE_UNIT WORKER_RP
-  assert_eq "$rc" "0" "SCOPE_UNIT unknown state with no fallback pgid should return alive"
+  assert_eq "$rc" "0" "SCOPE_UNIT unrecorded-starttime leader with no fallback pgid should return alive (fail closed)"
 
   local holder="" zfile="$TEST_TMP/r7-zombie.pid"
   : > "$zfile"
@@ -919,13 +979,19 @@ EOF
        fail "assert_r7_scope_unknown_state_no_fallback_fires: pid ${zpid:-unset} never became zombie (state='${st:-gone}')"; return ;;
   esac
   SCOPE_UNIT="scope-unit.service"
-  unset WORKER_RP WORKER_SID
+  # psfix round 3: the zombie was the forked leader; record (pid, starttime)
+  # while its stat is readable. Zombie -> dead, even as the only identifier.
+  local zstart
+  zstart="$(_watchdog_proc_starttime "$zpid" 2>/dev/null || true)"
+  WORKER_RP="$zpid"
+  WORKER_RP_START="$zstart"
+  unset WORKER_SID
   WORKER_FALLBACK_PGID="$zpid"
   _watchdog_worker_alive
   rc=$?
   reap_pid "$holder"
   unset SCOPE_UNIT WORKER_FALLBACK_PGID
-  assert_eq "$rc" "1" "SCOPE_UNIT zombie-only fallback pgid should still be dead"
+  assert_eq "$rc" "1" "SCOPE_UNIT zombie-only recorded leader should still be dead"
 }
 
 assert_r7_scope_unknown_state_no_fallback_fires
@@ -939,7 +1005,11 @@ assert_r7_scope_unknown_state_no_fallback_fires
 # EXIT:1
 assert_r8_alive_check_matrix() {
   set +e
-  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
+  eval "$(sed -n '/^_watchdog_proc_stat_rest() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_proc_starttime() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_group_has_live_member() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_worker_alive() {/,/^}$/p' "$SCRIPT")"
 
   local stubdir="$TEST_TMP/r8-ps-stub"
@@ -950,18 +1020,22 @@ exit 1
 EOF
   chmod +x "$stubdir/ps"
 
+  # psfix round 3: the identity model reads /proc/<pid>/stat, not ps, so the
+  # failing ps stub no longer drives the matrix. Every row below names a pid but
+  # records NO starttime: the unrecorded identity fails CLOSED (alive) — that is
+  # the contract the matrix now pins.
   local rc="" saved_path="$PATH" label="" sid="" fpg="" rp="" scope=""
   PATH="$stubdir:$PATH"
   while IFS='|' read -r label sid fpg rp scope; do
     [ -n "$label" ] || continue
-    unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+    unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
     [ -n "$sid" ] && WORKER_SID="$sid"
     [ -n "$fpg" ] && WORKER_FALLBACK_PGID="$fpg"
     [ -n "$rp" ] && WORKER_RP="$rp"
     [ -n "$scope" ] && SCOPE_UNIT="$scope"
     _watchdog_worker_alive
     rc=$?
-    assert_eq "$rc" "0" "ps unusable $label"
+    assert_eq "$rc" "0" "unrecorded identity $label"
   done <<'ROWS'
 plain-sid|12345|||
 plain-fallback||12345||
@@ -972,21 +1046,25 @@ scope-both||12345|12345|scope-unit.service
 scope-neither||||scope-unit.service
 ROWS
   PATH="$saved_path"
-  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
 
-  local live="" live_pg=""
+  local live="" live_pg="" live_start=""
   setsid /bin/sleep 30 &
   live=$!
   live_pg="$(ps -o pgid= -p "$live" 2>/dev/null || true)"
   live_pg="${live_pg#"${live_pg%%[![:space:]]*}"}"
   live_pg="${live_pg%"${live_pg##*[![:space:]]}"}"
   [ -n "$live_pg" ] || { reap_pid "$live"; fail "assert_r8_alive_check_matrix: live pgid empty"; return; }
+  # psfix round 3: the setsid child is the forked leader (pid == pgid == rp).
+  live_start="$(_watchdog_proc_starttime "$live" 2>/dev/null || true)"
+  WORKER_RP="$live"
+  WORKER_RP_START="$live_start"
   WORKER_SID="$live_pg"
   _watchdog_worker_alive
   rc=$?
   reap_pid "$live"
-  unset WORKER_SID
-  assert_eq "$rc" "0" "live process in target group"
+  unset WORKER_SID WORKER_RP WORKER_RP_START
+  assert_eq "$rc" "0" "live recorded process in target group"
 
   local holder="" zfile="$TEST_TMP/r8-zombie.pid"
   : > "$zfile"
@@ -1016,19 +1094,28 @@ ROWS
        fail "assert_r8_alive_check_matrix: pid ${zpid:-unset} never became zombie (state='${st:-gone}')"; return ;;
   esac
   unset SCOPE_UNIT WORKER_RP WORKER_FALLBACK_PGID
+  # psfix round 3: the zombie was the forked leader; record (pid, starttime)
+  # while its stat is readable. Zombie -> dead.
+  local zstart
+  zstart="$(_watchdog_proc_starttime "$zpid" 2>/dev/null || true)"
+  WORKER_RP="$zpid"
+  WORKER_RP_START="$zstart"
   WORKER_SID="$zpid"
   _watchdog_worker_alive
   rc=$?
   reap_pid "$holder"
-  unset WORKER_SID
-  assert_eq "$rc" "1" "zombie-only group"
+  unset WORKER_SID WORKER_RP WORKER_RP_START
+  assert_eq "$rc" "1" "zombie-only recorded leader"
 
+  # A recorded leader whose pid is GONE is proven dead (no pid-1 walk, no
+  # stranger signal): the starttime record cannot rescue a vanished pid.
   unset SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID
   WORKER_RP="999999999"
+  WORKER_RP_START="$zstart"
   _watchdog_worker_alive
   rc=$?
-  unset WORKER_RP
-  assert_eq "$rc" "1" "gone worker pid with empty group"
+  unset WORKER_RP WORKER_RP_START
+  assert_eq "$rc" "1" "gone recorded leader with empty group"
 }
 
 assert_r8_alive_check_matrix
@@ -1043,7 +1130,7 @@ assert_r11_nosetsid_sleeper_tagged_and_cancel_reaps() {
   eval "$(sed -n '/^_watchdog_signal_worker() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_fire() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_arm_worker_watchdog() {/,/^}$/p' "$SCRIPT")"
-  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
   WATCHDOG_TOKEN_FILE=""; WATCHDOG_PID=""
   HETERO_TEST_NO_SETSID=1 _arm_worker_watchdog 120
   local wd="$WATCHDOG_PID" tok="$WATCHDOG_TOKEN_FILE" sp="" cmd=""

@@ -212,7 +212,8 @@ run_onboard() {
     echo $? > "$fx/rc" ) &
   local pid=$! n=0
   while kill -0 "$pid" 2>/dev/null; do
-    ps -eo args > "$fx/snaps/$n" 2>/dev/null; n=$((n + 1)); sleep 0.1  # allow-full-ps: one-off test leak snapshot — proves the token never reaches any argv on the host (leak_places scans these snaps)
+    # allow-full-ps: one-off test leak snapshot — proves the token never reaches any argv on the host (leak_places scans these snaps)
+    ps -eo args > "$fx/snaps/$n" 2>/dev/null; n=$((n + 1)); sleep 0.1
   done
   wait "$pid" 2>/dev/null
 }

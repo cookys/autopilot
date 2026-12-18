@@ -140,7 +140,8 @@ for (const cmd of [
   'scripts/dispatch-review.sh x 2>&1 | tail -5', // 2>&1 is not background
   'grep dispatch-hetero.sh foo &', // rail name only as an argument
   'git log -- scripts/dispatch-review.sh &',
-  'ps aux | grep dispatch-review.sh &', // allow-full-ps: a deny-case command STRING (data for the launch guard), never executed by this test
+  // allow-full-ps: a deny-case command STRING (data for the launch guard), never executed by this test
+  'ps aux | grep dispatch-review.sh &',
   "bash -c 'grep dispatch-review.sh docs' &",
   'setsid nohup bash hooks/tests/dispatch-contract-pin.test.sh > /tmp/o 2>&1 &', // test file, not a rail
   'node --test scripts/dispatch-review.test.js &',

@@ -11,6 +11,16 @@
 # Wall-clock watchdog for dispatch-hetero.sh run_worker().
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
+# Hosts without unprivileged user namespaces cannot run the bwrap Claude-home deny
+# sandbox (489214c616); the suite's grok/cursor workers would die precondition_failed.
+# The wall-clock watchdog behavior under test is independent of the deny sandbox —
+# same off-switch dispatch-hetero.test.sh and dispatch-hetero-digest-lock.test.sh use.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+# The ticket-lock namespace is uid-only by design (9f47687c1a); the literal default
+# /tmp/autopilot-ticket-locks-<uid> cannot be created on a read-only /tmp host. Pin
+# it inside the suite's sandbox (same fix as dispatch-hetero-watchdog-followups).
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
@@ -335,15 +345,23 @@ assert_detached_path_enforced_timeout_kills() {
 assert_r6_no_bare_pid_fallback() {
   unset SCOPE_UNIT
   eval "$(sed -n '/^_self_pgid() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_proc_starttime() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_signal_worker() {/,/^}$/p' "$SCRIPT")"
   /bin/sleep 120 &
   local helper=$!
-  local hpg selfpg
+  local hpg selfpg hstart
   hpg="$(ps -o pgid= -p "$helper" 2>/dev/null | tr -d ' ')"
   selfpg="$(_self_pgid)"
   [ -n "$hpg" ] && [ "$hpg" = "$selfpg" ] || fail "assert_r6_no_bare_pid_fallback: helper must share the test process group (not be its own leader)"
   [ "$helper" != "$selfpg" ] || fail "assert_r6_no_bare_pid_fallback: helper pid equals pgid; cannot isolate non-leader case"
   [ "$helper" != "$$" ] || fail "assert_r6_no_bare_pid_fallback: helper pid is the test shell"
+  # psfix round 3: the recorded fork is the helper itself (the test forked it);
+  # record (pid, starttime) like run_worker does. The guard verifies the
+  # recorded identity, then the group-kill path must NOT bare-pid-fallback.
+  hstart="$(_watchdog_proc_starttime "$helper" 2>/dev/null || true)"
+  WORKER_RP="$helper"
+  WORKER_RP_START="$hstart"
   WORKER_SID="$helper"
   _watchdog_signal_worker TERM
   # kill -0 is true for a zombie; after a successful bare-pid TERM the helper

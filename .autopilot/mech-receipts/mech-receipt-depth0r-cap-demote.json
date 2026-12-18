@@ -1,0 +1,40 @@
+{
+  "plan": "autopilot:project/plans/2026-12-18-depth0r-cap-demote.md@a782eee93ca953eb617413b104271f82b473c5fe#depth0r-cap-demote",
+  "plan_base_sha": "a782eee93ca953eb617413b104271f82b473c5fe",
+  "trio_artifact": "trio-depth0r-cap-demote.json",
+  "pm_ruling": "01MA3HY75CF00B4ZPK40DK7S9A",
+  "note": "PM ruling 01MA3HY75CF00B4ZPK40DK7S9A: one single-seat SHIP-AS-IS review (of e528241a667a2e23b3e9fdd75f0086850f07c7d4) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "depth0r-cap-demote",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e528241a667a2e23b3e9fdd75f0086850f07c7d4",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=collectRecheckBlockers cap skip in scripts/hetero-review-loop.js and the byte-identical platforms/codex/plugin/scripts/hetero-review-loop.js mirror; capDemoteDecision plus finalize's rewrite (only the generation being finalized, and only when that generation >= CODE_CAP); deriveReceiptState same-id supersede; tests (t) and (u); evidence=the skip is now `g >= repairRecheck.CODE_CAP && capDemoteDecision(f).demoted` followed by `active.delete(f.id)` before continue, so a pre-cap verified Major stays a recheck candidate while a later demoted same id drops the earlier verified Critical, matching finalize (CODE_CAP is 2, cap recheck is generation 2) and derive's later-occurrence replace/delete; undecidable findings still get `{ demoted: false }` and stay candidates; supplied run is hetero-review-loop.test.js 21/0 and check-phase-review-receipt-recheck green, and restoring hetero-review-loop.js to 5513adedb6 turns those two tests red; conclusion=both prior must-fixes hold on the recheck path, agree with finalize, fail closed when the demotion cannot be decided, and no in-scope failure remains in this delta",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-mLMHSg",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "67c22fbd636a4b9c15c52fb0c78b9780fdbc8f60b34f438b7a4cc3fc8eef5eec",
+      "head_sha": "e528241a667a2e23b3e9fdd75f0086850f07c7d4",
+      "read_sha": "e528241a667a2e23b3e9fdd75f0086850f07c7d4"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "4c7ce4d9f35a3c2466df7b223a7ea69a9e62b03c",
+      "after": "299b3c0cb90a1ef45fcf747c9292912b5bfa1ea2"
+    }
+  ]
+}

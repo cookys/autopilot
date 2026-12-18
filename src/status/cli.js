@@ -181,7 +181,19 @@ function collectRuns({ enrichCap = DEFAULT_ENRICH_CAP, env = process.env, projec
     project,
     // --stall-secs 180 is the CLI's own default (DEFAULT_STALL_SECS), so leaving it out keeps the probe's
     // stall verdict identical without restating the number here.
-    probeRun: (runId) => (runStatus(runId).status || null),
+    // A probe that answers { error, ... } (manifest unreadable) or THROWS (buildStatus on a manifest it
+    // cannot build) is a failed observation, never a verdict: forward the error object so buildRunRows keeps
+    // the last cached probe (it overwrites the cache only for a real status object), and catch the throw so
+    // one broken run cannot kill the whole `status runs` tick.
+    probeRun: (runId) => {
+      try {
+        const r = runStatus(runId);
+        if (r && r.error) return r;
+        return (r && r.status) || null;
+      } catch (_e) {
+        return null;
+      }
+    },
   });
   // An unusable runs directory is not "no dispatches": carry the reason with the (empty) rows and say it once.
   const dirError = ensured.ok ? (listed.dir ? null : `runs directory unusable: ${listed.reason}`) : `runs directory unusable: ${ensured.reason}`;

@@ -25,7 +25,8 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPI
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 AUTOPILOT_GROK_EFFORT_PROBE=0 WORKER_MOUNT_FORCE_MODE=no_root
 T_ROOT="$REPO_ROOT/.t/dispatch-hetero-digest-lock.$$"
 mkdir -p "$T_ROOT"
-trap 'rm -rf "$T_ROOT"' EXIT
+mut_a="$REPO_ROOT/scripts/.dispatch-hetero-no-digest-a.$$.sh"
+trap 'rm -f "$mut_a"; rm -rf "$T_ROOT"' EXIT
 export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"
 export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/orphans"; mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
 export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
@@ -246,7 +247,6 @@ FAKE_MEMBER=refill "$FAKE_DIR/fleet" lock release "digest:$TASK" >/dev/null
 # Control A (the refusal goes away): mutate a copy so the digest block is never entered
 # (the gate condition becomes false). The pre-held lock then no longer stops the entry: the
 # runner starts — exactly the 2026-12-18 double-dispatch, red.
-mut_a="$T_ROOT/dispatch-hetero-no-digest-a.sh"
 node -e '
   const fs = require("fs");
   const [src, dst, from, to] = process.argv.slice(1);
@@ -258,12 +258,22 @@ node -e '
   || { echo 'FAIL control A: mutation pattern not found' >&2; exit 1; }
 FAKE_MEMBER=refill "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null
 : > "$DL_STARTED_FILE"
-(cd "$TEST_TMP/repo" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
+control=a
+mkdir -p "$T_ROOT/locks-$control"
+(cd "$TEST_TMP/repo" && exec env AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$control" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
   timeout 60 bash "$mut_a" --no-verify-tip --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/muta --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/muta.out" 2> "$TEST_TMP/muta.err" &
 MUTA=$!
-if ! wait_for 60 grep -q '^started' "$DL_STARTED_FILE"; then
+started=0
+wait_for 60 grep -q '^started' "$DL_STARTED_FILE" || started=$?
+if grep -Eiq 'no such file|not found|cannot find' "$TEST_TMP/muta.err"; then
+  echo 'FAIL control A: missing file or command' >&2
+  cat "$TEST_TMP/muta.err" >&2
+  kill "$MUTA" 2>/dev/null || true
+  exit 1
+fi
+if [ "$started" -ne 0 ]; then
   echo 'FAIL control A: fix-less copy did not dispatch against the held lock (refusal still live?)' >&2
   cat "$TEST_TMP/muta.out" "$TEST_TMP/muta.err" >&2
   kill "$MUTA" 2>/dev/null || true
@@ -279,12 +289,22 @@ git -C "$TEST_TMP/repo" branch -D feat/muta >/dev/null 2>&1 || rm -f "$TEST_TMP/
 # the sweep dry run lists the in-flight ticket as startable again — the refill re-dispatch.
 : > "$FAKE_DIR/locks"
 : > "$DL_STARTED_FILE"
-(cd "$TEST_TMP/repo" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
+control=b
+mkdir -p "$T_ROOT/locks-$control"
+(cd "$TEST_TMP/repo" && exec env AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$control" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
   timeout 60 bash "$mut_a" --no-verify-tip --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/mutb --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/mutb.out" 2> "$TEST_TMP/mutb.err" &
 MUTB=$!
-if ! wait_for 60 grep -q '^started' "$DL_STARTED_FILE"; then
+started=0
+wait_for 60 grep -q '^started' "$DL_STARTED_FILE" || started=$?
+if grep -Eiq 'no such file|not found|cannot find' "$TEST_TMP/mutb.err"; then
+  echo 'FAIL control B: missing file or command' >&2
+  cat "$TEST_TMP/mutb.err" >&2
+  kill "$MUTB" 2>/dev/null || true
+  exit 1
+fi
+if [ "$started" -ne 0 ]; then
   echo 'FAIL control B: fix-less lane never reached the runner' >&2
   cat "$TEST_TMP/mutb.err" >&2
   kill "$MUTB" 2>/dev/null || true

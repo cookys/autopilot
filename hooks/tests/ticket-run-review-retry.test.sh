@@ -267,6 +267,10 @@ MUT_DIR2="$TEST_TMP/mutant-scripts2"; mkdir -p "$MUT_DIR2"
 sed_mutant "$SCRIPT" "$MUT_DIR2/ticket-run.sh" \
   's/if \[ "\$IMPL_PROCEEDS" -ne 1 \] && \[ "\$TIMEOUT_RETRIED" -eq 0 \]; then/if [ "$IMPL_PROCEEDS" -ne 1 ]; then/'
 ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR2/lib"
+# The cap probe sources the mutant's function half; the claim helper is resolved as
+# "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393), and the probe's sourced copy must find
+# it next to the mutant script — same SELF_DIR convention as the sibling suites' mutant copies.
+cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_DIR2/refill-claim.sh"
 # Harness cut: from dispatch #3 on the fake answers a kill WITHOUT committing, so the
 # mutant's unbounded retry chain terminates at the cut instead of looping forever. The
 # real script never reaches call 3 (the cap is one), so the cut changes nothing for it.
@@ -422,6 +426,9 @@ if cmp -s "$SCRIPT" "$MUT_DIR3/ticket-run.sh"; then
   fail "case4j-partner: mutant identical to the real script (in-retry_noop timeout call anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR3/lib"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393) and the mutant's
+  # SELF_DIR is this dir: without the copy the mutant dies exit 4 before any dispatch.
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_DIR3/refill-claim.sh"
   : > "$TEST_TMP/fake-args.txt.mut"
   : > "$TEST_TMP/fake-args.txt.mut.reuse"
   rm -f "$MODE_DIR/review-calls"

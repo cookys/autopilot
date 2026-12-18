@@ -74,7 +74,7 @@ test('new_red lists only the suite that is green on base; fleet is called once',
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('all green: exit 0 and the fleet stub is not called', () => {
+test('all green: exit 0 and the fleet stub gets one GREEN line', () => {
   const dir = repo({
     'scripts/seed.js': 'v1\n',
     'hooks/tests/ok.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 0\n',
@@ -93,10 +93,14 @@ test('all green: exit 0 and the fleet stub is not called', () => {
     const merged = git(dir, e, ['rev-parse', 'HEAD']);
     const r = spawnSync('bash', [SH, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', out], { cwd: dir, env: e, encoding: 'utf8' });
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    const short = git(dir, e, ['rev-parse', '--short', merged]);
     const doc = JSON.parse(fs.readFileSync(path.join(out, 'post-merge.json'), 'utf8'));
     assert.deepStrictEqual(doc.new_red, []);
     assert.deepStrictEqual(doc.red, []);
-    assert.strictEqual(fs.existsSync(log), false);
+    assert.ok(fs.existsSync(path.join(out, `post-merge-${short}.json`)), 'per-sha summary written');
+    const sent = fs.readFileSync(log, 'utf8').trim().split('\n').filter((l) => /post-merge/.test(l));
+    assert.strictEqual(sent.length, 1, JSON.stringify(sent));
+    assert.match(sent[0], new RegExp(`^send ns/courier/member post-merge GREEN on ${short}: \\d+ suite\\(s\\)$`));
     const rec = JSON.parse(git(dir, e, ['notes', '--ref=merge-gate-receipts', 'show', merged]));
     assert.deepStrictEqual([rec.sha, rec.result], [merged, 'green']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -122,9 +126,56 @@ test('wall over 5400s asks the fleet stub for the over-90 line (clock injected)'
     const merged = git(dir, e, ['rev-parse', 'HEAD']);
     const r = spawnSync('bash', [SH, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', out], { cwd: dir, env: e, encoding: 'utf8' });
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-    const sent = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.strictEqual(sent.length, 1);
+    const short = git(dir, e, ['rev-parse', '--short', merged]);
+    const sent = fs.readFileSync(log, 'utf8').trim().split('\n').filter((l) => /post-merge/.test(l));
+    assert.strictEqual(sent.length, 2, JSON.stringify(sent));
     assert.match(sent[0], /^send ns\/courier\/member post-merge suite took 91 min on [0-9a-f]+, over 90$/);
+    assert.match(sent[1], new RegExp(`^send ns/courier/member post-merge GREEN on ${short}: \\d+ suite\\(s\\)$`));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('summaries are per-merged-sha: back-to-back runs on one OUT keep both, and each green run sends its GREEN line', () => {
+  // 01MA3VE0BY90MYRCHKKQAGH0XP: six merges ran post-merge-suite on the same clone; every run wrote
+  // post-merge.json and overwrote the last, so per-merge red attribution was lost. Without the fix
+  // (single post-merge.json, no green notification) the per-sha files are missing and sent is empty.
+  const dir = repo({
+    'scripts/seed.js': 'v1\n',
+    'hooks/tests/ok.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 0\n',
+  });
+  const log = path.join(dir, 'fleet.log');
+  const e = envWithFleet(log);
+  const out = path.join(dir, 'out');
+  const run = (merged, base) => spawnSync('bash', [SH, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', out], { cwd: dir, env: e, encoding: 'utf8' });
+  try {
+    git(dir, e, ['init', '-q']);
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'base']);
+    const base1 = git(dir, e, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, 'scripts/seed.js'), 'v2\n');
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'merged-1']);
+    const merged1 = git(dir, e, ['rev-parse', 'HEAD']);
+    let r = run(merged1, base1);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    const short1 = git(dir, e, ['rev-parse', '--short', merged1]);
+    fs.writeFileSync(path.join(dir, 'scripts/seed.js'), 'v3\n');
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'merged-2']);
+    const merged2 = git(dir, e, ['rev-parse', 'HEAD']);
+    r = run(merged2, merged1);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    const short2 = git(dir, e, ['rev-parse', '--short', merged2]);
+    assert.notStrictEqual(short1, short2);
+    const d1 = JSON.parse(fs.readFileSync(path.join(out, `post-merge-${short1}.json`), 'utf8'));
+    assert.strictEqual(d1.merged, merged1, 'the first summary survived the second run');
+    const d2 = JSON.parse(fs.readFileSync(path.join(out, `post-merge-${short2}.json`), 'utf8'));
+    assert.strictEqual(d2.merged, merged2);
+    const latest = JSON.parse(fs.readFileSync(path.join(out, 'post-merge.json'), 'utf8'));
+    assert.strictEqual(latest.merged, merged2, 'post-merge.json points at the latest run');
+    const sent = fs.readFileSync(log, 'utf8').trim().split('\n').filter((l) => /post-merge/.test(l));
+    assert.strictEqual(sent.length, 2, `one completion line per finished run: ${JSON.stringify(sent)}`);
+    assert.match(sent[0], new RegExp(`^send ns/courier/member post-merge GREEN on ${short1}: \\d+ suite\\(s\\)$`));
+    assert.match(sent[1], new RegExp(`^send ns/courier/member post-merge GREEN on ${short2}: \\d+ suite\\(s\\)$`));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -324,7 +375,9 @@ test('a run past the cap is killed: exit 3, one TIMEOUT line, red receipt; negat
   assert.strictEqual(cut.rec.result, 'red');
   const wide = run(60);
   assert.strictEqual(wide.r.status, 0, wide.r.stdout + wide.r.stderr);
-  assert.deepStrictEqual(wide.sent, []);
+  const wideSent = wide.sent.filter((l) => /post-merge/.test(l));
+  assert.strictEqual(wideSent.length, 1, JSON.stringify(wide.sent));
+  assert.match(wideSent[0], /^send ns\/courier\/member post-merge GREEN on [0-9a-f]+: \d+ suite\(s\)$/);
   assert.strictEqual(wide.rec.result, 'green');
 });
 

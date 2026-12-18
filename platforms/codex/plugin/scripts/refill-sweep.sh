@@ -30,6 +30,13 @@
 #        bash scripts/refill-sweep.sh --status [--seat MEMBER] [--runs-dir DIR] [--state-dir DIR] [--json]
 # --intake-snapshot reads that seat's open tickets (fleet tasks + task show), pins a run id,
 # ticket id and version, and prints one JSON snapshot. It does not start the refill round.
+# --completion-recovery is the after-death handoff entry (plan 2026-12-19-refill-own-completion.md
+# unit 2): scan the claim store's attempt records that ticket-run.sh persisted BEFORE dispatch and
+# never closed (state=open — the worker or ticket-run was SIGKILLed), reconcile each one's retained
+# branch ref and commit trailers against its repo, and idempotently enqueue one (task, sha) row per
+# post-base sha belonging to the attempt. An executor that is alive or whose liveness is unknown is
+# NEVER seized (the attempt stays open); ambiguity or a missing ref persists a durable `blocked`
+# row — never a silent zero. Rows already present are untouched (one row, one pipeline per sha).
 # --writeback-report aggregates this batch's ticket-run result records (the AUTOPILOT_DISPATCH_RUNS_DIR
 # state files) into exactly ONE batch summary line plus ONE exception list for the main line;
 # per-ticket results stay on the original tickets. Read-only: it never creates a ticket and never
@@ -131,6 +138,7 @@ INTAKE=0
 REPORT=0
 STATUS=0
 BATCH_READ=0
+COMPLETION_RECOVERY=0
 RUN_ID=""
 MAX_PER_SEAT=2
 SEAT_FILTER=""
@@ -146,6 +154,7 @@ while [ $# -gt 0 ]; do
     --writeback-report) REPORT=1; shift ;;
     --status)       STATUS=1; shift ;;
     --batch-read)   BATCH_READ=1; shift ;;
+    --completion-recovery) COMPLETION_RECOVERY=1; shift ;;
     --runs-dir)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; RUNS_DIR_ARG="$2"; shift 2 ;;
     --window)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OBS_WINDOW_ARG="$2"; shift 2 ;;
     --run-id)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; RUN_ID="$2"; shift 2 ;;
@@ -216,6 +225,218 @@ if [ "$REPORT" -eq 1 ]; then
     process.stdout.write(`[batch-exceptions] ${JSON.stringify(exceptions)}\n`);
     process.exit(exceptions.length > 0 ? 1 : 0);
   ' "$report_dir" "$RUN_ID" "$member"
+  exit $?
+fi
+
+# ---- unit 2: after-death completion recovery -----------------------------------------------------------------------
+# --completion-recovery reconciles the attempt records ticket-run.sh persisted BEFORE dispatch
+# (plan 2026-12-19-refill-own-completion.md unit 2). Scope rule (範圍裁定): only attempts WITH a
+# record are reconciled — a branch without one is neither processed nor counted. For each open
+# attempt: an executor that is alive or unknown is NEVER seized (the attempt stays open, exit 10/11);
+# a confirmed-dead executor's retained branch ref and commit trailers are reconciled against the
+# attempt's repo, and every post-base sha belonging to the attempt is idempotently enqueued as one
+# (task, sha) row (stage `recovered`, attempt_id kept). Ambiguity (no branch ref, ref unresolvable,
+# repo unreadable) persists a durable `blocked` row per attempt — never a silent zero. The queue
+# store is read through lib/completion-queue.js verbs only; the fencing token comes from the claim
+# store itself (the attempt's token is stale by definition — its executor is dead — so the
+# CURRENT claim's token is used, and a missing current claim falls back to the attempt's own
+# token with REFILL_COMPLETION_FENCING left at its default: enqueue then refuses if no claim
+# matches, which is the fail-closed path).
+if [ "$COMPLETION_RECOVERY" -eq 1 ]; then
+  CR_STORE="${REFILL_CLAIM_STORE:-${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-claims}"
+  CR_CQ_JS="${AUTOPILOT_COMPLETION_QUEUE_JS:-$SELF_DIR/lib/completion-queue.js}"
+  [ -r "$CR_CQ_JS" ] || { echo "refill-sweep: completion queue lib missing: $CR_CQ_JS" >&2; exit 4; }
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const { spawnSync } = require("child_process");
+    const [storeDir, cqJs, procRoot, repoRootArg] = process.argv.slice(1);
+    // The store dir is what every queue verb takes as --store; one name for both.
+    const store = storeDir;
+    const isSha = (v) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
+
+    // The same liveness probe refill-claim.sh uses: the fixture seam answers ONLY the pids it
+    // names; otherwise the real probe (kill -0, /proc cross-check). Never seize alive|unknown.
+    function pidState(pid) {
+      if (procRoot) {
+        const pinned = path.join(procRoot, String(pid));
+        try {
+          const s = fs.readFileSync(pinned, "utf8").split("\n")[0].trim();
+          return s === "alive" || s === "dead" || s === "unknown" ? s : "unknown";
+        } catch (e) {
+          if (e && e.code !== "ENOENT") return "unknown"; // unreadable file: not a confirmed state
+        }
+      }
+      if (!/^[0-9]+$/.test(String(pid ?? ""))) return "unknown";
+      try { process.kill(Number(pid), 0); return "alive"; }
+      catch (err) {
+        if (err && err.code === "EPERM") return "unknown"; // another user pid: no confirmed exit
+        try { fs.statSync("/proc/" + pid); return "unknown"; } catch { return "dead"; }
+      }
+    }
+
+    function cq(verb, args) {
+      const r = spawnSync(process.execPath, [cqJs, verb, ...args], { encoding: "utf8", timeout: 60000 });
+      let out = null;
+      try { out = JSON.parse((r.stdout || "").trim()); } catch {}
+      return { status: r.status, out, stderr: r.stderr || "" };
+    }
+    function git(repo, args) {
+      if (!repo || !fs.existsSync(repo)) return null;
+      const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 60000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } });
+      if (r.status !== 0) return null;
+      return (r.stdout || "").trim();
+    }
+
+    // ---- scan: every task dir with open attempt records ------------------------------------------------------
+    const attRoot = path.join(storeDir, "completion", "attempts");
+    let tasks = [];
+    try { tasks = fs.readdirSync(attRoot); } catch (e) {
+      // A store that does not exist yet has nothing to reconcile: zero attempts, exit 0.
+      if (e && e.code === "ENOENT" && !fs.existsSync(attRoot)) { process.stdout.write(JSON.stringify({ attempts: 0, recovered: 0, blocked: 0, kept: 0, skipped: 0 }) + "\n"); process.exit(0); }
+      process.stderr.write("refill-sweep: attempts dir unreadable: " + attRoot + "\n"); process.exit(4);
+    }
+    let attempts = 0, recovered = 0, blocked = 0, kept = 0, skipped = 0;
+    const exceptions = [];
+    for (const task of tasks) {
+      if (!/^[A-Za-z0-9._-]{1,128}$/.test(task) || task === "." || task === "..") continue;
+      const r = cq("attempts", ["--store", storeDir, "--task", task, "--state", "open"]);
+      if (r.status !== 0 || !r.out) { process.stderr.write("refill-sweep: attempts unreadable task=" + task + "\n"); exceptions.push({ task, why: "attempts_unreadable" }); continue; }
+      for (const rec of r.out.attempts || []) {
+        attempts += 1;
+        const st = pidState(rec.executor);
+        if (st === "alive") { kept += 1; exceptions.push({ task, attempt: rec.attempt_id, why: "executor_alive" }); continue; }
+        if (st === "unknown") { kept += 1; exceptions.push({ task, attempt: rec.attempt_id, why: "executor_unknown" }); continue; }
+        // Confirmed dead: reconcile this attempt and only this attempt.
+        const version = typeof rec.ticket_version === "string" ? rec.ticket_version : "";
+        const repo = typeof rec.repo === "string" && rec.repo ? rec.repo : repoRootArg;
+        // The CURRENT claim token (the attempt token is stale — its executor is dead). When no
+        // claim exists any more, the attempt token is passed with fencing at its default: the
+        // queue then refuses unless a matching claim exists — fail closed, never open.
+        let token = typeof rec.owner_token === "string" ? rec.owner_token : "";
+        const claimFile = path.join(storeDir, "active", task, version, "claim.json");
+        try {
+          const claim = JSON.parse(fs.readFileSync(claimFile, "utf8"));
+          if (claim && typeof claim.fencing === "string" && claim.fencing) token = claim.fencing;
+        } catch { /* no current claim: keep the attempt token; the queue fails closed */ }
+        const branch = typeof rec.branch === "string" ? rec.branch : null;
+        const base = isSha(rec.base_sha) ? rec.base_sha : null;
+        // TEST-ONLY seam (negative control): REFILL_SWEEP_NO_REF_RECONCILE=1 skips the
+        // ref/trailer reconciliation entirely, so an ambiguous attempt silently counts zero
+        // instead of persisting blocked. The shipped default never sets it; the control test
+        // proves the reconciliation is load-bearing by corrupting the reading with it.
+        const noRecon = process.env.REFILL_SWEEP_NO_REF_RECONCILE === "1";
+        // 1) Resolve the retained branch ref. Missing ref = ambiguity = durable blocked.
+        let tip = null;
+        if (noRecon) { continue; } // the corrupted reading: the attempt vanishes, nothing persisted
+        if (branch) tip = git(repo, ["rev-parse", "--verify", "refs/heads/" + branch]);
+        else {
+          // No branch recorded: fall back to the commit-trailer scan below; an attempt
+          // without any reconcilable evidence still persists blocked (never silent zero).
+          const trailers = collectTrailers(repo, task);
+          if (!trailers) { blocked += 1; persistBlocked(store, task, version, token, rec, "repo_unreadable"); continue; }
+          if (trailers.length === 0) { blocked += 1; persistBlocked(store, task, version, token, rec, "no_evidence_no_branch"); continue; }
+          for (const sha of trailers) enqueueOne(store, task, version, token, rec, sha);
+          recovered += 1;
+          continue;
+        }
+        if (!tip || !isSha(tip)) {
+          // Ambiguity: branch gone, repo gone, ref unresolvable. Durable blocked — visible.
+          blocked += 1;
+          persistBlocked(store, task, version, token, rec, branch ? "branch_ref_missing" : "branch_unresolved");
+          continue;
+        }
+        // 2) Every post-base sha on the branch tip that belongs to this attempt: first by
+        //    ancestry when the base is known, then confirmed by the commit trailer. A sha
+        //    whose trailer names another task is NOT this attempt (it stays uncounted but
+        //    is not blocked either — it belongs to whoever wrote it); an attempt with NO
+        //    trailer-bearing sha on the branch is ambiguity, not zero.
+        const shas = base ? (git(repo, ["rev-list", base + ".." + tip]) || "").split("\n").filter(isSha) : [tip];
+        const own = [];
+        for (const sha of shas) {
+          const msg = git(repo, ["show", "-s", "--format=%B", sha]) || "";
+          if (msg.split("\n").some((l) => l.trim() === "Fleet-Task: " + task)) own.push(sha);
+          else if (!/Fleet-Task: /.test(msg)) own.push(sha); // no trailer at all: it is on this attempts branch after the base
+          // A sha whose trailer names ANOTHER task is neither this attempt nor blocked: it
+          // belongs to whoever wrote it, so it stays uncounted here.
+        }
+        if (shas.length === 0 || (own.length === 0 && shas.length > 0)) {
+          // The branch exists but carries nothing of this attempt: either the ref was
+          // already reconciled elsewhere (shas empty) or every sha names another task.
+          if (shas.length === 0) { recovered += 1; continue; } // branch == base: nothing to backfill
+          blocked += 1;
+          persistBlocked(store, task, version, token, rec, "all_shas_foreign");
+          continue;
+        }
+        // 3) Idempotent backfill: one row per post-base sha of this attempt.
+        for (const sha of own) enqueueOne(store, task, version, token, rec, sha);
+        recovered += 1;
+      }
+    }
+
+    function collectTrailers(repo, task) {
+      // No branch recorded: scan every local branch for the task commit trailer.
+      if (!repo || !fs.existsSync(repo)) return null;
+      const refs = git(repo, ["for-each-ref", "--format=%(objectname)", "refs/heads"]);
+      if (refs === null) return null;
+      const seen = new Set();
+      const out = [];
+      for (const ref of refs.split("\n").filter(isSha)) {
+        // %x1e (record separator) splits sha/body; %B may itself contain x00? no — use
+        // a two-field format: sha on one line, then the body up to the next sha marker.
+        const log = git(repo, ["log", "--format=%H%n%B%n%x1e", "-50", ref]) || "";
+        for (const chunk of log.split("\x1e")) {
+          const lines = chunk.split("\n").filter((l, i) => !(i === chunk.split("\n").length - 1 && l === ""));
+          if (!lines.length) continue;
+          const sha = lines[0].trim();
+          if (!isSha(sha) || seen.has(sha)) continue;
+          const body = lines.slice(1).join("\n");
+          if (body.split("\n").some((l) => l.trim() === "Fleet-Task: " + task)) { seen.add(sha); out.push(sha); }
+        }
+      }
+      return out;
+    }
+    function enqueueOne(store, task, version, token, rec, sha) {
+      const r = cq("enqueue", ["--store", store, "--task", task, "--version", version, "--token", token,
+        "--sha", sha, ...(rec.attempt_id ? ["--attempt", rec.attempt_id] : []),
+        ...(rec.branch ? ["--branch", rec.branch] : []), ...(rec.base_sha ? ["--base", rec.base_sha] : []),
+        ...(rec.repo ? ["--repo", rec.repo] : [])]);
+      if (r.status !== 0) { exceptions.push({ task, attempt: rec.attempt_id, sha, why: "enqueue_fenced_" + r.status }); return; }
+      // A row enqueued by recovery is in stage `recovered` from creation; move it to the
+      // unit-2 terminal `committed` only when it is new (an existing row keeps its stage).
+      if (r.out && r.out.existing === false) {
+        const t = cq("transition", ["--store", store, "--task", task, "--version", version, "--token", token, "--sha", sha, "--to", "committed", "--detail", "recovery-backfill"]);
+        if (t.status !== 0) exceptions.push({ task, attempt: rec.attempt_id, sha, why: "recovered_transition_" + t.status });
+      }
+    }
+    function persistBlocked(store, task, version, token, rec, why, shas) {
+      // Durable blocked (plan unit 2): one blocked ROW per ambiguous candidate sha when the
+      // sha is known; otherwise the attempt record itself carries the state (attempt-close
+      // --state failed + detail blocked:<why>) so the ambiguity is never silently zero.
+      if (Array.isArray(shas) && shas.length > 0) {
+        for (const sha of shas) {
+          const e = cq("enqueue", ["--store", store, "--task", task, "--version", version, "--token", token, "--sha", sha,
+            ...(rec.attempt_id ? ["--attempt", rec.attempt_id] : []), ...(rec.branch ? ["--branch", rec.branch] : []), ...(rec.repo ? ["--repo", rec.repo] : [])]);
+          if (e.status !== 0) { exceptions.push({ task, attempt: rec.attempt_id, sha, why: "blocked_enqueue_" + e.status }); continue; }
+          const t = cq("transition", ["--store", store, "--task", task, "--version", version, "--token", token, "--sha", sha, "--to", "blocked", "--detail", why]);
+          if (t.status !== 0) exceptions.push({ task, attempt: rec.attempt_id, sha, why: "blocked_transition_" + t.status });
+        }
+        return;
+      }
+      // No sha to hang a row on: the attempt record itself carries the durable blocked state.
+      exceptions.push({ task, attempt: rec.attempt_id, why: "blocked:" + why });
+      const r = cq("attempt-close", ["--store", store, "--task", task, "--attempt", rec.attempt_id, "--state", "failed", "--detail", "blocked:" + why]);
+      if (r.status !== 0) exceptions.push({ task, attempt: rec.attempt_id, why: "blocked_record_failed_" + r.status });
+    }
+
+    process.stdout.write(JSON.stringify({ attempts, recovered, blocked, kept, skipped }) + "\n");
+    if (exceptions.length > 0) {
+      for (const e of exceptions) process.stderr.write("refill-sweep-completion-recovery: " + JSON.stringify(e) + "\n");
+    }
+    // kept (alive/unknown executors) is not a failure — the attempt stays open for a later
+    // round. blocked is reported, exit 0: recovery did its job by making the ambiguity durable.
+    process.exit(0);
+  ' "$CR_STORE" "$CR_CQ_JS" "${REFILL_CLAIM_PROC_ROOT:-}" "$REPO_ROOT"
   exit $?
 fi
 

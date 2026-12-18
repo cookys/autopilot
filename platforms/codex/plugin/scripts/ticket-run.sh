@@ -444,6 +444,75 @@ if [ "$DRY_RUN" -ne 1 ]; then
   fi
 fi
 
+# ---- durable completion queue (plan 2026-12-19-refill-own-completion.md unit 2) ----
+# The run's identity for the durable (task, full commit sha) completion queue under
+# the persistent claim store: COMPLETION_QUEUE_JS (lib/completion-queue.js) is the
+# only writer path; every mutation names the claim token and is fenced by the
+# claim's CAS fencing_generation (an invalidated token can no longer produce side
+# effects). REFILL_CLAIM_TOKEN/AUTOPILOT_TICKET_VERSION come from the claim gate
+# above; a dry run takes no claim and writes nothing here.
+COMPLETION_QUEUE_JS="${AUTOPILOT_COMPLETION_QUEUE_JS:-$SELF_DIR/lib/completion-queue.js}"
+COMPLETION_ENABLED=0
+COMPLETION_LEASE_MS="${AUTOPILOT_COMPLETION_LEASE_MS:-}"
+if [ "$DRY_RUN" -ne 1 ] && [ -n "${REFILL_CLAIM_TOKEN:-}" ] && [ -n "${claim_ver:-}" ] && [ -r "$COMPLETION_QUEUE_JS" ]; then
+  COMPLETION_ENABLED=1
+fi
+export AUTOPILOT_COMPLETION_QUEUE_JS="$COMPLETION_QUEUE_JS"
+[ -n "$COMPLETION_LEASE_MS" ] && export AUTOPILOT_COMPLETION_LEASE_MS
+# The attempt id: one per ticket-run invocation, persisted BEFORE the first dispatch
+# so recovery can reconcile exactly these attempts (never a scan-and-guess).
+if [ "$COMPLETION_ENABLED" -eq 1 ] && [ -z "${AUTOPILOT_TICKET_ATTEMPT_ID:-}" ]; then
+  AUTOPILOT_TICKET_ATTEMPT_ID="att-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+fi
+export AUTOPILOT_TICKET_ATTEMPT_ID
+completion_open_row() { # <sha> — register (task, sha) immediately after handin
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  node "$COMPLETION_QUEUE_JS" enqueue \
+    --task "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" --sha "$1" \
+    ${AUTOPILOT_TICKET_ATTEMPT_ID:+--attempt "$AUTOPILOT_TICKET_ATTEMPT_ID"} \
+    --branch "$BRANCH" --repo "$REPO_ROOT" >/dev/null 2>&1 || \
+    echo "ticket-run: completion enqueue failed for $FLEET_TASK $1 (queue stays recoverable via the attempt record)" >&2
+}
+completion_transition() { # <sha> <to-stage> [--intent] [--receipt-kind K] [--receipt-path P]
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 0
+  local sha="$1" to="$2"; shift 2
+  local extra=()
+  if [ "${1:-}" = "--intent" ]; then extra+=(--intent); shift; fi
+  if [ "${1:-}" = "--receipt-kind" ]; then extra+=(--receipt-kind "${2:-}"); shift 2; fi
+  if [ "${1:-}" = "--receipt-path" ]; then extra+=(--receipt-path "${2:-}"); shift 2; fi
+  node "$COMPLETION_QUEUE_JS" transition \
+    --task "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" --sha "$sha" --to "$to" \
+    ${extra[@]+"${extra[@]}"} >/dev/null 2>&1 || true
+}
+# The attempt record: persisted BEFORE the first dispatch (task, version, planned
+# branch, base, repo, executor pid, token) — recovery reconciles these records only.
+if [ "$COMPLETION_ENABLED" -eq 1 ] && [ -n "${AUTOPILOT_TICKET_ATTEMPT_ID:-}" ]; then
+  _base_full_sha=""
+  if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then _base_full_sha="$BASE"; fi
+  node "$COMPLETION_QUEUE_JS" attempt-open \
+    --task "$FLEET_TASK" --version "$claim_ver" --attempt "$AUTOPILOT_TICKET_ATTEMPT_ID" \
+    --token "$REFILL_CLAIM_TOKEN" --branch "$BRANCH" ${_base_full_sha:+--base "$_base_full_sha"} \
+    --repo "$REPO_ROOT" --executor "$$" >/dev/null 2>&1 || \
+    echo "ticket-run: attempt-open failed for $FLEET_TASK (recovery will not see this attempt)" >&2
+  unset _base_full_sha
+fi
+# Every exit path closes the attempt record: a run that ended terminal marks the
+# attempt terminal (recovery then skips it); a killed run leaves it open, which is
+# exactly what recovery picks up. The trap fires on the EXIT trap below too.
+completion_close_attempt() {
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${AUTOPILOT_TICKET_ATTEMPT_ID:-}" ] || return 0
+  local state="terminal"
+  case "$TERMINAL_NOW" in
+    running|merged|dry_run) state="terminal" ;;
+    *) state="failed" ;;
+  esac
+  node "$COMPLETION_QUEUE_JS" attempt-close \
+    --task "$FLEET_TASK" --attempt "$AUTOPILOT_TICKET_ATTEMPT_ID" --state "$state" >/dev/null 2>&1 || true
+}
+
 # ---- verified writeback (plan 2026-12-16 deliverable 3) ----
 # The run's identity for the (run ID, ticket, version) writeback key: REFILL_TICKET_RUN_ID
 # re-enters an existing run (the resident batch report passes the batch run id); otherwise one
@@ -478,7 +547,7 @@ cleanup_run_wt() {
   git -C "$REPO_ROOT" worktree remove --force "$RUN_WT" >/dev/null 2>&1 || rm -rf -- "$RUN_WT"
   RUN_WT=""
 }
-trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${REVIEW_STDOUT_NV:+"$REVIEW_STDOUT_NV"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}; cleanup_review_cwd; cleanup_run_wt' EXIT
+trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${REVIEW_STDOUT_NV:+"$REVIEW_STDOUT_NV"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}; cleanup_review_cwd; cleanup_run_wt; completion_close_attempt' EXIT
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
@@ -1392,6 +1461,7 @@ retry_noop() { # active brief
       local IMPL_RUNNER="$NOOP_RUNNER" IMPL_MODEL="$NOOP_MODEL" IMPL_ENDPOINT="$NOOP_ENDPOINT"
       AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+      if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
       retry_timeout_once "$1"
     fi
   fi
@@ -1418,6 +1488,7 @@ retry_timeout_once() { # active brief — ONE same-branch re-dispatch after a ti
         --detail "timeout rc=$IMPL_RC candidate=${CAND_REF:--} 同分支續派一次"
       AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_timeout_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+      if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
     fi
   fi
 }
@@ -1439,6 +1510,10 @@ if [ "$FROM_BRANCH" -eq 1 ]; then
 else
   run_impl "$BRIEF"
   record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  # Unit 2 (durable completion): the implementer's commit is registered the moment
+  # the rail hands it back — BEFORE review, gates or any later step — so a kill
+  # anywhere downstream still leaves one durable (task, sha) row to recover from.
+  if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
 
   retry_timeout "$BRIEF"
   retry_noop "$BRIEF"
@@ -1951,6 +2026,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   TIMEOUT_RETRIED=0
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
   # Round 2 is an eligible dispatch of its own: a timeout-killed round 2 gets its timeout
   # retry here, before the run reads the failure (timeout-retry-coverage). A timed-out no_op
   # partner dispatch is retried INSIDE retry_noop while the partner seat bindings are in
@@ -2651,6 +2727,16 @@ fi
 MERGE_ENDED="$(now_iso)"
 record_step "merge" "$([ "$merge_ok" -eq 1 ] && echo ok || echo failed)" "${MERGE_SHA:-}" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
 intake_comment "merge" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "ticket"
+# Unit 2 (intent-first): record the merge intent on every registered row BEFORE
+# the merge commit exists; the receipt lands with the merged terminal below.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+  for _csha in $(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
+    let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
+      try { for (const r of (JSON.parse(s).rows||[])) process.stdout.write(r.commit_sha+"\n"); } catch {}
+    });'); do
+    completion_transition "$_csha" "merged" --intent
+  done
+fi
 
 if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
   # checkout/pull/merge failed (the task names only push_failed for push; a failed
@@ -2673,6 +2759,16 @@ if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
 fi
 
 # ---- step 5: finish the merged run and hand in after live readback ----
+# Unit 2: the merged terminal closes every registered row — intent first (done
+# above, before the merge commit existed), receipt now with the merge sha.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+  for _csha in $(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
+    let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
+      try { for (const r of (JSON.parse(s).rows||[])) process.stdout.write(r.commit_sha+"\n"); } catch {}
+    });'); do
+    completion_transition "$_csha" "merged" --receipt-kind merge --receipt-path "$MERGE_LOG"
+  done
+fi
 finish "merged" 0 "$(node -e '
   const [sha] = process.argv.slice(1);
   process.stdout.write(JSON.stringify({merge_sha:sha}));

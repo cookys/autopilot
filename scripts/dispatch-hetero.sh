@@ -1197,13 +1197,27 @@ reap_sandbox_config_dir() {
 # skip the acquire: their wrapper already holds the name for the whole ticket-run and releases
 # it when the run ends — the child releasing on its own end would free the name mid-run.
 DIGEST_LOCK_NAME=""   # non-empty while this process holds the digest:<ticket> fleet lock
+DIGEST_LOCK_HOLDER=""
 _digest_lock_release() {
   [ -n "${DIGEST_LOCK_NAME:-}" ] || return 0
   local fleet
   fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   # Best effort, bounded: a failed release is reported once, and the TTL (86400 s) expires the
   # name. Reading stdout only — the shipped CLI puts `released: <name>` there.
-  local out
+  local out holder
+  holder="$(timeout 10 "$fleet" lock list --json 2>/dev/null | node -e '
+    const s = require("fs").readFileSync(0, "utf8");
+    let rows; try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
+    catch { try { rows = s.trim().split(/\n/).map(line => JSON.parse(line)); } catch { process.exit(1); } }
+    const row = rows.find(o => o && o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
+    if (!row || typeof row.holder !== "string") process.exit(1);
+    process.stdout.write(row.holder);
+  ' "$DIGEST_LOCK_NAME" 2>/dev/null)" || holder=""
+  if [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "$DIGEST_LOCK_HOLDER" ]; then
+    echo "digest-lock: could not verify holder of $DIGEST_LOCK_NAME; leaving lock untouched" >&2
+    DIGEST_LOCK_NAME=""
+    return 0
+  fi
   out="$(timeout 10 "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
   case "$out" in
     "released:"*) : ;;
@@ -5684,6 +5698,13 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     case "$_digest_out" in
       "acquired:"*)
         DIGEST_LOCK_NAME="digest:${FLEET_TASK_RESOLVED}"
+        DIGEST_LOCK_HOLDER="${_digest_out#*holder=}"
+        [ "$DIGEST_LOCK_HOLDER" != "$_digest_out" ] || DIGEST_LOCK_HOLDER=""
+        DIGEST_LOCK_HOLDER="${DIGEST_LOCK_HOLDER%% *}"
+        # Early signals must exit through the existing EXIT cleanup, before abort_dispatch exists.
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        trap 'exit 129' HUP
         ;;
       *)
         _digest_holder_rc=0
@@ -9442,6 +9463,7 @@ abort_dispatch() {
 }
 trap 'abort_dispatch INT' INT
 trap 'abort_dispatch TERM' TERM
+trap 'abort_dispatch HUP' HUP
 # Interim brief gate (01M7F2KZ): off under private_ns / sudo_private_ns. A command-shaped
 # mount/umount/unshare in the prompt refuses before any worker spawns.
 if ! worker_mount_brief_gate "$PROMPT_FILE"; then
@@ -13431,7 +13453,9 @@ run_agent
 capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
-trap - INT TERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 mirror_sync
 compute_artifacts
 classify_outcome

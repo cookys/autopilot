@@ -68,6 +68,71 @@ test('injected message is a turn marker, not an ask; a real operator prompt is',
   }
 });
 
+test('a scheduled prompt (loop/cron wake, ScheduleWakeup wake, sentinel, fleet-watch wake) is a turn marker with no ask_id; a real operator prompt still gets one', () => {
+  // Reverse case: every scheduled form goes through onPrompt and must append kind:'turn', never an ask row.
+  // The Stop gate then has no open ask, so it demands no disposition. Negative control: deleting the
+  // isScheduledPrompt branch from onPrompt() makes each of these an ask row and this test red.
+  const scheduled = [
+    { prompt: '/loop 5m 檢查 fleet watch 進度' },
+    { prompt: '繼續', turnOrigin: 'scheduled' },
+    { prompt: '繼續', wakeupSource: 'schedule_wakeup' },
+    { prompt: '<<autonomous-loop>>\n下一輪：檢查 MR !42 的狀態' },
+    { prompt: '[fleet watch wake] task 01M8YECCBY1D3TY3K26JRCZN6H 有新進度' },
+    { prompt: '[fleet courier wake] task 01M8YECCBY1D3TY3K26JRCZN6H 到期' },
+  ];
+  for (const extra of scheduled) {
+    const s = pmSession();
+    try {
+      const payload = { hook_event_name: 'UserPromptSubmit', session_id: 's', ...extra };
+      const r = s.send(payload);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '', `scheduled prompt must stay silent: ${JSON.stringify(extra).slice(0, 60)}`);
+      const rows = s.rows();
+      assert.equal(rows.length, 1, `one row expected: ${JSON.stringify(extra).slice(0, 60)}`);
+      assert.equal(rows[0].kind, 'turn', `scheduled prompt recorded as an ask: ${JSON.stringify(extra).slice(0, 60)}`);
+      assert.equal(rows[0].ask_id, undefined, `scheduled prompt must not carry an ask_id: ${JSON.stringify(extra).slice(0, 60)}`);
+      assert.equal(rows[0].scheduled, true);
+      assert.equal(rows[0].schema, 'autopilot.askpm/1');
+      assert.equal(rows[0].text, undefined);
+      // The Stop gate sees a closed log (a turn row, no open ask): no reply, no disposition demanded.
+      const stop = s.send({ hook_event_name: 'Stop', last_assistant_message: 'x' });
+      assert.equal(stop.status, 0, stop.stderr);
+      const after = s.rows();
+      assert.equal(after.filter((r) => r.kind === 'reply').length, 0);
+      assert.equal(after.filter((r) => r.kind === 'ask').length, 0);
+    } finally {
+      s.cleanup();
+    }
+  }
+  // Positive case: an ordinary operator prompt on the PM seat still gets an ask_id. The PM gate in
+  // onPrompt is the shared pm-console walk, which reads console.json only at a dir with a git marker,
+  // so the fixture carries one (same shape as the child-git-repo test's pmDir).
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'askpm-sched-'));
+  try {
+    const pmDir = path.join(root, 'pm');
+    const state = path.join(root, 'state');
+    fs.mkdirSync(path.join(pmDir, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(pmDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(path.join(pmDir, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(pmDir, '.claude', 'console.json'), CONSOLE_OK);
+    fs.mkdirSync(state, { recursive: true });
+    const send = (payload) => spawnSync(process.execPath, [HOOK], {
+      input: JSON.stringify({ cwd: pmDir, session_id: 's', ...payload }),
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, AUTOPILOT_STATE_DIR: state, AUTOPILOT_HOOK_ASKPM_LOG: '1' },
+    });
+    const real = send({ hook_event_name: 'UserPromptSubmit', prompt: '記憶線要不要合併？' });
+    assert.equal(real.status, 0, real.stderr);
+    const rows = fs.readFileSync(path.join(state, 'askpm.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].kind, 'ask');
+    assert.match(rows[0].ask_id, /^a-[0-9a-f]{8}$/);
+    assert.equal(rows[0].scheduled, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a non-PM session records nothing', () => {
   const r = run(
     { hook_event_name: 'UserPromptSubmit', session_id: 's', prompt: '這題給 PM' },

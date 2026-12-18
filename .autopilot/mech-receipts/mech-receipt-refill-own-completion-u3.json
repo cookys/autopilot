@@ -1,0 +1,70 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-refill-own-completion-u3.md@80f6fa6143866decb33884f430a8729ae93596ad#refill-own-completion-u3",
+  "plan_base_sha": "80f6fa6143866decb33884f430a8729ae93596ad",
+  "trio_artifact": "trio-refill-own-completion-u3.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of 8580c9c90e91cd7108bc59c107bc1666cba3f0e8) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "refill-own-completion-u3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8580c9c90e91cd7108bc59c107bc1666cba3f0e8",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/config-keys.json entry AUTOPILOT_COMPLETION_REPAIR_JS (name, kind, audience, class, default, readers, doc, relates, note), sort position between AUTOPILOT_COMPLETION_QUEUE_JS and AUTOPILOT_FLEET_TASK_JS, and the rest of the hunk for non-registry edits; evidence=kind=env, audience=internal, class=path_seam, default=null, readers=[scripts/ticket-run.sh] match the env_unregistered gate (ticket-run.sh is the reader) and the sibling path_seam shape (runtime-relative default stays null; slash spaces also appear on the unchanged completion-queue note, so they are the declared diff display transform); the added object is comma-valid and name-sorted; the hunk adds only this registry object; spec states tip sync-all --check rc=0; conclusion=registration matches ticket-run.sh usage and the required internal path_seam contract, with no behavior change, and the supplied gate evidence passes, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-TcKMk9",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7fa93742cb18f5d06e67757e507da98c7f546df7dff2a28086b4929216c6d3aa",
+      "head_sha": "8580c9c90e91cd7108bc59c107bc1666cba3f0e8",
+      "read_sha": "8580c9c90e91cd7108bc59c107bc1666cba3f0e8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/completion-repair.js",
+      "mode": "100644",
+      "before": null,
+      "after": "9a53a70799f8209fee25613ec32bd885ec2271ad"
+    },
+    {
+      "path": "scripts/gate-verify.js",
+      "mode": "100644",
+      "before": "f0cec9e1aff7fafc5011bb57196e52e824088db5",
+      "after": "1d9d9abcc79b15ff05ed153504ea5d9b98eaf881"
+    },
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "cb83a64bd04c92420fb147c4b1b1b3a47f5cf733",
+      "after": "97605547694f4adc42a539d86acc800dd7ae0d1f"
+    },
+    {
+      "path": "scripts/lib/completion-queue.js",
+      "mode": "100644",
+      "before": "b808b2d4df6b967118b9185b0ea26a1d3c29e057",
+      "after": "4b34632fa37acaac6818b1d53ad8e07562c0b9e5"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "35d5a36ef796bba0b1dd26476659cb9efcfbb295",
+      "after": "b445d9cadc8a5b5079a4e21bafa454c187caf17d"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "181efaf14c1499eebf127428e91904da12a967ab",
+      "after": "cf5b23147180d31fcf8b904322ebf263aef18ee6"
+    }
+  ]
+}

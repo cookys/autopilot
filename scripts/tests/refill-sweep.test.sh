@@ -520,7 +520,7 @@ done
 assert_not_contains "$out" '"startable":5' 'the umbrella parent is not counted startable'
 # Negative control: with the umbrella reason removed, the umbrella parent counts startable —
 # the assertion above would go red. Mutate the script copy and run the same queue through it.
-MUT_UMB="$TEST_TMP/refill-sweep-mutant-umb.sh"
+MUT_UMB="$(dirname "$SCRIPT")/.refill-sweep-mutant-umb.$$.sh"
 sed 's|if (rows.some(child => child && typeof child === "object" && child !== r && String(child.parent_task_id ?? "") === id)) {|if (false) {|' "$SCRIPT" > "$MUT_UMB"
 if cmp -s "$SCRIPT" "$MUT_UMB"; then
   fail 'refill-sweep: umbrella mutant identical to the real script (mutation anchor missed)'

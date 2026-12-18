@@ -23,6 +23,27 @@ SESSION=fixture
 ENDPOINT=fixture
 MODEL=fixture
 ENV
+fleet_bin=$tmp/bin
+mkdir -p "$fleet_bin"
+cat > "$fleet_bin/fleet" <<'FLEET'
+#!/usr/bin/env bash
+if [ "$1" = task ] && [ "$2" = show ]; then
+  case "$3" in
+    01TTTTTTTTTTTTTTTTTTTTTTTT) printf '%s' '{"task_id":"01TTTTTTTTTTTTTTTTTTTTTTTT","title":"長期用量收件 不可派","body":"collect usage","state":"open"}' ;;
+    01SSSSSSSSSSSSSSSSSSSSSSSS) printf '%s' '{"task_id":"01SSSSSSSSSSSSSSSSSSSSSSSS","title":"parked ticket","body":"do the work","state":"waiting"}' ;;
+    01WWWWWWWWWWWWWWWWWWWWWWWW) printf '%s' '{"task_id":"01WWWWWWWWWWWWWWWWWWWWWWWW","title":"blocked ticket","body":"do the work","state":"open","waiting_on":{"kind":"task","target":"01MA2Y7MEE"}}' ;;
+    01VVVVVVVVVVVVVVVVVVVVVVVV) printf '%s' '{"task_id":"01VVVVVVVVVVVVVVVVVVVVVVVV","title":"plain implementable ticket","body":"do the work","state":"open"}' ;;
+    01BBBBBBBBBBBBBBBBBBBBBBBB) printf '%s' 'not json' ;;
+    01CCCCCCCCCCCCCCCCCCCCCCCC) printf '%s' 'null' ;;
+    01AAAAAAAAAAAAAAAAAAAAAAAA) exit 1 ;;
+    *) printf '{"task_id":"%s","title":"fixture ticket","body":"do the work","state":"open"}' "$3" ;;
+  esac
+  exit 0
+fi
+exit 1
+FLEET
+chmod +x "$fleet_bin/fleet"
+export PATH="$fleet_bin:$PATH"
 stamp=$(date -u +%FT%TZ)
 cat > "$tmp/state/runs/lane.log" <<LOG
 $stamp external skip one committed
@@ -204,26 +225,6 @@ fi
 # from schedule() and the first three go green (lanes start); remove the guarded read and the
 # fourth aborts the whole schedule instead of blocking its row.
 # lane.log format: stamp kind task short status — task is column 3, short is column 4.
-fleet_bin=$tmp/bin
-mkdir -p "$fleet_bin"
-cat > "$fleet_bin/fleet" <<'FLEET'
-#!/usr/bin/env bash
-if [ "$1" = task ] && [ "$2" = show ]; then
-  case "$3" in
-    01TTTTTTTTTTTTTTTTTTTTTTTT) printf '%s' '{"task_id":"01TTTTTTTTTTTTTTTTTTTTTTTT","title":"長期用量收件 不可派","body":"collect usage","state":"open"}' ;;
-    01SSSSSSSSSSSSSSSSSSSSSSSS) printf '%s' '{"task_id":"01SSSSSSSSSSSSSSSSSSSSSSSS","title":"parked ticket","body":"do the work","state":"waiting"}' ;;
-    01WWWWWWWWWWWWWWWWWWWWWWWW) printf '%s' '{"task_id":"01WWWWWWWWWWWWWWWWWWWWWWWW","title":"blocked ticket","body":"do the work","state":"open","waiting_on":{"kind":"task","target":"01MA2Y7MEE"}}' ;;
-    01VVVVVVVVVVVVVVVVVVVVVVVV) printf '%s' '{"task_id":"01VVVVVVVVVVVVVVVVVVVVVVVV","title":"plain implementable ticket","body":"do the work","state":"open"}' ;;
-    01BBBBBBBBBBBBBBBBBBBBBBBB) printf '%s' 'not json' ;;
-    01CCCCCCCCCCCCCCCCCCCCCCCC) printf '%s' 'null' ;;
-    *) exit 1 ;;
-  esac
-  exit 0
-fi
-exit 1
-FLEET
-chmod +x "$fleet_bin/fleet"
-export PATH="$fleet_bin:$PATH"
 : > "$tmp/state/queue.jsonl"
 printf '%s\n' \
   "$stamp end 01TTTTTTTTTTTTTTTTTTTTTTTT tint timeout" \
@@ -286,7 +287,7 @@ if ! grep -Eq '^01WWWWWWWWWWWWWWWWWWWWWWWW wown [0-9]+ retry ' <<<"$out_mut"; th
 fi
 
 # Negative control (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA — the unreadable ticket): the lane row
-# whose ticket `fleet task show` FAILS (the stub above exits 1 for an unknown task id: a
+# whose ticket `fleet task show` FAILS (the stub exits 1 for the designated task id: a
 # missing/deleted ticket or a transient CLI error) must be reported blocked on its OWN row and
 # the schedule() loop must CONTINUE past it — one unreadable row must never abort the queue.
 # Remove the guarded read (revert to a bare unguarded JSON.parse) and this row throws inside
@@ -298,7 +299,7 @@ printf '%s\n' \
   "$stamp end 01BBBBBBBBBBBBBBBBBBBBBBBB bbad timeout" \
   "$stamp end 01CCCCCCCCCCCCCCCCCCCCCCCC cnull timeout" \
   "$stamp end 01VVVVVVVVVVVVVVVVVVVVVVVV vok timeout" > "$tmp/state/runs/lane.log"
-out=$("$bin/queue-owner.sh" --dry-run 2>"$tmp/unreadable.err"); rc=$?
+if out=$("$bin/queue-owner.sh" --dry-run 2>"$tmp/unreadable.err"); then rc=0; else rc=$?; fi
 if [ "$rc" -ne 0 ]; then
   echo "FAIL unreadable ticket aborted the owner run (rc=$rc) instead of blocking its row"
   exit 8

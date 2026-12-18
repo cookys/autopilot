@@ -15,13 +15,19 @@
 #     nonclaude-home-deny codex and non-codex prefixes are checked from their literal
 #     assembly text.
 #   Part 2 (behavioral, real bwrap only): a background orphan (ONE `sleep 300`, unique
-#     marker) started inside `bwrap --unshare-pid ... sh -c 'sleep 300 & echo $!'` must
-#     NOT be visible to the host's /usr/bin/pgrep after bwrap returns. Skipped with a
-#     printed reason when this host cannot start bwrap user namespaces, or when the
-#     host-side pgrep visibility control is blind (host PID namespace hidden from
-#     this environment), so the segment can neither pass nor fail on judgment. No
-#     fake ps, no PATH shim, no recursive anything; the orphan is reaped with
-#     /usr/bin/pkill -F.
+#     marker as its argv[0] via exec -a) started inside `bwrap --unshare-pid ...` must
+#     NOT be visible to the host's /usr/bin/pgrep after bwrap returns. A PID file
+#     cannot substitute: --ro-bind / / blocks the write, and a namespace-internal
+#     PID is not a host PID. Skipped with a printed reason when this host cannot
+#     start bwrap user namespaces, or when the host-side pgrep visibility control is
+#     blind (host PID namespace hidden from this environment), so the segment can
+#     neither pass nor fail on judgment. No fake ps, no PATH shim, no recursive
+#     anything; orphans are reaped with /usr/bin/pkill -f.
+#   Part 2b (negative control for the PART 2 JUDGMENT): the same orphan spawn runs
+#     under a bwrap WITHOUT --unshare-pid (child shares the host PID namespace), so
+#     the host MUST see it — seeing it proves the host pgrep + marker search are not
+#     blind; a miss here means the judgment could never go red, so the segment SKIPs
+#     with a printed reason. Seen → /usr/bin/pkill -f reaps it immediately.
 #   Part 3 (negative control): the same argv judgment fed a copy of the assembled argv
 #     with --unshare-pid removed must judge RED; and the mutant script (flag deleted)
 #     must produce an argv without it. Both directions proven here, before trusting
@@ -137,10 +143,18 @@ assert_eq "$(_deny_pidns_hits "$MUT_LIB")" "0" \
 
 # --- Part 2: behavioral orphan check (real bwrap only; ONE sleep, marker-reaped) ---
 # The sandbox argv below mirrors the production flags. The orphan is a single
-# `sleep 300` with a unique marker in its argv; after bwrap returns, the HOST must see
-# zero matches for the marker. If a host ever leaks it, /usr/bin/pkill -F cleans it.
+# `/usr/bin/sleep 300` whose argv[0] IS the unique marker (bash exec -a, same
+# writing as the livecheck below): after bwrap returns, the HOST's /usr/bin/pgrep
+# must see zero matches for the marker. A PID file cannot substitute for the
+# marker search — --ro-bind / / blocks the write, and a PID inside the sandbox's
+# private namespace is not a host PID anyway. If a host ever leaks it,
+# /usr/bin/pkill -f cleans it.
 ORPHAN_MARK="ap-pidns-orphan-$$-$(date +%s)"
-ORPHAN_PID_FILE="$TEST_TMP/orphan.pid"
+# Marker search pattern: last char in a character class so the pattern text sitting
+# in a command line (bwrap's own argv, the sh -c text) can never match itself —
+# same sleep_pat convention as the LIVE_MARK pattern below and
+# dispatch-author-agy-timeout.test.sh.
+ORPHAN_PAT="${ORPHAN_MARK%?}[${ORPHAN_MARK: -1}]"
 BWRAP_BIN="$(command -v bwrap 2>/dev/null || true)"
 # Host-side pgrep visibility control: the same pgrep must see a host-side sleep
 # carrying a marker, or the orphan check's zero count proves nothing (the judge
@@ -156,7 +170,7 @@ LIVE_MARK="${ORPHAN_MARK}-livecheck"
 LIVE_PID=""
 LIVE_PIDNS_CONTROL="" # "" = not probed; 0 = pgrep sees the marker; 1 = blind
 livecheck_probe() {
-  /bin/bash -c "exec -a '$LIVE_MARK' sleep 30" >/dev/null 2>&1 &
+  /bin/bash -c "exec -a '$LIVE_MARK' /usr/bin/sleep 30" >/dev/null 2>&1 &
   LIVE_PID=$!
   sleep 0.3
   if [ -n "$(/usr/bin/pgrep -f "${LIVE_MARK%?}[${LIVE_MARK: -1}]" 2>/dev/null || true)" ]; then
@@ -169,38 +183,74 @@ livecheck_probe() {
   wait "$LIVE_PID" >/dev/null 2>&1 || true
   LIVE_PID=""
 }
+# spawn_marker_orphan <bwrap-args...>: ONE background `/usr/bin/sleep 300` inside
+# the bwrap run, marker as argv[0] via exec -a (same writing as the livecheck),
+# then the sandbox exits at once. The orphan lives in bwrap's child (namespace
+# or host, per the argv). Caller reaps via /usr/bin/pkill -f "$ORPHAN_MARK".
+# exec -a needs bash: dash and friends have no exec -a.
+spawn_marker_orphan() {
+  timeout 30 "$BWRAP_BIN" "$@" \
+    -- sh -c "exec /bin/bash -c 'exec -a \"$ORPHAN_MARK\" /usr/bin/sleep 300' & exit 0" \
+    >/dev/null 2>&1
+}
 if [ -z "$BWRAP_BIN" ]; then
   echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: bwrap not on PATH"
 elif ! timeout 30 "$BWRAP_BIN" --unshare-pid --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: bwrap --unshare-pid cannot start here (user namespaces blocked?)"
 else
-  livecheck_probe
-  if [ "$LIVE_PIDNS_CONTROL" -ne 0 ]; then
-    # The behavioral segment can neither pass nor fail here: with host-side
-    # marker processes invisible to /usr/bin/pgrep, a zero-count orphan verdict
-    # would be a blind judgment, not evidence. Skip the whole segment (same
-    # SKIP style as nonclaude-home-deny-rossock.test.sh); static parts 1/1b/3
-    # above still ran and still gate.
-    echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: host pgrep cannot see a host-side marker sleep (PID namespace hidden from this environment?)"
-  else
-  # Belt for any earlier run on this host that leaked: kill only our marker.
-  /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
-  timeout 30 "$BWRAP_BIN" --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc \
-    -- sh -c "sleep 300 & echo \$! > '$ORPHAN_PID_FILE'
-echo $ORPHAN_MARK" >/dev/null 2>&1 || fail "behavioral: bwrap sandbox with --unshare-pid did not run"
-  INNER_PID="$(cat "$ORPHAN_PID_FILE" 2>/dev/null || true)"
-  # The PID inside the new namespace says nothing about the host; the marker search is
-  # the judgment. Give the kernel a moment to finalize teardown, then search the host.
-  sleep 1
-  LEFT="$(/usr/bin/pgrep -f "$ORPHAN_MARK" 2>/dev/null || true)"
-  if [ -n "$LEFT" ]; then
+  # --- Part 2b (negative control for the Part 2 judgment; same segment, minus --unshare-pid)
+  # Without --unshare-pid the sandbox child shares the host PID namespace, so a
+  # leaked orphan is visible to the host pgrep. The host MUST see it: seeing it
+  # proves the marker-as-argv[0] spawn and the pgrep search are not blind, and
+  # that a future Part 2 red verdict would mean a real leak instead of a judge
+  # that can never go red. If it does NOT show up, the segment cannot be trusted
+  # in either direction — SKIP with the reason and let the static parts gate.
+  # Seen → reap it immediately.
+  /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true   # belt: clean from earlier runs
+  NEG_SPAWN_RC=0
+  spawn_marker_orphan --die-with-parent --ro-bind / / --dev /dev --proc /proc || NEG_SPAWN_RC=$?
+  NEG_SEEN=""
+  for _ in 1 2 3 4 5; do
+    NEG_SEEN="$(/usr/bin/pgrep -f "$ORPHAN_PAT" 2>/dev/null || true)"
+    [ -n "$NEG_SEEN" ] && break
+    sleep 0.4
+  done
+  if [ -z "$NEG_SEEN" ]; then
+    echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: negative control blind — bwrap without --unshare-pid did NOT leak its marker orphan to host pgrep (spawn rc=$NEG_SPAWN_RC; shared PID namespace not visible here?), the zero-count judgment would prove nothing"
     /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
-    fail "behavioral: host pgrep still sees the sandbox orphan ($LEFT) — PID namespace leaked"
   else
-    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-  fi
-  # Final reap of anything the check itself left.
-  /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
+    # Judgment proven non-blind: reap the control orphan and WAIT for it to die
+    # before the positive segment reuses the same marker (a lingering control
+    # orphan would false-FAIL the zero-count verdict).
+    /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5; do
+      [ -z "$(/usr/bin/pgrep -f "$ORPHAN_PAT" 2>/dev/null || true)" ] && break
+      sleep 0.3
+    done
+    livecheck_probe
+    if [ "$LIVE_PIDNS_CONTROL" -ne 0 ]; then
+      # Redundant belt: the negative control just proved this very pgrep sees a
+      # marker process. Skip only if the state changed between the two probes.
+      echo "SKIP [dispatch-hetero-bwrap-pidns] behavioral orphan check: host pgrep cannot see a host-side marker sleep (PID namespace hidden from this environment?)"
+    else
+    # Belt for any earlier run on this host that leaked: kill only our marker.
+    /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
+    spawn_marker_orphan --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc \
+      || fail "behavioral: bwrap sandbox with --unshare-pid did not run"
+    # The marker search is the judgment (a PID inside the new namespace says
+    # nothing about the host). Give the kernel a moment to finalize teardown,
+    # then search the host.
+    sleep 1
+    LEFT="$(/usr/bin/pgrep -f "$ORPHAN_PAT" 2>/dev/null || true)"
+    if [ -n "$LEFT" ]; then
+      /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
+      fail "behavioral: host pgrep still sees the sandbox orphan ($LEFT) — PID namespace leaked"
+    else
+      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+    fi
+    # Final reap of anything the check itself left.
+    /usr/bin/pkill -f "$ORPHAN_MARK" >/dev/null 2>&1 || true
+    fi
   fi
 fi
 

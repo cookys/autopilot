@@ -525,6 +525,187 @@ completion_close_attempt() {
   node "$COMPLETION_QUEUE_JS" attempt-close \
     --task "$FLEET_TASK" --attempt "$AUTOPILOT_TICKET_ATTEMPT_ID" --state "$state" >/dev/null 2>&1 || true
 }
+# ---- unit 3 (plan 2026-12-19-refill-own-completion.md §autopilot 內實作): the review →
+# gate → merge stage transitions, the merge-time triple check, and the hot-path train wait.
+# Every transition is intent-first (the intent row is journaled before the work runs, the
+# receipt lands after). The merge-time check compares the CURRENT branch tip against the
+# sha the review receipt pinned AND the sha the green gate certified: any mismatch or any
+# missing receipt fails closed — zero merges.
+COMPLETION_REPAIR_JS="${AUTOPILOT_COMPLETION_REPAIR_JS:-$SELF_DIR/completion-repair.js}"
+export AUTOPILOT_COMPLETION_REPAIR_JS="$COMPLETION_REPAIR_JS"
+completion_set_row() { # <sha> <json-patch>
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 0
+  node "$COMPLETION_QUEUE_JS" set --task "$FLEET_TASK" --version "$claim_ver" --token "$REFILL_CLAIM_TOKEN" \
+    --sha "$1" --json "$2" >/dev/null 2>&1 || true
+}
+completion_failure_row() { # <sha> <kind> <detail> — the failure stage + its evidence field
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  local kind="${2:-}" detail="${3:-}"
+  local patch
+  patch="$(node -e '
+    const [kind, detail] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ stage: "review_failed", failure: { kind, detail, retryable: true } }));
+  ' "$kind" "$detail")" || return 0
+  completion_transition "$1" "review_failed" --detail "$kind: $detail"
+  completion_set_row "$1" "$patch"
+}
+completion_gate_failure_row() { # <sha> <detail> — gate_red + failure evidence
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  local patch
+  patch="$(node -e '
+    const [detail] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ stage: "gate_red", failure: { kind: "gate_red", detail, retryable: true } }));
+  ' "${2:-}")" || return 0
+  completion_transition "$1" "gate_red" --detail "${2:-}"
+  completion_set_row "$1" "$patch"
+}
+# The stage transition for the reviewed sha: intent first, receipt after. The receipt is
+# the review log itself — the evidence the verdict was actually given.
+completion_review_intent() { completion_transition "$1" "reviewed" --intent; }
+completion_review_receipt() { # <sha> <receipt-path>
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  completion_transition "$1" "reviewed" --receipt-kind review --receipt-path "${2:-}"
+}
+completion_gate_intent() { completion_transition "$1" "gated" --intent; }
+completion_gate_receipt() { # <sha> <receipt-path>
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  completion_transition "$1" "gated" --receipt-kind gate --receipt-path "${2:-}"
+}
+# Train wait (hot path): persisted BEFORE the refusal finishes, with the hot judgement
+# receipt — the wait survives a restart (unit 3: hot-path train wait persisted).
+completion_train_wait_row() { # <sha> <hot-state-json> <hot-log>
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  local patch
+  patch="$(node -e '
+    const [state, log] = process.argv.slice(1);
+    let hot; try { hot = JSON.parse(state); } catch { hot = null; }
+    process.stdout.write(JSON.stringify({ stage: "train_wait", hot, train: { waited: true, reason: "hot_path", log } }));
+  ' "${2:-}" "${3:-}")" || return 0
+  completion_transition "$1" "train_wait" --intent
+  completion_transition "$1" "train_wait" --receipt-kind hot --receipt-path "${3:-}"
+  completion_set_row "$1" "$patch"
+}
+# Merge-time triple check (fail closed): the CURRENT branch tip must equal the sha the
+# review receipt pinned, which must equal the sha the green gate certified. Missing
+# receipt, moved tip, or any mismatch => non-zero (the caller refuses the merge).
+completion_merge_check() { # <review-sha> [gate-sha] — 0 ok, non-zero refuse
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  local review_sha="${1:-}" gate_sha="${2:-$1}"
+  [ -n "$review_sha" ] || return 1
+  local tip rows
+  tip="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/${BRANCH:-}^{commit}" 2>/dev/null)" || tip=""
+  if [[ ! "$tip" =~ ^[0-9a-f]{40}$ ]] || [ "$tip" != "$review_sha" ]; then
+    echo "ticket-run: completion merge check: branch tip ${tip:-<unresolvable>} != review sha ${review_sha:0:12}… (fail closed)" >&2
+    return 1
+  fi
+  if [ "$gate_sha" != "$review_sha" ]; then
+    echo "ticket-run: completion merge check: gate sha ${gate_sha:0:12}… != review sha ${review_sha:0:12}… (fail closed)" >&2
+    return 1
+  fi
+  rows="$(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try {
+        const row = (JSON.parse(s).rows || []).find((r) => r.commit_sha === process.argv[1]);
+        // Unit 3 (superseded-tip-merges, fail closed): a row that was SUPERSEDED by a
+        // repair never merges on its own evidence — the repair produced a NEW sha whose
+        // review and gates must run from scratch. Merging the superseded sha would merge
+        // the rejected tip and never re-review the new sha.
+        if (row && row.superseded_by) process.stdout.write("superseded");
+        else if (!row || !row.review || row.review.sha !== process.argv[1] || !row.gate || row.gate.sha !== process.argv[1] || row.gate.status !== "green") process.stdout.write("bad");
+        else process.stdout.write("ok");
+      } catch { process.stdout.write("bad"); }
+    });' "$review_sha")" || rows="bad"
+  if [ "$rows" != "ok" ]; then
+    echo "ticket-run: completion merge check: row ${review_sha:0:12}… carries no matching reviewed/gated receipts (fail closed)" >&2
+    return 1
+  fi
+  return 0
+}
+# Push/merge succeeded but the receipt never landed: the destination ref's ancestry
+# decides whether the merge already happened (never merge twice); undecidable => the
+# caller persists blocked (fail closed).
+# FAIL-CLOSED CAPTURE: check-merge exits 4 (indeterminate) AFTER printing its JSON, and
+# the script runs under `set -o pipefail` — a pipe into the parser would make the whole
+# command substitution "failed" and the `|| echo undecidable` fallback would APPEND a
+# second line, so the captured value matched neither "already_merged" nor "indeterminate"
+# and the merge ran anyway. Capture check-merge's output and exit code WITHOUT a pipe:
+# the exit code is judged first (0 = the code line on stdout is real; non-zero = the
+# tool itself could not decide => undecidable), and any unparseable output is
+# undecidable too. Never merges on an unknown answer.
+completion_check_merge_already() { # <review-sha> <dest-ref> [dest-sha] — prints the code
+  [ -r "$COMPLETION_REPAIR_JS" ] || { echo "repair_script_missing"; return 1; }
+  local out rc code
+  out="$(node "$COMPLETION_REPAIR_JS" check-merge --repo "$REPO_ROOT" --review-sha "$1" --dest-ref "$2" ${3:+--dest-sha "$3"} 2>/dev/null)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "undecidable"
+    return 0
+  fi
+  code="$(printf '%s\n' "$out" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try { const j = JSON.parse(s); process.stdout.write(typeof j.code === "string" ? j.code : "undecidable"); } catch { process.stdout.write("undecidable"); }
+    });')" || code="undecidable"
+  case "$code" in
+    already_merged|not_merged|indeterminate) printf '%s\n' "$code" ;;
+    *) printf '%s\n' "undecidable" ;;
+  esac
+  return 0
+}
+# Unit 3 (push/merge succeeded but the receipt never landed): when the row's merge
+# receipt is missing, the destination ref's ancestry decides whether the merge already
+# happened — review_sha an ancestor of the destination => already merged, never merge
+# again (the row closes merged with the ancestry evidence); undecidable => blocked,
+# fail closed. The decision runs BEFORE either merge path launches (the direct merge AND
+# land-branch): a lost receipt on the known-red/land-branch path used to be retried as
+# merge_failed with no ancestry question asked. Fail-closed capture (see
+# completion_check_merge_already): anything other than a real already_merged/not_merged
+# answer stops the merge — already_merged closes the row merged with no second merge,
+# undecidable/indeterminate persists blocked.
+completion_ancestry_precheck() { # sets MERGE_ALREADY / MERGE_INDECIDE; returns 1 when the merge must not run
+  [ "$COMPLETION_ENABLED" -eq 1 ] || return 0
+  DEST_REF_FULL="refs/remotes/${REMOTE_NAME}/develop"
+  MERGE_RECEIPT_LOST="$(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
+    let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
+      try {
+        const row = (JSON.parse(s).rows||[]).find((r)=>r.commit_sha===process.argv[1]);
+        // A row whose attempt_id is THIS run owns no merge receipt yet BY DEFINITION:
+        // the run is merging for the first time under that attempt, so the missing
+        // receipt is not a lost one. Only a DIFFERENT attempt row (a restarted run,
+        // or a repair re-drive) carries a genuinely lost receipt worth the ancestry
+        // question. Without this leg every first merge consulted ancestry — and on a
+        // mutant copy whose SELF_DIR lacks completion-repair.js (the integration
+        // fixtures build exactly that) the tool itself is missing, so the first merge
+        // blocked as "undecidable" instead of merging normally.
+        process.stdout.write(row && row.attempt_id === process.argv[2] ? "no"
+          : row && row.merge && row.merge.sha ? "no" : "yes");
+      } catch { process.stdout.write("yes"); }
+    });' "${REVIEW_HEAD_SHA_ECHO:-}" "${AUTOPILOT_TICKET_ATTEMPT_ID:-}")" || MERGE_RECEIPT_LOST="yes"
+  [ "$MERGE_RECEIPT_LOST" = "yes" ] || return 0
+  ALREADY="$(completion_check_merge_already "${REVIEW_HEAD_SHA_ECHO:-}" "$DEST_REF_FULL")" || ALREADY=""
+  case "$ALREADY" in
+    already_merged)
+      MERGE_ALREADY=1
+      echo "ticket-run: review sha ${REVIEW_HEAD_SHA_ECHO:0:12}… is already an ancestor of ${DEST_REF_FULL} — the merge already happened; refusing a duplicate merge" >>"$MERGE_LOG"
+      return 1
+      ;;
+    not_merged)
+      return 0
+      ;;
+    *)
+      # indeterminate | undecidable | repair_script_missing | anything else: the answer
+      # is not a real decision => blocked, fail closed. Never merge on an unknown.
+      MERGE_INDECIDE=1
+      echo "ticket-run: destination ancestry undecidable (${ALREADY:-no_answer}); refusing to merge — blocked, fail closed" >>"$MERGE_LOG"
+      return 1
+      ;;
+  esac
+}
 
 # ---- verified writeback (plan 2026-12-16 deliverable 3) ----
 # The run's identity for the (run ID, ticket, version) writeback key: REFILL_TICKET_RUN_ID
@@ -1546,6 +1727,9 @@ else
 fi
 
 # ---- step 2: review the branch tip ----
+# Unit 3 (intent-first): the review intent is journaled before each review round runs
+# (see the round-2 intent below), so a crash between intent and receipt leaves the row
+# carrying an intent with no receipt — visible, never a silent skip.
 fail_review_git() { # detail-json
   record_step "review" "failed" "" "${REVIEW_LOG:-}" "${REVIEW_STARTED:-$(now_iso)}" "$(now_iso)"
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -1947,6 +2131,15 @@ if ! resolve_tip; then
   fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
 fi
 HEAD_SHA12="${HEAD_SHA:0:12}"
+# The reviewed tip gets its (task, sha) row HERE — before the review intent — not only at
+# the impl COMMIT sites: a --from-branch run skips impl entirely, so nothing else ever
+# opened a row for the tip it reviews, and every later receipt write died silently on a
+# missing row. Enqueue is idempotent on (task, sha), so impl paths (which already opened
+# the row at COMMIT, where COMMIT == HEAD_SHA) are a no-op here.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_open_row "$HEAD_SHA"; fi
+# Unit 3 (intent-first): the round-1 review intent is journaled BEFORE the review runs —
+# a crash between here and the receipt leaves the row carrying an intent with no receipt.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_review_intent "$HEAD_SHA"; fi
 REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
 if ! make_diff_file "$REVIEW_LOG"; then
   fail_review_git "$(node -e '
@@ -1968,6 +2161,18 @@ if [ "$REVIEW_FALLBACK_COUNT" -gt 0 ]; then
   done
 elif [ -n "$REVIEW_RESEND_LOG" ]; then
   record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
+fi
+# Unit 3: the review outcome lands on the durable row — intent first (journaled before the
+# review ran, right after resolve_tip), receipt now on pass, the review failure stage +
+# evidence on any non-pass.
+if review_passed; then
+  completion_review_receipt "$HEAD_SHA" "$REVIEW_LOG"
+  completion_set_row "$HEAD_SHA" "$(node -e '
+    const [sha, verdict, log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ review: { sha, verdict, receipt: log } }));
+  ' "$HEAD_SHA" "$VERDICT" "$REVIEW_LOG")"
+else
+  completion_failure_row "$HEAD_SHA" review "$VERDICT"
 fi
 # The review comment rides BOTH outcomes: the pass path keeps its bare line, the failure
 # path (any rc, e.g. 2 precondition_failed) carries review_rc=<n> — a review that ends
@@ -2040,6 +2245,9 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
+  # Unit 3: the round-2 review intent is journaled once the new tip resolves, BEFORE
+  # the review runs; the receipt/failure lands after it (below, next to round 1's).
+  ROUND2_INTENT_SHA=""
   # Round 2 is an eligible dispatch of its own: a timeout-killed round 2 gets its timeout
   # retry here, before the run reads the failure (timeout-retry-coverage). A timed-out no_op
   # partner dispatch is retried INSIDE retry_noop while the partner seat bindings are in
@@ -2060,6 +2268,12 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     escalate_finish '{"detail":{"reason":"round-2 branch tip not resolvable at repo-root"}}'
   fi
   HEAD_SHA12="${HEAD_SHA:0:12}"
+  ROUND2_INTENT_SHA="$HEAD_SHA"
+  # Round-2 tip gets its row the same way round 1 does: a --from-branch round-2 review
+  # re-resolves a tip impl never committed, so no row exists for it until now (idempotent
+  # on (task, sha) — an impl-produced tip already carries one).
+  if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_open_row "$HEAD_SHA"; fi
+  if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_review_intent "$HEAD_SHA"; fi
   REVIEW_LOG_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.log)"
   # Gap 4: round 2 reviews only the delta since round 1's reviewed head, not base...tip.
   # Round 1's head is the sha recorded on the round-1 review step (read from the in-memory
@@ -2130,6 +2344,17 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   elif [ -n "$REVIEW_RESEND_LOG" ]; then
     record_step "review_r${ROUNDS}_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
   fi
+  # Unit 3: the round-2 review outcome lands on the durable row — receipt on pass,
+  # the review failure stage + evidence on any non-pass (same rule as round 1).
+  if review_passed; then
+    completion_review_receipt "$HEAD_SHA" "$REVIEW_LOG_R2"
+    completion_set_row "$HEAD_SHA" "$(node -e '
+      const [sha, verdict, log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({ review: { sha, verdict, receipt: log } }));
+    ' "$HEAD_SHA" "$VERDICT" "$REVIEW_LOG_R2")"
+  else
+    completion_failure_row "$HEAD_SHA" review "$VERDICT"
+  fi
   # The review comment rides BOTH outcomes, same rule as round 1: pass keeps the bare
   # line, failure carries review_rc=<n> (a round-2 review that ends the run must still
   # leave one line on the ticket).
@@ -2159,6 +2384,9 @@ HEAD_SHA="$(git_t rev-parse "$BRANCH" 2>/dev/null)" || \
 HEAD_SHA12="${HEAD_SHA:0:12}"
 
 # ---- step 3: affected suites ----
+# Unit 3 (intent-first): the gate intent is journaled before the suites run, so a kill
+# mid-gate leaves the row carrying a gate intent with no receipt.
+if [ "$COMPLETION_ENABLED" -eq 1 ] && [ -n "${HEAD_SHA:-}" ]; then completion_gate_intent "$HEAD_SHA"; fi
 TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
 TESTS_STARTED="$(now_iso)"
 # lev-trgap2 gap 3 (01M9YRR4CV): suites and the merge never check a branch out at
@@ -2302,6 +2530,8 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
       TESTS_STEP_STATUS="rc=$TESTS_RC"
       record_step "tests" "$TESTS_STEP_STATUS" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$(now_iso)"
       record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+      # Unit 3: a red outside the known-red list is the gate_red stage on the durable row.
+      if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_gate_failure_row "$HEAD_SHA" "known_red_not_absorbed: $KNOWN_RED_FRESH"; fi
       finish "red" "$TESTS_RC" "$(node -e '
         const [rc,log,freshJson] = process.argv.slice(1);
         process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log,new_red:JSON.parse(freshJson)}}));
@@ -2323,10 +2553,21 @@ record_step "tests" "$TESTS_STEP_STATUS" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTE
 intake_comment "gate" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
 if [ "$TESTS_RC" -ne 0 ]; then
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  # Unit 3: a red gate is the gate_red stage on the durable row (intent already journaled
+  # before the suites ran; the failure evidence names the tests log and the rc).
+  if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_gate_failure_row "$HEAD_SHA" "tests_rc=$TESTS_RC log=$TESTS_LOG"; fi
   finish "red" 1 "$(node -e '
     const [rc,log] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log}}));
   ' "$TESTS_RC" "$TESTS_LOG")"
+fi
+# Unit 3: the gate receipt — the suites log IS the evidence the gate certified this sha.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+  completion_gate_receipt "$HEAD_SHA" "$TESTS_LOG"
+  completion_set_row "$HEAD_SHA" "$(node -e '
+    const [sha, log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ gate: { sha, status: "green", receipt: log } }));
+  ' "$HEAD_SHA" "$TESTS_LOG")"
 fi
 # The tests log is the affected-suites contract output for this run's diff. When the merge
 # step lands through land-branch (see the merge section), it is handed over as
@@ -2381,6 +2622,10 @@ if [ "$HOT_VERDICT" = "1" ]; then
   # JSON must NOT carry a top-level "hot" key: Object.assign would overwrite the
   # {hot,matched,config} object write_state already placed there.
   record_step "merge" "skipped" "" "$HOT_LOG" "$(now_iso)" "$(now_iso)"
+  # Unit 3: the train wait is PERSISTED on the durable row before the refusal finishes —
+  # stage train_wait with the hot judgement receipt — so a restart still sees the wait
+  # instead of re-judging or merging a hot branch.
+  if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_train_wait_row "$HEAD_SHA" "$HOT_STATE" "$HOT_LOG"; fi
   finish "hot_path" 5 "$(node -e '
     const [head,state,log] = process.argv.slice(1);
     const s = JSON.parse(state);
@@ -2419,7 +2664,59 @@ MSG_FILE="$(mktemp -t ticket-run-merge-msg-XXXXXX)"
 # review_head_moved; the direct path below: terminal review_head_moved).
 MERGE_SHA=""
 merge_ok=1
-if [ -n "$KNOWN_RED" ]; then
+# A detached worktree has no upstream of its own; the remote branch is named by BASE's
+# remote prefix (origin/develop -> origin develop). Computed for BOTH merge paths: the
+# ancestry pre-check below decides on refs/remotes/<remote>/develop whichever path runs.
+REMOTE_NAME="${BASE%%/*}"
+[ "$REMOTE_NAME" = "$BASE" ] && REMOTE_NAME=origin
+# Unit 3 (merge-time triple check, fail closed): the CURRENT branch tip must equal the
+# sha the review receipt pinned AND the sha the green gate certified; any mismatch or
+# any missing reviewed/gated receipt on the durable row refuses BOTH merge paths before
+# any merge git write. The check is the queue's own reading (lib/completion-queue.js
+# list) — nothing here trusts an in-memory variable alone.
+MERGE_CHECK_REFUSE=""
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+  if [[ ! "${REVIEW_HEAD_SHA_ECHO:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    MERGE_CHECK_REFUSE="the review receipt carries no usable head_sha; the triple check cannot run"
+  elif ! completion_merge_check "$REVIEW_HEAD_SHA_ECHO" "$REVIEW_HEAD_SHA_ECHO"; then
+    MERGE_CHECK_REFUSE="tip/review/gate triple check failed (moved tip, mismatched sha, or missing reviewed/gated receipt)"
+  fi
+  if [ -n "$MERGE_CHECK_REFUSE" ]; then
+    echo "ticket-run: completion merge check refused: $MERGE_CHECK_REFUSE" >>"$MERGE_LOG"
+    MERGE_ENDED="$(now_iso)"
+    record_step "merge" "merge_check_failed" "" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+    if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+      completion_failure_row "$HEAD_SHA" merge_check "$MERGE_CHECK_REFUSE"
+      completion_set_row "$HEAD_SHA" "$(node -e '
+        const [detail] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({ stage: "merge_failed", failure: { kind: "merge_check", detail, retryable: true } }));
+      ' "$MERGE_CHECK_REFUSE")"
+    fi
+    finish "merge_failed" 1 "$(node -e '
+      const [log, detail] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{merge_log:log, reason:detail}}));
+    ' "$MERGE_LOG" "$MERGE_CHECK_REFUSE")"
+  fi
+fi
+# Unit 3 (ancestry fail-closed, both merge paths): BEFORE the land-branch/direct split,
+# ask the destination ref's ancestry whether the reviewed sha already landed. already_merged
+# closes the run merged with no second merge (the shared failure handler below); anything
+# other than a real not_merged answer stops the merge — undecidable persists blocked. A
+# lost merge receipt on the known-red/land-branch path used to skip this question entirely
+# and retry as merge_failed. A refused precheck sets merge_ok=0 AND bypasses BOTH merge
+# paths so the shared handler's MERGE_ALREADY/MERGE_INDECIDE branches run.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+  if ! completion_ancestry_precheck; then
+    merge_ok=0
+  fi
+fi
+# Unit 3 (ancestry fail-closed, known-red path): when the ancestry precheck above refused
+# the merge (MERGE_ALREADY / MERGE_INDECIDE set, merge_ok=0), land-branch must NOT run —
+# fall through to the else (direct) branch, whose merge ops are all guarded on merge_ok and
+# whose shared failure handler closes the row: already_merged => merged with no second
+# merge, undecidable => blocked (fail closed) — instead of retrying a lost receipt as
+# merge_failed.
+if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
   # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt's head_sha
   # must be usable BEFORE the handoff is built. run_review's echo is kept only when it is
   # 40/64 lowercase hex (case-folded), so anything else here — absent, blank, uppercase,
@@ -2511,6 +2808,21 @@ if [ -n "$KNOWN_RED" ]; then
       conflict|merge_failed) LAND_TERMINAL="merge_failed" ;;
       *) LAND_TERMINAL="merge_failed" ;;
     esac
+    # Unit 3: the refusal's stage lands on the durable row — merge_failed for a landing
+    # failure, gate_red when land-branch itself read a red (new_red), merge_failed for
+    # push_failed/review_head_moved (the merge never completed).
+    if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+      case "$LAND_STATUS" in
+        new_red)
+          completion_gate_failure_row "$HEAD_SHA" "land_new_red: $LAND_NEW_RED" ;;
+        push_failed|review_head_moved|merge_failed|conflict|*)
+          completion_failure_row "$HEAD_SHA" merge "land_status=$LAND_STATUS"
+          completion_set_row "$HEAD_SHA" "$(node -e '
+            const [status] = process.argv.slice(1);
+            process.stdout.write(JSON.stringify({ stage: "merge_failed", failure: { kind: "land", detail: `land_status=${status}`, retryable: true } }));
+          ' "${LAND_STATUS:-unknown}")" ;;
+      esac
+    fi
     finish "$LAND_TERMINAL" 1 "$(node -e '
       const [rc,log,status,newRed] = process.argv.slice(1);
       process.stdout.write(JSON.stringify({detail:{land_rc:Number(rc),land_status:status||null,merge_log:log,new_red:newRed?newRed.split("\n"):[]}}));
@@ -2526,22 +2838,29 @@ if [ -n "$KNOWN_RED" ]; then
     echo "ticket-run: land-branch answered rc=$LAND_RC without a merge sha" >>"$MERGE_LOG"
   fi
 else
+  # The ancestry precheck above may have refused the merge (known-red path with
+  # merge_ok=0): land-branch was skipped; log it, and let the guarded merge ops below
+  # fall straight to the shared failure handler (MERGE_ALREADY / MERGE_INDECIDE).
+  if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -ne 1 ]; then
+    echo "ticket-run: ancestry precheck refused the merge (already/indeterminate); land-branch skipped — fail closed" >>"$MERGE_LOG"
+  fi
   # lev-trgap2 gap 3 (01M9YRR4CV): the direct merge runs in the run worktree, detached
   # on develop — repo-root is never checked out, so untracked files it carries cannot
   # block the merge. The merge commit lands in the shared object DB; with a push the
   # remote develop moves and the local develop ref follows best-effort, so the merge
   # never sits only in the worktree.
   wt_git() { timeout "$TIMEOUT_GIT" git -C "$RUN_WT" "$@"; }
-  # A detached worktree has no upstream of its own; the remote branch is named by BASE's
-  # remote prefix (origin/develop -> origin develop).
-  REMOTE_NAME="${BASE%%/*}"
-  [ "$REMOTE_NAME" = "$BASE" ] && REMOTE_NAME=origin
   # Sync by ANCESTRY only, never by ref overwrite: an update-ref of develop onto the
   # remote would discard unpushed local commits (a prior --no-push merge) or paper over
   # diverged history. Three cases, judged with merge-base --is-ancestor:
   #   develop is an ancestor of the fetch → the remote moved: detach onto FETCH_HEAD;
   #   the fetch is an ancestor of develop  → local is ahead: detach onto develop;
-  #   neither                               → diverged: merge_ok=0, fail closed.
+#   neither                               → diverged: merge_ok=0, fail closed.
+  # The ancestry precheck above already decided for BOTH paths; this flag is kept only so
+  # the merge sync below does not run on a refused precheck (merge_ok=0).
+  if [ -n "${MERGE_ALREADY:-}" ] || [ -n "${MERGE_INDECIDE:-}" ]; then
+    merge_ok=0
+  fi
   wt_git checkout --detach develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
   if [ "$merge_ok" -eq 1 ]; then
     if ! wt_git fetch "$REMOTE_NAME" develop >>"$MERGE_LOG" 2>&1; then
@@ -2591,6 +2910,8 @@ else
       fi
     fi
   fi
+  # The ancestry decision already ran BEFORE this path was chosen (completion_ancestry_precheck,
+  # above the land-branch/direct split) — see the merge_ok sync in the merge sync above.
   if [ "$merge_ok" -eq 1 ]; then
     # AUTOPILOT_MERGE_MESSAGE_FILE: repo hooks (.githooks/pre-merge-commit and friends)
     # read the merge message from this file when set; keep it in the environment of the
@@ -2742,10 +3063,12 @@ record_step "merge" "$([ "$merge_ok" -eq 1 ] && echo ok || echo failed)" "${MERG
 intake_comment "merge" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "ticket"
 # Unit 2 (intent-first): record the merge intent on every registered row BEFORE
 # the merge commit exists; the receipt lands with the merged terminal below.
+# Unit 3: a SUPERSEDED row never takes the merged intent — it was replaced by a repair
+# (superseded_by set); its own pipeline ended with the repair.
 if [ "$COMPLETION_ENABLED" -eq 1 ]; then
   for _csha in $(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
     let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
-      try { for (const r of (JSON.parse(s).rows||[])) process.stdout.write(r.commit_sha+"\n"); } catch {}
+      try { for (const r of (JSON.parse(s).rows||[])) if (!r.superseded_by) process.stdout.write(r.commit_sha+"\n"); } catch {}
     });'); do
     completion_transition "$_csha" "merged" --intent
   done
@@ -2759,6 +3082,40 @@ if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
   # carries NO usable head_sha — round 2 fail closed) gets its own terminal
   # review_head_moved — the merge log carries the reason, the detail names the
   # receipt sha and the current tip so the ticket line says WHY it blocked.
+  # Unit 3: a direct-path merge failure lands on the durable row as merge_failed —
+  # intent first, receipt with the merge log. The two ancestry outcomes get their own
+  # treatment BEFORE that: already merged closes the row merged (the merge DID happen —
+  # the receipt was lost); indeterminate persists blocked (fail closed).
+  if [ "$COMPLETION_ENABLED" -eq 1 ]; then
+    if [ -n "${MERGE_ALREADY:-}" ]; then
+      completion_transition "$HEAD_SHA" "merged" --intent
+      completion_transition "$HEAD_SHA" "merged" --receipt-kind merge --receipt-path "$MERGE_LOG" --detail "ancestry: already_merged (${DEST_REF_FULL:-?})"
+      completion_set_row "$HEAD_SHA" "$(node -e '
+        const [sha, log, dest] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({ merge: { sha, destination: dest, receipt: log }, failure: null }));
+      ' "$HEAD_SHA" "$MERGE_LOG" "${DEST_REF_FULL:-}")"
+      finish "merged" 0 "$(node -e '
+        const [sha, log] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({merge_sha:sha, merge_log:log, reason:"the review sha is already an ancestor of the destination ref; the merge already happened (ancestry check)"}));
+      ' "$HEAD_SHA" "$MERGE_LOG")"
+    fi
+    if [ -n "${MERGE_INDECIDE:-}" ]; then
+      completion_failure_row "$HEAD_SHA" merge "ancestry_indeterminate"
+      completion_set_row "$HEAD_SHA" "$(node -e '
+        const [log] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({ stage: "blocked", failure: { kind: "ancestry_indeterminate", detail: `merge_log=${log}`, retryable: false } }));
+      ' "$MERGE_LOG")"
+      finish "blocked" 4 "$(node -e '
+        const [log] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({detail:{merge_log:log, reason:"the destination ancestry is undecidable; refusing to merge — blocked (fail closed)"}}));
+      ' "$MERGE_LOG")"
+    fi
+    completion_failure_row "$HEAD_SHA" merge "merge_ok=$merge_ok"
+    completion_set_row "$HEAD_SHA" "$(node -e '
+      const [log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({ stage: "merge_failed", failure: { kind: "merge", detail: `merge_log=${log}`, retryable: true } }));
+    ' "$MERGE_LOG")"
+  fi
   if [ -n "${REVIEW_HEAD_MOVER:-}" ]; then
     finish "review_head_moved" 1 "$(node -e '
       const [log, receipt, tip, reason] = process.argv.slice(1);
@@ -2774,12 +3131,18 @@ fi
 # ---- step 5: finish the merged run and hand in after live readback ----
 # Unit 2: the merged terminal closes every registered row — intent first (done
 # above, before the merge commit existed), receipt now with the merge sha.
+# Unit 3: a SUPERSEDED row never takes the merged receipt either — it was replaced by
+# a repair; the merge receipt rides the rows that were actually merged.
 if [ "$COMPLETION_ENABLED" -eq 1 ]; then
   for _csha in $(node "$COMPLETION_QUEUE_JS" list --task "$FLEET_TASK" 2>/dev/null | node -e '
     let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
-      try { for (const r of (JSON.parse(s).rows||[])) process.stdout.write(r.commit_sha+"\n"); } catch {}
+      try { for (const r of (JSON.parse(s).rows||[])) if (!r.superseded_by) process.stdout.write(r.commit_sha+"\n"); } catch {}
     });'); do
     completion_transition "$_csha" "merged" --receipt-kind merge --receipt-path "$MERGE_LOG"
+    completion_set_row "$_csha" "$(node -e '
+      const [sha, log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({ merge: { sha, destination: "develop", receipt: log } }));
+    ' "$MERGE_SHA" "$MERGE_LOG")"
   done
 fi
 finish "merged" 0 "$(node -e '

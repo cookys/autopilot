@@ -68,6 +68,12 @@ function die(code, msg) {
   process.stderr.write(`completion-queue: ${msg}\n`);
   process.exit(code);
 }
+// Success paths NEVER call process.exit() after a stdout write: a pipe is only
+// synchronous up to the 64 KiB buffer, and an explicit exit drops the un-flushed tail
+// (list/attempts grow past 64 KiB once the shared store accumulates rows, and a truncated
+// JSON line made every downstream parser — completion_merge_check included — fail closed
+// on a perfectly good row). Falling off the end of the switch lets Node flush and exit 0
+// naturally; die() keeps its explicit exit because the non-zero code must not fall through.
 
 function parseArgs(argv) {
   const out = {};
@@ -407,7 +413,6 @@ switch (cmd) {
       rows.push(row);
     }
     process.stdout.write(JSON.stringify({ task: opts.task, rows }) + '\n');
-    process.exit(0);
     break;
   }
 
@@ -424,7 +429,6 @@ switch (cmd) {
       rows.push(rec);
     }
     process.stdout.write(JSON.stringify({ task: opts.task, attempts: rows }) + '\n');
-    process.exit(0);
     break;
   }
 

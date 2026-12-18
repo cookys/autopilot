@@ -674,9 +674,18 @@ completion_ancestry_precheck() { # sets MERGE_ALREADY / MERGE_INDECIDE; returns 
     let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
       try {
         const row = (JSON.parse(s).rows||[]).find((r)=>r.commit_sha===process.argv[1]);
-        process.stdout.write(row && row.merge && row.merge.sha ? "no" : "yes");
+        // A row whose attempt_id is THIS run owns no merge receipt yet BY DEFINITION:
+        // the run is merging for the first time under that attempt, so the missing
+        // receipt is not a lost one. Only a DIFFERENT attempt row (a restarted run,
+        // or a repair re-drive) carries a genuinely lost receipt worth the ancestry
+        // question. Without this leg every first merge consulted ancestry — and on a
+        // mutant copy whose SELF_DIR lacks completion-repair.js (the integration
+        // fixtures build exactly that) the tool itself is missing, so the first merge
+        // blocked as "undecidable" instead of merging normally.
+        process.stdout.write(row && row.attempt_id === process.argv[2] ? "no"
+          : row && row.merge && row.merge.sha ? "no" : "yes");
       } catch { process.stdout.write("yes"); }
-    });' "${REVIEW_HEAD_SHA_ECHO:-}")" || MERGE_RECEIPT_LOST="yes"
+    });' "${REVIEW_HEAD_SHA_ECHO:-}" "${AUTOPILOT_TICKET_ATTEMPT_ID:-}")" || MERGE_RECEIPT_LOST="yes"
   [ "$MERGE_RECEIPT_LOST" = "yes" ] || return 0
   ALREADY="$(completion_check_merge_already "${REVIEW_HEAD_SHA_ECHO:-}" "$DEST_REF_FULL")" || ALREADY=""
   case "$ALREADY" in
@@ -2122,6 +2131,12 @@ if ! resolve_tip; then
   fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
 fi
 HEAD_SHA12="${HEAD_SHA:0:12}"
+# The reviewed tip gets its (task, sha) row HERE — before the review intent — not only at
+# the impl COMMIT sites: a --from-branch run skips impl entirely, so nothing else ever
+# opened a row for the tip it reviews, and every later receipt write died silently on a
+# missing row. Enqueue is idempotent on (task, sha), so impl paths (which already opened
+# the row at COMMIT, where COMMIT == HEAD_SHA) are a no-op here.
+if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_open_row "$HEAD_SHA"; fi
 # Unit 3 (intent-first): the round-1 review intent is journaled BEFORE the review runs —
 # a crash between here and the receipt leaves the row carrying an intent with no receipt.
 if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_review_intent "$HEAD_SHA"; fi
@@ -2254,6 +2269,10 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   fi
   HEAD_SHA12="${HEAD_SHA:0:12}"
   ROUND2_INTENT_SHA="$HEAD_SHA"
+  # Round-2 tip gets its row the same way round 1 does: a --from-branch round-2 review
+  # re-resolves a tip impl never committed, so no row exists for it until now (idempotent
+  # on (task, sha) — an impl-produced tip already carries one).
+  if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_open_row "$HEAD_SHA"; fi
   if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_review_intent "$HEAD_SHA"; fi
   REVIEW_LOG_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.log)"
   # Gap 4: round 2 reviews only the delta since round 1's reviewed head, not base...tip.

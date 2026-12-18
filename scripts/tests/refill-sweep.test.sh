@@ -644,13 +644,19 @@ assert_not_contains "$out_nonpick" '"reason":"waiting_on"' 'caseX: accepted wait
 printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"}]" > "$FAKE_DIR/queue"
 # Negative control A: the state check is the only thing naming the waiting ticket. Remove it and
 # the ticket falls through to the pickable-state guard, unnamed.
-MUT_X="$TEST_TMP/refill-sweep-mutant-x.sh"
+MUT_X="$(dirname "$SCRIPT")/.refill-sweep-mutant-x.$$.sh"
+trap 'rm -f "$MUT_X"; cleanup_test_tmp' EXIT
 sed 's|if (state === "waiting") { reasons.push({ id, reason: "state_waiting" }); continue; }|if (false) continue;|' "$SCRIPT" > "$MUT_X"
 if cmp -s "$SCRIPT" "$MUT_X"; then
   fail 'caseX: state mutant identical to the real script (mutation anchor missed)'
 else
   chmod +x "$MUT_X"
   out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_X" bash "$MUT_X" --seat alpha --dry-run)"
+  if [ -n "$out_mut" ] && node -e 'JSON.parse(process.argv[1])' "$out_mut"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'caseX mutant: output must be nonempty valid JSON'
+  fi
   assert_not_contains "$out_mut" '"reason":"state_waiting"' 'caseX mutant A: the waiting ticket is no longer named'
 fi
 rm -f "$MUT_X"
@@ -664,6 +670,11 @@ if cmp -s "$SCRIPT" "$MUT_X"; then
 else
   chmod +x "$MUT_X"
   out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_X" bash "$MUT_X" --seat alpha --dry-run)"
+  if [ -n "$out_mut" ] && node -e 'JSON.parse(process.argv[1])' "$out_mut"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'caseX mutant: output must be nonempty valid JSON'
+  fi
   assert_not_contains "$out_mut" '"reason":"not_dispatchable"' 'caseX mutant B: the intake ticket is no longer named'
   if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut" "$X_QUEUED_MARKED"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))

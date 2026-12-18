@@ -1,0 +1,58 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-refill-own-completion-u2.md@08af6965947f18df8a4b88415541649a194307a3#refill-own-completion-u2",
+  "plan_base_sha": "08af6965947f18df8a4b88415541649a194307a3",
+  "trio_artifact": "trio-refill-own-completion-u2.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of f731ab64e88d4973055c8ca1dd2281af9690a5d9) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "refill-own-completion-u2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f731ab64e88d4973055c8ca1dd2281af9690a5d9",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=ticket-run base resolve before attempt-open (scripts/ticket-run.sh and platforms/codex/plugin/scripts/ticket-run.sh); refill-sweep failed rev-list vs real empty range vs empty-base trailer walk (both script copies); refill-claim version exemption and completion-gc --task plus max-age default-before-check (both copies); new tests in scripts/ticket-run-completion-recovery.test.js evidence=rev-parse --verify \"${BASE}^{commit}\" keeps base_sha only when the output is 40 hex, otherwise omits --base; rl===null persistBlocked(rev_list_failed) and does not increment recovered, while a successful empty rev-list does; empty base uses git log --format=%H %B and keeps only Fleet-Task lines for this task, with log failure and zero own commits blocked; version is on the settled|completion-gc|count|reconcile exemption; --ticket|--task writes TICKET and AGE_DAYS=\"${MAX_AGE_DAYS:-7}\" is checked after that default; tests assert blocked=1/recovered=0 and detail blocked:rev_list_failed for an absent base, recovered=1 for base==tip, both trailer SHAs when base_sha is empty, writer base_sha equal to the baseref commit, version exit 0 with digest or --revision passthrough, and completion-gc --task without --max-age-days reaping only the 10-day handed_in row while a non-integer still exits 2 conclusion=all four delta MUST-FIX items are fixed on both shipped copies, the new assertions check those outcomes directly, and this delta does not open a reachable fencing, negative-control, or existing exit-code/output regression",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZsjwmG",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "ed94bc716efda73febde75559daaa18a40f21fb0367ea61dab47cc686eb09a4e",
+      "head_sha": "f731ab64e88d4973055c8ca1dd2281af9690a5d9",
+      "read_sha": "f731ab64e88d4973055c8ca1dd2281af9690a5d9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/completion-queue.js",
+      "mode": "100644",
+      "before": null,
+      "after": "b808b2d4df6b967118b9185b0ea26a1d3c29e057"
+    },
+    {
+      "path": "scripts/refill-claim.sh",
+      "mode": "100755",
+      "before": "edac5d55014e33720d7911e2aaa3ddf16bdeb50e",
+      "after": "a9ce0adca04100c04d59e0eeb0371a4179fd3dea"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "b56aae72fd976e7809ce29a853e5a86bc5dc81b7",
+      "after": "8bce9bbdb6530597dcea02f6488ada81494f993e"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "717730fb2d8e1e424169d278242770e7f87b2155",
+      "after": "2e1b33c709142471c8c77ac771b9399a2555a353"
+    }
+  ]
+}

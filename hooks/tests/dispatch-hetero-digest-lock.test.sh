@@ -37,13 +37,9 @@ mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/repo"
 git -C "$TEST_TMP/repo" init -q -b develop
 git -C "$TEST_TMP/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 printf 'make change\n' > "$TEST_TMP/prompt"
-cat > "$TEST_TMP/runner" <<'RUNNER'
-#!/usr/bin/env bash
-printf 'started\n' >> "${DL_STARTED_FILE:?DL_STARTED_FILE unset}"
-sleep 30
-RUNNER
+DL_STARTED_FILE="$TEST_TMP/started"
+printf '#!/usr/bin/env bash\nprintf "started\\n" >> %q\nsleep 30\n' "$DL_STARTED_FILE" > "$TEST_TMP/runner"
 chmod +x "$TEST_TMP/runner"
-export DL_STARTED_FILE="$TEST_TMP/started"
 : > "$DL_STARTED_FILE"
 
 # A valid 26-char Crockford ULID — the digest name grammar is ^digest:[0-9A-HJKMNP-TV-Z]{26}$.
@@ -191,7 +187,8 @@ node -e '
 
 # ---- 3a. a second direct dispatch of the same ticket REFUSES (holder: the live lane) ------------------------
 started_before="$(grep -c '^started' "$DL_STARTED_FILE" || true)"
-(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
+(cd "$TEST_TMP/repo" && FAKE_MEMBER=other AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-other" \
+  AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
   timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/dl2 --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/dl2.out" 2> "$TEST_TMP/dl2.err"

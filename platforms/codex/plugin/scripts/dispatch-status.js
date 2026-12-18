@@ -106,6 +106,62 @@ function stallLimitSecs(manifest, stallSecs) {
   return Math.max(wall, stallSecs);
 }
 
+// --- requireable cores (CPU4 S4: in-process callers) -----------------------------
+// The `--list` and `--run` reads, as functions instead of a node process per call. The watcher used to spawn
+// `node dispatch-status.js --list` every tick (one node boot per 10 s); a resident caller calls these instead.
+// The CLI argv contract below is unchanged and stays the only thing that writes to stdout/stderr: these return
+// values, so an in-process caller never inherits a writer. `env` defaults to process.env for the same reason
+// `manifestDir` defaults that way — the CLI passes nothing and reads the ambient environment.
+
+// Every manifest in the runs dir as one list row, sorted by started_at. { dir, rows } on success,
+// { dir: null, reason } when the runs dir cannot be used (an unusable dir is never read, not read as empty).
+function listRuns({ dir: explicitDir, env = process.env } = {}) {
+  const ens = explicitDir ? { ok: true, path: explicitDir, reason: null } : runtimePaths.ensureRunsDir(env);
+  if (!ens.ok) return { dir: null, reason: ens.reason };
+  const dir = ens.path;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir).filter((f) => f.endsWith('.manifest.json'));
+  } catch (_e) { /* absent dir → empty list */ }
+  const out = [];
+  for (const f of entries) {
+    try {
+      const m = readManifest(path.join(dir, f));
+      // Panel manifests share the dir; tell them apart by type, not by file-name prefix.
+      if (m && m.artifact_type === 'plan_review_panel_manifest') continue;
+      out.push({
+        run_id: m.run_id || null,
+        role: m.role || null,
+        runner: m.runner || null,
+        model: m.model || null,
+        started_at: m.started_at || null,
+        ended_at: m.ended_at || null,
+        parent_run_id: m.parent_run_id || null,
+        root_run_id: m.root_run_id || null,
+        session_id: typeof m.session_id === 'string' && m.session_id ? m.session_id : null,
+        depth: typeof m.depth === 'number' ? m.depth : (m.depth != null ? Number(m.depth) : null),
+        manifest: path.join(dir, f),
+      });
+    } catch (_e) { /* unreadable manifest skipped */ }
+  }
+  out.sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
+  return { dir, rows: out };
+}
+
+// One run's status object, or { error, reason } when its manifest cannot be read. Same shape the CLI emits.
+function runStatus(runId, { dir: explicitDir, env = process.env, stallSecs = DEFAULT_STALL_SECS, format = null } = {}) {
+  const ens = explicitDir ? { ok: true, path: explicitDir, reason: null } : runtimePaths.ensureRunsDir(env);
+  if (!ens.ok) return { error: 'runs directory unusable', reason: ens.reason, run_id: runId };
+  const manifestPath = path.join(ens.path, `${sanitizeRunId(runId)}.manifest.json`);
+  let manifest;
+  try {
+    manifest = readManifest(manifestPath);
+  } catch (_e) {
+    return { error: 'manifest not found or unreadable', run_id: runId, manifest: manifestPath };
+  }
+  return { status: buildStatus(manifest, manifestPath, null, stallSecs, format) };
+}
+
 function manifestDir(explicit) {
   if (explicit) return explicit;
   return runtimePaths.runsDir(process.env);
@@ -1044,36 +1100,9 @@ function main(argv) {
   }
 
   if (args.list) {
-    const ens = ensuredManifestDir(args.dir);
-    if (ens.error) return unusableRunsDir(ens.error);
-    const dir = ens.dir;
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir).filter((f) => f.endsWith('.manifest.json'));
-    } catch (_e) { /* absent dir → empty list */ }
-    const out = [];
-    for (const f of entries) {
-      try {
-        const m = readManifest(path.join(dir, f));
-        // Panel manifests share the dir; tell them apart by type, not by file-name prefix.
-        if (m && m.artifact_type === 'plan_review_panel_manifest') continue;
-        out.push({
-          run_id: m.run_id || null,
-          role: m.role || null,
-          runner: m.runner || null,
-          model: m.model || null,
-          started_at: m.started_at || null,
-          ended_at: m.ended_at || null,
-          parent_run_id: m.parent_run_id || null,
-          root_run_id: m.root_run_id || null,
-          session_id: typeof m.session_id === 'string' && m.session_id ? m.session_id : null,
-          depth: typeof m.depth === 'number' ? m.depth : (m.depth != null ? Number(m.depth) : null),
-          manifest: path.join(dir, f),
-        });
-      } catch (_e) { /* unreadable manifest skipped */ }
-    }
-    out.sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
-    process.stdout.write(`${JSON.stringify(out)}\n`);
+    const listed = listRuns({ dir: args.dir });
+    if (!listed.dir) return unusableRunsDir(listed.reason);
+    process.stdout.write(`${JSON.stringify(listed.rows)}\n`);
     return 0;
   }
 
@@ -1092,8 +1121,7 @@ function main(argv) {
       process.stdout.write(`${JSON.stringify({ error: 'runs directory unusable', reason: ens.error, run_id: args.run })}\n`);
       return 4;
     }
-    const dir = ens.dir;
-    manifestPath = path.join(dir, `${sanitizeRunId(args.run)}.manifest.json`);
+    manifestPath = path.join(ens.dir, `${sanitizeRunId(args.run)}.manifest.json`);
     try {
       manifest = readManifest(manifestPath);
     } catch (_e) {
@@ -1122,4 +1150,4 @@ function main(argv) {
 // few hundred manifests lost its tail, so every consumer parsed null and saw zero runs).
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { manifestDir, ensuredManifestDir };
+module.exports = { manifestDir, ensuredManifestDir, listRuns, runStatus };

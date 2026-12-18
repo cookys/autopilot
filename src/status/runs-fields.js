@@ -149,7 +149,13 @@ function buildRunRows({ list, probeRun, enrichCap = DEFAULT_ENRICH_CAP, dir = ''
   const picked = rotationPick(liveIds, state.cursor, enrichCap, state.order);
   for (const id of picked) {
     const s = probeRun(id);
-    if (s) {
+    // A probe answer that carries `.error` (or any non-status object) is a FAILED observation, not a
+    // verdict: keep the previously cached probe (alive/phase/stall) instead of overwriting it with nulls.
+    // Only a real status object (or an explicit null from a caller that already handled the failure)
+    // replaces the cache.
+    if (s && s.error) {
+      // leave state.probes[id] as it was
+    } else if (s) {
       state.probes[id] = {
         observed_at: new Date(nowMs).toISOString(),
         phase: s.phase,

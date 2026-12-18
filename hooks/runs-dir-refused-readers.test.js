@@ -71,7 +71,8 @@ test('negative control: readers that ignore ok:false show the planted manifest',
     [['scripts/dispatch-tree.js', 'runsDir = null; }', '}']],
     [['src/status/cli.js', 'if (!ensured.ok) {\n    // A refused directory', 'if (false) {\n    // A refused directory'],
       ['scripts/dispatch-status.js', 'if (ens.error) return unusableRunsDir(ens.error);\n    const out = reapRuns', 'const out = reapRuns'],
-      ['scripts/dispatch-status.js', 'if (ens.error) return unusableRunsDir(ens.error);\n    const dir = ens.dir;\n    let entries = [];', 'const dir = ens.dir;\n    let entries = [];']],
+      // CPU4 S4 moved the --list read into listRuns(); this is the same lock, at its new home.
+      ['scripts/dispatch-status.js', 'if (!ens.ok) return { dir: null, reason: ens.reason };', 'if (false) return { dir: null, reason: ens.reason };']],
   ]) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rdr-copy-'));
     copyPlugin(REPO, root);

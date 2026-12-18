@@ -489,8 +489,16 @@ completion_transition() { # <sha> <to-stage> [--intent] [--receipt-kind K] [--re
 # The attempt record: persisted BEFORE the first dispatch (task, version, planned
 # branch, base, repo, executor pid, token) — recovery reconciles these records only.
 if [ "$COMPLETION_ENABLED" -eq 1 ] && [ -n "${AUTOPILOT_TICKET_ATTEMPT_ID:-}" ]; then
+  # base_sha MUST be a full 40-hex commit sha (recovery rev-lists base..tip with it). A
+  # ref name — origin/develop, a branch, a short sha — resolves here in $REPO_ROOT so the
+  # attempt record never stores a bare ref. Unresolvable (or a plain ref that stays
+  # unresolvable): base_sha stays EMPTY and recovery falls back to the branch's task
+  # trailer commits instead of enqueuing only the tip.
   _base_full_sha=""
-  if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then _base_full_sha="$BASE"; fi
+  if [ -n "$BASE" ]; then
+    _base_full_sha="$(git -C "$REPO_ROOT" rev-parse --verify "${BASE}^{commit}" 2>/dev/null)" || _base_full_sha=""
+  fi
+  if [[ -n "$_base_full_sha" && ! "$_base_full_sha" =~ ^[0-9a-f]{40}$ ]]; then _base_full_sha=""; fi
   node "$COMPLETION_QUEUE_JS" attempt-open \
     --task "$FLEET_TASK" --version "$claim_ver" --attempt "$AUTOPILOT_TICKET_ATTEMPT_ID" \
     --token "$REFILL_CLAIM_TOKEN" --branch "$BRANCH" ${_base_full_sha:+--base "$_base_full_sha"} \

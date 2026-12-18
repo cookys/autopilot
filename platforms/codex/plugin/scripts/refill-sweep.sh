@@ -346,12 +346,52 @@ if [ "$COMPLETION_RECOVERY" -eq 1 ]; then
           persistBlocked(store, task, version, token, rec, branch ? "branch_ref_missing" : "branch_unresolved");
           continue;
         }
-        // 2) Every post-base sha on the branch tip that belongs to this attempt: first by
-        //    ancestry when the base is known, then confirmed by the commit trailer. A sha
-        //    whose trailer names another task is NOT this attempt (it stays uncounted but
-        //    is not blocked either — it belongs to whoever wrote it); an attempt with NO
-        //    trailer-bearing sha on the branch is ambiguity, not zero.
-        const shas = base ? (git(repo, ["rev-list", base + ".." + tip]) || "").split("\n").filter(isSha) : [tip];
+        // 2) Every post-base sha on the branch that belongs to this attempt. THREE bases,
+        //    never conflated:
+        //    a) base known (full sha): rev-list base..tip — ancestry. A FAILED rev-list
+        //       (base absent from the repo, ref unresolvable) is NOT an empty range: it
+        //       persists blocked, never a silent zero counted recovered.
+        //    b) base_sha EMPTY (the writer could not resolve BASE at attempt-open): there
+        //       is no ancestry bound, so EVERY task-trailer commit on the branch is
+        //       listed and enqueued (the tip alone would lose the earlier post-base shas).
+        //    c) a sha whose trailer names another task is NOT this attempt (uncounted,
+        //       not blocked — it belongs to whoever wrote it).
+        let shas;
+        if (base) {
+          const rl = git(repo, ["rev-list", base + ".." + tip]);
+          if (rl === null) {
+            // git rev-list FAILED: the base is not in this repo (or the range is unusable).
+            // Durable blocked — never the silent zero the || "" coercion used to produce.
+            blocked += 1;
+            persistBlocked(store, task, version, token, rec, "rev_list_failed");
+            continue;
+          }
+          shas = rl.split("\n").filter(isSha);
+        } else {
+          // No usable base: list every task-trailer commit on the branch (the writer
+          // could not resolve BASE, so there is no ancestry bound — but the trailer IS
+          // the identity of this attempt). Pre-base or foreign commits get no row: an
+          // unbound base must not invent rows for shas the attempt never wrote.
+          const log = git(repo, ["log", "--format=%H %B", tip]);
+          if (log === null) {
+            blocked += 1;
+            persistBlocked(store, task, version, token, rec, "branch_log_failed");
+            continue;
+          }
+          shas = [];
+          let curSha = "";
+          let curBody = [];
+          const flush = () => {
+            if (!isSha(curSha)) return;
+            if (curBody.some((l) => l.trim() === "Fleet-Task: " + task)) shas.push(curSha);
+          };
+          for (const line of log.split("\n")) {
+            const m = line.match(/^([0-9a-f]{40}) (.*)$/);
+            if (m) { flush(); curSha = m[1]; curBody = [m[2]]; }
+            else if (curSha) curBody.push(line);
+          }
+          flush();
+        }
         const own = [];
         for (const sha of shas) {
           const msg = git(repo, ["show", "-s", "--format=%B", sha]) || "";
@@ -360,10 +400,18 @@ if [ "$COMPLETION_RECOVERY" -eq 1 ]; then
           // A sha whose trailer names ANOTHER task is neither this attempt nor blocked: it
           // belongs to whoever wrote it, so it stays uncounted here.
         }
-        if (shas.length === 0 || (own.length === 0 && shas.length > 0)) {
-          // The branch exists but carries nothing of this attempt: either the ref was
-          // already reconciled elsewhere (shas empty) or every sha names another task.
-          if (shas.length === 0) { recovered += 1; continue; } // branch == base: nothing to backfill
+        if (base && shas.length === 0) {
+          // A real empty range: branch == base, nothing to backfill. recovered, not blocked.
+          recovered += 1;
+          continue;
+        }
+        if (!base && own.length === 0) {
+          // No base and the branch carries NO task-trailer commit at all: ambiguity, not zero.
+          blocked += 1;
+          persistBlocked(store, task, version, token, rec, "no_task_commit_on_branch");
+          continue;
+        }
+        if (base && own.length === 0 && shas.length > 0) {
           blocked += 1;
           persistBlocked(store, task, version, token, rec, "all_shas_foreign");
           continue;

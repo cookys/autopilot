@@ -278,6 +278,234 @@ test('a branch without an attempt record is not processed', { timeout: 120000 },
   assert.equal(listRows(w).length, 0, 'the unowned branch produces no row');
 });
 
+// [rev-list-silent-zero] MUST-FIX: a FAILED git rev-list (base absent from the repo) is not
+// an empty range. The old `|| ""` coercion turned the failure into an empty sha list, which
+// counted recovered and skipped persistBlocked — a base missing from the repo was reported
+// as a successful handoff with zero rows while the tip stayed unqueued. A failed rev-list
+// now persists blocked (rev_list_failed); only a REAL empty range counts recovered.
+test('rev-list failure (base absent from repo) persists blocked, never recovered', { timeout: 120000 }, () => {
+  const w = makeWorld('revfail-');
+  const tok = claimAcquire(w, 'rev1', 999999);
+  fs.writeFileSync(path.join(w.proc, '424242'), 'dead\n');
+  // A base sha that is well-formed (40 hex) but does NOT exist in this repo: the attempt
+  // record stores it (the writer resolved it elsewhere or it was pruned), and recovery's
+  // rev-list base..tip FAILS on it.
+  const absentBase = '0'.repeat(40);
+  const ao = run(process.execPath, [CQ, 'attempt-open', '--store', w.store, '--task', TASK, '--version', 'rev1',
+    '--attempt', 'att-1', '--token', tok, '--branch', 'feat/x', '--base', absentBase, '--repo', w.repo, '--executor', '424242'], w);
+  assert.equal(ao.rc, 0, `attempt-open failed: ${ao.stderr}`);
+  const r = recovery(w);
+  assert.equal(r.rc, 0, `recovery must exit 0 (blocked is durable, not a failure)\n${r.stderr}`);
+  const s = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(s.blocked, 1, 'the failed rev-list is counted as blocked, not recovered');
+  assert.equal(s.recovered, 0, 'a failed rev-list never counts recovered');
+  assert.equal(listRows(w).length, 0, 'no row is invented for a failed rev-list');
+  const att = JSON.parse(run(process.execPath, [CQ, 'attempts', '--store', w.store, '--task', TASK], w).stdout);
+  assert.equal(att.attempts[0].state, 'failed');
+  assert.match(att.attempts[0].detail, /^blocked:rev_list_failed$/);
+  assert.match(r.stderr, /rev_list_failed/);
+});
+
+// [rev-list-silent-zero] companion: a GENUINELY empty range (base == branch tip, the branch
+// carries nothing past the base) is a real empty range — recovered, NOT blocked. The two
+// readings differ only by whether rev-list fails or returns an empty list.
+test('genuinely empty range (base == tip) counts recovered, not blocked', { timeout: 120000 }, () => {
+  const w = makeWorld('emptyrange-');
+  const tok = claimAcquire(w, 'rev1', 999999);
+  fs.writeFileSync(path.join(w.proc, '424242'), 'dead\n');
+  // base = the branch tip itself: base..tip is a real empty range (nothing past the base).
+  const ao = run(process.execPath, [CQ, 'attempt-open', '--store', w.store, '--task', TASK, '--version', 'rev1',
+    '--attempt', 'att-1', '--token', tok, '--branch', 'feat/x', '--base', w.sha2, '--repo', w.repo, '--executor', '424242'], w);
+  assert.equal(ao.rc, 0, `attempt-open failed: ${ao.stderr}`);
+  const r = recovery(w);
+  assert.equal(r.rc, 0, `recovery must exit 0\n${r.stderr}`);
+  const s = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(s.recovered, 1, 'a real empty range counts recovered');
+  assert.equal(s.blocked, 0, 'a real empty range is not blocked');
+  assert.equal(listRows(w).length, 0, 'an empty range backfills no row');
+});
+
+// [base-tip-only] recovery half: an attempt whose base_sha is EMPTY (the writer could not
+// resolve BASE at attempt-open) lists EVERY task-trailer commit on the branch, not just the
+// tip. Pre-base/foreign commits get no row — an unbound base must not invent rows for shas
+// the attempt never wrote.
+test('empty base_sha lists every task-trailer commit on the branch (not tip only)', { timeout: 120000 }, () => {
+  const w = makeWorld('emptybase-');
+  const tok = claimAcquire(w, 'rev1', 999999);
+  fs.writeFileSync(path.join(w.proc, '424242'), 'dead\n');
+  // attempt-open WITHOUT --base: base_sha stays empty (the writer could not resolve it).
+  const ao = run(process.execPath, [CQ, 'attempt-open', '--store', w.store, '--task', TASK, '--version', 'rev1',
+    '--attempt', 'att-1', '--token', tok, '--branch', 'feat/x', '--repo', w.repo, '--executor', '424242'], w);
+  assert.equal(ao.rc, 0, `attempt-open failed: ${ao.stderr}`);
+  const r = recovery(w);
+  assert.equal(r.rc, 0, `recovery must exit 0\n${r.stderr}`);
+  const s = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(s.recovered, 1);
+  assert.equal(s.blocked, 0);
+  const rows = listRows(w);
+  assert.equal(rows.length, 2, `every task-trailer commit is enqueued, got ${rows.length} rows`);
+  const shas = rows.map((r) => r.commit_sha).sort();
+  assert.deepEqual(shas, [w.sha1, w.sha2].sort(), 'both post-base task commits are recovered, not just the tip');
+});
+
+// ---- [base-tip-only] writer half: the REAL ticket-run.sh writer with a REF base ----------
+// The tests above open attempts through the completion-queue CLI. These two scenarios drive
+// the actual writer (ticket-run.sh) with a REF name as --base and inspect the attempt record
+// the writer persists BEFORE dispatch: base_sha MUST be the resolved full commit sha, never
+// the bare ref. Under the old code a ref base was stored as-is only when it was already
+// 40-hex; a ref name (branch, origin/develop, short sha) persisted an EMPTY base_sha, and
+// recovery then fell back to the tip-only enqueue — the earlier post-base task commits were
+// lost from the completion queue.
+const TICKET_RUN = path.join(SCRIPTS, 'ticket-run.sh');
+// ticket-run.sh validates the fleet task as a 26-char Crockford base32 ULID; TASK above is
+// 25 chars (fine for the CLI-level tests), so the writer scenarios use a valid 26-char id.
+const WRITER_TASK = '01MA2Y7WRTSTPRBKEY5JZCS6K0';
+
+// Fixture repo shaped like makeWorld's (develop base + feat/x with two task-trailer commits)
+// plus a `baseref` branch at the BASE commit — the run names this ref as --base.
+function makeWriterWorld(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `ticket-run-cr-writer-${prefix}-`));
+  process.env.__CR_HOME = path.join(root, 'home');
+  fs.mkdirSync(process.env.__CR_HOME, { recursive: true });
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  git(repo, ['init', '-q', '-b', 'develop']);
+  git(repo, ['config', 'user.name', 't']);
+  git(repo, ['config', 'user.email', 't@t']);
+  git(repo, ['commit', '-q', '--allow-empty', '-m', 'base']);
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  git(repo, ['checkout', '-q', '-b', 'feat/x']);
+  fs.writeFileSync(path.join(repo, 'afile'), 'a\n');
+  git(repo, ['add', 'afile']);
+  git(repo, ['commit', '-q', '-m', 'c1', '-m', `Fleet-Task: ${WRITER_TASK}`]);
+  const sha1 = git(repo, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(repo, 'afile'), 'b\n');
+  git(repo, ['commit', '-q', '-am', 'c2', '-m', `Fleet-Task: ${WRITER_TASK}`]);
+  const sha2 = git(repo, ['rev-parse', 'HEAD']);
+  // The REF the run names as --base: a branch at the base commit (feat/x branched from it).
+  git(repo, ['branch', 'baseref', base]);
+  git(repo, ['checkout', '-q', 'develop']);
+  const store = path.join(root, 'store');
+  const proc = path.join(root, 'proc');
+  fs.mkdirSync(store, { recursive: true });
+  fs.mkdirSync(proc, { recursive: true });
+  // Stub rails: every dispatch rail exits 0 so the writer run reaches its terminal fast;
+  // the fleet stub answers `task show` with a fixed revision (the claim version key).
+  const brief = path.join(root, 'brief.md');
+  fs.writeFileSync(brief, 'Make a small clean update.\n');
+  const show = path.join(root, 'show.json');
+  fs.writeFileSync(show, JSON.stringify({ title: 't', revision: 'rev-w', done_when_items: [{ text: 'x', evidence: 'ev-1' }], assignee: 'alpha--seat', comments: [] }));
+  const rails = path.join(root, 'rails');
+  fs.mkdirSync(rails, { recursive: true });
+  fs.writeFileSync(path.join(rails, 'hetero'), '#!/usr/bin/env bash\nexit 0\n');
+  fs.writeFileSync(path.join(rails, 'review'), '#!/usr/bin/env bash\nexit 0\n');
+  fs.writeFileSync(path.join(rails, 'suites.js'), '#!/usr/bin/env node\nprocess.exit(0)\n');
+  fs.writeFileSync(path.join(rails, 'hot-path.js'), '#!/usr/bin/env node\nprocess.stdout.write(\'{"hot":false,"matched":[]}\\n\')\n');
+  fs.writeFileSync(path.join(rails, 'fleet'), `#!/usr/bin/env bash\ncase "$1 $2" in "task show") cat "${show}"; exit 0;; esac\nexit 1\n`);
+  for (const f of ['hetero', 'review', 'suites.js', 'hot-path.js', 'fleet']) fs.chmodSync(path.join(rails, f), 0o755);
+  return { root, repo, store, proc, brief, rails, base, sha1, sha2 };
+}
+
+function runWriter(w, args) {
+  const extra = {
+    FLEET_BIN: path.join(w.rails, 'fleet'),
+    TICKET_RUN_HETERO: path.join(w.rails, 'hetero'),
+    TICKET_RUN_REVIEW: path.join(w.rails, 'review'),
+    TICKET_RUN_SUITES: path.join(w.rails, 'suites.js'),
+    TICKET_RUN_HOT_PATH: path.join(w.rails, 'hot-path.js'),
+    AUTOPILOT_TICKET_RUN_NO_COMMENT: '1',
+  };
+  return run('bash', [TICKET_RUN, '--brief', w.brief, '--fleet-task', WRITER_TASK, '--repo-root', w.repo, ...args], w, extra);
+}
+
+function writerAttemptRecords(w) {
+  const dir = path.join(w.store, 'completion', 'attempts', WRITER_TASK);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
+}
+
+test('writer resolves a ref base to the full sha before attempt-open', { timeout: 120000 }, () => {
+  const w = makeWriterWorld('refbase-');
+  // The stub rails make the run reach its terminal fast; the attempt record is persisted
+  // BEFORE the first dispatch, and attempt-close does not clear base_sha — the record under
+  // inspection is the one the writer built with the resolved base.
+  runWriter(w, ['--branch', 'feat/x', '--base', 'baseref', '--no-push']);
+  const atts = writerAttemptRecords(w);
+  assert.equal(atts.length, 1, `the writer persisted exactly one attempt record, got ${atts.length}`);
+  assert.equal(atts[0].base_sha, w.base, `base_sha must be the resolved full sha of baseref, got ${atts[0].base_sha}`);
+  assert.notEqual(atts[0].base_sha, 'baseref', 'base_sha is never the bare ref name');
+});
+
+// The SIGKILL-before-enqueue window through the REAL writer: the attempt record carries the
+// resolved base, the run dies before it enqueues, and recovery must enqueue EVERY post-base
+// task commit. Under the old tip-only fallback the earlier commit (sha1) was lost.
+test('writer SIGKILL window: recovery enqueues every post-base commit, not just the tip', { timeout: 120000 }, () => {
+  const w = makeWriterWorld('kill-');
+  runWriter(w, ['--branch', 'feat/x', '--base', 'baseref', '--no-push']);
+  const atts = writerAttemptRecords(w);
+  assert.equal(atts.length, 1, `the writer persisted one attempt record, got ${atts.length}`);
+  const rec = atts[0];
+  assert.equal(rec.base_sha, w.base, 'the attempt record carries the resolved full base sha');
+  // Simulate the kill window: reopen the attempt as open (the writer's record state before
+  // its EXIT trap closes it) and confirm the executor dead through the liveness seam. The
+  // enqueue never happened — no row exists yet.
+  const attFile = path.join(w.store, 'completion', 'attempts', WRITER_TASK, `${rec.attempt_id}.json`);
+  const openRec = JSON.parse(fs.readFileSync(attFile, 'utf8'));
+  openRec.state = 'open';
+  openRec.detail = null;
+  fs.writeFileSync(attFile, JSON.stringify(openRec) + '\n');
+  fs.writeFileSync(path.join(w.proc, String(rec.executor)), 'dead\n');
+  const r = recovery(w);
+  assert.equal(r.rc, 0, `recovery must exit 0\n${r.stderr}`);
+  const s = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(s.recovered, 1, 'the kill-window attempt is recovered');
+  assert.equal(s.blocked, 0, 'the kill-window attempt is not blocked');
+  const list = JSON.parse(run(process.execPath, [CQ, 'list', '--store', w.store, '--task', WRITER_TASK], w).stdout);
+  const rows = (list.rows || []).map((x) => x.commit_sha);
+  assert.deepEqual(rows.sort(), [w.sha1, w.sha2].sort(), 'recovery enqueued BOTH post-base task commits, not just the tip');
+});
+
+// [version-cmd-gated] MUST-FIX: `refill-claim.sh version` must not be gated by the safe
+// ticket/version pre-case. The version verb is exempt and still prints the version key.
+test('refill-claim.sh version still works (exempt from the safe-component pre-case)', { timeout: 120000 }, () => {
+  const w = makeWorld('version-');
+  // The version verb needs only a ticket; no active claim exists.
+  const r = run('bash', [CLAIM, 'version', '--ticket', TASK], w);
+  assert.equal(r.rc, 0, `version must exit 0, got ${r.rc}\n${r.stderr}`);
+  // With a revision it passes the revision through; without one it prints a stable digest.
+  const r2 = run('bash', [CLAIM, 'version', '--ticket', TASK, '--revision', 'rev-z'], w);
+  assert.equal(r2.rc, 0, `version --revision must exit 0\n${r2.stderr}`);
+  assert.equal(r2.stdout.trim(), 'rev-z', 'version passes the revision through');
+  assert.match(r.stdout.trim(), /^[0-9a-f]{32}$/, 'version without a revision prints the stable digest');
+});
+
+// [completion-gc-cli] MUST-FIX: completion-gc accepts --task as a --ticket alias and applies
+// the max-age default (7) BEFORE the integer check, so omitting --max-age-days runs the
+// default reap instead of exiting 2. A planted old handed_in row is reaped by the default;
+// a fresh one is kept; a non-integer --max-age-days still refuses with 2.
+test('completion-gc --task alias + default max-age reap (no --max-age-days)', { timeout: 120000 }, () => {
+  const w = makeWorld('gc-');
+  const dir = path.join(w.store, 'completion', TASK);
+  fs.mkdirSync(dir, { recursive: true });
+  const oldSha = 'a'.repeat(40);
+  const freshSha = 'b'.repeat(40);
+  const oldAt = Date.now() - 10 * 86400000; // 10 days old: past the default 7-day age
+  fs.writeFileSync(path.join(dir, `${oldSha}.json`), JSON.stringify({ schema_version: 1, task: TASK, commit_sha: oldSha, stage: 'handed_in', created_at: oldAt, updated_at: oldAt }) + '\n');
+  fs.writeFileSync(path.join(dir, `${freshSha}.json`), JSON.stringify({ schema_version: 1, task: TASK, commit_sha: freshSha, stage: 'handed_in', created_at: Date.now(), updated_at: Date.now() }) + '\n');
+  // --task alias, NO --max-age-days: the default 7 applies and the old row is reaped.
+  const r = run('bash', [CLAIM, 'completion-gc', '--task', TASK], w);
+  assert.equal(r.rc, 0, `completion-gc --task without --max-age-days must exit 0 (default 7), got ${r.rc}\n${r.stderr}`);
+  assert.equal(r.stdout.trim(), '1', 'the default reap removes exactly the one old handed_in row');
+  assert.ok(!fs.existsSync(path.join(dir, `${oldSha}.json`)), 'the old row is reaped');
+  assert.ok(fs.existsSync(path.join(dir, `${freshSha}.json`)), 'the fresh row is kept');
+  // --ticket still works (the alias did not break the original flag).
+  const r2 = run('bash', [CLAIM, 'completion-gc', '--ticket', TASK], w);
+  assert.equal(r2.rc, 0, `completion-gc --ticket must still exit 0\n${r2.stderr}`);
+  // A non-integer --max-age-days still refuses with 2 (the integer check is kept).
+  const r3 = run('bash', [CLAIM, 'completion-gc', '--task', TASK, '--max-age-days', 'x'], w);
+  assert.equal(r3.rc, 2, `a non-integer max-age-days must still refuse with 2, got ${r3.rc}`);
+});
+
 // Negative control 1 (TEST-ONLY env var, never the shipped default): REFILL_COMPLETION_FENCING=0
 // disables the generation check in lib/completion-queue.js. This test is the MUTANT run: with the
 // seam ON the dead token's mutation SUCCEEDS and writes — the corrupted reading the shipped

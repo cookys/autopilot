@@ -54,7 +54,7 @@ shift
 TICKET="" VERSION="" SEAT="" RUN="" EXECUTOR="" TOKEN="" TTL="600" OUTCOME="" REVISION="" MAX_AGE_DAYS="" ATTEMPT="" ATTEMPT_STATE="" DETAIL="" SHA="" BRANCH="" BASE_SHA="" REPO=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --ticket) [ $# -ge 2 ] || usage; TICKET="$2"; shift 2 ;;
+    --ticket|--task) [ $# -ge 2 ] || usage; TICKET="$2"; shift 2 ;;
     --version) [ $# -ge 2 ] || usage; VERSION="$2"; shift 2 ;;
     --seat) [ $# -ge 2 ] || usage; SEAT="$2"; shift 2 ;;
     --run) [ $# -ge 2 ] || usage; RUN="$2"; shift 2 ;;
@@ -192,7 +192,7 @@ case "$CMD" in
     safe_part "$VERSION" || exit 2
     ACTIVE="$STORE/active/$TICKET/$VERSION"
     ;;
-  settled|completion-gc|count|reconcile)
+  settled|completion-gc|count|reconcile|version)
     ;;
   *)
     safe_part "$TICKET" || { echo "refill-claim: ticket is not a safe id" >&2; exit 2; }
@@ -233,10 +233,13 @@ case "$CMD" in
     # unlink of the row + journal files only — never another task's files.
     [ -n "$TICKET" ] || usage
     safe_part "$TICKET" || exit 2
-    case "$MAX_AGE_DAYS" in
+    # The default (7) applies BEFORE the integer check: omitting --max-age-days is the
+    # documented default reap, not a usage error. Only a NON-empty value must be a
+    # non-negative integer.
+    AGE_DAYS="${MAX_AGE_DAYS:-7}"
+    case "$AGE_DAYS" in
       ''|*[!0-9]*) echo "refill-claim: max-age-days must be a non-negative integer" >&2; exit 2 ;;
     esac
-    AGE_DAYS="${MAX_AGE_DAYS:-7}"
     CQ_JS="$SELF_DIR/lib/completion-queue.js"
     [ -r "$CQ_JS" ] || { echo "refill-claim: completion queue lib missing: $CQ_JS" >&2; exit 4; }
     rows_json="$(node "$CQ_JS" list --store "$STORE" --task "$TICKET" 2>/dev/null)" || {

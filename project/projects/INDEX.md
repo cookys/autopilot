@@ -898,3 +898,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-18 | [readguard-fn-edges](../plans/2026-12-18-readguard-fn-edges.md) | active | — | [plan](../plans/2026-12-18-readguard-fn-edges.md) |
 | 2026-12-18 | [p11-gate-seat](../plans/2026-12-18-p11-gate-seat.md) | active | — | [plan](../plans/2026-12-18-p11-gate-seat.md) |
 | 2026-12-18 | [wtlife-reap](../plans/2026-12-18-wtlife-reap.md) | active | — | [plan](../plans/2026-12-18-wtlife-reap.md) |
+| 2026-12-18 | [qo-pipe-receipt](../plans/2026-12-18-qo-pipe-receipt.md) | active | — | [plan](../plans/2026-12-18-qo-pipe-receipt.md) |

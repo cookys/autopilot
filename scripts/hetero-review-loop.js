@@ -592,8 +592,19 @@ const CAP_FOLLOWUP_DRAFT = 'cap-followup-draft.json';
 // defect. A missing failure_scenario is therefore NOT evidence for demotion here — only the
 // admission stamp (demoted_to_note) or a recognized coverage class demotes. Such a legacy finding
 // keeps blocking; the fix is to recollect the generation so the scenario is persisted.
+//
+// ticket 01M9T2T5ZT cap-stale-demotion-stamp (astra item 1): the stamp is only evidence while its
+// severity is still on the finding. demoteNoScenario rewrites the severity to Minor whenever it
+// stamps, so a demoted_to_note on a CURRENTLY blocking severity (Critical/Major) is stale — an
+// earlier decision the finding has since outgrown (e.g. the severity was re-raised, or a legacy
+// writer stamped without demoting). The CURRENT severity is judged first: a blocking severity is
+// blocking regardless of the stamp (the cap must not demote it — the probe's stale=false), and the
+// finding falls through to the coverage branch below, so depth0-R is untouched: a coverage-class
+// blocker with a written reachable scenario still auto-demotes at the cap even when it carries
+// such a stale stamp. Only a stamp consistent with the current severity (non-blocking) keeps the
+// old demotion and its recorded reason.
 function capDemoteDecision(finding) {
-  if (finding && finding.demoted_to_note === true) {
+  if (finding && finding.demoted_to_note === true && !findingClass.isBlockingSeverity(finding.severity)) {
     // review astra D0R cap-stamp-precedence: the admission stamp can predate the cap — admission
     // records no_reachable_scenario for a scenario-less finding WITHOUT demoting coverage early
     // (premature-coverage-demotion), so a coverage-class blocker carries that stamp into the cap
@@ -616,9 +627,11 @@ function capDemoteDecision(finding) {
       failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
     };
   }
-  // Coverage class at the cap: demote even with a scenario written (the ruling's OR). A blocking
-  // severity with a missing failure_scenario is NOT demoted — a legacy generation cannot tell an
-  // unattached blocker from one whose scenario was never persisted (legacy-scenario-loss).
+  // Coverage class at the cap: demote even with a scenario written (the ruling's OR), and even
+  // when a stale demoted_to_note stamp is on it (ticket 01M9T2T5ZT: the stamp does not make a
+  // blocking coverage blocker a note — the coverage branch decides). A blocking severity with a
+  // missing failure_scenario is NOT demoted — a legacy generation cannot tell an unattached
+  // blocker from one whose scenario was never persisted (legacy-scenario-loss).
   const coverage = findingClass.isCoverageClass(finding && finding.class)
     && findingClass.isBlockingSeverity(finding && finding.severity);
   if (!coverage) return { demoted: false };

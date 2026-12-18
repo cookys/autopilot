@@ -1206,3 +1206,183 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
     assert.equal(legacy.open_findings.length, 1, 'the legacy blocker rides in open_findings');
   });
 });
+
+// ---- depth0-R (PM ruling 01M9SS39Q6 item 3): the cap demotion on the RE-CHECK path ----
+// finalize's cap judgment is the demotion's main path; the cap repair recheck is the second route a
+// remaining blocker takes to hold the merge. It reads the same on-disk findings, so without the same
+// rule it dispatched every Critical/Major — including the coverage-class and scenario-less blockers
+// the ruling auto-demotes — to the repair seat, holding the merge by another route.
+//
+// Test seam: AUTOPILOT_DISPATCH_REVIEW_SCRIPT records the recheck prompt (which blockers were
+// dispatched) and answers every one fixed; AUTOPILOT_FLEET_BIN is the recording stub (its argv is
+// the evidence for the follow-up ticket call), FLEET_BIN the task-status stub. The real fleet is
+// never called from a test.
+
+// A ledger whose g2 (the cap) carries `g2Findings` and whose g1 carries a resolved Minor note, so
+// only the g2 blocker is under test. Returns the review-phase dir and the recorded prompt path.
+function setupCapRecheckLedger(ctx, phase, g2Findings) {
+  const reviewPhaseDir = path.join(ctx.ledgerDir, `review-${phase}`);
+  fs.mkdirSync(path.join(reviewPhaseDir, 'g1'), { recursive: true });
+  fs.mkdirSync(path.join(reviewPhaseDir, 'g2'), { recursive: true });
+  const g1Findings = [{ id: 'f-g1', severity: 'Minor', class: 'logic-drift', class_sites: ['a.js:1'], text: 'g1 style note' }];
+  const writeGen = (g, findings, resolutions) => {
+    fs.writeFileSync(path.join(reviewPhaseDir, `g${g}`, 'findings.json'), `${JSON.stringify({ findings }, null, 2)}\n`);
+    fs.writeFileSync(path.join(reviewPhaseDir, `g${g}`, 'dispositions.json'), JSON.stringify({
+      schema_version: 1, phase, generation: g,
+      findings: findings.map((f) => ({ id: f.id, disposition: 'verified', rationale: 'confirmed' })),
+      resolutions,
+    }, null, 2));
+  };
+  writeGen(1, g1Findings, [{ id: 'f-g1', rationale: 'fixed in g2' }]);
+  writeGen(2, g2Findings, []);
+  const chain = [
+    { generation: 1, head: ctx.g1Head, status: 'finalized', implementer_engine: 'claude-sonnet-4-6' },
+    { generation: 2, head: ctx.g2Head, status: 'finalized', implementer_engine: 'claude-sonnet-4-6' },
+  ];
+  const crypto = require('node:crypto');
+  const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+  for (const entry of chain) {
+    const g = entry.generation;
+    entry.findings_sha256 = sha(path.join(reviewPhaseDir, `g${g}`, 'findings.json'));
+    entry.dispositions_sha256 = sha(path.join(reviewPhaseDir, `g${g}`, 'dispositions.json'));
+    entry.dispositions_path = `review-${phase}/g${g}/dispositions.json`;
+  }
+  fs.writeFileSync(path.join(reviewPhaseDir, 'chain.json'), `${JSON.stringify(chain, null, 2)}\n`);
+  return reviewPhaseDir;
+}
+
+// Three commits: g1Head (g1 reviewed), g2Head (the cap head reviewed), repairedHead (the repair).
+function setupCapRecheckRepo(ctx) {
+  const git = (args) => {
+    const res = spawnSync('git', args, { cwd: ctx.dir, encoding: 'utf8' });
+    if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 1;\n');
+  git(['add', 'a.js']);
+  git(['commit', '-m', 'g1']);
+  ctx.g1Head = git(['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 2;\n');
+  git(['add', 'a.js']);
+  git(['commit', '-m', 'g2']);
+  ctx.g2Head = git(['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 3;\n');
+  git(['add', 'a.js']);
+  git(['commit', '-m', 'repair']);
+  return git(['rev-parse', 'HEAD']);
+}
+
+function runCapRecheck(ctx, phase) {
+  const promptPath = path.join(ctx.dir, `recheck-prompt-${phase}.md`);
+  const stub = path.join(ctx.dir, `recheck-stub-${phase}.sh`);
+  fs.writeFileSync(stub, [
+    '#!/usr/bin/env node',
+    'const fs = require("fs");',
+    'const argv = process.argv.slice(2);',
+    'const i = argv.indexOf("--spec-file");',
+    'if (i === -1 || !argv[i + 1]) process.exit(2);',
+    `fs.writeFileSync(${JSON.stringify(promptPath)}, fs.readFileSync(argv[i + 1], "utf8"));`,
+    'const ids = [...fs.readFileSync(argv[i + 1], "utf8").matchAll(/<BLOCKER_[0-9a-f]+ id="([^"]+)">/g)].map((m) => m[1]);',
+    'const answer = JSON.stringify({ results: ids.map((id) => ({ id, status: "fixed", reason: "ok" })) });',
+    'process.stdout.write(JSON.stringify({ status: "reviewed", answer }) + "\\n");',
+  ].join('\n'));
+  fs.chmodSync(stub, 0o755);
+
+  // The follow-up ticket stub: records every dispatch argv, then replies with a created task id.
+  const fleetLog = path.join(ctx.dir, `cap-fleet-${phase}.jsonl`);
+  const fleet = writeFleetDispatchStub(fleetLog, { taskId: '01J9SS60WJ3AHRZ6DMV29GQY5C', rc: 0 });
+
+  const res = spawnSync(
+    process.execPath,
+    [
+      LOOP_SCRIPT, 'recheck',
+      '--phase', phase,
+      '--generation', '2',
+      '--repo-root', ctx.dir,
+      '--ledger', ctx.ledgerDir,
+      '--seats', 'gpt-m1/low@codex',
+    ],
+    {
+      cwd: ctx.dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        AUTOPILOT_DISPATCH_REVIEW_SCRIPT: stub,
+        FLEET_BIN: ctx.fleetStub,
+        AUTOPILOT_FLEET_BIN: fleet.stub,
+        AUTOPILOT_FLEET_TASK: '01M80G8NR1KYG7ZVK5KJA80YX3',
+        FLEET_ADDRESS: 'ns/host/cap-recheck--claude',
+        AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
+      },
+    },
+  );
+  const prompt = fs.existsSync(promptPath) ? fs.readFileSync(promptPath, 'utf8') : '';
+  return { res, prompt, calls: readFleetDispatchCalls(fleetLog) };
+}
+
+// One shared case: build the ledger, run the cap recheck, return the outcome.
+function runCapRecheckCase(phase, g2Findings) {
+  return withTempRepo((ctx) => {
+    setupCapRecheckRepo(ctx);
+    setupCapRecheckLedger(ctx, phase, g2Findings);
+    return runCapRecheck(ctx, phase);
+  });
+}
+
+test('(q) cap recheck: a coverage-class blocker alone is not dispatched to the repair seat', () => {
+  // The ruling's first class: a test/coverage-shaped blocker at the cap is a coverage note, so the
+  // repair recheck has nothing to fix and no seat is asked. Negative control: drop the
+  // `atCap && capDemoteDecision(f).demoted` skip in collectRecheckBlockers and f-cov is dispatched
+  // (the prompt carries it) — red.
+  const { res, prompt } = runCapRecheckCase('q-cov', [
+    { id: 'f-cov', severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: 'input X -> wrong result', text: 'coverage gap in a.js' },
+  ]);
+  assert.ok(!/id="f-cov"/.test(prompt),
+    `a coverage-class blocker at the cap must not be dispatched to the repair seat, but the prompt carries it: ${prompt.slice(0, 300)}`);
+  assert.equal(res.status, 1, `with nothing to recheck the recheck exits 1, got ${res.status}: ${res.stderr}`);
+  assert.match(res.stderr, /no unresolved Critical or Major finding/, 'the recheck reports there is nothing to recheck');
+});
+
+test('(r) cap recheck: a blocker with no reachable scenario is not dispatched to the repair seat', () => {
+  // The ruling's second class: a blocking finding that names no reachable scenario is a note. It
+  // arrives here the way an earlier admission stamped it (demoted_to_note, Minor) and is not a
+  // blocker the repair seat should be asked to fix.
+  // Negative control: replace the shared capDemoteDecision skip with a coverage-class-only test
+  // (`isCoverageClass(f.class) && isBlockingSeverity(f.severity)`) — the shape finalize's own
+  // coverage branch uses — and a stamped scenario-less blocker is dispatched again: red. (A plain
+  // Minor alone would prove nothing: the blocking-severity filter already skips it, so this case
+  // carries the blocking severity and the stamp together.)
+  const { res, prompt } = runCapRecheckCase('r-noscenario', [
+    {
+      id: 'f-note',
+      severity: 'Major',
+      class: 'logic-drift',
+      class_sites: ['a.js:1'],
+      text: 'unattached blocker with no reachable scenario',
+      demoted_to_note: true,
+      demotion_reason: 'no_reachable_scenario',
+    },
+  ]);
+  assert.ok(!/id="f-note"/.test(prompt),
+    `a scenario-less demoted blocker at the cap must not be dispatched to the repair seat, but the prompt carries it: ${prompt.slice(0, 300)}`);
+  assert.equal(res.status, 1, `with nothing to recheck the recheck exits 1, got ${res.status}: ${res.stderr}`);
+  assert.match(res.stderr, /no unresolved Critical or Major finding/, 'the recheck reports there is nothing to recheck');
+});
+
+test('(s) negative control: a reachable-scenario product defect at the cap is still rechecked and blocks', () => {
+  // The ruling's other half: a product defect with a written reachable scenario still holds the
+  // merge, so the repair seat IS asked and no follow-up ticket is opened for it.
+  // Negative control: make the skip unconditional (drop the blocking/coverage test in
+  // capDemoteDecision) and the defect is never dispatched — red.
+  const { res, prompt, calls } = runCapRecheckCase('s-defect', [
+    { id: 'f-defect', severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: 'empty input list -> uncaught TypeError', text: 'real defect in a.js' },
+  ]);
+  assert.ok(/id="f-defect"/.test(prompt),
+    `a reachable-scenario defect must still be dispatched to the repair seat, got prompt: ${prompt.slice(0, 300)}`);
+  assert.equal(res.status, 0, `the recheck must run for a real defect, got ${res.status}: ${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.verdict, 'SHIP-AS-IS', `the repaired defect freezes as SHIP-AS-IS, got ${out.verdict}`);
+  assert.equal(out.policy_reason, 'generation_cap_repair_recheck_passed', `got ${out.policy_reason}`);
+  // The follow-up ticket belongs to demoted blockers only: a defect that keeps blocking opens none.
+  assert.equal(calls.length, 0, `a blocking defect must not open a cap follow-up ticket, got ${JSON.stringify(calls)}`);
+});

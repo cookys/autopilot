@@ -3355,12 +3355,19 @@ function loadRecheckAddendum(ledgerDir, phase) {
 // scripts/lib/review-chain-derive.js (explicit dispositions `resolutions` + pinned
 // resolutions-addendum.json; later re-occurrence of the same id supersedes the earlier one).
 // Returns [{ finding: { ...f, from_generation }, from_generation, head }].
+// depth0-R (PM ruling 01M9SS39Q6 item 3): at the cap a blocker the ruling auto-demotes (a coverage
+// class, or an admission-stamped note) is NOT a recheck blocker — it does not hold the merge and is
+// not sent to the repair seat. The same capDemoteDecision the finalize cap judgment uses decides, so
+// the two paths never disagree on which blockers survive. A reachable product defect still blocks.
 function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase) {
   const entries = (Array.isArray(chain) ? chain : [])
     .filter((c) => c && Number.isInteger(c.generation) && c.generation >= 1 && c.generation <= generation && c.status !== 'aborted')
     .sort((a, b) => a.generation - b.generation);
   const addenda = loadRecheckAddendum(ledgerDir, phase);
   const active = new Map();
+  // The ruling's auto-demotions apply only at or past the code-loop cap, the same boundary the
+  // finalize cap judgment uses. Below it every Critical/Major is a recheck candidate.
+  const atCap = generation >= repairRecheck.CODE_CAP;
 
   for (const c of entries) {
     const g = c.generation;
@@ -3430,6 +3437,12 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
     for (const f of genFindings) {
       if (!f || typeof f.id !== 'string') continue;
       const isBlockingSeverity = f.severity === 'Critical' || f.severity === 'Major';
+      // depth0-R: at the cap an auto-demotable blocker is not a recheck blocker at all — the ruling
+      // demotes it to a note and the merge is not held for it, so asking a repair seat to fix it is
+      // the same hold by another route. A reachable product defect keeps its blocking severity and
+      // stays a candidate. capDemoteDecision returns { demoted: false } for anything it cannot rule
+      // on, so an undecidable finding stays a candidate (fail closed).
+      if (atCap && capDemoteDecision(f).demoted) continue;
       if (dispData === null) {
         // Requested generation has no readable dispositions: every Critical/Major is a candidate.
         if (g === generation) {

@@ -67,6 +67,40 @@ function readStat(pid, root) {
   }
 }
 
+// psfix round 3 (01MA4B4HHMDXSX763M3ZHN8RHD): the recorded identity of the ONE
+// process this program forked — field 22 of /proc/<pid>/stat, ticks since boot.
+// A pid whose starttime does not match was REUSED: the recorded leader is dead
+// and the new occupant is a stranger that must NEVER be signalled. Returns
+// null when the entry is absent or stat is unreadable/short (callers fail
+// closed on null).
+function procStartTicks(pid, root) {
+  let s;
+  try { s = fs.readFileSync(path.join(root, String(pid), 'stat'), 'utf8'); } catch { return null; }
+  const f = s.slice(s.lastIndexOf(')') + 2).split(' ');
+  const n = Number(f[19]); // field 22 = the 20th field after comm
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+// 1 = the recorded identity (pid, startTicks) is alive under its own identity:
+// stat exists, starttime matches, state is not Z. 0 = proven dead (absent,
+// zombie, or starttime mismatch — pid reused). null = UNKNOWN (unreadable):
+// callers fail closed. The recorded fork is the only signal target.
+function leaderIdentityAlive(pid, startTicks, root) {
+  if (!Number.isInteger(pid) || pid <= 0) return 0;
+  if (!Number.isInteger(startTicks) || startTicks <= 0) return null; // unrecorded: unknown
+  let s;
+  try { s = fs.readFileSync(path.join(root, String(pid), 'stat'), 'utf8'); } catch (e) {
+    if (e && e.code === 'ENOENT') return 0; // proven gone
+    return null;                            // unknown: fail closed
+  }
+  const f = s.slice(s.lastIndexOf(')') + 2).split(' ');
+  const state = f[0];
+  if (state === 'Z' || state === '') return 0; // zombie: the leader is dead
+  const cur = Number(f[19]);
+  if (!Number.isInteger(cur) || cur !== startTicks) return 0; // pid reused: dead, never signal
+  return 1;
+}
+
 // Children of pid via /proc/<pid>/task/*/children (per-pid walk; the old
 // whole-/proc readdirSync + readStat-everything version scanned every process
 // on the host each sample — 01MA4B4HHM). Returns null when the children
@@ -79,13 +113,11 @@ function readChildren(pid, root) {
   const kids = [];
   let taskDir;
   try { taskDir = fs.readdirSync(path.join(root, String(pid), 'task')); } catch (e) {
-    if (e && e.code === 'ENOENT') return []; // pid gone: proven no children
     return null;                             // unknown: fail closed
   }
   for (const t of taskDir) {
     let listing;
     try { listing = fs.readFileSync(path.join(root, String(pid), 'task', t, 'children'), 'utf8'); } catch (e) {
-      if (e && e.code === 'ENOENT') continue; // that thread is gone
       return null;                           // unknown: fail closed
     }
     for (const tok of listing.split(/\s+/)) {
@@ -99,7 +131,16 @@ function readChildren(pid, root) {
 function treeInfo(pid, root) {
   if (!Number.isInteger(pid) || pid <= 0) return { ticks: null, pids: [], alive: false };
   const self = readStat(pid, root);
-  if (!self) return { ticks: null, pids: [], alive: false };
+  if (!self) {
+    // psfix round 3 must-fix: distinguish PROVEN GONE from UNKNOWN. A vanished
+    // /proc entry is gone (alive=false, ticks null); any other read failure
+    // (EACCES, short/garbled stat) is UNKNOWN and fails closed (alive=true so
+    // callers never treat the tree as dead, ticks null so no progress counts).
+    try { fs.statSync(path.join(root, String(pid))); return { ticks: null, pids: [pid], alive: true }; } catch (e) {
+      if (e && e.code === 'ENOENT') return { ticks: null, pids: [], alive: false };
+      return { ticks: null, pids: [pid], alive: true }; // unknown: fail closed
+    }
+  }
   let total = self.ticks;
   const pids = [pid];
   const stack = [pid];
@@ -160,16 +201,11 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(buf), 0, 0, ms);
 }
 
-function signalPids(leader, pids, sig) {
-  const seen = new Set();
-  for (const pid of pids) {
-    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid)) continue;
-    seen.add(pid);
-    try { process.kill(pid, sig); } catch { /* already gone */ }
-  }
-  if (Number.isInteger(leader) && leader > 0) {
-    try { process.kill(-leader, sig); } catch { /* not a group, or already gone */ }
-  }
+// Signal only the forked leader while its recorded start time still matches.
+function signalRecordedGroup(leader, startTicks, pids, sig, root) {
+  if (leaderIdentityAlive(leader, startTicks, root) !== 1) return false;
+  try { process.kill(leader, sig); } catch { return false; }
+  return true;
 }
 
 function livePids(leader, known, root) {
@@ -181,9 +217,14 @@ function livePids(leader, known, root) {
     const info = treeInfo(pid, root);
     if (info.alive) {
       for (const p of info.pids) out.add(p);
-    } else {
-      try { process.kill(pid, 0); out.add(pid); } catch { /* gone */ }
+    } else if (info.ticks === null) {
+      // psfix round 3 must-fix: a treeInfo failure is UNKNOWN (unreadable
+      // children/stat), not proven gone — fail closed and keep the pid. The
+      // old shape probed with process.kill(pid, 0), which a REUSED pid answers
+      // "alive" for: that re-admitted a stranger into the kill list.
+      out.add(pid);
     }
+    // info.ticks a number with alive=false: proven gone (ENOENT) — skip.
   }
   return [...out];
 }
@@ -300,6 +341,10 @@ function cmdRun(argv) {
   let childDone = null;
   let killing = false;
   const known = [];
+  // psfix round 3: record the forked child's identity (pid, starttime ticks)
+  // right after spawn. killFor/onStop signal ONLY while this identity holds;
+  // a pid reused after the child died is a stranger and is never signalled.
+  const childStart = procStartTicks(child.pid, proc);
   child.on('error', (err) => {
     if (killing) return;
     process.stderr.write(`idle-watch: could not spawn: ${err.message}\n`);
@@ -329,16 +374,20 @@ function cmdRun(argv) {
     const leader = child.pid;
     const first = livePids(leader, known, proc);
     for (const pid of first) known.push(pid);
-    signalPids(leader, first.length ? first : (leader ? [leader] : []), 'SIGTERM');
-    const graceMs = opt.graceS * 1000;
-    const end = Date.now() + graceMs;
-    while (Date.now() < end) {
-      const still = livePids(leader, known, proc);
-      if (still.length === 0) break;
-      sleepMs(Math.min(50, end - Date.now()));
+    // Identity-gated: proven-dead leader → signal NOTHING (no group kill, no
+    // descendant kill — the 2026-12-18 mis-kill shape). Unknown → fail closed
+    // on the recorded fork's own group only.
+    if (signalRecordedGroup(leader, childStart, first.length ? first : [leader], 'SIGTERM', proc)) {
+      const graceMs = opt.graceS * 1000;
+      const end = Date.now() + graceMs;
+      while (Date.now() < end) {
+        const still = livePids(leader, known, proc);
+        if (still.length === 0) break;
+        sleepMs(Math.min(50, end - Date.now()));
+      }
+      const again = livePids(leader, known, proc);
+      signalRecordedGroup(leader, childStart, again, 'SIGKILL', proc);
     }
-    const again = livePids(leader, known, proc);
-    signalPids(leader, again, 'SIGKILL');
     sleepMs(30);
     process.exit(124);
   }
@@ -347,7 +396,8 @@ function cmdRun(argv) {
     if (killing) return;
     killing = true;
     const leader = child && child.pid;
-    signalPids(leader, livePids(leader, known, proc), 'SIGTERM');
+    // Identity-gated exactly like killFor: never signal a reused pid's group.
+    signalRecordedGroup(leader, childStart, livePids(leader, known, proc), 'SIGTERM', proc);
     process.exit(143);
   }
   process.on('SIGTERM', onStop);

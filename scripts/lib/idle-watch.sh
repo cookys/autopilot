@@ -57,17 +57,18 @@ if [ ! -f /dev/fd/3 ] && [ ! -f /dev/fd/4 ]; then exec 3>&- 4>&-; exec "$@"; fi
 # is GONE (the pid exited between glob and read) is skipped: that is proven, not
 # unknown.
 descendants() { # <pid>: print every descendant pid, depth first; rc 1 when any children listing was unreadable (fail-closed marker)
-  local c f kids_txt unreadable=0
+  local c f kids_txt unreadable=0 found=0
   for f in /proc/"$1"/task/*/children; do
-    [ -e "$f" ] || continue            # gone: the thread exited, proven
+    [ -e "$f" ] || return 1
+    found=1
     if [ ! -r "$f" ]; then unreadable=1; continue; fi
     if ! kids_txt="$(cat "$f" 2>/dev/null)"; then unreadable=1; continue; fi
     for c in $kids_txt; do
       [ -n "$c" ] || continue
-      descendants "$c"; printf '%s\n' "$c"
+      descendants "$c" || unreadable=1; printf '%s\n' "$c"
     done
   done
-  [ "$unreadable" -eq 0 ] || return 1
+  [ "$unreadable" -eq 0 ] && [ "$found" -eq 1 ] || return 1
   return 0
 }
 
@@ -144,92 +145,10 @@ seat_leader_alive() {
   return 0
 }
 
-# rc 0 when $CHILD (the identity-verified seat leader) is its own process
-# group leader, so `kill -$CHILD` cannot reach a stranger group. The proof is
-# the RECORDED pgid captured at fork (CHILD_PGID): a pgid is never reassigned
-# while it has live members, so pgid == $CHILD means the seat leads its own
-# group and the group kill is safe. rc 1 when it is not a group leader (job
-# control did not isolate: bare-pid kill only); rc 2 when the pgid was never
-# recorded (unreadable at fork): fail closed.
-seat_is_group_leader() {
-  case "${CHILD_PGID:-}" in
-    ''|*[!0-9]*) return 2 ;;
-  esac
-  [ "$CHILD_PGID" = "$CHILD" ] && return 0
-  return 1
-}
-
-# Descendants of the identity-verified leader, fail-closed: an unreadable
-# children listing marks "busy/unknown" (never "empty") — the walk stops there
-# and the caller does not treat the missing pids as proof of anything.
-kill_seat_descendants() { # <pid>: kill each descendant found; unreadable listing = stop
-  local c f kids_txt unreadable=0
-  for f in /proc/"$1"/task/*/children; do
-    [ -e "$f" ] || continue            # gone: the thread exited, proven
-    if [ ! -r "$f" ]; then unreadable=1; continue; fi
-    if ! kids_txt="$(cat "$f" 2>/dev/null)"; then
-      # A cat failure here is a TOCTOU race with the thread exiting (the glob
-      # saw it, the read did not) — the pid is GONE, proven, not unknown.
-      # Only an unreadable listing of a LIVE thread is the fail-closed case.
-      [ -e "$f" ] || continue
-      unreadable=1
-      continue
-    fi
-    for c in $kids_txt; do
-      [ -n "$c" ] || continue
-      kill_seat_descendants "$c"
-      kill -KILL "$c" 2>/dev/null
-    done
-  done
-  [ "$unreadable" -eq 0 ] || return 1  # fail-closed marker; caller just stops
-  return 0
-}
-
-# Kill the recorded seat (pid, starttime) and, while its identity holds, the
-# group/leader/descendants the launch topology actually created.
-#   rc 0: the recorded seat is dead (gone / zombie / pid reused): signal NOTHING.
-#   rc 1: leader identity proven alive: group kill only when the leader is its
-#         own group leader (pid == pgid); descendants reaped separately.
-#   rc 2: unknown: fail closed — the group and leader kills are still attempted
-#         (an unreadable stat is not proof of reuse).
-# psfix round 3 (01MA4B4HHMDXSX763M3ZHN8RHD): signal ONLY the recorded seat
-# leader's own group, and only while its (pid, starttime) identity holds. A
-# reused pid or a gone leader means the group kill would target a stranger
-# pgid — never signalled. The group kill is verified against pgid == pid of
-# the live identity (job control can fail to isolate); descendants of the
-# verified leader are killed separately, fail-closed.
+# Signal only the forked leader when its recorded identity still matches.
 kill_seat() {
-  local leader_state grp_state
-  seat_leader_alive; leader_state=$?
-  case "$leader_state" in
-    0)
-      seat_is_group_leader; grp_state=$?
-      if [ "$grp_state" -eq 0 ]; then
-        kill -KILL -- "-$CHILD" 2>/dev/null   # identity-verified: this group is the seat's
-      fi
-      kill -KILL "$CHILD" 2>/dev/null
-      kill_seat_descendants "$CHILD" || true  # unreadable: busy/unknown, nothing more to do
-      ;;
-    2)
-      # Unknown: fail closed — attempt the group and leader kills anyway
-      # (an unreadable stat is not proof of reuse).
-      kill -KILL -- "-$CHILD" 2>/dev/null
-      kill -KILL "$CHILD" 2>/dev/null
-      ;;
-    *)
-      # Gone / zombie / reused pid: the recorded seat is dead. Signal NOTHING
-      # (pid-reuse guard: the current holder of $CHILD is not our seat) —
-      # EXCEPT the group when the recorded pgid proves it is still the seat's:
-      # pgid == $CHILD means job control isolated the leader into its own
-      # group, and a pgid is never reassigned while live members remain — so a
-      # stalled grandchild left by the exited leader is still in our group and
-      # must be reaped. pgid != $CHILD: the group is the watcher's own, and
-      # `kill -- -$CHILD` would target the leader pid as a pgid that may now
-      # belong to a stranger: never signalled.
-      [ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
-      ;;
-  esac
-  return 0
+  seat_leader_alive || return 1
+  kill -KILL "$CHILD" 2>/dev/null
 }
 
 # Clock. bash >= 5 has EPOCHREALTIME (microseconds). Older bash only has whole-second SECONDS, whose
@@ -278,39 +197,4 @@ while kill -0 "$CHILD" 2>/dev/null; do
 done
 wait "$CHILD"
 rc=$?
-# The seat's own process has exited; whatever it left in its group (a stalled
-# grandchild) goes too — but ONLY while the recorded identity proves the group
-# is still the seat's (psfix round 3: a pid reused after the seat exited must
-# never be group-killed).
-# A leader that already exited leaves its pgid valid as long as the seat left
-# members behind: a pgid is never reassigned while it has live members, so
-# `kill -- -$CHILD` reaches only the seat's own group when the recorded pgid
-# equals $CHILD (job control gave the leader its own group). When job control
-# did not isolate the leader, its pgid is the watcher's own — the descendant
-# walk (identity-verified) is the only safe reap, and the watcher must never
-# group-kill its own group.
-seat_leader_alive
-case $? in
-  0)
-    [ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
-    kill -KILL "$CHILD" 2>/dev/null
-    kill_seat_descendants "$CHILD" || true
-    ;;
-  2)
-    # Unknown: fail closed — attempt the group and leader kills anyway
-    # (an unreadable stat is not proof of reuse).
-    kill -KILL -- "-$CHILD" 2>/dev/null
-    kill -KILL "$CHILD" 2>/dev/null
-    ;;
-  1)
-    # Gone / zombie / reused pid: never signal the pid itself. The group kill
-    # is allowed only while the recorded pgid proves the group is still the
-    # seat's: pgid == $CHILD means job control isolated the leader, and a pgid
-    # is never reassigned while live members remain — so a stalled grandchild
-    # left behind by the exited leader is still in our group and must be
-    # reaped. When pgid != $CHILD the group is the watcher's own: signal
-    # nothing here (the leader's death already ended its own descendants).
-    [ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
-    ;;
-esac
 exit "$rc"

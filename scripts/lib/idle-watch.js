@@ -113,13 +113,11 @@ function readChildren(pid, root) {
   const kids = [];
   let taskDir;
   try { taskDir = fs.readdirSync(path.join(root, String(pid), 'task')); } catch (e) {
-    if (e && e.code === 'ENOENT') return []; // pid gone: proven no children
     return null;                             // unknown: fail closed
   }
   for (const t of taskDir) {
     let listing;
     try { listing = fs.readFileSync(path.join(root, String(pid), 'task', t, 'children'), 'utf8'); } catch (e) {
-      if (e && e.code === 'ENOENT') continue; // that thread is gone
       return null;                           // unknown: fail closed
     }
     for (const tok of listing.split(/\s+/)) {
@@ -203,36 +201,10 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(buf), 0, 0, ms);
 }
 
-function signalPids(leader, pids, sig) {
-  const seen = new Set();
-  for (const pid of pids) {
-    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid)) continue;
-    seen.add(pid);
-    try { process.kill(pid, sig); } catch { /* already gone */ }
-  }
-  if (Number.isInteger(leader) && leader > 0) {
-    try { process.kill(-leader, sig); } catch { /* not a group, or already gone */ }
-  }
-}
-
-// psfix round 3: killFor/onStop may signal ONLY the recorded fork's own group,
-// and only while the recorded (pid, starttime) identity holds. When the leader
-// is proven dead (gone / zombie / pid reused) NOTHING is signalled — the group
-// kill would hit strangers (the 2026-12-18 mis-kill shape). When the identity
-// is UNKNOWN (stat unreadable) the kill fails closed: the recorded group is
-// signalled, because it is the only group this program ever forked.
-// Returns true when signals were sent, false when the identity was proven dead.
+// Signal only the forked leader while its recorded start time still matches.
 function signalRecordedGroup(leader, startTicks, pids, sig, root) {
-  const ident = leaderIdentityAlive(leader, startTicks, root);
-  if (ident === 0) return false; // proven dead: signal nothing
-  // `pids` are descendants seen under the leader's tree while its identity
-  // held (known list); they are only signalled while the identity holds too.
-  if (ident === 1) {
-    signalPids(leader, pids, sig);
-  } else {
-    // unknown identity: fail closed on the recorded fork's own group only.
-    try { process.kill(-leader, sig); } catch { /* not a group, or already gone */ }
-  }
+  if (leaderIdentityAlive(leader, startTicks, root) !== 1) return false;
+  try { process.kill(leader, sig); } catch { return false; }
   return true;
 }
 

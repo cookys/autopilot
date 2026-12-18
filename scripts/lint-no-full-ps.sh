@@ -65,7 +65,7 @@ re_aux='(^|[^A-Za-z0-9_])\b(/[^[:space:]]*/)?ps[[:space:]]+aux([^A-Za-z0-9]|$)'
 re_ax='(^|[^A-Za-z0-9_])\b(/[^[:space:]]*/)?ps[[:space:]]+ax([^A-Za-z0-9]|$)'
 # Standalone exemption line: optional whitespace, `#` or `//`, optional
 # whitespace, `allow-full-ps:`, optional whitespace, then a non-space reason.
-re_exempt='^[[:space:]]*(#|//)[[:space:]]*allow-full-ps:[[:space:]]*[^[:space:]]'
+re_exempt='^[[:space:]]*#[[:space:]]*allow-full-ps:[[:space:]]*[^[:space:]]'
 for d in "${scan_dirs[@]}"; do
   [ -d "$root/$d" ] || continue
   while IFS= read -r -d '' f; do

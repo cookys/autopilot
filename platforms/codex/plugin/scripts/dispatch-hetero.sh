@@ -9347,7 +9347,7 @@ fi
 # attestation. It does NOT (and must not) unlock the L1 block-mode override — closing
 # that needs a real isolation boundary (separate UID / sandbox / no user systemd bus).
 # See BACKLOG "dispatch-hetero descendant-containment".
-SCOPE_UNIT=""; WORKER_SID=""; WORKER_FALLBACK_PGID=""
+SCOPE_UNIT=""; WORKER_SID=""; WORKER_FALLBACK_PGID=""; WORKER_RP=""; WORKER_RP_START=""
 # shellcheck source=lib/worker-containment.sh
 source "$SELF_DIR/lib/worker-containment.sh"
 worker_containment_detect
@@ -9575,9 +9575,6 @@ _cancel_worker_watchdog() {
     fi
     rm -f "${tok}.sleeppid" 2>/dev/null || true
   fi
-  if [ -n "$tag" ]; then
-    pkill -f "hetero-wall-watchdog-${tag}" 2>/dev/null || true
-  fi
   if [ -n "$tok" ]; then
     rm -f "$tok" "${tok}.cancel" "${tok}.fired" "${tok}.sleeppid" 2>/dev/null || true
   fi
@@ -9662,105 +9659,78 @@ _watchdog_proc_stat_rest() {
   return 2
 }
 
-# rc 0: a live (non-zombie) member of process group $1 exists — the old
-# whole-table scan's "group_dead=0" condition, per-pid. Fail-closed: an
-# unreadable stat counts as a possible member.
-# Membership (must-fix psfix2, 01MA4B4HHM): a pid is a member ONLY when its own
-# stat shows pgrp == target and a non-zombie state. /proc/<target> existing is
-# NOT membership: the pid may already be reused by an unrelated process, and a
-# zombie leader holds no runnable member. After the leader is gone the walk
-# inspects PID 1's DIRECT children and keeps only descendants that still carry
-# the target pgrp — the walk never expands into processes of other groups, so a
-# dead group is proven empty on a big host instead of hitting the bound.
-# Unreadable task dirs / children files / child stats fail closed (rc 0).
-# Bounds are inlined with defaults at every use site below: the detached child
-# runs under `set -u` and sources only the declare -p/-f state file, which
-# carries functions, not these scalars.
-_watchdog_group_has_live_member() {
-  local target="$1" rest rc=0 pgrp state kids_txt
-  local depth_max="${WATCHDOG_PROC_MAX_DEPTH:-24}" nodes_max="${WATCHDOG_PROC_MAX_NODES:-4096}"
-  local -A seen=()
-  local roots next c kid n depth=0 nodes=0 unreadable=0 f
-  rc=0
-  rest="$(_watchdog_proc_stat_rest "$target")" || rc=$?
-  if [ "$rc" -eq 2 ]; then
-    return 0    # unknown: fail closed
+# psfix round 3 (01MA4B4HHMDXSX763M3ZHN8RHD): lane liveness and kills target ONLY
+# the single leader THIS program forked and recorded as (pid, starttime). No BFS
+# walk from pid 1 or any arbitrary pgid — that shape mis-killed unrelated setsid
+# sleepers on 2026-12-18. Record starttime right after the fork; a starttime
+# mismatch means the pid was reused: the worker is dead and the new process must
+# NEVER be signalled.
+# Prints the starttime ticks of /proc/<pid>/stat (field 22: the 20th field after
+# the last ')'). rc 0: printed. rc 1: no /proc entry (proven gone). rc 2: entry
+# exists but stat is unreadable/short (unknown; caller fails closed).
+_watchdog_proc_starttime() {
+  local s=""
+  if [ ! -d "/proc/$1" ]; then
+    return 1
   fi
-  if [ "$rc" -eq 0 ]; then
-    # Accept the target pid as a member ONLY with a verified non-zombie pgrp:
-    # fields after comm are 1=state 2=ppid 3=pgrp. A reused pid (pgrp != target)
-    # or a zombie leader is NOT a member.
-    [ -n "$rest" ] || return 1
-    set -- $rest
-    state="${1:-}"
-    pgrp="${3:-}"
-    case "$state" in Z*|'') return 1 ;; esac
-    [ "$pgrp" = "$target" ] || return 1
-    return 0
-  fi
-  # Target gone: surviving members are orphans reparented to init. Seeds are
-  # PID 1's direct children; each seed is stat'd once and kept in the frontier
-  # ONLY when it still carries the target pgrp (a non-member seed must not
-  # descend the walk into another group's processes), and the frontier keeps
-  # only members of the target group at every hop.
-  roots=()
-  for c in /proc/1/task/*/children; do
-    [ -e "$c" ] || continue
-    if [ ! -r "$c" ]; then unreadable=1; continue; fi
-    if ! kids_txt="$(cat "$c" 2>/dev/null)"; then unreadable=1; continue; fi
-    for kid in $kids_txt; do
-      [ -n "$kid" ] || continue
-      [ -n "${seen[$kid]:-}" ] && continue
-      seen[$kid]=1
-      nodes=$((nodes + 1))
-      [ "$nodes" -le "$nodes_max" ] || return 0   # bound hit: fail closed
-      rc=0
-      rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
-      if [ "$rc" -eq 2 ]; then return 0; fi   # unknown: fail closed
-      if [ "$rc" -eq 1 ]; then continue; fi   # gone
-      [ -n "$rest" ] || continue              # zombie seed
+  IFS= read -r s < "/proc/$1/stat" 2>/dev/null || s=""
+  case "$s" in
+    *") "*)
+      local rest="${s##*) }" f
       set -- $rest
-      case "${1:-}" in Z*|'') continue ;; esac
-      if [ "${3:-}" = "$target" ]; then return 0; fi
-      roots+=("$kid")
-    done
-  done
-  while [ "${#roots[@]}" -gt 0 ]; do
-    depth=$((depth + 1))
-    [ "$depth" -le "$depth_max" ] || return 0   # bound hit: fail closed
-    next=()
-    for n in "${roots[@]}"; do
-      for f in /proc/"$n"/task/*/children; do
-        [ -e "$f" ] || continue
-        if [ ! -r "$f" ]; then unreadable=1; continue; fi
-        for kid in $(cat "$f" 2>/dev/null); do
-          [ -n "$kid" ] || continue
-          [ -n "${seen[$kid]:-}" ] && continue
-          seen[$kid]=1
-          nodes=$((nodes + 1))
-          [ "$nodes" -le "$nodes_max" ] || return 0   # bound hit: fail closed
-          rc=0
-          rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
-          if [ "$rc" -eq 2 ]; then return 0; fi   # unknown: fail closed
-          if [ "$rc" -eq 1 ]; then continue; fi   # gone
-          # fields after comm: 1=state 2=ppid 3=pgrp
-          [ -n "$rest" ] || continue              # zombie member
-          set -- $rest
-          case "${1:-}" in Z*|'') continue ;; esac
-          if [ "${3:-}" = "$target" ]; then return 0; fi
-          next+=("$kid")
-        done
-      done
-    done
-    roots=(${next[@]+"${next[@]}"})
-  done
-  [ "$unreadable" -eq 0 ] || return 0   # an unreadable children file may hide a member
-  return 1
+      if [ "$#" -ge 20 ]; then
+        printf '%s' "${20:-}"
+        return 0
+      fi
+      ;;
+  esac
+  # The pid may have vanished between the -d check and the read: on a busy host
+  # that is PROVEN GONE, not unknown. Only a still-present-but-unreadable stat
+  # (permission, truncation) fails closed.
+  if [ ! -d "/proc/$1" ]; then
+    return 1
+  fi
+  return 2
+}
+
+# rc 0 when the recorded leader (pid, starttime) is the pid that is alive now:
+# /proc/<pid>/stat exists, starttime matches, state is not Z. rc 1: the pid is
+# gone, is a zombie, or its starttime no longer matches (pid reused — the worker
+# is dead and the new process must never be signalled). An empty recorded
+# starttime or an unreadable stat fails CLOSED (rc 0, alive).
+_watchdog_leader_alive() {
+  local pid="$1" want="$2" rest rc=0 state cur
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  case "$want" in ''|*[!0-9]*) return 0 ;; esac   # no record: unknown, fail closed
+  rest="$(_watchdog_proc_stat_rest "$pid")" || rc=$?
+  case "$rc" in
+    1) return 1 ;;                                  # proven gone
+    2) return 0 ;;                                  # unknown: fail closed
+  esac
+  [ -n "$rest" ] || return 0                        # unreadable: fail closed
+  set -- $rest
+  state="${1:-}"
+  case "$state" in Z*|'') return 1 ;; esac          # zombie: the leader is dead
+  cur="$(_watchdog_proc_starttime "$pid")" || return 0   # unreadable: fail closed
+  [ "$cur" = "$want" ] || return 1                  # pid reused: dead, never signal
+  return 0
+}
+
+# rc 0: a live (non-zombie) member of process group $1 exists. psfix round 3:
+# this is NO LONGER a walk — only the single recorded leader (pid, starttime)
+# counts. The leader was started with setsid (or job control), so its pid IS
+# its pgid; the group is alive exactly while that identity matches. Unreadable
+# stat fails closed (rc 0). An empty target is not a group: rc 1.
+_watchdog_group_has_live_member() {
+  local target="$1" rp="${WORKER_RP:-}" rp_start="${WORKER_RP_START:-}"
+  case "$target" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$target" = "$rp" ] || return 1   # an unrecorded group: never alive, never signalled
+  _watchdog_leader_alive "$rp" "$rp_start"
 }
 
 _watchdog_worker_alive() {
   local rp="${WORKER_RP:-}"
-  local target="" rest rc=0
+  local target=""
   local rp_dead=1 group_dead=1
   if [ -n "${SCOPE_UNIT:-}" ]; then
     target="${WORKER_FALLBACK_PGID:-}"
@@ -9772,16 +9742,18 @@ _watchdog_worker_alive() {
   if [ -z "$rp" ] && [ -z "$target" ]; then
     return 0
   fi
+  # psfix round 3: a group target with NO recorded leader pid cannot be
+  # attributed to our fork (run_worker always records both): unknown, hence
+  # fail CLOSED (alive) — never "dead by assumption" (r6/r8 matrix contract).
+  if [ -z "$rp" ] && [ -n "$target" ]; then
+    return 0
+  fi
   if [ -n "$rp" ]; then
-    rc=0
-    rest="$(_watchdog_proc_stat_rest "$rp")" || rc=$?
-    if [ "$rc" -eq 2 ]; then
-      rp_dead=0          # unknown: fail closed (old: ps failure -> alive)
-    elif [ "$rc" -eq 0 ] && [ -n "$rest" ]; then
+    # (pid, starttime) identity: gone / zombie / reused pid all count as dead;
+    # unreadable stat fails closed (alive).
+    if _watchdog_leader_alive "$rp" "${WORKER_RP_START:-}"; then
       rp_dead=0
-      case "${rest%% *}" in Z*) rp_dead=1 ;; esac
     fi
-    # rc 1 (gone) or rc 0 with empty rest (zombie): dead.
   fi
   if [ -n "$target" ]; then
     _watchdog_group_has_live_member "$target" && group_dead=0
@@ -9793,52 +9765,11 @@ _watchdog_worker_alive() {
 }
 
 _watchdog_signal_worker() {
-  local sig="$1"
-  if [ -n "${SCOPE_UNIT:-}" ]; then
-    local sc=0
-    # test-only: HETERO_TEST_SYSTEMCTL_KILL_FAIL=1 skips systemctl kill and
-    # takes the failure / pgid-fallback branch.
-    if [ "${HETERO_TEST_SYSTEMCTL_KILL_FAIL:-}" = "1" ]; then
-      sc=1
-    else
-      systemctl --user kill "$SCOPE_UNIT" --signal="$sig" >/dev/null 2>&1 || sc=$?
-      if [ "$sc" -ne 0 ]; then
-        # One bounded retry: a transient failure must not leave the run unbounded.
-        sleep 0.3
-        sc=0
-        systemctl --user kill "$SCOPE_UNIT" --signal="$sig" >/dev/null 2>&1 || sc=$?
-      fi
-    fi
-    if [ "$sc" -eq 0 ]; then
-      return 0
-    fi
-    local target="${WORKER_FALLBACK_PGID:-}"
-    local selfpg=""
-    selfpg="$(_self_pgid)" || selfpg=""
-    if [ -n "$target" ] && [ "$target" != "$$" ] \
-       && [ -n "$selfpg" ] && [ "$target" != "$selfpg" ]; then
-      if kill "-$sig" "-$target" 2>/dev/null; then
-        return 0
-      fi
-      return 1
-    fi
-    return 1
-  fi
-  local target="${WORKER_SID:-}"
-  [ -n "$target" ] || return 1
-  local selfpg=""
-  selfpg="$(_self_pgid)" || selfpg=""
-  if [ "$target" = "$$" ]; then
-    return 1
-  fi
-  if [ -n "$selfpg" ] && [ "$target" = "$selfpg" ]; then
-    return 1
-  fi
-  # Group-kill only. A failed group-kill (kill -SIG -$target) means that
-  # process group is already gone. r5 guarantees WORKER_SID is always a
-  # session/process-group leader, so a bare-pid fallback here could only ever
-  # hit a dead or recycled pid — never the live worker.
-  kill "-$sig" "-$target" 2>/dev/null
+  local sig="$1" pid="${WORKER_RP:-}" expected="${WORKER_RP_START:-}" actual
+  case "$pid:$expected" in *[!0-9:]*|:*|*:) return 1 ;; esac
+  actual="$(_watchdog_proc_starttime "$pid")" || return 1
+  [ "$actual" = "$expected" ] || return 1
+  kill "-$sig" "$pid" 2>/dev/null
 }
 
 _watchdog_sleep_sample() {
@@ -10007,62 +9938,15 @@ _arm_worker_watchdog() {
 # Per-pid reads only (01MA4B4HHM): no whole-table `ps -e`; children come from
 # /proc/<pid>/task/*/children, one hop per wrapper level.
 _worker_has_busy_descendant() {
-  local rp="$1"
-  case "$rp" in ''|*[!0-9]*) return 1 ;; esac
-  local root="$rp" rest name rc=0 kid n kids_txt
-  local -a kids
-  local unreadable=0 f
-  # Wrapper hop (old awk: name[r] in setsid|sudo && kids[r]==1 -> r=kid[r]).
-  while :; do
-    rc=0
-    rest="$(_watchdog_proc_stat_rest "$root")" || rc=$?
-    if [ "$rc" -eq 1 ]; then
-      # Root proven gone (old ps table simply had no row for it): not busy.
-      return 1
-    fi
-    { [ "$rc" -eq 0 ] && [ -n "$rest" ]; } || return 0   # unreadable: fail closed (busy)
-    case "${rest%% *}" in Z*) return 1 ;; esac           # zombie root: no live tree (old ps skipped Z rows)
-    name="$(cat "/proc/$root/comm" 2>/dev/null || true)"
-    case "$name" in setsid|sudo) ;; *) break ;; esac
-    kids=()
-    # Must-fix psfix2 (01MA4B4HHM): a task dir / children file that exists but
-    # cannot be read (or whose listing cannot be read) is UNKNOWN, not "no
-    # children" — the wrapper hop must fail closed instead of pretending the
-    # wrapper has zero children and breaking out of the hop.
-    for f in /proc/"$root"/task/*/children; do
-      [ -e "$f" ] || continue
-      if [ ! -r "$f" ]; then unreadable=1; continue; fi
-      if ! kids_txt="$(cat "$f" 2>/dev/null)"; then unreadable=1; continue; fi
-      for kid in $kids_txt; do
-        [ -n "$kid" ] || continue
-        kids+=("$kid")
-      done
-    done
-    [ "$unreadable" -eq 0 ] || return 0                  # unknown: fail closed (busy)
-    [ "${#kids[@]}" -eq 1 ] || break
-    root="${kids[0]}"
+  local pid="$1" f children found=0
+  case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+  for f in /proc/"$pid"/task/*/children; do
+    found=1
+    [ -r "$f" ] || return 0
+    IFS= read -r children < "$f" || return 0
+    [ -z "$children" ] || return 0
   done
-  # Any live (non-zombie) child of the (possibly unwrapped) root = busy.
-  # Must-fix psfix2: unreadable children files fail closed (busy), never
-  # "empty child list".
-  unreadable=0
-  for f in /proc/"$root"/task/*/children; do
-    [ -e "$f" ] || continue
-    if [ ! -r "$f" ]; then unreadable=1; continue; fi
-    if ! kids_txt="$(cat "$f" 2>/dev/null)"; then unreadable=1; continue; fi
-    for kid in $kids_txt; do
-      [ -n "$kid" ] || continue
-      [ -d "/proc/$kid" ] || continue
-      rc=0
-      rest="$(_watchdog_proc_stat_rest "$kid")" || rc=$?
-      [ "$rc" -eq 2 ] && return 0        # unknown: fail closed (busy)
-      [ "$rc" -eq 1 ] && continue
-      [ -z "$rest" ] && continue
-      case "${rest%% *}" in Z*) continue ;; esac
-      return 0                            # live descendant: busy
-    done
-  done
-  [ "$unreadable" -eq 0 ] || return 0     # unknown: fail closed (busy)
+  [ "$found" -eq 1 ] || return 0
   return 1
 }
 
@@ -10170,6 +10054,12 @@ _wait_worker_with_watchdog() {
   local rp="$1"
   local secs=""
   WORKER_RP="$rp"
+  # psfix round 3: the fork sites record (pid, starttime) immediately after the
+  # fork. Record here too for any caller that did not (a missing record fails
+  # closed: alive / no signal, never a wrong-group kill).
+  if [ -z "${WORKER_RP_START:-}" ]; then
+    WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
+  fi
   _hetero_registry_start "$rp"
   # the detached child does not inherit the emitter functions: load them (state comes through declare -p)
   declare -F agent_event_progress_watch_start >/dev/null 2>&1 || { . "${SELF_DIR:-}/lib/agent-event-emit.sh"; } 2>/dev/null || true
@@ -10510,6 +10400,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   WATCHDOG_DISARMED=0
   WORKER_FALLBACK_PGID=""
   WORKER_RP=""
+  WORKER_RP_START=""
   # test-only: HETERO_TEST_NO_SETSID=1 pretends setsid is missing for run_worker
   # branch selection and HAVE_SETSID (watchdog sleeper checks the same env).
   if [ "${HETERO_TEST_NO_SETSID:-}" = "1" ]; then
@@ -10524,12 +10415,17 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
       setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
       rp=$!
       WORKER_SID="$rp"
+      # psfix round 3: record the forked leader's starttime IMMEDIATELY.
+      WORKER_RP="$rp"
+      WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
     else
       _job_control_on
       env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
       rp=$!
       WORKER_SID="$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ' || true)"
       [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
+      WORKER_RP="$rp"
+      WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
       _verify_no_setsid_watchdog_or_disarm
       _job_control_off
     fi
@@ -10542,6 +10438,8 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     _job_control_on
     systemd-run --user --scope --quiet --expand-environment=no --unit="$SCOPE_UNIT" -- env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
     rp=$!
+    WORKER_RP="$rp"
+    WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
     local selfpg="" pg=""
     selfpg="$(_self_pgid)" || selfpg=""
     pg="$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d '[:space:]' || true)"
@@ -10556,6 +10454,10 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     rp=$!
     WORKER_SID="$(_setsid_wait_worker_sid "$rp")"
     [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
+    # psfix round 3: the recorded leader is the pid WE forked (the setsid
+    # wrapper); its starttime is recorded now, before the wrapper can exit.
+    WORKER_RP="$rp"
+    WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
     _wait_worker_with_watchdog "$rp"
   else
     CONTAINMENT="plain"
@@ -10563,12 +10465,16 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
       setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
       rp=$!
       WORKER_SID="$rp"
+      WORKER_RP="$rp"
+      WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
     else
       _job_control_on
       env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
       rp=$!
       WORKER_SID="$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ' || true)"
       [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
+      WORKER_RP="$rp"
+      WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
       _verify_no_setsid_watchdog_or_disarm
       _job_control_off
     fi
@@ -13431,7 +13337,7 @@ dispatch_detached_run() {
   declare -p MODEL BASE BASE_INPUT TIMEOUT AGY_BIN GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
-      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \
       PACKED_PROMPT_TEMP LEDGER RUN_ID STAGE RESULTS_DIR RESULT_FILE EXIT_FILE HEARTBEAT_SECS \
@@ -13500,7 +13406,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

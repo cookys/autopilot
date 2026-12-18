@@ -19,7 +19,7 @@ const assert = require('node:assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { parseChainCommand } = require('../scripts/lib/chain-command.js');
+const { parseChainCommand, unwrapHookCommand } = require('../scripts/lib/chain-command.js');
 const { EVENT_TABLE } = require('./opt-in-multiplexer.js');
 
 const ROOT = path.join(__dirname, '..');
@@ -48,7 +48,7 @@ function probesFor(matcher) {
 }
 
 function commandStems(cmd) {
-  const chain = parseChainCommand(cmd);
+  const chain = parseChainCommand(unwrapHookCommand(cmd));
   if (chain) return chain.members.filter((stem) => stem !== 'opt-in-multiplexer');
   const wrapped = String(cmd).match(/fleet-hook-run\.sh\s+([A-Za-z0-9_-]+)/);
   if (wrapped) return [wrapped[1]];
@@ -58,7 +58,7 @@ function commandStems(cmd) {
 }
 
 function startsMultiplexer(cmd) {
-  const chain = parseChainCommand(cmd);
+  const chain = parseChainCommand(unwrapHookCommand(cmd));
   if (chain) return chain.members.includes('opt-in-multiplexer');
   return /hooks\/opt-in-multiplexer\.js(?:\s|$)/.test(String(cmd));
 }
@@ -94,7 +94,7 @@ function gapsFor(baseHooks, currentHooks) {
       const stems = new Set();
       for (const hook of group.hooks || []) {
         for (const stem of commandStems(hook.command || '')) stems.add(stem);
-        const chain = parseChainCommand(hook.command || '');
+        const chain = parseChainCommand(unwrapHookCommand(hook.command || ''));
         if (chain && chain.members.includes('opt-in-multiplexer')) {
           for (const reg of EVENT_TABLE[event] || []) {
             if (!reg.matcher || matcherHits(reg.matcher, '') || reg.matcher === '.*') stems.add(reg.stem);

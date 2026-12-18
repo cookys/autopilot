@@ -8,12 +8,13 @@ const manifest = require('../hooks/hooks.json');
 const chain = require('../hooks/post-tool-chain-lib');
 const stop = require('../hooks/stop-aggregator-lib');
 const logs = require('../hooks/_shared/hook-log');
+const { unwrapHookCommand } = require('./lib/chain-command.js');
 
 function inventory() {
   const members = new Map();
   for (const [event, groups] of Object.entries(manifest.hooks)) {
     for (const { hooks } of groups) for (const { command } of hooks) {
-      const [, stem, tail] = command.match(/\/hooks\/([\w-]+)\.(?:js|sh)(.*)$/);
+      const [, stem, tail] = unwrapHookCommand(command).match(/\/hooks\/([\w-]+)\.(?:js|sh)(.*)$/);
       const args = tail.trim().split(/\s+/).filter(Boolean);
       let dispatcher = '直接';
       let names = [stem];

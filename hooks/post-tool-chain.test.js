@@ -414,11 +414,12 @@ test('CLI: unknown member names fail open (exit 0, one stderr line) and run noth
 // --- wiring tripwires ---
 // One `.*` PostToolUse registration runs every chain member; none of them is also registered directly.
 function wiringOk(members, hooksJson) {
+  const { unwrapHookCommand } = require(path.join(HOOKS, '..', 'scripts', 'lib', 'chain-command.js'));
   const cmds = hooksJson.hooks.PostToolUse.flatMap((m) => m.hooks.map((h) => h.command));
   const star = hooksJson.hooks.PostToolUse.filter((m) => m.matcher === '.*').flatMap((m) => m.hooks.map((h) => h.command));
-  const chain = star.filter((c) => c.includes('post-tool-chain.js'));
+  const chain = star.filter((c) => c.includes('post-tool-chain'));
   if (chain.length !== 1) return false;
-  const argv = chain[0].replace(/^.*post-tool-chain\.js/, '').trim().split(/\s+/).filter(Boolean);
+  const argv = unwrapHookCommand(chain[0]).replace(/^.*post-tool-chain\.js/, '').trim().split(/\s+/).filter(Boolean);
   if (JSON.stringify(argv) !== JSON.stringify(['--parallel', ...members])) return false;
   return !cmds.some((c) => members.some((m) => new RegExp(`hooks/${m}\\.js`).test(c)));
 }

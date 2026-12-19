@@ -2,3 +2,6 @@
 .hippo/relocations.jsonl merge=union eol=lf
 .hippo/bodies/* eol=lf
 .hippo/records/*.md merge=hippo eol=lf
+
+# union merge: inventory is an append-only table, parallel branches each add rows
+docs/scripts-inventory.md merge=union

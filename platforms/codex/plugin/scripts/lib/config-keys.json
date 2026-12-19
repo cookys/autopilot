@@ -78,6 +78,19 @@
       "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, when the default-off opt-in sub-stem subagent-refill-hint computes hints."
     },
     {
+      "name": "AUTOPILOT_GATE_OWNER_SEATS",
+      "kind": "env",
+      "audience": "user",
+      "group": "Dispatch and fleet",
+      "default": "unset",
+      "readers": [
+        "scripts/gate-prune.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "JSON mapping owner_repo to full seat addresses for gate-prune delete-code tickets; if no seat can be resolved, it reports owner_unresolved and opens no ticket."
+    },
+    {
       "name": "AUTOPILOT_GATE_RECEIPT",
       "kind": "env",
       "audience": "internal",

@@ -1497,6 +1497,22 @@ AFTER_RUN_DONE=0            # 1 once the hook path ran to completion (or the rec
 AFTER_RUN_REEXEC=0          # 1 when this process is a redispatch re-exec: only a NON-FINAL re-exec stands down (a marker that reaches a classified final result IS the final process — MUST-FIX reexec-closeout-owner)
 AFTER_RUN_TICKET_RUN=""     # --after-run-ticket-run: the ticket-run path handed to the hook as LANE_TICKET_RUN
 AFTER_RUN_SIGNALLED=0       # 1 when an INT/TERM/HUP interrupted this process mid-attempt: the hook must not run (unknown)
+# --- fleet relay step (Fleet-Task 01MA7HJ529XH7T30KWVQ6XN7A5, relay plan § Autopilot; review
+# r1 fix round: detached AFTER both locks are released — never from cleanup(), never under a
+# held lock). Opt-in ONLY: when the caller exports FLEET_RELAY_STEP (an executable path, never
+# run through a shell) AND a 26-char ticket id resolved, the dispatcher calls it EXACTLY ONCE
+# per dispatch — every terminal outcome (committed, verify_failed, no_op, ...) AND every early
+# refusal (precondition_failed, capability_refused, lane_busy, ...) — as
+# `"$FLEET_RELAY_STEP" <26-char ticket id>`, detached (setsid, own session, stdin /dev/null,
+# stdout+stderr to one log file, inherited fds closed) and NEVER waited on. No new blocking:
+# a dispatch with no seam and/or no ticket id runs exactly as before. A NON-FINAL redispatch
+# re-exec never calls it (the re-exec chain replaces this process; the final process does).
+# Failure changes NOTHING: no stderr line, no result change, no exit-code change (the relay
+# runs detached — its rc cannot be observed without waiting, which the design forbids); the
+# log path goes to stderr as relay_step_log= when the call is spawned, and the relay's own
+# output lands in that file. Review/chain sub-steps (review-class seats) never call it.
+FLEET_RELAY_DONE=0          # 1 once the relay spawn was made (or the seam/ticket/reexec gate closed it)
+FLEET_RELAY_LOG=""          # log file the detached relay's stdout+stderr land in (one per dispatch)
 LANE_ADMISSION_REPO_ROOT="" # item 11 admission snapshot: the absolute intake repo (--repo-root), frozen at flag validation
 LANE_ADMISSION_HETERO_CLONE="" # item 11 admission snapshot: the absolute dispatch clone (main checkout), frozen at flag validation
 LANE_CALLER_CHECKOUT=""     # item 11: the dispatch clone's toplevel, captured from the caller's cwd BEFORE cd "$REPO_ROOT" (after the cd it would always equal REPO_ROOT)
@@ -1937,6 +1953,19 @@ cleanup() {
   # Release the digest:<ticket> fleet lock FIRST: from the moment the lane ends, a refill
   # round must be able to see the ticket as free (success, failure and timeout alike).
   declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
+  # Release the ticket-lock fds BEFORE the relay spawn below (review r1 fix round): flock is
+  # held on the OPEN DESCRIPTOR, so the relay — which takes the ticket as its next step — must
+  # never observe this lane still holding it. The closes are idempotent (the relay subshell
+  # repeats them for its own copies).
+  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+  # Fleet relay step (relay plan § Autopilot; review r1 fix): AFTER both locks are released —
+  # the digest lock above and the ticket fds just closed — so the relay can re-enter this
+  # ticket the moment it is spawned (its flock -n probe MUST succeed). Exactly once per
+  # dispatch (FLEET_RELAY_DONE): cleanup is the process-wide exit funnel, so every terminal
+  # outcome AND every early refusal (die_precondition, lane_busy, ...) lands here. Never
+  # changes _cleanup_entry_rc.
+  fleet_relay_step || true
   dispatch_residue_closeout || true
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_entry_rc"
   release_local_lease || true
@@ -2297,6 +2326,73 @@ dispatch_is_review_class() {
   [ -n "$pf" ] && [ -r "$pf" ] || return 1
   head -n 30 "$pf" | grep -qi '^[[:space:]]*Role:[[:space:]]*reviewer' && return 0
   return 1
+}
+
+# fleet_relay_step — SPAWN "$FLEET_RELAY_STEP" <ticket id> detached, ONCE per dispatch (relay
+# plan § Autopilot; Fleet-Task 01MA7HJ529XH7T30KWVQ6XN7A5; review r1 fix round). Single
+# executable, never a shell. MUST be called only AFTER both locks are released — cleanup() is
+# the only call site: it calls this after _digest_lock_release and after the ticket-lock fd
+# closes, so every terminal outcome AND every early refusal (ticket lane_busy, digest
+# lane_busy, die_precondition, ...) lands on that one lock-free call (review r2: the digest
+# lane_busy branch used to call inline while the parent still held the ticket flock — the
+# child's fd close cannot release the parent's lock, and the inline FLEET_RELAY_DONE made
+# cleanup skip the relay for good). The relay takes the ticket as its next step, so it must
+# never observe this lane still holding the flock. Skips silently when the seam is unset, not an
+# executable file, this process already spawned it (FLEET_RELAY_DONE), the seat is review-class
+# (review/chain sub-steps never call the relay and never write relay state), a NON-FINAL
+# redispatch re-exec stands down (AFTER_RUN_REEXEC=1 with no classified outcome: the re-exec
+# chain replaces this process, the final process owns the one spawn), or no 26-char ticket id
+# resolved (no id to hand over: skip, never block — the dispatch itself adds no requirement).
+# The spawn: setsid (own session), stdin /dev/null, stdout+stderr to ONE log file, inherited
+# fds closed (the exec closes HETERO_ORIG_STDERR and the two lock fds before exec), never
+# waited on — the dispatch neither blocks on the relay nor can observe its rc (a failure or a
+# long sleep changes NOTHING: no result change, no exit-code change; the log path goes to
+# stderr as one relay_step_log= line). Seat/session identity vars are stripped from the
+# relay's env (FLEET_SEAT FLEET_MEMBER FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+# CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_CHILD_SESSION_ID
+# CHILD_SESSION_ID) so the relay never inherits a wrong seat identity; FLEET_RELAY_STEP itself
+# is unset in the relay's env (it is not a fleet-seat var the relay needs).
+fleet_relay_step() {
+  local seam="${FLEET_RELAY_STEP:-}"
+  [ -n "$seam" ] || return 0
+  [ "${FLEET_RELAY_DONE:-0}" -eq 1 ] && return 0
+  [ -x "$seam" ] && [ ! -d "$seam" ] || return 0
+  # Review/chain sub-steps are exempt (review r1 item C): the reviewer seat's dispatch is not
+  # the ticket's implementation step, and a relay call from it would race the real one.
+  dispatch_is_review_class && return 0
+  if [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && [ -z "${OUTCOME_STATUS:-}" ]; then
+    return 0
+  fi
+  local ticket="${HETERO_FLEET_TASK_ID:-}"
+  # Only a 26-char ULID is handed over; an unresolvable id means no call, never a block.
+  [[ "$ticket" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 0
+  FLEET_RELAY_DONE=1
+  local log="${FLEET_RELAY_LOG:-}"
+  if [ -z "$log" ]; then
+    log="$(mktemp -t "hetero-relay-${ticket}-XXXXXX" 2>/dev/null)" || {
+      printf 'dispatch-hetero: relay_step_log mktemp failed; relay not called\n' >&"${HETERO_ORIG_STDERR:-2}"
+      return 0
+    }
+    FLEET_RELAY_LOG="$log"
+  fi
+  # One stderr line naming the log (original stderr: later stages may point fd 2 elsewhere).
+  printf 'dispatch-hetero: relay_step_log=%s\n' "$log" >&"${HETERO_ORIG_STDERR:-2}" || true
+  # Detached spawn (review r1 item B): own session, stdin /dev/null, stdout+stderr to the log,
+  # inherited fds closed (HETERO_ORIG_STDERR + the ticket lock fds — same close idiom the
+  # end-sweep detached children use), backgrounded and NEVER waited: the dispatch does not
+  # block on the relay and cannot observe its rc. The exec's redirections apply to the exec'd
+  # process; the subshell's own fds stay closed across it.
+  (
+    [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+    [ -z "${HETERO_ORIG_STDERR:-}" ] || { exec {HETERO_ORIG_STDERR}>&-; } 2>/dev/null || true
+    unset FLEET_SEAT FLEET_MEMBER FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS \
+      CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID \
+      AUTOPILOT_CHILD_SESSION_ID CHILD_SESSION_ID
+    exec setsid env -u FLEET_RELAY_STEP timeout 60 "$seam" "$ticket" </dev/null >>"$log" 2>&1
+  ) &
+  disown 2>/dev/null || true
+  return 0
 }
 
 # dispatch_record_write_mode_mismatch — C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG). RECORD ONLY:
@@ -6084,6 +6180,10 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       [[ "$_ticket_holder" =~ ^[0-9]+$ ]] || _ticket_holder=null
       flock -u "$_ticket_meta_fd"
       exec {_ticket_meta_fd}>&-
+      # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE,
+      # detached, AFTER both of this process's lock fds are closed — the contender's flock -n
+      # probe from the relay MUST succeed, so no held fd may survive into the spawn.
+      fleet_relay_step || true
       printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\n' "$FLEET_TASK_RESOLVED" "$_ticket_holder"
       exit 0
     fi
@@ -6155,6 +6255,13 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
 ' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
         if [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
           echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
+          # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE.
+          # NO inline call here (review r2 fix): the parent STILL HOLDS the ticket flock on
+          # _ticket_lock_fd and the EXIT trap has not run yet, so a child closing its own copy
+          # of the fd cannot release the parent's lock — and the one inline call would set
+          # FLEET_RELAY_DONE, making cleanup skip the relay after it closes the fds for real.
+          # cleanup() below calls fleet_relay_step after _digest_lock_release and after the
+          # ticket fds close: the relay's flock -n probe then sees the lock free.
           printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
           exit 0
         fi
@@ -14242,6 +14349,11 @@ dispatch_detached_run() {
     # is durable. The parent's cleanup writes the unknown verdict ONLY when the child died
     # before running the hook, so at most one process ever calls it (receipt + DONE dedup).
     declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN LANE_ADMISSION_REPO_ROOT LANE_ADMISSION_HETERO_CLONE 2>/dev/null || true
+    # Fleet relay step (relay plan § Autopilot): the exactly-once guard must cross the setsid
+    # boundary with the hook state — the detached child owns the one relay spawn when its result
+    # is durable; the parent's cleanup skips on a DONE the child already set. The log path
+    # crosses too, so a second spawn in the same dispatch reuses the one log file.
+    declare -p FLEET_RELAY_DONE FLEET_RELAY_LOG 2>/dev/null || true
     # H01 registry wiring state + seam (plan 2026-12-18-wt-registry-a01-a02.md step 5): the
     # detached child runs the closeout (dispatch_residue_closeout -> _wt_reg_closeout), so the
     # seam env, the resource identity and the create/activate trace must cross the setsid
@@ -14275,7 +14387,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook 2>/dev/null || true
+      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step 2>/dev/null || true
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.

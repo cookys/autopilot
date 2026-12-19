@@ -51,8 +51,17 @@ function node(script, a) {
 
 const listed = node('lib/completion-queue.js', ['list', '--store', store, '--task', task]);
 const rows = listed.rc === 0 && listed.json && Array.isArray(listed.json.rows) ? listed.json.rows : [];
+// A clean repair leaves TWO rows for one episode: the old row (superseded_by + repair set) and a
+// NEW (task, new_sha) row at stage committed awaiting its own review. The new tip must not be
+// re-repaired on the next re-dispatch while it is simply waiting to be reviewed — a row whose
+// commit_sha is the superseded_by of another row is that repaired tip, never a stuck row of its
+// own. A merged row is done whatever it carries. Conversely the failure branch ignores BOTH the
+// repair record and the repaired-tip rule: a later real rejection on an already-repaired tip IS
+// stuck again and must re-drive exactly once.
+const repairedTips = new Set(rows.map((r) => r && r.superseded_by).filter(Boolean));
 const stuck = rows.filter((r) => r && /^[0-9a-f]{40}$/.test(r.commit_sha || '')
-  && !r.superseded_by && !r.merge && !r.repair && (r.stage === 'committed' || r.failure));
+  && r.stage !== 'merged' && !r.superseded_by && !r.merge
+  && ((!r.repair && r.stage === 'committed' && !repairedTips.has(r.commit_sha)) || Boolean(r.failure)));
 if (stuck.length === 0) out({ task, candidates: 0, results: [] });
 if (!classCmd) out({ task, candidates: stuck.length, skipped: 'no_class_cmd', results: [] });
 

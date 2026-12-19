@@ -219,7 +219,7 @@ function liveFacts(taskReading, doneWhen, git) {
 
 const ACTIONS = new Set(['deliverable', 'send_back', 'keep_waiting']);
 // Typed waiting_on (plan §4, the grammar of `fleet task progress … waiting --waiting-on <typed>`;
-// release:/go: shapes follow hooks/waiting-typed-guard.js):
+// release:/go: shapes follow the retired waiting-typed-guard grammar, kept in scripts/lib/readback-gate.js):
 //   task:<26碼>[@merged] | card:d-xxxxxxxx | person:<addr> msg:<id> | resource:… | external:…
 //   | release:<component>@<7-40 hex> | go:<26碼>
 const TYPED_WAIT_RE = /^(?:(?:task:[0-9A-HJKMNP-TV-Z]{26})(?:@merged)?|card:d-[0-9a-f]{8}|person:\S+ msg:\S+|resource:\S+|external:\S+|release:[a-z][a-z0-9_-]*@[0-9a-f]{7,40}|go:[0-9A-HJKMNP-TV-Z]{26})$/;

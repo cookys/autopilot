@@ -102,7 +102,11 @@ ENG_JSON_FILE="$(mktemp)"
 EFF_SIZE="${SIZE:-}"
 if [ -z "$EFF_SIZE" ] && [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
   _eng_runner="$(node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=n.engines[process.argv[2]]||{};process.stdout.write(String(e.runner||""))' "$CONFIG" "$ENGINE" 2>/dev/null || true)"
+  # Config top-level size wins over the fleet read (else CFG_SIZE_CFG below never applies).
   if [ "$_eng_runner" = "kimi" ]; then
+    EFF_SIZE="$(node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(n.size||""))' "$CONFIG" 2>/dev/null || true)"
+  fi
+  if [ "$_eng_runner" = "kimi" ] && [ -z "$EFF_SIZE" ]; then
     EFF_SIZE="$(command -v fleet >/dev/null 2>&1 && timeout 30 fleet task show "$TASK" --json 2>/dev/null \
       | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{const i=s.indexOf("{"),j=s.lastIndexOf("}");if(i<0||j<=i)return;try{const o=JSON.parse(s.slice(i,j+1));const z=String((o&&o.size)||"").toUpperCase();process.stdout.write(["XS","S","M","L","XL"].includes(z)?z:"")}catch{}})' 2>/dev/null || true)"
     if [ -z "$EFF_SIZE" ]; then

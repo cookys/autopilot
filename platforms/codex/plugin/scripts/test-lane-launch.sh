@@ -1239,6 +1239,23 @@ else
   fail "kimi model_by_size M: rc=$rc model='$model_m' out=$out"
 fi
 
+# Config top-level size beats the fleet read (MUST-FIX kimi-config-size-skipped): config
+# size=S, fleet says M, no --size -> the S model. Negative control: with the config-size
+# read removed the fleet M wins and this goes red.
+rm -rf "$w/runs"/* 2>/dev/null
+rm -f "$w/args.txt" "$w/env.txt"
+git -C "$w/clone" checkout -q --detach origin/develop 2>/dev/null || true
+git -C "$w/clone" branch -D lane/kisizeC-01MA1HY7AEYEPF35RGCFV7XERG >/dev/null 2>&1 || true
+node -e 'const fs=require("fs");const f=process.argv[1]+"/config.json";const c=JSON.parse(fs.readFileSync(f,"utf8"));c.size="S";fs.writeFileSync(f,JSON.stringify(c,null,2))' "$w"
+rc=0
+out=$(LANE_SHORT=kisizeC LANE_TEST_FLEET_SIZE=M run_kimi "$w" kimi) || rc=$?
+model_c="$(grep -A1 -- '--model' "$w/args.txt" | tail -1)"
+if [ "$rc" = 0 ] && [ "$model_c" = "kimi-for-coding" ]; then
+  pass "kimi config size S beats fleet size M -> kimi-for-coding"
+else
+  fail "kimi config-size precedence: rc=$rc model='$model_c' out=$out"
+fi
+
 # --- Case kimi-b (concurrency): the 4th concurrent k3.1-pro lane is refused.
 # max_parallel=3 slots under engines/<key>/; a 4th lane-launch of the SAME engine key
 # contends for the SAME slot files (one shared state dir) and ends fallback_capacity_timeout

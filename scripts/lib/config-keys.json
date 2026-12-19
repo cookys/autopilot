@@ -3602,6 +3602,20 @@
       "note": "Exactly 0 skips fleet-hookq and uses the fleet-hook run path; anything else routes through fleet-hookq when its binary exists."
     },
     {
+      "name": "AUTOPILOT_NATIVE_ENFORCE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": null,
+      "readers": [
+        "hooks/fleet-hook-run.sh",
+        "scripts/hook-native-status.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Exactly 0 stops fleet-hook-run.sh defaulting AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD and AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD to enforce for the fleet-hook binary (shipped default: enforce, Rust judges and blocks, node twin not started). Roll back one hook by setting its AUTOPILOT_HOOK_MODE_* to shadow (node judges). The node fallback path never sees the default."
+    },
+    {
       "name": "AUTOPILOT_GUARD_STATS",
       "kind": "env",
       "audience": "internal",

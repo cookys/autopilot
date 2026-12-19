@@ -66,7 +66,7 @@ rm -f "$HOOK_HOME/.autopilot/config.json"
 rm -rf "$AUTOPILOT_LIVE_DIR/context-budget"
 write_live() {
   mkdir -p "$AUTOPILOT_LIVE_DIR/context"
-  node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({schema_version:1,session_id:process.argv[2],written_at:new Date().toISOString(),writer:"statusline",model:{},context_window:{context_window_size:200000,used_percentage:1,total_input_tokens:Number(process.argv[3])}}))' "$AUTOPILOT_LIVE_DIR/context/${SID}.json" "$SID" "$1"
+  node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({schema_version:1,session_id:process.argv[2],written_at:new Date().toISOString(),writer:"statusline",model:{},context_window:{context_window_size:200000,total_input_tokens:Number(process.argv[3])}}))' "$AUTOPILOT_LIVE_DIR/context/${SID}.json" "$SID" "$1"
 }
 write_live 150000
 sleep 0.05

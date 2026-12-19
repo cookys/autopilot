@@ -190,16 +190,14 @@ row() { # id state waiting_on priority created_at title — one JSON object line
     "$1" "$2" "$3" "$4" "$5" "$6"
 }
 # The real `fleet tasks --json` prints a pretty-printed JSON ARRAY; the fixture matches that shape.
-# ID_D is an umbrella: the queue also carries a CHILD row naming ID_D as its parent, so the
-# candidate filter must refuse ID_D (umbrella tasks never open a branch — dispatch-hetero's
-# pre-flight would refuse the dispatch with reason umbrella_task, rc 3).
+# ID_D has a child; individual cases may make it eligible.
 write_queue() { # $1 = output file
   {
     printf '[\n'
     row "$ID_A" open null P1 2026-12-12T00:00:00Z "already merged" | sed 's/$/,/'
     row "$ID_B" open null P1 2026-12-12T01:00:00Z "second priority" | sed 's/$/,/'
     row "$ID_C" open '"release:x"' P0 2026-12-11T00:00:00Z "waiting ticket" | sed 's/$/,/'
-    row "$ID_D" open null P0 2026-12-10T00:00:00Z "umbrella ticket" | sed 's/$/,/'
+    row "$ID_D" done null P0 2026-12-10T00:00:00Z "umbrella ticket" | sed 's/$/,/'
     # P0 and OLDEST — if task_accepted/result_reported ever re-entered the allowlist these two
     # would sort first and win the pick. The pick must fall to ID_B.
     row "$ID_F" task_accepted null P0 2026-12-09T00:00:00Z "accepted, not open" | sed 's/$/,/'

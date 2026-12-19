@@ -5,6 +5,61 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: seam suites with Chinese-f
 export AUTOPILOT_FLEET_TASK=01M8F07CXPHRPDVC4JMFJDB8GM  # plan-review dispatches require a Fleet-Task id; fixture value
 . "$(dirname "$0")/lib.sh"
 
+# A host (or sandbox) that forbids non-privileged user namespaces makes the bwrap probe of the
+# non-Claude home deny sandbox (scripts/lib/nonclaude-home-deny.sh) fail, and every non-Claude
+# seat — codex/grok/cc-shim/agy — would die_precondition before its response seam answers. The
+# documented override keeps the suite about the plan-review contract; the deny gate has its own
+# suites (nonclaude-home-deny*.test.sh). Probe first, exactly like dispatch-kimi.test.sh.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
+# G9 leak guard: lib.sh ceilings GIT_CEILING_DIRECTORIES at ${TMPDIR:-/tmp} and $HOOK_TMPDIR, but
+# a plain directory directly under $TEST_TMP (e.g. not-a-git-repo) still walks up into the repo
+# that encloses the sandbox and discovers it. Ceiling at $TEST_TMP itself so the invalid-git
+# binding test below fails as intended. Precedent: advisory-relay.test.sh, codex-plugin-package.test.sh.
+export GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}$TEST_TMP"
+
+# The suite's private dirs (panel manifests, runs) go through scripts/lib/runtime-paths.js, which
+# refuses any chain below a parent not owned by this user or root. Some sandboxes make the whole
+# ambient TMPDIR chain unusable (the panel manifest then never lands — the best-effort writer only
+# warns); pick the first candidate the check accepts, exactly like dispatch-kimi.test.sh, so the
+# suite runs in both places.
+REAL_NODE_PROBE="$(command -v node)"
+plan_review_private_ok() { # $1 = candidate base dir
+  "$REAL_NODE_PROBE" -e '
+    const rp = require(process.argv[1]);
+    const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: process.argv[2] });
+    const r = rp.evaluateRunsDir(env);
+    process.exit(r.decision === "refuse" ? 1 : 0);
+  ' "$REPO_ROOT/scripts/lib/runtime-paths.js" "$1" 2>/dev/null
+}
+PLAN_REVIEW_PRIVATE_BASE=""
+for _cand in "${TMPDIR:-/tmp}" /dev/shm "$HOME"; do
+  [ -n "$_cand" ] && [ -d "$_cand" ] && [ -w "$_cand" ] || continue
+  if plan_review_private_ok "$_cand/plan-review-probe"; then PLAN_REVIEW_PRIVATE_BASE="$_cand"; break; fi
+done
+if [ -z "$PLAN_REVIEW_PRIVATE_BASE" ]; then
+  echo "FAIL [dispatch-plan-review] no usable private-dir base (runs/manifests) found" >&2
+  exit 1
+fi
+unset _cand
+PLAN_REVIEW_PRIVATE_RUNS="$(mktemp -d "$PLAN_REVIEW_PRIVATE_BASE/plan-review-runs-XXXXXX")" \
+  || { echo "FAIL [dispatch-plan-review] cannot create the runs base under $PLAN_REVIEW_PRIVATE_BASE" >&2; exit 1; }
+TMPDIR="$(mktemp -d "$PLAN_REVIEW_PRIVATE_BASE/plan-review-tmp-XXXXXX")" \
+  || { echo "FAIL [dispatch-plan-review] cannot create the scratch TMPDIR under $PLAN_REVIEW_PRIVATE_BASE" >&2; exit 1; }
+export TMPDIR AUTOPILOT_DISPATCH_RUNS_DIR="$PLAN_REVIEW_PRIVATE_RUNS"
+# Chain lib.sh's EXIT trap: the runs base and the scratch TMPDIR may live outside TEST_TMP
+# (e.g. /dev/shm when the ambient chain is refused here); clean both up, then hand back to
+# the standard TEST_TMP cleanup.
+cleanup_plan_review_private() {
+  if [ "$BASHPID" = "$__TEST_TOP_BASHPID" ]; then
+    rm -rf "$PLAN_REVIEW_PRIVATE_RUNS" 2>/dev/null || true
+    case "${TMPDIR:-}" in "$PLAN_REVIEW_PRIVATE_BASE"/plan-review-tmp-*) rm -rf "$TMPDIR" 2>/dev/null || true ;; esac
+  fi
+  cleanup_test_tmp
+}
+trap cleanup_plan_review_private EXIT
+
 SCRIPT="$REPO_ROOT/scripts/dispatch-plan-review.js"
 SCHEMA_CHECK="$REPO_ROOT/scripts/validate-json-schema.js"
 ARTIFACT_SCHEMA="$REPO_ROOT/schemas/plan-review-artifact.schema.json"
@@ -117,6 +172,7 @@ run_manifest() {
     --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE"
     --ticket "$ticket" --session-id "session-$generation" --generation "$generation"
     --manifest-file "$manifest" --state-dir "$STATE_DIR"
+    --timeout "${PLAN_REVIEW_TEST_TIMEOUT:-10s}"
   )
   [ -z "$disposition" ] || args+=(--disposition-file "$disposition")
   [ -z "$now" ] || args+=(--now "$now")
@@ -133,7 +189,8 @@ run_manifest_options() {
     node "$SCRIPT" \
       --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
       --ticket "$ticket" --session-id "session-$generation" --generation "$generation" \
-      --manifest-file "$manifest" --state-dir "$STATE_DIR" "$@"
+      --manifest-file "$manifest" --state-dir "$STATE_DIR" \
+      --timeout "${PLAN_REVIEW_TEST_TIMEOUT:-10s}" "$@"
 }
 
 copy_manifest() {
@@ -1529,7 +1586,9 @@ assert_artifact_schema "$OUT" "L: stale-capture artifact matches schema"
 
 # Panel manifest marker: the exhausted seat row records unratified availability;
 # dispatch-status --panel surfaces it (display-only).
-VBP_PANEL_DIR="$TEST_TMP/vbp-panels"
+# Runs base: the private scratch directory (TEST_TMP may sit under a refused chain on this host — the
+# best-effort panel writer then only warns and the manifest never lands).
+VBP_PANEL_DIR="$TMPDIR/vbp-panels"
 mkdir -p "$VBP_PANEL_DIR"
 VBP_MANIFEST_P="$TEST_TMP/vbp-manifest-p.json"
 copy_manifest vbp-panel-plan "$VBP_MANIFEST_P"
@@ -1618,27 +1677,32 @@ assert n==1,'no Settings section to pin the implementer in'
 s=re.sub(r'^- allow_same_runner_dual_seat:.*\n?','',s,flags=re.M)
 open(p,'w').write(s)
 PY2
-DUAL_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+# Legacy chair/deep response seams (same env names the legacy-compatibility case above uses):
+# the guard assertions below are about the runner refusal/warning text, not about model output —
+# without a seam these cases spawn REAL runner CLIs (real claude/agy), which on this host hang
+# on auth and blow the suite's wall cap. The seam answers both seats without spending a token.
+DUAL_SEAM_ENV=(AUTOPILOT_PLAN_REVIEW_RESPONSE_FILE="$READY" AUTOPILOT_PLAN_REVIEW_DEEP_RESPONSE_FILE="$READY")
+DUAL_OUT="$(env "${DUAL_SEAM_ENV[@]}" REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
   node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
   --ticket dual-1 --session-id s-dual --generation 1 --state-dir "$STATE_DIR" \
-  --runner cc-shim --model MiniMax-M3 --effort high \
+  --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s \
   --deep-runner codex --deep-model gpt-5.5 --deep-effort high 2>&1)"; DUAL_RC=$?
 assert_neq "0" "$DUAL_RC" "legacy CLI: --deep-runner on the implementer's runner is refused"
 assert_contains "$DUAL_OUT" "runs on the implementer's own runner 'codex'" "legacy CLI: refusal names the runner"
 assert_contains "$DUAL_OUT" "same rule resolve-review-loop.sh applies" "legacy CLI: refusal says it is the resolver's rule"
-DUAL_OUT2="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+DUAL_OUT2="$(env "${DUAL_SEAM_ENV[@]}" REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
   node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
   --ticket dual-2 --session-id s-dual2 --generation 1 --state-dir "$STATE_DIR" \
-  --runner cc-shim --model MiniMax-M3 --effort high \
+  --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s \
   --deep-runner agy --deep-model gemini-3.8-flash-medium --deep-effort high 2>&1)"
 assert_not_contains "$DUAL_OUT2" "implementer's own runner" "legacy CLI: a different runner is not refused by the guard"
 # the copy above has the key removed (the repo config may set it on); append it for the lift cases
 # (DUAL_OUT3 below is the negative control: with the key on, the refusal must disappear)
 printf '\n- allow_same_runner_dual_seat: on\n' >> "$DUAL_CFG"
-DUAL_OUT3="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+DUAL_OUT3="$(env "${DUAL_SEAM_ENV[@]}" REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
   node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
   --ticket dual-3 --session-id s-dual3 --generation 1 --state-dir "$STATE_DIR" \
-  --runner cc-shim --model MiniMax-M3 --effort high \
+  --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s \
   --deep-runner codex --deep-model gpt-5.5 --deep-effort high 2>&1)"
 assert_not_contains "$DUAL_OUT3" "implementer's own runner 'codex':" "legacy CLI: allow_same_runner_dual_seat: on lifts the refusal"
 assert_contains "$DUAL_OUT3" "allow_same_runner_dual_seat is ON" "legacy CLI: …but says so"
@@ -1654,9 +1718,14 @@ REG_PLAN="$REG_REPO/$REG_PLANS/2026-01-01-widget.md"
 printf '%s\n' '# Plan' 'Build the next vertical slice.' >"$REG_PLAN"
 
 # No docs/projects/INDEX.md at all -> auto-allowed, no refusal.
-NOIDX_OUT="$(AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
+# Legacy seat path (--runner/--model without --manifest-file) builds a chair seat; without a
+# response seam these cases dispatch the REAL runner CLI (auth hang on this host). The seam
+# answers the seat; the assertions stay about the registration refusal text. Same fix shape as
+# the DUAL section below.
+REG_CHAIR_SEAM=(AUTOPILOT_PLAN_REVIEW_RESPONSE_FILE="$READY")
+NOIDX_OUT="$(env "${REG_CHAIR_SEAM[@]}" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
   --plan-file "$REG_PLAN" --rubric-file "$RUBRIC_FILE" --ticket reg-noidx --session-id s-reg-noidx \
-  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high 2>&1)"
+  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s 2>&1)"
 assert_not_contains "$NOIDX_OUT" "plan_unregistered" \
   "no docs/projects/INDEX.md at all auto-allows (no plan_unregistered refusal)"
 
@@ -1683,9 +1752,9 @@ assert_contains "$UNREG_OUT" "plan_unregistered" "the refusal names plan_unregis
 assert_contains "$UNREG_OUT" "| 2026-01-01 |" "the refusal shows the exact row to paste"
 
 # --allow-unregistered lifts the refusal even with INDEX.md present and no row.
-ALLOW_OUT="$(AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
+ALLOW_OUT="$(env "${REG_CHAIR_SEAM[@]}" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
   --plan-file "$REG_PLAN" --rubric-file "$RUBRIC_FILE" --ticket reg-allow --session-id s-reg-allow \
-  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high \
+  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s \
   --allow-unregistered 2>&1)"
 assert_not_contains "$ALLOW_OUT" "plan_unregistered" "--allow-unregistered lifts the refusal"
 
@@ -1701,9 +1770,9 @@ s = s.replace(
 )
 open(p, "w").write(s)
 PY
-REG_OUT="$(AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
+REG_OUT="$(env "${REG_CHAIR_SEAM[@]}" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
   --plan-file "$REG_PLAN" --rubric-file "$RUBRIC_FILE" --ticket reg-ok --session-id s-reg-ok \
-  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high 2>&1)"
+  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s 2>&1)"
 assert_not_contains "$REG_OUT" "plan_unregistered" "a plan with an active INDEX row is never refused"
 
 # --- payload-scaled seat timeout, --timeout usage, and --rubric-file from --repo-root (2026-11-12) ---
@@ -2324,7 +2393,8 @@ assert_neq "$CODEX_SHA_ACTUAL" "$CODEX_SHA_EMPTY_DIGEST" \
 assert_eq "$CODEX_SHA_ACTUAL" "$CODEX_SHA_EXPECTED" \
   "codex attempt envelope stderr_sha256 equals sha256 of actual codex stderr file bytes"
 
-# Negative control: reverting the codex stderr read falls back to empty wrapper stderr_sha256 and mismatches actual codex stderr.
+# Negative control: reverting the codex stderr read falls back to the wrapper's own stderr and no longer matches actual codex stderr.
+# Capture the wrapper stderr used by the mutant: it can be empty or contain a deny-gate warning.
 CODEX_SHA_MUTANT_TREE="$CODEX_SHA_DIR/mutant-tree"
 node - "$REPO_ROOT" "$CODEX_SHA_MUTANT_TREE" <<'NODE'
 const fs = require('fs');
@@ -2341,7 +2411,7 @@ for (const name of fs.readdirSync(path.join(repoRoot, 'scripts'))) {
 }
 NODE
 sed_mutant "$SCRIPT" "$CODEX_SHA_MUTANT_TREE/scripts/dispatch-plan-review.js" \
-  's/stderr = fs\.readFileSync(codexStderrPath);/void codexStderrPath;/'
+  's/stderr = fs\.readFileSync(codexStderrPath);/fs.writeFileSync(process.env.CODEX_SHA_WRAPPER_STDERR, stderr);/'
 CODEX_SHA_MUTANT_MANIFEST="$CODEX_SHA_DIR/mutant-manifest.json"
 node - "$CODEX_SHA_MANIFEST" "$CODEX_SHA_MUTANT_MANIFEST" <<'NODE'
 const fs = require('fs');
@@ -2352,6 +2422,7 @@ NODE
 CODEX_SHA_MUTANT_OUT="$CODEX_SHA_DIR/mutant-out.json"
 CODEX_SHA_MUTANT_STDERR_PATH_FILE="$CODEX_SHA_DIR/mutant-stderr-path"
 CODEX_SHA_STDERR_PATH_FILE="$CODEX_SHA_MUTANT_STDERR_PATH_FILE" \
+CODEX_SHA_WRAPPER_STDERR="$CODEX_SHA_DIR/wrapper-stderr" \
 TMPDIR="$CODEX_SHA_TMP" PATH="$CODEX_SHA_BIN:$PATH" WORKER_MOUNT_FORCE_MODE=no_root \
 AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_MS=0 AUTOPILOT_STABLE_POLLS=1 \
   node "$CODEX_SHA_MUTANT_TREE/scripts/dispatch-plan-review.js" \
@@ -2362,10 +2433,15 @@ AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_M
   > "$CODEX_SHA_MUTANT_OUT"; EXIT=$?
 assert_exit_code "$EXIT" "0" "negative-control mutant codex seat review finishes"
 CODEX_SHA_MUTANT_ACTUAL="$(json_field "$(cat "$CODEX_SHA_MUTANT_OUT")" attempts.0.transport_envelope.output_digests.stderr_sha256 2>/dev/null || printf 'missing-mutant-stderr-sha256')"
-assert_eq "$CODEX_SHA_MUTANT_ACTUAL" "$CODEX_SHA_EMPTY_DIGEST" \
-  "negative control: without codex stderr read, stderr_sha256 collapses to empty-string sha256"
+CODEX_SHA_WRAPPER_EXPECTED="$(
+  node -e 'const crypto = require("crypto"), fs = require("fs");
+process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' \
+    "$CODEX_SHA_DIR/wrapper-stderr" || printf 'missing-wrapper-stderr'
+)"
+assert_eq "$CODEX_SHA_MUTANT_ACTUAL" "$CODEX_SHA_WRAPPER_EXPECTED" \
+  "negative control: stderr_sha256 equals sha256 of wrapper stderr bytes"
 assert_neq "$CODEX_SHA_MUTANT_ACTUAL" "$CODEX_SHA_EXPECTED" \
-  "negative control: empty-string stderr_sha256 fails the actual-stderr digest equality check"
+  "negative control: without codex stderr read, stderr_sha256 fails the actual-stderr digest equality check"
 
 # ─── Fleet-Task dispatch on a PM-console repo still succeeds (the admission gate was removed
 #     on PM ruling 2026-12-19, 01MA7Q5280E081C83MCY7SBA7E; the open-task path must not regress) ───
@@ -2432,8 +2508,10 @@ node -e 'const fs=require("fs");fs.appendFileSync(process.argv[1],"\n".repeat(30
 GROWTH_BASELINE="$(json_field "$(cat "$GROWTH_STATE")" baseline_plan_bytes)"
 GROWTH_NOW="$(json_field "$(cat "$GROWTH_STATE")" started_at)"
 # Negative control: without the flag the round must refuse, not dispatch.
+# --timeout 2s keeps the one dispatched seat (confirmed growth proceeds) inside the suite's 300s cap:
+# the effort-scaled default would be ~1200s per seat on a host where the seat actually waits.
 OUT="$(run_manifest_options growth-confirm 1 "$GROWTH_MANIFEST" "$(sequence "architect=$MUST_NOT_READ")" \
-  --now "$GROWTH_NOW" 2>"$TEST_TMP/growth-refuse.err")"; EXIT=$?
+  --now "$GROWTH_NOW" --timeout 2s 2>"$TEST_TMP/growth-refuse.err")"; EXIT=$?
 assert_exit_code "$EXIT" "2" "growth stop without --confirm-growth refuses with exit 2"
 assert_eq "$(json_field "$OUT" policy_reason)" "plan_growth_hard_stop" "growth refusal names the policy reason"
 assert_eq "$(json_field "$OUT" terminal)" "false" "growth refusal is not terminal"
@@ -2466,9 +2544,10 @@ assert_eq "$(json_field "$(cat "$GROWTH_STATE")" terminal)" "false" \
   "growth refusal writes no terminal lock into state"
 assert_eq "$(json_length "$(cat "$GROWTH_STATE")" claims)" "0" \
   "growth refusal acquires no claim"
-# The same session continues with the flag: the round proceeds and records reason plus ratio.
+# --timeout 2s keeps this four-seat round inside the suite's 300s cap; the effort-scaled seat
+# default (~1200s) would outlive it on any host where a seat actually waits on the timeout.
 OUT="$(run_manifest_options growth-confirm 1 "$GROWTH_MANIFEST" \
-  "$(sequence "architect=$READY")" --now "$GROWTH_NOW" \
+  "$(sequence "architect=$READY")" --now "$GROWTH_NOW" --timeout 2s \
   --confirm-growth "scope grew to fold the generation-1 blocker fixes" 2>"$TEST_TMP/growth-confirm.err")"; EXIT=$?
 assert_exit_code "$EXIT" "0" "confirmed growth round proceeds normally"
 assert_eq "$(json_field "$OUT" verdict)" "READY" "confirmed growth round reaches the panel verdict"

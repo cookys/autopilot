@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+set -euo pipefail
+hooks=$(cd "$(dirname "$0")/.." && pwd)
+box=$(mktemp -d)
+trap 'rm -rf "$box"' EXIT
+export HOME="$box/home" XDG_STATE_HOME="$box/state" CLAUDE_PLUGIN_ROOT="$box"
+export FLEET_SEAT=fixture FLEET_HOOK_OFF=1 AUTOPILOT_GUARD_STATS=off
+unset AUTOPILOT_GATE_EVENTS
+mkdir -p "$HOME" "$box/hooks"
+cp -R "$hooks/_shared" "$box/hooks/"
+registry="$box/hooks/gates-registry.tsv"
+nongate="$box/hooks/gates-nongate.txt"
+events="$XDG_STATE_HOME/autopilot/gate-events.jsonl"
+header=$'id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt\trepo\tkind\tsource'
+payload='{"tool_name":"Bash","tool_input":{"command":"fixture"}}'
+cat >"$box/hooks/probe.js" <<'JS'
+const fs = require('fs');
+fs.appendFileSync(process.env.HOME + '/ran', fs.readFileSync(0));
+console.log('{"hookSpecificOutput":{"permissionDecision":"deny"}}');
+process.exit(2);
+JS
+
+failures=0
+check() {
+  local label=$1 want=$2 result=$3 rc=0
+  rm -f "$HOME/ran" "$events"
+  printf '%s' "$payload" | "${runner[@]}" >"$box/out" || rc=$?
+  if [[ $rc != "$want" ]] ||
+     { [[ $want == 0 ]] && [[ -e "$HOME/ran" || -s "$box/out" ]]; } ||
+     { [[ $want == 2 ]] && ! { grep -q deny "$box/out" && cmp -s "$HOME/ran" <(printf '%s' "$payload"); }; } ||
+     { [[ $result == none ]] && [[ -s "$events" ]]; } ||
+     { [[ $result != none ]] && ! node - "$events" "$result" <<'JS'
+const fs = require('fs');
+const assert = require('assert/strict');
+const [file, result] = process.argv.slice(2);
+if (!fs.existsSync(file)) process.exit(1);
+const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+const event = JSON.parse(lines[lines.length - 1]);
+const digest = require('crypto').createHash('sha1').update('{"command":"fixture"}').digest('hex').slice(0, 12);
+assert.deepEqual(event, {at:new Date(event.at).toISOString(), gate:'probe', seat:'fixture',
+  result, ms:event.ms, tool:'Bash', digest});
+assert(Number.isInteger(event.ms) && event.ms >= 0);
+JS
+     }; then
+    echo "FAIL $label rc=$rc expected=$want event=$result"
+    failures=$((failures+1))
+  else
+    echo "PASS $label"
+  fi
+}
+row() {
+  printf '%s\nprobe\tautopilot\t\t2000-01-01\t%s\t%s\t%s\tautopilot\thook\thooks/probe.js\n' "$header" "$1" "$2" "$3" >"$registry"
+}
+for mode in preload shell; do
+  echo "route $mode"
+  runner=(sh "$hooks/fleet-hook-run.sh" probe)
+  if [[ $mode == preload ]]; then
+    runner=(node --require "$box/hooks/_shared/gate-preload.js" "$box/hooks/probe.js")
+  fi
+  echo observer >"$nongate"
+  echo "$header" >"$registry"
+  check a 0 skipped_unregistered
+  if grep -q $'^probe\t' "$registry"; then
+    echo "FAIL a-no-row"; failures=$((failures+1))
+  fi
+  printf 'source\tkind\trepo\thard_exempt\tenabled\texpires\tadded_at\tincident\towner_repo\tid\nhooks/probe.js\thook\tautopilot\t0\t0\t2099-01-01\t2000-01-01\t\tautopilot\tprobe\n' >"$registry"
+  check reordered 0 skipped_disabled
+  row 2099-01-01 0 0
+  check b 0 skipped_disabled
+  row 2000-01-15 1 0
+  check c 0 skipped_expired
+  row 2000-01-15 1 1
+  check d 2 deny
+  rm "$registry"
+  check e 2 deny
+  # The missing-table fail-open must not create a registry row.
+  if grep -q $'^probe\t' "$registry" 2>/dev/null; then
+    echo "FAIL e-no-row-on-corrupt"; failures=$((failures+1))
+  fi
+  echo "$header" >"$registry"
+  echo probe >"$nongate"
+  check f 2 none
+  echo observer >"$nongate"
+  row "$(date +%F)" 1 0
+  check inclusive 2 deny
+  AUTOPILOT_GATE_EVENTS=off check off 2 none
+  printf 'broken\n' >"$registry"
+  check corrupt 2 deny
+  if grep -q $'^probe\t' "$registry"; then
+    echo "FAIL corrupt-no-row"; failures=$((failures+1))
+  fi
+  printf '%s\nbad row\n' "$header" >"$registry"
+  check bad-row 2 deny
+  if grep -q $'^probe\t' "$registry"; then
+    echo "FAIL bad-row-no-row"; failures=$((failures+1))
+  fi
+done
+export FLEET_HOOK_BIN="$box/bin" FLEET_HOOKQ_BIN="$box/q" FLEET_HOOK_OFF=0 AUTOPILOT_HOOKQ=1
+cat >"$box/bin" <<'SH'
+#!/bin/sh
+cat >"$HOME/ran"
+echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'
+echo 'fleet-hook-ok v1 probe block' >&2
+exit 2
+SH
+chmod +x "$box/bin"
+row 2099-01-01 0 1
+check binary-disabled 0 skipped_disabled
+row 2099-01-01 1 0
+check binary-deny 2 deny
+cp "$box/bin" "$box/q"
+check hookq-deny 2 deny
+row 2000-01-15 1 0
+check hookq-expired 0 skipped_expired
+export FLEET_HOOK_OFF=1 AUTOPILOT_HOOK_BRANCH_PROTECTION=1
+ln -s "$hooks/../scripts" "$box/scripts"
+cp "$hooks"/{post-tool-chain,post-tool-chain-lib,opt-in-multiplexer,stop-aggregator-lib}.js "$box/hooks/"
+cp "$hooks/opt-in-manifest.json" "$box/hooks/"
+for stem in ask-decision foreman-guard branch-protection inbox-drain-gate; do
+  cp "$box/hooks/probe.js" "$box/hooks/$stem.js"
+done
+direct=$(node -p "Object.values(require('$hooks/hooks.json').hooks).flatMap(gs=>gs.flatMap(g=>g.hooks)).find(h=>h.command.endsWith('/ask-decision.js')).command")
+# Unregistered chain members pass without running or registering.
+echo "$header" >"$registry"
+echo observer >"$nongate"
+rm -f "$HOME/ran" "$events"
+rc=0
+sh "$hooks/fleet-hook-run.sh" post-tool-chain --pre foreman-guard <<<"$payload" >"$box/out" || rc=$?
+if [[ $rc == 0 && ! -e "$HOME/ran" && ! -s "$box/out" ]] && ! grep -q $'^foreman-guard\t' "$registry"; then
+  echo "PASS chain-unregistered"
+else
+  echo "FAIL chain-unregistered rc=$rc"
+  failures=$((failures+1))
+fi
+# Check successful execution and warning output, rotation, and a failed log write.
+row 2099-01-01 1 0
+export AUTOPILOT_GATE_EVENTS="$box/custom.jsonl" AUTOPILOT_GUARD_STATS_MAX_BYTES=1
+cat >"$box/hooks/probe.js" <<'JS'
+const fs = require('fs');
+fs.readFileSync(0);
+if (process.argv[2] === 'warn') fs.writeSync(1, '{"systemMessage":"fixture"}');
+JS
+sh "$hooks/fleet-hook-run.sh" probe <<<"$payload"
+sh "$hooks/fleet-hook-run.sh" probe warn <<<"$payload" >"$box/out"
+grep -q '"result":"allow"' "$box/custom.jsonl.1"
+grep -q '"result":"warn"' "$box/custom.jsonl"
+grep -q systemMessage "$box/out"
+AUTOPILOT_GATE_EVENTS="$box" sh "$hooks/fleet-hook-run.sh" probe <<<"$payload"
+echo "PASS allow, warn, override, rotation, write error"
+unset AUTOPILOT_GATE_EVENTS AUTOPILOT_GUARD_STATS_MAX_BYTES
+cp "$hooks/gates-registry.tsv" "$registry"
+cp "$hooks/gates-nongate.txt" "$nongate"
+echo 'process.exit(2)' >"$box/hooks/probe.js"
+# Register probe disabled so the measured dispatch exercises the disabled lookup.
+printf 'probe\tautopilot\t\t2000-01-01\t2099-01-01\t0\t0\tautopilot\thook\thooks/probe.js\n' >>"$registry"
+# Measure the shell dispatch from bash to avoid charging a Node process fork to the lookup.
+times=()
+for i in 1 2 3 4 5; do
+  start=${EPOCHREALTIME:-0}
+  AUTOPILOT_GATE_EVENTS=off sh "$hooks/fleet-hook-run.sh" probe <<< '{}' || :
+  end=${EPOCHREALTIME:-0}
+  if [[ $start != 0 ]]; then times+=("$(( ${end/./} - ${start/./} ))"); fi
+done
+if (( failures )); then echo "$failures failed"; fi
+node - "$hooks" "${times[@]}"  <<'JS'
+const dir = process.argv[2];
+const fs = require('fs');
+const assert = require('assert/strict');
+const read = name => fs.readFileSync(dir + '/' + name, 'utf8').trimEnd().split('\n');
+const { registry } = require(dir + '/_shared/gate-registry.js');
+const start = performance.now();
+const lookup = registry(dir);
+assert.equal(lookup('context-budget'), 'observer');
+const elapsed = performance.now() - start;
+console.log('registry ms', elapsed);
+assert(elapsed < 20);
+const micros = process.argv.slice(3).map(Number).sort((a,b) => a-b);
+if (micros.length) {
+  const median = micros[2] / 1000;
+  console.log('shell skip median ms', median);
+  assert(median < 20);
+}
+const rows = read('gates-registry.tsv');
+assert.equal(rows.shift(), 'id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt\trepo\tkind\tsource');
+const names = new Set(read('gates-nongate.txt'));
+for (const row of rows) {
+  const [id, ...fields] = row.split('\t');
+  assert(!names.has(id), id);
+  assert.equal(fields.length, 9);
+  assert.equal(fields[6], 'autopilot', id);
+  assert.equal(fields[7], 'hook', id);
+  assert.equal(fields[8], `hooks/${id}.js`, id);
+  assert.match(fields[1], /^(?:[A-Za-z0-9]{26})?$/);
+  for (const date of fields.slice(2,4)) assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
+  for (const flag of fields.slice(4,6)) assert.match(flag, /^[01]$/);
+  if (fields[5] === '1') assert(['claude-home-read-guard', 'cn-cli-outbound-guard',
+    'commit-secret-scan', 'native-msg-record'].includes(id), id);
+  names.add(id);
+}
+for (const groups of Object.values(require(dir + '/hooks.json').hooks)) {
+  for (const {hooks} of groups) for (const {command} of hooks) {
+    const words = command.split('/hooks/').pop().split(' ');
+    if (words[0] === 'fleet-hook-run.sh') words.shift();
+    const stem = words.shift().replace(/\.js$/, '');
+    assert(names.has(stem), stem);
+    if (['post-tool-chain','stop-aggregator'].includes(stem))
+      for (const member of words.filter(w => !w.startsWith('--'))) assert(names.has(member), member);
+  }
+}
+JS
+(( failures == 0 ))

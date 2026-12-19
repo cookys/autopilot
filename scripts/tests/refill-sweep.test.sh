@@ -510,27 +510,13 @@ cat > "$FAKE_DIR/queue" <<'QUEUE'
 [{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template"},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}]},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child"},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two"},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","title":"umbrella parent"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"done","parent_task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","title":"umbrella child"},{"task_id":"01PPPPPPPPPPPPPPPPPPPPPPPP","state":"task_accepted","title":"normal P"},{"task_id":"01QQQQQQQQQQQQQQQQQQQQQQQQ","state":"accepted","title":"normal Q"},{"task_id":"01RRRRRRRRRRRRRRRRRRRRRRRR","state":"result_reported","title":"normal R"}]
 QUEUE
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
-assert_contains "$out" '"startable":4' 'chat, subagent and normal tickets remain startable'
+assert_contains "$out" '"startable":6' 'parents and normal tickets remain startable'
 assert_contains "$out" '"max_start_per_round":2' 'default round cap is two'
-for reason in no_title escalation_template wait_expired last_fail open_child umbrella; do
+for reason in no_title escalation_template wait_expired last_fail; do
   assert_contains "$out" "\"reason\":\"$reason\"" "queue exclusion $reason"
 done
-# The umbrella parent (01NNN…) is named by a child row: dispatch-refill's pick would skip it
-# (umbrella tasks never open a branch), so the sweep must report it, not count it startable.
-assert_not_contains "$out" '"startable":5' 'the umbrella parent is not counted startable'
-# Negative control: with the umbrella reason removed, the umbrella parent counts startable —
-# the assertion above would go red. Mutate the script copy and run the same queue through it.
-MUT_UMB="$(dirname "$SCRIPT")/.refill-sweep-mutant-umb.$$.sh"
-sed 's|if (rows.some(child => child && typeof child === "object" && child !== r && String(child.parent_task_id ?? "") === id)) {|if (false) {|' "$SCRIPT" > "$MUT_UMB"
-if cmp -s "$SCRIPT" "$MUT_UMB"; then
-  fail 'refill-sweep: umbrella mutant identical to the real script (mutation anchor missed)'
-else
-  chmod +x "$MUT_UMB"
-  out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_UMB" bash "$MUT_UMB" --seat alpha --dry-run)"
-  assert_contains "$out_mut" '"startable":5' 'umbrella mutant counts the parent startable (filter is load-bearing)'
-  assert_not_contains "$out_mut" '"reason":"umbrella"' 'umbrella mutant reports no umbrella reason'
-fi
-rm -f "$MUT_UMB"
+assert_not_contains "$out" '"reason":"umbrella"' 'parent with completed child is eligible'
+assert_not_contains "$out" '"reason":"open_child"' 'parent with running child is eligible'
 # ---- queued candidacy (PM 01MA0PMT7K point 4): task_requeue returns a ticket to `queued`, and the
 # sweep must pick it up alongside `open` in the same P0/P1/oldest order. The assignee read already
 # returns every state, so no separate queued-by-state query exists — only the candidate filter and

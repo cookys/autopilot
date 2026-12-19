@@ -42,6 +42,67 @@ if [ -n "$name" ] && [ -r "$opt_in_manifest" ]; then
   fi
 fi
 
+# Resolve before hookq, fleet-hook and the sh fast paths. Do not start Node for
+# the lookup. An unreadable file or invalid row keeps the previous dispatch.
+gate_dir="${CLAUDE_PLUGIN_ROOT}/hooks"
+gate_shared="$gate_dir/_shared"
+# A separately installed wrapper may serve a plugin with just the table and hook files.
+if [ ! -r "$gate_shared/gate-registry.js" ] && [ -r "${0%/*}/_shared/gate-registry.js" ]; then
+  gate_shared="${0%/*}/_shared"
+fi
+gate_cli="$gate_shared/gate-registry.js"
+gate_preload="$gate_shared/gate-preload.js"
+gate_event() {
+  [ -r "$gate_cli" ] && [ "$gate_action" != observer ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] || return 0
+  node "$gate_cli" "$@" >/dev/null 2>&1 || :
+}
+gate_lookup() {
+  [ -f "$gate_dir/gates-registry.tsv" ] || return 1
+  gate_observers="$gate_dir/gates-nongate.txt"
+  [ -f "$gate_observers" ] && [ -r "$gate_observers" ] || gate_observers=/dev/null
+  gate_today=$(date +%F) || return 1
+  # Columns are located by header name, independent of their order.
+  gate_header="id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt"
+  LC_ALL=C awk -F '\t' -v today="$gate_today" -v names="$*" -v want="$gate_header" '
+    { sub(/\r$/, "") }
+    FILENAME == ARGV[1] { observers[$0]=1; next }
+    FNR == 1 {
+      n=split($0,h,"\t")
+      m=split(want,w,"\t")
+      if (n<m) exit 1
+      for (i=1; i<=n; i++) { if (h[i] in col) exit 1; col[h[i]]=i }
+      for (i=1; i<=m; i++) if (!(w[i] in col)) exit 1
+      header=1; next
+    }
+    !NF { next }
+    function day(s,   y,m,d,n) {
+      if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) return 0
+      y=substr(s,1,4)+0; m=substr(s,6,2)+0; d=substr(s,9,2)+0
+      n=m==2 ? 28+(y%4==0 && (y%100!=0 || y%400==0)) : (m==4 || m==6 || m==9 || m==11 ? 30 : 31)
+      return m>=1 && m<=12 && d>=1 && d<=n
+    }
+    NF != n || !$(col["id"]) || !$(col["owner_repo"]) || ($(col["incident"])!="" && length($(col["incident"]))!=26) || !day($(col["added_at"])) || !day($(col["expires"])) ||
+      $(col["enabled"]) !~ /^[01]$/ || $(col["hard_exempt"]) !~ /^[01]$/ || ($(col["id"]) in rows) { bad=1; exit 1 }
+    { id=$(col["id"]); rows[id]=($(col["enabled"])==0 ? "skipped_disabled" : ($(col["hard_exempt"])==0 && today>$(col["expires"]) ? "skipped_expired" : "run")) }
+    END {
+      if (bad || !header || !day(today)) exit 1
+      n=split(names,a," ")
+      chain=a[1]=="post-tool-chain"
+      for (i=chain?3:1; i<=n; i++) {
+        id=a[i]
+        action=(id in rows ? rows[id] : (id in observers ? "observer" : "skipped_unregistered"))
+        if (!chain) { print action; exit }
+        if (action ~ /^skipped_/) { print "filter"; exit }
+      }
+      print "observer"
+    }
+  ' "$gate_observers" "$gate_dir/gates-registry.tsv"
+}
+gate_action=$(gate_lookup "$@" 2>/dev/null) || gate_action=run
+case $gate_action in
+  skipped_*) gate_event "$gate_action" "$name"; exit 0 ;;
+esac
+
 # Native enforce default (單 01MA6CR59E): decision-gate-guard and class-close-guard have a Rust live path in fleet-hook
 # that is shadow by default, which leaves the node twin running too (CPU). Unless AUTOPILOT_NATIVE_ENFORCE=0 or the
 # mode env is already set (set it to shadow to roll back to node judgement), the binary stages below get enforce for
@@ -61,6 +122,9 @@ node_fallback() {
   shift
   [ -z "$nativeenf_dg" ] || unset AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD
   [ -z "$nativeenf_cc" ] || unset AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD
+  if [ -r "$gate_preload" ] && [ "$name" != post-tool-chain ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ]; then
+    exec node --require "$gate_preload" "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
+  fi
   exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
 }
 
@@ -121,6 +185,7 @@ if [ "$name" = fleet-send-work-order-guard ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}
       esac
     fi
     if [ -n "$ptskip" ]; then
+      gate_event allow "$name" <"$ptreplay"
       rm -f "$ptreplay" 2>/dev/null
       exit 0
     fi
@@ -264,6 +329,18 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
   esac
 fi
 
+# Native chains expose only an aggregate verdict. Use the member-aware runner
+# when a member needs filtering or when a tool payload needs per-gate events.
+if [ "$name" = post-tool-chain ] && [ -r "$gate_cli" ]; then
+  case "$gate_action" in
+    filter) node_fallback_replay "$@" ;;
+    observer)
+      if [ "${AUTOPILOT_GATE_EVENTS:-}" != off ]; then
+        case $ptpayload in ''|*'"tool_name"'*) node_fallback_replay "$@" ;; esac
+      fi ;;
+  esac
+fi
+
 if [ "${FLEET_HOOK_OFF:-}" = 1 ] || [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
   node_fallback_replay "$@"
 fi
@@ -360,7 +437,11 @@ if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ] && [ -n
   case $qstatus in
     0|2)
       cat "$tmp/qout"
-      case $(tail -n 1 "$tmp/qerr") in
+      marker=$(tail -n 1 "$tmp/qerr")
+      verdict=
+      case $marker in "fleet-hook-ok v1 $name "*) verdict=${marker##* } ;; esac
+      gate_event record "$name" "$qstatus" "$tmp/qout" "$verdict" "$start_ms" <"$tmp/in"
+      case $marker in
         "fleet-hook-ok v1 $name "*) sed '$d' "$tmp/qerr" >&2 ;;
         *) cat "$tmp/qerr" >&2 ;;
       esac
@@ -384,6 +465,7 @@ case $status in
     marker=$(tail -n 1 "$tmp/err")
     case $marker in
       "fleet-hook-ok v1 $name allow"|"fleet-hook-ok v1 $name warn"|"fleet-hook-ok v1 $name block")
+        gate_event record "$name" "$status" "$tmp/out" "${marker##* }" "$start_ms" <"$tmp/in"
         cat "$tmp/out"
         sed '$d' "$tmp/err" >&2
         exit "$status"

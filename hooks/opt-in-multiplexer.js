@@ -113,6 +113,8 @@ function main() {
     toolName = payload.tool_name || payload.toolName || '';
   } catch (_e) { /* unmatched matchers treated carefully below */ }
 
+  const lookup = require('./_shared/gate-registry.js').registry(path.join(PLUGIN_ROOT, 'hooks'));
+  const { recordGate, gateResult } = require('./_shared/hook-log.js');
   const ran = [];
   let exit2Child = null;
   let nonZeroExit = null;
@@ -121,12 +123,19 @@ function main() {
     if (!matcherHits(reg.matcher, toolName)) continue;
     const script = path.join(PLUGIN_ROOT, 'hooks', `${reg.stem}.js`);
     if (!fs.existsSync(script)) continue;
+    const action = lookup(reg.stem);
+    if (action.startsWith('skipped_')) {
+      recordGate(reg.stem, action, 0, payloadBuf);
+      continue;
+    }
+    const start = Date.now();
     const child = spawnSync(process.execPath, [script, ...reg.args], {
       input: payloadBuf,
       env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT },
       maxBuffer: 16 * 1024 * 1024,
       ...(reg.timeoutMs ? { timeout: reg.timeoutMs } : {}),
     });
+    if (action === 'run') recordGate(reg.stem, gateResult(child.status, child.stdout), Date.now() - start, payloadBuf);
     ran.push(child);
     if (child.stderr && child.stderr.length) process.stderr.write(child.stderr);
     if (typeof child.status === 'number') {

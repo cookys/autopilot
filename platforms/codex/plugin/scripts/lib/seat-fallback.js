@@ -40,6 +40,11 @@ const { sameEngine } = require('./engine-spelling');
 const { PACE_SCHEMA, freshReading } = require('./pace-reading');
 const { pace: loadRoutingPace } = require('./routing-table');
 const { readPaceFile, isLowStatus, mergePools } = require('../pace-select');
+// The retreat chains are DATA, not code: loadFallbackChain() (scripts/lib/fallback-chain.js)
+// merges an operator file (AUTOPILOT_FALLBACK_CHAIN_FILE or $HOME/.autopilot/fallback-chain.json)
+// over the builtin routing-table pace chains. seatPlans() hands the merged chains to both
+// plan builders below, so this module is the only reader of the seat chains.
+const { loadFallbackChain } = require('./fallback-chain');
 
 const DEFAULT_ROLES_PATH = path.join(__dirname, 'routing-table.json');
 const DEFAULT_POOLS_PATH = path.join(__dirname, 'noncq-pools.json');
@@ -58,15 +63,27 @@ function readJsonSafe(filePath) {
   }
 }
 
-function loadRolesData(rolesPath) {
+function loadRolesData(rolesPath, env = process.env) {
   if (rolesPath && rolesPath !== DEFAULT_ROLES_PATH) {
     return readJsonSafe(rolesPath) || {};
   }
-  try {
-    return loadRoutingPace() || {};
-  } catch (_err) {
-    return {};
-  }
+  // The default table's chains come from the one read point: an operator fallback-chain
+  // file replaces the builtin rows; the builtin stays as the fallback of last resort.
+  const chains = loadFallbackChain({ env });
+  const pace = (() => {
+    try {
+      return loadRoutingPace() || {};
+    } catch (_err) {
+      return {};
+    }
+  })();
+  return {
+    ...pace,
+    fallback: { ...pace.fallback, reviewer: chains.chains.reviewer },
+    priority: { ...pace.priority, implementer: chains.chains.implementer },
+    role_models: { ...pace.role_models, implementer: chains.role_models },
+    pools: chains.pools,
+  };
 }
 
 /**
@@ -256,7 +273,7 @@ function buildFallbackRecord({ from, to, reason, demoted } = {}) {
  * plus demotion metadata.
  */
 function reviewerFallbackPlan(opts = {}) {
-  const roles = loadRolesData(opts.rolesPath);
+  const roles = loadRolesData(opts.rolesPath, opts.env);
   const poolsDoc = readJsonSafe(opts.poolsPath || DEFAULT_POOLS_PATH) || {};
   const rawList = roles && roles.fallback && Array.isArray(roles.fallback.reviewer)
     ? roles.fallback.reviewer
@@ -292,7 +309,7 @@ function reviewerFallbackChain(opts = {}) {
  * plus demotion metadata.
  */
 function implementerFallbackPlan(opts = {}) {
-  const roles = loadRolesData(opts.rolesPath);
+  const roles = loadRolesData(opts.rolesPath, opts.env);
   const poolsDoc = readJsonSafe(opts.poolsPath || DEFAULT_POOLS_PATH) || {};
   const poolIndex = buildPoolIndex(roles, poolsDoc);
   const keys = (roles.priority && Array.isArray(roles.priority.implementer))

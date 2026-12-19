@@ -336,40 +336,13 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
 }
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
-// Read-only roles remain unchanged; executor has a separate conditional gate. Role-only ar-analyst stays denied
-// (claude-worker-agent-block); the only ar-analyst pass is the autopilot:probe subagent_type
-// exception below (01M9SR06SA6PV9V5EFM8JR9RHA review fix).
-// case-owner (追件監督, 01MA2H9B1SG4K6VAHM81KAK597): file-edit-free but dispatch-authorized —
-// may run dispatch-hetero.sh / fleet dispatch|send|watch|task comment to chase a dispatch to
-// release; merge and release stay with the main line (agents/case-owner.md). case-owner passes
-// ONLY as subagent_type autopilot:case-owner, never role-only: the role alone would clear this
-// gate while the spawned subagent never loads agents/case-owner.md frontmatter (no
-// Write/Edit/Agent), so the no-file-edit boundary would be unenforced — same bypass class as
-// the ar-analyst fix above.
-const CLAUDE_WORKER_ALLOW_ROLES = new Set([
-  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
-]);
-const CLAUDE_WORKER_ALLOW_TYPES = new Set([
-  'autopilot:probe', 'autopilot:reviewer', 'autopilot:hands', 'autopilot:planner',
-  'autopilot:transcript-digest', 'autopilot:debugger', 'autopilot:case-owner', 'Explore', 'Plan',
-]);
-const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low ...';
-const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local --sandbox bwrap ...';
-// The sonnet-foreman exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0, operator ruling 2026-12-19):
-// when dispatch-hetero claude-native OAuth is down, the sonnet foreman can only be spawned by
-// the Claude Agent tool, so Role foreman on a sonnet model (alias or claude-sonnet-* full name)
-// passes. The model string is matched WHOLE — a delimited or embedded "sonnet" token inside
-// another model name (opus-sonnet, haiku/sonnet, claude-opus-sonnet-4, notsonnet) is not the
-// sonnet model and stays denied (grok g1 substring fix). Role foreman with fable, opus, haiku
-// or no model stays denied; implementer keeps denying on every model (the standing local-engine
-// implementation rule is unchanged).
-const SONNET_MODEL_RE = /^(?:sonnet|claude-sonnet(?:-[a-z0-9]+)*)$/;
-function isSonnetForemanExempt(model, role) {
-  return role === 'foreman' && SONNET_MODEL_RE.test(String(model || '').trim().toLowerCase());
-}
-// The read-only role the passing Agent example in the deny uses. Must stay a member of
-// CLAUDE_WORKER_ALLOW_ROLES — the suggested header is tested against this very gate.
-const PASS_AGENT_ROLE = 'probe';
+// The worker-role deny (claude-worker-agent-block) is gone (operator ruling 2026-12-19, fleet
+// 01MA7R9VKDB3BBTVEJJW4R13CZ): worker Roles on the Claude Agent tool pass this hook; the other
+// checks (engine header, cost line, Fleet-Task, mechanical reroute, overloaded Claude pool)
+// still run untouched. What remains here: the executor conditional gate — Role executor is
+// allowed only with a valid brief (one Fleet-Task, one host Lane, the no-repo-edit line, a
+// registered go approval). The gate id stays in gate-modes.json because the executor deny
+// below still names it.
 
 function briefRole(prompt) {
   const lines = String(prompt || '').split('\n').slice(0, 12);
@@ -380,110 +353,54 @@ function briefRole(prompt) {
   return '';
 }
 
-// A complete header a re-dispatch can copy and pass on the Claude Agent tool: every line this
-// hook and its siblings (subagent-budget Lane rule, fleet-task gate, Size/Used-by/Stages
-// advisory) check for, so the printed block is paste-ready rather than a partial template.
-// The Role is an ALLOWED read-only role, never the denied worker role: copying the worker role
-// through this gate denies again (01M9SR06SA6PV9V5EFM8JR9RHA review fix). Engine/Lane/Size come
-// from the denied brief when it carries them; Fleet-Task is copied from the brief when present
-// (the PM gate needs an open task id, not a made-up one).
-function completeBriefHeaderSuggestion(prompt, model) {
-  const raw = String(prompt || '');
-  const engine = model || engineTokenFromPrompt(raw) || 'haiku';
-  const lane = laneFromBrief(raw) || 'autopilot';
-  const size = briefSizeFromHead(raw) || 'S';
-  const fleetTask = findTaskId(headLines(raw, BRIEF_HEAD_WINDOW).join('\n')) || '<26 碼單號>';
-  const lines = [
-    `Engine: ${engine}`,
-    `Role: ${PASS_AGENT_ROLE}`,
-    `Lane: ${lane}`,
-    `Size: ${size}`,
-    'Used-by: n/a generated',
-  ];
-  const cost = costLineFor(engine);
-  if (cost) lines.push(cost);
-  const stages = stagesLineForSize(size);
-  if (stages) lines.push(stages);
-  lines.push(`Fleet-Task: ${fleetTask}`);
-  return lines.join('\n');
-}
-
-// Block-mode gate (hooks/gate-modes.json, incident 01M9G8HYGK5QMZEYGHQC4Q681A):
-// Claude Code Agent/Task spawns burn the Claude pool. Worker roles, and a brief
-// with no Role, are denied. Read-only roles and read-only subagent types pass.
-function applyClaudeWorkerAgentBlock(toolName, toolInput) {
+// Executor conditional gate (hooks/gate-modes.json, incident 01M9G8HYGK5QMZEYGHQC4Q681A family):
+// Role executor is allowed only with a valid brief — one Fleet-Task, one host Lane, the
+// no-repo-edit line, and a registered go approval. The worker-role deny that used to live here
+// (claude-worker-agent-block) is gone; every other Role passes this gate.
+function applyExecutorGate(toolName, toolInput) {
   if (toolName !== 'Agent' && toolName !== 'Task') return;
-  const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
-  const mode = gateMode(CLAUDE_WORKER_AGENT_GATE);
-  if (mode === 'off') return;
+  const { gateMode } = require('./lib/gate-mode.js');
+  if (gateMode(CLAUDE_WORKER_AGENT_GATE) === 'off') return;
   if (!toolInput || typeof toolInput !== 'object') toolInput = {};
-  const subagentType = String(toolInput.subagent_type || '').trim();
   const prompt = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
   const role = briefRole(prompt);
-  if (role === 'executor') {
-    const missing = [];
-    const tasks = [...prompt.matchAll(/^Fleet-Task:[ \t]*(.*)$/gim)];
-    const taskId = tasks.length === 1 ? tasks[0][1].trim() : '';
-    const validTask = tasks.length === 1 && /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(taskId);
-    if (!validTask) missing.push('exactly one valid Fleet-Task');
-    const lanes = [...prompt.matchAll(/^Lane:[ \t]*(.*)$/gim)];
-    if (lanes.length !== 1 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(lanes[0][1].trim())) missing.push('Lane must name exactly one host');
-    if (!/^Do not modify repository files\.$/im.test(prompt)) missing.push('brief must include: Do not modify repository files.');
-    if (validTask) {
-      try {
-        const result = spawnSync('fleet', ['task', 'approvals', taskId, '--json'], { encoding: 'utf8', timeout: 10000 });
-        const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
-        if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
-        else {
-          let seat = String(process.env.AUTOPILOT_SEAT || '').trim();
-          if (!seat && process.env.FLEET_SEAT && approvals.some(a => a && Array.isArray(a.executors) && a.executors.length)) {
-            try {
-              const identity = spawnSync('fleet', ['whoami', '--json'], { encoding: 'utf8', timeout: 10000 });
-              if (identity.status === 0 && !identity.error) {
-                const { namespace, courier } = JSON.parse(identity.stdout);
-                if (typeof namespace === 'string' && namespace && typeof courier === 'string' && courier) {
-                  seat = `${namespace}/${courier}/${process.env.FLEET_SEAT}`;
-                }
+  if (role !== 'executor') return;
+  const missing = [];
+  const tasks = [...prompt.matchAll(/^Fleet-Task:[ \t]*(.*)$/gim)];
+  const taskId = tasks.length === 1 ? tasks[0][1].trim() : '';
+  const validTask = tasks.length === 1 && /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(taskId);
+  if (!validTask) missing.push('exactly one valid Fleet-Task');
+  const lanes = [...prompt.matchAll(/^Lane:[ \t]*(.*)$/gim)];
+  if (lanes.length !== 1 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(lanes[0][1].trim())) missing.push('Lane must name exactly one host');
+  if (!/^Do not modify repository files\.$/im.test(prompt)) missing.push('brief must include: Do not modify repository files.');
+  if (validTask) {
+    try {
+      const result = spawnSync('fleet', ['task', 'approvals', taskId, '--json'], { encoding: 'utf8', timeout: 10000 });
+      const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
+      if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
+      else {
+        let seat = String(process.env.AUTOPILOT_SEAT || '').trim();
+        if (!seat && process.env.FLEET_SEAT && approvals.some(a => a && Array.isArray(a.executors) && a.executors.length)) {
+          try {
+            const identity = spawnSync('fleet', ['whoami', '--json'], { encoding: 'utf8', timeout: 10000 });
+            if (identity.status === 0 && !identity.error) {
+              const { namespace, courier } = JSON.parse(identity.stdout);
+              if (typeof namespace === 'string' && namespace && typeof courier === 'string' && courier) {
+                seat = `${namespace}/${courier}/${process.env.FLEET_SEAT}`;
               }
-            } catch { /* An unresolved seat must not grant executor approval. */ }
-          }
-          if (!approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || (seat && a.executors.includes(seat))))))) missing.push('go approval for dispatching seat');
+            }
+          } catch { /* An unresolved seat must not grant executor approval. */ }
         }
-      } catch { missing.push('registered go approval (lookup failed)'); }
-    }
-    if (missing.length) {
-      emitDeny(`dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} executor denied: missing or invalid ${missing.join('; ')}`);
-      flushDenials();
-      return; // fail closed even if flushDenials() ever stops exiting in non-blocking modes
-    }
-    process.stderr.write('dispatch-model-guard: executor allowed; orchestrator-edit-gate intercepts its repo Edit/Write/NotebookEdit while active (l4–l6 marker + gate enabled); the brief restriction always applies.\n');
-    return;
+        if (!approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || (seat && a.executors.includes(seat))))))) missing.push('go approval for dispatching seat');
+      }
+    } catch { missing.push('registered go approval (lookup failed)'); }
   }
-  if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;
-  if (role && CLAUDE_WORKER_ALLOW_ROLES.has(role)) return;
-  // Sonnet-foreman exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0): Role foreman on sonnet passes
-  // here only; the other brief checks below still run untouched.
-  if (isSonnetForemanExempt(toolInput.model, role)) return;
-  const who = role ? `Role ${role}` : 'no Role';
-  const detail = `dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} ${toolName} ${who} denied`;
-  if (mode === 'log') {
-    recordGate(CLAUDE_WORKER_AGENT_GATE, detail);
-    process.stderr.write(`${detail}\n`);
-    return;
+  if (missing.length) {
+    emitDeny(`dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} executor denied: missing or invalid ${missing.join('; ')}`);
+    flushDenials();
+    return; // fail closed even if flushDenials() ever stops exiting in non-blocking modes
   }
-  // After the two pass lines: read-only work has haiku roles; the main line must not absorb it.
-  // Then the complete header a re-dispatch can copy (01M9SR06SA6PV9V5EFM8JR9RHA review fix): the
-  // deny names what is missing and prints a header whose Role is an ALLOWED read-only role —
-  // never the denied worker role, which this gate would deny again. Worker headers are labelled
-  // explicitly: a worker Role on the Claude Agent tool is the denial, not a paste-ready route.
-  const model = String(toolInput.model || '').trim();
-  const header = completeBriefHeaderSuggestion(prompt, model);
-  emitDeny(withPassLine(
-    `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`
-    + `\n會過的完整 brief 標頭（Role 用會過的唯讀角色 ${PASS_AGENT_ROLE}；Worker 角色不能放在 Claude Agent 工具上，缺的補上再派）：\n${header}`,
-    `${PASS_FOREMAN}\n${PASS_IMPLEMENTER}\n查資料、製表這類唯讀工作可以用 haiku 的唯讀角色（probe、hands），不要改由主線自己做。`,
-  ));
-  flushDenials();
+  process.stderr.write('dispatch-model-guard: executor allowed; orchestrator-edit-gate intercepts its repo Edit/Write/NotebookEdit while active (l4–l6 marker + gate enabled); the brief restriction always applies.\n');
 }
 
 function engineTokenFromPrompt(prompt) {
@@ -1108,7 +1025,7 @@ try {
     process.exit(0);
   }
 
-  applyClaudeWorkerAgentBlock(toolName, input.tool_input || {});
+  applyExecutorGate(toolName, input.tool_input || {});
 
   const cwd = input.cwd || process.cwd();
   const config = loadConfig(cwd);

@@ -420,13 +420,110 @@ assert_eq 0 "$__RUN_EXIT" "hint-fable-noreason-exit"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "fable without Model-Reason is still denied"
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "fable without Model-Reason names the missing line"
 
-# No Role on Agent is a worker-block deny (read-only roles are the ones that pass).
+# opus brief without Cost → deny, reason contains the exact line.
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-opus-missing-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-opus-missing denies"
+assert_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-missing names the rule"
+assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-opus-missing gives the exact line"
+
+# opus with the Cost line, Model-Reason, and an intentional Engine header → allowed (other checks allow).
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus (intentional: hardest judgment only)\nRole: probe\nLane: alpha\n'"$COST_FABLE_OPUS"'\nModel-Reason: hardest judgment only\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-opus-present-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-opus-present allowed when other checks allow"
+assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-present is not a cost deny"
+
+# fable with (intentional: x) but no Cost line → deny. Intentional does not skip it.
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable (intentional: x)\nRole: probe\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-fable-intentional-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-fable-intentional denies"
+assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-fable-intentional gives the exact line"
+
+# full id claude-opus-5-5 is treated as opus.
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"claude-opus-5-5","prompt":"Engine: claude-opus-5-5\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-full-id-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-full-id denies"
+assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-full-id gives the opus line"
+
+# sonnet and haiku without a Cost line → no deny from this check.
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-sonnet-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-sonnet no deny"
+assert_not_contains "$__RUN_STDERR" "require_cost_line" "costline-sonnet stderr silent"
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-haiku-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-haiku no deny"
+
+# require_cost_line: off → no deny, even for intentional fable with Model-Reason and without a Cost line.
+printf '%s\n' "- require_cost_line: off" > "$TEST_TMP/config-cost-off.md"
+export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-off.md"
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable (intentional: x)\nRole: probe\nLane: alpha\nModel-Reason: intentional\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-off-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-off no deny"
+assert_contains "$__RUN_STDERR" "acknowledged as intentional" "costline-off still allows the intentional engine"
+unset DISPATCH_GUARD_CONFIG_OVERRIDE
+
+# garbage require_cost_line → on (fail-closed).
+printf '%s\n' "- require_cost_line: maybe" > "$TEST_TMP/config-cost-garbage.md"
+export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-garbage.md"
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nReview."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-garbage denies (garbage → on)"
+assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-garbage gives the exact line"
+unset DISPATCH_GUARD_CONFIG_OVERRIDE
+
+# model absent → worker-level sonnet default applies, so no fable/opus costline deny.
+PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Engine: claude-fable-5-2\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-engine-token defaults absent model to sonnet"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-engine-token does not deny absent model"
+
+# model omitted + Engine: opus + no Cost line → worker-level sonnet default applies (allow + updatedInput.model "sonnet").
+PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Engine: opus\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-absent-deny-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-absent-deny allows with sonnet default"
+assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-absent-deny sets model sonnet"
+assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-deny is not a cost deny"
+
+# model omitted + Engine: sonnet + no Cost line → worker-level sonnet default applies, even with dead on_missing_model: ask.
+PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Engine: sonnet\nRole: probe\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "costline-absent-sonnet-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-absent-sonnet allows with sonnet default"
+assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-absent-sonnet sets model sonnet"
+assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-sonnet is not a cost deny"
+printf '%s\n' "- on_missing_model: ask" > "$TEST_TMP/config-cost-ask-sonnet.md"
+export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-ask-sonnet.md"
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-absent-sonnet-ask allows with sonnet default"
+assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-absent-sonnet-ask sets model sonnet"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"ask"' "costline-absent-sonnet-ask never asks"
+assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-sonnet-ask is not a cost deny"
+unset DISPATCH_GUARD_CONFIG_OVERRIDE
+
+# A Cost line on line 7 does not count. Line 6 does. Model-Reason would otherwise allow.
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\n'"$COST_FABLE_OPUS"'\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-line7 does not count"
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\n'"$COST_FABLE_OPUS"'\nStages: build,review,merged\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-line6 counts"
+
+# No Role on Agent passes: the worker-role deny (claude-worker-agent-block) is deleted
+# (operator ruling 2026-12-19, fleet 01MA7R9VKDB3BBTVEJJW4R13CZ).
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "hdrhint-role-only-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hdrhint-no-role denies"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "hdrhint-no-role names the worker block"
-assert_contains "$__RUN_STDOUT" "no Role" "hdrhint-no-role names the missing role"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hdrhint-no-role no longer denies (worker deny deleted)"
+assert_not_contains "$__RUN_STDOUT" "claude-worker-agent-block" "hdrhint-no-role no worker block message"
 
 # ---- D8b: Size: / Used-by: / Stages: on autopilot briefs (Lane: present) ----
 FULL_TMPL='Engine: <model>\nRole: <role>\nLane: <slug>\nSize: XS|S|M|L|XL\nUsed-by: user|e2e|n/a <reason>'
@@ -631,16 +728,19 @@ PAYLOAD_MECH='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engi
 # These briefs carry no Lane: header, so the guard falls back to the seat's lane (BL-0534). Pin it: otherwise the
 # result depends on whether the suite's cwd sits under ~/projects/<repo>.
 export AUTOPILOT_LANE=autopilot
-# Role implementer is a worker role: claude-worker-agent-block denies before the pace reroute.
+# Role implementer is no longer denied by a worker-role gate (claude-worker-agent-block deleted,
+# operator ruling 2026-12-19): with an overloaded Claude pool the mechanical-subagent gate is what
+# denies, and it names a non-Claude engine to switch to.
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-worker-block"
-assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-mechanical-no-pace-suggestion"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-mechanical-names-overload"
+assert_contains "$__RUN_STDOUT" "agy" "overloaded-claude-mechanical-suggests-engine"
+assert_not_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-no-worker-block"
 
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_eq 0 "$__RUN_EXIT" "overloaded-claude-mechanical-warn-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-warn-still-worker-deny"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-warn-names-worker-block"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-warn-no-deny"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-mechanical-warn-advisory"
 
 PAYLOAD_NONMECH='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_NONMECH"
@@ -649,8 +749,7 @@ assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-cl
 
 AUTOPILOT_PACE_FILE="$PACE_OK" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_eq 0 "$__RUN_EXIT" "nonoverloaded-claude-mechanical-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "nonoverloaded-claude-mechanical-still-worker-deny"
-assert_contains "$__RUN_STDOUT" "Role implementer" "nonoverloaded-claude-mechanical-names-role"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "nonoverloaded-claude-mechanical-allowed"
 
 # agy at or above hetero reserve line (50%) -> skipped in favor of minimax
 PACE_AGY_RESERVE="$TEST_TMP/pace-agy-reserve.json"
@@ -659,12 +758,12 @@ cat > "$PACE_AGY_RESERVE" <<'EOF'
 EOF
 AUTOPILOT_PACE_FILE="$PACE_AGY_RESERVE" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-agy-reserve-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-agy-reserve-worker-block"
+assert_contains "$__RUN_STDOUT" "minimax" "overloaded-claude-mechanical-agy-reserve-suggests-minimax"
 
 # Negative control: an unregistered seat lane stays Claude-only even with a listed hetero target.
 AUTOPILOT_LANE=no-such-lane AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-unregistered-ambient-lane-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-unregistered-ambient-lane-worker-block"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-unregistered-ambient-lane-names-overload"
 assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-unregistered-ambient-lane-no-agy"
 
 # stale generated_at (> 24h old) -> treated as stale, does nothing
@@ -674,8 +773,7 @@ cat > "$PACE_STALE_GEN" <<'EOF'
 EOF
 AUTOPILOT_PACE_FILE="$PACE_STALE_GEN" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_eq 0 "$__RUN_EXIT" "overloaded-claude-mechanical-stale-gen-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-stale-gen-still-worker-deny"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-stale-gen-worker-block"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-stale-gen-allows"
 
 # Private lane (default 308) + overloaded Claude pool -> never suggests non-Claude engines
 PAYLOAD_MECH_308='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nLane: 308\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -683,17 +781,17 @@ AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOA
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-private-lane-308-blocks"
 assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-private-lane-308-no-agy"
 assert_not_contains "$__RUN_STDOUT" "minimax" "overloaded-claude-private-lane-308-no-minimax"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-private-lane-308-worker-block"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-private-lane-308-names-overload"
 
 # Non-private lane (autopilot) + overloaded Claude pool -> unchanged behavior (suggests agy)
 PAYLOAD_MECH_AUTOPILOT='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nLane: autopilot\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_AUTOPILOT"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-nonprivate-lane-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-nonprivate-lane-worker-block"
+assert_contains "$__RUN_STDOUT" "agy" "overloaded-claude-nonprivate-lane-suggests-agy"
 
 # Empty AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES -> falls back to current logic
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES="" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_308"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-empty-private-lanes-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-empty-private-lanes-worker-block"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-empty-private-lanes-names-overload"
 
 finalize_test

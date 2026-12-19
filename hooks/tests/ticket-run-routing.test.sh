@@ -1211,4 +1211,86 @@ fi
 rm -f "$TEST_TMP/fake-args.txt.noheadkrm"
 rm -rf "$NOHEAD_MUT_DIR" "$NOHEAD_KR_DIR"
 
+# ---- 45. the live readback gap end to end: --known-red + a partner already_equivalent no_op ----
+# Fleet-Task 01M9YNFBPRSPXK223V0R138HF2. The live run hit BOTH halves of the gap at once:
+# the implementer seats answered no_op (first unclassified -> one partner re-dispatch; the
+# partner answered already_equivalent) AND the suites carried two baseline reds. The old
+# shape ended terminal impl_failed — review/tests/merge all skipped, the merge step never
+# reached, even though the rail's verdict says the base carries the work and the ticket rule
+# is that only a red OUTSIDE the --known-red list may be terminal red. The fix lets the run
+# fall through: the absorbed reds ride the tests step (ok), the merge rides land-branch with
+# --suites-result, and the terminal JSON carries known_red.
+make_repo knownred_noop_eq
+printf 'no_op_eq_twice\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/hetero-calls"
+KNOWN_RED_NOOPEQ="$TEST_TMP/known-red-noopeq.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_NOOPEQ"
+: > "$FAKE_FLEET_LOG"
+: > "$TEST_TMP/fake-args.txt"
+LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+  run_ticket "$WORK" "$TEST_TMP/state-knownred-noopeq.json" --known-red "$KNOWN_RED_NOOPEQ" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "$TICKET_RC" "0" "case45: known-red + partner already_equivalent no_op exits 0 — the fall-through reaches merge"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "case45: terminal merged (the old shape ended impl_failed here)"
+IMPL_CALLS_KRNE="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_KRNE:-0}" "case45: the cap is spent — exactly two dispatches, never a third"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "case45: tests step ok after the absorbed-red deduction"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "case45: merge step ok (land-branch path)"
+assert_eq '["hooks/tests/base-red.test.sh","hooks/tests/other-red.test.sh"]' "$(jfield "$TICKET_OUT" known_red)" \
+  "case45: the absorbed baseline reds ride the terminal JSON as known_red"
+assert_contains "$(fleet_log)" "伙伴席同判基准已含此工作，不判失败" "case45: the fall-through handin line reaches the ticket"
+MERGE_SHA_KRNE="$(jfield "$TICKET_OUT" merge_sha)"
+assert_neq "" "$MERGE_SHA_KRNE" "case45: merge_sha present (land-branch's JSON sha)"
+assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA_KRNE" | wc -w | awk '{print $1-1}')" \
+  "case45: the merge commit has two parents (land-branch --no-ff merge)"
+
+# Negative control (RED before the fix): the same fixture against a script WITHOUT the
+# fall-through assignment must end terminal impl_failed with review/tests/merge skipped —
+# the live gap's end state. The anchor deletes ONLY the assignment line (the intake line
+# above it stays, so the mutant's syntax holds). cmp guard: an anchor miss proves nothing.
+KRNE_MUT_DIR="$TEST_TMP/mutant-scripts-krne"; mkdir -p "$KRNE_MUT_DIR"
+sed 's|^        IMPL_NOOP_EQUIVALENT=1$|        IMPL_NOOP_EQUIVALENT=0 # MUTANT: the fall-through is gone|' "$SCRIPT" > "$KRNE_MUT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$KRNE_MUT_DIR/ticket-run.sh"; then
+  fail "case45-neg: mutant identical to the real script (fall-through anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$KRNE_MUT_DIR/lib"
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$KRNE_MUT_DIR/refill-claim.sh"
+  rm -f "$MODE_DIR/hetero-calls" "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt.krne"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.krne" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    LAND_BRANCH_CHECK_CMDS='[["true"]]' \
+    bash "$KRNE_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-knownred-noopeq-mut.json" --no-push \
+      --known-red "$KNOWN_RED_NOOPEQ" --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run-krne-mut.out" 2>/dev/null
+  KRNE_MUT_RC=$?
+  assert_eq "1" "$KRNE_MUT_RC" "case45-neg: RED — without the fall-through check the live gap ends exit 1"
+  KRNE_MUT_STATE="$(cat "$TEST_TMP/state-knownred-noopeq-mut.json" 2>/dev/null)"
+  assert_eq "impl_failed" "$(jfield "$KRNE_MUT_STATE" terminal)" "case45-neg: without the check the terminal stays impl_failed"
+  assert_eq "skipped" "$(step_field "$KRNE_MUT_STATE" merge status)" "case45-neg: merge skipped — the old shape never reached the merge step"
+fi
+rm -f "$TEST_TMP/fake-args.txt.krne"
+rm -rf "$KRNE_MUT_DIR"
+
+# The same no-op path must still stop when one suite is outside the baseline.
+make_repo knownred_noop_fresh_red
+printf 'no_op_eq_twice\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/hetero-calls" "$MODE_DIR/review-calls"
+printf '%s\n' 'hooks/tests/base-red.test.sh' > "$KNOWN_RED_NOOPEQ"
+run_ticket "$WORK" "$TEST_TMP/state-knownred-noopeq-fresh.json" --known-red "$KNOWN_RED_NOOPEQ" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "1" "$TICKET_RC" "case45 fresh red: exits 1"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "case45 fresh red: unlisted failure remains terminal red"
+assert_eq '["hooks/tests/other-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" "case45 fresh red: identifies the unlisted suite"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "case45 fresh red: merge skipped"
+
 finalize_test

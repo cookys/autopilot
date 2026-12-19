@@ -167,3 +167,21 @@ test('engine-qualify exam prompt carries a Lane header for every engine (pin; re
   assert.equal(dc.laneFromPromptFile(f), 'qualification-exam');
   assert.ok(!dc.laneFromPromptFile(g));
 });
+
+test('review shell preflight: no resolvable lane (non-repo cwd) is not an exam lane and is not refused; an undeclared given lane still is', () => {
+  const { spawnSync: sp } = require('node:child_process');
+  const lib = path.join(ROOT, 'scripts', 'lib');
+  const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-nonrepo-'));
+  const run = (explicit) => sp('bash', ['-c', `. "${lib}/review-supplier-preflight.sh"; review_supplier_preflight_cli "${lib}" claude-opus-4-8 "" "" "${explicit}" "${nonRepo}"; echo "rc=$? step=$REVIEW_SUPPLIER_STEP"`],
+    { env: { ...BASE_ENV }, encoding: 'utf8' });
+  const ok = run('');
+  assert.match(ok.stdout, /rc=0 step=$/m, ok.stdout + ok.stderr);
+  // negative control: a lane that is given but not declared is still refused at step=lane
+  const bad = run('no-such-exam-lane');
+  assert.match(bad.stdout, /rc=3 step=lane/, bad.stdout + bad.stderr);
+  // negative control: the exam default (no --no-exam-lane) with a missing lane is still refused
+  const r = pre(['--model', 'claude-opus-4-8', '--lane', '']);
+  assert.equal(r.status, 3);
+  const skip = pre(['--model', 'claude-opus-4-8', '--no-exam-lane']);
+  assert.equal(skip.status, 0, skip.stderr);
+});

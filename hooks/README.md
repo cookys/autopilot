@@ -211,6 +211,8 @@ The queue/relay path uses `additionalContext` on UserPromptSubmit: it is the sam
 
 ## Tier A — Default-On (75 hooks)
 
+新增 hook 必須同時寫進 hooks/gates-registry.tsv；未登記的守門由執行器跳過。
+
 Registered in `hooks.json`. Active for all autopilot users. All are non-destructive and safe for any project. (Two are wired here but **inert by default** — `session-handoff` no-ops unless handoff is enabled, `version-drift-check` is silent outside a behind-upstream dev clone — yet they MUST be wired in `hooks.json` because `${CLAUDE_PLUGIN_ROOT}` does not expand in a user's `settings.json`.)
 
 | Hook | Event | Matcher | Behavior |

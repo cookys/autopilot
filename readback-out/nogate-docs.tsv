@@ -1,0 +1,6 @@
+檔案:行	舊句前80字	新句前80字
+CLAUDE.md:6	- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／lan	- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／lan
+CLAUDE.md:7	- 槓桿優先（PM 裁定）：UTC 12-15 08:00 前五個槓桿優先，清單與期限見 PM repo projects/convergence/levers	- 槓桿優先（PM 裁定）：UTC 12-15 08:00 前五個槓桿優先，清單與期限見 PM repo projects/convergence/levers
+CLAUDE.md:59	- Every new or modified check (gate, hook, scan) ships a negative control: a del	- 新增關卡須指得出真事故並登記 gates-registry（14 天到期）；Every new or modified check (gate, hook,
+docs/scripts-inventory.md:241	Use to enforce "a lesson becomes a script, hook or lint within 14 days, or is de	教訓／重犯／事故 → 先修根因或寫規則；關卡要指得出真實事故，並登記 hooks/gates-registry.tsv、帶 14 天到期（到期或 14 天零真攔
+hooks/README.md:214	（無舊句；本行是新增）	新增 hook 必須同時寫進 hooks/gates-registry.tsv；未登記的守門由執行器跳過。

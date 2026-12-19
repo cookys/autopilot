@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-gate-prune-daily.md@a90ca27c80508d7dcbd214fa5e14c58cf67bd022#gate-prune-daily",
+  "plan_base_sha": "a90ca27c80508d7dcbd214fa5e14c58cf67bd022",
+  "trio_artifact": "trio-gate-prune-daily.json",
+  "pm_ruling": "01MA7SFAHCG5N1M1SC34J5YYQW",
+  "note": "PM ruling 01MA7SFAHCG5N1M1SC34J5YYQW: one single-seat SHIP-AS-IS review (of 7330acc346191ea6ec957c7f7e21b9f96193294e) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "gate-prune-daily",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "7330acc346191ea6ec957c7f7e21b9f96193294e",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, docs/guide/settings-reference.md, and AUTOPILOT_GATE_OWNER_SEATS reads plus unresolved-owner ticket path in both gate-prune.js copies; evidence=both registries add the same env key with audience user, default unset, reader scripts/gate-prune.js, and a one-sentence summary mapping owner_repo to full seat addresses for delete-code tickets and reporting owner_unresolved with no ticket when unresolved; settings-reference adds the matching unset row and the default-owner fleet-identity fallback; ownerSeat returns null and main records kind owner_unresolved without createTicket, and the owner-resolution test expects opened=[] with that kind; .scratch is not in the diff; g4 keeps every other gate-prune surface on the prior ship; conclusion=the required registration is present, mirrored, and documented, an unresolved owner opens no ticket, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ouyqWe",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cf6f566ecf52d152effb2fbe8c150f45b658f72880ce4e1569086eb174a78408",
+      "head_sha": "7330acc346191ea6ec957c7f7e21b9f96193294e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/gate-prune-daily.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "de15270fd29f4bc4360cb2b87ee40f3a633ed3e1"
+    },
+    {
+      "path": "scripts/gate-prune.js",
+      "mode": "100644",
+      "before": null,
+      "after": "2a2071c038348311534a85a0a6ac426a70457f26"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "edcff8ba816af592c6c6f24de287942d8a7033a6",
+      "after": "b22822d6f910edda0a0928d7c18bf2a55355a1ae"
+    }
+  ]
+}

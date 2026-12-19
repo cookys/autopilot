@@ -78,6 +78,19 @@
       "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, when the default-off opt-in sub-stem subagent-refill-hint computes hints."
     },
     {
+      "name": "AUTOPILOT_GATE_OWNER_SEATS",
+      "kind": "env",
+      "audience": "user",
+      "group": "Dispatch and fleet",
+      "default": "unset",
+      "readers": [
+        "scripts/gate-prune.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "JSON mapping owner_repo to full seat addresses for gate-prune delete-code tickets; if no seat can be resolved, it reports owner_unresolved and opens no ticket."
+    },
+    {
       "name": "AUTOPILOT_GATE_RECEIPT",
       "kind": "env",
       "audience": "internal",
@@ -6217,11 +6230,11 @@
       "group": "hooks",
       "default": null,
       "readers": [
-        "hooks/pm-terminal-call-guard.js"
+        "hooks/dispatch-model-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
+      "summary": "Seat name checked against a task's registered executors when dispatch-model-guard verifies the executor go approval (FLEET_SEAT fallback when unset). Unset falls back to the FLEET_SEAT whoami lookup."
     },
     {
       "name": "AUTOPILOT_SESSION",
@@ -13060,51 +13073,6 @@
         "AUTOPILOT_CURSOR_BROKER_GROUP"
       ],
       "note": "Broker lane group the cursor broker client joins when runner is kimi; falls back to the socket group passed by the caller."
-    },
-    {
-      "name": "AUTOPILOT_LEAD_JUDGE_MODEL",
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "default": "qwen-local",
-      "readers": [
-        "hooks/lead-judge-prefilter.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_LEAD_JUDGE_PREFILTER"
-      ],
-      "summary": "Roster model or endpoint name the lead-judge prefilter asks to judge a lead reply; unset falls back to qwen-local."
-    },
-    {
-      "name": "AUTOPILOT_LEAD_JUDGE_PREFILTER",
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "default": null,
-      "readers": [
-        "hooks/lead-judge-prefilter.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_LEAD_JUDGE_MODEL"
-      ],
-      "summary": "Set to 0, off, false or no to disable the lead-judge prefilter hook entirely."
-    },
-    {
-      "name": "AUTOPILOT_LEAD_JUDGE_RESOLVE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/lead-judge-prefilter.js"
-      ],
-      "doc": null,
-      "relates": [
-        "AUTOPILOT_LEAD_JUDGE_MODEL"
-      ],
-      "note": "resolve-endpoint.sh variant the lead-judge prefilter resolves its model through (tests); unset uses the default resolver."
     },
     {
       "name": "AUTOPILOT_LOCAL_SLOT_BIN",

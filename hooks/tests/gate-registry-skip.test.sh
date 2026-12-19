@@ -155,11 +155,15 @@ unset AUTOPILOT_GATE_EVENTS AUTOPILOT_GUARD_STATS_MAX_BYTES
 cp "$hooks/gates-registry.tsv" "$registry"
 cp "$hooks/gates-nongate.txt" "$nongate"
 echo 'process.exit(2)' >"$box/hooks/probe.js"
+# The repo registry has no probe row, and an unregistered probe now auto-registers through a Node
+# fork. Register it disabled so the measured dispatch stays in pure shell (skipped_disabled exits 0)
+# and the median reflects the lookup, not a Node process fork.
+printf 'probe\tautopilot\t\t2000-01-01\t2099-01-01\t0\t0\tautopilot\thook\thooks/probe.js\n' >>"$registry"
 # Measure the shell dispatch from bash to avoid charging a Node process fork to the lookup.
 times=()
 for i in 1 2 3 4 5; do
   start=${EPOCHREALTIME:-0}
-  AUTOPILOT_GATE_EVENTS=off sh "$hooks/fleet-hook-run.sh" probe <<< '{}'
+  AUTOPILOT_GATE_EVENTS=off sh "$hooks/fleet-hook-run.sh" probe <<< '{}' || :
   end=${EPOCHREALTIME:-0}
   if [[ $start != 0 ]]; then times+=("$(( ${end/./} - ${start/./} ))"); fi
 done

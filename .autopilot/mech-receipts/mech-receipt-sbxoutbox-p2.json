@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-sbxoutbox-p2.md@9d628a2e4627561d82d556c2df88936ef4bae05e#sbxoutbox-p2",
+  "plan_base_sha": "9d628a2e4627561d82d556c2df88936ef4bae05e",
+  "trio_artifact": "trio-sbxoutbox-p2.json",
+  "pm_ruling": "01MA7EBAFSQSQH32QBSQSS1MKT",
+  "note": "PM ruling 01MA7EBAFSQSQH32QBSQSS1MKT: one single-seat SHIP-AS-IS review (of 43524066e9afe08d7d4b176c134cdb05f64a7fd7) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "sbxoutbox-p2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "43524066e9afe08d7d4b176c134cdb05f64a7fd7",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both fleet-readonly-broker.js copies (allowedRead/spawnRead, shapeOf, runWrite, fetchAllowedIds), both fleet-readonly-shim.js outbox paths, both dispatch-hetero.sh sandbox_setup argv handoffs, AUTOPILOT_OUTBOX config keys, and scripts/tests/fleet-readonly-limited-write.test.js; evidence=shapeOf accepts only `task comment|progress` with one non-flag id and one non-flag text, so send, task result, done/approve, and any `--waiting-on`/stage argv return rc 2 with no fleet write; every write re-queries `tasks --all --json` and allows only the outside-sandbox ticket argv plus rows whose parent_task_id or parent_id matches, otherwise rc 2; bare progress states, byte length above 4000, and writesUsed>=20 are refused before spawn; scanText runs on the single argv `[sandbox <engine> <dispatch-id>] ` plus text and a hit is rc 2; the shim appends `$AUTOPILOT_OUTBOX/comments.jsonl` only for rc 1 comment/progress and skips rc 2; allowedRead is the previous read enumeration moved into spawnRead; the new test requires a prefixed comment on the dispatched ticket and prefixed progress on the child, and rc 2 with an empty write log for the other ticket, send, task result, `--waiting-on`, bare `waiting`, 4001-byte text, and a runtime secret sample; conclusion=P2 limited write is enforced on the broker side of the socket, the read-only verbs stay on the old allowlist, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HJdpeT",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "20675a6b35cc2012fa31ee77e73e75a5747039a3a53fbb99fa0e544af23a20cf",
+      "head_sha": "43524066e9afe08d7d4b176c134cdb05f64a7fd7"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "977952a84b3b2fe5f012422e035f42c3d1bf16bc",
+      "after": "312dcf70a77175eedf523bfb2bf966f34a6859e0"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "708d6b30b26c79268ae56d16a7e7cfc1c5cd0e4f",
+      "after": "314b4d8477354ed18de1dc747d1013b66d929444"
+    },
+    {
+      "path": "scripts/lib/fleet-readonly-broker.js",
+      "mode": "100644",
+      "before": "dc94f6039ca376499a72da133078783a77614957",
+      "after": "946a7fbd12f7874fdef1224c088f7dc7576f8845"
+    },
+    {
+      "path": "scripts/lib/fleet-readonly-shim.js",
+      "mode": "100644",
+      "before": "5ecefb982ae842f05b749ded036f13522233d9b1",
+      "after": "4babf7757a82c88a0a0184e862dc282a9be76c2d"
+    }
+  ]
+}

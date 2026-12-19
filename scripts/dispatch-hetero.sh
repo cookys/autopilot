@@ -9617,6 +9617,22 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
       "branch refs/heads/$BRANCH") _rb_holder="$_rb_path"; break ;;
     esac
   done < <(git worktree list --porcelain -z 2>/dev/null)
+  if [ -n "$_rb_holder" ] && [ ! -e "$_rb_holder" ]; then
+    # Stale holder (01M9SR04N8KPJG6QNF0NPXWRNR item 4): the registration names a checkout
+    # whose directory is gone (reaped by hand, tmp wipe). Nothing on disk is touched by
+    # `git worktree prune` (it drops only registrations with a missing dir; locked entries
+    # survive), so attach the existing branch back instead of forking a -c<nonce> branch.
+    # Re-read the listing after the prune: only a holder that is really gone is released.
+    git worktree prune >/dev/null 2>&1 || true
+    _rb_holder=""
+    _rb_path=""
+    while IFS= read -r -d '' _rb_record; do
+      case "$_rb_record" in
+        'worktree '*) _rb_path="${_rb_record#worktree }" ;;
+        "branch refs/heads/$BRANCH") _rb_holder="$_rb_path"; break ;;
+      esac
+    done < <(git worktree list --porcelain -z 2>/dev/null)
+  fi
   if [ -z "$_rb_holder" ]; then
     # The branch is free (or the listing failed): attach WITHOUT -b — the branch ref
     # already exists and must not be re-created. Any failure here is an ordinary error

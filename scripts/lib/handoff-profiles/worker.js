@@ -2,6 +2,7 @@
 // Worker profile: the tasks this seat holds, its worktree and branch, uncommitted change count.
 const crypto = require('crypto');
 const path = require('path');
+const { taskHeldBy } = require('../seat-addr.js');
 const { fleet, quota, gitSource, inFlightSource, ID_RE, clipBytes } = require('./common.js');
 
 const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
@@ -30,7 +31,7 @@ function collect({ seat, timeoutMs, cwd, env, sessionId }) {
     try {
       const j = JSON.parse(r.stdout);
       const list = Array.isArray(j) ? j : (j.tasks || []);
-      const mine = list.filter((t) => JSON.stringify(t).includes(seat) && !/^(done|accepted|cancel|failed|rejected)/i.test(String(t.state || '')));
+      const mine = list.filter((t) => taskHeldBy(t, seat, env || process.env) && !/^(done|accepted|cancel|failed|rejected)/i.test(String(t.state || '')));
       workCursor = computeWorkCursor(mine);
       const rows = mine.map((t) => `${t.task_id || ''} ${t.state || ''} ${t.title || ''}`);
       sources.tasks = { status: 'ok', ...quota(rows, 20) };

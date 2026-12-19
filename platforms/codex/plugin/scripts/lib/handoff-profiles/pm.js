@@ -1,6 +1,7 @@
 'use strict';
 // PM profile: in-flight work from `fleet pm resume`, the operator's last words, git state.
 const crypto = require('crypto');
+const { resolveSeatAddr } = require('../seat-addr.js');
 const { fleet, quota, cutSections, gitSource, inFlightSource, ID_RE, clipBytes } = require('./common.js');
 
 const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
@@ -20,6 +21,8 @@ function lastSentences(text, maxChars = 300, maxSentences = 5) {
 
 function collect({ seat, timeoutMs, cwd, env, sessionId }) {
   const o = { timeoutMs, cwd, env, sessionId };
+  // Full address (ns/courier/member) to the courier; a short name that cannot be completed stays as given.
+  seat = resolveSeatAddr(seat, env || process.env) || seat;
   const sources = {};
   let hubTruncated = false;
   const openIds = [];

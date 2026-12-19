@@ -41,6 +41,14 @@ if [ "$IDS_STDIN" = 1 ]; then
   IDS=$(printf '%s\n' "$TEXT" | grep -oE '\b[0-9A-HJKMNP-TV-Z]{26}\b' | awk '!s[$0]++')
 else
   if [ -z "$INPUT" ]; then
+    # Full address (ns/courier/member): a short --seat is completed from the local FLEET_ADDRESS when its member matches.
+    # FLEET_ADDRESS is normalized (drop @suffix, require ns/courier/member shape), else AUTOPILOT_FLEET_ADDRESS.
+    FULL=''
+    for cand in "${FLEET_ADDRESS:-}" "${AUTOPILOT_FLEET_ADDRESS:-}"; do
+      cand=${cand%%@*}
+      if printf '%s' "$cand" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'; then FULL=$cand; break; fi
+    done
+    case "$SEAT" in */*/*) ;; *) case "$FULL" in */*/"${SEAT##*/}") SEAT=$FULL ;; esac ;; esac
     trap 'rm -f "${err:-}" "${outf:-}"' EXIT
     err=$(mktemp -t pm-accept-drain.XXXXXX); outf=$(mktemp -t pm-accept-drain.XXXXXX)
     # Bound the live resume read. Output goes to a file, not a pipe: a TERM-ignoring child that outlives the

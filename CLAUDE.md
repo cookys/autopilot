@@ -56,6 +56,7 @@ Other agents: [`AGENTS.md`](AGENTS.md); [portability](references/multi-agent-por
 
 **Before hand-coding any mechanical step, check `scripts/` first** ([guidance](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance)): group index and full name list in `scripts/CLAUDE.md`, descriptions in [`docs/scripts-inventory.md`](docs/scripts-inventory.md).
 
+- 新關卡：真事故、登記 gates-registry、14 天到期。
 - Every new or modified check (gate, hook, scan) ships a negative control: a deliberately broken case shown red before green ([evidence-discipline §58](references/evidence-discipline.md)).
 
 ## Skill evolution rules and severity vocabulary

@@ -827,6 +827,11 @@
    "file": "scripts/test-lane-launch.sh",
    "match": "lane-launch-test-XXXXXX",
    "reason": "Test world scratch root under the resolved $WORLD_BASE (temp root or /dev/shm, never a literal template so the repo-containment fallback survives); the EXIT trap on the next line rm -rf's it."
+  },
+  {
+   "file": "scripts/completion-repair.js",
+   "match": "const tmp = fs.realpathSync(os.tmpdir());",
+   "reason": "Resolves the temp root to pick the repair worktree parent; it allocates nothing itself (the worktree is created and removed by runRepair)."
   }
  ]
 }

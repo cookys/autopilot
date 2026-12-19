@@ -97,6 +97,11 @@ assert_eq "$EXIT" "0" "task with child dispatches without flag"
 assert_contains "$(pf_json "$OUT")" '"status": "committed"' "task with child reaches a normal result"
 pf_drop_wt "$OUT" feat/pf-umbrella
 
+OUT2="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
+  AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-readonly --sandbox bwrap --fleet-task "$PF_UMBRELLA" --branch feat/pf-ro-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"
+assert_not_contains "$OUT2" 'umbrella_task' "--fleet-readonly is never refused as umbrella (PM 01M9PG7V95)"
+pf_drop_wt "$OUT2" feat/pf-ro-umbrella
+
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-umbrella --fleet-task "$PF_UMBRELLA" --branch feat/pf-allow-umbrella \
   --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?

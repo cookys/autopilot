@@ -409,6 +409,17 @@ def main(argv=None) -> int:
                         help='print the reading only; do not apply the two criteria')
     args = parser.parse_args(argv)
 
+    # A file flag that is given but empty must not fall through to the live state
+    # (`if args.x:` treats '' as absent): refuse instead of silently reading live.
+    for flag, val in (('--readings-json', args.readings_json),
+                      ('--tasks-json', args.tasks_json),
+                      ('--advice-json', args.advice_json)):
+        if val is not None and val == '':
+            sys.stderr.write('D15: %s was given but is empty; pass a file path or omit '
+                             'the flag (an empty value would silently read live state)\n'
+                             % flag)
+            return EXIT_EVIDENCE
+
     now_ms = args.now_ms if args.now_ms is not None else int(time.time() * 1000)
 
     try:

@@ -88,3 +88,14 @@ agy_effort_for_model() {
     *) agy_effort_clamp "${2:-}" ;;
   esac
 }
+
+# agy_effort_omit <resolved-model> <effort> — true when NO --effort flag may be sent: the caller said
+# `--effort default`, or the model is an argon-series id (gemini-4-argon-*), which encodes its tier in the
+# id and rejects --effort outright. Used by dispatch-review only.
+agy_effort_omit() {
+  [ "${2:-}" = "default" ] && return 0
+  case "${1:-}" in
+    *argon*) return 0 ;;
+  esac
+  return 1
+}

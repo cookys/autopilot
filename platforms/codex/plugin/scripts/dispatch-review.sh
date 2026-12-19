@@ -1206,8 +1206,8 @@ case "$EFFORT" in default|low|medium|high|xhigh|max) ;; *) die_precondition "--e
 # a runner that consumes --effort would be handed the literal word "default".
 if [ "$EFFORT" = "default" ]; then
   case "$RUNNER" in
-    anthropic-compatible|cc-shim|claude-native|kimi|opencode) ;;
-    *) die_precondition "--effort default (no effort sent) is only for runners whose effort is optional (anthropic-compatible|cc-shim|claude-native|kimi|opencode); runner '$RUNNER' takes an explicit effort" ;;
+    anthropic-compatible|cc-shim|claude-native|kimi|opencode|agy) ;;
+    *) die_precondition "--effort default (no effort sent) is only for runners whose effort is optional (anthropic-compatible|cc-shim|claude-native|kimi|opencode|agy); runner '$RUNNER' takes an explicit effort" ;;
   esac
 fi
 # claude CLI (cc-shim / claude-native) takes --effort low|medium|high|xhigh|max (claude 2.1.299 --help); the enum
@@ -3199,6 +3199,7 @@ else
     AGY_CONTAIN_JS="$_REVIEW_SELF_DIR/lib/agy-containment.js"
     AGY_EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
     AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
+    if agy_effort_omit "$MODEL" "$EFFORT"; then AGY_EFFORT="none"; AGY_CLAMPED="none"; fi
     if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ]; then
       printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
         "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
@@ -3258,6 +3259,8 @@ else
   fi
   AGY_EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
   AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
+  AGY_EFFORT_ARGS=(--effort "$AGY_EFFORT")
+  if agy_effort_omit "$MODEL" "$EFFORT"; then AGY_EFFORT="none"; AGY_CLAMPED="none"; AGY_EFFORT_ARGS=(); fi
   if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ]; then
     printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
       "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
@@ -3269,7 +3272,7 @@ else
   AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
     bwrap "${AGY_BWRAP_ARGS[@]}" --bind "$AGY_CWD" "$AGY_CWD" \
     --unshare-pid --die-with-parent --chdir "$AGY_CWD" \
-    "$AGY_BIN" --model "$MODEL" --effort "$AGY_EFFORT" \
+    "$AGY_BIN" --model "$MODEL" ${AGY_EFFORT_ARGS[@]+"${AGY_EFFORT_ARGS[@]}"} \
     --dangerously-skip-permissions --agent "$AGY_AGENT_NAME" \
     --print-timeout "$AGY_PRINT_TIMEOUT" \
     > "$AGY_OUT" 2> "$AGY_ERR"

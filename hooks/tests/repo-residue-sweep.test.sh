@@ -179,6 +179,20 @@ assert_eq "$([ -d "$OR/healthy" ] && echo y || echo n)" "y" "orphan reap: health
 assert_contains "$(cat "$TEST_TMP/orphan-audit.err")" "orphan_worktree_dir $OR/old-orphan" "orphan reap: audit line written"
 assert_contains "$OUT" '"why":"recent_activity"' "orphan reap: keep reason reported"
 
+# relative gitdir under a symlinked orphan-root: healthy worktree must not be listed or reaped
+mkdir -p "$TEST_TMP/elsewhere/deep/root/rel" "$TEST_TMP/elsewhere/deep/target"
+printf 'gitdir: ../../target\n' > "$TEST_TMP/elsewhere/deep/root/rel/.git"
+find "$TEST_TMP/elsewhere/deep/root/rel" -exec touch -h -d '10 days ago' {} +
+ln -s "$TEST_TMP/elsewhere/deep/root" "$TEST_TMP/lnk"
+OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$TEST_TMP/lnk")"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "0" "symlinked orphan-root + relative gitdir: healthy not listed"
+node "$SCRIPT" reap --repo "$SBX" --yes --orphan-root "$TEST_TMP/lnk" >/dev/null 2>&1
+assert_eq "$([ -d "$TEST_TMP/elsewhere/deep/root/rel" ] && echo y || echo n)" "y" "symlinked orphan-root: healthy relative-gitdir worktree survives reap"
+# negative control: relative gitdir to a truly missing target is still an orphan
+printf 'gitdir: ../../missing\n' > "$TEST_TMP/elsewhere/deep/root/rel/.git"
+OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$TEST_TMP/lnk")"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "1" "symlinked orphan-root: missing relative target still listed"
+
 exec 9>&-
 finalize_test
 

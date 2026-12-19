@@ -39,6 +39,27 @@ function newestMtimeMs(dir) {
   return newest > 0 ? newest : null;
 }
 
+// Evaluates one candidate directory; returns an item, or null when it is not an orphan (fail closed).
+function evaluateOrphanDir(dir, minAgeDays, nowMs) {
+  let dst; let gst;
+  try { dst = fs.lstatSync(dir); gst = fs.lstatSync(path.join(dir, '.git')); } catch { return null; }
+  if (!dst.isDirectory() || !gst.isFile()) return null;
+  const target = parseGitdir(path.join(dir, '.git'));
+  if (!target) return null;
+  // Relative targets resolve against the real dir: a symlinked root/ancestor would otherwise make `..` collapse lexically.
+  let realDir;
+  try { realDir = fs.realpathSync(dir); } catch { return null; }
+  const resolved = path.resolve(realDir, target);
+  let gone = false;
+  try { fs.statSync(resolved); } catch (e) { gone = e.code === 'ENOENT' || e.code === 'ENOTDIR'; }
+  if (!gone) return null; // exists, or unreadable (EACCES/EIO...): never treat as orphan
+  const newest = newestMtimeMs(dir);
+  if (newest === null) return { kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: null, decision: 'keep', why: 'unreadable_tree' };
+  const ageDays = (nowMs - newest) / 86400000;
+  const reap = ageDays >= minAgeDays;
+  return { kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: Math.round(ageDays * 100) / 100, decision: reap ? 'reap' : 'keep', why: reap ? `gitdir_missing_and_idle_${minAgeDays}d` : 'recent_activity' };
+}
+
 function scanOrphanWorktreeDirs(root, opts = {}) {
   const minAgeDays = opts.minAgeDays === undefined || opts.minAgeDays === null ? DEFAULT_MIN_AGE_DAYS : opts.minAgeDays;
   const nowMs = opts.nowMs || Date.now();
@@ -47,24 +68,8 @@ function scanOrphanWorktreeDirs(root, opts = {}) {
   let names;
   try { names = fs.readdirSync(rootAbs); } catch { return { root: rootAbs, min_age_days: minAgeDays, count: 0, reapable: 0, kept: 0, items }; }
   for (const name of names.sort()) {
-    const dir = path.join(rootAbs, name);
-    let dst; let gst;
-    try { dst = fs.lstatSync(dir); gst = fs.lstatSync(path.join(dir, '.git')); } catch { continue; }
-    if (!dst.isDirectory() || !gst.isFile()) continue;
-    const target = parseGitdir(path.join(dir, '.git'));
-    if (!target) continue;
-    const resolved = path.resolve(dir, target);
-    let gone = false;
-    try { fs.statSync(resolved); } catch (e) { gone = e.code === 'ENOENT' || e.code === 'ENOTDIR'; }
-    if (!gone) continue; // exists, or unreadable (EACCES/EIO...): never treat as orphan
-    const newest = newestMtimeMs(dir);
-    if (newest === null) {
-      items.push({ kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: null, decision: 'keep', why: 'unreadable_tree' });
-      continue;
-    }
-    const ageDays = (nowMs - newest) / 86400000;
-    const reap = ageDays >= minAgeDays;
-    items.push({ kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: Math.round(ageDays * 100) / 100, decision: reap ? 'reap' : 'keep', why: reap ? `gitdir_missing_and_idle_${minAgeDays}d` : 'recent_activity' });
+    const item = evaluateOrphanDir(path.join(rootAbs, name), minAgeDays, nowMs);
+    if (item) items.push(item);
   }
   const reapable = items.filter((i) => i.decision === 'reap').length;
   return { root: rootAbs, min_age_days: minAgeDays, count: items.length, reapable, kept: items.length - reapable, items };
@@ -77,7 +82,7 @@ function reapOrphanWorktreeDirs(scan, opts = {}) {
   const removed = []; const kept = [];
   for (const it of scan.items) {
     if (it.decision !== 'reap') { kept.push({ path: it.path, why: it.why }); continue; }
-    const again = scanOrphanWorktreeDirs(path.dirname(it.path), { minAgeDays: scan.min_age_days, nowMs: opts.nowMs }).items.find((x) => x.path === it.path);
+    const again = evaluateOrphanDir(it.path, scan.min_age_days, opts.nowMs || Date.now());
     if (!again || again.decision !== 'reap') { kept.push({ path: it.path, why: again ? again.why : 'no_longer_orphan' }); continue; }
     audit(`reap: orphan_worktree_dir ${it.path} gitdir=${it.gitdir} age_days=${it.age_days}`);
     try { fs.rmSync(it.path, { recursive: true, force: true }); removed.push({ path: it.path, age_days: it.age_days }); } catch (e) { kept.push({ path: it.path, why: `rm failed: ${e.message}` }); }

@@ -202,7 +202,7 @@ DRY_TARGET="$TEST_TMP/dry-run-target"
 mkdir -p "$DRY_TARGET"
 OUT5="$(node "$SCRIPT" "$DRY_TARGET" --detect "$DETECT_JSON" --dry-run)"
 SUMMARY5="$(printf '%s\n' "$OUT5" | tail -n 1)"
-assert_eq "12" "$(query_json "$SUMMARY5" "written.length")" "dry-run reports prospective writes"
+assert_eq "13" "$(query_json "$SUMMARY5" "written.length")" "dry-run reports prospective writes"
 assert_file_absent "$DRY_TARGET/.claude"
 assert_file_absent "$DRY_TARGET/.gitignore"
 

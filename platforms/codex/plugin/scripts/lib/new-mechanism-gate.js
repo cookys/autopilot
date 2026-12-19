@@ -229,6 +229,19 @@ function trailer(msg, key) {
   const m = new RegExp(`^${key}:[ \\t]*(.+?)[ \\t]*$`, 'mi').exec(msg || '');
   return m ? m[1] : null;
 }
+// Cross-repo plan reference: `Plan-Ref: <repo>/<path>@<sha>` (repo name, repo-relative path, 7-40 hex sha).
+const PLAN_REF_RE = /^[A-Za-z0-9._-]+\/[^@\s#]+@[0-9a-f]{7,40}$/;
+// Known plan repos; Plan-Ref only passes for these repos and a path under docs/plans/ or project/plans/ (no `..`).
+const PLAN_REF_REPOS = new Set(['fleet', 'hangar', 'autopilot', 'hippo', 'codeforge', 'alfred', 'lab']);
+function planRefOk(ref) {
+  if (!ref || !PLAN_REF_RE.test(ref)) return false;
+  const body = ref.slice(0, ref.lastIndexOf('@'));
+  const i = body.indexOf('/');
+  const repo = body.slice(0, i), rel = body.slice(i + 1);
+  if (!PLAN_REF_REPOS.has(repo)) return false;
+  if (rel.split('/').includes('..')) return false;
+  return /^(docs|project)\/plans\/[^/]/.test(rel);
+}
 const PLAN_RE = /^([A-Za-z0-9._-]+):([^@\s#]+)@([0-9a-f]{7,40})#([A-Za-z0-9_-]+)$/;
 
 // ---- plan scope block ----
@@ -488,6 +501,8 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   if (subjects.length && subjects.every((s) => /^Revert\b/.test(s))) return { ...result, result: 'pass', reason: 'revert' };
   const fixOf = trailer(msg, 'Fix-of');
   const planRaw = trailer(msg, 'Plan');
+  const planRef = trailer(msg, 'Plan-Ref');
+  if (planRef && !planRaw && planRefOk(planRef)) return { ...result, result: 'pass', reason: 'plan_ref_external', plan_ref: planRef };
   if (fixOf && !planRaw) {
     const planned = plannedFixOf(fixOf, opts.receipt ? path.dirname(opts.receipt) : opts.ledger, { root, gateCfg, planRepo: opts.planRepo });
     if (planned) return { ...result, result: 'pass', reason: 'fix_of_planned', fix_of: fixOf, plan: planned.plan, receipt: planned.receipt };

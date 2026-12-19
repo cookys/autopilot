@@ -1302,3 +1302,40 @@ test('fix_of_planned (4): malformed Fix-of (not 26 chars) never matches a receip
   const r = gate(c, { tip, extra: extra('SHORT') });
   assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.notStrictEqual(r.out.reason, 'fix_of_planned');
 });
+
+// ---- Plan-Ref: cross-repo plan trailer (plan_ref_external) ----
+function planRefCtx(trailerLine) {
+  const c = mk();
+  put(c.root, 'scripts/check-new-block.sh', '#!/bin/sh\nexit 1\n'); const tip = commit(c.root, 'feat: new blocking script');
+  const extra = withMsg(c, `feat\n\n${trailerLine === null ? '' : trailerLine + '\n'}`);
+  return { c, tip, extra: [...extra, '--ledger', path.join(c.d, 'ledger')] };
+}
+
+test('plan_ref_external (1): valid Plan-Ref passes a kind a/b change and echoes plan_ref', () => {
+  const ref = 'fleet/docs/plans/2026-12-17-fleet-views-resume.md@cd43e4a7cb';
+  const { c, tip, extra } = planRefCtx(`Plan-Ref: ${ref}`);
+  const r = gate(c, { tip, extra });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_ref_external'); assert.strictEqual(r.out.plan_ref, ref);
+});
+
+for (const [name, line] of [
+  ['bad sha shape', 'Plan-Ref: fleet/docs/p.md@xyz123'],
+  ['short sha', 'Plan-Ref: fleet/docs/p.md@abc12'],
+  ['missing path', 'Plan-Ref: fleet@cd43e4a7cb'],
+  ['missing @', 'Plan-Ref: fleet/docs/p.md'],
+  ['unknown repo', 'Plan-Ref: x/docs/plans/p.md@0123456'],
+  ['path outside plan dirs', 'Plan-Ref: fleet/src/p.md@0123456'],
+  ['dotdot path', 'Plan-Ref: fleet/docs/plans/../../src/p.md@0123456'],
+]) {
+  test(`plan_ref_external (2) negative: ${name} still no_plan`, () => {
+    const { c, tip, extra } = planRefCtx(line);
+    const r = gate(c, { tip, extra });
+    assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_plan');
+  });
+}
+
+test('plan_ref_external (3): no trailer unchanged (no_plan)', () => {
+  const { c, tip, extra } = planRefCtx(null);
+  const r = gate(c, { tip, extra });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_plan');
+});

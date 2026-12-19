@@ -785,4 +785,170 @@ assert_not_contains "$NOREV_ERR" "carries no revision" "norev: no revision-less 
 assert_contains "$(fleet_log)" "task show $FLEET_ID" "norev: the claim gate still consulted task show"
 rm -f "$TEST_TMP/fake-args.txt"
 
+
+# ---- 24. the writeback re-check derives its claim key the SAME way the claim gate did
+# (Fleet-Task 01MA5PJR1N1C7CYT0G1AECRHDD): a ticket WITHOUT a revision claims under the
+# ticket digest (sha256 prefix), so the writeback must compare against the digest — never
+# task.version (the admit dedup key, free text). Cases:
+#   (a) no revision + free-text version -> the writeback does NOT report version_changed
+#       (the 01MA5PJR defect: the old comparison fell back to task.version and could never
+#        equal the digest, so EVERY round was reported version_changed);
+#   (b) revision held identical through the run -> no version_changed;
+#   (c) revision moves R1 -> R2 between claim and writeback -> version_changed (a real change);
+#   (d) claimed without a revision (digest), a revision APPEARS by writeback -> version_changed.
+# The fake fleet serves the show row from $FAKE_SHOW_JSON; a per-case row builder writes the
+# fixture, and the run's own state JSON carries the writeback record (verdict/reason).
+mk_show_row() { # <json> — writes the task show fixture for the case's fake fleet
+  printf '%s\n' "$1" > "$FAKE_SHOW"
+  FAKE_SHOW_JSON="$FAKE_SHOW"
+  export FAKE_SHOW_JSON
+}
+wb_field() { # <state-json> <field> — the writeback record's field (empty when absent)
+  node -e 'const j=JSON.parse(process.argv[1]);const w=(j&&typeof j.writeback==="object"&&j.writeback!==null)?j.writeback:{};const v=w[process.argv[2]];process.stdout.write(v==null?"":(typeof v==="string"?v:JSON.stringify(v)))' "$1" "$2" 2>/dev/null
+}
+
+# (a) no revision, free-text version: the digest claim key matches the writeback re-check.
+make_repo wb_norev_free
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mk_show_row "{\"task_id\":\"$FLEET_ID\",\"state\":\"running\",\"version\":\"has space free text\",\"task\":{\"version\":\"has space free text\"},\"comments\":[]}"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET_SHOW" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-norev-free.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+WB_A_RC=$?
+WB_A_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$WB_A_RC" "0" "wb-a: the run exits 0 on a revision-less free-text show"
+assert_eq "$(jfield "$WB_A_OUT" terminal)" "merged" "wb-a: terminal merged"
+assert_eq "$(wb_field "$WB_A_OUT" verdict)" "success" "wb-a: the writeback verdict is success (no version_changed on the digest key)"
+assert_eq "$(wb_field "$WB_A_OUT" writeback)" "written" "wb-a: the writeback landed"
+
+# (b) a revision held identical through the run: no version_changed.
+make_repo wb_rev_same
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mk_show_row "{\"task_id\":\"$FLEET_ID\",\"state\":\"running\",\"revision\":\"rev-wb-same\",\"task\":{\"state\":\"running\"},\"comments\":[]}"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET_SHOW" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-rev-same.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+WB_B_RC=$?
+WB_B_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$WB_B_RC" "0" "wb-b: the run exits 0 when the revision stays"
+assert_eq "$(wb_field "$WB_B_OUT" verdict)" "success" "wb-b: the writeback verdict is success"
+assert_eq "$(wb_field "$WB_B_OUT" writeback)" "written" "wb-b: the writeback landed"
+
+# (c) the revision moves R1 -> R2 between the claim gate and the writeback re-read.
+make_repo wb_rev_move
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mk_show_row "{\"task_id\":\"$FLEET_ID\",\"state\":\"running\",\"revision\":\"rev-wb-1\",\"comments\":[]}"
+WB_FLIP_FLEET="$TEST_TMP/fake-fleet-wb-flip.sh"
+cat > "$WB_FLIP_FLEET" <<'WBFLEET'
+#!/usr/bin/env bash
+# The first task show answers rev-1 (the claim gate); every show after it answers rev-2
+# (the writeback re-read sees a ticket that really moved).
+printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+if [ "$1 $2" = "task show" ]; then
+  n="$(grep -c '^task show' "$FAKE_FLEET_LOG" 2>/dev/null)" || n=0
+  if [ "${n:-0}" -ge 2 ]; then
+    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","revision":"rev-wb-2","comments":[]}'
+  else
+    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","revision":"rev-wb-1","comments":[]}'
+  fi
+  exit 0
+fi
+exit 0
+WBFLEET
+chmod +x "$WB_FLIP_FLEET"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$WB_FLIP_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-rev-move.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+WB_C_RC=$?
+WB_C_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$WB_C_RC" "0" "wb-c: the run exits 0 (the exception is a verdict, not a run failure)"
+assert_eq "$(jfield "$WB_C_OUT" terminal)" "merged" "wb-c: terminal merged — only the writeback is refused"
+assert_eq "$(wb_field "$WB_C_OUT" verdict)" "exception" "wb-c: a revision that moved is version_changed"
+assert_eq "$(wb_field "$WB_C_OUT" reason)" "version_changed" "wb-c: the reason is version_changed"
+# A refused writeback posts NOTHING: no [writeback] key comment. (Intake/hand-in comments are
+# normal run traffic, so the check is for the writeback comment line, not every comment.)
+assert_not_contains "$(fleet_log)" "[writeback]" "wb-c: version_changed posts no writeback comment"
+assert_contains "$(fleet_log)" "task comment" "wb-c: the fake fleet was reached (task comment ran)"
+
+# (d) claimed without a revision (the digest key); a revision APPEARS by writeback.
+make_repo wb_rev_appear
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+WB_APPEAR_FLEET="$TEST_TMP/fake-fleet-wb-appear.sh"
+cat > "$WB_APPEAR_FLEET" <<'WBAFLEET'
+#!/usr/bin/env bash
+# The claim gate reads a row WITHOUT a revision (the run claims under the ticket digest);
+# the writeback re-read answers a row that now carries one: the claim key changed shape.
+printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+if [ "$1 $2" = "task show" ]; then
+  n="$(grep -c '^task show' "$FAKE_FLEET_LOG" 2>/dev/null)" || n=0
+  if [ "${n:-0}" -ge 2 ]; then
+    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","revision":"rev-appeared","task":{"state":"running"},"comments":[]}'
+  else
+    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","version":null,"task":{"state":"running"},"comments":[]}'
+  fi
+  exit 0
+fi
+exit 0
+WBAFLEET
+chmod +x "$WB_APPEAR_FLEET"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$WB_APPEAR_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-rev-appear.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+WB_D_RC=$?
+WB_D_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$WB_D_RC" "0" "wb-d: the run exits 0 (the exception is a verdict, not a run failure)"
+assert_eq "$(jfield "$WB_D_OUT" terminal)" "merged" "wb-d: terminal merged — only the writeback is refused"
+assert_eq "$(wb_field "$WB_D_OUT" verdict)" "exception" "wb-d: a revision appearing after a digest claim is version_changed"
+assert_eq "$(wb_field "$WB_D_OUT" reason)" "version_changed" "wb-d: the reason is version_changed"
+assert_not_contains "$(fleet_log)" "[writeback]" "wb-d: version_changed posts no writeback comment"
+assert_contains "$(fleet_log)" "task comment" "wb-d: the fake fleet was reached (task comment ran)"
+rm -f "$TEST_TMP/fake-args.txt"
 finalize_test

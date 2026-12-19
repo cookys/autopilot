@@ -221,7 +221,8 @@ fi
 if command -v fleet >/dev/null 2>&1; then
   [[ $status == committed ]] && lease=ok || lease=error
   fleet child end --seat "${SEAT##*/}" --session "$SESSION" --child "${cid:-$prefix-$short-p$PPID}" \
-    --source external --engine "$engine" --task "$task" --status "$lease" --result "${status:-none}" >/dev/null ||
+    --source external --engine "$engine" --task "$task" --status "$lease" --result "${status:-none}" >/dev/null &&
+    rm -f "$child_json" ||
     echo "child end failed for $task" >&2
 fi
 event=external

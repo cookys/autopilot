@@ -111,6 +111,22 @@ cat >"$D/fleet" <<'FLEET'
 exit 0
 FLEET
 chmod +x "$D/fleet"
+# Negative control (child lease cleanup): a successful fleet child end removes the persisted
+# child.json; a failed end keeps it. Drop the rm in after-run.sh and the first check goes red.
+log=$STATE/runs/CJ.cj.log
+printf '%s\n' '{"status":"none"}' > "$log"
+cj=$STATE/runs/CJ.cj.child.json
+echo '{"child":"c1","engine":"codex"}' > "$cj"
+PATH="$D:$PATH" OWNER_MODE=0 bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
+[[ ! -e $cj ]] || { echo "FAIL child.json survived a successful child end"; exit 4; }
+cat >"$D/fleet.fail" <<'FLEET'
+#!/bin/bash
+exit 1
+FLEET
+mkdir -p "$D/failbin"; cp "$D/fleet.fail" "$D/failbin/fleet"; chmod +x "$D/failbin/fleet"
+echo '{"child":"c1","engine":"codex"}' > "$cj"
+PATH="$D/failbin:$PATH" OWNER_MODE=0 bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
+[[ -e $cj ]] || { echo "FAIL child.json removed after a failed child end"; exit 4; }
 # Negative control (boundary gate): an implementation whose latest receipt is
 # boundary_rejected must never reach the pipe, committed or not. With a valid
 # worktree and LANE_READBACK_RETRY=1 the external path must stop loud (exit 1,
@@ -232,6 +248,8 @@ out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next 
 cat >"$D/fleet" <<'FLEET'
 #!/bin/bash
 echo "$*" >> "$FLEET_CALLS"
+# child end fails so the lease stays open (a successful end now removes child.json).
+[[ $* == *"child end"* ]] && exit 1
 exit 0
 FLEET
 export FLEET_CALLS=$D/fleet.calls

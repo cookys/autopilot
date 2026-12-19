@@ -11312,6 +11312,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
       "$5" exec --ignore-user-config --model "$2" \
       ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
+      -c shell_environment_policy.inherit=all \
       -c "model_reasoning_effort=\"$3\"" \
       --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
@@ -11327,6 +11328,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
             "$5" exec --ignore-user-config --model "$2" \
             ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
+            -c shell_environment_policy.inherit=all \
             -c "model_reasoning_effort=\"$3\"" \
             --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
       fi

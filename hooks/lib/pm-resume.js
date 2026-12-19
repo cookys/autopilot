@@ -24,16 +24,29 @@ function seatFromAddress(addr) {
   let role = 'member';
   if (member === 'pm--claude') role = 'pm';
   else if (member.endsWith('-lead--claude') || member === 'hangar--claude') role = 'lead';
-  return { member, role };
+  return { member, role, address: String(addr || '').trim() };
 }
 
 // One seat source for the resume block and the compaction Model Handoff Note.
 // ok: { ok: true, seat }. Otherwise { ok: false, reason } — never a second resolver.
 function resolveSeatResult(payload, env, { whoamiTimeoutMs = 3000 } = {}) {
-  const fromEnv = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '').trim();
+  // FLEET_ADDRESS is not guaranteed to be a full address: drop any @… suffix, check ns/courier/member shape, else
+  // fall back to AUTOPILOT_FLEET_ADDRESS (same as fleet pm_intake.rs).
+  const normAddr = require('../../scripts/lib/handoff-store.js').normAddress;
+  const fromEnv = normAddr(env.FLEET_ADDRESS) || normAddr(env.AUTOPILOT_FLEET_ADDRESS);
   if (fromEnv) {
     const seat = seatFromAddress(fromEnv);
     return seat ? { ok: true, seat } : { ok: false, reason: 'fleet address has no seat member' };
+  }
+  // Not a ns/courier/member address (e.g. `pm--claude@host`): the member is still known from the raw env value;
+  // seat.address stays unset because no full address was verified.
+  const rawEnv = String(env.FLEET_ADDRESS || '').trim() || String(env.AUTOPILOT_FLEET_ADDRESS || '').trim();
+  if (rawEnv) {
+    const seat = seatFromAddress(rawEnv);
+    if (seat) {
+      delete seat.address;
+      return { ok: true, seat };
+    }
   }
   const sid = String((payload && payload.session_id) || env.CLAUDE_CODE_SESSION_ID || '').trim();
   if (!sid) return { ok: false, reason: 'no FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS and no session id' };
@@ -180,6 +193,38 @@ function failLine(reason, { compact = false } = {}) {
   return `\n\n[fleet pm resume] resume 讀不到：${reason}。${how}。`;
 }
 
+// When the whole resume read fails, the seat still needs to know which of its tickets have a run. The ticket IDs come
+// from the last good resume (an ID list only, never printed unless read live again); each is read with `fleet task show`
+// (at most six). The first failed read stops the loop: the fleet is unreachable and more reads only add delay. What
+// prints is what that live read returned, never cache text.
+const LOST_CONTACT_MAX = 6;
+function lostContactRuns(member, run, env) {
+  const c = readCache(member, env);
+  if (!c) return '';
+  const lines = String(c.out).split(/\r?\n/);
+  const inflight = lines.filter((l) => /^IN_FLIGHT(?:\s|$)/.test(l)).join('\n').match(ID_RE) || [];
+  const ids = [...new Set([...inflight, ...(String(c.out).match(ID_RE) || [])])].slice(0, LOST_CONTACT_MAX);
+  const got = [];
+  for (const id of ids) {
+    let r;
+    try { r = run(['task', 'show', id, '--json']); } catch { break; }
+    if (!r || r.error || r.signal || r.status !== 0) break;
+    let j;
+    try { j = JSON.parse(String(r.stdout || '')); } catch { break; }
+    if (!j || typeof j !== 'object') break;
+    const status = j.status || j.state || '?';
+    // task show --json: run is null, or { pid, start_time, argv0, exit_code, signal, label, role, model } (no run_id).
+    const ru = j.run && typeof j.run === 'object' ? j.run : null;
+    let rn = '無';
+    if (ru) {
+      const end = ru.signal ? `signal ${ru.signal}` : (ru.exit_code != null ? `exit ${ru.exit_code}` : 'running');
+      rn = [`pid ${ru.pid}`, ru.label, ru.role, ru.model, end].filter((x) => x != null && x !== '').map((x) => String(x).slice(0, 40)).join(' ');
+    }
+    got.push(`- ${id} ${String(status).slice(0, 20)} run=${rn}`);
+  }
+  return got.length ? `\n以下是這次逐張即時讀到的（fleet task show，不是快取）：\n${got.join('\n')}` : '';
+}
+
 function unknownLine(reason) {
   return `\n\n[fleet pm resume] 狀態未知（${String(reason).split('\n')[0]}）。`;
 }
@@ -319,6 +364,9 @@ function capResumeSections(out, { softCapChars = 1500, maxRowChars = 400 } = {})
   const omitted = new Map();
   const outLines = [];
   for (const r of rows) {
+    // An omission marker already written by capResumeCategories joins this cap's count: one marker per section.
+    const prior = /^([A-Z][A-Z_]+) 已省略 (\d+) 列$/.exec(r.text);
+    if (prior && !KEEP_SECTIONS.has(prior[1])) { omitted.set(prior[1], (omitted.get(prior[1]) || 0) + Number(prior[2])); continue; }
     if (KEEP_SECTIONS.has(r.key)) { outLines.push(short(r.text)); continue; }
     if (r.header || !r.text.trim() || r.text.length + 1 <= budget) {
       if (!(r.header || !r.text.trim())) budget -= r.text.length + 1;
@@ -329,6 +377,29 @@ function capResumeSections(out, { softCapChars = 1500, maxRowChars = 400 } = {})
   }
   for (const [key, n] of omitted) outLines.push(`${key || '其他'} 已省略 ${n} 列`);
   return outLines.join('\n');
+}
+
+// D2 (plan fleet-views-resume §8): the compact resume body is measured in UTF-8 bytes, not characters (800 Chinese
+// characters are 2400 B). 900 B is what the four entry points leave for the resume text; the section and ID rules
+// of digestResume stay, and when the digest cannot keep every in-flight ID inside the cap, the IDs alone are kept.
+const COMPACT_BODY_BYTES = 900;
+const byteLen = (t) => Buffer.byteLength(String(t), 'utf8');
+function clipBytes(t, max) {
+  const b = Buffer.from(String(t), 'utf8');
+  return b.length <= max ? String(t) : b.subarray(0, max).toString('utf8').replace(/\uFFFD+$/, '');
+}
+function compactBody(out, member, role, maxBytes = COMPACT_BODY_BYTES) {
+  const fill = (t) => t.replace('<member>', member).replace('<role>', role);
+  const slim = slimCompactResumeSource(out).text;
+  const required = [...new Set(slim.split(/\r?\n/).filter((l) => /^IN_FLIGHT(?:\s|$)/.test(l)).join('\n').match(ID_RE) || [])];
+  for (let chars = 800; chars >= 60; chars = Math.floor(chars * 0.8)) {
+    const t = fill(digestResume(out, { maxChars: chars, compact: true }));
+    if (byteLen(t) <= maxBytes && required.every((id) => t.includes(id))) return t;
+  }
+  const ids = required.length ? required : [...new Set(String(out).match(ID_RE) || [])];
+  const instruction = fill('其餘自己查：fleet pm resume --seat <member> --role <role> --all');
+  const head = ids.length ? `IN_FLIGHT ${ids.length} 張\n${ids.join('\n')}\n` : '';
+  return clipBytes(head, Math.max(0, maxBytes - byteLen(instruction) - 1)).replace(/\n?$/, '\n') + instruction;
 }
 
 // Returns the text to append to the session context ('' only when the source is not one of the four).
@@ -353,7 +424,7 @@ function storeHandoff(seat, source, resumeOut, { env, run }) {
       else if (lo && typeof lo.text === 'string') operator = { text: lo.text, ts: lo.ts || lo.at };
     } catch { /* no operator words: the comparison is skipped */ }
   }
-  const result = handoffRead.readHandoff({ seat: handoffRead.seatOfAddress(seat.member), source, liveText: resumeOut, operator, env, verifyOpen: (ids) => hubIds.verifyOpen(ids, env) });
+  const result = handoffRead.readHandoff({ seat: handoffRead.seatOfAddress(seat.member), address: seat.address, source, liveText: resumeOut, operator, env, verifyOpen: (ids) => hubIds.verifyOpen(ids, env) });
   return result;
 }
 
@@ -381,11 +452,11 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     return failLine('席位解析不到（不是 fleet 席位，或 fleet 沒回應）', { compact: source === 'compact' });
   }
   // A recent cache is historical context only. It must not re-enter the status-0 resume path.
+  const run = runner || ((args) => spawnSync(bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env }));
   const fromFallback = (reason) => {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [], unknown: true }, env);
-    return unknownLine(reason);
+    return unknownLine(reason) + lostContactRuns(seat.member, run, env);
   };
-  const run = runner || ((args) => spawnSync(bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env }));
   // 即時，因為這段 resume 是席位要照著做的 IN_FLIGHT；讀舊表會把已結的單再派一次。
   const r = run(['pm', 'resume', '--seat', seat.member, '--role', seat.role]);
   if (r.error || r.signal) {
@@ -427,7 +498,7 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
     return `\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}${err ? `\n${err}` : ''}${capFooter(out, 'clear', { member: seat.member, role: seat.role, err })}\n</fleet-pm-resume>\n${note}`;
   }
-  const body = source === 'compact' ? digestResume(out, { maxChars: 800, compact: true }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
+  const body = source === 'compact' ? compactBody(out, seat.member, seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
   const foot = source === 'compact' ? '' : capFooter(body, source, { member: seat.member, role: seat.role, err });
   const resumeBlock = `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${body}${foot}${err ? `\n${err}` : ''}\n</fleet-pm-resume>`;
   if (!storeMode) return resumeBlock;

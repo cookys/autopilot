@@ -70,9 +70,9 @@ run_hook session-start.js "$COMPACT_A"
 assert_contains "$__RUN_STDOUT" "[Autopilot State Recovery — Post-Compaction]" "contains recovery title"
 assert_not_contains "$__RUN_STDOUT" "fleet recent --unseen" "restore wrapper no longer adds a fleet-message line"
 assert_contains "$__RUN_STDOUT" "RestoreStateTestContent" "contains compaction state content"
-assert_file_absent "$AP/compaction-state-sess-a.md" "the hook consumes the file after injecting"
+assert_file_exists "$AP/compaction-state-sess-a.md" "D4: reading does not delete the checkpoint within its TTL"
 run_hook session-start.js "$COMPACT_A"
-assert_not_contains "$__RUN_STDOUT" "RestoreStateTestContent" "a consumed checkpoint is not injected twice"
+assert_contains "$__RUN_STDOUT" "RestoreStateTestContent" "D4: a second compact start in the same session restores again"
 
 # 2b. Fleet-message line in the restore text: only when the local fleet lists `fleet recent` (stubs only).
 FLEET_LINE='fleet recent --unseen'

@@ -241,7 +241,7 @@ const fmErr = (text, key) => (new RegExp(`^${key}: (.*)$`, 'm').exec(text) || []
  */
 function gateStatus(seat, env = process.env) {
   let dir;
-  try { dir = store.seatDir(seat, env); } catch { return { valid: false, reason: 'invalid seat name' }; }
+  try { dir = store.resolveDir(seat, undefined, env); } catch { return { valid: false, reason: 'invalid seat name' }; }
   const rows = store.readIndex(dir).sort((a, b) => a.seq - b.seq);
   const name = store.readPointer(dir, 'LATEST_WITH_NOTE');
   if (!name) return { valid: false, reason: 'no handoff with a model section yet' };

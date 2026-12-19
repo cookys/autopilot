@@ -196,7 +196,10 @@ function readHandoff(opts = {}) {
   let dir = null;
   let latestName = null;
   if (store.validSeat(seat)) {
-    try { dir = store.seatDir(seat, env); latestName = store.readPointer(dir, 'LATEST'); } catch { dir = null; }
+    try {
+      dir = store.resolveDir(seat, opts.address, env);
+      latestName = store.readPointer(dir, 'LATEST') || store.handoffFiles(dir).pop() || null;
+    } catch { dir = null; }
   }
   let latestText = null;
   if (dir && latestName) { try { latestText = fs.readFileSync(path.join(dir, latestName), 'utf8'); } catch { latestText = null; } }

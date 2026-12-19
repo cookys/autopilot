@@ -74,7 +74,7 @@ function write(opts) {
   if (hits.length) return { exit: 2, error: `scrub rejected:\n${scrub.format(hits)}` };
   let warnings = [];
   if (opts.noteObj) {
-    const dir = store.seatDir(seat, env);
+    const dir = store.resolveDir(seat, undefined, env);
     const rows = store.readIndex(dir).sort((a, b) => a.seq - b.seq);
     const prev = rows.length ? rows[rows.length - 1] : null;
     const pn = store.readPointer(dir, 'LATEST_WITH_NOTE');

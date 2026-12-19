@@ -177,3 +177,13 @@ test('dropResumeNoise drops only bare zero-count rows; a title or a non-zero row
   assert.ok(out.includes(keepA), out);
   assert.ok(out.includes(keepB), out);
 });
+
+test('member@host FLEET_ADDRESS keeps its member and role, with no verified address', () => {
+  const { resolveSeat } = require('./pm-resume.js');
+  const a = resolveSeat({}, { FLEET_ADDRESS: 'pm--claude@host' });
+  assert.deepStrictEqual(a, { member: 'pm--claude', role: 'pm' });
+  const b = resolveSeat({}, { AUTOPILOT_FLEET_ADDRESS: 'hangar--claude@host' });
+  assert.deepStrictEqual(b, { member: 'hangar--claude', role: 'lead' });
+  const c = resolveSeat({}, { FLEET_ADDRESS: 'ns/cr/pm--claude@host' });
+  assert.strictEqual(c.address, 'ns/cr/pm--claude');
+});

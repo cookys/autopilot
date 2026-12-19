@@ -14,7 +14,6 @@ require('./_shared/hook-log.js').armStats('bash-test-timeout-guard', module);
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
 const { enforceFromReached } = require('./lib/enforce-from.js');
-const { longCallDeny } = require('./_shared/long-call.js');
 const { isNeverAskSeat } = require('./lib/ask-guard.js');
 const ENFORCE_FROM = '2026-11-25T00:00:00+08:00';
 
@@ -181,12 +180,6 @@ function main() {
     process.exit(0);
   }
 
-  const blocked = longCallDeny(input, process.env);
-  if (blocked) {
-    process.stdout.write(`${JSON.stringify(blocked)}\n`);
-    process.exit(0);
-  }
-
   if (process.env.AUTOPILOT_BASH_TEST_TIMEOUT === '0') {
     process.exit(0);
   }
@@ -223,7 +216,6 @@ module.exports = {
   checkCommand,
 };
 
-// After module.exports: long-call.js requires this file back while main() runs.
 if (require.main === module) {
   main();
 }

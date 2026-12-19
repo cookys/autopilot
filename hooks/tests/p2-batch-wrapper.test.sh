@@ -643,8 +643,15 @@ afail "$TEST_TMP/t-tdtail" "T:TASKHASH_DIFF.tail text after ok: real audit non-z
 assert_eq "$(audit_rc "$TEST_TMP/mut-tdtail/run-p2-batch.js" "$TEST_TMP/t-tdtail")" 0 "RED TASKHASH_DIFF tail: mutant with the open regex says OK"
 
 echo "--- round 12: the log as a grammar, trace readability"
-mkdir -p "$TEST_TMP/mut-prev2"; git -C "$REPO_ROOT" show a30300a4ae22a3a7974ec4ec0a5ded48034faa5e:evals/orchestration/run-p2-batch.js >"$TEST_TMP/mut-prev2/run-p2-batch.js" || fail "round 12 wrapper unavailable"
-mkdir -p "$TEST_TMP/mut-prev"; git -C "$REPO_ROOT" show 51f8c73eca73232cdb37c77717bc1fbaf62dc784:evals/orchestration/run-p2-batch.js >"$TEST_TMP/mut-prev/run-p2-batch.js" || fail "previous wrapper unavailable"
+# The two pins below were re-pinned to SHAs that exist in this repository's object store:
+# the original pins a30300a4ae and 51f8c73eca never resolved here (same class as the
+# 33bf07df4 rebuild in lib-p2.sh). The generations they stand for are preserved:
+#   mut-prev  = 389e626531 (positional rules only, no log grammar — the negative controls
+#               below must say OK on the forged PREREG / moved HASH / moved TASKHASH_DIFF)
+#   mut-prev2 = 5274606687 (the log-as-a-grammar commit, WRAPPER_DONE still a flag — the
+#               round-13 controls must say OK on DONE-after-part and invocation-after-DONE)
+mkdir -p "$TEST_TMP/mut-prev2"; git -C "$REPO_ROOT" show 52746066874633c9472431a35cd9a5ffde315eac:evals/orchestration/run-p2-batch.js >"$TEST_TMP/mut-prev2/run-p2-batch.js" || fail "round 12 wrapper unavailable"
+mkdir -p "$TEST_TMP/mut-prev"; git -C "$REPO_ROOT" show 389e626531772b8743520ad38ac33fcc90774832:evals/orchestration/run-p2-batch.js >"$TEST_TMP/mut-prev/run-p2-batch.js" || fail "previous wrapper unavailable"
 gedit() { tamper "$1" "${3:-$R1}"; python3 - "$TEST_TMP/t-$1/invocation.log" "$2" <<'PY'
 import sys, re
 p, code = sys.argv[1:3]; L = open(p).read().split('\n')

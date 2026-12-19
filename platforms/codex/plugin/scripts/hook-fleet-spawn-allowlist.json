@@ -75,11 +75,6 @@
     "reason": "PreToolUse Write|Edit on memory files only, needs lane map env: one `task show` per id (read, uncached)"
   },
   {
-    "file": "lead-judge-prefilter.js",
-    "sites": 2,
-    "reason": "PreToolUse mcp__fleet__send, tag:question sends only: two capped spawnSync wrappers (the 2.5s/2s run: caps) feed the replay resolvers; fleet CLI use is at most 2 `whoami` reads through resolveLane (skipped when the AUTOPILOT_LANE env pins the lane), the other children are non-fleet (resolve-endpoint.sh, cn-model-dispatch-gate.js gateway-host) — 2 connections per send, within the budget"
-  },
-  {
     "file": "lease-progress-emit.js",
     "sites": 4,
     "reason": "Post Bash/SubagentStart: `event emit` sync fallback only when the write outbox cannot be written (normally queued)"

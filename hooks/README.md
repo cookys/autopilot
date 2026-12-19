@@ -210,7 +210,7 @@ The queue/relay path uses `additionalContext` on UserPromptSubmit: it is the sam
 
 ## Tier A — Default-On (73 hooks)
 
-Registered in `hooks.json`. Active for all autopilot users. All are non-destructive and safe for any project. (Two are wired here but **inert by default** — `session-handoff` no-ops unless handoff is enabled, `version-drift-check` is silent outside a behind-upstream dev clone — yet they MUST be wired in `hooks.json` because `${CLAUDE_PLUGIN_ROOT}` does not expand in a user's `settings.json`.)
+Registered in `hooks.json`. Active for all autopilot users. Register each new guard in `hooks.json`; the executor skips guards that are not registered. All are non-destructive and safe for any project. (Two are wired here but **inert by default** — `session-handoff` no-ops unless handoff is enabled, `version-drift-check` is silent outside a behind-upstream dev clone — yet they MUST be wired in `hooks.json` because `${CLAUDE_PLUGIN_ROOT}` does not expand in a user's `settings.json`.)
 
 | Hook | Event | Matcher | Behavior |
 |------|-------|---------|----------|

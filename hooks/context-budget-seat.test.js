@@ -92,7 +92,7 @@ function runHook(configText, extraEnv) {
 
 test('config seat=resident reaches the hook T2 text', () => {
   const resident = runHook('{"context_budget":{"seat":"resident"}}\n', {});
-  assert.strictEqual(resident.status, 2);
+  assert.strictEqual(resident.status, 0, 'T2 is a prompt now, never a block (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)');
   assert.match(resident.stderr, /state file path and unfinished items/);
   assert.doesNotMatch(resident.stderr, /handoff/i);
   const session = runHook('{"context_budget":{"seat":"session"}}\n', {});
@@ -111,7 +111,7 @@ test('outer AUTOPILOT_CONTEXT_BUDGET_SEAT=resident does not leak into the sessio
   process.env.AUTOPILOT_CONTEXT_BUDGET_SEAT = 'resident';
   try {
     const unset = runHook('{}\n', {});
-    assert.strictEqual(unset.status, 2);
+    assert.strictEqual(unset.status, 0, 'T2 is a prompt now, never a block');
     const line = unset.stderr.split('\n').find((l) => l.startsWith('Context budget T2'));
     assert.match(unset.stderr, /\/handoff/);
     assert.doesNotMatch(line, /state file path and unfinished items/);

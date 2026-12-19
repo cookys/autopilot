@@ -41,8 +41,8 @@
   },
   {
     "file": "context-land-gate.js",
-    "sites": 3,
-    "reason": "Stop chain: resolveFleetSeat/ownerAddress (identity-cached whoami)"
+    "sites": 1,
+    "reason": "Stop chain: resolveFleetSeat (identity-cached whoami); block ladders removed by ctxb-once (prompt-only, exit 0)"
   },
   {
     "file": "cost-tracker.js",

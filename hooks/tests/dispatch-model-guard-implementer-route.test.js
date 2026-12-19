@@ -43,8 +43,22 @@ fs.writeFileSync(warnCfg, '- mode: warn\n');
 const cases = [];
 const t = (name, fn) => cases.push([name, fn]);
 
+t('explicit sonnet implementer and foreman pass without rewriting', () => {
+  for (const model of ['sonnet', ' Sonnet@agy ', 'claude-sonnet-4-5']) {
+    for (const role of ['implementer', 'author', 'foreman']) {
+      const input = { model, prompt: brief(role), description: 'unchanged' };
+      const out = run(input);
+      assert.notStrictEqual(out.permissionDecision, 'deny');
+      assert.ok(!out.updatedInput, `${model} ${role} was rewritten`);
+    }
+  }
+});
+t('opus implementer remains blocked', () => {
+  const out = run({ model: 'opus', prompt: brief('implementer').replace('Engine: sonnet', 'Engine: opus') });
+  assert.strictEqual(out.permissionDecision, 'deny');
+});
 t('injects route and sonnet when no route', () => {
-  const out = run({ model: 'sonnet', prompt: brief('implementer') });
+  const out = run({ model: 'haiku', prompt: brief('implementer') });
   assert.ok(out.updatedInput, 'no updatedInput');
   assert.strictEqual(out.updatedInput.model, 'sonnet');
   assert.ok(out.updatedInput.prompt.startsWith(brief('implementer')));
@@ -70,7 +84,7 @@ t('exception passes untouched', () => {
   assert.ok(!run({ model: 'sonnet', prompt: brief('implementer', 'Implementer-exception: 3D visual work\n') }).updatedInput);
 });
 t('empty exception reason does not count', () => {
-  assert.ok(run({ model: 'sonnet', prompt: brief('implementer', 'Implementer-exception:   \r\n') }).updatedInput);
+  assert.ok(run({ model: 'haiku', prompt: brief('implementer', 'Implementer-exception:   \r\n') }).updatedInput);
 });
 t('read-only role and read-only subagent_type unaffected', () => {
   assert.ok(!run({ model: 'sonnet', prompt: brief('reviewer') }).updatedInput);
@@ -102,7 +116,7 @@ t('active l5/l6 marker for this repo: no injection', () => {
 });
 t('expired, l4 or other-repo marker still injects', () => {
   for (const dir of [markerDir('l5', root, -1000), markerDir('l4', root), markerDir('l6', '/nonexistent/repo')]) {
-    assert.ok(run({ model: 'sonnet', prompt: brief('implementer') }, { AUTOPILOT_SESSION_MODE_DIR: dir }).updatedInput);
+    assert.ok(run({ model: 'haiku', prompt: brief('implementer') }, { AUTOPILOT_SESSION_MODE_DIR: dir }).updatedInput);
     assert.strictEqual(fs.readdirSync(dir).length, 1, 'hook must not remove markers');
   }
 });
@@ -110,7 +124,7 @@ t('brief that sets an l5/l6 marker itself: no injection', () => {
   assert.ok(!run({ model: 'sonnet', prompt: brief('implementer', 'First run session-mode.js set --level l5\n') }).updatedInput);
 });
 t('block says grok is read-only, separate prompt file, no re-delegation, no masking', () => {
-  const block = run({ model: 'sonnet', prompt: brief('implementer') }).updatedInput.prompt.slice(brief('implementer').length);
+  const block = run({ model: 'haiku', prompt: brief('implementer') }).updatedInput.prompt.slice(brief('implementer').length);
   for (const needle of ['read-only', 'empty directory', 'only returns text', 'separate prompt file', 'file contents', 'without this routing block', 'apply', 'Do not re-delegate', 'Agent']) {
     assert.ok(block.includes(needle), `block lacks: ${needle}`);
   }
@@ -149,7 +163,7 @@ t('brief naming another runner route is left alone', () => {
 });
 
 const routeFor = (pools, { lane = 'autopilot', env = {}, name = 'p' } = {}) => run(
-  { model: 'sonnet', prompt: brief('implementer').replace('Lane: t', `Lane: ${lane}`) },
+  { model: 'haiku', prompt: brief('implementer').replace('Lane: t', `Lane: ${lane}`) },
   { AUTOPILOT_PACE_FILE: paceFile(name, pools), ...env },
 ).updatedInput.prompt;
 

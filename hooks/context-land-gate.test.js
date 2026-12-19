@@ -55,6 +55,14 @@ function decision(res) {
   return JSON.parse(line).decision;
 }
 
+// Prompt-only since 2026-12 (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ): the gate never blocks; every
+// message is one stderr prompt line per session per tier. These count only the gate's own lines
+// (resolveLiveDir may add one unrelated warn line).
+function gateLines(res) {
+  return (res.stderr || '').split('\n').filter((l) => /已觸發|不會擋你|handoff 檔還沒寫|landing 還沒交/.test(l));
+}
+function prompts(res) { return gateLines(res).length; }
+
 function spool(sb) {
   const p = path.join(sb.runtime, 'autopilot', 'landing-spool.jsonl');
   if (!fs.existsSync(p)) return [];
@@ -71,7 +79,7 @@ function writeHandoff(sb, sid, body) {
   fs.writeFileSync(path.join(dir, `${sid}.md`), body);
 }
 
-test('1. learn ran, path@sha only on disk, not in git: block', () => {
+test('1. learn ran, path@sha only on disk, not in git: prompt once, never a block', () => {
   const sb = sandbox();
   try {
     const sid = 'learn-uncommitted';
@@ -81,7 +89,8 @@ test('1. learn ran, path@sha only on disk, not in git: block', () => {
     writeHandoff(sb, sid, `# h\n\n## 模型段\n### landing\n- README.md@${SHA}\n`);
     const r = stop(sb, sid);
     assert.strictEqual(r.status, 0);
-    assert.strictEqual(decision(r), 'block');
+    assert.strictEqual(decision(r), null, 'the gate never decides');
+    assert.ok(prompts(r) >= 1, 'one landing prompt on stderr');
   } finally { rm(sb); }
 });
 
@@ -130,7 +139,7 @@ test('3. plain Q&A, no skill and no T2: no block and no spool', () => {
   } finally { rm(sb); }
 });
 
-test('4. blocked once, still bad, second Stop allows and spools stable fields', () => {
+test('4. prompted once, still bad, second Stop is silent and spools stable fields', () => {
   const sb = sandbox();
   try {
     const sid = 'twice';
@@ -139,11 +148,13 @@ test('4. blocked once, still bad, second Stop allows and spools stable fields', 
     writeState(sb, sid, { calls: 1, skillLanding: ['handoff'] });
     writeHandoff(sb, sid, `# h\n\n## 模型段\n### landing\n- NOTES.md@${SHA}\n`);
     const first = stop(sb, sid);
-    assert.strictEqual(decision(first), 'block');
+    assert.ok(prompts(first) >= 1, 'one landing prompt on stderr');
+    assert.strictEqual(decision(first), null, 'the gate never decides');
     assert.strictEqual(spool(sb).length, 0);
     const second = stop(sb, sid, {}, { stop_hook_active: true });
     assert.strictEqual(second.status, 0);
-    assert.notStrictEqual(decision(second), 'block');
+    assert.strictEqual(decision(second), null);
+    assert.strictEqual(prompts(second), 0, 'the same session is never prompted twice');
     const rows = spool(sb);
     assert.strictEqual(rows.length, 1);
     for (const key of ['source', 'item', 'session', 'ts']) assert.ok(Object.hasOwn(rows[0], key), key);
@@ -171,17 +182,23 @@ test('PostToolUse Skill records learn/distill/handoff/dev-flow on the session st
   } finally { rm(sb); }
 });
 
-test('landing none allows; drop without reason blocks once', () => {
+test('landing none allows; drop without reason prompts once, never blocks', () => {
   const sb = sandbox();
   try {
     const sid = 'none-ok';
     writeState(sb, sid, { calls: 1, skillLanding: ['dev-flow'] });
     writeHandoff(sb, sid, '# h\n\n## 模型段\n### landing\n- none\n');
-    assert.notStrictEqual(decision(stop(sb, sid)), 'block');
+    const ok = stop(sb, sid);
+    assert.strictEqual(ok.status, 0);
+    assert.strictEqual(decision(ok), null);
+    assert.strictEqual(prompts(ok), 0, 'a valid landing prompts nothing');
     const sidD = 'drop-empty';
     writeState(sb, sidD, { calls: 1, skillLanding: ['learn'] });
     writeHandoff(sb, sidD, '# h\n\n## 模型段\n### landing\n- drop:\n');
-    assert.strictEqual(decision(stop(sb, sidD)), 'block');
+    const bad = stop(sb, sidD);
+    assert.strictEqual(bad.status, 0);
+    assert.strictEqual(decision(bad), null, 'the gate never decides');
+    assert.ok(prompts(bad) >= 1, 'an invalid landing prompts once');
   } finally { rm(sb); }
 });
 
@@ -198,7 +215,8 @@ test('git cat-file child has lazy fetch disabled', () => {
     writeHandoff(sb, sid, `# h\n\n## 模型段\n### landing\n- README.md@${SHA}\n`);
     const r = stop(sb, sid, { PATH: bin });
     assert.strictEqual(r.status, 0);
-    assert.strictEqual(decision(r), 'block');
+    assert.strictEqual(decision(r), null, 'the gate never decides');
+    assert.ok(prompts(r) >= 1, 'a failing git check still prompts once');
     assert.strictEqual(fs.readFileSync(seen, 'utf8').trim(), '1');
   } finally { rm(sb); }
 });
@@ -221,7 +239,8 @@ test('seat-store note wins over an older session handoff of none', () => {
       AUTOPILOT_HANDOFF_ROOT: root,
     });
     assert.strictEqual(r.status, 0);
-    assert.strictEqual(decision(r), 'block');
+    assert.strictEqual(decision(r), null, 'the gate never decides');
+    assert.ok(prompts(r) >= 1, 'an older session handoff does not mask the store: prompt once');
   } finally { rm(sb); }
 });
 
@@ -419,24 +438,28 @@ test('soft trigger: Stop asks for a handoff only when nothing is in flight', () 
     writeState(sb, sid, { calls: 1, lastContext: 210000, landFire: { soft: { at: 1000, thr: 200000, blocks: 0, done: false } } });
     const isolated = { HANDOFF_BG_COMMANDS_FILE: bg, FLEET_BIN: fleet, AUTOPILOT_DISPATCH_RUNS_DIR: '', HANDOFF_SCHEDULES_FILE: '' };
     const busy = stop(sb, sid, isolated);
-    assert.notStrictEqual(decision(busy), 'block');
+    assert.strictEqual(decision(busy), null);
+    assert.strictEqual(prompts(busy), 0, 'in flight: no prompt');
     fs.writeFileSync(bg, '[]');
     const quiet = stop(sb, sid, isolated);
-    assert.strictEqual(decision(quiet), 'block');
-    assert.match(quiet.stdout, /handoff/);
+    assert.strictEqual(quiet.status, 0);
+    assert.strictEqual(decision(quiet), null, 'the gate never decides');
+    assert.ok(prompts(quiet) >= 1, 'quiet: one prompt on stderr');
+    assert.match(quiet.stderr, /handoff/);
   } finally { rm(sb); }
 });
 
-test('auto restart negative control: note missing (give-up path) sends nothing', () => {
+test('auto restart negative control: note missing (no give-up path) prompts once and sends nothing', () => {
   const t = restartSandbox({ valid: false });
   try {
     t.state('s1');
     writeState(t.sb, 's1', { calls: 1, lastContext: 200000, landFire: { t2: { at: 1000, thr: 150000, blocks: 3 } } });
     const r = stop(t.sb, 's1', t.env);
     assert.strictEqual(r.status, 0);
-    assert.strictEqual(decision(r), null); // gave up and let go
+    assert.strictEqual(decision(r), null); // a prompt hook never decides and never gives up
+    assert.ok(prompts(r) >= 1, 'one prompt on stderr');
     const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
-    assert.ok(st.landAudit && st.landAudit.length === 1, 'give-up branch was taken');
+    assert.strictEqual(st.landAudit, undefined, 'the give-up path is gone: no landAudit line');
     assert.strictEqual(t.argv().length, 0);
   } finally { rm(t.sb); }
 });

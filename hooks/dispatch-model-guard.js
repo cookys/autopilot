@@ -21,7 +21,8 @@
  * that gate appends one JSONL line {ts, session, lane, model, reason|null, allowed} to
  * ${AUTOPILOT_STATE_DIR:-$HOME/.local/state/autopilot}/brain-tier-dispatch.jsonl
  * (fail-open on write; read by scripts/brain-tier-report.js for the PM's daily report).
- * Implementer/author briefs are also rewritten to the sonnet-foreman + pool-picked engine route
+ * 操作員 2026-12-19 PM msg 01MA83P46J：sonnet 實作/工頭放行；fable/opus 照舊
+ * Non-sonnet implementer/author briefs are also rewritten to the sonnet-foreman + pool-picked engine route
  * (lib/implementer-route.js, lib/implementer-pick.js; opt out per brief with `Implementer-exception: <reason>`).
  * Guards expensive engines during implementation dispatches (default: fable,opus via guarded_models_implementing).
  *
@@ -1014,7 +1015,8 @@ try {
   // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
   // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
-  let routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
+  const explicitSonnet = toolName === 'Agent' && costLineFor(toolInput.model) === costLineFor('sonnet');
+  let routed = explicitSonnet || mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
   if (routed) {
     const { engine } = routed.route;
     advisories.push(engine

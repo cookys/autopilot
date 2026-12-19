@@ -131,7 +131,7 @@ dir_excludes() {
 # there as a script; the first plan below names the config dir, so the guard denied every run of this script. Keep that
 # item on the opening line (the word is then "DOC_FILES=(project/...", which is no file);
 # every item stays on that one line for the same reason.
-DOC_FILES=("project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md" "project/plans/_archive/2026/06/2026-06-22-ceo-fleet-autonomy.md" "project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md" "docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json" "project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json" "project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md")
+DOC_FILES=("project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md" "project/plans/_archive/2026/06/2026-06-22-ceo-fleet-autonomy.md" "project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md" "docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json" "project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json" "project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md" "docs/examples/lane-launch.autopilot--claude.config.json")
 
 SUPPORT_FILES=(
   "evals/capability-evidence-corpus.json"

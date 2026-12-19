@@ -57,19 +57,27 @@ function isLocalUrlHost(host) {
   return !!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
 }
 
-function preflight({ model = '', endpoint = '', baseUrl = '', lane = EXAM_LANE } = {}) {
+function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = false } = {}) {
   const steps = [];
   const fail = (step, why, fix) => ({ ok: false, step, steps: [...steps, { step, ok: false }], reason: `supplier-preflight: FAIL step=${step}: ${why}${fix ? `\n${fix}` : ''}` });
   const pass = (step, note) => steps.push({ step, ok: true, note });
 
+  // skipLane: a non-exam caller (a review of an ordinary ticket) whose repo names no lane. Only an exam lane is
+  // checked here; a lane that IS given is still checked (declared or refused), and operator/family still run.
   let lanes;
-  try { lanes = dc.loadLanes(); } catch (e) { return fail('lane', e.message); }
-  const key = String(lane || '').trim().toLowerCase();
-  if (!key || !Object.prototype.hasOwnProperty.call(lanes, key)) {
-    return fail('lane', `exam lane "${lane || '(missing)'}" is not declared, so it would default to private`,
-      'declare it under "lanes" in scripts/lib/routing-table.json with data_class internal|private|infra');
+  const effectiveLane = lane !== undefined ? lane : (skipLane ? '' : EXAM_LANE);
+  let key = String(effectiveLane || '').trim().toLowerCase();
+  const laneSkipped = skipLane && !key;
+  if (laneSkipped) {
+    pass('lane', 'skipped: not an exam lane');
+  } else {
+    try { lanes = dc.loadLanes(); } catch (e) { return fail('lane', e.message); }
+    if (!key || !Object.prototype.hasOwnProperty.call(lanes, key)) {
+      return fail('lane', `exam lane "${effectiveLane || '(missing)'}" is not declared, so it would default to private`,
+        'declare it under "lanes" in scripts/lib/routing-table.json with data_class internal|private|infra');
+    }
+    pass('lane', `${key}=${dc.laneEntry(key, lanes).data_class}`);
   }
-  pass('lane', `${key}=${dc.laneEntry(key, lanes).data_class}`);
 
   const host = gate.hostOf(baseUrl);
   const local = isLocalName(endpoint) || isLocalUrlHost(host);
@@ -96,6 +104,10 @@ function preflight({ model = '', endpoint = '', baseUrl = '', lane = EXAM_LANE }
     pass('family', fam);
   }
 
+  if (laneSkipped) {
+    pass('lane-gate', 'skipped: no exam lane');
+    return { ok: true, steps, reason: '' };
+  }
   if (local) {
     // A self-hosted endpoint is judged by local-sandbox-endpoints.json and the CN gate, and its model ids are free-form.
     pass('lane-gate', 'skipped: local endpoint');
@@ -124,9 +136,10 @@ function forQualifyOptions(options, env = process.env) {
 }
 
 function main(argv) {
-  const a = { model: '', endpoint: '', baseUrl: '', lane: EXAM_LANE };
+  const a = { model: '', endpoint: '', baseUrl: '', skipLane: false };
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
+    if (k === '--no-exam-lane') { a.skipLane = true; i -= 1; continue; }
     const v = argv[i + 1];
     if (v === undefined) { process.stderr.write(`supplier-preflight: missing value for ${k}\n`); return 2; }
     if (k === '--model') a.model = v;

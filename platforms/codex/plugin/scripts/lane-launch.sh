@@ -26,6 +26,18 @@
 # lane_busy from the dispatcher is a refusal, never an attempt: one `rejected`
 # event, exit 0, no hook call, no closeout, no start event.
 #
+# kimi engine (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC): the model comes from
+# config `model_by_size` (never hardcoded); with no --size and no config size
+# the size is read from `fleet task show <id> --json` and defaults to S when
+# unreadable. One task holds one lane lock (paths.state/tasks/<task>.lock) for
+# the whole admitted run — a second concurrent lane of the SAME task refuses
+# with `task_lane_busy` (a busy dispatcher result stays the lane_busy path).
+# An engine whose runner is `kimi` gets AUTOPILOT_KIMI_LOCAL_ALLOW=1 on its
+# dispatch (the local-CLI start path only; kimi login/config untouched).
+# End of every run (kimi or not) appends one JSON line to paths.engine_stats
+# (engine-stats.jsonl): ts, task, short, engine, model, run_id, status,
+# duration_secs, seat. When paths.engine_stats is unset the launcher is silent.
+#
 # Fail-closed refusals (MUST-FIX, handled as refusals — not feature expansion):
 #   - a previous run of the SAME task AND branch ended closeout_failed or unknown
 #     (or has a durable impl.json with no after-run.json — the signal window): a
@@ -82,11 +94,32 @@ trap 'rm -f "${VALIDATE_OUT_FILE:-}" "${CFG_NORM_FILE:-}" "${ENG_JSON_FILE:-}"' 
 VALIDATE_OUT_FILE="$(mktemp)"
 CFG_NORM_FILE="$(mktemp)"
 ENG_JSON_FILE="$(mktemp)"
-if ! node "$LIB/lane-config.js" validate --file "$CONFIG" --engine "$ENGINE" \
-    ${SIZE:+--size "$SIZE"} ${PROFILE:+--profile "$PROFILE"} > "$VALIDATE_OUT_FILE" 2>&1; then
+# Size resolution BEFORE validate: the caller --size wins; otherwise the config `size`;
+# otherwise, for a runner-kimi engine, the fleet task's own size (a fleet may print
+# warning lines before the JSON: cut from the first `{` to the last `}`), falling back
+# to S when unreadable. A model_by_size engine with no resolvable size is a validate
+# refusal; a non-kimi engine keeps the old hard refusal (no silent default).
+EFF_SIZE="${SIZE:-}"
+if [ -z "$EFF_SIZE" ] && [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
+  _eng_runner="$(node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=n.engines[process.argv[2]]||{};process.stdout.write(String(e.runner||""))' "$CONFIG" "$ENGINE" 2>/dev/null || true)"
+  # Config top-level size wins over the fleet read (else CFG_SIZE_CFG below never applies).
+  if [ "$_eng_runner" = "kimi" ]; then
+    EFF_SIZE="$(node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(n.size||""))' "$CONFIG" 2>/dev/null || true)"
+  fi
+  if [ "$_eng_runner" = "kimi" ] && [ -z "$EFF_SIZE" ]; then
+    EFF_SIZE="$(command -v fleet >/dev/null 2>&1 && timeout 30 fleet task show "$TASK" --json 2>/dev/null \
+      | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{const i=s.indexOf("{"),j=s.lastIndexOf("}");if(i<0||j<=i)return;try{const o=JSON.parse(s.slice(i,j+1));const z=String((o&&o.size)||"").toUpperCase();process.stdout.write(["XS","S","M","L","XL"].includes(z)?z:"")}catch{}})' 2>/dev/null || true)"
+    if [ -z "$EFF_SIZE" ]; then
+      EFF_SIZE="S"
+      printf 'lane-launch: fleet task size unreadable for %s; defaulting to S\n' "$TASK" >&2
+    fi
+  fi
+fi
+node "$LIB/lane-config.js" validate --file "$CONFIG" --engine "$ENGINE" \
+    ${EFF_SIZE:+--size "$EFF_SIZE"} ${PROFILE:+--profile "$PROFILE"} > "$VALIDATE_OUT_FILE" 2>&1 || {
   cat "$VALIDATE_OUT_FILE" >&2
   die "config validation failed" 2
-fi
+}
 node -e '
   const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   if (!r.ok) { process.stderr.write(r.errors.join("; ") + "\n"); process.exit(2); }
@@ -113,6 +146,9 @@ CFG_LIFECYCLE="$(cfg lifecycle_adapter)"
 CFG_SEAT="$(cfg seat)"
 CFG_SESSION="$(cfg session)"
 CFG_SIZE_CFG="$(cfg size)"
+# Unified engine-stats file (paths.engine_stats, e.g. paths.state/engine-stats.jsonl):
+# one JSON line appended per finished run, EVERY engine. Unset -> the launcher stays silent.
+CFG_ENGINE_STATS="$(cfg paths engine_stats)"
 
 # expand() and CHILD_ID are defined BEFORE the first load_engine_fields call below: the loader
 # ends with CHILD_ID="$(expand ...)", and a function definition is not a call-time binding —
@@ -179,8 +215,31 @@ load_engine_fields() { # $1=engine key
   CHILD_ID="$(expand "$CFG_CHILD_TPL")"
 }
 # model_by_size: the caller size picks the model; missing/unknown size refused (validate already checked).
-EFF_SIZE="${SIZE:-$CFG_SIZE_CFG}"
+# EFF_SIZE was resolved BEFORE validate (caller --size, config size, or the kimi fleet-task
+# read above); the config size is layered in here so the config default also reaches the model pick.
+if [ -z "$EFF_SIZE" ]; then EFF_SIZE="$CFG_SIZE_CFG"; fi
+# --- kimi repo gate (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC; PM 01MA5Y4RDC) -------------------------
+# A runner-kimi engine is a CN cloud: only the allowlisted pure-code repos (the CN gate's
+# CN_REPO_ALLOWLIST: fleet and autopilot, judged by the clone's origin slug) may be dispatched.
+# Refusal is rc 2 with one reason line, BEFORE any lock, brief copy, event or dispatch (no outbound).
+# Fail closed: an unreadable or non-slug origin is refused too.
+kimi_repo_gate() { # $1=engine key; uses ENG_RUNNER from load_engine_fields
+  [ "$ENG_RUNNER" = "kimi" ] || return 0
+  local slug
+  slug="$(git -C "$CFG_PATHS_HETERO" config --get remote.origin.url 2>/dev/null | node -e '
+    const { CN_REPO_ALLOWLIST, normalizeOriginSlug } = require(process.argv[1] + "/cn-model-dispatch-gate.js");
+    let s = ""; process.stdin.on("data", d => { s += d; });
+    process.stdin.on("end", () => { const slug = normalizeOriginSlug(s.trim()); process.stdout.write(CN_REPO_ALLOWLIST.includes(slug) ? "OK:" + slug : "NO:" + (slug || "unrecognized-origin")); });
+  ' "$LIB" 2>/dev/null || true)"
+  case "$slug" in
+    OK:*) return 0 ;;
+    *) printf 'lane-launch: refusing kimi engine %s: repo %s is not on the CN repo allowlist (fleet/autopilot only); nothing was sent\n' \
+         "$1" "${slug#NO:}" >&2
+       return 2 ;;
+  esac
+}
 load_engine_fields "$ENGINE"
+kimi_repo_gate "$ENGINE" || exit 2
 
 # The child id (child_template expanded) is a property of the REQUESTED engine; load_engine_fields
 # recomputes it (above) so the lifecycle adapter always carries the current engine's id.
@@ -270,7 +329,24 @@ find_closeout_marker() { # <task> <branch-template> -> first runs/<run_id> dir w
   return 0
 }
 
+# --- task lane lock: one task holds ONE live lane (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC) -----
+# paths.state/tasks/<task>.lock held for the WHOLE admitted run (taken before the run_id is
+# minted, released at exit): a second concurrent lane of the SAME task refuses with
+# task_lane_busy instead of dispatching. This is the launcher-side guard; the dispatcher's
+# own lane_busy result stays the per-branch refusal path (a different task's lane never
+# blocks this one — the lock key IS the task id).
+TASK_LOCK_DIR="$CFG_PATHS_STATE/tasks"
+mkdir -p "$TASK_LOCK_DIR" 2>/dev/null || die "cannot create $TASK_LOCK_DIR" 2
+TASK_LOCK_FILE="$TASK_LOCK_DIR/$TASK.lock"
+exec {TASK_LOCK_FD}>"$TASK_LOCK_FILE" || die "cannot open task lock $TASK_LOCK_FILE" 2
+if ! flock -n "$TASK_LOCK_FD"; then
+  printf 'lane-launch: refusing: task %s already has a live lane (lock %s held)\n' "$TASK" "$TASK_LOCK_FILE" >&2
+  exit 2
+fi
+printf '%s %s\n' "$$" "$SHORT" >&"$TASK_LOCK_FD" 2>/dev/null || true
+
 # --- run identity ------------------------------------------------------------------------------------
+RUN_STARTED_EPOCH="$(date +%s)"
 # run_id: ONE for the whole admitted run; every attempt uses its own attempt_id.
 # MUST-FIX manual-restart-open (fail-closed): refuse BEFORE minting a new run_id while a previous
 # run of THIS task+branch ended closeout_failed or unknown — a new lane-launch must not dispatch
@@ -351,7 +427,23 @@ else
 fi
 
 # --- base SHA pinning: resolve in the clone, pin the SHA; never write the clone -----------------------------
+# A base that is not an existing ref is fetched from origin first: the clone only carries
+# what it fetched, so a base like `lane/feat-x` or a fresh `origin/<branch>` fails with
+# "base ref not found" without the fetch (mirrors lane-pipe/launch.sh). The fetch writes
+# to THIS lane's OWN remote-tracking ref (refs/remotes/origin/<ref>) and the pin is taken
+# from THAT ref — never from FETCH_HEAD: FETCH_HEAD is shared by every fetch into the
+# clone, so a second lane's fetch replaces it before this lane's rev-parse and the wrong
+# commit gets pinned (MUST-FIX fetch-head-race). The pin comes ONLY when the fetch itself
+# succeeded (a failed fetch leaves the ref stale and the refusal stands).
 BASE_SHA="$(git -C "$CFG_PATHS_HETERO" rev-parse --verify "${BASE_REF}^{commit}" 2>/dev/null || true)"
+if [ -z "$BASE_SHA" ]; then
+  _fetch_src="$BASE_REF"
+  case "$_fetch_src" in origin/*) _fetch_src="${_fetch_src#origin/}" ;; esac
+  _fetch_dst="refs/remotes/origin/$_fetch_src"
+  if git -C "$CFG_PATHS_HETERO" fetch -q origin "+refs/heads/${_fetch_src}:${_fetch_dst}" 2>/dev/null; then
+    BASE_SHA="$(git -C "$CFG_PATHS_HETERO" rev-parse --verify "${_fetch_dst}^{commit}" 2>/dev/null || true)"
+  fi
+fi
 [ -n "$BASE_SHA" ] || { write_rejection "base_unresolvable" 2; printf 'lane-launch: base %s does not resolve in the hetero clone\n' "$BASE_REF" >&2; exit 2; }
 
 # --- after_run adapter ---------------------------------------------------------------------------------------
@@ -416,6 +508,88 @@ lifecycle_receipt() { # $1=event $2=rc — one JSON line per failed lifecycle ca
   rm -f "$tmp" 2>/dev/null || true
 }
 
+# --- fleet child start/end (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC) -------------------------------------
+# One `fleet child start` at admission and one `fleet child end` at run end — the
+# dispatch seat's OWN identity, never a hardcoded seat or session: seat from
+# FLEET_SEAT (else the config seat), session from FLEET_SESSION/AUTOPILOT_SESSION
+# (else the config session), child id from the expanded child_template. Without a
+# resolvable identity OR the fleet CLI, the child events are SKIPPED with one
+# warning line and the dispatch proceeds unchanged (they never fail a run).
+# MUST-FIX child-start-after-dispatch: the `start` event fires BEFORE the
+# synchronous dispatch call (inside attempt_loop, right before
+# `bash "$CFG_PATHS_DISPATCH"`), so the fleet sees the seat as in-progress while
+# the run is actually running; the post-dispatch `lifecycle start` block keeps
+# the structured lifecycle notification. CHILD_START_FIRED keeps the pair
+# one-to-one: a lane_busy early exit calls fleet_child_event end as well, and
+# the run-end block only ends when start fired.
+CHILD_START_FIRED=0
+CHILD_START_CID=""
+fleet_child_event() { # $1=start|end [extra fleet args...]
+  local ev="$1"; shift
+  local seat session cid
+  seat="${FLEET_SEAT:-${CFG_SEAT:-}}"
+  session="${FLEET_SESSION:-${AUTOPILOT_SESSION:-${CFG_SESSION:-}}}"
+  # end reuses the id start registered: a fallback engine with another prefix must not
+  # change the child id mid-pair.
+  if [ "$ev" = end ] && [ -n "$CHILD_START_CID" ]; then cid="$CHILD_START_CID"; else cid="$(expand "$CFG_CHILD_TPL")"; fi
+  [ "$ev" = start ] && CHILD_START_CID="$cid"
+  [ -n "$seat" ] && [ -n "$session" ] && [ -n "$cid" ] || {
+    lane_log "child_event_skipped $ev $TASK missing_identity"
+    return 0
+  }
+  command -v fleet >/dev/null 2>&1 || {
+    lane_log "child_event_skipped $ev $TASK no_fleet_cli"
+    return 0
+  }
+  local rc=0
+  fleet child "$ev" --seat "${seat##*/}" --session "$session" --child "$cid" \
+    --source external --engine "$ENGINE" --task "$TASK" "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || lane_log "child_event_failed $ev $TASK rc=$rc"
+  return 0
+}
+# The start/end pair, one-to-one: start marks the pair as fired; end is only
+# emitted for a run that started (a refusal before dispatch never ends a
+# child the fleet never saw as in-progress).
+fleet_child_start() {
+  # MUST-FIX child-start-repeats: a retryable fallback re-enters the attempt
+  # body; the pair stays one start / one end, so a second start is a no-op.
+  [ "$CHILD_START_FIRED" = 1 ] && return 0
+  fleet_child_event start || true
+  CHILD_START_FIRED=1
+}
+fleet_child_end() { # [extra fleet args...]
+  [ "$CHILD_START_FIRED" = 1 ] || return 0
+  fleet_child_event end "$@" || true
+  CHILD_START_FIRED=0
+  CHILD_START_CID=""
+}
+
+# --- engine-stats append (paths.engine_stats): one JSON line per finished run, EVERY engine. ----
+# Fields: ts, task, short, engine, model, run_id, status (the run's terminal token),
+# duration_secs (wall from admission), seat (dispatch seat's own identity: config seat,
+# else FLEET_SEAT). The model is the CURRENT attempt's resolved model (a fallback records
+# the model it actually ran). Unset path -> silent no-op; an append failure is logged, never fatal.
+ENGINE_STATS_MODEL="$ENG_MODEL"
+write_engine_stats() {
+  [ -n "$CFG_ENGINE_STATS" ] && [ "$CFG_ENGINE_STATS" != "null" ] || return 0
+  local seat="${CFG_SEAT:-${FLEET_SEAT:-}}"
+  local now rc=0
+  now="$(date +%s)"
+  node -e '
+    const fs = require("fs");
+    const [file, ts, task, short, engine, model, runId, status, dur, seat] = process.argv.slice(1);
+    const rec = { ts, task, short, engine, model: model || null, run_id: runId, status,
+                  duration_secs: Number(dur), seat: seat || null };
+    fs.mkdirSync(require("path").dirname(file), { recursive: true });
+    const line = JSON.stringify(rec) + "\n";
+    const fd = fs.openSync(file, "a");
+    try { fs.writeSync(fd, line); } finally { fs.closeSync(fd); }
+  ' "$CFG_ENGINE_STATS" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TASK" "$SHORT" "$ENGINE" \
+    "$ENGINE_STATS_MODEL" "$RUN_ID" "${FINAL_STATUS:-unknown}" "$(( now - RUN_STARTED_EPOCH ))" "$seat" \
+    || { rc=$?; lane_log "engine_stats_append_failed $TASK rc=$rc"; }
+  return 0
+}
+
 # --- run state for the final receipt -------------------------------------------------------------------------
 IMPL_STATUS="none" FINAL_STATUS="unknown" DISPATCH_RC="0" CLOSEOUT_RC="0"
 
@@ -461,6 +635,12 @@ attempt_loop() {
     # (runner/model/endpoint/effort/sandbox/binary/prefix/prefix/timeouts) from engines/$cur —
     # a fallback attempt dispatches the CURRENT engine, never the first engine's stale set.
     load_engine_fields "$cur"
+    # A refused fallback engine stops the chain cleanly (no hard exit): post-loop closeout
+    # (end event, receipt, stats, fleet child end, lifecycle end) still runs.
+    if ! kimi_repo_gate "$cur"; then
+      FINAL_STATUS="fallback_stopped"
+      return 4
+    fi
     # Capacity lock BEFORE the attempt, under the CURRENT engine's dir (engines/$cur); released
     # before the next engine's lock. Bounded wait to the closeout deadline; over it terminal.
     cap_dir_for "$cur"
@@ -491,15 +671,24 @@ attempt_loop() {
     # attempt (a lane_busy refusal returns before any event is written).
 
     # Engine env + config env: string→string only; the launcher never logs values.
+    # A runner-kimi engine dispatches through the local-CLI start path only:
+    # AUTOPILOT_KIMI_LOCAL_ALLOW=1 is set for THIS dispatch call (the broker path
+    # stays the default everywhere else). The engine's own env wins over this
+    # default (a config that sets the key explicitly keeps its value).
     local envargs=()
+    local kimi_local_set=0
     while IFS= read -r kv; do
       [ -n "$kv" ] && envargs+=("$kv")
+      case "$kv" in AUTOPILOT_KIMI_LOCAL_ALLOW=*) kimi_local_set=1 ;; esac
     done < <(node -e '
       const n=JSON.parse(require("fs").readFileSync(0,"utf8"));
       const e=n.engines[process.argv[1]]||{};
       for (const [k,v] of Object.entries(n.env||{})) process.stdout.write(k+"="+String(v)+"\n");
       for (const [k,v] of Object.entries(e.env||{})) process.stdout.write(k+"="+String(v)+"\n");
     ' "$cur" <"$CFG_NORM_FILE" 2>/dev/null || true)
+    if [ "$ENG_RUNNER" = "kimi" ] && [ "$kimi_local_set" -eq 0 ]; then
+      envargs+=(AUTOPILOT_KIMI_LOCAL_ALLOW=1)
+    fi
 
     local runner_args=(--runner "$ENG_RUNNER")
     [ -n "$ENG_MODEL" ] && runner_args+=(--model "$ENG_MODEL")
@@ -522,6 +711,16 @@ attempt_loop() {
     # per accepted attempt (early refusals never call it). The `|| rc=$?` form keeps
     # errexit from ever firing here (see the attempt_loop header note).
     rc=0
+    # The engine-stats model tracks the CURRENT attempt (a fallback records the
+    # model it actually ran, not the first engine's).
+    ENGINE_STATS_MODEL="$ENG_MODEL"
+    # MUST-FIX child-start-after-dispatch: the fleet child `start` event fires
+    # BEFORE the synchronous dispatch call, so the seat reads in-progress while
+    # the run is running. The lane-event `start` and the lifecycle `start` stay
+    # post-dispatch (they describe the ACCEPTED attempt; a lane_busy refusal
+    # never fabricates them). The pair stays one-to-one: the lane_busy exit
+    # below calls fleet_child_end too.
+    fleet_child_start
     env ${envargs[@]+"${envargs[@]}"} \
       bash "$CFG_PATHS_DISPATCH" \
         --fleet-task "$TASK" \
@@ -554,6 +753,9 @@ attempt_loop() {
       } catch {}
     ' <"$RESULT_JSON_FILE" 2>/dev/null || true)" = "lane_busy" ]; then
       cap_release
+      # MUST-FIX child-start-after-dispatch: the pre-dispatch start fired, so
+      # close the pair here — start/end stay one-to-one on the lane_busy exit.
+      fleet_child_end
       write_rejection "lane_busy" "$rc"
       printf '%s\n' "$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)" >&2
       return 10
@@ -672,6 +874,10 @@ ev --event end run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$ENGINE" \
   || lane_log "event_end_failed $TASK"
 lane_log "end $SHORT terminal=$FINAL_STATUS rc=$DISPATCH_RC"
 write_run_receipt
+write_engine_stats
+# MUST-FIX child-start-after-dispatch: the pair is closed here for every
+# terminal path; the lane_busy exit closes it inside attempt_loop instead.
+fleet_child_end --impl-status "$IMPL_STATUS" --terminal "$FINAL_STATUS"
 lifecycle end --task "$TASK" --short "$SHORT" --engine "$ENGINE" --run-id "$RUN_ID" \
   --impl-status "$IMPL_STATUS" --terminal "$FINAL_STATUS" --closeout-rc "$CLOSEOUT_RC"
 

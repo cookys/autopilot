@@ -352,6 +352,29 @@ assert_eq "$holder_marker_sha" "$(sha256sum "$holder/.autopilot-worktree" | awk 
 assert_eq 'held edit' "$(cat "$holder/untouched.txt")" "holder working-tree file bytes unchanged"
 assert_eq "$(git -C "$TARGET" status --porcelain)" '' "main checkout clean"
 
+# --- (stale-holder) holder dir gone: prune + attach the SAME branch (01M9SR04N8KPJG6QNF0NPXWRNR #4)
+# A registration whose directory vanished must not force a -c<nonce> fork: the rail prunes
+# it and attaches the existing branch. NEGATIVE CONTROL is case (2) above: a live holder
+# (dir present) still yields a -c<nonce> continuation and an untouched holder.
+new_target stale-holder
+BRANCH_holder="$(case_branch stale-holder)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'retained base\n' > "$TARGET/retained.txt"
+git -C "$TARGET" add retained.txt
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
+git -C "$TARGET" checkout -q develop
+holder="$(make_holder stale-holder "$BRANCH_holder")"
+holder_head="$(git -C "$holder" rev-parse HEAD)"
+rm -rf "$holder"
+assert_contains "$(git -C "$TARGET" worktree list --porcelain)" "branch refs/heads/$BRANCH_holder" "stale registration still lists the branch before dispatch"
+BRANCH="$BRANCH_holder" run_case stale-holder "$BRANCH_holder" --reuse-branch
+assert_eq '"committed"' "$(printf '%s' "$JSON" | json_field status)" "stale-holder status"
+assert_eq "$BRANCH_holder" "$(printf '%s' "$JSON" | json_field branch | tr -d '"')" "stale-holder: same branch reused, no -c fork"
+assert_eq "$holder_head" "$(git -C "$TARGET" rev-parse "$BRANCH_holder~1")" "stale-holder: wrapper commit sits on the original tip"
+case "$(cat "$TEST_TMP/stale-holder.err")" in
+  *續派*) fail "stale-holder: rail forked a continuation branch for a gone holder" ;;
+esac
+
 # --- (cont-two) RULE 1: two re-dispatches onto the same held branch → DIFFERENT names ------
 # The old rail continued on `<branch>-c1`, then `-c2`, …: two parallel re-dispatches onto
 # the same held branch computed the SAME name and raced on it. With the per-call nonce each

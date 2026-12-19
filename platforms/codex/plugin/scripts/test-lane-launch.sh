@@ -1101,5 +1101,765 @@ else
   mv -f "$adapter.fixed-witness" "$adapter" 2>/dev/null || true
 fi
 
+# --- kimi engine cases (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC) ---------------------------------------
+# A kimi world: the config carries a runner-kimi engine with model_by_size (the model
+# mapping lives in the config, never in the launcher), a fleet stub answering `task show`
+# with a configurable size, and paths.engine_stats. The dispatch stub records the env the
+# launcher gave it (LANE_TEST_ENV_FILE) so the AUTOPILOT_KIMI_LOCAL_ALLOW=1 default and
+# any config override are assertable.
+# set_clone_origin <clone> <repo> <slug> — the clone's origin URL becomes the GitHub slug the
+# kimi repo gate reads, while git still fetches from the local repo (url.insteadOf).
+set_clone_origin() {
+  git -C "$1" config remote.origin.url "https://github.com/$3"
+  git -C "$1" config "url.$2.insteadOf" "https://github.com/$3"
+}
+write_kimi_world() {
+  local w="$1"
+  # make_world echoes the world path (for `w=$(make_world ...)`); this wrapper's caller
+  # already has it, so swallow the echo — otherwise it leaks into the test log.
+  make_world "$w" >/dev/null
+  set_clone_origin "$w/clone" "$w/repo" "${KIMI_WORLD_SLUG:-cookys/autopilot}"
+  write_config "$w"
+  write_stubs "$w"
+  node -e '
+    const fs = require("fs");
+    const w = process.argv[1];
+    const c = JSON.parse(fs.readFileSync(w + "/config.json", "utf8"));
+    c.paths.engine_stats = w + "/state/engine-stats.jsonl";
+    c.engines.kimi = {
+      runner: "kimi", prefix: "qk", max_parallel: 3,
+      model_by_size: { XS: "kimi-for-coding", S: "kimi-for-coding", M: "k3.1-pro", L: "k3.1-pro", XL: "k3.1-pro" },
+      fallback: []
+    };
+    fs.writeFileSync(w + "/config.json", JSON.stringify(c, null, 2));
+  ' "$w"
+  # fleet stub: `task show` prints a JSON with the size from LANE_TEST_FLEET_SIZE (default M);
+  # every call is appended to LANE_TEST_FLEET_ARGS_FILE so child start/end are assertable.
+  # `child` calls ALSO append their timestamp to LANE_TEST_FLEET_CHILD_SEQ_FILE (the
+  # child-start ordering witness: nanosecond clock, one line per call).
+  cat > "$w/bin/fleet" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${LANE_TEST_FLEET_ARGS_FILE:-/dev/null}"
+if [ "$1" = "child" ] && [ -n "${LANE_TEST_FLEET_CHILD_SEQ_FILE:-}" ]; then
+  printf '%s %s\n' "$(date -u +%s%N)" "$*" >> "$LANE_TEST_FLEET_CHILD_SEQ_FILE"
+fi
+if [ "$1" = "task" ] && [ "$2" = "show" ]; then
+  printf '{"task_id":"%s","size":"%s"}\n' "${3:-}" "${LANE_TEST_FLEET_SIZE:-M}"
+  exit 0
+fi
+exit 0
+STUB
+  chmod +x "$w/bin/fleet"
+  # dispatch stub: record the launcher's env for this attempt (kimi local-allow assertion).
+  cat > "$w/bin/dispatch-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "$LANE_TEST_ARGS_FILE"
+printf 'kimi_local_allow=%s\n' "${AUTOPILOT_KIMI_LOCAL_ALLOW:-unset}" > "$LANE_TEST_ENV_FILE"
+branch=""; base=""; task=""
+hook=""; hook_tmo=600; lane_runs=""; rid=""; aid=""; tr=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) branch="$2"; shift 2 ;;
+    --base) base="$2"; shift 2 ;;
+    --fleet-task) task="$2"; shift 2 ;;
+    --after-run) hook="$2"; shift 2 ;;
+    --after-run-timeout) hook_tmo="$2"; shift 2 ;;
+    --lane-runs) lane_runs="$2"; shift 2 ;;
+    --run-id) rid="$2"; shift 2 ;;
+    --attempt-id) aid="$2"; shift 2 ;;
+    --after-run-ticket-run) tr="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+run_id="${rid:-x}"; attempt="${aid:-a1}"
+runs="${lane_runs:-$PWD}"
+impl="$runs/$run_id/$attempt/impl.json"
+mkdir -p "$runs/$run_id/$attempt"
+maybe_call_hook() {
+  local cls="$1" drc="$2"
+  [ -n "$hook" ] && [ -x "$hook" ] || return 0
+  local receipt="$lane_runs/$rid/$aid/after-run.json"
+  local hook_rc=0
+  local tmo_num="${hook_tmo%s}"
+  setsid timeout -k 10s "${tmo_num:-600}" env \
+    LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \
+    LANE_DISPATCH_RC="$drc" LANE_REPO_ROOT="${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \
+    LANE_PREPARED_BRIEF="${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \
+    LANE_RECEIPT="$receipt" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \
+    LANE_ATTEMPT_CLASS="$cls" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="${LANE_TEST_TICKETRUN_ARGS_FILE:-/dev/null}" \
+    LANE_TEST_OUT_FILE="${LANE_TEST_OUT_FILE:-/dev/null}" \
+    LANE_TEST_HOOK_ARGS_FILE="${LANE_TEST_HOOK_ARGS_FILE:-/dev/null}" \
+    LANE_TEST_HOOK_ENV_FILE="${LANE_TEST_HOOK_ENV_FILE:-/dev/null}" \
+    "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+  local hstatus="closeout_ok"
+  case "$hook_rc" in 0) ;; 124|137) hstatus="closeout_timeout";; *) hstatus="closeout_failed";; esac
+  mkdir -p "$(dirname "$receipt")"
+  printf '{ "status": "%s", "closeout_rc": %s, "attempt_class": "%s", "dispatch_rc": %s }\n' "$hstatus" "$hook_rc" "$cls" "$drc" > "$receipt"
+}
+case "${DISPATCH_MODE:-committed}" in
+  busy)
+    # lane_busy refusal: the launcher's early exit (no commit, no hook).
+    printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$task"
+    exit 0 ;;
+  quota)
+    # First attempt only: a retryable no-commit (the launcher falls back and re-dispatches).
+    if [ ! -e "$runs/$run_id/.quota-seen" ]; then
+      : > "$runs/$run_id/.quota-seen"
+      printf '%s\n' '{"status":"engine_unavailable","error_category":"rate_limited","commit":null}' > "$impl"
+      printf '{ "status": "engine_unavailable", "runner": "kimi", "branch": "%s", "base": "%s", "commit": null, "error": "HTTP 429: rate limit reached, too many requests" }\n' "$branch" "$base"
+      maybe_call_hook retryable_no_commit 1
+      exit 1
+    fi ;;
+esac
+git -C "$LANE_TEST_CLONE" checkout -q --detach "$base" 2>/dev/null || true
+git -C "$LANE_TEST_CLONE" checkout -q -b "$branch" 2>/dev/null || true
+echo shipped > "$LANE_TEST_CLONE/deliverable.txt"
+git -C "$LANE_TEST_CLONE" add deliverable.txt
+git -C "$LANE_TEST_CLONE" -c user.name=lane-test -c user.email=t@t commit -q -m "dispatch(kimi): edits on $branch"
+sha=$(git -C "$LANE_TEST_CLONE" rev-parse HEAD)
+printf '%s\n' "$sha" > "$impl"
+printf '{ "status": "committed", "runner": "kimi", "branch": "%s", "base": "%s", "commit": "%s" }\n' "$branch" "$base" "$sha"
+maybe_call_hook candidate 0
+exit 0
+STUB
+  chmod +x "$w/bin/dispatch-stub.sh"
+}
+
+# run_kimi <world> <engine> [extra args...] — like run_lane but with the fleet-stub env
+# knobs (LANE_TEST_FLEET_SIZE, LANE_TEST_FLEET_ARGS_FILE, LANE_TEST_ENV_FILE) and a PATH
+# that includes the world's bin (the fleet stub).
+run_kimi() {
+  local w="$1" engine="$2"; shift 2
+  local task="${LANE_TASK:-01MA1HY7AEYEPF35RGCFV7XERG}"
+  local short="${LANE_SHORT:-smoke}"
+  env -i PATH="$w/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" \
+    TMPDIR="$w" LANE_TEST_CLONE="$w/clone" LANE_TEST_ARGS_FILE="$w/args.txt" \
+    LANE_TEST_ENV_FILE="$w/env.txt" \
+    LANE_TEST_REPO_ROOT="$w/repo" LANE_TEST_BRIEF="$w/brief.md" \
+    LANE_TEST_HOOK_ARGS_FILE="$w/hook-args.txt" LANE_TEST_HOOK_ENV_FILE="$w/hook-env.txt" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="$w/ticketrun-args.txt" LANE_TEST_OUT_FILE="$w/ticketrun-out.json" \
+    LANE_TEST_FLEET_ARGS_FILE="$w/fleet-args.txt" \
+    ${LANE_TEST_FLEET_CHILD_SEQ_FILE:+LANE_TEST_FLEET_CHILD_SEQ_FILE="$LANE_TEST_FLEET_CHILD_SEQ_FILE"} \
+    LANE_TEST_STATE="$w/state" \
+    LANE_TEST_RUNS_DIR="$w/runs" DISPATCH_MODE="${DISPATCH_MODE:-committed}" \
+    ${LANE_TEST_FLEET_SIZE:+LANE_TEST_FLEET_SIZE="$LANE_TEST_FLEET_SIZE"} \
+    ${LANE_TEST_FLEET_SEAT:+FLEET_SEAT="$LANE_TEST_FLEET_SEAT"} \
+    ${LANE_TEST_FLEET_SESSION:+FLEET_SESSION="$LANE_TEST_FLEET_SESSION"} \
+    bash "$LANE_LAUNCH" --config "$w/config.json" --engine "$engine" \
+      --task "$task" --short "$short" --brief "$w/brief.md" "$@" 2>&1
+}
+
+# --- Case kimi-a: size S -> kimi-for-coding, M -> k3.1-pro (the config mapping, not the launcher).
+w=$(make_world kimimodel)
+write_kimi_world "$w"
+rc=0
+out=$(LANE_SHORT=kisizeS run_kimi "$w" kimi --size S) || rc=$?
+model_s="$(grep -A1 -- '--model' "$w/args.txt" | tail -1)"
+if [ "$rc" = 0 ] && [ "$model_s" = "kimi-for-coding" ]; then
+  pass "kimi model_by_size: size S -> kimi-for-coding"
+else
+  fail "kimi model_by_size S: rc=$rc model='$model_s' out=$out"
+fi
+# M via the fleet-task read (no --size, config has no size): the launcher reads
+# `fleet task show <id> --json` and picks the M model.
+rm -rf "$w/runs"/* 2>/dev/null
+rm -f "$w/args.txt" "$w/env.txt"
+git -C "$w/clone" checkout -q --detach origin/develop 2>/dev/null || true
+git -C "$w/clone" branch -D lane/kisizeS-01MA1HY7AEYEPF35RGCFV7XERG >/dev/null 2>&1 || true
+rc=0
+out=$(LANE_SHORT=kisizeM LANE_TEST_FLEET_SIZE=M run_kimi "$w" kimi) || rc=$?
+model_m="$(grep -A1 -- '--model' "$w/args.txt" | tail -1)"
+if [ "$rc" = 0 ] && [ "$model_m" = "k3.1-pro" ]; then
+  pass "kimi model_by_size: no --size, fleet size M -> k3.1-pro"
+else
+  fail "kimi model_by_size M: rc=$rc model='$model_m' out=$out"
+fi
+
+# Config top-level size beats the fleet read (MUST-FIX kimi-config-size-skipped): config
+# size=S, fleet says M, no --size -> the S model. Negative control: with the config-size
+# read removed the fleet M wins and this goes red.
+rm -rf "$w/runs"/* 2>/dev/null
+rm -f "$w/args.txt" "$w/env.txt"
+git -C "$w/clone" checkout -q --detach origin/develop 2>/dev/null || true
+git -C "$w/clone" branch -D lane/kisizeC-01MA1HY7AEYEPF35RGCFV7XERG >/dev/null 2>&1 || true
+node -e 'const fs=require("fs");const f=process.argv[1]+"/config.json";const c=JSON.parse(fs.readFileSync(f,"utf8"));c.size="S";fs.writeFileSync(f,JSON.stringify(c,null,2))' "$w"
+rc=0
+out=$(LANE_SHORT=kisizeC LANE_TEST_FLEET_SIZE=M run_kimi "$w" kimi) || rc=$?
+model_c="$(grep -A1 -- '--model' "$w/args.txt" | tail -1)"
+if [ "$rc" = 0 ] && [ "$model_c" = "kimi-for-coding" ]; then
+  pass "kimi config size S beats fleet size M -> kimi-for-coding"
+else
+  fail "kimi config-size precedence: rc=$rc model='$model_c' out=$out"
+fi
+
+# --- Case kimi-b (concurrency): the 4th concurrent k3.1-pro lane is refused.
+# max_parallel=3 slots under engines/<key>/; a 4th lane-launch of the SAME engine key
+# contends for the SAME slot files (one shared state dir) and ends fallback_capacity_timeout
+# (rc 4) once the closeout deadline passes without a free slot.
+w=$(make_world kimiconc)
+write_kimi_world "$w"
+# A second world sharing the SAME state dir (slots) but its own repo/clone/runs dirs.
+w2="$TOP/kimiconc2"
+mkdir -p "$w2"/{repo,clone,runs,briefs,worktrees,bin,livedir,locks,cap-store}
+chmod 700 "$w2/locks"
+git -C "$w2/repo" init -q -b develop
+git -C "$w2/repo" config user.name lane-test; git -C "$w2/repo" config user.email t@t
+git -C "$w2/repo" commit -q --allow-empty -m base
+git -C "$w2/repo" update-ref refs/remotes/origin/develop HEAD
+git -C "$w2/clone" init -q -b develop
+git -C "$w2/clone" config user.name lane-test; git -C "$w2/clone" config user.email t@t
+git -C "$w2/clone" remote add origin "$w2/repo"
+set_clone_origin "$w2/clone" "$w2/repo" cookys/autopilot
+git -C "$w2/clone" commit -q --allow-empty -m base
+git -C "$w2/clone" update-ref refs/remotes/origin/develop HEAD
+printf 'Make a small clean update.\n' > "$w2/brief.md"
+cp "$w/bin/"* "$w2/bin/" 2>/dev/null || true
+# write_config for THIS world (paths point at w2), then repoint state/engine_stats at the
+# shared world's state so both contend for the same engines/kimi/slot.* files.
+cat > "$w2/config.json" <<CFG
+{
+  "schema": 1,
+  "seat": "fixture-seat",
+  "session": "00000000-0000-0000-0000-000000000001",
+  "paths": {
+    "repo": "$w2/repo",
+    "hetero_clone": "$w2/clone",
+    "worktree_parent": "$w2/worktrees",
+    "state": "$w/state",
+    "runs": "$w2/runs",
+    "briefs": "$w2/briefs",
+    "engine_stats": "$w/state/engine-stats.jsonl",
+    "dispatch": "$w2/bin/dispatch-stub.sh",
+    "ticket_run": "$w2/bin/ticket-run-stub.sh",
+    "lane_log": "$w2/runs/lane.log"
+  },
+  "base": "origin/develop",
+  "branch_template": "lane/{short}-{task}",
+  "child_template": "{prefix}/{short}-{task}",
+  "timeouts": { "wall": "20s", "idle": "10s", "hard": "60s", "closeout": "30s" },
+  "dispatch_flags": ["no-campaign"],
+  "after_run": "$w2/bin/after-run-stub.sh",
+  "engines": {
+    "kimi": {
+      "runner": "kimi", "prefix": "qk", "max_parallel": 3,
+      "model_by_size": { "XS": "kimi-for-coding", "S": "kimi-for-coding", "M": "k3.1-pro", "L": "k3.1-pro", "XL": "k3.1-pro" },
+      "fallback": []
+    }
+  }
+}
+CFG
+# Hold all 3 engine slots from outside (flock on slot.1..3 of the shared state), then the
+# 4th lane-launch must not acquire within the closeout deadline and end fallback_capacity_timeout.
+# The holders sleep longer than the closeout window (30s in the test config).
+mkdir -p "$w/state/engines/kimi"
+hold_pids=()
+for slot in 1 2 3; do
+  (
+    exec 8>"$w/state/engines/kimi/slot.$slot"
+    flock 8
+    sleep 45
+  ) &
+  hold_pids+=($!)
+done
+sleep 1
+rc=0
+out=$(env -i PATH="$w2/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" \
+  TMPDIR="$w2" LANE_TEST_CLONE="$w2/clone" LANE_TEST_ARGS_FILE="$w2/args.txt" \
+  LANE_TEST_ENV_FILE="$w2/env.txt" \
+  LANE_TEST_REPO_ROOT="$w2/repo" LANE_TEST_BRIEF="$w2/brief.md" \
+  LANE_TEST_HOOK_ARGS_FILE="$w2/hook-args.txt" LANE_TEST_HOOK_ENV_FILE="$w2/hook-env.txt" \
+  LANE_TEST_TICKETRUN_ARGS_FILE="$w2/ticketrun-args.txt" LANE_TEST_OUT_FILE="$w2/ticketrun-out.json" \
+  LANE_TEST_FLEET_ARGS_FILE="$w2/fleet-args.txt" \
+  LANE_TEST_STATE="$w2/state" LANE_TEST_RUNS_DIR="$w2/runs" DISPATCH_MODE=committed \
+  LANE_TEST_FLEET_SIZE=S \
+  bash "$LANE_LAUNCH" --config "$w2/config.json" --engine kimi \
+    --task 01MAKIMICONC4000000000000000 --short conc4 --brief "$w2/brief.md" --size S 2>&1) || rc=$?
+for p in "${hold_pids[@]}"; do kill "$p" 2>/dev/null || true; done
+wait 2>/dev/null || true
+if [ "$rc" = 4 ]; then
+  pass "kimi concurrency: 4th lane refused while 3 slots held (rc=$rc fallback_capacity_timeout)"
+else
+  fail "kimi concurrency: rc=$rc out=$out"
+fi
+
+# --- Case kimi-c: a second lane of the SAME task refuses (task lane lock).
+w=$(make_world kimilock)
+write_kimi_world "$w"
+task="01MAKIMILock00000000000000"
+mkdir -p "$w/state/tasks"
+(
+  exec 9>"$w/state/tasks/$task.lock"
+  flock 9
+  sleep 8
+) &
+holder=$!
+sleep 1
+rc=0
+out=$(LANE_TASK="$task" LANE_SHORT=locktest LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'already has a live lane'; then
+  pass "kimi task lock: second lane of the same task refuses (rc=$rc)"
+else
+  fail "kimi task lock: rc=$rc out=$out"
+fi
+# Negative control: a DIFFERENT task is not blocked by the held lock.
+rc=0
+out=$(LANE_TASK=01MAKIMIDIFF000000000000000 LANE_SHORT=diffok LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 0 ]; then
+  pass "kimi task lock: a different task runs unblocked"
+else
+  fail "kimi task lock negative: rc=$rc out=$out"
+fi
+
+# --- Case kimi-d: fleet child start/end carry the environment identity; without it they
+# are skipped with a warning and the dispatch still proceeds.
+w=$(make_world kimichild)
+write_kimi_world "$w"
+rm -rf "$w/runs"/* 2>/dev/null
+rc=0
+out=$(LANE_SHORT=childenv LANE_TEST_FLEET_SIZE=S LANE_TEST_FLEET_SEAT=seat-from-env LANE_TEST_FLEET_SESSION=11111111-2222-3333-4444-555555555555 run_kimi "$w" kimi --size S) || rc=$?
+child_start=$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)
+child_end=$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)
+seat_seen="$(grep -o -- '--seat [^ ]*' "$w/fleet-args.txt" 2>/dev/null | head -1)"
+if [ "$rc" = 0 ] && [ "$child_start" = 1 ] && [ "$child_end" = 1 ] && [ "$seat_seen" = "--seat seat-from-env" ]; then
+  pass "kimi child events: start+end with env identity ($seat_seen)"
+else
+  fail "kimi child events: rc=$rc start=$child_start end=$child_end seat='$seat_seen' out=$out"
+fi
+# No identity (no FLEET_SEAT/FLEET_SESSION, config seat/session removed): skipped, still dispatches.
+w2=$(make_world kimichild2)
+write_kimi_world "$w2"
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1] + "/config.json", "utf8"));
+  delete c.seat; delete c.session;
+  fs.writeFileSync(process.argv[1] + "/config.json", JSON.stringify(c, null, 2));
+' "$w2"
+rm -rf "$w2/runs"/* 2>/dev/null
+rc=0
+out=$(LANE_SHORT=childnoenv LANE_TEST_FLEET_SIZE=S run_kimi "$w2" kimi --size S) || rc=$?
+skipped="$(grep -c 'child_event_skipped' "$w2/runs/lane.log" 2>/dev/null || true)"
+dispatched="$(ls "$w2/runs" 2>/dev/null | grep -c '^lane-' || true)"
+if [ "$rc" = 0 ] && [ "$skipped" -ge 2 ] && [ "$dispatched" -ge 1 ]; then
+  pass "kimi child events: no identity -> skipped with warning, dispatch proceeds (skipped=$skipped runs=$dispatched)"
+else
+  fail "kimi child events no-identity: rc=$rc skipped=$skipped runs=$dispatched out=$out"
+fi
+
+# --- Case kimi-e: a non-develop base is fetched into the hetero clone before pinning.
+w=$(make_world kimibase)
+write_kimi_world "$w"
+git -C "$w/repo" branch lane/feat-x origin/develop
+git -C "$w/repo" push -q origin lane/feat-x 2>/dev/null || true
+git -C "$w/clone" show-ref --verify --quiet refs/heads/lane/feat-x && git -C "$w/clone" update-ref -d refs/heads/lane/feat-x
+git -C "$w/clone" update-ref -d refs/remotes/origin/lane/feat-x 2>/dev/null || true
+rm -rf "$w/runs"/* 2>/dev/null
+rc=0
+out=$(LANE_SHORT=basefetch LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S --base lane/feat-x) || rc=$?
+run_id="$(ls "$w/runs" | grep '^lane-' | head -1)"
+receipt_base=""
+[ -n "$run_id" ] && receipt_base="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.base||""))}catch{}' "$w/runs/$run_id/run.json" 2>/dev/null || true)"
+if [ "$rc" = 0 ] && [ "$receipt_base" = "lane/feat-x" ]; then
+  pass "kimi base fetch: non-develop base resolves after fetch (receipt base=$receipt_base)"
+else
+  fail "kimi base fetch: rc=$rc receipt_base='$receipt_base' out=$out"
+fi
+
+# --- Case kimi-f: engine-stats line per finished run with all required fields.
+w=$(make_world kimistats)
+write_kimi_world "$w"
+rm -rf "$w/runs"/* 2>/dev/null
+rc=0
+out=$(LANE_SHORT=statrun LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+stats="$w/state/engine-stats.jsonl"
+if [ ! -f "$stats" ]; then
+  fail "kimi engine-stats: file missing (rc=$rc out=$out)"
+else
+  line="$(tail -1 "$stats")"
+  missing="$(node -e '
+    const o = JSON.parse(process.argv[1]);
+    const need = ["ts","task","short","engine","model","run_id","status","duration_secs","seat"];
+    const miss = need.filter(k => !(k in o));
+    process.stdout.write(miss.join(","));
+  ' "$line" 2>/dev/null || echo PARSE_FAIL)"
+  if [ "$missing" = "" ]; then
+    pass "kimi engine-stats: one JSON line with all fields (model=$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.model))' "$line" 2>/dev/null))"
+  else
+    fail "kimi engine-stats: missing fields [$missing] line=$line"
+  fi
+fi
+
+# --- Case kimi-h (MUST-FIX child-start-after-dispatch): the fleet child `start`
+# event must fire BEFORE the synchronous dispatch call, not after it returns.
+# Witness: the fleet stub timestamps every `child` call (nanoseconds) into
+# LANE_TEST_FLEET_CHILD_SEQ_FILE; the dispatch stub appends its own timestamp to
+# the same file on entry. start-before-dispatch is the ordering under test.
+w=$(make_world kimichildorder)
+write_kimi_world "$w"
+rm -rf "$w/runs"/* 2>/dev/null
+seq_file="$w/child-seq.txt"
+: > "$seq_file"
+# The kimi dispatch stub (write_kimi_world) gets the ordering witness: append
+# its own entry timestamp to the shared sequence file BEFORE any parsing.
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1] + "/bin/dispatch-stub.sh";
+  let s = fs.readFileSync(p, "utf8");
+  const anchor = "printf '"'"'%s\\n'"'"' \"$@\" > \"$LANE_TEST_ARGS_FILE\"\n";
+  if (!s.includes(anchor)) { process.stderr.write("kimi dispatch stub anchor not found\n"); process.exit(1); }
+  s = s.replace(anchor, anchor + "# Ordering witness: entry timestamp on the shared sequence file.\n[ -n \"${LANE_TEST_FLEET_CHILD_SEQ_FILE:-}\" ] && printf '"'"'%s dispatch-called\\n'"'"' \"$(date -u +%s%N)\" >> \"$LANE_TEST_FLEET_CHILD_SEQ_FILE\"\n");
+  fs.writeFileSync(p, s);
+' "$w"
+rc=0
+out=$(LANE_SHORT=childord LANE_TEST_FLEET_SIZE=S LANE_TEST_FLEET_CHILD_SEQ_FILE="$seq_file" \
+  run_kimi "$w" kimi --size S) || rc=$?
+start_ts="$(grep ' child start ' "$seq_file" 2>/dev/null | head -1 | cut -d' ' -f1)"
+dispatch_ts="$(grep ' dispatch-called' "$seq_file" 2>/dev/null | head -1 | cut -d' ' -f1)"
+if [ "$rc" = 0 ] && [ -n "$start_ts" ] && [ -n "$dispatch_ts" ] && [ "$start_ts" -lt "$dispatch_ts" ]; then
+  pass "child-start-after-dispatch: fleet child start fires before the dispatch call (start=$start_ts dispatch=$dispatch_ts)"
+else
+  fail "child-start-after-dispatch: rc=$rc start_ts='$start_ts' dispatch_ts='$dispatch_ts' seq='$(head -3 "$seq_file" 2>/dev/null | tr '\n' '|')' out=$out"
+fi
+
+# --- Case kimi-i (MUST-FIX child-start-after-dispatch, lane_busy pair): a lane_busy
+# early exit closes the child pair — exactly one `child start` and one `child end`.
+w=$(make_world kimichildbusy)
+write_kimi_world "$w"
+rm -rf "$w/runs"/* 2>/dev/null
+rc=0
+set +e
+out=$(LANE_SHORT=childbusy DISPATCH_MODE=busy LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1)
+rc=$?
+set -e
+start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+if [ "$rc" = 0 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ]; then
+  pass "child-start-after-dispatch lane_busy: start=1 end=1 (one-to-one pair on the busy exit)"
+else
+  fail "child-start-after-dispatch lane_busy: rc=$rc start=$start_n end=$end_n out=$out"
+fi
+
+# mk_launch_mutant <name> <python-replace-old> <python-replace-new>: copy the launcher
+# under test into $TOP/<name>, applying ONE textual removal (the broken version is never
+# committed); prints the mutant launcher path. Fails the build if the anchor is absent.
+mk_launch_mutant() {
+  local d="$TOP/$1"
+  mkdir -p "$d"
+  cp "$SCRIPTS/lane-launch.sh" "$d/lane-launch.sh"
+  ln -sfn "$SCRIPTS/lib" "$d/lib"
+  MUT_FILE="$d/lane-launch.sh" MUT_OLD="$2" MUT_NEW="$3" node -e '
+    const fs = require("fs"); const p = process.env.MUT_FILE;
+    let s = fs.readFileSync(p, "utf8");
+    if (!s.includes(process.env.MUT_OLD)) { process.stderr.write("mutant anchor not found\n"); process.exit(1); }
+    fs.writeFileSync(p, s.replace(process.env.MUT_OLD, process.env.MUT_NEW));
+  ' || return 1
+  printf '%s\n' "$d/lane-launch.sh"
+}
+
+# --- Case kimi-i-neg (negative control, MUST-FIX lane-busy-witness): the kimi stub now
+# really answers lane_busy under DISPATCH_MODE=busy, so the lane_busy `fleet_child_end`
+# is the ONLY thing that closes the pair on that exit. Mutant without it: end != 1.
+mutb="$(mk_launch_mutant kimi-busy-mut $'      fleet_child_end\n      write_rejection "lane_busy" "$rc"' $'      write_rejection "lane_busy" "$rc"')" || mutb=""
+if [ -z "$mutb" ]; then
+  fail "child-start lane_busy negative control: mutant build failed"
+else
+  w=$(make_world kimibusymut)
+  write_kimi_world "$w"
+  rm -rf "$w/runs"/* 2>/dev/null
+  out=$(LANE_LAUNCH="$mutb" LANE_SHORT=busymut DISPATCH_MODE=busy LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1) || true
+  start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+  end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+  if [ "$start_n" = 1 ] && [ "$end_n" != 1 ] && printf '%s' "$out" | grep -q lane_busy; then
+    pass "child-start lane_busy negative control: mutant without the lane_busy end leaves start=$start_n end=$end_n (case kimi-i would go red)"
+  else
+    fail "child-start lane_busy negative control: start=$start_n end=$end_n out=$out"
+  fi
+fi
+
+# --- Case kimi-k (MUST-FIX child-start-repeats): a retryable no-commit that falls back
+# to a second engine re-enters the attempt body; the fleet must see ONE `child start`
+# and ONE `child end` (not a start per attempt).
+kimi_retry_world() {
+  local w="$1"
+  write_kimi_world "$w"
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1] + "/config.json", "utf8"));
+    c.engines.kimi2 = Object.assign({}, c.engines.kimi, { prefix: "qk2", fallback: [] });
+    c.engines.kimi.fallback = ["kimi2"];
+    fs.writeFileSync(process.argv[1] + "/config.json", JSON.stringify(c, null, 2));
+  ' "$w"
+  rm -rf "$w/runs"/* 2>/dev/null
+}
+w=$(make_world kimiretry)
+kimi_retry_world "$w"
+rc=0
+out=$(LANE_SHORT=retrystart DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1) || rc=$?
+attempts=$(find "$w/runs" -maxdepth 2 -name 'a[0-9]*' -type d 2>/dev/null | wc -l)
+start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+if [ "$attempts" -ge 2 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ]; then
+  pass "child-start-repeats: $attempts attempts (retryable fallback) -> start=1 end=1"
+else
+  fail "child-start-repeats: rc=$rc attempts=$attempts start=$start_n end=$end_n out=$out"
+fi
+mutk="$(mk_launch_mutant kimi-retry-mut $'  [ "$CHILD_START_FIRED" = 1 ] && return 0\n' '')" || mutk=""
+if [ -z "$mutk" ]; then
+  fail "child-start-repeats negative control: mutant build failed"
+else
+  w=$(make_world kimiretrymut)
+  kimi_retry_world "$w"
+  out=$(LANE_LAUNCH="$mutk" LANE_SHORT=retrymut DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1) || true
+  start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+  if [ "$start_n" -ge 2 ]; then
+    pass "child-start-repeats negative control: mutant without the guard sends start=$start_n (case kimi-k would go red)"
+  else
+    fail "child-start-repeats negative control: mutant start=$start_n out=$out"
+  fi
+fi
+
+# --- Case kimi-j (MUST-FIX fetch-head-race): two lanes fetching DIFFERENT refs
+# against the SAME clone must each pin their OWN ref. The shared FETCH_HEAD is
+# overwritten by the second lane's fetch before the first's rev-parse would run
+# (the race); pinning refs/remotes/origin/<ref> keeps each lane's pin correct.
+# Deterministic witness: lane B's config base is lane/feat-b while the clone's
+# FETCH_HEAD is pre-seeded with lane/feat-a's SHA — a FETCH_HEAD read pins the
+# wrong SHA; the per-ref pin cannot.
+w=$(make_world kimibaserace)
+write_kimi_world "$w"
+git -C "$w/repo" branch lane/feat-a origin/develop
+echo feat-a > "$w/repo/feat-a.txt"; git -C "$w/repo" add feat-a.txt
+git -C "$w/repo" -c user.name=lane-test -c user.email=t@t commit -q -m "feat-a content"
+git -C "$w/repo" checkout -q -b lane/feat-b origin/develop
+echo feat-b > "$w/repo/feat-b.txt"; git -C "$w/repo" add feat-b.txt
+git -C "$w/repo" -c user.name=lane-test -c user.email=t@t commit -q -m "feat-b content"
+git -C "$w/repo" checkout -q develop
+git -C "$w/repo" merge -q --no-ff lane/feat-b -m "merge feat-b"
+sha_a="$(git -C "$w/repo" rev-parse lane/feat-a)"
+sha_b="$(git -C "$w/repo" rev-parse lane/feat-b)"
+[ "$sha_a" != "$sha_b" ] || { fail "fetch-head-race: fixture refs collapsed to one SHA (a=$sha_a b=$sha_b)"; sha_a=""; }
+if [ -n "$sha_a" ]; then
+  git -C "$w/clone" fetch -q origin '+refs/heads/lane/feat-b:refs/remotes/origin/lane/feat-b' 2>/dev/null || true
+  # The launcher's own fetch would rewrite FETCH_HEAD to sha_b, so a FETCH_HEAD read
+  # could not be told from the per-ref pin. A `git` wrapper (first on the world PATH)
+  # runs the real git, then resets FETCH_HEAD to feat-a's SHA after every fetch (the
+  # OTHER lane's fetch winning the race): only refs/remotes/origin/lane/feat-b moves.
+  real_git="$(command -v git)"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    "\"$real_git\" \"\$@\"; rc=\$?" \
+    'for a in "$@"; do if [ "$a" = fetch ]; then' \
+    "  printf '%s\\t\\tlane/feat-a\\n' \"$sha_a\" > \"$w/clone/.git/FETCH_HEAD\"; fi; done" \
+    'exit $rc' > "$w/bin/git"
+  chmod +x "$w/bin/git"
+  rm -rf "$w/runs"/* 2>/dev/null
+  rc=0
+  out=$(LANE_SHORT=racepin LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S --base lane/feat-b) || rc=$?
+  run_id="$(ls "$w/runs" | grep '^lane-' | head -1)"
+  receipt_base="" receipt_sha=""
+  if [ -n "$run_id" ] && [ -f "$w/runs/$run_id/run.json" ]; then
+    receipt_base="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.base||""))}catch{}' "$w/runs/$run_id/run.json" 2>/dev/null || true)"
+    receipt_sha="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.base_sha||""))}catch{}' "$w/runs/$run_id/run.json" 2>/dev/null || true)"
+  fi
+  if [ "$rc" = 0 ] && [ "$receipt_base" = "lane/feat-b" ] && [ "$receipt_sha" = "$sha_b" ] && [ "$receipt_sha" != "$sha_a" ]; then
+    pass "fetch-head-race: pin is the lane's own ref, not the shared FETCH_HEAD (base=$receipt_base sha=${receipt_sha:0:8})"
+  else
+    fail "fetch-head-race: rc=$rc base='$receipt_base' sha='$receipt_sha' want_base='lane/feat-b' want_sha='$sha_b' out=$out"
+  fi
+fi
+
+# kimi-j negative control (MUST-FIX fetch-head-witness): a launcher that pins from the
+# shared FETCH_HEAD (the old behaviour) lands on sha_a under the same wrapper world.
+if [ -n "${sha_a:-}" ]; then
+  mutj="$(mk_launch_mutant kimi-fh-mut 'rev-parse --verify "${_fetch_dst}^{commit}"' 'rev-parse --verify "FETCH_HEAD^{commit}"')" || mutj=""
+  if [ -z "$mutj" ]; then
+    fail "fetch-head-race negative control: mutant build failed"
+  else
+    git -C "$w/clone" fetch -q origin '+refs/heads/lane/feat-b:refs/remotes/origin/lane/feat-b' 2>/dev/null || true
+    rm -rf "$w/runs"/* 2>/dev/null
+    out=$(LANE_LAUNCH="$mutj" LANE_SHORT=racemut LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S --base lane/feat-b) || true
+    run_id="$(ls "$w/runs" | grep '^lane-' | head -1)"
+    mut_sha=""
+    [ -n "$run_id" ] && [ -f "$w/runs/$run_id/run.json" ] && mut_sha="$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).base_sha||""))}catch{}' "$w/runs/$run_id/run.json" 2>/dev/null || true)"
+    if [ "$mut_sha" = "$sha_a" ]; then
+      pass "fetch-head-race negative control: a FETCH_HEAD pin lands on sha_a (${mut_sha:0:8}) — case kimi-j would go red"
+    else
+      fail "fetch-head-race negative control: mutant sha='$mut_sha' want_a='$sha_a' out=$out"
+    fi
+  fi
+fi
+
+# --- Case kimi-g (negative control): removing the max_parallel slot check makes case
+# kimi-b go red. Witnessed on a MUTANT launcher copy (the broken version is never
+# committed): the mutant drops the per-slot flock wait loop's deadline refusal, so the
+# 4th lane never ends fallback_capacity_timeout. Reproduced by running the mutant
+# against the same shared-state world and asserting the 4th lane does NOT refuse.
+mut="$TOP/kimi-conc-mut"
+mkdir -p "$mut"
+cp "$SCRIPTS/lane-launch.sh" "$mut/lane-launch.sh"
+ln -s "$SCRIPTS/lib" "$mut/lib"
+MUT_LAUNCH="$mut/lane-launch.sh" node <<'NODE'
+'use strict';
+const fs = require('fs');
+const p = process.env.MUT_LAUNCH;
+let s = fs.readFileSync(p, 'utf8');
+// The mutant makes cap_acquire ALWAYS succeed on the first slot: it returns 0 without
+// ever taking the flock (the deadline refusal below is never reached).
+const anchor = 'cap_acquire() { # $1=wait_deadline_epoch; 0 acquired (CAP_FD set), 1 deadline reached';
+if (!s.includes(anchor)) { process.stderr.write('cap_acquire anchor not found\n'); process.exit(1); }
+s = s.replace(anchor, anchor + '\n  return 0 # MUTANT: no slot check\n');
+fs.writeFileSync(p, s);
+NODE
+if [ $? -ne 0 ]; then
+  fail "kimi concurrency negative control: mutant build failed"
+else
+  # Mutant world: same shared-state setup as kimi-b (3 external slot holders + a 4th lane),
+  # but the launcher under test is the MUTANT (no slot check): the 4th lane must NOT be
+  # refused with fallback_capacity_timeout — that is the red witness for case kimi-b.
+  mw=$(make_world kimiconcmut)
+  write_kimi_world "$mw"
+  # Point THIS world's state at the kimi-b world's shared state so the holders contend.
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1] + "/config.json", "utf8"));
+    c.paths.state = process.argv[2];
+    c.paths.engine_stats = process.argv[2] + "/engine-stats.jsonl";
+    fs.writeFileSync(process.argv[1] + "/config.json", JSON.stringify(c, null, 2));
+  ' "$mw" "$w/state"
+  mkdir -p "$w/state/engines/kimi"
+  hold_pids=()
+  for slot in 1 2 3; do
+    (
+      exec 8>"$w/state/engines/kimi/slot.$slot"
+      flock 8
+      sleep 45
+    ) &
+    hold_pids+=($!)
+  done
+  sleep 1
+  rc=0
+  out=$(env -i PATH="$mw/bin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="$HOME" \
+    TMPDIR="$mw" LANE_TEST_CLONE="$mw/clone" LANE_TEST_ARGS_FILE="$mw/args.txt" \
+    LANE_TEST_ENV_FILE="$mw/env.txt" \
+    LANE_TEST_REPO_ROOT="$mw/repo" LANE_TEST_BRIEF="$mw/brief.md" \
+    LANE_TEST_HOOK_ARGS_FILE="$mw/hook-args.txt" LANE_TEST_HOOK_ENV_FILE="$mw/hook-env.txt" \
+    LANE_TEST_TICKETRUN_ARGS_FILE="$mw/ticketrun-args.txt" LANE_TEST_OUT_FILE="$mw/ticketrun-out.json" \
+    LANE_TEST_FLEET_ARGS_FILE="$mw/fleet-args.txt" \
+    LANE_TEST_STATE="$mw/state" LANE_TEST_RUNS_DIR="$mw/runs" DISPATCH_MODE=committed \
+    LANE_TEST_FLEET_SIZE=S \
+    bash "$mut/lane-launch.sh" --config "$mw/config.json" --engine kimi \
+      --task 01MAKIMIMUT0000000000000000 --short mut4 --brief "$mw/brief.md" --size S 2>&1) || rc=$?
+  for p in "${hold_pids[@]}"; do kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  if [ "$rc" != 4 ]; then
+    pass "kimi concurrency negative control: the mutant (no slot check) does NOT refuse the 4th lane (rc=$rc) — case kimi-b would go red without the check"
+  else
+    fail "kimi concurrency negative control: mutant still refused (rc=$rc out=$out)"
+  fi
+fi
+
+make_kimi_repo_world() { local w; w=$(make_world "$1"); write_kimi_world "$w"; printf '%s\n' "$w"; }
+# --- Case kimi-repo: runner-kimi refuses a non-allowlisted repo BEFORE any outbound/dispatch
+# (PM 01MA5Y4RDC condition 2). Stubs only; the dispatch stub records its argv, so an untouched
+# args file proves nothing was sent.
+w=$(KIMI_WORLD_SLUG=cookys/hangar make_kimi_repo_world kimihangar)
+rc=0
+out=$(LANE_SHORT=hangar LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'not on the CN repo allowlist' \
+   && [ ! -e "$w/args.txt" ] && [ -z "$(ls -A "$w/briefs" 2>/dev/null)" ]; then
+  pass "kimi repo gate: hangar-like repo refused rc=2 before any dispatch/brief"
+else
+  fail "kimi repo gate hangar: rc=$rc out=$out"
+fi
+w=$(KIMI_WORLD_SLUG=cookys/autopilot make_kimi_repo_world kimiapok)
+rc=0
+out=$(LANE_SHORT=apok LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 0 ] && [ -e "$w/args.txt" ]; then
+  pass "kimi repo gate: autopilot-like repo passes to dispatch"
+else
+  fail "kimi repo gate autopilot: rc=$rc out=$out"
+fi
+# Negative control: a MUTANT launcher without the gate dispatches the hangar-like repo (red witness).
+mutg="$TOP/kimi-gate-mut"
+mkdir -p "$mutg"
+cp "$SCRIPTS/lane-launch.sh" "$mutg/lane-launch.sh"
+ln -s "$SCRIPTS/lib" "$mutg/lib"
+sed -i 's/^kimi_repo_gate "\$ENGINE" || exit 2$/: # MUTANT: gate removed/; s/^    if ! kimi_repo_gate "\$cur"; then$/    if false; then/' "$mutg/lane-launch.sh"
+w=$(KIMI_WORLD_SLUG=cookys/hangar make_kimi_repo_world kimihangarmut)
+rc=0
+out=$(LANE_LAUNCH="$mutg/lane-launch.sh" LANE_SHORT=hangarmut LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 0 ] && [ -e "$w/args.txt" ]; then
+  pass "kimi repo gate negative control: mutant without the gate dispatches the hangar-like repo"
+else
+  fail "kimi repo gate negative control: mutant rc=$rc out=$out"
+fi
+
+# --- Case kimi-cid (MUST-FIX fleet-child-end-cid-mismatch): a fallback to an engine with a
+# different prefix (qk -> qk2) must close the child it started: the end carries the START's id.
+child_ids() { grep "^child $2" "$1/fleet-args.txt" 2>/dev/null | sed -n 's/.*--child \([^ ]*\).*/\1/p' | sort -u | tr '\n' ' '; }
+w=$(make_world kimicid)
+kimi_retry_world "$w"
+LANE_SHORT=cidok DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S >/dev/null 2>&1 || true
+sids="$(child_ids "$w" start)"; eids="$(child_ids "$w" end)"
+if [ -n "$sids" ] && [ "$sids" = "$eids" ]; then
+  pass "fleet-child-end-cid: end carries the start's child id across a prefix-changing fallback ($sids)"
+else
+  fail "fleet-child-end-cid: start=[$sids] end=[$eids]"
+fi
+mutc="$(mk_launch_mutant kimi-cid-mut $'  if [ "$ev" = end ] && [ -n "$CHILD_START_CID" ]; then cid="$CHILD_START_CID"; else cid="$(expand "$CFG_CHILD_TPL")"; fi\n' $'  cid="$(expand "$CFG_CHILD_TPL")"\n')" || mutc=""
+if [ -z "$mutc" ]; then
+  fail "fleet-child-end-cid negative control: mutant build failed"
+else
+  w=$(make_world kimicidmut)
+  kimi_retry_world "$w"
+  LANE_LAUNCH="$mutc" LANE_SHORT=cidmut DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S >/dev/null 2>&1 || true
+  sids="$(child_ids "$w" start)"; eids="$(child_ids "$w" end)"
+  if [ "$sids" != "$eids" ]; then
+    pass "fleet-child-end-cid negative control: mutant ends a different id (start=[$sids] end=[$eids])"
+  else
+    fail "fleet-child-end-cid negative control: mutant ids still equal [$sids]"
+  fi
+fi
+
+# --- Case kimi-fb-gate (MUST-FIX kimi-repo-gate-fallback-orphans-run): a non-kimi primary on a
+# non-allowlisted repo falling back to a kimi engine is refused WITHOUT skipping closeout:
+# the child started is also ended, and nothing is dispatched to kimi.
+kimi_fbgate_world() {
+  write_kimi_world "$1"
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1] + "/config.json", "utf8"));
+    c.engines.alpha.fallback = ["kimi"];
+    fs.writeFileSync(process.argv[1] + "/config.json", JSON.stringify(c, null, 2));
+  ' "$1"
+}
+w=$(KIMI_WORLD_SLUG=cookys/hangar make_world kimifbgate)
+KIMI_WORLD_SLUG=cookys/hangar kimi_fbgate_world "$w"
+rc=0
+out=$(LANE_SHORT=fbgate DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" alpha --size S) || rc=$?
+start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+if [ "$rc" != 0 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ] && printf '%s' "$out" | grep -q 'not on the CN repo allowlist'; then
+  pass "kimi fallback gate: refused mid-chain, closeout ran (start=1 end=1 rc=$rc)"
+else
+  fail "kimi fallback gate: rc=$rc start=$start_n end=$end_n out=$out"
+fi
+mutf="$(mk_launch_mutant kimi-fbgate-mut $'       return 2 ;;\n  esac\n}' $'       exit 2 ;;\n  esac\n}')" || mutf=""
+if [ -z "$mutf" ]; then
+  fail "kimi fallback gate negative control: mutant build failed"
+else
+  w=$(KIMI_WORLD_SLUG=cookys/hangar make_world kimifbgatemut)
+  KIMI_WORLD_SLUG=cookys/hangar kimi_fbgate_world "$w"
+  out=$(LANE_LAUNCH="$mutf" LANE_SHORT=fbgatemut DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" alpha --size S) || true
+  start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+  end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+  if [ "$start_n" = 1 ] && [ "$end_n" = 0 ]; then
+    pass "kimi fallback gate negative control: hard-exit mutant orphans the child (start=1 end=0)"
+  else
+    fail "kimi fallback gate negative control: start=$start_n end=$end_n"
+  fi
+fi
+
 printf '\n%s\n' "test-lane-launch: $FAILURES failure(s)"
 [ "$FAILURES" = 0 ]

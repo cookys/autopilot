@@ -205,17 +205,6 @@
         ]
       },
       {
-        "matcher": "Bash|mcp__fleet__task_progress|mcp__fleet__task_result",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh waiting-typed-guard",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
         "matcher": "Write|Edit",
         "hooks": [
           {
@@ -285,17 +274,6 @@
           {
             "type": "command",
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-dispatch-class.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__fleet__task_result|mcp__fleet__task_comment|mcp__fleet__send",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh fleet-quota-wait-guard",
             "timeout": 5,
             "onFailure": "continue"
           }

@@ -1,5 +1,5 @@
 {
-  "hook_limit": 94,
+  "hook_limit": 96,
   "startup_estimated_tokens_limit": 5100,
   "review_interval_days": 31,
   "hooks": {
@@ -132,10 +132,6 @@
       "review_date": "2027-01-13"
     },
     "fleet-dispatch-class": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "fleet-quota-wait-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
@@ -368,10 +364,6 @@
       "review_date": "2027-01-13"
     },
     "waiting-on-remind": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "waiting-typed-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },

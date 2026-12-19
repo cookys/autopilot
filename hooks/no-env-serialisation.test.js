@@ -50,7 +50,6 @@ const WHITELIST = {
   'hooks/failure-escalation.js': 1,
   'hooks/fleet-dispatch-class.js': 2, // readBurnMoreSignal + orderTargets read it in-process
   'hooks/fleet-quota-wait-guard.js': 3,
-  'hooks/fleet-send-work-order-guard.js': 1,
   'hooks/inbox-drain-gate.js': 1,
   'hooks/intent-capture.js': 2,
   'hooks/lib/ask-guard.js': 2,

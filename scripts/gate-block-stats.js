@@ -51,7 +51,6 @@ const RE_SHAPE3_PAREN = /\(([a-z][a-z0-9]*-[a-z0-9-]+)\)/g;
 const PREFIX_GATES = [
   ['這個指令會印出秘密', 'secret-print'],                              // scripts/lib/bash-launch-rules.js
   ['會讀到真正的 Claude 預設設定目錄', 'claude-home-read-guard'],        // hooks/claude-home-read-guard.js
-  ['這則 send 是在派工', 'fleet-send-work-order-guard'],                // hooks/fleet-send-work-order-guard.js
   ['fleet 終態呼叫', 'pm-terminal-call-guard'],                         // hooks/pm-terminal-call-guard.js
   ['Fleet-Task precondition failed', 'fleet-task-ref'],                // scripts/lib/fleet-task-ref.js
   ['dispatch 缺少 Ro', 'fleet-dispatch-class'],                         // hooks/fleet-dispatch-class.js

@@ -202,13 +202,11 @@ guards=(
   bash-test-timeout-guard
   waiting-typed-guard
   fleet-quota-wait-guard
-  promise-needs-id-guard
 )
 payloads=(
   '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
   '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__task_progress","tool_input":{"state":"waiting"}}'
   '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__send","tool_input":{"content":"等額度"}}'
-  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__send","tool_input":{"to":"pm/console","content":"操作員掛載步驟請 PM 轉交，等操作員"}}'
 )
 
 for i in "${!guards[@]}"; do
@@ -422,7 +420,6 @@ for (const name of [
   'bash-test-timeout-guard',
   'waiting-typed-guard',
   'fleet-quota-wait-guard',
-  'promise-needs-id-guard',
 ]) {
   const command = 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ' + name;
   assert.ok(commands.includes(command), `missing ${name}`);

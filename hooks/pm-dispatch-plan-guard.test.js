@@ -299,15 +299,6 @@ test('pm-dispatch-plan-guard: enforces Size and Plan rules in PM program console
       'mode not program untouched',
     );
 
-    // Unchanged: mcp__fleet__send still denies work-order phrases even with opt-in off
-    const sendDenied = runGuard(GUARD_PATH, {
-      tool_name: 'mcp__fleet__send',
-      cwd: fx.nonProgramRepo,
-      tool_input: { to: 'ns/courier/lane', content: '請跑 tests' },
-    }, { ...fx });
-    assert.equal(sendDenied.status, 0);
-    assert.equal(JSON.parse(sendDenied.stdout).hookSpecificOutput.permissionDecision, 'deny');
-
     // Unchanged: mcp__fleet__send fyi=true still passes
     assertAllowed(
       runGuard(GUARD_PATH, {

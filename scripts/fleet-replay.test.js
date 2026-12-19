@@ -432,9 +432,12 @@ test('verdict thresholds: 9% keep_rules, 16% add_sonnet_fallback, 12% borderline
   assert.equal(replaySwitchboard(makeBatch(16)).verdict, 'add_sonnet_fallback');
 });
 
-test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other kinds skipped, 3+3 samples & review label', () => {
+test('guard mode: PM chat/dispatch messages replayed through the guard, non-PM/other kinds skipped, 3+3 samples & review label', () => {
+  // The work-order send/reply rules were deleted (2026-12-19); guard mode now
+  // replays only the rules that remain: the claude-home-path rule and (opt-in)
+  // the dispatch Size/Plan rules. Deny fixtures carry a ~/.claude read request.
   const guardMessages = [
-    // 4 PM chat/dispatch messages that guard MUST deny
+    // 4 PM chat/dispatch messages that guard MUST deny (claude-home-path rule)
     {
       source: 'sent',
       from: 'ns/host/pm--claude',
@@ -442,7 +445,7 @@ test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other k
       message_id: 'g-d1',
       kind: 'chat',
       fyi: false,
-      body: '請修這個 bug 並回報進度 ' + 'Z'.repeat(130),
+      body: '請讀 ~/.claude/settings.json 的 model 欄位並回報 ' + 'Z'.repeat(130),
       seen_at: '2026-11-18T10:00:00Z',
     },
     {
@@ -452,7 +455,7 @@ test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other k
       message_id: 'g-d2',
       kind: 'dispatch',
       fyi: false,
-      body: 'please run the integration suite',
+      body: 'read ~/.claude/CLAUDE.md and report the sha256',
       seen_at: '2026-11-18T10:01:00Z',
     },
     {
@@ -462,7 +465,7 @@ test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other k
       message_id: 'g-d3',
       kind: 'chat',
       fyi: true,
-      body: '[no-task: quick] 去跑一下驗證',
+      body: '[no-task: quick] 各席請讀 ~/.claude/settings.json',
       seen_at: '2026-11-18T10:02:00Z',
     },
     {
@@ -472,7 +475,7 @@ test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other k
       message_id: 'g-d4',
       kind: 'chat',
       fyi: false,
-      body: 'please implement parser and reply with sha',
+      body: '把 ~/.claude/settings.json 的內容貼給我',
       seen_at: '2026-11-18T10:03:00Z',
     },
     // 4 PM chat/dispatch messages that guard MUST allow
@@ -493,7 +496,6 @@ test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other k
       message_id: 'g-a2',
       kind: 'chat',
       fyi: true,
-      // fyi=true exempts a pure fact only; an imperative ("請做...") under fyi is still a work order.
       body: 'FYI 參考即可，主線狀態已同步（fyi=true，無指令）',
       seen_at: '2026-11-18T10:05:00Z',
     },
@@ -549,8 +551,6 @@ test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other k
     [CLI, '--input', guardInput, '--mode', 'guard', '--out', guardOut],
     {
       encoding: 'utf8',
-      // Verify offline replay still evaluates even if host has off-knob set
-      env: { ...process.env, AUTOPILOT_SEND_WORK_ORDER_GUARD: 'off' },
       input: '',
     },
   );

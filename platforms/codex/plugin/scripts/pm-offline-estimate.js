@@ -168,7 +168,6 @@ const KEBAB_HOOK_RE = /(?<![/\\\w.-])[a-z][a-z0-9]*(?:-[a-z0-9]+)+(?![/\\\w-]|\.
 const MESSAGE_SIGNATURES = [
   { prefix: '這個操作會讀到真正的 Claude', hook: 'claude-home-read-guard', source: 'hooks/claude-home-read-guard.js' },
   { prefix: '這個指令會印出秘密', hook: 'secret-print', source: 'scripts/lib/bash-launch-rules.js' },
-  { prefix: '這則 send 是在派工', hook: 'fleet-send-work-order-guard', source: 'hooks/fleet-send-work-order-guard.js' },
 ];
 
 function stripHookHeader(text) {

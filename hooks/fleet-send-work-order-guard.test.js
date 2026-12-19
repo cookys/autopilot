@@ -3,187 +3,110 @@ process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 // Tests never write the real state dir: the decision log is off unless a test sets its own path.
 process.env.AUTOPILOT_HOOK_LOG = process.env.AUTOPILOT_HOOK_LOG || 'off';
-const { test } = require('node:test');
+const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
-const guard = require('./fleet-send-work-order-guard');
+const { decide } = require('./fleet-send-work-order-guard');
 
-// Fixture 2, verbatim (host names already replaced by roles).
-const WORK = 'PM（補上一則排程追問，操作員剛說）：……nsys A-r2 現在就跑。唯一要顧的是 10:39 結束的 soak：nsys 如果不用重啟服務，就跟 soak 並行；要重啟的話，就中斷 soak 去跑……開跑時回一行，附 run id。[no-task: 對既有排程的裁示]';
-const FACT_FYI = 'PM：好，hook 跑全量。不用等 push……';
+test('(d) dispatch plan gate: regular Plan, legacy .md@sha deny, plan loop, plan-exempt, and negative cases', () => {
+  const prevOptIn = process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
+  process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD = '1';
+  const pmRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wog-pm-'));
+  fs.mkdirSync(path.join(pmRoot, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(pmRoot, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  fs.mkdirSync(path.join(pmRoot, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(pmRoot, '.claude', 'console.json'), JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
+  try {
+    const mk = (task) => ({ tool_name: 'mcp__fleet__dispatch', cwd: pmRoot, tool_input: { to: 'dev/courier/worker', task } });
 
-function call(tool, content, extra = {}, env = {}) {
-  return guard.decide({
-    tool_name: tool,
-    tool_input: { to: 'ns/hostC/gpu-lead--claude', content, ...extra },
-  }, env);
-}
+    // Regular Plan: allowed, no warning
+    assert.equal(decide(mk('Size: M\nPlan: x/y.md@abcdef1')), null);
 
-test('fixture 2 send with a no-task note is denied', () => {
-  const out = call('mcp__fleet__send', WORK);
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  const reason = out.hookSpecificOutput.permissionDecisionReason;
-  assert.match(reason, /dispatch/);
-  assert.match(reason, /reply/);
-  assert.match(reason, /fyi/);
-});
+    // Missing plan on Size M: denied
+    const noPlan = decide(mk('Size: M\n沒有 plan 標記'));
+    assert.equal(noPlan.hookSpecificOutput.permissionDecision, 'deny');
 
-test('fyi true fact report is allowed', () => {
-  assert.equal(call('mcp__fleet__send', FACT_FYI, { fyi: true }), null);
-});
+    // Legacy .md@sha without Plan: header: denied (retired)
+    const legacy = decide(mk('Size: M\n見 knowledge/plans/2026-11-25-fleet-routing-mechanization.md@64d739bf5a34'));
+    assert.equal(legacy.hookSpecificOutput.hookEventName, 'PreToolUse');
+    assert.equal(legacy.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(legacy.hookSpecificOutput.permissionDecisionReason, /已退役/);
+    assert.match(legacy.hookSpecificOutput.permissionDecisionReason, /Plan: <路徑>@<sha>/);
 
-test('fyi true still denies a work order carrying [no-task', () => {
-  const out = call('mcp__fleet__send', WORK, { fyi: true });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-});
+    // Legacy .md@ with <7 hex chars: denied
+    const shortSha = decide(mk('Size: M\n見 a.md@abc123'));
+    assert.equal(shortSha.hookSpecificOutput.permissionDecision, 'deny');
 
-test('fyi true + [no-task + 回報 denies (case-insensitive)', () => {
-  const denyLower = call('mcp__fleet__send', '進度同步，請處理完回報。[no-task: quick]', { fyi: true });
-  assert.equal(denyLower.hookSpecificOutput.permissionDecision, 'deny');
-  const denyUpper = call('mcp__fleet__send', '進度同步，請處理完回報。[NO-TASK: quick]', { fyi: true });
-  assert.equal(denyUpper.hookSpecificOutput.permissionDecision, 'deny');
-});
+    // plan-first, plan loop, plan-loop: allowed
+    assert.equal(decide(mk('Size: L\nPlan: plan-first')), null);
+    assert.equal(decide(mk('Size: L\n跑 plan loop')), null);
+    assert.equal(decide(mk('Size: L\n跑 plan-loop')), null);
 
-test('fyi true + 回報 without [no-task is allowed', () => {
-  assert.equal(call('mcp__fleet__send', '剛測完這批數據，晚點補完整回報。', { fyi: true }), null);
-});
+    // bare 'plan' or 'planloop': denied
+    assert.equal(decide(mk('Size: L\n只有 plan 一個字')).hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(decide(mk('Size: L\nplanloop')).hookSpecificOutput.permissionDecision, 'deny');
 
-test('fyi true + [no-task without any work-order phrase is allowed', () => {
-  assert.equal(call('mcp__fleet__send', 'FYI 狀態同步而已。[no-task: status]', { fyi: true }), null);
-});
-
-test('dispatch of the same text is allowed', () => {
-  assert.equal(call('mcp__fleet__dispatch', WORK), null);
-});
-
-test('P5: fyi=true does not hide a work order (no [no-task needed)', () => {
-  const out = call('mcp__fleet__send', '請跑 nsys 這一輪，跑完交件。', { fyi: true });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /task_id/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /waiting_on/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /內文最上面/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /task_id: <26 碼任務 id>\ntag: progress\|result\|question\|ruling\|fyi\nwaiting_on: /);
-  assert.doesNotMatch(out.hookSpecificOutput.permissionDecisionReason, /欄位/);
-});
-
-test('P5: task_id header line at top of body counts as task context', () => {
-  const body = 'task_id: 01M7RSNEWJ85N4906CNC4Z3QFX\ntag: progress\n' + '請跑 nsys 這一輪。';
-  assert.equal(call('mcp__fleet__reply', body, { message_id: 'm1' }), null);
-});
-
-test('P5: reply carrying a work order without task context is denied', () => {
-  const out = call('mcp__fleet__reply', '請跑 nsys 這一輪，跑完交件。', { message_id: 'm1' });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /reply/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /task_id: <26 碼任務 id>/);
-  assert.doesNotMatch(out.hookSpecificOutput.permissionDecisionReason, /欄位/);
-});
-
-test('P5: reply that answers a task (task_id field or 26-char id in text) is allowed', () => {
-  assert.equal(call('mcp__fleet__reply', '請跑 nsys 這一輪。', { message_id: 'm1', task_id: '01M7RSNEWJ85N4906CNC4Z3QFX' }), null);
-  assert.equal(call('mcp__fleet__reply', `請跑 nsys 這一輪。母單 01M7RSNEWJ85N4906CNC4Z3QFX`, { message_id: 'm1' }), null);
-});
-
-test('P5: first-person and bare-noun replies are allowed (also fyi)', () => {
-  for (const c of ['好的，我現在就跑，跑完回報', 'OK 已修，你可以開跑了', '要你確認的事我寫在 PR', '我去跑 一次，之後給你']) {
-    assert.equal(call('mcp__fleet__reply', c, { message_id: 'm1' }), null, c);
-    assert.equal(call('mcp__fleet__reply', c, { message_id: 'm1', fyi: true }), null, c);
+    // [plan-exempt: reason]: allowed; empty reason: denied
+    assert.equal(decide(mk('Size: M\n[plan-exempt: 純文件錯字修正]')), null);
+    assert.equal(decide(mk('Size: M\n[plan-exempt: ]')).hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(decide(mk('Size: M\n[plan-exempt:]')).hookSpecificOutput.permissionDecision, 'deny');
+  } finally {
+    if (prevOptIn === undefined) delete process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
+    else process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD = prevOptIn;
+    fs.rmSync(pmRoot, { recursive: true, force: true });
   }
 });
 
-test('P5: imperative replies are denied', () => {
-  for (const c of ['麻煩你修一下 foo.js 然後回我', 'please implement the parser and push']) {
-    const out = call('mcp__fleet__reply', c, { message_id: 'm1' });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny', c);
+test('(e) dispatch structured size vs task Size: mismatch, fallback, invalid, and missing', () => {
+  const prevOptIn = process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
+  process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD = '1';
+  const pmRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wog-pm-size-'));
+  fs.mkdirSync(path.join(pmRoot, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(pmRoot, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  fs.mkdirSync(path.join(pmRoot, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(pmRoot, '.claude', 'console.json'), JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
+  try {
+    const mk = (task, size) => ({
+      tool_name: 'mcp__fleet__dispatch',
+      cwd: pmRoot,
+      tool_input: size === undefined ? { to: 'dev/courier/worker', task } : { to: 'dev/courier/worker', size, task },
+    });
+
+    // 正例：結構化 size=M、內文 Size: M、有 Plan，放行
+    assert.equal(decide(mk('Size: M\nPlan: x/y.md@abcdef1', 'M')), null);
+
+    // 反例（核心）：結構化 size=S、內文 Size: L + Plan，被拒，理由含兩個值
+    const mismatchSL = decide(mk('Size: L\nPlan: x/y.md@abcdef1', 'S'));
+    assert.equal(mismatchSL.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(mismatchSL.hookSpecificOutput.permissionDecisionReason, /size=S/);
+    assert.match(mismatchSL.hookSpecificOutput.permissionDecisionReason, /Size:\s*L/);
+
+    // 反例（反向）：結構化 size=L、內文 Size: S，被拒
+    const mismatchLS = decide(mk('Size: S\n小任務', 'L'));
+    assert.equal(mismatchLS.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(mismatchLS.hookSpecificOutput.permissionDecisionReason, /size=L/);
+    assert.match(mismatchLS.hookSpecificOutput.permissionDecisionReason, /Size:\s*S/);
+
+    // 結構化 size=M、內文沒寫 Size、沒有 plan：被拒（缺 plan）
+    const mNoPlan = decide(mk('沒有寫 Size 也沒有 plan', 'M'));
+    assert.equal(mNoPlan.hookSpecificOutput.permissionDecision, 'deny');
+
+    // 結構化 size=S、內文沒寫 Size：放行
+    assert.equal(decide(mk('沒有寫 Size 的小任務', 'S')), null);
+
+    // 結構化 size=XXL 與結構化 size=m（小寫）：被拒
+    assert.equal(decide(mk('Size: M\nPlan: x/y.md@abcdef1', 'XXL')).hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(decide(mk('Size: M\nPlan: x/y.md@abcdef1', 'm')).hookSpecificOutput.permissionDecision, 'deny');
+
+    // 兩者都沒有：被拒（原行為）
+    assert.equal(decide(mk('沒有寫 Size')).hookSpecificOutput.permissionDecision, 'deny');
+  } finally {
+    if (prevOptIn === undefined) delete process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
+    else process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD = prevOptIn;
+    fs.rmSync(pmRoot, { recursive: true, force: true });
   }
-});
-
-test('P5: plain fact reply and fyi reply with only the noun 回報 are allowed', () => {
-  assert.equal(call('mcp__fleet__reply', '收到，路徑在 /x'), null);
-  assert.equal(call('mcp__fleet__reply', '晚點補完整回報。', { fyi: true }), null);
-});
-
-test('a fact question is allowed', () => {
-  assert.equal(call('mcp__fleet__send', 'X 的路徑在哪？'), null);
-});
-
-test('broadcast to @channel is allowed', () => {
-  assert.equal(call('mcp__fleet__send', WORK, { to: '@channel' }), null);
-});
-
-test('off switch allows the work order', () => {
-  assert.equal(call('mcp__fleet__send', WORK, {}, { AUTOPILOT_SEND_WORK_ORDER_GUARD: 'off' }), null);
-});
-
-function transcriptWith(channel) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-guard-tx-'));
-  const transcript_path = path.join(dir, 'turn.jsonl');
-  const line = JSON.stringify({ type: 'user', message: { role: 'user', content: channel } });
-  fs.writeFileSync(transcript_path, `${line}\n`);
-  return transcript_path;
-}
-
-test('reply to a courier wake is denied and names the task_id', () => {
-  const messageId = '01FAKEWAKE0000000000000001';
-  const taskId = '01M7XM2E0WF2NDPPHQ5KA3KBZS';
-  const transcript_path = transcriptWith(
-    `<channel source="fleet" from="cookys/hostA/courier@gen1" message_id="${messageId}" kind="chat">\nwake\ntask_id: ${taskId}\n</channel>`,
-  );
-  const out = guard.decide({
-    tool_name: 'mcp__fleet__reply',
-    transcript_path,
-    tool_input: { message_id: messageId, content: '收到' },
-  });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  const reason = out.hookSpecificOutput.permissionDecisionReason;
-  assert.match(reason, /不能回 courier/);
-  assert.match(reason, /task_comment/);
-  assert.match(reason, new RegExp(taskId));
-});
-
-test('reply to the courier model-reply probe is allowed (the probe expects a reply and retries without one)', () => {
-  const messageId = 'model-probe-autopilot--claude-1795391717341';
-  const transcript_path = transcriptWith(
-    `<channel source="fleet" from="cookys/hostA/courier" message_id="${messageId}" kind="chat">\n[fleet patrol] model probe: reply with the nonce only\n</channel>`,
-  );
-  assert.equal(guard.decide({
-    tool_name: 'mcp__fleet__reply',
-    transcript_path,
-    tool_input: { message_id: messageId, content: 'abc123' },
-  }), null);
-  // a real courier wake is still denied
-  const wakeId = '01FAKEWAKE0000000000000002';
-  const wakePath = transcriptWith(
-    `<channel source="fleet" from="cookys/hostA/courier" message_id="${wakeId}" kind="chat">\nwake\n</channel>`,
-  );
-  const out = guard.decide({ tool_name: 'mcp__fleet__reply', transcript_path: wakePath, tool_input: { message_id: wakeId, content: 'x' } });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-});
-
-test('reply to a member message is allowed', () => {
-  const messageId = '01FAKEMEMBERMSG00000000001';
-  const transcript_path = transcriptWith(
-    `<channel source="fleet" from="cookys/hostA/pm--claude" message_id="${messageId}" kind="chat">\nhello\n</channel>`,
-  );
-  assert.equal(guard.decide({
-    tool_name: 'mcp__fleet__reply',
-    transcript_path,
-    tool_input: { message_id: messageId, content: '收到' },
-  }), null);
-});
-
-test('reply to an unknown message id is allowed', () => {
-  const transcript_path = transcriptWith(
-    '<channel source="fleet" from="cookys/hostA/courier" message_id="01FAKEOTHER0000000000000001" kind="chat">\ntask_id: 01M7XM2E0WF2NDPPHQ5KA3KBZS\n</channel>',
-  );
-  assert.equal(guard.decide({
-    tool_name: 'mcp__fleet__reply',
-    transcript_path,
-    tool_input: { message_id: '01FAKEMISSING0000000000001', content: '收到' },
-  }), null);
 });
 
 const BRIEF = '請各席回報：讀 ~/.claude/settings.json 的 model 與 effort 欄位，並算 ~/.claude/CLAUDE.md 的 sha256';
@@ -191,7 +114,7 @@ const BRIEF = '請各席回報：讀 ~/.claude/settings.json 的 model 與 effor
 test('a brief that tells seats to read ~/.claude is denied', () => {
   for (const tool of ['mcp__fleet__dispatch', 'mcp__fleet__send', 'mcp__fleet__task_comment']) {
     const field = tool.endsWith('dispatch') ? 'task' : tool.endsWith('task_comment') ? 'text' : 'content';
-    const out = guard.decide({ tool_name: tool, tool_input: { to: 'ns/h/peer', [field]: BRIEF } });
+    const out = decide({ tool_name: tool, tool_input: { to: 'ns/h/peer', [field]: BRIEF } });
     assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny', tool);
     assert.match(out.hookSpecificOutput.permissionDecisionReason, /~\/\.claude|operator|操作員/);
   }
@@ -203,7 +126,7 @@ test('$HOME/.claude outside projects is denied', () => {
     '請讀 $HOME/.claude/settings.json',
     '請讀 $HOME/.claude/settings.json',
   ]) {
-    const out = guard.decide({
+    const out = decide({
       tool_name: 'mcp__fleet__send',
       tool_input: { to: 'ns/h/peer', content },
     });
@@ -212,7 +135,7 @@ test('$HOME/.claude outside projects is denied', () => {
 });
 
 test('a seat memory path under .claude/projects is allowed', () => {
-  assert.equal(guard.decide({
+  assert.equal(decide({
     tool_name: 'mcp__fleet__send',
     tool_input: { to: 'ns/h/peer', content: '~/.claude/projects/abc123/memory 是各席自己的記憶' },
   }), null);
@@ -220,7 +143,7 @@ test('a seat memory path under .claude/projects is allowed', () => {
 
 test('a sibling .claude-profiles projects path is allowed', () => {
   const content = path.join('$HOME', '.claude-profiles', 'x', 'projects', 'y');
-  assert.equal(guard.decide({
+  assert.equal(decide({
     tool_name: 'mcp__fleet__send',
     tool_input: { to: 'ns/h/peer', content },
   }), null);
@@ -234,7 +157,7 @@ test('bare ~/.claude boundaries and ~/.claude.json remain denied', () => {
     '看 ~/.claude，回報',
     '訊息結尾 ~/.claude',
   ]) {
-    const out = guard.decide({
+    const out = decide({
       tool_name: 'mcp__fleet__send',
       tool_input: { to: 'ns/h/peer', content },
     });
@@ -243,21 +166,21 @@ test('bare ~/.claude boundaries and ~/.claude.json remain denied', () => {
 });
 
 test('a clause that forbids reading ~/.claude is allowed', () => {
-  assert.equal(guard.decide({
+  assert.equal(decide({
     tool_name: 'mcp__fleet__dispatch',
     tool_input: { task: '不需要讀 ~/.claude；用你自己 context 的版本' },
   }), null);
 });
 
 test('an English do-not-read line covering ~/.claude is allowed', () => {
-  assert.equal(guard.decide({
+  assert.equal(decide({
     tool_name: 'mcp__fleet__send',
     tool_input: { to: 'ns/h/peer', content: 'Do not read ~/.claude, ~/.codex, ~/.autopilot' },
   }), null);
 });
 
 test('a negated other home then a bare ~/.claude read is denied', () => {
-  const out = guard.decide({
+  const out = decide({
     tool_name: 'mcp__fleet__send',
     tool_input: { to: 'ns/h/peer', content: '不要讀 ~/.codex。請讀 ~/.claude/settings.json' },
   });
@@ -265,7 +188,7 @@ test('a negated other home then a bare ~/.claude read is denied', () => {
 });
 
 test('text with no .claude path is allowed', () => {
-  assert.equal(guard.decide({
+  assert.equal(decide({
     tool_name: 'mcp__fleet__task_comment',
     tool_input: { task_id: '01M7XM2E0WF2NDPPHQ5KA3KBZS', text: '這則沒有家目錄設定路徑。' },
   }), null);
@@ -339,7 +262,7 @@ const CLAUDE_ACCESS_REQUESTS = [
 
 test('requests to access a claude-home path stay denied', () => {
   for (const content of CLAUDE_ACCESS_REQUESTS) {
-    const out = guard.decide({
+    const out = decide({
       tool_name: 'mcp__fleet__send',
       tool_input: { to: 'ns/h/peer', content },
     });
@@ -349,112 +272,17 @@ test('requests to access a claude-home path stay denied', () => {
 
 test('mention-only claude-home paths are allowed', () => {
   for (const content of CLAUDE_MENTIONS) {
-    assert.equal(guard.decide({
+    assert.equal(decide({
       tool_name: 'mcp__fleet__send',
       tool_input: { to: 'ns/h/peer', content },
     }), null, content);
   }
-  assert.equal(guard.decide({
+  assert.equal(decide({
     tool_name: 'mcp__fleet__dispatch',
     tool_input: { task: '守門擋下後我沒有讀 ~/.claude/settings.json，這則只是描述規則' },
   }), null);
-  assert.equal(guard.decide({
+  assert.equal(decide({
     tool_name: 'mcp__fleet__task_comment',
     tool_input: { task_id: '01M7XM2E0WF2NDPPHQ5KA3KBZS', text: '變更紀錄：純提及 /Users/' + 'someone/.claude 不再被守門誤擋，這則只是描述規則' },
   }), null);
-});
-
-test('cli denies the work order and the off switch allows it', () => {
-  const script = path.join(__dirname, 'fleet-send-work-order-guard.js');
-  const input = JSON.stringify({
-    tool_name: 'mcp__fleet__send',
-    tool_input: { to: 'ns/hostC/gpu-lead--claude', content: WORK },
-  });
-  const deny = spawnSync(process.execPath, [script], { input, encoding: 'utf8' });
-  assert.equal(deny.status, 0, deny.stderr);
-  assert.match(deny.stdout, /"permissionDecision":"deny"/);
-  const off = spawnSync(process.execPath, [script], {
-    input,
-    encoding: 'utf8',
-    env: { ...process.env, AUTOPILOT_SEND_WORK_ORDER_GUARD: 'off' },
-  });
-  assert.equal(off.status, 0, off.stderr);
-  assert.equal(off.stdout, '');
-});
-
-test('pm-cost-s2: send and reply refusals name task_comment(task_id, text) and task_result(message_id, result, content)', () => {
-  for (const tool of ['mcp__fleet__send', 'mcp__fleet__reply']) {
-    const out = call(tool, '請跑 nsys 這一輪，跑完交件。', { message_id: 'm1' });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-    const reason = out.hookSpecificOutput.permissionDecisionReason;
-    assert.match(reason, /task_comment\(task_id, text\)/);
-    assert.match(reason, /task_result\(message_id, result, content\)/);
-  }
-});
-
-test('M2: reply to a fleet message with task_id auto-prepends task_id via updatedInput', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-m2-'));
-  const transcriptPath = path.join(dir, 'transcript.jsonl');
-  const taskId = '01M7RSNEWJ85N4906CNC4Z3QFX';
-  const entry = {
-    message: {
-      content: `<channel source="fleet" from="ns/hostA/pm--claude" message_id="msg-123">\ntask_id: ${taskId}\n請確認這件事\n</channel>`,
-    },
-  };
-  fs.writeFileSync(transcriptPath, JSON.stringify(entry) + '\n', 'utf8');
-  try {
-    const out = guard.decide({
-      tool_name: 'mcp__fleet__reply',
-      transcript_path: transcriptPath,
-      tool_input: { message_id: 'msg-123', content: '請你修一下 foo.js' },
-    });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'allow');
-    assert.equal(out.hookSpecificOutput.updatedInput.content, `task_id: ${taskId}\n請你修一下 foo.js`);
-    assert.equal(out.hookSpecificOutput.updatedInput.message_id, 'msg-123');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('M2: reply when task_id cannot be inferred from transcript is still denied', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-m2-miss-'));
-  const transcriptPath = path.join(dir, 'transcript.jsonl');
-  const entry = {
-    message: {
-      content: '<channel source="fleet" from="ns/hostA/pm--claude" message_id="msg-456">\n沒有單號的訊息\n</channel>',
-    },
-  };
-  fs.writeFileSync(transcriptPath, JSON.stringify(entry) + '\n', 'utf8');
-  try {
-    const out = guard.decide({
-      tool_name: 'mcp__fleet__reply',
-      transcript_path: transcriptPath,
-      tool_input: { message_id: 'msg-456', content: '請你修一下 foo.js' },
-    });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('M2: reply that already carries task_id is allowed without duplicating task_id', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-m2-dup-'));
-  const transcriptPath = path.join(dir, 'transcript.jsonl');
-  const taskId = '01M7RSNEWJ85N4906CNC4Z3QFX';
-  const entry = {
-    message: {
-      content: `<channel source="fleet" from="ns/hostA/pm--claude" message_id="msg-789">\ntask_id: ${taskId}\n請確認這件事\n</channel>`,
-    },
-  };
-  fs.writeFileSync(transcriptPath, JSON.stringify(entry) + '\n', 'utf8');
-  try {
-    const out = guard.decide({
-      tool_name: 'mcp__fleet__reply',
-      transcript_path: transcriptPath,
-      tool_input: { message_id: 'msg-789', content: `task_id: ${taskId}\n請你修一下 foo.js` },
-    });
-    assert.equal(out, null);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });

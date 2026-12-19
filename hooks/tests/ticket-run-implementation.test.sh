@@ -418,5 +418,63 @@ rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
 run_ticket "$WORK" "$TEST_TMP/state-noop-refused.json" --impl-runner cc-shim --impl-model qwen4-a3b
 assert_contains "$(fleet_log)" "no_op kind=refused" "the refused kind reaches the ticket verbatim"
 
+# ---- 4h. depth0-E fall-through (01M9YNFBPRSPXK223V0R138HF2): the PARTNER seat also answers ----
+# no_op with kind=already_equivalent. The live readback gap: the run ended terminal
+# impl_failed with review/tests/merge all skipped — the merge step was never reached even
+# though the rail's own verdict says the base carries the work and only a red OUTSIDE the
+# --known-red list may be terminal red. The first call is unclassified (so the one partner
+# re-dispatch still fires, 4e's shape), the partner answers already_equivalent: the cap is
+# spent but the run falls through to review -> tests -> merge on the tip as-is.
+make_repo noop_eq_fallthrough
+printf 'no_op_eq_twice\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+run_ticket "$WORK" "$TEST_TMP/state-noop-eq.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "0" "$TICKET_RC" "partner already_equivalent no_op falls through and merges (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the partner already_equivalent no_op"
+IMPL_CALLS_EQ="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_EQ:-0}" "the cap is spent: exactly two dispatches, never a third"
+assert_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--runner codex --model gpt-6.1-terra" "the fall-through kept the one partner re-dispatch on terra"
+assert_contains "$(fleet_log)" "no_op kind=unclassified" "the first no_op kind line is still written"
+assert_contains "$(fleet_log)" "伙伴席同判基准已含此工作，不判失败" "the fall-through handin line names the partner verdict"
+assert_eq "rc=1" "$(step_field "$TICKET_OUT" impl_noop_retry status)" "the partner no_op round is recorded rc=1, never hidden"
+assert_eq "ok" "$(step_field "$TICKET_OUT" review status)" "review ran after the fall-through"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "tests ran after the fall-through"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "merge ran after the fall-through"
+
+# Negative control (RED before the fix): the same scenario against a script WITHOUT the
+# fall-through assignment must stay terminal impl_failed — the old shape's end state,
+# proving the fall-through is what carries the run to merge. The anchor deletes ONLY the
+# assignment line (the intake line above it stays, so the mutant's syntax holds).
+MUT_DIR_EQ="$TEST_TMP/mutant-scripts-eq"; mkdir -p "$MUT_DIR_EQ"
+sed 's|^        IMPL_NOOP_EQUIVALENT=1$|        IMPL_NOOP_EQUIVALENT=0 # MUTANT: the fall-through is gone|' "$SCRIPT" > "$MUT_DIR_EQ/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_DIR_EQ/ticket-run.sh"; then
+  fail "case4h-neg: mutant identical to the real script (fall-through anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR_EQ/lib"
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_DIR_EQ/refill-claim.sh"
+  cp "$REPO_ROOT/scripts/land-branch.js" "$MUT_DIR_EQ/land-branch.js"
+  : > "$TEST_TMP/fake-args.txt"
+  rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+  (
+    cd "$WORK" || exit 99
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_DIR_EQ/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-noop-eq-mut.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run-eq-mut.out" 2>"$TEST_TMP/ticket-run-eq-mut.err"
+  MUT_EQ_RC=$?
+  echo "MUT_EQ_RC=$MUT_EQ_RC"; head -c 300 "$TEST_TMP/ticket-run-eq-mut.out"; echo; echo "--ERR--"; tail -3 "$TEST_TMP/ticket-run-eq-mut.err" 2>/dev/null
+  assert_eq "1" "$MUT_EQ_RC" "case4h-neg: RED — without the fall-through check the partner already_equivalent no_op exits 1"
+  assert_eq "impl_failed" "$(jfield "$(cat "$TEST_TMP/ticket-run-eq-mut.out" 2>/dev/null)" terminal)" "case4h-neg: without the check the run stays terminal impl_failed"
+fi
+
 
 finalize_test

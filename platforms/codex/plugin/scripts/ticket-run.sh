@@ -49,7 +49,19 @@
 #              local<->terra pair (local qwen4-a3b/cc-shim/qwen4_35b_local <-> terra
 #              codex/gpt-6.1-terra; resolve-dispatch is NOT consulted here — its
 #              implementer row IS the seat being replaced). A second no_op stays terminal
-#              impl_failed: the cap is one.
+#              impl_failed: the cap is one. EXCEPT when the PARTNER seat ALSO answers
+#              already_equivalent (the live readback gap, 01M9YNFBPRSPXK223V0R138HF2):
+#              the cap is spent but the run does NOT end impl_failed — IMPL_NOOP_EQUIVALENT=1
+#              and the ladder falls through to review -> tests -> merge. The flag is set
+#              ONLY after the partner attempt's timeout retry and ONLY while the attempt
+#              that finally stands is STILL no_op kind=already_equivalent, and it is reset
+#              at the top of every round's impl/retry: never sticky, so a later round
+#              whose impl is refused/unclassified/otherwise not proceeding stays terminal
+#              impl_failed (grok g1 FIX-THEN-SHIP). The merge rides
+#              the branch tip as-is: an already-landed sha closes merged with no second
+#              merge (the ancestry precheck), and a red OUTSIDE the --known-red list is
+#              still the only terminal red. A first-call already_equivalent still takes
+#              the one partner re-dispatch. refused/unclassified keep the cap unchanged.
 #              逾時續派 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the rail preserves the
 #              candidate commit when the watchdog kills the worker (timed_out:true,
 #              candidate_ref = the worktree HEAD). A timeout-killed attempt (or the outer
@@ -310,6 +322,16 @@ EOF
 # ---- args ----
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop" ; APPROVED_SHA=""
 IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL="" ; REVIEW_ENDPOINT=""
+# depth0-E already_equivalent fall-through (01M9YNFBPRSPXK223V0R138HF2): set to 1 by
+# retry_noop when the PARTNER seat's re-dispatch also answered no_op with kind
+# already_equivalent (the rail's evidence-backed verdict that the base carries the
+# work, no commit) AND the attempt that finally stands — after that dispatch's own
+# timeout retry — is still no_op kind=already_equivalent. Per attempt, never sticky:
+# every round's impl/retry entry resets it to 0 (grok g1 FIX-THEN-SHIP), so a flag
+# from an earlier round can never carry into a later round's impl_failed gate. The
+# ladder's impl_failed/escalated guards read it so the run falls through to review ->
+# tests -> merge instead of ending terminal.
+IMPL_NOOP_EQUIVALENT=0
 WORKTREE_PARENT=""
 KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
@@ -1663,6 +1685,29 @@ retry_noop() { # active brief
   # retry fires HERE, while the partner's seat bindings below are still in scope — after
   # this function returns the locals are gone and a retry would land on the original seat
   # (timeout-partner-seat). TIMEOUT_RETRIED is re-armed so the partner gets its own one-shot.
+  #
+  # EXCEPT already_equivalent on the PARTNER seat (the live readback gap,
+  # 01M9YNFBPRSPXK223V0R138HF2): the old shape ended terminal impl_failed when the
+  # partner ALSO answered no_op — review/tests/merge all skipped, the run never reached
+  # the merge step even though only a red OUTSIDE the --known-red list may be terminal
+  # red. When the partner's own answer is already_equivalent (the rail's evidence-backed
+  # verdict that the BASE already carries the work, no commit), the cap is spent but the
+  # run does NOT fail: IMPL_NOOP_EQUIVALENT=1 and the ladder falls THROUGH to review ->
+  # tests -> merge, the tip gated and landed as-is (an already-landed sha closes merged
+  # with no second merge via the ancestry precheck; a red outside the list still ends red
+  # in the tests step). A first-call already_equivalent still takes the one partner
+  # re-dispatch (4e): the partner seat gets its own independent answer before the cap.
+  # refused/unclassified keep the one-retry cap exactly as before.
+  #
+  # The fall-through flag is NOT sticky (grok g1 FIX-THEN-SHIP, 01M9YNFBPRSPXK223V0R138HF2):
+  # IMPL_NOOP_EQUIVALENT=1 is set ONLY after retry_timeout_once and ONLY when the attempt
+  # that finally stands is STILL no_op kind=already_equivalent. The pre-fix shape set the
+  # flag right after the partner dispatch and never cleared it, so a timeout re-dispatch
+  # that ended failed, or a LATER round whose impl was refused/unclassified/otherwise not
+  # proceeding, still skipped the impl_failed gate on the stale flag — a round the one-
+  # retry cap requires to stay terminal impl_failed sailed on toward review/tests/merge.
+  # Every round-1/round-2 ladder entry clears it before impl/retry (see the reset lines);
+  # a flag that survives into the next round is the stale case this guards.
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$IMPL_STATUS" = "no_op" ] && [ "$NOOP_RETRIED" -eq 0 ]; then
     NOOP_KIND="${NOOP_KIND:-unclassified}"
     intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \
@@ -1673,10 +1718,27 @@ retry_noop() { # active brief
       NOOP_RETRIED=1
       TIMEOUT_RETRIED=0
       local IMPL_RUNNER="$NOOP_RUNNER" IMPL_MODEL="$NOOP_MODEL" IMPL_ENDPOINT="$NOOP_ENDPOINT"
+      IMPL_NOOP_EQUIVALENT=0
       AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
       if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
+      # The partner's own answer already_equivalent is a CANDIDATE fall-through only.
+      # run_impl re-parses NOOP_KIND from the partner's result JSON, so it holds the
+      # partner's kind — but the verdict must be read AFTER the timeout retry below: a
+      # partner dispatch that answered already_equivalent and was then killed by the
+      # watchdog gets its timeout re-dispatch here, and only the attempt that finally
+      # stands decides (01M9YNFBPRSPXK223V0R138HF2).
       retry_timeout_once "$1"
+      # The attempt that finally stands is still no_op kind=already_equivalent: the cap is
+      # spent, but the rail's own verdict says the base carries the work — fall through to
+      # review/tests/merge instead of ending terminal impl_failed. Anything else (a commit,
+      # a failure, a refused/unclassified no_op) leaves the flag 0 and the impl_failed gate
+      # reads it.
+      if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$IMPL_STATUS" = "no_op" ] && [ "$NOOP_KIND" = "already_equivalent" ]; then
+        IMPL_NOOP_EQUIVALENT=1
+        intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \
+          --detail "no_op kind=already_equivalent 伙伴席同判基准已含此工作，不判失败，直接进审查/合并"
+      fi
     fi
   fi
 }
@@ -1722,6 +1784,10 @@ TIMEOUT_RETRIED=0
 if [ "$FROM_BRANCH" -eq 1 ]; then
   IMPL_STDOUT=""
 else
+  # The fall-through flag is per attempt, never sticky (grok g1 FIX-THEN-SHIP,
+  # 01M9YNFBPRSPXK223V0R138HF2): cleared at the top of every round's impl/retry so a
+  # flag set by an earlier round can never carry into this round's impl_failed gate.
+  IMPL_NOOP_EQUIVALENT=0
   run_impl "$BRIEF"
   record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   # Unit 2 (durable completion): the implementer's commit is registered the moment
@@ -1735,7 +1801,7 @@ else
   # seat bindings are still in scope; an outer retry here would run after those locals
   # expire and re-dispatch the ORIGINAL seat (timeout-partner-seat).
 
-  if [ "$IMPL_PROCEEDS" -ne 1 ]; then
+  if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "${IMPL_NOOP_EQUIVALENT:-0}" -ne 1 ]; then
     record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -2262,6 +2328,10 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   ROUNDS="$((ROUNDS + 1))"
   findings_round="$ROUNDS"
   TIMEOUT_RETRIED=0
+  # Per-attempt, never sticky (grok g1 FIX-THEN-SHIP, 01M9YNFBPRSPXK223V0R138HF2): this
+  # round's impl_failed/escalated guard reads the flag below, and a round-1 fall-through
+  # flag must not carry into it — only THIS round's own final attempt decides.
+  IMPL_NOOP_EQUIVALENT=0
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
@@ -2275,7 +2345,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   retry_timeout "$BRIEF2"
   retry_noop "$BRIEF2"
   IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
-  if [ "$IMPL_PROCEEDS" -ne 1 ]; then
+  if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "${IMPL_NOOP_EQUIVALENT:-0}" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e '
       const [rc,status,tipVerify,commit,log,reason] = process.argv.slice(1);

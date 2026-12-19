@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-m6-fix-of.md@c5d608686bd613b37eac686e79fa9b9f631b9cdd#m6-fix-of",
+  "plan_base_sha": "c5d608686bd613b37eac686e79fa9b9f631b9cdd",
+  "trio_artifact": "trio-m6-fix-of.json",
+  "pm_ruling": "01MA698TGBA0FAMHJRY3RHVTR7",
+  "note": "PM ruling 01MA698TGBA0FAMHJRY3RHVTR7: one single-seat SHIP-AS-IS review (of f133448c544f4a3604a3cf6f77a24eed81f320ec) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "m6-fix-of",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f133448c544f4a3604a3cf6f77a24eed81f320ec",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=plannedFixOf Fleet-Task match in scripts/lib/new-mechanism-gate.js and platforms/codex/plugin/scripts/lib/new-mechanism-gate.js, plus fix_of_planned tests 2d and 2e in scripts/lib/new-mechanism-gate.test.js; evidence=both copies keep only capture group 1 of /^Fleet-Task:[ \\t]*([0-9A-HJKMNP-TV-Z]{26})\\b/m; test 2d writes Fleet-Task: 01MA0PRANNEDTASK0000000001 · 01MA0PRANNEDTASK0000000002（PM note） and expects code 0 reason fix_of_planned; test 2e puts that Fix-of id only after the middle dot and expects code 1 with reason other than fix_of_planned; the diff has those three files and no plan file; conclusion=the leading-ULID rule and both required cases hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ppSkT5",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "6db37641af35b6da759e7863c913f6a3ea9bd204a7a1cde9c956964d80ecfc25",
+      "head_sha": "f133448c544f4a3604a3cf6f77a24eed81f320ec"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/new-mechanism-gate.js",
+      "mode": "100644",
+      "before": "2bdd1d757b441ebf118e8827363e687bcbb0faf0",
+      "after": "259a6bdb96dde2aaf114b2240ba0b3e08201cb31"
+    }
+  ]
+}

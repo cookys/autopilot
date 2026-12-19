@@ -6,7 +6,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 GATE="$REPO_ROOT/scripts/lib/fleet-task-ref.js"
 
-TMPDIR_PROBE="$(mktemp -d)"
+TMPDIR_PROBE="$(mktemp -d -t probe-p4.XXXXXX)"
 trap 'rm -rf "$TMPDIR_PROBE"' EXIT
 export HOME="$TMPDIR_PROBE/home"
 mkdir -p "$HOME"

@@ -128,7 +128,7 @@ cmd_fix_gitignore() {
   if grep -qE '^\.claude/?$' "$gi"; then
     # Broken bare `.claude/` excludes the dir itself → git never descends, so
     # negations are useless. Replace with the contents form, which DOES descend.
-    local tmp; tmp="$(mktemp)"
+    local tmp; tmp="$(mktemp -t distill-sync-setup.XXXXXX)"
     awk 'BEGIN{done=0}
          /^\.claude\/?$/ && !done {print ".claude/*"; print "!.claude/skills/"; done=1; next}
          {print}' "$gi" > "$tmp"

@@ -115,7 +115,7 @@ fi
 
 # Pre-record temporary native supported state so dispatch-hetero.sh allows native skill mode
 if [[ "$SKILL_MODE" == "native" ]]; then
-  TEMP_STORE_DIR="$(mktemp -d)"
+  TEMP_STORE_DIR="$(mktemp -d -t bench-engine-capability.XXXXXX)"
   observed_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   temp_json="$(OBSERVED_AT="$observed_at" RUNNER="$RUNNER" MODEL="$MODEL" node -e '
     const p = process.env;

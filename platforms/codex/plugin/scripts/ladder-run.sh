@@ -98,7 +98,7 @@ $extra_id"; fi
   # DISTINCT change_ids — wc -l always emits ONE integer and exits 0 (empty ids → "0"),
   # unlike `grep -c . || echo 0` which on empty input printed "0" AND exited 1 → "0\n0" (#4).
   VERIFIED_CYCLES=$(printf '%s\n' "$ids" | sed '/^$/d' | sort -u | wc -l | tr -d '[:space:]')
-  tmp="$(mktemp)"
+  tmp="$(mktemp -t ladder-run.XXXXXX)"
   if [ -f "$src_store" ]; then
     while IFS= read -r line; do
       [ -n "$line" ] || continue
@@ -231,7 +231,7 @@ if [ "$SUB" = "audit" ]; then
 
   # ATOMIC emit + state (both-or-neither, #3): compute on a TEMP store, then STATE first,
   # then the STORE append LAST; roll back on any real-write failure.
-  TMP_METRIC="$(mktemp)"; cat "$STORE" > "$TMP_METRIC" 2>/dev/null || true
+  TMP_METRIC="$(mktemp -t ladder-run.XXXXXX)"; cat "$STORE" > "$TMP_METRIC" 2>/dev/null || true
   node "$EMIT" --store "$TMP_METRIC" "${EMIT_CORE[@]}" >/dev/null || { rm -f "$TMP_METRIC"; die "audit event failed schema validation — nothing written"; }
   class_metrics "$TASK_CLASS" "" "$TMP_METRIC"
   promotion_decision "$TIER"
@@ -248,8 +248,8 @@ if [ "$SUB" = "audit" ]; then
     '{type:"audit", change_id:$cid, finding_id:$fid, caught_at_stage:$st, severity:$sev, lens:$lens,
       endorsed:$endorsed, timestamp:$ts, class_escape_rate_pct:($esc|tonumber? // null),
       promotion:$promo, reason:$reason}')
-  STATE_BAK="$(mktemp)"; cat "$STATE_FILE" > "$STATE_BAK"
-  TMP_STATE="$(mktemp)"
+  STATE_BAK="$(mktemp -t ladder-run.XXXXXX)"; cat "$STATE_FILE" > "$STATE_BAK"
+  TMP_STATE="$(mktemp -t ladder-run.XXXXXX)"
   set +e
   jq --arg c "$TASK_CLASS" --argjson a "$AUD" '.classes[$c].cycles += [$a] | .updated=(now|todateiso8601)' \
     "$STATE_FILE" > "$TMP_STATE" 2>/dev/null
@@ -334,7 +334,7 @@ if [ -n "$IMPL_PROMPT" ]; then
     || die "implementer returned commit $IMPL_COMMIT but refs/heads/$BRANCH points to $BRANCH_TIP"
   git merge-base --is-ancestor "$BASE_SHA" "$IMPL_COMMIT" \
     || die "implementer returned commit does not descend from base: $IMPL_COMMIT (base $BASE_SHA)"
-  DIFF_FILE="$(mktemp)"
+  DIFF_FILE="$(mktemp -t ladder-run.XXXXXX)"
   git diff "$BASE_SHA..$IMPL_COMMIT" > "$DIFF_FILE"
   HEAD_SHA=$(git rev-parse "$IMPL_COMMIT")
 elif [ -n "$DIFF_FILE" ]; then
@@ -390,7 +390,7 @@ if [ -n "$GATE_CMD" ]; then
   # Stream the gate's output to a temp file, never into a shell variable: a verbose test
   # suite must not be able to OOM the ladder run and turn a controlled gate failure into a
   # crash with no record. Only the sanitized tail is kept.
-  GATE_LOG="$(mktemp)"
+  GATE_LOG="$(mktemp -t ladder-run.XXXXXX)"
   set +e
   ( cd "$GATE_WD" && bash -c "$GATE_CMD" ) >"$GATE_LOG" 2>&1; GATE_RC=$?
   set -e
@@ -443,7 +443,7 @@ EMIT_CORE=(--change-id "$CHANGE_ID" --repo "$REPO" --base-sha "$BASE_SHA" --head
 
 # Phase A — compute the report on a TEMP store (real store + candidate event); NO real write
 # yet. If the event is invalid, nothing is written anywhere.
-TMP_METRIC="$(mktemp)"; cat "$STORE" > "$TMP_METRIC" 2>/dev/null || true
+TMP_METRIC="$(mktemp -t ladder-run.XXXXXX)"; cat "$STORE" > "$TMP_METRIC" 2>/dev/null || true
 node "$EMIT" --store "$TMP_METRIC" "${EMIT_CORE[@]}" >/dev/null || { rm -f "$TMP_METRIC"; die "event failed schema validation — nothing written"; }
 class_metrics "$TASK_CLASS" "$CHANGE_ID" "$TMP_METRIC"
 promotion_decision "$TIER"
@@ -481,8 +481,8 @@ CYCLE=$(jq -n --arg cid "$CHANGE_ID" --arg repo "$REPO" --arg ts "$TS" --arg ver
     class_escape_rate_pct:($esc|tonumber? // null),
     class_real_defects:($real|tonumber? // 0), class_verified_cycles:($cycles|tonumber? // 0),
     calc_ok:($calc=="1"), needs_human:($nh=="1"), promotion:$promo, reason:$reason}')
-STATE_BAK="$(mktemp)"; cat "$STATE_FILE" > "$STATE_BAK"
-TMP_STATE="$(mktemp)"
+STATE_BAK="$(mktemp -t ladder-run.XXXXXX)"; cat "$STATE_FILE" > "$STATE_BAK"
+TMP_STATE="$(mktemp -t ladder-run.XXXXXX)"
 set +e
 jq --arg c "$TASK_CLASS" --arg cid "$CHANGE_ID" --argjson cyc "$CYCLE" \
   '.classes[$c].change_ids |= (. + [$cid] | unique) | .classes[$c].cycles += [$cyc] | .updated=(now|todateiso8601)' \

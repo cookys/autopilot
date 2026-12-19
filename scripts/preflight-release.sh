@@ -346,7 +346,7 @@ check_per_skill_ratchet() {
 # (plan_orphan, plan_active_lineage, plan_reference_dangling) never fail this check.
 check_plan_graduation() {
   local out
-  out="$(mktemp)"
+  out="$(mktemp -t preflight-release.XXXXXX)"
   node "$SCRIPTS_DIR/check-plan-graduation.js" --repo-root "$REPO" --json > "$out" 2>&1
   local rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -374,6 +374,12 @@ check_plan_graduation() {
 # test-lockgated entries (scripts/check-tmp-residue-registry.js; plan 2026-10-12 tmp-residue).
 check_tmp_residue_gate() {
   node "$SCRIPTS_DIR/check-tmp-residue-registry.js" >&2
+}
+
+# Every mktemp / mkdtemp carries a tool-name prefix so a leaked dir traces to its owner
+# (scripts/check-tmp-prefix.js; test files are whole-file allowlisted in scripts/tmp-prefix-allowlist.json).
+check_tmp_prefix_gate() {
+  node "$SCRIPTS_DIR/check-tmp-prefix.js" --log-only >&2
 }
 
 # ─── 11. settings registry gate ───
@@ -419,6 +425,7 @@ run_check "slash-entry thin-shell probe (6 paid LLM probes; opt-in: --with-slash
 run_check "north-star surface lines (prose↓ engine↑; +5% needs CHANGELOG justification)" check_north_star
 run_check "plan graduation clean ($BACKLOG_FILE queue rows, released $PLANS_DIR/*.md archived)" check_plan_graduation
 run_check "temp-prefix registry gate (check-tmp-residue-registry.js, whole repo)" check_tmp_residue_gate
+run_check "temp-prefix naming gate (check-tmp-prefix.js, whole repo)" check_tmp_prefix_gate
 run_check "official defaults snapshot age (build-qualification-defaults.js --check-snapshot-age, <= 30 days)" check_defaults_snapshot_age
 run_check "settings registry gate (check-config-docs.js: code <-> ${CONFIG_KEYS##*/} <-> $SETTINGS_REFERENCE)" check_config_docs_gate
 run_check "quota adapter manifest gate (check-quota-adapters.js, scripts/quota-adapters/*.json)" check_quota_adapters_gate

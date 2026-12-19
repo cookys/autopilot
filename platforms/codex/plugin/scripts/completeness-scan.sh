@@ -383,7 +383,7 @@ scan_file() {
 }
 
 # Walk files, accumulate findings to a tmp file, then assemble JSON.
-TMPF="$(mktemp)"
+TMPF="$(mktemp -t completeness-scan.XXXXXX)"
 trap 'rm -f "$TMPF"' EXIT
 
 scanned=0

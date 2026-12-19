@@ -1,0 +1,606 @@
+[
+ {
+  "file": "hooks/bash-launch-guard.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/claude-home-read-guard.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/context-budget-t2-autocompact.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/decision-gate-guard.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/decision-unbound-stop.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/hook-hosting.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/hookq.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/lead-judge-prefilter.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/no-op-rerun-guard.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/patrol-retire-guard.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/pm-dispatch-plan-guard.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/pm-terminal-call-guard.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/post-tool-chain.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/r8-loop-g1.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/r8-pm-hub-down.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/runs-watch-launch.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/stdin-socket.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/accounts-onboard.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/agent-dispatch-shed.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/backlog-writer-real-view.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/blocked-dispatch-guidance.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/boundary-outcome-derivation.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/calendar-teeth-negative.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/campaign-contract-capacity-caps.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/campaign-dispatch-projection.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/capability-store-test-guard.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/check-hands-commit.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/check-single-home.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/claude-home-card-exception.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/claude-home-copy-grant.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/claude-home-drift-md-grant.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/claude-home-edit-grant.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/claude-home-hooks-read.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/claude-home-write-guard.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/codex-mirror-require-closure.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/config-path-honored.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/controller-execution-independent.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/controller-helper-fail-closed.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/dispatch-author-retry-regress.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/dispatch-gitconfig-containment.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/dispatch-hetero-heartbeat-owner-exit.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/dispatch-review-c.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/endpoints-cli.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/engine-capability-pin.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/engine-capability-state.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/engine-effort-default.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/engine-qualify-verdict-stability.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/engine-scorecard-strip-expiry-dirs.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/engine-scorecard.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/fleet-dispatch-class.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/fleet-task-gate.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/install-token-discipline.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/inventory-rederivation.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/jsonl-store.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/live-dir-xdg-inference.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/load-endpoints-env.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/mods-real-claude-guard.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/open-decision-pm-only.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/operator-config-pin.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/orchestration-eval-m3band.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/orchestration-eval.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/orchestration-oracle-isolation.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/pin-evidence-anchors.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/pre-chain-hookq.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/probe-engine-capability.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/probe-mutation.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/qualification-scorecard-tools.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/qualify-kimi-credential-writeback.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/qualify-stage-identity.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/reap-retained-hetero-worktrees.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/resolve-endpoint-file.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/resolve-endpoint.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/resolve-knowledge-routing.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/resolve-project-paths.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/resolve-repo-placement.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/review-ledger-archive.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/scorecard-brain-foreman-separation.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/session-mode.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/skill-onoff-dc-markers.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/skill-onoff-dcard.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/skill-onoff-generic-overlay.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/skill-onoff-p1w-markers.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/state-logs-n4.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/strike-brain-foreman-separation.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/strike-decay.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/strike-kimi-engine-spelling.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/strike-writer-wiring.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/suite-baseline.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/supersession-anchors.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/terminal-status-closed-enum.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/test-dispatch-author-cc-shim-fallback.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/work-order-adoption-message.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/tests/work-order-lifecycle-hardening.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "hooks/watch-gatefix2.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/account-rails-w4.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/affected-suites-jobs.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/bg-quiet.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/branch-reconcile.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/check-quota-adapters.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/check-tmp-prefix.test.js",
+  "reason": "fixture strings deliberately contain unprefixed temp calls (negative controls)"
+ },
+ {
+  "file": "scripts/controller-baseline.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/convergence-metrics.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/cursor-broker-run.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/dispatch-hetero-diff-secret-scan.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/dispatch-hetero-env-allowlist.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/dispatch-hetero-outbound-scan.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/dispatch-vision-review.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/engine-preflight-auth-probe.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/engine-qualify-impl-cn.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/engine-qualify-impl.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/evidence-pack.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/gate-verify.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/kimi-clean-dispatch.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/ladder-run.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lane-pipe/test/owner.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lane-pipe/test/pipe.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lib/account-observation-live-dir.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lib/fleet-read.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lib/fleet-write-outbox.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lib/live-state-dir.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lib/new-mechanism-gate.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lib/opencode-containment.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/lib/role-kit-a9-exempt.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/login-checklist.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/ls-observe.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/m6-false-block.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/measure-streamjson-equivalence.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/noncq.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/open-decision-decision-gate.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/open-decision-help.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/p7-watcher-data.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/pm-go.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/pm-seat-cost-daily.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/qualification-metrics.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/qualification-trust.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/review-paths-supplier-preflight.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/rollout-quota-mirror.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/runaway-scan.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/test-doc-drift-gate.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/test-grok-effort.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/test-lane-config-example.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/check-plan-phases.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/finish-triage.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/install-opencode-version.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/measure-seat-injection.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/plan-sync-run.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/plan-to-tasks-join.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/plan-to-tasks.test.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/resolve-dispatch-role-defaults.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/tests/supplier-preflight.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
+  "file": "scripts/wasted-turns-report.test.js",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ }
+]

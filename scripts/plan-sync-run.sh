@@ -41,7 +41,7 @@ if ! git -C "$repo" ls-files --error-unmatch -- "$plan" >/dev/null 2>&1 || [ -n 
 fi
 commit="$(git -C "$repo" rev-parse HEAD)"
 sha="$(git -C "$repo" show "$commit:$plan" | sha256sum | cut -d' ' -f1)"
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d -t plan-sync-run.XXXXXX)"; trap 'rm -rf "$tmp"' EXIT
 receipt="$tmp/receipt.json"
 node -e 'const [c,p,s,v,o]=process.argv.slice(1);require("fs").writeFileSync(o,JSON.stringify({commit:c,path:p,sha256:s,verdict:v}))' "$commit" "$plan" "$sha" "$verdict" "$receipt"
 args=(--receipt "$receipt" --repo "$repo"); [ -n "$parent" ] && args+=(--parent "$parent")

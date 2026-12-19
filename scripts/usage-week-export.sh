@@ -11,7 +11,7 @@ fi
 umask 077
 tmp=''
 trap 'rm -rf -- "${tmp:-}"' EXIT
-tmp=$(mktemp -d)
+tmp=$(mktemp -d -t usage-week-export.XXXXXX)
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 fleet=${FLEET_BIN:-fleet}
 bundle="$tmp/usage-week.json"

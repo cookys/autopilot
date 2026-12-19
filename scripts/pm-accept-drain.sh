@@ -42,7 +42,7 @@ if [ "$IDS_STDIN" = 1 ]; then
 else
   if [ -z "$INPUT" ]; then
     trap 'rm -f "${err:-}" "${outf:-}"' EXIT
-    err=$(mktemp); outf=$(mktemp)
+    err=$(mktemp -t pm-accept-drain.XXXXXX); outf=$(mktemp -t pm-accept-drain.XXXXXX)
     # Bound the live resume read. Output goes to a file, not a pipe: a TERM-ignoring child that outlives the
     # kill would otherwise hold the pipe open and keep the substitution waiting. Any non-zero exit, including
     # timeout's 124 and 137, is the same unknown-state die.

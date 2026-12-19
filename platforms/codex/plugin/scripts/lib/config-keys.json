@@ -6377,6 +6377,7 @@
       "class": "path_seam",
       "default": null,
       "readers": [
+        "scripts/check-tmp-prefix.js",
         "scripts/risk-counter.js"
       ],
       "doc": null,

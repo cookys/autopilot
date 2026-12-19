@@ -23,7 +23,7 @@ build() {
 }
 
 if [[ "$MODE" = "check" ]]; then
-  TMP="$(mktemp -d)"
+  TMP="$(mktemp -d -t sync-opencode-plugin.XXXXXX)"
   trap 'rm -rf "$TMP"' EXIT
   build "$TMP/plugin-package"
   if [[ ! -d "$TARGET" ]] || ! diff -ruN --exclude=node_modules "$TMP/plugin-package" "$TARGET"; then

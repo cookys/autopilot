@@ -99,7 +99,7 @@ if [ -n "$TASK_ID" ]; then
   WATCH_ARGS+=(--task "$TASK_ID")
 fi
 
-WATCH_ERR_FILE="$(mktemp)"
+WATCH_ERR_FILE="$(mktemp -t bg-quiet.XXXXXX)"
 WATCH_OUT="$("$FLEET_CMD" "${WATCH_ARGS[@]}" 2>"$WATCH_ERR_FILE")"
 WATCH_RC=$?
 WATCH_ERR="$(cat "$WATCH_ERR_FILE" 2>/dev/null || true)"

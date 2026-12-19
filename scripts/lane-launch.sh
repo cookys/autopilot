@@ -91,9 +91,9 @@ ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 # The EXIT trap is installed BEFORE the allocations (guarded ${VAR:-}, so it is
 # safe even if mktemp fails and leaves a variable unset under set -u).
 trap 'rm -f "${VALIDATE_OUT_FILE:-}" "${CFG_NORM_FILE:-}" "${ENG_JSON_FILE:-}"' EXIT
-VALIDATE_OUT_FILE="$(mktemp)"
-CFG_NORM_FILE="$(mktemp)"
-ENG_JSON_FILE="$(mktemp)"
+VALIDATE_OUT_FILE="$(mktemp -t lane-launch.XXXXXX)"
+CFG_NORM_FILE="$(mktemp -t lane-launch.XXXXXX)"
+ENG_JSON_FILE="$(mktemp -t lane-launch.XXXXXX)"
 # Size resolution BEFORE validate: the caller --size wins; otherwise the config `size`;
 # otherwise, for a runner-kimi engine, the fleet task's own size (a fleet may print
 # warning lines before the JSON: cut from the first `{` to the last `}`), falling back

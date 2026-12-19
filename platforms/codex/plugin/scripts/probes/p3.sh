@@ -6,7 +6,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$REPO_ROOT/scripts/plan-to-tasks.js"
 
-TMPDIR_PROBE="$(mktemp -d)"
+TMPDIR_PROBE="$(mktemp -d -t probe-p3.XXXXXX)"
 trap 'rm -rf "$TMPDIR_PROBE"' EXIT
 export HOME="$TMPDIR_PROBE/home"
 mkdir -p "$HOME"

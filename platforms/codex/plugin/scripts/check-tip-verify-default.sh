@@ -48,7 +48,7 @@ if [ "${#specs[@]}" -eq 0 ]; then
 fi
 
 trap 'rm -f "${tmp:-}"' EXIT
-tmp="$(mktemp)"
+tmp="$(mktemp -t check-tip-verify-default.XXXXXX)"
 
 rc=0
 ok=()

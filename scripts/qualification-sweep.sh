@@ -442,7 +442,7 @@ resolve_runner_version() { # runner -> rc 0 usable
 stage0_probe() { # runner model effort [endpoint] -> rc 0 ok
   local runner="$1" model="$2" effort="${3:-high}" endpoint="${4:-}"
   # Throwaway scratch dir (mktemp without a template).
-  local pd; pd=$(mktemp -d)
+  local pd; pd=$(mktemp -d -t qualification-sweep.XXXXXX)
   # Keep growing dispatch output outside the checkout's boundary snapshot.
   local po; po=$(mktemp -d -t qualification-sweep-raw-XXXXXX)
   ( cd "$pd" && git init -q -b main && git config user.email placeholder-id && git config user.name t \

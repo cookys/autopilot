@@ -1165,7 +1165,7 @@ process.stdout.write(level);
 NODE
 )" || level=''
   if [ -n "$level" ]; then
-    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d)"
+    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d -t dispatch-author.XXXXXX)"
   fi
 }
 
@@ -2309,7 +2309,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check 2>&1)" \
     || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR//$'\n'/ }); the child is never given the real claude config dir"
   fi
-  CNATIVE_CWD="$(mktemp -d)"
+  CNATIVE_CWD="$(mktemp -d -t dispatch-author.XXXXXX)"
   set +e
   child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
   author_kill_grace

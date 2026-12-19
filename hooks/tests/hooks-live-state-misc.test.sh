@@ -471,10 +471,10 @@ JSON
     *)
       bad "expected decision on 160k not 130k, rc=$RC stderr=[$ERR]" ;;
   esac
-  if [ "$RC" -eq 2 ]; then
-    ok "lag guard 160k fires T2 (130k would be T1-only)"
+  if [ "$RC" -eq 0 ]; then
+    ok "lag guard 160k fires T2 as a prompt (exit 0, never a block)"
   else
-    bad "expected exit 2 from 160k T2, got rc=$RC stderr=[$ERR]"
+    bad "expected exit 0 from 160k T2 prompt, got rc=$RC stderr=[$ERR]"
   fi
   case "$ERR" in
     *"(statusline)"*)

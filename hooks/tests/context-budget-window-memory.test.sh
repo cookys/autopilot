@@ -60,8 +60,8 @@ write_live() {  # $1 = written_at ISO
 JSON
 }
 
-run_hook() {
-  printf '%s' "$PAYLOAD" | node "$HOOK" 2>"$TMP/err.txt"
+run_hook() {  # prints the exit code; the hook's stdout (additionalContext) goes to $TMP/out.txt
+  printf '%s' "$PAYLOAD" | node "$HOOK" >"$TMP/out.txt" 2>"$TMP/err.txt"
   printf '%s' "$?"
 }
 
@@ -69,7 +69,7 @@ run_hook() {
 write_live "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
 RC="$(run_hook)"
 ERR="$(cat "$TMP/err.txt")"
-[ "$RC" = "2" ] && ok "fresh live file: T2 at 160k on a 1M window (exit 2)" || bad "fresh live file: exit $RC (stderr: $ERR)"
+[ "$RC" = "0" ] && ok "fresh live file: T2 at 160k on a 1M window (exit 0)" || bad "fresh live file: exit $RC (stderr: $ERR)"
 case "$ERR" in
   *"16% of the ~1000k window (statusline)"*"threshold 150k"*) ok "fresh live file: message attributes the exact window, threshold 150k" ;;
   *) bad "fresh live file: wrong message: $ERR" ;;
@@ -85,14 +85,18 @@ KNOWN="$(node -e 'const s=require(process.argv[1]);process.stdout.write(String(s
 # Deleting the file is the strongest form of "unusable" (stale, malformed and absent all
 # take the same fallback branch). Before v2.36.22 this re-derived the window from observed
 # usage; the regression is the message losing the remembered 1M window.
+# (The step-0 re-run speaks only when the tier's last-fire context moved; the nag layer
+# also suppresses a repeat under the 20k interval. Clear this tier's nag mark so case 2
+# isolates WHAT it tests — window adoption — instead of the repeat throttle.)
 rm -f "$LIVE/context/$SID.json"
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.nag&&s.nag.t2)delete s.nag.t2;require("fs").writeFileSync(f,JSON.stringify(s))' "$TMP/state/$SID.json"
 RC="$(AUTOPILOT_CONTEXT_BUDGET_STEP=0 run_hook)"
 ERR="$(cat "$TMP/err.txt")"
 case "$ERR" in
   *"16% of the ~1000k window (this session's window"*) ok "stale live file: remembered 1M window reported" ;;
   *) bad "stale live file lost the remembered window: $ERR" ;;
 esac
-[ "$RC" = "2" ] && ok "stale live file: T2 exit 2 (known window, directive)" || bad "stale live file: exit $RC (stderr: $ERR)"
+[ "$RC" = "0" ] && ok "stale live file: T2 exit 0 (known window, prompt)" || bad "stale live file: exit $RC (stderr: $ERR)"
 
 # ---- 3. the memory is per-session, not global ------------------------------------
 # A different session with no live file must still take the inference path (here the

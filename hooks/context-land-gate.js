@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * context-land-gate — Stop hook (default-on).
+ * context-land-gate — Stop hook (default-on). PROMPT ONLY since 2026-12 (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ):
+ * this hook never emits decision:block and never blocks a stop — every message it produces is a
+ * one-per-session-per-tier prompt on stderr, exit 0. (Before that it blocked at most twice per fire
+ * until a handoff newer than the fire existed; the 2026-12-05 study counted 3757 blocks on the ctl
+ * seat, the fleet's most, for a message that only ever asked for a handoff note.)
  *
  * hooks/context-budget.js records the first T2 / T3 land-checklist fire per tier in the per-session
- * state file (`landFire.<tier> = {at, blocks, done}`). This hook compares that fire time with the mtime
- * of the session's handoff file and:
- *   - handoff older than the fire (or missing): PM first attempts a scripted snapshot; otherwise blocks
- *     the stop, reason = run /handoff. At most 2 blocks
- *     per tier fire; the 3rd stop is allowed and one audit line is appended to the state (`landAudit`).
+ * state file (`landFire.<tier> = {at, ...}`; `st.tierPrompted.<tier>` marks a tier already prompted).
+ * This hook compares that fire time with the mtime of the session's handoff file and:
+ *   - handoff older than the fire (or missing): on the FIRST stop for that tier it appends one
+ *     prompt line to stderr (the handoff ask) and records it in the state (`tierPrompted`); every
+ *     later stop for the same tier is silent. A fire is never re-prompted within a session.
  *   - handoff written after the fire (any tier, any seat): mark the fires done and return. No stdout.
  *     With context_budget.auto_restart on, one courier request is sent (hooks/lib/seat-auto-restart.js
  *     requestAfterHandoff: `fleet seat clear` unless context_budget.auto_action is restart; 10 min cooldown,
@@ -15,23 +19,24 @@
  *     Every later stop is allowed.
  * Seat store check (P2): a session whose fleet address resolves is judged on `scripts/lib/handoff-note-validate.js`
  * gateStatus (LATEST_WITH_NOTE is a freshly written, schema-valid model section, not older than the last open_ids
- * change; never mtime). Not valid: block up to 3 times telling the model to call scripts/handoff-note.js; then let go,
- * run `handoff-write --trigger stop --no-carry` (writes `model_note: missing`) and append one `landAudit` line.
+ * change; never mtime). Not valid: the first stop prompts once telling the model to call scripts/handoff-note.js;
+ * every later stop for the same fire is silent. (The old give-up path also ran `handoff-write --trigger stop
+ * --no-carry` and recorded a `landAudit` line; both are gone with the blocks — a prompt hook never writes
+ * handoffs and never gives up.)
  * A session with no fleet seat keeps the file-mtime check below.
  * Handoff file candidates: the path the checklist names ($XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md, else
  * <live base>/handoff/<sid>.md) and the skill's manual route (scripts/resolve-repo-placement.js handoff --route manual).
  * A fire counts only while st.lastContext >= the tier threshold recorded at the fire (else cfg t2/t3); a stale fire is dropped.
  * Skips: context_budget mode off, subagent payloads (agent_id), no state file, no fire recorded.
- * A retried Stop (`stop_hook_active`) does not block again; if this session already blocked on landing,
- * that retry still appends the deferred spool line before returning.
+ * A retried Stop (`stop_hook_active`) is silent: a prompt is never emitted twice.
  * Skill landing: learn / distill / handoff / dev-flow (state `skillLanding`, written by context-budget on Skill)
  * or a T2/T3 fire whose handoff already has a model section, require `landing` rows
- * (`<path>@<sha>` | `task:<id>` | `drop:<reason>` | `none`). At most one block per session; the next Stop
+ * (`<path>@<sha>` | `task:<id>` | `drop:<reason>` | `none`). At most one prompt per session; the next Stop
  * allows and appends one line to `$XDG_RUNTIME_DIR/autopilot/landing-spool.jsonl` (else the live dir).
  * A fleet seat is judged only on the seat-store note (`gateStatus().path`). Session and manual handoff
  * files are not landing candidates for that seat, so an older `none` cannot mask the store.
  * `path@sha` is checked with local `git cat-file -e` only. The child has `GIT_NO_LAZY_FETCH=1` so a
- * partial clone cannot fetch missing objects. Every row shares one budget under the five-second hook
+ * partial clone cannot fetch missing objects. Every row shares one budget under the hook
  * limit; a row that would exhaust it spools `fail-open:timeout` instead of starting another git.
  * A legacy handoff with no model section stays on the mtime gate above.
  * Fail-open: bad stdin, a non-ENOENT state-file error, any other read error, exception, git missing,
@@ -52,8 +57,6 @@ const { requestAfterHandoff } = require('./lib/seat-auto-restart.js');
 const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
 const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
 
-const MAX_BLOCKS = 2;
-const NOTE_MAX_BLOCKS = 3; // seat store path: three blocks, then the gate writes a `model_note: missing` handoff and lets go
 const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight
 const HOOK_LIMIT_MS = 5000;
 const GIT_BUDGET_MS = HOOK_LIMIT_MS - 500; // one shared budget, under the hook limit
@@ -74,14 +77,11 @@ function candidatePaths(sid, cwd) {
   return out;
 }
 
-function giveUpWrite(seat, role, sid, cwd) {
-  const r = spawnSync(process.execPath, [path.join(__dirname, '../scripts/handoff-write.js'), '--seat', seat, '--role', role, '--trigger', 'stop', '--no-carry', '--session-id', sid, '--cwd', cwd],
-    { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
-  return r.error ? `handoff-write failed: ${r.error.code || r.error.message}` : `handoff-write exit ${r.status} (model_note: missing)`;
-}
-
-function block(reason) {
-  process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
+// Prompt only: one stderr line per session per tier, never a decision:block, exit 0 (2026-12, Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ).
+// The state file remembers which tiers were already prompted (`st.tierPrompted.<tier>`), so a repeated
+// Stop for the same tier stays silent. gateHint keeps the fix+doc tail the gate-message lint requires.
+function prompt(text) {
+  process.stderr.write(`${text}\n`);
 }
 
 function spoolPath() {
@@ -159,7 +159,7 @@ function judgeLanding(rows, cwd) {
 }
 
 // null = this gate has nothing to say (legacy T2 mtime path, or landing is fine).
-// {block} once, {spool} on the Stop after that one block.
+// {prompt} once, {spool} on the Stop after that one prompt.
 function assessLanding(st, paths, cwd) {
   const skills = Array.isArray(st.skillLanding) && st.skillLanding.length > 0;
   const fires = st.landFire && typeof st.landFire === 'object' ? st.landFire : {};
@@ -173,10 +173,12 @@ function assessLanding(st, paths, cwd) {
     if (got.present) { present = true; rows = got.rows; }
   }
   if (!skills && !(pending.length > 0 && sawModel)) return null;
+  // Prompt only (2026-12): the old `landingGate.blocked` marker meant "already BLOCKED once"; it now means
+  // "already PROMPTED once" (same key, same shape — a session that never blocks never writes it).
   if (st.landingGate && st.landingGate.blocked === true) return { spool: true, item: st.landingGate.item || 'missing' };
-  if (!present) return { block: true, item: 'missing' };
+  if (!present) return { prompt: true, item: 'missing' };
   const judged = judgeLanding(rows, cwd);
-  if (!judged.ok) return { block: true, item: judged.item };
+  if (!judged.ok) return { prompt: true, item: judged.item };
   return null;
 }
 
@@ -305,8 +307,8 @@ function main() {
       spoolLine(sid, 'fail-open:corrupt-state');
       return;
     }
-    // A blocked Stop is retried with stop_hook_active. That retry must not block again, but the
-    // deferred landing audit still has to be spooled while the landing is the one we already rejected.
+    // A Stop retried with stop_hook_active is never prompted again (a prompt is not a block; the retry
+    // still spools the deferred landing audit while the landing is the one we already rejected).
     if (payload.stop_hook_active) {
       if (st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
       return;
@@ -314,7 +316,7 @@ function main() {
     const fires = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : null;
     // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
     // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
-    // seat at 21% writing a handoff) is dropped: no block.
+    // seat at 21% writing a handoff) is dropped: no prompt.
     const ctxNow = Number.isFinite(st.lastContext) ? st.lastContext : 0;
     let dropped = false;
     if (fires) {
@@ -345,15 +347,17 @@ function main() {
     }
     const landing = assessLanding(st, landingPaths, cwd);
     if (landing && landing.spool) spoolLine(sid, landing.item);
-    if (landing && landing.block) {
+    if (landing && landing.prompt) {
       require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'landing-invalid');
+      // Prompt once per session (the old key name stays so an older state file reads the same); the
+      // spool line rides on the NEXT stop, exactly as the block spool did.
       st.landingGate = { blocked: true, item: landing.item };
       fs.writeFileSync(stateFile, JSON.stringify(st));
-      block(`這次 session 跑了 learn、distill、handoff 或 dev-flow（或 T2/T3 的模型段已寫），但 landing 還沒交或不合格（${landing.item}）。每一列只能是 <path>@<sha>、task:<26 字 Crockford id>、drop:<原因> 或 none；path@sha 必須過本 repo 的 git cat-file。同一 session 只擋這一次。`);
+      prompt(`這次 session 跑了 learn、distill、handoff 或 dev-flow（或 T2/T3 的模型段已寫），但 landing 還沒交或不合格（${landing.item}）。每一列只能是 <path>@<sha>、task:<26 字 Crockford id>、drop:<原因> 或 none；path@sha 必須過本 repo 的 git cat-file。這是提示，同一 session 只提示這一次，不會擋你。`);
       return;
     }
     if (!fires || pending.length === 0) return;
-    // Soft trigger waits until the turn ends and nothing is in flight. Hard (t2/t3) still blocks now.
+    // Soft trigger waits until the turn ends and nothing is in flight. Hard (t2/t3) prompts now.
     if (pending.every((t) => t === 'soft')) {
       let busy = false;
       try {
@@ -415,63 +419,29 @@ function main() {
     }
 
     require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'not-landed');
-    const hardBlock = cfg.t2HardBlock === true && Object.hasOwn(cfg.t2PctBySeat || {}, resolveFleetSeat(payload));
-
-    if (!gate && resolveFleetSeat(payload) === 'pm') {
-      const result = spawnSync(process.execPath, [path.join(__dirname, '../scripts/pm-handoff-write.js'), '--sid', sid],
-        { encoding: 'utf8', timeout: 30000 });
-      if (!result.error && result.status === 0 && String(result.stdout || '').trim()) {
-        for (const t of pending) fires[t].done = true;
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-        block(`handoff 已由腳本寫好（${result.stdout.trim()}），auto-clear 會接手；不必再轉告操作員。`);
-        return;
-      }
-    }
-
+    // Prompt once per session per tier: `st.tierPrompted.<tier>` records the fire this session was already
+    // prompted for. A repeated Stop for the same tier is silent; the prompt is never a block (2026-12,
+    // Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ — the old 2/3-block ladders and the give-up handoff-write are gone).
+    if (!st.tierPrompted || typeof st.tierPrompted !== 'object') st.tierPrompted = {};
     const top = pending[0];
-    const f = fires[top];
+    // Once per session per tier: a tier already prompted for THIS session stays silent, no matter how
+    // many fires or stops follow (a stale fire that is dropped above leaves the mark in place; the next
+    // climb past the threshold re-prompts only if the session was never prompted for the tier).
+    if (st.tierPrompted[top] === true) return;
     const sessionPath = paths[0];
     if (gate) {
       const role = seatName === 'pm--claude' || resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
       const cmd = `node ${path.join(__dirname, '../scripts/handoff-note.js')} --seat ${seatName} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
       const why = gate.valid ? `store 裡最新的交接（${gate.file}）比這次 ${top.toUpperCase()} 觸發時間舊` : gate.reason;
       const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${why}）。只寫 session 檔不算，store 才是唯一正本。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;
-      if (hardBlock) {
-        f.blocks = (f.blocks || 0) + 1;
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-        block(`Context ${top.toUpperCase()} 已觸發。${need}此席位沒有擋停次數上限。（第 ${f.blocks} 次擋停）${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
-        return;
-      }
-      if ((f.blocks || 0) < NOTE_MAX_BLOCKS) {
-        f.blocks = (f.blocks || 0) + 1;
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-        block(`Context ${top.toUpperCase()} 已觸發。${need}（第 ${f.blocks}/${NOTE_MAX_BLOCKS} 次擋停）${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
-        return;
-      }
-      const wrote = giveUpWrite(seatName, role, sid, cwd);
-      for (const t of pending) fires[t].done = true;
-      if (!Array.isArray(st.landAudit)) st.landAudit = [];
-      st.landAudit.push(`${new Date().toISOString()} context-land-gate gave up: ${pending.join('+')} fired, no valid model section for ${seatName} after ${NOTE_MAX_BLOCKS} blocks (${gate.reason}); ${wrote}`);
+      st.tierPrompted[top] = true;
+      prompt(`Context ${top.toUpperCase()} 已觸發。${need}這是提示，同一 session 同一門檻只提示這一次，不會擋你。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }
-    if (hardBlock) {
-      f.blocks = (f.blocks || 0) + 1;
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      block(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。請先寫完 handoff 到 ${sessionPath} 才能結束；此席位沒有擋停次數上限。（第 ${f.blocks} 次擋停）`
-        + gateHint('先回答落地清單並執行 /handoff（handoff 要新於觸發時間）', 'autopilot:handoff'));
-      return;
-    }
-    if ((f.blocks || 0) < MAX_BLOCKS) {
-      f.blocks = (f.blocks || 0) + 1;
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      block(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。（第 ${f.blocks}/${MAX_BLOCKS} 次擋停）`
-        + gateHint('先回答落地清單並執行 /handoff（handoff 要新於觸發時間），再結束 turn', 'autopilot:handoff'));
-      return;
-    }
-    for (const t of pending) fires[t].done = true;
-    if (!Array.isArray(st.landAudit)) st.landAudit = [];
-    st.landAudit.push(`${new Date().toISOString()} context-land-gate gave up: ${pending.join('+')} fired, no handoff newer than the fire after ${MAX_BLOCKS} blocks`);
+    st.tierPrompted[top] = true;
+    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。這是提示，同一 session 同一門檻只提示這一次，不會擋你。`
+      + gateHint('先回答落地清單並執行 /handoff（handoff 要新於觸發時間），再結束 turn', 'autopilot:handoff'));
     fs.writeFileSync(stateFile, JSON.stringify(st));
   } finally {
     if (st) {

@@ -1,0 +1,47 @@
+# fbchain demo — fallback chain externalized to a data file (Fleet-Task 01MA7T8XHFTMCRT8N3CN52JA2B)
+
+One-row-modified chain file in a sandbox HOME, dry-run once, no version change.
+
+## Command
+
+```bash
+# Sandbox: fake fleet (prints the fixed ticket JSON), fake ticket-run (echoes argv),
+# fake resolver; one-row-modified fallback-chain.json (implementer agy→grok→glm
+# becomes agy→glm) in the sandbox HOME; dispatch-ticket --dry-run.
+SB="$PWD/.demo-fbchain"
+mkdir -p "$SB/bin" "$SB/home/.autopilot" "$SB/runs"
+printf '%s\n' '#!/usr/bin/env bash' 'cat "$FAKE_TICKET_JSON"' > "$SB/bin/fleet"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*"' > "$SB/bin/tr"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "{\"model\":\"qwen4-a3b\",\"mode\":\"default\",\"runner\":\"cc-shim\",\"endpoint\":\"qwen4_35b_local\",\"source\":\"default\"}\n"' > "$SB/bin/rd"
+chmod +x "$SB/bin/"*
+printf '%s\n' '{"task_id":"01VMF69A86789ABCDEFGHJKMNP","title":"t","body":"b","done_when_items":[{"text":"a","checked":false}]}' > "$SB/ticket.json"
+printf '%s\n' '{"chains":{"implementer":["agy","glm"]}}' > "$SB/home/.autopilot/fallback-chain.json"
+export TMPDIR="$PWD" HOME="$SB/home" AUTOPILOT_HOME="$SB/home/.autopilot" \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$SB/runs" FAKE_TICKET_JSON="$SB/ticket.json" \
+  AUTOPILOT_FLEET_BIN="$SB/bin/fleet" DISPATCH_TICKET_TICKET_RUN="$SB/bin/tr" \
+  DISPATCH_TICKET_RESOLVE_DISPATCH="$SB/bin/rd"
+mkdir -p "$AUTOPILOT_HOME/state/dispatch-ticket"
+timeout 60 bash scripts/dispatch-ticket.sh 01VMF69A86789ABCDEFGHJKMNP --dry-run
+```
+
+## Output (tail)
+
+```text
+would run:
+  bash /run/user/1002/autopilot-local-sbx-1002/hetero-lane-fbchain-lrbty1/.demo-fbchain/bin/tr --brief /run/user/1002/autopilot-local-sbx-1002/hetero-lane-fbchain-lrbty1/.demo-fbchain/home/.autopilot/state/dispatch-ticket/01VMF69A86789ABCDEFGHJKMNP.md.dry --fleet-task 01VMF69A86789ABCDEFGHJKMNP --branch feat/fghjkmnp --base origin/develop --repo-root /run/user/1002/autopilot-local-sbx-1002/hetero-lane-fbchain-lrbty1 --out /run/user/1002/autopilot-local-sbx-1002/hetero-lane-fbchain-lrbty1/.demo-fbchain/runs/dispatch-ticket-01VMF69A86789ABCDEFGHJKMNP.json
+role=implementer needs_spec=false
+fallback-chain: source=file:/run/user/1002/autopilot-local-sbx-1002/hetero-lane-fbchain-lrbty1/.demo-fbchain/home/.autopilot/fallback-chain.json chains: reviewer=[hydrogen, grok, glm, agyclaude] implementer=[agy, glm] implementation=[glm, sonnet, astra] tests=[glm, sonnet, astra] summary=[local, sonnet] research=[neon, sonnet]
+```
+
+## Chain file used
+
+```json
+{"chains":{"implementer":["agy","glm"]}}
+```
+
+## Reading
+
+- `source=file:<path>` — the sandbox HOME file was adopted, not the builtin.
+- `implementer=[agy, glm]` — the one-row change (builtin `agy, grok, glm` → `agy, glm`) took effect without touching the version.
+- Untouched rows (`reviewer`, CP chains) keep their builtin values — per-part fallback.
+- With no file anywhere the same line prints `source=builtin` (test case (a)); a bad JSON file prints one stderr warn and falls back to builtin (test case (c)).

@@ -651,5 +651,122 @@ assert_contains "$(sed -n '2p' "$TEST_TMP/fake-args.txt")" \
   "--runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local" "Terra retries locally"
 # END terra
 
+# ---- 4k-sticky. IMPL_NOOP_EQUIVALENT is per attempt, never sticky (grok g1
+# FIX-THEN-SHIP, 01M9YNFBPRSPXK223V0R138HF2). The pre-fix shape set the flag on the
+# partner's already_equivalent answer BEFORE retry_timeout_once and never cleared it, so
+# the stale flag skipped the impl_failed/escalated gate for a LATER attempt that did NOT
+# proceed. Both mandated shapes are round-2 flavors: a round-1 fall-through flag is the
+# CORRECT verdict and must not carry into round 2's guard.
+# (a) 逾時重派後失敗: round 1 falls through on a partner already_equivalent (flag 1, the
+#     correct verdict), review answers fix, and round 2's impl is a watchdog kill whose
+#     timeout re-dispatch FAILS plain — round 2's finally-standing attempt proceeds on
+#     neither, so round 2's guard must read a FRESH flag and stay terminal escalated.
+#     Negative control: drop the round-2 entry reset and the stale round-1 flag lets
+#     round 2's guard sail on (the failed round reaches the merge path and is blocked
+#     there — never a clean escalated end).
+# (b) 修正輪 impl 被拒: same shape with round 2's impl REFUSED (with a refused partner
+#     behind it) instead of a timeout kill.
+make_repo noop_eq_sticky_timeout
+printf 'timeout_noop_r2_timeout_fail\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+# The round-2 ladder resolves the next engine through resolve-dispatch: the fake must be
+# wired here or the real table answers (host-dependent, and hermeticity is the suite's rule).
+TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" run_ticket "$WORK" "$TEST_TMP/state-noop-eq-sticky-timeout.json" --impl-runner cc-shim --impl-model qwen4-a3b
+ST_RC=$?
+assert_eq "3" "$ST_RC" "case4k(a): 逾時重派後失敗 — a failed round-2 timeout retry stays exit 3 (escalated)"
+ST_STATE="$(cat "$TEST_TMP/state-noop-eq-sticky-timeout.json" 2>/dev/null)"
+assert_eq "escalated" "$(jfield "$ST_STATE" terminal)" "case4k(a): terminal escalated — round 2's guard reads a fresh flag, not round 1's fall-through"
+assert_eq "skipped" "$(step_field "$ST_STATE" merge status)" "case4k(a): merge skipped — the stale round-1 flag must not carry round 2 to merge"
+assert_eq "rc=1" "$(step_field "$ST_STATE" impl_timeout_retry status)" "case4k(a): the round-2 timeout retry ran and FAILED (the fixture reached it, and its failure stands)"
+ST_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "4" "${ST_CALLS:-0}" "case4k(a): the four dispatches are round 1's two no_op rounds plus round 2's kill and its failed retry"
+# Negative control (RED before the fix): drop the round-2 entry reset (the while loop's
+# IMPL_NOOP_EQUIVALENT=0) and the stale round-1 flag must let round 2's guard sail on —
+# the failed round 2 reaches the merge path, which blocks on the unreviewed/ungated tip
+# (never a clean escalated end, never a merge).
+ST_MUT_DIR="$TEST_TMP/mutant-scripts-sticky"; mkdir -p "$ST_MUT_DIR"
+sed 's|^  IMPL_NOOP_EQUIVALENT=0$|  : # MUTANT: the round-2 reset is gone|' "$SCRIPT" > "$ST_MUT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$ST_MUT_DIR/ticket-run.sh"; then
+  fail "case4k(a)-neg: mutant identical to the real script (round-2 reset anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$ST_MUT_DIR/lib"
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$ST_MUT_DIR/refill-claim.sh"
+  rm -f "$MODE_DIR/hetero-calls" "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt.st"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.st" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$ST_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-noop-eq-sticky-timeout-mut.json" --no-push \
+      --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run-sticky-mut.out" 2>/dev/null
+  ST_MUT_RC=$?
+  assert_neq "3" "$ST_MUT_RC" "case4k(a)-neg: RED — without the round-2 reset the stale flag skips round 2's escalated guard (exit != 3)"
+  assert_eq "blocked" "$(jfield "$(cat "$TEST_TMP/state-noop-eq-sticky-timeout-mut.json" 2>/dev/null)" terminal)" "case4k(a)-neg: the stale round-1 flag carries the failed round 2 past the escalated guard (merge path blocks on the unreviewed tip)"
+fi
+rm -f "$TEST_TMP/fake-args.txt.st"
+rm -rf "$ST_MUT_DIR"
+
+# (b) the round path: round 1 falls through (partner already_equivalent), review answers
+# fix, round 2's impl is refused with a refused partner. Round 2's guard must read a
+# fresh flag: terminal escalated, review/tests/merge never reached by round 2.
+make_repo noop_eq_sticky_round
+printf 'no_op_r2_refused\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+# Same hermeticity rule as (a): the round-2 engine resolution goes through the fake.
+TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" run_ticket "$WORK" "$TEST_TMP/state-noop-eq-sticky-round.json" --impl-runner cc-shim --impl-model qwen4-a3b
+SR_RC=$?
+assert_eq "3" "$SR_RC" "case4k(b): a refused round-2 impl with a refused partner stays exit 3 (escalated)"
+SR_STATE="$(cat "$TEST_TMP/state-noop-eq-sticky-round.json" 2>/dev/null)"
+assert_eq "escalated" "$(jfield "$SR_STATE" terminal)" "case4k(b): terminal escalated — round 2's impl_failed guard reads a fresh flag"
+assert_eq "skipped" "$(step_field "$SR_STATE" merge status)" "case4k(b): merge skipped — the stale round-1 flag must not carry round 2 to merge"
+SR_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "3" "${SR_CALLS:-0}" "case4k(b): the cap is spent — round 1's two no_op rounds plus round 2's two, never a fifth"
+# Negative control (RED before the fix): drop the round-2 entry reset (the while loop's
+# IMPL_NOOP_EQUIVALENT=0) and the stale round-1 flag must let round 2's guard sail on —
+# round 2 reviews its own tip and the run merges.
+SR_MUT_DIR="$TEST_TMP/mutant-scripts-sticky-r2"; mkdir -p "$SR_MUT_DIR"
+sed 's|^  IMPL_NOOP_EQUIVALENT=0$|  : # MUTANT: the round-2 reset is gone|' "$SCRIPT" > "$SR_MUT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$SR_MUT_DIR/ticket-run.sh"; then
+  fail "case4k(b)-neg: mutant identical to the real script (round-2 reset anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$SR_MUT_DIR/lib"
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$SR_MUT_DIR/refill-claim.sh"
+  rm -f "$MODE_DIR/hetero-calls" "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt.sr"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.sr" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$SR_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-noop-eq-sticky-round-mut.json" --no-push \
+      --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run-sticky-r2-mut.out" 2>/dev/null
+  SR_MUT_RC=$?
+  assert_neq "3" "$SR_MUT_RC" "case4k(b)-neg: RED — without the round-2 reset the stale flag skips round 2's escalated guard (exit != 3)"
+  assert_eq "blocked" "$(jfield "$(cat "$TEST_TMP/state-noop-eq-sticky-round-mut.json" 2>/dev/null)" terminal)" "case4k(b)-neg: the stale round-1 flag carries the refused round 2 past the escalated guard (merge path blocks on the unreviewed tip)"
+fi
+rm -f "$TEST_TMP/fake-args.txt.sr"
+rm -rf "$SR_MUT_DIR"
+
 
 finalize_test

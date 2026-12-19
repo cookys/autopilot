@@ -948,8 +948,9 @@ function fastPick(changed, headTree) {
   return { suites, alwaysRun, total, fullCount };
 }
 
-// A suite whose first 40 lines carry `# fast-gate: full-only` is a heavy part that runs only in post-merge-suite:
-// --fast always defers it, read from the same head tree as the selection (recorded duration is kept in the report).
+// A suite whose first 40 lines carry `fast-gate: full-only` (as `#` or `//`, whichever its own syntax allows — see
+// gate-time-watch.js fullOnlyLine) is a heavy part that runs only in post-merge-suite: --fast always defers it,
+// read from the same head tree as the selection (recorded duration is kept in the report).
 function fullOnlyHeader(tree, rel) {
   const text = tree.read(rel);
   return text != null && /^(?:#|\/\/) fast-gate: full-only\b/m.test(text.split('\n', 40).join('\n'));

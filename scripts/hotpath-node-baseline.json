@@ -36,7 +36,6 @@
     "hooks/dispatch-model-guard.js",
     "hooks/exec-boundary.js",
     "hooks/failure-escalation.js",
-    "hooks/fleet-dispatch-class.js",
     "hooks/fleet-send-work-order-guard.js",
     "hooks/fleet-stop.js",
     "hooks/foreman-guard.js",

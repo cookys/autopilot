@@ -28,7 +28,6 @@
     { "stem": "design-quality", "class": "guidance", "profiles": ["guided"] },
     { "stem": "dispatch-model-guard", "class": "invariant_effect" },
     { "stem": "failure-escalation", "class": "invariant_effect" },
-    { "stem": "fleet-dispatch-class", "class": "invariant_effect" },
     { "stem": "fleet-send-work-order-guard", "class": "invariant_effect" },
     { "stem": "pm-terminal-call-guard", "class": "invariant_effect" },
     { "stem": "patrol-retire-guard", "class": "invariant_effect" },

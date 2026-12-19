@@ -49,7 +49,6 @@ const WHITELIST = {
   'hooks/dirty-protected-paths.js': 1,
   'hooks/dispatch-model-guard.js': 6,
   'hooks/failure-escalation.js': 1,
-  'hooks/fleet-dispatch-class.js': 2, // readBurnMoreSignal + orderTargets read it in-process
   'hooks/fleet-send-work-order-guard.js': 1,
   'hooks/inbox-drain-gate.js': 3,
   'hooks/intent-capture.js': 2,
@@ -78,6 +77,7 @@ const WHITELIST = {
   'hooks/decision-recall-guard.js': 2, // argument to enabled() and recall(), in-process
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
+  'hooks/lib/shed-routing.js': 2, // readBurnMoreSignal env + orderTargets env (the AUTOPILOT_SHED_ROUTE switch reads a single key, not counted)
   'hooks/patrol-retire-guard.js': 1, // local alias, single keys read
   'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
   'hooks/pm-terminal-call-guard.js': 1, // local alias in main(), single keys read (mainPost removed with --post in 01MA7R9VKD)

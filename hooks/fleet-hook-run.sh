@@ -8,6 +8,7 @@
 # `fleet-hook-ok v1 <hook-name> <allow|warn|block>`. The marker is stripped before forwarding output.
 # Otherwise, discards binary output and replays the same stdin into `node hooks/<name>.js <args>`.
 # About one call in ten sweeps stale $TMPDIR/autopilot-fleet-hook.* (>10 min, left by SIGKILL); FLEET_HOOK_RUN_SWEEP=0 forces it (tests).
+# AUTOPILOT_NATIVE_ENFORCE=0 stops defaulting decision-gate-guard/class-close-guard to enforce for the binary (see node_fallback).
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 name=$1
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
@@ -41,8 +42,25 @@ if [ -n "$name" ] && [ -r "$opt_in_manifest" ]; then
   fi
 fi
 
+# Native enforce default (單 01MA6CR59E): decision-gate-guard and class-close-guard have a Rust live path in fleet-hook
+# that is shadow by default, which leaves the node twin running too (CPU). Unless AUTOPILOT_NATIVE_ENFORCE=0 or the
+# mode env is already set (set it to shadow to roll back to node judgement), the binary stages below get enforce for
+# these two; node_fallback unsets what was defaulted so a node run keeps its own (shadow) default.
+nativeenf_dg=
+nativeenf_cc=
+if [ "${AUTOPILOT_NATIVE_ENFORCE:-1}" != 0 ]; then
+  if [ -z "${AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD:-}" ]; then
+    nativeenf_dg=1
+  fi
+  if [ -z "${AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD:-}" ]; then
+    nativeenf_cc=1
+  fi
+fi
+
 node_fallback() {
   shift
+  [ -z "$nativeenf_dg" ] || unset AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD
+  [ -z "$nativeenf_cc" ] || unset AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD
   exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
 }
 
@@ -249,6 +267,9 @@ fi
 if [ "${FLEET_HOOK_OFF:-}" = 1 ] || [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
   node_fallback_replay "$@"
 fi
+
+[ -z "$nativeenf_dg" ] || export AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD=enforce
+[ -z "$nativeenf_cc" ] || export AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce
 
 tmp=
 cleanup() {

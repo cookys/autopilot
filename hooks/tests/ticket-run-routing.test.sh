@@ -1211,4 +1211,133 @@ fi
 rm -f "$TEST_TMP/fake-args.txt.noheadkrm"
 rm -rf "$NOHEAD_MUT_DIR" "$NOHEAD_KR_DIR"
 
+# ---- 45. review lane (Fleet-Task 01MA5X66WBNEEXMDNMR2FQRRKZ): every review call carries
+# the resolved spend lane as `--lane <name>`; an unresolvable lane carries NO --lane at all
+# (never an empty value). Pre-fix the review reached dispatch-review with no --lane, its
+# supplier-preflight fell back to $AUTOPILOT_REVIEW_LANE / laneFromRepo($PWD), and a ticket
+# repo whose origin lane cannot be inferred refused the WHOLE review (exam lane "(missing)"
+# is not declared; 12-19 agyeff2/agyeff3: grok AND agy both refused supplier_preflight, the
+# ticket fell back to manual review). The fix resolves the lane once per run —
+# $AUTOPILOT_REVIEW_LANE, else the brief header's `Lane: <slug>`, else laneFromRepo($REPO_ROOT)
+# — and passes it only when non-empty. The gate itself is untouched.
+# (a) the brief header's lane rides the review call.
+make_repo review_lane_header
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+BRIEF_LANE="$TEST_TMP/brief-lane.txt"
+printf '%s\n' 'Fleet-Task: 01M9GB2AN9A20M8P01Z64NRXK9' 'Engine: agy' 'Role: implementer' 'Lane: autopilot' '' 'do the thing' > "$BRIEF_LANE"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF_LANE" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-review-lane.json" --no-push
+) >"$TEST_TMP/ticket-run-lane.out" 2>"$TEST_TMP/ticket-run-lane.err"
+LANE_RC=$?
+assert_eq "0" "$LANE_RC" "review-lane: the header-lane run exits 0"
+assert_eq "merged" "$(jfield "$(cat "$TEST_TMP/state-review-lane.json" 2>/dev/null)" terminal)" "review-lane: the header-lane run merges"
+LANE_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$LANE_ARG_LINE" "--lane autopilot" \
+  "review-lane: the review call carries the brief header's lane (--lane autopilot)"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# (b) no lane source resolvable => NO --lane in the review call at all — never an empty
+# value (the pre-fix shape that let dispatch-review read an undeclared lane as the private
+# default and refuse the whole review). The fixture's origin is the local bare remote (not
+# a pinned github origin), the brief carries no Lane header, and no AUTOPILOT_REVIEW_LANE
+# is set: nothing is resolvable, so the gate's own fail-closed decision stands untouched.
+make_repo review_lane_unresolvable
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-review-lane-nr.json"
+assert_eq "$TICKET_RC" "0" "review-lane-unresolvable: the run exits 0"
+LANE_NR_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_not_contains "$LANE_NR_ARG_LINE" "--lane" \
+  "review-lane-unresolvable: no resolvable lane => no --lane in the review call (never an empty value)"
+assert_not_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--lane" \
+  "review-lane-unresolvable: no --lane anywhere in the recorded args"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# (c) negative control: strip the --lane pass-through from a copy of the script (one sed
+# on the review_seat_args line) and re-run the header case against the mutant — without
+# the fix the review call carries NO lane and the (a) assertion is RED by construction.
+# sed_mutant refuses a missed anchor; the cmp guard below catches a no-op.
+LANE_MUT_DIR="$TEST_TMP/mutant-scripts-lane"; mkdir -p "$LANE_MUT_DIR"
+# `@` is the delimiter (the pattern holds no `@`); every regex meta-char in the matched
+# line is escaped (`\[ \] \{ \} \+ \& \$`), literal parens stay literal, and the trailing
+# `$` is the end-of-line anchor. The mutated line is a no-op `:` comment: the review call
+# then carries no lane at all — the pre-fix shape.
+sed_mutant "$SCRIPT" "$LANE_MUT_DIR/ticket-run.sh" \
+  's@^  \[ -n "\${REVIEW_LANE:-}" \] \&\& args\+=(--lane "\$REVIEW_LANE"\)$@  : # MUTANT: the resolved lane never reaches the review call (pre-fix shape)@'
+if cmp -s "$SCRIPT" "$LANE_MUT_DIR/ticket-run.sh"; then
+  fail "case45: mutant identical to the real script (lane pass-through anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$LANE_MUT_DIR/lib"
+  ln -sfn "$REPO_ROOT/scripts/refill-claim.sh" "$LANE_MUT_DIR/refill-claim.sh"
+  make_repo review_lane_mut
+  printf 'committed\n' > "$MODE_DIR/hetero"
+  printf 'ship\n' > "$MODE_DIR/review"
+  printf 'pass\n' > "$MODE_DIR/suites"
+  : > "$TEST_TMP/fake-args.txt"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$LANE_MUT_DIR/ticket-run.sh" --brief "$BRIEF_LANE" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-review-lane-mut.json" --no-push
+  ) >"$TEST_TMP/ticket-run-lane-mut.out" 2>/dev/null
+  LANE_MUT_RC=$?
+  assert_eq "0" "$LANE_MUT_RC" "case45 negative control: RED (intended) — the mutant runs, but its review call carries no lane"
+  LANE_MUT_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+  assert_not_contains "$LANE_MUT_ARG_LINE" "--lane autopilot" \
+    "case45 negative control: RED (intended) — without the pass-through the review call carries no --lane (the (a) assertion would fail)"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
+rm -rf "$LANE_MUT_DIR"
+
+# (d) usage: a set-but-EMPTY `Lane:` header in the brief is a usage error at the source
+# (the rail refuses it the same way), NOT "no header" — it must not silently fall through
+# to the origin inference and ride some other lane instead.
+make_repo review_lane_empty
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+BRIEF_LANE_EMPTY="$TEST_TMP/brief-lane-empty.txt"
+printf '%s\n' 'Fleet-Task: 01M9GB2AN9A20M8P01Z64NRXK9' 'Lane:' '' 'do the thing' > "$BRIEF_LANE_EMPTY"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF_LANE_EMPTY" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-review-lane-empty.json" --no-push
+) >"$TEST_TMP/ticket-run-lane-empty.out" 2>"$TEST_TMP/ticket-run-lane-empty.err"
+LANE_EMPTY_RC=$?
+assert_eq "2" "$LANE_EMPTY_RC" "review-lane-empty: a set-but-empty Lane header is a usage error (exit 2), nothing started"
+assert_eq "0" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)" \
+  "review-lane-empty: the empty-Lane usage error fires before any dispatch"
+rm -f "$TEST_TMP/fake-args.txt"
+
 finalize_test

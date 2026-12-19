@@ -204,6 +204,18 @@
 #   AUTOPILOT_FAST_REVIEW_ROOT  overrides the placement directory itself (tests)
 #   AUTOPILOT_FAST_REVIEW_CWD_CHECK  test seam: trusted simulates /fast, other
 #                     non-empty values simulate an untrusted cwd
+#   AUTOPILOT_REVIEW_LANE  pins the review spend lane (operator override; read by the
+#                     REVIEW LANE resolution below, the same source dispatch-review's
+#                     supplier-preflight reads after --lane).
+#
+# REVIEW LANE: every review call carries `--lane <name>` when a lane is resolvable —
+# $AUTOPILOT_REVIEW_LANE, else the brief header block's first `Lane: <slug>` line (the
+# grammar dispatch-hetero reads from --prompt-file: same two-step read, header block up
+# to the first blank line, spaces/tabs trimmed only, slug validated, set-but-empty
+# refused as usage), else laneFromRepo($REPO_ROOT)'s origin inference. When no lane is
+# resolvable NO --lane is passed at all — never an empty value — and dispatch-review's
+# supplier-preflight keeps its own fail-closed refusal (the gate is never loosened here;
+# this is the same order dispatch-ticket's impl path reads: brief header, then origin).
 #
 # OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
 #            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
@@ -1323,6 +1335,97 @@ review_pool() {
     });'
 }
 
+# ---- review lane resolution (Fleet-Task 01MA5X66WBNEEXMDNMR2FQRRKZ) ----
+# The review calls used to reach dispatch-review with no --lane at all: its supplier-preflight
+# then fell back to $AUTOPILOT_REVIEW_LANE and laneFromRepo($PWD), and a ticket repo whose
+# origin lane cannot be inferred (no pinned origin — every seat clone) refused the whole review
+# with `exam lane "(missing)" is not declared` (12-19 agyeff2/agyeff3: grok AND agy both
+# refused supplier_preflight, the ticket fell back to manual review). The impl rail never hit
+# this because dispatch-hetero reads the lane from AUTOPILOT_LANE / the brief's `Lane:` header
+# before any gate. Resolve the SAME sources here, once per run: $AUTOPILOT_REVIEW_LANE, else
+# the brief header block's first `Lane: <slug>` line, else laneFromRepo($REPO_ROOT). The
+# resolved lane rides EVERY review call as `--lane <name>`; when nothing is resolvable NO
+# --lane is passed at all — never an empty value — and dispatch-review's fail-closed refusal
+# still stands. The gate itself is untouched: supplier-preflight re-checks the declared lane,
+# and an undeclared or private lane is still refused exactly as before.
+review_lane_from_brief() { # <prompt-file> — prints the header block's first `Lane:` value; rc 1 marks a set-but-EMPTY declaration (a usage error, not "no header")
+  local pf="$1" line read_lf norm present=0 lane=""
+  [ -f "$pf" ] && [ -r "$pf" ] || { printf '' ; return 0; }
+  # dispatch-hetero.sh's header grammar, verbatim: the block ends at the first blank line;
+  # `Lane:` at column 0 marks presence even when the value is empty (a set-but-empty
+  # declaration is a usage error, NOT "no header" — it must not silently fall through to
+  # the origin inference). Only spaces/tabs are trimmed around the value, never
+  # [[:space:]]: a CR anywhere else survives to the validation, which refuses it.
+  while true; do
+    if IFS= read -r line; then
+      read_lf=1
+    else
+      read_lf=0
+      [ -n "$line" ] || break
+    fi
+    norm="$line"
+    if [ "$read_lf" -eq 1 ] && [ "${norm: -1}" = $'\r' ]; then
+      norm="${norm%$'\r'}"
+    fi
+    case "$norm" in
+      '') break ;;                              # first blank line ends the header block
+      'Lane:'*)
+        present=1
+        lane="${norm#Lane:}"
+        # Trim spaces and tabs only — never [[:space:]]: a CR anywhere else survives.
+        while [ -n "$lane" ]; do
+          case "$lane" in
+            ' '*)  lane="${lane# }" ;;
+            $'\t'*) lane="${lane#"$'\t'"}" ;;
+            *) break ;;
+          esac
+        done
+        while [ -n "$lane" ]; do
+          case "$lane" in
+            *' ')  lane="${lane% }" ;;
+            *$'\t') lane="${lane%"$'\t'"}" ;;
+            *) break ;;
+          esac
+        done
+        break ;;
+    esac
+  done < "$pf"
+  [ "$present" -eq 1 ] || { printf '' ; return 0; }
+  printf '%s' "$lane"
+  [ -n "$lane" ] || return 1
+  return 0
+}
+
+REVIEW_LANE="${AUTOPILOT_REVIEW_LANE:-}"
+if [ -z "$REVIEW_LANE" ]; then
+  # A set-but-EMPTY `Lane:` declaration in the brief's header block is a usage error at the
+  # source (the rail refuses it the same way), NOT "no header" — it must not silently fall
+  # through to the origin inference. The helper's rc carries that distinction.
+  REVIEW_LANE="$(review_lane_from_brief "$BRIEF")"
+  REVIEW_LANE_RC=$?
+  if [ "$REVIEW_LANE_RC" -ne 0 ]; then
+    echo "ticket-run: the brief's Lane: header is empty; nothing started" >&2
+    exit 2
+  fi
+fi
+if [ -z "$REVIEW_LANE" ]; then
+  # Origin inference on the repo the ticket runs in — the same laneFromRepo the gate's own
+  # fallback reads, just pointed at $REPO_ROOT (the run's repo) instead of the review's cwd
+  # (a placement worktree under /fast, or the caller's directory).
+  REVIEW_LANE="$(node -e 'process.stdout.write(require(process.argv[1]).laneFromRepo(process.argv[2])||"")' \
+    "$SELF_DIR/lib/data-class-policy.js" "$REPO_ROOT" 2>/dev/null)" || REVIEW_LANE=""
+fi
+if [ -n "$REVIEW_LANE" ]; then
+  # Same grammar the rail validates (dispatch-hetero.sh's apply_runner_local check): a
+  # malformed declaration is a usage error at the source, not a value handed to the gate.
+  # (An empty REVIEW_LANE never gets here: when nothing was resolvable the two reads above
+  # leave it empty and the review calls simply carry no --lane — never an empty value.)
+  if [[ ! "$REVIEW_LANE" =~ ^[A-Za-z0-9._-]+$ ]] || [ "$REVIEW_LANE" = "." ] || [ "$REVIEW_LANE" = ".." ]; then
+    echo "ticket-run: review lane is empty, '.' or '..', or contains '/' or a character outside [A-Za-z0-9._-]; nothing started" >&2
+    exit 2
+  fi
+fi
+
 # ---- dry-run: print the commands to stderr, execute nothing ----
 # (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -1347,7 +1450,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     else
       echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
     fi
-    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${DRY_REVIEW_RUNNER:+--runner $DRY_REVIEW_RUNNER} ${DRY_REVIEW_MODEL:+--model $DRY_REVIEW_MODEL} ${DRY_REVIEW_ENDPOINT:+--endpoint $DRY_REVIEW_ENDPOINT} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
+    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${DRY_REVIEW_RUNNER:+--runner $DRY_REVIEW_RUNNER} ${DRY_REVIEW_MODEL:+--model $DRY_REVIEW_MODEL} ${DRY_REVIEW_ENDPOINT:+--endpoint $DRY_REVIEW_ENDPOINT} ${REVIEW_LANE:+--lane $REVIEW_LANE} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root <run worktree at $BRANCH tip> --base $BASE --fast --run   (cwd: detached worktree, repo-root never checked out)"
     echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config read from the $BASE ref via git show: .autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
     echo "[dry-run] merge:   in the run worktree: git checkout --detach develop && git fetch <remote> develop (ancestry-only sync) && git merge --no-ff $BRANCH && git push origin HEAD:develop   (repo-root's develop moves only via merge --ff-only / update-ref when not checked out; message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
@@ -1818,6 +1921,11 @@ review_seat_args() { # prints --runner/--model/--endpoint/--timeout for the CURR
   [ -n "$REVIEW_RUNNER" ] && args+=(--runner "$REVIEW_RUNNER")
   [ -n "$REVIEW_MODEL" ] && args+=(--model "$REVIEW_MODEL")
   [ -n "${REVIEW_ENDPOINT:-}" ] && args+=(--endpoint "$REVIEW_ENDPOINT")
+  # The resolved spend lane (see the review-lane resolution above the dry-run block): rides
+  # every review call only when a lane is resolvable — never an empty value. An empty
+  # REVIEW_LANE leaves the call with no --lane at all, and dispatch-review's
+  # supplier-preflight keeps its own fail-closed refusal.
+  [ -n "${REVIEW_LANE:-}" ] && args+=(--lane "$REVIEW_LANE")
   args+=(--timeout "$TIMEOUT_REVIEW_MIN")
   printf '%s\n' "${args[@]}"
 }

@@ -46,7 +46,7 @@ assert_eq "$(field calls)" "$((CALLS_BEFORE + 1))" "lock held: below T2 the hook
 rm -f "$STATE"  # fresh state: first call always parses the transcript
 printf '%s\n' '{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":250000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}' > "$TRANSCRIPT"
 AUTOPILOT_CONTEXT_BUDGET_T1=100000 AUTOPILOT_CONTEXT_BUDGET_T2=150000 budget
-assert_exit_code "$CB_EXIT" 2 "lock held: over-T2 usage still exits 2 (advisory not silenced)"
+assert_exit_code "$CB_EXIT" 0 "lock held: over-T2 usage still prompts (exit 0, never a block — Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)"
 assert_contains "$(cat "$TEST_TMP/.cb.err")$(cat "$TEST_TMP/.cb.out")" "T2" "lock held: over-T2 text still emitted"
 printf '%s\n' '{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}' > "$TRANSCRIPT"
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
@@ -66,7 +66,7 @@ rm -f "$HOOK_HOME/.autopilot/config.json"
 rm -rf "$AUTOPILOT_LIVE_DIR/context-budget"
 write_live() {
   mkdir -p "$AUTOPILOT_LIVE_DIR/context"
-  node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({schema_version:1,session_id:process.argv[2],written_at:new Date().toISOString(),writer:"statusline",model:{},context_window:{context_window_size:200000,used_percentage:1,total_input_tokens:Number(process.argv[3])}}))' "$AUTOPILOT_LIVE_DIR/context/${SID}.json" "$SID" "$1"
+  node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({schema_version:1,session_id:process.argv[2],written_at:new Date().toISOString(),writer:"statusline",model:{},context_window:{context_window_size:200000,total_input_tokens:Number(process.argv[3])}}))' "$AUTOPILOT_LIVE_DIR/context/${SID}.json" "$SID" "$1"
 }
 write_live 150000
 sleep 0.05

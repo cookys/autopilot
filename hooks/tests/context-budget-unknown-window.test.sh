@@ -57,17 +57,17 @@ set_tokens 151000; run_hook
 [ "$RC" = "0" ] && ok "remembered 1M: exit 0" || bad "remembered 1M: exit $RC"
 case "$ERR" in *"T2"*|*"STOP"*) bad "remembered 1M fired T2: $ERR" ;; *) ok "remembered 1M: no T2" ;; esac
 
-# 3. explicit t2=150000 -> today's T2 (exit 2, STOP)
+# 3. explicit t2=150000 -> T2 prompt (exit 0, never a block)
 reset_state; mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"t2":150000}}\n' > "$TMP/home/.autopilot/config.json"
 set_tokens 151000; run_hook
-[ "$RC" = "2" ] && ok "explicit t2: exit 2" || bad "explicit t2: exit $RC ($ERR)"
+[ "$RC" = "0" ] && ok "explicit t2: exit 0" || bad "explicit t2: exit $RC ($ERR)"
 case "$ERR" in *"/handoff"*) ok "explicit t2: land checklist" ;; *) bad "explicit t2 lost keep-working: $ERR" ;; esac
 case "$ERR" in *"/clear"*|*"next session"*|*"new session"*|*"wait"*|*"STOP"*) bad "explicit t2 stop wording: $ERR" ;; *) ok "explicit t2: no stop wording" ;; esac
 
 # 4. observedMax 250k, no live file -> window inferred 1M, but tiers are ABSOLUTE: 250k >= 150k fires T2 directive
 reset_state; set_tokens 250000; run_hook
-[ "$RC" = "2" ] && ok "observed 250k: absolute T2 exit 2 (no upscaling to 750k)" || bad "observed 250k: exit $RC ($ERR)"
+[ "$RC" = "0" ] && ok "observed 250k: absolute T2 exit 0 (no upscaling to 750k)" || bad "observed 250k: exit $RC ($ERR)"
 case "$ERR" in *"threshold 150k"*"/handoff"*) ok "observed 250k: land checklist, threshold 150k" ;; *) bad "250k wrong message: $ERR" ;; esac
 case "$ERR" in *"/clear"*|*"wait"*|*"STOP"*) bad "observed 250k stop wording: $ERR" ;; *) ok "observed 250k: no stop wording" ;; esac
 case "$ERR" in *"window is unknown"*) bad "250k observation proves the window; must not be the unknown advisory: $ERR" ;; *) ok "observed 250k: not the unknown-window advisory" ;; esac
@@ -77,7 +77,7 @@ reset_state; set_tokens 120000; run_hook
 
 # 5. explicit window override (glm 262144): no live file, 230k tokens
 reset_state; set_tokens 230000; AUTOPILOT_CONTEXT_WINDOW=262144 run_hook
-[ "$RC" = "2" ] && ok "override 262144 @230k: directive T2 exit 2" || bad "override 262144 @230k: exit $RC ($ERR)"
+[ "$RC" = "0" ] && ok "override 262144 @230k: directive T2 exit 0" || bad "override 262144 @230k: exit $RC ($ERR)"
 case "$ERR" in *"/handoff"*) ok "override: land checklist" ;; *) bad "override: no land checklist: $ERR" ;; esac
 case "$ERR" in *"window is unknown"*|*"(advisory)"*) bad "override still advisory/unknown: $ERR" ;; *) ok "override: not unknown-window advisory" ;; esac
 case "$ERR" in *"AUTOPILOT_CONTEXT_WINDOW"*|*"override"*) ok "override: wording names the override" ;; *) bad "override wording missing: $ERR" ;; esac
@@ -91,7 +91,7 @@ reset_state; set_tokens 190000; run_hook
 reset_state; mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"window":262144}}\n' > "$TMP/home/.autopilot/config.json"
 set_tokens 230000; run_hook
-[ "$RC" = "2" ] && ok "config context_budget.window: directive T2" || bad "config window: exit $RC ($ERR)"
+[ "$RC" = "0" ] && [[ "$ERR" == *"Context budget T2"* ]] && ok "config context_budget.window: directive T2" || bad "config window: exit $RC ($ERR)"
 # malformed override ignored (junk, 0, negative): 190k stays advisory
 for bad_val in junk 0 -5 1.5; do
   reset_state; set_tokens 190000; AUTOPILOT_CONTEXT_WINDOW="$bad_val" run_hook

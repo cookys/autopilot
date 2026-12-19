@@ -4,6 +4,10 @@
  * because it was ignored (context-budget-lib.js landMessage). Run:
  * node --test hooks/context-budget-t2-autocompact.test.js
  * Negative control: the old "/clear" / STOP sentence is rejected by the same predicate.
+ *
+ * Post-2026-12 (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ): tests (a)–(d) pin that neither hook
+ * blocks anymore — T2/T3 fire as a prompt (exit 0) and the Stop gate PROMPTS once per session
+ * per tier (stderr, `tierPrompted`), then stays silent. No decision:block, no exit 2.
  */
 'use strict';
 
@@ -135,7 +139,12 @@ test('(a) t2_pct_by_seat does not set T2: 360k on a 1M window fires for neither 
   });
 });
 
-test('(b) & (c) PM hard block keeps blocking past 2 Stops until the handoff is written, then stays silent', () => {
+function promptLines(stderr) {
+  // Count only the gate's own prompt lines: resolveLiveDir may add one unrelated warn line.
+  return String(stderr).split('\n').filter((l) => /已觸發/.test(l) || /不會擋你/.test(l));
+}
+
+test('(b) & (c) t2_hard_block=true: the Stop PROMPTS once per session per tier and never blocks', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({ context_budget: { t2_hard_block: true } }));
@@ -154,11 +163,18 @@ test('(b) & (c) PM hard block keeps blocking past 2 Stops until the handoff is w
       env: cleanEnv(sb, configFile, { AUTOPILOT_FLEET_ADDRESS: 'cookys/openclaw/pm--claude' }),
     });
 
-    for (let i = 1; i <= 3; i++) {
+    // Stop #1: one stderr prompt, exit 0, no decision:block on stdout.
+    const first = runGate();
+    assert.strictEqual(first.status, 0, first.stderr);
+    assert.strictEqual(first.stdout.trim(), '', 'the gate never decides: stdout stays empty');
+    assert.match(first.stderr, /已觸發/);
+    assert.match(first.stderr, /不會擋你/);
+    // Stops #2..#3: same tier, same session — silent, still never a block.
+    for (let i = 2; i <= 3; i++) {
       const r = runGate();
       assert.strictEqual(r.status, 0);
-      const out = JSON.parse(r.stdout.trim());
-      assert.strictEqual(out.decision, 'block', `Stop #${i} should be blocked`);
+      assert.strictEqual(r.stdout.trim(), '', `Stop #${i} never blocks`);
+      assert.strictEqual(promptLines(r.stderr).length, 0, `Stop #${i}: the same tier prompts only once`);
     }
 
     fs.mkdirSync(handoffDir, { recursive: true });
@@ -166,11 +182,15 @@ test('(b) & (c) PM hard block keeps blocking past 2 Stops until the handoff is w
     const landed = runGate();
     assert.strictEqual(landed.status, 0);
     assert.strictEqual(landed.stdout.trim(), '', 'a landed handoff is silent: no restart line');
-    assert.strictEqual(runGate().stdout.trim(), '');
+    assert.strictEqual(promptLines(landed.stderr).length, 0);
+    const landedAgain = runGate();
+    assert.strictEqual(landedAgain.status, 0);
+    assert.strictEqual(landedAgain.stdout.trim(), '');
+    assert.strictEqual(promptLines(landedAgain.stderr).length, 0);
   });
 });
 
-test('(d) t2_hard_block=false reverts to old max-2-blocks behavior', () => {
+test('(d) t2_hard_block=false is the same prompt-once behavior (no max-2-blocks ladder)', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({ context_budget: { t2_hard_block: false } }));
@@ -187,12 +207,18 @@ test('(d) t2_hard_block=false reverts to old max-2-blocks behavior', () => {
       env: cleanEnv(sb, configFile, {}),
     });
 
-    for (let i = 1; i <= 2; i++) {
-      const r = runGate();
-      assert.strictEqual(JSON.parse(r.stdout.trim()).decision, 'block');
-    }
+    const first = runGate();
+    assert.strictEqual(first.status, 0);
+    assert.strictEqual(first.stdout.trim(), '', 'the gate never decides: stdout stays empty');
+    assert.match(first.stderr, /已觸發/);
+    assert.match(first.stderr, /不會擋你/);
+    const second = runGate();
+    assert.strictEqual(second.status, 0);
+    assert.strictEqual(second.stdout.trim(), '');
+    assert.strictEqual(promptLines(second.stderr).length, 0, 'the same tier prompts only once');
     const third = runGate();
     assert.strictEqual(third.status, 0);
     assert.strictEqual(third.stdout.trim(), '');
+    assert.strictEqual(promptLines(third.stderr).length, 0);
   });
 });

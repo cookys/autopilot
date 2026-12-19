@@ -112,7 +112,8 @@ test('missing file, small context, no window source ⇒ written with tokens, pct
 test('observed tokens > 200000 ⇒ window 1M, window_source observed, pct computed', () => {
   const live = shm('w2f-live-');
   const r = run(live, transcript([2, 388327, 2023]));
-  assert.strictEqual(r.status, 2, r.stderr); // 390k >= absolute T2 150k; this test is about the writer
+  assert.strictEqual(r.status, 0, r.stderr); // 390k >= absolute T2 150k: a prompt now (exit 0, never a block); this test is about the writer
+  assert.match(r.stderr, /Context budget T2/);
   const f = readJson(fileOf(live));
   assert.strictEqual(f.window_source, 'observed');
   assert.strictEqual(f.context_window.context_window_size, 1000000);
@@ -124,9 +125,10 @@ test('fresh status-line file ⇒ left byte-identical', () => {
   const live = shm('w2f-live-');
   const before = putFile(live, statusLineRec(1000000), SID, 5000);
   const r = run(live, transcript([2, 388327, 2023]));
-  // Known 1M window: T2 is 85% (850k), so 390k is T1 (exit 0). The file must still be untouched.
+  // Known 1M window: soft/hardTrigger (default 200k/260k) lower the T2 decision to hardTrigger,
+  // so 390k fires the T2 prompt (exit 0, never a block) instead of T1. The file must still be untouched.
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stderr, /Context budget T1/);
+  assert.match(r.stderr, /Context budget T2/);
   assert.strictEqual(fs.readFileSync(fileOf(live), 'utf8'), before);
 });
 

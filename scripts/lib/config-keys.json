@@ -10496,6 +10496,22 @@
       "type": "array"
     },
     {
+      "name": "gate_prune.owner_seats",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/gate-prune.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_GATE_OWNER_SEATS"
+      ],
+      "summary": "gate-prune owner_repo→負責席位位址對照；env 優先，其次 config，皆無則 owner_unresolved",
+      "type": "object"
+    },
+    {
       "name": "local_gateway_hosts",
       "kind": "config_key",
       "audience": "user",

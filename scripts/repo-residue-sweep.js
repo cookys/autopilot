@@ -602,15 +602,15 @@ function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
     if (!st.ok) { row.class = 'unverifiable'; row.reason = `git status failed: ${st.err.trim()}`; rows.push(row); continue; }
     const lines = st.out ? st.out.split('\n').filter((l) => l && !/^\?\? \.autopilot-worktree(\.lock)?$/.test(l)) : [];
     row.dirty_lines = lines.length;
-    if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
-    if (wt.head) assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
     const successor = row.marker_strict && row.marker_strict.valid && row.marker_strict.superseded_by;
     if (successor && successor !== row.branch) {
       const ref = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${successor}^{commit}`]);
       row.superseded_integrated = ref.ok && isAncestor(repo, ref.out, integrationSha) === true;
     }
+    if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
+    if (wt.head) assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
     const rh = recentActivityHours();
-    if (row.integrated === false && !row.superseded_integrated && rh > 0) {
+    if (row.integrated !== null && row.integrated_by !== 'ancestor' && !row.superseded_integrated && rh > 0) {
       const last = recentActivityMs(repo, p, wt.branch);
       if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }
     }
@@ -2312,7 +2312,7 @@ function main() {
     // worktree, "the main checkout" (default integration ref, never-a-candidate) is still that one.
     const primary = listWorktrees(path.resolve(top.out)).find((w) => !w.bare);
     mainPath = path.resolve(primary ? primary.path : top.out);
-    const defaultRef = git(mainPath, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/develop^{commit}']).ok ? 'origin/develop' : 'HEAD';
+    const defaultRef = git(mainPath, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/develop^{commit}']).ok ? 'refs/remotes/origin/develop' : 'HEAD';
     const integrationRef = o.integrationRef || defaultRef;
     integrationSha = git(mainPath, ['rev-parse', '--verify', `${integrationRef}^{commit}`]);
     if (integrationSha.deadline) throw new DeadlineExpiredError('setup integration lookup refused');
@@ -2328,7 +2328,7 @@ function main() {
     // HEAD and widening to its remote-tracking tip when the local branch is stale. The library cannot answer
     // it — it has no notion of HEAD or of an upstream ahead of the local branch, and substituting it would
     // measure a stale develop and report `develop` instead of the upstream (BL-0127).
-    reportedRef = integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
+    reportedRef = !o.integrationRef && integrationRef === 'refs/remotes/origin/develop' ? 'origin/develop' : integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
     if (!o.integrationRef && integrationRef === 'HEAD') {
       // Only a remote-tracking upstream widens: a LOCAL branch as upstream (set-upstream-to=hands/x) would
       // make that branch "integrated" against itself and let reap drop its only ref.

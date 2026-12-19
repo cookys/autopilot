@@ -168,10 +168,8 @@ function decideDispatch(input) {
   if (!effectiveSize) pushSize();
   if (effectiveSize && isMPlus(effectiveSize)) {
     const planMode = require('./lib/gate-mode.js').gateMode('size-m-plan');
-    if (!parsed.plan || parsed.plan.legacy) {
-      if (planMode !== 'block') {
-        require('./lib/gate-mode.js').recordGate('size-m-plan', parsed.plan && parsed.plan.legacy ? 'legacy plan' : 'missing plan');
-      } else if (!parsed.plan) reasons.push(require('./lib/gate-mode.js').withPassLine(DISPATCH_PLAN_DENY_REASON, 'Plan: path/to.md@abcdef1'));
+    if (planMode === 'block' && (!parsed.plan || parsed.plan.legacy)) {
+      if (!parsed.plan) reasons.push(require('./lib/gate-mode.js').withPassLine(DISPATCH_PLAN_DENY_REASON, 'Plan: path/to.md@abcdef1'));
       else reasons.push(require('./lib/gate-mode.js').withPassLine(DISPATCH_LEGACY_PLAN_DENY_REASON, 'Plan: path/to.md@abcdef1'));
     }
   }
@@ -352,9 +350,7 @@ function finishDeny(reasons) {
 function decide(input, env = envBag()) {
   if (!input || typeof input !== 'object') return null;
   const reasons = [];
-  const courier = courierReplyDeny(input);
-  if (courier) {
-    reasons.push(denyReasonOf(courier));
+  if (input.tool_name === 'mcp__fleet__reply') {
     const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
     const asComment = {
       ...input,
@@ -379,35 +375,7 @@ function decide(input, env = envBag()) {
     if (dispatched && dispatched.hint && reasons.length >= 2) reasons.push(DISPATCH_PLAN_HINT);
     return finishDeny(reasons);
   }
-  if (knobOff(env) || (input.tool_name !== 'mcp__fleet__send' && input.tool_name !== 'mcp__fleet__reply')) {
-    return finishDeny(reasons);
-  }
-  const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-  if (input.tool_name === 'mcp__fleet__reply') {
-    // A reply that answers a task carries task context and is fine; an uncontexted work order is not.
-    const asks = isReplyWorkOrder(toolInput.content);
-    if (!asks || hasTaskContext(toolInput)) return finishDeny(reasons);
-    const hit = fleetChannel(input.transcript_path, toolInput.message_id);
-    const idMatch = hit && typeof hit.body === 'string' ? BODY_TASK_ID_RE.exec(hit.body) : null;
-    if (idMatch) {
-      if (reasons.length === 0) {
-        const content = typeof toolInput.content === 'string' ? toolInput.content : '';
-        return preToolAllowUpdatedInput({
-          ...toolInput,
-          content: `task_id: ${idMatch[1]}\n${content}`,
-        });
-      }
-      return finishDeny(reasons);
-    }
-    reasons.push(REPLY_DENY_REASON);
-    return finishDeny(reasons);
-  }
-  const hasNoTask = typeof toolInput.content === 'string' && /\[no-task/i.test(toolInput.content);
-  if (hasTaskContext(toolInput) || firstLineNoTaskMarker(toolInput.content)) return finishDeny(reasons);
-  if (toolInput.fyi === true && !(hasNoTask && isWorkOrder(toolInput.content)) && !isFyiWorkOrder(toolInput.content)) return finishDeny(reasons);
-  if (typeof toolInput.to === 'string' && toolInput.to.startsWith('@')) return finishDeny(reasons);
-  if (!isWorkOrder(toolInput.content)) return finishDeny(reasons);
-  reasons.push(DENY_REASON);
+  if (knobOff(env)) return finishDeny(reasons);
   return finishDeny(reasons);
 }
 

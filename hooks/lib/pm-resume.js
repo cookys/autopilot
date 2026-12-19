@@ -28,7 +28,9 @@ function seatFromAddress(addr) {
 }
 
 // One seat source for the resume block and the compaction Model Handoff Note.
-// ok: { ok: true, seat }. Otherwise { ok: false, reason } — never a second resolver.
+// ok: { ok: true, seat, reason? }. Otherwise { ok: false, reason } — never a second resolver.
+// `reason` rides a fallback success so callers that must NOT drop the work silently (the PreCompact
+// seat-handoff writer) can say on stderr which env name answered when whoami was unavailable.
 function resolveSeatResult(payload, env, { whoamiTimeoutMs = 3000 } = {}) {
   // FLEET_ADDRESS is not guaranteed to be a full address: drop any @… suffix, check ns/courier/member shape, else
   // fall back to AUTOPILOT_FLEET_ADDRESS (same as fleet pm_intake.rs).
@@ -48,8 +50,21 @@ function resolveSeatResult(payload, env, { whoamiTimeoutMs = 3000 } = {}) {
       return { ok: true, seat };
     }
   }
+  // Env seat names with no address env (seat sessions set FLEET_SEAT; FLEET_MEMBER is the older spelling,
+  // same chain as hooks/redo-on-reject.js and scripts/lib/event-attribution.js). A seat name is not an
+  // address: seat.address stays unset. Consulted BEFORE the whoami so a session whose whoami cannot answer
+  // (`session_unknown`) still resolves its seat instead of dropping the write.
+  for (const key of ['FLEET_SEAT', 'FLEET_MEMBER']) {
+    const raw = String(env[key] || '').trim().replace(/@.*$/, '');
+    if (!raw) continue;
+    const seat = seatFromAddress(raw);
+    if (seat) {
+      delete seat.address;
+      return { ok: true, seat, reason: `${key} env seat name` };
+    }
+  }
   const sid = String((payload && payload.session_id) || env.CLAUDE_CODE_SESSION_ID || '').trim();
-  if (!sid) return { ok: false, reason: 'no FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS and no session id' };
+  if (!sid) return { ok: false, reason: 'no FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS / FLEET_SEAT and no session id' };
   const r = whoamiSession(sid, { timeoutMs: whoamiTimeoutMs, env });
   if (!r.ok) return { ok: false, reason: `fleet whoami --session failed (${r.reason}${r.status != null ? ` exit ${r.status}` : ''})` };
   const seat = seatFromAddress(r.address);
@@ -184,6 +199,12 @@ const ONCE_FOOTER = '本輪已載入完整 resume，不要重跑 pm resume。';
 function capFooter(text, source, { member, role, err } = {}) {
   if (/已省略 \d+ 列/.test(text)) return `\n${OMIT_FOOTER.replace('<member>', member).replace('<role>', role)}`;
   return source === 'clear' && !err ? `\n${ONCE_FOOTER}` : '';
+}
+
+// Telemetry footer classification on the exact string capFooter receives (clear branch: out; cap branch: body).
+function footerClass(text, source, err) {
+  if (/已省略 \d+ 列/.test(text)) return 'omit';
+  return source === 'clear' && !err ? 'clear' : 'none';
 }
 
 function failLine(reason, { compact = false } = {}) {
@@ -431,6 +452,7 @@ function storeHandoff(seat, source, resumeOut, { env, run }) {
 function buildResumeBlock(payload, { env = process.env, runner, fromCache = false, skipHandoff = false } = {}) {
   const source = String(payload.source || '');
   if (!SOURCES.has(source)) return '';
+  const clearTelemetry = []; // emitted at delivery (below); one row per successful clear resume
   const sid = String(payload.session_id || env.CLAUDE_CODE_SESSION_ID || '');
   const { seatControl, appendHandoffEvent } = require('./seat-auto-restart.js');
   const seat = resolveSeat(payload, env);
@@ -477,6 +499,20 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   if (!fromCache) writeCache(seat.member, out, env);
   const ids = [...new Set(out.match(ID_RE) || [])];
   writeMarker(sid, { at: Date.now(), source, ok: true, seat: seat.member, role: seat.role, ids }, env);
+  // 清除後載回 telemetry（best-effort，吞錯；不寫入、不中斷注入）：每列一筆清除首輪注入，讀回直接數列。
+  // 記在 status/空輸出檢查之後：失敗的 resume 不交付區塊，不得被讀回當成注入。
+  // 欄位由 deliver 在交付時填：handoffInjected 看交接是否真的附加，footer 用 capFooter 收到的同一字串分類。
+  if (source === 'clear') clearTelemetry.push((row) => {
+    try {
+      const ensured = ensurePrivateDir(path.join(userRuntimeBase(env), 'pm-resume'));
+      if (ensured.ok) fs.appendFileSync(path.join(ensured.path, 'clear-events.jsonl'), JSON.stringify(row) + '\n');
+    } catch { /* telemetry never interrupts delivery */ }
+  });
+  const clearFooterText = source === 'clear' && !storeMode ? out : null;
+  const deliver = (block, { handoffInjected = 0, footerText = null } = {}) => {
+    if (source === 'clear') for (const emit of clearTelemetry) emit({ at: Date.now(), seat: seat.member, role: seat.role, source, resumeInjected: 1, handoffInjected, footer: footerClass(footerText != null ? footerText : clearFooterText, source, err) });
+    return block;
+  };
   if (!storeMode && !skipHandoff && source === 'clear' && seat.role === 'pm') {
     const dir = path.dirname(modelNotePath('x', { env }));
     let file, handoff = '';
@@ -496,15 +532,15 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const missing = [...new Set(handoff.match(tokenRe) || [])].filter(id => !resumeIds.has(id));
     if (missing.length) warnings.push(`⚠ handoff 提到但 resume 沒有的單號：${missing.join(' ')}`);
     const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
-    return `\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}${err ? `\n${err}` : ''}${capFooter(out, 'clear', { member: seat.member, role: seat.role, err })}\n</fleet-pm-resume>\n${note}`;
+    return deliver(`\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}${err ? `\n${err}` : ''}${capFooter(out, 'clear', { member: seat.member, role: seat.role, err })}\n</fleet-pm-resume>\n${note}`, { handoffInjected: file ? 1 : 0, footerText: out });
   }
   const body = source === 'compact' ? compactBody(out, seat.member, seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
   const foot = source === 'compact' ? '' : capFooter(body, source, { member: seat.member, role: seat.role, err });
   const resumeBlock = `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${body}${foot}${err ? `\n${err}` : ''}\n</fleet-pm-resume>`;
-  if (!storeMode) return resumeBlock;
+  if (!storeMode) return deliver(resumeBlock, { footerText: body });
   const handoff = storeHandoff(seat, source, out, { env, run });
   if (handoff.kind !== 'none') recordRead();
-  return resumeBlock + `\n${handoff.text}`;
+  return deliver(resumeBlock + `\n${handoff.text}`, { handoffInjected: handoff.kind !== 'none' ? 1 : 0, footerText: body });
 }
 
 module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, resolveSeatResult, readMarker, writeMarker, digestResume, slimCompactResumeSource, capResumeSections, dropResumeNoise, prepareResumeText, resumeDumpReason, RESUME_CATEGORY_MAX_LINES, SOURCES, ID_RE };

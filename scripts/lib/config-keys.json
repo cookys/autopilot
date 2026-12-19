@@ -3418,6 +3418,19 @@
       "note": "RFC3339 time from which gate-time-watch opens the one-off 14-day review task for suites moved out of the gate. Tests set it far in the past or future."
     },
     {
+      "name": "AUTOPILOT_GATE_APPLY_AT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": "2026-12-20T00:00:00Z",
+      "readers": [
+        "scripts/gate-time-watch.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "RFC3339 time from which gate-time-watch's automatic pass lands the 14-day review (move-out marker on the delete candidates, marker off the put-back candidates) once the review task has been opened. Tests set it far in the past or future."
+    },
+    {
       "name": "AUTOPILOT_TEST_REDS_FILE",
       "kind": "env",
       "audience": "internal",
@@ -9692,6 +9705,20 @@
       "summary": "The config.json format version you last reviewed (current: 1). Missing counts as 0. Autopilot never writes it; set it to the current number after reading the upgrade check, which then stops listing changes up to that number."
     },
     {
+      "name": "AUTOPILOT_OUTBOX",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/fleet-readonly-shim.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-dispatch outbox directory (plan 2026-12-19-sandbox-outbox P1/P2). dispatch-hetero binds a leaf path writable-only into a --sandbox bwrap worker (<state root>/outbox/<ticket>/<dispatch-id>) and exports AUTOPILOT_OUTBOX to it; the read-only broker shim appends a broker write failure to <dir>/comments.jsonl there as a fallback. Collected afterwards by scripts/outbox-collect.sh. Written for the worker, never read by the rail; the shim tolerates the env being absent."
+    },
+    {
       "name": "AUTOPILOT_OUTBOX_DIR",
       "kind": "env",
       "audience": "internal",
@@ -12035,7 +12062,7 @@
       "name": "AUTOPILOT_OUTBOX_BACKOFF_MIN_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12047,7 +12074,7 @@
       "name": "AUTOPILOT_OUTBOX_BACKOFF_MAX_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12059,7 +12086,7 @@
       "name": "AUTOPILOT_OUTBOX_DEAD_AGE_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12068,10 +12095,49 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_OUTBOX_COLLECT_DEST",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/outbox-collect.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Dest dir override for scripts/outbox-collect.sh (else --dest; default <state root>/collected/<ticket>/, under the state root)."
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_COLLECT_MAX_FILES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": null,
+      "readers": [
+        "scripts/outbox-collect.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-leaf file-count cap for scripts/outbox-collect.sh (default 200); over cap the leaf is rejected whole."
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_COLLECT_MAX_BYTES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": null,
+      "readers": [
+        "scripts/outbox-collect.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-leaf total-size cap for scripts/outbox-collect.sh in bytes (default 52428800 = 50 MiB); over cap the leaf is rejected whole."
+    },
+    {
       "name": "AUTOPILOT_OUTBOX_IDLE_EXIT_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12083,7 +12149,7 @@
       "name": "AUTOPILOT_OUTBOX_SEND_TIMEOUT_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12979,51 +13045,6 @@
         "AUTOPILOT_CURSOR_BROKER_GROUP"
       ],
       "note": "Broker lane group the cursor broker client joins when runner is kimi; falls back to the socket group passed by the caller."
-    },
-    {
-      "name": "AUTOPILOT_LEAD_JUDGE_MODEL",
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "default": "qwen-local",
-      "readers": [
-        "hooks/lead-judge-prefilter.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_LEAD_JUDGE_PREFILTER"
-      ],
-      "summary": "Roster model or endpoint name the lead-judge prefilter asks to judge a lead reply; unset falls back to qwen-local."
-    },
-    {
-      "name": "AUTOPILOT_LEAD_JUDGE_PREFILTER",
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "default": null,
-      "readers": [
-        "hooks/lead-judge-prefilter.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_LEAD_JUDGE_MODEL"
-      ],
-      "summary": "Set to 0, off, false or no to disable the lead-judge prefilter hook entirely."
-    },
-    {
-      "name": "AUTOPILOT_LEAD_JUDGE_RESOLVE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/lead-judge-prefilter.js"
-      ],
-      "doc": null,
-      "relates": [
-        "AUTOPILOT_LEAD_JUDGE_MODEL"
-      ],
-      "note": "resolve-endpoint.sh variant the lead-judge prefilter resolves its model through (tests); unset uses the default resolver."
     },
     {
       "name": "AUTOPILOT_LOCAL_SLOT_BIN",

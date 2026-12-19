@@ -1,5 +1,7 @@
 # 計畫：lead-judge 預篩 — 對 PM 的提問掛本機模型 FOLLOW 標示
 
+> 已於 2026-12-19 依 PM 裁定刪除（無真攔事例）。
+
 Fleet-Task: 01M9WXR5FSQ9PVR0PTAV9NJCE2。PM 裁定：只當預篩標示，不自動照做。範圍：一支新 PreToolUse hook + 重播器裁定配對 regex 補強 + 7 天比對；不動送出主路徑，不加任何信任機制。
 
 ## 0. 已核實現況（先讀碼再寫）

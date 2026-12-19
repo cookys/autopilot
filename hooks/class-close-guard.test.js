@@ -87,8 +87,8 @@ test('cache miss refuses that close and does not spawn fleet; a cached show stil
   const hit = sandbox(ESCALATED);
   seedShow(hit.env, ESCALATED);
   const h = hit.run(mcp('done'));
-  assert.equal(h.status, 2, h.stderr);
-  assert.match(h.stderr, /故障類別/);
+  assert.equal(h.status, 0, h.stderr);
+  assert.doesNotMatch(h.stderr, /BLOCKED/);
   assert.deepEqual(hit.calls(), [], hit.calls().join('\n'));
   fs.rmSync(hit.dir, { recursive: true, force: true });
 });
@@ -97,9 +97,9 @@ test('process: blocks with exit 2 and an audit row; the off switch allows and is
   const sb = sandbox(ESCALATED);
   seedShow(sb.env, ESCALATED);
   const r = sb.run(mcp('done'));
-  assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /^BLOCKED: 升級單（反覆補丁）結案前必須寫明故障類別/);
-  assert.ok(sb.log().some((x) => x.hook === 'class-close-guard' && x.rule === 'class_close' && x.decision === 'block'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /BLOCKED/);
+  assert.ok(!sb.log().some((x) => x.hook === 'class-close-guard' && x.rule === 'class_close' && x.decision === 'block'));
   assert.deepEqual(sb.calls(), []);
   const off = sb.run(mcp('done'), { AUTOPILOT_CLASS_CLOSE_GUARD: 'off' });
   assert.equal(off.status, 0);

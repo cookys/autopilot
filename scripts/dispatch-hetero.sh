@@ -1309,6 +1309,7 @@ FLEET_BROKER_DIR=""
 AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
 SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made by the cc-shim arm, removed after the worker)
 SANDBOX_TMP_LOCAL=""   # local/cc-shim non-bwrap: the same per-dispatch scratch dir, parent-side TMPDIR source (removed by reap_sandbox_config_dir)
+SANDBOX_OUTBOX=""      # bwrap + a resolved ticket: <state root>/outbox/<ticket>/<dispatch-id>, made OUTSIDE the sandbox, bound writable-only at this leaf, kept for outbox-collect.sh; reap never deletes it (sandbox outbox, plan 2026-12-19)
 PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
@@ -2965,6 +2966,9 @@ NODE
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
+  # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
+  # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
+  declare -F sandbox_outbox_end_line >/dev/null 2>&1 && { _ob_line="$(sandbox_outbox_end_line)"; [ -n "$_ob_line" ] && echo "dispatch-hetero: $_ob_line" >&2; }
   # Lane hook (plan 2026-12-18-lane-launch.md): remember the final result JSON so the caller
   # can persist it as the hook's LANE_IMPL_JSON. Telemetry only; emit's contract is unchanged.
   _LAST_EMIT_JSON="$_emit_json"
@@ -3906,6 +3910,7 @@ die_capability() {
 SANDBOX_PREFLIGHT_ERROR=""
 SANDBOX_WT_PATH=""     # the worktree path kept for the result/manifest (WT is cleared when the worktree is reaped)
 SANDBOX_TMP_PATH=""    # the scratch dir path kept for the result/manifest after SANDBOX_TMP is removed
+SANDBOX_OUTBOX_PATH="" # the outbox leaf kept for the result/manifest/lane end line (SANDBOX_OUTBOX is never reaped, so both name the same live dir)
 sandbox_preflight() {
   SANDBOX_PREFLIGHT_ERROR=""
   if ! command -v bwrap >/dev/null 2>&1; then
@@ -4006,12 +4011,55 @@ sandbox_nested_repo() {
   done
   return 1
 }
+# sandbox_outbox_setup: the sandbox outbox (plan 2026-12-19-sandbox-outbox.md P1, Fleet-Task
+# 01MA7EBAFSQSQH32QBSQSS1MKT). Called by sandbox_setup BEFORE the bwrap argv is assembled.
+# When a 26-char ticket id resolved, create <dispatch state root>/outbox/<ticket>/<dispatch-id>/
+# OUTSIDE the sandbox (mode 0700), set SANDBOX_OUTBOX to that leaf, and let the caller bind ONLY
+# this leaf writable and export AUTOPILOT_OUTBOX to it. The state root is the rail's runs dir
+# (runs_dir_ensure / MANIFEST_DIR_PATH): under the production rails that is <fast-root>/tmp, never
+# the tmp top level, so the tmp GC cannot take the worker's readback with it. No ticket id, no
+# usable state root, or an unusable leaf: one stderr line, NO outbox (degrade, never block a
+# dispatch); SANDBOX_OUTBOX stays empty. Never deletes anything (reap must not touch the
+# outbox: the worker's files survive until scripts/outbox-collect.sh collects them).
+sandbox_outbox_setup() {
+  SANDBOX_OUTBOX=""
+  SANDBOX_OUTBOX_PATH=""
+  local ticket="${HETERO_FLEET_TASK_ID:-}"
+  [[ "$ticket" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 0   # no ticket id -> create nothing (plan P1)
+  local rid="${DISPATCH_RUN_ID:-}"
+  case "$rid" in
+    ''|*/*|*..*) echo "sandbox: outbox skipped: run id unusable ($rid)" >&2; return 0 ;;
+  esac
+  local root="${MANIFEST_DIR_PATH:-}"
+  if [ -z "$root" ] && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then root="$RUNS_DIR_ENSURED"; fi
+  if [ -z "$root" ] || [ ! -d "$root" ]; then echo "sandbox: outbox skipped: no dispatch state root" >&2; return 0; fi
+  local leaf="$root/outbox/$ticket/$rid"
+  if [ -e "$leaf" ] && [ ! -d "$leaf" ]; then echo "sandbox: outbox skipped: $leaf exists and is not a directory" >&2; return 0; fi
+  # umask 077 in a SUBSHELL: only the mkdir runs restricted, the dispatch process keeps its own
+  # umask (grok g1 finding 1: a `{ umask 077; ...; }` group would leak 077 into every later
+  # manifest, result JSON and git file this process writes).
+  if ! (umask 077; mkdir -p -- "$leaf"); then echo "sandbox: outbox skipped: could not create $leaf" >&2; return 0; fi
+  SANDBOX_OUTBOX="$leaf"
+  SANDBOX_OUTBOX_PATH="$leaf"
+  return 0
+}
+# sandbox_outbox_end_line: the lane end line's outbox member (plan P1: "lane 收尾把 outbox 路徑寫進
+# manifest 和 lane 結束行"). Empty unless this dispatch made an outbox; best-effort, never fails.
+sandbox_outbox_end_line() {
+  local p="${SANDBOX_OUTBOX_PATH:-${SANDBOX_OUTBOX:-}}"
+  [ -n "$p" ] && printf 'outbox=%s' "$p"
+  return 0
+}
 # sandbox_setup: make the per-dispatch scratch dir and the bwrap argv prefix (SANDBOX_ARGV).
 sandbox_setup() {
   SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
   SANDBOX_TMP="$(realpath "$SANDBOX_TMP")" || return 1
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
+  # Plan 2026-12-19 P1: the outbox leaf is created BEFORE the bwrap argv is assembled (below);
+  # it is bound writable-only later in this function. Degrade, never block: a missing outbox
+  # costs the readback, not the dispatch.
+  declare -F sandbox_outbox_setup >/dev/null 2>&1 && sandbox_outbox_setup || true
   mkdir -p "$SANDBOX_TMP/tmp" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/cache" "$SANDBOX_TMP/empty" || return 1
   # /run/user and /dev/shm stay masked here. run_worker uses SANDBOX_ARGV instead of
   # NONCLAUDE_HOME_DENY_PREFIX when --sandbox bwrap is on, so these overlays must
@@ -4037,6 +4085,13 @@ sandbox_setup() {
   SANDBOX_ARGV=(bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc
     --tmpfs /dev/shm --tmpfs /run/user
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
+  # Sandbox outbox (plan 2026-12-19 P1): bind ONLY the outbox leaf writable, at its own path,
+  # after the base argv is assembled (a later --bind on the same path would win; nothing masks
+  # the runs-dir leaf, so no overlay ordering concern). AUTOPILOT_OUTBOX rides the --setenv
+  # block near the bottom of this function.
+  if [ -n "${SANDBOX_OUTBOX:-}" ]; then
+    SANDBOX_ARGV+=(--bind "$SANDBOX_OUTBOX" "$SANDBOX_OUTBOX")
+  fi
   [ -d "$_ap_tmux_uid_dir" ] && SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")
   # TMUX_TMPDIR is unset near the top of this script; the caller's original value rides in
   # _AP_HOST_TMUX_TMPDIR (saved there, and across the detach state file, before the unset).
@@ -4050,12 +4105,19 @@ sandbox_setup() {
   fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     local fleet_bin
-    fleet_bin="$(command -v fleet)" || return 1
+    fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+    command -v "$fleet_bin" >/dev/null 2>&1 || return 1
+    # Plan 2026-12-19-sandbox-outbox P2 (Fleet-Task 01MA7EBAFSQSQH32QBSQSS1MKT): the broker is
+    # read-only + LIMITED WRITE. The allowed ticket id crosses the boundary as argv from OUTSIDE
+    # the sandbox — never from the sandbox's own self-report — together with the engine and
+    # dispatch-id that build the `[sandbox <engine> <dispatch-id>]` message prefix. The broker
+    # re-derives the ticket's child set from the real fleet on every write request.
+    local broker_ticket="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
     FLEET_BROKER_DIR="$(mktemp -d "$SANDBOX_TMP/fleet-readonly-XXXXXX")" || return 1
     mkdir -p "$FLEET_BROKER_DIR/bin" || return 1
     cp "$SELF_DIR/lib/fleet-readonly-shim.js" "$FLEET_BROKER_DIR/bin/fleet" || return 1
     chmod 755 "$FLEET_BROKER_DIR/bin/fleet" || return 1
-    node "$SELF_DIR/lib/fleet-readonly-broker.js" "$FLEET_BROKER_DIR/s" "$fleet_bin" &
+    node "$SELF_DIR/lib/fleet-readonly-broker.js" "$FLEET_BROKER_DIR/s" "$fleet_bin" "$broker_ticket" "$(current_runner_name)" "${DISPATCH_RUN_ID:-}" &
     FLEET_BROKER_PID=$!
     local n
     for n in {1..100}; do
@@ -4179,6 +4241,9 @@ sandbox_setup() {
   fi
   SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp"
     --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md")
+  # Sandbox outbox (plan 2026-12-19 P1): the worker writes its readback under AUTOPILOT_OUTBOX
+  # (the leaf bound writable above); empty when no ticket resolved, so nothing is advertised.
+  [ -n "${SANDBOX_OUTBOX:-}" ] && SANDBOX_ARGV+=(--setenv AUTOPILOT_OUTBOX "$SANDBOX_OUTBOX")
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
     SANDBOX_ARGV+=(--setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config")
   fi
@@ -4490,8 +4555,16 @@ NODE
 sandbox_json() {
   local denied="\"unknown\"" tmp="${SANDBOX_TMP_PATH:-<per-dispatch scratch dir>}"
   [[ "${SANDBOX_DENIED:-}" =~ ^[0-9]+$ ]] && denied="$SANDBOX_DENIED"
-  printf '{"mode":"bwrap","writable":["%s","%s"],"denied_writes":%s}' \
-    "$(_flat_json_escape "${SANDBOX_WT_PATH:-${WT:-}}")" "$(_flat_json_escape "$tmp")" "$denied"
+  # `writable` stays EXACTLY the two bound host paths (worktree + scratch dir): existing suites
+  # pin it as a two-entry list. The outbox leaf is also bound writable (plan 2026-12-19 P1), but
+  # it rides its own additive `outbox` member (null when no ticket resolved), never a third
+  # writable entry.
+  local outbox_json="null"
+  if [ -n "${SANDBOX_OUTBOX_PATH:-${SANDBOX_OUTBOX:-}}" ]; then
+    outbox_json="\"$(_flat_json_escape "${SANDBOX_OUTBOX_PATH:-${SANDBOX_OUTBOX:-}}")\""
+  fi
+  printf '{"mode":"bwrap","writable":["%s","%s"],"outbox":%s,"denied_writes":%s}' \
+    "$(_flat_json_escape "${SANDBOX_WT_PATH:-${WT:-}}")" "$(_flat_json_escape "$tmp")" "$outbox_json" "$denied"
 }
 
 # The endpoint pre-probe (scripts/lib/endpoint-probe.sh) found the local endpoint down or busy BEFORE any
@@ -11312,6 +11385,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
       "$5" exec --ignore-user-config --model "$2" \
       ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
+      -c shell_environment_policy.inherit=all \
       -c "model_reasoning_effort=\"$3\"" \
       --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
@@ -11327,6 +11401,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
             "$5" exec --ignore-user-config --model "$2" \
             ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
+            -c shell_environment_policy.inherit=all \
             -c "model_reasoning_effort=\"$3\"" \
             --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
       fi
@@ -14222,7 +14297,7 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -14251,7 +14326,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
+    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true

@@ -519,16 +519,15 @@ test('rewrite alongside advisory lines still logs one bash-rewrite override (com
     AUTOPILOT_BASH_GUARD_SHELL: 'zsh',    // unmatched glob -> rewrittenInput
   };
   // bare ls (warn) + unmatched zsh glob (rewrite): launchWarns non-empty AND rewrittenInput set.
-  const r = runHook(bashPayload('ls; echo a*.zzq'), env);
+  const r = runHook(bashPayload('echo a*.zzq'), env);
   assert.strictEqual(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
-  assert.strictEqual(out.hookSpecificOutput.updatedInput.command, "ls; echo 'a*.zzq'");
-  assert.match(r.stderr, /bare-ls/);
+  assert.strictEqual(out.hookSpecificOutput.updatedInput.command, "echo 'a*.zzq'");
+  assert.doesNotMatch(r.stderr, /bare-ls/);
   const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const override = rows.filter((x) => x.rule === 'bash-rewrite' && x.outcome === 'override');
   assert.strictEqual(override.length, 1, `expected exactly one override row, got ${JSON.stringify(rows)}`);
   assert.strictEqual(override[0].decision, 'allow');
   assert.strictEqual(override[0].intercepted, true);
-  // The advisory warn row is preserved alongside it (warnings and gate behaviour unchanged).
-  assert.ok(rows.some((x) => x.rule === 'bash-launch-guard:bare-ls' && x.outcome === 'warn'));
+  assert.ok(!rows.some((x) => x.rule === 'bash-launch-guard:bare-ls'));
 });

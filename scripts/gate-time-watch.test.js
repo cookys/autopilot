@@ -20,6 +20,11 @@ function setup({ runs, kind = 'fast', durations = [], reds = [], list = '[]', li
   const log = path.join(d, 'open.log');
   const env = {
     ...process.env,
+    // Both passes are date-gated (defaults 2026-12-17 review / 2026-12-20 apply): pin them far away unless a test
+    // overrides them, so an ordinary test never opens the review task nor apply-edits the real repo this script
+    // lives in. extraEnv spreads last so a test's own AUTOPILOT_GATE_REVIEW_AT / _APPLY_AT wins.
+    AUTOPILOT_GATE_REVIEW_AT: '2999-01-01T00:00:00Z',
+    AUTOPILOT_GATE_APPLY_AT: '2999-01-01T00:00:00Z',
     ...extraEnv,
     AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv'),
     AUTOPILOT_GATE_WATCH_OPEN_CMD: `{ echo "$1"; cat; } >> ${JSON.stringify(log)}`,
@@ -106,7 +111,9 @@ esac
   fs.writeFileSync(runs, runsSec.map((s) => `${iso}\t${s}\tfast\t-\n`).join(''));
   fs.writeFileSync(path.join(d, 'test-durations.tsv'), 'a.test.js\t50\n');
   fs.writeFileSync(path.join(d, 'test-reds.tsv'), '');
-  const env = { ...process.env, ...extraEnv, PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') };
+  // Both date-gated passes pinned far away before extraEnv: a review-opening test writes gate-14d-review-opened
+  // in the same process, which would otherwise let applyDueStep edit the real repo this script lives in.
+  const env = { ...process.env, AUTOPILOT_GATE_REVIEW_AT: '2999-01-01T00:00:00Z', AUTOPILOT_GATE_APPLY_AT: '2999-01-01T00:00:00Z', ...extraEnv, PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') };
   delete env.AUTOPILOT_GATE_WATCH_OPEN_CMD;
   delete env.AUTOPILOT_GATE_WATCH_LIST_CMD;
   const r = spawnSync(process.execPath, [JS], { env, encoding: 'utf8' });
@@ -194,4 +201,203 @@ test('--review-list prints the complete lists past the 3500-byte task cap and ha
   assert.ok(r.stdout.includes('long-name-padding-padding-0.test.js') && r.stdout.includes('long-name-padding-padding-149.test.js'));
   assert.ok(!r.stdout.includes('截斷'));
   assert.strictEqual(fs.existsSync(path.join(d, 'gate-14d-review-opened')), false);
+});
+
+// ── --apply-review: landing the 14-day judgment (move-out = the marker line, never deletion) ──
+// The script edits the repo it lives in, so each apply test copies it into a fixture repo first.
+function applyRepo({ durations = [], reds = [], suites = {} } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-apply-'));
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  fs.copyFileSync(JS, path.join(root, 'scripts', 'gate-time-watch.js'));
+  for (const [p, body] of Object.entries(suites)) {
+    const f = path.join(root, p);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, body);
+  }
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-apd-'));
+  fs.writeFileSync(path.join(d, 'test-durations.tsv'), durations.map(([p, s]) => `${p}\t${s}\n`).join(''));
+  fs.writeFileSync(path.join(d, 'test-reds.tsv'), reds.map(([p, days]) => `${new Date(Date.now() - days * DAY).toISOString()}\t${p}\tfail\t-\n`).join(''));
+  const baseEnv = {
+    ...process.env,
+    AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv'),
+    // Keep the automatic review/apply passes out of the way unless a test pins them: the bare run
+    // must not open the review task or apply the split on its own.
+    AUTOPILOT_GATE_REVIEW_AT: '2999-01-01T00:00:00Z',
+    AUTOPILOT_GATE_APPLY_AT: '2999-01-01T00:00:00Z',
+  };
+  return {
+    root,
+    d,
+    run: (args = ['--apply-review'], extraEnv = {}) => spawnSync(process.execPath, [path.join(root, 'scripts', 'gate-time-watch.js'), ...args], { env: { ...baseEnv, ...extraEnv }, encoding: 'utf8' }),
+  };
+}
+
+const appliedRows = (d) => (fs.existsSync(path.join(d, 'gate-review-applied.tsv')) ? fs.readFileSync(path.join(d, 'gate-review-applied.tsv'), 'utf8').trim().split('\n').filter(Boolean) : []);
+
+test('apply-review: the marker lands on the delete candidate and off the put-back candidate, one row each', () => {
+  const { root, d, run } = applyRepo({
+    durations: [['hooks/tests/never.test.sh', 30], ['hooks/tests/red.test.sh', 40], ['hooks/tests/fast.test.sh', 3]],
+    reds: [['hooks/tests/red.test.sh', 2]],
+    suites: {
+      'hooks/tests/never.test.sh': '#!/usr/bin/env bash\nexit 0\n',
+      'hooks/tests/red.test.sh': '#!/usr/bin/env bash\n# fast-gate: full-only (old reason)\nexit 0\n',
+      'hooks/tests/fast.test.sh': '#!/usr/bin/env bash\nexit 0\n',
+    },
+  });
+  const r = run();
+  assert.strictEqual(r.status, 0, r.stderr);
+  const never = fs.readFileSync(path.join(root, 'hooks/tests/never.test.sh'), 'utf8');
+  assert.ok(never.startsWith('# fast-gate: full-only'), 'the marker is line 1');
+  assert.ok(never.includes('#!/usr/bin/env bash'), 'the shebang survives below it');
+  const red = fs.readFileSync(path.join(root, 'hooks/tests/red.test.sh'), 'utf8');
+  assert.ok(!red.includes('fast-gate'), 'the put-back candidate lost its marker');
+  assert.strictEqual(fs.readFileSync(path.join(root, 'hooks/tests/fast.test.sh'), 'utf8'), '#!/usr/bin/env bash\nexit 0\n', 'a fast suite is untouched');
+  const rows = appliedRows(d);
+  assert.strictEqual(rows.length, 2);
+  assert.ok(rows[0].includes('\tapply\tmove-out\thooks/tests/never.test.sh\t30'));
+  assert.ok(rows[1].includes('\tapply\tput-back\thooks/tests/red.test.sh\t40'));
+});
+
+test('apply-review is idempotent: a second run changes nothing and appends nothing', () => {
+  const { root, d, run } = applyRepo({
+    durations: [['hooks/tests/a.test.sh', 30]],
+    suites: { 'hooks/tests/a.test.sh': '#!/usr/bin/env bash\nexit 0\n' },
+  });
+  assert.strictEqual(run().status, 0);
+  const after = fs.readFileSync(path.join(root, 'hooks/tests/a.test.sh'), 'utf8');
+  const rows = appliedRows(d);
+  const again = run();
+  assert.strictEqual(again.status, 0, again.stderr);
+  assert.strictEqual(fs.readFileSync(path.join(root, 'hooks/tests/a.test.sh'), 'utf8'), after, 'no second marker');
+  assert.deepStrictEqual(appliedRows(d), rows, 'no second row');
+});
+
+test('negative control: a suite that fails within 14 days is never moved out — it is put back', () => {
+  const { root, run } = applyRepo({
+    durations: [['hooks/tests/red.test.sh', 40]],
+    reds: [['hooks/tests/red.test.sh', 1]],
+    suites: { 'hooks/tests/red.test.sh': '#!/usr/bin/env bash\nexit 0\n' },
+  });
+  assert.strictEqual(run().status, 0);
+  const text = fs.readFileSync(path.join(root, 'hooks/tests/red.test.sh'), 'utf8');
+  assert.ok(!text.includes('fast-gate'), 'a recently-red suite keeps its place in the gate');
+});
+
+test('negative control: a missing candidate fails the run (exit 3) instead of silently skipping it', () => {
+  const { d, run } = applyRepo({ durations: [['hooks/tests/ghost.test.sh', 30]], suites: {} });
+  const r = run();
+  assert.strictEqual(r.status, 3);
+  assert.match(r.stderr, /ghost\.test\.sh/);
+  assert.deepStrictEqual(appliedRows(d), [], 'nothing is recorded for a failed path');
+});
+
+test('negative control: a stale marker past the 40-line window is replaced, not stacked', () => {
+  const pad = Array.from({ length: 42 }, (_, i) => `# pad line ${i}`).join('\n');
+  const stale = `#!/usr/bin/env bash\n${pad}\n# fast-gate: full-only (stale, out of the window)\nexit 0\n`;
+  const { root, run } = applyRepo({ durations: [['hooks/tests/a.test.sh', 30]], suites: { 'hooks/tests/a.test.sh': stale } });
+  assert.strictEqual(run().status, 0);
+  const text = fs.readFileSync(path.join(root, 'hooks/tests/a.test.sh'), 'utf8');
+  assert.ok(text.startsWith('# fast-gate: full-only'), 'the visible marker is line 1');
+  assert.strictEqual(text.split('\n').filter((l) => /fast-gate: full-only/.test(l)).length, 1, 'exactly one marker line');
+  assert.ok(text.includes('#!/usr/bin/env bash'), 'the rest of the suite is intact');
+});
+
+test('automatic apply: silent before the open marker or the date; after both it lands once and skips applied paths', () => {
+  const durations = [['hooks/tests/a.test.sh', 30]];
+  const suites = { 'hooks/tests/a.test.sh': '#!/usr/bin/env bash\nexit 0\n' };
+  const mk = (opts) => applyRepo({ durations, suites, ...opts });
+  // before the review task was opened: never applies
+  const a = mk();
+  const before = a.run([]);
+  assert.strictEqual(before.status, 0, before.stderr);
+  assert.ok(!fs.readFileSync(path.join(a.root, 'hooks/tests/a.test.sh'), 'utf8').includes('fast-gate'));
+  // opened, but the apply date is in the future: silent
+  fs.writeFileSync(path.join(a.d, 'gate-14d-review-opened'), 'x\n');
+  const future = a.run([], { AUTOPILOT_GATE_APPLY_AT: '2999-01-01T00:00:00Z' });
+  assert.strictEqual(future.status, 0);
+  assert.ok(!fs.readFileSync(path.join(a.root, 'hooks/tests/a.test.sh'), 'utf8').includes('fast-gate'));
+  // both in the past: lands once, then the applied row skips it on the next run (silent, no output)
+  const now = a.run([], { AUTOPILOT_GATE_APPLY_AT: '2000-01-01T00:00:00Z' });
+  assert.strictEqual(now.status, 0, now.stderr);
+  assert.match(now.stdout, /moved out 1/);
+  const again = a.run([], { AUTOPILOT_GATE_APPLY_AT: '2000-01-01T00:00:00Z' });
+  assert.strictEqual(again.status, 0);
+  assert.strictEqual(again.stdout, '', 'an all-applied split is silent');
+  assert.strictEqual(appliedRows(a.d).length, 1, 'still exactly one row');
+});
+
+test('the automatic pass runs inside the default invocation once its date and open marker are both past', () => {
+  const { root, d, run } = applyRepo({ durations: [['hooks/tests/a.test.sh', 30]], suites: { 'hooks/tests/a.test.sh': '#!/usr/bin/env bash\nexit 0\n' } });
+  fs.writeFileSync(path.join(d, 'gate-14d-review-opened'), 'x\n');
+  const listed = run(['--review-list']);
+  assert.strictEqual(listed.status, 0);
+  assert.ok(!fs.readFileSync(path.join(root, 'hooks/tests/a.test.sh'), 'utf8').includes('fast-gate'), '--review-list has no side effects');
+  const quiet = { AUTOPILOT_GATE_APPLY_AT: '2000-01-01T00:00:00Z', AUTOPILOT_GATE_WATCH_OPEN_CMD: 'cat > /dev/null', AUTOPILOT_GATE_WATCH_LIST_CMD: 'echo []' };
+  const bare = run([], quiet);
+  assert.strictEqual(bare.status, 0, bare.stderr);
+  assert.ok(fs.readFileSync(path.join(root, 'hooks/tests/a.test.sh'), 'utf8').startsWith('# fast-gate: full-only'), 'the bare run applied the split');
+});
+
+// Negative control for the marker form: node only special-cases a `#!` shebang on line 1, so a `#` marker above a
+// JS suite's shebang is a syntax error (the suite would leave the fast gate and stop loading), and a `//` marker
+// above the shebang pushes it to line 2 and breaks the file just the same. Shell keeps `#` at line 1. This case is
+// red while the marker is one fixed form at a fixed position.
+test('negative control: a moved-out .test.js still passes node --check and node --test', () => {
+  const { root, run } = applyRepo({
+    durations: [['hooks/tests/never.test.js', 30], ['hooks/tests/red.test.js', 40]],
+    reds: [['hooks/tests/red.test.js', 2]],
+    suites: {
+      'hooks/tests/never.test.js': '#!/usr/bin/env node\nconst t = require("node:test");\nt("ok", () => {});\n',
+      'hooks/tests/red.test.js': '// fast-gate: full-only (old reason)\nconst t = require("node:test");\nt("ok", () => {});\n',
+    },
+  });
+  const ok = (label, res) => assert.strictEqual(res.status, 0, `${label}: ${res.stderr}`);
+  ok('apply-review', run());
+  const js = path.join(root, 'hooks/tests/never.test.js');
+  const lines = fs.readFileSync(js, 'utf8').split('\n');
+  assert.strictEqual(lines[0], '#!/usr/bin/env node', 'the shebang stays on line 1');
+  assert.ok(/^\/\/ fast-gate: full-only/.test(lines[1]), `the JS marker is line 2 (got ${JSON.stringify(lines[1])})`);
+  assert.strictEqual(lines.filter((l) => /fast-gate: full-only/.test(l)).length, 1, 'exactly one marker line');
+  ok('node --check', spawnSync(process.execPath, ['--check', js], { encoding: 'utf8' }));
+  ok('node --test', spawnSync(process.execPath, ['--test', js], { encoding: 'utf8' }));
+  // The put-back candidate keeps no marker and still parses.
+  const back = path.join(root, 'hooks/tests/red.test.js');
+  assert.ok(!fs.readFileSync(back, 'utf8').includes('fast-gate'), 'the marker is gone');
+  ok('node --check (put-back)', spawnSync(process.execPath, ['--check', back], { encoding: 'utf8' }));
+});
+
+// The automatic pass lands only paths with no `apply` row. One new candidate must not reopen the recorded
+// ones: a suite an operator restored by hand stays restored, and no second row is appended for a recorded path.
+test('automatic apply: a new candidate does not reopen or re-record a path already applied', () => {
+  const durations = [['hooks/tests/old.test.sh', 30], ['hooks/tests/new.test.sh', 60]];
+  const suites = {
+    'hooks/tests/old.test.sh': '#!/usr/bin/env bash\nexit 0\n',
+    'hooks/tests/new.test.sh': '#!/usr/bin/env bash\nexit 0\n',
+  };
+  const { root, d, run } = applyRepo({ durations, suites });
+  fs.writeFileSync(path.join(d, 'gate-14d-review-opened'), 'x\n');
+  const past = { AUTOPILOT_GATE_APPLY_AT: '2000-01-01T00:00:00Z' };
+  const writeDurs = (rows) => fs.writeFileSync(path.join(d, 'test-durations.tsv'), rows.map(([p, s]) => `${p}\t${s}\n`).join(''));
+  assert.match(run([], past).stdout, /moved out 2/);
+  const rowsAfterFirst = appliedRows(d);
+  assert.strictEqual(rowsAfterFirst.length, 2);
+  // An operator restores one recorded suite into the gate by hand.
+  fs.writeFileSync(path.join(root, 'hooks/tests/new.test.sh'), '#!/usr/bin/env bash\nexit 0\n');
+  // A third slow candidate shows up later.
+  fs.writeFileSync(path.join(root, 'hooks/tests/extra.test.sh'), '#!/usr/bin/env bash\nexit 0\n');
+  writeDurs([...durations, ['hooks/tests/extra.test.sh', 90]]);
+  const second = run([], past);
+  assert.strictEqual(second.status, 0, second.stderr);
+  assert.match(second.stdout, /moved out 1/, 'only the new suite is landed');
+  assert.ok(!fs.readFileSync(path.join(root, 'hooks/tests/new.test.sh'), 'utf8').includes('fast-gate'), 'the restored suite is not re-moved-out');
+  assert.ok(fs.readFileSync(path.join(root, 'hooks/tests/extra.test.sh'), 'utf8').startsWith('# fast-gate: full-only'), 'the new suite is landed');
+  assert.deepStrictEqual(appliedRows(d).slice(0, 2), rowsAfterFirst, 'the earlier rows are not rewritten');
+  assert.strictEqual(appliedRows(d).filter((r) => r.includes('hooks/tests/new.test.sh')).length, 1, 'no second row for a recorded path');
+});
+
+test('usage: an unknown flag is exit 2 and names all three modes', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-usage-'));
+  const r = spawnSync(process.execPath, [JS, '--bogus'], { env: { ...process.env, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') }, encoding: 'utf8' });
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /--selftest \| --review-list \| --apply-review/);
 });

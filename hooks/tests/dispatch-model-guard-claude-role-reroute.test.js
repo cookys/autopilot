@@ -77,6 +77,49 @@ test('Task + Role foreman is denied', () => {
   assertDenied(runGuard(HOOK, agent({ role: 'foreman', tool: 'Task', model: 'grok-4.7' })), 'foreman');
 });
 
+// claude-native OAuth failure exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0, 2026-12-19): a
+// sonnet model with Role foreman on the Claude Agent tool passes — the sonnet foreman can only
+// be spawned by the Agent tool when dispatch-hetero claude-native OAuth is down. Implementer
+// and every non-sonnet model stay denied; other brief-header checks are untouched.
+function assertWorkerAllow(res, label) {
+  assert.equal(res.status, 0, label);
+  assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny', label);
+  assert.doesNotMatch(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/, label);
+}
+
+test('Agent + Role foreman on sonnet passes (claude-native OAuth failure exemption)', () => {
+  assertWorkerAllow(runGuard(HOOK, agent({ role: 'foreman', model: 'sonnet' })), 'sonnet+foreman');
+  assertWorkerAllow(runGuard(HOOK, agent({ role: 'foreman', model: 'claude-sonnet-4-5' })), 'claude-sonnet-4-5+foreman');
+  assertWorkerAllow(runGuard(HOOK, agent({ role: 'foreman', model: 'claude-sonnet-5-5' })), 'claude-sonnet-5-5+foreman');
+});
+
+test('Role foreman on a model that merely contains "sonnet" stays denied (g1 substring fix)', () => {
+  // The exemption matches the WHOLE model string; a delimited or embedded "sonnet" token
+  // inside another model name is not the sonnet model (grok g1 sonnet-token-substring).
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', model: 'opus-sonnet' })), 'opus-sonnet+foreman');
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', model: 'haiku/sonnet' })), 'haiku/sonnet+foreman');
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', model: 'claude-opus-sonnet-4' })), 'claude-opus-sonnet-4+foreman');
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', model: 'notsonnet' })), 'notsonnet+foreman');
+});
+
+test('Role foreman on a non-sonnet model stays denied', () => {
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', model: 'fable' })), 'fable+foreman');
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', model: 'opus' })), 'opus+foreman');
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', model: 'haiku' })), 'haiku+foreman');
+  // Model unspecified (empty): not the sonnet exemption — still denied.
+  const noModel = agent({ role: 'foreman', model: 'sonnet' });
+  noModel.tool_input.model = '';
+  noModel.tool_input.prompt = noModel.tool_input.prompt.replace(/^Engine: \S+$/m, 'Engine:');
+  assertDenied(runGuard(HOOK, noModel), 'no-model+foreman');
+});
+
+test('Role implementer on sonnet stays denied (standing local-engine rule)', () => {
+  // Negative control pair: this is the sonnet+implementer deny, already asserted at the top of
+  // this file; re-asserted here so the exemption block reads as one decision table.
+  assertDenied(runGuard(HOOK, agent({ role: 'implementer', model: 'sonnet' })), 'sonnet+implementer');
+  assertDenied(runGuard(HOOK, agent({ role: 'implementer', model: 'claude-sonnet-4-5' })), 'claude-sonnet+implementer');
+});
+
 test('Agent + subagent_type autopilot:probe is allowed', () => {
   const res = runGuard(HOOK, agent({ subagentType: 'autopilot:probe' }));
   assert.equal(res.status, 0);

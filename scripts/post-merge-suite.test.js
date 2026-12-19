@@ -20,6 +20,11 @@ function envWithFleet(log) {
   delete e.NODE_TEST_WORKER_ID;
   delete e.AUTOPILOT_TOKEN_SEAT;
   delete e.AUTOPILOT_SESSION_ID;
+  // gate-time-watch's review and apply passes are date-gated (2026-12-17 / 2026-12-20 defaults): pin both far
+  // away so the watcher stays silent unless a test exercises it — a fired review pass would write a second
+  // line into the fleet log and break the one-line assertions below.
+  e.AUTOPILOT_GATE_REVIEW_AT = '2999-01-01T00:00:00Z';
+  e.AUTOPILOT_GATE_APPLY_AT = '2999-01-01T00:00:00Z';
   return e;
 }
 

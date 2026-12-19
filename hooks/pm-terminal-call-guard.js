@@ -24,8 +24,7 @@
  * Kept: a `--successor` or MCP `successor` is upper-cased and must already be the full 26 characters (a short
  * value refuses this one call and is not prefix-resolved). A successor named that way, or by a `殘餘: successor:`
  * line, must not be the cancelled task itself, and the show-based checks: cancel `併入 <id>` / `merge into <id>` /
- * successor targets must exist and not be terminal; an
- * accept's done_when items need refs. Class: action-guard (docs/dev/hook-gate-classes.md): an unreadable `task show` in
+ * successor targets must exist and not be terminal. Class: action-guard (docs/dev/hook-gate-classes.md): an unreadable `task show` in
  * those checks allows this call and logs the id and reason.
  *
  * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
@@ -33,9 +32,8 @@
  *
  * Waive (PM ruling A, 01M9CY737K7T7JEJ22JJXY1KHC): the server-side M9 waive channel takes `waive:
  * ["<n>:<reason>", ...]` on task_accept (Bash: `--waive "<n>:<reason>"`, repeatable); n is the 1-based
- * done_when item number (F.itemsOf order) and a non-blank reason exempts that item from the ref check.
- * A malformed entry, a blank reason, an out-of-range n or a variable value refuses the call and names
- * the entry. A passed waive writes one `waive_accept` audit row.
+ * done_when item number (F.itemsOf order). A malformed entry, a blank reason, a variable value or an
+ * out-of-range n refuses the call and names the entry. A passed waive writes one `waive_accept` audit row.
  *
  * Post mode (`--post`): the server receipt of a waive accept (PM ruling A condition 1). The same file
  * is registered as a post-tool-chain --parallel member (PARALLEL_SPEC, matcher mcp__fleet__task_accept);
@@ -712,19 +710,8 @@ function parseWaive(raw, itemCount, problems) {
   return map;
 }
 
-// IMP-160: an item text is quoted inside one problem line, so newlines/tabs collapse to spaces the
-// way unknownProblem's tail does; a long text is clipped so one item cannot bury the rest.
-const TEXT_CLIP = 80;
-function oneLine(text) {
-  if (typeof text !== 'string') return '';
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > TEXT_CLIP ? `${flat.slice(0, TEXT_CLIP)}…` : flat;
-}
-
-// IMP-160: the ref slot left in the copy-paste command. The hook reads only `task show`, which
-// carries no delivery record, so it cannot know a real ref — it substitutes the item number (the
-// part the reader used to have to recount) and leaves the ref itself to be filled in.
-const REF_PLACEHOLDER = '<ref：sha 或證據檔路徑>';
+// IMP-160 was the missing-ref message; the ref check itself was removed (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E):
+// a done_when item without a ref no longer blocks an accept. The waive pass below only validates entries.
 
 function showCheckProblems(c, env, deps, problems) {
   if (!checkDeadline) checkDeadline = Date.now() + CHECK_BUDGET_MS;
@@ -750,25 +737,13 @@ function showCheckProblems(c, env, deps, problems) {
       if (readKind(r) === 'unknown') logUnreadable(c.id, r && r.why || 'task show unreadable');
       return;
     }
-    // PM ruling A: a waive entry "<n>:<reason>" exempts done_when item n from the ref check. A
-    // variable value on Bash cannot be read statically and refuses the call. Everything not waived
-    // still needs a ref.
+    // The done_when ref check was removed (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E): an item without
+    // a ref no longer blocks an accept. The waive entries below are still validated (format, range)
+    // and a passed waive still writes one audit row; a variable value on Bash cannot be read
+    // statically and refuses the call.
     if (c.waiveDyn) problems.push('waive 的理由是變數或命令替換，無法靜態確認');
     const items = F.itemsOf(r.task);
     const waived = parseWaive(Array.isArray(c.waive) ? c.waive : [], items.length, problems);
-    const missing = items.map((it, i) => ({ it, n: i + 1 })).filter(({ it, n }) => !F.hasRef(it) && !waived.has(n));
-    if (missing.length) {
-      // IMP-160: name WHICH items are missing (1-based done_when number + verbatim text) and give one
-      // attach command per item that can be copied as written. The literal `<n>`/`<ref>` placeholders
-      // are what made the old message unreadable to act on: the number and the text were both there,
-      // but nothing tied them together, so the reader had to count items again to build the command.
-      const rows = missing.map(({ it, n }) => {
-        const text = oneLine(it.text) || JSON.stringify(it);
-        return `第 ${n} 項「${text}」`;
-      });
-      const cmds = missing.map(({ n }) => `fleet task done-when ${c.id} attach ${n} ${REF_PLACEHOLDER}`);
-      problems.push(`done_when 有 ${missing.length} 項沒有 ref：${rows.join('；')}。補救：把每條指令最後的 ${REF_PLACEHOLDER} 換成實際 ref 後照抄執行：${cmds.join('；')}`);
-    }
     if (waived.size) waivePass = { task_id: c.id, waived: [...waived.keys()] };
   }
 }

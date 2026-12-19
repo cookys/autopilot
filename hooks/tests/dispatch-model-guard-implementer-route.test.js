@@ -38,10 +38,8 @@ function run(toolInput, env = {}) {
 }
 
 const brief = (role, extra = '') => `Engine: sonnet | Role: ${role} | Lane: t | Size: S\nUsed-by: n/a test\nFleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n${extra}Write the code.`;
-const noCost = path.join(sandbox, 'nocost.md');
-fs.writeFileSync(noCost, '- require_cost_line: off\n');
 const warnCfg = path.join(sandbox, 'warn.md');
-fs.writeFileSync(warnCfg, '- require_cost_line: off\n- mode: warn\n');
+fs.writeFileSync(warnCfg, '- mode: warn\n');
 const cases = [];
 const t = (name, fn) => cases.push([name, fn]);
 
@@ -129,13 +127,13 @@ const ledger = (name) => {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];
 };
 t('allowed opus brief runs sonnet and is not logged as opus', () => {
-  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
+  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1') });
   assert.strictEqual(out.updatedInput.model, 'sonnet');
   assert.ok(out.updatedInput.prompt.startsWith('Engine: sonnet |'));
   assert.deepStrictEqual(ledger('led1').map((r) => r.model), ['sonnet']);
 });
 t('opus brief without Model-Reason is still denied and logged as opus', () => {
-  const out = run({ model: 'opus', prompt: opusBrief('') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led2'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
+  const out = run({ model: 'opus', prompt: opusBrief('') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led2') });
   assert.strictEqual(out.permissionDecision, 'deny');
   assert.deepStrictEqual(ledger('led2').map((r) => r.model), ['opus']);
 });

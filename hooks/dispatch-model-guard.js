@@ -24,9 +24,6 @@
  * Implementer/author briefs are also rewritten to the sonnet-foreman + pool-picked engine route
  * (lib/implementer-route.js, lib/implementer-pick.js; opt out per brief with `Implementer-exception: <reason>`).
  * Guards expensive engines during implementation dispatches (default: fable,opus via guarded_models_implementing).
- * Enforces self-declared engine headers on prompt line 1 matching the dispatch model (default: on via require_engine_header).
- * Requires a Cost line in the first 6 lines when the effective model is fable or opus
- * (default: on via require_cost_line). An `(intentional: …)` Engine header does not skip it.
  *
  * Headless (`claude -p`) behavior — verified 2026-09-04 on CC 2.1.259, both with and
  * without --dangerously-skip-permissions: an "ask" from a PreToolUse hook does NOT wedge
@@ -58,8 +55,6 @@ const {
   hasValidUsedBy,
   hasStagesHeader,
   stagesLineForSize,
-  headerDenialSuffix,
-  missingCostLine,
   costLineFor,
   isOpusFableModel,
 } = require('./lib/brief-header-template.js');
@@ -82,7 +77,7 @@ const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
 const { opusImplBlock } = require('./lib/opus-impl-block.js');
-const { advise: adviseRoute, escalationDecision } = require('../scripts/lib/route-fallback.js');
+const { advise: adviseRoute } = require('../scripts/lib/route-fallback.js');
 const { chairIsClaude } = require('./agent-dispatch-shed.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
@@ -148,8 +143,6 @@ function briefLintWarning(prompt) {
 const DEFAULTS = {
   guarded_models: ['fable'],
   guarded_models_implementing: ['fable', 'opus'],
-  require_engine_header: 'on',
-  require_cost_line: 'on',
   brief_size_used_by: 'warn', // D8b: warn by default; deny only after the PM flips it
   mode: 'remind', // v2.36.9: was 'ask' — remind the agent, never open a dialog
 };
@@ -207,20 +200,6 @@ function loadConfig(cwd) {
     guardedImplementing = tokens.length ? tokens : DEFAULTS.guarded_models_implementing;
   }
 
-  // require_engine_header: on | off; garbage → on (fail-closed)
-  let requireEngineHeader = DEFAULTS.require_engine_header;
-  if (Object.prototype.hasOwnProperty.call(parsed, 'require_engine_header')) {
-    const v = String(parsed.require_engine_header || '').trim().toLowerCase();
-    requireEngineHeader = (v === 'on' || v === 'off') ? v : 'on';
-  }
-
-  // require_cost_line: on | off; garbage → on (fail-closed), same as require_engine_header
-  let requireCostLine = DEFAULTS.require_cost_line;
-  if (Object.prototype.hasOwnProperty.call(parsed, 'require_cost_line')) {
-    const v = String(parsed.require_cost_line || '').trim().toLowerCase();
-    requireCostLine = (v === 'on' || v === 'off') ? v : 'on';
-  }
-
   // brief_size_used_by: warn | deny; default warn (deny only after the PM flips it)
   let briefSizeUsedBy = DEFAULTS.brief_size_used_by;
   if (Object.prototype.hasOwnProperty.call(parsed, 'brief_size_used_by')) {
@@ -238,8 +217,6 @@ function loadConfig(cwd) {
   return {
     guarded_models: guarded,
     guarded_models_implementing: guardedImplementing,
-    require_engine_header: requireEngineHeader,
-    require_cost_line: requireCostLine,
     brief_size_used_by: briefSizeUsedBy,
     mode,
   };
@@ -803,21 +780,6 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
   emitDeny(msg);
 }
 
-// Fable/opus only. Intentional does not skip this. Exits on deny.
-// Model present: after the engine-header check, before the guarded-engine allow.
-// Model absent: not called — the effective model is the sonnet worker default, which
-// never triggers a fable/opus cost line.
-function denyIfMissingCostLine(config, prompt, modelForCost) {
-  if (config.require_cost_line !== 'on') return;
-  if (!missingCostLine(prompt, modelForCost)) return;
-  const line = costLineFor(modelForCost);
-  handleDeny(
-    'dispatch-model-guard: require_cost_line: add this line within the first 6 lines: ' + line
-    + gateHint('在 brief 前 6 行補上這行 Cost line 再派工', 'hooks/README.md'),
-    config.mode,
-  );
-}
-
 function applyCpRoute(prompt, model, advisories, mode) {
   let result;
   try {
@@ -831,14 +793,6 @@ function applyCpRoute(prompt, model, advisories, mode) {
     process.stderr.write(`dispatch-model-guard: route probe failed — allowing (fail-open): ${message}\n`);
   } else if (result && result.line) {
     advisories.push(result.line);
-  }
-  const gate = escalationDecision(prompt, model, result && result.line ? result.engine : null);
-  if (gate.needed) {
-    handleDeny(
-      "dispatch-model-guard: dispatched engine is above the CP default — add a line 'Escalation: <signal>'"
-      + gateHint("在 brief 加一行 Escalation: <signal>（訊號見 references/model-routing.md）", 'hooks/README.md'),
-      mode,
-    );
   }
 }
 
@@ -854,7 +808,7 @@ function handleDeny(reason, mode) {
     })}\n`);
     process.exit(0);
   }
-  // denial on fail-closed header check (mode !== 'warn')
+  // denial on fail-closed paths (mode !== 'warn')
   emitDeny(reason);
 }
 
@@ -1113,14 +1067,11 @@ try {
   const model = modelRaw.toLowerCase();
 
   // model empty: the worker-level default decides outright — allow on sonnet via
-  // updatedInput. The header check has nothing to match against and does not run
-  // (a header check on an empty model would deny before the default could take
-  // effect, making the default dead behaviour).
+  // updatedInput.
   if (!model) {
     const promptAbsent = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
-    // No model to run: the effective model is the sonnet default, so the fable/opus
-    // Cost line does not apply (the sonnet line is advisory only). The brief checks
-    // that need no model still run, exactly as on the old allow path.
+    // No model to run: the effective model is the sonnet default. The brief checks
+    // that need no model still run.
     checkPmFleetTask(input, toolInput, promptAbsent);
     checkMechanicalReroute(input, toolInput, promptAbsent);
     checkReadonlyRoleShadow(toolInput, promptAbsent);
@@ -1162,36 +1113,6 @@ try {
       break;
     }
   }
-
-  // require_engine_header check (model present)
-  if (config.require_engine_header === 'on') {
-
-    let headerMatch = false;
-    if (firstLine !== null) {
-      const m = firstLine.match(/^Engine:\s*(\S+)/);
-      if (m) {
-        const token = m[1].toLowerCase();
-        if (token === model || token.startsWith(model + '@')) {
-          headerMatch = true;
-        }
-      }
-    }
-
-    if (!headerMatch) {
-      const got = firstLine !== null ? firstLine : '(none)';
-      handleDeny(
-        `dispatch-model-guard: prompt line 1 must be "Engine: <model>…" matching model: ${modelRaw} (got: ${got}). `
-        + 'Generate the header with scripts/dispatch-brief-header.js.'
-        + headerDenialSuffix(promptRaw, modelRaw, { engineBy: 'self', laneBy: 'other' })
-        + gateHint('brief 第 1 行改成與 model: 一致的 "Engine: <model>"', 'hooks/README.md'),
-        config.mode
-      );
-    }
-  }
-
-  // Cost line, after the header check and before the guarded-engine allow.
-  // `(intentional: …)` does not skip it: handleGuard's allow path is below.
-  denyIfMissingCostLine(config, promptRaw, modelRaw);
 
   // PM Console hard block: Engine dispatches require an open Fleet-Task, except read-only types.
   checkPmFleetTask(input, toolInput, promptRaw);

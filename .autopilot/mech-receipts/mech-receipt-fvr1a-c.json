@@ -1,0 +1,65 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-fvr1a-c.md@e107fbe201d3af9935afa3c2f0dbfcebcaa2acd7#fvr1a-c",
+  "plan_base_sha": "e107fbe201d3af9935afa3c2f0dbfcebcaa2acd7",
+  "trio_artifact": "trio-fvr1a-c.json",
+  "pm_ruling": "01MA6YCH9C97Z91X06BMA4GBMC",
+  "note": "PM ruling 01MA6YCH9C97Z91X06BMA4GBMC: one single-seat SHIP-AS-IS review (of 23853e00aa447737306ede8f5cffe5d9e4972732) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "fvr1a-c",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "23853e00aa447737306ede8f5cffe5d9e4972732",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [cross-courier-short-assignee] REVOKED: a non-empty assignee_addr is the only holder, so ns1/cB/w1 plus assignee w1 is not held\nclass: cross-courier-mix\nclass_sites: [\"scripts/lib/seat-addr.js:60\", \"platforms/codex/plugin/scripts/lib/seat-addr.js:60\"]",
+      "findings_list": [
+        "🔵 [cross-courier-short-assignee] REVOKED: a non-empty assignee_addr is the only holder, so ns1/cB/w1 plus assignee w1 is not held\nclass: cross-courier-mix\nclass_sites: [\"scripts/lib/seat-addr.js:60\", \"platforms/codex/plugin/scripts/lib/seat-addr.js:60\"]"
+      ],
+      "no_finding_proof": "checked=scripts and platforms/codex seat-addr.js, handoff-profiles pm.js and worker.js, pm-accept-drain.sh, pm-handoff-write.js, tests/handoff-entry-fulladdr.test.js, fleet task_table assignee/assignee_addr; evidence=holderValues uses only a non-empty assignee_addr, the unit case {assignee_addr:ns1/cB/w1, assignee:w1} is false, and the worker fixture keeps bare w1 while dropping the other courier, other namespace, foreign addr-plus-short, and title-only rows; pm resume, --check, and the drain pass ns/courier/member after @-strip and AUTOPILOT_FLEET_ADDRESS fallback, and a 3-segment --seat is unchanged; conclusion=the prior mix is fixed on reachable fleet rows and the 1A full-address entry points plus short-name fallback meet the plan, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HZ59we",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "745e52b697ee19f4f111a792bbfb891c65571d4e64cf3856de261a85c7c65fd1",
+      "head_sha": "23853e00aa447737306ede8f5cffe5d9e4972732"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/handoff-profiles/pm.js",
+      "mode": "100644",
+      "before": "d33dfc8d18505ccf9d032d691030bca3f9594abd",
+      "after": "6111672b47d17590e730100e00b1cf99c13c48ae"
+    },
+    {
+      "path": "scripts/lib/handoff-profiles/worker.js",
+      "mode": "100644",
+      "before": "b7e0f1fa1d07c020ca17d402fe63ff7f5ffd0efa",
+      "after": "26360f30d4589c7bb83a2e341599e9a0e2cf973f"
+    },
+    {
+      "path": "scripts/lib/seat-addr.js",
+      "mode": "100644",
+      "before": null,
+      "after": "76151fb8602de9719157791b2225c2d3861a8db4"
+    },
+    {
+      "path": "scripts/pm-accept-drain.sh",
+      "mode": "100755",
+      "before": "618e8fd652d4325c0f3d5bc771e6fef2baaeb927",
+      "after": "e0d1ea4cbbfbe6b6964d5ed233e095f1ec505eb2"
+    },
+    {
+      "path": "scripts/pm-handoff-write.js",
+      "mode": "100644",
+      "before": "f2a04a3f648662774a3d4b6f31bf949e53e3af93",
+      "after": "ea29d8ad1146df6efafadf7d71472055b9ce3764"
+    }
+  ]
+}

@@ -37,7 +37,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `inbox-drain-gate` | Stop<br>未驗證 | — | — | — |
 | `intent-capture` | PostToolUse<br>未驗證 | — | — | — |
 | `lane-rule-landing-guard` | PreToolUse<br>未驗證 | — | — | — |
-| `lead-judge-prefilter` | PreToolUse<br>未驗證 | — | — | — |
 | `lease-progress-emit` | PostToolUse, PostToolUseFailure, PreToolUse, SubagentStart<br>未驗證 | — | — | — |
 | `lease-reclaim-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `log-error` | PostToolUse<br>未驗證 | — | — | — |

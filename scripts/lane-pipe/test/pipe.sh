@@ -243,8 +243,11 @@ out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next 
 [[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
 [[ -e "$admit/TF.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
 # Negative control (lease reuse): a rerun for the same ticket/short must keep the existing
-# child lease — no second fleet child start, child.json byte-identical. Revert the
-# child.json guard in launch.sh and the second start is recorded (red).
+# child lease — no second fleet child start, child.json byte-identical — AND must actually
+# relaunch: cid is read back from the lease on the reuse path, so the rerun never dies on an
+# unbound "$cid" before reaching after-run.sh. Revert the child.json guard in launch.sh and
+# the second start is recorded (red); drop the reuse-path cid read and the rerun aborts with
+# "cid: unbound variable" before it launches (red).
 cat >"$D/fleet" <<'FLEET'
 #!/bin/bash
 echo "$*" >> "$FLEET_CALLS"
@@ -254,10 +257,22 @@ exit 0
 FLEET
 export FLEET_CALLS=$D/fleet.calls
 : > "$FLEET_CALLS"
+# launch.sh execs "$AP/scripts/dispatch-hetero.sh"; with AP=$D that is $D/scripts/,
+# which only exists from the published-identity case further below on. Seed the
+# plain stub NOW so the TK launches here exec it instead of dying with 127
+# (No such file) — the rerun below must relaunch cleanly, not abort on a
+# missing dispatcher.
+cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
+exit 0
+DISPATCH
+chmod +x "$D/scripts/dispatch-hetero.sh"
 PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TK again "$D/brief.md" develop >/dev/null 2>&1 || true
 before=$(cat "$admit/TK.again.child.json")
 sleep 0.5
-PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TK again "$D/brief.md" develop >/dev/null 2>&1 || true
+rrc=0
+PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TK again "$D/brief.md" develop >"$D/rerun.out" 2>&1 || rrc=$?
+[[ $rrc == 0 ]] || { echo "FAIL lease-reuse rerun aborted (rc=$rrc): $(tail -3 "$D/rerun.out")"; exit 7; }
+grep -q 'child_lease_reused' "$D/rerun.out" || { echo "FAIL rerun did not report lease reuse"; exit 7; }
 [[ $(grep -c 'child start' "$FLEET_CALLS") == 1 ]] || { echo "FAIL rerun started a second child lease: $(cat "$FLEET_CALLS")"; exit 7; }
 [[ $(cat "$admit/TK.again.child.json") == "$before" ]] || { echo "FAIL rerun rewrote child.json"; exit 7; }
 cat >"$D/fleet" <<'FLEET'

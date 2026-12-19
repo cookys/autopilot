@@ -77,6 +77,12 @@ if [[ $base == origin/* ]]; then git fetch -q origin "${base#origin/}"; fi
 childfile=$STATE/runs/$task.$short.child.json
 # A rerun with a lease record already on disk keeps that lease: no new child id, file not truncated.
 if [[ -s $childfile ]]; then
+  # cid must be assigned on BOTH branches: launch.sh runs under set -u and "$cid"
+  # is forwarded to after-run.sh below, so an unset cid on the reuse path would
+  # abort the rerun (unbound variable) before the lease is ever closed.
+  # Parse failure or missing child -> empty, the same fallback after-run.sh
+  # applies ("" -> $prefix-$short-p$PPID).
+  cid=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.child||""))}catch{}' "$childfile" 2>/dev/null || true)
   echo "child_lease_reused $task $short" >&2
 else
   cid=$prefix-$short-p$$

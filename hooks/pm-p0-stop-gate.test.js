@@ -214,6 +214,8 @@ test('negative control: a gate that blocks again (decision on stdout) is caught 
   assert.notEqual(mutated, SRC);
   fs.writeFileSync(file, mutated);
   fs.copyFileSync(path.join(__dirname, 'stop-aggregator-lib.js'), path.join(dir, 'stop-aggregator-lib.js'));
+  // The lib resolves ./_shared/gate-registry.js (and hook-log.js) relative to itself; the mutant sandbox needs the tree too.
+  fs.cpSync(path.join(__dirname, '_shared'), path.join(dir, '_shared'), { recursive: true });
   const fixture = path.join(dir, 'tasks.json');
   fs.writeFileSync(fixture, JSON.stringify([task({})]));
   const r = spawnSync(process.execPath, [file], { input: JSON.stringify({ session_id: 'neg' }), encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_STATE_HOME: path.join(dir, 'state'), AUTOPILOT_LIVE_DIR: path.join(dir, 'live'),
@@ -251,6 +253,8 @@ test('negative control: a selectStalled that returns [] lets the stalled P0 thro
   const file = path.join(dir, 'pm-p0-stop-gate.js');
   fs.writeFileSync(file, mutated);
   fs.copyFileSync(path.join(__dirname, 'stop-aggregator-lib.js'), path.join(dir, 'stop-aggregator-lib.js'));
+  // The lib resolves ./_shared/gate-registry.js (and hook-log.js) relative to itself; the mutant sandbox needs the tree too.
+  fs.cpSync(path.join(__dirname, '_shared'), path.join(dir, '_shared'), { recursive: true });
   const fixture = path.join(dir, 'tasks.json');
   fs.writeFileSync(fixture, JSON.stringify([task({})]));
   const r = spawnSync(process.execPath, [file], {

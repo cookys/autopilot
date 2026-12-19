@@ -12,10 +12,10 @@ const { spawnSync } = require('child_process');
 const { implementerRoute, ROUTE_MARKER } = require('../lib/implementer-route.js');
 
 const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch-model-guard.js');
-// Worker-role Agent/Task is denied by claude-worker-agent-block (see
-// dispatch-model-guard-claude-role-reroute.test.js). This file turns that gate
-// off so it can assert the sonnet route, the opus Model-Reason deny, and that
-// warn/ask do not rewrite.
+// Worker-role Agent/Task used to be denied by claude-worker-agent-block; that rule is deleted
+// (operator ruling 2026-12-19, fleet 01MA7R9VKDB3BBTVEJJW4R13CZ). The gate-mode pin below is
+// kept so this file stays independent of the gate table either way. It asserts the sonnet
+// route, the opus Model-Reason deny, and that warn/ask do not rewrite.
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-route-'));
 
 // capacity.pace/1 fixture: pool name -> used_pct (fresh rows, dated now).
@@ -38,10 +38,8 @@ function run(toolInput, env = {}) {
 }
 
 const brief = (role, extra = '') => `Engine: sonnet | Role: ${role} | Lane: t | Size: S\nUsed-by: n/a test\nFleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n${extra}Write the code.`;
-const noCost = path.join(sandbox, 'nocost.md');
-fs.writeFileSync(noCost, '- require_cost_line: off\n');
 const warnCfg = path.join(sandbox, 'warn.md');
-fs.writeFileSync(warnCfg, '- require_cost_line: off\n- mode: warn\n');
+fs.writeFileSync(warnCfg, '- mode: warn\n');
 const cases = [];
 const t = (name, fn) => cases.push([name, fn]);
 
@@ -129,13 +127,13 @@ const ledger = (name) => {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];
 };
 t('allowed opus brief runs sonnet and is not logged as opus', () => {
-  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
+  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1') });
   assert.strictEqual(out.updatedInput.model, 'sonnet');
   assert.ok(out.updatedInput.prompt.startsWith('Engine: sonnet |'));
   assert.deepStrictEqual(ledger('led1').map((r) => r.model), ['sonnet']);
 });
 t('opus brief without Model-Reason is still denied and logged as opus', () => {
-  const out = run({ model: 'opus', prompt: opusBrief('') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led2'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
+  const out = run({ model: 'opus', prompt: opusBrief('') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led2') });
   assert.strictEqual(out.permissionDecision, 'deny');
   assert.deepStrictEqual(ledger('led2').map((r) => r.model), ['opus']);
 });

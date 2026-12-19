@@ -899,7 +899,7 @@ test('only the first few globs per command are resolved (stay silent past the ca
 
 // Drift guard: every launching rail script in scripts/ is on the guard's explicit list. A new
 // scripts/dispatch-*.sh|js must either be a rail (add it to RAIL_NAMES) or an observer (add it here).
-const OBSERVERS = new Set(['dispatch-status.js', 'dispatch-contract.js', 'dispatch-tree.js', 'dispatch-usage-push.sh', 'dispatch-usage-report.js', 'dispatch-round-table.js', 'dispatch-brief-header.js']);
+const OBSERVERS = new Set(['dispatch-status.js', 'dispatch-contract.js', 'dispatch-tree.js', 'dispatch-usage-push.sh', 'dispatch-usage-report.js', 'dispatch-round-table.js']);
 for (const f of fs.readdirSync(path.join(__dirname, '..', 'scripts'))) {
   if (!/^dispatch-.*\.(sh|js)$/.test(f) || /\.test\./.test(f) || OBSERVERS.has(f)) continue;
   test(`rail on the explicit list: ${f}`, () => {

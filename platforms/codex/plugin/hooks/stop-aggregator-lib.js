@@ -41,6 +41,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { registry } = require('./_shared/gate-registry.js');
+const { recordGate, gateResult } = require('./_shared/hook-log.js');
 
 const MAX_BLOCKS = 2;
 const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
@@ -340,7 +342,12 @@ function audit(env, rows) {
 
 // Run one member as its own process (same stdin bytes). Resolves to
 // { stem, kind: 'pass'|'block'|'error', reason?, out?, err }. Never rejects.
-function runMember(member, stdin, dir, env) {
+function runMember(member, stdin, dir, env, lookup = registry(dir)) {
+  const action = lookup(member.stem);
+  if (action.startsWith('skipped_')) {
+    recordGate(member.stem, action, 0, stdin, env);
+    return Promise.resolve({ stem: member.stem, kind: 'pass', err: '' });
+  }
   return new Promise((resolve) => {
     let done = false;
     const t0 = Date.now();
@@ -355,6 +362,10 @@ function runMember(member, stdin, dir, env) {
       if (done) return;
       done = true;
       require('./_shared/hook-log.js').recordStat(member.stem, r.kind === 'pass' ? 'allow' : r.kind, (Date.now() - t0) / 1000, env, stdinFields);
+      if (action === 'run') {
+        const result = r.kind === 'block' ? 'deny' : r.kind === 'error' ? 'warn' : gateResult(0, r.out);
+        recordGate(member.stem, result, Date.now() - t0, stdin, env);
+      }
       resolve({ stem: member.stem, err: '', ...r });
     };
     let child;
@@ -540,7 +551,8 @@ async function run(stdinText, opts = {}) {
       ? env
       : { ...env, [tri.STOP_REMINDER_DEADLINE_ENV]: String(tri.stopReminderDeadline(env)) };
     try { preResolveSeat(env, payload); } catch { /* members resolve for themselves */ }
-    const results = await Promise.all(activeTable.map((m) => runMember(m, stdinText, dir, reminderEnv)));
+    const lookup = registry(dir);
+    const results = await Promise.all(activeTable.map((m) => runMember(m, stdinText, dir, reminderEnv, lookup)));
     // Tri-state total gate. Unknown never holds a Stop: a Stop-class member timeout, a block marked stop_unknown, a
     // block whose evidence is older than 60 s, and an evidence-less block from a requireEvidence member all become
     // kind 'unknown' (allowed, audited as unknown_allow below). Record-class (safety) timeouts stay an error and are

@@ -8,7 +8,6 @@
   "foreman-sleep": "block",
   "foreman-liveness-poll": "block",
   "bash-poll-loop": "block",
-  "foreground-wait-60s": "log",
   "bash-footgun-guard": "log",
   "tmux-server-guard": "block",
   "pm-terminal-call-guard": "log",

@@ -933,3 +933,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-19 | [fvr1a-c](../plans/2026-12-19-fvr1a-c.md) | active | — | [plan](../plans/2026-12-19-fvr1a-c.md) |
 | 2026-12-19 | [fvr1a-b](../plans/2026-12-19-fvr1a-b.md) | active | — | [plan](../plans/2026-12-19-fvr1a-b.md) |
 | 2026-12-19 | [fvr1a-a](../plans/2026-12-19-fvr1a-a.md) | active | — | [plan](../plans/2026-12-19-fvr1a-a.md) |
+| 2026-12-19 | [review-skip-generated](../plans/2026-12-19-review-skip-generated.md) | active | — | [plan](../plans/2026-12-19-review-skip-generated.md) |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # agy reviewer post-failure cloud retreat. An agy gemini-4-carbon-* seat whose
-# effective policy is cloud-fallback (unset resolves to cloud-fallback + the argon
+# effective policy is cloud-fallback (unset resolves to cloud-fallback + the neon
 # rung of the same tier) re-runs ONCE after a no_verdict classified
 # quota_exhausted, rate_limited or unavailable. Not an endpoint probe:
 # AUTOPILOT_ENDPOINT_PREPROBE stays off (lib.sh default) and must not disable it.
@@ -29,8 +29,8 @@ DIFF="$TEST_TMP/diff.txt"
 printf 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n' > "$DIFF"
 
 CARBON="gemini-4-carbon-high"
-ARGON="gemini-4-argon-high"
-SERVED="gemini-4-argon-high/high@agy"
+NEON="gemini-4-neon-high"
+SERVED="gemini-4-neon-high/high@agy"
 
 # Population B: these roster lines pin the switches so the fixture never rides a changed default.
 write_cfg() { # $1 path, $2 extra reviewer lines (may be empty)
@@ -54,7 +54,7 @@ CFG_DEFAULT="$TEST_TMP/reviewer-default.md"
 write_cfg "$CFG_DEFAULT" ""
 CFG_ASK="$TEST_TMP/reviewer-ask.md"
 write_cfg "$CFG_ASK" "- reviewer_on_engine_unavailable: ask
-- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy"
+- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
 
 jget() {
   node -e 'let v=JSON.parse(process.argv[1]); for (const k of process.argv[2].split(".")) v = v == null ? v : v[k]; process.stdout.write(v === null || v === undefined ? "null" : (typeof v === "object" ? JSON.stringify(v) : String(v)));' "$1" "$2"
@@ -97,7 +97,7 @@ case "$model" in
       *) limited=1 ;;
     esac
     ;;
-  *argon*)
+  *neon*)
     [ "${AGY_CASE:-retreat}" = "both-limited" ] && limited=1
     ;;
 esac
@@ -180,17 +180,17 @@ review_run() {
   RUN_ERR="$err"
 }
 
-# (1) carbon rate-limited, argon ships. Policy fields omitted: the resolver default.
+# (1) carbon rate-limited, neon ships. Policy fields omitted: the resolver default.
 review_run "$CFG_DEFAULT" "retreat" "retreat"
 assert_eq "$RUN_RC" "0" "retreat: exit 0"
 assert_eq "$(jget "$RUN_OUT" status)" "reviewed" "retreat: status reviewed"
 assert_eq "$(jget "$RUN_OUT" runner)" "agy" "retreat: runner stays agy"
-assert_eq "$(jget "$RUN_OUT" model)" "$ARGON" "retreat: model is the argon rung"
-assert_eq "$(jget "$RUN_OUT" verdict)" "SHIP-AS-IS" "retreat: argon verdict is accepted"
-assert_eq "$(jget "$RUN_OUT" served_by)" "$SERVED" "retreat: served_by is the argon rung"
+assert_eq "$(jget "$RUN_OUT" model)" "$NEON" "retreat: model is the neon rung"
+assert_eq "$(jget "$RUN_OUT" verdict)" "SHIP-AS-IS" "retreat: neon verdict is accepted"
+assert_eq "$(jget "$RUN_OUT" served_by)" "$SERVED" "retreat: served_by is the neon rung"
 assert_eq "$(line_count "$RUN_LOG")" "2" "retreat: exactly 2 agy invocations"
 assert_eq "$(grep -c -- '--model '"$CARBON" "$RUN_LOG" || true)" "1" "retreat: one carbon invocation"
-assert_eq "$(grep -c -- '--model '"$ARGON" "$RUN_LOG" || true)" "1" "retreat: one argon invocation"
+assert_eq "$(grep -c -- '--model '"$NEON" "$RUN_LOG" || true)" "1" "retreat: one neon invocation"
 assert_contains "$(cat "$RUN_ERR")" "retreating once to cloud rung $SERVED" "retreat: stderr names the rung"
 assert_eq "$(grep -c 'retreating once' "$RUN_ERR" || true)" "1" "retreat: one retreat line"
 assert_eq "$(row_count "$RUN_CAP")" "1" "retreat: one cloud-fallbacks row"
@@ -229,12 +229,12 @@ assert_eq "$(line_count "$RUN_LOG")" "1" "garbage: exactly 1 agy invocation"
 assert_not_contains "$(cat "$RUN_ERR")" "retreating once" "garbage: no retreat line"
 assert_eq "$(row_count "$RUN_CAP")" "0" "garbage: no cloud-fallbacks row"
 
-# (4) argon also rate-limited: failure, two invocations, no third.
+# (4) neon also rate-limited: failure, two invocations, no third.
 # The result schema has no "failure" status; a failed review is no_verdict, exit 1.
 review_run "$CFG_DEFAULT" "both" "both-limited"
 assert_eq "$RUN_RC" "1" "both limited: exit 1"
 assert_eq "$(jget "$RUN_OUT" status)" "no_verdict" "both limited: status no_verdict"
-assert_eq "$(jget "$RUN_OUT" model)" "$ARGON" "both limited: landed on the argon rung"
+assert_eq "$(jget "$RUN_OUT" model)" "$NEON" "both limited: landed on the neon rung"
 assert_eq "$(jget "$RUN_OUT" served_by)" "$SERVED" "both limited: served_by names the rung"
 assert_eq "$(line_count "$RUN_LOG")" "2" "both limited: exactly 2 agy invocations, no third"
 assert_eq "$(grep -c 'retreating once' "$RUN_ERR" || true)" "1" "both limited: one retreat line"
@@ -253,7 +253,7 @@ assert_eq "$(line_count "$RUN_LOG")" "1" "ask: exactly 1 agy invocation"
 assert_not_contains "$(cat "$RUN_ERR")" "retreating once" "ask: no retreat line"
 assert_eq "$(row_count "$RUN_CAP")" "0" "ask: no cloud-fallbacks row"
 # (6) effort omission (01MA5T5MKM5HT2RDZQ0P5F7279): `--effort default` is accepted for agy and, like an
-# argon model with no --effort, sends NO --effort flag; a carbon model with an explicit effort still sends it.
+# argon-series model (agy_effort_omit guard kept) with no --effort, sends NO --effort flag; a carbon model with an explicit effort still sends it.
 effort_run() { # $1 tag, $2 model, rest = extra review args
   local tag="$1" model="$2"; shift 2
   EF_LOG="$TEST_TMP/bwrap-$tag.log"; : > "$EF_LOG"
@@ -267,10 +267,10 @@ effort_run() { # $1 tag, $2 model, rest = extra review args
   set -uo pipefail
 }
 mkdir -p "$TEST_TMP/cap-efd" "$TEST_TMP/cap-efa" "$TEST_TMP/cap-efc"
-effort_run efd "$ARGON" --effort default
+effort_run efd gemini-4-argon-high --effort default
 assert_eq "$EF_RC" "0" "effort default + argon: accepted (was rejected before)"
 assert_eq "$(grep -c -- '--effort' "$EF_LOG" || true)" "0" "effort default + argon: command line has no --effort"
-effort_run efa "$ARGON"
+effort_run efa gemini-4-argon-high
 assert_eq "$EF_RC" "0" "argon, effort unspecified: exit 0"
 assert_eq "$(grep -c -- '--effort' "$EF_LOG" || true)" "0" "argon, effort unspecified: no --effort"
 effort_run efc "$CARBON" --effort default

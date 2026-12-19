@@ -922,3 +922,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-19 | [wbver3-claimkey](../plans/2026-12-19-wbver3-claimkey.md) | active | — | [plan](../plans/2026-12-19-wbver3-claimkey.md) |
 | 2026-12-19 | [dlock-release-m6](../plans/2026-12-19-dlock-release-m6.md) | active | — | [plan](../plans/2026-12-19-dlock-release-m6.md) |
 | 2026-12-19 | [kimi-lane-launch-m6](../plans/2026-12-19-kimi-lane-launch-m6.md) | active | — | [plan](../plans/2026-12-19-kimi-lane-launch-m6.md) |
+| 2026-12-19 | [lane-launch-example](../plans/2026-12-19-lane-launch-example.md) | active | — | [plan](../plans/2026-12-19-lane-launch-example.md) |

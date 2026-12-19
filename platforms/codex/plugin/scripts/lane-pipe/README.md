@@ -93,3 +93,19 @@ removed and the core paths that referenced them degrade instead of calling:
   `child.json` in a lane-launch run dir) and closed from that record, never re-derived.
 
 Restoring any of them is follow-up work, not a core fix.
+
+## lane-launch.sh on the autopilot--claude seat
+
+`docs/examples/lane-launch.autopilot--claude.config.json` is a schema-1
+config for this seat (engines `grok` with fallback `terra`). Copy it, change
+the `paths.*`, `after_run` and `env.LANE_PIPE_CONFIG` values to your world, then:
+
+```bash
+bash scripts/lane-launch.sh --config /abs/config.json --engine grok \
+  --task <26-char id> --short <name> --brief /abs/brief.md
+```
+
+A run appends `start`, `attempt` and `end` lines to `paths.lane_log`. For a
+dry run, point `paths.dispatch` at a stub that prints a result JSON; the
+`end` line then reads `terminal=terminal_unknown` because no closeout
+receipt was written. `scripts/test-lane-config-example.sh` keeps the example valid.

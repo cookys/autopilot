@@ -109,7 +109,7 @@
 #                               #   + endpoint) and whose effective policy is cloud-fallback
 #                               #   retreats ONCE after a no_verdict classified quota_exhausted,
 #                               #   rate_limited or unavailable, onto the same cloud rung (an
-#                               #   unset gemini-4-carbon-* seat resolves to argon of the same
+#                               #   unset gemini-4-carbon-* seat resolves to neon of the same
 #                               #   tier). That path is not a probe: AUTOPILOT_ENDPOINT_PREPROBE
 #                               #   does not gate it. A reviewed verdict is never re-run.
 #   ⏳ TIMEOUT: this call can run for MINUTES (codex xhigh especially). When invoking via

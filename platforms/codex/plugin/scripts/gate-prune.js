@@ -246,8 +246,9 @@ function ownerSeat(ownerRepo, fleetBin) {
   const fullSeat = (value) => typeof value === 'string' && /^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(value) ? value : null;
   if (process.env.AUTOPILOT_GATE_OWNER_SEATS) {
     try {
-      return lookupOwnerSeat(JSON.parse(process.env.AUTOPILOT_GATE_OWNER_SEATS), ownerRepo, fullSeat);
-    } catch { return null; }
+      const envSeat = lookupOwnerSeat(JSON.parse(process.env.AUTOPILOT_GATE_OWNER_SEATS), ownerRepo, fullSeat);
+      if (envSeat) return envSeat;
+    } catch { /* malformed env mapping falls through to config */ }
   }
   try {
     const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.autopilot', 'config.json'), 'utf8'));

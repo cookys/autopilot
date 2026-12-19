@@ -214,6 +214,54 @@ test('owner resolution uses configured mapping or default owner seats', () => {
   assert.equal(bareOut.errors[0].kind, 'owner_unresolved');
 });
 
+test('partial environment owner mapping falls through to config', () => {
+  const sb = sandbox();
+  fs.mkdirSync(path.join(sb.root, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(sb.root, '.autopilot', 'config.json'), JSON.stringify({
+    gate_prune: {
+      owner_seats: {
+        autopilot: 'ns/hostx/seat--a',
+        fleet: 'ns/hostx/seat--f',
+      },
+    },
+  }));
+  const registry = writeRegistry(sb, [G1, ['fleet-gate', 'fleet', 'inc', G1[3], G1[4], '1', '0']]);
+  const events = writeEvents(sb, []);
+
+  const partial = run(['--registry', registry, '--events', events, '--dry-run'], sb, {
+    AUTOPILOT_GATE_OWNER_SEATS: JSON.stringify({ autopilot: 'ns/host-x/autopilot--claude' }),
+  });
+  assert.equal(partial.status, 0, partial.stderr);
+  const partialOut = JSON.parse(partial.stdout);
+  assert.deepEqual(partialOut.opened.map((entry) => [entry.gate, entry.seat]), [
+    ['gate-a', 'ns/host-x/autopilot--claude'],
+    ['fleet-gate', 'ns/hostx/seat--f'],
+  ]);
+  assert.deepEqual(partialOut.errors, []);
+
+  const invalid = run(['--registry', registry, '--events', events, '--dry-run'], sb, {
+    AUTOPILOT_GATE_OWNER_SEATS: JSON.stringify({ autopilot: 'not-a-seat', fleet: 'ns/env/fleet--claude' }),
+  });
+  assert.equal(invalid.status, 0, invalid.stderr);
+  const invalidOut = JSON.parse(invalid.stdout);
+  assert.deepEqual(invalidOut.opened.map((entry) => [entry.gate, entry.seat]), [
+    ['gate-a', 'ns/hostx/seat--a'],
+    ['fleet-gate', 'ns/env/fleet--claude'],
+  ]);
+  assert.deepEqual(invalidOut.errors, []);
+
+  const malformed = run(['--registry', registry, '--events', events, '--dry-run'], sb, {
+    AUTOPILOT_GATE_OWNER_SEATS: '{not json',
+  });
+  assert.equal(malformed.status, 0, malformed.stderr);
+  const malformedOut = JSON.parse(malformed.stdout);
+  assert.deepEqual(malformedOut.opened.map((entry) => [entry.gate, entry.seat]), [
+    ['gate-a', 'ns/hostx/seat--a'],
+    ['fleet-gate', 'ns/hostx/seat--f'],
+  ]);
+  assert.deepEqual(malformedOut.errors, []);
+});
+
 test('new gate with zero tp remains under observation', () => {
   const sb = sandbox();
   const registry = writeRegistry(sb, [[...G1.slice(0, 3), NOW, ...G1.slice(4)]]);

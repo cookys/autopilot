@@ -3135,8 +3135,8 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
     --timeout-ms "$TIMEOUT_MS"
     --base-url "$ANTHROPIC_BASE_URL"
   )
-  # The lane preflight already resolved (explicit, env, or SOURCE_REPO/REPO_ROOT). Always
-  # forward it so dispatch-anthropic-review.js does not infer again from its own cwd.
+  # The lane preflight already resolved (explicit, env, or SOURCE_REPO/REPO_ROOT). Forward it when
+  # non-empty so dispatch-anthropic-review.js does not infer again from its own cwd; empty = non-exam, omitted.
   [ -z "${REVIEW_SUPPLIER_LANE:-}" ] || ANTHROPIC_ARGS+=(--lane "$REVIEW_SUPPLIER_LANE")
   if [[ -n "$ANTHROPIC_TOKEN_ENV" ]]; then
     ANTHROPIC_ARGS+=(--token-env "$ANTHROPIC_TOKEN_ENV")

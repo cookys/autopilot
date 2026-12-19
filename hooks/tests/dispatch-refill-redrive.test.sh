@@ -114,4 +114,17 @@ setup_fleet; seed_row
 run_refill --dry-run >/dev/null
 assert_eq "$(n_resv)" "0" "redrive4: dry-run creates no reservation"
 
+# ---- 5. default mode: NO class command configured anywhere (live hosts set none) ----------------------
+# The re-dispatch itself is the repair: a reservation lands, the row stays, the dispatch goes out.
+setup_fleet; seed_row
+out5="$(env -u REFILL_REPAIR_CLASS_CMD bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc5=$?
+assert_eq "$rc5" "0" "redrive5: exit 0"
+assert_contains "$out5" "refill: dispatched" "redrive5: dispatches"
+assert_eq "$(n_resv)" "1" "redrive5: no env set => one repairs reservation"
+assert_eq "$(superseded)" "" "redrive5: row not superseded before the re-run enqueues a new sha"
+# negative control: the disable seam leaves none
+setup_fleet; seed_row
+env -u REFILL_REPAIR_CLASS_CMD REFILL_COMPLETION_REDRIVE=0 bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" >/dev/null 2>&1
+assert_eq "$(n_resv)" "0" "redrive5: RED — REFILL_COMPLETION_REDRIVE=0 => no reservation"
+
 finalize_test

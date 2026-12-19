@@ -182,17 +182,36 @@ test('a: tp=0 gate is disabled and a delete ticket is produced', () => {
 
 test('owner resolution uses configured mapping or default owner seats', () => {
   const sb = sandbox();
+  fs.mkdirSync(path.join(sb.root, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(sb.root, '.autopilot', 'config.json'), JSON.stringify({
+    gate_prune: {
+      owner_seats: {
+        autopilot: 'ns/hostx/seat--a',
+        fleet: 'ns/hostx/seat--f',
+        hangar: 'ns/hostx/seat--h',
+      },
+    },
+  }));
   const registry = writeRegistry(sb, [G1, ['fleet-gate', 'fleet', 'inc', G1[3], G1[4], '1', '0'], ['hangar-gate', 'hangar', 'inc', G1[3], G1[4], '1', '0'], ['unknown-gate', 'unknown', 'inc', G1[3], G1[4], '1', '0']]);
   const events = writeEvents(sb, []);
   const result = run(['--registry', registry, '--events', events, '--dry-run'], sb, { AUTOPILOT_GATE_OWNER_SEATS: '' });
   assert.equal(result.status, 0, result.stderr);
   const out = JSON.parse(result.stdout);
   assert.deepEqual(out.opened.map((entry) => entry.seat), [
-    'cookys/4124gs-seats-twgame/autopilot--claude',
-    'cookys/4124gs-seats-twgame/fleet--claude',
-    'cookys/cookys-ctl/hangar--claude',
+    'ns/hostx/seat--a',
+    'ns/hostx/seat--f',
+    'ns/hostx/seat--h',
   ]);
   assert.equal(out.errors[0].kind, 'owner_unresolved');
+
+  const bare = sandbox();
+  const bareRegistry = writeRegistry(bare, [G1]);
+  const bareEvents = writeEvents(bare, []);
+  const bareResult = run(['--registry', bareRegistry, '--events', bareEvents, '--dry-run'], bare, { AUTOPILOT_GATE_OWNER_SEATS: '' });
+  assert.equal(bareResult.status, 0, bareResult.stderr);
+  const bareOut = JSON.parse(bareResult.stdout);
+  assert.deepEqual(bareOut.opened, []);
+  assert.equal(bareOut.errors[0].kind, 'owner_unresolved');
 });
 
 test('new gate with zero tp remains under observation', () => {

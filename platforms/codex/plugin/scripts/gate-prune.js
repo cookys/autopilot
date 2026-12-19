@@ -28,8 +28,9 @@
 //
 // Prune after 14 days from the later of added_at and the first event (missing either means observing); never hard_exempt: tp=0 OR friction_rate > FRICTION_MAX OR cbr > CBR_MAX disables the gate
 // (enabled -> 0, other columns and the header preserved; a .bak.<epoch> copy is written before the first rewrite of a
-// run) and opens one delete-code ticket per gate at its configured owner_repo seat. Set
-// AUTOPILOT_GATE_OWNER_SEATS to a JSON object mapping owner repositories to full seat addresses. The ticket is `fleet task create "<title>" --to "<seat>"` with the
+// run) and opens one delete-code ticket per gate at its configured owner_repo seat. Resolve the seat from
+// AUTOPILOT_GATE_OWNER_SEATS (JSON object mapping owner repositories to full seat addresses), else from
+// ~/.autopilot/config.json gate_prune.owner_seats; if neither maps the owner, report owner_unresolved. The ticket is `fleet task create "<title>" --to "<seat>"` with the
 // readings body on stdin; --dry-run prints the command instead of running it. A gate already recorded in
 // <state-dir>/gate-prune-opened.tsv is never re-ticketed.
 //
@@ -235,22 +236,24 @@ function analyzeGate(ev, gate) {
   return { rows, blocks, friction, frictionRate, msSum };
 }
 
+function lookupOwnerSeat(seats, ownerRepo, fullSeat) {
+  return seats && typeof seats === 'object' && !Array.isArray(seats) && Object.hasOwn(seats, ownerRepo)
+    ? fullSeat(seats[ownerRepo]) : null;
+}
+
 function ownerSeat(ownerRepo, fleetBin) {
   if (!ownerRepo) return null;
   const fullSeat = (value) => typeof value === 'string' && /^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(value) ? value : null;
   if (process.env.AUTOPILOT_GATE_OWNER_SEATS) {
     try {
-      const seats = JSON.parse(process.env.AUTOPILOT_GATE_OWNER_SEATS);
-      return seats && typeof seats === 'object' && !Array.isArray(seats) && Object.hasOwn(seats, ownerRepo)
-        ? fullSeat(seats[ownerRepo]) : null;
+      return lookupOwnerSeat(JSON.parse(process.env.AUTOPILOT_GATE_OWNER_SEATS), ownerRepo, fullSeat);
     } catch { return null; }
   }
-  const defaults = {
-    autopilot: 'cookys/4124gs-seats-twgame/autopilot--claude',
-    fleet: 'cookys/4124gs-seats-twgame/fleet--claude',
-    hangar: 'cookys/cookys-ctl/hangar--claude',
-  };
-  return Object.hasOwn(defaults, ownerRepo) ? defaults[ownerRepo] : null;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.autopilot', 'config.json'), 'utf8'));
+    const seats = cfg && typeof cfg === 'object' && cfg.gate_prune && cfg.gate_prune.owner_seats;
+    return lookupOwnerSeat(seats, ownerRepo, fullSeat);
+  } catch { return null; }
 }
 
 function ticketTitle(g, r) {

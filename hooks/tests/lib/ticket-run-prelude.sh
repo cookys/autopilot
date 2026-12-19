@@ -263,6 +263,28 @@ case "$MODE" in
     # Same, but the worker declined: no_op_kind refused.
     printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"refused","commit":null}\n'
     exit 1 ;;
+  no_op_eq)
+    # The implementer judged the work already done and the rail classified it
+    # already_equivalent. depth0-E fall-through (01M9YNFBPRSPXK223V0R138HF2): the run
+    # must NOT re-dispatch and NOT end impl_failed — it falls through to review/tests/
+    # merge on the branch tip as-is.
+    printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+    exit 1 ;;
+  no_op_eq_twice)
+    # The negative control shape: the PARTNER seat (call 2, terra) also answers
+    # already_equivalent. The cap is spent, but an already_equivalent second no_op is the
+    # rail's own verdict that the base carries the work — it must NOT end impl_failed
+    # (01M9YNFBPRSPXK223V0R138HF2): the run falls through to review/tests/merge too.
+    _m="$TICKET_RUN_FAKE_MODE_DIR/hetero-calls"
+    _n="$(cat "$_m" 2>/dev/null || echo 0)"
+    _n="$((_n + 1))"
+    printf '%s' "$_n" > "$_m"
+    if [ "$_n" -eq 1 ]; then
+      printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"unclassified","commit":null}\n'
+      exit 1
+    fi
+    printf '{"status":"no_op","runner":"codex","model":"gpt-6.1-terra","no_op_kind":"already_equivalent","commit":null}\n'
+    exit 1 ;;
   no_op_then_committed)
     # The no_op seat answers no_op on its FIRST call; the re-dispatched partner seat commits.
     # The fake counts its OWN invocations so the test can assert the cap is exactly one.

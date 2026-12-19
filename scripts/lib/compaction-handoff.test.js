@@ -8,16 +8,24 @@ const os = require('os');
 const path = require('path');
 const { modelNoteSection, inboundSection } = require('./compaction-handoff.js');
 
+// The seat resolver (hooks/lib/pm-resume.js resolveSeatResult) consults the env seat names
+// FLEET_SEAT / FLEET_MEMBER before `fleet whoami --session`. A test process inherits whatever the executor
+// carried (dispatch children of a seat session get FLEET_SEAT), which would let the "unresolved" cases
+// resolve through the env instead of the whoami stub. Every env-scrubbing helper below therefore also
+// clears the seat-name env so "解析不到" really resolves to nothing.
+const SEAT_ENV_KEYS = ['FLEET_SEAT', 'FLEET_MEMBER'];
+
 function withSeatEnv(d, binBody, fn) {
   const bin = path.join(d, 'fleet');
   fs.writeFileSync(bin, binBody, { mode: 0o755 });
-  const keys = ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_ROOT', 'HOME', 'AUTOPILOT_FLEET_BIN', 'FLEET_BIN', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_HANDOFF_READER'];
+  const keys = ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_ROOT', 'HOME', 'AUTOPILOT_FLEET_BIN', 'FLEET_BIN', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_HANDOFF_READER', ...SEAT_ENV_KEYS];
   const saved = {};
   for (const k of keys) saved[k] = process.env[k];
   delete process.env.AUTOPILOT_FLEET_ADDRESS;
   delete process.env.FLEET_ADDRESS;
   delete process.env.CLAUDE_CODE_SESSION_ID;
   delete process.env.AUTOPILOT_HANDOFF_READER;
+  for (const k of SEAT_ENV_KEYS) delete process.env[k];
   process.env.HOME = d;
   process.env.AUTOPILOT_FLEET_BIN = bin;
   process.env.FLEET_BIN = bin;
@@ -42,6 +50,40 @@ test('modelNoteSection: store 模式 + seat 解析失敗 -> unavailable，不再
     assert.ok(out.trim().length > 0, '不得靜默空白');
     assert.ok(!out.includes('set AUTOPILOT_FLEET_ADDRESS'), '舊的未解析提示不得出現');
     assert.ok(!out.includes('LEGACY-CONTENT-MARKER'), '舊制檔內容不得出現');
+  });
+});
+
+test('modelNoteSection: store 模式 + FLEET_SEAT 環境席位（whoami 壞掉）走環境來源讀交接，不報 unavailable', () => {
+  // 修正輪新增例：設 FLEET_SEAT 時 resolveSeatResult 走環境來源（在 whoami 之前），交接要照樣讀到。
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-compact-envseat-'));
+  const sid = 'sess-envseat';
+  const seat = 'pm--claude';
+  const root = path.join(d, 'handoff-root');
+  const dir = path.join(root, seat);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = '000001-20261219T000000Z-precompact.md';
+  fs.writeFileSync(path.join(dir, file), [
+    '---', 'schema_version: 1', `seat: ${seat}`, 'role: pm', `session_id: ${sid}`, 'seq: 1',
+    'ts: 2026-12-19T00:00:00Z', 'trigger: precompact', 'model_note: present', 'hub_truncated: false', '---', '',
+    '## 機械段', '### fleet_resume (status: ok)', '{"status":"ok","sections":{}}', '',
+    '## 模型段', 'ENV-SEAT-MARKER', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'index.jsonl'), `${JSON.stringify({ file, ts: '2026-12-19T00:00:00Z', seq: 1, trigger: 'precompact', has_model_note: true, open_ids: [], summary: 's1' })}\n`);
+  fs.writeFileSync(path.join(dir, 'LATEST'), `${file}\n`);
+  fs.writeFileSync(path.join(dir, 'LATEST_WITH_NOTE'), `${file}\n`);
+  const legacyDir = path.join(d, 'legacy');
+  fs.mkdirSync(legacyDir);
+  fs.writeFileSync(path.join(legacyDir, `${sid}.md`), 'LEGACY-CONTENT-MARKER\n');
+  // The whoami stub always fails (session_unknown exit 2, the ctl symptom): the seat must come from FLEET_SEAT.
+  const stub = '#!/bin/sh\nif [ "$1" = "whoami" ]; then echo "session_unknown: $3" >&2; exit 2; fi\nexit 1\n';
+  withSeatEnv(d, stub, () => {
+    process.env.AUTOPILOT_HANDOFF_ROOT = root;
+    process.env.FLEET_SEAT = seat;
+    const out = modelNoteSection({ sessionId: sid, now: Date.parse('2026-12-19T01:00:00Z'), dirs: { handoff: legacyDir }, deadlineAt: Date.now() + 5000 });
+    assert.ok(out.includes('ENV-SEAT-MARKER'), out);
+    assert.ok(out.includes('<seat-handoff '), out);
+    assert.ok(!out.includes('unavailable'), out);
+    assert.ok(!out.includes('LEGACY-CONTENT-MARKER'), out);
   });
 });
 
@@ -111,7 +153,7 @@ printf '%s\\n' 'address: ns/host/fleet-cli'; exit 0
   const legacyDir = path.join(d, 'legacy');
   fs.mkdirSync(legacyDir);
   fs.writeFileSync(path.join(legacyDir, `${sid}.md`), 'LEGACY-CONTENT-MARKER\n');
-  const keys = ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_ROOT', 'HOME', 'AUTOPILOT_FLEET_BIN', 'FLEET_BIN', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_HANDOFF_READER'];
+  const keys = ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_ROOT', 'HOME', 'AUTOPILOT_FLEET_BIN', 'FLEET_BIN', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_HANDOFF_READER', ...SEAT_ENV_KEYS];
   const saved = {};
   for (const k of keys) saved[k] = process.env[k];
   try {
@@ -119,6 +161,7 @@ printf '%s\\n' 'address: ns/host/fleet-cli'; exit 0
     delete process.env.FLEET_ADDRESS;
     delete process.env.FLEET_BIN;
     delete process.env.AUTOPILOT_HANDOFF_READER;
+    for (const k of SEAT_ENV_KEYS) delete process.env[k];
     process.env.HOME = d;
     process.env.AUTOPILOT_FLEET_BIN = path.join(d, 'missing-fleet');
     process.env.AUTOPILOT_HANDOFF_ROOT = root;

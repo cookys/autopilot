@@ -218,14 +218,30 @@ function armPostCompactSizeCheck(sessionId) {
 // Seat sessions: write a fresh machine section to the seat store before anything reads it, so the
 // post-compact injection is current (plan 2026-12-01-seat-handoff-files item 5). The model section is
 // carried by handoff-write, never written here. Fail-open.
+// Seat resolution fallback (Fleet-Task 01MA7D5RH9MZN9HA8NSZ238XRC): resolveSeatResult answers from
+// FLEET_SEAT / FLEET_MEMBER before the whoami, and when nothing resolves (e.g. whoami answers
+// session_unknown, exit 2) the write is NOT dropped silently: it goes to an identifiable fallback seat
+// dir (`unknown-seat` — never a member name that could masquerade as a real seat) and one stderr line
+// carries the reason. A resolved seat that came from an env fallback names its source on stderr too.
+const FALLBACK_SEAT = 'unknown-seat';
 function writeSeatHandoff(input) {
-  try {
-    const seat = require('./lib/pm-resume.js').resolveSeat(input, process.env);
-    if (!seat || input.agent_id) return;
+  const spawnHandoff = (seat, role) => {
     const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '../scripts/handoff-write.js'),
-      '--seat', seat.member, '--role', seat.role === 'pm' ? 'pm' : 'worker', '--trigger', 'precompact',
+      '--seat', seat, '--role', role, '--trigger', 'precompact',
       '--session-id', input.session_id || '', '--cwd', input.cwd || process.cwd()], { encoding: 'utf8', timeout: 20000 });
     if (r.status !== 0) process.stderr.write(`[state-checkpoint] seat handoff not written: ${String((r.error && r.error.code) || r.stderr).trim().slice(0, 200)}\n`);
+  };
+  try {
+    const res = require('./lib/pm-resume.js').resolveSeatResult(input, process.env);
+    if (!res.ok) {
+      if (input.agent_id) return;
+      spawnHandoff(FALLBACK_SEAT, 'worker');
+      process.stderr.write(`[state-checkpoint] seat handoff written to fallback seat "${FALLBACK_SEAT}": ${res.reason}\n`);
+      return;
+    }
+    if (input.agent_id) return;
+    spawnHandoff(res.seat.member, res.seat.role === 'pm' ? 'pm' : 'worker');
+    if (res.reason) process.stderr.write(`[state-checkpoint] seat handoff for "${res.seat.member}" resolved from ${res.reason} (whoami unavailable)\n`);
   } catch (err) {
     process.stderr.write(`[state-checkpoint] seat handoff not written: ${err.message}\n`);
   }

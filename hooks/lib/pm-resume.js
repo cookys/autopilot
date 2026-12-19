@@ -28,7 +28,9 @@ function seatFromAddress(addr) {
 }
 
 // One seat source for the resume block and the compaction Model Handoff Note.
-// ok: { ok: true, seat }. Otherwise { ok: false, reason } — never a second resolver.
+// ok: { ok: true, seat, reason? }. Otherwise { ok: false, reason } — never a second resolver.
+// `reason` rides a fallback success so callers that must NOT drop the work silently (the PreCompact
+// seat-handoff writer) can say on stderr which env name answered when whoami was unavailable.
 function resolveSeatResult(payload, env, { whoamiTimeoutMs = 3000 } = {}) {
   // FLEET_ADDRESS is not guaranteed to be a full address: drop any @… suffix, check ns/courier/member shape, else
   // fall back to AUTOPILOT_FLEET_ADDRESS (same as fleet pm_intake.rs).
@@ -48,8 +50,21 @@ function resolveSeatResult(payload, env, { whoamiTimeoutMs = 3000 } = {}) {
       return { ok: true, seat };
     }
   }
+  // Env seat names with no address env (seat sessions set FLEET_SEAT; FLEET_MEMBER is the older spelling,
+  // same chain as hooks/redo-on-reject.js and scripts/lib/event-attribution.js). A seat name is not an
+  // address: seat.address stays unset. Consulted BEFORE the whoami so a session whose whoami cannot answer
+  // (`session_unknown`) still resolves its seat instead of dropping the write.
+  for (const key of ['FLEET_SEAT', 'FLEET_MEMBER']) {
+    const raw = String(env[key] || '').trim().replace(/@.*$/, '');
+    if (!raw) continue;
+    const seat = seatFromAddress(raw);
+    if (seat) {
+      delete seat.address;
+      return { ok: true, seat, reason: `${key} env seat name` };
+    }
+  }
   const sid = String((payload && payload.session_id) || env.CLAUDE_CODE_SESSION_ID || '').trim();
-  if (!sid) return { ok: false, reason: 'no FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS and no session id' };
+  if (!sid) return { ok: false, reason: 'no FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS / FLEET_SEAT and no session id' };
   const r = whoamiSession(sid, { timeoutMs: whoamiTimeoutMs, env });
   if (!r.ok) return { ok: false, reason: `fleet whoami --session failed (${r.reason}${r.status != null ? ` exit ${r.status}` : ''})` };
   const seat = seatFromAddress(r.address);

@@ -395,6 +395,28 @@ function fleetRun(env, args) {
   };
 }
 
+// Fix-of a task that already has a Plan receipt in the ledger. The real receipt (m6-receipt.sh) has no fleet_task
+// field: its `plan` (<repo>:<path>@<sha>#<id>) points at a plan file whose Fleet-Task trailer names the task.
+// Load that plan file from the plan repo and compare; receipt.fleet_task (string or array) is an optional extra.
+// Never guesses from paths.
+function plannedFixOf(value, ledger, ctx) {
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value || '') || !ledger) return null;
+  let names; try { names = fs.readdirSync(ledger); } catch (e) { return null; }
+  for (const n of names.filter((x) => /^mech-receipt-.*\.json$/.test(x)).sort()) {
+    try {
+      const r = JSON.parse(fs.readFileSync(path.join(ledger, n), 'utf8'));
+      if (!r || typeof r.plan !== 'string') continue;
+      if ([].concat(r.fleet_task || []).includes(value)) return { receipt: n, plan: r.plan };
+      const m = PLAN_RE.exec(r.plan);
+      if (!m || !ctx) continue;
+      const planRepo = resolvePlanRepo(m[1], ctx.gateCfg, ctx.root, ctx.planRepo);
+      const shown = git(planRepo, ['show', `${m[3]}:${m[2]}`]);
+      if (shown.status === 0 && (/^Fleet-Task:[ \t]*([0-9A-HJKMNP-TV-Z]{26})\b/m.exec(shown.stdout) || [])[1] === value) return { receipt: n, plan: r.plan };
+    } catch (e) { /* unreadable receipt or plan does not count */ }
+  }
+  return null;
+}
+
 function checkFixOf(value, root, env) {
   if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value)) {
     const shown = fleetRun(env, ['task', 'show', value, '--json']);
@@ -467,6 +489,8 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   const fixOf = trailer(msg, 'Fix-of');
   const planRaw = trailer(msg, 'Plan');
   if (fixOf && !planRaw) {
+    const planned = plannedFixOf(fixOf, opts.receipt ? path.dirname(opts.receipt) : opts.ledger, { root, gateCfg, planRepo: opts.planRepo });
+    if (planned) return { ...result, result: 'pass', reason: 'fix_of_planned', fix_of: fixOf, plan: planned.plan, receipt: planned.receipt };
     checkFixOf(fixOf, root, env);
     const urgent = det.kinds.b.length + det.kinds.c.length + det.kinds.d.length > 0;
     const ruling = trailer(msg, 'PM-Cap-Ruling');

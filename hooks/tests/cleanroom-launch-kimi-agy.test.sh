@@ -259,6 +259,26 @@ assert_file_exists "$TEST_TMP/seat-l-agy/home/.gemini/config/agents/autopilot-to
 assert_file_exists "$TEST_TMP/seat-l-agy/home/.gemini/antigravity-cli/log" "agy log dir exists for the audit"
 rm -rf "$TEST_TMP/seat-l-agy"
 
+# effort flag: a real tier is passed; `--effort default` and argon-series ids must send NO --effort
+# (agy rejects it). Negative control: dropping the agy_effort_omit clear in cleanroom-launch.sh turns the two
+# assert_not_contains below red.
+assert_contains "$I" "--effort" "agy launch with --effort low sends --effort"
+for eff_case in "gemini-x:default:default" "gemini-4-argon-high:high:argon"; do
+  IFS=: read -r eff_model eff_val eff_tag <<<"$eff_case"
+  set +e
+  FAKE_BWRAP_AGY_RESULT=1 run_fake "$TEST_TMP/l-agy-$eff_tag" 0 "$LAUNCHER" --profile agy --prompt-file "$STUBS/prompt.txt" \
+    --out "$TEST_TMP/l-agy-$eff_tag.out" --err "$TEST_TMP/l-agy-$eff_tag.err" --timeout 20s --model "$eff_model" --effort "$eff_val" \
+    --bin "$STUBS/agy" --cred-dir "$STUBS/credagy" --seat-root "$TEST_TMP/seat-l-agy-$eff_tag" --keep-seat \
+    > "$TEST_TMP/l-agy-$eff_tag.json"
+  RC=$?
+  set -e
+  assert_eq "0" "$RC" "agy launch ($eff_tag) exits 0"
+  IE="$(cat "$TEST_TMP/l-agy-$eff_tag/inner.txt")"
+  assert_contains "$IE" "--model" "agy launch ($eff_tag) still passes --model"
+  assert_not_contains "$IE" "--effort" "agy launch ($eff_tag) sends no --effort"
+  rm -rf "$TEST_TMP/seat-l-agy-$eff_tag"
+done
+
 # missing credential -> refuse before launch
 set +e
 run_fake "$TEST_TMP/l-nocred" 0 "$LAUNCHER" --profile agy --prompt-file "$STUBS/prompt.txt" \

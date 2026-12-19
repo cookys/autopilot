@@ -508,5 +508,16 @@ class D15Case(unittest.TestCase):
         self.assertIn('dispatchable', r.stderr.lower())
 
 
+    def test_empty_file_flags_fail_nonzero_not_live_fallback(self):
+        """Negative control: `--readings-json ''` (and the tasks/advice twins) used to
+        exit 0 and silently read live state because `if args.x:` treats '' as absent. Revert
+        the empty-value guard in main() and this goes red."""
+        self.seed_live_fleet(s=1, a_eff=5)
+        for flag in ('--readings-json', '--tasks-json', '--advice-json'):
+            r = self.run_d15(expect=(), extra=['--no-criterion', flag, ''])
+            self.assertEqual(r.returncode, 2, flag + r.stdout + r.stderr)
+            self.assertIn(flag, r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

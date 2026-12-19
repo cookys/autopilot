@@ -1021,6 +1021,15 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
+# ---- 4c. completion re-drive: repair stuck completion rows before the re-dispatch -----------------------
+# A re-dispatched ticket whose completion row is committed with no merge receipt, or was rejected,
+# gets completion-repair.js (reserve + repair, one per (task, rejected sha, class)) before the run
+# starts (plan project/plans/2026-12-19-u3-repair-wiring.md). Never fatal: a failed repair is
+# reported on stderr and ticket-run's check-merge precheck still gates every merge.
+if [ -r "$SELF_DIR/refill-completion-redrive.js" ]; then
+  node "$SELF_DIR/refill-completion-redrive.js" --task "$pick_id" --repo "$REPO_ROOT" >&2 || true
+fi
+
 # ---- 5. brief -----------------------------------------------------------------------------------------
 brief_file="$(mktemp -t dispatch-refill-brief-XXXXXX)" || { echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 # The lease moves to `running` the moment the run starts, and the ticket-run child renews it

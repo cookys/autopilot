@@ -60,6 +60,8 @@ _SELF="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 . "$_SELF/agy-timeout.sh"
 # shellcheck source=/dev/null
 . "$_SELF/codex-no-fast.sh"
+# shellcheck source=/dev/null
+. "$_SELF/agy-model-alias.sh"
 
 PROFILE=""
 PREFLIGHT=0
@@ -656,10 +658,14 @@ run_runner_bwrap() {
       # ceiling. The helper runs on the host, outside the seat; bwrap's args fd 9 is opened by the
       # inner sh because the helper only passes stdio 0-2 to its child.
       # Tool-less seat cannot read a host file pointer: disable fallback so an over-ceiling prompt fails closed (agy_stdin_ceiling, exit 3).
+      # --effort none = send no effort flag (argon models / `--effort default` reject it).
+      AGY_EFFORT_ARGS=(--effort "$EFFORT"); [ "$EFFORT" != "none" ] || AGY_EFFORT_ARGS=()
+      # `--effort default` and argon-series ids (gemini-4-argon-*) reject --effort: send none of it.
+      if agy_effort_omit "$MODEL" "$EFFORT"; then AGY_EFFORT_ARGS=(); fi
       AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_SELF/agy-stream-json.js" run --prompt-file "$SEAT_ROOT/prompt" --emit envelope -- \
         /bin/sh -c 't=$1; b=$2; a=$3; shift 3; exec timeout "$t" "$b" --args 9 -- /opt/agybin "$@" 9< "$a"' \
         _ "$TIMEOUT" "$BWRAP_BIN" "$SEAT_ROOT/bwrap.args" \
-        --model "$MODEL" --effort "$EFFORT" \
+        --model "$MODEL" ${AGY_EFFORT_ARGS[@]+"${AGY_EFFORT_ARGS[@]}"} \
         --dangerously-skip-permissions --agent "$AGY_AGENT_NAME_FIXED" \
         --print-timeout "$AGY_PRINT_TIMEOUT" \
         > "$OUT_FILE" 2> "$ERR_FILE"

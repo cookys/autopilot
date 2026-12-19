@@ -156,6 +156,7 @@ TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
 TIMEOUT_FLEET=20
 TIMEOUT_RESOLVE=60
 TIMEOUT_PRECHECK=120
+TIMEOUT_FALLBACK_CHAIN=20
 
 # Gap 3 (TMPDIR on the fast disk): same resolution as lib/fast-tmp.sh (env, else
 # ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). A TMPDIR under /run/user
@@ -710,6 +711,20 @@ if [ "$DRY_RUN" -eq 1 ]; then
   printf 'brief: %s\n\nwould run:\n  ' "$brief_file"
   ticket_run_cmd
   printf '\nrole=%s needs_spec=%s\n' "$role" "$([ "$needs_spec" -eq 1 ] && echo true || echo false)"
+  # The chains this dispatch would actually use, and where they came from (file:<path> or
+  # builtin): one line, the single read point scripts/lib/fallback-chain.js. Never blocks:
+  # an unreadable chain file prints the builtin source with a warn, it does not fail the run.
+  chain_line="$(timeout "$TIMEOUT_FALLBACK_CHAIN" node "$SELF_DIR/lib/fallback-chain.js")" || chain_line=""
+  if [ -n "$chain_line" ]; then
+    printf 'fallback-chain: %s\n' "$(printf '%s' "$chain_line" | node -e '
+      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+        let doc; try { doc = JSON.parse(s); } catch { console.log(s.trim()); return; }
+        const c = doc.chains || {};
+        const keys = Object.keys(c);
+        const parts = keys.map((k) => `${k}=[${(c[k] || []).map((r) => (r && typeof r === "object" ? (r.key || r.model || "?") : r)).join(", ")}]`);
+        console.log(`source=${doc.source || "?"} chains: ${parts.join(" ")}`);
+      });')"
+  fi
   exit 0
 fi
 

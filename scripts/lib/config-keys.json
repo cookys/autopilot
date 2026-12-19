@@ -10437,6 +10437,27 @@
       "note": "Optional override path to a review-loop chain.json read by seat-fallback.js when inferring implementer_family."
     },
     {
+      "name": "AUTOPILOT_FALLBACK_CHAIN_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "group": "routing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fallback-chain.js",
+        "scripts/lib/seat-fallback.js",
+        "scripts/lib/route-fallback.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_HOME",
+        "AUTOPILOT_CHAIN_FILE",
+        "AUTOPILOT_NONCQ_POOLS",
+        "AUTOPILOT_PACE_ROLES"
+      ],
+      "note": "Optional override path to the fallback-chain data file (chains/pools/role_models JSON) that loadFallbackChain() reads before ${AUTOPILOT_HOME:-$HOME/.autopilot}/fallback-chain.json; a bad file falls back to the builtin routing-table chains with one stderr warn and never blocks. The single read point is scripts/lib/fallback-chain.js; seat-fallback.js, route-fallback.js and the dispatch-ticket dry-run line consume it."
+    },
+    {
       "name": "qc_panel.codex_quota_substitutes",
       "kind": "config_key",
       "audience": "user",

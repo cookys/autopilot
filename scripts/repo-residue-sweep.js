@@ -486,10 +486,7 @@ function assignIntegrated(row, verdict) {
   }
 }
 
-// A worktree someone is using right now looks exactly like a merged one while it is new: clean, no commits, HEAD an ancestor of the integration ref
-// (2026-10-16: a fresh lane worktree was deleted under its own session by the panel's 全部清掉). A sub-agent's Bash is a short-lived process, so the cwd check cannot see it.
-// So recent on-disk movement keeps a clean worktree out of every removal path: the directory, its git admin dir (HEAD, index, logs/HEAD) or the creation of its branch
-// (first reflog line) inside the last RECENT_ACTIVITY_HOURS. 24h; AUTOPILOT_RESIDUE_RECENT_HOURS overrides (0 turns it off, for fixtures that age nothing).
+// Recent activity protects unintegrated worktrees; integrated worktrees are judged first.
 const RECENT_ACTIVITY_HOURS = 24;
 function recentActivityHours() {
   const v = process.env.AUTOPILOT_RESIDUE_RECENT_HOURS;
@@ -539,33 +536,6 @@ function recentActivityMs(repo, p, branch) {
   return stamps.length ? Math.max(...stamps) : null;
 }
 
-// Merges here are `git merge --no-ff`, sometimes two-level (fleet: worktree branch ->
-// impl/<x> -> develop). Skip the 24h window only when HEAD is already integrated, some
-// merge reachable from the integration ref has HEAD as a second-or-later parent, and HEAD
-// is not on the integration ref's first-parent chain. The last test keeps a fresh
-// worktree at a develop commit live even when a side branch synced that commit in with
-// `git merge develop`. An ff, rebase, or reset records no such parent, so the window
-// stays. Any git failure keeps the protection (skip false). The caller does not call
-// this when the window is 0.
-function mergedBranchSkipsRecent(repo, wt, integrationSha) {
-  if (!wt.head || !integrationSha) return { skip: false, verdict: undefined };
-  const verdict = isIntegrated(repo, wt.head, integrationSha);
-  if (!verdict || verdict.integrated !== true) return { skip: false, verdict: verdict || undefined };
-  const mainline = git(repo, ['rev-list', '--first-parent', integrationSha]);
-  if (!mainline.ok) return { skip: false, verdict };
-  if (mainline.out.split('\n').includes(wt.head)) return { skip: false, verdict };
-  const merges = git(repo, ['rev-list', '--merges', '--parents', integrationSha]);
-  if (!merges.ok) return { skip: false, verdict };
-  for (const line of merges.out ? merges.out.split('\n') : []) {
-    if (!line) continue;
-    const parts = line.split(' ');
-    for (let i = 2; i < parts.length; i++) {
-      if (parts[i] === wt.head) return { skip: true, verdict };
-    }
-  }
-  return { skip: false, verdict };
-}
-
 // `processDeadline`: the scan's soft deadline (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). A monotonic
 // clock; `over()` says the deadline has passed. `hit(phase)` logs the one stderr line on the first
 // pass only, so a long run says once which phase swallowed the budget. The guard is installed in
@@ -591,6 +561,16 @@ function processDeadline(ms) {
 // The scan's deadline while one is active, else null. Set in main() before the scan phases; read by
 // git() as the process-level "do not start another call" guard.
 let activeDeadline = null;
+
+function archiveSuperseded(repo, row, integrationSha) {
+  const marker = parseSchema2Marker(path.join(row.path, '.autopilot-worktree'));
+  if (!marker || !marker.valid || marker.branch !== row.branch || !marker.superseded_by || marker.superseded_by === row.branch) return { ok: false, why: 'superseded marker invalid' };
+  const successor = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${marker.superseded_by}^{commit}`]);
+  const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${row.branch}^{commit}`]);
+  if (!successor.ok || isAncestor(repo, successor.out, integrationSha) !== true || !tip.ok || tip.out !== row.head) return { ok: false, why: 'successor or predecessor changed' };
+  const push = git(repo, ['push', 'origin', `${row.head}:refs/heads/archive/${row.branch}`]);
+  return push.ok ? { ok: true } : { ok: false, why: `archive push failed: ${push.err.trim() || push.status}` };
+}
 
 function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
   const now = Date.now();
@@ -622,21 +602,22 @@ function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
     if (!st.ok) { row.class = 'unverifiable'; row.reason = `git status failed: ${st.err.trim()}`; rows.push(row); continue; }
     const lines = st.out ? st.out.split('\n').filter((l) => l && !/^\?\? \.autopilot-worktree(\.lock)?$/.test(l)) : [];
     row.dirty_lines = lines.length;
-    if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
-    const rh = recentActivityHours();
-    // Window already off: do not look for a no-ff merge parent or claim the recent-activity skip.
-    const merged = rh > 0 ? mergedBranchSkipsRecent(repo, wt, integrationSha) : { skip: false, verdict: undefined };
-    if (!merged.skip && rh > 0) {
-      const last = recentActivityMs(repo, p, wt.branch);
-      if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `${row.reason ? '; ' : ''}recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }
+    const successor = row.marker_strict && row.marker_strict.valid && row.marker_strict.superseded_by;
+    if (successor && successor !== row.branch) {
+      const ref = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${successor}^{commit}`]);
+      row.superseded_integrated = ref.ok && isAncestor(repo, ref.out, integrationSha) === true;
     }
-    if (!wt.head) row.integrated = null;
-    else assignIntegrated(row, merged.verdict !== undefined ? merged.verdict : isIntegrated(repo, wt.head, integrationSha));
+    if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
+    if (wt.head) assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
+    const rh = recentActivityHours();
+    if (row.integrated !== null && row.integrated_by !== 'ancestor' && !row.superseded_integrated && rh > 0) {
+      const last = recentActivityMs(repo, p, wt.branch);
+      if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }
+    }
     if (row.integrated === null) { row.class = 'unverifiable'; row.reason += 'merge-base could not run'; }
     else if (row.integrated) {
       row.class = 'clean-integrated';
       row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref';
-      if (merged.skip) row.reason += `${row.reason ? '; ' : ''}merged branch: recent-activity protection not applied`;
     }
     else { row.class = 'clean-unintegrated'; row.reason += 'clean, but HEAD is not integrated'; }
     rows.push(row);
@@ -839,7 +820,7 @@ function findPreserveRecord(preserveDir, row) {
 // keys in one of the accepted shapes. hooks/tests/repo-residue-auto.test.sh runs both parsers
 // over the same fixtures so they cannot drift.
 const MARKER_REQUIRED = ['created_at', 'branch', 'base_sha', 'run_id', 'root_run_id', 'loop_id', 'schema'];
-const MARKER_OPTIONAL = ['retention', 'retention_owner', 'retention_reason_sha256', 'retention_expires_at', 'retention_reason'];
+const MARKER_OPTIONAL = ['retention', 'retention_owner', 'retention_reason_sha256', 'retention_expires_at', 'retention_reason', 'superseded_by'];
 function parseSchema2Marker(file) {
   const bad = (why) => ({ valid: false, why });
   let st;
@@ -879,6 +860,7 @@ function parseSchema2Marker(file) {
       if (!/^[0-9]+$/.test(kv.retention_expires_at)) return bad('retention_expires_at');
     }
   }
+  if (has('superseded_by') && spawnSync('git', ['check-ref-format', '--branch', kv.superseded_by], { encoding: 'utf8' }).status !== 0) return bad('superseded_by');
   const ref = spawnSync('git', ['check-ref-format', '--branch', kv.branch], { encoding: 'utf8' });
   if (ref.status !== 0) return bad('branch name');
   return {
@@ -886,6 +868,7 @@ function parseSchema2Marker(file) {
     lease: retention === 'lease',
     created_at: Number(kv.created_at),
     branch: kv.branch,
+    superseded_by: kv.superseded_by || null,
     run_id: kv.run_id,
     root_run_id: kv.root_run_id,
     retention_reason: has('retention_reason') ? kv.retention_reason : null,
@@ -1809,7 +1792,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       }
     }
     const ticketMerged = Boolean(ticketEvidence);
-    if (w.class !== 'clean-integrated' && !w.lease_expired && !ticketMerged) { keep('lease_not_expired'); continue; }
+    if (w.class !== 'clean-integrated' && !w.superseded_integrated && !w.lease_expired && !ticketMerged) { keep('lease_not_expired'); continue; }
     if (w.detached || w.head_is_branch_tip !== true) { keep('detached_or_head_not_branch_tip'); continue; }
     if (m.branch !== w.branch) { keep('marker_branch_mismatch'); continue; }
     if (!sig.reliable && m.root_run_id !== m.run_id) { keep('campaign_signal_unavailable'); continue; }
@@ -1858,7 +1841,10 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: 'develop_sha_unverifiable', lock: w.lock_held === false ? 'free' : 'unavailable', live_pids: [], outcome: 'skipped' });
       continue;
     }
-    if (headOutside === 'unlanded') {
+    if (headOutside === 'unlanded' && w.superseded_integrated) {
+      const archive = archiveSuperseded(mainPath, w, runDevelopSha);
+      if (!archive.ok) { keep(archive.why); continue; }
+    } else if (headOutside === 'unlanded') {
       keep('unmerged_content');
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: 'unmerged_content', lock: w.lock_held === false ? 'free' : 'unavailable', live_pids: [], outcome: 'skipped' });
       continue;
@@ -2326,11 +2312,12 @@ function main() {
     // worktree, "the main checkout" (default integration ref, never-a-candidate) is still that one.
     const primary = listWorktrees(path.resolve(top.out)).find((w) => !w.bare);
     mainPath = path.resolve(primary ? primary.path : top.out);
-    const integrationRef = o.integrationRef || 'HEAD';
+    const defaultRef = git(mainPath, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/develop^{commit}']).ok ? 'refs/remotes/origin/develop' : 'HEAD';
+    const integrationRef = o.integrationRef || defaultRef;
     integrationSha = git(mainPath, ['rev-parse', '--verify', `${integrationRef}^{commit}`]);
     if (integrationSha.deadline) throw new DeadlineExpiredError('setup integration lookup refused');
     if (!integrationSha.ok) usage(`--integration-ref does not resolve: ${integrationRef}`);
-    // Default target only: the main checkout's local branch can sit behind its upstream (a HEAD merged and
+    // HEAD fallback only: the main checkout's local branch can sit behind its upstream (a HEAD merged and
     // pushed from another worktree is already on origin/<branch> while local develop has not moved). When the
     // local tip is an ancestor of its already-fetched upstream, measure against the upstream: a strict
     // superset, so every HEAD that was integrated stays integrated and the only new "integrated" ones are
@@ -2341,8 +2328,8 @@ function main() {
     // HEAD and widening to its remote-tracking tip when the local branch is stale. The library cannot answer
     // it — it has no notion of HEAD or of an upstream ahead of the local branch, and substituting it would
     // measure a stale develop and report `develop` instead of the upstream (BL-0127).
-    reportedRef = integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
-    if (!o.integrationRef) {
+    reportedRef = !o.integrationRef && integrationRef === 'refs/remotes/origin/develop' ? 'origin/develop' : integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
+    if (!o.integrationRef && integrationRef === 'HEAD') {
       // Only a remote-tracking upstream widens: a LOCAL branch as upstream (set-upstream-to=hands/x) would
       // make that branch "integrated" against itself and let reap drop its only ref.
       const upName = git(mainPath, ['rev-parse', '--symbolic-full-name', '@{upstream}']);
@@ -2511,13 +2498,17 @@ function main() {
         continue;
       }
     }
-    if (w.class === 'live' || w.class === 'unverifiable' || w.class === 'clean-unintegrated') { actions.worktrees_kept.push({ path: w.path, class: w.class, why: w.reason }); continue; }
+    if (w.class === 'live' || w.class === 'unverifiable' || (w.class === 'clean-unintegrated' && !w.superseded_integrated)) { actions.worktrees_kept.push({ path: w.path, class: w.class, why: w.reason }); continue; }
     if (w.marker_strict && w.marker_strict.valid && w.marker_strict.lease && Number(w.marker_strict.retention_expires_at) > Date.now() / 1000) {
       actions.worktrees_kept.push({ path: w.path, class: w.class, why: 'explicit_lease_unexpired' });
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: 'explicit_lease_unexpired', lock: w.lock_held === false ? 'free' : 'unavailable', live_pids: [], outcome: 'skipped' });
       continue;
     }
     if (tooYoung(w.age_days)) { actions.worktrees_kept.push({ path: w.path, class: w.class, why: `younger than ${o.olderThanDays} days` }); continue; }
+    if (w.superseded_integrated && isAncestor(mainPath, w.head, integrationSha.out) !== true) {
+      const archive = archiveSuperseded(mainPath, w, integrationSha.out);
+      if (!archive.ok) { actions.worktrees_kept.push({ path: w.path, class: w.class, why: archive.why }); continue; }
+    }
     if (w.class === 'dirty') {
       const rec = findPreserveRecord(o.preserveDir, w);
       if (!rec || !rec.valid) { actions.worktrees_kept.push({ path: w.path, class: w.class, why: rec ? `preserve record invalid: ${rec.why}` : 'no verified preserve record under --preserve-dir' }); continue; }

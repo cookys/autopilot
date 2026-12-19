@@ -175,6 +175,7 @@ _wt_read_schema2_marker() {
   _WT_MARKER_RETENTION_REASON_SHA256=""
   _WT_MARKER_RETENTION_EXPIRES_AT=""
   _WT_MARKER_RETENTION_REASON=""
+  _WT_MARKER_SUPERSEDED_BY=""
   [ -f "$marker" ] && [ ! -L "$marker" ] && [ -O "$marker" ] || return 1
   exec {fd}<"$marker" || return 1
   fd_path="/proc/$$/fd/$fd"
@@ -200,7 +201,7 @@ _wt_read_schema2_marker() {
   # retention_owner / retention_reason_sha256.
   local line_count expected=7 okey present_opt=""
   line_count="$(wc -l < "$fd_path" | tr -d ' ')"
-  for okey in retention retention_owner retention_reason_sha256 retention_expires_at retention_reason; do
+  for okey in retention retention_owner retention_reason_sha256 retention_expires_at retention_reason superseded_by; do
     case "$(grep -c "^${okey}=" "$fd_path" 2>/dev/null)" in
       0) ;;
       1) expected=$((expected + 1)); present_opt="$present_opt $okey" ;;
@@ -219,6 +220,9 @@ _wt_read_schema2_marker() {
     _WT_MARKER_RETENTION_EXPIRES_AT="$(sed -n 's/^retention_expires_at=//p' "$fd_path")" ;; esac
   case " $present_opt " in *" retention_reason "*)
     _WT_MARKER_RETENTION_REASON="$(sed -n 's/^retention_reason=//p' "$fd_path")" ;; esac
+
+  case " $present_opt " in *" superseded_by "*)
+    _WT_MARKER_SUPERSEDED_BY="$(sed -n 's/^superseded_by=//p' "$fd_path")" ;; esac
 
   val="$(sed -n 's/^schema=//p' "$fd_path")"
   _WT_MARKER_CREATED_AT="$(sed -n 's/^created_at=//p' "$fd_path")"
@@ -260,6 +264,7 @@ _wt_read_schema2_marker() {
       [[ "$_WT_MARKER_RETENTION_EXPIRES_AT" =~ ^[0-9]+$ ]] || return 1
     fi
   fi
+  case " $present_opt " in *" superseded_by "*) git check-ref-format --branch "$_WT_MARKER_SUPERSEDED_BY" >/dev/null 2>&1 || return 1 ;; esac
   git check-ref-format --branch "$_WT_MARKER_BRANCH" >/dev/null 2>&1 || return 1
   return 0
 }

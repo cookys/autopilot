@@ -7,10 +7,13 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { modelNotePath } = require('./lib/compaction-handoff.js');
 const { bin } = require('./lib/fleet-task.js');
+const { resolveSeatAddr } = require('./lib/seat-addr.js');
+// Full address (ns/courier/member) when FLEET_ADDRESS gives one for this seat; legacy short name otherwise.
+const SEAT = (opts) => resolveSeatAddr((opts && opts['--seat']) || 'pm--claude') || (opts && opts['--seat']) || 'pm--claude';
 // The text arrives already redacted by the courier; no answer or an old fleet binary means none.
-function lastOperator() {
+function lastOperator(seat) {
   // last_operator 是提示用的頭資訊，30 秒內的舊字可接受。
-  const r = spawnSync(bin(), ['pm', 'resume', '--seat', 'pm--claude', '--role', 'pm', '--check', '--json', '--max-age', '30'], { encoding: 'utf8', timeout: 2500 });
+  const r = spawnSync(bin(), ['pm', 'resume', '--seat', seat, '--role', 'pm', '--check', '--json', '--max-age', '30'], { encoding: 'utf8', timeout: 2500 });
   try {
     const text = JSON.parse(r.stdout).last_operator.text;
     return typeof text === 'string' ? text.slice(-2000) : '';
@@ -21,7 +24,7 @@ try {
   const args = process.argv.slice(2);
   const opts = {};
   for (let i = 0; i < args.length; i += 2) {
-    if (!['--sid', '--operator-file', '--resume-file', '--out'].includes(args[i]) || !args[i + 1]) throw new Error('invalid arguments');
+    if (!['--sid', '--seat', '--operator-file', '--resume-file', '--out'].includes(args[i]) || !args[i + 1]) throw new Error('invalid arguments');
     opts[args[i]] = args[i + 1];
   }
   if (!opts['--sid']) throw new Error('--sid required');
@@ -30,12 +33,12 @@ try {
   if (opts['--resume-file']) resume = fs.readFileSync(opts['--resume-file'], 'utf8');
   else {
     // 即時，因為 handoff 的未完成事項取自這份 IN_FLIGHT；讀舊表會把已結的單寫進接續檔。
-    const r = spawnSync(bin(), ['pm', 'resume', '--seat', 'pm--claude', '--role', 'pm'], { encoding: 'utf8', timeout: 25000 });
+    const r = spawnSync(bin(), ['pm', 'resume', '--seat', SEAT(opts), '--role', 'pm'], { encoding: 'utf8', timeout: 25000 });
     if (r.error || r.status !== 0) throw new Error('fleet pm resume failed');
     resume = r.stdout;
   }
   // --resume-file is the offline form: it never calls fleet.
-  if (!operator && !opts['--resume-file']) operator = lastOperator();
+  if (!operator && !opts['--resume-file']) operator = lastOperator(SEAT(opts));
   operator = operator || '（無）';
   const ids = new Set();
   const rows = [];

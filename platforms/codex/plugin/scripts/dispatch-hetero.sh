@@ -641,6 +641,40 @@ exec {HETERO_ORIG_STDERR}>&2
 # re-exec sites close it themselves before exec so the next process does not inherit it.
 export HETERO_ORIG_STDERR
 
+# The calling launcher (scripts/lane-launch.sh) holds the engine capacity slot flock on an
+# inherited fd while the dispatch runs. This rail never uses those fds, but it spawns
+# detached children (end-sweep reap, ticket reclaim, relay step, wall-watchdog sleeper)
+# that can outlive this process: one inheriting a slot fd would keep the launcher's lock
+# alive long after cap_release (the end-sweep's timeout holds it up to 2 minutes), and
+# lanes probing the slot read a phantom holder. Close our copies of the capacity slot
+# files at startup. The launcher's own fd is a separate fd on the same open file
+# description, so this does not disturb the lock it legitimately holds for the attempt.
+# Fail-open: no /proc (masked sandbox) means nothing matches and nothing changes.
+for _lane_slot_fd in /proc/self/fd/*; do
+  _lane_slot_n="${_lane_slot_fd##*/}"
+  # Never close stdin/stdout/stderr or the diagnostic dup of the original stderr.
+  case "$_lane_slot_n" in
+    0|1|2) continue ;;
+  esac
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && [ "$_lane_slot_n" = "$HETERO_ORIG_STDERR" ] && continue
+  _lane_slot_target="$(readlink "$_lane_slot_fd" 2>/dev/null)" || continue
+  # Bash case '*' matches '/', so */engines/*/slot.* would also close
+  # .../engines/<engine>/logs/slot.stderr. Require single path components:
+  # .../engines/<engine>/slot.<id>
+  _lane_slot_name="${_lane_slot_target##*/}"
+  _lane_slot_dir="${_lane_slot_target%/*}"
+  _lane_slot_eng="${_lane_slot_dir##*/}"
+  _lane_slot_up="${_lane_slot_dir%/*}"
+  case "$_lane_slot_name" in
+    slot.*)
+      [ -n "$_lane_slot_eng" ] || continue
+      case "$_lane_slot_up" in
+        engines|*/engines) eval "exec ${_lane_slot_n}>&-" 2>/dev/null || true ;;
+      esac
+      ;;
+  esac
+done
+
 # Full original argv, before any shift. Bench-window re-exec rebuilds the next
 # engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
 ORIG_ARGS=("$@")

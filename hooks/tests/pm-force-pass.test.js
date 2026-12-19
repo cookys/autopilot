@@ -143,8 +143,8 @@ function passLines(home) {
   return fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 
-// A command pm-terminal-call-guard refuses regardless of task state: two terminal calls in
-// one command (a deterministic red case). The (inert) --note rides the second call.
+// A command with two terminal calls in one command (a deterministic red case for the shared
+// decision()). The (inert) --note rides the second call.
 function twoCalls(note) {
   const suffix = note ? ` --note "${note}"` : '';
   return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix}`;
@@ -267,7 +267,7 @@ test('lib: a set-but-malformed FLEET_ADDRESS is the seat authoritatively — own
       assert.equal(pmSeat.thisSeat(env), null, 'a set-but-malformed env seat is unresolvable, never repaired by ownerAddress');
       assert.equal(pmSeat.isPmSeat(env), false, 'a set-but-malformed env seat is not the PM even when whoami resolves to the PM seat');
       assert.deepEqual(
-        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env }),
+        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'while-wait', env }),
         { ok: false, why: 'seat-unresolved' },
         'a qualifying MCP note does not pass under a malformed seat',
       );
@@ -294,7 +294,7 @@ test('lib: FLEET_ADDRESS unset -> ownerAddress() is the sole seat source (a PM s
         AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state'),
       };
       assert.equal(pmSeat.thisSeat(env), 'ns/c/pm', 'no env seat: ownerAddress() (the whoami fallback) resolves the seat');
-      const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env });
+      const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'while-wait', env });
       assert.equal(r.ok, true, `the PM seat via ownerAddress passes as usual, got ${JSON.stringify(r)}`);
       assert.equal(r.record.seat, 'ns/c/pm');
       assert.equal(passLines(home).length, 1, 'the pass writes one audit line');
@@ -327,7 +327,7 @@ test('lib: a DEFINED empty FLEET_ADDRESS is the seat — never repaired by owner
       assert.equal(pmSeat.thisSeat(env), null, 'a defined-empty FLEET_ADDRESS is unresolvable, never repaired by ownerAddress');
       assert.equal(pmSeat.isPmSeat(env), false, 'a defined-empty FLEET_ADDRESS is not the PM even when whoami resolves to the PM seat');
       assert.deepEqual(
-        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env }),
+        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'while-wait', env }),
         { ok: false, why: 'seat-unresolved' },
         'a qualifying MCP note does not pass under a defined-empty seat',
       );
@@ -358,7 +358,7 @@ test('lib: a DEFINED empty AUTOPILOT_FLEET_ADDRESS is the seat — never repaire
       assert.equal(pmSeat.thisSeat(env), null, 'a defined-empty AUTOPILOT_FLEET_ADDRESS is unresolvable, never repaired by ownerAddress');
       assert.equal(pmSeat.isPmSeat(env), false, 'a defined-empty AUTOPILOT_FLEET_ADDRESS is not the PM even when whoami resolves to the PM seat');
       assert.deepEqual(
-        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env }),
+        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'while-wait', env }),
         { ok: false, why: 'seat-unresolved' },
         'a qualifying MCP note does not pass under a defined-empty AUTOPILOT_FLEET_ADDRESS',
       );
@@ -387,7 +387,7 @@ test('lib: NEITHER var defined -> ownerAddress() is the sole seat source (a PM s
         AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state'),
       };
       assert.equal(pmSeat.thisSeat(env), 'ns/c/pm', 'neither env var defined: ownerAddress() (the whoami fallback) resolves the seat');
-      const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'terminal-call', env });
+      const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'while-wait', env });
       assert.equal(r.ok, true, `the PM seat via ownerAddress passes as usual, got ${JSON.stringify(r)}`);
       assert.equal(r.record.seat, 'ns/c/pm');
       assert.equal(passLines(home).length, 1, 'the pass writes one audit line');
@@ -527,7 +527,7 @@ test('(e) a Bash (non-MCP) tool_input carrying a note never passes', () => {
     writeDecisions(home, PM, []);
     const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
     assert.deepEqual(
-      pmSeat.notePass({ toolName: 'Bash', toolInput: { note: 'operator override', command: `fleet task accept ${ID26}` }, hook: 'h', rule: 'terminal-call', env }),
+      pmSeat.notePass({ toolName: 'Bash', toolInput: { note: 'operator override', command: `fleet task accept ${ID26}` }, hook: 'h', rule: 'while-wait', env }),
       { ok: false, why: 'no-note' },
       'a Bash note field is not a note: no pass',
     );
@@ -562,7 +562,7 @@ test('(g) python3 unavailable (empty PATH) is not the PM and does not throw', ()
         pmSeat.notePass({
           toolName: 'mcp__fleet__task_cancel',
           toolInput: { task_id: ID26, note: 'operator override' },
-          hook: 'h', rule: 'terminal-call',
+          hook: 'h', rule: 'while-wait',
           env: { FLEET_ADDRESS: PM, HOME: home, PATH: emptyBin },
         }),
         { ok: false, why: 'not-pm' },
@@ -579,7 +579,7 @@ test('lib: isNeverBypass covers tier-2 / credentials / claude-home / fleet appro
   for (const rule of ['tier2-destructive', 'tier-2', 'unrecoverable', 'secret-scan', 'credential-leak', 'key-rotation', 'claude-home-read', 'claude_home', 'fleet-approve', 'approval']) {
     assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed`);
   }
-  for (const rule of ['terminal-call', 'sleep', 'while-wait', 'bash-cap', 'context-ceiling', 'reserve', 'monitor', 'bash-poll-loop', 'intake-verdict', 'constraint-forbid', 'constraint-compliance', 'ref-unreadable', 'liveness-poll', 'leaf-output-read']) {
+  for (const rule of ['sleep', 'while-wait', 'bash-cap', 'context-ceiling', 'reserve', 'monitor', 'bash-poll-loop', 'intake-verdict', 'constraint-forbid', 'constraint-compliance', 'ref-unreadable', 'liveness-poll', 'leaf-output-read']) {
     assert.equal(pmSeat.isNeverBypass(rule), false, `${rule} may be bypassed by the PM note`);
   }
   assert.equal(pmSeat.isNeverBypass(''), false, 'no rule: no never-bypass decision');
@@ -628,16 +628,16 @@ test('lib: notePass passes a PM seat with a structured note, audits the structur
     const r = pmSeat.notePass({
       toolName: 'mcp__fleet__task_cancel',
       toolInput: { task_id: ID26, note: 'operator override' },
-      hook: 'pm-terminal-call-guard',
-      rule: 'terminal-call',
+      hook: 'foreman-guard',
+      rule: 'while-wait',
       env,
     });
     assert.equal(r.ok, true, `expected a pass, got ${JSON.stringify(r)}`);
     assert.deepEqual(Object.keys(r.record).sort(), ['at', 'hook', 'reason', 'rule', 'seat', 'task_id']);
     assert.equal(r.record.seat, PM);
     assert.equal(r.record.task_id, ID26);
-    assert.equal(r.record.hook, 'pm-terminal-call-guard');
-    assert.equal(r.record.rule, 'terminal-call');
+    assert.equal(r.record.hook, 'foreman-guard');
+    assert.equal(r.record.rule, 'while-wait');
     assert.equal(r.record.reason, 'operator override');
     assert.match(r.record.at, /^\d{4}-\d{2}-\d{2}T/, 'at is an ISO timestamp');
     const lines = passLines(home);
@@ -648,8 +648,8 @@ test('lib: notePass passes a PM seat with a structured note, audits the structur
     const r2 = pmSeat.notePass({
       toolName: 'mcp__fleet__task_cancel',
       toolInput: { task_id: ID26, note: `併入 ${OTHER} 由操作員核准` },
-      hook: 'pm-terminal-call-guard',
-      rule: 'terminal-call',
+      hook: 'foreman-guard',
+      rule: 'while-wait',
       env,
     });
     assert.equal(r2.ok, true, 'the note with an embedded id still passes');
@@ -669,7 +669,7 @@ test('lib: notePass passes a PM seat with a structured note, audits the structur
 
     // a Bash call never passes, whatever --note or positional id the command carries
     assert.deepEqual(
-      pmSeat.notePass({ toolName: 'Bash', toolInput: { command: `fleet task accept ${ID26} --note "operator override"` }, hook: 'h', rule: 'terminal-call', env }),
+      pmSeat.notePass({ toolName: 'Bash', toolInput: { command: `fleet task accept ${ID26} --note "operator override"` }, hook: 'h', rule: 'while-wait', env }),
       { ok: false, why: 'no-note' },
       'a Bash --note is not a note',
     );
@@ -697,122 +697,6 @@ test('lib: notePass passes a PM seat with a structured note, audits the structur
     const alt = path.join(home, 'alt-decisions.toml');
     fs.writeFileSync(alt, `decision_pm_seat = "${WORKER}"\n`);
     assert.equal(pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'x note' }, hook: 'h', rule: 'r', env: { ...env, FLEET_ADDRESS: WORKER, AUTOPILOT_PM_SEAT_CONFIG: alt } }).ok, true, 'the override path is authoritative');
-  } finally {
-    rmScratch(home);
-  }
-});
-
-test('pm-terminal-call-guard: a PM seat Bash call with --note stays blocked (Bash never passes)', () => {
-  const home = mkScratch('pm-note-term-b-');
-  try {
-    writeDecisions(home, PM, []);
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls('operator override') }, session_id: 'pm-note-term-b' },
-      { seat: PM, home });
-    assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}: ${r.stderr}`);
-    assert.match(r.stderr, /BLOCKED/, `expected the block line, got ${r.stderr}`);
-    assert.equal(passLines(home).length, 0, 'a Bash --note writes no audit line');
-  } finally {
-    rmScratch(home);
-  }
-});
-
-// An MCP call pm-terminal-call-guard refuses without any fleet read: a cancel whose successor
-// equals the cancelled task itself. The note rides the structured `note` field.
-function mcpSelfSuccessor(note, id = ID26) {
-  return { task_id: id, successor: id, ...(note ? { note } : {}) };
-}
-
-test('pm-terminal-call-guard: a PM seat MCP call with a structured note passes and audits the structured subject', () => {
-  const home = mkScratch('pm-note-term-m-');
-  try {
-    writeDecisions(home, PM, []);
-    // Full structured task_id: the note carries ANOTHER full id, and the audit subject must
-    // still be the structured field.
-    const r = runHook('pm-terminal-call-guard.js',
-      {
-        tool_name: 'mcp__fleet__task_cancel',
-        tool_input: mcpSelfSuccessor(`併入 ${OTHER} 由操作員核准`),
-        session_id: 'pm-note-term-m',
-      },
-      { seat: PM, home });
-    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
-    assert.doesNotMatch(r.stderr, /BLOCKED/, `expected no block line, got ${r.stderr}`);
-    assert.match(r.stderr, /PM 席帶 note 放行/);
-    let lines = passLines(home);
-    assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
-    assert.equal(lines[0].seat, PM);
-    assert.equal(lines[0].task_id, ID26, 'the structured task_id field is the subject, not the note id');
-    assert.equal(lines[0].hook, 'pm-terminal-call-guard');
-    assert.equal(lines[0].rule, 'terminal-call');
-    assert.equal(lines[0].reason, `併入 ${OTHER} 由操作員核准`);
-    // A short structured id is unresolved: the subject is null, never the note id.
-    const r2 = runHook('pm-terminal-call-guard.js',
-      {
-        tool_name: 'mcp__fleet__task_cancel',
-        tool_input: mcpSelfSuccessor(`併入 ${OTHER} 由操作員核准`, '01M9'),
-        session_id: 'pm-note-term-m2',
-      },
-      { seat: PM, home });
-    assert.equal(r2.status, 0, `expected allow (exit 0), got ${r2.status}: ${r2.stderr}`);
-    lines = passLines(home);
-    assert.equal(lines.length, 2, `expected a second audit line, got ${JSON.stringify(lines)}`);
-    assert.equal(lines[1].task_id, null, 'the short structured id is unresolved: null, never the note id');
-  } finally {
-    rmScratch(home);
-  }
-});
-
-test('pm-terminal-call-guard: PM seat without a note, a non-PM seat with a note, or no decisions.toml stays blocked', () => {
-  // PM seat, no note: blocked as usual, no audit
-  const h1 = mkScratch('pm-note-term-n-');
-  try {
-    writeDecisions(h1, PM, []);
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'mcp__fleet__task_cancel', tool_input: mcpSelfSuccessor(), session_id: 'pm-note-term-n' },
-      { seat: PM, home: h1 });
-    assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}`);
-    assert.equal(passLines(h1).length, 0);
-  } finally {
-    rmScratch(h1);
-  }
-  // non-PM seat with a structured note: blocked, no audit
-  const h2 = mkScratch('pm-note-term-w-');
-  try {
-    writeDecisions(h2, PM, []);
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'mcp__fleet__task_cancel', tool_input: mcpSelfSuccessor('operator override'), session_id: 'pm-note-term-w' },
-      { seat: WORKER, home: h2 });
-    assert.equal(r.status, 2, `expected block (exit 2) for a non-PM seat, got ${r.status}`);
-    assert.equal(passLines(h2).length, 0);
-  } finally {
-    rmScratch(h2);
-  }
-  // PM seat name but no decisions.toml: fail closed, blocked (the negative control: the PM
-  // decision is effectively always false here, so the pass case above turns red too)
-  const h3 = mkScratch('pm-note-term-x-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'mcp__fleet__task_cancel', tool_input: mcpSelfSuccessor('operator override'), session_id: 'pm-note-term-x' },
-      { seat: PM, home: h3 });
-    assert.equal(r.status, 2, `expected block (exit 2) without decisions.toml, got ${r.status}`);
-    assert.equal(passLines(h3).length, 0);
-  } finally {
-    rmScratch(h3);
-  }
-});
-
-test('pm-terminal-call-guard: an unwritable audit file keeps the block (fail closed)', () => {
-  const home = mkScratch('pm-note-term-a-');
-  try {
-    writeDecisions(home, PM, []);
-    const blockedBase = path.join(home, 'blocked-fsd');
-    fs.writeFileSync(blockedBase, 'x');
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'mcp__fleet__task_cancel', tool_input: mcpSelfSuccessor('operator override'), session_id: 'pm-note-term-a' },
-      { seat: PM, home, extra: { AUTOPILOT_FLEET_STATE_DIR: path.join(blockedBase, 'state') } });
-    assert.equal(r.status, 2, `expected block (exit 2) when the audit is unwritable, got ${r.status}`);
-    assert.equal(passLines(home).length, 0);
   } finally {
     rmScratch(home);
   }

@@ -234,7 +234,7 @@ test('extractGate: prefix table and post-tool-chain label', () => {
   assert.strictEqual(extractGate('PreToolUse:Read hook error: 這個操作會讀到真正的 Claude 預設設定目錄（x）'), 'claude-home-read-guard');
   assert.strictEqual(extractGate('PreToolUse:mcp__fleet__dispatch hook error: mcp__fleet__dispatch 缺少 Role'), 'fleet-dispatch-class');
   // the chain message names no gate; a known prefix inside it still wins over the chain label
-  assert.strictEqual(extractGate('PreToolUse:mcp__fleet__task_accept hook error: [node /x/hooks/post-tool-chain.js --pre a-guard b-guard]: BLOCKED: fleet 終態呼叫（cancel）'), 'pm-terminal-call-guard');
+  assert.strictEqual(extractGate('PreToolUse:mcp__fleet__send hook error: [node /x/hooks/post-tool-chain.js --pre a-guard b-guard]: BLOCKED: 這則 send 是在派工'), 'fleet-send-work-order-guard');
   assert.strictEqual(extractGate('PreToolUse:mcp__fleet__task_accept hook error: [node /x/hooks/post-tool-chain.js --pre a-guard b-guard]: BLOCKED: 結案寫了建議'), 'post-tool-chain');
   // negative control: an unrelated message stays unknown
   assert.strictEqual(extractGate('PreToolUse:Bash hook error: 完全無關的訊息'), null);

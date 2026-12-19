@@ -11,7 +11,6 @@ const CAP = path.join(__dirname, '_shared/seat-cap.js');
 const LINE = "if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);";
 const HOOKS = [
   'pm-intake-c.js',
-  'decision-recall-guard.js',
   'pii-read-guard.js',
   'dispatch-model-guard.js',
   'run-approval-gate.js',
@@ -139,22 +138,6 @@ test('timeout keeps a complete ask JSON and writes no patrol row', () => {
   const r = runScript(home, env, hangBody('process.stdout.write(' + JSON.stringify(payload) + ');'));
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stdout, payload);
-  assert.strictEqual(fs.existsSync(notices), false);
-});
-
-test('timeout keeps decision-recall-guard BLOCKED stderr as exit 2', () => {
-  const { home, env } = seatEnv('ns/host/ops--claude');
-  const notices = armCap(home, env);
-  const r = runScript(
-    home,
-    env,
-    hangBody('process.stderr.write(' + JSON.stringify('BLOCKED: recalled\n') + ');'),
-    undefined,
-    'decision-recall-guard.js',
-  );
-  assert.strictEqual(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stderr, /^BLOCKED: .*\n/m);
-  assert.doesNotMatch(r.stderr, /fail-open/);
   assert.strictEqual(fs.existsSync(notices), false);
 });
 

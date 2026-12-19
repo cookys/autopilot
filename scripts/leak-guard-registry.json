@@ -307,11 +307,6 @@
    "reason": "historical hippo record: host labels are part of the recorded ops fact"
   },
   {
-   "path": "hooks/decision-recall-guard.test.js",
-   "category": "host",
-   "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
-  },
-  {
    "path": "scripts/lib/decision-recall-embed.test.js",
    "category": "host",
    "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"

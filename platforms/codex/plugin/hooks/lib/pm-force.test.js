@@ -95,9 +95,9 @@ function auditLines(home) {
   return fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 
-// A Bash command pm-terminal-call-guard refuses regardless of task state or gate mode: two
-// terminal calls in one command. Both ids are canonical 26-char, so no prefix resolve or task
-// read happens before the count problem is raised — a deterministic red case.
+// A Bash command with two terminal calls in one command — the shape the shared decision() reads.
+// Both ids are canonical 26-char, so no prefix resolve or task read happens before the count
+// problem is raised — a deterministic red case.
 function twoCalls(force) {
   const suffix = force ? ` --force --reason "${force}"` : '';
   return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix}`;
@@ -232,7 +232,7 @@ test('lib: an id in the force reason does not become the audit target of a seat-
     const env = { ...process.env, HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM };
     const d = pmForce.decision('Bash', { command: cmd }, env);
     assert.equal(d.reason, `關於 ${UNRELATED} 的裁示`);
-    const file = pmForce.audit({ op: d.op, target: d.target, skipped: ['pm-terminal-call-guard'], reason: d.reason }, env);
+    const file = pmForce.audit({ op: d.op, target: d.target, skipped: ['foreman-guard'], reason: d.reason }, env);
     const row = JSON.parse(fs.readFileSync(file, 'utf8').trim());
     assert.equal(row.target, 'ns/host/worker--claude');
     assert.equal(row.reason, `關於 ${UNRELATED} 的裁示`);
@@ -462,7 +462,7 @@ test('lib: audit writes one fleet-shaped line under the live-state base and a re
       FLEET_ADDRESS: PM,
       AUTOPILOT_FLEET_ADDRESS: PM,
     };
-    const file = pmForce.audit({ op: 'Bash', target: ID26, skipped: ['pm-terminal-call-guard'], reason: 'r' }, env);
+    const file = pmForce.audit({ op: 'Bash', target: ID26, skipped: ['foreman-guard'], reason: 'r' }, env);
     assert.equal(file, pmForce.auditFile(env));
     assert.equal(path.dirname(file), path.join(home, 'live'));
     assert.equal(path.basename(file), 'pm-force-audit.jsonl');
@@ -473,7 +473,7 @@ test('lib: audit writes one fleet-shaped line under the live-state base and a re
     assert.equal(row.actor, PM);
     assert.equal(row.target, ID26);
     assert.equal(row.op, 'Bash');
-    assert.deepEqual(row.skipped, ['pm-terminal-call-guard']);
+    assert.deepEqual(row.skipped, ['foreman-guard']);
     assert.equal(row.reason, 'r');
     // a missing target is written as null, and a second bypass appends a second line
     const file2 = pmForce.audit({ op: 'Bash', skipped: ['foreman-guard'], reason: 'r2' }, env);
@@ -491,7 +491,7 @@ test('lib: audit writes one fleet-shaped line under the live-state base and a re
   }
 });
 
-test('structural: exactly the four guard hooks call lib/pm-force.js (red-line guards do not)', () => {
+test('structural: exactly the three guard hooks call lib/pm-force.js (red-line guards do not)', () => {
   const target = path.join(HOOKS, 'lib', 'pm-force.js');
   const callers = new Set();
   // Recursively enumerate every production JavaScript file under hooks/ (subdirectories such as
@@ -517,29 +517,7 @@ test('structural: exactly the four guard hooks call lib/pm-force.js (red-line gu
     'foreman-guard.js',
     'pm-intake-b.js',
     'pm-intake-c.js',
-    'pm-terminal-call-guard.js',
   ]);
-});
-
-test('pm-terminal-call-guard: PM seat with the flag passes a blocked accept and writes one audit line', () => {
-  const home = mkScratch('pm-force-term-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls('operator override') }, session_id: 'pm-force-test' },
-      { seat: PM, home });
-    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
-    const lines = auditLines(home);
-    assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
-    assert.equal(lines[0].namespace, 'autopilot');
-    assert.equal(typeof lines[0].atMs, 'number');
-    assert.equal(lines[0].actor, PM);
-    assert.equal(lines[0].target, ID26);
-    assert.equal(lines[0].op, 'Bash');
-    assert.deepEqual(lines[0].skipped, ['pm-terminal-call-guard']);
-    assert.equal(lines[0].reason, 'operator override');
-  } finally {
-    rmScratch(home);
-  }
 });
 
 test('foreman-guard: PM seat with the flag passes a denied poll loop and writes one audit line', () => {
@@ -620,17 +598,6 @@ test('pm-intake-c: PM seat with the flag passes a scope-denied task go and write
 });
 
 test('non-PM seat with the flag is still blocked and tagged pm_force_not_pm (no audit line)', () => {
-  const h1 = mkScratch('pm-force-notpm1-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls('operator override') }, session_id: 'pm-force-notpm' },
-      { seat: WORKER, home: h1 });
-    assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}`);
-    assert.match(r.stderr, /pm_force_not_pm/);
-    assert.equal(auditLines(h1).length, 0, 'no audit line for a non-PM');
-  } finally {
-    rmScratch(h1);
-  }
   const h2 = mkScratch('pm-force-notpm2-');
   try {
     const r = runHook('foreman-guard.js',
@@ -652,40 +619,6 @@ test('non-PM seat with the flag is still blocked and tagged pm_force_not_pm (no 
 });
 
 test('PM seat without a valid flag is still blocked, with no audit line and no notPm tag', () => {
-  // no flag at all
-  const h1 = mkScratch('pm-force-noflag1-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls() }, session_id: 'pm-force-noflag' },
-      { seat: PM, home: h1 });
-    assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}`);
-    assert.doesNotMatch(r.stderr, /pm_force_not_pm/);
-    assert.equal(auditLines(h1).length, 0);
-  } finally {
-    rmScratch(h1);
-  }
-  // a multi-line reason counts as NO flag: still blocked
-  const h2 = mkScratch('pm-force-noflag2-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls('line1\nline2') }, session_id: 'pm-force-multiline' },
-      { seat: PM, home: h2 });
-    assert.equal(r.status, 2, `expected block (exit 2) for a multi-line reason, got ${r.status}: ${r.stderr}`);
-    assert.equal(auditLines(h2).length, 0, 'a multi-line reason must not bypass or audit');
-  } finally {
-    rmScratch(h2);
-  }
-  // an over-300-char reason counts as NO flag: still blocked
-  const h3 = mkScratch('pm-force-noflag3-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls('x'.repeat(301)) }, session_id: 'pm-force-toolong' },
-      { seat: PM, home: h3 });
-    assert.equal(r.status, 2, `expected block (exit 2) for a >300-char reason, got ${r.status}: ${r.stderr}`);
-    assert.equal(auditLines(h3).length, 0, 'a >300-char reason must not bypass or audit');
-  } finally {
-    rmScratch(h3);
-  }
   // pm-intake-c without the flag still denies the scope-less task go
   const h4 = mkScratch('pm-force-noflag4-');
   try {
@@ -696,18 +629,6 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
     assert.equal(auditLines(h4).length, 0);
   } finally {
     rmScratch(h4);
-  }
-  // Negative control (force-value-rescan): a multi-line reason that EMBEDS a valid-looking
-  // `--force --reason` must not leak the embedded value through a real guard.
-  const h5 = mkScratch('pm-force-noflag5-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls(`line1\nline2 --force --reason embedded ${ID26}`) }, session_id: 'pm-force-embed' },
-      { seat: PM, home: h5 });
-    assert.equal(r.status, 2, `expected block (exit 2) for flag text inside a rejected reason, got ${r.status}: ${r.stderr}`);
-    assert.equal(auditLines(h5).length, 0, 'an embedded flag in a rejected reason must not bypass or audit');
-  } finally {
-    rmScratch(h5);
   }
 });
 
@@ -746,10 +667,6 @@ test('PM seat with the flag still cannot read the real ~/.claude (claude-home-re
 
 // ---- CLI-native `--force --reason <x>` (the fleet CLI has no --force --reason flag) ----
 
-function cliTwoCalls(tail) {
-  return `fleet task accept ${ID26}; fleet task reject ${ID26}${tail}`;
-}
-
 test('lib: the CLI-native --force --reason is read as a force reason (bare, quoted, = form)', () => {
   assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --force --reason "readback probe"' }), 'readback probe');
   assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --reason ok --force' }), 'ok');
@@ -766,50 +683,6 @@ test('lib: the CLI-native --force --reason is read as a force reason (bare, quot
   // an id mentioned only in the CLI reason is not the audit target
   const other = '01M9AAAAAAAAAAAAAAAAAAAAAA';
   assert.equal(pmForce.targetOf('Bash', { command: `fleet task accept ${ID26} --force --reason "see ${other}"` }), ID26);
-});
-
-test('pm-terminal-call-guard: PM seat with --force --reason passes a blocked call and writes one audit line', () => {
-  const home = mkScratch('pm-force-cli-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force --reason "readback probe"') }, session_id: 'pm-force-cli' },
-      { seat: PM, home });
-    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
-    const lines = auditLines(home);
-    assert.equal(lines.length, 1);
-    assert.equal(lines[0].actor, PM);
-    assert.equal(lines[0].target, ID26);
-    assert.deepEqual(lines[0].skipped, ['pm-terminal-call-guard']);
-    assert.equal(lines[0].reason, 'readback probe');
-  } finally {
-    rmScratch(home);
-  }
-});
-
-test('pm-terminal-call-guard: --force --reason from a non-PM seat is blocked + pm_force_not_pm; PM with --force only is blocked', () => {
-  const h1 = mkScratch('pm-force-cli-notpm-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force --reason "readback probe"') }, session_id: 'pm-force-cli-notpm' },
-      { seat: WORKER, home: h1 });
-    assert.equal(r.status, 2, `expected block, got ${r.status}`);
-    assert.match(r.stderr, /pm_force_not_pm/);
-    assert.equal(auditLines(h1).length, 0);
-  } finally {
-    rmScratch(h1);
-  }
-  const h2 = mkScratch('pm-force-cli-noreason-');
-  try {
-    const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force') }, session_id: 'pm-force-cli-noreason' },
-      { seat: PM, home: h2 });
-    assert.equal(r.status, 2, `expected block, got ${r.status}`);
-    assert.doesNotMatch(r.stderr, /pm_force_not_pm/);
-    assert.equal(auditLines(h2).length, 0);
-    assert.match(r.stderr, /--force --reason/); // the block message names the CLI-runnable form
-  } finally {
-    rmScratch(h2);
-  }
 });
 
 // Review fix (grok g1): every --reason value span in a --force segment is scrubbed from the audit

@@ -1,7 +1,7 @@
 'use strict';
 /**
  * bash-lexer — static (never executing) Bash command lexer shared by the G6 guards (plan project/plans/2026-12-04-g6-leak-gates.md, P0).
- * Extracted verbatim from hooks/pm-terminal-call-guard.js. Node >= 20.10, built-ins only.
+ * Extracted verbatim from the retired hooks/pm-terminal-call-guard.js. Node >= 20.10, built-ins only.
  */
 
 const WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'sudo', 'doas', 'env', 'command', 'exec', 'time', 'nohup', 'stdbuf', 'setsid']);

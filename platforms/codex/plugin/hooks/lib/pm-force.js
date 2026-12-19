@@ -33,8 +33,7 @@
  *     its block message.
  *   - no valid flag (any seat) -> the guard blocks as usual.
  *
- * WHO MAY CALL THIS MODULE — exactly these four guard hooks:
- *   - hooks/pm-terminal-call-guard.js
+ * WHO MAY CALL THIS MODULE — exactly these three guard hooks:
  *   - hooks/foreman-guard.js
  *   - hooks/pm-intake-b.js   (the intake-verdict Stop gate)
  *   - hooks/pm-intake-c.js   (the scope/constraint PreToolUse gate)

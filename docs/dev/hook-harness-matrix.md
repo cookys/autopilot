@@ -17,14 +17,12 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `bash-test-timeout-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `bash-workdir-prefix` | PreToolUse<br>未驗證 | — | — | — |
 | `bg-quiet-sweep` | Stop, UserPromptSubmit<br>未驗證 | — | — | — |
-| `class-close-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `claude-home-read-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `cn-cli-outbound-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `context-budget` | PostToolUse<br>未驗證 | — | — | — |
 | `context-land-gate` | Stop<br>未驗證 | — | — | — |
 | `cost-tracker` | Stop<br>未驗證 | — | — | — |
 | `decision-gate-guard` | PreToolUse<br>未驗證 | — | — | — |
-| `decision-recall-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `decision-unbound-stop` | Stop<br>未驗證 | — | — | — |
 | `depth0-delegate-gate` | PreToolUse<br>未驗證 | — | — | — |
 | `dirty-protected-paths` | Stop<br>未驗證 | SessionEnd, Stop<br>未驗證 | — | — |
@@ -61,7 +59,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `pm-own-fault-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-p0-stop-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-resume-stop` | Stop<br>未驗證 | — | — | — |
-| `pm-terminal-call-guard` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `post-compact` | — | PostCompact<br>已打包（未驗證觸發）: PostCompact 2026-08-05 | — | — |
 | `post-tool-chain` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `promise-needs-id-guard` | PreToolUse<br>未驗證 | — | — | — |

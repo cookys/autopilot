@@ -76,15 +76,12 @@ const WHITELIST = {
   'hooks/bash-test-timeout-guard.js': 2, // seat check and long-call read single keys
   'hooks/decision-gate-guard.js': 1, // local alias, single keys read
   'hooks/decision-unbound-stop.js': 1, // local alias, single keys read
-  'hooks/decision-recall-guard.js': 2, // argument to enabled() and recall(), in-process
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
   'hooks/patrol-retire-guard.js': 1, // local alias, single keys read
   'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
-  'hooks/pm-terminal-call-guard.js': 2, // local aliases in main() and mainPost(), single keys read
   'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
   'hooks/_shared/hook-log.js': 3, // default-param/local env for in-process readers
-  'hooks/class-close-guard.js': 1, // default-param/local env for in-process readers
   'hooks/lane-rule-landing-guard.js': 1, // default-param/local env for in-process readers
   'hooks/lease-progress-emit.js': 5, // default-param/local env for in-process readers
   'hooks/lease-reclaim-guard.js': 1, // default-param/local env for in-process readers
@@ -222,8 +219,8 @@ test('NEG: a default parameter of the whole process.env is still one use', () =>
   assert.deepStrictEqual(uses(src), [1]);
 });
 
-// Reverse of the pm-terminal-call-guard denylist rewrite: the same pattern as a regex literal is still
-// one use, and the built pattern still matches the loader word.
+// Reverse of the hook-side denylist rewrite this pattern came from: the same pattern as a regex
+// literal is still one use, and the built pattern still matches the loader word.
 test('NEG: a regex literal that names process is counted, and the denylist still matches that word', () => {
   assert.deepStrictEqual(uses('const re = /function|process|spawn/i;\n'), [1]);
   const denylist = new RegExp(

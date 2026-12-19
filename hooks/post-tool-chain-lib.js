@@ -261,7 +261,7 @@ function readStdin() {
 const PARALLEL_MEMBERS = [
   'intent-capture', 'audit-log', 'log-error',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
-  'suggest-compact', 'pm-output-cap', 'pm-terminal-call-guard'
+  'suggest-compact', 'pm-output-cap'
 ];
 
 const PARALLEL_SPEC = {
@@ -273,9 +273,7 @@ const PARALLEL_SPEC = {
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
   'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
   'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] },
-  // Receipt check of a waive accept (PM ruling A): warns and audits, never blocks. Same script as
-  // the pre gate in --post mode, so the wired-hook tally gains nothing.
-  'pm-terminal-call-guard': { matcher: 'mcp__fleet__task_accept', timeoutMs: 5000, args: ['--post'] }
+  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
 };
 
 // PreToolUse chain (`post-tool-chain.js --pre`): the synchronous guards that fire on Bash, in hooks.json order. Each keeps
@@ -288,11 +286,8 @@ const PRE_SPEC = {
   'foreman-guard': bashPre('Bash|Monitor', 5000),
   'pm-intake-c': bashPre('Bash|mcp__fleet__dispatch|mcp__fleet__send|mcp__fleet__reply|mcp__fleet__task_comment', 15000),
   'bash-workdir-prefix': bashPre('Bash', 5000),
-  'pm-terminal-call-guard': bashPre('Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject', 5000),
-  'class-close-guard': bashPre('Bash|mcp__fleet__task_result', 5000),
   'patrol-retire-guard': bashPre('Bash|CronDelete', 5000),
   'decision-gate-guard': bashPre('Bash|mcp__fleet__send', 5000),
-  'decision-recall-guard': bashPre('Bash|mcp__fleet__send|mcp__fleet__reply', 8000),
   'cn-cli-outbound-guard': bashPre('Bash', 5000),
   'depth0-delegate-gate': bashPre('WebFetch|WebSearch|Read|Grep|Glob|Bash|Agent|Task|Skill'),
   'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
@@ -301,19 +296,17 @@ const PRE_SPEC = {
 // literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
 const PRE_MEMBERS = [
   'opt-in-multiplexer', 'lease-progress-emit', 'foreman-guard', 'pm-intake-c',
-  'bash-workdir-prefix', 'pm-terminal-call-guard', 'class-close-guard', 'patrol-retire-guard',
-  'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
+  'bash-workdir-prefix', 'patrol-retire-guard',
+  'decision-gate-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
   'claude-home-read-guard', 'lease-reclaim-guard'
 ];
 // hookcpu5: Bash-command prefilter. A PRE member that is registered for Bash but only acts on a command carrying certain
 // words is not loaded or run at all when the command lacks them (module load + lex was the CPU, ~36 rows per window for
-// decision-gate-guard / class-close-guard). Each predicate is a NECESSARY condition: it is the member's own first gate (or a
+// decision-gate-guard). Each predicate is a NECESSARY condition: it is the member's own first gate (or a
 // superset of it), tested on the command with quotes/backslashes removed so `f"leet" se'nd'` still counts. Every doubt runs
 // the member. A skipped member writes no pass row. AUTOPILOT_PRE_PREFILTER=0 is the rollback switch.
 const PRE_BASH_NEEDS = {
   'decision-gate-guard': (c) => c.includes('fleet') && c.includes('send'),
-  'decision-recall-guard': (c) => c.includes('fleet') && (c.includes('send') || c.includes('reply')),
-  'class-close-guard': (c) => c.includes('fleet') && c.includes('task') && (c.includes('result') || c.includes('close')),
   'patrol-retire-guard': (c) => c.includes('systemctl'),
   'pm-intake-c': (c) => c.includes('fleet') || c.includes('open-decision')
 };

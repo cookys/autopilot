@@ -53,12 +53,6 @@ function writeCaptured(child) {
   if (child.stderr && child.stderr.length) fs.writeSync(2, child.stderr);
 }
 
-// decision-recall-guard refuses with a finished BLOCKED line on stderr, then exit 2.
-function decisionRecallBlocked(stderr) {
-  if (!stderr || !stderr.length) return false;
-  return /^BLOCKED: .*\n/m.test(stderr.toString('utf8'));
-}
-
 // Re-exec this hook under a wall clock so a foundation seat cannot hold the turn open.
 // Not a foundation seat, or already the capped child: return immediately.
 // The child inherits stdin. The parent never reads it, so the timeout covers a read
@@ -79,10 +73,6 @@ function capSelf(scriptPath) {
     // Exited 2, but a grandchild still holds the pipes, so spawnSync reports ETIMEDOUT.
     if (child.status === 2) {
       writeCaptured(child);
-      process.exit(2);
-    }
-    if (gate === 'decision-recall-guard' && decisionRecallBlocked(child.stderr)) {
-      if (child.stderr && child.stderr.length) fs.writeSync(2, child.stderr);
       process.exit(2);
     }
     if (stdoutIsRefusal(child.stdout)) {

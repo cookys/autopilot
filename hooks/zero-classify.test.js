@@ -94,24 +94,24 @@ test('shared: hook-log accepts would_block and shadow-mode resolves shadow/enfor
     const shadowMode = require('./_shared/shadow-mode.js');
 
     assert.ok(hookLog.DECISIONS.has('would_block'), 'DECISIONS must include would_block');
-    assert.equal(shadowMode.resolveMode('class-close-guard', sbx.env), 'shadow');
+    assert.equal(shadowMode.resolveMode('no-op-rerun-guard', sbx.env), 'shadow');
 
-    sbx.writeConfig({ 'class-close-guard': { mode: 'enforce' } });
-    assert.equal(shadowMode.resolveMode('class-close-guard', sbx.env), 'enforce');
+    sbx.writeConfig({ 'no-op-rerun-guard': { mode: 'enforce' } });
+    assert.equal(shadowMode.resolveMode('no-op-rerun-guard', sbx.env), 'enforce');
 
     assert.equal(
-      shadowMode.resolveMode('class-close-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD: 'off' }),
+      shadowMode.resolveMode('no-op-rerun-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_NO_OP_RERUN_GUARD: 'off' }),
       'off',
     );
     assert.equal(
-      shadowMode.resolveMode('class-close-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD: 'block' }),
+      shadowMode.resolveMode('no-op-rerun-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_NO_OP_RERUN_GUARD: 'block' }),
       'enforce',
     );
 
-    shadowMode.recordWouldBlock('class-close-guard', 'class_close', { tool_name: 'Bash' }, 'test reason', sbx.env);
+    shadowMode.recordWouldBlock('no-op-rerun-guard', 'no_op_rerun', { tool_name: 'Bash' }, 'test reason', sbx.env);
     const rows = sbx.readHookLog();
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'class-close-guard');
+    assert.equal(rows[0].hook, 'no-op-rerun-guard');
     assert.equal(rows[0].decision, 'would_block');
     assert.equal(rows[0].intercepted, false);
     assert.equal(rows[0].tool, 'Bash');
@@ -167,38 +167,6 @@ test('shadow: agent-dispatch-shed allows & logs would_block by default, denies i
     assert.equal(rEnforce.status, 0, rEnforce.stderr);
     const out = JSON.parse(rEnforce.stdout);
     assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  } finally {
-    sbx.cleanup();
-  }
-});
-
-test('shadow: class-close-guard allows & logs would_block by default, blocks in enforce', () => {
-  const sbx = makeSandbox('ccg');
-  try {
-    const ID = '01M9C1ASSC0SECHECK00000099';
-    const task = { task_id: ID, escalation: { level: 'class_ticket' } };
-    const frc = require('../scripts/lib/fleet-read-cache.js');
-    frc.storeEntry(['task', 'show', ID, '--json'], { env: sbx.env, bin: 'fleet' }, { status: 0, stdout: JSON.stringify(task) });
-
-    const payload = {
-      hook_event_name: 'PreToolUse',
-      tool_name: 'mcp__fleet__task_result',
-      tool_input: { message_id: ID, result: 'done', content: 'done without class' },
-    };
-
-    const rShadow = runHook('class-close-guard', payload, sbx.env);
-    assert.equal(rShadow.status, 0, `shadow must exit 0: ${rShadow.stderr}`);
-    assert.ok(!rShadow.stderr.includes('BLOCKED:'), `shadow must not print BLOCKED: ${rShadow.stderr}`);
-    const rows = sbx.readHookLog();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'class-close-guard');
-    assert.equal(rows[0].decision, 'would_block');
-    assert.equal(rows[0].intercepted, false);
-
-    sbx.writeConfig({ 'class-close-guard': { mode: 'enforce' } });
-    const rEnforce = runHook('class-close-guard', payload, sbx.env);
-    assert.equal(rEnforce.status, 2);
-    assert.match(rEnforce.stderr, /BLOCKED:/);
   } finally {
     sbx.cleanup();
   }

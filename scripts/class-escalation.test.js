@@ -4,6 +4,7 @@
  * Negative controls: an escalated ticket sized S must NOT stay S; an escalated ticket without a Measured baseline must NOT
  * pass the implement gate; a trio code loop of Google seats only must NOT pass; a third round must NOT pass; an escalated
  * close without a class must NOT pass. Sandbox HOME / marker dir, fake FLEET_BIN, timeouts everywhere.
+ * The hook-level close check (class-close-guard) was retired 2026-12-20; the lib-level gate above still covers the rule.
  */
 require('./lib/test-git-env');
 const test = require('node:test');
@@ -149,19 +150,6 @@ test('stage-advance gate: escalated marker without measured baseline refuses imp
   const next = checkWorkOrderImplementGate(Object.assign({}, base, { wo_escalation: { measured_ok: true } }), {}, os.tmpdir(), 'plan', 'implement');
   assert.equal(next.ok, false);
   assert.equal(next.result.out.code, 'PLAN_RECEIPT_REQUIRED', 'an L ticket still needs the frozen plan receipt');
-});
-
-test('hook class-close-guard: escalated task close without class is blocked, with class allowed', () => {
-  const hook = require('../hooks/class-close-guard.js');
-  const show = (task) => () => ({ ok: true, task });
-  const input = (text) => ({ tool_name: 'mcp__fleet__task_result', tool_input: { message_id: ID, result: 'done', content: text } });
-  const escalatedNoClass = { task_id: ID, escalation: { level: 'class_ticket' } };
-  const blocked = hook.decide(input('done'), {}, { show: show(escalatedNoClass), tasks: () => [] });
-  assert.ok(blocked && /故障類別/.test(blocked[0]));
-  const ok = hook.decide(input('done\nClass: recurring-patch'), {}, { show: show(escalatedNoClass), tasks: () => [] });
-  assert.equal(ok, null);
-  const plain = hook.decide(input('done'), {}, { show: show({ task_id: ID, title: 'x' }), tasks: () => [] });
-  assert.equal(plain, null);
 });
 
 test('NEGATIVE CONTROL: hook adopt route (work-order-adopt) on an escalated [S] ticket still floors to L and arms the baseline gate', () => {

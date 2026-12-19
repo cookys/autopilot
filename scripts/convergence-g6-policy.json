@@ -63,10 +63,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "class-close-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "claude-home-read-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -96,10 +92,6 @@
       "review_date": "2027-01-13"
     },
     "decision-gate-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "decision-recall-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
@@ -260,10 +252,6 @@
       "review_date": "2027-01-13"
     },
     "pm-resume-stop": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "pm-terminal-call-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },

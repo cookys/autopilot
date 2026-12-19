@@ -6,7 +6,8 @@
  * session and records a `(epoch, id, version)` credential for the ones that were read successfully.
  * Usage: node scripts/pm-task-readback.js <26-char id> [... up to 8]
  * Exit 0 when every id was read; exit 1 when some failed (the failed ids are listed as 待補, no credential for them).
- * Plan v3 M2/C1. The guard hooks/pm-terminal-call-guard.js requires a current credential before cancel/accept/reject.
+ * Plan v3 M2/C1. Its former consumer hooks/pm-terminal-call-guard.js (the gate that required a current credential
+ * before cancel/accept/reject) was retired 2026-12-20; the script stays as the operator-facing read-back CLI.
  */
 
 const rb = require('./lib/pm-readback.js');

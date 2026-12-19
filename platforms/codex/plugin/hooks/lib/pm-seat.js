@@ -28,8 +28,7 @@
  *   { at, seat, task_id, hook, rule, reason }
  * Fail closed: if the audit line cannot be written, the call is NOT let through.
  *
- * WHO MAY CALL notePass — the same four guard hooks as lib/pm-force.js:
- *   - hooks/pm-terminal-call-guard.js (rule 'terminal-call')
+ * WHO MAY CALL notePass — the same three guard hooks as lib/pm-force.js:
  *   - hooks/foreman-guard.js          (its own rule id: sleep / while-wait / bash-cap / …)
  *   - hooks/pm-intake-b.js            (rule 'intake-verdict')
  *   - hooks/pm-intake-c.js            (rule 'constraint-forbid' | 'constraint-compliance' | 'ref-unreadable' | 'constraint')

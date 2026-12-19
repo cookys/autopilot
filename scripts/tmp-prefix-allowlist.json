@@ -44,10 +44,6 @@
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },
  {
-  "file": "hooks/pm-terminal-call-guard.test.js",
-  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
- },
- {
   "file": "hooks/post-tool-chain.test.js",
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },

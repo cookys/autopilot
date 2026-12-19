@@ -739,37 +739,6 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
-      "name": "AUTOPILOT_PM_TERMINAL_GUARD",
-      "default": null,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "pm_terminal_guard"
-      ],
-      "summary": "Default-on since G6 P1; 0, off, false or no forces the pm-terminal-call-guard hook off (same as config pm_terminal_guard false), 1 forces it on."
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "pm_terminal_guard",
-      "default": true,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "AUTOPILOT_PM_TERMINAL_GUARD"
-      ],
-      "summary": "Default-on since G6 P1; false switches it off. When on, the pm-terminal-call-guard hook refuses fleet task cancel/accept/reject calls that sit in a loop, substitution, pipe or string, carry a non-literal or short id, or repeat in one command.",
-      "type": "boolean"
-    },
-    {
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_PATROL_RETIRE_GUARD",
       "default": null,
       "readers": [
@@ -868,13 +837,12 @@
       "name": "AUTOPILOT_DECISION_RECALL",
       "default": null,
       "readers": [
-        "hooks/decision-recall-guard.js",
         "scripts/lib/decision-recall.js"
       ],
       "relates": [
         "decision_recall_ledger"
       ],
-      "summary": "off disables the already-answered check in open-decision open and the decision-recall-guard hook."
+      "summary": "off disables the already-answered check in open-decision open."
     },
     {
       "kind": "config_key",
@@ -1098,37 +1066,6 @@
       ],
       "summary": "Spool file decision-unbound-stop appends fail-open notices to (ISO time, decision-unbound-stop, fail-open, reason; tab separated).",
       "type": "string"
-    },
-    {
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "AUTOPILOT_PM_READBACK",
-      "default": null,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "pm_readback_required"
-      ],
-      "summary": "1 makes pm-terminal-call-guard require a same-epoch read-back credential (scripts/pm-task-readback.js) before cancel/accept/reject (same as config pm_readback_required true), 0 forces it off."
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "pm_readback_required",
-      "default": false,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "AUTOPILOT_PM_READBACK"
-      ],
-      "summary": "true makes the terminal-call guard refuse cancel/accept/reject for a task not read back in this compaction epoch (or changed since the read-back).",
-      "type": "boolean"
     },
     {
       "kind": "env",
@@ -6202,11 +6139,11 @@
       "group": "hooks",
       "default": null,
       "readers": [
-        "hooks/pm-terminal-call-guard.js"
+        "hooks/dispatch-model-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
+      "summary": "Seat name written to the seat field of the dispatch-model-guard audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins). Unset gives \"unknown\"."
     },
     {
       "name": "AUTOPILOT_SESSION",
@@ -11505,18 +11442,6 @@
       "default": "on",
       "readers": [
         "hooks/promise-needs-id-guard.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_CLASS_CLOSE_GUARD",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": "on",
-      "readers": [
-        "hooks/class-close-guard.js"
       ],
       "doc": null,
       "relates": []

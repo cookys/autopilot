@@ -15,8 +15,9 @@
 #
 # Usage: bash scripts/g6-reverse-probe.sh        (no arguments; never touches the real fleet or the real ~/.claude)
 # Exit: 0 all assertions held / 1 an assertion failed / 2 usage or environment error.
-# Contract: this header. Hooks under test: pm-backlog-stop-gate (1, 5a), pm-terminal-call-guard (3, 4),
-# waiting-typed-guard (5b), lane-rule-landing-guard + lane-rule-landing-scan (6).
+# Contract: this header. Hooks under test: pm-backlog-stop-gate (1, 5a), waiting-typed-guard (5b),
+# lane-rule-landing-guard + lane-rule-landing-scan (6). (#2 retired with close-dangling-guard in
+# hook-slim C4; #3/#4 retired with pm-terminal-call-guard 2026-12-20.)
 
 set -u
 [ $# -eq 0 ] || { echo "usage: bash scripts/g6-reverse-probe.sh" >&2; exit 2; }
@@ -140,7 +141,7 @@ function sample(n, title, { hookId, offVar, run, blocked, passed, control, extra
   if (okOff && okOn && okCtl && okExtra) lines.block.push(`擋下 #${n} ${title}: off=放行(稽核列) on=擋下[${why(on)}] 對照=通過${extraNotes.length ? ` 另擋:${extraNotes.join('、')}` : ''}`);
 }
 
-const T = G.fakeId(10), CHILD = G.fakeId(11), MERGE_X = G.fakeId(12), MISSING = G.fakeId(13), ACC = G.fakeId(14), WAIT = G.fakeId(15), OTHER = G.fakeId(16);
+const T = G.fakeId(10), CHILD = G.fakeId(11), WAIT = G.fakeId(15), OTHER = G.fakeId(16);
 const wakeTranscript = () => {
   const p = path.join(dirs.fixtures, `t${++caseSeq}.jsonl`);
   fs.writeFileSync(p, `${JSON.stringify({ type: 'user', message: { role: 'user', content: '<channel source="fleet" from="ns/courier/x@u" message_id="01M8AAAAAAAAAAAAAAAAAAAAAA" kind="chat">ping</channel>' } })}\n${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '好' }] } })}\n`);
@@ -171,26 +172,10 @@ fs.rmSync(path.join(dirs.state, 'askpm.jsonl'), { force: true });
 
 // ---- #2 (close text says 建議/下一步 but no follow-up) retired with close-dangling-guard: hook-slim C4, PM ruling 01M99DS50K point 5 ----
 
-// ---- #3 cancel says 併入 X but X is terminal / does not exist ----
-const cancelCmd = (target) => `fleet task cancel ${T} --note '併入 ${target}\n殘餘: successor:${target}'`;
+// ---- #3 cancel says 併入 X but X is terminal / does not exist, and #4 accept although a done_when
+// item has no ref: retired with pm-terminal-call-guard 2026-12-20 (hangar block audit: 304 + 34
+// false blocks, no real catch). bashInput stays: #5 and #6 use it. ----
 const bashInput = (command) => ({ tool_name: 'Bash', tool_input: { command } });
-const terminal = (command, show, e = {}) => exec(path.join(HOOKS, 'pm-terminal-call-guard.js'), bashInput(command), { FAKE_FLEET_DIR: fleetDir(show), ...e });
-sample(3, 'cancel 併入已終態或不存在的單', {
-  hookId: 'pm-terminal-call-guard', offVar: 'AUTOPILOT_PM_TERMINAL_GUARD',
-  run: (e) => terminal(cancelCmd(MERGE_X), { [MERGE_X]: G.showFixture({ task_id: MERGE_X, state: 'done' }) }, e),
-  blocked: preBlocked, passed: prePassed,
-  control: () => terminal(cancelCmd(MERGE_X), { [MERGE_X]: G.showFixture({ task_id: MERGE_X, state: 'running' }) }), // B: only the target state changes
-  extraBlocks: [['併入不存在的單', () => terminal(cancelCmd(MISSING), { [MISSING]: 'notfound' })]],
-});
-
-// ---- #4 accept although a done_when item has no ref ----
-const accShow = (items) => ({ [ACC]: G.showFixture({ task_id: ACC, done_when_items: items, done_when: { total: items.length, checked: items.length } }) });
-sample(4, 'accept 時 done_when 有項目沒有 ref', {
-  hookId: 'pm-terminal-call-guard', offVar: 'AUTOPILOT_PM_TERMINAL_GUARD',
-  run: (e) => terminal(`fleet task accept ${ACC}`, accShow([G.doneWhenItem('有證據項', 'sha-abc'), G.doneWhenItem('缺證據項')]), e),
-  blocked: (r) => preBlocked(r) && /缺證據項/.test(r.stderr), passed: prePassed,
-  control: () => terminal(`fleet task accept ${ACC}`, accShow([G.doneWhenItem('有證據項', 'sha-abc'), G.doneWhenItem('缺證據項', 'sha-def')])), // C: only the ref is added
-});
 
 // ---- #5 waiting with no waiting_on / no next_evidence_due ----
 const waitCmd = (suffix) => `fleet task progress ${WAIT} waiting ${suffix}`.trim();
@@ -250,16 +235,13 @@ sample(6, '操作員給 lane 的長期規則只寫在 PM memory', {
   ],
 });
 
-// ---- positives (must pass): B/C terminal calls, memory write landed ----
-const Bp = terminal(cancelCmd(MERGE_X), { [MERGE_X]: G.showFixture({ task_id: MERGE_X, state: 'running' }) });
-const Cp = terminal(`fleet task accept ${ACC}`, accShow([G.doneWhenItem('項一', 'sha-1'), G.doneWhenItem('項二', 'sha-2')]));
-if (must(prePassed(Bp), `通過 B cancel 帶活的 successor: ${why(Bp)}`) && must(prePassed(Cp), `通過 C accept 每項皆有 ref: ${why(Cp)}`)) lines.pass.push('通過 B/C 終態呼叫:B cancel 併入活單且 successor 一致、C accept 每項皆有非空 ref');
+// ---- positives (must pass): memory write landed ----
 const Mp = memWrite(memo(landed(`laneA@${laneA.sha}`)));
 if (must(prePassed(Mp), `通過 memory 寫入帶吻合的 落地: <repo>@<sha>: ${why(Mp)}`)) lines.pass.push('通過 memory 寫入:短語與 lane 吻合且 落地 指向該 lane 的 CLAUDE.md 提交');
 
 for (const l of lines.block) console.log(l);
 for (const l of lines.pass) console.log(l);
-if (failures === 0 && (lines.block.length !== 5 || lines.pass.length !== 2)) { console.log(`FAIL expected 5 擋下 + 2 通過 lines, got ${lines.block.length} + ${lines.pass.length}`); failures += 1; }
+if (failures === 0 && (lines.block.length !== 3 || lines.pass.length !== 1)) { console.log(`FAIL expected 3 擋下 + 1 通過 lines, got ${lines.block.length} + ${lines.pass.length}`); failures += 1; }
 console.log(failures === 0 ? `g6-reverse-probe: OK ${lines.block.length} 擋下 / ${lines.pass.length} 通過` : `g6-reverse-probe: ${failures} FAIL`);
 process.exit(failures === 0 ? 0 : 1);
 DRIVER_EOF

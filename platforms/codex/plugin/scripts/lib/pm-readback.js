@@ -9,6 +9,11 @@
  * conditions are lost. A credential is `(epoch, task id, version)`; it is recorded only by scripts/pm-task-readback.js
  * after `fleet task show --json` succeeded and its text was printed into the session.
  *
+ * The gate that consumed those credentials, hooks/pm-terminal-call-guard.js, was retired 2026-12-20 (hangar block
+ * audit: 304 false blocks, no real catch). Nothing reads a credential any more, so this store is write-only — a
+ * candidate for retirement once the lane that owns pm-readback says so. The read-back CLI stays as the
+ * operator-facing way to print a task's current state.
+ *
  * State lives in the live (tmpfs) dir under pm-readback/, keyed by session id: <sid>.json = { epoch, creds }.
  */
 

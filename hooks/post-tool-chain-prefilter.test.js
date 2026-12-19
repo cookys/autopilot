@@ -23,8 +23,8 @@ for (const stem of Object.keys(PRE_SPEC)) {
   const body = stem === 'opt-in-multiplexer'
     ? 'exports.hasEnabled = () => false;\n'
     : `require('fs').appendFileSync(process.env.COUNT_FILE, ${JSON.stringify(stem)} + '\\n');\n` +
-      (stem === 'class-close-guard'
-        ? `if (/task close/.test(require('fs').readFileSync(0, 'utf8') || '')) { process.stderr.write('blocked-by-stub'); process.exit(2); }\n`
+      (stem === 'patrol-retire-guard'
+        ? `if (/systemctl/.test(require('fs').readFileSync(0, 'utf8') || '')) { process.stderr.write('blocked-by-stub'); process.exit(2); }\n`
         : '');
   fs.writeFileSync(path.join(stubDir, `${stem}.js`), body);
 }
@@ -51,23 +51,20 @@ test('plain Bash command: no filtered member starts, the unfiltered ones still d
 });
 
 test('negative control: trigger words start exactly the matching member and the block still lands', () => {
-  const close = run('Bash', { command: 'fleet task close 01ARZ3NDEKTSV4RRFFQ69G5FAV done' });
-  assert.ok(close.ran.includes('class-close-guard'));
-  assert.strictEqual(close.code, 2);
-  assert.match(close.err, /blocked-by-stub/);
-  assert.ok(!close.ran.includes('patrol-retire-guard') && !close.ran.includes('decision-gate-guard'));
-  const send = run('Bash', { command: 'fleet send a/b/c hello' });
-  assert.ok(send.ran.includes('decision-gate-guard') && send.ran.includes('decision-recall-guard'));
-  assert.ok(!send.ran.includes('class-close-guard'));
   const sysd = run('Bash', { command: 'systemctl --user stop x.service' });
   assert.ok(sysd.ran.includes('patrol-retire-guard'));
-  const quoted = run('Bash', { command: `f"leet" ta'sk' clo"se" X` });
-  assert.ok(quoted.ran.includes('class-close-guard'), 'quote-split words still trigger');
+  assert.strictEqual(sysd.code, 2);
+  assert.match(sysd.err, /blocked-by-stub/);
+  const send = run('Bash', { command: 'fleet send a/b/c hello' });
+  assert.ok(send.ran.includes('decision-gate-guard'));
+  assert.ok(!send.ran.includes('patrol-retire-guard'));
+  const quoted = run('Bash', { command: `sys'tem'ctl --user stop x` });
+  assert.ok(quoted.ran.includes('patrol-retire-guard'), 'quote-split words still trigger');
 });
 
 test('negative control: non-Bash tools and the rollback switch run every registered member', () => {
   const mcp = run('mcp__fleet__send', { to: 'a', text: 'x' });
-  assert.ok(mcp.ran.includes('decision-gate-guard') && mcp.ran.includes('decision-recall-guard'));
+  assert.ok(mcp.ran.includes('decision-gate-guard'));
   const off = run('Bash', { command: 'ls' }, { AUTOPILOT_PRE_PREFILTER: '0' });
   for (const s of FILTERED) assert.ok(off.ran.includes(s), `${s} runs with the prefilter off`);
 });

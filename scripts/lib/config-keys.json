@@ -10313,7 +10313,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Set to 1 by dispatch-review.sh on the one re-dispatch of an agy carbon reviewer to its argon rung; the child reads it so it does not retreat a second time."
+      "note": "Set to 1 by dispatch-review.sh on the one re-dispatch of an agy carbon reviewer to its neon rung; the child reads it so it does not retreat a second time."
     },
     {
       "name": "AUTOPILOT_AGY_RETREAT_SERVED_BY",
@@ -10326,7 +10326,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Set by dispatch-review.sh on the agy carbon-to-argon retreat child: the served_by value the child copies onto its result."
+      "note": "Set by dispatch-review.sh on the agy carbon-to-neon retreat child: the served_by value the child copies onto its result."
     },
     {
       "name": "AUTOPILOT_AGY_RETREAT_LOG_ROW",
@@ -10339,7 +10339,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Set by dispatch-review.sh on the agy carbon-to-argon retreat child: the cloud-fallbacks.jsonl row the child carries onto its result."
+      "note": "Set by dispatch-review.sh on the agy carbon-to-neon retreat child: the cloud-fallbacks.jsonl row the child carries onto its result."
     },
     {
       "name": "AUTOPILOT_CHAIN_FILE",

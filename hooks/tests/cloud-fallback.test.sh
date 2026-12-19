@@ -464,7 +464,7 @@ const out = engine.implementTask({
     implementer_engine: 'GLM-5.3', implementer_effort: 'high', implementer_runner: 'cc-shim',
     implementer_endpoint: 'gpu1', implementer_family: 'zhipu', on_engine_unavailable: 'cloud-fallback',
     cross_family_required: true, cross_family_satisfied: true,
-    qc_panel: [{ model: 'gemini-4-argon-high', family: 'google' }],
+    qc_panel: [{ model: 'gemini-4-neon-high', family: 'google' }],
     cloud_fallback_rung: { engine: 'gpt-5.6-sol', effort: 'high', runner: 'codex' },
   },
 });
@@ -574,7 +574,7 @@ case "$R_MUT" in *"status=committed"*) fail "mutant I3 (same branch) must collid
 # --- 6. cloud rung family check in the resolver -----------------------------------------------------
 printf -- '- override: reviewer | until 2099-01-01 | family check test\n- reviewer_engine: gpt-5.6-sol\n- reviewer_effort: high\n- reviewer_runner: codex\n- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: gpt-5.3-codex-spark/high@codex\n' > "$TEST_TMP/cfg-samefam.md"
 printf -- '- override: reviewer | until 2099-01-01 | family check test\n- reviewer_engine: gpt-5.6-sol\n- reviewer_effort: high\n- reviewer_runner: codex\n- on_engine_unavailable: cloud-fallback\n- on_family_conflict: fallback\n- cloud_fallback_rung: gpt-5.3-codex-spark/high@codex\n' > "$TEST_TMP/cfg-samefam-fb.md"
-printf -- '- override: reviewer | until 2099-01-01 | family check test\n- reviewer_engine: gpt-5.6-sol\n- reviewer_effort: high\n- reviewer_runner: codex\n- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: gemini-4-argon-high/high@agy\n' > "$TEST_TMP/cfg-diffam.md"
+printf -- '- override: reviewer | until 2099-01-01 | family check test\n- reviewer_engine: gpt-5.6-sol\n- reviewer_effort: high\n- reviewer_runner: codex\n- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: gemini-4-neon-high/high@agy\n' > "$TEST_TMP/cfg-diffam.md"
 family_all() {
   local root="$1"
   FAM_SAME="$(res "$root" "$TEST_TMP/cfg-samefam.md" --field cloud_fallback_rung >/dev/null; echo "rc=$?")"
@@ -765,7 +765,7 @@ const out = engine.implementTask({
     implementer_engine: 'GLM-5.3', implementer_effort: 'high', implementer_runner: 'cc-shim',
     implementer_endpoint: 'gpu1', implementer_family: 'zhipu', on_engine_unavailable: 'cloud-fallback',
     cross_family_required: true, cross_family_satisfied: true,
-    qc_panel: [{ model: 'gemini-4-argon-high', family: 'google' }],
+    qc_panel: [{ model: 'gemini-4-neon-high', family: 'google' }],
     cloud_fallback_rung: { engine: 'gpt-5.6-sol', effort: 'high', runner: 'codex' },
   },
 });

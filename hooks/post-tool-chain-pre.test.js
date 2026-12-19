@@ -24,8 +24,12 @@ function env(extra = {}) {
   const h = path.join(sandbox, `h${runs++}`);
   fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(h, 'tmp'), { recursive: true });
+  // The depth0 gate keeps its wait-nudge counter under the live dir (RAM dir keyed by uid, not HOME), so without a
+  // per-run state dir every run shares one counter and the nudge lands on whichever run is hit 1 / hit 1+N.
+  // AUTOPILOT_DEPTH0_GATE_DIR isolates only that state (AUTOPILOT_LIVE_DIR would leak its path into a stderr warning).
   const e = { ...process.env, HOME: h, USERPROFILE: h, TMPDIR: path.join(h, 'tmp'), CLAUDE_PLUGIN_ROOT: path.dirname(HOOKS), ...extra };
   for (const k of Object.keys(e)) if (/^(AUTOPILOT_|FLEET_)/.test(k) && !(k in extra)) delete e[k];
+  if (!('AUTOPILOT_DEPTH0_GATE_DIR' in extra)) e.AUTOPILOT_DEPTH0_GATE_DIR = path.join(h, 'depth0-gate');
   return e;
 }
 function run(payload, extra = {}) {

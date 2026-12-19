@@ -203,4 +203,25 @@ OUT="$(node "$SCRIPT" --json)"; EXIT=$?
 assert_eq "1" "$EXIT" "worker+gpu.js entry does not cover gpu.js"
 assert_contains "$OUT" '"missing":["scripts/gpu.js"]' "only gpu.js is missing"
 
+# 20. union-merge leftovers: the same script in two inventory rows -> red (negative control), single row -> green
+rm -f "$SBX/scripts/worker+gpu.js" "$SBX/scripts/gpu.js"; write_fixture
+INV_REL="$(layout_path scripts_inventory_doc)"
+printf '| [`scripts/check-claude-md-inventory.js`](../scripts/check-claude-md-inventory.js) | a |\n| [`scripts/check-claude-md-inventory.js`](../scripts/check-claude-md-inventory.js) | b |\nrepo-layout.js\n' > "$SBX/$INV_REL"
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "duplicate inventory row exit 1"
+assert_contains "$OUT" "duplicate rows" "names duplicate rows"
+printf '| [`scripts/check-claude-md-inventory.js`](../scripts/check-claude-md-inventory.js) | a |\nrepo-layout.js\n' > "$SBX/$INV_REL"
+node "$SCRIPT" >/dev/null 2>&1
+assert_eq "0" "$?" "single inventory row -> green"
+
+# 21. .gitattributes merge=union: two branches append different rows -> no conflict, both rows kept
+G="$TEST_TMP/gitmerge"; mkdir -p "$G/docs"; ( cd "$G" && git init -q -b main && git config user.email t@t && git config user.name t
+  cp "$REPO_ROOT/.gitattributes" . && printf '| Script | Purpose |\n|---|---|\n| base | x |\n' > docs/scripts-inventory.md
+  git add -A && git commit -qm base && git checkout -qb a && printf '| rowA | a |\n' >> docs/scripts-inventory.md && git commit -qam a
+  git checkout -q main && git checkout -qb b && printf '| rowB | b |\n' >> docs/scripts-inventory.md && git commit -qam b
+  git merge --no-ff -qm m a >/dev/null 2>&1; echo $? > "$G/rc" )
+assert_eq "0" "$(cat "$G/rc")" "union merge of inventory appends has no conflict"
+assert_contains "$(cat "$G/docs/scripts-inventory.md")" "rowA" "union keeps row A"
+assert_contains "$(cat "$G/docs/scripts-inventory.md")" "rowB" "union keeps row B"
+
 finalize_test

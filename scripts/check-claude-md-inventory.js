@@ -37,6 +37,22 @@ const MAX_INDEX_BYTES = 40000;
 const DEFAULT_MAX_LINE_BYTES = 800;
 const DEFAULT_MAX_ROOT_BYTES = 10240;
 const DEFAULT_MAX_AGENTS_BYTES = 10240;
+// Pre-existing two-row scripts in docs/scripts-inventory.md; shrink this list, never grow it.
+const KNOWN_DUP_ROWS = new Set([
+  'scripts/noncq.js',
+  'scripts/convergence-readout.js',
+  'scripts/acp-usage-probe.js',
+  'scripts/card-exception-grant.js',
+  'scripts/lib/grok-live-probe.js',
+  'scripts/lib/seat-decl.js',
+  'scripts/list-lane-cards.js',
+  'scripts/measure-cn-shingle-build.js',
+  'scripts/operator-stuck-no-card.js',
+  'scripts/plan-sync-run.sh',
+  'scripts/pm-handoff-write.js',
+  'scripts/quota-wait-check.js',
+  'scripts/quota-wait-sweep.js',
+]);
 
 function usage() {
   process.stdout.write(
@@ -150,6 +166,23 @@ function main() {
     if (inventoryText !== null && !inventoryText.includes(base)) missingFromInventory.push(rel);
   }
 
+  // merge=union (.gitattributes) can keep a row from both sides: flag the same script
+  // (first cell) described by two rows. KNOWN_DUP_ROWS are pre-existing pairs, to be merged.
+  const dupRows = [];
+  if (inventoryText !== null) {
+    const firstCells = new Map();
+    for (const line of inventoryText.split('\n')) {
+      if (!line.startsWith('|')) continue;
+      const cell = (line.split('|')[1] || '').trim();
+      if (!/^\[`[^`]+`\]/.test(cell) || !cell.includes('scripts/')) continue;
+      firstCells.set(cell, (firstCells.get(cell) || 0) + 1);
+    }
+    for (const [cell, n] of firstCells) {
+      const name = (cell.match(/`([^`]+)`/) || [])[1];
+      if (n > 1 && !KNOWN_DUP_ROWS.has(name)) dupRows.push(name);
+    }
+  }
+
   const totalBytes = Buffer.byteLength(dirText, 'utf8');
   const indexBytes = Buffer.byteLength(indexText, 'utf8');
   const rootBytes = Buffer.byteLength(rootText, 'utf8');
@@ -165,7 +198,7 @@ function main() {
   // F5: an absent inventory file is red. It used to pass silently, which let the whole
   // description-table check go dark the moment the file moved or was deleted.
   const inventoryMissing = inventoryText === null;
-  const ok = missing.length === 0 && missingFromInventory.length === 0 && !inventoryMissing
+  const ok = missing.length === 0 && missingFromInventory.length === 0 && !inventoryMissing && dupRows.length === 0
     && totalBytes <= maxTotalBytes && indexBytes <= MAX_INDEX_BYTES && rootBytes <= maxRootBytes && agentsBytes <= maxAgentsBytes
     && longLines.length === 0;
 
@@ -175,6 +208,7 @@ function main() {
       checked: scripts.length,
       missing,
       missing_from_inventory: missingFromInventory,
+      duplicate_rows: dupRows,
       inventory_present: inventoryText !== null,
       total_bytes: totalBytes,
       max_total_bytes: maxTotalBytes,
@@ -207,6 +241,11 @@ function main() {
       for (const m of missingFromInventory) process.stderr.write(`  - ${m}\n`);
       process.stderr.write(
         'To fix: add a row (what it does / when to call it / pointer to its contract).\n');
+    }
+    if (dupRows.length > 0) {
+      process.stderr.write(`docs/scripts-inventory.md duplicate rows: ${dupRows.length} script(s) appear in two rows:\n`);
+      for (const d of dupRows) process.stderr.write(`  - ${d}\n`);
+      process.stderr.write('To fix: merge the two rows into one (a union merge keeps both sides).\n');
     }
     if (totalBytes > maxTotalBytes) {
       process.stderr.write(

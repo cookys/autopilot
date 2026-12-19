@@ -746,6 +746,37 @@ out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":0' 'repeated failure is not startable'
 assert_contains "$out" '"reason":"stuck_repeat_failure"' 'repeated failure is explained'
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+# ---- pinseat: a ticket named to another seat is not taken by this seat's refill ----------
+# Fake fleet returns one queue=true ticket whose to/assignee is fleet-glm--claude while the
+# sweep seat is alpha. Negative control on the old picker: the row is startable and a
+# non-dry-run starts a refill. After the fix: startable 0, skip reason pinned_to_other_seat,
+# refill-called absent. Named-to-this-seat and unnamed rows stay startable.
+PIN_OTHER="01P1NTHERSEAT0000000000001"
+PIN_SELF="01P1NSE1FSEAT0000000000001"
+PIN_NONE="01P1NN0NESEAT0000000000001"
+make_locks 0
+: > "$FAKE_CALLS"
+rm -f "$FAKE_DIR/refill-called"
+printf '%s\n' "[{\"task_id\":\"$PIN_OTHER\",\"state\":\"queued\",\"queue\":true,\"to\":\"fleet-glm--claude\",\"assignee\":\"fleet-glm--claude\",\"priority\":\"P0\",\"title\":\"pinned-other\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/pin-other-stderr")"
+assert_contains "$out" '"startable":0' 'pinseat: other-seat queued ticket is not startable'
+assert_contains "$out" '"reason":"pinned_to_other_seat"' 'pinseat: skip reason is pinned_to_other_seat'
+assert_contains "$(cat "$TEST_TMP/pin-other-stderr" 2>/dev/null)" 'pinned_to_other_seat' 'pinseat: skip line names pinned_to_other_seat'
+board_live 0
+make_locks 0
+: > "$FAKE_CALLS"
+rm -f "$FAKE_DIR/refill-called"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json 2>"$TEST_TMP/pin-other-run-stderr")"
+assert_contains "$out" '"started":0' 'pinseat: other-seat ticket starts 0 refill runs'
+assert_file_absent "$FAKE_DIR/refill-called" 'pinseat: other-seat ticket does not invoke dispatch-refill'
+printf '%s\n' "[{\"task_id\":\"$PIN_SELF\",\"state\":\"queued\",\"queue\":true,\"to\":\"alpha\",\"assignee\":\"alpha\",\"priority\":\"P0\",\"title\":\"pinned-self\"},{\"task_id\":\"$PIN_NONE\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"unnamed\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":2' 'pinseat: named-to-this-seat and unnamed tickets stay startable'
+assert_contains "$out" '"title":"pinned-self"' 'pinseat: ticket named to this seat is a candidate'
+assert_contains "$out" '"title":"unnamed"' 'pinseat: unnamed ticket is a candidate'
+assert_not_contains "$out" 'pinned_to_other_seat' 'pinseat: own-seat and unnamed tickets are not skipped as other-seat'
+# Restore the default open queue the later cases expect.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"

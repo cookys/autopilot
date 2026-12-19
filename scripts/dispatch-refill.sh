@@ -451,6 +451,51 @@ resolve_engine() { # <engine-name>
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
+# Local a3b (or the local runner family refill uses by default). A named remote engine is not this.
+impl_is_local_a3b() {
+  case "${impl_runner:-}" in
+    local|cc-shim|qwen|qwen4) return 0 ;;
+  esac
+  case "${impl_model:-}" in
+    *a3b*|*A3B*) return 0 ;;
+  esac
+  return 1
+}
+
+# ticket-run --out (or its stderr log) named engine_unavailable.
+out_engine_unavailable() { # <out-file>
+  local f="${1:-}"
+  [ -n "$f" ] && [ -r "$f" ] || return 1
+  grep -q 'engine_unavailable' "$f" 2>/dev/null
+}
+
+# After local a3b answers engine_unavailable, walk the fallback chain through
+# resolve-dispatch --engine (never a hardcoded runner/model) and take the first
+# non-local seat. cursor is appended when the chain does not already name it, so
+# the specified retreat remains reachable. A ticket that named an engine
+# (engine_req / body) is never retreated: that named engine stays unavailable.
+resolve_a3b_fallback() {
+  local keys="" key=""
+  keys="$(timeout 20 node "$SELF_DIR/lib/fallback-chain.js" 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      let j; try { j = JSON.parse(s); } catch { j = {}; }
+      const keys = Array.isArray(j.chains && j.chains.implementer) ? j.chains.implementer.slice() : [];
+      if (!keys.includes("cursor")) keys.push("cursor");
+      process.stdout.write(keys.join("\n"));
+    });' 2>/dev/null)" || keys="cursor"
+  [ -n "$keys" ] || keys="cursor"
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    case "$key" in
+      local|qwen|qwen4|qwen4-a3b|a3b) continue ;;
+    esac
+    if resolve_engine "$key" && ! impl_is_local_a3b; then
+      return 0
+    fi
+  done <<< "$keys"
+  return 1
+}
+
 # resolve_default_engine — the CANDIDATE path's no-engine_req resolution: the implementer role's
 # default seat through resolve-dispatch, local-first as the resolver decides. The LOCAL-ONLY
 # filter that used to sit here is REMOVED on this path only: any runner the resolver names
@@ -529,15 +574,20 @@ if [ -n "$TASK_PIN" ]; then
       // "per-ticket lock held elsewhere" (non-zero), the admission lease refuses "refill:
       // blocked". The typed-wait check below is unchanged.
       if (state !== "open" && state !== "queued" && state !== "task_accepted" && state !== "running") { process.stdout.write("state=" + (state || "unknown")); process.exit(0); }
+      try {
+        const { pinnedToOtherSeat } = require(process.argv[1]);
+        if (pinnedToOtherSeat(task, process.argv[2])) { process.stdout.write("pinned_to_other_seat"); process.exit(0); }
+      } catch {}
       const waiting = task.waiting_on;
       const raw = waiting && typeof waiting === "object" ? waiting.raw : waiting;
       if (raw !== null && raw !== undefined && String(raw).trim() !== "") { process.stdout.write("typed_wait"); process.exit(0); }
       process.stdout.write("ok");
-    });' 2>/dev/null)" || pinned_verdict="unreadable"
+    });' "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" 2>/dev/null)" || pinned_verdict="unreadable"
   case "$pinned_verdict" in
     ok) : ;;
     unreadable) pinned_refusal "state unreadable (fail closed)" ;;
     typed_wait) pinned_refusal "carries a typed wait (waiting_on non-empty); only open tickets without a wait are refillable" ;;
+    pinned_to_other_seat) echo "refill: skip task=$pick_id reason=pinned_to_other_seat" >&2; pinned_refusal "pinned_to_other_seat" ;;
     *) pinned_refusal "state not dispatchable ($pinned_verdict)" ;;
   esac
   if ! candidate_is_startable "$pick_id"; then
@@ -582,6 +632,9 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         try { const r = JSON.parse(line); if (r.task && r.reason) { const a = failures.get(r.task) || []; a.push(r.reason); failures.set(r.task, a.slice(-2)); } } catch {}
       }
     } catch {}
+    let pinnedToOtherSeat = () => false;
+    try { pinnedToOtherSeat = require(process.argv[3]).pinnedToOtherSeat; } catch {}
+    const refillSeat = process.argv[4] || "";
 
     const out = [];
     for (const r of rows) {
@@ -599,13 +652,17 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       if (state !== "open") continue;
       const waiting = r.waiting_on;
       if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
+      if (pinnedToOtherSeat(r, refillSeat)) {
+        process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
+        continue;
+      }
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
       const created = Date.parse(String(r.created_at || ""));
       out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120) });
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure
@@ -1142,6 +1199,24 @@ if [ "$FOREGROUND" -eq 1 ]; then
   wait "$fg_worker_pid"
   fg_rc=$?
   fg_worker_pid=""
+  # Local a3b engine_unavailable: retry once on the fallback seat (cursor grok via
+  # resolve-dispatch). A named engine_req stays blocked; do not substitute.
+  if [ "$fg_rc" -ne 0 ] && impl_is_local_a3b && [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ] \
+     && out_engine_unavailable "$out_file"; then
+    if resolve_a3b_fallback; then
+      rm -f "$out_file"
+      AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
+        setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+        --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
+        ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
+        --impl-runner "$impl_runner" --impl-model "$impl_model" \
+        ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
+      fg_worker_pid=$!
+      wait "$fg_worker_pid"
+      fg_rc=$?
+      fg_worker_pid=""
+    fi
+  fi
   kill -- "-$lease_renew_pid" 2>/dev/null
   kill "$lease_renew_pid" 2>/dev/null
   wait "$lease_renew_pid" 2>/dev/null || true

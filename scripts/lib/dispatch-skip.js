@@ -30,10 +30,17 @@
 // EMPTIED wait as present and stranded every requeued ticket. This module is the corrected
 // shape, shared.
 //
+//   pinned_to_other_seat  the ticket's to/assignee names a seat other than the refill seat
+//                         running this pick (Fleet-Task 01MA8AQTAHF2576FVR06953AYX). An
+//                         unnamed ticket, or one named to this seat, stays pickable. A
+//                         named other seat is never reassigned to a different engine.
+//
 // Exports:
 //   NO_DISPATCH_TAGS     the accepted marker spellings (lowercased, trimmed for comparison)
 //   notDispatchable(r)   true when the row's title or explicit field carries the marker
 //   hasWait(w)           true when waiting_on demonstrably carries a wait
+//   namedSeat(row)       the ticket's named to/assignee seat, or '' when unnamed
+//   pinnedToOtherSeat(row, seat) true when namedSeat is a different seat than `seat`
 //   skipReason(row)      'state_waiting' | 'waiting_on' | 'not_dispatchable' | null
 //
 // `skipReason` is PURE: it takes one task row and answers, with no I/O and no state. Callers
@@ -69,9 +76,39 @@ function hasWait(waiting) {
   return String(waiting).trim() !== ''
 }
 
+function seatToken(value) {
+  if (value == null) return ''
+  if (typeof value === 'object') {
+    if (typeof value.member === 'string' && value.member.trim()) return value.member.trim()
+    if (typeof value.addr === 'string' && value.addr.trim()) return value.addr.trim()
+    if (typeof value.address === 'string' && value.address.trim()) return value.address.trim()
+    return ''
+  }
+  return String(value).trim()
+}
+
+function seatMember(value) {
+  const token = seatToken(value)
+  if (!token) return ''
+  const parts = token.replace(/@.*$/, '').split('/').filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : ''
+}
+
+// The named assignee: `to` wins when present (dispatch target), else assignee_addr, else assignee.
+function namedSeat(row) {
+  if (!row || typeof row !== 'object') return ''
+  return seatToken(row.to) || seatToken(row.assignee_addr) || seatToken(row.assignee)
+}
+
+function pinnedToOtherSeat(row, seat) {
+  const named = seatMember(namedSeat(row))
+  const self = seatMember(seat)
+  return Boolean(named && self && named !== self)
+}
+
 // One row -> the skip class, or null when nothing here says "skip". The caller decides which
 // states are pickable before calling this; a row in a non-pickable state is not this
-// module's business.
+// module's business. Seat pinning is separate: skipReason stays seat-agnostic.
 function skipReason(row) {
   if (!row || typeof row !== 'object') return null
   if (String(row.state || '') === 'waiting') return 'state_waiting'
@@ -80,4 +117,4 @@ function skipReason(row) {
   return null
 }
 
-module.exports = { NO_DISPATCH_TAGS, notDispatchable: marked, hasWait, skipReason }
+module.exports = { NO_DISPATCH_TAGS, notDispatchable: marked, hasWait, namedSeat, pinnedToOtherSeat, skipReason }

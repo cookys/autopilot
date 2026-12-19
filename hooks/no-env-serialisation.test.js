@@ -40,7 +40,7 @@ const EXCLUDED_FILE = /\.test\.js$/;
 const WHITELIST = {
   'hooks/_shared/fleet-seat.js': 1,
   'hooks/_transcript-timing-probe.js': 1,
-  'hooks/agent-dispatch-shed.js': 3, // default-param / argument env for in-process readers
+  'hooks/agent-dispatch-shed.js': 2, // default-param / argument env for in-process readers
   'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
   'hooks/audit-log.js': 1,
   'hooks/capture-payload.js': 1,
@@ -71,9 +71,8 @@ const WHITELIST = {
   'hooks/subagent-budget.js': 2, // ticket ledger default env; infra-seat check reads single keys via ask-guard
   'hooks/transcript-reader-lib.js': 3,
   'hooks/unmerged-ship-advisory.js': 1,
-  'hooks/_shared/long-call.js': 1, // default-param env, single keys read
   'hooks/_shared/seat-cap.js': 4, // seat lookups read single keys; one is the env of the re-exec of the same hook
-  'hooks/bash-test-timeout-guard.js': 2, // seat check and long-call read single keys
+  'hooks/bash-test-timeout-guard.js': 1, // seat check reads single keys
   'hooks/decision-gate-guard.js': 1, // local alias, single keys read
   'hooks/decision-unbound-stop.js': 1, // local alias, single keys read
   'hooks/decision-recall-guard.js': 2, // argument to enabled() and recall(), in-process

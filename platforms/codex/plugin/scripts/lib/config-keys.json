@@ -13336,21 +13336,6 @@
       "note": "Path of the fleet-task library lib/fleet-task.js ticket-run.sh uses for writebackKey/readComments/writebackVerified; defaults to $SELF_DIR/lib/fleet-task.js."
     },
     {
-      "name": "AUTOPILOT_TICKET_CLAIM_KEY_JS",
-      "kind": "env",
-      "audience": "internal",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "scripts/ticket-run.sh"
-      ],
-      "doc": null,
-      "relates": [
-        "AUTOPILOT_FLEET_TASK_JS"
-      ],
-      "note": "Path of the claim-key library lib/ticket-claim-key.js (revisionOf/digestOf) ticket-run.sh uses for the claim gate's revision derivation and the writeback re-check's key comparison; defaults to $SELF_DIR/lib/ticket-claim-key.js."
-    },
-    {
       "name": "AUTOPILOT_REFILL_CLASSIFY",
       "kind": "env",
       "audience": "internal",
@@ -13364,6 +13349,21 @@
         "AUTOPILOT_REFILL_CLASSIFY_TEST"
       ],
       "note": "Pre-claim classifier command the refill sweep runs (e.g. \"python3 -B /path/classify.py\"); unset means the current local-only path runs exactly as before. An internal rail command, not a user knob."
+    },
+    {
+      "name": "AUTOPILOT_TICKET_CLAIM_KEY_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FLEET_TASK_JS"
+      ],
+      "note": "Path of the claim-key library lib/ticket-claim-key.js (revisionOf/digestOf) ticket-run.sh uses for the claim gate's revision derivation and the writeback re-check's key comparison; defaults to $SELF_DIR/lib/ticket-claim-key.js."
     },
     {
       "name": "AUTOPILOT_REFILL_CLASSIFY_TEST",

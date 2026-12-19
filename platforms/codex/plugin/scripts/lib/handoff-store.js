@@ -34,6 +34,59 @@ function seatDir(seat, env = process.env) {
   return path.join(root(env), seat);
 }
 
+// v2 key (plan fleet-views-resume §1.2): <root>/v2/<base64url(UTF-8 full address)>, no padding. The legacy dir
+// <root>/<member> stays readable: the reader asks v2 first and falls back to it only when v2 holds no handoff file.
+function normAddress(v) {
+  const a = String(v || '').trim().replace(/@.*$/, '');
+  return /^[^/\s@]+\/[^/\s@]+\/[^/\s@]+$/.test(a) ? a : '';
+}
+
+// The key hashes the NORMALISED address (no @host suffix, ns/courier/member), so migrate and every reader agree.
+function v2Key(address) {
+  const a = normAddress(address);
+  if (!a) throw new Error(`invalid full address: ${JSON.stringify(address)}`);
+  return Buffer.from(a, 'utf8').toString('base64url');
+}
+
+function v2Dir(address, env = process.env) {
+  return path.join(root(env), 'v2', v2Key(address));
+}
+
+const FILE_RE = /^\d{6}-\d{8}T\d{6}Z-[a-z-]+\.md$/;
+
+// "No file" means no file matching the handoff rule in the dir, not a missing dir (an empty v2 dir falls back).
+function handoffFiles(dir) {
+  try { return fs.readdirSync(dir).filter((n) => FILE_RE.test(n)).sort(); } catch { return []; }
+}
+
+// Marker <root>/v2/.members/<member> (written by migrate --apply) holds the full address the member moved to, so a
+// caller without an address still lands in v2. The leading dot keeps it clear of the base64url v2 keys.
+function markerFile(seat, env = process.env) {
+  return path.join(root(env), 'v2', '.members', seat);
+}
+
+function writeMigratedMarker(seat, address, env = process.env) {
+  const f = markerFile(seat, env);
+  mkdir0700(path.dirname(f));
+  writeAtomic(f, String(address).trim() + '\n');
+}
+
+function readMigratedAddress(seat, env = process.env) {
+  try { return fs.readFileSync(markerFile(seat, env), 'utf8').trim() || null; } catch { return null; }
+}
+
+// The one rule for where a seat's handoffs live, shared by commit and every reader: with an address, v2 only once it
+// holds a handoff file; without one, v2 when the migrate marker names it; else the legacy member dir.
+function resolveDir(seat, address, env = process.env) {
+  if (address) {
+    try { const d = v2Dir(address, env); if (handoffFiles(d).length) return d; } catch { /* bad address: legacy */ }
+  } else if (validSeat(seat)) {
+    const marked = readMigratedAddress(seat, env);
+    if (marked) { try { return v2Dir(marked, env); } catch { /* bad marker: legacy */ } }
+  }
+  return seatDir(seat, env);
+}
+
 const sha16 = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
 const stamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -116,7 +169,7 @@ function commit(opts) {
   const { seat, trigger, build } = opts;
   const env = opts.env || process.env;
   if (!TRIGGERS.has(trigger)) return { ok: false, error: 'bad_trigger' };
-  const dir = seatDir(seat, env);
+  const dir = resolveDir(seat, opts.address, env);
   mkdir0700(root(env));
   mkdir0700(dir);
   return withLock(dir, () => {
@@ -163,4 +216,4 @@ function commit(opts) {
   });
 }
 
-module.exports = { commit, root, seatDir, validSeat, readIndex, readPointer, sha16, MAX_BYTES, TRIGGERS };
+module.exports = { commit, root, seatDir, normAddress, v2Key, v2Dir, handoffFiles, resolveDir, writeMigratedMarker, readMigratedAddress, withLock, mkdir0700, validSeat, readIndex, readPointer, sha16, MAX_BYTES, TRIGGERS };

@@ -825,8 +825,9 @@ function run() {
             tail: '\n</autopilot-restored-state> Keep the failure count and continue the saved task.\n',
           };
         }
-        // Consume once, injected or expired: a second compaction writes a new one.
-        try { fs.unlinkSync(stateFile); } catch { /* ignore */ }
+        // D4 (plan fleet-views-resume): reading does not delete. The file stays for the rest of its TTL so a second
+        // SessionStart(compact) in the same session still restores; only expiry removes it (here and in the sweep).
+        if (fileAge > ttlSeconds) { try { fs.unlinkSync(stateFile); } catch { /* ignore */ } }
       }
     } catch { /* ignore */ }
     sweepCompactionStates(stateDir, ttlSeconds);

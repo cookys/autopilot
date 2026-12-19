@@ -541,6 +541,7 @@ test('step=50000 (default): context parked at 160k reminds ONCE across many call
   const call = stepSession({});
   const first = call(160_000);
   assert.strictEqual(first.status, 0, 'first crossing fires (prompt, never a block)');
+  assert.match(first.stderr, /T2/);
   for (let i = 0; i < 25; i++) {
     const r = call(160_000 + i * 100);
     assert.strictEqual(r.status, 0, `call ${i + 2} at ~160k must stay silent`);
@@ -549,14 +550,14 @@ test('step=50000 (default): context parked at 160k reminds ONCE across many call
   const grown = call(210_000);
   assert.strictEqual(grown.status, 0, 'grew by step since the last reminder => prompt again');
   assert.match(grown.stderr, /210k/);
-  assert.strictEqual(call(215_000).status, 0, 'and parks again');
+  { const r = call(215_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
 });
 
 test('dropping below a tier threshold resets it: T2 reminds again on the next climb (compaction cycle)', () => {
   const call = stepSession({});
-  assert.strictEqual(call(160_000).status, 0, 'first T2 (prompt)');
-  assert.strictEqual(call(165_000).status, 0, 'parked');
-  assert.strictEqual(call(40_000).status, 0, 'compacted below both tiers');
+  { const r = call(160_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
+  { const r = call(165_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
+  { const r = call(40_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
   const again = call(160_000);
   assert.strictEqual(again.status, 0, 'new cycle: first crossing after compaction must prompt');
   assert.match(again.stderr, /T2/);
@@ -576,17 +577,17 @@ test('step from config file applies; env AUTOPILOT_CONTEXT_BUDGET_STEP overrides
   fs.mkdirSync(path.join(home, '.autopilot'));
   fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ context_budget: { step: 10_000 } }));
   const viaCfg = stepSession({ HOME: home, AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json') });
-  assert.strictEqual(viaCfg(160_000).status, 0);
-  assert.strictEqual(viaCfg(171_000).status, 0, 'a +11k step is held by the 20000-token nag interval');
-  assert.strictEqual(viaCfg(180_000).status, 0, 'nag interval reached (prompt, not a block)');
+  { const r = viaCfg(160_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
+  { const r = viaCfg(171_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
+  { const r = viaCfg(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
   const viaEnv = stepSession({ HOME: home, AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json'), AUTOPILOT_CONTEXT_BUDGET_STEP: '100000' });
-  assert.strictEqual(viaEnv(160_000).status, 0);
-  assert.strictEqual(viaEnv(171_000).status, 0, 'env step=100000 overrides config step=10000');
-  assert.strictEqual(viaEnv(261_000).status, 0);
+  { const r = viaEnv(160_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
+  { const r = viaEnv(171_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
+  { const r = viaEnv(261_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
   const every = stepSession({ AUTOPILOT_CONTEXT_BUDGET_STEP: '0' });
-  assert.strictEqual(every(160_000).status, 0);
-  assert.strictEqual(every(160_000).status, 0, 'same usage does not paste the checklist again');
-  assert.strictEqual(every(180_000).status, 0, '+20000 tokens pastes one line');
+  { const r = every(160_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
+  { const r = every(160_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
+  { const r = every(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
 });
 
 test('200K live file at 150k (env t2 pinned 150k) ⇒ T2 still fires (no regression for small windows)', () => {
@@ -736,6 +737,7 @@ test('stale live file (>120s), no memory yet ⇒ its window is adopted, not attr
   // The window never changes mid-session, so this session's own stale file still names it; the
   // token total comes from the transcript (153k, past the absolute 150k T2).
   assert.strictEqual(r.status, 0, r.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
+  assert.match(r.stderr, /Context budget T2/);
   assert.match(r.stderr, /this session's window/);
   assert.match(r.stderr, /context is 153k tokens/);
   assert.doesNotMatch(r.stderr, /\(statusline\)/);
@@ -874,20 +876,20 @@ test('lib: usage row written after the compact_boundary is returned normally', (
 test('mode=once: T1 and T2 each fire exactly once, not again after growth by step or after a compaction cycle', () => {
   const call = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
   assert.match(call(120_000).stderr, /Context budget T1/, 'first T1 fires');
-  assert.strictEqual(call(180_000).status, 0, 'first T2 fires (prompt, never a block)');
-  assert.strictEqual(call(260_000).status, 0, 'grew by more than step: warn would fire, once stays silent');
+  { const r = call(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
+  { const r = call(260_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
   assert.strictEqual(call(260_000).stderr.trim(), '');
   assert.strictEqual(call(40_000).status, 0, 'compacted below both tiers');
   assert.strictEqual(call(120_000).stderr.trim(), '', 'T1 does not remind again in the new cycle');
-  assert.strictEqual(call(180_000).status, 0, 'T2 does not remind again in the new cycle');
+  { const r = call(180_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
 });
 
 test('mode=once negative control: the default mode (warn) still re-reminds on the same sequence', () => {
   const call = stepSession({});
-  assert.strictEqual(call(180_000).status, 0);
-  assert.strictEqual(call(260_000).status, 0, 'warn: grew by step => prompts again');
+  { const r = call(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
+  { const r = call(260_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
   assert.strictEqual(call(40_000).status, 0);
-  assert.strictEqual(call(180_000).status, 0, 'warn: new cycle prompts again');
+  { const r = call(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
 });
 
 test('mode=once is accepted from config.json without a warning; an unknown mode still warns', () => {
@@ -901,13 +903,13 @@ test('mode=once is accepted from config.json without a warning; an unknown mode 
 test('mode=once: a delivered non-advisory T2 spends the T2 reminder; an undelivered decision does not (flag set at emit)', () => {
   // Wrapper-level: first T2 (known 1M window, non-advisory) is delivered, a later T2 stays silent.
   const call = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
-  assert.strictEqual(call(180_000).status, 0, 'delivered T2 (prompt)');
-  assert.strictEqual(call(300_000).status, 0, 'second T2 suppressed');
+  { const r = call(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
+  { const r = call(300_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
   // A fresh session whose first decisions are below T1 never spends anything: T1 then T2 still each fire once.
   const fresh = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
   assert.strictEqual(fresh(50_000).status, 0);
   assert.match(fresh(120_000).stderr, /Context budget T1/, 'T1 not pre-spent by silence');
-  assert.strictEqual(fresh(180_000).status, 0, 'T2 not pre-spent by T1');
+  { const r = fresh(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
 });
 
 test('T3 rides above the window-derived T2: 1M without autoCompactWindow T2 850k < T3 950k; windows <= 200K and env T2 keep the old T3', () => {
@@ -964,6 +966,7 @@ test('fresh grace holds T2 only while context is under soft_trigger', () => {
   assert.doesNotMatch(under.stderr, /Context budget T2/);
   const atSoft = fire(210_000);
   assert.strictEqual(atSoft.status, 0, atSoft.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
+  assert.match(atSoft.stderr, /Context budget T2/);
 });
 
 // Context lifecycle slice 3b: the fresh-session grace is released by the positive whitelist or by growth.
@@ -994,44 +997,54 @@ test('fresh grace: whitelisted seat is released by growth only; off-list, empty-
   assert.match(grown.stderr, /Context budget T2/);
   // whitelist alone no longer releases at once: growth 0 keeps the grace even for a listed seat (grace-growth-dead-under-whitelist)
   const listedNoGrowth = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.notStrictEqual(listedNoGrowth.status, 2, listedNoGrowth.stderr);
+  assert.strictEqual(listedNoGrowth.status, 0, listedNoGrowth.stderr);
+  assert.doesNotMatch(listedNoGrowth.stderr, /Context budget T2/);
   const small = graceRun({ cb: { ...WL, fresh_grace_growth: 80_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
   assert.notStrictEqual(small.status, 2, small.stderr);
   const off = graceRun({ cb: { auto_restart: true, auto_restart_include: ['other--claude'], fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.notStrictEqual(off.status, 2, off.stderr);
+  assert.strictEqual(off.status, 0, off.stderr);
+  assert.doesNotMatch(off.stderr, /Context budget T2/);
   // empty whitelist = no seat (whitelist-empty-enables-all)
   const empty = graceRun({ cb: { auto_restart: true, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.notStrictEqual(empty.status, 2, empty.stderr);
+  assert.strictEqual(empty.status, 0, empty.stderr);
+  assert.doesNotMatch(empty.stderr, /Context budget T2/);
 });
 
 test('fresh grace follows the switch order: auto_restart off or exclude listed holds even a whitelisted, grown seat', () => {
   const base = { ...WL, fresh_grace_growth: 50_000 };
   const offSwitch = graceRun({ cb: { ...base, auto_restart: false }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.notStrictEqual(offSwitch.status, 2, offSwitch.stderr);
+  assert.strictEqual(offSwitch.status, 0, offSwitch.stderr);
+  assert.doesNotMatch(offSwitch.stderr, /Context budget T2/);
   const excl = graceRun({ cb: { ...base, auto_restart_exclude: ['worker--claude'] }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.notStrictEqual(excl.status, 2, excl.stderr);
+  assert.strictEqual(excl.status, 0, excl.stderr);
+  assert.doesNotMatch(excl.stderr, /Context budget T2/);
 });
 
 test('fresh grace growth baseline: a seat released only when growth reaches the threshold (negative: growth 0 keeps the grace)', () => {
   const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
   assert.strictEqual(grown.status, 0, grown.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
+  assert.match(grown.stderr, /Context budget T2/);
   const held = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.notStrictEqual(held.status, 2, held.stderr);
+  assert.strictEqual(held.status, 0, held.stderr);
+  assert.doesNotMatch(held.stderr, /Context budget T2/);
 });
 
 test('growth baseline is tied to freshAt: a new fresh window restarts it (negative: same window releases)', () => {
   const oldAt = Date.now() - 3_600_000;
   // stale baseline 100k stamped for an OLD window: must not release a new window at 160k
   const rebound = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshBase: 100_000, freshBaseAt: oldAt } });
-  assert.notStrictEqual(rebound.status, 2, rebound.stderr);
+  assert.strictEqual(rebound.status, 0, rebound.stderr);
+  assert.doesNotMatch(rebound.stderr, /Context budget T2/);
   const sameAt = Date.now();
   const same = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshAt: sameAt, freshBase: 100_000, freshBaseAt: sameAt } });
   assert.strictEqual(same.status, 0, same.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
+  assert.match(same.stderr, /Context budget T2/);
 });
 
 test('whitelist does not gate the full-context path: seat off the list is still cleared at T3 outside the grace', () => {
   const r = graceRun({ cb: { auto_restart_include: ['other--claude'] }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000], state: { freshAt: Date.now() - 3_600_000 } });
   assert.strictEqual(r.status, 0, r.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
+  assert.match(r.stderr, /Context budget T2/);
 });
 
 // --- live file current context vs cumulative total_input_tokens ---

@@ -113,6 +113,7 @@ test('observed tokens > 200000 ⇒ window 1M, window_source observed, pct comput
   const live = shm('w2f-live-');
   const r = run(live, transcript([2, 388327, 2023]));
   assert.strictEqual(r.status, 0, r.stderr); // 390k >= absolute T2 150k: a prompt now (exit 0, never a block); this test is about the writer
+  assert.match(r.stderr, /Context budget T2/);
   const f = readJson(fileOf(live));
   assert.strictEqual(f.window_source, 'observed');
   assert.strictEqual(f.context_window.context_window_size, 1000000);

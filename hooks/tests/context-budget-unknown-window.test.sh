@@ -91,7 +91,7 @@ reset_state; set_tokens 190000; run_hook
 reset_state; mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"window":262144}}\n' > "$TMP/home/.autopilot/config.json"
 set_tokens 230000; run_hook
-[ "$RC" = "0" ] && ok "config context_budget.window: directive T2" || bad "config window: exit $RC ($ERR)"
+[ "$RC" = "0" ] && [[ "$ERR" == *"Context budget T2"* ]] && ok "config context_budget.window: directive T2" || bad "config window: exit $RC ($ERR)"
 # malformed override ignored (junk, 0, negative): 190k stays advisory
 for bad_val in junk 0 -5 1.5; do
   reset_state; set_tokens 190000; AUTOPILOT_CONTEXT_WINDOW="$bad_val" run_hook

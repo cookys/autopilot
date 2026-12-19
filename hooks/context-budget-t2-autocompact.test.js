@@ -183,6 +183,10 @@ test('(b) & (c) t2_hard_block=true: the Stop PROMPTS once per session per tier a
     assert.strictEqual(landed.status, 0);
     assert.strictEqual(landed.stdout.trim(), '', 'a landed handoff is silent: no restart line');
     assert.strictEqual(promptLines(landed.stderr).length, 0);
+    const landedAgain = runGate();
+    assert.strictEqual(landedAgain.status, 0);
+    assert.strictEqual(landedAgain.stdout.trim(), '');
+    assert.strictEqual(promptLines(landedAgain.stderr).length, 0);
   });
 });
 
@@ -210,9 +214,11 @@ test('(d) t2_hard_block=false is the same prompt-once behavior (no max-2-blocks 
     assert.match(first.stderr, /不會擋你/);
     const second = runGate();
     assert.strictEqual(second.status, 0);
+    assert.strictEqual(second.stdout.trim(), '');
     assert.strictEqual(promptLines(second.stderr).length, 0, 'the same tier prompts only once');
     const third = runGate();
     assert.strictEqual(third.status, 0);
+    assert.strictEqual(third.stdout.trim(), '');
     assert.strictEqual(promptLines(third.stderr).length, 0);
   });
 });

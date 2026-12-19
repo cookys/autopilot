@@ -65,8 +65,16 @@ fire() {  # run the PostToolUse hook; stderr in $TMP/fire.err, exit code echoed
 stop() {  # $1 optional extra json merged into the payload; prints the hook's stdout, stderr to $TMP/stop.err
   local payload="$STOP_PAYLOAD"
   if [ -n "${1:-}" ]; then payload="$(printf '%s' "$STOP_PAYLOAD" | node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));Object.assign(p,JSON.parse(process.argv[1]));process.stdout.write(JSON.stringify(p))' "$1")"; fi
-  printf '%s' "$payload" | node "$GATE" 2>"$TMP/stop.err"; cat "$TMP/stop.err" >&2
+  local rc
+  printf '%s' "$payload" | node "$GATE" >"$TMP/stop.out" 2>"$TMP/stop.err"; rc=$?
+  cat "$TMP/stop.out"
+  if [ "$rc" -ne 0 ] || [ -s "$TMP/stop.out" ]; then
+    printf 'STOP_FAILED rc=%s\n' "$rc" | tee "$TMP/stop.err" >&2
+    [ -s "$TMP/stop.out" ] || printf 'STOP_FAILED rc=%s\n' "$rc"
+  fi
+  return "$rc"
 }
+undelivered() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));delete s.tierPrompted;require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"; }
 NOTE_JSON='{"intent":"把交接模型段入口做完並過驗證，讓每個席位壓縮後都拿到有內容的交接","next_steps":[{"kind":"wait","text":"等 PM 對下一階段的裁定","who":"pm"}],"decisions":[],"traps":[],"open_questions":[],"landing":["none"]}'
 write_note() {  # $1 = seat member name: file a valid model section through the real entry
   local role=worker; [ "$1" = "pm--claude" ] && role=pm
@@ -98,7 +106,10 @@ has "$err" 'BACKUP' && bad "T2 message still has the old backup wording" || ok "
 
 # (a) fired, no handoff -> the Stop PROMPTS once on stderr, exit 0, no decision:block
 out="$(stop)"; serr="$(cat "$TMP/stop.err")"
-[ -z "$out" ] && printf '%s' "$serr" | grep -q '已觸發' && printf '%s' "$serr" | grep -q '/handoff' && ok "(a) T2 fired, no handoff: Stop prompts on stderr, no block" || bad "(a) expected a stderr prompt, got stdout=$out stderr=$serr"
+[ -z "$out" ] && [ -z "$serr" ] && ok "(a) delivered T2: Stop is silent" || bad "(a) duplicate prompt stdout=$out stderr=$serr"
+undelivered
+out="$(stop)"; serr="$(cat "$TMP/stop.err")"
+[ -z "$out" ] && printf '%s' "$serr" | grep -q '已觸發' && ok "(a2) undelivered fire: Stop prompts" || bad "(a2) stdout=$out stderr=$serr"
 
 # (b) T2 handoff after the fire, no resolvable seat -> silent. Dispatch count is asserted in (j-t2-unresolved).
 write_handoff
@@ -107,7 +118,7 @@ out="$(stop)"
 [ -z "$(stop)" ] && ok "(b) later stop stays silent" || bad "(b) second stop was not silent"
 
 # (c) prompted once -> every later stop is silent (the old 2-block ladder is gone; one prompt per session)
-reset; use_context 160000; fire >/dev/null
+reset; use_context 160000; fire >/dev/null; undelivered
 stop >/dev/null; e1="$(cat "$TMP/stop.err")"
 stop >/dev/null; e2="$(cat "$TMP/stop.err")"
 stop >/dev/null; e3="$(cat "$TMP/stop.err")"
@@ -117,7 +128,7 @@ printf '%s' "$e1" | grep -q '已觸發' && ok "(c) first stop prompts" || bad "(
 
 # (c2) same threshold, second fire in the same session: the Stop prompt is NOT repeated
 # (the old gate blocked twice per fire; the prompt fires once per session per tier, full stop)
-reset; use_context 160000; fire >/dev/null
+reset; use_context 160000; fire >/dev/null; undelivered
 stop >/dev/null; e1="$(cat "$TMP/stop.err")"
 use_context 160000; fire >/dev/null   # a second fire of the SAME tier in the same session
 stop >/dev/null; e2="$(cat "$TMP/stop.err")"
@@ -131,6 +142,7 @@ node -e 'const t=Date.now()/1000-300;require("fs").utimesSync(process.argv[1],t,
 use_context 720000
 rc="$(fire)"; err="$(cat "$TMP/fire.err")"
 has "$err" 'T3' && ok "(d) T3 fires at 70% of the 1M window" || bad "(d) no T3 (rc=$rc): $err"
+undelivered
 stop >/dev/null; out="$(cat "$TMP/stop.err")"
 printf '%s' "$out" | grep -q 'T3' && printf '%s' "$out" | grep -q '已觸發' && ok "(d) T3 fired after a T2 handoff: Stop prompts again (new tier)" || bad "(d) expected a T3 prompt, got: $out"
 node -e 'const t=Date.now()/1000+120;require("fs").utimesSync(process.argv[1],t,t)' "$HANDOFF"
@@ -258,7 +270,7 @@ calls="$(grep -c 'dispatch' "$FLEET_LOG" 2>/dev/null || true)"
 rm -rf "$TMP/home/.local/bin/fleet"
 
 # (k) t2_hard_block is a no-op now: every stop for the tier prompts once on stderr, never blocks
-reset; rm -f "$TMP/home/.autopilot/config.json"; use_context 160000; fire >/dev/null
+reset; rm -f "$TMP/home/.autopilot/config.json"; use_context 160000; fire >/dev/null; undelivered
 FLEET_ADDRESS="cookys/testhost/pm--claude" stop >/dev/null; e1="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="cookys/testhost/pm--claude" stop >/dev/null; e2="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="cookys/testhost/pm--claude" stop >/dev/null; e3="$(cat "$TMP/stop.err")"
@@ -266,7 +278,7 @@ printf '%s' "$e1" | grep -q '已觸發' && [ -z "$e2" ] && [ -z "$e3" ] && ok "(
 
 reset; mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"t2_hard_block":true}}\n' > "$TMP/home/.autopilot/config.json"
-use_context 160000; fire >/dev/null
+use_context 160000; fire >/dev/null; undelivered
 FLEET_ADDRESS="cookys/testhost/pm--claude" stop >/dev/null; h1="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="cookys/testhost/pm--claude" stop >/dev/null; h2="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="cookys/testhost/pm--claude" stop >/dev/null; h3="$(cat "$TMP/stop.err")"
@@ -275,7 +287,7 @@ printf '%s' "$h1" | grep -q '已觸發' && [ -z "$h2" ] && [ -z "$h3" ] && ok "(
 
 # (l) seat store gate: content, not mtime. The legacy file at a fresh mtime does not count for a fleet seat.
 PMA="cookys/testhost/pm--claude"
-reset; use_context 160000; fire >/dev/null; write_handoff   # legacy file only, no note
+reset; use_context 160000; fire >/dev/null; write_handoff; undelivered   # legacy file only, no note
 FLEET_ADDRESS="$PMA" stop >/dev/null; e1="$(cat "$TMP/stop.err")"
 printf '%s' "$e1" | grep -q '已觸發' && printf '%s' "$e1" | grep -q 'handoff-note.js' && ok "(l1) fleet seat with only a fresh legacy file: prompted, told to use handoff-note" || bad "(l1) $e1"
 # (l2) prompted once -> every later stop silent (the give-up handoff-write ladder is gone)
@@ -287,12 +299,12 @@ FLEET_ADDRESS="$PMA" stop >/dev/null; e4="$(cat "$TMP/stop.err")"
 n="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((s.landAudit||[]).length))' "$STATE")"
 [ "$n" = 0 ] && ok "(l2) no audit line (nothing to give up on)" || bad "(l2) audit lines: $n"
 # (l3) a model section carried over by precompact is not a fresh one
-reset; use_context 160000; fire >/dev/null; write_note pm--claude
+reset; use_context 160000; fire >/dev/null; write_note pm--claude; undelivered
 node "$REPO_ROOT/scripts/handoff-write.js" --seat pm--claude --role pm --trigger precompact --cwd "$PROJ" >/dev/null 2>&1
 FLEET_ADDRESS="$PMA" stop >/dev/null; e="$(cat "$TMP/stop.err")"
 printf '%s' "$e" | grep -q 'carried' && ok "(l3) carried-over section does not satisfy the gate: prompted" || bad "(l3) $e"
 # (l4) open work changed after the note: the note is stale
-reset; use_context 160000; fire >/dev/null
+reset; use_context 160000; fire >/dev/null; undelivered
 printf 'IN_FLIGHT (1)\n  01M8Q7AVS0DF2PRNWNXBK7J5H8 working x\n' > "$QUIET_RESUME"; write_note pm--claude
 printf 'IN_FLIGHT (1)\n  01M8Q7AVS0DF2PRNWNXBK7J5H9 working y\n' > "$QUIET_RESUME"
 node "$REPO_ROOT/scripts/handoff-write.js" --seat pm--claude --role pm --trigger manual --cwd "$PROJ" >/dev/null 2>&1
@@ -334,9 +346,9 @@ rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = no ] && ok "(n1) 1M seat at 17
 reset; use_context 850000
 rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(n2) 1M seat at 850k: T2 fires" || bad "(n2) rc=$rc fired=$(t2fired)"
 reset; use_context 150000; set_window 200000
-rc="$(fire_w)"; [ "$rc" = 0 ] && ok "(n3) 200k seat at 150k: T2 fires" || bad "(n3) rc=$rc: $(cat "$TMP/fire.err")"
+rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(n3) 200k seat at 150k: T2 fires" || bad "(n3) rc=$rc: $(cat "$TMP/fire.err")"
 reset; use_context 149000; set_window 200000
-rc="$(fire_w)"; [ "$rc" = 0 ] && ok "(n3b) 200k seat at 149k: below 150k, no T2" || bad "(n3b) rc=$rc"
+rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = no ] && ok "(n3b) 200k seat at 149k: below 150k, no T2" || bad "(n3b) rc=$rc"
 printf '{"autoCompactWindow":320000}\n' > "$TMP/claude/settings.json"
 mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"hard_trigger":0}}\n' > "$TMP/home/.autopilot/config.json"
@@ -350,9 +362,9 @@ rm -f "$TMP/home/.autopilot/config.json"
 reset; use_context 269000
 rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && has "$(cat "$TMP/fire.err")" 'threshold 260k' && ok "(n4c) autoCompactWindow 320k seat at 269k (default hard_trigger 260k): T2 fires at 260k" || bad "(n4c) rc=$rc fired=$(t2fired) err=$(cat "$TMP/fire.err")"
 reset; use_context 272000; printf '{"context_budget":{"t2_ratio":0.5}}\n' > "$TMP/home/.autopilot/config.json"
-rc="$(fire_w)"; [ "$rc" = 0 ] && ok "(n5) context_budget.t2_ratio is read (0.5 of 320k = 160k)" || bad "(n5) rc=$rc"
+rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(n5) context_budget.t2_ratio is read (0.5 of 320k = 160k)" || bad "(n5) rc=$rc"
 reset; use_context 150000
-rc="$(fire_w)"; [ "$rc" = 0 ] && ok "(n5b) t2_ratio 0.5: 150k is below 160k" || bad "(n5b) rc=$rc"
+rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = no ] && ok "(n5b) t2_ratio 0.5: 150k is below 160k" || bad "(n5b) rc=$rc"
 # (n6) a config-file t2 (the old absolute 177k) no longer sets T2 on a known window
 reset; use_context 178000; printf '{"context_budget":{"t2":177000}}\n' > "$TMP/home/.autopilot/config.json"
 rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = no ] && ok "(n6) config t2=177k on a 1M seat at 178k: superseded, no T2" || bad "(n6) rc=$rc"
@@ -366,7 +378,7 @@ reset; use_context 269000; rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes
 rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 
 # (o) store freshness: an old valid store note does not land a newer fire (one canonical handoff = the store)
-reset; use_context 160000; write_note pm--claude "舊交接"; sleep 1.1; fire >/dev/null; write_handoff   # old note, then fire, then only the session file
+reset; use_context 160000; write_note pm--claude "舊交接"; sleep 1.1; fire >/dev/null; write_handoff; undelivered   # old note, then fire, then only the session file
 FLEET_ADDRESS="$PMA" stop >/dev/null; e="$(cat "$TMP/stop.err")"
 printf '%s' "$e" | grep -q '比這次' && printf '%s' "$e" | grep -q 'handoff-note.js' && ! printf '%s' "$e" | grep -q "$(note_path pm--claude)" && ok "(o1) old store note + fire after it + only session file: prompted, no old path printed" || bad "(o1) $e"
 write_note pm--claude "新交接"
@@ -398,10 +410,10 @@ printf '{"autoCompactWindow":200000}\n' > "$TMP/claude/settings.json"
 reset; session_start startup; use_context 142000; rc="$(fire_w)"; out="$(stop)"
 [ "$rc" = 0 ] && [ -z "$out" ] && ok "(L2) fresh session within 30 min: no T2, no Stop block" || bad "(L2) rc=$rc out=$out err=$(cat "$TMP/fire.err")"
 age_fresh; rc="$(fire_w)"; err="$(cat "$TMP/fire.err")"
-[ "$rc" = 0 ] && ok "(L3) after 30 min T2 fires" || bad "(L3) rc=$rc err=$err"
+[ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(L3) after 30 min T2 fires" || bad "(L3) rc=$rc err=$err"
 has "$err" '71% of the ~200k auto-compact window' && has "$err" 'threshold 142k' && ! has "$err" '12% of' && ok "(L3b) percentage uses the same window as the threshold" || bad "(L3b) $err"
 reset; use_context 117000; rc="$(fire_w)"
-[ "$rc" = 0 ] && ok "(L3d) 1M + autoCompactWindow 200k at 117k: below the ratio cap, no T2" || bad "(L3d) rc=$rc err=$(cat "$TMP/fire.err")"
+[ "$rc" = 0 ] && [ "$(t2fired)" = no ] && ok "(L3d) 1M + autoCompactWindow 200k at 117k: below the ratio cap, no T2" || bad "(L3d) rc=$rc err=$(cat "$TMP/fire.err")"
 reset; use_context 230000; rc="$(fire_w)"; err="$(cat "$TMP/fire.err")"
 has "$err" '115% of the ~200k auto-compact window' && ok "(L3c) usage past the compaction point: T2 still reports against it" || bad "(L3c) rc=$rc $err"
 # (L3e/L3f) startup / clear over a leftover state file of the same session id restamps a missing or expired freshAt

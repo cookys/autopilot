@@ -413,6 +413,10 @@ function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, tip) {
   if (d.advisory) { emitInjected(text); return 0; }
   recordLandFire(st, d, contextTokens, landTiers);
   emitInjected(text); // T2/T3: prompt only, never a block — the paste reaches the model through additionalContext.
+  if (st.landFire && st.landFire[d.tier]) {
+    if (!st.tierPrompted || typeof st.tierPrompted !== 'object') st.tierPrompted = {};
+    st.tierPrompted[d.tier] = true;
+  }
   return 0;
 }
 

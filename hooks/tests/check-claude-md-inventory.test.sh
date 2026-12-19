@@ -214,6 +214,13 @@ printf '| [`scripts/check-claude-md-inventory.js`](../scripts/check-claude-md-in
 node "$SCRIPT" >/dev/null 2>&1
 assert_eq "0" "$?" "single inventory row -> green"
 
+# 20b. same script, DIFFERING first cells (one side paired a second link into the cell):
+#      dedup keys on the extracted script path, not the raw cell, so this is still red.
+printf '| [`scripts/check-claude-md-inventory.js`](../scripts/check-claude-md-inventory.js) | a |\n| [`scripts/check-claude-md-inventory.js`](../scripts/check-claude-md-inventory.js) + [`scripts/repo-layout.js`](../scripts/lib/repo-layout.js) | b edited |\nrepo-layout.js\n' > "$SBX/$INV_REL"
+OUT="$(node "$SCRIPT" --json 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "duplicate script with differing first cells exit 1"
+assert_contains "$OUT" '"duplicate_rows":["scripts/check-claude-md-inventory.js"]' "json names the duplicated script path"
+
 # 21. .gitattributes merge=union: two branches append different rows -> no conflict, both rows kept
 G="$TEST_TMP/gitmerge"; mkdir -p "$G/docs"; ( cd "$G" && git init -q -b main && git config user.email t@t && git config user.name t
   cp "$REPO_ROOT/.gitattributes" . && printf '| Script | Purpose |\n|---|---|\n| base | x |\n' > docs/scripts-inventory.md

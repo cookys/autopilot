@@ -167,18 +167,22 @@ function main() {
   }
 
   // merge=union (.gitattributes) can keep a row from both sides: flag the same script
-  // (first cell) described by two rows. KNOWN_DUP_ROWS are pre-existing pairs, to be merged.
+  // described by two rows. Key on the extracted script path, not the raw first cell:
+  // one side may pair a second link into the cell (row shape: `[`a.js`](...) + [`a.test.js`](...))
+  // while the other side edits the description, so raw cells differ but the script repeats.
+  // KNOWN_DUP_ROWS are pre-existing pairs, to be merged.
   const dupRows = [];
   if (inventoryText !== null) {
-    const firstCells = new Map();
+    const rowsByName = new Map();
     for (const line of inventoryText.split('\n')) {
       if (!line.startsWith('|')) continue;
       const cell = (line.split('|')[1] || '').trim();
       if (!/^\[`[^`]+`\]/.test(cell) || !cell.includes('scripts/')) continue;
-      firstCells.set(cell, (firstCells.get(cell) || 0) + 1);
-    }
-    for (const [cell, n] of firstCells) {
       const name = (cell.match(/`([^`]+)`/) || [])[1];
+      if (!name) continue;
+      rowsByName.set(name, (rowsByName.get(name) || 0) + 1);
+    }
+    for (const [name, n] of rowsByName) {
       if (n > 1 && !KNOWN_DUP_ROWS.has(name)) dupRows.push(name);
     }
   }

@@ -26,10 +26,11 @@
 //   cost_min      sum(ms)/60000 + friction × RESEND_MIN (resend-time折算).
 //   cbr           cost_min / (tp × BLOCK_MIN); tp=0 -> Infinity.
 //
-// Prune (never hard_exempt — measure only): tp=0 OR friction_rate > FRICTION_MAX OR cbr > CBR_MAX disables the gate
+// Prune after 14 days from the later of added_at and the first event (missing either means observing); never hard_exempt: tp=0 OR friction_rate > FRICTION_MAX OR cbr > CBR_MAX disables the gate
 // (enabled -> 0, other columns and the header preserved; a .bak.<epoch> copy is written before the first rewrite of a
-// run) and opens one delete-code ticket per gate at its configured owner_repo seat. Set
-// AUTOPILOT_GATE_OWNER_SEATS to a JSON object mapping owner repositories to full seat addresses. The ticket is `fleet task create "<title>" --to "<seat>"` with the
+// run) and opens one delete-code ticket per gate at its configured owner_repo seat. Resolve the seat from
+// AUTOPILOT_GATE_OWNER_SEATS (JSON object mapping owner repositories to full seat addresses), else from
+// ~/.autopilot/config.json gate_prune.owner_seats; if neither maps the owner, report owner_unresolved. The ticket is `fleet task create "<title>" --to "<seat>"` with the
 // readings body on stdin; --dry-run prints the command instead of running it. A gate already recorded in
 // <state-dir>/gate-prune-opened.tsv is never re-ticketed.
 //
@@ -40,7 +41,7 @@
 //
 // Exit: 0 = ok (nothing to disable is not an error); 2 = usage / unreadable or malformed registry or events;
 //       3 = registry or daily-log write failed, or ticket creation failed (dry-run prints, never fails on it).
-// Contract: this header; test scripts/gate-prune.test.js. Daily timer: scripts/gate-prune-daily.sh (00:15Z courier).
+// Contract: this header; test scripts/gate-prune.test.js. Timer: scripts/gate-prune-install.sh (systemd user, 00:15 UTC).
 
 const fs = require('fs');
 const os = require('os');
@@ -54,7 +55,6 @@ const RESEND_MIN = 1;            // minutes折算 per friction event
 const BLOCK_MIN = 30;            // minutes one verified block saves, the cbr denominator
 const FRICTION_MAX = 0.5;        // disable above this friction_rate
 const CBR_MAX = 1;               // disable above this cbr
-const DEFAULT_OWNER_REPO = 'autopilot';
 const DEFAULT_FLEET_BIN = 'fleet';
 
 // XDG_STATE_HOME is already the state root; the autopilot files live in autopilot/ under it (same resolution as
@@ -130,6 +130,7 @@ function readRegistry(file) {
       id,
       ownerRepo: cols[idx.owner_repo] || '',
       incident: cols[idx.incident] || '',
+      addedAt: cols[header.indexOf('added_at')] || '',
       enabled: cols[idx.enabled] || '',
       hardExempt: cols[idx.hard_exempt] === '1',
       lineNo: i, // 0-based index into `lines`
@@ -173,9 +174,10 @@ function importRows(registry, repos) {
 function readEvents(file, cutoffMs, nowMs) {
   let text;
   try { text = fs.readFileSync(file, 'utf8'); }
-  catch { return { rows: [], skipped: 0 }; } // missing log = quiet window, like gate-deny-summary
+  catch { return { rows: [], skipped: 0, earliest: null }; } // missing log = quiet window, like gate-deny-summary
   const rows = [];
   let skipped = 0;
+  let earliest = null;
   const lines = text.split('\n');
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].trim() === '') continue;
@@ -184,11 +186,12 @@ function readEvents(file, cutoffMs, nowMs) {
     if (!e || typeof e !== 'object') { skipped++; continue; }
     const t = Date.parse(e.at);
     if (!Number.isFinite(t)) { skipped++; continue; }
+    if (t <= nowMs && (earliest === null || t < earliest)) earliest = t;
     if (t < cutoffMs || t > nowMs) continue; // outside the window
     rows.push({ at: e.at, gate: e.gate || '', seat: e.seat || '', result: e.result || '', ms: Number(e.ms) || 0, tool: e.tool || '', lineNo: i });
   }
   rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.lineNo - b.lineNo);
-  return { rows, skipped };
+  return { rows, skipped, earliest };
 }
 
 // --- tp file ---
@@ -233,27 +236,25 @@ function analyzeGate(ev, gate) {
   return { rows, blocks, friction, frictionRate, msSum };
 }
 
+function lookupOwnerSeat(seats, ownerRepo, fullSeat) {
+  return seats && typeof seats === 'object' && !Array.isArray(seats) && Object.hasOwn(seats, ownerRepo)
+    ? fullSeat(seats[ownerRepo]) : null;
+}
+
 function ownerSeat(ownerRepo, fleetBin) {
   if (!ownerRepo) return null;
   const fullSeat = (value) => typeof value === 'string' && /^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(value) ? value : null;
   if (process.env.AUTOPILOT_GATE_OWNER_SEATS) {
     try {
-      const seats = JSON.parse(process.env.AUTOPILOT_GATE_OWNER_SEATS);
-      return seats && typeof seats === 'object' && !Array.isArray(seats) && Object.hasOwn(seats, ownerRepo)
-        ? fullSeat(seats[ownerRepo]) : null;
-    } catch { return null; }
+      const envSeat = lookupOwnerSeat(JSON.parse(process.env.AUTOPILOT_GATE_OWNER_SEATS), ownerRepo, fullSeat);
+      if (envSeat) return envSeat;
+    } catch { /* malformed env mapping falls through to config */ }
   }
-  if (ownerRepo !== DEFAULT_OWNER_REPO) return null;
-  const seat = process.env.FLEET_SEAT || '';
-  if (fullSeat(seat)) return seat;
-  const who = spawnSync(fleetBin, ['whoami'], { encoding: 'utf8', timeout: 3000 });
-  if (who.error || who.status !== 0) return null;
-  const output = (who.stdout || '').trim();
-  if (fullSeat(output)) return seat ? fullSeat(`${output.split('/').slice(0, 2).join('/')}/${seat}`) : output;
-  const ns = output.match(/^namespace:\s*(\S+)/m);
-  const courier = output.match(/^courier:\s*(\S+)/m);
-  const member = seat || (output.match(/^member:\s*(\S+)/m) || [])[1];
-  return ns && courier && member ? fullSeat(`${ns[1]}/${courier[1]}/${member}`) : null;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.autopilot', 'config.json'), 'utf8'));
+    const seats = cfg && typeof cfg === 'object' && cfg.gate_prune && cfg.gate_prune.owner_seats;
+    return lookupOwnerSeat(seats, ownerRepo, fullSeat);
+  } catch { return null; }
 }
 
 function ticketTitle(g, r) {
@@ -344,14 +345,18 @@ function main() {
     const tp = g.incident ? (tpByGate.get(g.id)?.get(g.incident) || 0) : 0;
     const costMin = a.msSum / 60000 + a.friction * RESEND_MIN;
     const cbr = tp === 0 ? Infinity : costMin / (tp * BLOCK_MIN);
-    const hit = !g.hardExempt && (tp === 0 || a.frictionRate > FRICTION_MAX || cbr > CBR_MAX);
+    const added = Date.parse(g.addedAt);
+    const start = Number.isFinite(added) && ev.earliest !== null ? Math.max(added, ev.earliest) : null;
+    const remainingDays = start === null ? WINDOW_DAYS : Math.max(0, Math.ceil((start + WINDOW_DAYS * 86400000 - nowMs) / 86400000));
+    const observing = remainingDays === null || remainingDays > 0;
+    const hit = !observing && !g.hardExempt && (tp === 0 || a.frictionRate > FRICTION_MAX || cbr > CBR_MAX);
     // The JSON row (snake_case) is built separately from the ticket reading (camelCase): cbr is Infinity for the
     // hit test and the ticket text but not JSON-serializable, so the JSON row carries null there.
     const reading = {
       id: g.id, owner_repo: g.ownerRepo, incident: g.incident, enabled: g.enabled, hard_exempt: g.hardExempt ? 1 : 0,
       blocks: a.blocks, friction: a.friction, friction_rate: a.frictionRate, tp,
       cost_min: Math.round(costMin * 1000) / 1000, cbr: Number.isFinite(cbr) ? Math.round(cbr * 1000) / 1000 : null,
-      hit,
+      hit, observing, remaining_days: remainingDays,
     };
     perGate.push(reading);
     if (hit) toDisable.push({ g, reading: { ...reading, frictionRate: a.frictionRate, cbr, costMin, nowMs } });
@@ -427,7 +432,7 @@ function main() {
   const tpTotal = perGate.reduce((s, g) => s + g.tp, 0);
   const disableList = disabled.length ? disabled.join(',') : '無';
   const openList = opened.map((o) => o.ticket_id || '(dry-run)').join(',');
-  const dailyLine = `gate-daily ${dateStr} seat=${seatParts.join('，') || '無'}：耗時 ${fmtNum(totalMs / 60000)} 分 / 真攔截 ${tpTotal}；停用 ${disabled.length} 支：${disableList}；開單 ${openList || '無'}`;
+  const dailyLine = `gate-daily ${dateStr} seat=${seatParts.join('，') || '無'}：耗時 ${fmtNum(totalMs / 60000)} 分 / 真攔截 ${tpTotal}；觀察中 ${perGate.filter((g) => g.observing).length} 支；停用 ${disabled.length} 支：${disableList}；開單 ${openList || '無'}`;
   if (!opts.dryRun && !appendDailyLog(path.join(sd, 'gate-prune-daily.log'), dailyLine)) process.exit(3);
 
   process.stdout.write(JSON.stringify({

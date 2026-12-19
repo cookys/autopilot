@@ -24,8 +24,12 @@ function env(extra = {}) {
   const h = path.join(sandbox, `h${runs++}`);
   fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(h, 'tmp'), { recursive: true });
+  // The depth0 gate keeps its wait-nudge counter under the live dir (RAM dir keyed by uid, not HOME), so without a
+  // per-run state dir every run shares one counter and the nudge lands on whichever run is hit 1 / hit 1+N.
+  // AUTOPILOT_DEPTH0_GATE_DIR isolates only that state (AUTOPILOT_LIVE_DIR would leak its path into a stderr warning).
   const e = { ...process.env, HOME: h, USERPROFILE: h, TMPDIR: path.join(h, 'tmp'), CLAUDE_PLUGIN_ROOT: path.dirname(HOOKS), ...extra };
   for (const k of Object.keys(e)) if (/^(AUTOPILOT_|FLEET_)/.test(k) && !(k in extra)) delete e[k];
+  if (!('AUTOPILOT_DEPTH0_GATE_DIR' in extra)) e.AUTOPILOT_DEPTH0_GATE_DIR = path.join(h, 'depth0-gate');
   return e;
 }
 function run(payload, extra = {}) {
@@ -114,13 +118,14 @@ test('permissionDecision: deny beats ask beats allow; additionalContext is joine
     'foreman-guard': j('deny', 'r-deny', 'c2'),
     'pm-intake-c': j('ask', 'r-ask', 'c3')
   });
-  const r = run(bash('ls'), { AUTOPILOT_PTC_DIR: dir });
+  // pm-intake-c is prefiltered to commands naming fleet / open-decision (hookcpu5), so this command names fleet
+  const r = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir });
   const o = JSON.parse(r.out.toString());
   assert.strictEqual(r.code, 0);
   assert.strictEqual(o.hookSpecificOutput.permissionDecision, 'deny');
   assert.strictEqual(o.hookSpecificOutput.permissionDecisionReason, 'r-deny');
   assert.strictEqual(o.hookSpecificOutput.additionalContext, 'c1\nc2\nc3');
-  const off = run(bash('ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0' });
+  const off = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0' });
   assert.ok(r.out.equals(off.out));
 });
 

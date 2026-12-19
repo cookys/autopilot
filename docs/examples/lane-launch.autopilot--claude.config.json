@@ -3,14 +3,14 @@
   "seat": "autopilot--claude",
   "paths": {
     "repo": "/srv/fleet/projects/autopilot",
-    "hetero_clone": "/fast/seats-twgame/tmp/ap-lane/clone-fla",
-    "worktree_parent": "/fast/seats-twgame/hetero-wt",
-    "state": "/fast/seats-twgame/tmp/ap-lane/lane-state",
-    "runs": "/fast/seats-twgame/tmp/ap-lane/lane-runs",
-    "briefs": "/fast/seats-twgame/tmp/ap-lane/lane-briefs",
+    "hetero_clone": "/srv/fleet/tmp/ap-lane/clone-fla",
+    "worktree_parent": "/srv/fleet/hetero-wt",
+    "state": "/srv/fleet/tmp/ap-lane/lane-state",
+    "runs": "/srv/fleet/tmp/ap-lane/lane-runs",
+    "briefs": "/srv/fleet/tmp/ap-lane/lane-briefs",
     "dispatch": "/srv/fleet/projects/autopilot/scripts/dispatch-hetero.sh",
     "ticket_run": "/srv/fleet/projects/autopilot/scripts/ticket-run.sh",
-    "lane_log": "/fast/seats-twgame/tmp/ap-lane/runs/lane.log"
+    "lane_log": "/srv/fleet/tmp/ap-lane/runs/lane.log"
   },
   "base": "origin/develop",
   "branch_template": "lane/{short}",
@@ -18,7 +18,7 @@
   "timeouts": { "wall": "40m", "idle": "15m", "hard": "3h", "closeout": "10m" },
   "dispatch_flags": ["no-campaign"],
   "after_run": "/srv/fleet/projects/autopilot/scripts/lane-pipe/after-run.sh",
-  "env": { "LANE_PIPE_CONFIG": "/fast/seats-twgame/tmp/ap-lane/lane-pipe.env" },
+  "env": { "LANE_PIPE_CONFIG": "/srv/fleet/tmp/ap-lane/lane-pipe.env" },
   "engines": {
     "grok":  { "runner": "grok",  "model": "grok-4.7",        "prefix": "gk", "max_parallel": 2, "fallback": ["terra"] },
     "terra": { "runner": "codex", "model": "gpt-6.3-terra", "effort": "medium", "prefix": "tr", "max_parallel": 2 }

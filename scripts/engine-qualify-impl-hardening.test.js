@@ -357,7 +357,7 @@ function liveRail(mode) {
       AUTOPILOT_DATA_CLASS_LANE_MODE: 'off', // unrelated to the lane gate: the fixture lane is unregistered, which reads as private
       AUTOPILOT_STRIKE_WRITER: 'off',
       AUTOPILOT_DISPATCH_MANIFEST: '0',
-      AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', // exam rail: the Fleet-Task precondition exempts the qualifier caller (fleet-task-ref.js)
+      AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', // exam rail role marker (the Fleet-Task gate that used to exempt this caller was removed 2026-12-19)
       ENGINE_CAPABILITY_DIR: cap,
       AUTOPILOT_LIVE_DIR: liveDir(), // the rail appends a dispatch_usage row: into the temp ledger, never the real one
       GIT_CONFIG_GLOBAL: '/dev/null',

@@ -11,7 +11,6 @@ const {
   findTaskId,
   checkTaskOpen,
   resolveParentTaskId,
-  resolvePmGate,
   emitProgressFailSoft,
 } = require('./fleet-task-ref.js');
 
@@ -134,43 +133,9 @@ test('resolveParentTaskId respects AUTOPILOT_FLEET_TASK -> AUTOPILOT_UPSTREAM_TA
   );
 });
 
-test('resolvePmGate handles PM console, exemptions, and fail-open unavailable', () => {
-  const pmRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-pm-repo-'));
-  const nonPmRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-nonpm-repo-'));
-  try {
-    fs.mkdirSync(path.join(pmRepo, '.git'));
-    fs.writeFileSync(path.join(pmRepo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-    fs.mkdirSync(path.join(pmRepo, '.claude'));
-    fs.writeFileSync(
-      path.join(pmRepo, '.claude', 'console.json'),
-      JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }),
-    );
-    fs.mkdirSync(path.join(nonPmRepo, '.git'));
-    fs.writeFileSync(path.join(nonPmRepo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-
-    assert.equal(resolvePmGate({ repoRoot: nonPmRepo, env: {} }).code, 'missing'); // P4: the gate no longer stops at non-PM repos
-    assert.equal(resolvePmGate({ repoRoot: pmRepo, env: {} }).code, 'missing');
-    assert.equal(resolvePmGate({ repoRoot: pmRepo, hasBinStub: true, env: {} }).allowed, true);
-    assert.equal(resolvePmGate({ repoRoot: pmRepo, env: { AUTOPILOT_PARENT_RUN_ID: 'r1' } }).allowed, true);
-    assert.equal(resolvePmGate({ repoRoot: pmRepo, env: { AUTOPILOT_DISPATCH_ROLE: 'engine-qualify' } }).allowed, true);
-
-    withTempStub('printf \'{"status":"done"}\\n\'', () => {
-      assert.equal(
-        resolvePmGate({ repoRoot: pmRepo, fleetTaskArg: SAMPLE_ID, env: {} }).code,
-        'closed',
-      );
-    });
-    withTempStub('printf \'{"status":"open"}\\n\'', () => {
-      const ok = resolvePmGate({ repoRoot: pmRepo, fleetTaskArg: SAMPLE_ID, env: {} });
-      assert.equal(ok.allowed, true);
-      assert.equal(ok.taskId, SAMPLE_ID);
-    });
-    withTempStub('exit 3', () => {
-      // Fail-soft progress must never throw even when fleet stub exits 3.
-      assert.doesNotThrow(() => emitProgressFailSoft(SAMPLE_ID, '[dispatch:author] r1 start'));
-    });
-  } finally {
-    fs.rmSync(pmRepo, { recursive: true, force: true });
-    fs.rmSync(nonPmRepo, { recursive: true, force: true });
-  }
+test('emitProgressFailSoft never throws even when the fleet stub exits 3', () => {
+  withTempStub('exit 3', () => {
+    // Fail-soft progress must never throw even when fleet stub exits 3.
+    assert.doesNotThrow(() => emitProgressFailSoft(SAMPLE_ID, '[dispatch:author] r1 start'));
+  });
 });

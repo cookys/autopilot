@@ -66,11 +66,11 @@ const {
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 require('./_shared/hook-log.js').armStats('dispatch-model-guard', module);
-const { BRIEF_HEAD_WINDOW, headLines, findHeadMatch } = require('./lib/brief-head.js');
+const { BRIEF_HEAD_WINDOW, headLines } = require('./lib/brief-head.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { record: recordHookLog, callFields } = require('./_shared/hook-log');
-const { isPmConsole, pmConsoleStatus } = require('./_shared/pm-console.js');
-const { resolvePmGate, findTaskId } = require('../scripts/lib/fleet-task-ref.js');
+const { isPmConsole } = require('./_shared/pm-console.js');
+const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 // The parsed payload, kept for the hook-log line (tool name).
 let hookLogPayload = null;
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
@@ -522,53 +522,9 @@ function engineTokenFromPrompt(prompt) {
   return m ? m[1] : '';
 }
 
-let pmSeatWarned = false;
-
-function warnIfPmSeatUndetermined(input) {
-  if (pmSeatWarned) return;
-  if (String((input && input.tool_name) || '') !== 'Agent') return;
-  const status = pmConsoleStatus(input);
-  if (status.undetermined) {
-    pmSeatWarned = true;
-    process.stderr.write('pm-console: cannot determine PM seat (no console.json mode, no fleet address)\n');
-  }
-}
-
-// Read-only agent types that ship in agents/ (tools: no Edit/Write, no fleet). Exempt from the
-// Fleet-Task gate below; hooks/subagent-budget.js keeps its own copy for the Lane exemption.
-const READONLY_AGENT_TYPES = Object.freeze(['probe', 'hands', 'test-runner', 'transcript-digest']);
-const PM_READ_ONLY_SUBAGENT_TYPES = Object.freeze(new Set([
-  'Explore', 'Plan', 'web-fetch', 'claude-code-guide',
-  ...READONLY_AGENT_TYPES, ...READONLY_AGENT_TYPES.map((t) => `autopilot:${t}`),
-]));
-
-function checkPmFleetTask(input, toolInput, prompt) {
-  warnIfPmSeatUndetermined(input);
-  const subagentType = String(toolInput.subagent_type || '').trim();
-  if (PM_READ_ONLY_SUBAGENT_TYPES.has(subagentType)) return;
-  const hasEngine = Boolean(engineTokenFromPrompt(prompt))
-    || Boolean(findHeadMatch(prompt, /^Engine:\s*\S/));
-  if (!hasEngine) return;
-
-  const head = headLines(prompt, BRIEF_HEAD_WINDOW).join('\n');
-  const res = resolvePmGate({
-    repoRoot: (input && input.cwd) || process.cwd(),
-    text: head,
-  });
-  if (!res.allowed) {
-    const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
-    const reason = res.reason
-      + gateHint('先開或挑一個 open 的 fleet 任務，把 Fleet-Task: <id> 放進 brief 前 10 行再派工', 'hooks/README.md');
-    if (gateMode('fleet-task-precondition') !== 'block') {
-      recordGate('fleet-task-precondition', reason);
-    } else {
-      emitDeny(withPassLine(reason, 'Fleet-Task: <26 碼單號>'));
-    }
-  }
-  if (res.note) {
-    process.stderr.write(`dispatch-model-guard: ${res.note}\n`);
-  }
-}
+// The PM Console Fleet-Task admission gate (checkPmFleetTask / resolvePmGate) was removed on PM
+// ruling 2026-12-19 (01MA7Q5280E081C83MCY7SBA7E): the block stats showed it pure cost. The
+// seat/readonly rules below are untouched.
 
 const MECHANICAL_ROLES = new Set([
   'mechanical', 'inventory', 'format', 'formatting',
@@ -1204,7 +1160,6 @@ try {
     // No model to run: the effective model is the sonnet default, so the fable/opus
     // Cost line does not apply (the sonnet line is advisory only). The brief checks
     // that need no model still run, exactly as on the old allow path.
-    checkPmFleetTask(input, toolInput, promptAbsent);
     checkMechanicalReroute(input, toolInput, promptAbsent);
     checkReadonlyRoleShadow(toolInput, promptAbsent);
     checkOverloadedClaudeMechanical(toolInput, promptAbsent, advisories);
@@ -1275,9 +1230,6 @@ try {
   // Cost line, after the header check and before the guarded-engine allow.
   // `(intentional: …)` does not skip it: handleGuard's allow path is below.
   denyIfMissingCostLine(config, promptRaw, modelRaw);
-
-  // PM Console hard block: Engine dispatches require an open Fleet-Task, except read-only types.
-  checkPmFleetTask(input, toolInput, promptRaw);
 
   // Mechanical subagent reroute on PM / lead seats.
   checkMechanicalReroute(input, toolInput, promptRaw);

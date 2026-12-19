@@ -4,7 +4,7 @@ export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # RED at 48aa19a3fdc8eb21ab3a1036dbc7a32a6a61e0ef: 87 passed, 4 failed — both-missing deny had no "Lane:", no three-line template, and did not name subagent-budget.
 # Test for dispatch-model-guard.js hook
 . "$(dirname "$0")/lib.sh"
-unset AUTOPILOT_FLEET_TASK   # this suite tests the Fleet-Task gate itself (lib.sh exports a fixture id)
+unset AUTOPILOT_FLEET_TASK   # the suite-wide Fleet-Task fixture would leak into seat-resolution cases
 
 unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL CLAUDE_CODE_SUBAGENT_MODEL AUTOPILOT_CHAIR_FAMILY
 
@@ -19,7 +19,8 @@ printf '#!/bin/sh\nexit 0\n' > "$TEST_TMP/fleet-noop"
 chmod +x "$TEST_TMP/fleet-noop"
 export FLEET_BIN="$TEST_TMP/fleet-noop"
 
-# P4: the Fleet-Task gate now covers every seat; this suite is about other guards, so run as an exempt caller (the Fleet-Task section below unsets it).
+# This suite is about the other guards (the PM Console Fleet-Task gate was removed on PM ruling
+# 2026-12-19, 01MA7Q5280E081C83MCY7SBA7E), so it runs as an exempt caller.
 export AUTOPILOT_DISPATCH_ROLE=probe-model-guard-test
 # Case 1: default-on since v2.35.15 — the opt-OUT env silences it; without it the guard fires
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -653,103 +654,6 @@ assert_eq 0 "$__RUN_EXIT" "d8b-no-lane-exit"
 assert_eq "" "$__RUN_STDOUT" "d8b-no-lane untouched in deny mode"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
-# ─── PM Console Fleet-Task hard block (dispatch/task binding commit 1) ───
-PM_TASK_ID="01M7R609WK44HJP629E6C93Q9N"
-PM_REPO="$TEST_TMP/pm-console-repo"
-NON_PM_REPO="$TEST_TMP/non-pm-console-repo"
-mkdir -p "$PM_REPO/.git" "$PM_REPO/.claude" "$NON_PM_REPO/.git"
-printf 'ref: refs/heads/main\n' > "$PM_REPO/.git/HEAD"
-printf 'ref: refs/heads/main\n' > "$NON_PM_REPO/.git/HEAD"
-printf '{"schema":"autopilot.console/1","mode":"program"}\n' > "$PM_REPO/.claude/console.json"
-
-unset AUTOPILOT_DISPATCH_ROLE
-# Harness exports these; either one bypasses the Fleet-Task gate the cases below measure.
-unset AUTOPILOT_PARENT_RUN_ID AUTOPILOT_FLEET_TASK
-FLEET_STUB_OPEN="$TEST_TMP/fleet-open"
-FLEET_STUB_DONE="$TEST_TMP/fleet-done"
-FLEET_STUB_NF="$TEST_TMP/fleet-nf"
-FLEET_STUB_COURIER_NF="$TEST_TMP/fleet-courier-nf"
-printf '#!/usr/bin/env bash\nprintf '\''{"id":"%s","status":"open"}\\n'\'' "$3"\n' "$PM_TASK_ID" > "$FLEET_STUB_OPEN"
-printf '#!/usr/bin/env bash\nprintf '\''{"id":"%s","status":"done"}\\n'\'' "$3"\n' "$PM_TASK_ID" > "$FLEET_STUB_DONE"
-printf '#!/usr/bin/env bash\nprintf '\''{"error":"not_found"}\\n'\'' ; exit 1\n' > "$FLEET_STUB_NF"
-cat > "$FLEET_STUB_COURIER_NF" <<'EOF'
-#!/usr/bin/env bash
-printf "fleet: no task '%s' in this courier's table\n" "$3" >&2
-exit 1
-EOF
-chmod +x "$FLEET_STUB_OPEN" "$FLEET_STUB_DONE" "$FLEET_STUB_NF" "$FLEET_STUB_COURIER_NF"
-
-# Haiku work dispatches must bind an open task; read-only Explore stays exempt.
-PAYLOAD_HAIKU='{"tool_name":"Agent","tool_input":{"model":"haiku","subagent_type":"general-purpose","prompt":"Engine: haiku\nRole: probe\nFleet-Task: '"$PM_TASK_ID"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_NF" run_hook dispatch-model-guard.js "$PAYLOAD_HAIKU"
-assert_contains "$__RUN_STDOUT" 'not_found' "pm-fleet-haiku-not-found denies"
-FLEET_BIN="$FLEET_STUB_DONE" run_hook dispatch-model-guard.js "$PAYLOAD_HAIKU"
-assert_contains "$__RUN_STDOUT" 'is closed' "pm-fleet-haiku-done denies"
-PAYLOAD_HAIKU_MISSING='{"tool_name":"Agent","tool_input":{"model":"haiku","subagent_type":"general-purpose","prompt":"Engine: haiku\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_HAIKU_MISSING"
-assert_contains "$__RUN_STDOUT" 'missing Fleet-Task' "pm-fleet-haiku-missing denies"
-PAYLOAD_HAIKU_EXPLORE='{"tool_name":"Agent","tool_input":{"model":"haiku","subagent_type":"Explore","prompt":"Engine: haiku\nRole: probe\nRead files."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_HAIKU_EXPLORE"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-haiku-explore exempt"
-
-# 1. missing id -> deny (zh-TW with fleet task show + Fleet-Task + first 10 lines)
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"general-purpose","prompt":"Engine: sonnet\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "pm-fleet-missing-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-missing denies"
-assert_contains "$__RUN_STDOUT" "fleet task show" "pm-fleet-missing names fleet task show"
-assert_contains "$__RUN_STDOUT" "Fleet-Task:" "pm-fleet-missing names Fleet-Task"
-
-# Fleet-Task below first 10 lines -> still deny
-TEN_PAD='\n2\n3\n4\n5\n6\n7\n8\n9\n10\nFleet-Task: '"$PM_TASK_ID"''
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"general-purpose","prompt":"Engine: sonnet'"$TEN_PAD"'"},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-past-head10 denies"
-
-# 2. stub done -> deny
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"general-purpose","prompt":"Engine: sonnet\nRole: probe\nFleet-Task: '"$PM_TASK_ID"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_DONE" run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-done denies"
-
-# 3. stub not_found -> deny
-FLEET_BIN="$FLEET_STUB_NF" run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-not-found denies"
-
-FLEET_BIN="$FLEET_STUB_COURIER_NF" run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-courier-not-found denies"
-assert_contains "$__RUN_STDOUT" 'not_found' "pm-fleet-courier-not-found explains"
-
-# 4. stub open -> allow
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "pm-fleet-open-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-open allows"
-
-# 5. Explore / Plan without id -> allow
-PAYLOAD_EXPLORE='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"Explore","prompt":"Engine: sonnet\nRole: probe\nRead files."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_EXPLORE"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-explore exempt"
-PAYLOAD_PLAN='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"Plan","prompt":"Engine: sonnet\nRole: probe\nPlan work."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_PLAN"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-plan exempt"
-
-# 5b. brief without Engine: (with require_engine_header: off) -> allow
-printf '%s\n' "- require_engine_header: off" > "$TEST_TMP/config-no-engine.md"
-PAYLOAD_NO_ENG='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"general-purpose","prompt":"Role: probe\nJust do a quick read without Engine header."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-no-engine.md" FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_NO_ENG"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-no-engine exempt"
-
-# 6. FLEET_BIN missing binary -> allow (fail-open + stderr note)
-FLEET_BIN="/nonexistent/fleet-binary-missing-check" run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "pm-fleet-unavailable-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-unavailable allows (fail-open)"
-assert_contains "$__RUN_STDERR" "unavailable" "pm-fleet-unavailable logs stderr note"
-
-# 7. non-PM console without id -> allow
-PAYLOAD_NONPM='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"general-purpose","prompt":"Engine: sonnet\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$NON_PM_REPO"'"}'
-FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_NONPM"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "non-pm-console now denied without id (P4: all seats)"
-# Later sections test other guards: back to an exempt caller.
-export AUTOPILOT_DISPATCH_ROLE=probe-model-guard-test
 
 # 8. Brain-tier dispatch JSONL ledger: opus with Model-Reason appends allowed:true; without Model-Reason appends allowed:false
 STATE_DIR_LEDGER="$TEST_TMP/ledger-state"
@@ -770,15 +674,6 @@ LEDGER_CHECK="$(node -e '
   process.stdout.write("ledger_ok");
 ' "$STATE_DIR_LEDGER/brain-tier-dispatch.jsonl")"
 assert_eq "ledger_ok" "$LEDGER_CHECK" "ledger-jsonl-entries"
-# 8. undetermined PM seat on Agent -> allows and prints single warning line to stderr
-UNDET_DIR="$TEST_TMP/undetermined-seat"
-mkdir -p "$UNDET_DIR"
-PAYLOAD_UNDET='{"tool_name":"Agent","tool_input":{"model":"haiku","subagent_type":"general-purpose","prompt":"Engine: haiku\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$UNDET_DIR"'"}'
-FLEET_BIN="/nonexistent/fleet-binary-missing-check" run_hook dispatch-model-guard.js "$PAYLOAD_UNDET"
-assert_eq 0 "$__RUN_EXIT" "pm-seat-undetermined-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-seat-undetermined allows"
-assert_contains "$__RUN_STDERR" "pm-console: cannot determine PM seat (no console.json mode, no fleet address)" "pm-seat-undetermined logs warning"
-
 # Overloaded Claude pool + mechanical subagent cases
 PACE_OVERLOADED="$TEST_TMP/pace-overloaded.json"
 cat > "$PACE_OVERLOADED" <<'EOF'

@@ -56,7 +56,6 @@ const INVENTORY = [
   ['depth0-delegate-gate.js', 'zsh-only syntax', 'emitDeny(`bash-launch-guard (${zs.rule}'],
   ['depth0-delegate-gate.js', 'read burst on guarded model', 'guarded model (family'],
   ['dispatch-model-guard.js', 'guarded expensive engine', 'is a guarded expensive engine'],
-  ['dispatch-model-guard.js', 'PM Fleet-Task gate (resolvePmGate reason)', 'res.reason'],
   ['dispatch-model-guard.js', 'mechanical work on Claude (PM/lead seat)', '機械性工作轉派阻擋'],
   ['dispatch-model-guard.js', 'Claude pool overloaded', 'must not land on Claude'],
   ['dispatch-model-guard.js', 'missing cost line', 'add this line within the first 6 lines'],

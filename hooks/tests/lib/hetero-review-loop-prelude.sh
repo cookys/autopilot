@@ -3,7 +3,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1
 TEST_NAME="${TEST_NAME:-$(basename "$0" .test.sh)}"
 # hetero-review-loop.test.sh — contract test for scripts/hetero-review-loop.js
 . "$(dirname "$0")/lib.sh"
-# The Fleet-Task precondition asks the fleet: give every collect an open task through a stub, never the real fleet.
+# The collect path may ask the fleet about the task: give every collect a stub, never the real fleet.
 HRL_DEFAULT_FLEET="$TEST_TMP/hrl-default-fleet"
 printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$HRL_DEFAULT_FLEET"; chmod +x "$HRL_DEFAULT_FLEET"
 export FLEET_BIN="$HRL_DEFAULT_FLEET" AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59

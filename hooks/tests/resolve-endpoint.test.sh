@@ -181,7 +181,7 @@ assert_exit_code "$ec" 1 "generic-compatible private http stays not-ready (opt-i
 # discarded there). Run the REAL rail from a throwaway repo with a PATH that has no `claude`:
 # the --endpoint block runs before the cc-shim binary precondition, so the notice is printed
 # and the run then fails closed uncharged (no engine is ever spawned).
-# the Fleet-Task precondition runs before the --endpoint block: give the env -i rail an open task via a stub fleet
+# the env -i rail gets a stub fleet so any fleet read stays off the real hub
 # node may live outside /usr/bin (and beside the real `claude`/`fleet`): expose node alone.
 DHNODE="$TEST_TMP/node-only"; mkdir -p "$DHNODE"; ln -s "$(command -v node)" "$DHNODE/node"
 DHFLEET="$TEST_TMP/fleet-open"; printf '#!/usr/bin/env bash\necho "{\\"status\\":\\"open\\"}"\n' > "$DHFLEET"; chmod +x "$DHFLEET"

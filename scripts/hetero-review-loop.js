@@ -21,7 +21,6 @@ const familyGate = require('./lib/review-family-gate');
 const { invalidSeatModels } = require('./lib/seat-model-id');
 const { portableRawLogInPlace } = require('./lib/raw-log-path');
 const codexFallback = require('./lib/qc-panel-codex-fallback');
-const { resolvePmGate } = require('./lib/fleet-task-ref');
 const findingClass = require('./lib/finding-class');
 const repairRecheck = require('./lib/repair-recheck');
 
@@ -1534,24 +1533,8 @@ async function handleCollect(flags) {
     }
   }
 
-  // PM Console hard block (before g<N>/ exists, so blocked collect consumes no generation).
-  {
-    const hasBinStub = Object.keys(flags).some((k) => k === 'bin' || k.endsWith('-bin'));
-    const pmGate = resolvePmGate({
-      repoRoot: repoRoot || process.cwd(),
-      fleetTaskArg: typeof flags['fleet-task'] === 'string' ? flags['fleet-task'] : '',
-      text: specText,
-      hasBinStub,
-    });
-    if (!pmGate.allowed) {
-      console.error(`ERROR: ${pmGate.reason}`);
-      process.exit(2);
-    }
-    if (pmGate.note) console.error(pmGate.note);
-    if (pmGate.taskId && (!process.env.AUTOPILOT_FLEET_TASK || process.env.AUTOPILOT_FLEET_TASK === 'none')) {
-      process.env.AUTOPILOT_FLEET_TASK = pmGate.taskId;
-    }
-  }
+  // The PM Console Fleet-Task admission gate (resolvePmGate) was removed on PM ruling 2026-12-19
+  // (01MA7Q5280E081C83MCY7SBA7E): it only blocked. The parent-id resolution below is untouched.
 
   // Fix acceptance for a later generation: the previous round's classes must be
   // covered before this generation is collected. Before g<N>/ exists.

@@ -4,7 +4,6 @@
   "fleet-dispatch-role": "log",
   "commit-needs-object-id": "log",
   "size-m-plan": "log",
-  "fleet-task-precondition": "log",
   "foreman-sleep": "block",
   "foreman-liveness-poll": "block",
   "bash-poll-loop": "block",

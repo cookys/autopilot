@@ -158,7 +158,7 @@ assert_deny_with_target "$OUT" "grok" "shed-9: model haiku denied with reroute, 
 # 10. negative control: mutant hook without the applyShedRouting call -> case 1 RED, real hook GREEN
 MUTANT_SHED="$TEST_TMP/hooks/agent-dispatch-shed.no-shed.js"
 mkdir -p "$TEST_TMP/hooks/lib" "$TEST_TMP/scripts/lib"
-cp "$REPO_ROOT/hooks/fleet-dispatch-class.js" "$TEST_TMP/hooks/"
+cp "$REPO_ROOT/hooks/lib/shed-routing.js" "$TEST_TMP/hooks/lib/"
 cp "$REPO_ROOT/hooks/lib/gate-hint.js" "$TEST_TMP/hooks/lib/"
 cp "$REPO_ROOT/scripts/lib/shed-route.js" "$TEST_TMP/scripts/lib/"
 ln -sfn "$REPO_ROOT/hooks/_shared" "$TEST_TMP/hooks/_shared"

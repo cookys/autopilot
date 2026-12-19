@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A hook that rewrites tool input must not also grant permission: with permissionDecision "allow" the
 # user's own prompt for that call is answered by the hook. Covers depth0-delegate-gate (Bash rewrite);
-# fleet-dispatch-class and dispatch-model-guard assert the same in their own suites.
+# dispatch-model-guard asserts the same in its own suites.
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 . "$(dirname "$0")/lib.sh"
 

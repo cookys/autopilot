@@ -11062,7 +11062,7 @@
       "group": "dispatch",
       "default": "off",
       "readers": [
-        "hooks/fleet-dispatch-class.js"
+        "hooks/lib/shed-routing.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "summary": "Set to `1` when the pool is tight: shed reassignment order becomes agy, codex first and grok is never a target."

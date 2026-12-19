@@ -9,7 +9,6 @@
 | subagent-refill | Stop 路徑已移除 | off | 2168 |
 | bash-launch-guard | `hooks/depth0-delegate-gate.js`（不是獨立註冊） | off | 見 gate-block-count |
 | owner-question-guard | `hooks/owner-question-guard.js` | log | 1309 |
-| fleet-dispatch-role | `hooks/fleet-dispatch-class.js`（缺 Role 時預設 class `subagent`） | log | 見 gate-block-count |
 | commit-needs-object-id | `hooks/promise-needs-id-guard.js` | log | 見 gate-block-count |
 | size-m-plan | `hooks/fleet-send-work-order-guard.js` | log | 見 gate-block-count |
 | fleet-task-precondition | `hooks/dispatch-model-guard.js` | log | 見 gate-block-count |

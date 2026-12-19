@@ -79,8 +79,8 @@ test('rail wiring pin: both the normal route and the shed pre-check call check-l
   assert.strictEqual((src.match(/data-class-policy\.js" check-lane/g) || []).length, 2);
 });
 
-test('shed routing (fleet-dispatch-class) skips a private lane whose target is a cloud Chinese engine (reason=data_class); allowed targets still route', () => {
-  const { applyShedRouting } = require(path.join(ROOT, 'hooks', 'fleet-dispatch-class.js'));
+test('shed routing (lib/shed-routing) skips a private lane whose target is a cloud Chinese engine (reason=data_class); allowed targets still route', () => {
+  const { applyShedRouting } = require(path.join(ROOT, 'hooks', 'lib', 'shed-routing.js'));
   const mkBm = (name, target) => {
     const bm = path.join(tmp, name);
     fs.writeFileSync(bm, JSON.stringify({ schema: 'capacity.burn_more/1', run_id: 'bm-dcg', generated_at: new Date().toISOString(),

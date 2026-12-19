@@ -90,27 +90,6 @@ test('fleet-send-work-order-guard lists every problem once', () => {
   assert.doesNotMatch(ok.stdout, /"permissionDecision":"deny"/);
 });
 
-test('fleet-dispatch-class denial is aggregated and still denies alone', () => {
-  const guard = path.join(ROOT, 'hooks/fleet-send-work-order-guard.js');
-  const klass = path.join(ROOT, 'hooks/fleet-dispatch-class.js');
-  const env = cleanEnv({
-    AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1',
-    FLEET_ADDRESS: 'x/y/pm--claude',
-  });
-  const input = JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { task: '沒有尺寸也沒有角色' },
-  });
-  const both = runNode(guard, input, env);
-  assert.equal(both.status, 0);
-  const reason = denyReason(both.stdout);
-  assert.match(reason, /Size/);
-  assert.match(reason, /Role:/);
-  const alone = runNode(klass, input, env);
-  assert.equal(alone.status, 0);
-  assert.match(denyReason(alone.stdout), /Role:/);
-});
-
 test('dispatch-model-guard flushes every denial in one payload', () => {
   const script = path.join(ROOT, 'hooks/dispatch-model-guard.js');
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'b1-state-'));

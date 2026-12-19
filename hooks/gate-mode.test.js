@@ -73,23 +73,6 @@ test('B: owner-question and commit-needs-object-id log, then block', () => {
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
-test('B: missing Role stamps class subagent; block mode denies', () => {
-  const { decide } = require('./fleet-dispatch-class.js');
-  const input = { tool_name: 'mcp__fleet__dispatch', tool_input: { task: 'do the work' } };
-  process.env.AUTOPILOT_GATE_MODE_LOG = isolated().log;
-  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
-  const allowed = decide(input);
-  assert.equal(allowed.hookSpecificOutput.updatedInput.class, 'subagent');
-  assert.match(allowed.hookSpecificOutput.updatedInput.task, /^Role: subagent\n/);
-  assert.equal(allowed.hookSpecificOutput.permissionDecision, undefined);
-  process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE = 'block';
-  const denied = decide(input);
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：Role: subagent/);
-  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
-  delete process.env.AUTOPILOT_GATE_MODE_LOG;
-});
-
 test('B: Size M without Plan is logged; block mode denies', () => {
   const { decide } = require('./fleet-send-work-order-guard.js');
   const box = isolated();

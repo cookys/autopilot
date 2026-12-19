@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Recreate a retired implementation worktree. Prints name|path on success.
+# COMPAT ONLY since fleet 01MA5P31X7ZBGZS5WVABSE8FGR: dispatch-hetero keeps a committed tip's
+# worktree until merge / lane end, and after-run.sh uses that kept worktree directly. This is only
+# reached for runs dispatched before the contract. Removable once no residue record older than the
+# contract (outcome=committed, worktree_kept=false) is still awaiting merge.
 set -eu
 source "$(dirname "$0")/common.sh"
 name=$1 branch=$2

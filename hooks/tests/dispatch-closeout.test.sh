@@ -27,8 +27,8 @@ node "$ROOT/scripts/lib/dispatch-residue.js" closeout --repo "$land" --run land-
 python3 - "$TEST_TMP/land-closeout.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
-assert doc["worktree"]["kept"] is False
-assert doc["branch"]["state"] == "awaiting_merge"
+assert doc["worktree"]["kept"] is True   # committed tip kept until merge
+assert doc["branch"]["state"] == "kept"
 assert doc["zero_residue"] is False
 PY
 assert_eq "$?" 0 "dispatch closeout JSON worktree.kept and branch.state"

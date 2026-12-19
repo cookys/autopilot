@@ -74,9 +74,24 @@ log=$STATE/runs/$task.$short.$suffix.log
 if [[ -e $log ]]; then mv "$log" "$log.$(date +%s%N).txt"; fi
 cd "$HETERO_CLONE"
 if [[ $base == origin/* ]]; then git fetch -q origin "${base#origin/}"; fi
-cid=$prefix-$short-p$$
-fleet child start --seat "${SEAT##*/}" --session "${SESSION:?missing session}" --child "$cid" \
-  --source external --engine "$engine" --model "$selected_model" --task "$task" --pid $$ 9>&- >/dev/null
+childfile=$STATE/runs/$task.$short.child.json
+# A rerun with a lease record already on disk keeps that lease: no new child id, file not truncated.
+if [[ -s $childfile ]]; then
+  # cid must be assigned on BOTH branches: launch.sh runs under set -u and "$cid"
+  # is forwarded to after-run.sh below, so an unset cid on the reuse path would
+  # abort the rerun (unbound variable) before the lease is ever closed.
+  # Parse failure or missing child -> empty, the same fallback after-run.sh
+  # applies ("" -> $prefix-$short-p$PPID).
+  cid=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.child||""))}catch{}' "$childfile" 2>/dev/null || true)
+  echo "child_lease_reused $task $short" >&2
+else
+  cid=$prefix-$short-p$$
+  fleet child start --seat "${SEAT##*/}" --session "${SESSION:?missing session}" --child "$cid" \
+    --source external --engine "$engine" --model "$selected_model" --task "$task" --pid $$ 9>&- >/dev/null
+  # Persist the opened lease (child id + engine) so after-run.sh closes THIS lease, whatever the
+  # runner/log naming says at the end (a crash or rerun used to close a kimi gk-* lease as a qwen id).
+  printf '{"child":"%s","engine":"%s","task":"%s"}\n' "$cid" "$engine" "$task" > "$childfile" || true
+fi
 export AUTOPILOT_FLEET_TASK=$task FLEET_GATE_BUDGET_S=900
 # The subshell becomes the dispatcher. Publish its actual PID and start
 # identity before releasing admission; the admission check verifies both, so

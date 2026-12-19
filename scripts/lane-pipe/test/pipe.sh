@@ -111,6 +111,22 @@ cat >"$D/fleet" <<'FLEET'
 exit 0
 FLEET
 chmod +x "$D/fleet"
+# Negative control (child lease cleanup): a successful fleet child end removes the persisted
+# child.json; a failed end keeps it. Drop the rm in after-run.sh and the first check goes red.
+log=$STATE/runs/CJ.cj.log
+printf '%s\n' '{"status":"none"}' > "$log"
+cj=$STATE/runs/CJ.cj.child.json
+echo '{"child":"c1","engine":"codex"}' > "$cj"
+PATH="$D:$PATH" OWNER_MODE=0 bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
+[[ ! -e $cj ]] || { echo "FAIL child.json survived a successful child end"; exit 4; }
+cat >"$D/fleet.fail" <<'FLEET'
+#!/bin/bash
+exit 1
+FLEET
+mkdir -p "$D/failbin"; cp "$D/fleet.fail" "$D/failbin/fleet"; chmod +x "$D/failbin/fleet"
+echo '{"child":"c1","engine":"codex"}' > "$cj"
+PATH="$D/failbin:$PATH" OWNER_MODE=0 bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
+[[ -e $cj ]] || { echo "FAIL child.json removed after a failed child end"; exit 4; }
 # Negative control (boundary gate): an implementation whose latest receipt is
 # boundary_rejected must never reach the pipe, committed or not. With a valid
 # worktree and LANE_READBACK_RETRY=1 the external path must stop loud (exit 1,
@@ -226,6 +242,43 @@ kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true
 out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next "$D/brief.md" develop 2>&1) || true
 [[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
 [[ -e "$admit/TF.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
+# Negative control (lease reuse): a rerun for the same ticket/short must keep the existing
+# child lease — no second fleet child start, child.json byte-identical — AND must actually
+# relaunch: cid is read back from the lease on the reuse path, so the rerun never dies on an
+# unbound "$cid" before reaching after-run.sh. Revert the child.json guard in launch.sh and
+# the second start is recorded (red); drop the reuse-path cid read and the rerun aborts with
+# "cid: unbound variable" before it launches (red).
+cat >"$D/fleet" <<'FLEET'
+#!/bin/bash
+echo "$*" >> "$FLEET_CALLS"
+# child end fails so the lease stays open (a successful end now removes child.json).
+[[ $* == *"child end"* ]] && exit 1
+exit 0
+FLEET
+export FLEET_CALLS=$D/fleet.calls
+: > "$FLEET_CALLS"
+# launch.sh execs "$AP/scripts/dispatch-hetero.sh"; with AP=$D that is $D/scripts/,
+# which only exists from the published-identity case further below on. Seed the
+# plain stub NOW so the TK launches here exec it instead of dying with 127
+# (No such file) — the rerun below must relaunch cleanly, not abort on a
+# missing dispatcher.
+cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
+exit 0
+DISPATCH
+chmod +x "$D/scripts/dispatch-hetero.sh"
+PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TK again "$D/brief.md" develop >/dev/null 2>&1 || true
+before=$(cat "$admit/TK.again.child.json")
+sleep 0.5
+rrc=0
+PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TK again "$D/brief.md" develop >"$D/rerun.out" 2>&1 || rrc=$?
+[[ $rrc == 0 ]] || { echo "FAIL lease-reuse rerun aborted (rc=$rrc): $(tail -3 "$D/rerun.out")"; exit 7; }
+grep -q 'child_lease_reused' "$D/rerun.out" || { echo "FAIL rerun did not report lease reuse"; exit 7; }
+[[ $(grep -c 'child start' "$FLEET_CALLS") == 1 ]] || { echo "FAIL rerun started a second child lease: $(cat "$FLEET_CALLS")"; exit 7; }
+[[ $(cat "$admit/TK.again.child.json") == "$before" ]] || { echo "FAIL rerun rewrote child.json"; exit 7; }
+cat >"$D/fleet" <<'FLEET'
+#!/bin/bash
+exit 0
+FLEET
 # Negative control (start identity unavailable): the two records below cannot
 # prove the pid is anyone's dispatcher — one is an unfinished dispatcher
 # published by an older version, which carries no dispatch_start key at all,

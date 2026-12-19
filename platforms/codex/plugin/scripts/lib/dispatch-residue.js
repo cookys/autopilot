@@ -84,9 +84,37 @@ function gitEnv(base) {
   return env;
 }
 
+// The rail (dispatch-hetero.sh _wt_junk_excludes_file) writes core.excludesFile =
+// <worktree-gitdir>/autopilot-build-junk-exclude listing the build-junk dirs (target/
+// .target-local/ .scratch/ node_modules/) for every wrapper git call, so untracked build
+// junk never reads dirty there. Every cleanliness check and worktree-remove in this file
+// must pass the SAME file (when it exists) or the two judgements disagree: junk left in a
+// kept worktree passes the rail's dirty check but reads dirty here and blocks removal
+// (closeout no_op / lane-end / post-merge). Returns null when the file is absent.
+function buildJunkExcludes(worktree) {
+  if (!worktree || !fs.existsSync(worktree)) return null;
+  try {
+    // The rail writes the file into the worktree's OWN admin gitdir (WT_GITFILE_EXPECTED, read
+    // from the $WT/.git gitfile pointer by wt_gitfile_resolve). Follow that same pointer here so
+    // the two never disagree on where the file lives; no basename assumption (git may suffix a
+    // collided worktree admin dir name).
+    const file = path.join(worktree, '.git');
+    if (!fs.lstatSync(file).isFile()) return null;
+    const match = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(fs.readFileSync(file, 'utf8'));
+    if (!match) return null;
+    const gitdir = path.resolve(worktree, match[1]);
+    const f = path.join(gitdir, 'autopilot-build-junk-exclude');
+    return fs.existsSync(f) ? f : null;
+  } catch { return null; }
+}
+
 function git(repo, args, opts = {}) {
   const timeout = opts.timeout || 20000;
-  const result = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=always', '-C', repo, ...args], {
+  const prefix = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=always'];
+  // opts.excludesFile mirrors the rail's per-worktree build-junk exclude (buildJunkExcludes):
+  // passed to the status/remove calls whose dirtiness verdict must agree with the rail's.
+  if (opts.excludesFile) prefix.push('-c', `core.excludesFile=${opts.excludesFile}`);
+  const result = spawnSync('git', [...prefix, '-C', repo, ...args], {
     env: gitEnv(opts.env),
     encoding: 'utf8',
     timeout,
@@ -292,7 +320,10 @@ function isAncestor(repo, tip, integrationRef) {
 
 function dirtyTree(worktree) {
   if (!worktree || !fs.existsSync(worktree)) return false;
-  const status = git(worktree, ['status', '--porcelain', '--ignore-submodules=dirty']);
+  // Pass the rail's per-worktree build-junk excludes (when present) so untracked target/ etc.
+  // do not read dirty here while the rail's own _wt_git calls exclude them (fleet 01MA5P31X7:
+  // exclude-file-closeout-mismatch).
+  const status = git(worktree, ['status', '--porcelain', '--ignore-submodules=dirty'], { excludesFile: buildJunkExcludes(worktree) });
   return status.status === 0 && status.stdout.length > 0;
 }
 
@@ -382,6 +413,17 @@ function decide(input, existing) {
     };
   }
   let removeWt = REMOVE_OUTCOMES.has(outcome) && !KEEP_OUTCOMES.has(outcome);
+  // A committed tip is kept until the merge (post-merge phase) or the lane's own end removes it:
+  // fleet seats used to rebuild the worktree by hand between closeout and merge (fleet task
+  // 01MA5P31X7ZBGZS5WVABSE8FGR). no_op / sealed_no_op carry no commit and still go at closeout.
+  // verify_failed / verify_timeout that carry a tip hold the same commit, so they get the same guard.
+  const tipGuard = (outcome === 'committed'
+    || ((outcome === 'verify_failed' || outcome === 'verify_timeout') && String(input.tip || '').trim() !== '' && !input.noNewCommits))
+    && input.phase !== 'post-merge' && input.phase !== 'lane-end';
+  if (tipGuard) {
+    removeWt = false;
+    reasons.push('committed_tip');
+  }
   if (keep || reuse || outcome === 'reuse') {
     removeWt = false;
     reasons.push(reuse || outcome === 'reuse' ? 'reuse' : 'lease');
@@ -412,7 +454,8 @@ function decide(input, existing) {
       && !reuse
       && !resume
       && !detachKeep
-      && !leaseActive;
+      && !leaseActive
+      && !tipGuard;
     if (dropEmpty) {
       removeWt = true;
       if (!reasons.includes('no_commits')) reasons.push('no_commits');
@@ -1185,7 +1228,10 @@ function applyCloseout(repo, input) {
           worktreeKept = true;
           reasons.push('dirty');
         } else {
-          const removed = git(repo, ['worktree', 'remove', '--', worktree]);
+          // git worktree remove refuses a tree with untracked files (the build junk the rail
+          // excludes from its own calls): pass the same per-worktree excludesFile as the
+          // dirtyTree check above so the two agree (exclude-file-closeout-mismatch fix).
+          const removed = git(repo, ['worktree', 'remove', '--', worktree], { excludesFile: buildJunkExcludes(worktree) });
           if (removed.status === 0 && !fs.existsSync(worktree)) {
             worktreeKept = false;
           } else {

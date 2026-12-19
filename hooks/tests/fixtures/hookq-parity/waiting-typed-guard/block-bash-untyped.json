@@ -1,8 +1,0 @@
-{
- "session_id": "parity",
- "hook_event_name": "PreToolUse",
- "tool_name": "Bash",
- "tool_input": {
-  "command": "fleet task progress 01ABC waiting --waiting-on soon"
- }
-}

@@ -49,7 +49,6 @@ const WHITELIST = {
   'hooks/dispatch-model-guard.js': 3,
   'hooks/failure-escalation.js': 1,
   'hooks/fleet-dispatch-class.js': 2, // readBurnMoreSignal + orderTargets read it in-process
-  'hooks/fleet-quota-wait-guard.js': 3,
   'hooks/fleet-send-work-order-guard.js': 1,
   'hooks/inbox-drain-gate.js': 1,
   'hooks/intent-capture.js': 2,
@@ -90,7 +89,6 @@ const WHITELIST = {
   'hooks/lease-reclaim-guard.js': 1, // default-param/local env for in-process readers
   'hooks/lib/lease-lib.js': 2, // default-param/local env for in-process readers
   'hooks/state-checkpoint.js': 1, // default-param/local env for in-process readers
-  'hooks/waiting-typed-guard.js': 1, // default-param/local env for in-process readers
 };
 
 // Members of `process` that never hand out the whole env. Every one has to stay that way.

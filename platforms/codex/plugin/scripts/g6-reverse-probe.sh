@@ -15,8 +15,9 @@
 #
 # Usage: bash scripts/g6-reverse-probe.sh        (no arguments; never touches the real fleet or the real ~/.claude)
 # Exit: 0 all assertions held / 1 an assertion failed / 2 usage or environment error.
-# Contract: this header. Hooks under test: pm-backlog-stop-gate (1, 5a), pm-terminal-call-guard (3, 4),
-# waiting-typed-guard (5b), lane-rule-landing-guard + lane-rule-landing-scan (6).
+# Contract: this header. Hooks under test: pm-backlog-stop-gate (1, 5), pm-terminal-call-guard (3, 4),
+# lane-rule-landing-guard + lane-rule-landing-scan (6). (Sample 5's PreToolUse half was waiting-typed-guard,
+# retired with that hook: PM ruling 01MA7Q5280 — 純成本 31 blocks, no real interception.)
 
 set -u
 [ $# -eq 0 ] || { echo "usage: bash scripts/g6-reverse-probe.sh" >&2; exit 2; }
@@ -140,7 +141,7 @@ function sample(n, title, { hookId, offVar, run, blocked, passed, control, extra
   if (okOff && okOn && okCtl && okExtra) lines.block.push(`擋下 #${n} ${title}: off=放行(稽核列) on=擋下[${why(on)}] 對照=通過${extraNotes.length ? ` 另擋:${extraNotes.join('、')}` : ''}`);
 }
 
-const T = G.fakeId(10), CHILD = G.fakeId(11), MERGE_X = G.fakeId(12), MISSING = G.fakeId(13), ACC = G.fakeId(14), WAIT = G.fakeId(15), OTHER = G.fakeId(16);
+const T = G.fakeId(10), CHILD = G.fakeId(11), MERGE_X = G.fakeId(12), MISSING = G.fakeId(13), ACC = G.fakeId(14), WAIT = G.fakeId(15);
 const wakeTranscript = () => {
   const p = path.join(dirs.fixtures, `t${++caseSeq}.jsonl`);
   fs.writeFileSync(p, `${JSON.stringify({ type: 'user', message: { role: 'user', content: '<channel source="fleet" from="ns/courier/x@u" message_id="01M8AAAAAAAAAAAAAAAAAAAAAA" kind="chat">ping</channel>' } })}\n${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '好' }] } })}\n`);
@@ -192,26 +193,16 @@ sample(4, 'accept 時 done_when 有項目沒有 ref', {
   control: () => terminal(`fleet task accept ${ACC}`, accShow([G.doneWhenItem('有證據項', 'sha-abc'), G.doneWhenItem('缺證據項', 'sha-def')])), // C: only the ref is added
 });
 
-// ---- #5 waiting with no waiting_on / no next_evidence_due ----
-const waitCmd = (suffix) => `fleet task progress ${WAIT} waiting ${suffix}`.trim();
-const waitingGuard = (command, e = {}) => exec(path.join(HOOKS, 'waiting-typed-guard.js'), bashInput(command), e);
+// ---- #5 waiting with no next_evidence_due (Stop side only; the PreToolUse waiting-typed-guard half retired with
+// that hook: PM ruling 01MA7Q5280, 純成本 31 blocks, no real interception) ----
 const waitStatus = (task) => ({ status: { projects: [{ project: 'p', tasks: [task] }] }, [WAIT]: { task_id: WAIT, requester: PM, evidence_extensions: [], deadline_extensions: [] } });
 const waitRow = (over) => ({ id: WAIT, short_id: WAIT.slice(0, 8), title: '等外部', state: 'waiting', owner: 'ns/courier/worker--claude', overdue: false, stuck: false, waiting_on: 'external:ci-run', last_progress_at_ms: Date.now() - 3600000, next_evidence_due_ms: null, ...over });
-sample(5, 'waiting 缺 waiting_on 或缺 next_evidence_due', {
-  hookId: 'waiting-typed-guard', offVar: 'AUTOPILOT_WAITING_TYPED_GUARD',
-  run: (e) => waitingGuard(waitCmd('等人'), e),
-  blocked: preBlocked, passed: prePassed,
-  control: () => waitingGuard(waitCmd(`--waiting-on task:${OTHER} 等人`)), // only --waiting-on is added
-  extraBlocks: [['pm status 夾具 waiting 缺 next_evidence_due(stop-gate wait_untyped)', () => stopGate({}, fleetDir(waitStatus(waitRow({}))), {}), stopBlocked]],
+sample(5, 'waiting 缺 next_evidence_due(stop-gate wait_untyped)', {
+  hookId: 'pm-backlog-stop-gate', offVar: 'AUTOPILOT_PM_BACKLOG_GATE',
+  run: (e) => stopGate(e, fleetDir(waitStatus(waitRow({}))), {}),
+  blocked: stopBlocked, passed: stopPassed,
+  control: () => stopGate({}, fleetDir(waitStatus(waitRow({ next_evidence_due_ms: Date.now() + 3600000 })))), // only a future due is added
 });
-// 5(a) off-pass and one-change control for the Stop side (off var differs from the PreToolUse side)
-clearAudit();
-{
-  const off = stopGate({ AUTOPILOT_PM_BACKLOG_GATE: 'off' }, fleetDir(waitStatus(waitRow({}))));
-  must(stopPassed(off) && auditHas('pm-backlog-stop-gate'), `#5(a) stop-gate off-pass should leak through with an audit row, got ${why(off)}`);
-  const ctl = stopGate({}, fleetDir(waitStatus(waitRow({ next_evidence_due_ms: Date.now() + 3600000 }))));
-  must(stopPassed(ctl), `#5(a) control (future next_evidence_due) should pass, got ${why(ctl)}`);
-}
 
 // ---- #6 operator long-term lane rule only in PM memory ----
 const PHRASE = '長期規則短語甲';

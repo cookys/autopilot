@@ -37,7 +37,6 @@
     "hooks/exec-boundary.js",
     "hooks/failure-escalation.js",
     "hooks/fleet-dispatch-class.js",
-    "hooks/fleet-quota-wait-guard.js",
     "hooks/fleet-send-work-order-guard.js",
     "hooks/fleet-stop.js",
     "hooks/foreman-guard.js",
@@ -107,7 +106,6 @@
     "hooks/transcript-reader-lib.js",
     "hooks/unmerged-ship-advisory.js",
     "hooks/version-drift-check.js",
-    "hooks/waiting-typed-guard.js",
     "hooks/work-order-adopt.js"
   ]
 }

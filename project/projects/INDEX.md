@@ -931,3 +931,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-19 | [rustsw-native-enforce](../plans/2026-12-19-rustsw-native-enforce.md) | active | — | [plan](../plans/2026-12-19-rustsw-native-enforce.md) |
 | 2026-12-19 | [tmp-prefix-logonly](../plans/2026-12-19-tmp-prefix-logonly.md) | active | — | [plan](../plans/2026-12-19-tmp-prefix-logonly.md) |
 | 2026-12-19 | [fvr1a-c](../plans/2026-12-19-fvr1a-c.md) | active | — | [plan](../plans/2026-12-19-fvr1a-c.md) |
+| 2026-12-19 | [fvr1a-b](../plans/2026-12-19-fvr1a-b.md) | active | — | [plan](../plans/2026-12-19-fvr1a-b.md) |

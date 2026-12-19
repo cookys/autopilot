@@ -1224,11 +1224,12 @@ _digest_lock_release() {
     catch { try { rows = s.trim().split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
     const row = rows.find(o => o && o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
     if (!row) process.exit(1);
-    if (row.mine === true) { process.stdout.write("mine"); process.exit(0); }
+    if (row.mine === false) process.exit(1);
+    if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
     if (typeof row.holder !== "string") process.exit(1);
-    process.stdout.write(row.holder);
+    process.stdout.write("holder:" + row.holder);
   ' "$DIGEST_LOCK_NAME" 2>/dev/null)" || holder=""
-  if [ "$holder" != "mine" ] && { [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "$DIGEST_LOCK_HOLDER" ]; }; then
+  if [ "$holder" != "mine:" ] && { [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "holder:$DIGEST_LOCK_HOLDER" ]; }; then
     echo "digest-lock: could not verify holder of $DIGEST_LOCK_NAME; leaving lock untouched" >&2
     DIGEST_LOCK_NAME=""
     return 0

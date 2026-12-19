@@ -30,7 +30,7 @@ extract "$REPO_ROOT/scripts/dispatch-hetero.sh" > "$T/new.fn"
 # Pre-fix body: require the recorded holder (parsed from acquire output) to equal the hub holder.
 node -e '
   const fs=require("fs"); let t=fs.readFileSync(process.argv[1],"utf8");
-  const cur="  if [ \"$holder\" != \"mine\" ] && { [ -z \"$DIGEST_LOCK_HOLDER\" ] || [ \"$holder\" != \"$DIGEST_LOCK_HOLDER\" ]; }; then";
+  const cur="  if [ \"$holder\" != \"mine:\" ] && { [ -z \"$DIGEST_LOCK_HOLDER\" ] || [ \"$holder\" != \"holder:$DIGEST_LOCK_HOLDER\" ]; }; then";
   const old="  if [ -z \"$DIGEST_LOCK_HOLDER\" ] || [ \"$holder\" != \"$DIGEST_LOCK_HOLDER\" ]; then";
   if (!t.includes(cur)) process.exit(1);
   fs.writeFileSync(process.argv[2], t.split(cur).join(old));
@@ -45,11 +45,12 @@ run_state() { # <fn-file> <terminal state> -> 0 if lock gone at end
     out="$("$AUTOPILOT_FLEET_BIN" lock acquire digest:TASK1 --ttl 86400)"
     DIGEST_LOCK_NAME="digest:TASK1"
     DIGEST_LOCK_HOLDER="${out#*holder=}"; [ "$DIGEST_LOCK_HOLDER" != "$out" ] || DIGEST_LOCK_HOLDER=""
+    [ -z "${FORCE_HOLDER:-}" ] || DIGEST_LOCK_HOLDER="$FORCE_HOLDER"
     cleanup() { _digest_lock_release; }
     trap cleanup EXIT
     case "$state" in
       escalated) exit 3 ;; needs_fix) exit 4 ;; red) exit 1 ;; precondition_failed) exit 2 ;;
-      ok) exit 0 ;; sigterm) kill -TERM $$ ;;
+      ok) exit 0 ;;
     esac ) 2>/dev/null || true
   [ ! -f "$FAKE_DIR/held" ]
 }
@@ -63,6 +64,10 @@ echo 'PASS release on ok/escalated/needs_fix/red/precondition_failed'
 FAKE_MINE=false run_state "$T/new.fn" escalated && { echo 'FAIL released a lock that is not ours' >&2; exit 1; }
 grep -q '^lock release' "$FAKE_DIR/calls" && { echo 'FAIL release called for a foreign lock' >&2; exit 1; }
 echo 'PASS foreign lock untouched'
+# mine:false must win even when the hub holder equals our own seat (or the literal "mine").
+FORCE_HOLDER=seat-x FAKE_MINE=false run_state "$T/new.fn" escalated && { echo 'FAIL released mine:false lock with matching holder' >&2; exit 1; }
+grep -q '^lock release' "$FAKE_DIR/calls" && { echo 'FAIL release called for mine:false same-holder lock' >&2; exit 1; }
+echo 'PASS mine:false with holder == own seat: not released'
 # Negative control: pre-fix body leaks the lock in the real-shaped hub.
 if run_state "$T/old.fn" escalated; then echo 'FAIL control: pre-fix body did not leak' >&2; exit 1; fi
 echo 'control red: pre-fix release leaves the digest lock held'

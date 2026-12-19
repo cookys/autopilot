@@ -1231,6 +1231,19 @@
       "kind": "env",
       "audience": "internal",
       "doc": "references/hetero-dispatch.md",
+      "name": "AUTOPILOT_REVIEW_BASE",
+      "class": "plumbing",
+      "default": "develop, origin/develop, main, origin/main, master (first that resolves)",
+      "readers": [
+        "scripts/dispatch-review.sh"
+      ],
+      "relates": [],
+      "note": "Ref whose merge-base with HEAD is the only source of linguist-generated attributes for the outbound generated-code filter; none resolvable means no attribute skip."
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "references/hetero-dispatch.md",
       "name": "AUTOPILOT_BROKER_PATHS_FILE",
       "class": "path_seam",
       "default": "${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/broker-paths.json",

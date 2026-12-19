@@ -124,9 +124,10 @@ test('fresh status-line file ⇒ left byte-identical', () => {
   const live = shm('w2f-live-');
   const before = putFile(live, statusLineRec(1000000), SID, 5000);
   const r = run(live, transcript([2, 388327, 2023]));
-  // Known 1M window: T2 = 850k, so 390k is T1. The file must still be untouched.
+  // Known 1M window: soft/hardTrigger (default 200k/260k) lower the T2 decision to hardTrigger,
+  // so 390k fires the T2 prompt (exit 0, never a block) instead of T1. The file must still be untouched.
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stderr, /Context budget T1/);
+  assert.match(r.stderr, /Context budget T2/);
   assert.strictEqual(fs.readFileSync(fileOf(live), 'utf8'), before);
 });
 

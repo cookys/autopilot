@@ -68,6 +68,11 @@ printf 'update repo file\n' > "$PROMPT"
 RUNS_DIR="$KIMI_PRIVATE_RUNS"
 mkdir -p "$RUNS_DIR"
 export AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR"
+# Read-only /tmp hosts (and `env -u TMPDIR`): the rail's ticket-lock default lives under /tmp;
+# pin it to the per-test sandbox like the other dispatch suites (kimi-nobroker-msg et al.).
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.t/locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 export DISPATCH_QUIET=1
 ARGV_LOG="$TEST_TMP/argv.log"
 

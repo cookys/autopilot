@@ -38,7 +38,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `inbox-drain-gate` | Stop<br>未驗證 | — | — | — |
 | `intent-capture` | PostToolUse<br>未驗證 | — | — | — |
 | `lane-rule-landing-guard` | PreToolUse<br>未驗證 | — | — | — |
-| `lead-judge-prefilter` | PreToolUse<br>未驗證 | — | — | — |
 | `lease-progress-emit` | PostToolUse, PostToolUseFailure, PreToolUse, SubagentStart<br>未驗證 | — | — | — |
 | `lease-reclaim-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `log-error` | PostToolUse<br>未驗證 | — | — | — |
@@ -61,7 +60,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `pm-own-fault-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-p0-stop-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-resume-stop` | Stop<br>未驗證 | — | — | — |
-| `pm-terminal-call-guard` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
+| `pm-terminal-call-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `post-compact` | — | PostCompact<br>已打包（未驗證觸發）: PostCompact 2026-08-05 | — | — |
 | `post-tool-chain` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `promise-needs-id-guard` | PreToolUse<br>未驗證 | — | — | — |

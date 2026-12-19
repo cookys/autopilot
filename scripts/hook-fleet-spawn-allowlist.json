@@ -41,8 +41,8 @@
   },
   {
     "file": "context-land-gate.js",
-    "sites": 3,
-    "reason": "Stop chain: resolveFleetSeat/ownerAddress (identity-cached whoami)"
+    "sites": 1,
+    "reason": "Stop chain: resolveFleetSeat (identity-cached whoami); block ladders removed by ctxb-once (prompt-only, exit 0)"
   },
   {
     "file": "cost-tracker.js",
@@ -73,11 +73,6 @@
     "file": "lane-rule-landing-guard.js",
     "sites": 1,
     "reason": "PreToolUse Write|Edit on memory files only, needs lane map env: one `task show` per id (read, uncached)"
-  },
-  {
-    "file": "lead-judge-prefilter.js",
-    "sites": 2,
-    "reason": "PreToolUse mcp__fleet__send, tag:question sends only: two capped spawnSync wrappers (the 2.5s/2s run: caps) feed the replay resolvers; fleet CLI use is at most 2 `whoami` reads through resolveLane (skipped when the AUTOPILOT_LANE env pins the lane), the other children are non-fleet (resolve-endpoint.sh, cn-model-dispatch-gate.js gateway-host) — 2 connections per send, within the budget"
   },
   {
     "file": "lease-progress-emit.js",

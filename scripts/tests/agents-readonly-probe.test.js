@@ -96,9 +96,9 @@ test('case-owner (追件監督) is dispatch-authorized but file-edit-free, and p
   assert.match(body, /fleet task comment/, 'body must name fleet task comment');
   assert.match(body, /No file edits/, 'body must carry the no-edit rule');
   assert.match(body, /main line/, 'body must keep merge/release with the main line');
-  // Negative control on the gate side: the role passes claude-worker-agent-block ONLY as
-  // subagent_type autopilot:case-owner — role-only would clear the gate without loading this
-  // agent's frontmatter (the no-file-edit boundary), the ar-analyst bypass class.
-  const guard = fs.readFileSync(path.join(ROOT, 'hooks', 'dispatch-model-guard.js'), 'utf8');
-  assert.match(guard, /'autopilot:case-owner'/, 'CLAUDE_WORKER_ALLOW_TYPES must include autopilot:case-owner');
+  // The case-owner frontmatter (no Write/Edit/Agent) is the only thing enforcing its
+  // file-edit boundary: the worker-role gate that used to require subagent_type
+  // autopilot:case-owner (claude-worker-agent-block) is deleted (operator ruling 2026-12-19,
+  // fleet 01MA7R9VKDB3BBTVEJJW4R13CZ), so nothing in dispatch-model-guard pins the type
+  // anymore. This file's frontmatter checks above are what keep case-owner file-edit-free.
 });

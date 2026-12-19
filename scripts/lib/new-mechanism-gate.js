@@ -160,16 +160,21 @@ function classifyRelocation({ newFiles, kinds, added, removed, cfgPatterns = [] 
   const no = (reason) => ({ logOnly: false, reason });
   if (!newFiles || !newFiles.length) return no('no_new_file');
   if (kinds && kinds.d && kinds.d.length) return no('config_changed');
+  // Blocking-path additions on an existing file cannot be a relocation: only new files may be flagged.
+  const nf = new Set(newFiles);
+  if (kinds && [...(kinds.b || []), ...(kinds.c || [])].some((f) => !nf.has(f))) return no('existing_file_blocking');
   const left = new Map();
   for (const l of removed) { const t = l.trim(); if (t) left.set(t, (left.get(t) || 0) + 1); }
   const fresh = []; // added lines with no deleted twin in the diff
   let ratioOk = true;
-  for (const [f, lines] of Object.entries(added)) {
+  // New files first; only new files may consume deleted lines, every other added line is fresh.
+  const entries = Object.entries(added).sort(([a], [b]) => (nf.has(b) ? 1 : 0) - (nf.has(a) ? 1 : 0));
+  for (const [f, lines] of entries) {
     let total = 0; let moved = 0;
     for (const l of lines) {
       const t = l.trim(); if (!t) continue;
       total++;
-      if (left.get(t) > 0) { left.set(t, left.get(t) - 1); moved++; } else fresh.push(l);
+      if (nf.has(f) && left.get(t) > 0) { left.set(t, left.get(t) - 1); moved++; } else fresh.push(l);
     }
     if (newFiles.includes(f) && !(total > 0 && moved / total > RELOCATION_MIN_RATIO)) ratioOk = false;
   }
@@ -448,8 +453,10 @@ function relocationVerdict({ root, base, tip, gateCfg, det }) {
     const cfgPatterns = [...(gateCfg.block_branch_patterns || []), ...(gateCfg.auto_action_patterns || [])].map((p) => new RegExp(p));
     // Deleted lines only count as a relocation source when they come from product code: removals in tests, docs or
     // evidence cannot make a new production file look moved, nor cancel its new block-path lines.
-    const removed = Object.entries(removedByFile).filter(([p]) => !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p)).flatMap(([, v]) => v);
-    return classifyRelocation({ newFiles: det.kinds.a, kinds: det.kinds, added, removed, cfgPatterns });
+    const isProductPath = (p) => !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p);
+    const removed = Object.entries(removedByFile).filter(([p]) => isProductPath(p)).flatMap(([, v]) => v);
+    const addedProd = Object.fromEntries(Object.entries(added).filter(([p]) => det.kinds.a.includes(p) || isProductPath(p)));
+    return classifyRelocation({ newFiles: det.kinds.a, kinds: det.kinds, added: addedProd, removed, cfgPatterns });
   } catch (e) { return { logOnly: false, reason: 'relocation_check_error' }; }
 }
 

@@ -1164,3 +1164,36 @@ test('M6 trunk-gated upstream path: unresolvable trunk fails closed to the stric
     (root, env, msg) => { sh(root, ['config', '--unset', 'autopilot.trunk']); return mergeUp(root, env, msg); });
   assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
 });
+
+// ---- fx5: relocation cross-file bypass, unfiltered added, merge-tree exit status ----
+test('classifyRelocation: blocking line on an existing (non-new) file rejects the relocation', () => {
+  const kinds = { a: ['n.js'], b: ['old-hook.js'], c: [], d: [] };
+  const r = classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b'], 'old-hook.js': ['process.exit(2);'] }, removed: ['a', 'b', 'process.exit(2);'] });
+  assert.strictEqual(r.logOnly, false); assert.strictEqual(r.reason, 'existing_file_blocking');
+  // added lines of a non-new file never consume deleted lines
+  const r2 = classifyRelocation({ newFiles: ['n.js'], kinds: { a: ['n.js'], b: [], c: [], d: [] }, added: { 'aaa.txt': ['a', 'b'], 'n.js': ['a', 'b'] }, removed: ['a', 'b'] });
+  assert.strictEqual(r2.logOnly, true);
+});
+
+test('relocation negative control: delete process.exit(2) from one script, add it to an existing hook, extract a lib -> still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC + 'if (bad) process.exit(2);\n'); put(c.root, 'hooks/old-hook.js', 'run();\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'hooks/old-hook.js', 'run();\nif (bad) process.exit(2);\n');
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + '\nmodule.exports = { a, b };\n');
+  const tip = commit(c.root, 'sneak');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1, r.stderr); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('relocation: extract lib + docs mentioning block + a new test is still log-only', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); put(c.root, 'docs/scripts-inventory.md', 'x\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + '\nmodule.exports = { a, b };\n');
+  put(c.root, 'docs/scripts-inventory.md', 'x\nclaim-key: does not block or deny anything\n');
+  put(c.root, 'scripts/lib/claim-key.test.js', "assert(require('./claim-key'));\nprocess.exit(1);\n");
+  const tip = commit(c.root, 'extract lib + docs + test');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
+});

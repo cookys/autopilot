@@ -12068,6 +12068,58 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_OUTBOX",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Leaf path bound writable-only into a --sandbox bwrap worker (<state root>/outbox/<ticket>/<dispatch-id>, exported as AUTOPILOT_OUTBOX); collected afterwards by scripts/outbox-collect.sh. Written for the worker, never read by the rail."
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_COLLECT_DEST",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/outbox-collect.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Dest dir override for scripts/outbox-collect.sh (else --dest; default <state root>/collected/<ticket>/, under the state root)."
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_COLLECT_MAX_FILES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": null,
+      "readers": [
+        "scripts/outbox-collect.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-leaf file-count cap for scripts/outbox-collect.sh (default 200); over cap the leaf is rejected whole."
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_COLLECT_MAX_BYTES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": null,
+      "readers": [
+        "scripts/outbox-collect.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-leaf total-size cap for scripts/outbox-collect.sh in bytes (default 52428800 = 50 MiB); over cap the leaf is rejected whole."
+    },
+    {
       "name": "AUTOPILOT_OUTBOX_IDLE_EXIT_MS",
       "kind": "env",
       "audience": "internal",

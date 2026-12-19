@@ -8,7 +8,29 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # stdout IS the envelope; own temp dirs; no real claude is started.
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
+# TMPDIR hygiene (same block as dispatch-hetero-canary-env-name.test.sh): lib.sh creates
+# TEST_TMP under $TMPDIR (mktemp -d -t). On a host whose /tmp is a read-only mount — or when
+# the caller cleared TMPDIR (`env -u TMPDIR`, as the task's verify command does) — that fails
+# before the first assertion. Fall back to a writable per-user runtime dir (XDG_RUNTIME_DIR →
+# /run/user/<uid> → /dev/shm) only in that case; a normal writable /tmp or explicit TMPDIR is
+# untouched. The rail then re-picks its own scratch from AUTOPILOT_FAST_ROOT (pinned below),
+# so nothing here needs the /tmp or /fast roots either.
+if ! { [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; } \
+   && ! { [ -z "${TMPDIR:-}" ] && [ -d /tmp ] && [ -w /tmp ]; }; then
+  __tt_tmp_base="${XDG_RUNTIME_DIR:-}"
+  { [ -n "$__tt_tmp_base" ] && [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/run/user/$(id -u)"
+  { [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/dev/shm"
+  mkdir -p "$__tt_tmp_base/autopilot-test-tmp" && export TMPDIR="$__tt_tmp_base/autopilot-test-tmp"
+  unset __tt_tmp_base
+fi
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
+
+# The ticket-lock namespace default /tmp/autopilot-ticket-locks-<uid> cannot be created on a
+# read-only-/tmp host (9f47687c1a made the path uid-only, environment-independent by design),
+# so every dispatch here dies "cannot open ticket lock metadata" before the worker starts.
+# Same pin the sibling dispatch suites use (dispatch-hetero-watchdog-followups.test.sh).
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
@@ -175,7 +197,15 @@ SCOPE_HOME="$(sed -n '1p' "$CCSHIM_SCOPE_ENV_FILE" 2>/dev/null)"
 SCOPE_CONFIG="$(sed -n '2p' "$CCSHIM_SCOPE_ENV_FILE" 2>/dev/null)"
 SCOPE_ENDPOINT="$(sed -n '3p' "$CCSHIM_SCOPE_ENV_FILE" 2>/dev/null)"
 assert_eq "$SCOPE_HOME" "$HOME" "scope: worker HOME is preserved"
-assert_eq "$SCOPE_CONFIG" "$CLAUDE_CONFIG_DIR" "scope: worker config is preserved"
+# 506981f5f5 (2026-12-08) isolates the cc-shim worker's Claude config into a per-dispatch
+# scratch dir (CCSHIM_CONFIG_TMP under $TMPDIR) so the worker never reads the host's real
+# ~/.claude. The worker config is therefore NOT the host CLAUDE_CONFIG_DIR anymore; what
+# systemd-run --scope must still preserve is that the worker got A config dir at all
+# (non-empty, distinct from the host's), not the host's exact path.
+case "$SCOPE_CONFIG" in
+  ""|"$CLAUDE_CONFIG_DIR") fail "scope: worker config is an isolated non-empty dir (got: '$SCOPE_CONFIG')" ;;
+  *) eq 0 0 "scope: worker config is isolated (got: '$SCOPE_CONFIG')" ;;
+esac
 assert_eq "$SCOPE_ENDPOINT" "set" "scope: worker endpoint is present"
 BINDIR="$ORIGINAL_BINDIR"; unset CCSHIM_SCOPE_ENV_FILE
 

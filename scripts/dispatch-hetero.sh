@@ -11021,6 +11021,12 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #                   ENABLE_TOOL_SEARCH are set explicitly on the exec env line. When
 #                   --gate-rules is armed, AUTOPILOT_LIVE_DIR (or XDG_RUNTIME_DIR) lets
 #                   hooks/per-turn-gate.js locate the armed gate file.
+#                   CCSHIM_STUB_ARGV_FILE, CCSHIM_STUB_ENV_FILE, CCSHIM_STUB_ENVELOPE and
+#                   CCSHIM_SCOPE_ENV_FILE are the cc-shim test-fixture seams (same shape as
+#                   GROK_FIXTURE_HELPER / AGY_FIXTURE_HELPER above): the suite's stub claude
+#                   records its argv, headers and envelope text through these paths, which the
+#                   worker's `env -i` would otherwise drop. Set ONLY by test harnesses;
+#                   production never sets them.
 #   claude-native — legacy seeded path needs CLAUDE_CODE_OAUTH_TOKEN (seat token, PM 01M7975S),
 #                   AUTOPILOT_TOKEN_SEAT, AUTOPILOT_SESSION_MODE_DIR; active account-registry
 #                   path spawns node scripts/claude-account.js run (which applies its own strict
@@ -11046,7 +11052,12 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #   cursor / kimi (broker) — broker socket / work-root locators read by cursor-broker-run.js.
 #   pi            — PI_RPC_* supervisor knobs, PI_MODELS_JSON, PI_CODING_AGENT_DIR, plus only
 #                   the active PI_RPC_PROVIDER's token/endpoint variable.
-WORKER_ENV_ALLOWLIST_CCSHIM=()
+WORKER_ENV_ALLOWLIST_CCSHIM=(
+  CCSHIM_STUB_ARGV_FILE
+  CCSHIM_STUB_ENV_FILE
+  CCSHIM_STUB_ENVELOPE
+  CCSHIM_SCOPE_ENV_FILE
+)
 WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY=(
   CLAUDE_CODE_OAUTH_TOKEN
   AUTOPILOT_TOKEN_SEAT

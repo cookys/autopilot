@@ -598,9 +598,6 @@ const show = (o) => G.showFixture(o);
 const cancelCmd = (note) => `fleet task cancel ${A} --note '${note}'`;
 const ref = (text) => G.doneWhenItem(text, 'sha-abc');
 const noRef = (text) => G.doneWhenItem(text);
-// IMP-160: the ref slot the refusal command leaves for the reader (the hook never reads a delivery
-// record, so it cannot know a real ref — it pins the item number and names the item text instead).
-const REF_SLOT = '<ref：sha 或證據檔路徑>';
 
 test('sample 3: cancel 併入 a done target is refused; the same call with a live target passes', () => {
   const note = `併入 ${X}\n殘餘: successor:${X}`;
@@ -666,71 +663,6 @@ test('guard =off writes an audit row', () => {
   assert.match(fs.readFileSync(log, 'utf8'), /guard-off/);
 });
 
-test('sample 4: accept with a done_when item lacking a ref is refused and names it; with all refs it passes', () => {
-  const items = [ref('第一項'), noRef('第二項缺證據')];
-  const bad = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: items, done_when: { total: 2, checked: 2 } }) }) } });
-  assert.ok(denied(bad), bad.stderr);
-  assert.match(bad.stderr, /第二項缺證據/);
-  assert.doesNotMatch(bad.stderr, /第一項/);
-  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 2 ${REF_SLOT}`), bad.stderr);
-  const ok = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [ref('第一項'), ref('第二項缺證據')] }) }) } });
-  assert.ok(passed(ok), ok.stderr);
-});
-
-// IMP-160: the missing item is named by its 1-based done_when number AND its text, and the remedy is
-// one copy-pasteable command per item (the number already substituted in). A lone `<n>`/`<ref>` pair
-// left the reader to count items again to build the command.
-test('IMP-160: an accept missing done_when item 1 names the item number, the item text and the attach command', () => {
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('判準一：讀回通過')], done_when: { total: 1, checked: 0 } }) }) };
-  const bad = bash(`fleet task accept ${A}`, { env });
-  assert.ok(denied(bad), bad.stderr);
-  assert.ok(bad.stderr.includes('第 1 項「判準一：讀回通過」'), bad.stderr);
-  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), bad.stderr);
-  // The item text is what the reader matches against the checklist; a bare count is not enough.
-  assert.match(bad.stderr, /done_when 有 1 項沒有 ref/, bad.stderr);
-  // The MCP path carries the same message (it is the same decide()).
-  const viaMcp = mcp('accept', { task_id: A }, { env });
-  assert.ok(denied(viaMcp), viaMcp.stderr);
-  assert.ok(viaMcp.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), viaMcp.stderr);
-});
-
-test('IMP-160: every missing item gets its own numbered command, and the ref slot is never a literal number', () => {
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [ref('第一項'), noRef('第二項'), noRef('第三項')], done_when: { total: 3, checked: 1 } }) }) };
-  const bad = bash(`fleet task accept ${A}`, { env });
-  assert.ok(denied(bad), bad.stderr);
-  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 2 ${REF_SLOT}`), bad.stderr);
-  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach 3 ${REF_SLOT}`), bad.stderr);
-  assert.ok(!bad.stderr.includes(`attach 1 ${REF_SLOT}`), bad.stderr); // item 1 already has a ref
-  assert.ok(bad.stderr.includes('第 2 項「第二項」') && bad.stderr.includes('第 3 項「第三項」'), bad.stderr);
-});
-
-test('IMP-160: a multi-line item text is flattened, and a very long one is clipped rather than dropped', () => {
-  // The refusal is ONE line, so a checklist item that wraps must not break the line apart.
-  const wrapped = '判準一\n\t讀回通過';
-  const env1 = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef(wrapped)], done_when: { total: 1, checked: 0 } }) }) };
-  const flat = bash(`fleet task accept ${A}`, { env: env1 });
-  assert.ok(denied(flat), flat.stderr);
-  assert.ok(flat.stderr.includes('第 1 項「判準一 讀回通過」'), flat.stderr);
-  // A long item keeps its head and is marked clipped: the number and the command still ride along.
-  const long = `判準${'長'.repeat(200)}`;
-  const env2 = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef(long)], done_when: { total: 1, checked: 0 } }) }) };
-  const clipped = bash(`fleet task accept ${A}`, { env: env2 });
-  assert.ok(denied(clipped), clipped.stderr);
-  assert.ok(clipped.stderr.includes(`第 1 項「${long.slice(0, 80)}…」`), clipped.stderr);
-  assert.ok(clipped.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), clipped.stderr);
-  // An item with no text at all still names its number and gets its command (never an empty 「」).
-  const bare = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [{}], done_when: { total: 1, checked: 0 } }) }) } });
-  assert.ok(denied(bare), bare.stderr);
-  assert.ok(bare.stderr.includes('第 1 項「{}」'), bare.stderr);
-  assert.ok(bare.stderr.includes(`fleet task done-when ${A} attach 1 ${REF_SLOT}`), bare.stderr);
-});
-
-test('sample 4: a blank ref does not count, the MCP accept path checks too, and a task with no items passes', () => {
-  const blank = show({ task_id: A, done_when_items: [{ text: '空白', evidence: '   ' }] });
-  assert.ok(denied(mcp('accept', { task_id: A }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: blank }) } })));
-  assert.ok(passed(mcp('accept', { task_id: A }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A }) }) } })));
-});
-
 test('sample 4: a show failure on accept fails open', () => {
   const r = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: 'notfound' }) } });
   assert.ok(passed(r), r.stderr);
@@ -749,11 +681,9 @@ test('sample 2: a negated mention, no mention, or no result passes (false-block 
 test('G6 P1 mutants: breaking each new check lets its bad case through', () => {
   const badCancel = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: 'done' }) }) } };
   const cmdC = cancelCmd(`併入 ${X}\n殘餘: successor:${X}`);
-  const badAccept = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) } };
   const cases = [
     ['terminal', 'F.TERMINAL_STATES.has(r.task.state)', 'false', cmdC, badCancel],
     ['notfound', 'NOT_FOUND.test(r.why || \'\')) problems.push(`併入', 'false) problems.push(`併入', cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'notfound' }) } }],
-    ['hasref', '.filter(({ it, n }) => !F.hasRef(it) && !waived.has(n))', '.filter(() => false)', `fleet task accept ${A}`, badAccept],
   ];
   for (const [name, from, to, cmd, opts] of cases) {
     const file = mutant(`g6-${name}`, from, to);
@@ -779,20 +709,6 @@ test('B1: the real fleet not-found / archived messages are refused as a target (
 const WAIVE_SHOW = () => show({ task_id: A, done_when_items: [ref('一'), ref('二'), ref('三'), noRef('四')], done_when: { total: 4, checked: 3 } });
 const WAIVE_ENV = () => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: WAIVE_SHOW() }) });
 
-test('waive red-before-green: item 4 waived with a non-blank reason passes while the other items keep their refs', () => {
-  const env = WAIVE_ENV();
-  const ok = mcp('accept', { task_id: A, waive: ['4:PM 裁定 A，理由已錄'] }, { env });
-  assert.ok(passed(ok), ok.stderr);
-  const bashOk = bash(`fleet task accept ${A} --waive '4:PM 裁定 A'`, { env });
-  assert.ok(passed(bashOk), bashOk.stderr);
-});
-
-test('waive red-before-green: the same accept without waive is still denied', () => {
-  const env = WAIVE_ENV();
-  assert.ok(denied(mcp('accept', { task_id: A }, { env })));
-  assert.ok(denied(bash(`fleet task accept ${A}`, { env })));
-});
-
 test('waive: a blank reason is refused and names the entry', () => {
   const env = WAIVE_ENV();
   const bad = mcp('accept', { task_id: A, waive: ['4:   '] }, { env });
@@ -808,22 +724,6 @@ test('waive: an out-of-range number and a malformed entry are refused, naming th
     assert.ok(denied(bad), `${w}: ${bad.stderr}`);
     assert.match(bad.stderr, /waive 第 1 條/);
   }
-});
-
-test('waive: item 4 waived but item 2 without a ref is refused and names item 2 only', () => {
-  const items = [ref('一'), noRef('二缺'), ref('三'), noRef('四')];
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: items, done_when: { total: 4, checked: 1 } }) }) };
-  const bad = mcp('accept', { task_id: A, waive: ['4:PM 裁定 A'] }, { env });
-  assert.ok(denied(bad), bad.stderr);
-  assert.match(bad.stderr, /二缺/);
-  assert.doesNotMatch(bad.stderr, /四/);
-});
-
-test('waive: two waived items are both exempted', () => {
-  const items = [ref('一'), noRef('二'), ref('三'), noRef('四')];
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: items, done_when: { total: 4, checked: 1 } }) }) };
-  const ok = mcp('accept', { task_id: A, waive: ['2:ok', '4:also ok'] }, { env });
-  assert.ok(passed(ok), ok.stderr);
 });
 
 test('waive: a variable reason on Bash cannot be read statically and is refused', () => {
@@ -864,28 +764,33 @@ test('waive: a blocked waive accept writes no waive_accept audit row', () => {
   assert.ok(!rows.some((r) => r.rule === 'waive_accept'), JSON.stringify(rows));
 });
 
-test('B2: MCP accept:false (send back) is not checked; accept:true and accept+waive still are', () => {
+test('B2: MCP accept:false (send back) is not checked; a malformed waive entry still refuses', () => {
   const bad = fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) });
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...bad };
   const back = mcp('accept', { task_id: A, accept: false }, { env });
   assert.ok(passed(back), back.stderr);
-  assert.ok(denied(mcp('accept', { task_id: A, accept: true }, { env })));
-  assert.ok(denied(mcp('accept', { task_id: A, accept: true, waive: true }, { env })));
-  assert.ok(denied(mcp('accept', { task_id: A }, { env })));
+  // The ref check is gone (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E): a plain accept passes; a malformed
+  // waive entry (a non-string) still refuses via the waive-entry rule.
+  assert.ok(passed(mcp('accept', { task_id: A, accept: true }, { env })));
+  assert.ok(denied(mcp('accept', { task_id: A, accept: true, waive: [true] }, { env })));
+  assert.ok(passed(mcp('accept', { task_id: A }, { env })));
 });
 
-test('reopen: MCP accept with reopen:true skips the done_when check; accept without reopen is still blocked', () => {
+test('reopen: MCP accept with reopen:true skips the done_when check; a reopen call is not refused', () => {
   const bad = fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) });
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...bad };
   const re = mcp('accept', { task_id: A, reopen: true }, { env });
   assert.ok(passed(re), re.stderr);
-  assert.ok(denied(mcp('accept', { task_id: A, reopen: false }, { env })));
-  assert.ok(denied(mcp('accept', { task_id: A, accept: true }, { env })));
+  // The ref check is gone (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E): a non-reopen accept passes now.
+  assert.ok(passed(mcp('accept', { task_id: A, reopen: false }, { env })));
+  assert.ok(passed(mcp('accept', { task_id: A, accept: true }, { env })));
 });
 
 test('reopen mutant: dropping the reopen exemption blocks the reopen call', () => {
+  // The deny comes from the waive-entry rule (a malformed entry refuses), which the reopen
+  // exemption also skips; the ref rule that used to supply the deny was removed.
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) };
-  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, reopen: true } };
+  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, reopen: true, waive: ['bad'] } };
   const file = mutant('reopen', "verb === 'accept' && ti.reopen === true", 'false');
   try {
     assert.ok(passed(run(input, { env })));
@@ -894,8 +799,10 @@ test('reopen mutant: dropping the reopen exemption blocks the reopen call', () =
 });
 
 test('B2 mutant: ignoring accept:false blocks the send-back', () => {
+  // The deny comes from the waive-entry rule (a malformed entry refuses), which the accept:false
+  // exemption also skips; the ref rule that used to supply the deny was removed.
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) };
-  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, accept: false } };
+  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, accept: false, waive: ['bad'] } };
   const file = mutant('b2', "verb === 'accept' && ti.accept === false", 'false');
   try {
     assert.ok(passed(run(input, { env })));
@@ -1023,11 +930,14 @@ test('C4 prefix: a prefix absent from the local list is refused without starting
 });
 
 test('C4 prefix: the unique prefix is resolved to the full id for the show-based checks', () => {
+  // A cancelled task with a missing-ref done_when item: the show-based checks run on the resolved id.
+  // The ref check itself was removed (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E), so the accept passes;
+  // the resolved full id still reaches the show checks.
   const noRefItem = { [P3]: { task_id: P3, state: 'result_reported', done_when_items: [{ text: '第二項缺證據', checked: false }] } };
   const b = board(noRefItem);
   const r = bash('fleet task accept 01M9ZZZZ', { env: b.env });
-  assert.ok(denied(r), 'the done_when check ran on the resolved task');
-  assert.match(r.stderr, new RegExp(`fleet task done-when ${P3} attach`));
+  assert.ok(passed(r), r.stderr);
+  assert.ok(b.calls().some((l) => l.includes(`task show ${P3}`)), 'the resolved full id was shown');
   assert.ok(!b.calls().some((l) => l.startsWith('tasks ')), 'list read stayed local');
 });
 

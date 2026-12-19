@@ -13409,6 +13409,19 @@
       "note": "Set to 0 to disable the pure-sh post-tool-chain early-exit scan and restore the pre-S5 shape where everything goes to node (rollback switch, exercised by the early-exit test's negative control)."
     },
     {
+      "name": "AUTOPILOT_PRE_PREFILTER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": "1",
+      "readers": [
+        "hooks/post-tool-chain-lib.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 0 to disable the PreToolUse Bash prefilter in post-tool-chain-lib.js so every chain member runs again (rollback switch). Unset or any other value keeps the prefilter on."
+    },
+    {
       "name": "AUTOPILOT_TASK_",
       "kind": "env",
       "audience": "internal",

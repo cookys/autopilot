@@ -9988,6 +9988,36 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] \
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
 fi
+# Record a continuation on its predecessor only after the new branch exists.
+if [ "${BASE_SUPPLIED:-0}" -eq 1 ] && [ "$BASE_INPUT" != "$BRANCH" ]; then
+  _sup_base="${BASE_INPUT#refs/heads/}"
+  case "$_sup_base" in
+    lane/*|hetero/lane/*)
+      git worktree list --porcelain -z | node -e '
+        const fs = require("fs"), path = require("path");
+        const [base, next] = process.argv.slice(1);
+        const entries = fs.readFileSync(0, "utf8").split("\0");
+        let dir = "";
+        for (const entry of entries) {
+          if (entry.startsWith("worktree ")) dir = entry.slice(9);
+          if (entry !== `branch refs/heads/${base}` || !dir) continue;
+          const marker = path.join(dir, ".autopilot-worktree");
+          try {
+            const st = fs.lstatSync(marker);
+            if (!st.isFile() || st.isSymbolicLink() || (process.getuid && st.uid !== process.getuid())) break;
+            const text = fs.readFileSync(marker, "utf8");
+            if (!text.endsWith("\n") || !text.split("\n").includes(`branch=${base}`)) break;
+            const lines = text.split("\n").filter((line) => line && !line.startsWith("superseded_by="));
+            const tmp = `${marker}.superseded-${process.pid}`;
+            try { fs.writeFileSync(tmp, `${lines.join("\n")}\nsuperseded_by=${next}\n`, { flag: "wx", mode: st.mode }); fs.renameSync(tmp, marker); }
+            finally { try { fs.unlinkSync(tmp); } catch {} }
+          } catch (e) { process.stderr.write(`superseded marker: ${e.message}\n`); }
+          break;
+        }
+      ' "$_sup_base" "$BRANCH" || true
+      ;;
+  esac
+fi
 # Release the refill selector as soon as the new branch is visible.
 if [[ ${AUTOPILOT_REFILL_ROTATION_FD:-} =~ ^[0-9]+$ ]]; then
   flock -u "$AUTOPILOT_REFILL_ROTATION_FD" || _wt_lock_fail "cannot release refill rotation lock"

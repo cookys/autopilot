@@ -1197,3 +1197,30 @@ test('relocation: extract lib + docs mentioning block + a new test is still log-
   const r = gate(c, { tip, extra: ['--base', base] });
   assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
 });
+
+test('M6 merge-tree rc!=0 (conflict, hand-resolved) in a branch merging develop: no set -e abort, strict path, no new mechanism passes', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/c.md', 'branch\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/c.md', 'upstream\n'); commit(root, 'upstream'); },
+    (root, env, msg) => {
+      commit(root, 'gate tree fixture'); // strict path judges the whole tree: keep the fixture files out of the merge delta
+      const m = gitRaw(root, ['merge', '--no-ff', '--no-commit', 'develop'], env);
+      assert.notStrictEqual(m.status, 0, 'merge must conflict');
+      put(root, 'docs/c.md', 'resolved\n'); sh(root, ['add', '-A']);
+      fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
+      return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
+    });
+  assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 merge-tree rc!=0 negative control: conflict-resolved merge smuggling a new mechanism is blocked on the strict path', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/c.md', 'branch\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/c.md', 'upstream\n'); commit(root, 'upstream'); },
+    (root, env, msg) => {
+      gitRaw(root, ['merge', '--no-ff', '--no-commit', 'develop'], env);
+      put(root, 'docs/c.md', 'resolved\n'); put(root, 'hooks/smuggled.js', 'process.exit(2);\n'); sh(root, ['add', '-A']);
+      fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
+      return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
+    });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});

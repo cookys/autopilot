@@ -73,8 +73,12 @@ if [ -f "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" ]; then
   # Keep merge-tree's own exit status (a pipe into head would mask a conflict, rc 1): rc != 0 => strict path.
   __m6_mt=""; __m6_mt_rc=1; __m6_clean=""
   if [ "$__m6_upstream" = 1 ]; then
-    __m6_mt="$(git merge-tree --write-tree HEAD "$__m6_up" 2>/dev/null)"; __m6_mt_rc=$?
-    [ "$__m6_mt_rc" = 0 ] && __m6_clean="$(printf '%s\n' "$__m6_mt" | head -1)"
+    # Guarded capture: a bare failing assignment would abort the hook under set -e before the strict fallback.
+    if __m6_mt="$(git merge-tree --write-tree HEAD "$__m6_up" 2>/dev/null)"; then
+      __m6_mt_rc=0; __m6_clean="$(printf '%s\n' "$__m6_mt" | head -1)"
+    else
+      __m6_mt_rc=$?
+    fi
   fi
   if [ "$__m6_upstream" = 1 ] && [ "$__m6_mt_rc" = 0 ] && __m6_mb="$(git merge-base HEAD "$__m6_up" 2>/dev/null)" && [ -n "$__m6_mb" ] \
      && [ -n "$__m6_clean" ]; then

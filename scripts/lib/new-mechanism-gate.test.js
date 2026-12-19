@@ -1018,3 +1018,32 @@ test('parseDiffLines: content lines that look like ++/-- headers stay content', 
   assert.deepStrictEqual(added['n.js'], ['a', '++ x;', '++ b/other.js']);
   assert.deepStrictEqual(removed, ['-- y', '- z']);
 });
+
+// ---- test-only exemption (PM 01MA63E4GQ: fifth false no_plan block, scripts/test-lane-config-example.sh) ----
+test('test-only: a new scripts/test-*.sh not called by anything is log-only (pass)', () => {
+  const c = mk(); put(c.root, 'scripts/test-lane-config-example.sh', '#!/usr/bin/env bash\nset -e\nexit 1\n'); const tip = commit(c.root, 'add example test');
+  const r = gate(c, { tip });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_test_only');
+  assert.match(r.stderr, /source=test-only/);
+});
+
+test('test-only negative control: a new scripts/check-*.sh blocking script is still kind a no_plan', () => {
+  const c = mk(); put(c.root, 'scripts/check-thing.sh', '#!/usr/bin/env bash\nexit 1\n'); const tip = commit(c.root, 'add check');
+  const r = gate(c, { tip });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('test-only negative control: a test file that a hook/gate script calls still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/test-called.sh', '#!/usr/bin/env bash\nexit 1\n');
+  put(c.root, 'hooks/pre.sh', '#!/usr/bin/env bash\nbash scripts/test-called.sh\n'); const tip = commit(c.root, 'test wired into hook');
+  const r = gate(c, { tip });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('classifyTestOnly: pure function verdicts', () => {
+  const k = (a) => ({ a, b: [], c: [], d: [] });
+  assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh', 'scripts/y.test.js', 'hooks/tests/z.sh']) }).logOnly, true);
+  assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh', 'scripts/check-y.sh']) }).reason, 'non_test_file');
+  assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh']), referenced: () => true }).reason, 'test_referenced_by_gate');
+  assert.strictEqual(lib.classifyTestOnly({ kinds: { ...k(['scripts/test-x.sh']), d: ['cfg'] } }).reason, 'config_changed');
+});

@@ -2,7 +2,7 @@
 'use strict';
 // m6-false-block.js — record M6 merge-gate false blocks in the gate's own local audit log
 // (stopLib.auditPath: AUTOPILOT_STOP_AUDIT or <state root>/stop-aggregator-audit.jsonl). Local state only, never tracked.
-//   node scripts/m6-false-block.js record --task <id> --pm-msg <id> [--reason no_plan] [--kind a] [--note <text>]
+//   node scripts/m6-false-block.js record --task <id> --pm-msg <id> [--reason no_plan] [--kind a] [--note <text>] [--source test-only|relocation]
 //   node scripts/m6-false-block.js list
 // Row: { at, gate:'m6-merge-gate', verdict:'false_block', reason, kind, task, pm_release_msg, note? }. Idempotent per task+pm-msg.
 // Exit: 0 ok; 2 usage error.
@@ -28,10 +28,11 @@ function main(argv, env = process.env) {
   }
   const file = stopLib.auditPath(env);
   if (cmd === 'list') { for (const r of readRows(file)) process.stdout.write(`${JSON.stringify(r)}\n`); return 0; }
-  if (cmd !== 'record' || !a.task || !a['pm-msg']) { process.stderr.write('usage: m6-false-block.js record --task <id> --pm-msg <id> [--reason r] [--kind k] [--note t] | list\n'); return 2; }
+  if (cmd !== 'record' || !a.task || !a['pm-msg']) { process.stderr.write('usage: m6-false-block.js record --task <id> --pm-msg <id> [--reason r] [--kind k] [--note t] [--source s] | list\n'); return 2; }
   if (readRows(file).some((r) => r.task === a.task && r.pm_release_msg === a['pm-msg'])) { process.stdout.write(`exists ${a.task}\n`); return 0; }
   const row = { at: new Date().toISOString(), gate: GATE, verdict: 'false_block', reason: a.reason || 'no_plan', kind: a.kind || 'a', task: a.task, pm_release_msg: a['pm-msg'] };
   if (a.note) row.note = a.note;
+  if (a.source) row.source = a.source;
   stopLib.appendRow(file, row);
   process.stdout.write(`recorded ${a.task}\n`);
   return 0;

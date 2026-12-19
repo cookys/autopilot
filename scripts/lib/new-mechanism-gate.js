@@ -179,6 +179,36 @@ function classifyRelocation({ newFiles, kinds, added, removed, cfgPatterns = [] 
   return { logOnly: true, reason: 'relocation_no_new_block_path' };
 }
 
+// ---- test-only exemption ----
+// A change whose every flagged file is a pure test file (test-*.sh, *.test.sh, *.test.js, under hooks/tests/) that no
+// non-test file references (no hook/gate/script calls it) is not a new mechanism (PM ruling 01MA63E4GQ). Log-only.
+const TEST_FILE_RE = [/(^|\/)test-[^/]*\.sh$/, /\.test\.(sh|js)$/, /(^|\/)hooks\/tests\//];
+const isTestFile = (f) => TEST_FILE_RE.some((re) => re.test(f));
+
+// Pure: kinds -> {logOnly, reason}; `referenced(path)` says whether a non-test file calls it.
+function classifyTestOnly({ kinds, referenced = () => false }) {
+  const no = (reason) => ({ logOnly: false, reason });
+  if (!kinds || (kinds.d && kinds.d.length)) return no('config_changed');
+  const flagged = [...new Set([...(kinds.a || []), ...(kinds.b || []), ...(kinds.c || [])])];
+  if (!flagged.length) return no('no_flagged_file');
+  if (!flagged.every(isTestFile)) return no('non_test_file');
+  if (flagged.some((f) => referenced(f))) return no('test_referenced_by_gate');
+  return { logOnly: true, reason: 'test_only_not_called' };
+}
+
+function testOnlyVerdict({ root, tip, det }) {
+  try {
+    const referenced = (f) => {
+      const base = f.split('/').pop();
+      const r = git(root, ['grep', '-lF', '-e', base, tip, '--']);
+      if (r.status > 1) throw new Error('git grep failed');
+      return r.stdout.split('\n').filter(Boolean).map((l) => l.slice(l.indexOf(':') + 1))
+        .some((p) => p !== f && !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p));
+    };
+    return classifyTestOnly({ kinds: det.kinds, referenced });
+  } catch (e) { return { logOnly: false, reason: 'test_only_check_error' }; }
+}
+
 // ---- trailers ----
 function trailer(msg, key) {
   const m = new RegExp(`^${key}:[ \\t]*(.+?)[ \\t]*$`, 'mi').exec(msg || '');
@@ -434,6 +464,13 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
       return { ...result, result: 'pass', reason: 'm6_log_only_relocation', detail: reloc.reason };
     }
   }
+  if (!planRaw) {
+    const t = testOnlyVerdict({ root, tip, det });
+    if (t.logOnly) {
+      process.stderr.write(`m6 log-only: ${t.reason} (pure test file, not called by any hook/gate; source=test-only): ${[...det.kinds.a, ...det.kinds.b, ...det.kinds.c].join(', ')}\n`);
+      return { ...result, result: 'pass', reason: 'm6_log_only_test_only', detail: t.reason };
+    }
+  }
   if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
   if (/^plan-first$/i.test(planRaw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');
   const m = PLAN_RE.exec(planRaw);
@@ -544,4 +581,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef, classifyRelocation, parseDiffLines };
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef, classifyRelocation, parseDiffLines, classifyTestOnly };

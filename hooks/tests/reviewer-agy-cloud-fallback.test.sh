@@ -250,5 +250,31 @@ assert_eq "$(jget "$RUN_OUT" served_by)" "null" "ask: no served_by"
 assert_eq "$(line_count "$RUN_LOG")" "1" "ask: exactly 1 agy invocation"
 assert_not_contains "$(cat "$RUN_ERR")" "retreating once" "ask: no retreat line"
 assert_eq "$(row_count "$RUN_CAP")" "0" "ask: no cloud-fallbacks row"
+# (6) effort omission (01MA5T5MKM5HT2RDZQ0P5F7279): `--effort default` is accepted for agy and, like an
+# argon model with no --effort, sends NO --effort flag; a carbon model with an explicit effort still sends it.
+effort_run() { # $1 tag, $2 model, rest = extra review args
+  local tag="$1" model="$2"; shift 2
+  EF_LOG="$TEST_TMP/bwrap-$tag.log"; : > "$EF_LOG"
+  set +e
+  REVIEW_LOOP_CONFIG_OVERRIDE="$CFG_DEFAULT" ENGINE_CAPABILITY_DIR="$TEST_TMP/cap-$tag" \
+    AGY_CASE=ship BWRAP_LOG="$EF_LOG" PATH="$WRAP:$PATH" \
+    "$REVIEW" --runner agy --model "$model" "$@" \
+      --diff-file "$DIFF" --context-window off --timeout 30s --bin "$STUB" \
+      >"$TEST_TMP/out-$tag" 2>"$TEST_TMP/err-$tag" < /dev/null
+  EF_RC=$?
+  set -uo pipefail
+}
+mkdir -p "$TEST_TMP/cap-efd" "$TEST_TMP/cap-efa" "$TEST_TMP/cap-efc"
+effort_run efd "$ARGON" --effort default
+assert_eq "$EF_RC" "0" "effort default + argon: accepted (was rejected before)"
+assert_eq "$(grep -c -- '--effort' "$EF_LOG" || true)" "0" "effort default + argon: command line has no --effort"
+effort_run efa "$ARGON"
+assert_eq "$EF_RC" "0" "argon, effort unspecified: exit 0"
+assert_eq "$(grep -c -- '--effort' "$EF_LOG" || true)" "0" "argon, effort unspecified: no --effort"
+effort_run efc "$CARBON" --effort default
+assert_eq "$(grep -c -- '--effort' "$EF_LOG" || true)" "0" "effort default + carbon: no --effort"
+# negative control: a non-argon model with an explicit effort still carries it
+effort_run efx "gemini-flash" --effort high
+assert_contains "$(cat "$EF_LOG")" "--effort high" "control: explicit effort on a non-argon model is still sent"
 
 finalize_test

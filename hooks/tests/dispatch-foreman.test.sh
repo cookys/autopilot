@@ -727,5 +727,12 @@ OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --m
   --codex-bin "$STUBDIR/codex" --run-id codex-cap --run-dir "$RUNS/codex-cap" --tool-cap 1 --poll 0.1 2>"$TEST_TMP/codex.err")"; RC=$?
 assert_eq "$RC" "1" "17: codex cap exits 1"
 assert_eq "$(field "$OUT" status)" "tool_cap_reached" "17: codex tool cap enforced"
+assert_eq "$(field "$OUT" tool_calls)" "2" "17: codex commands counted"
+# negative control: a turn that ran 2 read-only commands inside the cap must be charged to the
+# shared budget, so the next turn gets cap-2 (here 0 left -> stops before launching turn 2)
+printf 'cap\n' > "$STUBDIR/codex.mode"; rm -f "$STUBDIR"/codex.argv.*
+OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model gpt-6.1-terra \
+  --codex-bin "$STUBDIR/codex" --run-id codex-cap2 --run-dir "$RUNS/codex-cap2" --tool-cap 1 --poll 0.1 2>/dev/null)"
+assert_file_absent "$RUNS/codex-cap2/foreman.stream.2.json" "17: no second codex turn after the cap is spent"
 
 finalize_test

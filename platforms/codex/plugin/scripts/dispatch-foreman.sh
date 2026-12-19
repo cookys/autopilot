@@ -716,13 +716,16 @@ if [ "$FOREMAN_BACKEND" = grok ] || [ "$FOREMAN_BACKEND" = codex ]; then
       if [ "$_turn" -gt 1 ]; then cat "$RUN_DIR/turn-$((_turn-1))-result.json"; fi
     } > "$_prompt"
     STREAM_LOG="$RUN_DIR/foreman.stream.${_turn}.json"
+    _cap_left=$((TOOL_CAP - _grok_total))
+    if [ "$_cap_left" -le 0 ]; then FIRST_STOP=cap; break; fi
     if [ "$FOREMAN_BACKEND" = codex ]; then
       # each codex turn is a fresh read-only exec; the prompt file carries protocol, brief, plan and last result
-      run_turn "$STREAM_LOG" "$TOOL_CAP" "$_remaining" exec --json --sandbox read-only --skip-git-repo-check -C "$WT" -m "$MODEL" "$(cat "$_prompt")"
+      run_turn "$STREAM_LOG" "$_cap_left" "$_remaining" exec --json --sandbox read-only --skip-git-repo-check -C "$WT" -m "$MODEL" "$(cat "$_prompt")"
     else
       _session_args=(--resume "$SESSION_ID"); [ "$_turn" -eq 1 ] && _session_args=(--session-id "$SESSION_ID")
-      run_turn "$STREAM_LOG" "$TOOL_CAP" "$_remaining" "${_session_args[@]}" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
+      run_turn "$STREAM_LOG" "$_cap_left" "$_remaining" "${_session_args[@]}" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
     fi
+    _grok_total=$((_grok_total+${TOOL_CALLS:-0}))
     if [ -n "$TURN_STOP" ]; then FIRST_STOP="$TURN_STOP"; break; fi
     if [ "$TURN_EXIT" != 0 ]; then FIRST_EXIT="$TURN_EXIT"; break; fi
     _out="$(foreman_backend_decision "$STREAM_LOG" "$_turn" "$((TOOL_CAP-_grok_total))")"

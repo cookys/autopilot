@@ -83,7 +83,11 @@ case "$1 $2" in
   'lock list')
     if [ -f "$state" ]; then
       while read -r n h; do
-        [ -n "$n" ] && printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":false}\n' "$n" "$h"
+        # Hub semantics (read back 2026-12-19): `mine` is relative to the CALLING member —
+        # _digest_lock_release refuses to release a row the caller does not hold (mine:false),
+        # so a lane's own lock must read back mine:true from its own cleanup.
+        mine=false; [ "$h" = "$me" ] && mine=true
+        [ -n "$n" ] && printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":%s}\n' "$n" "$h" "$mine"
       done < "$state"
     fi
     exit 0

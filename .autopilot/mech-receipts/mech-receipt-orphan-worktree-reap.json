@@ -1,0 +1,52 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-orphan-worktree-reap.md@507f3be6e2a694afeab72ea9c8467f67110f97ae#orphan-worktree-reap",
+  "plan_base_sha": "507f3be6e2a694afeab72ea9c8467f67110f97ae",
+  "trio_artifact": "trio-orphan-worktree-reap.json",
+  "pm_ruling": "01MA65FNER8TV19A9DF89GFKRP",
+  "note": "PM ruling 01MA65FNER8TV19A9DF89GFKRP: one single-seat SHIP-AS-IS review (of fb9ba3c043f95d0b675a114937cf29f4f3050d9d) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "orphan-worktree-reap",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "fb9ba3c043f95d0b675a114937cf29f4f3050d9d",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/orphan-worktree-dirs.js, scripts/repo-residue-sweep.js, their platforms/codex/plugin/scripts mirrors, docs/dev/scripts-index.md, docs/scripts-inventory.md, and hooks/tests/repo-residue-sweep.test.sh; evidence=both script and plugin copies share identical blob hashes (33498a214e and 9589226ae9), CLI arg validation restricts --orphan-root/--orphan-min-age-days to scan and non-auto reap and rejects negative/non-finite ages or --orphan-min-age-days without --orphan-root, evaluateOrphanDir fails closed via lstatSync on dir and .git, resolves relative gitdir targets against fs.realpathSync(dir), treats only ENOENT/ENOTDIR from statSync as missing, walks mtimes iteratively with lstatSync without following symlinks (failing closed to unreadable_tree), reapOrphanWorktreeDirs re-verifies orphan status and age and emits an audit line before fs.rmSync, targeted --worktree reap skips orphan reaping via onlyWt.length === 0, and tests cover old/new orphans, live healthy worktree negative control, audit output, and symlinked orphan-root with both existing and missing relative gitdir targets; conclusion=the orphan_worktree_dir contract is satisfied across code, plugin mirror, docs, and tests with no concrete in-scope MUST-FIX defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-IjDKF6",
+      "error": null,
+      "usage": {
+        "total_tokens": 31162,
+        "input_tokens": 13755,
+        "output_tokens": 17407,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e12f461cca83d8c1bc2a4d416564d849ab4a586b1311880d3038486107f93902",
+      "head_sha": "fb9ba3c043f95d0b675a114937cf29f4f3050d9d",
+      "read_sha": "fb9ba3c043f95d0b675a114937cf29f4f3050d9d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/orphan-worktree-dirs.js",
+      "mode": "100644",
+      "before": null,
+      "after": "33498a214ef74c30ab2b367de3be747540ea905b"
+    },
+    {
+      "path": "scripts/repo-residue-sweep.js",
+      "mode": "100755",
+      "before": "5a0e0b5111baf8ab0c5d69f3b9992aeb4a82475d",
+      "after": "9589226ae94e16fc5bf4a654901c593cbbda628a"
+    }
+  ]
+}

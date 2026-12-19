@@ -244,8 +244,6 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_CAPTURE_PAYLOAD` | Set to "1" to write hook payloads to disk for debugging (scripts/toggle-payload-capture.js). | off |  |
 | `AUTOPILOT_LEAK_GUARD_HOSTS` | Path of the per-user JSON host deny list (`{"strong":[...],"contextual":[...]}`) read by `scripts/leak-guard.js` and `scripts/redact-personal.js`; missing falls back to the local hostname only with one stderr notice, unreadable or malformed fails closed (exit 2). | `~/.autopilot/leak-guard-hosts.json` |  |
 | `AUTOPILOT_PM_OWN_FAULT_GATE` | PM seat Stop gate mode: `block` asks for a mechanism when an admission lacks one, `log` records without blocking, `off` skips the hook; every hit (a block that fires or a `log` record) appends phrase and mechanism presence to `state/pm-own-fault-gate.jsonl`. | `block` |  |
-| `AUTOPILOT_LEAD_JUDGE_PREFILTER` | Set to `0`, `off`, `false` or `no` to disable the lead-judge prefilter hook entirely. | on |  |
-| `AUTOPILOT_LEAD_JUDGE_MODEL` | Roster model or endpoint name the lead-judge prefilter asks to judge a lead reply. | `qwen-local` |  |
 
 ## Update notice
 

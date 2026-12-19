@@ -272,17 +272,6 @@
         ]
       },
       {
-        "matcher": "mcp__fleet__send",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lead-judge-prefilter.js",
-            "timeout": 6,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
         "matcher": "mcp__fleet__dispatch",
         "hooks": [
           {

@@ -3642,6 +3642,21 @@
       "note": "Exactly 0 stops fleet-hook-run.sh defaulting AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD and AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD to enforce for the fleet-hook binary (shipped default: enforce, Rust judges and blocks, node twin not started). Roll back one hook by setting its AUTOPILOT_HOOK_MODE_* to shadow (node judges). The node fallback path never sees the default."
     },
     {
+      "name": "AUTOPILOT_GATE_EVENTS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/_shared/hook-log.js",
+        "hooks/_shared/gate-preload.js",
+        "hooks/fleet-hook-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Gate event JSONL file path or off. Defaults to autopilot/gate-events.jsonl under the XDG state directory."
+    },
+    {
       "name": "AUTOPILOT_GUARD_STATS",
       "kind": "env",
       "audience": "internal",

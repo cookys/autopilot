@@ -743,3 +743,83 @@ test('PM seat with the flag still cannot read the real ~/.claude (claude-home-re
     rmScratch(temp);
   }
 });
+
+// ---- CLI-native `--force --reason <x>` (the fleet CLI has no --pm-force flag) ----
+
+function cliTwoCalls(tail) {
+  return `fleet task accept ${ID26}; fleet task reject ${ID26}${tail}`;
+}
+
+test('lib: the CLI-native --force --reason is read as a force reason (bare, quoted, = form)', () => {
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --force --reason "readback probe"' }), 'readback probe');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --reason ok --force' }), 'ok');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --force --reason=ok' }), 'ok');
+  // negative controls: --force alone, --reason alone, empty, other segment, quoted flag
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --force' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --reason ok' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --force --reason ""' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet a --force; fleet b --reason ok' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet a "--force" --reason ok' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet a --force --reason "x" > out' }), 'x');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet a --force --reason x>y' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet a --force --reason "$(date)"' }), '');
+  // an id mentioned only in the CLI reason is not the audit target
+  const other = '01M9AAAAAAAAAAAAAAAAAAAAAA';
+  assert.equal(pmForce.targetOf('Bash', { command: `fleet task accept ${ID26} --force --reason "see ${other}"` }), ID26);
+});
+
+test('pm-terminal-call-guard: PM seat with --force --reason passes a blocked call and writes one audit line', () => {
+  const home = mkScratch('pm-force-cli-');
+  try {
+    const r = runHook('pm-terminal-call-guard.js',
+      { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force --reason "readback probe"') }, session_id: 'pm-force-cli' },
+      { seat: PM, home });
+    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
+    const lines = auditLines(home);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].actor, PM);
+    assert.equal(lines[0].target, ID26);
+    assert.deepEqual(lines[0].skipped, ['pm-terminal-call-guard']);
+    assert.equal(lines[0].reason, 'readback probe');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('pm-terminal-call-guard: --force --reason from a non-PM seat is blocked + pm_force_not_pm; PM with --force only is blocked', () => {
+  const h1 = mkScratch('pm-force-cli-notpm-');
+  try {
+    const r = runHook('pm-terminal-call-guard.js',
+      { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force --reason "readback probe"') }, session_id: 'pm-force-cli-notpm' },
+      { seat: WORKER, home: h1 });
+    assert.equal(r.status, 2, `expected block, got ${r.status}`);
+    assert.match(r.stderr, /pm_force_not_pm/);
+    assert.equal(auditLines(h1).length, 0);
+  } finally {
+    rmScratch(h1);
+  }
+  const h2 = mkScratch('pm-force-cli-noreason-');
+  try {
+    const r = runHook('pm-terminal-call-guard.js',
+      { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force') }, session_id: 'pm-force-cli-noreason' },
+      { seat: PM, home: h2 });
+    assert.equal(r.status, 2, `expected block, got ${r.status}`);
+    assert.doesNotMatch(r.stderr, /pm_force_not_pm/);
+    assert.equal(auditLines(h2).length, 0);
+    assert.match(r.stderr, /--force --reason/); // the block message names the CLI-runnable form
+  } finally {
+    rmScratch(h2);
+  }
+});
+
+// Review fix (grok g1): every --reason value span in a --force segment is scrubbed from the audit
+// target, union-merged. Negative control: without --force the reason text is NOT scrubbed.
+test('pm-force: targetOf ignores ids in every --reason span (invalid first, valid later)', () => {
+  const idB = '01M7RSNEWJ85N4906CNC4Z3QFZ';
+  const t = (c) => pmForce.targetOf('Bash', { command: c });
+  assert.equal(t(`fleet task accept --force --reason "a\nb ${idB}" --reason "ok ${idB}" --reason=x${idB}`), null);
+  assert.equal(t(`fleet task accept --force --reason ok --reason "ok ${idB}"`), null);
+  assert.equal(t(`fleet task accept --force --pm-force --reason "r ${idB}"`), null);
+  // negative control: no raw --force -> the --reason text stays put
+  assert.equal(t(`fleet task accept --reason "ok ${idB}"`), idB);
+});

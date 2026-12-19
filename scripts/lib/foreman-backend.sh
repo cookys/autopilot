@@ -22,9 +22,20 @@ const result = {schema:'foreman-turn-result/1', turn, actions:[]};
 function reject(reason) { result.status='decision_rejected'; result.reason=reason; fs.writeFileSync(resultPath, JSON.stringify(result)); process.stdout.write('rejected 0'); process.exit(0); }
 let decision;
 try {
-  const envelope = JSON.parse(fs.readFileSync(stream, 'utf8'));
-  // The grok CLI puts the final message in `text` (kimi in `result`), sometimes inside a ```json fence.
-  const msg = String(typeof envelope.result === 'string' ? envelope.result : envelope.text).trim();
+  const raw = fs.readFileSync(stream, 'utf8');
+  let msg;
+  if (/^\s*\{"type":"(thread|turn|item)\./.test(raw)) {
+    // codex exec --json: JSONL events; the final message is the last completed agent_message item.
+    for (const line of raw.split('\n')) {
+      let j; try { j = JSON.parse(line); } catch { continue; }
+      if (j && j.type === 'item.completed' && j.item && j.item.type === 'agent_message' && typeof j.item.text === 'string') msg = j.item.text;
+    }
+    msg = String(msg).trim();
+  } else {
+    const envelope = JSON.parse(raw);
+    // The grok CLI puts the final message in `text` (kimi in `result`), sometimes inside a ```json fence.
+    msg = String(typeof envelope.result === 'string' ? envelope.result : envelope.text).trim();
+  }
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(msg);
   decision = JSON.parse(fenced ? fenced[1] : msg);
 } catch { reject('invalid JSON envelope or final message'); }

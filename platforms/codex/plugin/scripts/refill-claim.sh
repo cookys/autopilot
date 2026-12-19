@@ -80,19 +80,21 @@ STORE="${REFILL_CLAIM_STORE:-$state_root/refill-claims}"
 
 # A revision is the version when the caller has one; otherwise the version is a
 # stable digest of the ticket id alone so every start entry names the same key.
+# The derivation lives in lib/ticket-claim-key.js (shared with ticket-run.sh's claim
+# gate and its writeback re-check — one key, one code path, no drift).
 if [ "$CMD" = "version" ]; then
   [ -n "$TICKET" ] || usage
   node -e '
-    const crypto = require("crypto");
-    const rev = process.argv[1] || "";
-    const ticket = process.argv[2] || "";
+    const { digestOf } = require(process.argv[1]);
+    const rev = process.argv[2] || "";
+    const ticket = process.argv[3] || "";
     if (rev !== "") {
       if (!/^[A-Za-z0-9._-]{1,128}$/.test(rev) || rev === "." || rev === "..") process.exit(2);
       process.stdout.write(rev);
     } else {
-      process.stdout.write(crypto.createHash("sha256").update(ticket).digest("hex").slice(0, 32));
+      process.stdout.write(digestOf(ticket));
     }
-  ' -- "$REVISION" "$TICKET"
+  ' "$SELF_DIR/lib/ticket-claim-key.js" "$REVISION" "$TICKET"
   exit $?
 fi
 

@@ -382,7 +382,7 @@ function analyzeDir(dir, opts) {
   const blocks = extractHetero(o.heteroScript || path.join(REPO, 'scripts', 'dispatch-hetero.sh'));
   let tmp;
   try {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bl0372-an-'));
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-streamjson-an-'));
     let meta = {}; try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')); } catch (_) { /* optional */ }
     let resume = {}; try { resume = JSON.parse(fs.readFileSync(path.join(dir, 'resume.json'), 'utf8')); } catch (_) { /* optional */ }
     const profiles = {};
@@ -630,7 +630,7 @@ function runSelftest(opts) {
   const A = (d, an) => analyzeDir(d, Object.assign({ heteroScript: o.heteroScript }, an || {}));
   const red = (rep) => rep.verdict === 'FAIL';
   try {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bl0372-st-'));
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-streamjson-st-'));
     // positive baselines: the real converter passes on both shapes of data
     const base = A(ds('base'));
     const baseEarly = A(ds('base-early', { earlyResult: true }));

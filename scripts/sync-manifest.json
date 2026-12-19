@@ -21,6 +21,15 @@
       "trigger": []
     },
     {
+      "id": "check-tmp-prefix",
+      "title": "mktemp/mkdtemp tool-name prefix lint (log-only: reports and appends tmp-prefix-log.jsonl, never fails)",
+      "generator": null,
+      "check": "node scripts/check-tmp-prefix.js --log-only",
+      "fix": "use mktemp -d -t <tool>.XXXXXX or mkdtempSync(path.join(os.tmpdir(), '<tool>-')); log-only until the PM turns it into a gate",
+      "tier": "both",
+      "trigger": []
+    },
+    {
       "id": "check-canonical-invariants",
       "title": "cross-file invariants (severity vocab, reviewer anchor, model-routing mirror)",
       "generator": null,

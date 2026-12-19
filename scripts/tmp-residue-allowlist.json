@@ -19,7 +19,7 @@
   },
   {
    "file": "scripts/bg-quiet.sh",
-   "match": "WATCH_ERR_FILE=\"$(mktemp)\"",
+   "match": "WATCH_ERR_FILE=\"$(mktemp -t bg-quiet.XXXXXX)\"",
    "reason": "Bare mktemp captures watch stderr and is explicitly removed immediately after reading it."
   },
   {
@@ -190,42 +190,42 @@
   },
   {
    "file": "scripts/distill-sync-setup.sh",
-   "match": "tmp=\"$(mktemp)\"",
+   "match": "tmp=\"$(mktemp -t distill-sync-setup.XXXXXX)\"",
    "reason": "Bare mktemp; consumed by `mv \"$tmp\" \"$gi\"` in the same branch."
   },
   {
    "file": "scripts/ladder-run.sh",
-   "match": "mktemp)",
+   "match": "mktemp -t ladder-run.XXXXXX)",
    "reason": "Bare mktemp; every path removes or mv-consumes it explicitly (rm -f / mv on success and failure); no trap."
   },
   {
    "file": "scripts/preflight-release.sh",
-   "match": "out=\"$(mktemp)\"",
+   "match": "out=\"$(mktemp -t preflight-release.XXXXXX)\"",
    "reason": "Bare mktemp; removed by `rm -f \"$out\"` after the check."
   },
   {
    "file": "scripts/probe-engine-capability.sh",
-   "match": "PROBE_ERR_FILE=\"$(mktemp)\"",
+   "match": "PROBE_ERR_FILE=\"$(mktemp -t probe-engine-capability.XXXXXX)\"",
    "reason": "Bare mktemp; `trap ... EXIT INT TERM` naming it is installed a few lines later and the normal path rm -f's it."
   },
   {
    "file": "scripts/probe-engine-capability.sh",
-   "match": "PROBE_CWD=\"$(mktemp -d)\"",
+   "match": "PROBE_CWD=\"$(mktemp -d -t probe-engine-capability.XXXXXX)\"",
    "reason": "Bare mktemp -d; `trap ... EXIT INT TERM` naming it is installed a few lines later and the normal path rm -rf's it."
   },
   {
    "file": "scripts/probe-engine-capability.sh",
-   "match": "PROBE_ROOT=\"$(mktemp -d)\"",
+   "match": "PROBE_ROOT=\"$(mktemp -d -t probe-engine-capability.XXXXXX)\"",
    "reason": "Bare mktemp -d; the same `trap ... EXIT INT TERM` (naming PROBE_ROOT) is installed a few lines later and the normal path rm -rf's it."
   },
   {
    "file": "scripts/qualification-sweep.sh",
-   "match": "pd=$(mktemp -d)",
+   "match": "pd=$(mktemp -d -t qualification-sweep.XXXXXX)",
    "reason": "Bare mktemp -d; removed by rm -rf on both the failure and the success path of the function."
   },
   {
    "file": "scripts/sync-opencode-plugin.sh",
-   "match": "TMP=\"$(mktemp -d)\"",
+   "match": "TMP=\"$(mktemp -d -t sync-opencode-plugin.XXXXXX)\"",
    "reason": "Bare mktemp -d; `trap 'rm -rf \"$TMP\"' EXIT` is installed on the next line."
   },
   {
@@ -245,7 +245,7 @@
   },
   {
    "file": "scripts/dispatch-author.sh",
-   "match": "CNATIVE_CWD=\"$(mktemp -d)\"",
+   "match": "CNATIVE_CWD=\"$(mktemp -d -t dispatch-author.XXXXXX)\"",
    "reason": "Bare mktemp -d; removed by cleanup() (EXIT trap) and explicitly after use."
   },
   {
@@ -370,7 +370,7 @@
   },
   {
    "file": "scripts/probes/p1.sh",
-   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d -t probe-p1.XXXXXX)\"",
    "reason": "Probe fixture directory removed by the following EXIT trap."
   },
   {
@@ -405,7 +405,7 @@
   },
   {
    "file": "scripts/probes/p2.sh",
-   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d -t probe-p2.XXXXXX)\"",
    "reason": "Probe fixture directory removed by the following EXIT trap."
   },
   {
@@ -450,7 +450,7 @@
   },
   {
    "file": "scripts/probes/p3.sh",
-   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d -t probe-p3.XXXXXX)\"",
    "reason": "Probe fixture directory removed by the following EXIT trap."
   },
   {
@@ -495,7 +495,7 @@
   },
   {
    "file": "scripts/probes/p4.sh",
-   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d -t probe-p4.XXXXXX)\"",
    "reason": "Probe fixture directory removed by the following EXIT trap."
   },
   {
@@ -540,7 +540,7 @@
   },
   {
    "file": "scripts/plan-sync-run.sh",
-   "match": "tmp=\"$(mktemp -d)\"",
+   "match": "tmp=\"$(mktemp -d -t plan-sync-run.XXXXXX)\"",
    "reason": "Bare temporary directory removed by the EXIT trap on this line."
   },
   {

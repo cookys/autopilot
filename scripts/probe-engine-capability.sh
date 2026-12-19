@@ -326,15 +326,15 @@ fi
 
 # 2. Check if we should execute live spend
 if [ "$LIVE_SPEND" -eq 1 ] && [ "$BINARY_FOUND" -eq 1 ]; then
-  PROBE_ERR_FILE="$(mktemp)"
+  PROBE_ERR_FILE="$(mktemp -t probe-engine-capability.XXXXXX)"
   PROBE_EXIT=0
   # A quota probe only needs the API to reply — it must never run tools or mutate the
   # caller's repo. Run every runner READ-ONLY in a scratch cwd, WITHOUT any auto-approve /
   # skip-permissions flag (a text-only "reply OK" needs no tools; headless -p has no TTY so
   # a denied tool auto-denies). Only the exit code matters here (quota detection). (gpt-5.5 R6.)
-  PROBE_CWD="$(mktemp -d)"
+  PROBE_CWD="$(mktemp -d -t probe-engine-capability.XXXXXX)"
   # opencode plan files + v2 seat root: its own scratch dir, never derived from PROBE_CWD (v1 `--dir` stays an empty dir)
-  PROBE_ROOT="$(mktemp -d)"
+  PROBE_ROOT="$(mktemp -d -t probe-engine-capability.XXXXXX)"
   # Clean up scratch state even if the probed runner times out or the script is
   # interrupted (SIGINT/SIGTERM) — otherwise PROBE_CWD/PROBE_ERR_FILE leak, accumulating
   # scratch dirs and possibly-sensitive runner output (gpt-5.5 R7). The explicit rm's on

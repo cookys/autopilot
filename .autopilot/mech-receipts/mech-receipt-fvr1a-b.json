@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-fvr1a-b.md@dd55af4d7de4bfa5f9ddff88e219aae27cae834e#fvr1a-b",
+  "plan_base_sha": "dd55af4d7de4bfa5f9ddff88e219aae27cae834e",
+  "trio_artifact": "trio-fvr1a-b.json",
+  "pm_ruling": "01MA6YCH9C97Z91X06BMA4GBMC",
+  "note": "PM ruling 01MA6YCH9C97Z91X06BMA4GBMC: one single-seat SHIP-AS-IS review (of b45aa01c77a0cec21063ff2849a4b1846ad9fb6c) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "fvr1a-b",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b45aa01c77a0cec21063ff2849a4b1846ad9fb6c",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/recent-readback.js and the identical codex mirror, recent-readback.test.js acceptance cases, fleet recent.rs select/select_page/render_held plus recent-store.ts append/query; evidence=cross-page test returns ID(7) and ID(10) once as in_context with the original texts and issues --since/--before; the 49-row case with since_found true and cursor_evicted false asserts gaps [{from:11,to:11}] while the seq-30 FYI stays in_context and non-FYI items omit bodies; the 9KB body is cut to 8192 bytes with truncated and original_bytes 9216; a null original yields original_unavailable and no item; full_content is stored complete before original() and the new test expects the capped body instead of original_unavailable; --held reads h.held and evicted is p.evicted===true; CLI pages are oldest-first, --before uses the oldest id, and CLI JSON keeps full_content; conclusion=the §6 1A readback cases and the prior inline full_content failure are met in both copies, with tests that fail on the old note() path, so no reachable MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-XFi42F",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "84a1870eb02b62924f3dee0e3604d4206239c94f0d508a3871144e61cb3bf4db",
+      "head_sha": "b45aa01c77a0cec21063ff2849a4b1846ad9fb6c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/recent-readback.js",
+      "mode": "100644",
+      "before": null,
+      "after": "9e8ad4db63d452fb11a0209f2d9a7421de0c858f"
+    }
+  ]
+}

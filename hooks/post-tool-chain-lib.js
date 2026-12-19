@@ -305,6 +305,23 @@ const PRE_MEMBERS = [
   'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
   'claude-home-read-guard', 'lease-reclaim-guard'
 ];
+// hookcpu5: Bash-command prefilter. A PRE member that is registered for Bash but only acts on a command carrying certain
+// words is not loaded or run at all when the command lacks them (module load + lex was the CPU, ~36 rows per window for
+// decision-gate-guard / class-close-guard). Each predicate is a NECESSARY condition: it is the member's own first gate (or a
+// superset of it), tested on the command with quotes/backslashes removed so `f"leet" se'nd'` still counts. Every doubt runs
+// the member. A skipped member writes no pass row. AUTOPILOT_PRE_PREFILTER=0 is the rollback switch.
+const PRE_BASH_NEEDS = {
+  'decision-gate-guard': (c) => c.includes('fleet') && c.includes('send'),
+  'decision-recall-guard': (c) => c.includes('fleet') && (c.includes('send') || c.includes('reply')),
+  'class-close-guard': (c) => c.includes('fleet') && c.includes('task') && (c.includes('result') || c.includes('close')),
+  'patrol-retire-guard': (c) => c.includes('systemctl'),
+  'pm-intake-c': (c) => c.includes('fleet') || c.includes('open-decision')
+};
+function preBashSkip(stem, toolName, command) {
+  if (toolName !== 'Bash' || typeof command !== 'string' || process.env.AUTOPILOT_PRE_PREFILTER === '0') return false;
+  const needs = PRE_BASH_NEEDS[stem];
+  return !!needs && !needs(command.replace(/['"\\]/g, ''));
+}
 const DECISION_RANK = { deny: 3, ask: 2, allow: 1 };
 
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
@@ -622,7 +639,12 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   if (!members) members = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
   const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
   let toolName = '';
-  try { toolName = JSON.parse(stdin).tool_name || ''; } catch { /* unreadable payload: only the '.*' members run */ }
+  let bashCommand;
+  try {
+    const payload = JSON.parse(stdin);
+    toolName = payload.tool_name || '';
+    if (event === 'PreToolUse' && payload.tool_input) bashCommand = payload.tool_input.command;
+  } catch { /* unreadable payload: only the '.*' members run */ }
   // The tool itself may have written to a task (accept, cancel, comment ...): a cached `task show` for any id in its
   // input predates that write, so drop it before any member reads (C2).
   if (event === 'PostToolUse' && /^(?:mcp__fleet__.*|Bash)$/.test(toolName)) {
@@ -640,6 +662,7 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   const units = [];
 
   for (const stem of selected) {
+    if (event === 'PreToolUse' && preBashSkip(stem, toolName, bashCommand)) continue;
     if (stem === 'opt-in-multiplexer' &&
         !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName)) {
       continue;
@@ -671,5 +694,5 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
 
 module.exports = {
   MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
-  writeAll, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, mergeResults, runParallel
+  writeAll, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
 };

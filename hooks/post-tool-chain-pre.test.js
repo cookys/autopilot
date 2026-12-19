@@ -114,13 +114,14 @@ test('permissionDecision: deny beats ask beats allow; additionalContext is joine
     'foreman-guard': j('deny', 'r-deny', 'c2'),
     'pm-intake-c': j('ask', 'r-ask', 'c3')
   });
-  const r = run(bash('ls'), { AUTOPILOT_PTC_DIR: dir });
+  // pm-intake-c is prefiltered to commands naming fleet / open-decision (hookcpu5), so this command names fleet
+  const r = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir });
   const o = JSON.parse(r.out.toString());
   assert.strictEqual(r.code, 0);
   assert.strictEqual(o.hookSpecificOutput.permissionDecision, 'deny');
   assert.strictEqual(o.hookSpecificOutput.permissionDecisionReason, 'r-deny');
   assert.strictEqual(o.hookSpecificOutput.additionalContext, 'c1\nc2\nc3');
-  const off = run(bash('ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0' });
+  const off = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0' });
   assert.ok(r.out.equals(off.out));
 });
 

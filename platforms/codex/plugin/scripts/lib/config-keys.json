@@ -9692,6 +9692,19 @@
       "summary": "The config.json format version you last reviewed (current: 1). Missing counts as 0. Autopilot never writes it; set it to the current number after reading the upgrade check, which then stops listing changes up to that number."
     },
     {
+      "name": "AUTOPILOT_OUTBOX",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fleet-readonly-shim.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-dispatch outbox directory (plan 2026-12-19-sandbox-outbox P1) set by dispatch-hetero into the sandbox env; the read-only broker shim appends a broker write failure to <dir>/comments.jsonl there as a fallback. Created by P1; the shim tolerates the env being absent."
+    },
+    {
       "name": "AUTOPILOT_OUTBOX_DIR",
       "kind": "env",
       "audience": "internal",

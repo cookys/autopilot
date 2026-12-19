@@ -4105,12 +4105,19 @@ sandbox_setup() {
   fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     local fleet_bin
-    fleet_bin="$(command -v fleet)" || return 1
+    fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+    command -v "$fleet_bin" >/dev/null 2>&1 || return 1
+    # Plan 2026-12-19-sandbox-outbox P2 (Fleet-Task 01MA7EBAFSQSQH32QBSQSS1MKT): the broker is
+    # read-only + LIMITED WRITE. The allowed ticket id crosses the boundary as argv from OUTSIDE
+    # the sandbox — never from the sandbox's own self-report — together with the engine and
+    # dispatch-id that build the `[sandbox <engine> <dispatch-id>]` message prefix. The broker
+    # re-derives the ticket's child set from the real fleet on every write request.
+    local broker_ticket="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
     FLEET_BROKER_DIR="$(mktemp -d "$SANDBOX_TMP/fleet-readonly-XXXXXX")" || return 1
     mkdir -p "$FLEET_BROKER_DIR/bin" || return 1
     cp "$SELF_DIR/lib/fleet-readonly-shim.js" "$FLEET_BROKER_DIR/bin/fleet" || return 1
     chmod 755 "$FLEET_BROKER_DIR/bin/fleet" || return 1
-    node "$SELF_DIR/lib/fleet-readonly-broker.js" "$FLEET_BROKER_DIR/s" "$fleet_bin" &
+    node "$SELF_DIR/lib/fleet-readonly-broker.js" "$FLEET_BROKER_DIR/s" "$fleet_bin" "$broker_ticket" "$(current_runner_name)" "${DISPATCH_RUN_ID:-}" &
     FLEET_BROKER_PID=$!
     local n
     for n in {1..100}; do

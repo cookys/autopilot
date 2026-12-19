@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-rustsw-native-enforce.md@c29aed8dfa02c13c543902d89635b531267086b8#rustsw-native-enforce",
+  "plan_base_sha": "c29aed8dfa02c13c543902d89635b531267086b8",
+  "trio_artifact": "trio-rustsw-native-enforce.json",
+  "pm_ruling": "01MA6DZZG4855HAXVFJ3XGNE9V",
+  "note": "PM ruling 01MA6DZZG4855HAXVFJ3XGNE9V: one single-seat SHIP-AS-IS review (of 1a11bd117a565b9e37005127036f923fbe30f159) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "rustsw-native-enforce",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1a11bd117a565b9e37005127036f923fbe30f159",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/fleet-hook-run.sh default-enforce export and node_fallback unset; AUTOPILOT_NATIVE_ENFORCE plus per-hook shadow rollback; both config-keys.json copies; scripts/hook-native-status.sh and the codex mirror; hooks/tests/fleet-hook-run-native-enforce.test.sh; docs inventory entries evidence=enforce is exported only after the FLEET_HOOK_OFF/missing-binary node_fallback_replay return, and only when the mode env is empty and AUTOPILOT_NATIVE_ENFORCE is not exactly 0; node_fallback unsets just those defaulted vars so a later node run keeps shadow; an explicit shadow leaves nativeenf_* empty so it is preserved; the test requires both hooks to record exactly bin:enforce,enforce (no node line), shadow-without-marker to start node, and missing binary plus FLEET_HOOK_OFF=1 to record node lines with modes -,-; the status script prints FLEET_HOOK_OFF, FLEET_HOOK_NODE, binary presence, route, and effective modes from env and the binary file mode only, and its tests expect enforce on the binary route and shadow when the route is node or the mode is set to shadow; AUTOPILOT_NATIVE_ENFORCE is registered with the shadow rollback in the note; the script never reads ~/.claude or prints credentials conclusion=this squash matches the previously shipped tree: the ship default is Rust enforce without starting the node twin, shadow or AUTOPILOT_NATIVE_ENFORCE=0 rolls back to node judgment, the negative controls hold, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-feeKs0",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 1,
+      "diff_sha256": "1d8b34d2461878ec684b111186e59d051cd88b043aa0c9b3394b2a243ea5aebc",
+      "head_sha": "1a11bd117a565b9e37005127036f923fbe30f159"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/fleet-hook-run.sh",
+      "mode": "100755",
+      "before": "ebefc3e877544184909e520f628d7190db311f9d",
+      "after": "ebabd746dcf04d266f8de590bf20c227a8a5648d"
+    },
+    {
+      "path": "scripts/hook-native-status.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "ae24211faee1cf7cda912604031bd8b5c12a61cd"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "bf755f406a44526c4b799d41c4fff7244511ba8b",
+      "after": "22eee972f65a77feb0712c3071834e5295c7365d"
+    }
+  ]
+}

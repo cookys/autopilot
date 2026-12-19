@@ -9698,11 +9698,12 @@
       "class": "plumbing",
       "default": null,
       "readers": [
+        "scripts/dispatch-hetero.sh",
         "scripts/lib/fleet-readonly-shim.js"
       ],
       "doc": null,
       "relates": [],
-      "note": "Per-dispatch outbox directory (plan 2026-12-19-sandbox-outbox P1) set by dispatch-hetero into the sandbox env; the read-only broker shim appends a broker write failure to <dir>/comments.jsonl there as a fallback. Created by P1; the shim tolerates the env being absent."
+      "note": "Per-dispatch outbox directory (plan 2026-12-19-sandbox-outbox P1/P2). dispatch-hetero binds a leaf path writable-only into a --sandbox bwrap worker (<state root>/outbox/<ticket>/<dispatch-id>) and exports AUTOPILOT_OUTBOX to it; the read-only broker shim appends a broker write failure to <dir>/comments.jsonl there as a fallback. Collected afterwards by scripts/outbox-collect.sh. Written for the worker, never read by the rail; the shim tolerates the env being absent."
     },
     {
       "name": "AUTOPILOT_OUTBOX_DIR",
@@ -12048,7 +12049,7 @@
       "name": "AUTOPILOT_OUTBOX_BACKOFF_MIN_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12060,7 +12061,7 @@
       "name": "AUTOPILOT_OUTBOX_BACKOFF_MAX_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12072,26 +12073,13 @@
       "name": "AUTOPILOT_OUTBOX_DEAD_AGE_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
       ],
       "doc": null,
       "relates": []
-    },
-    {
-      "name": "AUTOPILOT_OUTBOX",
-      "kind": "env",
-      "audience": "internal",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "scripts/dispatch-hetero.sh"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Leaf path bound writable-only into a --sandbox bwrap worker (<state root>/outbox/<ticket>/<dispatch-id>, exported as AUTOPILOT_OUTBOX); collected afterwards by scripts/outbox-collect.sh. Written for the worker, never read by the rail."
     },
     {
       "name": "AUTOPILOT_OUTBOX_COLLECT_DEST",
@@ -12136,7 +12124,7 @@
       "name": "AUTOPILOT_OUTBOX_IDLE_EXIT_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"
@@ -12148,7 +12136,7 @@
       "name": "AUTOPILOT_OUTBOX_SEND_TIMEOUT_MS",
       "kind": "env",
       "audience": "internal",
-      "class": "test_seam",
+      "class": "tuning",
       "default": null,
       "readers": [
         "scripts/fleet-outbox-drain.js"

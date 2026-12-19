@@ -319,7 +319,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap pm-terminal-call-guard"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
           },
           {
             "type": "command",

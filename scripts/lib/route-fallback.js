@@ -24,12 +24,11 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
-const CHAINS = Object.freeze({
-  implementation: Object.freeze(['glm', 'sonnet', 'astra']),
-  tests: Object.freeze(['glm', 'sonnet', 'astra']),
-  summary: Object.freeze(['local', 'sonnet']),
-  research: Object.freeze(['neon', 'sonnet']),
-});
+// Chains (first choice wins again as soon as its probe is up; no table edit). The chain
+// values are DATA, not code: loadFallbackChain() (scripts/lib/fallback-chain.js) merges
+// an operator file (AUTOPILOT_FALLBACK_CHAIN_FILE or $HOME/.autopilot/fallback-chain.json)
+// over the builtin list in fallback-chain.js, the fallback of last resort.
+const { loadFallbackChain, BUILTIN_CP_CHAINS: CHAINS } = require('./fallback-chain.js');
 
 const ENGINE_RANK = Object.freeze({
   local: 0, glm: 0, qwen: 0,
@@ -351,7 +350,7 @@ function chainForBrief(prompt) {
   const facts = briefFacts(prompt);
   if (!facts.typeId) return null;
   if ((facts.typeId === 'summary' || facts.typeId === 'research') && facts.priv) return null;
-  const chain = CHAINS[facts.typeId];
+  const chain = loadFallbackChain().chains[facts.typeId];
   return chain || null;
 }
 

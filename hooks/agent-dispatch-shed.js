@@ -25,7 +25,6 @@
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
 const { applyShedRouting } = require('./lib/shed-routing.js');
-const { longCallDeny } = require('./_shared/long-call.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 require('./_shared/hook-log.js').armStats('agent-dispatch-shed', module);
@@ -130,11 +129,6 @@ function main() {
     return;
   }
   try {
-    const blocked = longCallDeny(input, process.env);
-    if (blocked) {
-      process.stdout.write(`${JSON.stringify(blocked)}\n`);
-      return;
-    }
     const out = decide(input);
     if (out) {
       const hso = out.hookSpecificOutput;

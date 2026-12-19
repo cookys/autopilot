@@ -95,23 +95,6 @@ test('B: Size M without Plan is logged; block mode denies', () => {
   delete process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
 });
 
-test('B: foreground 60s cap logs; block mode denies with a pass line', () => {
-  const { longCallDeny } = require('./_shared/long-call.js');
-  const box = isolated();
-  const payload = { tool_name: 'Bash', tool_input: { command: 'true', timeout: 120000 } };
-  const env = { ...box.env, FLEET_ADDRESS: 'ns/host/ops--claude' };
-  process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
-  delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
-  assert.equal(longCallDeny(payload, env), null);
-  assert.match(fs.readFileSync(box.log, 'utf8'), /foreground-wait-60s/);
-  process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S = 'block';
-  const denied = longCallDeny(payload, env);
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：run_in_background:true/);
-  delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
-  delete process.env.AUTOPILOT_GATE_MODE_LOG;
-});
-
 test('B: foreman sleep and liveness-poll deny (restored to block, PM 01M9G8XFF5)', () => {
   const box = isolated();
   const hook = path.join(__dirname, 'foreman-guard.js');

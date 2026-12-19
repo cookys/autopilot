@@ -78,6 +78,19 @@
       "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, when the default-off opt-in sub-stem subagent-refill-hint computes hints."
     },
     {
+      "name": "AUTOPILOT_GATE_OWNER_SEATS",
+      "kind": "env",
+      "audience": "user",
+      "group": "Dispatch and fleet",
+      "default": "unset",
+      "readers": [
+        "scripts/gate-prune.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "JSON mapping owner_repo to full seat addresses for gate-prune delete-code tickets; if no seat can be resolved, it reports owner_unresolved and opens no ticket."
+    },
+    {
       "name": "AUTOPILOT_GATE_RECEIPT",
       "kind": "env",
       "audience": "internal",
@@ -6202,11 +6215,11 @@
       "group": "hooks",
       "default": null,
       "readers": [
-        "hooks/pm-terminal-call-guard.js"
+        "hooks/dispatch-model-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
+      "summary": "Seat name checked against a task's registered executors when dispatch-model-guard verifies the executor go approval (FLEET_SEAT fallback when unset). Unset falls back to the FLEET_SEAT whoami lookup."
     },
     {
       "name": "AUTOPILOT_SESSION",
@@ -10422,6 +10435,27 @@
       "doc": null,
       "relates": [],
       "note": "Optional override path to a review-loop chain.json read by seat-fallback.js when inferring implementer_family."
+    },
+    {
+      "name": "AUTOPILOT_FALLBACK_CHAIN_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "group": "routing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fallback-chain.js",
+        "scripts/lib/seat-fallback.js",
+        "scripts/lib/route-fallback.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_HOME",
+        "AUTOPILOT_CHAIN_FILE",
+        "AUTOPILOT_NONCQ_POOLS",
+        "AUTOPILOT_PACE_ROLES"
+      ],
+      "note": "Optional override path to the fallback-chain data file (chains/pools/role_models JSON) that loadFallbackChain() reads before ${AUTOPILOT_HOME:-$HOME/.autopilot}/fallback-chain.json; a bad file falls back to the builtin routing-table chains with one stderr warn and never blocks. The single read point is scripts/lib/fallback-chain.js; seat-fallback.js, route-fallback.js and the dispatch-ticket dry-run line consume it."
     },
     {
       "name": "qc_panel.codex_quota_substitutes",

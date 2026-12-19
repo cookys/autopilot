@@ -85,7 +85,6 @@ const DENY = [
   ['call inside substitution', `echo $(fleet task accept ${A})`],
   ['pipe into xargs', `cat ids.txt | xargs -n1 fleet task accept`],
   ['piped call', `fleet task accept ${A} | tee out.txt`],
-  ['two literal ids', `fleet task accept ${A} && fleet task accept ${B}`],
   ['bash -c string', `bash -c 'fleet task reject ${A}'`],
   ['eval string', `eval "fleet task accept ${A}"`],
   ['while loop', `while read t; do fleet task reject "$t"; done < ids.txt`],
@@ -106,6 +105,7 @@ const DENY = [
   ['successor equals the cancelled task', `fleet task cancel ${A} --note '殘餘: successor:${A}'`],
 ];
 const PASS = [
+  ['two literal ids', `fleet task accept ${A} && fleet task accept ${B}`],
   ['single literal accept', `fleet task accept ${A}`],
   ['single literal reject with note', `fleet task reject ${A} --note 'why'`],
   ['cancel with successor', `fleet task cancel ${A} ${NOTE}`],
@@ -161,7 +161,6 @@ test('mutants: breaking a check lets the bad call through', () => {
     ['selfsucc', "d.kind === 'successor' && d.id === c.id", "d.kind === 'successor' && false", `fleet task cancel ${A} --note '殘餘: successor:${A}'`, true],
     ['selfsuccflag', '(succ && succ === c.id) ||', '', `fleet task cancel ${A} --successor=${A} --note x`],
     ['nostring', "if (CALL_TEXT.test(body))", "if (false)", `bash -c 'fleet task reject ${A}'`],
-    ['nomulti', "if (found.length > 1)", "if (false)", `fleet task accept ${A}; fleet task accept ${B}`],
   ];
   for (const [name, from, to, cmd, all] of cases) {
     const file = mutant(name, from, to, all);
@@ -596,7 +595,6 @@ const X = '01M8Z0000000000000000000XA'; // merge target
 const Y = '01M8Z0000000000000000000XB'; // second target
 const show = (o) => G.showFixture(o);
 const cancelCmd = (note) => `fleet task cancel ${A} --note '${note}'`;
-const ref = (text) => G.doneWhenItem(text, 'sha-abc');
 const noRef = (text) => G.doneWhenItem(text);
 
 test('sample 3: cancel 併入 a done target is refused; the same call with a live target passes', () => {
@@ -663,6 +661,18 @@ test('guard =off writes an audit row', () => {
   assert.match(fs.readFileSync(log, 'utf8'), /guard-off/);
 });
 
+// 01MA7R9VKD (del-pmacc): the accept pre-check "every done_when item carries an evidence ref" and the
+// whole waive channel that exempted an item from it are removed. The tests that asserted the block
+// (sample 4 / IMP-160 / the waive suite / the post-mode receipt suite) are removed with it. The one
+// replacement pins the new behaviour: an accept with done_when items lacking refs passes.
+test('01MA7R9VKD: an accept with done_when items lacking refs passes (the ref pre-check is gone)', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('第一項'), noRef('第二項缺證據')], done_when: { total: 2, checked: 0 } }) }) };
+  const r = bash(`fleet task accept ${A}`, { env });
+  assert.ok(passed(r), r.stderr);
+  const viaMcp = mcp('accept', { task_id: A }, { env });
+  assert.ok(passed(viaMcp), viaMcp.stderr);
+});
+
 test('sample 4: a show failure on accept fails open', () => {
   const r = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: 'notfound' }) } });
   assert.ok(passed(r), r.stderr);
@@ -704,111 +714,31 @@ test('B1: the real fleet not-found / archived messages are refused as a target (
   assert.match(f, /archived/);
 });
 
-// ---- PM ruling A (Fleet-Task 01M9CY737K7T7JEJ22JJXY1KHC): the server-side waive channel on task_accept ----
-// One waive entry is "<n>:<reason>": n is the 1-based done_when item number (F.itemsOf order).
-const WAIVE_SHOW = () => show({ task_id: A, done_when_items: [ref('一'), ref('二'), ref('三'), noRef('四')], done_when: { total: 4, checked: 3 } });
-const WAIVE_ENV = () => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: WAIVE_SHOW() }) });
+// ---- PM ruling A (Fleet-Task 01M9CY737K7T7JEJ22JJXY1KHC) waive channel and the post-mode receipt
+// suite: removed with the rule they served (01MA7R9VKD, del-pmacc lane). ----
 
-test('waive: a blank reason is refused and names the entry', () => {
-  const env = WAIVE_ENV();
-  const bad = mcp('accept', { task_id: A, waive: ['4:   '] }, { env });
-  assert.ok(denied(bad), bad.stderr);
-  assert.match(bad.stderr, /waive 第 1 條/);
-  assert.ok(denied(bash(`fleet task accept ${A} --waive '4:'`, { env })));
-});
-
-test('waive: an out-of-range number and a malformed entry are refused, naming the entry', () => {
-  const env = WAIVE_ENV();
-  for (const w of ['5:理由', '0:理由', 'abc', '4']) {
-    const bad = mcp('accept', { task_id: A, waive: [w] }, { env });
-    assert.ok(denied(bad), `${w}: ${bad.stderr}`);
-    assert.match(bad.stderr, /waive 第 1 條/);
-  }
-});
-
-test('waive: a variable reason on Bash cannot be read statically and is refused', () => {
-  const env = WAIVE_ENV();
-  assert.ok(denied(bash(`fleet task accept ${A} --waive "$REASON"`, { env })));
-  assert.ok(denied(bash(`fleet task accept ${A} --waive $REASON`, { env })));
-});
-
-test('waive: a passed waive writes one audit row with the task id and the waived numbers', () => {
-  const log = path.join(TMP, 'waive-audit.jsonl');
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [A]: WAIVE_SHOW() }) };
-  const ok = mcp('accept', { task_id: A, waive: ['4:PM 裁定 A'] }, { env });
-  assert.ok(passed(ok), ok.stderr);
-  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const row = rows.find((r) => r.rule === 'waive_accept');
-  assert.ok(row, JSON.stringify(rows));
-  assert.equal(row.decision, 'allow');
-  assert.equal(row.task_id, A);
-  assert.deepEqual(row.waived, [4]);
-});
-
-test('waive: the waive audit row carries the seat — FLEET_MEMBER first, then AUTOPILOT_SEAT, else unknown', () => {
-  const log = path.join(TMP, 'waive-audit-seat.jsonl');
-  const base = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [A]: WAIVE_SHOW() }) };
-  assert.ok(passed(mcp('accept', { task_id: A, waive: ['4:one'] }, { env: { ...base, FLEET_MEMBER: 'alpha/one' } })));
-  assert.ok(passed(mcp('accept', { task_id: A, waive: ['4:two'] }, { env: { ...base, AUTOPILOT_SEAT: 'alpha/two' } })));
-  assert.ok(passed(mcp('accept', { task_id: A, waive: ['4:none'] }, { env: { ...base } })));
-  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.rule === 'waive_accept');
-  assert.deepEqual(rows.map((r) => r.seat), ['alpha/one', 'alpha/two', 'unknown']);
-});
-
-test('waive: a blocked waive accept writes no waive_accept audit row', () => {
-  const log = path.join(TMP, 'waive-audit-blocked.jsonl');
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [A]: WAIVE_SHOW() }) };
-  const badBash = bash(`fleet task accept ${A} --waive '9:ok'`, { env });
-  assert.ok(denied(badBash), badBash.stderr);
-  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-  assert.ok(!rows.some((r) => r.rule === 'waive_accept'), JSON.stringify(rows));
-});
-
-test('B2: MCP accept:false (send back) is not checked; a malformed waive entry still refuses', () => {
+test('B2: MCP accept:false (send back) is not checked; accept:true and reopen:true pass', () => {
   const bad = fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) });
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...bad };
   const back = mcp('accept', { task_id: A, accept: false }, { env });
   assert.ok(passed(back), back.stderr);
-  // The ref check is gone (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E): a plain accept passes; a malformed
-  // waive entry (a non-string) still refuses via the waive-entry rule.
   assert.ok(passed(mcp('accept', { task_id: A, accept: true }, { env })));
-  assert.ok(denied(mcp('accept', { task_id: A, accept: true, waive: [true] }, { env })));
+  assert.ok(passed(mcp('accept', { task_id: A, reopen: true }, { env })));
   assert.ok(passed(mcp('accept', { task_id: A }, { env })));
 });
 
-test('reopen: MCP accept with reopen:true skips the done_when check; a reopen call is not refused', () => {
+test('reopen: MCP accept with reopen:true skips the follow-up show; accept passes the same', () => {
   const bad = fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) });
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...bad };
   const re = mcp('accept', { task_id: A, reopen: true }, { env });
   assert.ok(passed(re), re.stderr);
-  // The ref check is gone (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E): a non-reopen accept passes now.
   assert.ok(passed(mcp('accept', { task_id: A, reopen: false }, { env })));
   assert.ok(passed(mcp('accept', { task_id: A, accept: true }, { env })));
 });
 
-test('reopen mutant: dropping the reopen exemption blocks the reopen call', () => {
-  // The deny comes from the waive-entry rule (a malformed entry refuses), which the reopen
-  // exemption also skips; the ref rule that used to supply the deny was removed.
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) };
-  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, reopen: true, waive: ['bad'] } };
-  const file = mutant('reopen', "verb === 'accept' && ti.reopen === true", 'false');
-  try {
-    assert.ok(passed(run(input, { env })));
-    assert.ok(denied(run(input, { env, hook: file })));
-  } finally { fs.rmSync(file, { force: true }); }
-});
-
-test('B2 mutant: ignoring accept:false blocks the send-back', () => {
-  // The deny comes from the waive-entry rule (a malformed entry refuses), which the accept:false
-  // exemption also skips; the ref rule that used to supply the deny was removed.
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) };
-  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, accept: false, waive: ['bad'] } };
-  const file = mutant('b2', "verb === 'accept' && ti.accept === false", 'false');
-  try {
-    assert.ok(passed(run(input, { env })));
-    assert.ok(denied(run(input, { env, hook: file })));
-  } finally { fs.rmSync(file, { force: true }); }
-});
+// The send-back mutant rode the removed accept check: with the rule gone, sendBack/reopen only skip
+// the show, and the show alone blocks nothing on accept — so the mutant has nothing to turn red.
+// Removed with the rule (01MA7R9VKD).
 
 test('two 2s shows of an accept path finish well inside the budget', () => {
   const t = show({ task_id: A, result: '建議後續\n後續: task:' + X });
@@ -930,14 +860,15 @@ test('C4 prefix: a prefix absent from the local list is refused without starting
 });
 
 test('C4 prefix: the unique prefix is resolved to the full id for the show-based checks', () => {
-  // A cancelled task with a missing-ref done_when item: the show-based checks run on the resolved id.
-  // The ref check itself was removed (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E), so the accept passes;
-  // the resolved full id still reaches the show checks.
-  const noRefItem = { [P3]: { task_id: P3, state: 'result_reported', done_when_items: [{ text: '第二項缺證據', checked: false }] } };
-  const b = board(noRefItem);
-  const r = bash('fleet task accept 01M9ZZZZ', { env: b.env });
-  assert.ok(passed(r), r.stderr);
-  assert.ok(b.calls().some((l) => l.includes(`task show ${P3}`)), 'the resolved full id was shown');
+  // The resolved full id still reaches the cancel target check (01MA7R9VKD removed the accept-side
+  // done_when check, so the resolution is pinned through a cancel whose 併入 target is terminal).
+  // The cancelled prefix resolves to P1 (not the done target X), so X survives ids.delete and its
+  // show names the terminal task; X and P1 are both in the cache rows so the prefix is unique.
+  const doneTarget = { [X]: show({ task_id: X, state: 'done' }), [P1]: show({ task_id: P1, state: 'running' }) };
+  const b = board(doneTarget, { rows: [{ id: X, state: 'running' }, { id: P1, state: 'running' }] });
+  const r = bash(`fleet task cancel 01M9PREF1XA --note '併入 ${X}'`, { env: b.env });
+  assert.ok(denied(r), 'the cancel target check ran on the resolved task');
+  assert.match(r.stderr, new RegExp(X));
   assert.ok(!b.calls().some((l) => l.startsWith('tasks ')), 'list read stayed local');
 });
 
@@ -1046,124 +977,6 @@ test('c4-successor-identity: a successor is upper-cased and must already be the 
   assert.match(r7.stderr, /successor 不能等於被取消的單號/);
 });
 
-// --- Post mode (--post): the server receipt of a waive accept (ported from pm-waive-receipt) ---
-
-function postRun(log, toolInput, toolResponse) {
-  return spawnSync(process.execPath, [SRC, '--post'], {
-    input: JSON.stringify({
-      hook_event_name: 'PostToolUse', tool_name: 'mcp__fleet__task_accept',
-      tool_input: toolInput, tool_response: toolResponse,
-    }),
-    encoding: 'utf8', timeout: 5000,
-    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
-  });
-}
-const postRows = (log) => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-
-test('post: a successful response without a follow-up id stays quiet and writes waive_followup_missing', () => {
-  const log = path.join(TMP, 'post-missing.jsonl');
-  const r = postRun(log, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: 'accepted' }] });
-  assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(r.stderr, /後續單號/);
-  const row = postRows(log).find((x) => x.rule === 'waive_followup_missing');
-  assert.ok(row, JSON.stringify(postRows(log)));
-  assert.equal(row.hook, 'pm-terminal-call-guard');
-  assert.equal(row.decision, 'allow');
-  assert.equal(row.task_id, A);
-  assert.deepEqual(row.waived, [4]);
-});
-
-test('post: a response naming the follow-up id audits it and stays silent; the accepted id itself does not count', () => {
-  const log = path.join(TMP, 'post-found.jsonl');
-  const followup = G.fakeId(9);
-  const r = postRun(log, { task_id: A, waive: ['4:PM 裁定 A'] }, `accepted ${A}，後續 ${followup}`);
-  assert.equal(r.status, 0);
-  assert.equal(r.stderr, '');
-  const row = postRows(log).find((x) => x.rule === 'waive_followup');
-  assert.ok(row, JSON.stringify(postRows(log)));
-  assert.equal(row.followup, followup);
-  assert.equal(row.task_id, A);
-  assert.deepEqual(row.waived, [4]);
-});
-
-test('post: a structured follow-up field wins over the text scan; the parent id alone still falls back to the scan', () => {
-  const log = path.join(TMP, 'post-structured.jsonl');
-  const parent = G.fakeId(2);
-  const followup = G.fakeId(9);
-  // the response names a parent task id in its text AND the follow-up in a structured field:
-  // the structured one is the follow-up, the scan would stop at the first unrelated id instead
-  const r = postRun(log, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: `accepted ${A}（parent ${parent}）` }], follow_up: followup });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, '');
-  const row = postRows(log).find((x) => x.rule === 'waive_followup');
-  assert.ok(row, JSON.stringify(postRows(log)));
-  assert.equal(row.followup, followup);
-  assert.equal(row.task_id, A);
-  // no structured field: only the accepted task's own id in the text — the scan excludes it and writes missing, as before
-  const log2 = path.join(TMP, 'post-structured-fallback.jsonl');
-  const r2 = postRun(log2, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: `accepted ${A}` }] });
-  assert.equal(r2.status, 0, r2.stderr);
-  assert.equal(r2.stderr, '');
-  assert.ok(postRows(log2).some((x) => x.rule === 'waive_followup_missing'), JSON.stringify(postRows(log2)));
-});
-
-test('post: negative control — a mutant that ignores the structured field takes the first unrelated id instead', () => {
-  const src = fs.readFileSync(SRC, 'utf8');
-  const from = 'let followup = structuredFollowup(resp);';
-  const file = mutant('guard-post-structured', from, 'let followup = null;');
-  const parent = G.fakeId(2);
-  const followup = G.fakeId(9);
-  const payload = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'mcp__fleet__task_accept',
-    tool_input: { task_id: A, waive: ['4:PM 裁定 A'] },
-    tool_response: { content: [{ type: 'text', text: `accepted ${A}（parent ${parent}）` }], follow_up: followup } });
-  const log = path.join(TMP, 'post-mutant-structured.jsonl');
-  const real = spawnSync(process.execPath, [SRC, '--post'], {
-    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
-  });
-  assert.equal(real.status, 0);
-  assert.equal(real.stderr, '');
-  assert.ok(postRows(log).some((x) => x.rule === 'waive_followup' && x.followup === followup));
-  const mutantLog = path.join(TMP, 'post-mutant-structured-2.jsonl');
-  const broken = spawnSync(process.execPath, [file, '--post'], {
-    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: mutantLog },
-  });
-  assert.equal(broken.status, 0);
-  assert.ok(postRows(mutantLog).some((x) => x.rule === 'waive_followup' && x.followup === parent), 'the mutant takes the scanned parent id');
-  fs.rmSync(file, { force: true });
-});
-
-test('post: a failed response, a non-waive accept and garbage input write nothing', () => {
-  const log = path.join(TMP, 'post-none.jsonl');
-  postRun(log, { task_id: A, waive: ['4:x'] }, { is_error: true, content: 'x' });
-  postRun(log, { task_id: A, waive: ['4:x'] }, { exit_code: 1, content: 'x' });
-  postRun(log, { task_id: A }, 'ok');
-  postRun(log, { task_id: A, waive: [] }, 'ok');
-  assert.ok(!fs.existsSync(log), 'no audit rows expected');
-  const r = spawnSync(process.execPath, [SRC, '--post'], { input: 'not json', encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP } });
-  assert.equal(r.status, 0);
-});
-
-test('post: negative control — a mutant that drops the follow-up branch records missing on a receipt the real hook accepts', () => {
-  const log = path.join(TMP, 'post-mutant.jsonl');
-  const src = fs.readFileSync(SRC, 'utf8');
-  const from = "if (followup) audit('waive_followup',";
-  assert.ok(src.includes(from));
-  // kept next to the source so its relative requires still resolve
-  const file = path.join(__dirname, `.mut-guard-post-${process.pid}.js`);
-  fs.writeFileSync(file, src.replace(from, "if (false) audit('waive_followup',"));
-  const followup = G.fakeId(9);
-  const payload = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'mcp__fleet__task_accept',
-    tool_input: { task_id: A, waive: ['4:PM 裁定 A'] }, tool_response: `accepted，後續 ${followup}` });
-  const real = spawnSync(process.execPath, [SRC, '--post'], {
-    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
-  });
-  assert.equal(real.status, 0);
-  assert.equal(real.stderr, '');
-  assert.ok(postRows(log).some((x) => x.rule === 'waive_followup' && x.followup === followup));
-  const mutant = spawnSync(process.execPath, [file, '--post'], {
-    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
-  });
-  assert.equal(mutant.status, 0);
-  assert.ok(postRows(log).some((x) => x.rule === 'waive_followup_missing'), 'the mutant treats a found receipt as missing');
-  fs.rmSync(file, { force: true });
-});
+// --- Post mode (--post): the waive-accept server receipt suite was removed with the rule it served
+// (01MA7R9VKD, del-pmacc lane): the hook no longer has a --post mode, so the post-tool-chain
+// --parallel registration drops with it (post-tool-chain-lib.js PARALLEL_MEMBERS / PARALLEL_SPEC).

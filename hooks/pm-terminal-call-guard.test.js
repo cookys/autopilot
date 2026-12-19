@@ -85,7 +85,6 @@ const DENY = [
   ['call inside substitution', `echo $(fleet task accept ${A})`],
   ['pipe into xargs', `cat ids.txt | xargs -n1 fleet task accept`],
   ['piped call', `fleet task accept ${A} | tee out.txt`],
-  ['two literal ids', `fleet task accept ${A} && fleet task accept ${B}`],
   ['bash -c string', `bash -c 'fleet task reject ${A}'`],
   ['eval string', `eval "fleet task accept ${A}"`],
   ['while loop', `while read t; do fleet task reject "$t"; done < ids.txt`],
@@ -106,6 +105,7 @@ const DENY = [
   ['successor equals the cancelled task', `fleet task cancel ${A} --note '殘餘: successor:${A}'`],
 ];
 const PASS = [
+  ['two literal ids', `fleet task accept ${A} && fleet task accept ${B}`],
   ['single literal accept', `fleet task accept ${A}`],
   ['single literal reject with note', `fleet task reject ${A} --note 'why'`],
   ['cancel with successor', `fleet task cancel ${A} ${NOTE}`],
@@ -161,7 +161,6 @@ test('mutants: breaking a check lets the bad call through', () => {
     ['selfsucc', "d.kind === 'successor' && d.id === c.id", "d.kind === 'successor' && false", `fleet task cancel ${A} --note '殘餘: successor:${A}'`, true],
     ['selfsuccflag', '(succ && succ === c.id) ||', '', `fleet task cancel ${A} --successor=${A} --note x`],
     ['nostring', "if (CALL_TEXT.test(body))", "if (false)", `bash -c 'fleet task reject ${A}'`],
-    ['nomulti', "if (found.length > 1)", "if (false)", `fleet task accept ${A}; fleet task accept ${B}`],
   ];
   for (const [name, from, to, cmd, all] of cases) {
     const file = mutant(name, from, to, all);

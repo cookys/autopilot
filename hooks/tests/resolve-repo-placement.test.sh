@@ -100,5 +100,26 @@ case "$(rp handoff --route manual --from "$NR")" in "$HOME/.autopilot/handoff-ma
 (node "$R" nope >/dev/null 2>&1); eq "unknown subcommand exits 2" "2" "$?"
 (node "$R" main --from >/dev/null 2>&1); eq "flag without a value exits 2" "2" "$?"
 
+# Test-sandbox guard: with the marker set, a worktree parent outside the test temp roots fails (negative control: unpinned = red).
+GUARD_OUT="$TMP/guard-out"; mkdir -p "$GUARD_OUT"
+(AUTOPILOT_TEST_TMP_ROOTS="$TMP/only-here" AUTOPILOT_FAST_ROOT="$GUARD_OUT" node "$R" worktree --prefix hetero --slug g --from "$A" >/dev/null 2>&1); eq "guard: parent outside test roots exits 3" "3" "$?"
+(AUTOPILOT_TEST_TMP_ROOTS="$GUARD_OUT" AUTOPILOT_FAST_ROOT="$GUARD_OUT" node "$R" worktree --prefix hetero --slug g --from "$A" >/dev/null 2>&1); eq "guard: parent inside test roots passes" "0" "$?"
+(AUTOPILOT_TEST_TMP_ROOTS="$TMP/only-here" AUTOPILOT_FAST_ROOT=off node "$R" worktree --prefix hetero --slug g --from "$A" >/dev/null 2>&1); eq "guard: AUTOPILOT_FAST_ROOT=off passes" "0" "$?"
+LIBPIN="$(AUTOPILOT_FAST_ROOT="/host/preset/fast-root" bash -c '. "$1/hooks/tests/lib.sh" >/dev/null 2>&1; [ -n "$TEST_TMP" ] || { echo 0; exit; }; case ":$AUTOPILOT_TEST_TMP_ROOTS" in *":$TEST_TMP"*) ;; *) echo 0; exit;; esac; case "$AUTOPILOT_FAST_ROOT" in "$TEST_TMP"/*) echo 1;; *) echo 0;; esac' _ "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)")"
+eq "lib.sh pins the parent under TEST_TMP despite a preset host AUTOPILOT_FAST_ROOT" "1" "$LIBPIN"
+
+# lib.sh pin must be effective: the fast root exists, so the resolved worktree parent lands under TEST_TMP (not the in-repo fallback).
+LIBPARENT="$(env -u AUTOPILOT_FAST_ROOT bash -c '. "$1/hooks/tests/lib.sh" >/dev/null 2>&1; node "$1/scripts/resolve-repo-placement.js" worktree --prefix hetero --slug p --from "$2" 2>/dev/null | head -1; echo "|$TEST_TMP"' _ "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" "$A")"
+case "$LIBPARENT" in *'/hetero-wt/'*"|"*) ;; *) LIBPARENT="" ;; esac
+LP_PATH="${LIBPARENT%%|*}"; LP_TMP="${LIBPARENT##*|}"
+case "$LP_PATH" in "$LP_TMP"/fast-root/hetero-wt/*) ok "lib.sh pin: resolved worktree parent is under TEST_TMP" ;; *) no "lib.sh pin: resolved worktree parent under TEST_TMP" "$LP_TMP/fast-root/hetero-wt/..." "$LIBPARENT" ;; esac
+
+# Sandbox HOME without TEST_TMP_ROOTS: parent outside HOME exits 3 (negative control), inside HOME passes, real-looking HOME is untouched.
+SBH="/tmp/autopilot-test-home-$$"; mkdir -p "$SBH/fr"
+(env -u AUTOPILOT_TEST_TMP_ROOTS HOME="$SBH" AUTOPILOT_FAST_ROOT="$GUARD_OUT" node "$R" worktree --prefix hetero --slug g --from "$A" >/dev/null 2>&1); eq "guard: sandbox HOME + parent outside HOME exits 3" "3" "$?"
+(env -u AUTOPILOT_TEST_TMP_ROOTS HOME="$SBH" AUTOPILOT_FAST_ROOT="$SBH/fr" node "$R" worktree --prefix hetero --slug g --from "$A" >/dev/null 2>&1); eq "guard: sandbox HOME + parent inside HOME passes" "0" "$?"
+(env -u AUTOPILOT_TEST_TMP_ROOTS HOME="/srv/example-nonsandbox" AUTOPILOT_FAST_ROOT="$GUARD_OUT" node "$R" worktree --prefix hetero --slug g --from "$A" >/dev/null 2>&1); eq "guard: non-sandbox HOME is not guarded" "0" "$?"
+rm -rf "$SBH"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

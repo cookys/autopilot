@@ -45,7 +45,7 @@ Fleet-Task: 01MA5P35TD47ZYS64P6YQDVNYV
 
 候選（synthesis「Split」）：(A) 合併後掛 hook 觸發；(B) courier 管租約、lane 釋放時補位；(C) 目標水位吸收進共用補位腳本。
 
-**選 (C)：`dispatch-refill.sh --target N`（fable 形態）為主幹，吸收 neon 旗標面（`--cap --dry-run`）；astra 的 `--gate-slots` 只在 sweep 側讀閘門；不移植 queue-owner 的 watch 進程。**
+**選 (C)：`dispatch-refill.sh --target N`（fable 形態）為主幹，吸收 neon 旗標面（`--slots --dry-run`）；astra 的 `--gate-slots` 只在 sweep 側讀閘門；不移植 queue-owner 的 watch 進程。**
 
 - 理由：synthesis 共識「Extend existing; no new script families」；`refill-sweep.sh` 已由 courier timer 週期驅動、有單執行個體鎖（不輪詢的既有答案）；eligibility 已共用 `scripts/lib/dispatch-skip.js`。
 - 不選 (A)：hook 是事件源不是水位控制器，漏發無對帳點（`dispatch-hetero.sh:3008-3013` 鏈式遞迴）。不選 (B)：改 courier 租約契約超出範圍（courier 寫入量是獨立例外單）。
@@ -92,7 +92,7 @@ Fleet-Task: 01MA5P35TD47ZYS64P6YQDVNYV
 |---|---|---|
 | 呼叫數／token 中位數 | usage ledger（`AUTOPILOT_DISPATCH_RUNS_DIR`） | ≤ 基準 14 次、465 萬（量法見 01M9JRP5TH85W6NATP2DBSAT2N） |
 | 超額 | `refill-census.jsonl` | max(active+reserved) ≤ target；零超額 |
-| 補位收斂 | census | eligible>0 且 active<target 時，下一輪 started≥1（滯後 ≤1 輪）；eligible=0 時 started=0 合法 |
+| 補位收斂 | census | eligible>0 且 active+reserved<target 時，當輪或下一輪 started≥1（滯後 ≤1 輪）；eligible=0 時 started=0 合法 |
 | redispatch_count | starts.jsonl、runs、`pipe.result` | = 0（同票同 version 不二次 implement） |
 | orphan_count | git refs 對 completion 佇列 | = 0 |
 | dual_run_process_count | process/timer 稽核 + `sched.log` delta | = 0、delta = 0 |
@@ -102,7 +102,7 @@ Fleet-Task: 01MA5P35TD47ZYS64P6YQDVNYV
 
    樣本下限：窗口內合併／終態單 ≥ 5，否則不判 go（延長窗口）；分母為合併單數；無樣本的列視為 No-Go。
 5. **判 go**：表內全數通過才執行 u5；否則回滾。
-6. **回滾順序**：(a) 凍結該席共用 timer 與 hook 的新准入（census 無待啟動 reserved）；(b) 對帳並交接在途工作（§4）；(c) 驗證共用排程進程與 timer 為 0；(d) 才還原封存目錄、重啟私有排程。u4 驗收含雙向互斥證據（共用停＝私有起之前、私有起之後共用不得啟動）。
+6. **回滾順序**：(a) 凍結該席共用 timer 與 hook 的新准入（census 無待啟動 reserved）；(b) 對帳並交接在途工作（§4）；(c) 驗證共用排程進程與 timer 為 0；(d) 才還原封存目錄、重啟私有排程。雙向互斥（共用停＝私有起之前、私有起之後共用不得啟動）的 live 證據只在 24h 操作閘收集；u4 僅以 fixture 謂詞測試（`runbook-rollback-mutual-exclusion`，含違反順序須判 No-Go 的負對照）。
 - 測試（u4，`scripts/lane-pipe/test/runbook.sh`）：表內各 jq/讀取謂詞對 fixture 跑，含負對照（造一筆超額、一筆 redispatch、空樣本，皆須判 No-Go）。
 
 ## 6. 刪除清單（observe 通過後，u5 與操作閘）
@@ -127,9 +127,9 @@ Fleet-Task: 01MA5P35TD47ZYS64P6YQDVNYV
 
 ```yaml
 scope:
-  - { id: lane-pipe-cutover-u1, repo: autopilot, paths: [scripts/dispatch-refill.sh, scripts/refill-sweep.sh, scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/queue-owner-sup.sh, scripts/lane-pipe/test/owner.sh, scripts/tests/dispatch-refill.test.sh, scripts/tests/refill-sweep.test.sh, platforms/codex/plugin/scripts/dispatch-refill.sh, platforms/codex/plugin/scripts/refill-sweep.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner-sup.sh, platforms/codex/plugin/scripts/lane-pipe/test/owner.sh] }
+  - { id: lane-pipe-cutover-u1, repo: autopilot, paths: [scripts/dispatch-refill.sh, scripts/dispatch-hetero.sh, scripts/refill-sweep.sh, scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/queue-owner-sup.sh, scripts/lane-pipe/test/owner.sh, scripts/tests/dispatch-refill.test.sh, scripts/tests/refill-sweep.test.sh, platforms/codex/plugin/scripts/dispatch-refill.sh, platforms/codex/plugin/scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/refill-sweep.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner-sup.sh, platforms/codex/plugin/scripts/lane-pipe/test/owner.sh] }
   - { id: lane-pipe-cutover-u2, repo: autopilot, paths: [scripts/ticket-run.sh, scripts/lane-pipe/pipe4.sh, scripts/lane-pipe/after-run.sh, scripts/lane-pipe/test/pipe.sh, scripts/lib/dispatch-skip.js, scripts/lib/dispatch-skip.test.js, scripts/tests/ticket-run-fixcap.test.sh, platforms/codex/plugin/scripts/ticket-run.sh, platforms/codex/plugin/scripts/lane-pipe/pipe4.sh, platforms/codex/plugin/scripts/lane-pipe/after-run.sh, platforms/codex/plugin/scripts/lane-pipe/test/pipe.sh, platforms/codex/plugin/scripts/lib/dispatch-skip.js] }
-  - { id: lane-pipe-cutover-u3, repo: autopilot, paths: [scripts/dispatch-refill.sh, scripts/refill-claim.sh, scripts/lib/dispatch-skip.js, scripts/lib/dispatch-skip.test.js, scripts/lane-pipe/README.md, scripts/tests/refill-claim-mustfix.test.sh, scripts/tests/lane-pipe-recover.test.sh, platforms/codex/plugin/scripts/dispatch-refill.sh, platforms/codex/plugin/scripts/refill-claim.sh, platforms/codex/plugin/scripts/lib/dispatch-skip.js, platforms/codex/plugin/scripts/lane-pipe/README.md] }
+  - { id: lane-pipe-cutover-u3, repo: autopilot, paths: [scripts/dispatch-refill.sh, scripts/refill-sweep.sh, scripts/refill-claim.sh, scripts/lib/dispatch-skip.js, scripts/lib/dispatch-skip.test.js, scripts/lane-pipe/README.md, scripts/tests/refill-claim-mustfix.test.sh, scripts/tests/lane-pipe-recover.test.sh, platforms/codex/plugin/scripts/dispatch-refill.sh, platforms/codex/plugin/scripts/refill-sweep.sh, platforms/codex/plugin/scripts/refill-claim.sh, platforms/codex/plugin/scripts/lib/dispatch-skip.js, platforms/codex/plugin/scripts/lane-pipe/README.md] }
   - { id: lane-pipe-cutover-u4, repo: autopilot, paths: [scripts/lane-pipe/README.md, scripts/lane-pipe/test/runbook.sh, platforms/codex/plugin/scripts/lane-pipe/README.md, platforms/codex/plugin/scripts/lane-pipe/test/runbook.sh] }
   - { id: lane-pipe-cutover-u5, repo: autopilot, paths: [scripts/lane-pipe/queue-owner.sh, scripts/lane-pipe/queue-owner-sup.sh, scripts/lane-pipe/test/owner.sh, scripts/lane-pipe/install.sh, scripts/lane-pipe/test/install.sh, scripts/lane-pipe/README.md, docs/scripts-inventory.md, docs/dev/scripts-index.md, CHANGELOG.md, project/projects/INDEX.md, platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh, platforms/codex/plugin/scripts/lane-pipe/queue-owner-sup.sh, platforms/codex/plugin/scripts/lane-pipe/test/owner.sh, platforms/codex/plugin/scripts/lane-pipe/install.sh, platforms/codex/plugin/scripts/lane-pipe/test/install.sh, platforms/codex/plugin/scripts/lane-pipe/README.md] }
 ```
@@ -140,4 +140,4 @@ scope:
 
 - **01MA5P31X7（收尾契約）**：committed tip 保留、child 租約（identity/epoch）持久化、pre-commit 拒收 build 目錄、completion 佇列補列掃描。§4 與 u3 依賴；未合併前本計畫只審文件不動工。
 - **01MA5N8HHN（lane-launch kimi 引擎）**：engine registry 完備，第二席才能零編輯跑每個引擎；24h 切換依賴。
-- **DAG**：前置 → u1 ∥ u2 → u3（依 u1、u2）→ u4（依 u1、u2、u3）→ 24h 操作閘（第二席切換、停止證據、封存，記在 fleet 單，不屬 u4）→ u5。u4 不得在 u1–u3 合併前收集第二席停止證據。
+- **DAG**：前置 → u1 ∥ u2 → u3（依 u1、u2）→ u4（依 u1、u2、u3）→ 24h 操作閘（第二席切換、停止證據、封存，記在 fleet 單，不屬 u4）→ u5。24h 操作閘須在 u1–u4 全部合併後才開始收集第二席停止與互斥證據。

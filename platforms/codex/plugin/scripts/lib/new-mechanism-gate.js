@@ -137,20 +137,21 @@ function detect(root, base, tip, gateCfg) {
 const RELOCATION_MIN_RATIO = 0.5;
 const BLOCK_PATH_RE = [/\bexit\s+[1-9]/, /process\.exit\(\s*[1-9]/, /\bdeny\b/i, /\bblock\b/i];
 
-// Pure: diff text (`git diff -U0 --no-renames`) -> {added: {path: [lines]}, removed: [lines]}.
+// Pure: diff text (`git diff -U0 --no-renames`) -> {added: {path: [lines]}, removed: [lines], removedByFile: {path: [lines]}}.
 function parseDiffLines(diffText) {
-  const added = {}; const removed = []; let cur = null; let inHunk = false;
+  const added = {}; const removed = []; const removedByFile = {}; let cur = null; let old = null; let inHunk = false;
   for (const l of String(diffText).split('\n')) {
-    if (l.startsWith('diff --git ')) { cur = null; inHunk = false; continue; }
+    if (l.startsWith('diff --git ')) { cur = null; old = null; inHunk = false; continue; }
     if (l.startsWith('@@ ')) { inHunk = true; continue; }
     if (!inHunk) {
+      if (l.startsWith('--- ')) { const m = /^--- a\/(.*)$/.exec(l); old = m ? m[1] : null; if (old && !removedByFile[old]) removedByFile[old] = []; continue; }
       if (l.startsWith('+++ ')) { const m = /^\+\+\+ b\/(.*)$/.exec(l); cur = m ? m[1] : null; if (cur && !added[cur]) added[cur] = []; }
       continue; // file header lines (---, +++, index, mode, ...) are never content
     }
     if (l.startsWith('+') && cur) added[cur].push(l.slice(1));
-    else if (l.startsWith('-')) removed.push(l.slice(1));
+    else if (l.startsWith('-')) { removed.push(l.slice(1)); if (old) removedByFile[old].push(l.slice(1)); }
   }
-  return { added, removed };
+  return { added, removed, removedByFile };
 }
 
 // Pure: is this change a relocation? Returns {logOnly, reason}.
@@ -200,8 +201,17 @@ function testOnlyVerdict({ root, tip, det }) {
   try {
     const referenced = (f) => {
       const base = f.split('/').pop();
-      const r = git(root, ['grep', '-lF', '-e', base, tip, '--']);
-      if (r.status > 1) throw new Error('git grep failed');
+      // Also the extensionless forms node resolves: require('./tests/helper'), require('./foo.test'), require('./tests/sub') for sub/index.js.
+      const tokens = new Set([base]);
+      if (/\.js$/.test(base)) {
+        const stem = base.replace(/\.js$/, ''); tokens.add(stem);
+        const dir = f.split('/').slice(0, -1);
+        if (stem === 'index' && dir.length) { tokens.add(dir[dir.length - 1]); }
+        const ti = f.indexOf('tests/');
+        if (ti >= 0) tokens.add(f.slice(ti).replace(/\.js$/, ''));
+      }
+      const r = git(root, ['grep', '-lF', ...[...tokens].flatMap((t) => ['-e', t]), tip, '--']);
+      if (r.error || (r.status !== 0 && r.status !== 1)) throw new Error('git grep failed');
       return r.stdout.split('\n').filter(Boolean).map((l) => l.slice(l.indexOf(':') + 1))
         .some((p) => p !== f && !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p));
     };
@@ -434,8 +444,11 @@ function tipSha(root, tip) {
 
 function relocationVerdict({ root, base, tip, gateCfg, det }) {
   try {
-    const { added, removed } = parseDiffLines(gitOk(root, ['diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', base, tip]));
+    const { added, removedByFile } = parseDiffLines(gitOk(root, ['diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', base, tip]));
     const cfgPatterns = [...(gateCfg.block_branch_patterns || []), ...(gateCfg.auto_action_patterns || [])].map((p) => new RegExp(p));
+    // Deleted lines only count as a relocation source when they come from product code: removals in tests, docs or
+    // evidence cannot make a new production file look moved, nor cancel its new block-path lines.
+    const removed = Object.entries(removedByFile).filter(([p]) => !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p)).flatMap(([, v]) => v);
     return classifyRelocation({ newFiles: det.kinds.a, kinds: det.kinds, added, removed, cfgPatterns });
   } catch (e) { return { logOnly: false, reason: 'relocation_check_error' }; }
 }
@@ -581,4 +594,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef, classifyRelocation, parseDiffLines, classifyTestOnly };
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef, classifyRelocation, parseDiffLines, classifyTestOnly, testOnlyVerdict };

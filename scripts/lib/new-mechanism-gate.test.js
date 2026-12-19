@@ -720,6 +720,7 @@ const GATE_COPY = [
   'scripts/lib/live-state-dir.js',
   'scripts/lib/repair-recheck.js',
   'scripts/lib/loop-convergence.js',
+  'scripts/lib/finding-class.js', // required by loop-convergence.js
   'scripts/lib/plan-convergence.js',
   'scripts/lib/fold-upstream.js', // required by check-phase-review-receipt.js once develop's fold-upstream lands
   'scripts/lib/config-path.js',
@@ -1046,4 +1047,89 @@ test('classifyTestOnly: pure function verdicts', () => {
   assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh', 'scripts/check-y.sh']) }).reason, 'non_test_file');
   assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh']), referenced: () => true }).reason, 'test_referenced_by_gate');
   assert.strictEqual(lib.classifyTestOnly({ kinds: { ...k(['scripts/test-x.sh']), d: ['cfg'] } }).reason, 'config_changed');
+});
+
+// ---- M6 fix round (findings-m6fptest): extensionless require, per-file removals, null status, upstream merge delta ----
+test('test-only negative control: extensionless require() of a *.test.js / hooks/tests module is referenced, not test_only_not_called', () => {
+  // unit level: the default managed config already excludes *.test.js, so feed kinds directly (as a stricter config would)
+  for (const [testFile, req] of [['scripts/foo.test.js', './foo.test'], ['hooks/tests/helper.js', './tests/helper'], ['hooks/tests/sub/index.js', './tests/sub']]) {
+    const c = mk(); put(c.root, testFile, 'process.exit(1);\n');
+    put(c.root, 'hooks/old.js', `process.exit(0);\nrequire(${JSON.stringify(req)});\n`); const tip = commit(c.root, 'wire');
+    const r = lib.testOnlyVerdict({ root: c.root, tip, det: { kinds: { a: [testFile], b: [], c: [], d: [] } } });
+    assert.deepStrictEqual(r, { logOnly: false, reason: 'test_referenced_by_gate' }, testFile);
+  }
+  const c = mk(); put(c.root, 'scripts/foo.test.js', 'x\n'); const tip = commit(c.root, 'alone');
+  assert.strictEqual(lib.testOnlyVerdict({ root: c.root, tip, det: { kinds: { a: ['scripts/foo.test.js'], b: [], c: [], d: [] } } }).logOnly, true);
+});
+
+test('test-only: git grep failure (status null / error) is test_only_check_error, never log-only', () => {
+  const kinds = { a: ['scripts/test-x.sh'], b: [], c: [], d: [] };
+  const c = mk();
+  const r = lib.testOnlyVerdict({ root: path.join(c.d, 'does-not-exist'), tip: 'HEAD', det: { kinds } });
+  assert.deepStrictEqual(r, { logOnly: false, reason: 'test_only_check_error' });
+});
+
+test('relocation negative control: lines deleted from a test script / doc do not make a new blocking script a relocation', () => {
+  const c = mk();
+  put(c.root, 'scripts/test-old.sh', '#!/bin/sh\nexit 1\nif bad; then exit 1; fi\necho a\necho b\n');
+  put(c.root, 'docs/x.md', 'echo c\necho d\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/test-old.sh', '#!/bin/sh\n'); put(c.root, 'docs/x.md', '');
+  put(c.root, 'scripts/check-new.sh', '#!/bin/sh\nexit 1\nif bad; then exit 1; fi\necho a\necho b\n');
+  const tip = commit(c.root, 'new blocker, deletions from test/doc');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1, r.stderr); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('parseDiffLines: removedByFile attributes deleted lines to their source file', () => {
+  const d = ['diff --git a/a.sh b/a.sh', '--- a/a.sh', '+++ b/a.sh', '@@ -1 +0,0 @@', '-x', 'diff --git a/b.md b/b.md', '--- a/b.md', '+++ b/b.md', '@@ -1 +0,0 @@', '-y'].join('\n');
+  assert.deepStrictEqual(lib.parseDiffLines(d).removedByFile, { 'a.sh': ['x'], 'b.md': ['y'] });
+});
+
+function upstreamMerge(branchChange, upstreamChange, mergeStep, message = 'Merge origin/develop into branch') {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-um-'));
+  const root = path.join(d, 'repo'); const home = path.join(d, 'home'); fs.mkdirSync(root); fs.mkdirSync(home);
+  const env = { HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_CONFIG_FILE: path.join(d, 'none.json') };
+  sh(root, ['init', '-q', '-b', 'develop']);
+  put(root, 'scripts/lib/managed-paths.json', CFG); put(root, 'hooks/old.js', 'process.exit(0);\n'); commit(root, 'base');
+  sh(root, ['checkout', '-q', '-b', 'feature']); branchChange(root);
+  sh(root, ['checkout', '-q', 'develop']); upstreamChange(root);
+  sh(root, ['checkout', '-q', 'feature']);
+  copyGateTree(root);
+  // only the M6 step is under test: leak-guard / backlog gates are stubbed, the test-identity lib is absent (hook skips it)
+  fs.mkdirSync(path.join(root, '.githooks'), { recursive: true });
+  fs.copyFileSync(path.join(SRC_ROOT, '.githooks/pre-merge-commit'), path.join(root, '.githooks/pre-merge-commit'));
+  for (const f of ['scripts/leak-guard.js', 'scripts/check-backlog-single-writer.js']) put(root, f, '');
+  fs.chmodSync(path.join(root, '.githooks/pre-merge-commit'), 0o755);
+  sh(root, ['config', 'core.hooksPath', '.githooks']);
+  const r = mergeStep(root, env, message);
+  return r;
+}
+const mergeUp = (root, env, msg) => gitRaw(root, ['merge', '--no-ff', '-m', msg, 'develop'], env);
+const gateRan = (r) => /new-mechanism gate \(M6\) blocked/.test(`${r.stderr}${r.stdout}`);
+
+test('merge of upstream into a branch: files brought in by upstream are not judged as new mechanisms', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'hooks/upstream-new.js', 'process.exit(2);\n'); commit(root, 'upstream adds a hook'); }, mergeUp);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('merge of upstream negative control: the branch own new mechanism is still blocked', () => {
+  const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); }, mergeUp);
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('merge of upstream negative control: a mechanism smuggled into the merge itself is still blocked', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
+    (root, env, msg) => {
+      const e = env;
+      gitRaw(root, ['merge', '--no-ff', '--no-commit', 'develop'], e);
+      put(root, 'hooks/smuggled.js', 'process.exit(2);\n'); sh(root, ['add', '-A']);
+      // git commit does not run pre-merge-commit while MERGE_HEAD exists in every flow; run the hook as git does for the pending merge.
+      fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
+      return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...e } });
+    });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
 });

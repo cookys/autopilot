@@ -8,10 +8,11 @@ const { spawnSync } = require('child_process');
 const SCRIPT = path.join(__dirname, 'm6-false-block.js');
 
 function sandbox() {
-  let dir = __dirname;
-  for (;;) { try { fs.accessSync(dir, fs.constants.W_OK); break; } catch { dir = path.dirname(dir); } }
-  const d = fs.mkdtempSync(path.join(dir === __dirname ? os.tmpdir() : dir, '.m6fb-'));
-  return d;
+  // Probe os.tmpdir() first (TMPDIR may be read-only), then __dirname; bounded, never loops forever.
+  for (const base of [os.tmpdir(), __dirname]) {
+    try { fs.accessSync(base, fs.constants.W_OK); return fs.mkdtempSync(path.join(base, '.m6fb-')); } catch { /* next */ }
+  }
+  throw new Error('m6-false-block.test: no writable sandbox dir (os.tmpdir() and __dirname are both read-only)');
 }
 function run(args, audit) {
   return spawnSync('node', [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_STOP_AUDIT: audit } });
@@ -37,5 +38,18 @@ test('negative control: missing --pm-msg or unknown command exits 2 and writes n
     assert.strictEqual(run(['record', '--task', 'x'], audit).status, 2);
     assert.strictEqual(run(['bogus'], audit).status, 2);
     assert.ok(!fs.existsSync(audit));
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('record --file (repeatable) stores the judged files in the row file field; absent --file leaves no field', () => {
+  const d = sandbox();
+  try {
+    const audit = path.join(d, 'audit.jsonl');
+    assert.strictEqual(run(['record', '--task', 't1', '--pm-msg', 'm1', '--file', 'scripts/a.sh', '--file', 'hooks/b.js'], audit).status, 0);
+    assert.strictEqual(run(['record', '--task', 't2', '--pm-msg', 'm2'], audit).status, 0);
+    const rows = fs.readFileSync(audit, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepStrictEqual(rows[0].file, ['scripts/a.sh', 'hooks/b.js']);
+    assert.ok(!('file' in rows[1]));
+    assert.strictEqual(run(['record', '--task', 't3', '--pm-msg', 'm3', '--file'], audit).status, 2);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });

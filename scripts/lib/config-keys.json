@@ -6202,11 +6202,11 @@
       "group": "hooks",
       "default": null,
       "readers": [
-        "hooks/pm-terminal-call-guard.js"
+        "hooks/dispatch-model-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
+      "summary": "Seat name checked against a task's registered executors when dispatch-model-guard verifies the executor go approval (FLEET_SEAT fallback when unset). Unset falls back to the FLEET_SEAT whoami lookup."
     },
     {
       "name": "AUTOPILOT_SESSION",

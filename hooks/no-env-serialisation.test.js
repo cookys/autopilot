@@ -81,7 +81,7 @@ const WHITELIST = {
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
   'hooks/patrol-retire-guard.js': 1, // local alias, single keys read
   'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
-  'hooks/pm-terminal-call-guard.js': 2, // local aliases in main() and mainPost(), single keys read
+  'hooks/pm-terminal-call-guard.js': 1, // local alias in main(), single keys read (mainPost removed with --post in 01MA7R9VKD)
   'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
   'hooks/_shared/hook-log.js': 3, // default-param/local env for in-process readers
   'hooks/class-close-guard.js': 1, // default-param/local env for in-process readers

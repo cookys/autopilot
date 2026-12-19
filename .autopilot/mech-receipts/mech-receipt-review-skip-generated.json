@@ -1,0 +1,53 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-review-skip-generated.md@fbbd8361277c17560255d398f27c3f55111e786a#review-skip-generated",
+  "plan_base_sha": "fbbd8361277c17560255d398f27c3f55111e786a",
+  "trio_artifact": "trio-review-skip-generated.json",
+  "pm_ruling": "01MA70BZJKRMMH5ANQWSV4P18T",
+  "note": "PM ruling 01MA70BZJKRMMH5ANQWSV4P18T: one single-seat SHIP-AS-IS review (of f094e456b311d38cbffb2dfc76738a67594f9c06) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "review-skip-generated",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f094e456b311d38cbffb2dfc76738a67594f9c06",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [sandbox-no-lane] REVOKED: review() sets AUTOPILOT_REVIEW_LANE=autopilot and the scan-reaching cases require rc 2 plus outbound_secret: long_base64, or a raw_log of the filtered prompt, so a step=lane exit 3 cannot pass\nclass: scratch-lane-missing\nclass_sites: [\"scripts/review-diff-generated-filter.test.js:37\", \"scripts/review-diff-generated-filter.test.js:44\", \"scripts/review-diff-generated-filter.test.js:54\", \"scripts/review-diff-generated-filter.test.js:63\", \"scripts/review-diff-generated-filter.test.js:64\", \"scripts/review-diff-generated-filter.test.js:85\", \"scripts/review-diff-generated-filter.test.js:92\", \"scripts/review-diff-generated-filter.test.js:93\", \"scripts/review-diff-generated-filter.test.js:105\", \"scripts/review-diff-generated-filter.test.js:106\", \"scripts/review-diff-generated-filter.test.js:117\", \"scripts/review-diff-generated-filter.test.js:118\"]",
+      "findings_list": [
+        "🔵 [sandbox-no-lane] REVOKED: review() sets AUTOPILOT_REVIEW_LANE=autopilot and the scan-reaching cases require rc 2 plus outbound_secret: long_base64, or a raw_log of the filtered prompt, so a step=lane exit 3 cannot pass\nclass: scratch-lane-missing\nclass_sites: [\"scripts/review-diff-generated-filter.test.js:37\", \"scripts/review-diff-generated-filter.test.js:44\", \"scripts/review-diff-generated-filter.test.js:54\", \"scripts/review-diff-generated-filter.test.js:63\", \"scripts/review-diff-generated-filter.test.js:64\", \"scripts/review-diff-generated-filter.test.js:85\", \"scripts/review-diff-generated-filter.test.js:92\", \"scripts/review-diff-generated-filter.test.js:93\", \"scripts/review-diff-generated-filter.test.js:105\", \"scripts/review-diff-generated-filter.test.js:106\", \"scripts/review-diff-generated-filter.test.js:117\", \"scripts/review-diff-generated-filter.test.js:118\"]"
+      ],
+      "no_finding_proof": "checked=dispatch-review.sh DIFF_FILE handoff in scripts and platforms/codex, review-diff-generated-filter.js default patterns (gen/**, *_pb.ts, *_pb.rs, *.pb.go, *_pb2.py) and merge-base-only linguist-generated check, and all six cases in scripts/review-diff-generated-filter.test.js; evidence=lane env is set at :37 and review() fails on step=lane at :44; src/config.ts, branch/worktree/info attributes, and no-base cases require rc 2 and outbound_secret: long_base64, which a lane exit 3 does not print; gen/ts/x_pb.ts and base-committed linguist-generated cases require a raw_log containing 生成碼略過 and the kept hunk and omitting the base64 prefix, produced only after the scan lets the runner start; generated-only requires generated_only_diff and a null raw_log; a clone origin that resolves lane without the env still cannot emit those scan results; conclusion=sandbox-no-lane is closed, the four spec acceptance cases hold, and no reachable MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kadBu4",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "190e38cf70a426b9eddcf9e25a41cb3df304d25015d027ce20a65e7ad1928e57",
+      "head_sha": "f094e456b311d38cbffb2dfc76738a67594f9c06"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "eded4198d53c399635187a2e0258fcb639ec4a60",
+      "after": "2a4b4843fd95c6f0260ede7ee2c8c88b8ea27c53"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "b9080b52401bc220011f7b27ae8561e42ca0441c",
+      "after": "b378cdeb5a633024f1f6505bbe0d5e829756aa5a"
+    },
+    {
+      "path": "scripts/lib/review-diff-generated-filter.js",
+      "mode": "100644",
+      "before": null,
+      "after": "74dd3582c2a10241e47a0dfa51ef2de227ef0607"
+    }
+  ]
+}

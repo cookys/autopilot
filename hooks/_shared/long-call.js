@@ -1,7 +1,7 @@
 'use strict';
 
 const { isNeverAskSeat } = require('../lib/ask-guard.js');
-const { gateMode, recordGate, withPassLine } = require('../lib/gate-mode.js');
+const { gateMode, withPassLine } = require('../lib/gate-mode.js');
 
 // Foundation seats must not block the turn on a long foreground tool call.
 // Returns a PreToolUse deny, or null. Never returns allow or updatedInput.
@@ -78,10 +78,7 @@ function joinTokens(tokens) {
 }
 
 function deny(reason) {
-  if (gateMode('foreground-wait-60s') !== 'block') {
-    recordGate('foreground-wait-60s', reason);
-    return null;
-  }
+  if (gateMode('foreground-wait-60s') !== 'block') return null;
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',

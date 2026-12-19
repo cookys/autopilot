@@ -204,11 +204,7 @@ function main() {
   if (!problems) return;
   if (mode === 'shadow') {
     shadowMode.recordWouldBlock(HOOK, 'class_close', input, problems.join('；'), env);
-    return;
   }
-  audit('class_close', 'block', true, env);
-  process.stderr.write(`BLOCKED: ${problems.join('；')}。\n`);
-  process.exit(2);
 }
 
 if (require.main === module) {

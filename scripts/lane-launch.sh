@@ -308,6 +308,9 @@ find_closeout_marker() { # <task> <branch-template> -> first runs/<run_id> dir w
       [ -f "$receipt" ] || continue
       st="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.status||""))}catch{}' "$receipt" 2>/dev/null || true)"
       if [ "$st" = "closeout_failed" ] || [ "$st" = "unknown" ]; then
+        # A dispatcher precondition refusal (no dispatcher call, no model call) left the "unknown"
+        # sentinel receipt but changed nothing: it is not a manual-handling marker.
+        node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(r.status==="precondition_failed"&&r.dispatcher_called===false&&!r.model_calls?0:1)}catch{process.exit(1)}' "${receipt%after-run.json}impl.json" 2>/dev/null && continue
         # This task AND branch: another task's or branch's marker is another lane's business.
         match_task_branch "${receipt%/after-run.json}" "$task" "$tpl"; mrc=$?
         [ "$mrc" = 1 ] && continue    # provably another lane
@@ -695,7 +698,10 @@ attempt_loop() {
     # never fabricates them). The pair stays one-to-one: the lane_busy exit
     # below calls fleet_child_end too.
     fleet_child_start
-    env ${envargs[@]+"${envargs[@]}"} \
+    # The dispatcher derives LANE_HETERO_CLONE from the CALLER's cwd toplevel (dispatch-hetero.sh
+    # LANE_CALLER_CHECKOUT), so run it from paths.hetero_clone: launched from the intake repo
+    # (== --repo-root) it refuses the --after-run contract as "repo == clone" (flarb root cause 1).
+    ( cd "$CFG_PATHS_HETERO" && exec env ${envargs[@]+"${envargs[@]}"} \
       bash "$CFG_PATHS_DISPATCH" \
         --fleet-task "$TASK" \
         --prompt-file "$PREPARED_BRIEF" \
@@ -710,7 +716,7 @@ attempt_loop() {
         --attempt-id "$attempt" \
         --lane-runs "$CFG_PATHS_RUNS" \
         --after-run-ticket-run "$CFG_PATHS_TICKET_RUN" \
-        "${runner_args[@]}" ${flags[@]+"${flags[@]}"} >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" || rc=$?
+        "${runner_args[@]}" ${flags[@]+"${flags[@]}"} ) >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" || rc=$?
     out="$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)"
 
     # Classification source: the stdout result JSON, cross-checked with the receipt.
@@ -774,6 +780,19 @@ attempt_loop() {
     fi
     ATTEMPT_CLASS="${class:-unknown}"
     CLOSEOUT_RC="${close_rc:-0}"
+    # A dispatcher precondition refusal (dispatcher_called false, no model call) writes the "unknown"
+    # receipt with the sentinel closeout_rc 124 — NOT a closeout timeout (flarb root cause 2). Report
+    # it as precondition_failed with its own error, never closeout_failed/unknown.
+    if [ "$IMPL_STATUS" = "precondition_failed" ] && [ "$ATTEMPT_CLASS" = "unknown" ]; then
+      PRE_ERR="$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8").trim().split("\n").filter(l=>l.startsWith("{")).pop()).error||""))}catch{}' <"$RESULT_JSON_FILE" 2>/dev/null || true)"
+      DISPATCH_RC="$rc"; CLOSEOUT_RC=0; FINAL_STATUS="precondition_failed"
+      cp -f "$RESULT_JSON_FILE" "$CFG_PATHS_RUNS/$RUN_ID/$attempt/impl.json" 2>/dev/null || true
+      ev --event attempt run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$cur" impl_status="$IMPL_STATUS" dispatch_rc="$rc"
+      lane_log "attempt $SHORT engine=$cur class=precondition_failed rc=$rc"
+      printf 'lane-launch: dispatch precondition_failed: %s\n' "${PRE_ERR:-<no error in result JSON>}" >&2
+      cap_release
+      return 6
+    fi
     DISPATCH_RC="$rc"
     # A durable result is recorded BEFORE the classification branch; the existing impl.json and
     # receipt are never overwritten (MUST-FIX manual-restart-open: a signal arriving after the
@@ -859,5 +878,6 @@ case "$LOOP_RC" in
   10) exit 0 ;; # lane_busy refusal: already recorded as `rejected`, exit 0 per plan
   3) printf 'lane-launch: closeout_failed (closeout_rc=%s)\n' "$CLOSEOUT_RC" >&2; exit 3 ;;
   4) printf 'lane-launch: %s\n' "$FINAL_STATUS" >&2; exit 4 ;;
+  6) exit 2 ;; # dispatcher precondition refusal (message printed at the attempt)
   *) printf 'lane-launch: %s (unknown; the monitor must not assume completion)\n' "$FINAL_STATUS" >&2; exit 5 ;;
 esac

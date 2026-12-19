@@ -75,6 +75,22 @@ echo "$stamp end verify rb-two committed" >> "$tmp/state/runs/lane.log"
 echo '{"status":"committed","branch":"impl/q4l-rb-two"}' > "$tmp/state/runs/verify.rb-two.q4l.log"
 out=$("$bin/queue-owner.sh" --dry-run)
 grep -q '^verify rb-two 0 pipe ' <<<"$out"
+# External launcher end rows (lane-local.sh / lane-run.sh): column 5 is the
+# engine, the status lives in impl=/terminal=. Revert the ingest parse and the
+# first two assertions go red. xtl-three: lane-run records terminal=merged for a
+# delivered run; it must pipe (as committed), not retry. (engine read as status).
+echo "$stamp end xtl-one xlocal qwen impl=timeout terminal=none" >> "$tmp/state/runs/lane.log"
+echo "$stamp end xtl-two xcommit qwen impl=committed terminal=none" >> "$tmp/state/runs/lane.log"
+echo "$stamp end xtl-three xrun grok rc=0 terminal=merged" >> "$tmp/state/runs/lane.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+grep -q '^xtl-one xlocal 0 retry timeout' <<<"$out" || { echo "FAIL launcher impl=timeout not read as status: $out"; exit 1; }
+grep -q '^xtl-two xcommit 0 pipe ' <<<"$out" || { echo "FAIL launcher impl=committed not read as status: $out"; exit 1; }
+grep -q '^xtl-three xrun 0 pipe ' <<<"$out" || { echo "FAIL launcher terminal= fallback not read: $out"; exit 1; }
+# Old format unchanged (covered above by `ship four` / `rerun three`).
+# Negative control: a start row with no end row is never judged finished or retried.
+echo "$stamp start xtl-four xstart qwen" >> "$tmp/state/runs/lane.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^xtl-four xstart 0 (retry|pipe) ' <<<"$out"; then echo "FAIL start-only row judged finished: $out"; exit 1; fi
 exec 8>"$tmp/state/queue.lock"
 flock 8
 rc=0

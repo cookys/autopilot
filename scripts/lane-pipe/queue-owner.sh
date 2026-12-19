@@ -162,7 +162,19 @@ function ingest() {
   const rows=new Map(state.rows.map(r=>[r.task,r]))
 
   for (const line of events('runs/lane.log')) {
-    const [stamp,kind,task,short,status]=line.split(/\s+/)
+    const cols=line.split(/\s+/)
+    const [stamp,kind,task,short]=cols
+    let status=cols[4]
+    // External launcher end rows (lane-local.sh / lane-run.sh) carry
+    // `<engine> impl=<x> terminal=<y>` (or `rc=<n> terminal=<y>`): column 5 is
+    // the engine, never a status. Take impl= (unless none), else terminal=.
+    if (kind==='end' && cols.slice(4).some(c=>/^(impl|terminal)=/.test(c))) {
+      const kv=Object.fromEntries(cols.slice(4).filter(c=>/^\w+=/.test(c)).map(c=>c.split(/=(.*)/s).slice(0,2)))
+      const pick=v=>v && v!=='none' ? v : undefined
+      status=pick(kv.impl) || pick(kv.terminal)
+      // ticket-run's terminal=merged means delivered: same as committed for lane().
+      if (status==='merged') status='committed'
+    }
     const at=Date.parse(stamp)
     if (!['start','end'].includes(kind) || !safe(task) || !safe(short) ||
         !Number.isFinite(at) || at<cutoff) continue

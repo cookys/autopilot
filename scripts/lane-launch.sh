@@ -496,6 +496,9 @@ fleet_child_event() { # $1=start|end [extra fleet args...]
 # emitted for a run that started (a refusal before dispatch never ends a
 # child the fleet never saw as in-progress).
 fleet_child_start() {
+  # MUST-FIX child-start-repeats: a retryable fallback re-enters the attempt
+  # body; the pair stays one start / one end, so a second start is a no-op.
+  [ "$CHILD_START_FIRED" = 1 ] && return 0
   fleet_child_event start || true
   CHILD_START_FIRED=1
 }

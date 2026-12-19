@@ -1160,6 +1160,21 @@ maybe_call_hook() {
   mkdir -p "$(dirname "$receipt")"
   printf '{ "status": "%s", "closeout_rc": %s, "attempt_class": "%s", "dispatch_rc": %s }\n' "$hstatus" "$hook_rc" "$cls" "$drc" > "$receipt"
 }
+case "${DISPATCH_MODE:-committed}" in
+  busy)
+    # lane_busy refusal: the launcher's early exit (no commit, no hook).
+    printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$task"
+    exit 0 ;;
+  quota)
+    # First attempt only: a retryable no-commit (the launcher falls back and re-dispatches).
+    if [ ! -e "$runs/$run_id/.quota-seen" ]; then
+      : > "$runs/$run_id/.quota-seen"
+      printf '%s\n' '{"status":"engine_unavailable","error_category":"rate_limited","commit":null}' > "$impl"
+      printf '{ "status": "engine_unavailable", "runner": "kimi", "branch": "%s", "base": "%s", "commit": null, "error": "HTTP 429: rate limit reached, too many requests" }\n' "$branch" "$base"
+      maybe_call_hook retryable_no_commit 1
+      exit 1
+    fi ;;
+esac
 git -C "$LANE_TEST_CLONE" checkout -q --detach "$base" 2>/dev/null || true
 git -C "$LANE_TEST_CLONE" checkout -q -b "$branch" 2>/dev/null || true
 echo shipped > "$LANE_TEST_CLONE/deliverable.txt"
@@ -1470,6 +1485,85 @@ else
   fail "child-start-after-dispatch lane_busy: rc=$rc start=$start_n end=$end_n out=$out"
 fi
 
+# mk_launch_mutant <name> <python-replace-old> <python-replace-new>: copy the launcher
+# under test into $TOP/<name>, applying ONE textual removal (the broken version is never
+# committed); prints the mutant launcher path. Fails the build if the anchor is absent.
+mk_launch_mutant() {
+  local d="$TOP/$1"
+  mkdir -p "$d"
+  cp "$SCRIPTS/lane-launch.sh" "$d/lane-launch.sh"
+  ln -sfn "$SCRIPTS/lib" "$d/lib"
+  MUT_FILE="$d/lane-launch.sh" MUT_OLD="$2" MUT_NEW="$3" node -e '
+    const fs = require("fs"); const p = process.env.MUT_FILE;
+    let s = fs.readFileSync(p, "utf8");
+    if (!s.includes(process.env.MUT_OLD)) { process.stderr.write("mutant anchor not found\n"); process.exit(1); }
+    fs.writeFileSync(p, s.replace(process.env.MUT_OLD, process.env.MUT_NEW));
+  ' || return 1
+  printf '%s\n' "$d/lane-launch.sh"
+}
+
+# --- Case kimi-i-neg (negative control, MUST-FIX lane-busy-witness): the kimi stub now
+# really answers lane_busy under DISPATCH_MODE=busy, so the lane_busy `fleet_child_end`
+# is the ONLY thing that closes the pair on that exit. Mutant without it: end != 1.
+mutb="$(mk_launch_mutant kimi-busy-mut $'      fleet_child_end\n      write_rejection "lane_busy" "$rc"' $'      write_rejection "lane_busy" "$rc"')" || mutb=""
+if [ -z "$mutb" ]; then
+  fail "child-start lane_busy negative control: mutant build failed"
+else
+  w=$(make_world kimibusymut)
+  write_kimi_world "$w"
+  rm -rf "$w/runs"/* 2>/dev/null
+  out=$(LANE_LAUNCH="$mutb" LANE_SHORT=busymut DISPATCH_MODE=busy LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1) || true
+  start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+  end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+  if [ "$start_n" = 1 ] && [ "$end_n" != 1 ] && printf '%s' "$out" | grep -q lane_busy; then
+    pass "child-start lane_busy negative control: mutant without the lane_busy end leaves start=$start_n end=$end_n (case kimi-i would go red)"
+  else
+    fail "child-start lane_busy negative control: start=$start_n end=$end_n out=$out"
+  fi
+fi
+
+# --- Case kimi-k (MUST-FIX child-start-repeats): a retryable no-commit that falls back
+# to a second engine re-enters the attempt body; the fleet must see ONE `child start`
+# and ONE `child end` (not a start per attempt).
+kimi_retry_world() {
+  local w="$1"
+  write_kimi_world "$w"
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1] + "/config.json", "utf8"));
+    c.engines.kimi2 = Object.assign({}, c.engines.kimi, { prefix: "qk2", fallback: [] });
+    c.engines.kimi.fallback = ["kimi2"];
+    fs.writeFileSync(process.argv[1] + "/config.json", JSON.stringify(c, null, 2));
+  ' "$w"
+  rm -rf "$w/runs"/* 2>/dev/null
+}
+w=$(make_world kimiretry)
+kimi_retry_world "$w"
+rc=0
+out=$(LANE_SHORT=retrystart DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1) || rc=$?
+attempts=$(find "$w/runs" -maxdepth 2 -name 'a[0-9]*' -type d 2>/dev/null | wc -l)
+start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+if [ "$attempts" -ge 2 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ]; then
+  pass "child-start-repeats: $attempts attempts (retryable fallback) -> start=1 end=1"
+else
+  fail "child-start-repeats: rc=$rc attempts=$attempts start=$start_n end=$end_n out=$out"
+fi
+mutk="$(mk_launch_mutant kimi-retry-mut $'  [ "$CHILD_START_FIRED" = 1 ] && return 0\n' '')" || mutk=""
+if [ -z "$mutk" ]; then
+  fail "child-start-repeats negative control: mutant build failed"
+else
+  w=$(make_world kimiretrymut)
+  kimi_retry_world "$w"
+  out=$(LANE_LAUNCH="$mutk" LANE_SHORT=retrymut DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1) || true
+  start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+  if [ "$start_n" -ge 2 ]; then
+    pass "child-start-repeats negative control: mutant without the guard sends start=$start_n (case kimi-k would go red)"
+  else
+    fail "child-start-repeats negative control: mutant start=$start_n out=$out"
+  fi
+fi
+
 # --- Case kimi-j (MUST-FIX fetch-head-race): two lanes fetching DIFFERENT refs
 # against the SAME clone must each pin their OWN ref. The shared FETCH_HEAD is
 # overwritten by the second lane's fetch before the first's rev-parse would run
@@ -1492,8 +1586,17 @@ sha_b="$(git -C "$w/repo" rev-parse lane/feat-b)"
 [ "$sha_a" != "$sha_b" ] || { fail "fetch-head-race: fixture refs collapsed to one SHA (a=$sha_a b=$sha_b)"; sha_a=""; }
 if [ -n "$sha_a" ]; then
   git -C "$w/clone" fetch -q origin '+refs/heads/lane/feat-b:refs/remotes/origin/lane/feat-b' 2>/dev/null || true
-  # Pre-seed FETCH_HEAD with feat-a's SHA: the OTHER lane's fetch left it behind.
-  printf '%s\t%s\tlane/feat-a\n' "$sha_a" "$(git -C "$w/clone" rev-parse --verify refs/remotes/origin/lane/feat-b)" > "$w/clone/.git/FETCH_HEAD"
+  # The launcher's own fetch would rewrite FETCH_HEAD to sha_b, so a FETCH_HEAD read
+  # could not be told from the per-ref pin. A `git` wrapper (first on the world PATH)
+  # runs the real git, then resets FETCH_HEAD to feat-a's SHA after every fetch (the
+  # OTHER lane's fetch winning the race): only refs/remotes/origin/lane/feat-b moves.
+  real_git="$(command -v git)"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    "\"$real_git\" \"\$@\"; rc=\$?" \
+    'for a in "$@"; do if [ "$a" = fetch ]; then' \
+    "  printf '%s\\t\\tlane/feat-a\\n' \"$sha_a\" > \"$w/clone/.git/FETCH_HEAD\"; fi; done" \
+    'exit $rc' > "$w/bin/git"
+  chmod +x "$w/bin/git"
   rm -rf "$w/runs"/* 2>/dev/null
   rc=0
   out=$(LANE_SHORT=racepin LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S --base lane/feat-b) || rc=$?
@@ -1507,6 +1610,27 @@ if [ -n "$sha_a" ]; then
     pass "fetch-head-race: pin is the lane's own ref, not the shared FETCH_HEAD (base=$receipt_base sha=${receipt_sha:0:8})"
   else
     fail "fetch-head-race: rc=$rc base='$receipt_base' sha='$receipt_sha' want_base='lane/feat-b' want_sha='$sha_b' out=$out"
+  fi
+fi
+
+# kimi-j negative control (MUST-FIX fetch-head-witness): a launcher that pins from the
+# shared FETCH_HEAD (the old behaviour) lands on sha_a under the same wrapper world.
+if [ -n "${sha_a:-}" ]; then
+  mutj="$(mk_launch_mutant kimi-fh-mut 'rev-parse --verify "${_fetch_dst}^{commit}"' 'rev-parse --verify "FETCH_HEAD^{commit}"')" || mutj=""
+  if [ -z "$mutj" ]; then
+    fail "fetch-head-race negative control: mutant build failed"
+  else
+    git -C "$w/clone" fetch -q origin '+refs/heads/lane/feat-b:refs/remotes/origin/lane/feat-b' 2>/dev/null || true
+    rm -rf "$w/runs"/* 2>/dev/null
+    out=$(LANE_LAUNCH="$mutj" LANE_SHORT=racemut LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S --base lane/feat-b) || true
+    run_id="$(ls "$w/runs" | grep '^lane-' | head -1)"
+    mut_sha=""
+    [ -n "$run_id" ] && [ -f "$w/runs/$run_id/run.json" ] && mut_sha="$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).base_sha||""))}catch{}' "$w/runs/$run_id/run.json" 2>/dev/null || true)"
+    if [ "$mut_sha" = "$sha_a" ]; then
+      pass "fetch-head-race negative control: a FETCH_HEAD pin lands on sha_a (${mut_sha:0:8}) — case kimi-j would go red"
+    else
+      fail "fetch-head-race negative control: mutant sha='$mut_sha' want_a='$sha_a' out=$out"
+    fi
   fi
 fi
 

@@ -69,7 +69,7 @@ node_fallback_replay() {
 # necessary substrings cannot be denied and exits 0 with no output, exactly what node would print. Every doubt goes
 # to node: any `\u` JSON escape, any trigger substring (English ones matched case-insensitively with bracket classes,
 # like the guard's toLowerCase). Needles are the guard's WORK_ORDER_PHRASES reduced to short stems; a drift test
-# (hooks/tests/fleet-hook-run-early-exit.test.sh) fails when a phrase is not covered by a stem.
+# (hooks/tests/fleet-send-guard-early-exit.test.sh) fails when a phrase is not covered by a stem.
 # AUTOPILOT_SH_EARLY_EXIT=0 is the rollback switch. Skipped calls no longer write a guard-stats "pass" row.
 if [ "$name" = fleet-send-work-order-guard ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
   ptreplay=$(mktemp "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null) || ptreplay=
@@ -93,7 +93,7 @@ if [ "$name" = fleet-send-work-order-guard ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}
     esac
     if [ -n "$ptskip" ]; then
       case $ptpayload in
-        *'\u'*|*'.claude'*|*'courier'*) ptskip= ;;
+        *'\u'*|*'.'[Cc][Ll][Aa][Uu][Dd][Ee]*|*[Cc][Oo][Uu][Rr][Ii][Ee][Rr]*) ptskip= ;;
       esac
     fi
     if [ -n "$ptskip" ] && [ "$pttool" = mcp__fleet__send ]; then

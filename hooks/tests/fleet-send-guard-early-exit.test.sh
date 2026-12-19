@@ -40,7 +40,11 @@ for c in \
   "$(mk mcp__fleet__task_comment '{"task_id":"X","text":"see ~/.claude/x"}')" \
   "$(mk mcp__fleet__reply '{"message_id":"m","content":"ok"}')" \
   "$(mk mcp__fleet__dispatch '{"to":"a/b","task":"x"}')" \
-  "$(mk mcp__fleet__send '{"to":"a/b","content":"請做"}')" ; do
+  "$(mk mcp__fleet__send '{"to":"a/b","content":"\u8acb\u505a"}')" \
+  "$(mk mcp__fleet__send '{"to":"a/b","content":"read ~/.Claude/x"}')" \
+  "$(mk mcp__fleet__task_comment '{"task_id":"X","text":"see ~/.CLAUDE/x"}')" \
+  "$(mk mcp__fleet__task_comment '{"task_id":"X","text":"Courier lane"}')" \
+  "$(mk mcp__fleet__send '{"to":"a/b","content":"COURIER ok"}')" ; do
   run_wrap "$c"
   [ "$NODES" -ge 1 ] && ok "reaches node: ${c:0:90}" || no "reaches node: ${c:0:90}"
 done
@@ -52,6 +56,7 @@ case $OUT in *'"deny"'*) ok "claude-path send denied through wrapper";; *) no "c
 
 # drift: every WORK_ORDER_PHRASE must reach node (stems cover the guard's list)
 node -e 'for (const p of require(process.argv[1]).WORK_ORDER_PHRASES) console.log(p)' "$REPO_ROOT/hooks/fleet-send-work-order-guard.js" >"$TEST_TMP/phrases"
+[ -s "$TEST_TMP/phrases" ] && ok "phrase list generated" || no "phrase list empty or node failed"
 while IFS= read -r p; do
   run_wrap "$(mk mcp__fleet__send "{\"to\":\"a/b\",\"content\":\"x $p y\"}")"
   [ "$NODES" -ge 1 ] && ok "phrase '$p' reaches node" || no "phrase '$p' is not covered by the sh stems"

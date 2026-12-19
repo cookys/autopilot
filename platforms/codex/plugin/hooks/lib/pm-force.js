@@ -341,6 +341,27 @@ function cliForceInWords(words) {
   return null;
 }
 
+// Raw [start,end) spans of EVERY `--reason <x>` / `--reason=<x>` (valid or not) in a segment that
+// carries a raw `--force`: all of it is audit text, never a destination.
+function cliReasonSpans(words) {
+  const spans = [];
+  if (commandHasExpansion(words)) return spans;
+  const forceSegs = new Set();
+  for (const f of words) if (f.text === CLI_FORCE && rawHead(f, CLI_FORCE)) forceSegs.add(f.seg);
+  for (let m = 0; m < words.length; m += 1) {
+    const w = words[m];
+    if (!forceSegs.has(w.seg) || !rawHead(w, CLI_REASON)) continue;
+    if (w.text === CLI_REASON) {
+      const next = m + 1 < words.length ? words[m + 1] : null;
+      if (next && next.seg === w.seg) {
+        spans.push([w.start, next.end]);
+        m += 1;
+      } else spans.push([w.start, w.end]);
+    } else if (w.text.startsWith(CLI_REASON + '=')) spans.push([w.start, w.end]);
+  }
+  return spans;
+}
+
 // Scan a Bash command for `--pm-force`. Returns {value, start, end} of the FIRST VALID value
 // (a quoted string, or a single bare word) — start/end delimit the raw source span of the flag
 // word and the value word it consumes — or null when no occurrence carries one (see
@@ -385,15 +406,14 @@ function bashCommandWithoutForces(command) {
     }
     spans.push([w.start, end]);
   }
-  const cli = cliForceInWords(words); // the CLI-native --reason text is audit text as well
-  if (cli) spans.push(...cli.spans);
+  spans.push(...cliReasonSpans(words)); // the CLI-native --reason text is audit text as well
   spans.sort((a, b) => a[0] - b[0]);
   let out = '';
   let last = 0;
   for (const [a, b] of spans) {
-    if (a < last) continue;
-    out += s.slice(last, a);
-    last = b;
+    if (b <= last) continue;
+    if (a > last) out += s.slice(last, a);
+    last = Math.max(last, b);
   }
   return out + s.slice(last);
 }

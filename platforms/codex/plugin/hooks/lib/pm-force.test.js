@@ -811,3 +811,15 @@ test('pm-terminal-call-guard: --force --reason from a non-PM seat is blocked + p
     rmScratch(h2);
   }
 });
+
+// Review fix (grok g1): every --reason value span in a --force segment is scrubbed from the audit
+// target, union-merged. Negative control: without --force the reason text is NOT scrubbed.
+test('pm-force: targetOf ignores ids in every --reason span (invalid first, valid later)', () => {
+  const idB = '01M7RSNEWJ85N4906CNC4Z3QFZ';
+  const t = (c) => pmForce.targetOf('Bash', { command: c });
+  assert.equal(t(`fleet task accept --force --reason "a\nb ${idB}" --reason "ok ${idB}" --reason=x${idB}`), null);
+  assert.equal(t(`fleet task accept --force --reason ok --reason "ok ${idB}"`), null);
+  assert.equal(t(`fleet task accept --force --pm-force --reason "r ${idB}"`), null);
+  // negative control: no raw --force -> the --reason text stays put
+  assert.equal(t(`fleet task accept --reason "ok ${idB}"`), idB);
+});

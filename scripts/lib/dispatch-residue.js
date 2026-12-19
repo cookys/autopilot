@@ -385,7 +385,11 @@ function decide(input, existing) {
   // A committed tip is kept until the merge (post-merge phase) or the lane's own end removes it:
   // fleet seats used to rebuild the worktree by hand between closeout and merge (fleet task
   // 01MA5P31X7ZBGZS5WVABSE8FGR). no_op / sealed_no_op carry no commit and still go at closeout.
-  if (outcome === 'committed' && input.phase !== 'post-merge' && input.phase !== 'lane-end') {
+  // verify_failed / verify_timeout that carry a tip hold the same commit, so they get the same guard.
+  const tipGuard = (outcome === 'committed'
+    || ((outcome === 'verify_failed' || outcome === 'verify_timeout') && String(input.tip || '').trim() !== '' && !input.noNewCommits))
+    && input.phase !== 'post-merge' && input.phase !== 'lane-end';
+  if (tipGuard) {
     removeWt = false;
     reasons.push('committed_tip');
   }
@@ -419,7 +423,8 @@ function decide(input, existing) {
       && !reuse
       && !resume
       && !detachKeep
-      && !leaseActive;
+      && !leaseActive
+      && !tipGuard;
     if (dropEmpty) {
       removeWt = true;
       if (!reasons.includes('no_commits')) reasons.push('no_commits');

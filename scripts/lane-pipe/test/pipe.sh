@@ -226,6 +226,26 @@ kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true
 out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next "$D/brief.md" develop 2>&1) || true
 [[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
 [[ -e "$admit/TF.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
+# Negative control (lease reuse): a rerun for the same ticket/short must keep the existing
+# child lease — no second fleet child start, child.json byte-identical. Revert the
+# child.json guard in launch.sh and the second start is recorded (red).
+cat >"$D/fleet" <<'FLEET'
+#!/bin/bash
+echo "$*" >> "$FLEET_CALLS"
+exit 0
+FLEET
+export FLEET_CALLS=$D/fleet.calls
+: > "$FLEET_CALLS"
+PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TK again "$D/brief.md" develop >/dev/null 2>&1 || true
+before=$(cat "$admit/TK.again.child.json")
+sleep 0.5
+PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TK again "$D/brief.md" develop >/dev/null 2>&1 || true
+[[ $(grep -c 'child start' "$FLEET_CALLS") == 1 ]] || { echo "FAIL rerun started a second child lease: $(cat "$FLEET_CALLS")"; exit 7; }
+[[ $(cat "$admit/TK.again.child.json") == "$before" ]] || { echo "FAIL rerun rewrote child.json"; exit 7; }
+cat >"$D/fleet" <<'FLEET'
+#!/bin/bash
+exit 0
+FLEET
 # Negative control (start identity unavailable): the two records below cannot
 # prove the pid is anyone's dispatcher — one is an unfinished dispatcher
 # published by an older version, which carries no dispatch_start key at all,

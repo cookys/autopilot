@@ -427,6 +427,35 @@ test('invalid run id fail-opens and stays inside the residue directory', () => {
   }
 });
 
+for (const outcome of ['verify_failed', 'verify_timeout']) {
+  test(`${outcome} with a real tip keeps the worktree under the committed-tip guard`, () => {
+    const repo = initRepo();
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = addWorktree(repo, `fix/tipguard-${outcome}`);
+    const tip = commitFile(wt, 'keep.txt');
+    const summary = closeout(repo, {
+      run: `run-tipguard-${outcome}`, branch: `fix/tipguard-${outcome}`, tip, worktree: wt,
+      outcome, 'integration-ref': 'develop', 'base-sha': base,
+    });
+    assert.equal(summary.worktree.kept, true);
+    assert.equal(fs.existsSync(path.join(wt, 'keep.txt')), true);
+    assert.ok(summary.reasons.includes('committed_tip'));
+  });
+}
+
+test('verify_failed with no tip and no new commits is removed as before', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-notip');
+  const summary = closeout(repo, {
+    run: 'run-vf-notip', branch: 'fix/vf-notip', worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, false);
+  assert.equal(fs.existsSync(wt), false);
+  assert.ok(!summary.reasons.includes('committed_tip'));
+});
+
 test('verify_failed with no new commits and a clean tree is removed as no_commits', () => {
   const repo = initRepo();
   const base = git(repo, ['rev-parse', 'HEAD']);

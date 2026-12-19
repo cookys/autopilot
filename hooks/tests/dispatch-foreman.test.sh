@@ -24,6 +24,29 @@ export AUTOPILOT_FOREMAN_ALLOW_KIMI=1  # 01M9K9EM79: kimi foreman gate — this 
 #  12  a REAL nested dispatch-hetero.sh (agy stub) under the foreman env lands its commit
 . "$(dirname "$0")/lib.sh"
 enable_legacy_scorecard_test_projection
+# Ambient harness git env must not poison the hermetic sandbox: the harness exports
+# GIT_CONFIG_COUNT/KEY/VALUE (protocol.*=never) and GIT_ALLOW_PROTOCOL, which override the
+# fixture repo's own protocol.file.allow and break the `push -q origin develop` below.
+unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL
+for _git_cfg_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  unset "GIT_CONFIG_KEY_${_git_cfg_i}" "GIT_CONFIG_VALUE_${_git_cfg_i}"
+done
+unset _git_cfg_i
+# Host pin (same pattern as dispatch-hetero-watchdog-followups.test.sh): the ticket-lock
+# namespace default /tmp/autopilot-ticket-locks-<uid> cannot be created on a read-only-/tmp
+# host, so the nested hand in section 12 dies "cannot open ticket lock metadata" before the
+# worker starts. The foreman env's AUTOPILOT_* allowlist carries this pin to the nested hand,
+# so one export covers both.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+# Hosts without unprivileged user namespaces cannot run the bwrap Claude-home deny sandbox
+# (489214c616); the nested hand in section 12 — a real dispatch-hetero.sh under the foreman
+# env — would die_precondition before its stub ever runs. The documented override keeps the
+# suite about the foreman rail; the deny gate has its own suites (nonclaude-home-deny*.test.sh).
+# Probe first, exactly like dispatch-kimi.test.sh.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-foreman.sh"
 WAIT="$REPO_ROOT/scripts/wait-dispatch-results.js"
@@ -140,7 +163,14 @@ assert_contains "$(field "$OUT" env_passthrough)" 'PASS_ME' "2: passthrough list
 assert_file_exists "$RD/foreman.stream.jsonl" "2: stream log in run dir"
 assert_eq "$(field "$OUT" stream_log)" "$RD/foreman.stream.jsonl" "2: stream_log path reported"
 WT2="$(field "$OUT" worktree)"
-case "$WT2" in "$(realpath "$SBX")/.claude/worktrees/foreman-r2-"??????) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; *) fail "2: worktree sits under the sandbox's .claude/worktrees/ (got $WT2)" ;; esac
+# Placement moved off <main>/.claude/worktrees/ to the fast data disk in 51ecc950de (rootdisk:
+# hetero worktrees + TMPDIR default to the fast disk). lib.sh pins AUTOPILOT_FAST_ROOT under
+# TEST_TMP (977818595b), so the worktree lands at <TEST_TMP>/fast-root/hetero-wt/foreman-<run>-XXXXXX;
+# accept that placement, and the in-repo one only as the documented fallback.
+case "$WT2" in
+  "$TEST_TMP"/fast-root/hetero-wt/foreman-r2-??????|"$(realpath "$SBX")"/.claude/worktrees/foreman-r2-??????) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1));;
+  *) fail "2: worktree sits under the fast-root placement or the sandbox's .claude/worktrees/ (got $WT2)" ;;
+esac
 case "$RD" in "$WT2"*) fail "2: run dir must be OUTSIDE the worktree" ;; *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; esac
 [ -d "$WT2" ] && fail "2: worktree removed after clean completion" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 assert_eq "$(stat -c %a "$RD/brief.md")" "444" "2: brief copied read-only"

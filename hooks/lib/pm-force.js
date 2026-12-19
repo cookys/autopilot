@@ -39,6 +39,12 @@
  *     any non-'…' $/backtick anywhere in the command is enough. This also closes the PMF5 case
  *     where --pm-force=$(true --pm-force=ok ) let the inner --pm-force=ok read as a flag of its
  *     own.
+ *   - Bash, CLI-native form: the fleet CLI has no --pm-force flag; it only knows `--force --reason
+ *     <x>`. So a command segment that carries a RAW word `--force` AND a RAW `--reason <x>` /
+ *     `--reason=<x>` (same segment) is read as a pm-force with reason <x>, under exactly the same
+ *     reason rules, word rules, expansion taint and PM-seat decision as `--pm-force`. `--force`
+ *     alone (no valid --reason) is NOT a force reason. The command PM should copy:
+ *       fleet task accept <id> --force --reason "<理由>"
  *   - MCP: the tool_input field `pm_force` (a string).
  *
  * The reason is ONE line of at most MAX_REASON (300) characters. An empty, whitespace-only,
@@ -295,12 +301,74 @@ function forceInWords(words) {
   return null;
 }
 
+// CLI-native form: a RAW `--force` word plus a RAW `--reason <x>` / `--reason=<x>` word in the
+// SAME command segment. Returns {value, start, end, spans} (spans = the raw [start,end) of the
+// --reason flag word and the value word it consumes, for the audit-target scrub) or null. Same
+// rules as forceInWords: tainted command -> null; value must be reason-clean and a valid reason;
+// the bare-form value is the next word in the same segment and is consumed whatever happens.
+const CLI_FORCE = '--force';
+const CLI_REASON = '--reason';
+function rawHead(w, lit) {
+  if (w.text.length < lit.length) return false;
+  for (let j = 0; j < lit.length; j += 1) if (w.kinds[j] !== 0) return false;
+  return true;
+}
+function cliForceInWords(words) {
+  if (commandHasExpansion(words)) return null;
+  for (let k = 0; k < words.length; k += 1) {
+    const f = words[k];
+    if (f.text !== CLI_FORCE || !rawHead(f, CLI_FORCE)) continue;
+    for (let m = 0; m < words.length; m += 1) {
+      const w = words[m];
+      if (m === k || w.seg !== f.seg || !rawHead(w, CLI_REASON)) continue;
+      if (w.text === CLI_REASON) {
+        const next = m + 1 < words.length ? words[m + 1] : null;
+        if (!next || next.seg !== w.seg || next === f) continue;
+        if (reasonClean(next.text, next.kinds)) {
+          const val = validReason(next.text);
+          if (val !== '') return { value: val, start: w.start, end: next.end, spans: [[w.start, next.end]] };
+        }
+        m += 1; // value word consumed (valid or not)
+      } else if (w.text.startsWith(CLI_REASON + '=')) {
+        const off = CLI_REASON.length + 1;
+        if (reasonClean(w.text.slice(off), w.kinds.slice(off))) {
+          const val = validReason(w.text.slice(off));
+          if (val !== '') return { value: val, start: w.start, end: w.end, spans: [[w.start, w.end]] };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// Raw [start,end) spans of EVERY `--reason <x>` / `--reason=<x>` (valid or not) in a segment that
+// carries a raw `--force`: all of it is audit text, never a destination.
+function cliReasonSpans(words) {
+  const spans = [];
+  if (commandHasExpansion(words)) return spans;
+  const forceSegs = new Set();
+  for (const f of words) if (f.text === CLI_FORCE && rawHead(f, CLI_FORCE)) forceSegs.add(f.seg);
+  for (let m = 0; m < words.length; m += 1) {
+    const w = words[m];
+    if (!forceSegs.has(w.seg) || !rawHead(w, CLI_REASON)) continue;
+    if (w.text === CLI_REASON) {
+      const next = m + 1 < words.length ? words[m + 1] : null;
+      if (next && next.seg === w.seg) {
+        spans.push([w.start, next.end]);
+        m += 1;
+      } else spans.push([w.start, w.end]);
+    } else if (w.text.startsWith(CLI_REASON + '=')) spans.push([w.start, w.end]);
+  }
+  return spans;
+}
+
 // Scan a Bash command for `--pm-force`. Returns {value, start, end} of the FIRST VALID value
 // (a quoted string, or a single bare word) — start/end delimit the raw source span of the flag
 // word and the value word it consumes — or null when no occurrence carries one (see
 // forceInWords).
 function bashForceInfo(command) {
-  return forceInWords(bashWords(command));
+  const words = bashWords(command);
+  return forceInWords(words) || cliForceInWords(words);
 }
 
 // Scan a Bash command for `--pm-force`. Returns the first VALID value (a quoted string, or a
@@ -323,8 +391,7 @@ function bashCommandWithoutForces(command) {
   const s = String(command || '');
   const words = bashWords(command);
   if (commandHasExpansion(words)) return s; // a tainted command does not recognize the flag: stays put
-  let out = '';
-  let last = 0;
+  const spans = [];
   for (let k = 0; k < words.length; k += 1) {
     const w = words[k];
     if (!flagHead(w)) continue; // a quoted or escaped flag-looking word is message text
@@ -337,8 +404,16 @@ function bashCommandWithoutForces(command) {
         k += 1; // the value word is consumed (valid or not): never re-scan it as a flag
       }
     }
-    out += s.slice(last, w.start);
-    last = end;
+    spans.push([w.start, end]);
+  }
+  spans.push(...cliReasonSpans(words)); // the CLI-native --reason text is audit text as well
+  spans.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let last = 0;
+  for (const [a, b] of spans) {
+    if (b <= last) continue;
+    if (a > last) out += s.slice(last, a);
+    last = Math.max(last, b);
   }
   return out + s.slice(last);
 }

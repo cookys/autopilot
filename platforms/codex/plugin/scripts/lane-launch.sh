@@ -235,11 +235,11 @@ kimi_repo_gate() { # $1=engine key; uses ENG_RUNNER from load_engine_fields
     OK:*) return 0 ;;
     *) printf 'lane-launch: refusing kimi engine %s: repo %s is not on the CN repo allowlist (fleet/autopilot only); nothing was sent\n' \
          "$1" "${slug#NO:}" >&2
-       exit 2 ;;
+       return 2 ;;
   esac
 }
 load_engine_fields "$ENGINE"
-kimi_repo_gate "$ENGINE"
+kimi_repo_gate "$ENGINE" || exit 2
 
 # The child id (child_template expanded) is a property of the REQUESTED engine; load_engine_fields
 # recomputes it (above) so the lifecycle adapter always carries the current engine's id.
@@ -497,12 +497,16 @@ lifecycle_receipt() { # $1=event $2=rc — one JSON line per failed lifecycle ca
 # one-to-one: a lane_busy early exit calls fleet_child_event end as well, and
 # the run-end block only ends when start fired.
 CHILD_START_FIRED=0
+CHILD_START_CID=""
 fleet_child_event() { # $1=start|end [extra fleet args...]
   local ev="$1"; shift
   local seat session cid
   seat="${FLEET_SEAT:-${CFG_SEAT:-}}"
   session="${FLEET_SESSION:-${AUTOPILOT_SESSION:-${CFG_SESSION:-}}}"
-  cid="$(expand "$CFG_CHILD_TPL")"
+  # end reuses the id start registered: a fallback engine with another prefix must not
+  # change the child id mid-pair.
+  if [ "$ev" = end ] && [ -n "$CHILD_START_CID" ]; then cid="$CHILD_START_CID"; else cid="$(expand "$CFG_CHILD_TPL")"; fi
+  [ "$ev" = start ] && CHILD_START_CID="$cid"
   [ -n "$seat" ] && [ -n "$session" ] && [ -n "$cid" ] || {
     lane_log "child_event_skipped $ev $TASK missing_identity"
     return 0
@@ -531,6 +535,7 @@ fleet_child_end() { # [extra fleet args...]
   [ "$CHILD_START_FIRED" = 1 ] || return 0
   fleet_child_event end "$@" || true
   CHILD_START_FIRED=0
+  CHILD_START_CID=""
 }
 
 # --- engine-stats append (paths.engine_stats): one JSON line per finished run, EVERY engine. ----
@@ -604,7 +609,12 @@ attempt_loop() {
     # (runner/model/endpoint/effort/sandbox/binary/prefix/prefix/timeouts) from engines/$cur —
     # a fallback attempt dispatches the CURRENT engine, never the first engine's stale set.
     load_engine_fields "$cur"
-    kimi_repo_gate "$cur"
+    # A refused fallback engine stops the chain cleanly (no hard exit): post-loop closeout
+    # (end event, receipt, stats, fleet child end, lifecycle end) still runs.
+    if ! kimi_repo_gate "$cur"; then
+      FINAL_STATUS="fallback_stopped"
+      return 4
+    fi
     # Capacity lock BEFORE the attempt, under the CURRENT engine's dir (engines/$cur); released
     # before the next engine's lock. Bounded wait to the closeout deadline; over it terminal.
     cap_dir_for "$cur"

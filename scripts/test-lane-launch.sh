@@ -1754,7 +1754,7 @@ mutg="$TOP/kimi-gate-mut"
 mkdir -p "$mutg"
 cp "$SCRIPTS/lane-launch.sh" "$mutg/lane-launch.sh"
 ln -s "$SCRIPTS/lib" "$mutg/lib"
-sed -i 's/^kimi_repo_gate "\$ENGINE"$/: # MUTANT: gate removed/; s/^    kimi_repo_gate "\$cur"$/    : # MUTANT/' "$mutg/lane-launch.sh"
+sed -i 's/^kimi_repo_gate "\$ENGINE" || exit 2$/: # MUTANT: gate removed/; s/^    if ! kimi_repo_gate "\$cur"; then$/    if false; then/' "$mutg/lane-launch.sh"
 w=$(KIMI_WORLD_SLUG=cookys/hangar make_kimi_repo_world kimihangarmut)
 rc=0
 out=$(LANE_LAUNCH="$mutg/lane-launch.sh" LANE_SHORT=hangarmut LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
@@ -1762,6 +1762,72 @@ if [ "$rc" = 0 ] && [ -e "$w/args.txt" ]; then
   pass "kimi repo gate negative control: mutant without the gate dispatches the hangar-like repo"
 else
   fail "kimi repo gate negative control: mutant rc=$rc out=$out"
+fi
+
+# --- Case kimi-cid (MUST-FIX fleet-child-end-cid-mismatch): a fallback to an engine with a
+# different prefix (qk -> qk2) must close the child it started: the end carries the START's id.
+child_ids() { grep "^child $2" "$1/fleet-args.txt" 2>/dev/null | sed -n 's/.*--child \([^ ]*\).*/\1/p' | sort -u | tr '\n' ' '; }
+w=$(make_world kimicid)
+kimi_retry_world "$w"
+LANE_SHORT=cidok DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S >/dev/null 2>&1 || true
+sids="$(child_ids "$w" start)"; eids="$(child_ids "$w" end)"
+if [ -n "$sids" ] && [ "$sids" = "$eids" ]; then
+  pass "fleet-child-end-cid: end carries the start's child id across a prefix-changing fallback ($sids)"
+else
+  fail "fleet-child-end-cid: start=[$sids] end=[$eids]"
+fi
+mutc="$(mk_launch_mutant kimi-cid-mut $'  if [ "$ev" = end ] && [ -n "$CHILD_START_CID" ]; then cid="$CHILD_START_CID"; else cid="$(expand "$CFG_CHILD_TPL")"; fi\n' $'  cid="$(expand "$CFG_CHILD_TPL")"\n')" || mutc=""
+if [ -z "$mutc" ]; then
+  fail "fleet-child-end-cid negative control: mutant build failed"
+else
+  w=$(make_world kimicidmut)
+  kimi_retry_world "$w"
+  LANE_LAUNCH="$mutc" LANE_SHORT=cidmut DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S >/dev/null 2>&1 || true
+  sids="$(child_ids "$w" start)"; eids="$(child_ids "$w" end)"
+  if [ "$sids" != "$eids" ]; then
+    pass "fleet-child-end-cid negative control: mutant ends a different id (start=[$sids] end=[$eids])"
+  else
+    fail "fleet-child-end-cid negative control: mutant ids still equal [$sids]"
+  fi
+fi
+
+# --- Case kimi-fb-gate (MUST-FIX kimi-repo-gate-fallback-orphans-run): a non-kimi primary on a
+# non-allowlisted repo falling back to a kimi engine is refused WITHOUT skipping closeout:
+# the child started is also ended, and nothing is dispatched to kimi.
+kimi_fbgate_world() {
+  write_kimi_world "$1"
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1] + "/config.json", "utf8"));
+    c.engines.alpha.fallback = ["kimi"];
+    fs.writeFileSync(process.argv[1] + "/config.json", JSON.stringify(c, null, 2));
+  ' "$1"
+}
+w=$(KIMI_WORLD_SLUG=cookys/hangar make_world kimifbgate)
+KIMI_WORLD_SLUG=cookys/hangar kimi_fbgate_world "$w"
+rc=0
+out=$(LANE_SHORT=fbgate DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" alpha --size S) || rc=$?
+start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+if [ "$rc" != 0 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ] && printf '%s' "$out" | grep -q 'not on the CN repo allowlist'; then
+  pass "kimi fallback gate: refused mid-chain, closeout ran (start=1 end=1 rc=$rc)"
+else
+  fail "kimi fallback gate: rc=$rc start=$start_n end=$end_n out=$out"
+fi
+mutf="$(mk_launch_mutant kimi-fbgate-mut $'       return 2 ;;\n  esac\n}' $'       exit 2 ;;\n  esac\n}')" || mutf=""
+if [ -z "$mutf" ]; then
+  fail "kimi fallback gate negative control: mutant build failed"
+else
+  w=$(KIMI_WORLD_SLUG=cookys/hangar make_world kimifbgatemut)
+  KIMI_WORLD_SLUG=cookys/hangar kimi_fbgate_world "$w"
+  out=$(LANE_LAUNCH="$mutf" LANE_SHORT=fbgatemut DISPATCH_MODE=quota LANE_TEST_FLEET_SIZE=S run_kimi "$w" alpha --size S) || true
+  start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+  end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+  if [ "$start_n" = 1 ] && [ "$end_n" = 0 ]; then
+    pass "kimi fallback gate negative control: hard-exit mutant orphans the child (start=1 end=0)"
+  else
+    fail "kimi fallback gate negative control: start=$start_n end=$end_n"
+  fi
 fi
 
 printf '\n%s\n' "test-lane-launch: $FAILURES failure(s)"

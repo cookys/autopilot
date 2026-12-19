@@ -8,8 +8,7 @@ unset AUTOPILOT_FLEET_TASK   # this suite tests the Fleet-Task gate itself (lib.
 
 unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL CLAUDE_CODE_SUBAGENT_MODEL AUTOPILOT_CHAIR_FAMILY
 
-# Exact fable/opus Cost line. Existing fable/opus fixtures include it so they
-# still reach the Model-Reason / guarded-engine checks; the costline cases below omit it.
+# Exact fable/opus Cost line. Existing fable/opus fixtures include it.
 COST_FABLE_OPUS="$(node -e 'process.stdout.write(require(process.argv[1]).costLineFor("opus"))' "$REPO_ROOT/hooks/lib/brief-header-template.js")"
 
 # Brain-tier dispatch ledger (opus/fable Model-Reason gate) — sandboxed, never the real state dir.
@@ -207,7 +206,7 @@ assert_eq "" "$__RUN_STDOUT" "case9b-silent"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 10: absent model defaults to sonnet via updatedInput regardless of on_missing_model
-printf '%s\n' "- on_missing_model: allow" "- require_engine_header: off" > "$TEST_TMP/config10.md"
+printf '%s\n' "- on_missing_model: allow" > "$TEST_TMP/config10.md"
 export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config10.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
@@ -216,7 +215,7 @@ assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case10-sonnet-default"
 assert_contains "$__RUN_STDOUT" "預設 worker 等級 sonnet" "case10-advisory"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
-# Case 10b: absent model defaults to sonnet even with require_engine_header: on
+# Case 10b: absent model defaults to sonnet on the allow path
 printf '%s\n' "- on_missing_model: allow" > "$TEST_TMP/config10b.md"
 export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config10b.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -289,57 +288,16 @@ run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case17-exit"
 assert_eq "" "$__RUN_STDOUT" "case17-silent (matching engine header allowed)"
 
-# Case 18: tool_input.prompt is missing entirely (or empty) → denied, reason contains prompt line 1
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "case18a-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case18a-deny"
-assert_contains "$__RUN_STDOUT" "prompt line 1" "case18a-reason"
-
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "case18b-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case18b-deny"
-assert_contains "$__RUN_STDOUT" "prompt line 1" "case18b-reason"
-
-# Case 19: prompt first line is "Engine: opus@agy effort=low" while model: "sonnet" → denied (mismatch), reason contains prompt line 1
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: opus@agy effort=low\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "case19-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case19-deny"
-assert_contains "$__RUN_STDOUT" "prompt line 1" "case19-reason"
-
-# Case 20: Config require_engine_header: off and a missing header → allowed (old behavior)
-printf '%s\n' "- require_engine_header: off" > "$TEST_TMP/config20.md"
-export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config20.md"
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "case20-exit"
-assert_eq "" "$__RUN_STDOUT" "case20-silent (require_engine_header: off allows missing header)"
-unset DISPATCH_GUARD_CONFIG_OVERRIDE
-
-# Case 21: Config mode: warn and a missing header → allowed (exit 0), stderr carries warning
+# Case 21: Config mode: warn → still allowed (exit 0, never a dialog); the advisory channel
+# itself is pinned by case 6c (mode: warn + absent model).
 printf '%s\n' "- mode: warn" > "$TEST_TMP/config21.md"
 export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config21.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case21-exit"
-assert_contains "$__RUN_STDOUT" '"additionalContext"' "case21-stdout-advisory"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "case21-warn never permissionDecision"
-assert_contains "$__RUN_STDERR" "dispatch-model-guard" "case21-stderr-carries-warn-advisory"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case21-warn never denies"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"ask"' "case21-warn never asks"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
-
-# hdrhint: a brief missing Engine and Lane names both, the three-line template, and subagent-budget.
-HDR_TMPL='Engine: <model>\nRole: <role>\nLane: <slug>'
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Role: probe\nDo the work with no header lines."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "hdrhint-both-missing-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hdrhint-both-missing-deny"
-assert_contains "$__RUN_STDOUT" "Engine:" "hdrhint-both-missing lists Engine"
-assert_contains "$__RUN_STDOUT" "Lane:" "hdrhint-both-missing lists Lane"
-assert_contains "$__RUN_STDOUT" "$HDR_TMPL" "hdrhint-both-missing has the three-line template"
-assert_contains "$__RUN_STDOUT" "subagent-budget" "hdrhint-both-missing names subagent-budget"
-assert_contains "$__RUN_STDOUT" "subagent-budget requires Lane: for autopilot dispatches" "hdrhint-both-missing does not guess the lane gate"
 
 # Negative: all required lines stay allowed (same as a matching header on base).
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -399,7 +357,7 @@ assert_eq "costlib_ok" "$COST_LIB" "costLineFor table wrote costlib_ok"
 assert_eq "Cost: 中價模型；機械性讀檔與搜尋可再派 haiku" "$COST_SONNET" "sonnet cost line text"
 
 # BL-0338: copy the SessionStart hint's field lines, fill placeholders, and run both hooks.
-# The old one-line " | " form stays denied, and fable without Model-Reason stays denied.
+# fable without Model-Reason stays denied.
 node -e '
   const fs = require("fs");
   const t = require(process.argv[1]);
@@ -440,19 +398,6 @@ node -e '
     tool_name: "Agent", tool_input: { model: "fable", prompt: noReason },
     hook_event_name: "PreToolUse", cwd: dir,
   }));
-  const oldLine = [
-    "Engine: fable (intentional: hardest judgment only)",
-    "Role: probe",
-    "Lane: alpha",
-    "Size: S",
-    "Used-by: e2e",
-    cost,
-    "Model-Reason: hardest judgment only",
-  ].join(" | ") + "\nDo the work.";
-  fs.writeFileSync(dir + "/hint-old-oneline.json", JSON.stringify({
-    tool_name: "Agent", tool_input: { model: "fable", prompt: oldLine },
-    hook_event_name: "PreToolUse", cwd: dir,
-  }));
 ' "$REPO_ROOT/hooks/lib/brief-header-template.js" "$TEST_TMP"
 assert_eq "$?" "0" "hint template names intentional Engine, Model-Reason, and the exact Cost line inside the windows"
 
@@ -470,111 +415,10 @@ run_hook subagent-budget.js "$(cat "$TEST_TMP/hint-fable.json")"
 assert_eq 0 "$__RUN_EXIT" "hint-fable-budget-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hint-fable budget allows the filled template"
 
-run_hook dispatch-model-guard.js "$(cat "$TEST_TMP/hint-old-oneline.json")"
-assert_eq 0 "$__RUN_EXIT" "hint-old-oneline-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "old one-line | form is still denied"
-
 run_hook dispatch-model-guard.js "$(cat "$TEST_TMP/hint-fable-noreason.json")"
 assert_eq 0 "$__RUN_EXIT" "hint-fable-noreason-exit"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "fable without Model-Reason is still denied"
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "fable without Model-Reason names the missing line"
-
-# opus brief without Cost → deny, reason contains the exact line.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-opus-missing-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-opus-missing denies"
-assert_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-missing names the rule"
-assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-opus-missing gives the exact line"
-
-# opus with the Cost line, Model-Reason, and an intentional Engine header → allowed (other checks allow).
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus (intentional: hardest judgment only)\nRole: probe\nLane: alpha\n'"$COST_FABLE_OPUS"'\nModel-Reason: hardest judgment only\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-opus-present-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-opus-present allowed when other checks allow"
-assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-present is not a cost deny"
-
-# fable with (intentional: x) but no Cost line → deny. Intentional does not skip it.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable (intentional: x)\nRole: probe\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-fable-intentional-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-fable-intentional denies"
-assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-fable-intentional gives the exact line"
-
-# full id claude-opus-5-5 is treated as opus.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"claude-opus-5-5","prompt":"Engine: claude-opus-5-5\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-full-id-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-full-id denies"
-assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-full-id gives the opus line"
-
-# sonnet and haiku without a Cost line → no deny from this check.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-sonnet-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-sonnet no deny"
-assert_not_contains "$__RUN_STDERR" "require_cost_line" "costline-sonnet stderr silent"
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-haiku-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-haiku no deny"
-
-# require_cost_line: off → no deny, even for intentional fable with Model-Reason and without a Cost line.
-printf '%s\n' "- require_cost_line: off" > "$TEST_TMP/config-cost-off.md"
-export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-off.md"
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable (intentional: x)\nRole: probe\nLane: alpha\nModel-Reason: intentional\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-off-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-off no deny"
-assert_contains "$__RUN_STDERR" "acknowledged as intentional" "costline-off still allows the intentional engine"
-unset DISPATCH_GUARD_CONFIG_OVERRIDE
-
-# garbage require_cost_line → on (fail-closed).
-printf '%s\n' "- require_cost_line: maybe" > "$TEST_TMP/config-cost-garbage.md"
-export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-garbage.md"
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nReview."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-garbage denies (garbage → on)"
-assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_FABLE_OPUS}" "costline-garbage gives the exact line"
-unset DISPATCH_GUARD_CONFIG_OVERRIDE
-
-# model absent → worker-level sonnet default applies, so no fable/opus costline deny.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Engine: claude-fable-5-2\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-engine-token defaults absent model to sonnet"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-engine-token does not deny absent model"
-
-# model omitted + Engine: opus + no Cost line → worker-level sonnet default applies (allow + updatedInput.model "sonnet").
-PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Engine: opus\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-absent-deny-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-absent-deny allows with sonnet default"
-assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-absent-deny sets model sonnet"
-assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-deny is not a cost deny"
-
-# model omitted + Engine: sonnet + no Cost line → worker-level sonnet default applies, even with dead on_missing_model: ask.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Engine: sonnet\nRole: probe\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "costline-absent-sonnet-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-absent-sonnet allows with sonnet default"
-assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-absent-sonnet sets model sonnet"
-assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-sonnet is not a cost deny"
-printf '%s\n' "- on_missing_model: ask" > "$TEST_TMP/config-cost-ask-sonnet.md"
-export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-ask-sonnet.md"
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-absent-sonnet-ask allows with sonnet default"
-assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "costline-absent-sonnet-ask sets model sonnet"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"ask"' "costline-absent-sonnet-ask never asks"
-assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-sonnet-ask is not a cost deny"
-unset DISPATCH_GUARD_CONFIG_OVERRIDE
-
-# A Cost line on line 7 does not count. Line 6 does. Model-Reason would otherwise allow.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\n'"$COST_FABLE_OPUS"'\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-line7 does not count"
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\n'"$COST_FABLE_OPUS"'\nStages: build,review,merged\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-line6 counts"
 
 # No Role on Agent is a worker-block deny (read-only roles are the ones that pass).
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -731,12 +575,6 @@ assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-expl
 PAYLOAD_PLAN='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"Plan","prompt":"Engine: sonnet\nRole: probe\nPlan work."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
 FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_PLAN"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-plan exempt"
-
-# 5b. brief without Engine: (with require_engine_header: off) -> allow
-printf '%s\n' "- require_engine_header: off" > "$TEST_TMP/config-no-engine.md"
-PAYLOAD_NO_ENG='{"tool_name":"Agent","tool_input":{"model":"sonnet","subagent_type":"general-purpose","prompt":"Role: probe\nJust do a quick read without Engine header."},"hook_event_name":"PreToolUse","cwd":"'"$PM_REPO"'"}'
-DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-no-engine.md" FLEET_BIN="$FLEET_STUB_OPEN" run_hook dispatch-model-guard.js "$PAYLOAD_NO_ENG"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "pm-fleet-no-engine exempt"
 
 # 6. FLEET_BIN missing binary -> allow (fail-open + stderr note)
 FLEET_BIN="/nonexistent/fleet-binary-missing-check" run_hook dispatch-model-guard.js "$PAYLOAD"

@@ -28,12 +28,25 @@ const REVIEW_RESULT_FIELDS = [
 // authority from it are rejected by the check-canonical-invariants reader guard.
 // BL-0246: transport-failure detail on a no_verdict (exit_code, stage, masked stderr_tail).
 // PM 01M7AHAM: a retreated seat records implementer_family and fallback {from,to,reason}.
+// The rail emits every key below on the paths noted (dispatch-review.sh); they are registered in
+// schemas/review-result.schema.json, and the parser list must stay in step or every reviewed
+// envelope fails closed (claude_home_deny_hits was added 489214c616 / 3aad898199, 2026-12-09).
 const REVIEW_RESULT_OPTIONAL_FIELDS = [
   'unratified_verdict', 'frame_closed_by', 'exit_code', 'stage', 'stderr_tail',
   'implementer_family', 'fallback',
   'diff_sha256', 'head_sha', 'read_sha',
   'findings_list',
+  // claude_home_deny_hits: every reviewed/no_verdict envelope (non-Claude seats scan their logs).
+  'claude_home_deny_hits',
+  // probe/served_by: reviewer-seat pre-probe evidence (lib/endpoint-probe.sh).
+  'probe', 'served_by',
+  // role_kit / role_kit_skipped: --role-kit record (lib/role-kit.sh); the skipped value is a string.
+  'role_kit', 'role_kit_skipped',
+  // resolved_runner/endpoint: --runner local carries the mapped pair.
+  'resolved_runner', 'endpoint',
 ];
+// pace_choice is NOT here: the review rail never emits it in its result JSON (only in its
+// runs-dir manifest, via _rk_ident), so admitting it would widen the contract beyond the product.
 const REVIEW_STATUSES = ['reviewed', 'no_verdict', 'precondition_failed'];
 const REVIEW_VERDICTS = ['SHIP-AS-IS', 'FIX-THEN-SHIP', null];
 const NO_FINDING_TAUTOLOGIES = new Set([

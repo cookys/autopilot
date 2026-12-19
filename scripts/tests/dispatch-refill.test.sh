@@ -71,13 +71,13 @@ row="$(cat "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" 2>/dev/null)"
 assert_contains "$row" '"reason":"precondition_failed"' 'failure reason recorded'
 assert_contains "$row" '"rc":7' 'failure exit code recorded'
 # The failures file records the REAL refusal reason from the impl log, never "skipped".
-# End-to-end: a rail stub that refuses with {"status":"refused","reason":"umbrella_task"} →
+# End-to-end: a rail stub that refuses with {"status":"refused","reason":"already_merged"} →
 # the real ticket-run parses the refusal into detail.impl_reason → dispatch-refill's wrapper
-# records umbrella_task (not the "skipped" step statuses) in the failures file.
+# records already_merged (not the "skipped" step statuses) in the failures file.
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 cat > "$TEST_TMP/rail-refuse" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' '{"status":"refused","reason":"umbrella_task","fleet_task":"01CCCCCCCCCCCCCCCCCCCCCCCC"}'
+printf '%s\n' '{"status":"refused","reason":"already_merged","fleet_task":"01CCCCCCCCCCCCCCCCCCCCCCCC"}'
 exit 3
 STUB
 cat > "$TEST_TMP/ticket-real" <<STUB
@@ -90,7 +90,7 @@ DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/ticket-real" \
   bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" >/dev/null 2>&1 || true
 wait_nonempty "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" || echo "timed out waiting for refusal record" >&2
 row="$(cat "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" 2>/dev/null)"
-assert_contains "$row" '"reason":"umbrella_task"' 'real refusal reason recorded, not skipped'
+assert_contains "$row" '"reason":"already_merged"' 'real refusal reason recorded, not skipped'
 assert_not_contains "$row" '"reason":"skipped"' 'skipped never recorded as the failure reason'
 # rc is ticket-run's OWN exit code (1 = impl_failed), not the rail's refusal rc (3).
 assert_contains "$row" '"rc":1' 'ticket-run exit code recorded'

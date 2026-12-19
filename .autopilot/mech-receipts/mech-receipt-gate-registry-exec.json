@@ -1,0 +1,111 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-gate-registry-exec.md@b06fbc165b2b51ccf14ab93361ec04e7d353626c#gate-registry-exec",
+  "plan_base_sha": "b06fbc165b2b51ccf14ab93361ec04e7d353626c",
+  "trio_artifact": "trio-gate-registry-exec.json",
+  "pm_ruling": "01MA7R9VKDB3BBTVEJJW4R13CZ",
+  "note": "PM ruling 01MA7R9VKDB3BBTVEJJW4R13CZ: one single-seat SHIP-AS-IS review (of 5afd154e77dcc9b685f73a3f3fb23ad52c4b7139) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "gate-registry-exec",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "5afd154e77dcc9b685f73a3f3fb23ad52c4b7139",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=JavaScript and shell lookups, direct and chain assertions, corrupt-registry checks, Codex generator and mirror; evidence=unknown non-observers resolve to skipped_unregistered without automatic activation, direct and chain tests expect exit 0, literal-tab assertions cover missing and malformed registries, and both data files appear in the generator and generated package; conclusion=all three prior MUST-FIX items are addressed with no additional in-scope blocker visible in the diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-F3ZEI0",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9c04345ee2de25cd01288bcb6e91c270532428838b9ad27eabc63cafeb3cf9ce",
+      "head_sha": "5afd154e77dcc9b685f73a3f3fb23ad52c4b7139"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/_shared/gate-preload.js",
+      "mode": "100644",
+      "before": null,
+      "after": "0ea6046388276fc1c82a0376c92691f80c7874ae"
+    },
+    {
+      "path": "hooks/_shared/gate-registry.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ccb09217ab806c4b68ade02aec73b8bb298a894b"
+    },
+    {
+      "path": "hooks/_shared/hook-log.js",
+      "mode": "100644",
+      "before": "3e4093ff52168d474b025de93700b75eb8601498",
+      "after": "f46c8e4a8e286dfeb64db845c9f2f3be88948269"
+    },
+    {
+      "path": "hooks/fleet-hook-run.sh",
+      "mode": "100755",
+      "before": "ebabd746dcf04d266f8de590bf20c227a8a5648d",
+      "after": "2627cb942859da283e1592f0d4ee1d11f9110e0b"
+    },
+    {
+      "path": "hooks/gates-nongate.txt",
+      "mode": "100644",
+      "before": null,
+      "after": "622ef585f53fd51baa36a07887092102b5ad967f"
+    },
+    {
+      "path": "hooks/gates-registry.tsv",
+      "mode": "100644",
+      "before": null,
+      "after": "09284ebf370cdfea68053a17be2f4de932c1285a"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "5d9c9100612d4d2c08f753238ba173986370d9ec",
+      "after": "92889c3531258dd312ed61e741091cb3b5a7a33d"
+    },
+    {
+      "path": "hooks/opt-in-multiplexer.js",
+      "mode": "100644",
+      "before": "85b32cbf0193035690ad26aeb75bf431d059b325",
+      "after": "ded770ba9c88985aad0103f6a9765e8122ae8fc8"
+    },
+    {
+      "path": "hooks/post-tool-chain-lib.js",
+      "mode": "100644",
+      "before": "b242770eea390d7e1d17618b73dcb813b8097f70",
+      "after": "c9369c69eaf996930a5e300cc788e755aa23cd63"
+    },
+    {
+      "path": "hooks/stop-aggregator-lib.js",
+      "mode": "100644",
+      "before": "cf43b022e1fe9d15824dfe8b09e206c395b647c0",
+      "after": "942bf48ce3700087681797fec2640a9263e3de68"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "d012bda622dda76c40f0c64b3427f89bd7bd9b14",
+      "after": "3a9fb219b136799236ad6fae69acae7e3810eb79"
+    },
+    {
+      "path": "scripts/scaffold-config.js",
+      "mode": "100644",
+      "before": "9796b6a9d0c27fd9ea537d738eb0bc9bac3482ed",
+      "after": "817c45f48f7d0c9308a003d76c86749736ed9b3f"
+    },
+    {
+      "path": "scripts/sync-codex-plugin-skills.sh",
+      "mode": "100755",
+      "before": "ac57f01f0d70fb81af245cd0e38bdf6a8eacff7b",
+      "after": "ef14228c04ba73eb4666027bcd5a8ba47fef1cfd"
+    }
+  ]
+}

@@ -16,6 +16,7 @@
 
 # Tests never write the real state dir: the hook decision log is off in sandboxes.
 export AUTOPILOT_HOOK_LOG=off
+export AUTOPILOT_GATE_EVENTS=off
 
 # M1 data-class lane gate: unregistered lane = private = Claude-only. Unrelated tests carry no
 # registered Lane, so they run with the gate off; data-class-gate.test.js and the shed tests pin enforce.

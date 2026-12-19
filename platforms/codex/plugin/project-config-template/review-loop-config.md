@@ -56,8 +56,8 @@ Every roster change adds a block here: date, reason, who ruled.
 **2026-11-11.** The agy default moves from gemini-4-argon to gemini-4-carbon. Local smoke only (`evidence/2026-11-11-agy-carbon-smoke/`). Carbon is not written into the official qualification defaults.
 
 * The `gemini-flash` alias and the terminal `qc_panel` google seat are `gemini-4-carbon-high`. Reviewer, plan-review and consult seats that use this agy default stay on the high tier.
-* An empty `reviewer_cloud_fallback_rung` on an agy `gemini-4-carbon-*` reviewer is filled with `gemini-4-argon-<same tier>/<tier>@agy`, and an empty `reviewer_on_engine_unavailable` becomes `cloud-fallback`. That same-tier pair is the one same-family exception. The qwen reviewer's rung stays `gpt-6.1-sol/high@codex`.
-* `scripts/dispatch-hetero.sh` default model is `gemini-4-carbon-low`. An agy implementer whose engine is `gemini-4-carbon-*` and whose `implementer_ladder` is empty gets that id as rung 0 and `gemini-4-argon-<same tier>` as rung 1 (the existing ladder climb). The roster implementer stays `gpt-6.1-sol`.
+* An empty `reviewer_cloud_fallback_rung` on an agy `gemini-4-carbon-*` reviewer is filled with `gemini-4-neon-<same tier>/<tier>@agy`, and an empty `reviewer_on_engine_unavailable` becomes `cloud-fallback`. That same-tier pair is the one same-family exception. The qwen reviewer's rung stays `gpt-6.1-sol/high@codex`.
+* `scripts/dispatch-hetero.sh` default model is `gemini-4-carbon-low`. An agy implementer whose engine is `gemini-4-carbon-*` and whose `implementer_ladder` is empty gets that id as rung 0 and `gemini-4-neon-<same tier>` as rung 1 (the existing ladder climb). The roster implementer stays `gpt-6.1-sol`.
 
 **2026-11-15 (DeepSeek restricted reviewer seat).** `deepseek-v4.1-flash` (runner `anthropic-compatible`, endpoint `deepseek`, effort high) is a reviewer seat in the pace picker, ruled by the PM (fleet 01M7EETN). Evidence: scorecard event 35, 42/42, false_pass_critical 0, evidence `b678ae36`, emit-row `6d0bc54e`.
 

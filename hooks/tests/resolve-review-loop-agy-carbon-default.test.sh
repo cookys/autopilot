@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The agy reviewer default resolves to gemini-4-carbon-high, and the existing
 # reviewer_cloud_fallback_rung (empty in the config) is filled with
-# gemini-4-argon-high/high@agy. The roster loop reviewer stays the local qwen
+# gemini-4-neon-high/high@agy. The roster loop reviewer stays the local qwen
 # and its rung is gemini-4-hydrogen-high/high@agy (never codex). The roster qc google seat is carbon-high.
 . "$(dirname "$0")/lib.sh"
 
@@ -31,8 +31,8 @@ assert_eq "$(printf '%s' "$OUT" | jget reviewer_engine)" "gemini-4-carbon-high" 
 assert_eq "$(printf '%s' "$OUT" | jget reviewer_runner)" "agy" "runner stays agy"
 assert_eq "$(printf '%s' "$OUT" | jget reviewer_effort)" "high" "effort stays high"
 assert_eq "$(printf '%s' "$OUT" | jget reviewer_cloud_fallback_rung)" \
-  '{"engine":"gemini-4-argon-high","effort":"high","runner":"agy"}' \
-  "empty rung is filled with argon-high@agy"
+  '{"engine":"gemini-4-neon-high","effort":"high","runner":"agy"}' \
+  "empty rung is filled with neon-high@agy"
 assert_eq "$(printf '%s' "$OUT" | jget reviewer_on_engine_unavailable)" "cloud-fallback" \
   "empty reviewer policy becomes cloud-fallback so the existing retreat uses the rung"
 assert_eq "$(printf '%s' "$OUT" | jget on_engine_unavailable)" "cloud-fallback" \
@@ -55,7 +55,7 @@ assert_eq "$(printf '%s' "$KEEP_OUT" | jget reviewer_engine)" "gemini-4-carbon-h
   "alias still normalizes when a rung is explicit"
 assert_eq "$(printf '%s' "$KEEP_OUT" | jget reviewer_cloud_fallback_rung)" \
   '{"engine":"gpt-6.1-sol","effort":"high","runner":"codex"}' \
-  "an explicit rung is not overwritten with argon"
+  "an explicit rung is not overwritten with neon"
 
 # Roster: qc google seat is carbon-high; the qwen reviewer's rung is unchanged.
 STUB="$TEST_TMP/stub.md"
@@ -72,7 +72,7 @@ assert_eq "$(printf '%s' "$STUB_OUT" | jget qc_panel)" \
   '["gpt-6-astra","gpt-6.1-sol","GLM-5.3","gemini-4-carbon-high"]' \
   "roster qc google seat is carbon-high"
 
-# agy implementer carbon-low, ladder left empty: rung 0 is carbon-low, rung 1 is argon-low.
+# agy implementer carbon-low, ladder left empty: rung 0 is carbon-low, rung 1 is neon-low.
 IMPL="$TEST_TMP/agy-impl.md"
 cat > "$IMPL" <<'EOF'
 - override: implementer | until 2099-01-01 | agy carbon implementer
@@ -84,7 +84,7 @@ IMPL_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$IMPL" bash "$SCRIPT" 2>"$TEST_TMP/impl
 IMPL_RC=$?
 assert_eq "$IMPL_RC" "0" "agy carbon implementer resolves"
 assert_eq "$(printf '%s' "$IMPL_OUT" | jget implementer_ladder)" \
-  '[{"engine":"gemini-4-carbon-low","effort":"low","runner":"agy"},{"engine":"gemini-4-argon-low","effort":"low","runner":"agy"}]' \
-  "empty implementer ladder climbs from carbon-low to argon-low"
+  '[{"engine":"gemini-4-carbon-low","effort":"low","runner":"agy"},{"engine":"gemini-4-neon-low","effort":"low","runner":"agy"}]' \
+  "empty implementer ladder climbs from carbon-low to neon-low"
 
 finalize_test

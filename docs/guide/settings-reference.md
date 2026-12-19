@@ -90,7 +90,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_BASH_TEST_TIMEOUT` | Set to "0" to disable the PreToolUse Bash test/check timeout-prefix guard (`bash-test-timeout-guard` hook). | on |  |
 | `AUTOPILOT_PM_TERMINAL_GUARD` | The PreToolUse terminal-call guard (`pm-terminal-call-guard`) is on by default (G6 P1); "0", "off", "false" or "no" forces it off, "1" forces it on. | unset | `pm_terminal_guard` |
 | `pm_terminal_guard` (config.json) | On by default (G6 P1); false switches it off. When on, the hook refuses fleet task cancel/accept/reject calls in a loop, substitution, pipe or string, with a non-literal or short id, or repeated in one command. | true | `AUTOPILOT_PM_TERMINAL_GUARD` |
-| `AUTOPILOT_SEAT` (env) | Seat name stamped in the `seat` field of the waive audit rows written by the terminal-call guard (`pm-terminal-call-guard`), used when `FLEET_MEMBER` is not set (`FLEET_MEMBER` wins). The weekly usage report groups `waive_count` by this seat. | unset (the seat shows as `unknown`) | Env only. Read by `hooks/pm-terminal-call-guard.js`. |
+| `AUTOPILOT_SEAT` (env) | Seat name checked against a task's registered executors when `dispatch-model-guard` verifies the executor go approval; falls back to the `FLEET_SEAT` whoami lookup when unset. | unset (fallback lookup) | Env only. Read by `hooks/dispatch-model-guard.js`. |
 | `AUTOPILOT_PATROL_RETIRE_GUARD` | "1" turns the PreToolUse patrol-retire guard (`patrol-retire-guard`) on, "0" forces it off. | unset | `patrol_retire_guard` |
 | `patrol_retire_guard` (config.json) | When true, the hook refuses `CronDelete` / `systemctl --user disable\|stop` of a registered patrol job with no healthy replacement covering the same duty. | false | `AUTOPILOT_PATROL_RETIRE_GUARD`, `patrol_registry` |
 | `AUTOPILOT_KIMI_SCRATCH` | "1" enables the `scripts/kimi-clean-dispatch.js --from-scratch` entry, "0" forces it off. | unset | `kimi_scratch_entry` |
@@ -244,8 +244,6 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_CAPTURE_PAYLOAD` | Set to "1" to write hook payloads to disk for debugging (scripts/toggle-payload-capture.js). | off |  |
 | `AUTOPILOT_LEAK_GUARD_HOSTS` | Path of the per-user JSON host deny list (`{"strong":[...],"contextual":[...]}`) read by `scripts/leak-guard.js` and `scripts/redact-personal.js`; missing falls back to the local hostname only with one stderr notice, unreadable or malformed fails closed (exit 2). | `~/.autopilot/leak-guard-hosts.json` |  |
 | `AUTOPILOT_PM_OWN_FAULT_GATE` | PM seat Stop gate mode: `block` asks for a mechanism when an admission lacks one, `log` records without blocking, `off` skips the hook; every hit (a block that fires or a `log` record) appends phrase and mechanism presence to `state/pm-own-fault-gate.jsonl`. | `block` |  |
-| `AUTOPILOT_LEAD_JUDGE_PREFILTER` | Set to `0`, `off`, `false` or `no` to disable the lead-judge prefilter hook entirely. | on |  |
-| `AUTOPILOT_LEAD_JUDGE_MODEL` | Roster model or endpoint name the lead-judge prefilter asks to judge a lead reply. | `qwen-local` |  |
 
 ## Update notice
 
@@ -375,6 +373,7 @@ The merge gate reads a local clone of the plan repo when a `Plan:` trailer names
 | `AUTOPILOT_PM_SWITCHBOARD` | Set to `off` to disable `scripts/pm-switchboard.js run` (exits 0 with no inbox reads, marks, wakes or receipts). | `on` |  |
 | `AUTOPILOT_FLEET_REPO` | Path to the fleet checkout whose `plugins/claude/src/inbox-cli.ts` backs `scripts/lib/pm-inbox-adapter.js` in `fleet` mode; unset exits 2. | unset |  |
 | `AUTOPILOT_PM_INBOX_MEMBER` | Fleet member handle passed as `--member` to `inbox-cli.ts` by `scripts/lib/pm-inbox-adapter.js`. | `pm--claude` |  |
+| `AUTOPILOT_GATE_OWNER_SEATS` | JSON mapping `owner_repo` to full seat addresses for gate-prune delete-code tickets; if unset, the default owner may resolve from the fleet identity, otherwise an unresolved owner reports `owner_unresolved` and opens no ticket. | unset |  |
 | `AUTOPILOT_PM_ACCEPT_CMD` | JSON argv array invoked with the task id appended when `scripts/pm-switchboard.js` auto-accepts a verified `task_result` in `fleet` mode; when unset, auto-accept is unavailable and the item routes to `pending_decision`. | unset |  |
 | `AUTOPILOT_PM_TASK_SHOW_CMD` | JSON argv array invoked with the task id appended by `scripts/lib/pm-inbox-adapter.js` (`getTask`) in `fleet` mode to read `{assignee, attempt, dispatched_at, acceptance}` for `task_result` verification; when unset, task metadata is unavailable and `task_result` items route to `pending_decision`. | unset |  |
 | `AUTOPILOT_PM_SWITCHBOARD_FALLBACK` | Set to `on` or `off` to control the residue-only Sonnet fallback in `scripts/pm-switchboard.js` (invoked through `scripts/dispatch-author.sh --runner claude-native` with a throwaway credentials-only config dir); when `off` and any hour has `> 3` residue items, the next run reopens the fallback for that run and records `fallback_reopened: true`. | `on` |  |

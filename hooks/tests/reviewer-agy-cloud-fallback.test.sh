@@ -152,8 +152,9 @@ WRAP="$TEST_TMP/bwrap-wrap"
 mkdir -p "$WRAP"
 cat > "$WRAP/bwrap" <<EOF
 #!/usr/bin/env bash
-# Log only real agy runs (they carry --model); the home-deny capability probe (bwrap ... true) is not an agy call.
-case " \$* " in *" --model "*) printf '%s\\n' "\$*" >> "\${BWRAP_LOG:?}" ;; esac
+# Log only bwrap runs whose argv executes the agy binary (the --bin stub, $STUB). The home-deny capability probe
+# (bwrap ... true) executes \`true\`, not agy, so it is NOT an agy invocation and is deliberately not counted.
+case " \$* " in *" $STUB "*) printf '%s\\n' "\$*" >> "\${BWRAP_LOG:?}" ;; esac
 exec ${REAL_BWRAP} "\$@"
 EOF
 chmod +x "$WRAP/bwrap"

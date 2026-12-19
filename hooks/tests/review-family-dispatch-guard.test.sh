@@ -4,7 +4,7 @@
 # VA-authored, by the same model family. Fake runners only: no model call.
 # (a) qwen unreachable + agy cloud rung is skipped for an agy implementer;
 #     the next cross-family preference runs; with none left, family-guard refuses.
-#     An agy post-failure argon retreat is skipped the same way.
+#     An agy post-failure neon retreat is skipped the same way.
 # (b) dispatch-author same-family VA dies with the existing strict-roster message
 #     (negative control for the two copies of that die).
 # (c) resolver: an implementer_ladder rung whose family equals the VA family
@@ -151,7 +151,7 @@ assert_not_contains "$(cat "$RUN_GROK")" "__autopilot_probe__" "a1: grok effort 
 CFG_IMPL="$TEST_TMP/impl-google.md"
 write_reviewer_cfg "$CFG_IMPL" "- reviewer_fallback_preference: grok-4.7@grok"
 A2_CHAIN="$TEST_TMP/a2-chain.json"
-printf '{"implementer_engine":"gemini-4-argon-high"}\n' > "$A2_CHAIN"
+printf '{"implementer_engine":"gemini-4-neon-high"}\n' > "$A2_CHAIN"
 review_run "$CFG_IMPL" "implfb" "AUTOPILOT_CHAIN_FILE=$A2_CHAIN" ""
 assert_eq "$(jget "$RUN_OUT" runner)" "grok" "a2: absent flag infers recorded implementer_family"
 assert_eq "$(jget "$RUN_OUT" model)" "grok-4.7" "a2: preference model is grok-4.7"
@@ -161,7 +161,7 @@ assert_eq "$(line_count "$RUN_AGY")" "0" "a2: agy is not spawned"
 
 # (a3) no cross-family preference left: refuse, no agy spawn.
 CFG_NONE="$TEST_TMP/pref-none.md"
-write_reviewer_cfg "$CFG_NONE" "- reviewer_fallback_preference: gemini-4-carbon-high@agy, gemini-4-argon-high/high@agy"
+write_reviewer_cfg "$CFG_NONE" "- reviewer_fallback_preference: gemini-4-carbon-high@agy, gemini-4-neon-high/high@agy"
 review_run "$CFG_NONE" "none" "" "--implementer-family google"
 assert_eq "$RUN_RC" "1" "a3: no cross-family reviewer exits 1"
 assert_eq "$(jget "$RUN_OUT" status)" "no_verdict" "a3: status is no_verdict"
@@ -171,11 +171,11 @@ assert_eq "$(line_count "$RUN_AGY")" "0" "a3: agy is not spawned"
 assert_eq "$(line_count "$RUN_GROK")" "0" "a3: grok is not spawned"
 assert_not_contains "$(cat "$HITS_FILE")" "POST /v1/messages" "a3: nothing is sent to the local endpoint"
 
-# (a4) agy reviewer rate-limit: argon retreat skipped for an agy implementer.
+# (a4) agy reviewer rate-limit: neon retreat skipped for an agy implementer.
 command -v bwrap >/dev/null 2>&1 || fail "bwrap is required"
 REAL_BWRAP="$(command -v bwrap)"
 CARBON="gemini-4-carbon-high"
-ARGON="gemini-4-argon-high"
+NEON="gemini-4-neon-high"
 STUB="$TEST_TMP/agy-retreat-stub"
 cat > "$STUB" <<'EOF'
 #!/usr/bin/env bash
@@ -214,7 +214,7 @@ PIN
     printf '%s\n' "- reviewer_runner: agy"
     printf '%s\n' "- reviewer_effort: high"
     printf '%s\n' "- reviewer_on_engine_unavailable: cloud-fallback"
-    printf '%s\n' "- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy"
+    printf '%s\n' "- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
     [ -n "${2:-}" ] && printf '%s\n' "$2"
   } > "$1"
 }
@@ -254,23 +254,23 @@ EOF
 CFG_AGY_PREF="$TEST_TMP/agy-pref.md"
 write_agy_cfg "$CFG_AGY_PREF" "- reviewer_fallback_preference: grok-4.7@grok"
 agy_review_run "$CFG_AGY_PREF" "agy-pref"
-assert_eq "$(jget "$RUN_OUT" runner)" "grok" "a4: argon skipped, grok preference runs"
+assert_eq "$(jget "$RUN_OUT" runner)" "grok" "a4: neon skipped, grok preference runs"
 assert_eq "$(jget "$RUN_OUT" model)" "grok-4.7" "a4: model is grok-4.7"
-assert_contains "$RUN_ERR" "family-guard: skipping rung gemini-4-argon-high/high@agy" "a4: stderr names the skipped argon rung"
+assert_contains "$RUN_ERR" "family-guard: skipping rung gemini-4-neon-high/high@agy" "a4: stderr names the skipped neon rung"
 assert_not_contains "$RUN_ERR" "$GUARD_LINE" "a4: a grok preference is not a refusal"
-assert_eq "$(grep -c -- "--model $ARGON" "$RUN_LOG" || true)" "0" "a4: argon model is not spawned"
+assert_eq "$(grep -c -- "--model $NEON" "$RUN_LOG" || true)" "0" "a4: neon model is not spawned"
 assert_eq "$(grep -c -- "--model $CARBON" "$RUN_LOG" || true)" "1" "a4: the first carbon attempt still ran"
 assert_contains "$(cat "$RUN_GROK")" "--model grok-4.7" "a4: grok stub saw grok-4.7"
 assert_not_contains "$(cat "$RUN_LOG")" "--bin " "a4: bwrap log is the agy attempt only"
 
 CFG_AGY_NONE="$TEST_TMP/agy-none.md"
-write_agy_cfg "$CFG_AGY_NONE" "- reviewer_fallback_preference: gemini-4-argon-high/high@agy"
+write_agy_cfg "$CFG_AGY_NONE" "- reviewer_fallback_preference: gemini-4-neon-high/high@agy"
 agy_review_run "$CFG_AGY_NONE" "agy-none"
 assert_eq "$RUN_RC" "1" "a5: no cross-family retreat exits 1"
 assert_eq "$(jget "$RUN_OUT" status)" "no_verdict" "a5: status is no_verdict"
 assert_contains "$RUN_ERR" "$GUARD_LINE" "a5: stderr is the family-guard refusal"
-assert_contains "$RUN_ERR" "family-guard: skipping rung gemini-4-argon-high/high@agy" "a5: argon rung is skipped"
-assert_eq "$(grep -c -- "--model $ARGON" "$RUN_LOG" || true)" "0" "a5: argon is not spawned"
+assert_contains "$RUN_ERR" "family-guard: skipping rung gemini-4-neon-high/high@agy" "a5: neon rung is skipped"
+assert_eq "$(grep -c -- "--model $NEON" "$RUN_LOG" || true)" "0" "a5: neon is not spawned"
 assert_eq "$(grep -c -- "--model $CARBON" "$RUN_LOG" || true)" "1" "a5: only the first carbon attempt ran"
 assert_eq "$(line_count "$RUN_GROK")" "0" "a5: grok is not spawned"
 
@@ -395,11 +395,11 @@ cat > "$CFG_R0" <<'EOF'
 - reviewer_engine: grok-4.7
 - reviewer_runner: grok
 - reviewer_effort: low
-- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy
+- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy
 EOF
 resolve_of r0 "$CFG_R0"
 assert_eq "$RESOLVE_RC" "3" "c4: an explicit reviewer cloud rung off the picker list sharing implementer rung 0 exits 3"
-assert_contains "$(cat "$RESOLVE_ERR")" "reviewer_cloud_fallback_rung gemini-4-argon-high/high@agy shares implementer rung 0 family (google)" "c4: the message names rung 0"
+assert_contains "$(cat "$RESOLVE_ERR")" "reviewer_cloud_fallback_rung gemini-4-neon-high/high@agy shares implementer rung 0 family (google)" "c4: the message names rung 0"
 
 # c4b: the shipped picker-head rung (hydrogen) with a google rung 0 is not a dead config; the
 # picker walk skips the implementer family at dispatch time (red before: exit 3).

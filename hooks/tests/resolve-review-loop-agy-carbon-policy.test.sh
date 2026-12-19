@@ -37,18 +37,18 @@ resolve_cfg() { # $1 path, $2 tag
   printf '%s' "$?"
 }
 
-ARGON_RUNG='{"engine":"gemini-4-argon-high","effort":"high","runner":"agy"}'
+NEON_RUNG='{"engine":"gemini-4-neon-high","effort":"high","runner":"agy"}'
 
-# (a) explicit argon rung + unset policy
+# (a) explicit neon rung + unset policy
 A="$TEST_TMP/a.md"
-write_cfg "$A" gemini-4-carbon-high agy "- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy"
+write_cfg "$A" gemini-4-carbon-high agy "- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
 A_RC="$(resolve_cfg "$A" a)"
-assert_eq "$A_RC" "0" "explicit argon rung + unset policy resolves"
+assert_eq "$A_RC" "0" "explicit neon rung + unset policy resolves"
 A_OUT="$(cat "$TEST_TMP/a.out")"
 assert_eq "$(printf '%s' "$A_OUT" | jget reviewer_on_engine_unavailable)" "cloud-fallback" \
-  "unset policy becomes cloud-fallback when the argon rung is explicit"
-assert_eq "$(printf '%s' "$A_OUT" | jget reviewer_cloud_fallback_rung)" "$ARGON_RUNG" \
-  "explicit argon rung is kept"
+  "unset policy becomes cloud-fallback when the neon rung is explicit"
+assert_eq "$(printf '%s' "$A_OUT" | jget reviewer_cloud_fallback_rung)" "$NEON_RUNG" \
+  "explicit neon rung is kept"
 assert_eq "$(printf '%s' "$A_OUT" | jget on_engine_unavailable)" "ask" \
   "global on_engine_unavailable stays ask"
 
@@ -60,20 +60,20 @@ assert_eq "$E_RC" "0" "empty rung + unset policy resolves"
 E_OUT="$(cat "$TEST_TMP/empty.out")"
 assert_eq "$(printf '%s' "$E_OUT" | jget reviewer_on_engine_unavailable)" "cloud-fallback" \
   "unset policy becomes cloud-fallback when the rung is empty"
-assert_eq "$(printf '%s' "$E_OUT" | jget reviewer_cloud_fallback_rung)" "$ARGON_RUNG" \
-  "empty rung is filled with argon-high@agy"
+assert_eq "$(printf '%s' "$E_OUT" | jget reviewer_cloud_fallback_rung)" "$NEON_RUNG" \
+  "empty rung is filled with neon-high@agy"
 
 # (b) explicit ask kept (global is also ask)
 B="$TEST_TMP/ask.md"
 write_cfg "$B" gemini-4-carbon-high agy "- reviewer_on_engine_unavailable: ask
-- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy"
+- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
 B_RC="$(resolve_cfg "$B" ask)"
 assert_eq "$B_RC" "0" "explicit ask resolves"
 B_OUT="$(cat "$TEST_TMP/ask.out")"
 assert_eq "$(printf '%s' "$B_OUT" | jget reviewer_on_engine_unavailable)" "ask" \
   "explicit ask is kept"
-assert_eq "$(printf '%s' "$B_OUT" | jget reviewer_cloud_fallback_rung)" "$ARGON_RUNG" \
-  "explicit argon rung stays when policy is ask"
+assert_eq "$(printf '%s' "$B_OUT" | jget reviewer_cloud_fallback_rung)" "$NEON_RUNG" \
+  "explicit neon rung stays when policy is ask"
 assert_eq "$(printf '%s' "$B_OUT" | jget on_engine_unavailable)" "ask" \
   "global ask is unchanged beside an explicit reviewer ask"
 
@@ -82,18 +82,18 @@ assert_eq "$(printf '%s' "$B_OUT" | jget on_engine_unavailable)" "ask" \
 # solo-fallback is the non-ask value that does not retreat.
 C="$TEST_TMP/solo.md"
 write_cfg "$C" gemini-4-carbon-high agy "- reviewer_on_engine_unavailable: solo-fallback
-- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy"
+- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
 C_RC="$(resolve_cfg "$C" solo)"
 assert_eq "$C_RC" "0" "explicit solo-fallback resolves"
 C_OUT="$(cat "$TEST_TMP/solo.out")"
 assert_eq "$(printf '%s' "$C_OUT" | jget reviewer_on_engine_unavailable)" "solo-fallback" \
   "explicit fail-type policy solo-fallback is kept"
-assert_eq "$(printf '%s' "$C_OUT" | jget reviewer_cloud_fallback_rung)" "$ARGON_RUNG" \
-  "explicit argon rung stays when policy is solo-fallback"
+assert_eq "$(printf '%s' "$C_OUT" | jget reviewer_cloud_fallback_rung)" "$NEON_RUNG" \
+  "explicit neon rung stays when policy is solo-fallback"
 
 W="$TEST_TMP/wait.md"
 write_cfg "$W" gemini-4-carbon-high agy "- reviewer_on_engine_unavailable: wait-reset
-- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy"
+- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
 W_RC="$(resolve_cfg "$W" wait)"
 assert_eq "$W_RC" "0" "explicit wait-reset resolves"
 W_OUT="$(cat "$TEST_TMP/wait.out")"
@@ -104,7 +104,7 @@ assert_eq "$(printf '%s' "$W_OUT" | jget reviewer_on_engine_unavailable)" "wait-
 # to cloud-fallback.
 G="$TEST_TMP/garbage.md"
 write_cfg "$G" gemini-4-carbon-high agy "- reviewer_on_engine_unavailable: not-a-policy
-- reviewer_cloud_fallback_rung: gemini-4-argon-high/high@agy"
+- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
 G_RC="$(resolve_cfg "$G" garbage)"
 assert_eq "$G_RC" "0" "garbage reviewer policy still resolves"
 G_OUT="$(cat "$TEST_TMP/garbage.out")"
@@ -114,23 +114,23 @@ assert_contains "$(cat "$TEST_TMP/garbage.err")" "ignoring invalid reviewer_on_e
   "garbage policy is reported"
 
 # (d) non-carbon agy reviewer unchanged
-D="$TEST_TMP/argon.md"
-write_cfg "$D" gemini-4-argon-high agy ""
-D_RC="$(resolve_cfg "$D" argon)"
+D="$TEST_TMP/neon.md"
+write_cfg "$D" gemini-4-neon-high agy ""
+D_RC="$(resolve_cfg "$D" neon)"
 assert_eq "$D_RC" "0" "non-carbon agy reviewer resolves"
-D_OUT="$(cat "$TEST_TMP/argon.out")"
-assert_eq "$(printf '%s' "$D_OUT" | jget reviewer_engine)" "gemini-4-argon-high" \
+D_OUT="$(cat "$TEST_TMP/neon.out")"
+assert_eq "$(printf '%s' "$D_OUT" | jget reviewer_engine)" "gemini-4-neon-high" \
   "non-carbon agy engine is unchanged"
 assert_eq "$(printf '%s' "$D_OUT" | jget reviewer_on_engine_unavailable)" "" \
   "non-carbon agy unset policy stays empty"
 assert_eq "$(printf '%s' "$D_OUT" | jget reviewer_cloud_fallback_rung)" "null" \
   "non-carbon agy empty rung stays null"
 
-D2="$TEST_TMP/argon-rung.md"
-write_cfg "$D2" gemini-4-argon-high agy "- reviewer_cloud_fallback_rung: gpt-6.1-sol/high@codex"
-D2_RC="$(resolve_cfg "$D2" argon-rung)"
+D2="$TEST_TMP/neon-rung.md"
+write_cfg "$D2" gemini-4-neon-high agy "- reviewer_cloud_fallback_rung: gpt-6.1-sol/high@codex"
+D2_RC="$(resolve_cfg "$D2" neon-rung)"
 assert_eq "$D2_RC" "0" "non-carbon agy with an explicit rung resolves"
-D2_OUT="$(cat "$TEST_TMP/argon-rung.out")"
+D2_OUT="$(cat "$TEST_TMP/neon-rung.out")"
 assert_eq "$(printf '%s' "$D2_OUT" | jget reviewer_on_engine_unavailable)" "" \
   "non-carbon agy unset policy stays empty beside an explicit rung"
 assert_eq "$(printf '%s' "$D2_OUT" | jget reviewer_cloud_fallback_rung)" \

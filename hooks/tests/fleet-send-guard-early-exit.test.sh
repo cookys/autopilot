@@ -61,4 +61,4 @@ while IFS= read -r p; do
   run_wrap "$(mk mcp__fleet__send "{\"to\":\"a/b\",\"content\":\"x $p y\"}")"
   [ "$NODES" -ge 1 ] && ok "phrase '$p' reaches node" || no "phrase '$p' is not covered by the sh stems"
 done <"$TEST_TMP/phrases"
-[ "$fail" = 0 ]
+finalize_test

@@ -1213,15 +1213,23 @@ _digest_lock_release() {
   # Best effort, bounded: a failed release is reported once, and the TTL (86400 s) expires the
   # name. Reading stdout only — the shipped CLI puts `released: <name>` there.
   local out holder
+  # Ownership is read from the hub row itself: `mine:true` (this member took it) or, when the
+  # row does not say so, a holder equal to the one recorded at acquire. The real CLI's
+  # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
+  # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
+  # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
   holder="$(timeout 10 "$fleet" lock list --json 2>/dev/null | node -e '
     const s = require("fs").readFileSync(0, "utf8");
     let rows; try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
-    catch { try { rows = s.trim().split(/\n/).map(line => JSON.parse(line)); } catch { process.exit(1); } }
+    catch { try { rows = s.trim().split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
     const row = rows.find(o => o && o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
-    if (!row || typeof row.holder !== "string") process.exit(1);
-    process.stdout.write(row.holder);
+    if (!row) process.exit(1);
+    if (row.mine === false) process.exit(1);
+    if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
+    if (typeof row.holder !== "string") process.exit(1);
+    process.stdout.write("holder:" + row.holder);
   ' "$DIGEST_LOCK_NAME" 2>/dev/null)" || holder=""
-  if [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "$DIGEST_LOCK_HOLDER" ]; then
+  if [ "$holder" != "mine:" ] && { [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "holder:$DIGEST_LOCK_HOLDER" ]; }; then
     echo "digest-lock: could not verify holder of $DIGEST_LOCK_NAME; leaving lock untouched" >&2
     DIGEST_LOCK_NAME=""
     return 0
@@ -9617,6 +9625,22 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
       "branch refs/heads/$BRANCH") _rb_holder="$_rb_path"; break ;;
     esac
   done < <(git worktree list --porcelain -z 2>/dev/null)
+  if [ -n "$_rb_holder" ] && [ ! -e "$_rb_holder" ]; then
+    # Stale holder (01M9SR04N8KPJG6QNF0NPXWRNR item 4): the registration names a checkout
+    # whose directory is gone (reaped by hand, tmp wipe). Nothing on disk is touched by
+    # `git worktree prune` (it drops only registrations with a missing dir; locked entries
+    # survive), so attach the existing branch back instead of forking a -c<nonce> branch.
+    # Re-read the listing after the prune: only a holder that is really gone is released.
+    git worktree prune >/dev/null 2>&1 || true
+    _rb_holder=""
+    _rb_path=""
+    while IFS= read -r -d '' _rb_record; do
+      case "$_rb_record" in
+        'worktree '*) _rb_path="${_rb_record#worktree }" ;;
+        "branch refs/heads/$BRANCH") _rb_holder="$_rb_path"; break ;;
+      esac
+    done < <(git worktree list --porcelain -z 2>/dev/null)
+  fi
   if [ -z "$_rb_holder" ]; then
     # The branch is free (or the listing failed): attach WITHOUT -b — the branch ref
     # already exists and must not be re-created. Any failure here is an ordinary error

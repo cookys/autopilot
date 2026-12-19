@@ -1100,14 +1100,14 @@ elif [[ -n "$IMPL_LADDER_RAW" ]]; then
   IMPL_LADDER_JSON+="]"
   [[ "$_ladder_first" -eq 1 ]] && IMPL_LADDER_JSON="[]"
 fi
-# agy carbon implementer, ladder left empty: rung 0 is that id, rung 1 is argon
+# agy carbon implementer, ladder left empty: rung 0 is that id, rung 1 is neon
 # of the same tier. The existing ladder climb (repair round) is the next rung.
 # `auto` and an explicit list are left alone. The roster implementer is not carbon.
 if [[ -z "$IMPL_LADDER_RAW" && "$IMPL_RUNNER" == "agy" && "$IMPL_ENGINE" == gemini-4-carbon-* ]]; then
   _impl_tier="${IMPL_ENGINE##*-}"
   case "$_impl_tier" in
     low|medium|high)
-      IMPL_LADDER_JSON="[{\"engine\": \"$(json_escape "$IMPL_ENGINE")\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}, {\"engine\": \"gemini-4-argon-${_impl_tier}\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}]"
+      IMPL_LADDER_JSON="[{\"engine\": \"$(json_escape "$IMPL_ENGINE")\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}, {\"engine\": \"gemini-4-neon-${_impl_tier}\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}]"
       ;;
   esac
 fi
@@ -1159,7 +1159,7 @@ case "$REVIEWER_ON_ENGINE_UNAVAILABLE" in
     ;;
 esac
 REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="$(read_field "$CONFIG" reviewer_cloud_fallback_rung "")"
-# agy carbon reviewer: an empty rung is argon of the same tier. An explicit rung is kept.
+# agy carbon reviewer: an empty rung is neon of the same tier. An explicit rung is kept.
 # An unset reviewer policy becomes cloud-fallback whether the rung was supplied or defaulted,
 # so carbon failing retreats without asking. The global on_engine_unavailable is not rewritten.
 # A spelled gemini-4-carbon-* id lands here. Non-agy and non-carbon reviewers are unchanged.
@@ -1168,7 +1168,7 @@ if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE" == gemini-4-carbon-* ]]; then
   case "$_agy_tier" in
     low|medium|high)
       if [[ -z "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" ]]; then
-        REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="gemini-4-argon-${_agy_tier}/${_agy_tier}@agy"
+        REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="gemini-4-neon-${_agy_tier}/${_agy_tier}@agy"
       fi
       if [[ "$_reviewer_policy_unset" -eq 1 ]]; then
         REVIEWER_ON_ENGINE_UNAVAILABLE="cloud-fallback"
@@ -1970,13 +1970,13 @@ fi
 # retreat is the implementer's model on purpose (gpt-6.1-sol, openai) while the reviewer seat
 # stays alibaba. The explicit-ladder rung-0 check is below; an empty ladder is not an explicit
 # rung 0, so the shipped gpt-6.1-sol retreat still resolves.
-# One exception: agy carbon to agy argon of the same tier. Every other same-family pair exits 3.
+# One exception: agy carbon to agy neon of the same tier. Every other same-family pair exits 3.
 if [[ "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" != "null" ]]; then
   _rcf_family="$(family_of "$_rcfe")"
   _agy_model_step=0
   if [[ "$REV_RUNNER" == "agy" && "$_rcfr" == "agy" \
         && "$REV_ENGINE" == gemini-4-carbon-* \
-        && "$_rcfe" == gemini-4-argon-* \
+        && "$_rcfe" == gemini-4-neon-* \
         && "${REV_ENGINE##*-}" == "${_rcfe##*-}" ]]; then
     _agy_model_step=1
   fi

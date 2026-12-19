@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-dlock-release-m6.md@c619f9d4ad84f94edc193033fe5a4e70bd1458d5#dlock-release-m6",
+  "plan_base_sha": "c619f9d4ad84f94edc193033fe5a4e70bd1458d5",
+  "trio_artifact": "trio-dlock-release-m6.json",
+  "pm_ruling": "01MA61F7KRZMP6H20VK52XETPC",
+  "note": "PM ruling 01MA61F7KRZMP6H20VK52XETPC: one single-seat SHIP-AS-IS review (of b4a2193d6af4c6ae74556d454ac8c9e86f1242d8) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "dlock-release-m6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b4a2193d6af4c6ae74556d454ac8c9e86f1242d8",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=_digest_lock_release ownership parsing and guard in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh, plus hooks/tests/dispatch-hetero-digest-release.test.sh; evidence=both dispatch-hetero.sh copies carry identical changes (2537d1a013..038def8d4d), row.mine===false fails closed before any holder fallback, row.mine===true emits the sentinel \"mine:\" while the legacy fallback prefixes \"holder:\" so no holder string can spoof mine ownership, NDJSON fallback ignores non-object lines and fails closed on empty/malformed input, and the executable test exercises all five terminal states, foreign and same-seat mine:false non-release, and a pre-fix negative control; conclusion=lock ownership verification and release are correct, fail-closed, and synchronized across both scripts with no in-scope defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-z4Bw65",
+      "error": null,
+      "usage": {
+        "total_tokens": 14107,
+        "input_tokens": 5011,
+        "output_tokens": 9096,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b19eaa4b9bc8763590bbb13f5a27aaa1652768746719a4b1d70e966cdaf70714",
+      "head_sha": "b4a2193d6af4c6ae74556d454ac8c9e86f1242d8",
+      "read_sha": "b4a2193d6af4c6ae74556d454ac8c9e86f1242d8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "b36665a9c85a45ee2f886d4eaafc7c6965d79d02",
+      "after": "1706e32b0eb65649342fba06a40e3dee59fc1959"
+    }
+  ]
+}

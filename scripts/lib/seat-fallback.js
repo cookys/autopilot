@@ -79,7 +79,7 @@ function normalizeFamily(value) {
   const lower = trimmed.toLowerCase();
   if (lower === 'unknown') return 'unknown';
   if (lower === 'agyclaude' || lower === 'anthropic') return 'anthropic';
-  if (lower === 'agy' || lower === 'hydrogen' || lower === 'carbon' || lower === 'argon' || lower === 'google') {
+  if (lower === 'agy' || lower === 'hydrogen' || lower === 'carbon' || lower === 'neon' || lower === 'argon' || lower === 'google') {
     return 'google';
   }
   if (lower === 'glm' || lower === 'zhipu') return 'zhipu';

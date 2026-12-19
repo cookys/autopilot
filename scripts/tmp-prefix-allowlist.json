@@ -28,10 +28,6 @@
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },
  {
-  "file": "hooks/lead-judge-prefilter.test.js",
-  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
- },
- {
   "file": "hooks/no-op-rerun-guard.test.js",
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },

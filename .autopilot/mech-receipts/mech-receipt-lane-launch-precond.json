@@ -1,0 +1,64 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-lane-launch-precond.md@cd1da3a451d1518044f4c3e8d287295b2e3d1f2e#lane-launch-precond",
+  "plan_base_sha": "cd1da3a451d1518044f4c3e8d287295b2e3d1f2e",
+  "trio_artifact": "trio-lane-launch-precond.json",
+  "pm_ruling": "01MA68WEX0DXJW6ATF9TTSAPDG",
+  "note": "PM ruling 01MA68WEX0DXJW6ATF9TTSAPDG: one single-seat SHIP-AS-IS review (of 35910493d9a322d4346aae6f12d2cfadaad3e336) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "lane-launch-precond",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "35910493d9a322d4346aae6f12d2cfadaad3e336",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=lane-launch.sh (find_closeout_marker, attempt_loop dispatch subshell cwd, precondition_failed classification/cleanup/exit mapping), lane-pipe/common.sh missing-config guard, lane-pipe/README.md docs, test-lane-launch.sh flarb positive/negative/missing-config tests, and mirror parity between scripts/ and platforms/codex/plugin/scripts/; evidence=all four mirrored file pairs have identical git blob hashes, dispatch executes via ( cd \"$CFG_PATHS_HETERO\" && exec env ... ) with outer redirections, precondition_failed persists impl.json, releases cap, balances fleet_child_start/fleet_child_end, exits 2 without triggering closeout_failed or leaving a blocking marker (find_closeout_marker fail-closes unless status===\"precondition_failed\"&&dispatcher_called===false&&!model_calls), common.sh guards [[ -f $LANE_PIPE_CONFIG ]] with stderr guidance before sourcing, and test-lane-launch.sh covers all three behaviors plus a pre-fix negative control; conclusion=all changes are correct, fail-safe, symmetric across mirrors, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9ylO26",
+      "error": null,
+      "usage": {
+        "total_tokens": 22388,
+        "input_tokens": 9437,
+        "output_tokens": 12951,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "fa54b371e7ec80846de010f03e525a3196920777e1f7b8616438772d59e727b4",
+      "head_sha": "35910493d9a322d4346aae6f12d2cfadaad3e336",
+      "read_sha": "35910493d9a322d4346aae6f12d2cfadaad3e336"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lane-launch.sh",
+      "mode": "100755",
+      "before": "735b6babfaddf973fec825a9bb7532ee91a3d8a7",
+      "after": "3f384aa82f99a061646b7a67950d46095f622ff1"
+    },
+    {
+      "path": "scripts/lane-pipe/README.md",
+      "mode": "100644",
+      "before": "e2b81ac9d01dd86d4c35442dd51e3631659cd82a",
+      "after": "a59d142664ac0b6b700aeed4df07d7bc663a2dff"
+    },
+    {
+      "path": "scripts/lane-pipe/common.sh",
+      "mode": "100644",
+      "before": "93c36834edfba67c940ba15282839369b5c9d5e6",
+      "after": "67d1e110af2ece63e86d684854d7941d06dba55a"
+    },
+    {
+      "path": "scripts/test-lane-launch.sh",
+      "mode": "100755",
+      "before": "d285d85bce706021dd22944fb35b8409cefc44fc",
+      "after": "b51ec0218aedd99c562b55dfc3f092a54e11fe77"
+    }
+  ]
+}

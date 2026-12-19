@@ -27,7 +27,7 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 
 ## Default Routing Table
 
-Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-table.json` (`roles`) and are mirrored into the generated role table below; drift in either direction fails `scripts/check-routing-table-drift.js`. CP dispatch defaults (plan 2026-12-04): a more expensive engine than the row's default needs an `Escalation: <signal>` line in the brief.
+Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-table.json` (`roles`) and are mirrored into the generated role table below; drift in either direction fails `scripts/check-routing-table-drift.js`. CP dispatch defaults (plan 2026-12-04): the `Escalation: <signal>` requirement for engines above the row's default was deleted 2026-12-19 (lane h07) — the table below still records which signals escalated to which engines, but no hook denies without it.
 
 <!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->
 | Role | Model | Mode | Rationale |

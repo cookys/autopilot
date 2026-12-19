@@ -21,6 +21,6 @@
 | pm-terminal-call-guard | `hooks/pm-terminal-call-guard.js`（只放寬 hub 狀態未知與管線寫法） | log | 見 gate-block-count |
 | hub-state-unknown | `hooks/lib/tri-state.js`（Stop 本來就放行，現在多記一行） | log | 見 gate-block-count |
 | claude-home-read-guard | `hooks/claude-home-read-guard.js`（只登記，模式維持 block；E 類紅線守門，不提供 log/off 路徑） | block | 見 gate-block-count |
-| claude-worker-agent-block | `hooks/dispatch-model-guard.js`（Agent/Task 做工角色 deny，事故 01M9G8HYGK5QMZEYGHQC4Q681A；放行角色含唯讀角色；`case-owner` 追件監督只認 `subagent_type: autopilot:case-owner`，只給 Role 不放行——可派工不改檔：Bash 限 `dispatch-hetero.sh`、`fleet dispatch/send/watch/task comment`，合併發車歸主線，見 `agents/case-owner.md`） | block | 見 gate-block-count |
+| claude-worker-agent-block | `hooks/dispatch-model-guard.js`（做工角色 deny 已刪除——操作員 2026-12-19 裁示，fleet 01MA7R9VKDB3BBTVEJJW4R13CZ；id 保留僅供 executor 條件閘的 deny 訊息引用：`Role: executor` 需單一有效 Fleet-Task、單一 host Lane、`Do not modify repository files.` 與註冊 go approval 才放行） | block | 見 gate-block-count |
 
 E 類不動：secret-print-guard、send-needs-dispatch、oplog-guard、沙箱、密鑰掃描。`claude-home-read-guard` 只登記模式，行為不動。

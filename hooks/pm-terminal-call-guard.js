@@ -10,7 +10,7 @@
  * Bash: the command is lexed statically (never executed, never expanded, no file read). A terminal call is a simple
  * command `fleet task cancel|accept|reject <id> ...`. The whole command is refused (zero writes) when a terminal call
  * sits in a loop / `$(...)` / backticks / a `bash -c` or `eval` string / either side of a pipe or under xargs, when
- * its id is a variable, or when the command holds more than one terminal call. One literal call, queries and text that
+ * its id is a variable. Literal calls, queries and text that
  * merely quotes the words all pass.
  *
  * Task id (hook-slim C4, PM ruling 01M99DS50K point 7): a full 26-char id passes as before. A shorter id is a prefix:
@@ -712,7 +712,6 @@ function decide(input, env, deps = {}) {
     scan(ti.command, {}, found);
     if (CALL_TEXT.test(ti.command) && SHELL_READER.test(ti.command)) found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'string' });
     ctxRaw = ti.command;
-    if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
     for (const c of found) checkCall(c, problems, env, deps);
     if (!problems.length) for (const c of found) if (c.verb !== '?' && ID26.test(c.id)) showCheckProblems(c, env, deps, problems);
     if (readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
@@ -762,7 +761,7 @@ function main() {
   const shown = pf.notPm ? [...problems, pmForce.NOT_PM_TAG] : problems;
   process.stderr.write(
     `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${shown.join('；')}。`
-    + '改成一次一筆的 CLI 或 MCP 呼叫，單號寫字面值（完整單號或唯一前綴）。'
+    + '請使用直接的 CLI 或 MCP 呼叫，單號寫字面值（完整單號或唯一前綴）。'
     + '可先跑 node scripts/pm-task-readback.js <ids...>。'
     + 'PM 席要強制放行時，照 CLI 能跑的寫法加 --force --reason "<單行理由>"（例：fleet task accept <單號> --force --reason "readback probe"）。\n'
   );

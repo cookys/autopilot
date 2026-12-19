@@ -16,6 +16,10 @@
 //                                  [--integration-ref <ref>] [--json]
 //   repo-residue-sweep.js reap     --repo <dir> --yes --worktree <path>...   (only those worktrees; no branch or seat phase)
 //   repo-residue-sweep.js reap     --repo <dir> --auto --yes [--delete-branches] [--integration-ref <ref>] [--tmpdir <dir>] [--json]
+//   scan/reap (non-auto) also take --orphan-root <dir> [--orphan-min-age-days N, default 3]: class orphan_worktree_dir =
+//     a dir under <dir> whose .git FILE points at a deleted gitdir (parent repo gone). scan reports
+//     report.orphan_worktree_dirs {count,reapable,kept,items}; reap removes only those idle >= N days
+//     (filesystem newest mtime), after one audit line on stderr; newer ones are kept (recent_activity).
 //   repo-residue-sweep.js close-session --session <sid> [--yes] [--delete-branches] [--repo <dir>] [--integration-ref <ref>] [--json]
 //
 // CLASSES (from git facts, never from a marker's claim):
@@ -226,16 +230,17 @@ const SIZE_BUDGET_MS = 60 * 1000;
 // An integrated dispatch branch younger than this is left alone: `worktree add -b` and a
 // branch created ahead of its worktree both start integrated (tip == base).
 const MIN_INTEGRATED_BRANCH_IDLE_S = 3600;
+const orphanDirs = require('./lib/orphan-worktree-dirs');
 const AUTO_RESULT_NAME = 'autopilot-residue-auto.json';
 
 function usage(msg) {
   if (msg) process.stderr.write(`repo-residue-sweep: ${msg}\n`);
-  process.stderr.write('usage: repo-residue-sweep.js scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--json]\n');
+  process.stderr.write('usage: repo-residue-sweep.js scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]\n');
   process.exit(2);
 }
 
 function parseArgs(argv) {
-  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null };
+  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null };
   const cmd = argv[0];
   if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session (got: ${cmd || ''})`);
   out.cmd = cmd;
@@ -254,6 +259,8 @@ function parseArgs(argv) {
     else if (k === '--sizes') out.sizes = true;
     else if (k === '--preserve-dir') out.preserveDir = need();
     else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
+    else if (k === '--orphan-root') out.orphanRoot = need();
+    else if (k === '--orphan-min-age-days') { out.orphanMinAgeDays = Number(need()); if (!Number.isFinite(out.orphanMinAgeDays) || out.orphanMinAgeDays < 0) usage('--orphan-min-age-days must be a non-negative number'); }
     else if (k === '--json') { /* default */ }
     else if (k === '--deadline-ms') { out.deadlineMs = Number(need()); if (!Number.isFinite(out.deadlineMs) || out.deadlineMs <= 0) usage('--deadline-ms must be a positive number'); }
     else if (k === '-h' || k === '--help') { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').filter((l) => l.startsWith('//')).join('\n') + '\n'); process.exit(0); }
@@ -273,6 +280,8 @@ function parseArgs(argv) {
   if (out.auto && cmd !== 'reap') usage('--auto belongs to reap');
   if (out.tmpdir !== null && !out.auto) usage('--tmpdir belongs to reap --auto');
   if (out.auto && (out.preserveDir !== null || out.olderThanDays !== null)) usage('--auto does not combine with --preserve-dir or --older-than-days');
+  if ((out.orphanRoot !== null || out.orphanMinAgeDays !== null) && cmd !== 'scan' && !(cmd === 'reap' && !out.auto)) usage('--orphan-root/--orphan-min-age-days belong to scan and to reap without --auto');
+  if (out.orphanMinAgeDays !== null && out.orphanRoot === null) usage('--orphan-min-age-days needs --orphan-root');
   if (out.sizes && cmd !== 'scan') usage('--sizes belongs to scan');
   if (out.deadlineMs !== null && cmd !== 'scan') usage('--deadline-ms belongs to scan');
   return out;
@@ -2425,6 +2434,7 @@ function main() {
       deadline.hit('annotateWorktrees'); // the crossing landed before the scan phases could start
       report.partial = true;
     }
+    if (o.orphanRoot) report.orphan_worktree_dirs = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
     writeStdout(`${JSON.stringify(report)}\n`);
     return 0;
   }
@@ -2593,6 +2603,12 @@ function main() {
     const res = seatStore.reapCampaignSeats({ root: seats.root, campaignId: r.campaign_id });
     if (res.status === 'removed') actions.final_panel_seats_removed.push({ campaign_id: r.campaign_id, class: r.class, path: res.path });
     else keep(`reap ${res.status}: ${res.reason}`);
+  }
+  if (o.orphanRoot && onlyWt.length === 0) {
+    const osc = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
+    const ores = orphanDirs.reapOrphanWorktreeDirs(osc);
+    actions.orphan_worktree_dirs_removed = ores.removed;
+    actions.orphan_worktree_dirs_kept = ores.kept;
   }
   report.actions = actions;
   const after = classifyWorktrees(mainPath, mainPath, integrationSha.out);

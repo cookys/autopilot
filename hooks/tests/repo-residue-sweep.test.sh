@@ -157,5 +157,42 @@ node "$SCRIPT" preserve --repo "$SBX" >/dev/null 2>&1; assert_eq "$?" "2" "prese
 node "$SCRIPT" scan >/dev/null 2>&1; assert_eq "$?" "2" "no --repo → 2"
 node "$SCRIPT" scan --repo "$TEST_TMP" >/dev/null 2>&1; assert_eq "$?" "2" "non-repo → 2"
 
+# ---------------------------------------------------------------- orphan_worktree_dir (parent repo deleted)
+OR="$TEST_TMP/orphan-root"; mkdir -p "$OR"
+FP="$TEST_TMP/fakeparent"; git init -q -b develop "$FP"; git -C "$FP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m b
+git -C "$FP" worktree add -q "$OR/old-orphan" -b o1 2>/dev/null
+git -C "$FP" worktree add -q "$OR/new-orphan" -b o2 2>/dev/null
+# healthy worktree of a separate live parent repo (gitdir target exists, never reaped)
+HP="$TEST_TMP/healthyparent"; git init -q -b develop "$HP"; git -C "$HP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m b
+git -C "$HP" worktree add -q "$OR/healthy" -b healthy-b 2>/dev/null
+rm -rf "$FP"
+find "$OR/old-orphan" -exec touch -h -d '10 days ago' {} +
+OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$OR")"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "2" "orphan scan: 2 orphans listed (healthy worktree not listed)"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.reapable)" "1" "orphan scan: only old one reapable"
+assert_not_contains "$OUT" '/orphan-root/healthy"' "orphan scan negative control: healthy worktree absent"
+assert_eq "$(ls "$OR" | wc -l)" "3" "orphan scan is read-only"
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --orphan-root "$OR" 2>"$TEST_TMP/orphan-audit.err")"
+assert_eq "$([ -d "$OR/old-orphan" ] && echo y || echo n)" "n" "orphan reap: old orphan removed"
+assert_eq "$([ -d "$OR/new-orphan" ] && echo y || echo n)" "y" "orphan reap: recent orphan kept"
+assert_eq "$([ -d "$OR/healthy" ] && echo y || echo n)" "y" "orphan reap: healthy worktree kept"
+assert_contains "$(cat "$TEST_TMP/orphan-audit.err")" "orphan_worktree_dir $OR/old-orphan" "orphan reap: audit line written"
+assert_contains "$OUT" '"why":"recent_activity"' "orphan reap: keep reason reported"
+
+# relative gitdir under a symlinked orphan-root: healthy worktree must not be listed or reaped
+mkdir -p "$TEST_TMP/elsewhere/deep/root/rel" "$TEST_TMP/elsewhere/deep/target"
+printf 'gitdir: ../../target\n' > "$TEST_TMP/elsewhere/deep/root/rel/.git"
+find "$TEST_TMP/elsewhere/deep/root/rel" -exec touch -h -d '10 days ago' {} +
+ln -s "$TEST_TMP/elsewhere/deep/root" "$TEST_TMP/lnk"
+OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$TEST_TMP/lnk")"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "0" "symlinked orphan-root + relative gitdir: healthy not listed"
+node "$SCRIPT" reap --repo "$SBX" --yes --orphan-root "$TEST_TMP/lnk" >/dev/null 2>&1
+assert_eq "$([ -d "$TEST_TMP/elsewhere/deep/root/rel" ] && echo y || echo n)" "y" "symlinked orphan-root: healthy relative-gitdir worktree survives reap"
+# negative control: relative gitdir to a truly missing target is still an orphan
+printf 'gitdir: ../../missing\n' > "$TEST_TMP/elsewhere/deep/root/rel/.git"
+OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$TEST_TMP/lnk")"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "1" "symlinked orphan-root: missing relative target still listed"
+
 exec 9>&-
 finalize_test
+

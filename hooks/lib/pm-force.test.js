@@ -99,23 +99,23 @@ function auditLines(home) {
 // terminal calls in one command. Both ids are canonical 26-char, so no prefix resolve or task
 // read happens before the count problem is raised — a deterministic red case.
 function twoCalls(force) {
-  const suffix = force ? ` --pm-force "${force}"` : '';
+  const suffix = force ? ` --force --reason "${force}"` : '';
   return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix}`;
 }
 
 // A Bash poll loop foreman-guard denies for ANY session (poll_scope=all, enforce-from in the
 // past): the pm-force flag rides on the echo, the loop stays intact for the poll detector.
-const POLL_CMD = 'echo --pm-force "operator override"; until test -f /tmp/pm-force-never-ready; do sleep 5; done';
+const POLL_CMD = 'echo --force --reason "operator override"; until test -f /tmp/pm-force-never-ready; do sleep 5; done';
 
 // A `fleet task go` whose --scope lacks the compliance line: pm-intake-c denies it, no external
 // files needed.
 function taskGo(force) {
-  const suffix = force ? ` --pm-force "${force}"` : '';
+  const suffix = force ? ` --force --reason "${force}"` : '';
   return `fleet task go ${ID26} --scope "裸 sha 而已"${suffix}`;
 }
 
 // A two-turn Stop transcript: the current turn's assistant message carries a Bash tool_use with a
-// non-empty --pm-force, plus an advice reply (建議 + 選項) that needs an intake verdict.
+// non-empty --force --reason, plus an advice reply (建議 + 選項) that needs an intake verdict.
 function currentForceTranscript(home) {
   const p = path.join(home, 'current.jsonl');
   const lines = [
@@ -123,7 +123,7 @@ function currentForceTranscript(home) {
     { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'turn1 done' }] } },
     { type: 'user', timestamp: '2026-12-01T10:05:00.000Z', message: { role: 'user', content: 'turn2 ask' } },
     { type: 'assistant', message: { role: 'assistant', content: [
-      { type: 'tool_use', name: 'Bash', input: { command: `fleet task accept ${ID26} --pm-force "current turn reason"` } },
+      { type: 'tool_use', name: 'Bash', input: { command: `fleet task accept ${ID26} --force --reason "current turn reason"` } },
       { type: 'text', text: '建議改用目錄打包。選項 A) 打包 B) vzdump' },
     ] } },
   ];
@@ -132,7 +132,7 @@ function currentForceTranscript(home) {
 }
 
 test('lib: the reason is one line of at most 300 chars; empty, multi-line or over-long counts as absent', () => {
-  const bash = (r) => pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --pm-force "${r}"` });
+  const bash = (r) => pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --force --reason "${r}"` });
   assert.equal(bash('operator says go'), 'operator says go');
   assert.equal(bash('x'.repeat(300)), 'x'.repeat(300)); // exactly 300 is still valid
   assert.equal(bash('x'.repeat(301)), ''); // 301 -> absent
@@ -150,13 +150,13 @@ test('lib: the reason is one line of at most 300 chars; empty, multi-line or ove
 
 test('lib: reason extraction keeps the bash forms (quoted, glued, bare, empty, no steal after =)', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
-  assert.equal(b(`fleet task accept ${ID26} --pm-force "reason with spaces"`), 'reason with spaces');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force=glued`), 'glued');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force bareword`), 'bareword');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force ""`), '');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force=`), '');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force= nextarg`), ''); // must not steal nextarg
-  assert.equal(b(`fleet task accept ${ID26} --pm-force=\tnextarg`), ''); // tab-separated empty glued value too
+  assert.equal(b(`fleet task accept ${ID26} --force --reason "reason with spaces"`), 'reason with spaces');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason=glued`), 'glued');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason bareword`), 'bareword');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason ""`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason=`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason= nextarg`), ''); // must not steal nextarg
+  assert.equal(b(`fleet task accept ${ID26} --force --reason=\tnextarg`), ''); // tab-separated empty glued value too
   assert.equal(b(`fleet task accept ${ID26}`), '');
 });
 
@@ -214,14 +214,14 @@ test('lib: target is the task id, else a seat address, else null', () => {
 
 // Review MUST-FIX (audit-reason-target): a task id mentioned ONLY in the force reason must not
 // replace the real destination in the audit target. Red before the fix: targetOf scanned the raw
-// Bash command including the --pm-force value, so an unrelated id in the reason won the target.
+// Bash command including the --force --reason value, so an unrelated id in the reason won the target.
 test('lib: an id in the force reason does not become the audit target of a seat-bound call', () => {
   const UNRELATED = '01M9REQBEPA0D22J8S571AVPSF'; // 26-char Crockford, unrelated to the destination
-  const cmd = `fleet send ns/host/worker--claude 請回報 --pm-force "關於 ${UNRELATED} 的裁示"`;
+  const cmd = `fleet send ns/host/worker--claude 請回報 --force --reason "關於 ${UNRELATED} 的裁示"`;
   assert.equal(pmForce.forceReason('Bash', { command: cmd }), `關於 ${UNRELATED} 的裁示`);
   assert.equal(pmForce.targetOf('Bash', { command: cmd }), 'ns/host/worker--claude');
   // the real destination id still wins when present, and the reason's id never leaks into it
-  const cmd2 = `fleet task accept ${ID26} --pm-force "關於 ${UNRELATED} 的裁示"`;
+  const cmd2 = `fleet task accept ${ID26} --force --reason "關於 ${UNRELATED} 的裁示"`;
   assert.equal(pmForce.targetOf('Bash', { command: cmd2 }), ID26);
   withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
     assert.equal(pmForce.decision('Bash', { command: cmd }, process.env).target, 'ns/host/worker--claude');
@@ -242,82 +242,82 @@ test('lib: an id in the force reason does not become the audit target of a seat-
 });
 
 // Review MUST-FIX (force-value-rescan): a REJECTED value is consumed, so flag-looking text inside
-// a rejected multi-line or over-long reason is never re-read as another --pm-force. Red before the
+// a rejected multi-line or over-long reason is never re-read as another --force --reason. Red before the
 // fix: the scanner cursor sat right after the flag, so the embedded occurrence matched and its
 // value leaked out as a valid reason.
 test('lib: flag text inside a rejected reason is not re-scanned as a new force', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
   const EMBED = `leaked ${ID26}`;
   // multi-line rejected reason embedding a valid flag: nothing leaks
-  assert.equal(b(`fleet task accept ${ID26} --pm-force "line1\nline2 --pm-force ${EMBED}"`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason "line1\nline2 --force --reason ${EMBED}"`), '');
   // over-long (335 > 300 chars) rejected reason embedding a valid flag: nothing leaks
-  const over = `'${'x'.repeat(290)} --pm-force ${EMBED}'`;
+  const over = `'${'x'.repeat(284)} --force --reason ${EMBED}'`;
   assert.equal(over.length - 2, 335);
-  assert.equal(b(`fleet task accept ${ID26} --pm-force ${over}`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason ${over}`), '');
   // a genuinely valid second occurrence (after a fully consumed, rejected first one) still wins
-  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\nb" --pm-force ok`), 'ok');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason "a\nb" --force --reason ok`), 'ok');
 });
 
 // Review MUST-FIX (force-token-boundary): the flag is only a standalone option token — at the
 // start of the command or after whitespace, and NOT inside a quoted string. A flag suffix inside
-// an ordinary argument (worker--claude, fix--pm-force) or the whole thing inside the quoted
+// an ordinary argument (worker--claude, fix--force --reason) or the whole thing inside the quoted
 // message body is message text, not a force. Red before the fix: the scrubber matched the quoted
-// `fix--pm-force 01M9…` occurrence and blanked the task id in the message, so the audit target
+// `fix--force --reason 01M9…` occurrence and blanked the task id in the message, so the audit target
 // fell back to the seat address instead of the id (the id must win — task id first).
-test('lib: the flag must be a standalone unquoted token; a quoted fix--pm-force is message text', () => {
+test('lib: the flag must be a standalone unquoted token; a quoted fix--force --reason is message text', () => {
   const TID = '01M9REQBEPA0D22J8S571AVPSF';
-  const cmd = `fleet send ns/host/worker--claude --pm-force ok "review fix--pm-force ${TID}"`;
+  const cmd = `fleet send ns/host/worker--claude --force --reason ok "review fix--force --reason ${TID}"`;
   assert.equal(pmForce.forceReason('Bash', { command: cmd }), 'ok');
   assert.equal(pmForce.targetOf('Bash', { command: cmd }), TID);
   withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
     assert.equal(pmForce.decision('Bash', { command: cmd }, process.env).target, TID);
   });
   // a flag suffix inside an ordinary argument is never a flag
-  assert.equal(pmForce.forceReason('Bash', { command: 'fleet send ns/host/worker--pm-force hi' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet send ns/host/worker--force --reason hi' }), '');
   // the flag inside the quoted message body is message text, not a force
-  assert.equal(pmForce.forceReason('Bash', { command: `fleet send ns/host/worker--claude "review fix--pm-force ${TID}"` }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: `fleet send ns/host/worker--claude "review fix--force --reason ${TID}"` }), '');
 });
 
 // Review PMF3: the scanner used to track quote state with its own guess instead of bash's word
 // rules. Red before the fix: (1) the apostrophe in `# don't retry` opened a phantom single
 // quote that swallowed the real flag on the next line; (2) the escaped space in
-// `review\ --pm-force=ok` did not glue the flag into the message word, so it wrongly counted;
+// `review\ --force --reason=ok` did not glue the flag into the message word, so it wrongly counted;
 // (3) the escaped apostrophe in `don\'t` opened a phantom quote that swallowed the real flag.
 test('lib: the scanner follows bash word rules (comments, backslash escapes, command segments)', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
   // a # at the start of a word comments out the rest of the line: the apostrophe inside is inert
-  assert.equal(b(`# don't retry\nfleet send ns/host/worker--claude --pm-force ok hi`), 'ok');
+  assert.equal(b(`# don't retry\nfleet send ns/host/worker--claude --force --reason ok hi`), 'ok');
   // an escaped space glues the following text into the current word: message text, not a force
-  assert.equal(b(`fleet send ns/host/worker--claude review\\ --pm-force=ok`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude review\\ --force --reason=ok`), '');
   // an escaped quote does not open a quote: the flag after it is a standalone word
-  assert.equal(b(`fleet send ns/host/worker--claude don\\'t --pm-force ok`), 'ok');
+  assert.equal(b(`fleet send ns/host/worker--claude don\\'t --force --reason ok`), 'ok');
   // a flag at the end of one command never steals a word from the next command
-  assert.equal(b(`fleet task accept ${ID26} --pm-force\necho ok`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason\necho ok`), '');
   // a mid-line comment after the value does not eat it
-  assert.equal(b(`fleet task accept ${ID26} --pm-force ok # don't retry`), 'ok');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason ok # don't retry`), 'ok');
 });
 
-// Review PMF4 (quoted-source): a word only counts as the flag when its leading --pm-force chars
-// sit OUTSIDE quotes and unescaped. A quoted word that merely RESOLVES to --pm-force=… is
+// Review PMF4 (quoted-source): a word only counts as the flag when its leading --force --reason chars
+// sit OUTSIDE quotes and unescaped. A quoted word that merely RESOLVES to --force --reason=… is
 // message text — in the reason extraction AND in the audit-target scrub (a quoted
 // flag-prefixed word the scrubber would otherwise blank keeps its id findable). Red before the
-// fix: the tokenizer dropped the quote provenance, so "--pm-force=please review" (a message
+// fix: the tokenizer dropped the quote provenance, so "--force --reason=please review" (a message
 // argument) counted as a flag and the scrubber blanked quoted flag-prefixed words.
 test('lib: a flag word that opens inside a quote (or under a backslash) is message text', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
   const TID = '01M7RSNEWJ85N4906CNC4Z3QFX';
-  // the PMF4 example: the quoted word resolves to --pm-force=please review but is a message argument
-  assert.equal(b(`fleet send ns/host/worker--claude "--pm-force=please review"`), '');
-  assert.equal(b(`fleet send ns/host/worker--claude '--pm-force=please review'`), '');
-  assert.equal(b(`fleet send ns/host/worker--claude "--pm-force please review"`), '');
+  // the PMF4 example: the quoted word resolves to --force --reason=please review but is a message argument
+  assert.equal(b(`fleet send ns/host/worker--claude "--force --reason=please review"`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude '--force --reason=please review'`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude "--force --reason please review"`), '');
   // an escaped head resolves to the flag too, but the head chars are not raw
   assert.equal(b(`fleet task accept ${TID} \\-\\-pm-force ok`), '');
   // an empty quoted segment before the head keeps the head raw: bash sees the same option
-  assert.equal(b(`fleet send ns/host/worker--claude ""--pm-force=hi`), 'hi');
+  assert.equal(b(`fleet send ns/host/worker--claude ""--force --reason=hi`), 'hi');
   // a raw head with a quoted VALUE still counts (the value is literal text)
-  assert.equal(b(`fleet task accept ${TID} --pm-force="a b"`), 'a b');
+  assert.equal(b(`fleet task accept ${TID} --force --reason="a b"`), 'a b');
   // the audit target: a quoted flag-prefixed word stays put, so the id in it is still findable
-  const cmd = `fleet send ns/host/worker--claude "--pm-force=review ${TID}"`;
+  const cmd = `fleet send ns/host/worker--claude "--force --reason=review ${TID}"`;
   assert.equal(pmForce.forceReason('Bash', { command: cmd }), '');
   assert.equal(pmForce.targetOf('Bash', { command: cmd }), TID);
   withEnv({ FLEET_ADDRESS: WORKER, AUTOPILOT_FLEET_ADDRESS: WORKER }, () => {
@@ -334,24 +334,24 @@ test('lib: a flag word that opens inside a quote (or under a backslash) is messa
 test('lib: a reason with raw shell operators or expansions counts as no reason', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
   // the PMF4 examples
-  assert.equal(b('fleet send ns/host/worker--claude --pm-force >out'), '');
-  assert.equal(b('fleet send ns/host/worker--claude --pm-force=$(:)'), '');
-  assert.equal(b('fleet send ns/host/worker--claude --pm-force "a > b"'), 'a > b');
+  assert.equal(b('fleet send ns/host/worker--claude --force --reason >out'), '');
+  assert.equal(b('fleet send ns/host/worker--claude --force --reason=$(:)'), '');
+  assert.equal(b('fleet send ns/host/worker--claude --force --reason "a > b"'), 'a > b');
   // the other raw operators and expansions
-  assert.equal(b(`fleet task accept ${ID26} --pm-force <in`), '');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force=$(date)`), '');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force \$HOME`), '');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force=\${HOME}`), '');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force \`touch x\``), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason <in`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason=$(date)`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason \$HOME`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason=\${HOME}`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason \`touch x\``), '');
   // the same >/< chars quoted or escaped are literal text: accepted — but an escaped $ outside
   // '…' still taints the whole command (PMF6: only single-quoted literals are exempt)
-  assert.equal(b(`fleet task accept ${ID26} --pm-force "a>b c<d"`), 'a>b c<d');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force a\\>b`), 'a>b');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\\$b"`), '');
-  assert.equal(b(`fleet task accept ${ID26} --pm-force 'a$b'`), 'a$b');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason "a>b c<d"`), 'a>b c<d');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason a\\>b`), 'a>b');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason "a\\$b"`), '');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason 'a$b'`), 'a$b');
   withEnv({ FLEET_ADDRESS: WORKER, AUTOPILOT_FLEET_ADDRESS: WORKER }, () => {
     // a raw-operator value is NO flag at all: no bypass, no notPm tag, no target
-    const d = pmForce.decision('Bash', { command: `fleet task accept ${ID26} --pm-force >out` }, process.env);
+    const d = pmForce.decision('Bash', { command: `fleet task accept ${ID26} --force --reason >out` }, process.env);
     assert.equal(d.bypass, false);
     assert.equal(d.notPm, false);
     assert.equal(d.reason, '');
@@ -361,35 +361,35 @@ test('lib: a reason with raw shell operators or expansions counts as no reason',
 
 // Review PMF5 (expansion-taint) / PMF6 (whole-command): a Bash command carrying a shell
 // expansion ANYWHERE outside single quotes — $(…), ${…}, a $ followed by a letter or digit, or
-// a backtick, raw, in "…", or escaped — does not recognize --pm-force AT ALL, no matter which
+// a backtick, raw, in "…", or escaped — does not recognize --force --reason AT ALL, no matter which
 // segment the flag sits in, because bash expands it before the fleet CLI ever parses a word
-// (the inner `--pm-force=ok` of `--pm-force=$(true --pm-force=ok )` used to read as a flag of
+// (the inner `--force --reason=ok` of `--force --reason=$(true --force --reason=ok )` used to read as a flag of
 // its own; the pipe in $(date | cat) split the segment so the flag after the ) read as real).
 // Only single-quoted literals are unaffected. Red before the fix: the unquoted and "…" cases
 // returned 'ok' (the embedded/spliced flag read as real).
-test('lib: a command with an expansion anywhere outside single quotes does not recognize --pm-force', () => {
+test('lib: a command with an expansion anywhere outside single quotes does not recognize --force --reason', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
-  // the PMF5 case: the inner --pm-force=ok is spliced in by $(…) and must not read as a flag
-  assert.equal(b(`fleet send ns/host/worker--claude --pm-force=$(true --pm-force=ok )`), '');
+  // the PMF5 case: the inner --force --reason=ok is spliced in by $(…) and must not read as a flag
+  assert.equal(b(`fleet send ns/host/worker--claude --force --reason=$(true --force --reason=ok )`), '');
   // a "…" expansion in a SEPARATE word taints the whole command, even though the flag itself is clean
-  assert.equal(b(`fleet send ns/host/worker--claude "$(date)" --pm-force ok`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude "$(date)" --force --reason ok`), '');
   // the SAME word single-quoted is a literal: the flag is still recognized
-  assert.equal(b(`fleet send ns/host/worker--claude '$(date)' --pm-force ok`), 'ok');
+  assert.equal(b(`fleet send ns/host/worker--claude '$(date)' --force --reason ok`), 'ok');
   // a ${…} parameter expansion, raw or "…", taints
-  assert.equal(b(`fleet send ns/host/worker--claude --pm-force=\${HOME}`), '');
-  assert.equal(b(`fleet send ns/host/worker--claude --pm-force "\${HOME}"`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude --force --reason=\${HOME}`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude --force --reason "\${HOME}"`), '');
   // a $name / $1 expansion (a $ followed by a letter or a digit) taints
-  assert.equal(b(`fleet send ns/host/worker--claude "$1" --pm-force ok`), '');
-  assert.equal(b(`fleet send ns/host/worker--claude $HOME --pm-force ok`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude "$1" --force --reason ok`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude $HOME --force --reason ok`), '');
   // a raw or "…" backtick taints
-  assert.equal(b('fleet send ns/host/worker--claude `date` --pm-force ok'), '');
-  assert.equal(b('fleet send ns/host/worker--claude "`date`" --pm-force ok'), '');
+  assert.equal(b('fleet send ns/host/worker--claude `date` --force --reason ok'), '');
+  assert.equal(b('fleet send ns/host/worker--claude "`date`" --force --reason ok'), '');
   // the taint is per WHOLE COMMAND: even a clean sibling segment of a ; list no longer recognizes its own flag
-  assert.equal(b(`fleet send ns/host/worker--claude --pm-force ok; echo $(date)`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude --force --reason ok; echo $(date)`), '');
   // an escaped \$ outside '…' still taints (kind 2 is not a single-quoted literal)
-  assert.equal(b(`fleet send ns/host/worker--claude "\\$HOME" --pm-force ok`), '');
+  assert.equal(b(`fleet send ns/host/worker--claude "\\$HOME" --force --reason ok`), '');
   // a tainted flag is NO flag at all: no bypass (PM) and no notPm tag (non-PM), and no target
-  const cmd = `fleet send ns/host/worker--claude "$(date)" --pm-force ok`;
+  const cmd = `fleet send ns/host/worker--claude "$(date)" --force --reason ok`;
   withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
     const d = pmForce.decision('Bash', { command: cmd }, process.env);
     assert.equal(d.bypass, false);
@@ -404,19 +404,19 @@ test('lib: a command with an expansion anywhere outside single quotes does not r
 });
 
 // Review PMF6 (whole-command-expansion): the pipe in $(date | cat) ends a command segment, so
-// the expansion and the --pm-force landed in DIFFERENT segments and the per-segment taint let
+// the expansion and the --force --reason landed in DIFFERENT segments and the per-segment taint let
 // the flag after the closing ) read as real. The rule is now per WHOLE command. Red before the
 // fix: both no-flag cases returned 'ok'.
-test('lib: an expansion in another segment does not recognize --pm-force (PMF6 pipe case)', () => {
+test('lib: an expansion in another segment does not recognize --force --reason (PMF6 pipe case)', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
   // the PMF6 case: $(date | cat) splits the segment; the flag after the ) must not count
-  assert.equal(b('fleet send ns/host/worker--claude $(date | cat) --pm-force ok'), '');
+  assert.equal(b('fleet send ns/host/worker--claude $(date | cat) --force --reason ok'), '');
   // an expansion in the SIBLING command of a ; list taints the whole command too
-  assert.equal(b('echo $(date); fleet send ns/host/worker--claude --pm-force ok hi'), '');
+  assert.equal(b('echo $(date); fleet send ns/host/worker--claude --force --reason ok hi'), '');
   // the same words single-quoted are a literal: the flag is still recognized, reason ok
-  assert.equal(b("fleet send ns/host/worker--claude '$(date | cat)' --pm-force ok"), 'ok');
+  assert.equal(b("fleet send ns/host/worker--claude '$(date | cat)' --force --reason ok"), 'ok');
   // the tainted flag is NO flag at all: no bypass (PM) and no notPm tag (non-PM), and no target
-  const cmd = 'fleet send ns/host/worker--claude $(date | cat) --pm-force ok';
+  const cmd = 'fleet send ns/host/worker--claude $(date | cat) --force --reason ok';
   withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
     const d = pmForce.decision('Bash', { command: cmd }, process.env);
     assert.equal(d.bypass, false);
@@ -429,17 +429,17 @@ test('lib: an expansion in another segment does not recognize --pm-force (PMF6 p
   });
 });
 
-// Review PMF4 (consumed-value-rescan): the value word of a bare --pm-force is CONSUMED whether
-// it is accepted or rejected — an over-long value is not re-read as a --pm-force= of its own, in
-// the reason loop NOR in the audit-target scrubber. Red before the fix: --pm-force followed by
-// --pm-force= + 300 x's accepted the 300 x's (the 311-char value was rejected, then its interior
+// Review PMF4 (consumed-value-rescan): the value word of a bare --force --reason is CONSUMED whether
+// it is accepted or rejected — an over-long value is not re-read as a --force --reason= of its own, in
+// the reason loop NOR in the audit-target scrubber. Red before the fix: --force --reason followed by
+// --force --reason= + 300 x's accepted the 300 x's (the 311-char value was rejected, then its interior
 // was re-parsed as a new flag).
 test('lib: a consumed value word is never re-scanned as a new force', () => {
   const b = (c) => pmForce.forceReason('Bash', { command: c });
-  const big = `--pm-force=${'x'.repeat(300)}`; // 11 + 300 = 311 chars: over MAX_REASON
-  assert.equal(big.length, 311);
+  const big = `'--force --reason=${'x'.repeat(294)}'`; // quoted, 17 + 294 = 311 chars: over MAX_REASON
+  assert.equal(big.length, 313);
   // the PMF4 example: the over-long value is consumed, the 300 x's do not leak out
-  const cmd = `fleet send ns/host/worker--claude --pm-force ${big}`;
+  const cmd = `fleet send ns/host/worker--claude --force --reason ${big}`;
   assert.equal(b(cmd), '');
   withEnv({ FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM }, () => {
     const d = pmForce.decision('Bash', { command: cmd }, process.env);
@@ -449,7 +449,7 @@ test('lib: a consumed value word is never re-scanned as a new force', () => {
     assert.equal(d.target, null);
   });
   // a rejected value is skipped, so a genuinely valid second occurrence still wins
-  assert.equal(b(`fleet task accept ${ID26} --pm-force "a\nb" --pm-force=ok`), 'ok');
+  assert.equal(b(`fleet task accept ${ID26} --force --reason "a\nb" --force --reason=ok`), 'ok');
 });
 
 test('lib: audit writes one fleet-shaped line under the live-state base and a refusal never throws', () => {
@@ -698,11 +698,11 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
     rmScratch(h4);
   }
   // Negative control (force-value-rescan): a multi-line reason that EMBEDS a valid-looking
-  // `--pm-force` must not leak the embedded value through a real guard.
+  // `--force --reason` must not leak the embedded value through a real guard.
   const h5 = mkScratch('pm-force-noflag5-');
   try {
     const r = runHook('pm-terminal-call-guard.js',
-      { tool_name: 'Bash', tool_input: { command: twoCalls(`line1\nline2 --pm-force embedded ${ID26}`) }, session_id: 'pm-force-embed' },
+      { tool_name: 'Bash', tool_input: { command: twoCalls(`line1\nline2 --force --reason embedded ${ID26}`) }, session_id: 'pm-force-embed' },
       { seat: PM, home: h5 });
     assert.equal(r.status, 2, `expected block (exit 2) for flag text inside a rejected reason, got ${r.status}: ${r.stderr}`);
     assert.equal(auditLines(h5).length, 0, 'an embedded flag in a rejected reason must not bypass or audit');
@@ -730,7 +730,7 @@ test('PM seat with the flag still cannot read the real ~/.claude (claude-home-re
       const result = handle({
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
-        tool_input: { command: 'cat ~/.claude/settings.json --pm-force "operator override"' },
+        tool_input: { command: 'cat ~/.claude/settings.json --force --reason "operator override"' },
         cwd,
       });
       assert.equal(
@@ -744,7 +744,7 @@ test('PM seat with the flag still cannot read the real ~/.claude (claude-home-re
   }
 });
 
-// ---- CLI-native `--force --reason <x>` (the fleet CLI has no --pm-force flag) ----
+// ---- CLI-native `--force --reason <x>` (the fleet CLI has no --force --reason flag) ----
 
 function cliTwoCalls(tail) {
   return `fleet task accept ${ID26}; fleet task reject ${ID26}${tail}`;
@@ -819,7 +819,10 @@ test('pm-force: targetOf ignores ids in every --reason span (invalid first, vali
   const t = (c) => pmForce.targetOf('Bash', { command: c });
   assert.equal(t(`fleet task accept --force --reason "a\nb ${idB}" --reason "ok ${idB}" --reason=x${idB}`), null);
   assert.equal(t(`fleet task accept --force --reason ok --reason "ok ${idB}"`), null);
-  assert.equal(t(`fleet task accept --force --pm-force --reason "r ${idB}"`), null);
+  // the legacy Bash --pm-force is gone: it is neither a force reason nor scrubbed from the target
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --pm-force "ok"' }), '');
+  assert.equal(pmForce.forceReason('Bash', { command: 'fleet task accept X --force --pm-force=ok' }), '');
+  assert.equal(t(`fleet task accept --pm-force "r ${idB}"`), idB);
   // negative control: no raw --force -> the --reason text stays put
   assert.equal(t(`fleet task accept --reason "ok ${idB}"`), idB);
 });

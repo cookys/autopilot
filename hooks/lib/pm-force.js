@@ -6,40 +6,14 @@
  *
  * A PM seat may force a call through a guard that would otherwise block it, by carrying a valid
  * reason:
- *   - Bash: the command carries `--pm-force "<reason>"` (also `--pm-force '…'`, `--pm-force=<r>`,
- *     `--pm-force <r>`); the value is a quoted string (spaces allowed) or one bare word.
- *     The command is read by a small Bash word tokenizer (bashWords), which walks the command
- *     character by character and follows bash's word rules: a # at the start of a word comments
- *     out the rest of the line (a ' or " inside the comment is inert), an unquoted backslash
- *     folds the next char into the current word (`\ ` does not split a word, \' does not open a
- *     quote; backslash+newline continues the line), '…' is verbatim, and "…" escapes only
- *     \" \\ \$ ` — then yields the words with their command segments (unquoted whitespace,
- *     newline, ;, &, | split words; newline, ;, &, | additionally end the command segment) and
- *     the source kind of every resolved char (raw / from-a-quote / backslash-escaped).
- *     The flag counts only when it IS a word whose leading --pm-force chars are RAW — outside
- *     quotes and not backslash-escaped: --pm-force (its value is the next word, in the same
- *     command segment) or --pm-force=<r>. A quoted word that merely RESOLVES to --pm-force=…
- *     (e.g. "--pm-force=please review" as a message argument) or a flag suffix inside an
- *     ordinary argument (worker--pm-force) is word material, never a flag — both in the reason
- *     extraction and in the audit-target scrub.
- *     The value must be reason-clean: a RAW (unquoted, unescaped) shell operator or expansion
- *     — > < | & ; or a backtick anywhere, a $ at the value's head, or a $ immediately followed
- *     by ( or { — counts as NO reason (the flag is treated as carrying none); the same chars
- *     inside quotes or backslash-escaped are literal text and count as reason material.
- *     The value word is CONSUMED once: accepted or rejected (empty / multi-line / over
- *     MAX_REASON / not reason-clean), it is never re-scanned as a --pm-force of its own.
- *     Independently of the value, a WHOLE Bash command that carries a shell expansion ANYWHERE
- *     outside single quotes — a $ followed by ( or { or a letter or digit, or a backtick, raw,
- *     inside "…", or backslash-escaped — does not recognize --pm-force AT ALL: no flag anywhere
- *     in the command is recognized (still blocked, no bypass, and no audit pass, and no
- *     pm_force_not_pm tag either). A single-quoted '$(date)' or a single-quoted \$HOME is a
- *     literal and does not taint the command. The rule is per whole command, never per segment:
- *     the pipe in $(date | cat) ends a segment, so a per-segment taint let the --pm-force after
- *     the closing ) read as real (the PMF6 case). The rule deliberately does not match brackets:
- *     any non-'…' $/backtick anywhere in the command is enough. This also closes the PMF5 case
- *     where --pm-force=$(true --pm-force=ok ) let the inner --pm-force=ok read as a flag of its
- *     own.
- *   - Bash, CLI-native form: the fleet CLI has no --pm-force flag; it only knows `--force --reason
+ *   - Bash: ONLY the fleet-CLI form below. The legacy `--pm-force` Bash flag is gone (the fleet CLI
+ *     rejects it as an unknown flag, so a command carrying it never ran): a Bash command with
+ *     `--pm-force` and no `--force --reason` is judged as carrying NO force reason. The word
+ *     tokenizer (bashWords) follows bash word rules: # comments, backslash folding, '…' verbatim,
+ *     "…" escaping only \" \\ \$ `; a flag counts only when its head chars are RAW (unquoted,
+ *     unescaped); a value with a raw shell operator/expansion is no reason; a command with a
+ *     shell expansion anywhere outside single quotes recognizes no flag at all.
+ *   - Bash form (the only one): the fleet CLI has no --pm-force flag; it only knows `--force --reason
  *     <x>`. So a command segment that carries a RAW word `--force` AND a RAW `--reason <x>` /
  *     `--reason=<x>` (same segment) is read as a pm-force with reason <x>, under exactly the same
  *     reason rules, word rules, expansion taint and PM-seat decision as `--pm-force`. `--force`
@@ -96,7 +70,6 @@ const { resolveLiveDir } = require('../../scripts/lib/live-state-dir.js');
 const NAMESPACE = 'autopilot';
 const NOT_PM_TAG = 'pm_force_not_pm';
 const MAX_REASON = 300;
-const FLAG = '--pm-force';
 
 // A valid force reason: one line, at most MAX_REASON chars, non-blank. Anything else — empty,
 // whitespace-only, a newline (LF or CR) anywhere, or over MAX_REASON — counts as NO flag.
@@ -115,7 +88,7 @@ function validReason(raw) {
 //   seg    — the 0-based command segment the word belongs to;
 //   kinds  — one entry per resolved char: 0 = raw (unquoted, unescaped), 1 = from a '…' single
 //            quote, 2 = backslash-escaped, 3 = from a "…" double quote. The flag-head and
-//            reason-clean rules (flagHead, reasonClean) read it to tell real flag/value text from
+//            reason-clean rules (rawHead, reasonClean) read it to tell real flag/value text from
 //            quoted or escaped literals; the whole-command expansion rule (commandHasExpansion)
 //            reads it to tell an expanding raw / "…" / escaped char from an inert '…' literal.
 // The word rules it follows (the ones the flag contract needs):
@@ -202,19 +175,6 @@ function bashWords(command) {
   return words;
 }
 
-// True when the word's leading --pm-force chars are all RAW (unquoted and unescaped): only such
-// a word can be the flag. A word that merely RESOLVES to --pm-force(=…) because its head sits
-// inside a quote ("--pm-force=please review") or under a backslash (\-\-pm-force) is message
-// text. (An empty quoted segment before the head — ""--pm-force=… — keeps the head raw, so the
-// flag still counts: bash would see the same leading option.)
-function flagHead(w) {
-  if (w.text.length < FLAG.length) return false;
-  for (let j = 0; j < FLAG.length; j += 1) {
-    if (w.kinds[j] !== 0) return false;
-  }
-  return true;
-}
-
 // True when a value carries no RAW (unquoted, unescaped) shell operator or expansion: a raw
 // > < | & ; or backtick anywhere, a raw $ at the value's head (a parameter/function expansion),
 // or a raw $ immediately followed by a raw ( or { (a $() command or ${} parameter expansion).
@@ -264,47 +224,10 @@ function commandHasExpansion(words) {
   return false;
 }
 
-// The [value, start, end] of the FIRST valid --pm-force among a word list (as produced by
-// bashWords), or null when the command carries a shell expansion anywhere outside single quotes
-// (commandHasExpansion — in a tainted command NO flag is recognized at all: no bypass, no notPm,
-// no audit line). Otherwise: a word that is exactly --pm-force or --pm-force=<r> whose leading
-// --pm-force chars are RAW (flagHead), where for the bare form the value is the NEXT word, which
-// must be in the same command segment (a flag at the end of a command never steals a word from
-// the next command), and for the = form <r> (the part after the =) is the value and is invalid
-// when empty. The value must also be reason-clean. The value word is CONSUMED whatever happens
-// to it — a rejected value (empty / multi-line / over MAX_REASON / not reason-clean) is skipped,
-// so flag-looking text inside it is word material and can never be re-read as a new flag.
-// Returns null when no occurrence carries a valid value.
-function forceInWords(words) {
-  if (commandHasExpansion(words)) return null; // a tainted command does not recognize the flag at all
-  for (let k = 0; k < words.length; k += 1) {
-    const w = words[k];
-    if (!flagHead(w)) continue; // a quoted or escaped flag-looking word is message text
-    if (w.text === FLAG) {
-      const next = k + 1 < words.length ? words[k + 1] : null;
-      if (!next || next.seg !== w.seg) continue; // no value in the same command segment
-      if (reasonClean(next.text, next.kinds)) {
-        const val = validReason(next.text);
-        if (val !== '') return { value: val, start: w.start, end: next.end };
-      }
-      k += 1; // the value word is consumed (valid or not): never re-scan it as a flag
-      continue;
-    }
-    if (w.text.startsWith(FLAG + '=')) {
-      const off = FLAG.length + 1;
-      if (reasonClean(w.text.slice(off), w.kinds.slice(off))) {
-        const val = validReason(w.text.slice(off));
-        if (val !== '') return { value: val, start: w.start, end: w.end };
-      }
-    }
-  }
-  return null;
-}
-
 // CLI-native form: a RAW `--force` word plus a RAW `--reason <x>` / `--reason=<x>` word in the
 // SAME command segment. Returns {value, start, end, spans} (spans = the raw [start,end) of the
 // --reason flag word and the value word it consumes, for the audit-target scrub) or null. Same
-// rules as forceInWords: tainted command -> null; value must be reason-clean and a valid reason;
+// rules: tainted command -> null; value must be reason-clean and a valid reason;
 // the bare-form value is the next word in the same segment and is consumed whatever happens.
 const CLI_FORCE = '--force';
 const CLI_REASON = '--reason';
@@ -365,10 +288,10 @@ function cliReasonSpans(words) {
 // Scan a Bash command for `--pm-force`. Returns {value, start, end} of the FIRST VALID value
 // (a quoted string, or a single bare word) — start/end delimit the raw source span of the flag
 // word and the value word it consumes — or null when no occurrence carries one (see
-// forceInWords).
+// cliForceInWords).
 function bashForceInfo(command) {
   const words = bashWords(command);
-  return forceInWords(words) || cliForceInWords(words);
+  return cliForceInWords(words);
 }
 
 // Scan a Bash command for `--pm-force`. Returns the first VALID value (a quoted string, or a
@@ -392,20 +315,6 @@ function bashCommandWithoutForces(command) {
   const words = bashWords(command);
   if (commandHasExpansion(words)) return s; // a tainted command does not recognize the flag: stays put
   const spans = [];
-  for (let k = 0; k < words.length; k += 1) {
-    const w = words[k];
-    if (!flagHead(w)) continue; // a quoted or escaped flag-looking word is message text
-    if (w.text !== FLAG && !w.text.startsWith(FLAG + '=')) continue;
-    let end = w.end;
-    if (w.text === FLAG) {
-      const next = k + 1 < words.length ? words[k + 1] : null;
-      if (next && next.seg === w.seg) {
-        end = next.end; // blank the value word too: it is flag text
-        k += 1; // the value word is consumed (valid or not): never re-scan it as a flag
-      }
-    }
-    spans.push([w.start, end]);
-  }
   spans.push(...cliReasonSpans(words)); // the CLI-native --reason text is audit text as well
   spans.sort((a, b) => a[0] - b[0]);
   let out = '';

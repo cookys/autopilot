@@ -47,14 +47,14 @@ function runIntakeB({ transcriptPath, seat, home, extra }) {
   return spawnSync(process.execPath, [path.join(HOOKS, 'pm-intake-b.js')], { input: stdin, encoding: 'utf8', timeout: 30000, env });
 }
 
-// A two-turn transcript: turn 1's assistant carries a Bash tool_use with `--pm-force "old reason"`,
+// A two-turn transcript: turn 1's assistant carries a Bash tool_use with `--force --reason "old reason"`,
 // turn 2 (the current turn) is a plain advice reply with no force anywhere. The turn boundary is
 // the real user entry at the head of turn 2.
 function staleForceTranscript(home) {
   const p = path.join(home, 'stale.jsonl');
   const lines = [
     { type: 'user', timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'user', content: 'turn1 ask' } },
-    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls --pm-force "old reason"' } }] } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls --force --reason "old reason"' } }] } },
     { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } },
     { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'turn1 done' }] } },
     { type: 'user', timestamp: '2026-12-01T10:05:00.000Z', message: { role: 'user', content: 'turn2 ask' } },
@@ -101,7 +101,7 @@ function withScratch(name, fn) {
 
 // Review fix ② (agy round 1): the force reason must ride on the CURRENT turn only. Red before the
 // fix: forceCallFromTranscript scanned the whole tail without stopping at the turn's real user
-// boundary, so turn 1's --pm-force disarmed pm-intake-b on every later turn and wrote a bogus
+// boundary, so turn 1's --force --reason disarmed pm-intake-b on every later turn and wrote a bogus
 // audit line with the stale reason.
 test('pm-intake-b: a force from an earlier turn does not disarm a later turn', () => {
   withScratch('pm-force-stale-', (home) => {
@@ -110,7 +110,7 @@ test('pm-intake-b: a force from an earlier turn does not disarm a later turn', (
     const plain = path.join(home, 'plain.jsonl');
     // Negative control: reverting pm-intake-b's userIdx boundary fix fails only the stale-force
     // assertion below; this force-free baseline still blocks.
-    fs.writeFileSync(plain, fs.readFileSync(tp, 'utf8').replace(' --pm-force \\"old reason\\"', ''));
+    fs.writeFileSync(plain, fs.readFileSync(tp, 'utf8').replace(' --force --reason \\"old reason\\"', ''));
     const base = runIntakeB({ transcriptPath: plain, seat: PM, home });
     assert.equal(JSON.parse(base.stdout).decision, 'block', `baseline must block, got ${base.stdout}`);
     // With the stale earlier-turn force present, the current turn must STILL block: no bypass.

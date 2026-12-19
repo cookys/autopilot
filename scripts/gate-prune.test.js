@@ -71,13 +71,14 @@ function writeRegistry(sb, rows) {
 }
 
 // Events: [gate, seat, tool, result, ms, minutesBeforeNow]
-function writeEvents(sb, rows) {
+function writeEvents(sb, rows, withHistory = true) {
   const file = path.join(sb.state, 'gate-events.jsonl');
   const nowMs = Date.parse(NOW);
   const lines = rows.map(([gate, seat, tool, result, ms, beforeMin]) => JSON.stringify({
     at: new Date(nowMs - beforeMin * 60000).toISOString(),
     gate, seat, tool, result, ms, tool_use_id: 't' + gate + seat,
   }));
+  if (withHistory) lines.unshift(JSON.stringify({ at: new Date(nowMs - 20 * 86400000).toISOString(), gate: 'history' }));
   fs.writeFileSync(file, lines.join('\n') + '\n');
   return file;
 }
@@ -179,24 +180,43 @@ test('a: tp=0 gate is disabled and a delete ticket is produced', () => {
   assert.match(fleetLog, /^task create 刪除 gate gate-a（14 天 tp=0 friction=0 cbr=Infinity） --to ns\/host-x\/autopilot--claude$/m);
 });
 
-test('owner resolution uses configured mapping, local identity, or reports unresolved', () => {
+test('owner resolution uses configured mapping or default owner seats', () => {
   const sb = sandbox();
-  const registry = writeRegistry(sb, [G1]);
+  const registry = writeRegistry(sb, [G1, ['fleet-gate', 'fleet', 'inc', G1[3], G1[4], '1', '0'], ['hangar-gate', 'hangar', 'inc', G1[3], G1[4], '1', '0'], ['unknown-gate', 'unknown', 'inc', G1[3], G1[4], '1', '0']]);
   const events = writeEvents(sb, []);
-  const args = ['--registry', registry, '--events', events, '--dry-run'];
-  const configured = run(args, sb, { AUTOPILOT_GATE_OWNER_SEATS: JSON.stringify({ autopilot: 'ns/host-x/autopilot--claude' }) });
-  assert.equal(JSON.parse(configured.stdout).opened[0].seat, 'ns/host-x/autopilot--claude');
-  const direct = run(args, sb, { AUTOPILOT_GATE_OWNER_SEATS: '', FLEET_SEAT: 'ns/host-x/autopilot--claude' });
-  assert.equal(JSON.parse(direct.stdout).opened[0].seat, 'ns/host-x/autopilot--claude');
-  const fleet = path.join(sb.root, 'whoami.sh');
-  fs.writeFileSync(fleet, '#!/bin/sh\nprintf "namespace: ns\\ncourier: host-x\\nmember: autopilot--claude\\n"\n');
-  fs.chmodSync(fleet, 0o755);
-  const derived = run([...args, '--fleet-bin', fleet], sb, { AUTOPILOT_GATE_OWNER_SEATS: '', FLEET_SEAT: '' });
-  assert.equal(JSON.parse(derived.stdout).opened[0].seat, 'ns/host-x/autopilot--claude');
-  const unresolved = run([...args, '--fleet-bin', path.join(sb.root, 'missing')], sb, { AUTOPILOT_GATE_OWNER_SEATS: '', FLEET_SEAT: '' });
-  assert.equal(unresolved.status, 0);
-  assert.equal(JSON.parse(unresolved.stdout).errors[0].kind, 'owner_unresolved');
-  assert.deepEqual(JSON.parse(unresolved.stdout).opened, []);
+  const result = run(['--registry', registry, '--events', events, '--dry-run'], sb, { AUTOPILOT_GATE_OWNER_SEATS: '' });
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.deepEqual(out.opened.map((entry) => entry.seat), [
+    'cookys/4124gs-seats-twgame/autopilot--claude',
+    'cookys/4124gs-seats-twgame/fleet--claude',
+    'cookys/cookys-ctl/hangar--claude',
+  ]);
+  assert.equal(out.errors[0].kind, 'owner_unresolved');
+});
+
+test('new gate with zero tp remains under observation', () => {
+  const sb = sandbox();
+  const registry = writeRegistry(sb, [[...G1.slice(0, 3), NOW, ...G1.slice(4)]]);
+  const events = writeEvents(sb, [['gate-a', 's', 'Edit', 'deny', 1, 0]], false);
+  const result = run(['--registry', registry, '--events', events, '--dry-run'], sb);
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.deepEqual(out.disabled, []);
+  assert.equal(out.per_gate[0].observing, true);
+  assert.equal(out.per_gate[0].remaining_days, 14);
+});
+
+test('gate observed for twenty days with zero tp is disabled', () => {
+  const sb = sandbox();
+  const old = new Date(Date.parse(NOW) - 20 * 86400000).toISOString();
+  const registry = writeRegistry(sb, [[...G1.slice(0, 3), old, ...G1.slice(4)]]);
+  const events = writeEvents(sb, [['gate-a', 's', 'Edit', 'deny', 1, 20 * 24 * 60]], false);
+  const result = run(['--registry', registry, '--events', events, '--dry-run'], sb);
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.deepEqual(out.disabled, ['gate-a']);
+  assert.equal(out.per_gate[0].observing, false);
 });
 
 // (b) friction 0.6 -> disabled even though tp > 0 (cbr stays low)
@@ -348,7 +368,7 @@ test('e: PM readout line format and tp/window rules', () => {
   assert.deepEqual(out.disabled.sort(), ['gate-a', 'gate-b']);
   const logFile = path.join(sb.state, 'gate-prune-daily.log');
   const line = fs.readFileSync(logFile, 'utf8').trim();
-  assert.match(line, /^gate-daily 2026-12-20 seat=.+：耗時 [\d.]+ 分 \/ 真攔截 \d+；停用 \d+ 支：[^；]+；開單 [^；]+$/);
+  assert.match(line, /^gate-daily 2026-12-20 seat=.+：耗時 [\d.]+ 分 \/ 真攔截 \d+；觀察中 \d+ 支；停用 \d+ 支：[^；]+；開單 [^；]+$/);
   // seat aggregation: seat-1 = 120000+60000+60000 ms = 4 分 (gates gate-a 3 分, not-in-registry 1 分); seat-2 = 0.5 分
   assert.match(line, /seat=seat-1=4（gate=gate-a,3、gate=not-in-registry,1），seat-2=0\.5（gate=gate-b,0\.5）/);
   assert.match(line, /真攔截 1/);

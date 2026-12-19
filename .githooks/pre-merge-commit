@@ -41,9 +41,53 @@ if ! SW_OUT="$(node scripts/check-backlog-single-writer.js --staged 2>&1)"; then
 fi
 
 # --- M6 new-mechanism gate: new file / blocking branch / auto action / gate-config change in hooks/ or scripts/ needs Plan + receipt (or Fix-of) ---
-# git removes MERGE_HEAD before this hook runs, so compare HEAD with the tree about to be committed.
+# git removes MERGE_HEAD before this hook runs (clean merge), so compare HEAD with the tree about to be committed.
+# A merge that only brings upstream in (git merge origin/develop inside a branch) is judged on the branch's OWN delta
+# (merge-base..HEAD) plus anything the merge itself added beyond a clean merge; upstream-brought files are not "new" here.
+# Any step that cannot be determined falls back to the strict whole-tree check (fail closed).
 if [ -f "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" ]; then
-  if ! MECH_OUT="$(timeout 120 node scripts/check-phase-review-receipt.js --mech-gate --base HEAD --tip "$(git write-tree)" --message-file "${AUTOPILOT_MERGE_MESSAGE_FILE:-$(git rev-parse --git-path MERGE_MSG)}" 2>&1)"; then
+  __m6_msgf="${AUTOPILOT_MERGE_MESSAGE_FILE:-$(git rev-parse --git-path MERGE_MSG)}"
+  __m6_tree="$(git write-tree)"
+  __m6_check() { # <base> <tip>
+    MECH_OUT="$(timeout 120 node scripts/check-phase-review-receipt.js --mech-gate --base "$1" --tip "$2" --message-file "$__m6_msgf" 2>&1)"
+  }
+  __m6_ra="${GIT_REFLOG_ACTION:-}"; __m6_up=""; __m6_n=0
+  for __c in $(git rev-parse -q --verify MERGE_HEAD 2>/dev/null || true) ${__m6_ra#merge}; do
+    case "$__c" in -*) continue ;; esac
+    __s="$(git rev-parse -q --verify "$__c^{commit}" 2>/dev/null)" || continue
+    git merge-base --is-ancestor "$__s" HEAD 2>/dev/null && continue
+    [ "$__s" = "$__m6_up" ] && continue
+    __m6_up="$__s"; __m6_n=$((__m6_n + 1))
+  done
+  # Lenient (own-delta) path only when the merged-in side is the trunk itself or already inside it (upstream pull-in).
+  # A feature branch merged into develop/main is not upstream: strict whole-tree check. Unknown trunk => strict.
+  __m6_upstream=0
+  if [ "$__m6_n" = 1 ]; then
+    __m6_trunk="$(node -e 'const r=require(process.argv[1]).resolveTrunkRef(process.cwd());if(r)process.stdout.write(r)' "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" 2>/dev/null || true)"
+    if [ -n "$__m6_trunk" ] && __m6_trunk_sha="$(git rev-parse -q --verify "$__m6_trunk^{commit}" 2>/dev/null)" \
+       && git merge-base --is-ancestor "$__m6_up" "$__m6_trunk_sha" 2>/dev/null; then
+      __m6_upstream=1
+    fi
+  fi
+  __m6_ok=0; MECH_OUT=""
+  # Keep merge-tree's own exit status (a pipe into head would mask a conflict, rc 1): rc != 0 => strict path.
+  __m6_mt=""; __m6_mt_rc=1; __m6_clean=""
+  if [ "$__m6_upstream" = 1 ]; then
+    # Guarded capture: a bare failing assignment would abort the hook under set -e before the strict fallback.
+    if __m6_mt="$(git merge-tree --write-tree HEAD "$__m6_up" 2>/dev/null)"; then
+      __m6_mt_rc=0; __m6_clean="$(printf '%s\n' "$__m6_mt" | head -1)"
+    else
+      __m6_mt_rc=$?
+    fi
+  fi
+  if [ "$__m6_upstream" = 1 ] && [ "$__m6_mt_rc" = 0 ] && __m6_mb="$(git merge-base HEAD "$__m6_up" 2>/dev/null)" && [ -n "$__m6_mb" ] \
+     && [ -n "$__m6_clean" ]; then
+    __m6_check "$__m6_mb" HEAD && __m6_ok=1
+    if [ "$__m6_ok" = 1 ] && [ "$__m6_clean" != "$__m6_tree" ]; then __m6_ok=0; __m6_check "$__m6_clean" "$__m6_tree" && __m6_ok=1; fi
+  else
+    __m6_check HEAD "$__m6_tree" && __m6_ok=1
+  fi
+  if [ "$__m6_ok" != 1 ]; then
     echo "─────────────────────────────────────────────────────────────" >&2
     echo "pre-merge-commit: new-mechanism gate (M6) blocked the merge" >&2
     echo "─────────────────────────────────────────────────────────────" >&2

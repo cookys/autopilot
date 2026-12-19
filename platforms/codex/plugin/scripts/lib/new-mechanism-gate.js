@@ -130,6 +130,100 @@ function detect(root, base, tip, gateCfg) {
   return { kinds, files, isNew };
 }
 
+
+// ---- relocation (extract-to-lib / file move) exemption ----
+// A kind-a new file whose content mostly comes from lines the same diff deletes (extract a lib, move a file)
+// and whose diff adds no new blocking path is log-only, not a no_plan block (PM rulings 01MA5WY6ES, 01MA5Y4G43, 01MA60H8R4).
+const RELOCATION_MIN_RATIO = 0.5;
+const BLOCK_PATH_RE = [/\bexit\s+[1-9]/, /process\.exit\(\s*[1-9]/, /\bdeny\b/i, /\bblock\b/i];
+
+// Pure: diff text (`git diff -U0 --no-renames`) -> {added: {path: [lines]}, removed: [lines], removedByFile: {path: [lines]}}.
+function parseDiffLines(diffText) {
+  const added = {}; const removed = []; const removedByFile = {}; let cur = null; let old = null; let inHunk = false;
+  for (const l of String(diffText).split('\n')) {
+    if (l.startsWith('diff --git ')) { cur = null; old = null; inHunk = false; continue; }
+    if (l.startsWith('@@ ')) { inHunk = true; continue; }
+    if (!inHunk) {
+      if (l.startsWith('--- ')) { const m = /^--- a\/(.*)$/.exec(l); old = m ? m[1] : null; if (old && !removedByFile[old]) removedByFile[old] = []; continue; }
+      if (l.startsWith('+++ ')) { const m = /^\+\+\+ b\/(.*)$/.exec(l); cur = m ? m[1] : null; if (cur && !added[cur]) added[cur] = []; }
+      continue; // file header lines (---, +++, index, mode, ...) are never content
+    }
+    if (l.startsWith('+') && cur) added[cur].push(l.slice(1));
+    else if (l.startsWith('-')) { removed.push(l.slice(1)); if (old) removedByFile[old].push(l.slice(1)); }
+  }
+  return { added, removed, removedByFile };
+}
+
+// Pure: is this change a relocation? Returns {logOnly, reason}.
+//   newFiles: kind-a paths; kinds: detect().kinds; cfgPatterns: extra regexes (gate block/auto-action patterns).
+function classifyRelocation({ newFiles, kinds, added, removed, cfgPatterns = [] }) {
+  const no = (reason) => ({ logOnly: false, reason });
+  if (!newFiles || !newFiles.length) return no('no_new_file');
+  if (kinds && kinds.d && kinds.d.length) return no('config_changed');
+  // Blocking-path additions on an existing file cannot be a relocation: only new files may be flagged.
+  const nf = new Set(newFiles);
+  if (kinds && [...(kinds.b || []), ...(kinds.c || [])].some((f) => !nf.has(f))) return no('existing_file_blocking');
+  const left = new Map();
+  for (const l of removed) { const t = l.trim(); if (t) left.set(t, (left.get(t) || 0) + 1); }
+  const fresh = []; // added lines with no deleted twin in the diff
+  let ratioOk = true;
+  // New files first; only new files may consume deleted lines, every other added line is fresh.
+  const entries = Object.entries(added).sort(([a], [b]) => (nf.has(b) ? 1 : 0) - (nf.has(a) ? 1 : 0));
+  for (const [f, lines] of entries) {
+    let total = 0; let moved = 0;
+    for (const l of lines) {
+      const t = l.trim(); if (!t) continue;
+      total++;
+      if (nf.has(f) && left.get(t) > 0) { left.set(t, left.get(t) - 1); moved++; } else fresh.push(l);
+    }
+    if (newFiles.includes(f) && !(total > 0 && moved / total > RELOCATION_MIN_RATIO)) ratioOk = false;
+  }
+  for (const f of newFiles) if (!added[f]) ratioOk = false;
+  if (!ratioOk) return no('not_relocation');
+  const res = [...BLOCK_PATH_RE, ...cfgPatterns];
+  if (fresh.some((l) => !COMMENT.test(l) && res.some((re) => re.test(l)))) return no('new_block_path');
+  return { logOnly: true, reason: 'relocation_no_new_block_path' };
+}
+
+// ---- test-only exemption ----
+// A change whose every flagged file is a pure test file (test-*.sh, *.test.sh, *.test.js, under hooks/tests/) that no
+// non-test file references (no hook/gate/script calls it) is not a new mechanism (PM ruling 01MA63E4GQ). Log-only.
+const TEST_FILE_RE = [/(^|\/)test-[^/]*\.sh$/, /\.test\.(sh|js)$/, /(^|\/)hooks\/tests\//];
+const isTestFile = (f) => TEST_FILE_RE.some((re) => re.test(f));
+
+// Pure: kinds -> {logOnly, reason}; `referenced(path)` says whether a non-test file calls it.
+function classifyTestOnly({ kinds, referenced = () => false }) {
+  const no = (reason) => ({ logOnly: false, reason });
+  if (!kinds || (kinds.d && kinds.d.length)) return no('config_changed');
+  const flagged = [...new Set([...(kinds.a || []), ...(kinds.b || []), ...(kinds.c || [])])];
+  if (!flagged.length) return no('no_flagged_file');
+  if (!flagged.every(isTestFile)) return no('non_test_file');
+  if (flagged.some((f) => referenced(f))) return no('test_referenced_by_gate');
+  return { logOnly: true, reason: 'test_only_not_called' };
+}
+
+function testOnlyVerdict({ root, tip, det }) {
+  try {
+    const referenced = (f) => {
+      const base = f.split('/').pop();
+      // Also the extensionless forms node resolves: require('./tests/helper'), require('./foo.test'), require('./tests/sub') for sub/index.js.
+      const tokens = new Set([base]);
+      if (/\.js$/.test(base)) {
+        const stem = base.replace(/\.js$/, ''); tokens.add(stem);
+        const dir = f.split('/').slice(0, -1);
+        if (stem === 'index' && dir.length) { tokens.add(dir[dir.length - 1]); }
+        const ti = f.indexOf('tests/');
+        if (ti >= 0) tokens.add(f.slice(ti).replace(/\.js$/, ''));
+      }
+      const r = git(root, ['grep', '-lF', ...[...tokens].flatMap((t) => ['-e', t]), tip, '--']);
+      if (r.error || (r.status !== 0 && r.status !== 1)) throw new Error('git grep failed');
+      return r.stdout.split('\n').filter(Boolean).map((l) => l.slice(l.indexOf(':') + 1))
+        .some((p) => p !== f && !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p));
+    };
+    return classifyTestOnly({ kinds: det.kinds, referenced });
+  } catch (e) { return { logOnly: false, reason: 'test_only_check_error' }; }
+}
+
 // ---- trailers ----
 function trailer(msg, key) {
   const m = new RegExp(`^${key}:[ \\t]*(.+?)[ \\t]*$`, 'mi').exec(msg || '');
@@ -353,6 +447,19 @@ function tipSha(root, tip) {
   return r.status === 0 ? r.stdout.trim() : String(tip);
 }
 
+function relocationVerdict({ root, base, tip, gateCfg, det }) {
+  try {
+    const { added, removedByFile } = parseDiffLines(gitOk(root, ['diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', base, tip]));
+    const cfgPatterns = [...(gateCfg.block_branch_patterns || []), ...(gateCfg.auto_action_patterns || [])].map((p) => new RegExp(p));
+    // Deleted lines only count as a relocation source when they come from product code: removals in tests, docs or
+    // evidence cannot make a new production file look moved, nor cancel its new block-path lines.
+    const isProductPath = (p) => !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p);
+    const removed = Object.entries(removedByFile).filter(([p]) => isProductPath(p)).flatMap(([, v]) => v);
+    const addedProd = Object.fromEntries(Object.entries(added).filter(([p]) => det.kinds.a.includes(p) || isProductPath(p)));
+    return classifyRelocation({ newFiles: det.kinds.a, kinds: det.kinds, added: addedProd, removed, cfgPatterns });
+  } catch (e) { return { logOnly: false, reason: 'relocation_check_error' }; }
+}
+
 function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   const msg = opts.message || '';
   const subjects = isCommit(root, tip) && isAncestor(root, base, tip) ? gitOk(root, ['log', '--format=%s', `${base}..${tip}`]).split('\n').filter(Boolean) : [msg.split('\n')[0]];
@@ -369,6 +476,20 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
     }
     const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${git(root, ['rev-parse', `${tip}^{tree}`]).stdout.trim()}` });
     return { ...base, review_ticket: ticket };
+  }
+  if (!planRaw) {
+    const reloc = relocationVerdict({ root, base, tip, gateCfg, det });
+    if (reloc.logOnly) {
+      process.stderr.write(`m6 log-only: ${reloc.reason} (new file mostly relocated from deleted lines, no new block path): ${det.kinds.a.join(', ')}\n`);
+      return { ...result, result: 'pass', reason: 'm6_log_only_relocation', detail: reloc.reason };
+    }
+  }
+  if (!planRaw) {
+    const t = testOnlyVerdict({ root, tip, det });
+    if (t.logOnly) {
+      process.stderr.write(`m6 log-only: ${t.reason} (pure test file, not called by any hook/gate; source=test-only): ${[...det.kinds.a, ...det.kinds.b, ...det.kinds.c].join(', ')}\n`);
+      return { ...result, result: 'pass', reason: 'm6_log_only_test_only', detail: t.reason };
+    }
   }
   if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
   if (/^plan-first$/i.test(planRaw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');
@@ -480,4 +601,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef };
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef, classifyRelocation, parseDiffLines, classifyTestOnly, testOnlyVerdict };

@@ -11,6 +11,7 @@ const { spawnSync } = require('child_process');
 const CLI = path.resolve(__dirname, '..', 'check-phase-review-receipt.js');
 const CFG = fs.readFileSync(path.join(__dirname, 'managed-paths.json'), 'utf8');
 const lib = require('./new-mechanism-gate');
+const { classifyRelocation } = lib;
 
 const sh = (cwd, args, input) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', input, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null' } });
@@ -719,6 +720,7 @@ const GATE_COPY = [
   'scripts/lib/live-state-dir.js',
   'scripts/lib/repair-recheck.js',
   'scripts/lib/loop-convergence.js',
+  'scripts/lib/finding-class.js', // required by loop-convergence.js
   'scripts/lib/plan-convergence.js',
   'scripts/lib/fold-upstream.js', // required by check-phase-review-receipt.js once develop's fold-upstream lands
   'scripts/lib/config-path.js',
@@ -946,4 +948,279 @@ test('git() does not expose the pushing repo objects (GIT_OBJECT_DIRECTORY / GIT
       assert.notStrictEqual(r.status, 0, `${k}: pusher-only commit must not resolve in the plan repo`);
     } finally { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; }
   }
+});
+
+// ---- relocation exemption (PM 01MA60HG5T: three false no_plan blocks) ----
+const LIB_BODY = ['function a() {', '  return readKey(x);', '}', 'function b() {', '  return writeKey(y);', '}'];
+const OLD_SRC = ['const k = 1;', ...LIB_BODY, 'run();'].join('\n') + '\n';
+
+test('relocation: extract-to-lib is log-only (pass, rc 0)', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nconst lib = require('./lib/claim-key');\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + '\nmodule.exports = { a, b };\n');
+  const tip = commit(c.root, 'extract lib');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
+  assert.match(r.stderr, /m6 log-only/);
+});
+
+test('relocation: moving a file (low-similarity rename) is log-only', () => {
+  const c = mk(); put(c.root, 'scripts/wrap.js', LIB_BODY.join('\n') + '\n' + Array.from({ length: 14 }, (_, i) => `// other ${i}\nconst o${i} = ${i};`).join('\n') + '\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  fs.unlinkSync(path.join(c.root, 'scripts/wrap.js'));
+  put(c.root, 'scripts/lib/wrap.js', LIB_BODY.join('\n') + '\nmodule.exports = {};\n');
+  const tip = commit(c.root, 'move');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
+});
+
+test('relocation negative control: extract plus a new deny/exit branch still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + "\nif (bad) process.exit(2);\nmodule.exports = { a, b };\n");
+  const tip = commit(c.root, 'extract lib with deny');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('relocation negative control: a genuinely new file (no deleted source) still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/lib/fresh.js', LIB_BODY.join('\n') + '\n'); const tip = commit(c.root, 'fresh');
+  assert.strictEqual(gate(c, { tip }).out.reason, 'no_plan');
+});
+
+test('classifyRelocation: pure function verdicts', () => {
+  const kinds = { a: ['n.js'], b: [], c: [], d: [] };
+  const mv = classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b', 'c'] }, removed: ['a', 'b', 'c'] });
+  assert.deepStrictEqual(mv, { logOnly: true, reason: 'relocation_no_new_block_path' });
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b', 'c'] }, removed: ['a'] }).reason, 'not_relocation');
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b', 'deny(x)'] }, removed: ['a', 'b'] }).reason, 'new_block_path');
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds: { ...kinds, d: ['cfg'] }, added: { 'n.js': ['a'] }, removed: ['a'] }).reason, 'config_changed');
+  // a moved line that already contained exit 1 is not a NEW block path
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['exit 1', 'a'] }, removed: ['exit 1', 'a'] }).logOnly, true);
+});
+
+test('relocation negative control: an added "++ x;" line before process.exit(2) does not hide the block path', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + "\n++ x;\nprocess.exit(2);\nmodule.exports = { a, b };\n");
+  const tip = commit(c.root, 'extract lib with ++ line then exit');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('parseDiffLines: content lines that look like ++/-- headers stay content', () => {
+  const d = ['diff --git a/n.js b/n.js', 'new file mode 100644', '--- /dev/null', '+++ b/n.js', '@@ -0,0 +3 @@',
+    '+a', '+++ x;', '+++ b/other.js', '@@ -5 +6 @@', '--- y', '-- z'].join('\n');
+  const { added, removed } = lib.parseDiffLines(d);
+  assert.deepStrictEqual(Object.keys(added), ['n.js']);
+  assert.deepStrictEqual(added['n.js'], ['a', '++ x;', '++ b/other.js']);
+  assert.deepStrictEqual(removed, ['-- y', '- z']);
+});
+
+// ---- test-only exemption (PM 01MA63E4GQ: fifth false no_plan block, scripts/test-lane-config-example.sh) ----
+test('test-only: a new scripts/test-*.sh not called by anything is log-only (pass)', () => {
+  const c = mk(); put(c.root, 'scripts/test-lane-config-example.sh', '#!/usr/bin/env bash\nset -e\nexit 1\n'); const tip = commit(c.root, 'add example test');
+  const r = gate(c, { tip });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_test_only');
+  assert.match(r.stderr, /source=test-only/);
+});
+
+test('test-only negative control: a new scripts/check-*.sh blocking script is still kind a no_plan', () => {
+  const c = mk(); put(c.root, 'scripts/check-thing.sh', '#!/usr/bin/env bash\nexit 1\n'); const tip = commit(c.root, 'add check');
+  const r = gate(c, { tip });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('test-only negative control: a test file that a hook/gate script calls still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/test-called.sh', '#!/usr/bin/env bash\nexit 1\n');
+  put(c.root, 'hooks/pre.sh', '#!/usr/bin/env bash\nbash scripts/test-called.sh\n'); const tip = commit(c.root, 'test wired into hook');
+  const r = gate(c, { tip });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('classifyTestOnly: pure function verdicts', () => {
+  const k = (a) => ({ a, b: [], c: [], d: [] });
+  assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh', 'scripts/y.test.js', 'hooks/tests/z.sh']) }).logOnly, true);
+  assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh', 'scripts/check-y.sh']) }).reason, 'non_test_file');
+  assert.strictEqual(lib.classifyTestOnly({ kinds: k(['scripts/test-x.sh']), referenced: () => true }).reason, 'test_referenced_by_gate');
+  assert.strictEqual(lib.classifyTestOnly({ kinds: { ...k(['scripts/test-x.sh']), d: ['cfg'] } }).reason, 'config_changed');
+});
+
+// ---- M6 fix round (findings-m6fptest): extensionless require, per-file removals, null status, upstream merge delta ----
+test('test-only negative control: extensionless require() of a *.test.js / hooks/tests module is referenced, not test_only_not_called', () => {
+  // unit level: the default managed config already excludes *.test.js, so feed kinds directly (as a stricter config would)
+  for (const [testFile, req] of [['scripts/foo.test.js', './foo.test'], ['hooks/tests/helper.js', './tests/helper'], ['hooks/tests/sub/index.js', './tests/sub']]) {
+    const c = mk(); put(c.root, testFile, 'process.exit(1);\n');
+    put(c.root, 'hooks/old.js', `process.exit(0);\nrequire(${JSON.stringify(req)});\n`); const tip = commit(c.root, 'wire');
+    const r = lib.testOnlyVerdict({ root: c.root, tip, det: { kinds: { a: [testFile], b: [], c: [], d: [] } } });
+    assert.deepStrictEqual(r, { logOnly: false, reason: 'test_referenced_by_gate' }, testFile);
+  }
+  const c = mk(); put(c.root, 'scripts/foo.test.js', 'x\n'); const tip = commit(c.root, 'alone');
+  assert.strictEqual(lib.testOnlyVerdict({ root: c.root, tip, det: { kinds: { a: ['scripts/foo.test.js'], b: [], c: [], d: [] } } }).logOnly, true);
+});
+
+test('test-only: git grep failure (status null / error) is test_only_check_error, never log-only', () => {
+  const kinds = { a: ['scripts/test-x.sh'], b: [], c: [], d: [] };
+  const c = mk();
+  const r = lib.testOnlyVerdict({ root: path.join(c.d, 'does-not-exist'), tip: 'HEAD', det: { kinds } });
+  assert.deepStrictEqual(r, { logOnly: false, reason: 'test_only_check_error' });
+});
+
+test('relocation negative control: lines deleted from a test script / doc do not make a new blocking script a relocation', () => {
+  const c = mk();
+  put(c.root, 'scripts/test-old.sh', '#!/bin/sh\nexit 1\nif bad; then exit 1; fi\necho a\necho b\n');
+  put(c.root, 'docs/x.md', 'echo c\necho d\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/test-old.sh', '#!/bin/sh\n'); put(c.root, 'docs/x.md', '');
+  put(c.root, 'scripts/check-new.sh', '#!/bin/sh\nexit 1\nif bad; then exit 1; fi\necho a\necho b\n');
+  const tip = commit(c.root, 'new blocker, deletions from test/doc');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1, r.stderr); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('parseDiffLines: removedByFile attributes deleted lines to their source file', () => {
+  const d = ['diff --git a/a.sh b/a.sh', '--- a/a.sh', '+++ b/a.sh', '@@ -1 +0,0 @@', '-x', 'diff --git a/b.md b/b.md', '--- a/b.md', '+++ b/b.md', '@@ -1 +0,0 @@', '-y'].join('\n');
+  assert.deepStrictEqual(lib.parseDiffLines(d).removedByFile, { 'a.sh': ['x'], 'b.md': ['y'] });
+});
+
+function upstreamMerge(branchChange, upstreamChange, mergeStep, message = 'Merge origin/develop into branch') {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-um-'));
+  const root = path.join(d, 'repo'); const home = path.join(d, 'home'); fs.mkdirSync(root); fs.mkdirSync(home);
+  const env = { HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_CONFIG_FILE: path.join(d, 'none.json') };
+  sh(root, ['init', '-q', '-b', 'develop']);
+  put(root, 'scripts/lib/managed-paths.json', CFG); put(root, 'hooks/old.js', 'process.exit(0);\n'); commit(root, 'base');
+  sh(root, ['checkout', '-q', '-b', 'feature']); branchChange(root);
+  sh(root, ['checkout', '-q', 'develop']); upstreamChange(root);
+  sh(root, ['checkout', '-q', 'feature']);
+  copyGateTree(root);
+  // only the M6 step is under test: leak-guard / backlog gates are stubbed, the test-identity lib is absent (hook skips it)
+  fs.mkdirSync(path.join(root, '.githooks'), { recursive: true });
+  fs.copyFileSync(path.join(SRC_ROOT, '.githooks/pre-merge-commit'), path.join(root, '.githooks/pre-merge-commit'));
+  for (const f of ['scripts/leak-guard.js', 'scripts/check-backlog-single-writer.js']) put(root, f, '');
+  fs.chmodSync(path.join(root, '.githooks/pre-merge-commit'), 0o755);
+  sh(root, ['config', 'core.hooksPath', '.githooks']);
+  sh(root, ['config', 'autopilot.trunk', 'develop']); // no remote in the sandbox: pin the trunk the hook resolves
+  const r = mergeStep(root, env, message);
+  return r;
+}
+const mergeUp = (root, env, msg) => gitRaw(root, ['merge', '--no-ff', '-m', msg, 'develop'], env);
+const gateRan = (r) => /new-mechanism gate \(M6\) blocked/.test(`${r.stderr}${r.stdout}`);
+
+test('merge of upstream into a branch: files brought in by upstream are not judged as new mechanisms', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'hooks/upstream-new.js', 'process.exit(2);\n'); commit(root, 'upstream adds a hook'); }, mergeUp);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('merge of upstream negative control: the branch own new mechanism is still blocked', () => {
+  const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); }, mergeUp);
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('merge of upstream negative control: a mechanism smuggled into the merge itself is still blocked', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
+    (root, env, msg) => {
+      const e = env;
+      gitRaw(root, ['merge', '--no-ff', '--no-commit', 'develop'], e);
+      put(root, 'hooks/smuggled.js', 'process.exit(2);\n'); sh(root, ['add', '-A']);
+      // git commit does not run pre-merge-commit while MERGE_HEAD exists in every flow; run the hook as git does for the pending merge.
+      fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
+      return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...e } });
+    });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: feature branch with a new blocking script merged INTO develop is blocked (negative control)', () => {
+  const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
+    (root, env, msg) => { sh(root, ['checkout', '-q', 'develop']); return gitRaw(root, ['merge', '--no-ff', '-m', msg, 'feature'], env); });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: git merge develop inside a feature branch still passes upstream-brought files', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'hooks/upstream-new.js', 'process.exit(2);\n'); commit(root, 'upstream adds a hook'); }, mergeUp);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: feature merged into another feature (not trunk) takes the strict path', () => {
+  const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
+    (root, env, msg) => {
+      sh(root, ['checkout', '-q', '-b', 'feature2', 'develop']); put(root, 'docs/f2.md', 'x\n'); commit(root, 'f2');
+      return gitRaw(root, ['merge', '--no-ff', '-m', msg, 'feature'], env);
+    });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: unresolvable trunk fails closed to the strict path', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'hooks/upstream-new.js', 'process.exit(2);\n'); commit(root, 'upstream adds a hook'); },
+    (root, env, msg) => { sh(root, ['config', '--unset', 'autopilot.trunk']); return mergeUp(root, env, msg); });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+// ---- fx5: relocation cross-file bypass, unfiltered added, merge-tree exit status ----
+test('classifyRelocation: blocking line on an existing (non-new) file rejects the relocation', () => {
+  const kinds = { a: ['n.js'], b: ['old-hook.js'], c: [], d: [] };
+  const r = classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b'], 'old-hook.js': ['process.exit(2);'] }, removed: ['a', 'b', 'process.exit(2);'] });
+  assert.strictEqual(r.logOnly, false); assert.strictEqual(r.reason, 'existing_file_blocking');
+  // added lines of a non-new file never consume deleted lines
+  const r2 = classifyRelocation({ newFiles: ['n.js'], kinds: { a: ['n.js'], b: [], c: [], d: [] }, added: { 'aaa.txt': ['a', 'b'], 'n.js': ['a', 'b'] }, removed: ['a', 'b'] });
+  assert.strictEqual(r2.logOnly, true);
+});
+
+test('relocation negative control: delete process.exit(2) from one script, add it to an existing hook, extract a lib -> still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC + 'if (bad) process.exit(2);\n'); put(c.root, 'hooks/old-hook.js', 'run();\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'hooks/old-hook.js', 'run();\nif (bad) process.exit(2);\n');
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + '\nmodule.exports = { a, b };\n');
+  const tip = commit(c.root, 'sneak');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1, r.stderr); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('relocation: extract lib + docs mentioning block + a new test is still log-only', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); put(c.root, 'docs/scripts-inventory.md', 'x\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + '\nmodule.exports = { a, b };\n');
+  put(c.root, 'docs/scripts-inventory.md', 'x\nclaim-key: does not block or deny anything\n');
+  put(c.root, 'scripts/lib/claim-key.test.js', "assert(require('./claim-key'));\nprocess.exit(1);\n");
+  const tip = commit(c.root, 'extract lib + docs + test');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
+});
+
+test('M6 merge-tree rc!=0 (conflict, hand-resolved) in a branch merging develop: no set -e abort, strict path, no new mechanism passes', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/c.md', 'branch\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/c.md', 'upstream\n'); commit(root, 'upstream'); },
+    (root, env, msg) => {
+      commit(root, 'gate tree fixture'); // strict path judges the whole tree: keep the fixture files out of the merge delta
+      const m = gitRaw(root, ['merge', '--no-ff', '--no-commit', 'develop'], env);
+      assert.notStrictEqual(m.status, 0, 'merge must conflict');
+      put(root, 'docs/c.md', 'resolved\n'); sh(root, ['add', '-A']);
+      fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
+      return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
+    });
+  assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 merge-tree rc!=0 negative control: conflict-resolved merge smuggling a new mechanism is blocked on the strict path', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/c.md', 'branch\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/c.md', 'upstream\n'); commit(root, 'upstream'); },
+    (root, env, msg) => {
+      gitRaw(root, ['merge', '--no-ff', '--no-commit', 'develop'], env);
+      put(root, 'docs/c.md', 'resolved\n'); put(root, 'hooks/smuggled.js', 'process.exit(2);\n'); sh(root, ['add', '-A']);
+      fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
+      return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
+    });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
 });

@@ -926,3 +926,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-19 | [orphan-worktree-reap](../plans/2026-12-19-orphan-worktree-reap.md) | active | — | [plan](../plans/2026-12-19-orphan-worktree-reap.md) |
 | 2026-12-19 | [m6-relocation-testonly](../plans/2026-12-19-m6-relocation-testonly.md) | active | — | [plan](../plans/2026-12-19-m6-relocation-testonly.md) |
 | 2026-12-19 | [lane-launch-precond](../plans/2026-12-19-lane-launch-precond.md) | active | — | [plan](../plans/2026-12-19-lane-launch-precond.md) |
+| 2026-12-19 | [test-wt-sandbox-guard](../plans/2026-12-19-test-wt-sandbox-guard.md) | active | — | [plan](../plans/2026-12-19-test-wt-sandbox-guard.md) |

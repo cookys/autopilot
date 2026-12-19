@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-sbxoutbox-p1.md@85ce10df4d5c253fe12304d861f5d5ecf0aac335#sbxoutbox-p1",
+  "plan_base_sha": "85ce10df4d5c253fe12304d861f5d5ecf0aac335",
+  "trio_artifact": "trio-sbxoutbox-p1.json",
+  "pm_ruling": "01MA7EBAFSQSQH32QBSQSS1MKT",
+  "note": "PM ruling 01MA7EBAFSQSQH32QBSQSS1MKT: one single-seat SHIP-AS-IS review (of 0c33f68211622c56b03d1efa56de87a3153b8ceb) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "sbxoutbox-p1",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0c33f68211622c56b03d1efa56de87a3153b8ceb",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=g1 umask-leaks, symlink-dir-bypass, hardlink-comment-preread, comment-dropped, comment-clip-chars, dest-not-under-state-root, no-secret-scan, and test-quote-break in both dispatch-hetero.sh copies, both outbox-collect.sh copies, hooks/tests/sandbox-outbox.test.sh, docs/scripts-inventory.md, and both config-keys.json; evidence=leaf mkdir is a subshell so case A still sees UMASK=0022, collect tests -L before -d and rejects file and directory symlinks whole, comments.jsonl is cj_ok only after regular/not-symlink/nlink=1 and is read only after the reject pass (hardlink-cj keeps the file, posts nothing, and does not echo line text), bad JSON and CR/LF/TAB dispatch_id set comments_failed_leaf and skip rm while a decoded text newline stays one quoted fleet argv, the clip is LC_ALL=C dd bs=1 count=3900 with COMMENT_MAX_BYTES=3900, default dest is state-root/collected/ticket and the inventory plus config-key notes match, leaf_secret_scan runs before copy and post and the scanner prints file:line:category never the secret (PEM and ghp_ + 36 alnum match the runtime-built fixtures), argv_for uses printf with a double-quoted OUTBOX format inside the single-quoted bash -c, and the mirrors are the same blobs 977952a84b, 97d801b7de, and 708d6b30b2; conclusion=the g1 fixes hold in both mirrors and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ffh3HL",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e8e72aa813106385a0fb74a6de655f30d565a7a4e270bde996c9d3ad6dc7faee",
+      "head_sha": "0c33f68211622c56b03d1efa56de87a3153b8ceb"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "82c3a9db45298542cba714ea4a93f2a02c37655d",
+      "after": "977952a84b3b2fe5f012422e035f42c3d1bf16bc"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "b378cdeb5a633024f1f6505bbe0d5e829756aa5a",
+      "after": "708d6b30b26c79268ae56d16a7e7cfc1c5cd0e4f"
+    },
+    {
+      "path": "scripts/outbox-collect.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "97d801b7de5e812e43cfaeed113e054df2e06c8d"
+    }
+  ]
+}

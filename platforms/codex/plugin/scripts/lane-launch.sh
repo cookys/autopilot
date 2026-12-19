@@ -218,7 +218,28 @@ load_engine_fields() { # $1=engine key
 # EFF_SIZE was resolved BEFORE validate (caller --size, config size, or the kimi fleet-task
 # read above); the config size is layered in here so the config default also reaches the model pick.
 if [ -z "$EFF_SIZE" ]; then EFF_SIZE="$CFG_SIZE_CFG"; fi
+# --- kimi repo gate (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC; PM 01MA5Y4RDC) -------------------------
+# A runner-kimi engine is a CN cloud: only the allowlisted pure-code repos (the CN gate's
+# CN_REPO_ALLOWLIST: fleet and autopilot, judged by the clone's origin slug) may be dispatched.
+# Refusal is rc 2 with one reason line, BEFORE any lock, brief copy, event or dispatch (no outbound).
+# Fail closed: an unreadable or non-slug origin is refused too.
+kimi_repo_gate() { # $1=engine key; uses ENG_RUNNER from load_engine_fields
+  [ "$ENG_RUNNER" = "kimi" ] || return 0
+  local slug
+  slug="$(git -C "$CFG_PATHS_HETERO" config --get remote.origin.url 2>/dev/null | node -e '
+    const { CN_REPO_ALLOWLIST, normalizeOriginSlug } = require(process.argv[1] + "/cn-model-dispatch-gate.js");
+    let s = ""; process.stdin.on("data", d => { s += d; });
+    process.stdin.on("end", () => { const slug = normalizeOriginSlug(s.trim()); process.stdout.write(CN_REPO_ALLOWLIST.includes(slug) ? "OK:" + slug : "NO:" + (slug || "unrecognized-origin")); });
+  ' "$LIB" 2>/dev/null || true)"
+  case "$slug" in
+    OK:*) return 0 ;;
+    *) printf 'lane-launch: refusing kimi engine %s: repo %s is not on the CN repo allowlist (fleet/autopilot only); nothing was sent\n' \
+         "$1" "${slug#NO:}" >&2
+       exit 2 ;;
+  esac
+}
 load_engine_fields "$ENGINE"
+kimi_repo_gate "$ENGINE"
 
 # The child id (child_template expanded) is a property of the REQUESTED engine; load_engine_fields
 # recomputes it (above) so the lifecycle adapter always carries the current engine's id.
@@ -583,6 +604,7 @@ attempt_loop() {
     # (runner/model/endpoint/effort/sandbox/binary/prefix/prefix/timeouts) from engines/$cur —
     # a fallback attempt dispatches the CURRENT engine, never the first engine's stale set.
     load_engine_fields "$cur"
+    kimi_repo_gate "$cur"
     # Capacity lock BEFORE the attempt, under the CURRENT engine's dir (engines/$cur); released
     # before the next engine's lock. Bounded wait to the closeout deadline; over it terminal.
     cap_dir_for "$cur"

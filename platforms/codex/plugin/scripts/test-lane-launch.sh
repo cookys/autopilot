@@ -1076,11 +1076,18 @@ fi
 # with a configurable size, and paths.engine_stats. The dispatch stub records the env the
 # launcher gave it (LANE_TEST_ENV_FILE) so the AUTOPILOT_KIMI_LOCAL_ALLOW=1 default and
 # any config override are assertable.
+# set_clone_origin <clone> <repo> <slug> — the clone's origin URL becomes the GitHub slug the
+# kimi repo gate reads, while git still fetches from the local repo (url.insteadOf).
+set_clone_origin() {
+  git -C "$1" config remote.origin.url "https://github.com/$3"
+  git -C "$1" config "url.$2.insteadOf" "https://github.com/$3"
+}
 write_kimi_world() {
   local w="$1"
   # make_world echoes the world path (for `w=$(make_world ...)`); this wrapper's caller
   # already has it, so swallow the echo — otherwise it leaks into the test log.
   make_world "$w" >/dev/null
+  set_clone_origin "$w/clone" "$w/repo" "${KIMI_WORLD_SLUG:-cookys/autopilot}"
   write_config "$w"
   write_stubs "$w"
   node -e '
@@ -1273,6 +1280,7 @@ git -C "$w2/repo" update-ref refs/remotes/origin/develop HEAD
 git -C "$w2/clone" init -q -b develop
 git -C "$w2/clone" config user.name lane-test; git -C "$w2/clone" config user.email t@t
 git -C "$w2/clone" remote add origin "$w2/repo"
+set_clone_origin "$w2/clone" "$w2/repo" cookys/autopilot
 git -C "$w2/clone" commit -q --allow-empty -m base
 git -C "$w2/clone" update-ref refs/remotes/origin/develop HEAD
 printf 'Make a small clean update.\n' > "$w2/brief.md"
@@ -1718,6 +1726,42 @@ else
   else
     fail "kimi concurrency negative control: mutant still refused (rc=$rc out=$out)"
   fi
+fi
+
+make_kimi_repo_world() { local w; w=$(make_world "$1"); write_kimi_world "$w"; printf '%s\n' "$w"; }
+# --- Case kimi-repo: runner-kimi refuses a non-allowlisted repo BEFORE any outbound/dispatch
+# (PM 01MA5Y4RDC condition 2). Stubs only; the dispatch stub records its argv, so an untouched
+# args file proves nothing was sent.
+w=$(KIMI_WORLD_SLUG=cookys/hangar make_kimi_repo_world kimihangar)
+rc=0
+out=$(LANE_SHORT=hangar LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'not on the CN repo allowlist' \
+   && [ ! -e "$w/args.txt" ] && [ -z "$(ls -A "$w/briefs" 2>/dev/null)" ]; then
+  pass "kimi repo gate: hangar-like repo refused rc=2 before any dispatch/brief"
+else
+  fail "kimi repo gate hangar: rc=$rc out=$out"
+fi
+w=$(KIMI_WORLD_SLUG=cookys/autopilot make_kimi_repo_world kimiapok)
+rc=0
+out=$(LANE_SHORT=apok LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 0 ] && [ -e "$w/args.txt" ]; then
+  pass "kimi repo gate: autopilot-like repo passes to dispatch"
+else
+  fail "kimi repo gate autopilot: rc=$rc out=$out"
+fi
+# Negative control: a MUTANT launcher without the gate dispatches the hangar-like repo (red witness).
+mutg="$TOP/kimi-gate-mut"
+mkdir -p "$mutg"
+cp "$SCRIPTS/lane-launch.sh" "$mutg/lane-launch.sh"
+ln -s "$SCRIPTS/lib" "$mutg/lib"
+sed -i 's/^kimi_repo_gate "\$ENGINE"$/: # MUTANT: gate removed/; s/^    kimi_repo_gate "\$cur"$/    : # MUTANT/' "$mutg/lane-launch.sh"
+w=$(KIMI_WORLD_SLUG=cookys/hangar make_kimi_repo_world kimihangarmut)
+rc=0
+out=$(LANE_LAUNCH="$mutg/lane-launch.sh" LANE_SHORT=hangarmut LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 0 ] && [ -e "$w/args.txt" ]; then
+  pass "kimi repo gate negative control: mutant without the gate dispatches the hangar-like repo"
+else
+  fail "kimi repo gate negative control: mutant rc=$rc out=$out"
 fi
 
 printf '\n%s\n' "test-lane-launch: $FAILURES failure(s)"

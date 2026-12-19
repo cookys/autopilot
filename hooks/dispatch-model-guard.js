@@ -378,6 +378,18 @@ const CLAUDE_WORKER_ALLOW_TYPES = new Set([
 ]);
 const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low ...';
 const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local --sandbox bwrap ...';
+// The sonnet-foreman exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0, operator ruling 2026-12-19):
+// when dispatch-hetero claude-native OAuth is down, the sonnet foreman can only be spawned by
+// the Claude Agent tool, so Role foreman on a sonnet model (alias or claude-sonnet-* full name)
+// passes. The model string is matched WHOLE — a delimited or embedded "sonnet" token inside
+// another model name (opus-sonnet, haiku/sonnet, claude-opus-sonnet-4, notsonnet) is not the
+// sonnet model and stays denied (grok g1 substring fix). Role foreman with fable, opus, haiku
+// or no model stays denied; implementer keeps denying on every model (the standing local-engine
+// implementation rule is unchanged).
+const SONNET_MODEL_RE = /^(?:sonnet|claude-sonnet(?:-[a-z0-9]+)*)$/;
+function isSonnetForemanExempt(model, role) {
+  return role === 'foreman' && SONNET_MODEL_RE.test(String(model || '').trim().toLowerCase());
+}
 // The read-only role the passing Agent example in the deny uses. Must stay a member of
 // CLAUDE_WORKER_ALLOW_ROLES — the suggested header is tested against this very gate.
 const PASS_AGENT_ROLE = 'probe';
@@ -472,6 +484,9 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
   }
   if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;
   if (role && CLAUDE_WORKER_ALLOW_ROLES.has(role)) return;
+  // Sonnet-foreman exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0): Role foreman on sonnet passes
+  // here only; the Engine-header, Cost-line and other brief checks below still run untouched.
+  if (isSonnetForemanExempt(toolInput.model, role)) return;
   const who = role ? `Role ${role}` : 'no Role';
   const detail = `dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} ${toolName} ${who} denied`;
   if (mode === 'log') {

@@ -1102,6 +1102,7 @@ function upstreamMerge(branchChange, upstreamChange, mergeStep, message = 'Merge
   for (const f of ['scripts/leak-guard.js', 'scripts/check-backlog-single-writer.js']) put(root, f, '');
   fs.chmodSync(path.join(root, '.githooks/pre-merge-commit'), 0o755);
   sh(root, ['config', 'core.hooksPath', '.githooks']);
+  sh(root, ['config', 'autopilot.trunk', 'develop']); // no remote in the sandbox: pin the trunk the hook resolves
   const r = mergeStep(root, env, message);
   return r;
 }
@@ -1131,5 +1132,35 @@ test('merge of upstream negative control: a mechanism smuggled into the merge it
       fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
       return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...e } });
     });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: feature branch with a new blocking script merged INTO develop is blocked (negative control)', () => {
+  const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
+    (root, env, msg) => { sh(root, ['checkout', '-q', 'develop']); return gitRaw(root, ['merge', '--no-ff', '-m', msg, 'feature'], env); });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: git merge develop inside a feature branch still passes upstream-brought files', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'hooks/upstream-new.js', 'process.exit(2);\n'); commit(root, 'upstream adds a hook'); }, mergeUp);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: feature merged into another feature (not trunk) takes the strict path', () => {
+  const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
+    (root, env, msg) => {
+      sh(root, ['checkout', '-q', '-b', 'feature2', 'develop']); put(root, 'docs/f2.md', 'x\n'); commit(root, 'f2');
+      return gitRaw(root, ['merge', '--no-ff', '-m', msg, 'feature'], env);
+    });
+  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+});
+
+test('M6 trunk-gated upstream path: unresolvable trunk fails closed to the strict path', () => {
+  const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
+    (root) => { put(root, 'hooks/upstream-new.js', 'process.exit(2);\n'); commit(root, 'upstream adds a hook'); },
+    (root, env, msg) => { sh(root, ['config', '--unset', 'autopilot.trunk']); return mergeUp(root, env, msg); });
   assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
 });

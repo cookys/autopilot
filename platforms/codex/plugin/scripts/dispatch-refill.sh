@@ -597,13 +597,6 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       // Only `open` is pickable: task_accepted/accepted mean the assignee already owns it
       // (re-picking would double-dispatch), result_reported means handed in.
       if (state !== "open") continue;
-      // An umbrella ticket (any row carries parent_task_id === id, the check the
-      // dispatch-hetero pre-flight makes) never opens a branch: picking it would only earn a
-      // refused umbrella_task (rc 3) whose review/tests/merge steps are all recorded "skipped".
-      if (rows.some(c => c && typeof c === "object" && c !== r && String(c.parent_task_id ?? "") === id)) {
-        process.stderr.write(`refill: skip umbrella task=${id}\n`);
-        continue;
-      }
       const waiting = r.waiting_on;
       if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;

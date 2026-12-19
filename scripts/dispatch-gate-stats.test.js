@@ -50,7 +50,6 @@ function run(args) {
 }
 
 assert.strictEqual(gateName('cn_model_dispatch_barred glm'), 'cn-gate');
-assert.strictEqual(gateName('umbrella_task'), 'umbrella');
 assert.strictEqual(gateName('already_merged'), 'already-merged');
 assert.strictEqual(gateName('branch already exists: x'), 'branch-exists');
 assert.strictEqual(gateName("--model is required for runner 'grok'"), 'model-required');

@@ -521,9 +521,6 @@ module.exports = {
   resolveMaxTokens,
   taskRevisionOf,
   findRun,
-  // Reused as the repo's local-gateway model call by scripts/lead-judge-replay.js:
-  // POST /v1/messages against the URL the caller resolved (token from the env NAME
-  // or staged file; never a file this script opens), plus the text extractor.
   resolveEndpointUrl,
   postMessages,
   extractText,

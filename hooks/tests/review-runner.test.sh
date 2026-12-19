@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
 
+# A host (or sandbox) that forbids non-privileged user namespaces makes the bwrap probe of the
+# non-Claude home deny sandbox (scripts/lib/nonclaude-home-deny.sh) fail, and the codex seat —
+# this suite's whole subject — would die_precondition before the stub ever runs. The documented
+# override keeps the suite about the review-output contract; the deny gate has its own suites
+# (nonclaude-home-deny*.test.sh). Probe first, exactly like dispatch-kimi.test.sh.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
+
 DIFF="$TEST_TMP/d.diff"
 printf '+def f(): return x[::1]\n' > "$DIFF"
 

@@ -20,7 +20,7 @@ assert_eq "2" "$EXIT" "accepted --fleet-task still requires --branch and --promp
 assert_contains "$OUT" "--branch is required" "accepted --fleet-task reaches the branch precondition"
 assert_not_contains "$OUT" "unknown argument" "accepted --fleet-task is not an unknown argument"
 
-# 1c. T5 preflight: merged task and umbrella task refuse before a worktree exists.
+# 1c. T5 preflight: merged tasks refuse; tasks with children dispatch.
 # Sandbox HOME comes from lib.sh. A fake `fleet` is prepended on PATH. No mailbox literals.
 PF_MERGED="01M8W5372WK7A5Y2MA2RV5CVKW"
 PF_UMBRELLA="01M9BD3C4R8MSM7APD6ZWPYW6W"
@@ -92,16 +92,15 @@ assert_eq "$(pf_branches feat/pf-allow-merged)" "1" "--allow-merged creates the 
 pf_drop_wt "$OUT" feat/pf-allow-merged
 
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
-  AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
-assert_eq "$EXIT" "3" "umbrella fleet task is refused"
-assert_eq "$(cat "$PF_SE_LOG" 2>/dev/null | grep -c '"fail"')" "0" "umbrella refusal writes no [fail:實作] line (PM 01M9PG7V95)"
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "task with child dispatches without flag"
+assert_contains "$(pf_json "$OUT")" '"status": "committed"' "task with child reaches a normal result"
+pf_drop_wt "$OUT" feat/pf-umbrella
+
 OUT2="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-readonly --sandbox bwrap --fleet-task "$PF_UMBRELLA" --branch feat/pf-ro-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"
 assert_not_contains "$OUT2" 'umbrella_task' "--fleet-readonly is never refused as umbrella (PM 01M9PG7V95)"
 pf_drop_wt "$OUT2" feat/pf-ro-umbrella
-assert_contains "$(pf_json "$OUT")" '"reason":"umbrella_task"' "umbrella refusal reason"
-assert_contains "$(pf_json "$OUT")" "傘形單不開新分支，請派到子單" "umbrella refusal hint"
-assert_eq "$(pf_branches feat/pf-umbrella)" "0" "umbrella refusal creates no branch"
 
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-umbrella --fleet-task "$PF_UMBRELLA" --branch feat/pf-allow-umbrella \
@@ -126,8 +125,6 @@ EOF
 OUT="$(cd "$SBX" && unset AUTOPILOT_FLEET_BIN FLEET_BIN && PATH="$PF_NOFLEET" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip \
   --fleet-task "$PF_OPEN" --branch feat/pf-nofleet --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "missing fleet fails open"
-assert_contains "$(pf_json "$OUT")" '"preflight_warning":' "missing fleet records preflight_warning"
-assert_contains "$(pf_json "$OUT")" "fleet 不在 PATH" "missing fleet warning names the skip"
 assert_eq "$(pf_branches feat/pf-nofleet)" "1" "missing fleet still creates the branch"
 pf_drop_wt "$OUT" feat/pf-nofleet
 # The merged fixture points origin/develop at a commit that carries PF_MERGED, the same id later

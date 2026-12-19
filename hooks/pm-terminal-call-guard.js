@@ -10,7 +10,7 @@
  * Bash: the command is lexed statically (never executed, never expanded, no file read). A terminal call is a simple
  * command `fleet task cancel|accept|reject <id> ...`. The whole command is refused (zero writes) when a terminal call
  * sits in a loop / `$(...)` / backticks / a `bash -c` or `eval` string / either side of a pipe or under xargs, when
- * its id is a variable, or when the command holds more than one terminal call. One literal call, queries and text that
+ * its id is a variable. Literal calls, queries and text that
  * merely quotes the words all pass.
  *
  * Task id (hook-slim C4, PM ruling 01M99DS50K point 7): a full 26-char id passes as before. A shorter id is a prefix:
@@ -21,30 +21,17 @@
  * Removed in C4 (format rules, 224 of 331 blocks in the PM audit): the 26-char requirement, the mandatory
  * `殘餘:` destination line of a cancel note and its one-destination / successor-format rules, and the refusal of an
  * accept whose closing text contains 建議 / 下一步 / 後續 without a follow-up task (false block 01M9673ZNBAV9Y1YJDVM5ATQRZ).
- * Kept: a `--successor` or MCP `successor` is upper-cased and must already be the full 26 characters (a short
- * value refuses this one call and is not prefix-resolved). A successor named that way, or by a `殘餘: successor:`
- * line, must not be the cancelled task itself, and the show-based checks: cancel `併入 <id>` / `merge into <id>` /
- * successor targets must exist and not be terminal; an
- * accept's done_when items need refs. Class: action-guard (docs/dev/hook-gate-classes.md): an unreadable `task show` in
- * those checks allows this call and logs the id and reason.
+ * Removed in 01MA7R9VKD (del-pmacc lane): the accept pre-check that every done_when item carries an evidence
+ * ref (attach first, then accept) and the whole waive channel that exempted an item from it — 16.9 blocks a
+ * day, 0 true intercepts (astra trio H18). Kept: a `--successor` or MCP `successor` is upper-cased and must
+ * already be the full 26 characters (a short value refuses this one call and is not prefix-resolved). A
+ * successor named that way, or by a `殘餘: successor:` line, must not be the cancelled task itself, and the
+ * show-based checks: cancel `併入 <id>` / `merge into <id>` / successor targets must exist and not be
+ * terminal. Class: action-guard (docs/dev/hook-gate-classes.md): an unreadable `task show` in those checks
+ * allows this call and logs the id and reason.
  *
  * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
  * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=off|0|false|no (writes an audit row). Fail-open: any internal error -> one stderr line, exit 0.
- *
- * Waive (PM ruling A, 01M9CY737K7T7JEJ22JJXY1KHC): the server-side M9 waive channel takes `waive:
- * ["<n>:<reason>", ...]` on task_accept (Bash: `--waive "<n>:<reason>"`, repeatable); n is the 1-based
- * done_when item number (F.itemsOf order) and a non-blank reason exempts that item from the ref check.
- * A malformed entry, a blank reason, an out-of-range n or a variable value refuses the call and names
- * the entry. A passed waive writes one `waive_accept` audit row.
- *
- * Post mode (`--post`): the server receipt of a waive accept (PM ruling A condition 1). The same file
- * is registered as a post-tool-chain --parallel member (PARALLEL_SPEC, matcher mcp__fleet__task_accept);
- * the chain runs it with argv `--post` AFTER the call, so one file fills both slots and the wired-hook
- * tally gains nothing. PostToolUse cannot undo the call, so the post side never blocks and always runs
- * (the pre opt-out does not gate it): a successful tool_response is scanned for the follow-up task id
- * the M9 server opened (a 26-char id that is not the accepted task itself) — found: one `waive_followup`
- * audit row, silent; missing: one stderr warning plus a `waive_followup_missing` audit row. The rows
- * carry this hook's id, so `scripts/usage-week-collect.js` counts pre and post rows from one source.
  */
 'use strict';
 require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
@@ -53,7 +40,7 @@ const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');
 const readback = require('../scripts/lib/pm-readback.js');
 const { classifyFleetRead } = readback;
-const F = require('../scripts/lib/g6-fleet-fields.js');
+const F = require('../scripts/lib/g6-fleet-fields.js'); // TERMINAL_STATES only (cancel target check)
 const { lex, normalize, stripHeredocs, commandText, stdoutDiverted, shellScriptBody, matchParen, SHELLS } = require('./lib/bash-lexer.js');
 const pmForce = require('./lib/pm-force.js');
 const pmSeat = require('./lib/pm-seat.js');
@@ -81,7 +68,6 @@ function terminalCall(words) {
   let note = null;
   let successor;
   let dropReason;
-  let waive;
   for (let m = k + 2; m < w.length; m += 1) {
     const t = w[m].text;
     if (t === '--note' && w[m + 1]) { note = w[m + 1].text; m += 1; continue; }
@@ -96,19 +82,6 @@ function terminalCall(words) {
       if (t === '--drop-reason') m += 1;
       continue;
     }
-    // PM ruling A: `--waive "<n>:<reason>"`, repeatable. The value word is kept raw; dyn marks a
-    // variable/substitution value the guard cannot read statically.
-    if (t === '--waive' || t.startsWith('--waive=')) {
-      const glued = t.startsWith('--waive=');
-      const word = glued ? w[m] : w[m + 1];
-      waive = waive || [];
-      waive.push({
-        text: glued ? t.slice('--waive='.length) : (word ? word.text : ''),
-        dyn: glued ? Boolean(word.dyn) : Boolean(word && word.dyn),
-      });
-      if (!glued) m += 1;
-      continue;
-    }
     if (VALUE_FLAGS.has(t)) { m += 1; continue; }
     if (/^[0-9&]*[<>]/.test(t)) { if (/^[0-9&]*(>>?|<)$/.test(t)) m += 1; continue; }
     if (t.startsWith('-')) continue;
@@ -116,7 +89,6 @@ function terminalCall(words) {
   }
   return {
     verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note, successor, dropReason,
-    waive: (waive || []).map((v) => v.text), waiveDyn: (waive || []).some((v) => v.dyn),
     dynVerb: verb === '?' || dynSub,
   };
 }
@@ -648,16 +620,13 @@ function readKind(r) {
 }
 
 // One decision-log row in hook-log's format. Written directly: hooks/gates.tsv registration of this hook is P5's.
-// `extra` adds rule-specific fields (e.g. the waive audit's task_id / waived / followup) before `at`.
-// Waive rows also carry the seat (FLEET_MEMBER, else AUTOPILOT_SEAT, else `unknown`) so the weekly
-// waive count can split per seat; single-key reads only, never the whole env.
+// `extra` adds rule-specific fields before `at`.
 function audit(rule, decision, intercepted, env, extra) {
   try {
     const t = require('./_shared/hook-log.js').logTarget(env);
     if (!t) return;
     if (t.dflt) fs.mkdirSync(require('path').dirname(t.file), { recursive: true, mode: 0o700 });
-    const seat = rule.startsWith('waive_') ? (env.FLEET_MEMBER || env.AUTOPILOT_SEAT || 'unknown') : undefined;
-    fs.appendFileSync(t.file, `${JSON.stringify({ hook: 'pm-terminal-call-guard', rule, decision, intercepted, ...(seat !== undefined && { seat }), ...extra, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+    fs.appendFileSync(t.file, `${JSON.stringify({ hook: 'pm-terminal-call-guard', rule, decision, intercepted, ...extra, at: new Date().toISOString() })}\n`, { mode: 0o600 });
   } catch { /* audit is best effort; the guard itself must not fail */ }
 }
 
@@ -670,9 +639,6 @@ function mergeTargets(note) {
 }
 
 let unreadableLogged = new Set();
-// The waive pass of this decision (PM ruling A): { task_id, waived: [n...] }, set by showCheckProblems
-// and audited at the end of decide() when the whole call passes.
-let waivePass = null;
 function logUnreadable(id, why) {
   if (unreadableLogged.has(id)) return;
   unreadableLogged.add(id);
@@ -684,47 +650,6 @@ function unknownProblem(what, id, why) {
   const who = id ? `${what} ${id}` : what;
   return `狀態未知：${who} 讀失敗或截斷${tail}。補救：重跑同一條 fleet 讀取，或查 fleet tasks 的 counts。`;
 }
-
-// PM ruling A: one waive entry is "<n>:<reason>" — n is the 1-based done_when item number (the
-// F.itemsOf order) and the reason must be non-blank after trimming. Valid entries come back as a
-// Map<n, reason>; every malformed or out-of-range entry pushes one problem naming that entry.
-function parseWaive(raw, itemCount, problems) {
-  const map = new Map();
-  if (!Array.isArray(raw)) return map;
-  raw.forEach((entry, i) => {
-    const shown = typeof entry === 'string' ? entry : JSON.stringify(entry);
-    const label = `waive 第 ${i + 1} 條「${shown}」`;
-    const text = typeof entry === 'string' ? entry : '';
-    const at = text.indexOf(':');
-    const num = at > 0 ? text.slice(0, at) : '';
-    const reason = at > 0 ? text.slice(at + 1).trim() : '';
-    if (!/^\d+$/.test(num) || !reason) {
-      problems.push(`${label}不是「<項目編號>:<非空白理由>」`);
-      return;
-    }
-    const n = Number(num);
-    if (n < 1 || n > itemCount) {
-      problems.push(`${label}的項目編號 ${n} 超出 done_when 範圍（共 ${itemCount} 項）`);
-      return;
-    }
-    map.set(n, reason);
-  });
-  return map;
-}
-
-// IMP-160: an item text is quoted inside one problem line, so newlines/tabs collapse to spaces the
-// way unknownProblem's tail does; a long text is clipped so one item cannot bury the rest.
-const TEXT_CLIP = 80;
-function oneLine(text) {
-  if (typeof text !== 'string') return '';
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > TEXT_CLIP ? `${flat.slice(0, TEXT_CLIP)}…` : flat;
-}
-
-// IMP-160: the ref slot left in the copy-paste command. The hook reads only `task show`, which
-// carries no delivery record, so it cannot know a real ref — it substitutes the item number (the
-// part the reader used to have to recount) and leaves the ref itself to be filled in.
-const REF_PLACEHOLDER = '<ref：sha 或證據檔路徑>';
 
 function showCheckProblems(c, env, deps, problems) {
   if (!checkDeadline) checkDeadline = Date.now() + CHECK_BUDGET_MS;
@@ -744,38 +669,17 @@ function showCheckProblems(c, env, deps, problems) {
         problems.push(`併入／successor 的目標 ${id} 已是終態 ${r.task.state}，不能當去向`);
       }
     }
-  } else if (c.verb === 'accept') {
+  }
+  // accept: no done_when ref pre-check (removed in 01MA7R9VKD — it blocked 16.9 times a day with 0
+  // true intercepts). The task's own state is still read, so an unreadable show keeps its log line.
+  else if (c.verb === 'accept') {
     const r = show(c.id);
-    if (!r || r.ok !== true) {
-      if (readKind(r) === 'unknown') logUnreadable(c.id, r && r.why || 'task show unreadable');
-      return;
-    }
-    // PM ruling A: a waive entry "<n>:<reason>" exempts done_when item n from the ref check. A
-    // variable value on Bash cannot be read statically and refuses the call. Everything not waived
-    // still needs a ref.
-    if (c.waiveDyn) problems.push('waive 的理由是變數或命令替換，無法靜態確認');
-    const items = F.itemsOf(r.task);
-    const waived = parseWaive(Array.isArray(c.waive) ? c.waive : [], items.length, problems);
-    const missing = items.map((it, i) => ({ it, n: i + 1 })).filter(({ it, n }) => !F.hasRef(it) && !waived.has(n));
-    if (missing.length) {
-      // IMP-160: name WHICH items are missing (1-based done_when number + verbatim text) and give one
-      // attach command per item that can be copied as written. The literal `<n>`/`<ref>` placeholders
-      // are what made the old message unreadable to act on: the number and the text were both there,
-      // but nothing tied them together, so the reader had to count items again to build the command.
-      const rows = missing.map(({ it, n }) => {
-        const text = oneLine(it.text) || JSON.stringify(it);
-        return `第 ${n} 項「${text}」`;
-      });
-      const cmds = missing.map(({ n }) => `fleet task done-when ${c.id} attach ${n} ${REF_PLACEHOLDER}`);
-      problems.push(`done_when 有 ${missing.length} 項沒有 ref：${rows.join('；')}。補救：把每條指令最後的 ${REF_PLACEHOLDER} 換成實際 ref 後照抄執行：${cmds.join('；')}`);
-    }
-    if (waived.size) waivePass = { task_id: c.id, waived: [...waived.keys()] };
+    if (readKind(r) === 'unknown') logUnreadable(c.id, r && r.why || 'task show unreadable');
   }
 }
 
 function decide(input, env, deps = {}) {
   unreadableLogged = new Set();
-  waivePass = null;
   checkDeadline = Date.now() + CHECK_BUDGET_MS;
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};
@@ -788,12 +692,12 @@ function decide(input, env, deps = {}) {
       successor: ti.successor, dropReason: ti.drop_reason, why: null,
     };
     checkCall(call, problems, env, deps);
-    // accept:false is a send-back, not an accept. accept with waive is still an accept: the plan (§2 sample 4) has no waive exit.
+    // accept:false is a send-back, not an accept.
     const sendBack = verb === 'accept' && ti.accept === false;
-    // reopen:true puts the task back to running: not a terminal call, so no done_when / follow-up check.
+    // reopen:true puts the task back to running: not a terminal call, so no follow-up check.
     const reopen = verb === 'accept' && ti.reopen === true;
     if (!problems.length && !sendBack && !reopen && ID26.test(call.id)) {
-      showCheckProblems({ verb, id: call.id, note: call.note, successor: call.successor, waive: ti.waive }, env, deps, problems);
+      showCheckProblems({ verb, id: call.id, note: call.note, successor: call.successor }, env, deps, problems);
     }
     if (readbackEnabled(env)) readbackProblems([call.id], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
@@ -808,12 +712,10 @@ function decide(input, env, deps = {}) {
     scan(ti.command, {}, found);
     if (CALL_TEXT.test(ti.command) && SHELL_READER.test(ti.command)) found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'string' });
     ctxRaw = ti.command;
-    if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
     for (const c of found) checkCall(c, problems, env, deps);
     if (!problems.length) for (const c of found) if (c.verb !== '?' && ID26.test(c.id)) showCheckProblems(c, env, deps, problems);
     if (readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
   } else return null;
-  if (!problems.length && waivePass) audit('waive_accept', 'allow', false, env, waivePass);
   if (!problems.length) return null;
   return [...new Set(problems)];
 }
@@ -825,84 +727,6 @@ function enabled(env) {
     const file = configPath({ env });
     return !(fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).pm_terminal_guard === false);
   } catch { return true; }
-}
-
-// --- Post mode (--post): the server receipt of a waive accept (PM ruling A condition 1) ---
-// Known limitation: the post phase runs only for the MCP `mcp__fleet__task_accept` tool (the
-// post-tool-chain matcher). A Bash `fleet task accept --waive ...` call is checked in pre mode
-// only — its response is not scanned, so no waive_followup(_missing) receipt row is written for it.
-
-// Unanchored variant of ID26 for the receipt scan: ID26 above is anchored to the whole string,
-// while a tool_response embeds the id in free text.
-const ID26_SCAN = /[0-9A-HJKMNP-TV-Z]{26}/g;
-
-// A successful response only: an error, an interruption or a non-zero exit code has no receipt to
-// check (the server did not accept the waive, so it opened no follow-up).
-function responded(resp) {
-  if (!resp || typeof resp !== 'object') return true;
-  if (resp.is_error === true || resp.interrupted === true) return false;
-  for (const k of ['exit_code', 'exitCode', 'returncode', 'status_code']) {
-    if (typeof resp[k] === 'number' && resp[k] !== 0) return false;
-  }
-  return true;
-}
-
-// The M9 task_accept response can name the follow-up task it opened in a structured field
-// (follow_up / followup_task_id / waive.follow_up — read leniently: the server is external to this
-// repo). Preferred over the free-text scan below; unknown shapes fall through to the scan.
-const ID26_ONE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-function structuredFollowup(resp) {
-  if (!resp || typeof resp !== 'object') return null;
-  for (const v of [resp.follow_up, resp.followup_task_id, resp.waive && resp.waive.follow_up]) {
-    if (typeof v === 'string' && ID26_ONE.test(v)) return v;
-  }
-  return null;
-}
-
-// The waived item numbers, leniently: the pre gate already validated the entries; here they only
-// label the audit row.
-function waivedNumbers(rawWaive) {
-  const out = [];
-  for (const w of rawWaive) {
-    const s = String(w);
-    const at = s.indexOf(':');
-    if (at > 0 && /^\d+$/.test(s.slice(0, at))) out.push(Number(s.slice(0, at)));
-  }
-  return out;
-}
-
-function postDecide(input, env) {
-  const ti = (input && input.tool_input) || {};
-  if (!Array.isArray(ti.waive) || !ti.waive.length) return;
-  if (!responded(input.tool_response)) return;
-  const resp = input.tool_response;
-  const text = typeof resp === 'string' ? resp : (resp === undefined || resp === null ? '' : JSON.stringify(resp));
-  const self = String(ti.task_id || '').toUpperCase();
-  // Prefer the structured follow-up field when the response carries one. Only without it, fall back
-  // to the first 26-char id in the text that is not the accepted task itself — a guess and a known
-  // limitation: an unrelated id earlier in the text can be picked over the real follow-up.
-  let followup = structuredFollowup(resp);
-  if (!followup) {
-    const re = new RegExp(ID26_SCAN.source, 'g');
-    let m;
-    while ((m = re.exec(text))) {
-      if (m[0] !== self) { followup = m[0]; break; }
-    }
-  }
-  const base = { task_id: String(ti.task_id || ''), waived: waivedNumbers(ti.waive) };
-  if (followup) audit('waive_followup', 'allow', false, env, { ...base, followup });
-  // The live task_accept response carries no follow-up id yet (fleet c39480bd: {task_id, state, note?}),
-  // so a stderr warning here fired on every waive. Record only, until the server returns followups.
-  else audit('waive_followup_missing', 'allow', false, env, base);
-}
-
-function mainPost() {
-  const env = process.env;
-  let input;
-  try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
-  try { postDecide(input, env); } catch (e) {
-    process.stderr.write(`pm-terminal-call-guard: ${e && e.message ? e.message : e}\n`);
-  }
 }
 
 function main() {
@@ -937,7 +761,7 @@ function main() {
   const shown = pf.notPm ? [...problems, pmForce.NOT_PM_TAG] : problems;
   process.stderr.write(
     `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${shown.join('；')}。`
-    + '改成一次一筆的 CLI 或 MCP 呼叫，單號寫字面值（完整單號或唯一前綴）。'
+    + '請使用直接的 CLI 或 MCP 呼叫，單號寫字面值（完整單號或唯一前綴）。'
     + '可先跑 node scripts/pm-task-readback.js <ids...>。'
     + 'PM 席要強制放行時，照 CLI 能跑的寫法加 --force --reason "<單行理由>"（例：fleet task accept <單號> --force --reason "readback probe"）。\n'
   );
@@ -946,9 +770,8 @@ function main() {
 
 if (require.main === module) {
   try {
-    if (process.argv.includes('--post')) mainPost();
-    else main();
+    main();
   } catch (e) { process.stderr.write(`pm-terminal-call-guard: ${e.message}\n`); }
 }
 
-module.exports = { decide, lex, terminalCall, readKind, postDecide };
+module.exports = { decide, lex, terminalCall, readKind };

@@ -838,7 +838,7 @@ make_repo wb_rev_same
 printf 'committed\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
-mk_show_row "{\"task_id\":\"$FLEET_ID\",\"state\":\"running\",\"revision\":\"rev-wb-same\",\"comments\":[]}"
+mk_show_row "{\"task_id\":\"$FLEET_ID\",\"state\":\"running\",\"revision\":\"rev-wb-same\",\"task\":{\"state\":\"running\"},\"comments\":[]}"
 : > "$FAKE_FLEET_LOG"
 rm -f "$MODE_DIR/review-calls"
 (
@@ -920,9 +920,9 @@ printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
 if [ "$1 $2" = "task show" ]; then
   n="$(grep -c '^task show' "$FAKE_FLEET_LOG" 2>/dev/null)" || n=0
   if [ "${n:-0}" -ge 2 ]; then
-    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","revision":"rev-appeared","comments":[]}'
+    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","revision":"rev-appeared","task":{"state":"running"},"comments":[]}'
   else
-    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","version":null,"comments":[]}'
+    printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","version":null,"task":{"state":"running"},"comments":[]}'
   fi
   exit 0
 fi

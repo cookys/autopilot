@@ -1143,7 +1143,7 @@ writeback_result() { # terminal rc extra_json
     // admit dedup key is free text; compared against the digest it could never equal, every
     // round was reported version_changed).
     let revNow = "";
-    try { revNow = require(claimKeyJs).revisionOf(flat); } catch { revNow = ""; }
+    try { revNow = require(claimKeyJs).revisionOf(doc); } catch { revNow = ""; }
     if (version) {
       const claimKey = revNow || require(claimKeyJs).digestOf(task);
       if (claimKey !== version) bad("version_changed", { version_now: revNow || null });

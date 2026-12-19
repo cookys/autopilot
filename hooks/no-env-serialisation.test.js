@@ -39,6 +39,7 @@ const EXCLUDED_FILE = /\.test\.js$/;
 // hook needs a reason; lowering it (a use was removed) is required, see above.
 const WHITELIST = {
   'hooks/_shared/fleet-seat.js': 1,
+  'hooks/_shared/gate-registry.js': 2, // default-param env for register()/registry(), in-process
   'hooks/_transcript-timing-probe.js': 1,
   'hooks/agent-dispatch-shed.js': 2, // default-param / argument env for in-process readers
   'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
@@ -81,7 +82,7 @@ const WHITELIST = {
   'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
   'hooks/pm-terminal-call-guard.js': 1, // local alias in main(), single keys read (mainPost removed with --post in 01MA7R9VKD)
   'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
-  'hooks/_shared/hook-log.js': 6, // default-param/local env for in-process readers
+  'hooks/_shared/hook-log.js': 7, // default-param/local env for in-process readers
   'hooks/class-close-guard.js': 1, // default-param/local env for in-process readers
   'hooks/lane-rule-landing-guard.js': 2, // default-param/local env for in-process readers
   'hooks/lease-progress-emit.js': 6, // default-param/local env for in-process readers

@@ -1205,8 +1205,7 @@ let s = ""; process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
   let j; try { j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); } catch { process.exit(0); }
   const seats = j && Array.isArray(j.seats) ? j.seats : [];
-  // The same unfinished-state set the queue read applies to open_child rows: a record carrying
-  // one of these states is finished and never a running signal.
+  // A record carrying one of these states is finished and never a running signal.
   const FINISHED = ["done", "failed", "cancelled", "result_reported"];
   for (const seat of seats) {
     for (const c of (seat && Array.isArray(seat.children)) ? seat.children : []) {
@@ -1301,7 +1300,7 @@ seat_queue_rows() {
         // double-dispatch), result_reported means handed in.
         // A queued ticket the queue has already claimed is on another lane: picking it would
         // double-dispatch, so name it and skip. Open tickets carry no claim, and an unclaimed
-        // queued ticket falls through to the same title/marker/umbrella checks as an open one.
+        // queued ticket falls through to the same title/marker checks as an open one.
         if (state === "queued" && r.queue_claimed) { reasons.push({ id, reason: "queue_claimed" }); continue; }
         const title = String(r.title || "").trim();
         const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
@@ -1309,16 +1308,8 @@ seat_queue_rows() {
           : title.startsWith("Escalation:") ? "escalation_template"
           : r.wait_opened_at_ms != null ? "wait_expired"
           : String(last?.text || "").startsWith("[fail:") ? "last_fail"
-          : rows.some(child => child && child.parent_task_id === id && !["done", "failed", "cancelled", "result_reported"].includes(child.state)) ? "open_child"
           : "";
         if (reason) { reasons.push({ id, reason }); continue; }
-        // An umbrella ticket (any row carries parent_task_id === id — the same parent-only
-        // predicate dispatch-hetero.sh pre-flight uses and the dispatch-refill pick applies)
-        // never opens a branch; report it so the sweep and the picker agree.
-        if (rows.some(child => child && typeof child === "object" && child !== r && String(child.parent_task_id ?? "") === id)) {
-          reasons.push({ id, reason: "umbrella" });
-          continue;
-        }
         // fleet stores waiting_on as an object; String({}) is "[object Object]", so the old
         // String()-based check treated an emptied wait as present and stranded requeued tickets.
         // The wait shape now comes from the shared module (hasWait above), so this entry and

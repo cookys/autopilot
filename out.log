@@ -1,0 +1,111 @@
+ok - missing binary allow parity
+ok - missing binary block parity
+ok - non-executable wrapper blocks through sh
+ok - fallback arguments and stdin pass through
+ok - disabled block parity
+ok - OFF=1 skips binary
+ok - OFF='0' runs binary
+ok - OFF='' runs binary
+ok - binary exit 0 passes output, arguments and stdin
+ok - binary exit 2 passes output, arguments and stdin
+ok - binary warn marker is adopted
+ok - binary block marker is adopted
+ok - none marker falls back to Node
+ok - wrong-name marker falls back to Node
+ok - wrong-version marker falls back to Node
+ok - not-last marker falls back to Node
+ok - marker-only stderr is stripped
+ok - default binary is used
+ok - bash-test-timeout-guard direct Node hook blocks
+ok - bash-test-timeout-guard crash falls back to Node
+ok - bash-test-timeout-guard crash cleans temporary directory
+ok - bash-test-timeout-guard non-executable falls back to Node
+ok - bash-test-timeout-guard 1 falls back to Node
+ok - bash-test-timeout-guard 7 falls back to Node
+ok - bash-test-timeout-guard 126 falls back to Node
+ok - bash-test-timeout-guard 127 falls back to Node
+not ok - bash-test-timeout-guard hang falls back to Node
+ok - bash-test-timeout-guard hang returns within budget
+ls: cannot access '/run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/wtmp': No such file or directory
+ok - bash-test-timeout-guard hang cleans temporary directory
+hooks/tests/fleet-hook-run.test.sh: line 215: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+hooks/tests/fleet-hook-run.test.sh: line 216: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard direct Node hook blocks
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard crash falls back to Node
+ls: cannot access '/run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/wtmp': No such file or directory
+ok - waiting-typed-guard crash cleans temporary directory
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard non-executable falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard 1 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard 7 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard 126 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard 127 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - waiting-typed-guard hang falls back to Node
+ok - waiting-typed-guard hang returns within budget
+ls: cannot access '/run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/wtmp': No such file or directory
+ok - waiting-typed-guard hang cleans temporary directory
+hooks/tests/fleet-hook-run.test.sh: line 215: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+hooks/tests/fleet-hook-run.test.sh: line 216: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard direct Node hook blocks
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard crash falls back to Node
+ls: cannot access '/run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/wtmp': No such file or directory
+ok - fleet-quota-wait-guard crash cleans temporary directory
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard non-executable falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard 1 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard 7 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard 126 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard 127 falls back to Node
+hooks/tests/fleet-hook-run.test.sh: line 233: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - fleet-quota-wait-guard hang falls back to Node
+ok - fleet-quota-wait-guard hang returns within budget
+ls: cannot access '/run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/wtmp': No such file or directory
+ok - fleet-quota-wait-guard hang cleans temporary directory
+hooks/tests/fleet-hook-run.test.sh: line 255: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+hooks/tests/fleet-hook-run.test.sh: line 256: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/silent-bin: No such file or directory
+chmod: cannot access '/run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/silent-bin': No such file or directory
+hooks/tests/fleet-hook-run.test.sh: line 262: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - successful binary cleans temporary directory
+hooks/tests/fleet-hook-run.test.sh: line 272: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+hooks/tests/fleet-hook-run.test.sh: line 275: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - mktemp failure falls back and blocks
+ok - bash-test-timeout-guard registration and script
+ok - waiting-typed-guard registration and script
+ok - fleet-quota-wait-guard registration and script
+ok - no-op-rerun-guard registration and script
+hooks/tests/fleet-hook-run.test.sh: line 297: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/payload: No such file or directory
+not ok - hooks.json shell command blocks
+hooks/tests/fleet-hook-run.test.sh: line 303: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/hookq-stub: No such file or directory
+chmod: cannot access '/run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/hookq-stub': No such file or directory
+not ok - hookq: called once, marker stripped, exit passed, node and fleet-hook not run
+hooks/tests/fleet-hook-run.test.sh: line 340: /run/user/1002/autopilot-local-sbx-1002/hetero-lane-h04-Fd4LuT/.scratch/autopilot-test-fleet-hook-run-bq8HCC/hookq.calls: No such file or directory
+hooks/tests/fleet-hook-run.test.sh: line 340: [: : integer expected
+not ok - hookq: no marker passes output as is, node not run
+not ok - hookq: AUTOPILOT_HOOKQ=0 uses the fleet-hook path
+ok - hookq: FLEET_HOOK_OFF=1 runs node only
+not ok - hookq: a crashed hookq (137) falls back to fleet-hook and still blocks
+not ok - hookq: a hung hookq is cut at 2.5s and the fleet-hook path decides inside the 5s hook limit (status=0, 0s)
+ok - mutant differs
+ok - mutant fails parity
+ok - inventory unwraps all four commands
+ok - hung hookq+hook still reach node inside the shared budget (53ms)
+ok - normal path leaves no temp dir
+ok - fleet-hook failure + node fallback leaves no temp dir
+ok - killed hookq leaves no temp dir
+ok - sweep removes stale dir, keeps fresh one
+ok - no sweep when the counter does not hit
+ok - unsavable input allows with a stderr line
+FAIL [fleet-hook-run] fleet-hook-run: 25 check(s) failed
+FAIL [fleet-hook-run] 0 passed, 1 failed
+      - fleet-hook-run: 25 check(s) failed

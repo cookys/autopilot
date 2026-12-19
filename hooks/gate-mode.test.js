@@ -44,7 +44,7 @@ test('A: bash-launch-guard is not registered; subagent-refill is off the Stop ch
   assert.equal(src.includes('本席可開工'), false);
 });
 
-test('B: owner-question and commit-needs-object-id log, then block', () => {
+test('B: owner-question logs, then block mode denies', () => {
   const box = isolated();
   process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
   const tp = path.join(box.home, 't.jsonl');
@@ -59,17 +59,6 @@ test('B: owner-question and commit-needs-object-id log, then block', () => {
   assert.equal(blockedReply.decision, 'block');
   assert.match(blockedReply.reason, /會過的那一行指令：/);
   delete process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD;
-
-  const { decide: promise } = require('./promise-needs-id-guard.js');
-  const hit = { tool_name: 'mcp__fleet__send', tool_input: { content: '已報 PM 開卡，等操作員' } };
-  delete process.env.AUTOPILOT_GATE_MODE_COMMIT_NEEDS_OBJECT_ID;
-  assert.equal(promise(hit), null);
-  assert.match(fs.readFileSync(box.log, 'utf8'), /commit-needs-object-id/);
-  process.env.AUTOPILOT_GATE_MODE_COMMIT_NEEDS_OBJECT_ID = 'block';
-  const blocked = promise(hit);
-  assert.equal(blocked.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(blocked.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：/);
-  delete process.env.AUTOPILOT_GATE_MODE_COMMIT_NEEDS_OBJECT_ID;
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 

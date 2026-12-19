@@ -239,26 +239,9 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
   assert.match(md, /fleet-send-work-order-guard：1\/1（100\.0%）/);
 });
 
-test('e2e: real guard-stats emitted by hook-log armStats pairs cleanly in hook-member-stats', t => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-e2e-pair-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
-  const hook = path.join(__dirname, '..', 'hooks', 'fleet-send-work-order-guard.js');
-  const payload = JSON.stringify({
-    session_id: 'e2e-pair-session',
-    tool_name: 'mcp__fleet__send',
-    tool_input: { to: 'a/b/c', content: '請做 X 然後回報 E2E_CANARY_NO_LEAK' },
-  });
-  // First call: blocked by guard
-  execFileSync(process.execPath, [hook], { input: payload, env, encoding: 'utf8' });
-  // Second call: same session, tool, digest within 60s, allowed
-  execFileSync(process.execPath, [hook], { input: payload, env: { ...env, AUTOPILOT_SEND_WORK_ORDER_GUARD: 'off' }, encoding: 'utf8' });
-
-  const statsRaw = fs.readFileSync(path.join(home, '.local/state/autopilot/guard-stats.jsonl'), 'utf8');
-  assert.ok(!statsRaw.includes('E2E_CANARY_NO_LEAK'));
-
-  const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
-    '--days', '2', '--json'], { env }));
-  const row = report.members.find(r => r.member === 'fleet-send-work-order-guard');
-  assert.deepEqual(row.retry, { matched: 1, total: 1, ratio: 1 });
-});
+// Deleted 2026-12-19: the e2e block->allow pairing test. It paired a blocked
+// work-order send with a retry allowed via the AUTOPILOT_SEND_WORK_ORDER_GUARD
+// off-knob; both the rule and the knob are gone, and the guard's remaining
+// rules are unconditional, so no payload can produce a real block->allow pair
+// within 60s. The pairing arithmetic itself stays covered by the synthetic
+// windowed-counts test above (hook-log rows with fixed digests).

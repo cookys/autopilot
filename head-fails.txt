@@ -1,0 +1,41 @@
+not ok - bash-test-timeout-guard 126 falls back to Node
+not ok - bash-test-timeout-guard 127 falls back to Node
+not ok - bash-test-timeout-guard 1 falls back to Node
+not ok - bash-test-timeout-guard 7 falls back to Node
+not ok - bash-test-timeout-guard crash falls back to Node
+not ok - bash-test-timeout-guard hang falls back to Node
+not ok - bash-test-timeout-guard non-executable falls back to Node
+not ok - fleet-quota-wait-guard 126 falls back to Node
+not ok - fleet-quota-wait-guard 127 falls back to Node
+not ok - fleet-quota-wait-guard 1 falls back to Node
+not ok - fleet-quota-wait-guard 7 falls back to Node
+not ok - fleet-quota-wait-guard crash falls back to Node
+not ok - fleet-quota-wait-guard direct Node hook blocks
+not ok - fleet-quota-wait-guard hang falls back to Node
+not ok - fleet-quota-wait-guard non-executable falls back to Node
+not ok - hookq: a crashed hookq (137) falls back to fleet-hook and still blocks
+not ok - hookq: a hung hookq is cut at 2.5s and the fleet-hook path decides inside the 5s hook limit (status=0, 0s)
+not ok - hookq: AUTOPILOT_HOOKQ=0 uses the fleet-hook path
+not ok - hookq: called once, marker stripped, exit passed, node and fleet-hook not run
+not ok - hookq: no marker passes output as is, node not run
+not ok - hooks.json shell command blocks
+not ok - inventory unwraps all four commands
+not ok - mktemp failure falls back and blocks
+not ok - promise-needs-id-guard 126 falls back to Node
+not ok - promise-needs-id-guard 127 falls back to Node
+not ok - promise-needs-id-guard 1 falls back to Node
+not ok - promise-needs-id-guard 7 falls back to Node
+not ok - promise-needs-id-guard crash falls back to Node
+not ok - promise-needs-id-guard direct Node hook blocks
+not ok - promise-needs-id-guard hang falls back to Node
+not ok - promise-needs-id-guard non-executable falls back to Node
+not ok - promise-needs-id-guard registration and script
+not ok - successful binary cleans temporary directory
+not ok - waiting-typed-guard 126 falls back to Node
+not ok - waiting-typed-guard 127 falls back to Node
+not ok - waiting-typed-guard 1 falls back to Node
+not ok - waiting-typed-guard 7 falls back to Node
+not ok - waiting-typed-guard crash falls back to Node
+not ok - waiting-typed-guard direct Node hook blocks
+not ok - waiting-typed-guard hang falls back to Node
+not ok - waiting-typed-guard non-executable falls back to Node

@@ -1,0 +1,5 @@
+FAIL [gate-block-hint] real tree: every gate block site carries a gateHint() fix+doc tail and every cited doc resolves: expected exit 0, got 1
+FAIL [gate-block-hint] audit prints GREEN with the site count: 'AUDIT GREEN (gate-block-hint)' not found in output
+FAIL [gate-block-hint] 14 passed, 2 failed
+      - real tree: every gate block site carries a gateHint() fix+doc tail and every cited doc resolves: expected exit 0, got 1
+      - audit prints GREEN with the site count: 'AUDIT GREEN (gate-block-hint)' not found in output

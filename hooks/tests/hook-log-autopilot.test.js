@@ -18,7 +18,9 @@ function run(hook, payload, logFile, home = fs.mkdtempSync(path.join(tmp, 'home-
   if (logFile) env.AUTOPILOT_HOOK_LOG = logFile; else delete env.AUTOPILOT_HOOK_LOG;
   return spawnSync('node', [path.join(HOOKS, hook)], { input: JSON.stringify(payload), env, encoding: 'utf8' });
 }
-const workOrder = { tool_name: 'mcp__fleet__send', tool_input: { to: 'a/b/c', content: '請做 X 然後回報' } };
+// Blocking vehicle for the log infra: a ~/.claude read request still denies
+// after the work-order send/reply rules were deleted (2026-12-19).
+const claudeHomeRequest = { tool_name: 'mcp__fleet__send', tool_input: { to: 'a/b/c', content: '請讀 ~/.claude/settings.json' } };
 const fact = { tool_name: 'mcp__fleet__send', tool_input: { to: 'a/b/c', content: 'fyi 純資訊', fyi: true } };
 const lines = (f) => fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
@@ -58,12 +60,12 @@ test('negative control: unwritable path makes logDecision throw', () => {
 
 test('fleet-send-work-order-guard logs block with intercepted=true', () => {
   const f = path.join(tmp, 'fleet.jsonl');
-  const r = run('fleet-send-work-order-guard.js', workOrder, f);
+  const r = run('fleet-send-work-order-guard.js', claudeHomeRequest, f);
   assert.strictEqual(r.status, 0);
   assert.match(r.stdout, /deny/);
   const [row] = lines(f);
   assert.strictEqual(row.hook, 'fleet-send-work-order-guard');
-  assert.strictEqual(row.rule, 'send-work-order');
+  assert.strictEqual(row.rule, 'claude-home-path');
   assert.strictEqual(row.decision, 'block');
   assert.strictEqual(row.intercepted, true);
 });
@@ -78,7 +80,7 @@ test('fleet-send-work-order-guard logs allow with intercepted=false', () => {
 });
 
 test('fleet guard exits non-zero when the log path is unwritable (never silent)', () => {
-  const r = run('fleet-send-work-order-guard.js', workOrder, path.join(tmp, 'missing', 'x.jsonl'));
+  const r = run('fleet-send-work-order-guard.js', claudeHomeRequest, path.join(tmp, 'missing', 'x.jsonl'));
   assert.notStrictEqual(r.status, 0);
   assert.match(r.stderr, /hook-log: cannot record/);
 });
@@ -87,7 +89,7 @@ test('default-on: no env at all appends one line under the sandbox HOME state di
   const home = fs.mkdtempSync(path.join(tmp, 'home-default-'));
   const file = path.join(home, '.local', 'state', 'autopilot', 'hook-log.jsonl');
   assert.ok(!fs.existsSync(file));
-  const r = run('fleet-send-work-order-guard.js', workOrder, null, home);
+  const r = run('fleet-send-work-order-guard.js', claudeHomeRequest, null, home);
   assert.strictEqual(r.status, 0);
   assert.match(r.stdout, /deny/);
   assert.strictEqual(lines(file).length, 1);
@@ -108,7 +110,7 @@ test('default path honours XDG_STATE_HOME', () => {
 
 test('AUTOPILOT_HOOK_LOG=off writes nothing', () => {
   const home = fs.mkdtempSync(path.join(tmp, 'home-off-'));
-  const r = run('fleet-send-work-order-guard.js', workOrder, 'off', home);
+  const r = run('fleet-send-work-order-guard.js', claudeHomeRequest, 'off', home);
   assert.strictEqual(r.status, 0);
   assert.ok(!fs.existsSync(path.join(home, '.local', 'state', 'autopilot', 'hook-log.jsonl'))); // guard-stats may still create .local
 });
@@ -116,7 +118,7 @@ test('AUTOPILOT_HOOK_LOG=off writes nothing', () => {
 test('negative control: default path that cannot be created exits non-zero', () => {
   const home = fs.mkdtempSync(path.join(tmp, 'home-ro-'));
   fs.writeFileSync(path.join(home, '.local'), 'a file, so .local/state cannot be created');
-  const r = run('fleet-send-work-order-guard.js', workOrder, null, home);
+  const r = run('fleet-send-work-order-guard.js', claudeHomeRequest, null, home);
   assert.notStrictEqual(r.status, 0);
   assert.match(r.stderr, /hook-log: cannot record/);
 });
@@ -138,7 +140,7 @@ test('depth0 gate logs decisions, and fails loudly on unwritable path', () => {
 
 test('tool and recipient are logged for a fleet send; absent or non-string values are omitted', () => {
   const f = path.join(tmp, 'fields.jsonl');
-  run('fleet-send-work-order-guard.js', workOrder, f);
+  run('fleet-send-work-order-guard.js', claudeHomeRequest, f);
   run('fleet-send-work-order-guard.js', fact, f);
   for (const row of lines(f)) {
     assert.strictEqual(row.tool, 'mcp__fleet__send');

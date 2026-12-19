@@ -264,13 +264,11 @@ console.log('unknown breakdown tests passed');
 // v8: MESSAGE_SIGNATURES + by_head
 const sigMsg1 = 'PreToolUse:Bash hook error: 這個操作會讀到真正的 Claude 預設設定目錄';
 const sigMsg2 = 'PreToolUse:Bash hook error: 這個指令會印出秘密。要檢查設定';
-const sigMsg3 = 'PreToolUse:mcp__fleet__send hook error: 這則 send 是在派工（要對方現在做事或回交件）。';
 const kebabMsg = 'PreToolUse:Bash hook error: some-kebab-hook: blocked';
 const unknownHeadMsg = 'PreToolUse:Bash hook error: 完全未知的中文拒絕訊息 SECRET_HEAD_MARKER';
 const s2Sig = failures([[
   turn(1), { type: 'user', message: { content: [{ type: 'tool_result', content: sigMsg1 }] } },
   turn(1), { type: 'user', message: { content: [{ type: 'tool_result', content: sigMsg2 }] } },
-  turn(1), { type: 'user', message: { content: [{ type: 'tool_result', content: sigMsg3 }] } },
   turn(1), { type: 'user', message: { content: [{ type: 'tool_result', content: kebabMsg }] } },
   turn(1), { type: 'user', message: { content: [{ type: 'tool_result', content: unknownHeadMsg }] } },
   turn(1),
@@ -281,7 +279,6 @@ assert(!s2SigJson.includes('SECRET_HEAD_MARKER'), 'by_head must not leak marker'
 const sigHooks = s2Sig[0].by_hook.map(b => b.hook);
 assert(sigHooks.includes('claude-home-read-guard'));
 assert(sigHooks.includes('secret-print'));
-assert(sigHooks.includes('fleet-send-work-order-guard'));
 assert(sigHooks.includes('some-kebab-hook'));
 const sigUnknown = s2Sig[0].by_hook.find(b => b.hook === 'unknown');
 assert.deepEqual(sigUnknown.by_head, { [headHash(unknownHeadMsg)]: 1 });

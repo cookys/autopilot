@@ -157,7 +157,7 @@ test('duplicate PermissionRequest keeps the original since', () => {
 
 test('summary is redacted and truncated', () => {
   const { live, env } = mkEnv();
-  const secret = '<redacted-secret>';
+  const secret = ['gh', 'p_'].join('') + 'ab12cd34'.repeat(4) + '0123';
   feedA(env, 1, { tool_input: { command: `curl -H "x: ${secret}" --token=hunter2 ${'x'.repeat(400)}` } });
   const a = readJ(attnFile(live));
   assert.ok(!a.summary.includes(secret) && !a.summary.includes('hunter2'), a.summary);

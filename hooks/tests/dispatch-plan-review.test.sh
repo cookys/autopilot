@@ -54,7 +54,6 @@ export TMPDIR AUTOPILOT_DISPATCH_RUNS_DIR="$PLAN_REVIEW_PRIVATE_RUNS"
 cleanup_plan_review_private() {
   if [ "$BASHPID" = "$__TEST_TOP_BASHPID" ]; then
     rm -rf "$PLAN_REVIEW_PRIVATE_RUNS" 2>/dev/null || true
-    rm -rf "$PLAN_REVIEW_PRIVATE_BASE/vbp-panels-$$" 2>/dev/null || true
     case "${TMPDIR:-}" in "$PLAN_REVIEW_PRIVATE_BASE"/plan-review-tmp-*) rm -rf "$TMPDIR" 2>/dev/null || true ;; esac
   fi
   cleanup_test_tmp
@@ -1587,9 +1586,9 @@ assert_artifact_schema "$OUT" "L: stale-capture artifact matches schema"
 
 # Panel manifest marker: the exhausted seat row records unratified availability;
 # dispatch-status --panel surfaces it (display-only).
-# Runs base: the private base above (TEST_TMP may sit under a refused chain on this host — the
+# Runs base: the private scratch directory (TEST_TMP may sit under a refused chain on this host — the
 # best-effort panel writer then only warns and the manifest never lands).
-VBP_PANEL_DIR="$PLAN_REVIEW_PRIVATE_BASE/vbp-panels-$$"
+VBP_PANEL_DIR="$TMPDIR/vbp-panels"
 mkdir -p "$VBP_PANEL_DIR"
 VBP_MANIFEST_P="$TEST_TMP/vbp-manifest-p.json"
 copy_manifest vbp-panel-plan "$VBP_MANIFEST_P"

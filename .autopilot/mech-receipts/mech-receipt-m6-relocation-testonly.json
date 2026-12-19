@@ -1,0 +1,52 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-m6-relocation-testonly.md@392524b6a8073bb384040c2a1ce5d1d3140c47da#m6-relocation-testonly",
+  "plan_base_sha": "392524b6a8073bb384040c2a1ce5d1d3140c47da",
+  "trio_artifact": "trio-m6-relocation-testonly.json",
+  "pm_ruling": "01MA63E4GQJN62ETGVD7WQBGK2",
+  "note": "PM ruling 01MA63E4GQJN62ETGVD7WQBGK2: one single-seat SHIP-AS-IS review (of 196d43bd9157c1477d1bce1d7b27580bd8fddfb9) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "m6-relocation-testonly",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "196d43bd9157c1477d1bce1d7b27580bd8fddfb9",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=.githooks/pre-merge-commit upstream-merge delta gating and set -e error handling, scripts/lib/new-mechanism-gate.js (and identical platforms/codex/plugin/scripts/lib/new-mechanism-gate.js mirror) parseDiffLines/classifyRelocation/relocationVerdict/classifyTestOnly/testOnlyVerdict/judge exemptions, scripts/m6-false-block.js (and identical codex mirror) CLI/audit-log recording, scripts/lib/new-mechanism-gate.test.js and scripts/m6-false-block.test.js coverage, plus .gitignore and docs inventory updates; evidence=pre-merge-commit restricts the own-delta path to single-parent ancestors of resolveTrunkRef, captures git merge-tree --write-tree exit status safely under set -e, checks both merge-base..HEAD and clean-tree..actual-tree deltas, and fails closed to HEAD..write-tree on conflicts or unknown trunk; relocationVerdict pins --src-prefix=a/ --dst-prefix=b/ --no-renames, excludes test/doc/.autopilot removals from relocation credit, rejects blocking changes on existing files via kinds.b/c and fresh-line scanning against BLOCK_PATH_RE and gateCfg patterns, and catches errors fail-closed; testOnlyVerdict checks extensionless JS require tokens with -e flags and fails closed on git grep errors; m6-false-block.js enforces required args and task+pm-msg idempotency with matching tests and codex plugin parity (identical blob hashes 2bdd1d757b and decc915ee1); conclusion=all fail-closed invariants, bypass defenses, parity, and tests are verified in the diff and no in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-txo1Ec",
+      "error": null,
+      "usage": {
+        "total_tokens": 46860,
+        "input_tokens": 22869,
+        "output_tokens": 23991,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e089b989438c7b06addc94f3d1a20d8f0cd3548ea059cb0adb8adf4fb22442bc",
+      "head_sha": "196d43bd9157c1477d1bce1d7b27580bd8fddfb9",
+      "read_sha": "196d43bd9157c1477d1bce1d7b27580bd8fddfb9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/new-mechanism-gate.js",
+      "mode": "100644",
+      "before": "c90dcee46550a2d65c0e960aef5ef0eceb8ef931",
+      "after": "2bdd1d757b441ebf118e8827363e687bcbb0faf0"
+    },
+    {
+      "path": "scripts/m6-false-block.js",
+      "mode": "100644",
+      "before": null,
+      "after": "decc915ee14d632d454c29d893ea8c6ec97cabfd"
+    }
+  ]
+}

@@ -1,0 +1,183 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-tmp-prefix-logonly.md@18176c1c395a763dcbb470d426435b73dc6a9c17#tmp-prefix-logonly",
+  "plan_base_sha": "18176c1c395a763dcbb470d426435b73dc6a9c17",
+  "trio_artifact": "trio-tmp-prefix-logonly.json",
+  "pm_ruling": "01MA6PM84J3QYDJFH9TQN4J1TA",
+  "note": "PM ruling 01MA6PM84J3QYDJFH9TQN4J1TA: one single-seat SHIP-AS-IS review (of c5ceb3f163bafb5086b41a8baf21c3ca23ed77ab) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "tmp-prefix-logonly",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c5ceb3f163bafb5086b41a8baf21c3ca23ed77ab",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/check-tmp-prefix.js main --log-only return and appendLog; scripts/sync-manifest.json check command; scripts/preflight-release.sh check_tmp_prefix_gate plus run_check; scripts/lib/config-keys.json reader next to risk-counter.js; scripts/check-tmp-prefix.test.js plain vs --log-only; evidence=with findings or stale entries main returns logOnly?0:1 so --log-only stays 0 and a bare run stays 1; appendLog runs only under --log-only and writes {ts,count,findings file:line,head} under AUTOPILOT_STATE_DIR/tmp-prefix-log.jsonl (else $HOME/.local/state/autopilot); sync-manifest check and preflight gate both invoke node check-tmp-prefix.js --log-only; the new test sets AUTOPILOT_STATE_DIR, expects plain status 1 and no jsonl, then --log-only status 0 with one record (count 1, findings scripts/a.sh:1, ts, head); conclusion=entry mode cannot turn unprefixed calls into rc 1 or FAILED, the log path is env-isolated and registered, and standalone execution still returns rc 1, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9gj9xi",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b197305c11ca719af2173c5e2828d69cc8b0d78645922ec2111dbc065f390fa6",
+      "head_sha": "c5ceb3f163bafb5086b41a8baf21c3ca23ed77ab"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/bench-engine-capability.sh",
+      "mode": "100755",
+      "before": "b651ec828f46f1be9b0cd58887010b52879c7988",
+      "after": "bb6da598b85fc44869fbe4573b776aed3065279c"
+    },
+    {
+      "path": "scripts/bg-quiet.sh",
+      "mode": "100755",
+      "before": "83e6684746a79099d2be1141035f3cfec2fd2535",
+      "after": "bd5a01b2c248c0e6a81d18791ad6075d7e44349f"
+    },
+    {
+      "path": "scripts/check-tip-verify-default.sh",
+      "mode": "100755",
+      "before": "79deda92b285aa24d5f7c95ace2ac3da0651d743",
+      "after": "411d7347c74274fa695d386cdb0b64720a5da827"
+    },
+    {
+      "path": "scripts/check-tmp-prefix.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a623798952624052cd53bc92ac3990eb82742f36"
+    },
+    {
+      "path": "scripts/completeness-scan.sh",
+      "mode": "100755",
+      "before": "da1fbc65d4d25662bdb7b4698f9e086c92e415b8",
+      "after": "66bf6338902e1fe91b4e44ace5f7ad8735fe2b6a"
+    },
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "471cb9e169d4e438759f70cbdb6531a85472a8bb",
+      "after": "995e710d467bd293e656fc6a13698d6fd2928671"
+    },
+    {
+      "path": "scripts/distill-sync-setup.sh",
+      "mode": "100755",
+      "before": "0364306325c7e4df5be05f0c4e2de0a6fc27ac4d",
+      "after": "7f52969b4aa8cc243f5dca04f08e9a1d304ebb07"
+    },
+    {
+      "path": "scripts/ladder-run.sh",
+      "mode": "100755",
+      "before": "cb7d31904532f93940808654ad70de3052d4774a",
+      "after": "751eeb6cfc729872aa25fc0234c75e1eceae568d"
+    },
+    {
+      "path": "scripts/lane-launch.sh",
+      "mode": "100755",
+      "before": "3f384aa82f99a061646b7a67950d46095f622ff1",
+      "after": "eea09245d7b17564668ebdb5b62c51effcebbcaf"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "22eee972f65a77feb0712c3071834e5295c7365d",
+      "after": "b9080b52401bc220011f7b27ae8561e42ca0441c"
+    },
+    {
+      "path": "scripts/measure-streamjson-equivalence.js",
+      "mode": "100644",
+      "before": "23749458537fcb2ed9efb17af0a79e2c15b3a64f",
+      "after": "8afcd1d335d17f9927cdb26e5c4771b1834c1347"
+    },
+    {
+      "path": "scripts/plan-sync-run.sh",
+      "mode": "100755",
+      "before": "2e4780816b05b7b5f37849a11fd73f4e9f40dc87",
+      "after": "c660721dc635f9dcfa6dc861fb809a00665f6bb0"
+    },
+    {
+      "path": "scripts/pm-accept-drain.sh",
+      "mode": "100755",
+      "before": "42b9643f9cdb5f867917b3bbeaad72b19aa524fb",
+      "after": "618e8fd652d4325c0f3d5bc771e6fef2baaeb927"
+    },
+    {
+      "path": "scripts/preflight-release.sh",
+      "mode": "100755",
+      "before": "4169f277896626c2fd64df44cb21e5445bd133e7",
+      "after": "b8e415cf671af8729ffcf471d546325073d90abe"
+    },
+    {
+      "path": "scripts/probe-engine-capability.sh",
+      "mode": "100755",
+      "before": "d45ab5707c3d5cb0db85dfef26aeac6429cc4604",
+      "after": "63da694aa2cb9f1fbc4de8f1273fde3b2cf926ef"
+    },
+    {
+      "path": "scripts/probes/p1.sh",
+      "mode": "100644",
+      "before": "7e092a24362d3eb3d7586054aa92b68bfe22dd4f",
+      "after": "74a6ee6ad7fa5ffd154212457abed154de4ac35f"
+    },
+    {
+      "path": "scripts/probes/p2.sh",
+      "mode": "100644",
+      "before": "a501eabd48f35e7de38ba02886591ec5faf2bef6",
+      "after": "4a84dffb1b822f208cb4fdc6255a4b2f160c8009"
+    },
+    {
+      "path": "scripts/probes/p3.sh",
+      "mode": "100644",
+      "before": "e43b98c3d7a43f591e26ca16cde1af11c00fa859",
+      "after": "e0ed7f8e9f87a4dcbf210ec894589c5f9729b67b"
+    },
+    {
+      "path": "scripts/probes/p4.sh",
+      "mode": "100644",
+      "before": "620215e017db08daf931a78b316d268968b51c45",
+      "after": "c7c5d3cdc6228eeb29e4bead8508b0df7535ddd8"
+    },
+    {
+      "path": "scripts/qualification-sweep.sh",
+      "mode": "100755",
+      "before": "121efd4c9ec15defcd77434cce3eea6422f5ee62",
+      "after": "11388c50fb88cb3133e902490f29c5e0e81df4ad"
+    },
+    {
+      "path": "scripts/sync-manifest.json",
+      "mode": "100644",
+      "before": "65c0cc2b1d66949810f70aeaae3dc78eb59839b9",
+      "after": "db1f8235e91d2ced53291d33dafc3a587c3daffa"
+    },
+    {
+      "path": "scripts/sync-opencode-plugin.sh",
+      "mode": "100755",
+      "before": "10872827987bdbe3da2d2ac0ed225560a995b147",
+      "after": "83e5d2e50768d57f68bbb2285d255af8856e438a"
+    },
+    {
+      "path": "scripts/tmp-prefix-allowlist.json",
+      "mode": "100644",
+      "before": null,
+      "after": "e558d7327a439e99194a60fce833448cba07109b"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "959305d7ccf70abb9a1b17d3685e11a5bf86568c",
+      "after": "56b89a2b0b17a5adf844be6e7103c687b8fe5307"
+    },
+    {
+      "path": "scripts/usage-week-export.sh",
+      "mode": "100755",
+      "before": "6f84efe2c0ed7b3769604ce5527f7de7c2b857eb",
+      "after": "ce8b5033023b74e9cf151f039b158db42bc04d64"
+    }
+  ]
+}

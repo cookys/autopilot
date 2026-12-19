@@ -935,3 +935,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-19 | [fvr1a-a](../plans/2026-12-19-fvr1a-a.md) | active | — | [plan](../plans/2026-12-19-fvr1a-a.md) |
 | 2026-12-19 | [review-skip-generated](../plans/2026-12-19-review-skip-generated.md) | active | — | [plan](../plans/2026-12-19-review-skip-generated.md) |
 | 2026-12-19 | [sandbox-outbox](../plans/2026-12-19-sandbox-outbox.md) | active | — | [plan](../plans/2026-12-19-sandbox-outbox.md) |
+| 2026-12-20 | [sbxoutbox-p1](../plans/2026-12-20-sbxoutbox-p1.md) | active | — | [plan](../plans/2026-12-20-sbxoutbox-p1.md) |

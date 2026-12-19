@@ -92,6 +92,28 @@ function behindHint(from) {
 // worktrees under <repo>/.claude/worktrees held 3.2G of root). Root: AUTOPILOT_FAST_ROOT (env, "off" disables),
 // else the first line of ~/.config/autopilot/fast-root, else /fast/<user> when writable; worktrees live in
 // <root>/hetero-wt. null => keep the in-repo placement below.
+// Test guard: hooks/tests/lib.sh exports AUTOPILOT_TEST_TMP_ROOTS (colon list of the suite's temp dirs).
+// When set, a resolved worktree parent outside those dirs would write the real host root (4990 stray
+// <fast>/hetero-wt dirs, 2026-12-19) — fail instead of placing it.
+function guardTestFastRoot(root) {
+  const roots = (process.env.AUTOPILOT_TEST_TMP_ROOTS || '').split(':').filter(Boolean);
+  const abs = path.resolve(root);
+  if (roots.length === 0) {
+    // No explicit roots: a sandbox-looking HOME (/tmp, /var/tmp, /fast/*/tmp, or autopilot-test in the path) is the
+    // other test-environment signal. Then the parent must live under that HOME, never the real host tree.
+    const home = path.resolve(process.env.HOME || os.homedir());
+    const sandboxHome = /^\/(tmp|var\/tmp)(\/|$)/.test(home) || /^\/fast\/[^/]+\/tmp(\/|$)/.test(home) || home.includes('autopilot-test');
+    if (!sandboxHome || abs === home || abs.startsWith(home + path.sep)) return;
+    process.stderr.write(`resolve-repo-placement: sandbox HOME ${home} but worktree parent ${abs} is outside it; set AUTOPILOT_FAST_ROOT under HOME or off\n`);
+    process.exit(3);
+  }
+  const ok = roots.some((r) => { const b = path.resolve(r); return abs === b || abs.startsWith(b + path.sep); });
+  if (!ok) {
+    process.stderr.write(`resolve-repo-placement: test sandbox active but worktree parent ${abs} is outside the test temp dirs (${roots.join(':')}); set AUTOPILOT_FAST_ROOT under TEST_TMP or off\n`);
+    process.exit(3);
+  }
+}
+
 function fastWorktreeRoot() {
   let root = process.env.AUTOPILOT_FAST_ROOT || '';
   if (!root) {
@@ -99,6 +121,7 @@ function fastWorktreeRoot() {
   }
   if (root === 'off') return null;
   if (!root) root = path.join('/fast', os.userInfo().username);
+  guardTestFastRoot(root);
   try { fs.accessSync(root, fs.constants.W_OK); if (!fs.statSync(root).isDirectory()) return null; } catch (_e) { return null; }
   return path.join(root.replace(/\/+$/, ''), 'hetero-wt');
 }

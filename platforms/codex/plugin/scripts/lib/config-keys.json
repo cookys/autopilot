@@ -3081,6 +3081,19 @@
       "note": "1 disables the operator-based dispatch gate in isolated tests that use sentinel runners. Tests only."
     },
     {
+      "name": "AUTOPILOT_TEST_TMP_ROOTS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/resolve-repo-placement.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only list of extra tmp roots accepted by repo placement resolution. Tests only."
+    },
+    {
       "name": "AUTOPILOT_NOW",
       "kind": "env",
       "audience": "internal",

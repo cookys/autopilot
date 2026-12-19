@@ -550,6 +550,11 @@ cleanup_test_tmp() {
   chmod -R u+w "$TEST_TMP" 2>/dev/null || true
   rm -rf "$TEST_TMP"
 }
+# Worktree parent pin: resolve-repo-placement.js defaults to /fast/<user>/hetero-wt, so a suite that sandboxes the repo but
+# not this parent littered the real host root (4990 dirs). Default it under TEST_TMP; the resolver fails when a test marker is
+# set and the parent resolves outside these roots. A suite may re-export AUTOPILOT_FAST_ROOT (under TEST_TMP) or "off".
+export AUTOPILOT_TEST_TMP_ROOTS="$TEST_TMP${TEST_SHORT_TMP:+:$TEST_SHORT_TMP}"
+if [ "${AUTOPILOT_FAST_ROOT:-}" != "off" ]; then mkdir -p "$TEST_TMP/fast-root"; export AUTOPILOT_FAST_ROOT="$TEST_TMP/fast-root"; fi
 trap cleanup_test_tmp EXIT
 
 # make_pre_tree <dir>: build a repo-shaped tree under <dir> (inside TEST_TMP) so a pre-change

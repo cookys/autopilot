@@ -1,0 +1,75 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-fvr1a-a.md@988fb6fe2cf2fe07c99af99f096ac14e9c76493f#fvr1a-a",
+  "plan_base_sha": "988fb6fe2cf2fe07c99af99f096ac14e9c76493f",
+  "trio_artifact": "trio-fvr1a-a.json",
+  "pm_ruling": "01MA6YCH9C97Z91X06BMA4GBMC",
+  "note": "PM ruling 01MA6YCH9C97Z91X06BMA4GBMC: one single-seat SHIP-AS-IS review (of 37b47eeb2c1e8845004c7f511fb53105739072d4) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "fvr1a-a",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "37b47eeb2c1e8845004c7f511fb53105739072d4",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=member@host resolveSeatResult; empty-v2 legacy read and migrate (no overwrite, auto-clear.toml untouched, canonical @host key); lost-contact six-task run lookup; D2 compact 900-byte body; D4 compaction-file TTL; codex mirrors of pm-resume and handoff store/read/migrate/write/gate; evidence=normAddress failure falls through to seatFromAddress on the raw env and deletes seat.address, with pm-resume.test.js locking pm--claude@host and hangar--claude@host; resolveDir uses v2 only when handoffFiles is non-empty so an empty v2 dir still reads legacy, and migrate renames under the seat lock, skips a v2 dir that already has handoff files, and never writes auto-clear.toml; lostContactRuns takes at most six cache IDs and stops on the first bad task show, printing only that live JSON; compactBody shrinks digest then keeps every in-flight ID inside 900 UTF-8 bytes and strips a trailing U+FFFD; session-start unlinks only when fileAge > ttlSeconds and the test expects the checkpoint to survive a second compact; seat_restart, seat clear --handoff, and fleet --budget-bytes stay on 1F and are not guessed here; conclusion=the prior member-at-host rejection is fixed and each in-scope acceptance path is implemented and test-locked, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-73djeI",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "86ee11e1d52e627ed6e3eaa28957651ee56257e9ac7df2abdd53653ecbc9285e",
+      "head_sha": "37b47eeb2c1e8845004c7f511fb53105739072d4"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/pm-resume.js",
+      "mode": "100644",
+      "before": "83fdb2f8c72441733e1017a5126ae6552972ca87",
+      "after": "072be3e24bdb0c73ba015572c3fa6b73bea196a9"
+    },
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "b5176955bd6973d1edbd4f0551bb7c0796142bfb",
+      "after": "4f85039a611c9b286879b49f25a9f656ecc1527b"
+    },
+    {
+      "path": "scripts/handoff-write.js",
+      "mode": "100755",
+      "before": "208c4fcc2f99c3e42c732c047cdffab77e79efb0",
+      "after": "9592ff0619b21c551af49b8c07d1b86a2efaa57b"
+    },
+    {
+      "path": "scripts/lib/handoff-migrate-v2.js",
+      "mode": "100644",
+      "before": null,
+      "after": "889237b8267aaec98abeed83651b886bcc34cc54"
+    },
+    {
+      "path": "scripts/lib/handoff-note-validate.js",
+      "mode": "100644",
+      "before": "e79d454be416d106f9cd47b1e34d1aa51bc4478a",
+      "after": "b17475d9355313e87b7ac2d2e7ef125e6c331a5d"
+    },
+    {
+      "path": "scripts/lib/handoff-read.js",
+      "mode": "100644",
+      "before": "8066a2fb7e2e50e297c2e81dc729be34f81adf7b",
+      "after": "bd0bcfe0461071f08a2d8901cb812515f264d6f3"
+    },
+    {
+      "path": "scripts/lib/handoff-store.js",
+      "mode": "100644",
+      "before": "906e2d664b2d543366db9690a3408a5263b4db75",
+      "after": "a30c56464ef8d03a6d11b70e9f081a7f8f0594b8"
+    }
+  ]
+}

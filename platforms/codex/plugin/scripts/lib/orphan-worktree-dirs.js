@@ -22,21 +22,21 @@ function parseGitdir(gitFile) {
   return m ? m[1] : null;
 }
 
-// Newest mtime (ms) in the tree, not following symlinks. Iterative; unreadable entries are skipped.
+// Newest mtime (ms) in the tree, not following symlinks. Iterative; returns null if any entry is unreadable (fail closed).
 function newestMtimeMs(dir) {
   let newest = 0;
   const stack = [dir];
   while (stack.length) {
     const d = stack.pop();
     let st;
-    try { st = fs.lstatSync(d); } catch { continue; }
+    try { st = fs.lstatSync(d); } catch { return null; }
     if (st.mtimeMs > newest) newest = st.mtimeMs;
     if (!st.isDirectory()) continue;
     let names;
-    try { names = fs.readdirSync(d); } catch { continue; }
+    try { names = fs.readdirSync(d); } catch { return null; }
     for (const n of names) stack.push(path.join(d, n));
   }
-  return newest;
+  return newest > 0 ? newest : null;
 }
 
 function scanOrphanWorktreeDirs(root, opts = {}) {
@@ -54,8 +54,14 @@ function scanOrphanWorktreeDirs(root, opts = {}) {
     const target = parseGitdir(path.join(dir, '.git'));
     if (!target) continue;
     const resolved = path.resolve(dir, target);
-    if (fs.existsSync(resolved)) continue;
+    let gone = false;
+    try { fs.statSync(resolved); } catch (e) { gone = e.code === 'ENOENT' || e.code === 'ENOTDIR'; }
+    if (!gone) continue; // exists, or unreadable (EACCES/EIO...): never treat as orphan
     const newest = newestMtimeMs(dir);
+    if (newest === null) {
+      items.push({ kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: null, decision: 'keep', why: 'unreadable_tree' });
+      continue;
+    }
     const ageDays = (nowMs - newest) / 86400000;
     const reap = ageDays >= minAgeDays;
     items.push({ kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: Math.round(ageDays * 100) / 100, decision: reap ? 'reap' : 'keep', why: reap ? `gitdir_missing_and_idle_${minAgeDays}d` : 'recent_activity' });

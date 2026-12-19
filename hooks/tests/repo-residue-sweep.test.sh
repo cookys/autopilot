@@ -157,18 +157,16 @@ node "$SCRIPT" preserve --repo "$SBX" >/dev/null 2>&1; assert_eq "$?" "2" "prese
 node "$SCRIPT" scan >/dev/null 2>&1; assert_eq "$?" "2" "no --repo → 2"
 node "$SCRIPT" scan --repo "$TEST_TMP" >/dev/null 2>&1; assert_eq "$?" "2" "non-repo → 2"
 
-exec 9>&-
-finalize_test
-
 # ---------------------------------------------------------------- orphan_worktree_dir (parent repo deleted)
 OR="$TEST_TMP/orphan-root"; mkdir -p "$OR"
 FP="$TEST_TMP/fakeparent"; git init -q -b develop "$FP"; git -C "$FP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m b
 git -C "$FP" worktree add -q "$OR/old-orphan" -b o1 2>/dev/null
 git -C "$FP" worktree add -q "$OR/new-orphan" -b o2 2>/dev/null
-# healthy worktree of the sandbox repo (gitdir target exists)
-G worktree add -q "$OR/healthy" -b healthy-b "$BASE" 2>/dev/null
+# healthy worktree of a separate live parent repo (gitdir target exists, never reaped)
+HP="$TEST_TMP/healthyparent"; git init -q -b develop "$HP"; git -C "$HP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m b
+git -C "$HP" worktree add -q "$OR/healthy" -b healthy-b 2>/dev/null
 rm -rf "$FP"
-touch -d '10 days ago' "$OR/old-orphan" "$OR/old-orphan/.git" "$OR/old-orphan/"* 2>/dev/null
+find "$OR/old-orphan" -exec touch -h -d '10 days ago' {} +
 OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$OR")"
 assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "2" "orphan scan: 2 orphans listed (healthy worktree not listed)"
 assert_eq "$(field "$OUT" orphan_worktree_dirs.reapable)" "1" "orphan scan: only old one reapable"
@@ -180,3 +178,7 @@ assert_eq "$([ -d "$OR/new-orphan" ] && echo y || echo n)" "y" "orphan reap: rec
 assert_eq "$([ -d "$OR/healthy" ] && echo y || echo n)" "y" "orphan reap: healthy worktree kept"
 assert_contains "$(cat "$TEST_TMP/orphan-audit.err")" "orphan_worktree_dir $OR/old-orphan" "orphan reap: audit line written"
 assert_contains "$OUT" '"why":"recent_activity"' "orphan reap: keep reason reported"
+
+exec 9>&-
+finalize_test
+

@@ -534,6 +534,18 @@ function main() {
       writeOrSkipFile(path.join(claudeDir, name), rel, content, state);
     });
 
+    const registryRel = 'hooks/gates-registry.tsv';
+    const registryPath = path.join(state.targetDir, registryRel);
+    if (!fs.existsSync(registryPath)) {
+      if (!state.dryRun) {
+        fs.mkdirSync(path.dirname(registryPath), { recursive: true });
+        fs.writeFileSync(registryPath, 'id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt\trepo\tkind\tsource\n', { flag: 'wx' });
+      } else {
+        console.log(`${registryRel}: would write`);
+      }
+      state.written.push(registryRel);
+    }
+
     const settingsEnvPinned = ensureSettingsEnvPin(claudeDir, state);
 
     // After the config write, so a real run's project-lifecycle-config can answer

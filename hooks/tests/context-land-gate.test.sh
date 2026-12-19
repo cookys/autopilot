@@ -74,7 +74,7 @@ stop() {  # $1 optional extra json merged into the payload; prints the hook's st
   fi
   return "$rc"
 }
-undelivered() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));delete s.tierPrompted;require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"; }
+undelivered() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.tierPrompted)delete s.tierPrompted[process.argv[2]];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "${1:-T2}"; }
 NOTE_JSON='{"intent":"把交接模型段入口做完並過驗證，讓每個席位壓縮後都拿到有內容的交接","next_steps":[{"kind":"wait","text":"等 PM 對下一階段的裁定","who":"pm"}],"decisions":[],"traps":[],"open_questions":[],"landing":["none"]}'
 write_note() {  # $1 = seat member name: file a valid model section through the real entry
   local role=worker; [ "$1" = "pm--claude" ] && role=pm
@@ -109,13 +109,14 @@ out="$(stop)"; serr="$(cat "$TMP/stop.err")"
 [ -z "$out" ] && [ -z "$serr" ] && ok "(a) delivered T2: Stop is silent" || bad "(a) duplicate prompt stdout=$out stderr=$serr"
 undelivered
 out="$(stop)"; serr="$(cat "$TMP/stop.err")"
-[ -z "$out" ] && printf '%s' "$serr" | grep -q '已觸發' && ok "(a2) undelivered fire: Stop prompts" || bad "(a2) stdout=$out stderr=$serr"
+[ -z "$out" ] && has "$serr" '已觸發' && has "$serr" '/handoff' && ok "(a2) undelivered fire: Stop prompts" || bad "(a2) stdout=$out stderr=$serr"
 
 # (b) T2 handoff after the fire, no resolvable seat -> silent. Dispatch count is asserted in (j-t2-unresolved).
 write_handoff
 out="$(stop)"
 [ -z "$out" ] && ok "(b) T2 landed, unresolved seat: empty stdout" || bad "(b) expected silence, got: $out"
-[ -z "$(stop)" ] && ok "(b) later stop stays silent" || bad "(b) second stop was not silent"
+rc=0; out="$(stop)" || rc=$?; serr="$(cat "$TMP/stop.err")"
+[ "$rc" = 0 ] && [ -z "$out" ] && [ -z "$serr" ] && ok "(b) later stop stays silent" || bad "(b) second stop rc=$rc stdout=$out stderr=$serr"
 
 # (c) prompted once -> every later stop is silent (the old 2-block ladder is gone; one prompt per session)
 reset; use_context 160000; fire >/dev/null; undelivered
@@ -142,7 +143,7 @@ node -e 'const t=Date.now()/1000-300;require("fs").utimesSync(process.argv[1],t,
 use_context 720000
 rc="$(fire)"; err="$(cat "$TMP/fire.err")"
 has "$err" 'T3' && ok "(d) T3 fires at 70% of the 1M window" || bad "(d) no T3 (rc=$rc): $err"
-undelivered
+undelivered T3
 stop >/dev/null; out="$(cat "$TMP/stop.err")"
 printf '%s' "$out" | grep -q 'T3' && printf '%s' "$out" | grep -q '已觸發' && ok "(d) T3 fired after a T2 handoff: Stop prompts again (new tier)" || bad "(d) expected a T3 prompt, got: $out"
 node -e 'const t=Date.now()/1000+120;require("fs").utimesSync(process.argv[1],t,t)' "$HANDOFF"
@@ -408,7 +409,7 @@ use_context 160000; rc="$(fire)"; out="$(stop)"
 age_fresh() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.freshAt)s.freshAt-=31*60*1000;require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"; }
 printf '{"autoCompactWindow":200000}\n' > "$TMP/claude/settings.json"
 reset; session_start startup; use_context 142000; rc="$(fire_w)"; out="$(stop)"
-[ "$rc" = 0 ] && [ -z "$out" ] && ok "(L2) fresh session within 30 min: no T2, no Stop block" || bad "(L2) rc=$rc out=$out err=$(cat "$TMP/fire.err")"
+[ "$rc" = 0 ] && [ "$(t2fired)" = no ] && [ -z "$out" ] && ok "(L2) fresh session within 30 min: no T2, no Stop block" || bad "(L2) rc=$rc out=$out err=$(cat "$TMP/fire.err")"
 age_fresh; rc="$(fire_w)"; err="$(cat "$TMP/fire.err")"
 [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(L3) after 30 min T2 fires" || bad "(L3) rc=$rc err=$err"
 has "$err" '71% of the ~200k auto-compact window' && has "$err" 'threshold 142k' && ! has "$err" '12% of' && ok "(L3b) percentage uses the same window as the threshold" || bad "(L3b) $err"

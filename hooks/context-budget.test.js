@@ -1000,7 +1000,8 @@ test('fresh grace: whitelisted seat is released by growth only; off-list, empty-
   assert.strictEqual(listedNoGrowth.status, 0, listedNoGrowth.stderr);
   assert.doesNotMatch(listedNoGrowth.stderr, /Context budget T2/);
   const small = graceRun({ cb: { ...WL, fresh_grace_growth: 80_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.notStrictEqual(small.status, 2, small.stderr);
+  assert.strictEqual(small.status, 0, small.stderr);
+  assert.doesNotMatch(small.stderr, /Context budget T2/);
   const off = graceRun({ cb: { auto_restart: true, auto_restart_include: ['other--claude'], fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
   assert.strictEqual(off.status, 0, off.stderr);
   assert.doesNotMatch(off.stderr, /Context budget T2/);

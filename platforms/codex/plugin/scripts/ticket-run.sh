@@ -239,6 +239,11 @@ RESOLVE_SCRIPT="${TICKET_RUN_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
 # in lib/fleet-task.js (writebackKey / readComments / writebackVerified). AUTOPILOT_FLEET_TASK_JS
 # overrides the path (test seam), same precedence as AUTOPILOT_STAGE_EVENT_JS / AUTOPILOT_ATTACH_RECEIPT_JS.
 FLEET_TASK_JS="${AUTOPILOT_FLEET_TASK_JS:-$SELF_DIR/lib/fleet-task.js}"
+# Claim-key derivation (scripts/lib/ticket-claim-key.js): revisionOf(row) + digestOf(ticket),
+# the SAME key the claim gate resolves and the verified writeback re-checks against (01MA5PJR:
+# the writeback must never fall back to task.version — the admit dedup key, free text).
+# AUTOPILOT_TICKET_CLAIM_KEY_JS overrides the path (test seam), same precedence as the others.
+TICKET_CLAIM_KEY_JS="${AUTOPILOT_TICKET_CLAIM_KEY_JS:-$SELF_DIR/lib/ticket-claim-key.js}"
 # The merged-stage stage event (scripts/lib/stage-event.js): one progress line plus the typed
 # release wait the ticket parks on until the rollout goes live. AUTOPILOT_STAGE_EVENT_JS
 # overrides the path (test seam), same precedence as dispatch-hetero.sh / land-branch.js.
@@ -407,16 +412,17 @@ if [ "$DRY_RUN" -ne 1 ]; then
     if [ -z "$claim_rev" ]; then
       fleet_bin="${FLEET_BIN:-${AUTOPILOT_FLEET_BIN:-fleet}}"
       claim_json="$(timeout 20 "$fleet_bin" task show "$FLEET_TASK" --json 2>/dev/null)" || { echo "ticket-run: task show failed" >&2; exit 4; }
+      # The revision derivation is lib/ticket-claim-key.js (revisionOf: task.revision, then the
+      # row's own revision; task.version is the fleet admit dedup key (free text), NOT a
+      # revision, so a version with spaces can never reach the version grammar and fail the
+      # ticket). Same module the writeback re-check reads — one key, one code path.
       claim_rev="$(printf '%s' "$claim_json" | node -e '
         let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+          const { revisionOf } = require(process.argv[1]);
           let o; try { o = JSON.parse(s); } catch { process.exit(1); }
           if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(1);
-          // task.version is the fleet admit dedup key (free text), NOT a revision: only the
-          // revision fields are claim keys, so a version with spaces can never reach the
-          // version grammar and fail the ticket.
-          const rev = [o.task?.revision, o.revision].find(v => typeof v === "string" && v !== "") || "";
-          process.stdout.write(rev);
-        });')" || { echo "ticket-run: invalid task JSON" >&2; exit 4; }
+          process.stdout.write(revisionOf(o));
+        });' "$TICKET_CLAIM_KEY_JS")" || { echo "ticket-run: invalid task JSON" >&2; exit 4; }
       # An EMPTY parsed revision (the hub's show row carries no revision field — task.version is
       # the admit dedup key and is never a claim key) is NOT a refusal: claim_rev stays empty and
       # the version call below falls back to the digest key —
@@ -715,6 +721,9 @@ if [ -z "${REFILL_TICKET_RUN_ID:-}" ]; then
   REFILL_TICKET_RUN_ID="ticket-run-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 fi
 export REFILL_TICKET_RUN_ID
+# The writeback re-checks against the SAME key the claim gate resolved (AUTOPILOT_TICKET_VERSION,
+# exported there; empty only on a dry run or a foreign claim entry, both of which never reach
+# writeback_result — see the comment above writeback_result).
 WRITEBACK_VER="${AUTOPILOT_TICKET_VERSION:-}"
 
 if [ -z "$OUT" ]; then
@@ -1102,7 +1111,8 @@ writeback_result() { # terminal rc extra_json
   # re-read above used (a test stub), never a stale default.
   res_json="$(AUTOPILOT_HUB_BREAKER=0 FLEET_BIN="$fleet_bin" node -e '
     const ft = require(process.argv[1]);
-    const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review] = process.argv.slice(2);
+    const claimKeyJs = process.argv[2];
+    const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review] = process.argv.slice(3);
     const { spawnSync } = require("child_process");
     const out = {
       run_id: runId, task, version: version || null, terminal,
@@ -1126,10 +1136,20 @@ writeback_result() { # terminal rc extra_json
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) bad("ticket_unreadable");
     const flat = doc.task && typeof doc.task === "object" && doc.task !== null ? doc.task : doc;
     // Version check against the claim key: the re-read ticket must still carry the version
-    // this run claimed. A different (or absent) revision is an exception, never a success.
-    const revNow = [flat.revision, flat.version].find((v) => typeof v === "string" && v !== "") || "";
-    if (version && revNow !== version) bad("version_changed", { version_now: revNow || null });
-    if (!version) out.version = revNow || null;
+    // this run claimed, derived the SAME way the claim gate derived it (lib/ticket-claim-key.js).
+    // A ticket WITH a revision: revNow must equal it. A ticket WITHOUT one: the claim key was
+    // the digest of the ticket id (refill-claim.sh sha256 prefix), so a revision appearing now
+    // is the real change it must catch — and task.version is NEVER a candidate (01MA5PJR: the
+    // admit dedup key is free text; compared against the digest it could never equal, every
+    // round was reported version_changed).
+    let revNow = "";
+    try { revNow = require(claimKeyJs).revisionOf(flat); } catch { revNow = ""; }
+    if (version) {
+      const claimKey = revNow || require(claimKeyJs).digestOf(task);
+      if (claimKey !== version) bad("version_changed", { version_now: revNow || null });
+    } else if (revNow) {
+      out.version = revNow;
+    }
     out.owner = typeof flat.assignee === "string" && flat.assignee !== "" ? flat.assignee : null;
     // Per-done_when evidence correspondence: every item must carry its own evidence ref.
     const items = Array.isArray(flat.done_when_items) ? flat.done_when_items : [];
@@ -1162,7 +1182,7 @@ writeback_result() { # terminal rc extra_json
     if (res.already_present) out.idempotent_hit = true;
     out.writeback = "written";
     process.stdout.write(JSON.stringify(out));
-  ' "$FLEET_TASK_JS" "$fleet_bin" "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "$WRITEBACK_VER" \
+  ' "$FLEET_TASK_JS" "$TICKET_CLAIM_KEY_JS" "$fleet_bin" "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "$WRITEBACK_VER" \
     "$terminal" "$rc" "$STEPS_JSON" "${COMMIT:-}" "${MERGE_SHA:-}" "${LAST_REVIEW:--:-}" 2>/dev/null)" || res_json=""
   if [ -z "$res_json" ]; then
     echo "ticket-run: writeback failed for $FLEET_TASK (judgement pass crashed); result stays on the state record" >&2

@@ -11,6 +11,7 @@ const { spawnSync } = require('child_process');
 const CLI = path.resolve(__dirname, '..', 'check-phase-review-receipt.js');
 const CFG = fs.readFileSync(path.join(__dirname, 'managed-paths.json'), 'utf8');
 const lib = require('./new-mechanism-gate');
+const { classifyRelocation } = lib;
 
 const sh = (cwd, args, input) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', input, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null' } });
@@ -946,4 +947,74 @@ test('git() does not expose the pushing repo objects (GIT_OBJECT_DIRECTORY / GIT
       assert.notStrictEqual(r.status, 0, `${k}: pusher-only commit must not resolve in the plan repo`);
     } finally { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; }
   }
+});
+
+// ---- relocation exemption (PM 01MA60HG5T: three false no_plan blocks) ----
+const LIB_BODY = ['function a() {', '  return readKey(x);', '}', 'function b() {', '  return writeKey(y);', '}'];
+const OLD_SRC = ['const k = 1;', ...LIB_BODY, 'run();'].join('\n') + '\n';
+
+test('relocation: extract-to-lib is log-only (pass, rc 0)', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nconst lib = require('./lib/claim-key');\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + '\nmodule.exports = { a, b };\n');
+  const tip = commit(c.root, 'extract lib');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
+  assert.match(r.stderr, /m6 log-only/);
+});
+
+test('relocation: moving a file (low-similarity rename) is log-only', () => {
+  const c = mk(); put(c.root, 'scripts/wrap.js', LIB_BODY.join('\n') + '\n' + Array.from({ length: 14 }, (_, i) => `// other ${i}\nconst o${i} = ${i};`).join('\n') + '\n'); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  fs.unlinkSync(path.join(c.root, 'scripts/wrap.js'));
+  put(c.root, 'scripts/lib/wrap.js', LIB_BODY.join('\n') + '\nmodule.exports = {};\n');
+  const tip = commit(c.root, 'move');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
+});
+
+test('relocation negative control: extract plus a new deny/exit branch still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + "\nif (bad) process.exit(2);\nmodule.exports = { a, b };\n");
+  const tip = commit(c.root, 'extract lib with deny');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('relocation negative control: a genuinely new file (no deleted source) still blocks', () => {
+  const c = mk(); put(c.root, 'scripts/lib/fresh.js', LIB_BODY.join('\n') + '\n'); const tip = commit(c.root, 'fresh');
+  assert.strictEqual(gate(c, { tip }).out.reason, 'no_plan');
+});
+
+test('classifyRelocation: pure function verdicts', () => {
+  const kinds = { a: ['n.js'], b: [], c: [], d: [] };
+  const mv = classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b', 'c'] }, removed: ['a', 'b', 'c'] });
+  assert.deepStrictEqual(mv, { logOnly: true, reason: 'relocation_no_new_block_path' });
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b', 'c'] }, removed: ['a'] }).reason, 'not_relocation');
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['a', 'b', 'deny(x)'] }, removed: ['a', 'b'] }).reason, 'new_block_path');
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds: { ...kinds, d: ['cfg'] }, added: { 'n.js': ['a'] }, removed: ['a'] }).reason, 'config_changed');
+  // a moved line that already contained exit 1 is not a NEW block path
+  assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['exit 1', 'a'] }, removed: ['exit 1', 'a'] }).logOnly, true);
+});
+
+test('relocation negative control: an added "++ x;" line before process.exit(2) does not hide the block path', () => {
+  const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
+  const base = sh(c.root, ['rev-parse', 'HEAD']);
+  put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
+  put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + "\n++ x;\nprocess.exit(2);\nmodule.exports = { a, b };\n");
+  const tip = commit(c.root, 'extract lib with ++ line then exit');
+  const r = gate(c, { tip, extra: ['--base', base] });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('parseDiffLines: content lines that look like ++/-- headers stay content', () => {
+  const d = ['diff --git a/n.js b/n.js', 'new file mode 100644', '--- /dev/null', '+++ b/n.js', '@@ -0,0 +3 @@',
+    '+a', '+++ x;', '+++ b/other.js', '@@ -5 +6 @@', '--- y', '-- z'].join('\n');
+  const { added, removed } = lib.parseDiffLines(d);
+  assert.deepStrictEqual(Object.keys(added), ['n.js']);
+  assert.deepStrictEqual(added['n.js'], ['a', '++ x;', '++ b/other.js']);
+  assert.deepStrictEqual(removed, ['-- y', '- z']);
 });

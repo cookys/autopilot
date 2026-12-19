@@ -10,6 +10,7 @@
     "runs": "/srv/lanestate/runs",
     "briefs": "/srv/lanestate/briefs",
     "sandbox_note": "/srv/lanestate/sandbox-note.md",
+    "engine_stats": "/srv/lanestate/engine-stats.jsonl",
     "dispatch": "/srv/autopilot/scripts/dispatch-hetero.sh",
     "ticket_run": "/srv/autopilot/scripts/ticket-run.sh",
     "lane_log": "/srv/lanestate/runs/lane.log"
@@ -56,7 +57,7 @@
       "stagger_ms": 5000,
       "fallback": ["terra"],
       "env": {
-        "KIMI_LOCAL_ALLOW": "1",
+        "AUTOPILOT_KIMI_LOCAL_ALLOW": "1",
         "CARGO_BUILD_JOBS": "8"
       }
     },

@@ -583,6 +583,37 @@ else
   fail "item 1: events start=$starts attempt=$attempts end=$ends"
 fi
 
+# --- Case 3c (fleet 01MA5P31X7ZBGZS5WVABSE8FGR): the child lease closed at run end is the one OPENED
+# at start. alpha (prefix gk, the kimi route) opens gk-*; the quota no-commit falls back to beta
+# (prefix a3b), which reloads CHILD_ID/engine. The end call must still close gk-* / alpha.
+w=$(make_world childpersist)
+write_config "$w"
+write_stubs "$w"
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.engines.alpha.prefix = "gk";
+  c.engines.beta = { runner: "codex", prefix: "a3b", max_parallel: 1, fallback: [] };
+  c.engines.alpha.fallback = ["beta"];
+  c.seat = "fixture-seat"; c.session = "00000000-0000-0000-0000-000000000001";
+  c.lifecycle_adapter = process.argv[2];
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json" "$w/bin/lifecycle-stub.sh"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/lifecycle.log"\n' "$w" > "$w/bin/lifecycle-stub.sh"
+chmod +x "$w/bin/lifecycle-stub.sh"
+write_quota_then_committed_stub "$w"
+rc=0
+out=$(run_lane "$w" alpha) || rc=$?
+start_child=$(grep '^start ' "$w/lifecycle.log" 2>/dev/null | sed -n 's/.*--child \([^ ]*\).*/\1/p' | head -1)
+end_child=$(grep '^end ' "$w/lifecycle.log" 2>/dev/null | sed -n 's/.*--child \([^ ]*\).*/\1/p' | head -1)
+end_engine=$(grep '^end ' "$w/lifecycle.log" 2>/dev/null | sed -n 's/.*--engine \([^ ]*\).*/\1/p' | head -1)
+case "$start_child" in gk/*) ;; *) start_child="" ;; esac
+if [ -n "$start_child" ] && [ "$end_child" = "$start_child" ] && [ "$end_engine" = alpha ]; then
+  pass "child persistence: end closes the opened lease ($start_child, engine alpha) after a fallback attempt"
+else
+  fail "child persistence: start=$start_child end=$end_child engine=$end_engine log=$(cat "$w/lifecycle.log" 2>/dev/null)"
+fi
+
 # --- Case 4 (item 7 negative control): ticket-run must NOT run before the
 # second engine starts. With quota on attempt 1, ticket-run stays at zero
 # calls until a committed candidate exists; the quota attempt's adapter

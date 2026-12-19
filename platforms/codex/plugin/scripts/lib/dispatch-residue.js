@@ -382,6 +382,13 @@ function decide(input, existing) {
     };
   }
   let removeWt = REMOVE_OUTCOMES.has(outcome) && !KEEP_OUTCOMES.has(outcome);
+  // A committed tip is kept until the merge (post-merge phase) or the lane's own end removes it:
+  // fleet seats used to rebuild the worktree by hand between closeout and merge (fleet task
+  // 01MA5P31X7ZBGZS5WVABSE8FGR). no_op / sealed_no_op carry no commit and still go at closeout.
+  if (outcome === 'committed' && input.phase !== 'post-merge' && input.phase !== 'lane-end') {
+    removeWt = false;
+    reasons.push('committed_tip');
+  }
   if (keep || reuse || outcome === 'reuse') {
     removeWt = false;
     reasons.push(reuse || outcome === 'reuse' ? 'reuse' : 'lease');

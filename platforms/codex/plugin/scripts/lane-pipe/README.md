@@ -87,5 +87,9 @@ removed and the core paths that referenced them degrade instead of calling:
 * hp-run.sh — hotpath QC/AB measurement. pipe4.sh stops after a
   SHIP-AS-IS review receipt; the owner treats that receipt as the tip.
 * conflict-fix.sh / launch2b.sh — superseded by rewt.sh and launch.sh.
+* rewt.sh — compatibility only: a committed tip's worktree is kept until merge/lane end,
+  so the pipe uses it directly; rewt.sh serves runs dispatched before that contract.
+* The opened child lease (id + engine) is persisted at start (`runs/<task>.<short>.child.json`, or
+  `child.json` in a lane-launch run dir) and closed from that record, never re-derived.
 
 Restoring any of them is follow-up work, not a core fix.

@@ -176,6 +176,14 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
   tr_rc=$?
   set -e
   if [ "$tr_rc" = 0 ]; then
+    # Lane end: the candidate merged, so the kept committed-tip worktree can go. Best effort and
+    # never fatal; dispatch-residue refuses a dirty/in-use tree and keeps the branch rules.
+    impl_wt=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.path||j.worktree||""))}catch{}' "$impl" 2>/dev/null || true)
+    if [ -n "$impl_wt" ] && [ -d "$impl_wt" ] && [ -n "${LANE_RUN_ID:-}" ]; then
+      node "$AP/scripts/lib/dispatch-residue.js" closeout --repo "$clone" --run "$LANE_RUN_ID" \
+        --branch "$branch" --tip "$commit" --worktree "$impl_wt" --outcome committed \
+        --phase lane-end --integration-ref "${BASE#origin/}" >/dev/null 2>&1 || true
+    fi
     write_receipt ok
     exit 0
   fi
@@ -200,6 +208,14 @@ if [[ $runner == codex || $log == *.q4l.log ]]; then
   runner=codex engine=codex prefix=q4l
 else
   runner=local engine=$LOCAL_FAMILY prefix=q
+fi
+# The lease persisted at start (launch.sh) wins over anything re-derived here from runner/log names.
+child_json="$STATE/runs/$task.$short.child.json"
+if [[ -f $child_json ]]; then
+  p_cid=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.child||""))}catch{}' "$child_json" 2>/dev/null || true)
+  p_engine=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.engine||""))}catch{}' "$child_json" 2>/dev/null || true)
+  [[ -z $p_cid ]] || cid=$p_cid
+  [[ -z $p_engine ]] || engine=$p_engine
 fi
 # The Fleet child record is optional: the lane must close even without a fleet CLI.
 if command -v fleet >/dev/null 2>&1; then

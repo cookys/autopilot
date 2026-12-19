@@ -367,13 +367,39 @@ AFTER_RUN_CMD="${CFG_AFTER_RUN:-$SCRIPT_DIR/lane-pipe/after-run.sh}"
 # reaches the fleet adapter. A non-zero exit records a lifecycle RECEIPT under runs/<run_id>/
 # (durable, one line per failure) in addition to the lane log; the adapter's exit never changes
 # the run's own exit code.
+# The child id and engine are persisted when the lease is OPENED (runs/<run_id>/child.json, first
+# writer wins) and every later lifecycle call — the run end, a rerun, a fallback attempt — reads them
+# back instead of re-deriving from the current engine (fleet 01MA5P31X7ZBGZS5WVABSE8FGR: a kimi gk-*
+# lease used to be closed as the qwen a3b-* id and never closed).
+child_file() { printf '%s/%s/child.json' "$CFG_PATHS_RUNS" "$RUN_ID"; }
+child_persist() { # $1=engine — write once, atomically
+  local f; f="$(child_file)"
+  [ -f "$f" ] && return 0
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
+  node -e 'const fs=require("fs");const t=process.argv[1]+".tmp."+process.pid;fs.writeFileSync(t,JSON.stringify({child:process.argv[2],engine:process.argv[3],run_id:process.argv[4],at:new Date().toISOString()})+"\n");fs.renameSync(t,process.argv[1])' \
+    "$f" "$CHILD_ID" "$1" "$RUN_ID" 2>/dev/null || true
+}
+child_read() { # $1=child|engine -> persisted value or empty
+  node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=j[process.argv[2]];if(typeof v==="string")process.stdout.write(v)}catch{}' "$(child_file)" "$1" 2>/dev/null || true
+}
 lifecycle() { # $1=event
   [ -n "$CFG_LIFECYCLE" ] && [ "$CFG_LIFECYCLE" != "null" ] || return 0
-  local rc=0
-  "$CFG_LIFECYCLE" "$@" \
+  local rc=0 child engine_arg=() a prev=""
+  child="$(child_read child)"; [ -n "$child" ] || child="$CHILD_ID"
+  # Rewrite --engine to the persisted engine of the lease being closed.
+  local pe; pe="$(child_read engine)"
+  if [ -n "$pe" ]; then
+    for a in "$@"; do
+      if [ "$prev" = "--engine" ]; then engine_arg+=("$pe"); else engine_arg+=("$a"); fi
+      prev="$a"
+    done
+  else
+    engine_arg=("$@")
+  fi
+  "$CFG_LIFECYCLE" "${engine_arg[@]}" \
     --seat "$CFG_SEAT" \
     --session "$CFG_SESSION" \
-    --child "$CHILD_ID" >/dev/null 2>&1 || rc=$?
+    --child "$child" >/dev/null 2>&1 || rc=$?
   if [ "$rc" != 0 ]; then
     lane_log "lifecycle_failed $1 $TASK rc=$rc"
     lifecycle_receipt "$1" "$rc"
@@ -560,6 +586,7 @@ attempt_loop() {
     if [ ${#ATTEMPT_IDS[@]} -eq 1 ]; then
       ev --event start run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$cur"
       lane_log "start $SHORT engine=$cur"
+      child_persist "$cur"
       lifecycle start --task "$TASK" --short "$SHORT" --engine "$cur" --run-id "$RUN_ID"
     fi
 

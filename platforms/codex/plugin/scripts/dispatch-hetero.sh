@@ -467,8 +467,11 @@
 #   CLI-agnostic: reuses the git read + the already-captured AGENT_EXIT, adds
 #   ZERO stream parsing.
 #
-# EXIT: 0 = committed (new commit + clean tree + agent exit 0; worktree removed
-#           unless --keep-worktree; the branch survives for review/merge), or
+# EXIT: 0 = committed (new commit + clean tree + agent exit 0; the worktree is KEPT until
+#           the merge (post-merge hook / repo-residue-sweep) or the lane's own end
+#           (lane-pipe/after-run.sh, closeout --phase lane-end) removes it; the result
+#           JSON carries "kept": true, "path": <worktree>; no_op / no-commit outcomes
+#           still remove it at closeout. Fleet 01MA5P31X7ZBGZS5WVABSE8FGR), or
 #           verify_timeout (same commit, clean tree and agent exit 0, but a
 #           tip-verify command timed out: the work landed and the check was cut
 #           short, so the run is not a failure. Commit and worktree are KEPT.)
@@ -2926,6 +2929,11 @@ NODE
   local closeout_fields=""
   if [ -n "${CLOSEOUT_EMIT_JSON:-}" ]; then
     closeout_fields=", \"closeout\": ${CLOSEOUT_EMIT_JSON}"
+    # Top-level kept/path (fleet 01MA5P31X7ZBGZS5WVABSE8FGR): a committed tip's worktree is kept
+    # until merge / lane end; callers read these two fields instead of probing the closeout object.
+    local _kp
+    _kp="$(printf '%s' "$CLOSEOUT_EMIT_JSON" | node -e 'try{const w=JSON.parse(require("fs").readFileSync(0,"utf8")).worktree||{};if(w.kept===true&&w.path)process.stdout.write(", \"kept\": true, \"path\": "+JSON.stringify(String(w.path)))}catch{}' 2>/dev/null || true)"
+    closeout_fields="${closeout_fields}${_kp}"
   fi
   local preflight_fields=""
   if [ "${ALLOW_MERGED:-0}" -eq 1 ]; then
@@ -4348,7 +4356,27 @@ _wt_safe_run() {
     "GIT_CONFIG_KEY_${count}=core.hooksPath" "GIT_CONFIG_VALUE_${count}=/dev/null" \
     "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=false" "$@"
 }
-_wt_git() { _wt_safe_run git --git-dir="$WT_GITFILE_EXPECTED" --work-tree="$WT" -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+# Build-junk directories never enter a wrapper commit (fleet 01MA5P31X7ZBGZS5WVABSE8FGR): untracked
+# target/ .target-local/ .scratch/ node_modules/ at any depth are excluded for every wrapper git call
+# (core.excludesFile = a file under the worktree's own gitdir, so no shared repo exclude is touched
+# and the tree stays "clean" for the dirty check). Already-tracked files are unaffected.
+_wt_junk_excludes_file() {
+  local f="${WT_GITFILE_EXPECTED:-}/autopilot-build-junk-exclude" prev=""
+  [ -n "${WT_GITFILE_EXPECTED:-}" ] && [ -d "$WT_GITFILE_EXPECTED" ] || return 1
+  if [ ! -f "$f" ]; then
+    prev="$(git config --get core.excludesFile 2>/dev/null || true)"
+    case "$prev" in "~/"*) prev="${HOME:-}/${prev#\~/}" ;; esac
+    { printf '%s\n' 'target/' '.target-local/' '.scratch/' 'node_modules/'
+      if [ -n "$prev" ] && [ -r "$prev" ]; then cat "$prev"; fi
+    } > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null || { rm -f "$f.tmp.$$" 2>/dev/null; return 1; }
+  fi
+  printf '%s' "$f"
+}
+_wt_git() {
+  local _jx=""
+  _jx="$(_wt_junk_excludes_file 2>/dev/null || true)"
+  _wt_safe_run git --git-dir="$WT_GITFILE_EXPECTED" --work-tree="$WT" -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor=false ${_jx:+-c "core.excludesFile=$_jx"} "$@"
+}
 
 target_precommit_setting() { # key env-name default
   local key="$1" env_name="$2" default="$3" value="${!2-}" config_file="${AUTOPILOT_CONFIG_FILE:-${HOME:-}/.autopilot/config.json}"

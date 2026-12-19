@@ -77,6 +77,9 @@ if [[ $base == origin/* ]]; then git fetch -q origin "${base#origin/}"; fi
 cid=$prefix-$short-p$$
 fleet child start --seat "${SEAT##*/}" --session "${SESSION:?missing session}" --child "$cid" \
   --source external --engine "$engine" --model "$selected_model" --task "$task" --pid $$ 9>&- >/dev/null
+# Persist the opened lease (child id + engine) so after-run.sh closes THIS lease, whatever the
+# runner/log naming says at the end (a crash or rerun used to close a kimi gk-* lease as a qwen id).
+printf '{"child":"%s","engine":"%s","task":"%s"}\n' "$cid" "$engine" "$task" > "$STATE/runs/$task.$short.child.json" || true
 export AUTOPILOT_FLEET_TASK=$task FLEET_GATE_BUDGET_S=900
 # The subshell becomes the dispatcher. Publish its actual PID and start
 # identity before releasing admission; the admission check verifies both, so

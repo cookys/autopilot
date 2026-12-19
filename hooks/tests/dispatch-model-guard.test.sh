@@ -576,13 +576,13 @@ PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-line6 counts"
 
-# No Role on Agent is a worker-block deny (read-only roles are the ones that pass).
+# No Role on Agent passes: the worker-role deny (claude-worker-agent-block) is deleted
+# (operator ruling 2026-12-19, fleet 01MA7R9VKDB3BBTVEJJW4R13CZ).
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "hdrhint-role-only-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hdrhint-no-role denies"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "hdrhint-no-role names the worker block"
-assert_contains "$__RUN_STDOUT" "no Role" "hdrhint-no-role names the missing role"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hdrhint-no-role no longer denies (worker deny deleted)"
+assert_not_contains "$__RUN_STDOUT" "claude-worker-agent-block" "hdrhint-no-role no worker block message"
 
 # ---- D8b: Size: / Used-by: / Stages: on autopilot briefs (Lane: present) ----
 FULL_TMPL='Engine: <model>\nRole: <role>\nLane: <slug>\nSize: XS|S|M|L|XL\nUsed-by: user|e2e|n/a <reason>'
@@ -793,16 +793,19 @@ PAYLOAD_MECH='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engi
 # These briefs carry no Lane: header, so the guard falls back to the seat's lane (BL-0534). Pin it: otherwise the
 # result depends on whether the suite's cwd sits under ~/projects/<repo>.
 export AUTOPILOT_LANE=autopilot
-# Role implementer is a worker role: claude-worker-agent-block denies before the pace reroute.
+# Role implementer is no longer denied by a worker-role gate (claude-worker-agent-block deleted,
+# operator ruling 2026-12-19): with an overloaded Claude pool the mechanical-subagent gate is what
+# denies, and it names a non-Claude engine to switch to.
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-worker-block"
-assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-mechanical-no-pace-suggestion"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-mechanical-names-overload"
+assert_contains "$__RUN_STDOUT" "agy" "overloaded-claude-mechanical-suggests-engine"
+assert_not_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-no-worker-block"
 
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_eq 0 "$__RUN_EXIT" "overloaded-claude-mechanical-warn-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-warn-still-worker-deny"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-warn-names-worker-block"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-warn-no-deny"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-mechanical-warn-advisory"
 
 PAYLOAD_NONMECH='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_NONMECH"
@@ -811,8 +814,7 @@ assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-cl
 
 AUTOPILOT_PACE_FILE="$PACE_OK" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_eq 0 "$__RUN_EXIT" "nonoverloaded-claude-mechanical-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "nonoverloaded-claude-mechanical-still-worker-deny"
-assert_contains "$__RUN_STDOUT" "Role implementer" "nonoverloaded-claude-mechanical-names-role"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "nonoverloaded-claude-mechanical-allowed"
 
 # agy at or above hetero reserve line (50%) -> skipped in favor of minimax
 PACE_AGY_RESERVE="$TEST_TMP/pace-agy-reserve.json"
@@ -821,12 +823,12 @@ cat > "$PACE_AGY_RESERVE" <<'EOF'
 EOF
 AUTOPILOT_PACE_FILE="$PACE_AGY_RESERVE" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-agy-reserve-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-agy-reserve-worker-block"
+assert_contains "$__RUN_STDOUT" "minimax" "overloaded-claude-mechanical-agy-reserve-suggests-minimax"
 
 # Negative control: an unregistered seat lane stays Claude-only even with a listed hetero target.
 AUTOPILOT_LANE=no-such-lane AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-unregistered-ambient-lane-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-unregistered-ambient-lane-worker-block"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-unregistered-ambient-lane-names-overload"
 assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-unregistered-ambient-lane-no-agy"
 
 # stale generated_at (> 24h old) -> treated as stale, does nothing
@@ -836,8 +838,7 @@ cat > "$PACE_STALE_GEN" <<'EOF'
 EOF
 AUTOPILOT_PACE_FILE="$PACE_STALE_GEN" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_eq 0 "$__RUN_EXIT" "overloaded-claude-mechanical-stale-gen-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-stale-gen-still-worker-deny"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-mechanical-stale-gen-worker-block"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-stale-gen-allows"
 
 # Private lane (default 308) + overloaded Claude pool -> never suggests non-Claude engines
 PAYLOAD_MECH_308='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nLane: 308\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -845,17 +846,17 @@ AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOA
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-private-lane-308-blocks"
 assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-private-lane-308-no-agy"
 assert_not_contains "$__RUN_STDOUT" "minimax" "overloaded-claude-private-lane-308-no-minimax"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-private-lane-308-worker-block"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-private-lane-308-names-overload"
 
 # Non-private lane (autopilot) + overloaded Claude pool -> unchanged behavior (suggests agy)
 PAYLOAD_MECH_AUTOPILOT='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nLane: autopilot\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_AUTOPILOT"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-nonprivate-lane-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-nonprivate-lane-worker-block"
+assert_contains "$__RUN_STDOUT" "agy" "overloaded-claude-nonprivate-lane-suggests-agy"
 
 # Empty AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES -> falls back to current logic
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES="" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_308"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-empty-private-lanes-blocks"
-assert_contains "$__RUN_STDOUT" "claude-worker-agent-block" "overloaded-claude-empty-private-lanes-worker-block"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-empty-private-lanes-names-overload"
 
 finalize_test

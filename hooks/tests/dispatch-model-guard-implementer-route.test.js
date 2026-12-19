@@ -12,10 +12,10 @@ const { spawnSync } = require('child_process');
 const { implementerRoute, ROUTE_MARKER } = require('../lib/implementer-route.js');
 
 const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch-model-guard.js');
-// Worker-role Agent/Task is denied by claude-worker-agent-block (see
-// dispatch-model-guard-claude-role-reroute.test.js). This file turns that gate
-// off so it can assert the sonnet route, the opus Model-Reason deny, and that
-// warn/ask do not rewrite.
+// Worker-role Agent/Task used to be denied by claude-worker-agent-block; that rule is deleted
+// (operator ruling 2026-12-19, fleet 01MA7R9VKDB3BBTVEJJW4R13CZ). The gate-mode pin below is
+// kept so this file stays independent of the gate table either way. It asserts the sonnet
+// route, the opus Model-Reason deny, and that warn/ask do not rewrite.
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-route-'));
 
 // capacity.pace/1 fixture: pool name -> used_pct (fresh rows, dated now).

@@ -7,8 +7,8 @@
  * - MiniMax: a single JSONL line >64KB must not hide the last usage row
  *   (backward window growth, 5MB cap ⇒ null fail-open).
  * - Gemini: corrupt state ⇒ reset-and-continue, never a crash/block.
- * - MiniMax: T2 is an ESCALATED ADVISORY (exit 2 feeds stderr to the model);
- *   T1 stays exit 0 (user-visible nudge only).
+ * - MiniMax: T2 is an ESCALATED ADVISORY — since 2026-12 it is a PROMPT on exit 0 (never a block,
+ *   Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ); T1 stays exit 0 (user-visible nudge only).
  */
 
 'use strict';
@@ -141,7 +141,8 @@ function runHook(stdinObj, env) {
 
 // Wave-B row 1: with no usable live file, no remembered window, observedMax < 200K and no
 // user-explicit t2, the window is UNKNOWN to the hook, so T2 is an advisory (exit 0,
-// additionalContext, no STOP/clear directive) instead of the directive exit-2 T2.
+// additionalContext, no STOP/clear directive). Since 2026-12 even a KNOWN window is a prompt
+// on exit 0 (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ) — nothing exits 2 any more.
 function assertUnknownWindowAdvisory(r, kTokens, why) {
   assert.strictEqual(r.status, 0, `${why}: unknown window ⇒ advisory exit 0 (stderr: ${r.stderr})`);
   assert.match(r.stderr, /Context budget T2 \(advisory\)/);
@@ -344,10 +345,10 @@ test('216k on an inferred 1M window fires T2 at the ABSOLUTE 150k (cost is turns
   assert.match(d.message, /22% of the ~1000k window/, 'proportion is still stated');
 });
 
-test('wrapper end-to-end: 216k with the window inferred as 1M still emits the T2 directive (exit 2)', () => {
+test('wrapper end-to-end: 216k with the window inferred as 1M still emits the T2 prompt (exit 0)', () => {
   const p = tmpFile([usageLine(6_000, 200_000, 10_000, 10)]);
   const r = runHook({ transcript_path: p }, freshEnv());
-  assert.strictEqual(r.status, 2);
+  assert.strictEqual(r.status, 0); // prompt, never a block (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   assert.match(r.stderr, /threshold 150k/);
   assert.doesNotMatch(r.stderr, /threshold 750k/);
 });
@@ -404,7 +405,7 @@ test('RED/GREEN: 1M live file with no autoCompactWindow: T2 = 85% of the window 
   writeLiveMain(liveDir, sid2, liveMainFixture());
   // T3 (70% of the window = 700k) would otherwise outrank T2 at 860k; pin it out of the way to see T2's own threshold.
   const high = runHook({ transcript_path: tmpFile([usageLine(1_000, 858_000, 1_000, 10, new Date().toISOString())]), session_id: sid2 }, freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T3: '990000' }));
-  assert.strictEqual(high.status, 2, '1M window at 860k gets T2');
+  assert.strictEqual(high.status, 0, '1M window at 860k gets the T2 prompt');
   assert.match(high.stderr, /threshold 850k/);
 });
 
@@ -519,7 +520,7 @@ test('1M live file, explicit t2=250000 => configured value wins (silent at 153k,
   assert.strictEqual(low.status, 0);
   assert.doesNotMatch(low.stderr, /T2/);
   const high = runHook({ transcript_path: tmpFile([usageLine(1_000, 258_000, 1_000, 10, new Date().toISOString())]), session_id: sid }, env);
-  assert.strictEqual(high.status, 2);
+  assert.strictEqual(high.status, 0); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   assert.match(high.stderr, /threshold 250k/);
 });
 
@@ -539,25 +540,25 @@ function stepSession(extraEnv) {
 test('step=50000 (default): context parked at 160k reminds ONCE across many calls; 210k reminds again', () => {
   const call = stepSession({});
   const first = call(160_000);
-  assert.strictEqual(first.status, 2, 'first crossing fires');
+  assert.strictEqual(first.status, 0, 'first crossing fires (prompt, never a block)');
   for (let i = 0; i < 25; i++) {
     const r = call(160_000 + i * 100);
     assert.strictEqual(r.status, 0, `call ${i + 2} at ~160k must stay silent`);
     assert.strictEqual(r.stderr.trim(), '');
   }
   const grown = call(210_000);
-  assert.strictEqual(grown.status, 2, 'grew by step since the last reminder => remind again');
+  assert.strictEqual(grown.status, 0, 'grew by step since the last reminder => prompt again');
   assert.match(grown.stderr, /210k/);
   assert.strictEqual(call(215_000).status, 0, 'and parks again');
 });
 
 test('dropping below a tier threshold resets it: T2 reminds again on the next climb (compaction cycle)', () => {
   const call = stepSession({});
-  assert.strictEqual(call(160_000).status, 2, 'first T2');
+  assert.strictEqual(call(160_000).status, 0, 'first T2 (prompt)');
   assert.strictEqual(call(165_000).status, 0, 'parked');
   assert.strictEqual(call(40_000).status, 0, 'compacted below both tiers');
   const again = call(160_000);
-  assert.strictEqual(again.status, 2, 'new cycle: first crossing after compaction must remind');
+  assert.strictEqual(again.status, 0, 'new cycle: first crossing after compaction must prompt');
   assert.match(again.stderr, /T2/);
 });
 
@@ -575,17 +576,17 @@ test('step from config file applies; env AUTOPILOT_CONTEXT_BUDGET_STEP overrides
   fs.mkdirSync(path.join(home, '.autopilot'));
   fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ context_budget: { step: 10_000 } }));
   const viaCfg = stepSession({ HOME: home, AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json') });
-  assert.strictEqual(viaCfg(160_000).status, 2);
+  assert.strictEqual(viaCfg(160_000).status, 0);
   assert.strictEqual(viaCfg(171_000).status, 0, 'a +11k step is held by the 20000-token nag interval');
-  assert.strictEqual(viaCfg(180_000).status, 2, 'nag interval reached');
+  assert.strictEqual(viaCfg(180_000).status, 0, 'nag interval reached (prompt, not a block)');
   const viaEnv = stepSession({ HOME: home, AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json'), AUTOPILOT_CONTEXT_BUDGET_STEP: '100000' });
-  assert.strictEqual(viaEnv(160_000).status, 2);
+  assert.strictEqual(viaEnv(160_000).status, 0);
   assert.strictEqual(viaEnv(171_000).status, 0, 'env step=100000 overrides config step=10000');
-  assert.strictEqual(viaEnv(261_000).status, 2);
+  assert.strictEqual(viaEnv(261_000).status, 0);
   const every = stepSession({ AUTOPILOT_CONTEXT_BUDGET_STEP: '0' });
-  assert.strictEqual(every(160_000).status, 2);
+  assert.strictEqual(every(160_000).status, 0);
   assert.strictEqual(every(160_000).status, 0, 'same usage does not paste the checklist again');
-  assert.strictEqual(every(180_000).status, 2, '+20000 tokens pastes one line');
+  assert.strictEqual(every(180_000).status, 0, '+20000 tokens pastes one line');
 });
 
 test('200K live file at 150k (env t2 pinned 150k) ⇒ T2 still fires (no regression for small windows)', () => {
@@ -604,7 +605,7 @@ test('200K live file at 150k (env t2 pinned 150k) ⇒ T2 still fires (no regress
     { transcript_path: p, session_id: sid },
     freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
-  assert.strictEqual(r.status, 2, '200K live-window session at 150k must still get T2');
+  assert.strictEqual(r.status, 0, '200K live-window session at 150k must still get the T2 prompt (never a block)');
   assert.match(r.stderr, /Context budget T2/);
   assert.match(r.stderr, /\(statusline\)/, 'message must say the window came from the statusline, not inference');
 });
@@ -630,7 +631,7 @@ test('lag guard: OLDER transcript row with a HIGHER total ⇒ contextTokens = ma
     { transcript_path: p, session_id: sid },
     freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
-  assert.strictEqual(r.status, 2, 'max(160k transcript, 130k live) = 160k ≥ 150k t2');
+  assert.strictEqual(r.status, 0, 'max(160k transcript, 130k live) = 160k ≥ 150k t2 (prompt, exit 0)');
   assert.match(r.stderr, /is 160k tokens/, 'contextTokens must be the max, not the live total alone');
   assert.match(r.stderr, /\(statusline\)/);
 });
@@ -685,7 +686,7 @@ test('lag guard: OLDER transcript row with a LOWER total ⇒ contextTokens = liv
     { transcript_path: p, session_id: sid },
     freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
-  assert.strictEqual(r.status, 2, 'max(130k older transcript, 160k live) = 160k ≥ 150k t2');
+  assert.strictEqual(r.status, 0, 'max(130k older transcript, 160k live) = 160k ≥ 150k t2 (prompt, exit 0)');
   assert.match(r.stderr, /is 160k tokens/, 'contextTokens must be the live total, not the older transcript row');
   assert.match(r.stderr, /\(statusline\)/);
 });
@@ -734,7 +735,7 @@ test('stale live file (>120s), no memory yet ⇒ its window is adopted, not attr
   );
   // The window never changes mid-session, so this session's own stale file still names it; the
   // token total comes from the transcript (153k, past the absolute 150k T2).
-  assert.strictEqual(r.status, 2, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   assert.match(r.stderr, /this session's window/);
   assert.match(r.stderr, /context is 153k tokens/);
   assert.doesNotMatch(r.stderr, /\(statusline\)/);
@@ -835,7 +836,7 @@ test('absent live (no AUTOPILOT_LIVE_DIR override, no live file) ⇒ exit/stdout
   // "inferred from observed usage" — that phrasing is reserved for the inference path.
   const bigP = tmpFile([usageLine(6_000, 200_000, 10_000, 10)]);
   const bigR = runHook({ transcript_path: bigP }, freshEnv());
-  assert.strictEqual(bigR.status, 2, 'absolute T2 (150k) applies on an inferred 1M window too');
+  assert.strictEqual(bigR.status, 0, 'absolute T2 (150k) applies on an inferred 1M window too (prompt, exit 0)');
   assert.match(bigR.stderr, /inferred from observed usage/);
 });
 
@@ -873,7 +874,7 @@ test('lib: usage row written after the compact_boundary is returned normally', (
 test('mode=once: T1 and T2 each fire exactly once, not again after growth by step or after a compaction cycle', () => {
   const call = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
   assert.match(call(120_000).stderr, /Context budget T1/, 'first T1 fires');
-  assert.strictEqual(call(180_000).status, 2, 'first T2 fires');
+  assert.strictEqual(call(180_000).status, 0, 'first T2 fires (prompt, never a block)');
   assert.strictEqual(call(260_000).status, 0, 'grew by more than step: warn would fire, once stays silent');
   assert.strictEqual(call(260_000).stderr.trim(), '');
   assert.strictEqual(call(40_000).status, 0, 'compacted below both tiers');
@@ -883,10 +884,10 @@ test('mode=once: T1 and T2 each fire exactly once, not again after growth by ste
 
 test('mode=once negative control: the default mode (warn) still re-reminds on the same sequence', () => {
   const call = stepSession({});
-  assert.strictEqual(call(180_000).status, 2);
-  assert.strictEqual(call(260_000).status, 2, 'warn: grew by step => fires again');
+  assert.strictEqual(call(180_000).status, 0);
+  assert.strictEqual(call(260_000).status, 0, 'warn: grew by step => prompts again');
   assert.strictEqual(call(40_000).status, 0);
-  assert.strictEqual(call(180_000).status, 2, 'warn: new cycle fires again');
+  assert.strictEqual(call(180_000).status, 0, 'warn: new cycle prompts again');
 });
 
 test('mode=once is accepted from config.json without a warning; an unknown mode still warns', () => {
@@ -900,13 +901,13 @@ test('mode=once is accepted from config.json without a warning; an unknown mode 
 test('mode=once: a delivered non-advisory T2 spends the T2 reminder; an undelivered decision does not (flag set at emit)', () => {
   // Wrapper-level: first T2 (known 1M window, non-advisory) is delivered, a later T2 stays silent.
   const call = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
-  assert.strictEqual(call(180_000).status, 2, 'delivered T2');
+  assert.strictEqual(call(180_000).status, 0, 'delivered T2 (prompt)');
   assert.strictEqual(call(300_000).status, 0, 'second T2 suppressed');
   // A fresh session whose first decisions are below T1 never spends anything: T1 then T2 still each fire once.
   const fresh = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
   assert.strictEqual(fresh(50_000).status, 0);
   assert.match(fresh(120_000).stderr, /Context budget T1/, 'T1 not pre-spent by silence');
-  assert.strictEqual(fresh(180_000).status, 2, 'T2 not pre-spent by T1');
+  assert.strictEqual(fresh(180_000).status, 0, 'T2 not pre-spent by T1');
 });
 
 test('T3 rides above the window-derived T2: 1M without autoCompactWindow T2 850k < T3 950k; windows <= 200K and env T2 keep the old T3', () => {
@@ -943,7 +944,7 @@ test('soft trigger records landFire and does not ask for a handoff; hard trigger
   const sidHard = 'hard-sid';
   writeLiveMain(liveDir, sidHard, liveMainFixture());
   const hard = runHook({ transcript_path: tmpFile([usageLine(1_000, 269_000, 0, 10, new Date().toISOString())]), session_id: sidHard }, env);
-  assert.strictEqual(hard.status, 2, hard.stderr);
+  assert.strictEqual(hard.status, 0, hard.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   assert.match(hard.stderr, /Context budget T2/);
 });
 
@@ -962,7 +963,7 @@ test('fresh grace holds T2 only while context is under soft_trigger', () => {
   assert.notStrictEqual(under.status, 2, under.stderr);
   assert.doesNotMatch(under.stderr, /Context budget T2/);
   const atSoft = fire(210_000);
-  assert.strictEqual(atSoft.status, 2, atSoft.stderr);
+  assert.strictEqual(atSoft.status, 0, atSoft.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
 });
 
 // Context lifecycle slice 3b: the fresh-session grace is released by the positive whitelist or by growth.
@@ -989,7 +990,7 @@ const WORKER = 'cookys/h/worker--claude';
 
 test('fresh grace: whitelisted seat is released by growth only; off-list, empty-list and no-address seats stay held (fail closed)', () => {
   const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.strictEqual(grown.status, 2, grown.stderr);
+  assert.strictEqual(grown.status, 0, grown.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   assert.match(grown.stderr, /Context budget T2/);
   // whitelist alone no longer releases at once: growth 0 keeps the grace even for a listed seat (grace-growth-dead-under-whitelist)
   const listedNoGrowth = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
@@ -1013,7 +1014,7 @@ test('fresh grace follows the switch order: auto_restart off or exclude listed h
 
 test('fresh grace growth baseline: a seat released only when growth reaches the threshold (negative: growth 0 keeps the grace)', () => {
   const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
-  assert.strictEqual(grown.status, 2, grown.stderr);
+  assert.strictEqual(grown.status, 0, grown.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   const held = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
   assert.notStrictEqual(held.status, 2, held.stderr);
 });
@@ -1025,12 +1026,12 @@ test('growth baseline is tied to freshAt: a new fresh window restarts it (negati
   assert.notStrictEqual(rebound.status, 2, rebound.stderr);
   const sameAt = Date.now();
   const same = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshAt: sameAt, freshBase: 100_000, freshBaseAt: sameAt } });
-  assert.strictEqual(same.status, 2, same.stderr);
+  assert.strictEqual(same.status, 0, same.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
 });
 
 test('whitelist does not gate the full-context path: seat off the list is still cleared at T3 outside the grace', () => {
   const r = graceRun({ cb: { auto_restart_include: ['other--claude'] }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000], state: { freshAt: Date.now() - 3_600_000 } });
-  assert.strictEqual(r.status, 2, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
 });
 
 // --- live file current context vs cumulative total_input_tokens ---
@@ -1066,7 +1067,7 @@ test('live file: current_usage (160k) beats inflated total_input_tokens (305k) w
   assert.doesNotMatch(r.stderr, /Context budget T2/);
 });
 
-test('live file: current_usage 305k and transcript 305k with per-model autoCompactWindow 350k triggers T2 (exit 2) and states both model-window % and ~350k compaction point', () => {
+test('live file: current_usage 305k and transcript 305k with per-model autoCompactWindow 350k triggers the T2 prompt (exit 0) and states both model-window % and ~350k compaction point', () => {
   const env = perModelAcwEnv('claude-fable-5-1', 350_000);
   const sid = 'live-current-usage-305k';
   const writtenAt = new Date();
@@ -1085,7 +1086,7 @@ test('live file: current_usage 305k and transcript 305k with per-model autoCompa
     transcript_path: tmpFile([usageLine(1_000, 300_000, 4_000, 10, rowTs)]),
     session_id: sid,
   }, env);
-  assert.strictEqual(r.status, 2, `305k current_usage must trigger T2 (stderr: ${r.stderr})`);
+  assert.strictEqual(r.status, 0, `305k current_usage must trigger the T2 prompt (stderr: ${r.stderr})`);
   assert.match(r.stderr, /Context budget T2: context is 305k tokens/);
   assert.match(r.stderr, /87% of the ~350k auto-compact window/);
   assert.match(r.stderr, /31% of model window ~1000k \(statusline\)/);

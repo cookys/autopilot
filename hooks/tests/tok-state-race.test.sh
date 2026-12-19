@@ -46,7 +46,7 @@ assert_eq "$(field calls)" "$((CALLS_BEFORE + 1))" "lock held: below T2 the hook
 rm -f "$STATE"  # fresh state: first call always parses the transcript
 printf '%s\n' '{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":250000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}' > "$TRANSCRIPT"
 AUTOPILOT_CONTEXT_BUDGET_T1=100000 AUTOPILOT_CONTEXT_BUDGET_T2=150000 budget
-assert_exit_code "$CB_EXIT" 2 "lock held: over-T2 usage still exits 2 (advisory not silenced)"
+assert_exit_code "$CB_EXIT" 0 "lock held: over-T2 usage still prompts (exit 0, never a block — Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)"
 assert_contains "$(cat "$TEST_TMP/.cb.err")$(cat "$TEST_TMP/.cb.out")" "T2" "lock held: over-T2 text still emitted"
 printf '%s\n' '{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}' > "$TRANSCRIPT"
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null

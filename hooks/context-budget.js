@@ -21,10 +21,11 @@
  *    window set and compaction on (scripts/lib/autocompact-window.js), it adds one line telling
  *    the owner to set autoCompactWindow.
  *  - T2 (150k) and T3 (default 70% of an exactly known window, only above t2; config t3 / env
- *    AUTOPILOT_CONTEXT_BUDGET_T3): exit 2 (stderr fed to the MODEL) with a fixed land checklist
- *    (what the session holds that is not yet in the repo, where it goes, then /handoff). The first fire
- *    per tier and cycle is recorded in the state file (`landFire`); hooks/context-land-gate.js (Stop)
- *    blocks stopping, at most twice per fire, until a handoff newer than the fire exists. The resident
+ *    AUTOPILOT_CONTEXT_BUDGET_T3): a fixed land checklist (what the session holds that is not yet in the
+ *    repo, where it goes, then /handoff) delivered as a prompt — stderr plus additionalContext, exit 0,
+ *    never a block (2026-12, Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ). The first fire per tier and cycle is
+ *    recorded in the state file (`landFire`); hooks/context-land-gate.js (Stop) then PROMPTS at most once
+ *    per session per tier until a handoff newer than the fire exists, and never blocks. The resident
  *    seat keeps the state-file wording and is never gated. For a known window
  *    T2 = compaction point x t2_ratio. Only when that exceeds point - 33000 - gap (gap default 17000; and that value is positive) does the cap bind: T2 becomes point - 33000 - gap (200k -> 150k, 250k -> 200k, autoCompactWindow 320k -> 270k); the one exception is a 1M model whose point is at most 200k, which becomes round((point - 33000) x t2_ratio) (autoCompactWindow 200k -> 141950). Uncapped cases stay on the formula (1M with none set -> 850k). T1 is pulled below T2 if the cap leaves it at or above. Env T2 wins. For T2 to remind BEFORE compaction,
  *    t2 + gap <= window - 33000 (session-start warns otherwise).
@@ -394,7 +395,9 @@ function consumeRemind(st, d, contextTokens, landTiers) {
   }
   return null;
 }
-// Writes the reminder when consumeRemind allows it. Returns 2 when the model must see a T2/T3 paste, else 0.
+// Writes the reminder when consumeRemind allows it. Always returns 0.
+// Post-2026-12 (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ): T2/T3 never blocks — the paste is delivered
+// through additionalContext (the model sees it) plus one stderr line, and the return stays 0.
 function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, tip) {
   const shaped = consumeRemind(st, d, contextTokens, landTiers);
   if (!shaped) return 0;
@@ -409,7 +412,8 @@ function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, tip) {
   if (d.tier === 't1') { emitT1(sid, text); return 0; }
   if (d.advisory) { emitInjected(text); return 0; }
   recordLandFire(st, d, contextTokens, landTiers);
-  return 2;
+  emitInjected(text); // T2/T3: prompt only, never a block — the paste reaches the model through additionalContext.
+  return 0;
 }
 
 // context_budget.mode "once" (BL-0309 gap 6): each tier speaks at most once per session. The flags live in the
@@ -640,7 +644,7 @@ function liveTotalOf(cw, window) {
         liveDecisionCfg,
       ), contextTokens, cfg.softTrigger, cfg, seatMember));
       const liveExit = applyRemind(st, d, contextTokens, sid, stDir, cfg, liveCfg, { window: liveWindow, payload, model: st.knownModel });
-      if (liveExit === 2) exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
+      if (liveExit === 2) exitCode = 2; // unreachable: applyRemind never returns 2 since 2026-12 (prompt, do not block)
     } else {
       // Unchanged inference path: no usable live file (absent, stale, wrong
       // schema_version, or malformed) ⇒ v2.36.0 behaviour, byte-for-byte.
@@ -700,7 +704,7 @@ function liveTotalOf(cw, window) {
             inferredDecisionCfg,
           ), tokens, cfg.softTrigger, cfg, seatMember));
           const inferredExit = applyRemind(st, d, tokens, sid, stDir, cfg, effCfg, { window: rememberedWindow, payload, model: st.knownModel });
-          if (inferredExit === 2) exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
+          if (inferredExit === 2) exitCode = 2; // unreachable: applyRemind never returns 2 since 2026-12 (prompt, do not block)
         }
       }
     }

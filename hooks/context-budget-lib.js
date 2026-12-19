@@ -264,7 +264,7 @@ function stepEligible(contextTokens, lastCtx, step) {
 }
 
 // The fixed land checklist (T2 and T3). The model answers each item; the context-land-gate Stop hook
-// then blocks stopping (at most twice per fire) until a handoff file newer than the fire exists.
+// then PROMPTS (never blocks) at most once per tier per session until a handoff file newer than the fire exists.
 function landMessage(label, k, pct, threshold, handoffPath, seat) {
   // A session with a fleet seat has one canonical handoff, the seat store (scripts/handoff-note.js); the session file stays the fallback for no-seat sessions.
   const where = seat ? `；用 autopilot:handoff 以 scripts/handoff-note.js 交給席位 ${seat} 的 store（唯一正本），不要另寫 session 檔`
@@ -273,7 +273,7 @@ function landMessage(label, k, pct, threshold, handoffPath, seat) {
     '1. 本 session 有沒有還沒寫回 repo 的東西：文件、skill、SOP、討論結論、發現、知識、plan、決策紀錄、memory？\n' +
     '2. 有的話寫去哪：照 references/knowledge-routing.md 的去向表（先跑 scripts/resolve-knowledge-routing.sh 取本專案的實際路徑），用 learn / distill 落地。\n' +
     `3. 然後執行 /handoff（autopilot:handoff skill）${where}。\n` +
-    '沒寫 handoff 就停下會被擋（每次觸發最多擋兩次）。';
+    '這是提示，不會擋你；同門檻每個 session 只提示這一次。';
 }
 
 // Store seat name = member part of the fleet address (e.g. `pm--claude`); null when the session has no fleet seat.

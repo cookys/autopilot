@@ -939,3 +939,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-20 | [sbxoutbox-p2](../plans/2026-12-20-sbxoutbox-p2.md) | active | — | [plan](../plans/2026-12-20-sbxoutbox-p2.md) |
 | 2026-12-20 | [gate-prune-daily](../plans/2026-12-20-gate-prune-daily.md) | active | — | [plan](../plans/2026-12-20-gate-prune-daily.md) |
 | 2026-12-20 | [gate-count-host](../plans/2026-12-20-gate-count-host.md) | active | — | [plan](../plans/2026-12-20-gate-count-host.md) |
+| 2026-12-20 | [fallback-chain-file](../plans/2026-12-20-fallback-chain-file.md) | active | — | [plan](../plans/2026-12-20-fallback-chain-file.md) |

@@ -55,7 +55,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **Execution profiles** — `build-profile-payload.js` `profile-session.js` `check-profile-isolation.js` `measure-profile-context.js`
 
-**Root-scan guard** — `lib/root-scan-guard.js` `root-scan-shim.js`
+**Root-scan guard** — `lib/root-scan-guard.js` `root-scan-shim.js` `lib/orphan-worktree-dirs.js`
 
 **Diff scanning & anti-gaming** — `completeness-scan.sh` `error-path-scan.sh` `secret-scan-diff.js` `safe-inspect.js` `lib/mask-secrets.js` `check-redispatch-prompt.sh` `check-dispatch-suppression.sh` `check-backlog-entries.js` `check-backlog-single-writer.js` `lib/backlog-rules.js` `lib/record-files.js` `migrate-backlog-entries.js` `diff-file-list.sh` `diff-scope-report.sh` `diff-since-last-round.sh` `probe-diff-domain.sh`
 `classify-diff-risk.sh` `check-disjointness.sh` `check-hands-commit.js` `check-test-integrity.sh` `replay-test-integrity.js` `scan-fixture-literals.js` `check-blind-evidence.sh` `lint-no-full-ps.sh` `lib/test-integrity-l1.py` `check-test-outcome.js` `leak-guard.js` `swe34-leak-scan.js` `redact-personal.js` `redact-tree.js` `scrub-tracked.js` `lib/personal-data-patterns.js` `lib/personal-data-redact.js` `lib/leak-guard-hosts.example.json` `knowledge-review.js` `knowledge-review.test.js` `m6-receipt.sh` `m6-autoplan.js` `lib/m6-autoplan-config.json` `pm-accept-drain.sh` `pm-own-fault-replay.js` `pm-own-fault-scan.js` `watchdog-proc-parity.test.sh`

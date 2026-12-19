@@ -159,3 +159,24 @@ node "$SCRIPT" scan --repo "$TEST_TMP" >/dev/null 2>&1; assert_eq "$?" "2" "non-
 
 exec 9>&-
 finalize_test
+
+# ---------------------------------------------------------------- orphan_worktree_dir (parent repo deleted)
+OR="$TEST_TMP/orphan-root"; mkdir -p "$OR"
+FP="$TEST_TMP/fakeparent"; git init -q -b develop "$FP"; git -C "$FP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m b
+git -C "$FP" worktree add -q "$OR/old-orphan" -b o1 2>/dev/null
+git -C "$FP" worktree add -q "$OR/new-orphan" -b o2 2>/dev/null
+# healthy worktree of the sandbox repo (gitdir target exists)
+G worktree add -q "$OR/healthy" -b healthy-b "$BASE" 2>/dev/null
+rm -rf "$FP"
+touch -d '10 days ago' "$OR/old-orphan" "$OR/old-orphan/.git" "$OR/old-orphan/"* 2>/dev/null
+OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$OR")"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "2" "orphan scan: 2 orphans listed (healthy worktree not listed)"
+assert_eq "$(field "$OUT" orphan_worktree_dirs.reapable)" "1" "orphan scan: only old one reapable"
+assert_not_contains "$OUT" '/orphan-root/healthy"' "orphan scan negative control: healthy worktree absent"
+assert_eq "$(ls "$OR" | wc -l)" "3" "orphan scan is read-only"
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --orphan-root "$OR" 2>"$TEST_TMP/orphan-audit.err")"
+assert_eq "$([ -d "$OR/old-orphan" ] && echo y || echo n)" "n" "orphan reap: old orphan removed"
+assert_eq "$([ -d "$OR/new-orphan" ] && echo y || echo n)" "y" "orphan reap: recent orphan kept"
+assert_eq "$([ -d "$OR/healthy" ] && echo y || echo n)" "y" "orphan reap: healthy worktree kept"
+assert_contains "$(cat "$TEST_TMP/orphan-audit.err")" "orphan_worktree_dir $OR/old-orphan" "orphan reap: audit line written"
+assert_contains "$OUT" '"why":"recent_activity"' "orphan reap: keep reason reported"

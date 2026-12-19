@@ -791,6 +791,8 @@ attempt_loop() {
       lane_log "attempt $SHORT engine=$cur class=precondition_failed rc=$rc"
       printf 'lane-launch: dispatch precondition_failed: %s\n' "${PRE_ERR:-<no error in result JSON>}" >&2
       cap_release
+      # close the child pair opened at fleet_child_start (one-to-one, as on the lane_busy exit).
+      fleet_child_end
       return 6
     fi
     DISPATCH_RC="$rc"

@@ -1845,6 +1845,7 @@ fi
 # reported as precondition_failed (exit 2, the error shown), never closeout_failed/closeout_rc=124, and
 # does not leave a manual-handling marker that blocks the retry; (3) a missing lane-pipe config names the file.
 w=$(make_world flarb); write_config "$w"; write_stubs "$w"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/fleet-args.txt"\nexit 0\n' "$w" > "$w/bin/fleet"
 rc=0
 out=$(cd "$w/repo" && DISPATCH_MODE=precond LANE_SHORT=flarb run_lane "$w" alpha) || rc=$?
 if [ "$rc" = 2 ] && [ "$(cat "$w/pwd.txt" 2>/dev/null)" = "$(cd "$w/clone" && pwd -P)" ] \
@@ -1854,6 +1855,12 @@ if [ "$rc" = 2 ] && [ "$(cat "$w/pwd.txt" 2>/dev/null)" = "$(cd "$w/clone" && pw
   pass "flarb: dispatch runs from hetero_clone; precondition refusal is rc=2 precondition_failed (not closeout_failed 124)"
 else
   fail "flarb precondition: rc=$rc pwd=$(cat "$w/pwd.txt" 2>/dev/null) out=$out"
+fi
+if [ "$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)" = 1 ] \
+   && [ "$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)" = 1 ]; then
+  pass "flarb: precondition_failed closes the child pair (start=1 end=1)"
+else
+  fail "flarb precondition child pair: $(grep '^child' "$w/fleet-args.txt" 2>/dev/null | tr '\n' '|')"
 fi
 rc=0
 out=$(DISPATCH_MODE=committed LANE_SHORT=flarb run_lane "$w" alpha) || rc=$?

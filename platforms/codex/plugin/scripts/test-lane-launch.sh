@@ -1097,9 +1097,14 @@ write_kimi_world() {
   ' "$w"
   # fleet stub: `task show` prints a JSON with the size from LANE_TEST_FLEET_SIZE (default M);
   # every call is appended to LANE_TEST_FLEET_ARGS_FILE so child start/end are assertable.
+  # `child` calls ALSO append their timestamp to LANE_TEST_FLEET_CHILD_SEQ_FILE (the
+  # child-start ordering witness: nanosecond clock, one line per call).
   cat > "$w/bin/fleet" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${LANE_TEST_FLEET_ARGS_FILE:-/dev/null}"
+if [ "$1" = "child" ] && [ -n "${LANE_TEST_FLEET_CHILD_SEQ_FILE:-}" ]; then
+  printf '%s %s\n' "$(date -u +%s%N)" "$*" >> "$LANE_TEST_FLEET_CHILD_SEQ_FILE"
+fi
 if [ "$1" = "task" ] && [ "$2" = "show" ]; then
   printf '{"task_id":"%s","size":"%s"}\n' "${3:-}" "${LANE_TEST_FLEET_SIZE:-M}"
   exit 0
@@ -1183,6 +1188,7 @@ run_kimi() {
     LANE_TEST_HOOK_ARGS_FILE="$w/hook-args.txt" LANE_TEST_HOOK_ENV_FILE="$w/hook-env.txt" \
     LANE_TEST_TICKETRUN_ARGS_FILE="$w/ticketrun-args.txt" LANE_TEST_OUT_FILE="$w/ticketrun-out.json" \
     LANE_TEST_FLEET_ARGS_FILE="$w/fleet-args.txt" \
+    ${LANE_TEST_FLEET_CHILD_SEQ_FILE:+LANE_TEST_FLEET_CHILD_SEQ_FILE="$LANE_TEST_FLEET_CHILD_SEQ_FILE"} \
     LANE_TEST_STATE="$w/state" \
     LANE_TEST_RUNS_DIR="$w/runs" DISPATCH_MODE="${DISPATCH_MODE:-committed}" \
     ${LANE_TEST_FLEET_SIZE:+LANE_TEST_FLEET_SIZE="$LANE_TEST_FLEET_SIZE"} \
@@ -1411,6 +1417,96 @@ else
     pass "kimi engine-stats: one JSON line with all fields (model=$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.model))' "$line" 2>/dev/null))"
   else
     fail "kimi engine-stats: missing fields [$missing] line=$line"
+  fi
+fi
+
+# --- Case kimi-h (MUST-FIX child-start-after-dispatch): the fleet child `start`
+# event must fire BEFORE the synchronous dispatch call, not after it returns.
+# Witness: the fleet stub timestamps every `child` call (nanoseconds) into
+# LANE_TEST_FLEET_CHILD_SEQ_FILE; the dispatch stub appends its own timestamp to
+# the same file on entry. start-before-dispatch is the ordering under test.
+w=$(make_world kimichildorder)
+write_kimi_world "$w"
+rm -rf "$w/runs"/* 2>/dev/null
+seq_file="$w/child-seq.txt"
+: > "$seq_file"
+# The kimi dispatch stub (write_kimi_world) gets the ordering witness: append
+# its own entry timestamp to the shared sequence file BEFORE any parsing.
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1] + "/bin/dispatch-stub.sh";
+  let s = fs.readFileSync(p, "utf8");
+  const anchor = "printf '"'"'%s\\n'"'"' \"$@\" > \"$LANE_TEST_ARGS_FILE\"\n";
+  if (!s.includes(anchor)) { process.stderr.write("kimi dispatch stub anchor not found\n"); process.exit(1); }
+  s = s.replace(anchor, anchor + "# Ordering witness: entry timestamp on the shared sequence file.\n[ -n \"${LANE_TEST_FLEET_CHILD_SEQ_FILE:-}\" ] && printf '"'"'%s dispatch-called\\n'"'"' \"$(date -u +%s%N)\" >> \"$LANE_TEST_FLEET_CHILD_SEQ_FILE\"\n");
+  fs.writeFileSync(p, s);
+' "$w"
+rc=0
+out=$(LANE_SHORT=childord LANE_TEST_FLEET_SIZE=S LANE_TEST_FLEET_CHILD_SEQ_FILE="$seq_file" \
+  run_kimi "$w" kimi --size S) || rc=$?
+start_ts="$(grep ' child start ' "$seq_file" 2>/dev/null | head -1 | cut -d' ' -f1)"
+dispatch_ts="$(grep ' dispatch-called' "$seq_file" 2>/dev/null | head -1 | cut -d' ' -f1)"
+if [ "$rc" = 0 ] && [ -n "$start_ts" ] && [ -n "$dispatch_ts" ] && [ "$start_ts" -lt "$dispatch_ts" ]; then
+  pass "child-start-after-dispatch: fleet child start fires before the dispatch call (start=$start_ts dispatch=$dispatch_ts)"
+else
+  fail "child-start-after-dispatch: rc=$rc start_ts='$start_ts' dispatch_ts='$dispatch_ts' seq='$(head -3 "$seq_file" 2>/dev/null | tr '\n' '|')' out=$out"
+fi
+
+# --- Case kimi-i (MUST-FIX child-start-after-dispatch, lane_busy pair): a lane_busy
+# early exit closes the child pair — exactly one `child start` and one `child end`.
+w=$(make_world kimichildbusy)
+write_kimi_world "$w"
+rm -rf "$w/runs"/* 2>/dev/null
+rc=0
+set +e
+out=$(LANE_SHORT=childbusy DISPATCH_MODE=busy LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S 2>&1)
+rc=$?
+set -e
+start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
+end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
+if [ "$rc" = 0 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ]; then
+  pass "child-start-after-dispatch lane_busy: start=1 end=1 (one-to-one pair on the busy exit)"
+else
+  fail "child-start-after-dispatch lane_busy: rc=$rc start=$start_n end=$end_n out=$out"
+fi
+
+# --- Case kimi-j (MUST-FIX fetch-head-race): two lanes fetching DIFFERENT refs
+# against the SAME clone must each pin their OWN ref. The shared FETCH_HEAD is
+# overwritten by the second lane's fetch before the first's rev-parse would run
+# (the race); pinning refs/remotes/origin/<ref> keeps each lane's pin correct.
+# Deterministic witness: lane B's config base is lane/feat-b while the clone's
+# FETCH_HEAD is pre-seeded with lane/feat-a's SHA — a FETCH_HEAD read pins the
+# wrong SHA; the per-ref pin cannot.
+w=$(make_world kimibaserace)
+write_kimi_world "$w"
+git -C "$w/repo" branch lane/feat-a origin/develop
+echo feat-a > "$w/repo/feat-a.txt"; git -C "$w/repo" add feat-a.txt
+git -C "$w/repo" -c user.name=lane-test -c user.email=t@t commit -q -m "feat-a content"
+git -C "$w/repo" checkout -q -b lane/feat-b origin/develop
+echo feat-b > "$w/repo/feat-b.txt"; git -C "$w/repo" add feat-b.txt
+git -C "$w/repo" -c user.name=lane-test -c user.email=t@t commit -q -m "feat-b content"
+git -C "$w/repo" checkout -q develop
+git -C "$w/repo" merge -q --no-ff lane/feat-b -m "merge feat-b"
+sha_a="$(git -C "$w/repo" rev-parse lane/feat-a)"
+sha_b="$(git -C "$w/repo" rev-parse lane/feat-b)"
+[ "$sha_a" != "$sha_b" ] || { fail "fetch-head-race: fixture refs collapsed to one SHA (a=$sha_a b=$sha_b)"; sha_a=""; }
+if [ -n "$sha_a" ]; then
+  git -C "$w/clone" fetch -q origin '+refs/heads/lane/feat-b:refs/remotes/origin/lane/feat-b' 2>/dev/null || true
+  # Pre-seed FETCH_HEAD with feat-a's SHA: the OTHER lane's fetch left it behind.
+  printf '%s\t%s\tlane/feat-a\n' "$sha_a" "$(git -C "$w/clone" rev-parse --verify refs/remotes/origin/lane/feat-b)" > "$w/clone/.git/FETCH_HEAD"
+  rm -rf "$w/runs"/* 2>/dev/null
+  rc=0
+  out=$(LANE_SHORT=racepin LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S --base lane/feat-b) || rc=$?
+  run_id="$(ls "$w/runs" | grep '^lane-' | head -1)"
+  receipt_base="" receipt_sha=""
+  if [ -n "$run_id" ] && [ -f "$w/runs/$run_id/run.json" ]; then
+    receipt_base="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.base||""))}catch{}' "$w/runs/$run_id/run.json" 2>/dev/null || true)"
+    receipt_sha="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.base_sha||""))}catch{}' "$w/runs/$run_id/run.json" 2>/dev/null || true)"
+  fi
+  if [ "$rc" = 0 ] && [ "$receipt_base" = "lane/feat-b" ] && [ "$receipt_sha" = "$sha_b" ] && [ "$receipt_sha" != "$sha_a" ]; then
+    pass "fetch-head-race: pin is the lane's own ref, not the shared FETCH_HEAD (base=$receipt_base sha=${receipt_sha:0:8})"
+  else
+    fail "fetch-head-race: rc=$rc base='$receipt_base' sha='$receipt_sha' want_base='lane/feat-b' want_sha='$sha_b' out=$out"
   fi
 fi
 

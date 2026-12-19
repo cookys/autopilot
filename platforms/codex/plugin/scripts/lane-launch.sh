@@ -405,14 +405,18 @@ fi
 # A base that is not an existing ref is fetched from origin first: the clone only carries
 # what it fetched, so a base like `lane/feat-x` or a fresh `origin/<branch>` fails with
 # "base ref not found" without the fetch (mirrors lane-pipe/launch.sh). The fetch writes
-# no refs of its own — the resolved commit comes from FETCH_HEAD, and ONLY when the fetch
-# itself succeeded (a failed fetch leaves FETCH_HEAD stale and the refusal stands).
+# to THIS lane's OWN remote-tracking ref (refs/remotes/origin/<ref>) and the pin is taken
+# from THAT ref — never from FETCH_HEAD: FETCH_HEAD is shared by every fetch into the
+# clone, so a second lane's fetch replaces it before this lane's rev-parse and the wrong
+# commit gets pinned (MUST-FIX fetch-head-race). The pin comes ONLY when the fetch itself
+# succeeded (a failed fetch leaves the ref stale and the refusal stands).
 BASE_SHA="$(git -C "$CFG_PATHS_HETERO" rev-parse --verify "${BASE_REF}^{commit}" 2>/dev/null || true)"
 if [ -z "$BASE_SHA" ]; then
   _fetch_src="$BASE_REF"
   case "$_fetch_src" in origin/*) _fetch_src="${_fetch_src#origin/}" ;; esac
-  if git -C "$CFG_PATHS_HETERO" fetch -q origin "$_fetch_src" 2>/dev/null; then
-    BASE_SHA="$(git -C "$CFG_PATHS_HETERO" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null || true)"
+  _fetch_dst="refs/remotes/origin/$_fetch_src"
+  if git -C "$CFG_PATHS_HETERO" fetch -q origin "+refs/heads/${_fetch_src}:${_fetch_dst}" 2>/dev/null; then
+    BASE_SHA="$(git -C "$CFG_PATHS_HETERO" rev-parse --verify "${_fetch_dst}^{commit}" 2>/dev/null || true)"
   fi
 fi
 [ -n "$BASE_SHA" ] || { write_rejection "base_unresolvable" 2; printf 'lane-launch: base %s does not resolve in the hetero clone\n' "$BASE_REF" >&2; exit 2; }
@@ -460,6 +464,14 @@ lifecycle_receipt() { # $1=event $2=rc — one JSON line per failed lifecycle ca
 # (else the config session), child id from the expanded child_template. Without a
 # resolvable identity OR the fleet CLI, the child events are SKIPPED with one
 # warning line and the dispatch proceeds unchanged (they never fail a run).
+# MUST-FIX child-start-after-dispatch: the `start` event fires BEFORE the
+# synchronous dispatch call (inside attempt_loop, right before
+# `bash "$CFG_PATHS_DISPATCH"`), so the fleet sees the seat as in-progress while
+# the run is actually running; the post-dispatch `lifecycle start` block keeps
+# the structured lifecycle notification. CHILD_START_FIRED keeps the pair
+# one-to-one: a lane_busy early exit calls fleet_child_event end as well, and
+# the run-end block only ends when start fired.
+CHILD_START_FIRED=0
 fleet_child_event() { # $1=start|end [extra fleet args...]
   local ev="$1"; shift
   local seat session cid
@@ -479,6 +491,18 @@ fleet_child_event() { # $1=start|end [extra fleet args...]
     --source external --engine "$ENGINE" --task "$TASK" "$@" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 0 ] || lane_log "child_event_failed $ev $TASK rc=$rc"
   return 0
+}
+# The start/end pair, one-to-one: start marks the pair as fired; end is only
+# emitted for a run that started (a refusal before dispatch never ends a
+# child the fleet never saw as in-progress).
+fleet_child_start() {
+  fleet_child_event start || true
+  CHILD_START_FIRED=1
+}
+fleet_child_end() { # [extra fleet args...]
+  [ "$CHILD_START_FIRED" = 1 ] || return 0
+  fleet_child_event end "$@" || true
+  CHILD_START_FIRED=0
 }
 
 # --- engine-stats append (paths.engine_stats): one JSON line per finished run, EVERY engine. ----
@@ -625,6 +649,13 @@ attempt_loop() {
     # The engine-stats model tracks the CURRENT attempt (a fallback records the
     # model it actually ran, not the first engine's).
     ENGINE_STATS_MODEL="$ENG_MODEL"
+    # MUST-FIX child-start-after-dispatch: the fleet child `start` event fires
+    # BEFORE the synchronous dispatch call, so the seat reads in-progress while
+    # the run is running. The lane-event `start` and the lifecycle `start` stay
+    # post-dispatch (they describe the ACCEPTED attempt; a lane_busy refusal
+    # never fabricates them). The pair stays one-to-one: the lane_busy exit
+    # below calls fleet_child_end too.
+    fleet_child_start
     env ${envargs[@]+"${envargs[@]}"} \
       bash "$CFG_PATHS_DISPATCH" \
         --fleet-task "$TASK" \
@@ -657,6 +688,9 @@ attempt_loop() {
       } catch {}
     ' <"$RESULT_JSON_FILE" 2>/dev/null || true)" = "lane_busy" ]; then
       cap_release
+      # MUST-FIX child-start-after-dispatch: the pre-dispatch start fired, so
+      # close the pair here — start/end stay one-to-one on the lane_busy exit.
+      fleet_child_end
       write_rejection "lane_busy" "$rc"
       printf '%s\n' "$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)" >&2
       return 10
@@ -690,7 +724,6 @@ attempt_loop() {
       ev --event start run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$cur"
       lane_log "start $SHORT engine=$cur"
       lifecycle start --task "$TASK" --short "$SHORT" --engine "$cur" --run-id "$RUN_ID"
-      fleet_child_event start
     fi
 
     # The hook receipt classifies the attempt. A crash without receipt is
@@ -776,7 +809,9 @@ ev --event end run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$ENGINE" \
 lane_log "end $SHORT terminal=$FINAL_STATUS rc=$DISPATCH_RC"
 write_run_receipt
 write_engine_stats
-fleet_child_event end --impl-status "$IMPL_STATUS" --terminal "$FINAL_STATUS"
+# MUST-FIX child-start-after-dispatch: the pair is closed here for every
+# terminal path; the lane_busy exit closes it inside attempt_loop instead.
+fleet_child_end --impl-status "$IMPL_STATUS" --terminal "$FINAL_STATUS"
 lifecycle end --task "$TASK" --short "$SHORT" --engine "$ENGINE" --run-id "$RUN_ID" \
   --impl-status "$IMPL_STATUS" --terminal "$FINAL_STATUS" --closeout-rc "$CLOSEOUT_RC"
 

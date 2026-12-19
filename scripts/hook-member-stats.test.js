@@ -145,15 +145,15 @@ test('prefers pairing source with fewest missing fields when block counts match'
   const base = Date.now() - 200000;
   const iso = offset => new Date(base + offset).toISOString();
   fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
-    { at: iso(0), hook: 'waiting-typed-guard', result: 'block' },
-    { at: iso(70000), hook: 'waiting-typed-guard', result: 'block' },
+    { at: iso(0), hook: 'bash-test-timeout-guard', result: 'block' },
+    { at: iso(70000), hook: 'bash-test-timeout-guard', result: 'block' },
     { at: iso(0), hook: 'owner-question-guard', result: 'block' }
   ].map(r => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
-    { at: iso(0), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
-    { at: iso(30000), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' },
-    { at: iso(70000), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
-    { at: iso(130001), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' }
+    { at: iso(0), hook: 'bash-test-timeout-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
+    { at: iso(30000), hook: 'bash-test-timeout-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' },
+    { at: iso(70000), hook: 'bash-test-timeout-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
+    { at: iso(130001), hook: 'bash-test-timeout-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' }
   ].map(r => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(dir, 'stop-aggregator-audit.jsonl'), JSON.stringify({
     at: iso(0), session: 'dual-s1', counter: 1, gate: 'owner-question-guard', verdict: 'block'
@@ -162,7 +162,7 @@ test('prefers pairing source with fewest missing fields when block counts match'
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
     '--days', '2', '--json'], { env }));
   const get = name => report.members.find(r => r.member === name);
-  assert.deepEqual(get('waiting-typed-guard').retry, { matched: 1, total: 2, ratio: 0.5 });
+  assert.deepEqual(get('bash-test-timeout-guard').retry, { matched: 1, total: 2, ratio: 0.5 });
   assert.deepEqual(get('owner-question-guard').retry, { status: '無法估計：記錄缺配對欄位', missing: ['tool', 'digest'] });
 });
 
@@ -205,20 +205,20 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
 
   fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
     // 1) Matched: same session, tool, sha16, len within 30s
-    { at: iso(0), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'aaaaaaaaaaaaaaaa', len: 42 } },
-    { at: iso(30000), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'aaaaaaaaaaaaaaaa', len: 42 } },
+    { at: iso(0), hook: 'bash-test-timeout-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'aaaaaaaaaaaaaaaa', len: 42 } },
+    { at: iso(30000), hook: 'bash-test-timeout-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'aaaaaaaaaaaaaaaa', len: 42 } },
     // 2) Unmatched: different len
-    { at: iso(70000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'bbbbbbbbbbbbbbbb', len: 10 } },
-    { at: iso(90000), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'bbbbbbbbbbbbbbbb', len: 11 } },
+    { at: iso(70000), hook: 'bash-test-timeout-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'bbbbbbbbbbbbbbbb', len: 10 } },
+    { at: iso(90000), hook: 'bash-test-timeout-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'bbbbbbbbbbbbbbbb', len: 11 } },
     // 3) Unmatched: > 60s (60001ms)
-    { at: iso(110000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'cccccccccccccccc', len: 20 } },
-    { at: iso(170001), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'cccccccccccccccc', len: 20 } },
+    { at: iso(110000), hook: 'bash-test-timeout-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'cccccccccccccccc', len: 20 } },
+    { at: iso(170001), hook: 'bash-test-timeout-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'cccccccccccccccc', len: 20 } },
     // 4) Unmatched: different tool
-    { at: iso(180000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'dddddddddddddddd', len: 20 } },
-    { at: iso(195000), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Read', digest: { sha16: 'dddddddddddddddd', len: 20 } },
+    { at: iso(180000), hook: 'bash-test-timeout-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'dddddddddddddddd', len: 20 } },
+    { at: iso(195000), hook: 'bash-test-timeout-guard', result: 'allow', session: 's1', tool: 'Read', digest: { sha16: 'dddddddddddddddd', len: 20 } },
     // 5) Unmatched: different session
-    { at: iso(210000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'eeeeeeeeeeeeeeee', len: 20 } },
-    { at: iso(225000), hook: 'waiting-typed-guard', result: 'allow', session: 's2', tool: 'Bash', digest: { sha16: 'eeeeeeeeeeeeeeee', len: 20 } },
+    { at: iso(210000), hook: 'bash-test-timeout-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'eeeeeeeeeeeeeeee', len: 20 } },
+    { at: iso(225000), hook: 'bash-test-timeout-guard', result: 'allow', session: 's2', tool: 'Bash', digest: { sha16: 'eeeeeeeeeeeeeeee', len: 20 } },
   ].map(r => JSON.stringify(r)).join('\n') + '\n');
 
   fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
@@ -231,11 +231,11 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
     '--days', '2', '--json'], { env }));
   const get = name => report.members.find(r => r.member === name);
-  assert.deepEqual(get('waiting-typed-guard').retry, { matched: 1, total: 5, ratio: 0.2 });
+  assert.deepEqual(get('bash-test-timeout-guard').retry, { matched: 1, total: 5, ratio: 0.2 });
   assert.deepEqual(get('fleet-send-work-order-guard').retry, { matched: 1, total: 1, ratio: 1 });
 
   const md = execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'), '--days', '2'], { env, encoding: 'utf8' });
-  assert.match(md, /waiting-typed-guard：1\/5（20\.0%）/);
+  assert.match(md, /bash-test-timeout-guard：1\/5（20\.0%）/);
   assert.match(md, /fleet-send-work-order-guard：1\/1（100\.0%）/);
 });
 

@@ -328,19 +328,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_QUOTA_WAIT_GUARD_MODE",
-      "kind": "env",
-      "audience": "user",
-      "default": "block",
-      "readers": [
-        "hooks/fleet-quota-wait-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "group": "Hook switches",
-      "relates": [],
-      "summary": "Mode of the fleet quota-wait guard hook: block (default) refuses a quota-wait command, anything else lets it through."
-    },
-    {
       "name": "AUTOPILOT_R5_FEEDBACK_DIR",
       "kind": "env",
       "audience": "internal",
@@ -11517,18 +11504,6 @@
       "default": "on",
       "readers": [
         "hooks/class-close-guard.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_WAITING_TYPED_GUARD",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": "on",
-      "readers": [
-        "hooks/waiting-typed-guard.js"
       ],
       "doc": null,
       "relates": []

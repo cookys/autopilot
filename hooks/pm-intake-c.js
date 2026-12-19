@@ -221,7 +221,7 @@ function scopeHasComplianceLine(text) {
 }
 
 // Scope strings of real `fleet task go` commands. Missing --scope is ''.
-// Words come from the shared bash lexer (continuations, escapes, comments), same walk as waiting-typed-guard.
+// Words come from the shared bash lexer (continuations, escapes, comments).
 function collectTaskGoScopes(command, scopes) {
   const { segs, subs } = lex(stripHeredocs(command));
   for (const s of segs) {

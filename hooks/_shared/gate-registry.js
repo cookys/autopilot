@@ -79,12 +79,7 @@ function registry(dir = path.dirname(__dirname), today = localDay(new Date()), e
     return id => {
       if (rows.has(id)) return rows.get(id);
       if (observers && observers.has(id)) return 'observer';
-      if (observers) {
-        const action = register(dir, id, today, env) ? 'run' : 'skipped_unregistered';
-        rows.set(id, action);
-        return action;
-      }
-      return 'run';
+      return 'skipped_unregistered';
     };
   } catch {
     return id => observers?.has(id) ? 'observer' : 'run';

@@ -90,37 +90,15 @@ gate_lookup() {
       chain=a[1]=="post-tool-chain"
       for (i=chain?3:1; i<=n; i++) {
         id=a[i]
-        action=(id in rows ? rows[id] : (id in observers ? "observer" : (ARGV[1]=="/dev/null" ? "run" : "auto_register")))
+        action=(id in rows ? rows[id] : (id in observers ? "observer" : "skipped_unregistered"))
         if (!chain) { print action; exit }
-        if (action ~ /^skipped_/ || action == "auto_register") { print "filter"; exit }
+        if (action ~ /^skipped_/) { print "filter"; exit }
       }
       print "observer"
     }
   ' "$gate_observers" "$gate_dir/gates-registry.tsv"
 }
-# Auto-registration for a gate the table does not list (PM 2026-12-19): the node module appends
-# one row under flock, records result=auto_registered, and the gate runs
-# this time. Failures keep the old skip (never block). The shell path forks node once per
-# unregistered gate; a registered table stays pure-sh with zero forks.
-gate_auto_register() {
-  [ -r "$gate_cli" ] || return 1
-  # `command -v node` first: without node the old skip must stay, with no message leaked.
-  command -v node >/dev/null 2>&1 || return 1
-  node - "$gate_cli" "$gate_dir" "$1" "$gate_today" <<'NODE' 2>/dev/null || return 1
-const [mod, dir, id, today] = process.argv.slice(2);
-try {
-  process.exit(require(mod).register(dir, id, today) ? 0 : 1);
-} catch {
-  process.exit(1);
-}
-NODE
-}
 gate_action=$(gate_lookup "$@" 2>/dev/null) || gate_action=run
-case $gate_action in
-  auto_register)
-    gate_today=$(date +%F) || gate_today=
-    if gate_auto_register "$name"; then gate_action=run; else gate_action=skipped_unregistered; fi ;;
-esac
 case $gate_action in
   skipped_*) gate_event "$gate_action" "$name"; exit 0 ;;
 esac

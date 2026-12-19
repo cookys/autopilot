@@ -34,7 +34,6 @@ const fs = require('fs');
 const assert = require('assert/strict');
 const [file, result] = process.argv.slice(2);
 if (!fs.existsSync(file)) process.exit(1);
-// A run may append more than one row (auto_registered precedes the resolution); the last one is the verdict.
 const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
 const event = JSON.parse(lines[lines.length - 1]);
 const digest = require('crypto').createHash('sha1').update('{"command":"fixture"}').digest('hex').slice(0, 12);
@@ -60,19 +59,10 @@ for mode in preload shell; do
   fi
   echo observer >"$nongate"
   echo "$header" >"$registry"
-  # An auto-registered gate runs this time: the probe denies (rc 2, deny row appended to the events).
-  check a 2 deny
-  grep -Fxq $'probe\tautopilot\t\t'"$(date +%F)"$'\t'"$(date -d +14days +%F)"$'\t1\t0\tautopilot\thook\thooks/probe.js' "$registry" || {
-    echo "FAIL a-auto-registered-row"; failures=$((failures+1)); }
-  node - "$events" <<'JS'
-const fs = require('fs');
-const assert = require('assert/strict');
-// The events file carries one row per gate resolution of this run: auto_registered first, deny second.
-const events = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-const first = events[0];
-assert.equal(first.gate, 'probe');
-assert.equal(first.result, 'auto_registered');
-JS
+  check a 0 skipped_unregistered
+  if grep -q $'^probe\t' "$registry"; then
+    echo "FAIL a-no-row"; failures=$((failures+1))
+  fi
   printf 'source\tkind\trepo\thard_exempt\tenabled\texpires\tadded_at\tincident\towner_repo\tid\nhooks/probe.js\thook\tautopilot\t0\t0\t2099-01-01\t2000-01-01\t\tautopilot\tprobe\n' >"$registry"
   check reordered 0 skipped_disabled
   row 2099-01-01 0 0
@@ -83,8 +73,8 @@ JS
   check d 2 deny
   rm "$registry"
   check e 2 deny
-  # The corrupt-table fail-open must not write a row: a gate missing from an unreadable table stays skipped.
-  if grep -q '^probe\t' "$registry" 2>/dev/null; then
+  # The missing-table fail-open must not create a registry row.
+  if grep -q $'^probe\t' "$registry" 2>/dev/null; then
     echo "FAIL e-no-row-on-corrupt"; failures=$((failures+1))
   fi
   echo "$header" >"$registry"
@@ -96,8 +86,14 @@ JS
   AUTOPILOT_GATE_EVENTS=off check off 2 none
   printf 'broken\n' >"$registry"
   check corrupt 2 deny
+  if grep -q $'^probe\t' "$registry"; then
+    echo "FAIL corrupt-no-row"; failures=$((failures+1))
+  fi
   printf '%s\nbad row\n' "$header" >"$registry"
   check bad-row 2 deny
+  if grep -q $'^probe\t' "$registry"; then
+    echo "FAIL bad-row-no-row"; failures=$((failures+1))
+  fi
 done
 export FLEET_HOOK_BIN="$box/bin" FLEET_HOOKQ_BIN="$box/q" FLEET_HOOK_OFF=0 AUTOPILOT_HOOKQ=1
 cat >"$box/bin" <<'SH'
@@ -124,16 +120,16 @@ for stem in ask-decision foreman-guard branch-protection inbox-drain-gate; do
   cp "$box/hooks/probe.js" "$box/hooks/$stem.js"
 done
 direct=$(node -p "Object.values(require('$hooks/hooks.json').hooks).flatMap(gs=>gs.flatMap(g=>g.hooks)).find(h=>h.command.endsWith('/ask-decision.js')).command")
-# Chain members are registered and executed on their first encounter.
+# Unregistered chain members pass without running or registering.
 echo "$header" >"$registry"
 echo observer >"$nongate"
 rm -f "$HOME/ran" "$events"
 rc=0
 sh "$hooks/fleet-hook-run.sh" post-tool-chain --pre foreman-guard <<<"$payload" >"$box/out" || rc=$?
-if [[ -e "$HOME/ran" ]] && grep -q auto_registered "$events" && grep -q '^foreman-guard' "$registry"; then
-  echo "PASS chain-auto-register"
+if [[ $rc == 0 && ! -e "$HOME/ran" && ! -s "$box/out" ]] && ! grep -q $'^foreman-guard\t' "$registry"; then
+  echo "PASS chain-unregistered"
 else
-  echo "FAIL chain-auto-register rc=$rc"
+  echo "FAIL chain-unregistered rc=$rc"
   failures=$((failures+1))
 fi
 # Check successful execution and warning output, rotation, and a failed log write.
@@ -155,9 +151,7 @@ unset AUTOPILOT_GATE_EVENTS AUTOPILOT_GUARD_STATS_MAX_BYTES
 cp "$hooks/gates-registry.tsv" "$registry"
 cp "$hooks/gates-nongate.txt" "$nongate"
 echo 'process.exit(2)' >"$box/hooks/probe.js"
-# The repo registry has no probe row, and an unregistered probe now auto-registers through a Node
-# fork. Register it disabled so the measured dispatch stays in pure shell (skipped_disabled exits 0)
-# and the median reflects the lookup, not a Node process fork.
+# Register probe disabled so the measured dispatch exercises the disabled lookup.
 printf 'probe\tautopilot\t\t2000-01-01\t2099-01-01\t0\t0\tautopilot\thook\thooks/probe.js\n' >>"$registry"
 # Measure the shell dispatch from bash to avoid charging a Node process fork to the lookup.
 times=()

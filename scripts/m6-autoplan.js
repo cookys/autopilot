@@ -64,6 +64,22 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._/@+-]+$/;
 
+// Temp worktrees live under os.tmpdir(); remove them on every exit path, including a signal
+// (a `finally` block does not run when SIGINT/SIGTERM kills the process).
+const _liveWt = new Map();
+function _cleanupWt(dir) {
+  const root = _liveWt.get(dir);
+  _liveWt.delete(dir);
+  try { if (root) gate.git(root, ['worktree', 'remove', '--force', dir]); } catch { /* best effort */ }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+}
+function _trackWt(dir, root) { _liveWt.set(dir, root); return dir; }
+function _cleanupAllWt() { for (const d of [..._liveWt.keys()]) _cleanupWt(d); }
+process.on('exit', _cleanupAllWt);
+for (const [sig, n] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) {
+  process.on(sig, () => { _cleanupAllWt(); process.exit(128 + n); });
+}
+
 function usage(stream = process.stdout) {
   stream.write(
     'Usage:\n' +
@@ -565,6 +581,7 @@ function runPlan(flags, counterPath) {
   let wtDir;
   try {
     wtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-autoplan-plan-'));
+    _trackWt(wtDir, repoRoot);
     const addWt = gate.git(repoRoot, ['worktree', 'add', '--detach', wtDir, baseSha]);
     if (addWt.status !== 0) {
       return stop(1, 'worktree_failed', (addWt.stderr || addWt.stdout || '').trim());
@@ -596,10 +613,7 @@ function runPlan(flags, counterPath) {
       return stop(1, 'update_ref_failed', (upd.stderr || upd.stdout || '').trim());
     }
   } finally {
-    if (wtDir) {
-      gate.git(repoRoot, ['worktree', 'remove', '--force', wtDir]);
-      fs.rmSync(wtDir, { recursive: true, force: true });
-    }
+    if (wtDir) _cleanupWt(wtDir);
   }
 
   appendCounter(counterPath, { ts: new Date().toISOString(), cmd: 'plan', result: 'generated', reason: 'plan_generated', branch: seedRef });
@@ -800,6 +814,7 @@ function runReceipt(flags, counterPath) {
   let wtDir;
   try {
     wtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-autoplan-rcpt-'));
+    _trackWt(wtDir, repoRoot);
     const addWt = gate.git(repoRoot, ['worktree', 'add', '--detach', wtDir, branchTip]);
     if (addWt.status !== 0) {
       return stop(1, 'worktree_failed', (addWt.stderr || addWt.stdout || '').trim());
@@ -889,10 +904,7 @@ function runReceipt(flags, counterPath) {
       }
     }
   } finally {
-    if (wtDir) {
-      gate.git(repoRoot, ['worktree', 'remove', '--force', wtDir]);
-      fs.rmSync(wtDir, { recursive: true, force: true });
-    }
+    if (wtDir) _cleanupWt(wtDir);
   }
 
   fs.mkdirSync(path.dirname(path.resolve(flags['out-body'])), { recursive: true });
@@ -961,6 +973,7 @@ if (require.main === module) {
 
 module.exports = {
   main,
+  _trackWt,
   parseBrief,
   validateScopePath,
   classifyLocalImplementer,

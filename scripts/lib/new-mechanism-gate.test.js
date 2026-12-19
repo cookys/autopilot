@@ -13,6 +13,15 @@ const CFG = fs.readFileSync(path.join(__dirname, 'managed-paths.json'), 'utf8');
 const lib = require('./new-mechanism-gate');
 const { classifyRelocation } = lib;
 
+// Every temp dir this file makes is removed when the process exits, pass or fail.
+const _tmps = [];
+function mkTmp(prefix) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  _tmps.push(d);
+  return d;
+}
+process.on('exit', () => { for (const d of _tmps) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
+
 const sh = (cwd, args, input) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', input, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null' } });
   assert.strictEqual(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
@@ -25,7 +34,7 @@ const PLAN_PREFIX = '# plan\nbody text\n\n';
 const scopeText = (items) => `\`\`\`yaml\nscope:\n  items:\n${items.map((i) => `    - {id: ${i.id}, repo: ${i.repo}, paths: [${i.paths.join(', ')}]}`).join('\n')}\n\`\`\`\n`;
 
 function mk(opts = {}) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-'));
+  const d = mkTmp('m6-');
   const root = path.join(d, 'repo'); const planRepo = path.join(d, 'pm'); const home = path.join(d, 'home');
   fs.mkdirSync(root); fs.mkdirSync(planRepo); fs.mkdirSync(home);
   sh(root, ['init', '-q', '-b', 'develop']); sh(planRepo, ['init', '-q', '-b', 'main']);
@@ -497,7 +506,7 @@ test('trunk resolution: 4-step precedence (autopilot.trunk > origin/HEAD > origi
   assert.strictEqual(lib.resolveTrunkRef(c.root), null);
 
   // Broken / non-git repo with omitted --base must classify as gate_error, not base_ref_missing
-  const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-nongit-'));
+  const nonGit = mkTmp('m6-nongit-');
   const broken = spawnSync('node', [CLI, '--mech-gate', '--repo-root', nonGit, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
   assert.strictEqual(broken.status, 0, broken.stdout + broken.stderr);
   const brokenOut = JSON.parse(broken.stdout.trim());
@@ -506,7 +515,7 @@ test('trunk resolution: 4-step precedence (autopilot.trunk > origin/HEAD > origi
 });
 
 test('trunk resolution: m6-pre-push.sh gates main-only repo and custom autopilot.trunk branch', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-prepush-trunk-'));
+  const d = mkTmp('m6-prepush-trunk-');
   const root = path.join(d, 'repo');
   const home = path.join(d, 'home');
   fs.mkdirSync(root); fs.mkdirSync(home);
@@ -742,7 +751,7 @@ function gitRaw(cwd, args, env) {
 
 // Real fast-forward: pre-merge-commit does not run, so only pre-push can refuse the new mechanism.
 function ffPush(change, after, hooksPath = '.githooks') {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-push-'));
+  const d = mkTmp('m6-push-');
   const root = path.join(d, 'repo'); const bare = path.join(d, 'bare.git'); const home = path.join(d, 'home');
   fs.mkdirSync(root); fs.mkdirSync(bare); fs.mkdirSync(home);
   const env = { HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_CONFIG_FILE: path.join(d, 'no-such-autopilot-config.json') };
@@ -848,7 +857,7 @@ test('a root commit is judged against the empty tree: docs-only passes, a new ho
     const vsub = sh(root, ['mktree'], `100755 blob ${vblob}\tvalidate.sh\n`);
     const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n040000 tree ${vsub}\tscripts\n`);
     const c = sh(root, ['commit-tree', tree, '-m', 'root']);
-    const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-root-'));
+    const bare = mkTmp('m6-root-');
     sh(bare, ['init', '-q', '--bare']);
     return gitRaw(root, ['push', bare, `${c}:refs/heads/main`], env);
   };
@@ -1087,7 +1096,7 @@ test('parseDiffLines: removedByFile attributes deleted lines to their source fil
 });
 
 function upstreamMerge(branchChange, upstreamChange, mergeStep, message = 'Merge origin/develop into branch') {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-um-'));
+  const d = mkTmp('m6-um-');
   const root = path.join(d, 'repo'); const home = path.join(d, 'home'); fs.mkdirSync(root); fs.mkdirSync(home);
   const env = { HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_CONFIG_FILE: path.join(d, 'none.json') };
   sh(root, ['init', '-q', '-b', 'develop']);

@@ -47,8 +47,10 @@ hce_start() {
     [ -n "${WT_LOCK_FD:-}" ] && exec {WT_LOCK_FD}>&-
     [ -n "${WT_BUDGET_LOCK_FD:-}" ] && exec {WT_BUDGET_LOCK_FD}>&-
     trap '' INT TERM HUP
+    trap 'rm -rf "$HCE_STATE_DIR"' EXIT   # every watcher exit path (error, set -e) removes the state dir
     _hce_watch "$owner" "$HCE_ID" "$runner" "$detail" "$HCE_STATE_DIR"
   ) &
+  _HCE_WATCHER_PID=$!
   disown 2>/dev/null || true
   return 0
 }
@@ -58,6 +60,11 @@ hce_end() {
   local rc="${1:-1}"
   case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
   { printf "%s" "$rc" > "$HCE_STATE_DIR/rc.tmp" && mv -f "$HCE_STATE_DIR/rc.tmp" "$HCE_STATE_DIR/rc"; } 2>/dev/null || true
+  # The watcher normally removes the state dir. If it is already gone (SIGKILLed, never started),
+  # nobody will: remove it here so an interrupted run leaves no hce-* behind.
+  if [ -n "${_HCE_WATCHER_PID:-}" ] && ! kill -0 "$_HCE_WATCHER_PID" 2>/dev/null; then
+    rm -rf "$HCE_STATE_DIR" 2>/dev/null || true
+  fi
   HCE_ID=""
   return 0
 }

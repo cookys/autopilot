@@ -30,14 +30,23 @@ const EV = fs.readFileSync(path.join(__dirname, 'fixtures', 'live-session-s10-ev
   .trim().split('\n').map((l) => JSON.parse(l));
 const SID = EV[0].session_id;
 
+// Every temp dir this file makes is removed when the process exits, pass or fail.
+const _tmps = [];
+function mkTmp(base, prefix) {
+  const d = fs.mkdtempSync(path.join(base, prefix));
+  _tmps.push(d);
+  return d;
+}
+process.on('exit', () => { for (const d of _tmps) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
+
 function shm(prefix) {
-  const base = fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir();
-  return fs.mkdtempSync(path.join(base, prefix));
+  const base = process.env.LIVE_HOOKS_SHM_BASE || (fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir());
+  return mkTmp(base, prefix);
 }
 function mkEnv(extra = {}) {
   const live = shm('lsh-live-');
   fs.chmodSync(live, 0o700);
-  return { live, env: { ...process.env, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'lsh-home-')), AUTOPILOT_LIVE_DIR: live, ...extra } };
+  return { live, env: { ...process.env, HOME: mkTmp(os.tmpdir(), 'lsh-home-'), AUTOPILOT_LIVE_DIR: live, ...extra } };
 }
 function run(hook, payload, env) {
   const r = spawnSync('node', [hook], { input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8', env });
@@ -260,7 +269,7 @@ test('TaskList with a stringified tool_response is accepted', () => {
 
 test('project_key resolved from a git cwd via src/status/project-key.js', () => {
   const { live, env } = mkEnv();
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'lsh-repo-'));
+  const repo = mkTmp(os.tmpdir(), 'lsh-repo-');
   execFileSync('git', ['init', '-q', repo]);
   feedT(env, 16, { cwd: repo });
   const { scopeFromCwd } = require('../src/status/project-key.js');

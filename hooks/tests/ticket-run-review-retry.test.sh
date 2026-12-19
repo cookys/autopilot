@@ -651,5 +651,175 @@ assert_contains "$(sed -n '2p' "$TEST_TMP/fake-args.txt")" \
   "--runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local" "Terra retries locally"
 # END terra
 
+# ---- 4l. review spend lane (Fleet-Task 01MA5X66WBNEEXMDNMR2FQRRKZ): the review call ALWAYS
+# carries --lane with a value; a valueless/missing --lane is the pre-fix shape supplier-preflight
+# refuses (exam lane "(missing)", step=lane — agyeff2/agyeff3 12-19 fell back to manual review).
+# The fixture repo's origin is a LOCAL PATH: laneFromRepo infers nothing there, so the default
+# lane must come out as "autopilot" — the fleet default (agent-event-emit), never empty.
+make_repo lane_default
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-lane-default.json"
+assert_eq "$TICKET_RC" "0" "lane: the default-lane run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "lane: the default-lane run merges"
+REVIEW_ARG_LINE_LANE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+# A valueless --lane shows up as the flag with nothing after it on the review call line:
+# the fake rails log one line per call, so match the --lane token followed by end-of-line.
+# (A "--lane <value>" pair never matches: the value is non-empty by construction.)
+case "$REVIEW_ARG_LINE_LANE" in
+  *"--lane") fail "lane: the review call carries a VALUELESS --lane (the pre-fix shape)" ;;
+esac
+assert_contains "$REVIEW_ARG_LINE_LANE" "--lane autopilot" \
+  "lane: the review call carries the default lane autopilot (repo origin infers nothing here)"
+# The env the review child inherits must carry the same lane: dispatch-review's own
+# AUTOPILOT_REVIEW_LANE fallback (and any child tooling) reads it, never "(missing)".
+
+# Negative control A (red when the fix is reverted): a mutant that drops the --lane emission
+# from review_seat_args — the pre-fix shape — must make the assertion above go red.
+make_repo lane_default_mut
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+LANE_MUT_DIR="$TEST_TMP/mutant-scripts-lane"; mkdir -p "$LANE_MUT_DIR"
+# Mutant: the WHOLE lane block reverts to the pre-fix shape — resolve_review_lane never runs,
+# REVIEW_LANE stays empty, and review_seat_args' [ -n ] guard emits no --lane at all. This is
+# exactly the shape the 12-19 runs carried (no --lane on the review call). The anchor is the
+# assignment with its column-0 start: the dry-run block's DRY_REVIEW_LANE line is indented and
+# must not be touched (the mutant's dry-run path keeps working).
+sed_mutant "$SCRIPT" "$LANE_MUT_DIR/ticket-run.sh" 's|^REVIEW_LANE="\$(resolve_review_lane)"$|REVIEW_LANE="" # MUTANT: lane resolution reverted to the pre-fix empty shape|'
+if cmp -s "$SCRIPT" "$LANE_MUT_DIR/ticket-run.sh"; then
+  fail "lane negative control: mutant identical to the real script (lane-emission anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$LANE_MUT_DIR/lib"
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$LANE_MUT_DIR/refill-claim.sh" 2>/dev/null || true
+  : > "$TEST_TMP/fake-args.txt"
+  : > "$FAKE_FLEET_LOG"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" \
+    TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+    TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+    TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" \
+    TICKET_RUN_BRANCH="feat/ticket" \
+    TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_OUT="$TEST_TMP/state-lane-default-mut.json" \
+    bash "$LANE_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-lane-default-mut.json" --no-push
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  LANE_MUT_RC=$?
+  # The mutant run itself still succeeds (the empty lane only breaks the PREFLIGHT, which the
+  # fake review does not run) — that is exactly why the bug reached production silently. What
+  # goes RED on the mutant is the load-bearing assertion above: "--lane autopilot" is absent
+  # from its review call, because the pre-fix shape carries no --lane at all.
+  assert_eq "0" "$LANE_MUT_RC" "lane negative control: the mutant still merges (the pre-fix shape failed only at the real preflight)"
+  # The mutant's review call carries NO --lane at all: the assertion that fails on it is the
+  # "--lane autopilot" one above (proving that assertion is load-bearing, not vacuous).
+  MUT_REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+  case "$MUT_REVIEW_ARG_LINE" in
+    *"--lane"*) fail "lane negative control: the mutant carried --lane — the emission anchor did not remove it" ;;
+  esac
+fi
+rm -rf "$LANE_MUT_DIR"
+
+# Negative control B (red when the fix is reverted): --review-lane is the explicit source; a
+# mutant that ignores it must fall back to the default instead of carrying the given lane.
+make_repo lane_flag
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-lane-flag.json" --review-lane 308
+assert_eq "$TICKET_RC" "0" "lane-flag: the explicit --review-lane run exits 0"
+REVIEW_ARG_LINE_FLAG="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$REVIEW_ARG_LINE_FLAG" "--lane 308" \
+  "lane-flag: --review-lane 308 rides the review call"
+LANE_FLAG_MUT_DIR="$TEST_TMP/mutant-scripts-lane-flag"; mkdir -p "$LANE_FLAG_MUT_DIR"
+sed_mutant "$SCRIPT" "$LANE_FLAG_MUT_DIR/ticket-run.sh" 's|^  local lane="\${REVIEW_LANE:-}" found=""$|  local lane="" found="" # MUTANT: --review-lane is ignored|'
+if cmp -s "$SCRIPT" "$LANE_FLAG_MUT_DIR/ticket-run.sh"; then
+  fail "lane-flag negative control: mutant identical to the real script (flag-source anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$LANE_FLAG_MUT_DIR/lib"
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$LANE_FLAG_MUT_DIR/refill-claim.sh" 2>/dev/null || true
+  : > "$TEST_TMP/fake-args.txt"
+  : > "$FAKE_FLEET_LOG"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" \
+    TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+    TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+    TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" \
+    TICKET_RUN_BRANCH="feat/ticket" \
+    TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_OUT="$TEST_TMP/state-lane-flag-mut.json" \
+    bash "$LANE_FLAG_MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-lane-flag-mut.json" --no-push --review-lane 308
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  LANE_FLAG_MUT_RC=$?
+  assert_eq "0" "$LANE_FLAG_MUT_RC" "lane-flag negative control: the mutant still runs (it must fall back to the default, not refuse)"
+  MUT_FLAG_REVIEW_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+  case "$MUT_FLAG_REVIEW_LINE" in
+    *"--lane 308"*) fail "lane-flag negative control: the mutant carried --review-lane's value — the flag source is load-bearing in the real script" ;;
+  esac
+  assert_contains "$MUT_FLAG_REVIEW_LINE" "--lane autopilot" \
+    "lane-flag negative control: the mutant falls back to the default lane (RED proof the real flag source works)"
+fi
+rm -rf "$LANE_FLAG_MUT_DIR"
+
+# ---- 4m. a brief `Lane: <slug>` header is the brief's declaration and rides the review ----
+make_repo lane_brief
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+LANE_BRIEF="$TEST_TMP/brief-lane-header.txt"
+printf 'Lane: 308\ndo the thing\n' > "$LANE_BRIEF"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" \
+  TICKET_RUN_BRANCH="feat/ticket" \
+  TICKET_RUN_FLEET="$FLEET_ID" \
+  TICKET_RUN_OUT="$TEST_TMP/state-lane-brief.json" \
+  bash "$SCRIPT" --brief "$LANE_BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-lane-brief.json" --no-push
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+LANE_BRIEF_RC=$?
+assert_eq "$LANE_BRIEF_RC" "0" "lane-brief: the brief-header run exits 0"
+LANE_BRIEF_REVIEW_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$LANE_BRIEF_REVIEW_LINE" "--lane 308" \
+  "lane-brief: the brief's Lane header rides the review call"
+
+# ---- 4n. an out-of-charset lane is refused BEFORE any dispatch (exit 2), never carried ----
+make_repo lane_bad
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-lane-bad.json" --review-lane "bad lane"
+assert_eq "2" "$TICKET_RC" "lane-bad: an out-of-charset --review-lane is refused (exit 2)"
+assert_not_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--lane" \
+  "lane-bad: nothing was dispatched with a bad lane"
+assert_not_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "bad lane" \
+  "lane-bad: the bad lane value never reaches a dispatch"
 
 finalize_test

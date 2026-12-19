@@ -276,7 +276,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>]
-       [--review-runner <runner>] [--review-model <id>] [--base <ref>] [--approved-sha <sha>]
+       [--review-runner <runner>] [--review-model <id>] [--review-lane <slug>] [--base <ref>] [--approved-sha <sha>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
        [--worktree-parent <abs dir>] [--live <name>=<sha>] [--known-red <file>] [--dry-run]
 
@@ -298,6 +298,10 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
                    tests log (--suites-result) to land-branch instead of re-running suites.
                    The path is resolved to an absolute one before any step runs (the
                    merge step reads it from inside the repo root).
+  --review-lane    the review spend lane passed to dispatch-review --lane (default: the
+                   resolved lane — $AUTOPILOT_REVIEW_LANE, $AUTOPILOT_LANE, a `Lane:`
+                   header in the brief, the repo origin inference, else "autopilot";
+                   an empty/'.'/'..'/out-of-charset value is refused, exit 2).
 EOF
   exit 2
 }
@@ -305,6 +309,7 @@ EOF
 # ---- args ----
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop" ; APPROVED_SHA=""
 IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL="" ; REVIEW_ENDPOINT=""
+REVIEW_LANE=""           # --review-lane: the review spend lane (see resolve_review_lane)
 WORKTREE_PARENT=""
 KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
@@ -322,6 +327,7 @@ while [ $# -gt 0 ]; do
     --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL="$2"; shift 2 ;;
     --review-runner) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_RUNNER="$2"; shift 2 ;;
     --review-model)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_MODEL="$2"; shift 2 ;;
+    --review-lane)   { [ $# -ge 2 ] && [ -n "${2:-}" ]; } || usage; REVIEW_LANE="$2"; shift 2 ;;
     --base)          [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE="$2"; shift 2 ;;
     --approved-sha)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; APPROVED_SHA="$2"; shift 2 ;;
     --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
@@ -1325,7 +1331,17 @@ review_pool() {
 
 # ---- dry-run: print the commands to stderr, execute nothing ----
 # (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
+# The review spend lane must be resolved BEFORE the dry-run prints its review line: the
+# dry-run line has to show what the real launch would carry (same rule as --runner above).
+# resolve_review_lane is defined further down (next to the review step) — this block only
+# calls it, and the case statement below validates the charset the review seat would ride.
 if [ "$DRY_RUN" -eq 1 ]; then
+  DRY_REVIEW_LANE="$(resolve_review_lane)"
+  case "$DRY_REVIEW_LANE" in
+    *[!A-Za-z0-9._-]* | '' | . | ..)
+      echo "ticket-run: review lane is empty, '.' or '..', or contains a character outside [A-Za-z0-9._-]" >&2
+      exit 2 ;;
+  esac
   # The seat the review would ride: the flag when given, else the resolve-dispatch table's
   # reviewer seat (the real run resolves it the same way — the dry-run line must show what
   # the launch would actually carry, not an empty --runner).
@@ -1347,7 +1363,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     else
       echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
     fi
-    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${DRY_REVIEW_RUNNER:+--runner $DRY_REVIEW_RUNNER} ${DRY_REVIEW_MODEL:+--model $DRY_REVIEW_MODEL} ${DRY_REVIEW_ENDPOINT:+--endpoint $DRY_REVIEW_ENDPOINT} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
+    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${DRY_REVIEW_RUNNER:+--runner $DRY_REVIEW_RUNNER} ${DRY_REVIEW_MODEL:+--model $DRY_REVIEW_MODEL} ${DRY_REVIEW_ENDPOINT:+--endpoint $DRY_REVIEW_ENDPOINT} --lane $DRY_REVIEW_LANE --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root <run worktree at $BRANCH tip> --base $BASE --fast --run   (cwd: detached worktree, repo-root never checked out)"
     echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config read from the $BASE ref via git show: .autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
     echo "[dry-run] merge:   in the run worktree: git checkout --detach develop && git fetch <remote> develop (ancestry-only sync) && git merge --no-ff $BRANCH && git push origin HEAD:develop   (repo-root's develop moves only via merge --ff-only / update-ref when not checked out; message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
@@ -1790,6 +1806,50 @@ review_pack_write() { # <cap> <round> — writes the convention pack to $REVIEW_
 # dispatch-review caps each runner at 5m by default; grok-4.7 at xhigh routinely needs longer and came back
 # rc=124 with no verdict (01M9KHSTJX, 2026-12-12). Stay under the outer TIMEOUT_REVIEW so the verdict is parsed.
 # The per-round --diff-file/--head-sha are appended inside run_review, once the tip is known.
+#
+# The review spend lane (Fleet-Task 01MA5X66WBNEEXMDNMR2FQRRKZ, 2026-12-19): dispatch-review's
+# supplier-preflight refuses a run with NO declared lane — the exam lane "(missing)" fails step=lane
+# before any runner spawn, and both seats (grok, agy) answered refused supplier_preflight on 12-19
+# (agyeff2/agyeff3), so the ticket fell back to manual review. ticket-run therefore RESOLVES the lane
+# itself and always hands dispatch-review a non-empty --lane (review_seat_args never emits a
+# valueless --lane). Source order: --review-lane, then $AUTOPILOT_REVIEW_LANE, then
+# $AUTOPILOT_LANE, then a `Lane: <slug>` header in the brief, then the repo origin inference
+# (data-class-policy.laneFromRepo — same rule dispatch-hetero check-lane uses), then "autopilot"
+# — the fleet's default lane (agent-event-emit). The gate is NOT relaxed: the resolved value
+# still rides the preflight; a lane that is not declared stays refused. The header scan mirrors
+# data-class-policy.laneFromPromptFile (the helper dispatch-hetero's check-lane and
+# lib/dispatch-command.js use), so all readers read the brief's Lane header the same way.
+resolve_review_lane() {
+  local lane="${REVIEW_LANE:-}" found=""
+  [ -n "$lane" ] || lane="${AUTOPILOT_REVIEW_LANE:-}"
+  [ -n "$lane" ] || lane="${AUTOPILOT_LANE:-}"
+  if [ -z "$lane" ] && [ -n "$BRIEF" ] && [ -f "$BRIEF" ] && [ -r "$BRIEF" ]; then
+    found="$(node -e 'process.stdout.write(require(process.argv[1]).laneFromPromptFile(process.argv[2])||"")' "$SELF_DIR/lib/data-class-policy.js" "$BRIEF" 2>/dev/null)" || found=""
+    # laneFromPromptFile returns '' for both "absent" and "present but empty" (its own
+    # fail-closed: an empty lane is unregistered, hence private). Set-but-empty must NOT
+    # fall through to a weaker source — the preflight has to judge the value the brief gave.
+    if [ -n "$found" ]; then
+      lane="$found"
+    elif head -20 "$BRIEF" | grep -qiE '^[[:space:]]*([-*][[:space:]]+)?(\*\*)?lane(\*\*)?[[:space:]]*:'; then
+      lane=""
+    fi
+  fi
+  # An explicit `Lane:` header (even set-but-empty) is the brief's declaration: never
+  # silently replaced by a weaker source — the preflight must judge the value given.
+  if [ -z "$lane" ] && [ -n "$REPO_ROOT" ] && [ -d "$REPO_ROOT" ]; then
+    lane="$(node -e 'process.stdout.write(require(process.argv[1]).laneFromRepo(process.argv[2])||"")' "$SELF_DIR/lib/data-class-policy.js" "$REPO_ROOT" 2>/dev/null)" || lane=""
+  fi
+  [ -n "$lane" ] || lane="autopilot"
+  printf '%s' "$lane"
+}
+# review_seat_args (below) appends --lane "$REVIEW_LANE" to every review call; resolve_review_lane
+# guarantees a non-empty, charset-validated value.
+REVIEW_LANE="$(resolve_review_lane)"
+case "$REVIEW_LANE" in
+  *[!A-Za-z0-9._-]* | '' | . | ..)
+    echo "ticket-run: review lane is empty, '.' or '..', or contains a character outside [A-Za-z0-9._-]" >&2
+    exit 2 ;;
+esac
 # No --review-runner of its own (the one-line `dispatch-ticket.sh <id>` path, b1319149b6): the
 # reviewer seat comes from the resolve-dispatch table (--role reviewer), the same way the
 # second-round ladder takes the implementer's next seat. An unresolvable seat leaves
@@ -1813,11 +1873,15 @@ fi
 # 01M9ZKE4F65CJRJ83ABDV3AXX4) replaces the seat for one call and must not touch the run's
 # seat bindings (the first attempt's record and the merge-message echo read them).
 TIMEOUT_REVIEW_MIN="$(( TIMEOUT_REVIEW / 60 - 5 ))m"
-review_seat_args() { # prints --runner/--model/--endpoint/--timeout for the CURRENT seat
+review_seat_args() { # prints --runner/--model/--endpoint/--lane/--timeout for the CURRENT seat
   local args=()
   [ -n "$REVIEW_RUNNER" ] && args+=(--runner "$REVIEW_RUNNER")
   [ -n "$REVIEW_MODEL" ] && args+=(--model "$REVIEW_MODEL")
   [ -n "${REVIEW_ENDPOINT:-}" ] && args+=(--endpoint "$REVIEW_ENDPOINT")
+  # The spend lane: resolved above (never empty — resolve_review_lane falls back to
+  # "autopilot"), so this flag always carries a value; a valueless --lane would be the
+  # pre-fix shape dispatch-review's supplier-preflight refuses (step=lane).
+  [ -n "${REVIEW_LANE:-}" ] && args+=(--lane "$REVIEW_LANE")
   args+=(--timeout "$TIMEOUT_REVIEW_MIN")
   printf '%s\n' "${args[@]}"
 }

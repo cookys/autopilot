@@ -261,7 +261,7 @@ function readStdin() {
 const PARALLEL_MEMBERS = [
   'intent-capture', 'audit-log', 'log-error',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
-  'suggest-compact', 'pm-output-cap', 'pm-terminal-call-guard'
+  'suggest-compact', 'pm-output-cap'
 ];
 
 const PARALLEL_SPEC = {
@@ -272,10 +272,7 @@ const PARALLEL_SPEC = {
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
   'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
-  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] },
-  // Receipt check of a waive accept (PM ruling A): warns and audits, never blocks. Same script as
-  // the pre gate in --post mode, so the wired-hook tally gains nothing.
-  'pm-terminal-call-guard': { matcher: 'mcp__fleet__task_accept', timeoutMs: 5000, args: ['--post'] }
+  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
 };
 
 // PreToolUse chain (`post-tool-chain.js --pre`): the synchronous guards that fire on Bash, in hooks.json order. Each keeps

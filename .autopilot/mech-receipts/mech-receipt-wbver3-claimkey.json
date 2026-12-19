@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-wbver3-claimkey.md@b98c8d1b041692e7f0b6ec6d5cc352f2622794b1#wbver3-claimkey",
+  "plan_base_sha": "b98c8d1b041692e7f0b6ec6d5cc352f2622794b1",
+  "trio_artifact": "trio-wbver3-claimkey.json",
+  "pm_ruling": "01MA60H8R4AGGKV06DC7REXXE3",
+  "note": "PM ruling 01MA60H8R4AGGKV06DC7REXXE3: one single-seat SHIP-AS-IS review (of a5fd2b62269e0b82bfab82a08f3a35e9b3027649) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "wbver3-claimkey",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a5fd2b62269e0b82bfab82a08f3a35e9b3027649",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/ticket-run.sh claim-gate revisionOf plus writeback re-check, scripts/refill-claim.sh version verb, scripts/lib/ticket-claim-key.js revisionOf/digestOf, hooks/tests/ticket-run-integration.test.sh cases (a)-(d), scripts/lib/ticket-claim-key.test.js NC1-NC3, codex mirrors of ticket-run.sh/refill-claim.sh/ticket-claim-key.js/config-keys.json; evidence=writeback calls revisionOf(doc) with candidate order [task.revision, revision] and never reads task.version, empty revision falls back to digestOf(task) (sha256 hex slice 32, same bytes as the old inline hash), a differing or newly appearing revision calls bad(\"version_changed\"), case (b) keeps a top-level revision beside a task object so a flat-only read would miss it, case (d) flips a revision-less row to one with a revision, NC1 asserts free-text version yields \"\", and the four codex runtime copies match the scripts side with no 32+ char base64 literal; conclusion=the frozen spec (same claim key, real revision changes still version_changed, cases a-d, mirror) is met and the prior doc-vs-flat gap is closed, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-DG7Q29",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4fbae0e1222068b8db10ad8814c5cf1273882994c60496f99c436e806c829a83",
+      "head_sha": "a5fd2b62269e0b82bfab82a08f3a35e9b3027649"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "b445d9cadc8a5b5079a4e21bafa454c187caf17d",
+      "after": "5fbeb5a00cc99be07a458900889a205637e8ab95"
+    },
+    {
+      "path": "scripts/lib/ticket-claim-key.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ca09cd6723fc91790c60f22ab7dd101acb592813"
+    },
+    {
+      "path": "scripts/refill-claim.sh",
+      "mode": "100755",
+      "before": "a9ce0adca04100c04d59e0eeb0371a4179fd3dea",
+      "after": "0770a2b15cb0aa3f719619ce22ba48e9e9b491ca"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "cf5b23147180d31fcf8b904322ebf263aef18ee6",
+      "after": "e884c6f2abd17bb67828f051e13f7015dfc06a35"
+    }
+  ]
+}

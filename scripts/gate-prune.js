@@ -343,7 +343,7 @@ function main() {
     const cbr = tp === 0 ? Infinity : costMin / (tp * BLOCK_MIN);
     const added = Date.parse(g.addedAt);
     const start = Number.isFinite(added) && ev.earliest !== null ? Math.max(added, ev.earliest) : null;
-    const remainingDays = start === null ? null : Math.max(0, Math.ceil((start + WINDOW_DAYS * 86400000 - nowMs) / 86400000));
+    const remainingDays = start === null ? WINDOW_DAYS : Math.max(0, Math.ceil((start + WINDOW_DAYS * 86400000 - nowMs) / 86400000));
     const observing = remainingDays === null || remainingDays > 0;
     const hit = !observing && !g.hardExempt && (tp === 0 || a.frictionRate > FRICTION_MAX || cbr > CBR_MAX);
     // The JSON row (snake_case) is built separately from the ticket reading (camelCase): cbr is Infinity for the

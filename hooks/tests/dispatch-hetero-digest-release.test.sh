@@ -30,8 +30,10 @@ extract "$REPO_ROOT/scripts/dispatch-hetero.sh" > "$T/new.fn"
 # Pre-fix body: require the recorded holder (parsed from acquire output) to equal the hub holder.
 node -e '
   const fs=require("fs"); let t=fs.readFileSync(process.argv[1],"utf8");
-  t=t.replace(/if \[ "\$holder" != "mine" \] && \{ (\[ -z "\$DIGEST_LOCK_HOLDER" \] \|\| \[ "\$holder" != "\$DIGEST_LOCK_HOLDER" \]); \}; then/, "if $1; then");
-  if (!/^  if \[ -z/m.test(t)) process.exit(1); fs.writeFileSync(process.argv[2], t);
+  const cur="  if [ \"$holder\" != \"mine\" ] && { [ -z \"$DIGEST_LOCK_HOLDER\" ] || [ \"$holder\" != \"$DIGEST_LOCK_HOLDER\" ]; }; then";
+  const old="  if [ -z \"$DIGEST_LOCK_HOLDER\" ] || [ \"$holder\" != \"$DIGEST_LOCK_HOLDER\" ]; then";
+  if (!t.includes(cur)) process.exit(1);
+  fs.writeFileSync(process.argv[2], t.split(cur).join(old));
 ' "$T/new.fn" "$T/old.fn" || { echo 'FAIL cannot build pre-fix control' >&2; exit 1; }
 
 run_state() { # <fn-file> <terminal state> -> 0 if lock gone at end
@@ -54,6 +56,7 @@ run_state() { # <fn-file> <terminal state> -> 0 if lock gone at end
 for st in ok escalated needs_fix red precondition_failed; do
   run_state "$T/new.fn" "$st" || { echo "FAIL $st: lock leaked with the fix" >&2; exit 1; }
   grep -q '^lock release digest:TASK1' "$FAKE_DIR/calls" || { echo "FAIL $st: no release call" >&2; exit 1; }
+  echo "PASS $st: digest lock released"
 done
 echo 'PASS release on ok/escalated/needs_fix/red/precondition_failed'
 # Only our own lock: a row that says mine:false with no recorded holder must stay untouched.

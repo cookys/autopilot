@@ -2012,6 +2012,7 @@ cleanup() {
   _cleanup_rc=$?
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_rc"
   rm -f "$PROMPT_FILE" "$BLOCK_FILE"
+  [ -n "${REVIEW_DIFF_FILTERED:-}" ] && rm -f "$REVIEW_DIFF_FILTERED"
   [ -n "${_SUP_PAYLOAD:-}" ] && rm -f "$_SUP_PAYLOAD"
   [ -n "${_SUP_ERR:-}" ] && rm -f "$_SUP_ERR"
   [ -n "$FRAME_CLOSE_FILE" ] && rm -f "$FRAME_CLOSE_FILE"
@@ -2266,6 +2267,32 @@ review_manifest_finalize() {
 }
 write_review_manifest
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-review: run_id=${REVIEW_RUN_ID} manifest=${REVIEW_MANIFEST_FILE:-none} (watch: scripts/dispatch-status.js --run ${REVIEW_RUN_ID})" >&2
+# Generated code (gen/**, *_pb.ts, linguist-generated=true ...) is dropped from the outbound diff and named in a
+# "生成碼略過" line: a committed protobuf descriptor is one huge base64 line the outbound scan would otherwise refuse
+# for the whole review. The scan rules stay as they are. A diff of generated files only is refused (nothing to review).
+REVIEW_DIFF_FILTERED="$(mktemp -t dispatch-review-diff-XXXXXX)"
+# Attribute base = review merge-base (never the worktree or the diff directory): the branch under review must not
+# exempt its own files. AUTOPILOT_REVIEW_BASE overrides; otherwise merge-base HEAD with develop/main. None = no skip.
+_gf_base=""
+_gf_ref="${AUTOPILOT_REVIEW_BASE:-}"
+if [ -z "$_gf_ref" ]; then
+  for _gf_c in develop origin/develop main origin/main master; do
+    git rev-parse --verify -q "$_gf_c^{commit}" >/dev/null 2>&1 && { _gf_ref="$_gf_c"; break; }
+  done
+fi
+[ -z "$_gf_ref" ] || _gf_base="$(git merge-base HEAD "$_gf_ref" 2>/dev/null)" || _gf_base=""
+_gf_args=()
+[ -z "$_gf_base" ] || _gf_args=(--repo "$PWD" --base "$_gf_base")
+node "$_REVIEW_SELF_DIR/lib/review-diff-generated-filter.js" --in "$DIFF_FILE" --out "$REVIEW_DIFF_FILTERED" "${_gf_args[@]}" >/dev/null
+_gf_rc=$?
+if [ "$_gf_rc" -eq 3 ]; then
+  die_precondition "generated_only_diff: every file in the diff is generated code; nothing to review"
+elif [ "$_gf_rc" -ne 0 ]; then
+  die_precondition "generated_filter_failed rc=$_gf_rc"
+fi
+DIFF_FILE_ORIG="$DIFF_FILE"
+DIFF_FILE="$REVIEW_DIFF_FILTERED"
+unset _gf_args _gf_base _gf_ref _gf_c _gf_rc
 # Context-window gate. This REPLACES a former hardcoded 96 KB advisory: a fixed byte
 # threshold is meaningless once the target engine's real window is known (the same diff
 # that overflows gpt-5.3-codex-spark's 121600 window is comfortable inside grok-4.5's

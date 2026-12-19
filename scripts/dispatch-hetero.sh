@@ -641,6 +641,22 @@ exec {HETERO_ORIG_STDERR}>&2
 # re-exec sites close it themselves before exec so the next process does not inherit it.
 export HETERO_ORIG_STDERR
 
+# The calling launcher (scripts/lane-launch.sh) holds the engine capacity slot flock on an
+# inherited fd while the dispatch runs. This rail never uses those fds, but it spawns
+# detached children (end-sweep reap, ticket reclaim, relay step, wall-watchdog sleeper)
+# that can outlive this process: one inheriting a slot fd would keep the launcher's lock
+# alive long after cap_release (the end-sweep's timeout holds it up to 2 minutes), and
+# lanes probing the slot read a phantom holder. Close our copies of the capacity slot
+# files at startup. The launcher's own fd is a separate fd on the same open file
+# description, so this does not disturb the lock it legitimately holds for the attempt.
+# Fail-open: no /proc (masked sandbox) means nothing matches and nothing changes.
+for _lane_slot_fd in /proc/self/fd/*; do
+  _lane_slot_target="$(readlink "$_lane_slot_fd" 2>/dev/null)" || continue
+  case "$_lane_slot_target" in
+    */engines/*/slot.*) eval "exec ${_lane_slot_fd##*/}>&-" 2>/dev/null || true ;;
+  esac
+done
+
 # Full original argv, before any shift. Bench-window re-exec rebuilds the next
 # engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
 ORIG_ARGS=("$@")

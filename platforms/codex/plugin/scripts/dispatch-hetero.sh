@@ -42,11 +42,7 @@
 #                                             #   Before any worktree: check-fleet-task-merged.js
 #                                             #   (--repo-root this checkout, --target origin/develop, --json).
 #                                             #   A merged task exits 3 (status refused, reason already_merged)
-#                                             #   unless --allow-merged. An umbrella task (AUTOPILOT_FLEET_BIN,
-#                                             #   default fleet, tasks --all --json, 20s; any parent_task_id equals
-#                                             #   this id) exits 3 (reason umbrella_task)
-#                                             #   unless --allow-umbrella. Missing fleet, timeout, bad output, or a
-#                                             #   checker failure continues and adds preflight_warning.
+#                                             #   unless --allow-merged. Checker failure adds preflight_warning.
 #       [--reclaim]                          # disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK):
 #                                             #   the disk guard then needs only 1 GiB free instead of
 #                                             #   the 20% / 100 GiB rules, so a P0 cleanup ticket still
@@ -54,7 +50,7 @@
 #                                             #   whole line "Reclaim: disk" in the --prompt-file brief.
 #       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
 #                                             #   Result JSON includes allow_merged:true.
-#       [--allow-umbrella]                    # Dispatch an umbrella task. Prefer a child task.
+#       [--allow-umbrella]                    # 已無作用，保留相容。
 #       [--fill-file <file>]                  # wake-brief text carrying the courier [fill] block.
 #                                             #   With no --fleet-task, no env task and no
 #                                             #   Fleet-Task line in the brief, the oldest listed task nobody claimed
@@ -955,8 +951,7 @@ FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task 
 FLEET_TASK_CLI=0       # 1 only when --fleet-task was on the command line (preflight does not follow an inherited id)
 ALLOW_PARALLEL=0
 ALLOW_MERGED=0         # --allow-merged: a task already on origin/develop may still dispatch
-ALLOW_UMBRELLA=0       # --allow-umbrella: a task that already has children may still dispatch
-PREFLIGHT_WARNING=""   # fail-open note for the merged / umbrella checks; empty when both ran clean
+PREFLIGHT_WARNING=""   # fail-open note for the merged check; empty when it ran clean
 RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
@@ -2479,7 +2474,7 @@ task_fail_line_mode() {
     verify_timeout) printf '%s' skip; return 0 ;;
     # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
     # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
-    umbrella_task|already_merged) printf '%s' skip; return 0 ;;
+    already_merged) printf '%s' skip; return 0 ;;
   esac
   if [ "$status" = "no_op" ] && [ "${OUTCOME_EXIT:-1}" = "0" ]; then
     printf '%s' skip
@@ -5271,7 +5266,7 @@ while [ $# -gt 0 ]; do
       FLEET_TASK_ARG="$2"; FLEET_TASK_CLI=1; shift 2 ;;
     --allow-parallel) ALLOW_PARALLEL=1; shift ;;
     --allow-merged) ALLOW_MERGED=1; shift ;;
-    --allow-umbrella) ALLOW_UMBRELLA=1; shift ;;
+    --allow-umbrella) shift ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --fill-file) FILL_FILE_ARG="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
@@ -7575,8 +7570,7 @@ else
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN (install Antigravity CLI or pass --agy-bin)"
 fi
 
-# T5: a --fleet-task that already landed on origin/develop, or that is an umbrella
-# (some other task's parent_task_id), does not get a new branch. Both checks fail open.
+# T5: a --fleet-task already landed on origin/develop does not get a new branch.
 fleet_task_preflight() {
   [ "${FLEET_TASK_CLI:-0}" -eq 1 ] || return 0
   _pf_warn() {
@@ -7596,7 +7590,7 @@ fleet_task_preflight() {
     record_task_fail_line "$1" "" "$1"
     exit 3
   }
-  local repo merged_out merged_rc parsed kind sha fleet_out fleet_rc umb fleet_bin
+  local repo merged_out merged_rc parsed kind sha
   # This checkout only. A leaked GIT_DIR must not make origin/develop mean another repo.
   repo="$(env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$repo" ] || repo="."
@@ -7629,46 +7623,7 @@ fleet_task_preflight() {
   else
     _pf_warn "check-fleet-task-merged 無法判斷（rc ${merged_rc}），照常派工"
   fi
-  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
-  if ! command -v "$fleet_bin" >/dev/null 2>&1; then
-    _pf_warn "fleet 不在 PATH，傘形單檢查略過"
-    return 0
-  fi
-  fleet_out="$(timeout 20 "$fleet_bin" tasks --all --json 2>/dev/null)"
-  fleet_rc=$?
-  if [ "$fleet_rc" -ne 0 ]; then
-    _pf_warn "fleet tasks --all --json 失敗（rc ${fleet_rc}），傘形單檢查略過"
-    return 0
-  fi
-  umb="$(printf '%s' "$fleet_out" | node -e '
-    let s = "";
-    process.stdin.on("data", (d) => { s += d; });
-    process.stdin.on("end", () => {
-      let j;
-      try { j = JSON.parse(s); } catch (e) { process.stdout.write("bad"); return; }
-      const rows = Array.isArray(j) ? j : (j && Array.isArray(j.tasks) ? j.tasks : null);
-      if (!rows) { process.stdout.write("bad"); return; }
-      const id = process.argv[1];
-      const hit = rows.some((t) => {
-        if (!t || typeof t !== "object") return false;
-        const p = t.parent_task_id != null && t.parent_task_id !== "" ? String(t.parent_task_id)
-          : (t.parent_id != null && t.parent_id !== "" ? String(t.parent_id) : "");
-        return p === id;
-      });
-      process.stdout.write(hit ? "umbrella" : "clear");
-    });
-  ' "$FLEET_TASK_ARG")"
-  case "$umb" in
-    umbrella)
-      # A --fleet-readonly dispatch opens no branch, and umbrella tasks are the ones most
-      # often parked waiting on a readback (PM 01M9PG7V95): it is never refused as umbrella.
-      if [ "$ALLOW_UMBRELLA" -ne 1 ] && [ "$FLEET_READONLY" -ne 1 ]; then
-        _pf_refuse "umbrella_task" "傘形單不開新分支，請派到子單：fleet dispatch <自己席位> --parent ${FLEET_TASK_ARG:-<傘形單號>} --size S -- '<子項內容>'，再用子單號重跑；確定要在傘形單上做加 --allow-umbrella" ""
-      fi
-      ;;
-    clear) ;;
-    *) _pf_warn "fleet tasks 輸出無法解析，傘形單檢查略過" ;;
-  esac
+
 }
 
 fleet_task_preflight

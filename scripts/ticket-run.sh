@@ -1523,7 +1523,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
       COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
       WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-      # The rail's own refusal reason (e.g. umbrella_task / already_merged from the pre-flight
+      # The rail's own refusal reason (e.g. already_merged from the pre-flight
       # refusal JSON, status "refused"): carried into the terminal detail as impl_reason so the
       # refill failure record names the real cause instead of the "skipped" step statuses.
       IMPL_REASON="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.reason==="string"&&j.reason.trim()?j.reason.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"

@@ -190,13 +190,14 @@ function captureStdinPayload(raw) {
   } catch { /* non-JSON stdin: ignore */ }
 }
 
-function tapStdinOnce() {
+function tapStdinOnce(onRead) {
   if (stdinTapped) return;
   stdinTapped = true;
   const origReadFileSync = fs.readFileSync;
   function tapReadFileSync(file, ...rest) {
     const res = origReadFileSync.call(fs, file, ...rest);
     if (file === 0 || file === '/dev/stdin') {
+      if (onRead) onRead(res);
       captureStdinPayload(res);
       if (fs.readFileSync === tapReadFileSync) fs.readFileSync = origReadFileSync;
     }
@@ -258,10 +259,45 @@ function recordStat(hook, result, seconds, env = process.env, fields = null) {
     row.cpu_user_s = Math.round(ru.userCPUTime / 1000) / 1000;
     row.cpu_sys_s = Math.round(ru.systemCPUTime / 1000) / 1000;
     row.max_rss_kb = ru.maxRSS;
-    // non-blocking open, then check the opened descriptor: a FIFO must never hold up a guard's exit
-    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK, 0o600);
-    try { if (fs.fstatSync(fd).isFile()) fs.writeSync(fd, `${JSON.stringify(row)}\n`); } finally { fs.closeSync(fd); }
+    appendMeasurement(file, row);
   } catch { /* measurement only */ }
+}
+
+function appendMeasurement(file, row) {
+  // non-blocking open, then check the opened descriptor: a FIFO must never hold up a guard's exit
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK, 0o600);
+  try { if (fs.fstatSync(fd).isFile()) fs.writeSync(fd, `${JSON.stringify(row)}\n`); } finally { fs.closeSync(fd); }
+}
+
+// Gate events never change the hook's verdict, even on a broken state volume.
+function recordGate(gate, result, ms, raw, env = process.env) {
+  try {
+    const override = envVar(env, 'AUTOPILOT_GATE_EVENTS');
+    if (override === 'off') return;
+    const state = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state');
+    const file = override || path.join(state, 'autopilot', 'gate-events.jsonl');
+    let payload;
+    try { payload = JSON.parse(raw); } catch { /* empty or invalid stdin */ }
+    const input = payload?.tool_input;
+    const text = typeof input === 'string' ? input : JSON.stringify(input) ?? '';
+    // Slice by Unicode code point without copying an entire large tool input.
+    const prefix = Array.from(text.slice(0, 400)).slice(0, 200).join('');
+    const digest = crypto.createHash('sha1').update(prefix).digest('hex').slice(0, 12);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    rotateStatsIfNeeded(file, statsMaxBytes(env));
+    appendMeasurement(file, {
+      at: new Date().toISOString(), gate, seat: env.FLEET_SEAT || '', result,
+      ms: Math.max(0, Math.round(ms) || 0),
+      tool: typeof payload?.tool_name === 'string' ? payload.tool_name : '', digest,
+    });
+  } catch { /* measurement only */ }
+}
+
+function gateResult(code, out, marker) {
+  const kind = classify(code, String(out || ''));
+  if (kind === 'block' || marker === 'block') return 'deny';
+  if (marker === 'warn' || kind !== 'allow') return 'warn';
+  return 'allow';
 }
 
 function classify(code, out) {
@@ -278,13 +314,17 @@ function armStats(hook, mod) {
   if (require.main !== mod) return;
   tapStdinOnce();
   if (!statsPath()) return;
+  observeOutput((code, out) => recordStat(hook, classify(code, out), process.uptime(), process.env, capturedFields));
+}
+
+function observeOutput(onExit) {
   let out = '';
   const keep = (chunk) => { if (out.length < 65536) out += String(chunk); };
   const write = process.stdout.write;
   process.stdout.write = function tap(chunk, ...rest) { keep(chunk); return write.call(this, chunk, ...rest); };
   const writeSync = fs.writeSync;
   fs.writeSync = function tapSync(fd, chunk, ...rest) { if (fd === 1) keep(chunk); return writeSync.call(fs, fd, chunk, ...rest); };
-  process.on('exit', (code) => recordStat(hook, classify(code, out), process.uptime(), process.env, capturedFields));
+  process.on('exit', (code) => onExit(code, out));
 }
 
 function readStats(file) {
@@ -345,6 +385,6 @@ function cli(argv) {
   else { process.stderr.write('usage: hook-log.js report | stat <name> <rc> <ms>\n'); process.exitCode = 64; }
 }
 
-module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
+module.exports = { tapStdinOnce, observeOutput, recordGate, gateResult, logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
 
 if (require.main === module) cli(process.argv.slice(2));

@@ -111,44 +111,14 @@ args="$(cat "$TICKET_RUN_ARGS_FILE")"
 assert_contains "$args" "--fleet-task $ID_B" "case2: waiting_on P0 ticket skipped, ID_B picked"
 assert_not_contains "$args" "$ID_C" "case2: the waiting_on ticket never appears"
 
-# ---- case 2b: an umbrella ticket (a child row names it as parent) is never picked -------------------------
-# ID_D is P0 and OLDEST — without the umbrella filter it would sort first and be picked. The queue
-# also carries ID_E, whose parent_task_id is ID_D, so ID_D is an umbrella: dispatch-hetero's
-# pre-flight would refuse it (reason umbrella_task, rc 3) and the pick must skip it instead.
-# The pick falls to ID_B (the next startable). Shown RED before GREEN with the mutant below.
+# ---- case 2b: a ticket with a child is eligible ---------------------------------
 setup_fleet
+node -e 'const fs=require("fs"), p=process.argv[1], rows=JSON.parse(fs.readFileSync(p)); rows.find(r=>r.task_id===process.argv[2]).state="open"; fs.writeFileSync(p,JSON.stringify(rows));' "$FLEET_MODE_DIR/queue" "$ID_D"
 out="$(run_refill)"; rc=$?
 assert_eq "$rc" "0" "case2b: exit 0"
 settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
 args="$(cat "$TICKET_RUN_ARGS_FILE")"
-assert_contains "$args" "--fleet-task $ID_B" "case2b: the umbrella ID_D skipped, ID_B picked"
-assert_not_contains "$args" "$ID_D" "case2b: the umbrella ticket never appears in the dispatch"
-assert_not_contains "$args" "$ID_E" "case2b: the umbrella's child is not claimed as the parent"
-
-# RED: a mutant with the umbrella exclusion removed picks ID_D (P0 oldest) — proof the filter is
-# load-bearing. The mutant lives beside the checker it resolves, same as case 5.
-MUTANT_UMB_DIR="$TEST_TMP/mutant-umb-scripts"; mkdir -p "$MUTANT_UMB_DIR"
-sed 's|if (rows.some(c => c && typeof c === "object" && c !== r && String(c.parent_task_id ?? "") === id)) {|if (false) {|' "$SCRIPT" > "$MUTANT_UMB_DIR/dispatch-refill.sh"
-if cmp -s "$SCRIPT" "$MUTANT_UMB_DIR/dispatch-refill.sh"; then
-  fail "case2b: mutant identical to the real script (mutation anchor missed)"
-else
-  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT_UMB_DIR/check-fleet-task-merged.js"
-  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT_UMB_DIR/lib"
-  setup_fleet
-  out_m="$(bash "$MUTANT_UMB_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"
-  assert_contains "$out_m" "refill: dispatched" "case2b: mutant dispatched (proof the filter decides the pick)"
-  settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
-  args_m="$(cat "$TICKET_RUN_ARGS_FILE")"
-  # RED: under the mutant the umbrella ID_D is picked — proof the filter decides the pick.
-  assert_contains "$args_m" "--fleet-task $ID_D" "case2b: RED — the mutant picked the umbrella ticket (filter is load-bearing)"
-  # GREEN again: the real script, same queue, never picks it.
-  setup_fleet
-  out_g="$(run_refill)"; assert_eq "$?" "0" "case2b: real script exit 0"
-  settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
-  args_g="$(cat "$TICKET_RUN_ARGS_FILE")"
-  assert_contains "$args_g" "--fleet-task $ID_B" "case2b: GREEN — the real script picked ID_B"
-  assert_not_contains "$args_g" "$ID_D" "case2b: GREEN — the real script never picks the umbrella ticket"
-fi
+assert_contains "$args" "--fleet-task $ID_D" "case2b: parent ticket picked"
 
 # ---- case 5 (negative control): the waiting_on filter is load-bearing ------------------------------------
 # Mutant: replace the waiting_on exclusion's test with `false` (sed on a copy). With the mutant, the

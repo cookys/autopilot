@@ -1,0 +1,58 @@
+{
+  "plan": "autopilot:project/plans/2026-12-19-lane-launch-example.md@d83232ff6c23e1e926a4b773486304c9e06d324f#lane-launch-example",
+  "plan_base_sha": "d83232ff6c23e1e926a4b773486304c9e06d324f",
+  "trio_artifact": "trio-lane-launch-example.json",
+  "pm_ruling": "01MA63E4GQJN62ETGVD7WQBGK2",
+  "note": "PM ruling 01MA63E4GQJN62ETGVD7WQBGK2: one single-seat SHIP-AS-IS review (of b8194a164a49f4839f7f86586cf293cc4ef3c9e4) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "lane-launch-example",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b8194a164a49f4839f7f86586cf293cc4ef3c9e4",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=example JSON schema and paths in docs/examples/lane-launch.autopilot--claude.config.json, positive/negative validation logic and quoting in scripts/test-lane-config-example.sh, sync-codex-plugin-skills.sh single-line DOC_FILES invariant, codex plugin mirror parity, and docs/index/README entries; evidence=the example config is valid JSON with schema 1, allowlisted absolute paths, valid dispatch_flags/fallback/timeouts, test-lane-config-example.sh (0755) validates both grok and terra and rejects a schema-2 mutation inside a trapped mktemp dir with all paths quoted, DOC_FILES keeps all entries on one line, and all four mirrored paths under platforms/codex/plugin/ match their source files byte-for-byte; conclusion=all in-scope files are correct, complete, and consistent with no concrete failure remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SuvsM4",
+      "error": null,
+      "usage": {
+        "total_tokens": 13871,
+        "input_tokens": 8226,
+        "output_tokens": 5645,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7e3b46da01bdc7637976b75c7a5d1b47024abe006631466fb6ae2def990d9d89",
+      "head_sha": "b8194a164a49f4839f7f86586cf293cc4ef3c9e4",
+      "read_sha": "b8194a164a49f4839f7f86586cf293cc4ef3c9e4"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lane-pipe/README.md",
+      "mode": "100644",
+      "before": "578899347c08664dc4ead62ac9854cd3187acd3a",
+      "after": "382f9414deba5c3e89b851ef9f333fd6154a7e46"
+    },
+    {
+      "path": "scripts/sync-codex-plugin-skills.sh",
+      "mode": "100755",
+      "before": "14e710fe09281132e1c1a3783de716b467c6a655",
+      "after": "ac57f01f0d70fb81af245cd0e38bdf6a8eacff7b"
+    },
+    {
+      "path": "scripts/test-lane-config-example.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "169665bc838339b8eb3ba388f4f9341c6ed8efe9"
+    }
+  ]
+}

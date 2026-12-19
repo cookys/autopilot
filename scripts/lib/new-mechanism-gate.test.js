@@ -1224,3 +1224,72 @@ test('M6 merge-tree rc!=0 negative control: conflict-resolved merge smuggling a 
     });
   assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
 });
+
+// ---- Fix-of a task that already has a Plan receipt (fix_of_planned) ----
+const PLANNED_ID = '01MA0PRANNEDTASK0000000001';
+// Real receipt shape (m6-receipt.sh): no fleet_task; `plan` points at a plan file carrying a Fleet-Task trailer.
+function fixOfCtx(planTask, { legacyFleetTask, planLine } = {}) {
+  const c = mk();
+  const led = path.join(c.d, 'ledger'); fs.mkdirSync(led);
+  if (planTask || legacyFleetTask) {
+    let ref = 'pm:plan.md@abc1234#M6';
+    if (planTask) {
+      put(c.planRepo, 'fix-plan.md', `# plan\n\nFleet-Task: ${planLine || planTask}\n`);
+      ref = `pm:fix-plan.md@${commit(c.planRepo, 'fix plan')}#M6`;
+    }
+    const rec = { plan: ref, plan_base_sha: c.A, trio_artifact: 'trio-M6.json', files: [] };
+    if (legacyFleetTask) rec.fleet_task = legacyFleetTask;
+    fs.writeFileSync(path.join(led, 'mech-receipt-x.json'), JSON.stringify(rec));
+  }
+  put(c.root, 'scripts/check-new-block.sh', '#!/bin/sh\nexit 1\n'); const tip = commit(c.root, 'fix: new blocking script');
+  return { c, tip, extra: (id) => [...withMsg(c, `fix\n\nFix-of: ${id}\n`), '--ledger', led, '--plan-repo-root', c.planRepo] };
+}
+
+test('fix_of_planned (1): kind b/a file + Fix-of to a task with a Plan receipt passes, no review ticket', () => {
+  const { c, tip, extra } = fixOfCtx(PLANNED_ID);
+  const r = gate(c, { tip, extra: extra(PLANNED_ID) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of_planned');
+  assert.ok(!fs.existsSync(c.env.FLEET_LOG) || !/task open/.test(fs.readFileSync(c.env.FLEET_LOG, 'utf8')));
+});
+
+test('fix_of_planned (2): Fix-of to a task WITHOUT a receipt is not fix_of_planned (falls to the old Fix-of path: unknown task blocks)', () => {
+  const { c, tip, extra } = fixOfCtx(PLANNED_ID);
+  const r = gate(c, { tip, extra: extra('01M8NOSUCHTASK00000000000A') });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.notStrictEqual(r.out.reason, 'fix_of_planned'); assert.strictEqual(r.out.reason, 'fix_of_unknown');
+});
+
+test('fix_of_planned (2b): receipt whose plan file names a DIFFERENT task is not fix_of_planned', () => {
+  const { c, tip, extra } = fixOfCtx('01MA0OTHERTASK00000000000B');
+  const r = gate(c, { tip, extra: extra(PLANNED_ID) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.notStrictEqual(r.out.reason, 'fix_of_planned');
+});
+
+test('fix_of_planned (2d): plan line "Fleet-Task: <id> · note" still passes (leading ULID only)', () => {
+  const { c, tip, extra } = fixOfCtx(PLANNED_ID, { planLine: `${PLANNED_ID} · 01MA0PRANNEDTASK0000000002（PM note）` });
+  const r = gate(c, { tip, extra: extra(PLANNED_ID) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of_planned');
+});
+
+test('fix_of_planned (2e): Fix-of id only in the suffix of the plan line is not fix_of_planned', () => {
+  const { c, tip, extra } = fixOfCtx(PLANNED_ID, { planLine: `01MA0PRANNEDTASK0000000002 · ${PLANNED_ID}` });
+  const r = gate(c, { tip, extra: extra(PLANNED_ID) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.notStrictEqual(r.out.reason, 'fix_of_planned');
+});
+
+test('fix_of_planned (2c): optional receipt.fleet_task still matches', () => {
+  const { c, tip, extra } = fixOfCtx(null, { legacyFleetTask: PLANNED_ID });
+  const r = gate(c, { tip, extra: extra(PLANNED_ID) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of_planned');
+});
+
+test('fix_of_planned (3): no Fix-of on a new blocking script is still no_plan (negative control)', () => {
+  const { c, tip } = fixOfCtx(PLANNED_ID);
+  const r = gate(c, { tip, extra: ['--ledger', path.join(c.d, 'ledger')] });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+test('fix_of_planned (4): malformed Fix-of (not 26 chars) never matches a receipt', () => {
+  const { c, tip, extra } = fixOfCtx('SHORT');
+  const r = gate(c, { tip, extra: extra('SHORT') });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.notStrictEqual(r.out.reason, 'fix_of_planned');
+});

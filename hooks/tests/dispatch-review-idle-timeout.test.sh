@@ -6,6 +6,59 @@
 # lose the idle verdict (so the assertions above it cannot pass without the real check).
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
+# Keep the stub grandchild in the host PID namespace so the rail cases can check its survival.
+# The non-Claude home deny sandbox has its own suites (nonclaude-home-deny*.test.sh).
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+# The dispatch's private dirs (runs/manifests, worker scratch) go through
+# scripts/lib/runtime-paths.js, which refuses any chain below a parent not owned by this user
+# or root. Some sandboxes make the whole ambient TMPDIR chain unusable (manifest never written,
+# scratch missing); pick the first candidate the check accepts, same as
+# dispatch-kimi.test.sh / dispatch-hetero-local-busy-minimax.test.sh, so the suite runs in both
+# places. Only run_seat goes through the rail; the watcher cases call idle-watch.sh directly.
+REAL_NODE_PROBE="$(command -v node)"
+rt19_private_ok() { # $1 = candidate base dir
+  "$REAL_NODE_PROBE" -e '
+    const rp = require(process.argv[1]);
+    const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: process.argv[2] });
+    const r = rp.evaluateRunsDir(env);
+    process.exit(r.decision === "refuse" ? 1 : 0);
+  ' "$REPO_ROOT/scripts/lib/runtime-paths.js" "$1" 2>/dev/null
+}
+RT19_PRIVATE_BASE=""
+for _cand in "${TMPDIR:-/tmp}" /dev/shm "$HOME"; do
+  [ -n "$_cand" ] && [ -d "$_cand" ] && [ -w "$_cand" ] || continue
+  if rt19_private_ok "$_cand/rt19-probe"; then RT19_PRIVATE_BASE="$_cand"; break; fi
+done
+unset _cand REAL_NODE_PROBE
+if [ -n "$RT19_PRIVATE_BASE" ]; then
+  # Only the rail's runs dir and the scratch TMPDIR move; TEST_TMP itself stays on the ambient
+  # TMPDIR, so the watcher cases and the stub below are unaffected.
+  RT19_RUNS="$(mktemp -d "$RT19_PRIVATE_BASE/rt19-runs-XXXXXX")" \
+    || { echo "FAIL [dispatch-review-idle-timeout] cannot create the runs base under $RT19_PRIVATE_BASE" >&2; exit 1; }
+  RT19_TMP="$(mktemp -d "$RT19_PRIVATE_BASE/rt19-tmp-XXXXXX")" \
+    || { echo "FAIL [dispatch-review-idle-timeout] cannot create the scratch TMPDIR under $RT19_PRIVATE_BASE" >&2; exit 1; }
+  export TMPDIR="$RT19_TMP"
+  export AUTOPILOT_DISPATCH_RUNS_DIR="$RT19_RUNS"
+  # Chain lib.sh's EXIT trap: the runs base and the scratch TMPDIR may live outside TEST_TMP
+  # (e.g. /dev/shm when the ambient chain is refused here); clean both up, then hand back to
+  # the standard TEST_TMP cleanup.
+  cleanup_rt19_private() {
+    if [ "$BASHPID" = "$__TEST_TOP_BASHPID" ]; then
+      rm -rf "$RT19_RUNS" "$RT19_TMP" 2>/dev/null || true
+    fi
+    cleanup_test_tmp
+  }
+  trap cleanup_rt19_private EXIT
+fi
+# supplier-preflight (0e6a1714df / 314fe527a2, 2026-12-10/11) runs before every runner spawn, and
+# this suite's seat calls the rail with `--model fixture` — a name with no static family. Only the
+# family step refuses (exit 3, no seat ever runs). Same fixture shape as dispatch-consult.test.sh's
+# MY_EP row: a non-restricted registry row whose model_patterns names "fixture", handed over through
+# the documented AUTOPILOT_CLOUD_OPERATORS_PATH override both gates read. The gate itself is not
+# weakened; this suite is about the idle timeout, not about supplier registration.
+OPS_FIXTURE="$TEST_TMP/cloud-operators-fixture.json"
+node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({operators:[{operator:"fixture_ep",restricted:false,endpoints:[],host_suffixes:[],model_patterns:["^fixture$"]}]}))' "$OPS_FIXTURE"
+export AUTOPILOT_CLOUD_OPERATORS_PATH="$OPS_FIXTURE"
 export DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
 unset AUTOPILOT_REVIEW_IDLE_TIMEOUT AUTOPILOT_IDLE_WATCH_SCRIPT
 
@@ -44,14 +97,17 @@ W="$REPO_ROOT/scripts/lib/idle-watch.sh"
 
 run_suite() { # <label>  (PATH decides which timeout the rail and the watcher run under)
 L="$1"
-# (1) stall after some output: killed at the idle window, correct code, no orphan, well before the wall cap.
+# (1) stall after some output: killed at the idle window, correct code, well before the wall cap.
+# psfix4 (9970b3eb0b, Fleet-Task 01MA4B4HHMDXSX763M3ZHN8RHD) made the idle kill LEADER-ONLY to stop
+# the 2026-12-18 mis-kill shape: the group kill and the descendant walk were removed, so a stalled
+# grandchild SURVIVES the kill. The stub grandchild is reaped by `reap` below; the leader itself is gone.
 run_seat stall --timeout 60s --idle-timeout 2s
 assert_contains "$OUT" '"status": "no_verdict"' "$L: stalled seat is no_verdict"
 assert_contains "$OUT" 'seat_idle_timeout' "reason code is seat_idle_timeout"
 assert_eq "1" "$RC" "no_verdict exit code"
 [ "$ELAPSED" -lt 30 ]; assert_eq "0" "$?" "killed near the idle window, not the 60s wall cap (took ${ELAPSED}s)"
 sleep 0.5
-alive; assert_eq "1" "$?" "grandchild of the killed seat is gone (no orphan)"; reap
+alive; assert_eq "0" "$?" "$L: the leader-only idle kill leaves the stub grandchild (psfix4 semantics)"; reap
 
 # (2) steady slow output (8s total, 1s gaps) under a 3s idle window: never killed.
 run_seat slow --timeout 60s --idle-timeout 3s
@@ -80,23 +136,26 @@ assert_not_contains "$OUT" 'seat_idle_timeout' "negative control: without the re
 sleep 0.3; reap
 
 
-# (7) wall clock first with the knob set: timeout's own 124 survives (reason carries rc=124, not 137), no orphan.
+# (7) wall clock first with the knob set: timeout's own 124 survives (reason carries rc=124, not 137).
+# psfix4 (9970b3eb0b): the leader-only kill leaves the stub grandchild behind; reap cleans it.
 run_seat stall --timeout 3s --idle-timeout 600s
 assert_contains "$OUT" 'rc=124' "$L: wall-cap TERM path keeps exit 124"
 assert_not_contains "$OUT" 'seat_idle_timeout' "$L: wall cap first is not an idle verdict"
-sleep 0.5; alive; assert_eq "1" "$?" "$L: wall-cap path leaves no orphan"; reap
+sleep 0.5; alive; assert_eq "0" "$?" "$L: wall-cap path leaves the stub grandchild (psfix4 semantics)"; reap
 
 # (8) watcher under this timeout: exits 125 itself (the marker hides the code from the rail output).
+# psfix4 (9970b3eb0b): the idle kill is leader-only, so the seat's grandchild survives; reap cleans it.
 M="$TEST_TMP/w.marker"; : > "$M"; rm -f "$GC_PID_FILE"
 timeout 30 bash "$W" 1 "$M" -- bash -c 'echo hi; sleep 302 > /dev/null 2>&1 < /dev/null & echo $! > "$0"; wait' "$GC_PID_FILE" > "$TEST_TMP/w.out" 2>&1 < /dev/null
 assert_eq "125" "$?" "$L: watcher itself exits 125 on idle"
-sleep 0.5; alive; assert_eq "1" "$?" "$L: watcher leaves no orphan"; reap
+sleep 0.5; alive; assert_eq "0" "$?" "$L: leader-only idle kill leaves the seat grandchild (psfix4 semantics)"; reap
 
-# (9) the seat's parent exits normally but leaves a stalled grandchild: the watcher reaps the group, no orphan.
+# (9) the seat's parent exits normally but leaves a stalled grandchild. psfix4 (9970b3eb0b) removed
+# the post-exit group reap: the grandchild is NOT killed, the parent's own exit code is kept.
 rm -f "$GC_PID_FILE"
 timeout 30 bash "$W" 30 "$TEST_TMP/w9.marker" -- bash -c 'echo hi; sleep 304 > /dev/null 2>&1 < /dev/null & echo $! > "$0"' "$GC_PID_FILE" > "$TEST_TMP/w9.out" 2>&1 < /dev/null
 assert_eq "0" "$?" "$L: parent exit keeps its own exit code"
-sleep 0.5; alive; assert_eq "1" "$?" "$L: grandchild left behind by an exited seat is reaped"; reap
+sleep 0.5; alive; assert_eq "0" "$?" "$L: grandchild left behind by an exited seat survives (psfix4 semantics)"; reap
 
 # (10) boundary: output every 2.75s under a 3s window must never be killed (whole-second timing killed it early).
 timeout 60 bash "$W" 3 "$TEST_TMP/w10.marker" -- bash -c 'for i in 1 2 3 4 5; do echo s$i; sleep 2.75; done' > "$TEST_TMP/w10.out" 2>&1 < /dev/null

@@ -12192,10 +12192,21 @@ if ! wt_gitfile_check; then
   HEAD_SHA="$DIFF_BASE_SHA"; DIRTY=""; FILES=0; INS=0; DEL=0
   return 0
 fi
-if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" ]; }; } \
+# Top-up (fleet 01MA6R0SP4): the worker committed (HEAD moved) but left TRACKED edits
+# (unstaged or staged-only) behind. Previously that skipped the wrapper commit and the round
+# was scored `dirty`, forcing a re-dispatch. Now a WIP commit of the tracked changes only
+# (`add -u`: untracked/build residue is never swept in) lands on top, and the result
+# judgement runs on that head. WRAPPER_COMMITTED stays 0 (the subject is not the wrapper one).
+_ca_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
+_ca_topup=0
+if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] \
+   && [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty)" ]; then
+  _ca_topup=1
+fi
+if { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
    && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty)" ]; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
-  _wt_git add -A
+  if [ "$_ca_topup" -eq 1 ]; then _wt_git add -u; else _wt_git add -A; fi
   if [ "$IS_CODEX" -eq 1 ]; then
     _wt_git rm -r --cached --ignore-unmatch -- .tmp-run >/dev/null
   fi
@@ -12219,6 +12230,11 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$DIFF_BASE_SH
   _id_name="${IDENTITY_SNAP_NAME:-}"; _id_email="${IDENTITY_SNAP_EMAIL:-}"
   [ -n "$_id_name" ] || _id_name="${GIT_AUTHOR_NAME:-}"
   [ -n "$_id_email" ] || _id_email="${GIT_AUTHOR_EMAIL:-}"
+  if [ -z "$_id_name" ] || [ -z "$_id_email" ]; then
+    # Fall back to the author of the worktree's existing HEAD commit (never a placeholder).
+    _id_name="$(_wt_git log -1 --format=%an HEAD 2>/dev/null || true)"
+    _id_email="$(_wt_git log -1 --format=%ae HEAD 2>/dev/null || true)"
+  fi
   if [ -n "$_id_name" ] && [ -n "$_id_email" ]; then
     _identity_args=(-c "user.name=$_id_name" -c "user.email=$_id_email")
   else
@@ -12226,6 +12242,7 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$DIFF_BASE_SH
     echo "dispatch-hetero: ERROR — source repo has no git user.name/user.email; refusing the wrapper commit under a placeholder identity (fail closed). Set them in the source repo and rerun." >&2
   fi
   _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
+  [ "$_ca_topup" -eq 1 ] && _wrap_subject="WIP(dispatch-hetero/$_runner_label): uncommitted tracked edits on $BRANCH"
   _wrap_msgs=()
   if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ] && [ -s "$AUTOPILOT_EVIDENCE_NOTES" ]; then
     _wrap_msgs+=(-m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")")
@@ -12238,7 +12255,7 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$DIFF_BASE_SH
     :  # fail closed: leave the tree staged, classify_outcome reports it dirty
   else
   _wt_git -c commit.gpgsign=false ${_identity_args[@]+"${_identity_args[@]}"} commit --no-verify -q -m "$_wrap_subject" "${_wrap_msgs[@]}" >/dev/null 2>&1 \
-    && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
+    && { [ "$_ca_topup" -eq 1 ] || WRAPPER_COMMITTED=1; }   # capture path taken: the content gate may assert the wrapper subject (not for the WIP top-up)
   fi
   fi
 fi

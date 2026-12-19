@@ -683,22 +683,49 @@ assert_eq "$(field "$OUT" status)" "precondition_failed" "16/6: ... reported as 
 assert_contains "$(cat "$CN_LOG")" "--runner grok" "16/6: ... and the gate was still asked about grok"
 
 # ======================================================================= 17 codex stream cap
+# codex foreman is decision-only (01MA04P8): its sandbox cannot start bwrap, so it never launches
+# hands itself; it prints a foreman-decision/1 JSON and this rail executes the actions outside.
 cat > "$STUBDIR/codex" <<'STUB'
 #!/usr/bin/env bash
-n=0; while [ -e "$(dirname "$0")/codex.argv.$n" ]; do n=$((n+1)); done
-printf '%s\n' "$@" > "$(dirname "$0")/codex.argv.$n"
+d="$(dirname "$0")"
+n=0; while [ -e "$d/codex.argv.$n" ]; do n=$((n+1)); done
+printf '%s\n' "$@" > "$d/codex.argv.$n"
+mode="$(cat "$d/codex.mode" 2>/dev/null || echo ok)"
 printf '%s\n' '{"type":"thread.started","thread_id":"stub-thread"}'
-printf '%s\n' '{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"true"}}'
-printf '%s\n' '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"true"}}'
+case "$mode" in
+  cap)
+    printf '%s\n' '{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"true"}}'
+    printf '%s\n' '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"true"}}' ;;
+  ok) node -e 'const b=JSON.stringify({schema:"foreman-decision/1",turn:1,actions:[{type:"run",id:"a1",argv:["git","status","--porcelain"]},{type:"write",id:"a2",path:"REPORT.md",text:"done: unit-1\nnot done: (none)"}],next:"finish",question:"",handoff:""});
+    console.log(JSON.stringify({type:"item.completed",item:{id:"i",type:"agent_message",text:b}}))' ;;
+  offlist) node -e 'const b=JSON.stringify({schema:"foreman-decision/1",turn:1,actions:[{type:"run",id:"a1",argv:["bwrap","--version"]}],next:"continue",question:"",handoff:""});
+    console.log(JSON.stringify({type:"item.completed",item:{id:"i",type:"agent_message",text:b}}))' ;;
+esac
 STUB
 chmod +x "$STUBDIR/codex"
+rm -f "$STUBDIR"/codex.argv.*
+printf 'ok\n' > "$STUBDIR/codex.mode"
+OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model gpt-6.1-terra \
+  --codex-bin "$STUBDIR/codex" --run-id codex-ok --run-dir "$RUNS/codex-ok" --max-turns 1 --poll 0.1 2>"$TEST_TMP/codex.err")"; RC=$?
+assert_eq "$RC" "0" "17: codex decision turn completes"
+assert_eq "$(field "$OUT" backend)" "codex" "17: codex backend reported"
+assert_eq "$(field "$OUT" status)" "completed" "17: codex status completed"
+assert_eq "$(field "$OUT" report_written)" "true" "17: the rail executed the foreman's write action"
+assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.status+"|"+j.actions.map(a=>a.id+":"+a.rc).join(","))' "$RUNS/codex-ok/turn-1-result.json")" "executed|a1:0,a2:0" "17: the rail ran both actions outside the foreman sandbox"
+assert_contains "$(cat "$STUBDIR/codex.argv.0")" "$(printf '%s\n' --sandbox read-only)" "17: codex foreman runs read-only (no bwrap-needing workspace-write)"
+assert_not_contains "$(cat "$STUBDIR/codex.argv.0")" "workspace-write" "17: no workspace-write sandbox"
+assert_contains "$(cat "$STUBDIR/codex.argv.0")" "$(printf '%s\n' -m gpt-6.1-terra)" "17: codex uses requested model"
+# negative control: a decision outside the whitelist is rejected, never executed
+printf 'offlist\n' > "$STUBDIR/codex.mode"
+OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model gpt-6.1-terra \
+  --codex-bin "$STUBDIR/codex" --run-id codex-off --run-dir "$RUNS/codex-off" --max-turns 1 --poll 0.1 2>"$TEST_TMP/codex-off.err")"; RC=$?
+assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.status+"|"+j.reason)' "$RUNS/codex-off/turn-1-result.json")" "decision_rejected|argv outside whitelist" "17: codex off-whitelist decision rejected"
+assert_file_absent "$RUNS/codex-off/decision-1.json" "17: rejected codex decision not recorded"
+# negative control: tool cap still enforced on codex command executions
+printf 'cap\n' > "$STUBDIR/codex.mode"
 OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model gpt-6.1-terra \
   --codex-bin "$STUBDIR/codex" --run-id codex-cap --run-dir "$RUNS/codex-cap" --tool-cap 1 --poll 0.1 2>"$TEST_TMP/codex.err")"; RC=$?
 assert_eq "$RC" "1" "17: codex cap exits 1"
-assert_eq "$(field "$OUT" backend)" "codex" "17: codex backend reported"
 assert_eq "$(field "$OUT" status)" "tool_cap_reached" "17: codex tool cap enforced"
-assert_eq "$(field "$OUT" tool_calls)" "2" "17: codex commands counted"
-assert_contains "$(cat "$STUBDIR/codex.argv.1")" "$(printf '%s\n' --sandbox workspace-write)" "17: handoff uses workspace-write sandbox"
-assert_contains "$(cat "$STUBDIR/codex.argv.1")" "$(printf '%s\n' -m gpt-6.1-terra)" "17: handoff uses requested model"
 
 finalize_test

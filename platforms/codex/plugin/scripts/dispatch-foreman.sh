@@ -696,7 +696,9 @@ run_turn() {
 }
 
 # ---------------------------------------------------------------- the foreman turn
-if [ "$FOREMAN_BACKEND" = grok ]; then
+if [ "$FOREMAN_BACKEND" = grok ] || [ "$FOREMAN_BACKEND" = codex ]; then
+  # codex shares the decision-only loop (ticket 01MA04P8): its sandbox cannot start bwrap, so
+  # the foreman only writes foreman-decision/1 JSON and this outer rail launches the hands.
   SESSION_ID="$(node -e 'process.stdout.write(require("crypto").randomUUID())')"
   _grok_total=0; FIRST_STOP=""; FIRST_EXIT=0; _grok_next=continue
   if [ "$RESUME" -eq 1 ]; then cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"; fi
@@ -714,8 +716,13 @@ if [ "$FOREMAN_BACKEND" = grok ]; then
       if [ "$_turn" -gt 1 ]; then cat "$RUN_DIR/turn-$((_turn-1))-result.json"; fi
     } > "$_prompt"
     STREAM_LOG="$RUN_DIR/foreman.stream.${_turn}.json"
-    _session_args=(--resume "$SESSION_ID"); [ "$_turn" -eq 1 ] && _session_args=(--session-id "$SESSION_ID")
-    run_turn "$STREAM_LOG" "$TOOL_CAP" "$_remaining" "${_session_args[@]}" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
+    if [ "$FOREMAN_BACKEND" = codex ]; then
+      # each codex turn is a fresh read-only exec; the prompt file carries protocol, brief, plan and last result
+      run_turn "$STREAM_LOG" "$TOOL_CAP" "$_remaining" exec --json --sandbox read-only --skip-git-repo-check -C "$WT" -m "$MODEL" "$(cat "$_prompt")"
+    else
+      _session_args=(--resume "$SESSION_ID"); [ "$_turn" -eq 1 ] && _session_args=(--session-id "$SESSION_ID")
+      run_turn "$STREAM_LOG" "$TOOL_CAP" "$_remaining" "${_session_args[@]}" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
+    fi
     if [ -n "$TURN_STOP" ]; then FIRST_STOP="$TURN_STOP"; break; fi
     if [ "$TURN_EXIT" != 0 ]; then FIRST_EXIT="$TURN_EXIT"; break; fi
     _out="$(foreman_backend_decision "$STREAM_LOG" "$_turn" "$((TOOL_CAP-_grok_total))")"
@@ -726,24 +733,6 @@ if [ "$FOREMAN_BACKEND" = grok ]; then
   done
   if [ "$_turn" -gt "$MAX_TURNS" ]; then FIRST_STOP=cap; fi
   FIRST_CALLS="$_grok_total"
-elif [ "$FOREMAN_BACKEND" = codex ]; then
-  STREAM_LOG="$RUN_DIR/foreman.stream.jsonl"
-  _git_common="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)"
-  _codex_args=(exec --json --sandbox workspace-write --add-dir "$RUN_DIR" --add-dir "$_git_common" --add-dir "$(dirname "$WT")" -m "$MODEL")
-  if [ "$RESUME" -eq 1 ]; then
-    _prev_sid="$(count_bash_calls "$STREAM_LOG")"; _prev_sid="${_prev_sid#* }"
-    cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"
-    rm -f "$RUN_DIR/ESCALATION.md"
-    _codex_prompt="Depth 0 answered your escalation: read $RUN_DIR/brief.md, $RUN_DIR/plan.md, $RUN_DIR/ANSWER.md and $RUN_DIR/protocol.md, then continue."
-  else
-    _codex_prompt="You are the foreman for run $RUN_ID. Read $RUN_DIR/protocol.md first, then $RUN_DIR/brief.md and $RUN_DIR/plan.md, and carry the plan out under the protocol."
-  fi
-  if [ "$RESUME" -eq 1 ] && [ -n "$_prev_sid" ]; then
-    run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" "${_codex_args[@]}" resume "$_prev_sid" "$_codex_prompt"
-  else
-    run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" "${_codex_args[@]}" "$_codex_prompt"
-  fi
-  FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TURN_EXIT"; FIRST_CALLS="$TOOL_CALLS"
 elif [ "$RESUME" -eq 1 ]; then
   cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"
   rm -f "$RUN_DIR/ESCALATION.md"
@@ -760,7 +749,7 @@ if [ "$FOREMAN_BACKEND" = kimi ]; then FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TUR
 # never writes HANDOFF.md itself — a fabricated handoff is worse than handoff_written=false.
 if [ -n "$FIRST_STOP" ] && [ ! -s "$RUN_DIR/HANDOFF.md" ]; then
   _why="the Bash tool-call cap ($TOOL_CAP) was reached"; [ "$FIRST_STOP" = deadline ] && _why="the deadline (${TIMEOUT_SECS}s) expired"
-  if [ "$FOREMAN_BACKEND" = grok ]; then
+  if [ "$FOREMAN_BACKEND" = grok ] || [ "$FOREMAN_BACKEND" = codex ]; then
     # Number the handoff one past the last turn that wrote a prompt, and feed it the last turn that
     # wrote a result: a deadline or turn-stop break can leave the current turn without either.
     _last_prompt=0; while [ -f "$RUN_DIR/turn-$((_last_prompt+1))-prompt.md" ]; do _last_prompt=$((_last_prompt+1)); done
@@ -768,12 +757,12 @@ if [ -n "$FIRST_STOP" ] && [ ! -s "$RUN_DIR/HANDOFF.md" ]; then
     _turn=$((_last_prompt+1)); _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
     { cat "$RUN_DIR/protocol.md" "$RUN_DIR/brief.md" "$RUN_DIR/plan.md"; printf '\n%s\n' "You were stopped because $_why. Return a foreman-decision/1 JSON decision for turn $_turn. Use handoff or a write action to write $RUN_DIR/HANDOFF.md, with what is done, not done, hands and next step. At most five actions."; [ "$_last_result" -gt 0 ] && cat "$RUN_DIR/turn-${_last_result}-result.json"; } > "$_prompt"
     _handoff_stream="$RUN_DIR/foreman.stream.handoff.json"
-    run_turn "$_handoff_stream" 5 "$HANDOFF_TIMEOUT" --resume "$SESSION_ID" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
-    if [ -z "$TURN_STOP" ] && [ "$TURN_EXIT" = 0 ]; then foreman_backend_decision "$_handoff_stream" "$_turn" 5 >/dev/null; fi
-  elif [ "$FOREMAN_BACKEND" = codex ]; then
-    if [ -n "$SESSION_ID" ]; then
-      run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" "${_codex_args[@]}" resume "$SESSION_ID" "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md with what is done, not done, hands and next step."
+    if [ "$FOREMAN_BACKEND" = codex ]; then
+      run_turn "$_handoff_stream" 5 "$HANDOFF_TIMEOUT" exec --json --sandbox read-only --skip-git-repo-check -C "$WT" -m "$MODEL" "$(cat "$_prompt")"
+    else
+      run_turn "$_handoff_stream" 5 "$HANDOFF_TIMEOUT" --resume "$SESSION_ID" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
     fi
+    if [ -z "$TURN_STOP" ] && [ "$TURN_EXIT" = 0 ]; then foreman_backend_decision "$_handoff_stream" "$_turn" 5 >/dev/null; fi
   else
     run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" -c -p "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md now: what is done, what is NOT done (by name), which hands branches exist, and the next concrete step. Do nothing else." --output-format stream-json
   fi
@@ -818,11 +807,11 @@ elif [ "$FIRST_STOP" = cap ]; then
   STATUS="tool_cap_reached"; ERROR="Bash tool call $TOOL_CALLS exceeded the foreman cap of $TOOL_CAP (ironlaw #6, 一刀一命); handoff turn ran"
 elif [ "$FIRST_STOP" = deadline ]; then
   STATUS="deadline_expired"; ERROR="foreman turn exceeded ${TIMEOUT_SECS}s; handoff turn ran"
-elif [ -s "$RUN_DIR/ESCALATION.md" ] && { [ "$FOREMAN_BACKEND" != grok ] || [ "${_grok_next:-}" = escalate ]; }; then
+elif [ -s "$RUN_DIR/ESCALATION.md" ] && { { [ "$FOREMAN_BACKEND" != grok ] && [ "$FOREMAN_BACKEND" != codex ]; } || [ "${_grok_next:-}" = escalate ]; }; then
   STATUS="escalated"
 elif [ "$FIRST_EXIT" != "0" ]; then
   STATUS="foreman_failed"; ERROR="kimi exited $FIRST_EXIT (see $STREAM_LOG.stderr)"
-elif [ ! -s "$RUN_DIR/REPORT.md" ] || { [ "$FOREMAN_BACKEND" = grok ] && [ "${_grok_next:-}" != finish ]; }; then
+elif [ ! -s "$RUN_DIR/REPORT.md" ] || { { [ "$FOREMAN_BACKEND" = grok ] || [ "$FOREMAN_BACKEND" = codex ]; } && [ "${_grok_next:-}" != finish ]; }; then
   STATUS="foreman_failed"; ERROR="kimi exited 0 but wrote no $RUN_DIR/REPORT.md — an empty run is not a completed one"
 else
   STATUS="completed"

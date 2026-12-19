@@ -448,11 +448,18 @@ function ownSeatHomeNamesOnly(p, ws) {
   return !(accounts.includes('*') || accounts.includes(path.basename(home)));
 }
 function isOwnProject(p, ownRoot) { return p === ownRoot || p.startsWith(ownRoot + path.sep); }
+// Current seat config dir: CLAUDE_CONFIG_DIR when set, otherwise HOME/.claude. Always realpath so a
+// symlink into or out of the profile is judged where the files actually live.
+function seatConfigDir() {
+  const raw = process.env.CLAUDE_CONFIG_DIR
+    || path.join(process.env.HOME || require('node:os').homedir(), '.claude');
+  return realOrLexical(raw);
+}
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
-  const own = path.join(home, '.claude', 'projects', path.basename(ownRoot));
-  if (isOwnProject(p, realOrLexical(own))) {
-    const rel = path.relative(realOrLexical(own), p);
+  const own = realOrLexical(ownRoot);
+  if (isOwnProject(p, own)) {
+    const rel = path.relative(own, p);
     if (isWrite) return rel === 'memory' || rel.startsWith(`memory${path.sep}`);
     return true;
   }
@@ -749,13 +756,14 @@ function copyCommandAllowed(command, payload, grant) {
 function projectRoot(payload) {
   const project = process.env.CLAUDE_PROJECT_DIR || payload.cwd || process.cwd();
   const hash = path.resolve(project).replace(/[^a-zA-Z0-9]/g, '-');
-  return path.join(realOrLexical(process.env.HOME || require('node:os').homedir()), '.claude', 'projects', hash);
+  return path.join(seatConfigDir(), 'projects', hash);
 }
 // d-522f32f4 covers the seat's own sessions even when the tool ran from another cwd
 // (e.g. a jq against the transcript while cd'd elsewhere): the session's project is
 // CLAUDE_PROJECT_DIR, or any ancestor of the cwd, not just the cwd itself.
 function ownProjectRoots(payload) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  const cfg = seatConfigDir();
   const dirs = [];
   if (process.env.CLAUDE_PROJECT_DIR) dirs.push(path.resolve(process.env.CLAUDE_PROJECT_DIR));
   let cur = path.resolve(payload.cwd || process.cwd());
@@ -766,7 +774,7 @@ function ownProjectRoots(payload) {
     if (parent === cur || parent === stop) break;
     cur = parent;
   }
-  return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
+  return dirs.map((d) => path.join(cfg, 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;

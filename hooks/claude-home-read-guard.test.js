@@ -18,9 +18,13 @@ process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
 const { handle, expand } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
-  for (const [k, v] of Object.entries({ ...env, ...extraEnv })) { old[k] = process.env[k]; process.env[k] = v; }
+  const merged = { ...env, ...extraEnv };
+  const keys = new Set([...Object.keys(merged), 'CLAUDE_CONFIG_DIR']);
+  for (const k of keys) old[k] = process.env[k];
+  for (const [k, v] of Object.entries(merged)) process.env[k] = v;
+  if (!Object.prototype.hasOwnProperty.call(extraEnv, 'CLAUDE_CONFIG_DIR')) delete process.env.CLAUDE_CONFIG_DIR;
   try { return handle({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: cwdOverride }); }
-  finally { for (const k of Object.keys({ ...env, ...extraEnv })) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
+  finally { for (const k of keys) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 }
 function denied(result) { assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny'); }
 function allowed(result) { assert.equal(result, null); }
@@ -2221,4 +2225,31 @@ test('permission failure completing after the deadline fails closed, not empty (
     return readdir.apply(this, arguments);
   });
   denied(call('Bash', { command: `ls ${root}/*/*` }));
+});
+
+// 01MA7Q5280: own-session allow must follow the seat's current config dir (CLAUDE_CONFIG_DIR),
+// judged on the realpath. Profile lives under the already-protected sandbox `.claude` so a
+// non-default projects path is denied by the old HOME/.claude/projects rule.
+test('01MA7Q5280: CLAUDE_CONFIG_DIR profile own-project session reads follow realpath', () => {
+  const profile = path.join(home, '.claude', 'cfg-profile');
+  const otherProfile = path.join(home, '.claude', 'cfg-other');
+  const ownSession = path.join(profile, 'projects', ownHash, 'x.jsonl');
+  const otherProject = path.join(profile, 'projects', '-elsewhere', 'x.jsonl');
+  const otherSeatSession = path.join(otherProfile, 'projects', ownHash, 'x.jsonl');
+  const cred = path.join(profile, '.credentials.json');
+  fs.mkdirSync(path.dirname(ownSession), { recursive: true });
+  fs.mkdirSync(path.dirname(otherProject), { recursive: true });
+  fs.mkdirSync(path.dirname(otherSeatSession), { recursive: true });
+  fs.writeFileSync(ownSession, '{}\n');
+  fs.writeFileSync(otherProject, '{}\n');
+  fs.writeFileSync(otherSeatSession, '{}\n');
+  fs.writeFileSync(cred, '{}\n');
+  const extra = { CLAUDE_CONFIG_DIR: profile };
+  allowed(call('Read', { file_path: ownSession }, extra));
+  const link = path.join(temp, 'own-session-link.jsonl');
+  try { fs.symlinkSync(ownSession, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  allowed(call('Read', { file_path: link }, extra));
+  denied(call('Read', { file_path: otherProject }, extra));
+  denied(call('Read', { file_path: otherSeatSession }, extra));
+  denied(call('Read', { file_path: cred }, extra));
 });

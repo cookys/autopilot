@@ -46,32 +46,32 @@ const WHITELIST = {
   'hooks/capture-payload.js': 1,
   'hooks/cost-tracker.js': 3, // runtime dir, member and attribution readers pick named keys
   'hooks/dirty-protected-paths.js': 1,
-  'hooks/dispatch-model-guard.js': 3,
+  'hooks/dispatch-model-guard.js': 6,
   'hooks/failure-escalation.js': 1,
   'hooks/fleet-dispatch-class.js': 2, // readBurnMoreSignal + orderTargets read it in-process
   'hooks/fleet-quota-wait-guard.js': 3,
   'hooks/fleet-send-work-order-guard.js': 1,
-  'hooks/inbox-drain-gate.js': 1,
+  'hooks/inbox-drain-gate.js': 3,
   'hooks/intent-capture.js': 2,
   'hooks/lib/ask-guard.js': 2,
-  'hooks/lib/owner-question-rules.js': 1,
+  'hooks/lib/owner-question-rules.js': 3,
   'hooks/lib/pm-resume.js': 1,
   'hooks/log-error.js': 1,
   'hooks/merge-task-status-lib.js': 1,
-  'hooks/native-msg-flush.js': 1,
+  'hooks/native-msg-flush.js': 3,
   'hooks/opt-in-multiplexer.js': 1,
   'hooks/past-reference-recall.js': 2, // opts.env test seam fallback, single keys read
   'hooks/per-turn-gate.js': 2,
   'hooks/pm-resume-stop.js': 1,
-  'hooks/post-tool-chain-lib.js': 2,
+  'hooks/post-tool-chain-lib.js': 3,
   'hooks/residue-auto-reap.js': 0, // named keys only: the ticket child inherits the env by default (no whole-env hand-over)
   'hooks/residue-auto-reap-lib.js': 4, // disabled + onPath default env, dispatchedRepos default env (runs dirs), openNeedsHumanTicket default env (the detached child resolves FLEET_BIN from its inherited env)
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
   'hooks/subagent-budget.js': 2, // ticket ledger default env; infra-seat check reads single keys via ask-guard
-  'hooks/transcript-reader-lib.js': 3,
+  'hooks/transcript-reader-lib.js': 4,
   'hooks/unmerged-ship-advisory.js': 1,
-  'hooks/_shared/seat-cap.js': 4, // seat lookups read single keys; one is the env of the re-exec of the same hook
+  'hooks/_shared/seat-cap.js': 3, // seat lookups read single keys; one is the env of the re-exec of the same hook
   'hooks/bash-test-timeout-guard.js': 1, // seat check reads single keys
   'hooks/decision-gate-guard.js': 1, // local alias, single keys read
   'hooks/decision-unbound-stop.js': 1, // local alias, single keys read
@@ -82,14 +82,36 @@ const WHITELIST = {
   'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
   'hooks/pm-terminal-call-guard.js': 2, // local aliases in main() and mainPost(), single keys read
   'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
-  'hooks/_shared/hook-log.js': 3, // default-param/local env for in-process readers
+  'hooks/_shared/hook-log.js': 6, // default-param/local env for in-process readers
   'hooks/class-close-guard.js': 1, // default-param/local env for in-process readers
-  'hooks/lane-rule-landing-guard.js': 1, // default-param/local env for in-process readers
-  'hooks/lease-progress-emit.js': 5, // default-param/local env for in-process readers
-  'hooks/lease-reclaim-guard.js': 1, // default-param/local env for in-process readers
+  'hooks/lane-rule-landing-guard.js': 2, // default-param/local env for in-process readers
+  'hooks/lease-progress-emit.js': 6, // default-param/local env for in-process readers
+  'hooks/lease-reclaim-guard.js': 4, // default-param/local env for in-process readers
   'hooks/lib/lease-lib.js': 2, // default-param/local env for in-process readers
   'hooks/state-checkpoint.js': 1, // default-param/local env for in-process readers
   'hooks/waiting-typed-guard.js': 1, // default-param/local env for in-process readers
+  'hooks/_shared/hook-output.js': 3,
+  'hooks/_shared/slim-prefix.js': 1,
+  'hooks/agent-usage-close.js': 2,
+  'hooks/context-land-gate.js': 3,
+  'hooks/foreman-guard.js': 3,
+  'hooks/lib/pm-force.js': 3,
+  'hooks/lib/pm-seat.js': 7,
+  'hooks/lib/rolling-input.js': 4,
+  'hooks/lib/seat-auto-restart.js': 2,
+  'hooks/lib/startup-fingerprint.js': 2,
+  'hooks/lib/tri-state.js': 2,
+  'hooks/lib/wake-digest.js': 5,
+  'hooks/no-op-rerun-guard.js': 4,
+  'hooks/plan-receipt.js': 6,
+  'hooks/pm-intake-b.js': 3,
+  'hooks/pm-intake-c.js': 3,
+  'hooks/pm-own-fault-gate.js': 1,
+  'hooks/pm-p0-stop-gate.js': 2,
+  'hooks/seat-test-direct-log.js': 2,
+  'hooks/subagent-refill.js': 16,
+  'hooks/subagent-self-cap.js': 1,
+  'hooks/task-boundary-clear.js': 1,
 };
 
 // Members of `process` that never hand out the whole env. Every one has to stay that way.

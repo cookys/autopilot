@@ -3,6 +3,10 @@
 BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
 LANE_PIPE_CONFIG=$(realpath -m -- "${LANE_PIPE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/lane-pipe.env}") || exit 1
 if [[ ${BASH_SOURCE[1]:-} != */install.sh && ${BASH_SOURCE[1]:-} != install.sh ]]; then
+  [[ -f $LANE_PIPE_CONFIG ]] || {
+    echo "lane-pipe: config file not found: $LANE_PIPE_CONFIG (create it with scripts/lane-pipe/install.sh, or point LANE_PIPE_CONFIG at an existing file; see scripts/lane-pipe/README.md)" >&2
+    exit 1
+  }
   source "$LANE_PIPE_CONFIG" || exit 1
   : "${STATE:?missing STATE in lane-pipe config}"
 fi

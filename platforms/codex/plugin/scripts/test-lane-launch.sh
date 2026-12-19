@@ -210,6 +210,16 @@ case "$mode" in
     printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$task"
     exit 0
     ;;
+  precond)
+    # Real rail behaviour on a die_precondition under --after-run: no hook, an "unknown"
+    # receipt with the sentinel closeout_rc 124, result JSON status precondition_failed.
+    # Faithful to the root cause: refuses when its cwd is the intake repo (clone == repo).
+    pwd -P > "$(dirname "$LANE_TEST_ARGS_FILE")/pwd.txt"
+    printf '{"status":"precondition_failed","error":"stub precondition: %s","dispatcher_called":false,"model_calls":0,"branch":"%s","commit":null}\n' boom "$branch" | tee "$impl"
+    mkdir -p "$lane_runs/$rid/$aid"
+    printf '{ "status": "unknown", "closeout_rc": 124, "attempt_class": "unknown", "dispatch_rc": 1 }\n' > "$lane_runs/$rid/$aid/after-run.json"
+    exit 2
+    ;;
 esac
 STUB
   chmod +x "$w/bin/dispatch-stub.sh"
@@ -1859,6 +1869,55 @@ else
   else
     fail "kimi fallback gate negative control: start=$start_n end=$end_n"
   fi
+fi
+
+# --- Case flarb (Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB): (1) the dispatcher runs from paths.hetero_clone,
+# not the caller's cwd (it derives LANE_HETERO_CLONE from cwd); (2) a dispatch precondition refusal is
+# reported as precondition_failed (exit 2, the error shown), never closeout_failed/closeout_rc=124, and
+# does not leave a manual-handling marker that blocks the retry; (3) a missing lane-pipe config names the file.
+w=$(make_world flarb); write_config "$w"; write_stubs "$w"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/fleet-args.txt"\nexit 0\n' "$w" > "$w/bin/fleet"
+rc=0
+out=$(cd "$w/repo" && DISPATCH_MODE=precond LANE_SHORT=flarb run_lane "$w" alpha) || rc=$?
+if [ "$rc" = 2 ] && [ "$(cat "$w/pwd.txt" 2>/dev/null)" = "$(cd "$w/clone" && pwd -P)" ] \
+   && printf '%s' "$out" | grep -q 'precondition_failed: stub precondition: boom' \
+   && ! printf '%s' "$out" | grep -q 'closeout_failed' \
+   && ! grep -h '"terminal":"closeout_failed"' "$w"/runs/lane-*/events.jsonl >/dev/null 2>&1; then
+  pass "flarb: dispatch runs from hetero_clone; precondition refusal is rc=2 precondition_failed (not closeout_failed 124)"
+else
+  fail "flarb precondition: rc=$rc pwd=$(cat "$w/pwd.txt" 2>/dev/null) out=$out"
+fi
+if [ "$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)" = 1 ] \
+   && [ "$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)" = 1 ]; then
+  pass "flarb: precondition_failed closes the child pair (start=1 end=1)"
+else
+  fail "flarb precondition child pair: $(grep '^child' "$w/fleet-args.txt" 2>/dev/null | tr '\n' '|')"
+fi
+rc=0
+out=$(DISPATCH_MODE=committed LANE_SHORT=flarb run_lane "$w" alpha) || rc=$?
+if [ "$rc" = 0 ]; then
+  pass "flarb: a precondition refusal leaves no manual-handling marker (retry dispatches)"
+else
+  fail "flarb retry blocked by marker: rc=$rc out=$out"
+fi
+# Negative control: the pre-fix launcher (no cd, no precondition branch) is red on the same world.
+mutf2="$TOP/flarb-mut"; mkdir -p "$mutf2"; ln -s "$SCRIPTS/lib" "$mutf2/lib"
+sed 's/^    ( cd "\$CFG_PATHS_HETERO" \&\& exec env/    ( exec env/; s/^    if \[ "\$IMPL_STATUS" = "precondition_failed" \]/    if false \&\& [ "$IMPL_STATUS" = "precondition_failed" ]/' "$SCRIPTS/lane-launch.sh" > "$mutf2/lane-launch.sh"
+w=$(make_world flarbmut); write_config "$w"; write_stubs "$w"
+rc=0
+out=$(cd "$w/repo" && LANE_LAUNCH="$mutf2/lane-launch.sh" DISPATCH_MODE=precond LANE_SHORT=flarbmut run_lane "$w" alpha) || rc=$?
+if [ "$rc" = 3 ] && [ "$(cat "$w/pwd.txt" 2>/dev/null)" = "$(cd "$w/repo" && pwd -P)" ]; then
+  pass "flarb negative control: pre-fix launcher runs dispatch from the repo cwd and ends closeout_failed rc=3"
+else
+  fail "flarb negative control: rc=$rc pwd=$(cat "$w/pwd.txt" 2>/dev/null) out=$out"
+fi
+mc="$TOP/flarb-missing-cfg"; mkdir -p "$mc"
+rc=0
+out=$(env -i PATH="/usr/bin:/bin" HOME="$mc" LANE_PIPE_CONFIG="$mc/nope.env" bash -c 'source "$1"' _ "$SCRIPTS/lane-pipe/common.sh" 2>&1) || rc=$?
+if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q "config file not found: $mc/nope.env"; then
+  pass "flarb: missing lane-pipe config reports the file and how to create it"
+else
+  fail "flarb missing lane-pipe config: rc=$rc out=$out"
 fi
 
 printf '\n%s\n' "test-lane-launch: $FAILURES failure(s)"

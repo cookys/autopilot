@@ -105,6 +105,11 @@ bash scripts/lane-launch.sh --config /abs/config.json --engine grok \
   --task <26-char id> --short <name> --brief /abs/brief.md
 ```
 
+`env.LANE_PIPE_CONFIG` must point at an EXISTING lane-pipe config file (the example's
+`.../lane-pipe.env` is a placeholder, not shipped): create it with
+`scripts/lane-pipe/install.sh`; a missing file now fails with `lane-pipe: config file not found: <path>`.
+lane-launch runs the dispatcher from `paths.hetero_clone` (it must differ from `paths.repo`).
+
 A run appends `start`, `attempt` and `end` lines to `paths.lane_log`. For a
 dry run, point `paths.dispatch` at a stub that prints a result JSON; the
 `end` line then reads `terminal=terminal_unknown` because no closeout

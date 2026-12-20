@@ -21,3 +21,5 @@ Fleet-Task: 01M98G60E72XVZ4HCC6CVQ6AFV · PM 裁定：訊息 01M98G5S057EG8RM4DQ
 scope:
   - { id: subagent-self-cap, repo: autopilot, paths: [.claude-plugin/marketplace.json, .claude-plugin/plugin.json, CLAUDE.md, README.md, README.zh-TW.md, docs/dev/hook-harness-matrix.md, docs/guide/settings-reference.md, hooks/README.md, hooks/hooks.json, hooks/subagent-self-cap.js, hooks/subagent-self-cap.test.js, platforms/codex/plugin/profiles/baselines/claude-hooks.json, platforms/codex/plugin/scripts/lib/config-keys.json, plugin.json, scripts/lib/config-keys.json] }
 ```
+
+2026-12-20 依 PM 01MAADZSKG 整條移除

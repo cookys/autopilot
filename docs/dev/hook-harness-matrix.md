@@ -79,7 +79,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `subagent-budget` | PostToolUse, PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-fleet-task` | PostToolUse, SessionEnd, SessionStart, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-refill` | PreToolUse, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
-| `subagent-self-cap` | PostToolUse<br>未驗證 | — | — | — |
 | `suggest-compact` | PostToolUse<br>未驗證 | — | — | — |
 | `task-boundary-clear` | PostToolUse, Stop<br>未驗證 | — | — | — |
 | `unmerged-ship-advisory` | Stop<br>未驗證 | — | — | — |

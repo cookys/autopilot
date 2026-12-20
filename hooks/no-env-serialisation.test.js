@@ -109,7 +109,6 @@ const WHITELIST = {
   'hooks/pm-p0-stop-gate.js': 2,
   'hooks/seat-test-direct-log.js': 2,
   'hooks/subagent-refill.js': 16,
-  'hooks/subagent-self-cap.js': 1,
   'hooks/task-boundary-clear.js': 1,
 };
 

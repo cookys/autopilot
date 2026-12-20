@@ -355,9 +355,7 @@ test('de-identification blocks fake email, private IP, fleet names, and secrets 
   const cases = [
     { label: 'email', text: `Contact ${fakeEmail} for approval.\n`, needle: fakeEmail },
     { label: 'private_ip', text: `Server is at ${fakeLanIp} port 8080.\n`, needle: fakeLanIp },
-    { label: 'member', text: 'Ask lane-omega--seat99 to review this.\n', needle: 'lane-omega--seat99' },
     { label: 'courier', text: 'Routed through courier-zulu-7 yesterday.\n', needle: 'courier-zulu-7' },
-    { label: 'host', text: 'Check disk space on gpu-node-44 now.\n', needle: 'gpu-node-44' },
     { label: 'secret', text: `Use token ${fakeSecret} here.\n`, needle: fakeSecret },
   ];
 
@@ -702,14 +700,20 @@ test('non-ID string arrays in fleet host metadata do not become identifiers', ()
       },
     }],
   };
-  assert.deepEqual(extractDirectoryIdentifiers(directory).sort(), ['box-01', 'box-02']);
+  // 01MA9TWV05DSHPEXW4SCC672YY: host names are recorded but no longer blocking
+  // (kind 'name'); only true identifiers block.
+  const names = extractDirectoryIdentifiers(directory).map((e) => e.name);
+  assert.deepEqual([...names].sort(), ['box-01', 'box-02']);
+  for (const e of extractDirectoryIdentifiers(directory)) {
+    assert.equal(e.kind, 'name', `host name must not carry a blocking kind: ${e.name}`);
+  }
 
   for (const allowed of [
     ['box-01'],
     { hostname: ['box-01'] },
     { hosts: ['box-01'] },
   ]) {
-    assert.deepEqual(extractDirectoryIdentifiers(allowed), ['box-01']);
+    assert.deepEqual(extractDirectoryIdentifiers(allowed).map((e) => e.name), ['box-01']);
   }
   for (const nested of [
     { details: ['worker', { hostname: 'box-01' }] },
@@ -717,7 +721,7 @@ test('non-ID string arrays in fleet host metadata do not become identifiers', ()
     { hostname: [['worker'], { hostname: 'box-01' }] },
     { hosts: [['worker'], { hostname: 'box-01' }] },
   ]) {
-    assert.deepEqual(extractDirectoryIdentifiers(nested), ['box-01']);
+    assert.deepEqual(extractDirectoryIdentifiers(nested).map((e) => e.name), ['box-01']);
   }
 
   const sb = makeSandbox();
@@ -739,18 +743,19 @@ process.exit(1);
     assert.equal(clean.status, 0, clean.stderr);
     assert.equal(readCalls(sb.logDir).length, 1);
 
-    const leakedPrompt = writePrompt(sb, 'leaked.txt', 'Check box-01 status.\n');
-    const outLeak = path.join(sb.dir, 'out-leak');
-    const leaked = runPanel(sb, [
-      '--prompt-file', leakedPrompt,
+    // 01MA9TWV05DSHPEXW4SCC672YY: a bare hostname in the prompt no longer
+    // blocks (hostnames keep their own leak-guard rules; this directory has
+    // none registered for box-01, so the prompt passes).
+    const hostnamePrompt = writePrompt(sb, 'hostname.txt', 'Check box-01 status.\n');
+    const outHostname = path.join(sb.dir, 'out-hostname');
+    const hostname = runPanel(sb, [
+      '--prompt-file', hostnamePrompt,
       '--seat', 'grok:grok-4.7',
-      '--out-dir', outLeak,
+      '--out-dir', outHostname,
       '--author-cmd', sb.authorStub,
     ]);
-    assert.equal(leaked.status, 4, leaked.stderr);
-    assert.match(leaked.stderr, /fleet_directory_identifier/);
-    assert.equal(fs.existsSync(path.join(outLeak, 'prompt.txt')), false);
-    assert.equal(readCalls(sb.logDir).length, 1, 'hostname refusal must not spawn a seat');
+    assert.equal(hostname.status, 0, hostname.stderr);
+    assert.equal(readCalls(sb.logDir).length, 2);
   } finally {
     sb.cleanup();
   }
@@ -786,24 +791,26 @@ test('real fleet directory --json shape extracts identifiers recursively, splits
     ],
   };
 
+  // 01MA9TWV05DSHPEXW4SCC672YY: every directory name is still recorded, but only
+  // true identifiers carry a blocking kind ('address' | 'courier' | 'net');
+  // single-segment member/namespace/host names are recorded as 'name'.
   const ids = extractDirectoryIdentifiers(realDirectory);
-  for (const expected of [
-    'member-delta@courier-bravo',
-    'member-delta',
-    'courier-bravo',
-    'ns-ops',
-    'declared-box-01',
-    'declared-host-01',
-    'observed-node-01',
-  ]) {
-    assert.ok(ids.includes(expected), `missing identifier: ${expected}`);
+  const kindOf = (name) => (ids.find((e) => e.name === name) || {}).kind;
+  for (const expected of ['member-delta@courier-bravo', 'member-delta', 'courier-bravo', 'ns-ops',
+    'declared-box-01', 'declared-host-01', 'observed-node-01']) {
+    assert.ok(kindOf(expected), `missing identifier: ${expected}`);
+  }
+  assert.equal(kindOf('courier-bravo'), 'courier');
+  for (const bare of ['member-delta@courier-bravo', 'member-delta', 'ns-ops', 'declared-box-01',
+    'declared-host-01', 'observed-node-01']) {
+    assert.equal(kindOf(bare), 'name', `non-identifier must not block: ${bare}`);
   }
   for (const forbidden of [
     'members', 'hosts', 'couriers', 'entries', 'directory', 'peers', 'nodes',
     'schema', 'info', 'declared', 'observed', 'labels', 'channels', 'message_kinds', 'state',
     'online', 'alive', 'ops-chat', 'chat', 'dispatch', 'compute',
   ]) {
-    assert.equal(ids.includes(forbidden), false, `structural/non-id key leaked as identifier: ${forbidden}`);
+    assert.equal(ids.some((e) => e.name === forbidden), false, `structural/non-id key leaked as identifier: ${forbidden}`);
   }
   assert.deepEqual(extractDirectoryIdentifiers({ members: [], hosts: [] }), []);
 
@@ -847,7 +854,9 @@ process.exit(1);
     assert.equal(rClean.status, 0, rClean.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(outClean, 'panel.json'), 'utf8')).seats[0].status, 'ok');
 
-    const leakedPrompt = writePrompt(sb, 'leaked.txt', 'Check observed-node-01 status.\n');
+    // A bare host name no longer blocks (01MA9TWV05DSHPEXW4SCC672YY); the leak
+    // case is the courier name, which still blocks.
+    const leakedPrompt = writePrompt(sb, 'leaked.txt', 'Check courier-bravo status.\n');
     const outLeak = path.join(sb.dir, 'out-leak-dir');
     const rLeak = runPanel(sb, [
       '--prompt-file', leakedPrompt,
@@ -1137,7 +1146,8 @@ test('real rail: a timed-out codex seat keeps partial stderr raw output', () => 
   } finally { sb.cleanup(); }
 });
 
-// Identifier categories (outbound list): one blocked case each, plus a large generic-word prompt that passes.
+// Identifier categories (outbound list): one blocked case each for the kinds
+// that still block (courier, net), plus a large generic-word prompt that passes.
 // Email is built at runtime: a literal address trips leak-guard, and the `<email>`
 // placeholder does not match DIRECTORY_NET_RE (owner_contact is not an id key).
 const categoryEmail = ['pat.quill', '@', 'example', '.invalid'].join('');
@@ -1176,21 +1186,29 @@ function runCategory(sb, label, text) {
   return { res, outDir };
 }
 
-test('identifier list still blocks every listed category', () => {
+// 01MA9TWV05DSHPEXW4SCC672YY: only true identifiers block — courier names and
+// net identifiers. Members, namespaces, hosts, and accounts are recorded with
+// kind 'name' and no longer block on their own.
+test('identifier list blocks courier and net identifiers; member, namespace, host, account names pass', () => {
   const { extractDirectoryIdentifiers } = require('./dispatch-panel');
-  const cases = {
-    member: 'lane-sigma--seat',
-    host: 'rig-tango-3',
-    'host-generic-word': 'meadow',
-    namespace: 'opsname-zed',
-    account: 'acct-qq77',
+  const kindOf = (name) => (extractDirectoryIdentifiers(CATEGORY_DIRECTORY).find((e) => e.name === name) || {}).kind;
+  assert.equal(kindOf('rig-tango-3'), 'courier');
+  assert.equal(kindOf('meadow'), 'courier');
+  assert.equal(kindOf('203.0.113.77'), 'net');
+  assert.equal(kindOf('198.51.100.23'), 'net');
+  assert.equal(kindOf(categoryEmail), 'net');
+  for (const bare of ['lane-sigma--seat', 'opsname-zed', 'acct-qq77']) {
+    assert.equal(kindOf(bare), 'name', `must not carry a blocking kind: ${bare}`);
+  }
+
+  const blocked = {
+    courier: 'rig-tango-3',
+    'courier-generic-word': 'meadow',
     ipv4: '203.0.113.77',
     'ipv4-skipped-subtree': '198.51.100.23',
     email: categoryEmail,
   };
-  const ids = extractDirectoryIdentifiers(CATEGORY_DIRECTORY);
-  for (const [label, needle] of Object.entries(cases)) {
-    assert.ok(ids.includes(needle), `${label} missing from identifier list`);
+  for (const [label, needle] of Object.entries(blocked)) {
     const sb = makeSandbox();
     try {
       const { res, outDir } = runCategory(sb, label, `Please check ${needle} today.\n`);
@@ -1198,6 +1216,23 @@ test('identifier list still blocks every listed category', () => {
       assert.match(res.stderr, /fleet_directory_identifier/, label);
       assert.equal(fs.existsSync(outDir), false, label);
       assert.equal(readCalls(sb.logDir).length, 0, label);
+    } finally {
+      sb.cleanup();
+    }
+  }
+
+  const passed = {
+    member: 'lane-sigma--seat',
+    namespace: 'opsname-zed',
+    account: 'acct-qq77',
+  };
+  for (const [label, needle] of Object.entries(passed)) {
+    const sb = makeSandbox();
+    try {
+      const { res, outDir } = runCategory(sb, label, `Please check ${needle} today.\n`);
+      assert.equal(res.status, 0, `${label}: ${res.stderr}`);
+      assert.equal(fs.existsSync(outDir), true, label);
+      assert.equal(readCalls(sb.logDir).length, 1, label);
     } finally {
       sb.cleanup();
     }
@@ -1217,18 +1252,88 @@ test('large prompt of only generic words passes', () => {
   }
 });
 
+// 01MA9TWV05DSHPEXW4SCC672YY (2026-12-20 incident): a --trio design consultation
+// whose text mentioned ordinary words also used as directory member names
+// (pm, lab, ts, rollout-train) was refused with fleet_directory_identifier.
+// Negative control: reverting isFleetDirectoryIdentifier to whole-word matching
+// of every identifier makes case (1) below red.
+const INCIDENT_DIRECTORY = {
+  members: [
+    { member: 'member-z', courier: 'courier-y', namespace: 'ns-x', state: 'live' },
+    ...['pm', 'lab', 'ts', 'rollout-train'].map((member) => ({ member, courier: 'courier-y', namespace: 'ns-x' })),
+  ],
+  hosts: [{ namespace: 'ns-x', courier: 'courier-y', info: { declared: { hostname: 'box-x1' } } }],
+};
+
+function runIncident(sb, label, text) {
+  fs.writeFileSync(
+    sb.fleetBin,
+    `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify(INCIDENT_DIRECTORY))} + '\\n');\n`,
+    { mode: 0o755 },
+  );
+  const outDir = path.join(sb.dir, `out-${label}`);
+  const res = runPanel(sb, [
+    '--prompt-file', writePrompt(sb, `${label}.txt`, text),
+    '--seat', 'grok:grok-4.7',
+    '--out-dir', outDir,
+    '--author-cmd', sb.authorStub,
+  ]);
+  return { res, outDir };
+}
+
+test('incident 01MA9TWV05DSHPEXW4SCC672YY: ordinary role words pass; full three-segment addresses still block', () => {
+  const { extractDirectoryIdentifiers } = require('./dispatch-panel');
+  const ids = extractDirectoryIdentifiers(INCIDENT_DIRECTORY);
+  const kindOf = (name) => (ids.find((e) => e.name === name) || {}).kind;
+  // The role words are recorded as non-blocking names, never as identifiers.
+  for (const word of ['pm', 'lab', 'ts', 'rollout-train']) {
+    assert.equal(kindOf(word), 'name', `role word must not carry a blocking kind: ${word}`);
+  }
+
+  // (1) ordinary words in a design consultation are not blocked.
+  const sb1 = makeSandbox();
+  try {
+    const { res, outDir } = runIncident(sb1, 'ordinary-words',
+      'The pm asked the lab team to review the ts rollout-train design. Discuss it with the member named lab.\n');
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.existsSync(outDir), true);
+    assert.equal(readCalls(sb1.logDir).length, 1);
+  } finally {
+    sb1.cleanup();
+  }
+
+  // (2) a full namespace/courier/member address still blocks (negative control).
+  const sb2 = makeSandbox();
+  try {
+    const { res, outDir } = runIncident(sb2, 'full-address',
+      'Send the summary to ns-x/courier-y/member-z when done.\n');
+    assert.equal(res.status, 4, res.stderr);
+    assert.match(res.stderr, /fleet_directory_identifier/);
+    assert.equal(fs.existsSync(outDir), false);
+    assert.equal(readCalls(sb2.logDir).length, 0);
+  } finally {
+    sb2.cleanup();
+  }
+});
+
 test('identifier list keeps name-field identifiers and compound address prefixes', () => {
   const { extractDirectoryIdentifiers } = require('./dispatch-panel');
-  const has = (doc, id) => assert.ok(extractDirectoryIdentifiers(doc).includes(id), id);
+  const names = (doc) => extractDirectoryIdentifiers(doc).map((e) => e.name);
+  const has = (doc, id) => assert.ok(names(doc).includes(id), id);
   has({ members: [{ name: 'lane-sigma--seat', courier: 'rig-tango-3' }] }, 'lane-sigma--seat');
   has({ members: [{ name: ['lane-pi--seat'], courier: 'rig-tango-3' }] }, 'lane-pi--seat');
   has({ hosts: [{ name: 'meadow', courier: 'rig-tango-3' }] }, 'meadow');
   has({ hosts: [{ name: ['orchard'], courier: 'rig-tango-3' }] }, 'orchard');
-  has({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] }, 'rig-tango-3');
+  // 01MA9TWV05DSHPEXW4SCC672YY: a slash-composed value stays whole — its
+  // segments are no longer split out as bare identifiers.
+  has({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] }, 'rig-tango-3/lane-sigma--seat');
   has({ hosts: { 'rig-tango-3': { name: 'meadow' } } }, 'meadow');
-  has({ members: [{ name: 'meadow/lane-sigma--seat', namespace: 'opsname-zed' }] }, 'meadow');
+  has({ members: [{ name: 'meadow/lane-sigma--seat', namespace: 'opsname-zed' }] }, 'meadow/lane-sigma--seat');
   has({ members: [{ info: { operator: { name: 'Patricia Quill' } } }] }, 'Patricia Quill');
   has({ members: [{ member: 'fleet--claude' }] }, 'fleet--claude');
   has({ members: [{ member: 'unlisted-service' }] }, 'unlisted-service');
   has({ members: [{ member: 'FLEET' }] }, 'FLEET');
+  // A two-segment compound is not a full address: no segment blocks on its own.
+  const compound = extractDirectoryIdentifiers({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] });
+  assert.deepEqual(compound, [{ name: 'rig-tango-3/lane-sigma--seat', kind: 'name' }]);
 });

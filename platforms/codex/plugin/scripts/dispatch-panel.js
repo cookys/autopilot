@@ -320,8 +320,13 @@ function readPromptOnce(promptFile) {
 const DIRECTORY_ID_KEYS = new Set([
   'member', 'courier', 'namespace', 'host', 'hostname', 'name', 'address', 'account',
 ]);
-// PM ruling on 01M8VNHEEEMTK10SN3KTMTR22W: block by default; only these exact generic
-// words are let through. Add a word here only when it names nothing private.
+// 01MA9TWV05DSHPEXW4SCC672YY (2026-12-20 incident): whole-word matching of every
+// directory name blocked ordinary design prompts containing role words like
+// "pm", "lab", "ts", or "rollout-train" (also directory member/service names).
+// Only true identifiers block now: full namespace/courier/member addresses and
+// courier names (the host-account segment of the directory). Single-segment
+// member and namespace names no longer block; hostnames, IPs, and emails keep
+// their own leak-guard rules (unchanged).
 const DIRECTORY_GENERIC_WORDS = new Set([
   'fleet', 'live', 'api', 'claude', 'grok', 'codex', 'agy', 'chatgpt', 'scoreboard',
 ]);
@@ -338,27 +343,57 @@ const DIRECTORY_STRUCTURAL_KEYS = new Set([
   ...DIRECTORY_SKIP_KEYS,
   'info', 'declared', 'observed',
 ]);
+// Fleet address shape (references/peer-addressing.md): ns/courier/member. An
+// identifier matching this three-segment shape is a full address and blocks as
+// a whole. The kind is recorded at extraction time from the field the value sat
+// in ('courier' key, 'name'/'address' key); two-segment compounds are not full
+// addresses and never block on their own.
+const DIRECTORY_ADDRESS_RE = /^[^/\s]+\/[^/\s]+\/[^/\s]+/;
+const BLOCKING_KINDS = new Set(['address', 'courier', 'net']);
 
+// The one blocking predicate for the fleet-directory identifier list (exported
+// for tests, used by scanInMemory). Only 'address' (full three-segment),
+// 'courier' (the host-account segment), and 'net' (email/IPv4 found anywhere in
+// the directory) block; 'name' (single-segment members, namespaces, hosts, map
+// keys) never blocks — those are ordinary words in design prompts
+// (01MA9TWV05DSHPEXW4SCC672YY). Negative control: matching every identifier
+// whole-word here is the old behavior and blocks ordinary words.
+function isFleetDirectoryIdentifier(text, identifiers) {
+  for (const { name, kind } of identifiers || []) {
+    if (!BLOCKING_KINDS.has(kind)) continue;
+    const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`, 'i');
+    if (re.test(text)) return true;
+  }
+  return false;
+}
+
+// Returns [{ name, kind }] with kind 'address' | 'courier' | 'net' | 'name'.
+// The kind records where the value sat (a three-segment value, a 'courier'
+// field, an email/IPv4 hit, or anything else) so isFleetDirectoryIdentifier can
+// block only true identifiers; 'name' entries are recorded but never block.
 function extractDirectoryIdentifiers(doc) {
   if (doc === null || typeof doc !== 'object') return null;
-  const names = new Set();
-  const add = (val) => {
+  const entries = new Map(); // name -> strongest kind seen
+  const rank = { name: 0, courier: 1, address: 2, net: 3 };
+  const add = (val, kind) => {
     if (typeof val !== 'string') return;
     const s = val.trim();
     if (s.length < 2) return;
-    names.add(s);
-    const segments = s.split(/[/@]+/);
-    if (segments.length > 1) {
-      for (const seg of segments) {
+    const prev = entries.get(s);
+    if (prev === undefined || rank[kind] > rank[prev]) entries.set(s, kind);
+    // Split only legacy '@' compositions (member@courier); slash-composed
+    // addresses stay whole so their segments never become bare identifiers.
+    if (!s.includes('/') && s.includes('@')) {
+      for (const seg of s.split('@')) {
         const part = seg.trim();
-        if (part.length >= 2) names.add(part);
+        if (part.length >= 2 && !entries.has(part)) entries.set(part, 'name');
       }
     }
   };
   const visit = (node, allowStringItems = false) => {
     if (Array.isArray(node)) {
       for (const item of node) {
-        if (allowStringItems && typeof item === 'string') add(item);
+        if (allowStringItems && typeof item === 'string') add(item, 'name');
         else visit(item);
       }
       return;
@@ -368,14 +403,15 @@ function extractDirectoryIdentifiers(doc) {
       const lower = k.toLowerCase();
       if (DIRECTORY_SKIP_KEYS.has(lower)) continue;
       if (DIRECTORY_ID_KEYS.has(lower)) {
-        if (typeof v === 'string') add(v);
-        else if (v && typeof v === 'object') visit(v, true);
+        if (typeof v === 'string') {
+          add(v, DIRECTORY_ADDRESS_RE.test(v.trim()) ? 'address' : lower === 'courier' ? 'courier' : 'name');
+        } else if (v && typeof v === 'object') visit(v, true);
         continue;
       }
       if (DIRECTORY_CONTAINER_KEYS.has(lower) && v && typeof v === 'object' && !Array.isArray(v)) {
         for (const [mapKey, mapVal] of Object.entries(v)) {
           if (!DIRECTORY_STRUCTURAL_KEYS.has(mapKey.toLowerCase()) && !Array.isArray(mapVal)) {
-            add(mapKey);
+            add(mapKey, 'name');
           }
           if (mapVal && typeof mapVal === 'object') visit(mapVal);
         }
@@ -386,8 +422,13 @@ function extractDirectoryIdentifiers(doc) {
   };
   visit(doc, true);
   // Emails and IPv4 addresses are identifiers wherever they sit, skipped subtrees included.
-  for (const hit of JSON.stringify(doc).match(DIRECTORY_NET_RE) || []) names.add(hit);
-  return [...names].filter((n) => !DIRECTORY_GENERIC_WORDS.has(n));
+  for (const hit of JSON.stringify(doc).match(DIRECTORY_NET_RE) || []) add(hit, 'net');
+  const out = [];
+  for (const [name, kind] of entries) {
+    if (DIRECTORY_GENERIC_WORDS.has(name)) continue;
+    out.push({ name, kind });
+  }
+  return out;
 }
 
 function loadFleetIdentifiers() {
@@ -461,13 +502,10 @@ function scanInMemory(promptText, identifiers) {
     fail(4, `scanner_error (${err && err.code ? err.code : 'scanner_failed'})`);
   }
 
-  const sortedIds = [...identifiers].sort((a, b) => b.length - a.length);
-  for (const id of sortedIds) {
-    const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRe(id)}(?![A-Za-z0-9_])`, 'i');
-    if (re.test(promptText)) {
-      ruleIds.add('fleet_directory_identifier');
-      break;
-    }
+  // 01MA9TWV05DSHPEXW4SCC672YY: block via the one predicate — full three-segment
+  // addresses, courier names, and emails/IPv4; bare single-segment names pass.
+  if (isFleetDirectoryIdentifier(promptText, identifiers)) {
+    ruleIds.add('fleet_directory_identifier');
   }
 
   if (ruleIds.size > 0) {
@@ -988,5 +1026,6 @@ module.exports = {
   safeOutPath,
   isKnownModelForRunner,
   extractDirectoryIdentifiers,
+  isFleetDirectoryIdentifier,
   extractSeatOutput,
 };

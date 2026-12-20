@@ -50,17 +50,20 @@ fi
 # 1. Capture stdin so a fall-through can replay it byte-identically.
 # Capture failure is NOT silent: the sh layer cannot prove what the hook would have read, so it
 # falls through to node (readPayload there fail-opens on unreadable stdin, exit 0).
-SCRATCH="${TMPDIR:-/tmp}"
-[ -d "$SCRATCH" ] || SCRATCH=/tmp
-replay=""
-replay=$(mktemp "$SCRATCH/dirty-protected-paths-prefilter.XXXXXX" 2>/dev/null) || replay=""
+# Cleanup is installed BEFORE the capture file exists (the tmp-residue gate reads exactly this
+# ordering: trap ... EXIT guarding the variable before the mktemp): every exit path — a failed
+# mktemp, the exec-free fall-through, a signal — then leaves no residue in the temp root. The
+# handler tolerates an empty $replay (trap installed pre-allocation; rm never runs on an empty
+# value). The EXIT/INT/TERM trap covers every `exit 0` early-exit path (opt-out, non-repo, clean
+# tree). It does NOT cover the fall-through below, because `exec` replaces this shell without
+# running traps — that was the original leak (ticket 01M9V94HT5PSXH5PH9X1P428SF review 🟠
+# [replay-leak]). The fall-through therefore runs node WITHOUT exec, propagates its exit
+# status, and unlinks the capture itself before exiting (the trap's second rm is a no-op).
+cleanup() { [ -n "${replay:-}" ] && rm -f "$replay" 2>/dev/null; return 0; }
+replay=
+trap 'cleanup' EXIT INT TERM
+replay=$(mktemp "${TMPDIR:-/tmp}/dirty-protected-paths-prefilter.XXXXXX" 2>/dev/null) || replay=""
 if [ -n "$replay" ]; then
-  # The EXIT/INT/TERM trap covers every `exit 0` early-exit path (opt-out, non-repo, clean tree).
-  # It does NOT cover the fall-through below, because `exec` replaces this shell without running
-  # traps — that was the original leak (ticket 01M9V94HT5PSXH5PH9X1P428SF review 🟠
-  # [replay-leak]). The fall-through therefore runs node WITHOUT exec, propagates its exit
-  # status, and unlinks the capture itself before exiting (the trap's second rm is a no-op).
-  trap 'rm -f "$replay"' EXIT INT TERM
   cat >"$replay" 2>/dev/null || true
 fi
 

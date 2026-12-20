@@ -283,10 +283,12 @@ test('close and done print same-topic live cards without closing them', () => {
     const answered = s.run(['close', '--cwd', s.repo, '--id', firstId, '--answer', '檢查完成', '--awaiting-operator', '確認服務正常']);
     assert.equal(answered.status, 0, answered.stderr);
     const done = s.run(['done', '--cwd', s.repo, '--id', firstId]);
-    assert.equal(done.status, 0, done.stderr);
+    assert.notEqual(done.status, 0, done.stderr);
+    assert.match(done.stderr, /要附機器證據/);
     assert.match(done.stderr, new RegExp(`同主題還有 ${secondId}（檢查 host），請一併處理`));
     const remaining = s.files()[0].decisions.find((e) => e.id === secondId);
     assert.equal(remaining.status, 'open');
+    assert.equal(s.files()[0].decisions.find((e) => e.id === firstId).status, 'awaiting_operator_action');
   } finally { s.cleanup(); }
 });
 

@@ -58,11 +58,12 @@ function readScopeFile(file, { schema, projectKey, identity }) {
 // Card status (BL cardtrail). A card entry is kept after `open-decision.js close`: `status` is 'open' (or absent on cards written before this
 // field), 'awaiting_operator_action' (answered, but the operator must still do one step; shown on the panel, differently from a question),
 // 'pending_dispatch' (answered with an executor: close printed the dispatch JSON, nobody has confirmed the dispatch yet; `close --dispatched <task_id>`,
-// `close --dispatched-msg <message_id>`, or `done --note <evidence>` ends it) or 'closed' (kept with closed_at + answer). "The entry is in the file" never means "the card is open": every reader that lists cards asks this.
-// Only 'open' is a pending question (待決). awaiting_operator_action and pending_dispatch are LIVE (still shown, still need someone) but never counted
+// `close --dispatched-msg <message_id>`, or `done --note <evidence>` ends it), 'verifying' (a --kind step card whose `done` is running the stored
+// --verify command; rc=0 closes it, rc!=0 returns it to awaiting_operator_action) or 'closed' (kept with closed_at + answer). "The entry is in the file" never means "the card is open": every reader that lists cards asks this.
+// Only 'open' is a pending question (待決). awaiting_operator_action, pending_dispatch and verifying are LIVE (still shown, still need someone) but never counted
 // as a question. cardState() is the one place that maps a stored status to a state (absent or unknown = open, the pre-field behaviour).
-// operator_steps, last_answer and reask_at are optional entry fields. cardState does not read them. No status value was added for them.
-const CARD_STATUS = ['open', 'awaiting_operator_action', 'pending_dispatch', 'closed'];
+// operator_steps, last_answer and reask_at are optional entry fields. cardState does not read them.
+const CARD_STATUS = ['open', 'awaiting_operator_action', 'pending_dispatch', 'verifying', 'closed'];
 function cardState(e) {
   return e && typeof e === 'object' && CARD_STATUS.includes(e.status) ? e.status : 'open';
 }
@@ -77,6 +78,9 @@ function isClosedEntry(e) {
 }
 function isAwaitingEntry(e) {
   return !!e && typeof e === 'object' && e.status === 'awaiting_operator_action';
+}
+function isVerifyingEntry(e) {
+  return !!e && typeof e === 'object' && e.status === 'verifying';
 }
 
 // Dated cards (`open-decision.js open --due`, PM 01M78866 item c): `due_at` is an ISO UTC instant. dueState() is the ONE place that says
@@ -116,7 +120,7 @@ function scopeFileHasLive(file) {
 // file order; returns the winners, one per id (entries with no string id pass through). Tie rule chosen so the outcome never depends on read order.
 const cardRank = (e) => (isClosedEntry(e) ? 3 : cardState(e) === 'open' ? 1 : 2);
 function cardStamp(e) {
-  const t = cardState(e) === 'open' ? [e.opened_at] : [e.answered_at, e.pending_dispatch_at, e.closed_at];
+  const t = cardState(e) === 'open' ? [e.opened_at] : [e.answered_at, e.pending_dispatch_at, e.verifying_at, e.closed_at];
   return Math.max(0, ...t.map((v) => Date.parse(v)).filter(Number.isFinite));
 }
 function pickCards(items) {
@@ -133,4 +137,4 @@ function pickCards(items) {
   return out;
 }
 
-module.exports = { cardRank, pickCards, safeSegment, scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, CARD_STATUS, cardState, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, scopeFileHasLive, dueState, dueRank };
+module.exports = { cardRank, pickCards, safeSegment, scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, CARD_STATUS, cardState, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, isVerifyingEntry, scopeFileHasLive, dueState, dueRank };

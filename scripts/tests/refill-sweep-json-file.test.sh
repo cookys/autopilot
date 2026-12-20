@@ -136,18 +136,21 @@ assert_contains "$(cat "$TEST_TMP/persist-stderr" 2>/dev/null)" 'rc=134' 'persis
 # ---- negative control: strip retry, the success assertions go red --------------
 reset_shim
 MUT="$REPO_ROOT/scripts/.refill-sweep-nretry.$$.sh"
-# Drop the single retry arm. File reads may stay; without retry the first
-# state_ids abort is the last attempt, so the recovered-round assertions fail.
+# Drop the single retry arm, leaving the then-branch no-op so the mutant stays
+# valid Bash. File reads may stay; without retry the first state_ids abort is
+# the last attempt, so the recovered-round assertions fail.
 awk '
   BEGIN { skip=0 }
-  /# REFILL_NODE_RETRY_BEGIN/ { skip=1; next }
+  /# REFILL_NODE_RETRY_BEGIN/ { skip=1; print "    :"; next }
   /# REFILL_NODE_RETRY_END/ { skip=0; next }
   skip==0 { print }
 ' "$SCRIPT" > "$MUT"
 chmod +x "$MUT"
+bash -n "$MUT" || fail 'negative control: retry-stripped mutant is not valid Bash'
 # Mutant must still be a runnable sweep (SELF_DIR beside the real script).
 mut_out="$(run_sweep "$MUT" "$TEST_TMP/mut-stderr")"
 mut_rc=$?
+assert_eq "$(cat "$NODE_SHIM_COUNT")" '1' 'negative control: retry stripped, state_ids node ran once'
 mut_green=1
 [ "$mut_rc" -eq 0 ] || mut_green=0
 printf '%s' "$mut_out" | grep -Fq '"startable":1' || mut_green=0

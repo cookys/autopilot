@@ -186,24 +186,35 @@ refill_node_fail_line() { # last node stderr -> crash line, else first line
   fi
 }
 refill_node_retry() { # [--stderr-file PATH] <cmd...> ; retry once on non-zero
-  local err="" rc=0
+  local err="" rc=0 attempt_out=""
   refill_json_ensure || return 1
   err="$REFILL_NODE_ERR"
   if [ "${1:-}" = "--stderr-file" ]; then
     err="$2"
     shift 2
   fi
-  "$@" 2>"$err" || rc=$?
+  attempt_out="$REFILL_JSON_DIR/node-stdout"
+  : > "$attempt_out" || return 1
+  : > "$err" || true
+  # Group redirect captures Bash's own SIGABRT diagnostic; a command-level
+  # 2> leaves "Aborted (core dumped)" on the recovered attempt's stderr.
+  { "$@" >"$attempt_out"; } 2>"$err" || rc=$?
   if [ "$rc" -ne 0 ]; then
+    : # keep the then-branch valid if the retry arm is stripped
     # REFILL_NODE_RETRY_BEGIN
     if [ "${REFILL_NODE_DO_RETRY:-1}" = "1" ]; then
       rc=0
-      "$@" 2>"$err" || rc=$?
+      : > "$attempt_out" || return 1
+      : > "$err" || true
+      { "$@" >"$attempt_out"; } 2>"$err" || rc=$?
     fi
     # REFILL_NODE_RETRY_END
   fi
   if [ "$err" != "$REFILL_NODE_ERR" ] && [ -f "$err" ]; then
     cat "$err" > "$REFILL_NODE_ERR" 2>/dev/null || true
+  fi
+  if [ "$rc" -eq 0 ]; then
+    cat "$attempt_out"
   fi
   return "$rc"
 }
@@ -217,6 +228,10 @@ refill_record_node_fail() { # seat|shared <command> <rc>
   fi
 }
 trap 'refill_json_cleanup' EXIT
+# Parent-owned temp dir: spill/retry run in command substitutions, so a lazy
+# mktemp inside those subshells would leave REFILL_JSON_DIR empty here, skip
+# EXIT cleanup, and drop crash diagnostics written under the lost path.
+refill_json_ensure || { echo "refill-sweep: mktemp failed" >&2; exit 1; }
 BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 # The script a non-dry-run round starts, one detached process per candidate. Tests and
@@ -1025,6 +1040,7 @@ if [ "$INTAKE" -eq 1 ]; then
     fs.writeFileSync(process.argv[2], JSON.stringify(out));
   ' "$intake_queue_file" "$intake_file" "$FLEET" || intake_rc=$?
   if [ "$intake_rc" -ne 0 ]; then
+    refill_record_node_fail shared "node intake queue" "$intake_rc"
     rm -f "$intake_file"
     echo "refill-sweep: intake queue unreadable" >&2
     exit 1
@@ -1182,6 +1198,7 @@ lock_ids="$(refill_node_retry node -e '
   for (const row of rows) if (row && /^digest:[0-9A-HJKMNP-TV-Z]{26}$/.test(row.name || "") && (!row.state || row.state === "ACTIVE")) console.log(row.name.slice(7));
 ' "$lock_file")" || lock_rc=$?
 if [ "$lock_rc" -ne 0 ]; then
+  refill_record_node_fail shared "node lock list" "$lock_rc"
   echo "refill-sweep: invalid lock list: ${lock_output:0:200}" >&2
   exit 3
 fi
@@ -1198,6 +1215,7 @@ while IFS= read -r id; do
     try { const j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); const a = j.assignee || j.assignee_addr; const member = typeof a === "string" ? a.split("/").pop() : a && a.member; if (!member) process.exit(1); process.stdout.write(member); } catch { process.exit(1); }
   ' "$task_file")" || assignee_rc=$?
   if [ "$assignee_rc" -ne 0 ]; then
+    refill_record_node_fail shared "node task assignee $id" "$assignee_rc"
     echo "refill-sweep: task $id has no assignee member" >&2
     exit 3
   fi
@@ -1793,10 +1811,11 @@ sweep_seat() { # <member>
           }
         }
       ' "$reason_file" || pin_rc=$?
-      # The skip lines are the node's stderr contract; replay them after the retry capture.
-      cat "$REFILL_NODE_ERR" >&2 2>/dev/null || true
       if [ "$pin_rc" -ne 0 ]; then
         refill_record_node_fail seat "node pinned skip" "$pin_rc"
+      else
+        # Skip lines are the node's stderr contract; replay only after a successful attempt.
+        cat "$REFILL_NODE_ERR" >&2 2>/dev/null || true
       fi
     fi
     fi
@@ -1833,8 +1852,9 @@ sweep_seat() { # <member>
       if [ -n "$src" ]; then
         skipped_file="$(refill_json_spill skipped "$skipped_json")" || skipped_file=""
         skipped_rc=0
+        skipped_next=""
         if [ -n "$skipped_file" ]; then
-          skipped_json="$(refill_node_retry node -e '
+          skipped_next="$(refill_node_retry node -e '
             let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
             if (!Array.isArray(arr)) arr = [];
             arr.push({ id: process.argv[2], why: process.argv[3] });
@@ -1845,8 +1865,9 @@ sweep_seat() { # <member>
         fi
         if [ "$skipped_rc" -ne 0 ]; then
           refill_record_node_fail seat "node skipped_json" "$skipped_rc"
+        else
+          skipped_json="$skipped_next"
         fi
-        [ -n "$skipped_json" ] || skipped_json="[]"
         continue
       fi
       if [ "$notes" = "no_seat_map" ]; then m="clear"; else m="$(merged_verdict "$cid")"; fi
@@ -1855,13 +1876,16 @@ sweep_seat() { # <member>
         if [ "$startable" -le 3 ]; then
           cand_file="$(refill_json_spill candidates "$candidates")" || cand_file=""
           cand_rc=0
+          cand_next=""
           if [ -n "$cand_file" ]; then
-            candidates="$(refill_node_retry node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); a.push({id:process.argv[2],title:process.argv[3]}); process.stdout.write(JSON.stringify(a));' "$cand_file" "$cid" "$_ctitle")" || cand_rc=$?
+            cand_next="$(refill_node_retry node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); a.push({id:process.argv[2],title:process.argv[3]}); process.stdout.write(JSON.stringify(a));' "$cand_file" "$cid" "$_ctitle")" || cand_rc=$?
           else
             cand_rc=1
           fi
           if [ "$cand_rc" -ne 0 ]; then
             refill_record_node_fail seat "node candidates" "$cand_rc"
+          else
+            candidates="$cand_next"
           fi
         fi
         # A non-dry-run round starts what its start budget allows; the dry run only inventories.
@@ -1875,8 +1899,9 @@ sweep_seat() { # <member>
       [ "$m" = "merged" ] && reason="merged" || reason="undecidable"
       reason_file="$(refill_json_spill reasons "$reason_json")" || reason_file=""
       reason_rc=0
+      reason_next=""
       if [ -n "$reason_file" ]; then
-        reason_json="$(refill_node_retry node -e '
+        reason_next="$(refill_node_retry node -e '
           let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
           if (!Array.isArray(arr)) arr = [];
           arr.push({ id: process.argv[2], reason: process.argv[3] });
@@ -1887,8 +1912,9 @@ sweep_seat() { # <member>
       fi
       if [ "$reason_rc" -ne 0 ]; then
         refill_record_node_fail seat "node reason_json" "$reason_rc"
+      else
+        reason_json="$reason_next"
       fi
-      [ -n "$reason_json" ] || reason_json="[]"
     done <<< "$queue_rows"
   fi
 
@@ -1954,13 +1980,16 @@ sweep_seat() { # <member>
   if [ -n "$notes" ]; then
     notes_file="$(refill_json_spill reasons "$reason_json")" || notes_file=""
     notes_rc=0
+    notes_next=""
     if [ -n "$notes_file" ]; then
-      reason_json="$(refill_node_retry node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); a.push({id:"-",reason:process.argv[2]}); process.stdout.write(JSON.stringify(a));' "$notes_file" "$notes")" || notes_rc=$?
+      notes_next="$(refill_node_retry node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); a.push({id:"-",reason:process.argv[2]}); process.stdout.write(JSON.stringify(a));' "$notes_file" "$notes")" || notes_rc=$?
     else
       notes_rc=1
     fi
     if [ "$notes_rc" -ne 0 ]; then
       refill_record_node_fail seat "node notes" "$notes_rc"
+    else
+      reason_json="$notes_next"
     fi
   fi
   node -e '

@@ -721,6 +721,32 @@ function cardTag(id) {
   return `card:${t}`;
 }
 
+// The store's title rule, read from the store source (crates/hippo-core/src/fields.rs valid_title): 1..=200 code points
+// (chars().count()), no \r or \n anywhere, and not entirely whitespace. `hippo new` validates --title with it and refuses
+// the whole record with `invalid value for \`title\`` when it fails, so a long question used to drop the card out of the
+// store (mirror failure) while the local queue kept it. The mirror title is derived, never a refusal: an explicit --title
+// that is already valid is used as is (the open checks keep it <= TITLE_MAX and control-free); otherwise the first sentence
+// of the question (up to the first 。．.？?！!, which is KEPT — a short question keeps its question mark — or up to the
+// first newline, which ends the sentence and is cut) is then cut to the cap in code points (Array.from never splits a
+// surrogate pair), and the remaining control characters (the store allows none; a hand-written entry can carry them) become
+// spaces, so the result can never come back empty or all-whitespace. An empty outcome falls back to the card id, which is
+// always a valid title. The body keeps the full text; only the store title is shortened.
+const STORE_TITLE_MAX = 200;
+const STORE_TITLE_STOP = /[。．？！.?!\n\r]/;
+const STORE_TITLE_CTL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g;
+function storeTitle(text, fallback) {
+  let s = String(text === undefined || text === null ? '' : text);
+  const stop = s.search(STORE_TITLE_STOP);
+  // The store refuses \r and \n outright, so a newline ENDS the sentence and is cut; 。．.？?! are legal in a title and
+  // are part of it, so a short question keeps its stopper (`短問題嗎？` stays `短問題嗎？`).
+  if (stop >= 0) s = s[stop] === '\n' || s[stop] === '\r' ? s.slice(0, stop) : s.slice(0, stop + 1);
+  s = s.replace(STORE_TITLE_CTL, ' ').trim();
+  const chars = Array.from(s);
+  if (chars.length > STORE_TITLE_MAX) s = chars.slice(0, STORE_TITLE_MAX).join('').trim();
+  if (!s) s = String(fallback === undefined || fallback === null ? '' : fallback).replace(STORE_TITLE_CTL, ' ').trim();
+  return s;
+}
+
 function mirrorCard(cwd, entry) {
   let branch = 'setup';
   let repo = cwd;
@@ -732,8 +758,10 @@ function mirrorCard(cwd, entry) {
     const detected = hippo.detect(repo);
     if (detected.state !== 'hippo') throw new Error(detected.reason);
     const key = cardTag(entry.id);
+    const title = entry.title && !require('./lib/card-notice.js').CONTROL.test(entry.title) && Array.from(entry.title).length <= TITLE_MAX
+      ? entry.title : storeTitle(entry.question, entry.id);
     const plan = { key, steps: [{ op: 'create', ref: 'root', kind: 'decision', key, not_tag: 'source:pm-ruling',
-      argv: ['--title', entry.question.split(/\r?\n/)[0], '--status', 'open', '--tag', 'source:open-decision'], body: entry.question }] };
+      argv: ['--title', title, '--status', 'open', '--tag', 'source:open-decision'], body: entry.question }] };
     const answer = entry.answer || entry.last_answer;
     const tasks = taskRefLines(entry);
     if (answer) plan.steps.push({ op: 'edit', id: 'root', body: `${entry.question}\n\nAnswer: ${answer}${tasks ? `\n\n${tasks}` : ''}` });
@@ -764,7 +792,7 @@ function mirrorRuling(cwd, entry, answer) {
     const tasks = taskRefLines(entry);
     const body = `${ruling}\n\nOption: ${answer.answer_option || '(none)'}\nCard: ${entry.id}${tasks ? `\n${tasks}` : ''}`;
     const plan = { key, steps: [{ op: 'create', ref: 'root', kind: 'decision', key,
-      argv: ['--title', ruling.split(/\r?\n/)[0], '--status', 'open', '--tag', 'source:pm-ruling', '--tag', `key:${cardTag(entry.id)}`], body }] };
+      argv: ['--title', storeTitle(ruling, `receipt ${entry.id}`), '--status', 'open', '--tag', 'source:pm-ruling', '--tag', `key:${cardTag(entry.id)}`], body }] };
     branch = 'execute';
     useRoleActor();
     const result = hippo.execute(repo, plan, { log: () => {} });

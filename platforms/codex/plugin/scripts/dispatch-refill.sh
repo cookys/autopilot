@@ -440,16 +440,21 @@ resolve_engine() { # <engine-name>
   impl_runner="" impl_model="" impl_endpoint="" impl_local=""
   [ -n "$rj" ] || return 1
   local fields
+  # Fields are joined with US (0x1f), never tab: `read` collapses consecutive whitespace IFS
+  # separators, so a TAB join with an empty endpoint would shift the `local` flag into
+  # impl_endpoint and leave impl_local empty — losing the explicit locality restriction.
+  # US is non-whitespace, so empty fields survive; every value is rejected if it carries US.
   fields="$(node -e '
+    const SEP = String.fromCharCode(31);
     try {
       const r=JSON.parse(process.argv[1]), runner=String(r.runner||""), model=String(r.model||""), endpoint=String(r.endpoint||"");
       if (!runner || !model) process.exit(1);
-      if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
+      if ([runner,model,endpoint].some(s=>/[\x1f\t\r\n]/.test(s))) process.exit(1);
       const local=r.local===true?"true":(r.local===false?"false":"");
-      console.log([runner,model,endpoint,local].join("\t"));
+      console.log([runner,model,endpoint,local].join(SEP));
     } catch { process.exit(1); }
   ' "$rj" 2>/dev/null)" || return 1
-  IFS=$'\t' read -r impl_runner impl_model impl_endpoint impl_local <<< "$fields"
+  IFS=$'\x1f' read -r impl_runner impl_model impl_endpoint impl_local <<< "$fields"
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
@@ -490,7 +495,7 @@ out_engine_unavailable() { # <out-file>
       let j; try { j = JSON.parse(s); } catch { process.exit(1); }
       if (!j || typeof j !== "object") process.exit(1);
       const d = j.detail && typeof j.detail === "object" ? j.detail : {};
-      const hit = (v) => typeof v === "string" && v.trim() === "engine_unavailable";
+      const hit = (v) => v === "engine_unavailable"; // exact value, no trim: a whitespace-padded code must not trigger the remote retry
       process.exit(hit(j.terminal) || hit(j.reason) || hit(d.impl_status) || hit(d.impl_reason) ? 0 : 1);
     });' < "$f" 2>/dev/null
 }

@@ -1566,55 +1566,34 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
 
     # Same-round ticket-lock identity (lane.log 2026-12-20 self-lock): the rail's
     # lane_busy JSON names the lock holder pid AND the task it locks. When the
-    # adapter passed the pid of the process holding THIS round's ticket lock
-    # (--ticket-lock-holder-pid) and --ticket-lock-task, and the rail's holder_pid
-    # equals it with the locked task equal to this round's ticket, the lane is busy
-    # with our OWN closeout — the lock is held by the very dispatch whose hook is
-    # running ticket-run. Waiting would wait for ourselves until the bound elapses;
-    # break and let the review step proceed (the impl step is skipped with
-    # --from-branch anyway). A pid match alone is NOT enough: a stale lock file
-    # from a recycled pid must not exempt a genuinely-busy lane.
+    # adapter passed BOTH the pid of the process holding THIS round's ticket lock
+    # (--ticket-lock-holder-pid) AND the task it locks (--ticket-lock-task), and
+    # the rail's holder_pid equals it AND the locked task equals THIS round's
+    # ticket, the lane is busy with our OWN closeout — the lock is held by the very
+    # dispatch whose hook is running ticket-run. Waiting would wait for ourselves
+    # until the bound elapses; break and let the round proceed. BOTH identities are
+    # required (MUST-FIX busy-task-identity: an omitted --ticket-lock-task or a pid
+    # alone can exempt a foreign holder — a stale lock file from a recycled pid or a
+    # different ticket's lock must never break the wait). The break only ends the
+    # WAIT: it never adopts the refusal as a delivered result (MUST-FIX
+    # busy-result-adoption — the semantic gate below judges lane_busy like any other
+    # non-delivered shape and fails the round).
     IMPL_HOLDER_PID="" ; IMPL_LOCK_TASK=""
     if [ -n "$IMPL_JSON" ]; then
       IMPL_HOLDER_PID="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.holder_pid===undefined||j.holder_pid===null?"":String(j.holder_pid))}catch{process.stdout.write("")}' "$IMPL_JSON" 2>/dev/null || true)"
       IMPL_LOCK_TASK="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.task==="string"?j.task:"")}catch{process.stdout.write("")}' "$IMPL_JSON" 2>/dev/null || true)"
     fi
     if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] \
-        && [ -n "$LOCK_HOLDER_PID" ] && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \
-        && { [ -z "$LOCK_TASK" ] || [ "$IMPL_LOCK_TASK" = "$LOCK_TASK" ]; }; then
-      printf 'ticket-run: lane busy with this round own ticket lock (holder_pid=%s task=%s) — proceeding, the closeout holds the lane\n' "$LOCK_HOLDER_PID" "$IMPL_LOCK_TASK" >&2
-      # The break alone is NOT a successful round (MUST-FIX self-lock-still-fails): the
-      # loop exits still lane_busy, and without this the semantic gate below reads
-      # IMPL_STATUS=lane_busy and the round ends impl_failed — the self-lock only stops
-      # the WAIT, the ticket still dies. The dispatch that answered lane_busy IS this
-      # round's own closeout re-dispatch: it already holds the ticket and runs its own
-      # ticket-run --from-branch, so this round must ADOPT that dispatch's result (its
-      # own fix round owns the review/gate/merge) instead of failing on the refusal
-      # shape. A genuine committed/verify_timeout answer is untouched; only the busy
-      # shape takes the adoption.
-      if [ "$FROM_BRANCH" -eq 1 ]; then
-        # The --from-branch entry skips impl: the adopting round has no tip of its own,
-        # so this invocation ends here — the owning round's own closeout finishes the
-        # ticket. rc 0 is honest for this invocation: it neither failed nor waited.
-        IMPL_STEP_STATUS="lane_busy_adopted"
-        return 0
-      fi
-      # The impl round adopts the owning dispatch's result: the rail's lane_busy JSON
-      # carries no commit, so the branch tip in the repo IS the delivered work — read
-      # it and judge it like any committed attempt (tip_verify passes: the delivery was
-      # verified by the round that owns it).
-      COMMIT="$(git_t rev-parse "${BRANCH}^{commit}" 2>/dev/null || true)"
-      if [ -n "$COMMIT" ] && [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-        IMPL_STATUS="committed"
-        TIP_VERIFY="pass"
-        IMPL_STEP_STATUS="ok"
-        IMPL_PROCEEDS=1
-        return 0
-      fi
-      # No tip to adopt: keep the busy shape and break to the post-loop semantic gate
-      # (it sets IMPL_PROCEEDS=0 and fails the round as impl_failed — an early return
-      # would leave IMPL_PROCEEDS unset under set -u for the retry helpers and the
-      # impl_failed gate that read it right after run_impl).
+        && [ -n "$LOCK_HOLDER_PID" ] && [ -n "$LOCK_TASK" ] \
+        && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \
+        && [ "$IMPL_LOCK_TASK" = "$LOCK_TASK" ] && [ "$LOCK_TASK" = "$FLEET_TASK" ]; then
+      printf 'ticket-run: lane busy with this round own ticket lock (holder_pid=%s task=%s) — breaking the wait; the round still needs an admitted dispatch\n' "$LOCK_HOLDER_PID" "$IMPL_LOCK_TASK" >&2
+      # The break alone is NOT a successful round: the loop exits still lane_busy, the
+      # semantic gate below sets IMPL_PROCEEDS=0 and the round ends impl_failed with the
+      # lane_busy reason. A lane_busy refusal NEVER becomes an implementation (the old
+      # adoption read the branch tip and fabricated tip_verify=pass — a refusal is not a
+      # delivered result; the owning round's own closeout delivers the work, and this
+      # round only re-admits through a real dispatch once the lane frees).
       break
     fi
 

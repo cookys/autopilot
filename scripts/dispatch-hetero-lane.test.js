@@ -638,9 +638,16 @@ test('item 11 (lane-repo-root-unspecified): the hook env carries the absolute ad
 
 test('item 11 negative control: a mutant that drops the distinctness refusal accepts the equal-roots case (red on mutant)', { timeout: 120000 }, () => {
   const w = makeWorld('lane-admission-neg-');
+  // MUST-FIX mutant-anchors: target the guard the runDispatch construction ACTUALLY
+  // exercises. runDispatch always passes --repo-root, so the equal-roots case lands
+  // on the REPO_ROOT arm (the `else` branch), not the --intake-repo-root arm — the
+  // old anchor replaced only the FIRST (intake) duplicate, leaving the exercised
+  // guard intact and the mutant green for the wrong reason. Anchor on the surrounding
+  // `LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"` line so the replacement hits the
+  // exercised guard explicitly.
   const farmRail = makeFarm((src) => src.replace(
-    '    if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then\n      die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"\n    fi',
-    '    : # NEGATIVE CONTROL: distinctness refusal removed',
+    '    LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"\n    if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then\n      die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"\n    fi',
+    '    LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"\n    : # NEGATIVE CONTROL: distinctness refusal removed',
   ));
   const lane = laneArgs(w, { runsDir: path.join(w.runs, 'neg') });
   // The mutant rail accepts the equal-roots case: it must NOT refuse with the distinctness
@@ -753,17 +760,33 @@ test('--intake-repo-root: relative / nonexistent / mutually-exclusive values ref
   assert.match(String(pc.error || ''), /mutually exclusive/, String(pc.error || ''));
 });
 
-// The hook stub probes the lock file with `flock -n` and records whether the probe
+// The hook stub probes the ticket lock with `flock -n` and records whether the probe
 // SUCCEEDED (lock free when the hook ran) into hook-lock-probe.txt. A nonzero flock
 // exit means the lock was still held — the self-lock defect.
-const HOOK_PROBE = `#!/usr/bin/env bash
-if flock -n 9; then
+// MUST-FIX invalid-flock-probe: the probe must open the ACTUAL ticket lock path on a
+// FRESH descriptor before probing it — `flock -n 9` without opening the file reports
+// held on a missing descriptor (every probe reads held, free or not) and an inherited
+// descriptor cannot test independent acquisition. MUST-FIX fixture-interpolation: the
+// world is an explicit argument (the old module-level template interpolated a test-local
+// `w` that did not exist at initialization, preventing the test file from loading) and
+// the record path rides with it.
+function hookProbeScript(w) {
+  return `#!/usr/bin/env bash
+# MUST-FIX invalid-flock-probe: the hook's argv is (impl_json, branch, ticket) — the
+# lock path is NOT an argument — so the probe opens the ACTUAL ticket lock file by
+# path (the world's lock dir + the fixture ticket) on a FRESH descriptor. Opening it
+# before probing is the point: flock -n on an unopened descriptor reports held even
+# when the ticket is free, and the inherited descriptor cannot test independent
+# acquisition.
+exec {probe_fd}>"${path.join(w.locks, 'autopilot-ticket-' + TASK + '.lock')}" 2>/dev/null || { echo "probe=open-failed" >> "${path.join(w.root, 'hook-lock-probe.txt')}"; exit 0; }
+if flock -n "$probe_fd"; then
   echo "probe=free" >> "${path.join(w.root, 'hook-lock-probe.txt')}"
 else
   echo "probe=held" >> "${path.join(w.root, 'hook-lock-probe.txt')}"
 fi
 exit 0
 `;
+}
 
 // ---------- 5f. MUST-FIX self-lock-still-fails: the ticket lock is released BEFORE the hook ----------
 // The hook delegates to ticket-run --from-branch, whose fix rounds re-dispatch the SAME
@@ -779,7 +802,7 @@ exit 0
 test('MUST-FIX self-lock: the hook sees the ticket lock already released (flock -n probe at hook-call time)', { timeout: 120000 }, () => {
   const w = makeWorld('lane-selflock-');
   const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
-  fs.writeFileSync(hookProbe, HOOK_PROBE, { mode: 0o755 });
+  fs.writeFileSync(hookProbe, hookProbeScript(w), { mode: 0o755 });
   const lane = laneArgs(w, { hook: hookProbe, runsDir: path.join(w.runs, 'selflock') });
   const r = runDispatch(HETERO, w, {}, ['--branch', 'feat/lane-selflock', ...lane.args]);
   const combined = r.out;
@@ -803,7 +826,7 @@ test('MUST-FIX self-lock negative control: the old order + no internal release s
   // silently passing.)
   const farmRail = makeFarm((src) => {
     const orderAnchor = '  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true\n' +
-      '  # The closes are idempotent (the relay subshell repeats them for their own copies).\n' +
+      '  # The closes are idempotent (the relay subshell repeats them for its own copies).\n' +
       '  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true\n' +
       '  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true\n' +
       '  # Lane closeout hook: runs AFTER the ticket/digest locks above are released, so\n';
@@ -813,7 +836,7 @@ test('MUST-FIX self-lock negative control: the old order + no internal release s
     const reOrdered = src.replace(orderAnchor,
       '  lane_after_run_hook || true # NEGATIVE CONTROL: hook before the release\n' +
       '  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true\n' +
-      '  # The closes are idempotent (the relay subshell repeats them for their own copies).\n' +
+      '  # The closes are idempotent (the relay subshell repeats them for its own copies).\n' +
       '  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true\n' +
       '  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true\n' +
       '  # Lane closeout hook: runs AFTER the ticket/digest locks above are released, so\n');
@@ -831,7 +854,7 @@ test('MUST-FIX self-lock negative control: the old order + no internal release s
     return internalGone;
   });
   const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
-  fs.writeFileSync(hookProbe, HOOK_PROBE, { mode: 0o755 });
+  fs.writeFileSync(hookProbe, hookProbeScript(w), { mode: 0o755 });
   const lane = laneArgs(w, { hook: hookProbe, runsDir: path.join(w.runs, 'selflock-neg') });
   const r = runDispatch(farmRail, w, {}, ['--branch', 'feat/lane-selflock-neg', ...lane.args]);
   const probeFile = path.join(w.root, 'hook-lock-probe.txt');

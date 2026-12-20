@@ -1553,6 +1553,12 @@ function noMarkerIdleEnough(repo, w, nowMs) {
   if (!(rh > 0)) return false;
   const last = recentActivityMs(repo, w.path, w.branch);
   if (last === null) return false;
+  // Fleet hottree worktrees are build caches reaped by fleet target-lru
+  // (deploy/hot-tree-buildhost.sh and deploy/lib/target-lru.sh). Repeated checkout
+  // keeps rewriting the worktree dir, git HEAD, and index, so they stay inside
+  // the recent-activity window (no_marker_recent). Reap deliberately keeps them;
+  // capacity is fleet LRU's responsibility. Mainline ruling 2026-12-20;
+  // PM 01MA8S6R5N standing.
   return nowMs - last >= rh * 3600 * 1000;
 }
 // cmdRemoveSafe path: pin detached / non-tip HEAD under refs/archive, then `git worktree remove`

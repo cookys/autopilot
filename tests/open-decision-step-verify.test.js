@@ -141,6 +141,29 @@ test('awaiting step without verify and without --evidence is refused (negative c
     assert.notEqual(done.status, 0, 'awaiting step without evidence must not close');
     assert.match(done.stderr, /要附機器證據/);
     assert.equal(s.card(id).status, 'awaiting_operator_action');
+
+    const related = openStep(s, ['--title', '檢查 hub', '--question', '檢查 cookys-openclaw openclaw host，確認 hub 是否重開？']);
+    const answeredOpen = s.run([
+      'open', '--category', 'goal', '--kind', 'step', '--cwd', s.repo,
+      '--executor', 'ns/courier/member',
+      '--title', '檢查 host',
+      '--question', '檢查 cookys-openclaw 的 openclaw host 是否重開 hub？',
+      '--not-duplicate-of', related,
+      '--not-duplicate-reason', '另一張同題步驟卡',
+    ]);
+    assert.equal(answeredOpen.status, 0, answeredOpen.stderr);
+    const answeredId = answeredOpen.stdout.trim();
+    const answered = s.run(['close', '--id', answeredId, '--cwd', s.repo, '--answer', '已處理', '--awaiting-operator', '確認服務正常']);
+    assert.equal(answered.status, 0, answered.stderr);
+    const awaiting = s.card(answeredId);
+    assert.equal(awaiting.status, 'awaiting_operator_action');
+    assert.equal(awaiting.awaiting_operator, '確認服務正常');
+    const bare = s.run(['done', '--id', answeredId, '--cwd', s.repo]);
+    assert.notEqual(bare.status, 0, 'close --answer --awaiting-operator must not let bare done skip evidence');
+    assert.match(bare.stderr, /要附機器證據/);
+    assert.match(bare.stderr, new RegExp(`同主題還有 ${related}`));
+    assert.equal(s.card(answeredId).status, 'awaiting_operator_action');
+    assert.equal(s.card(related).status, 'open');
   } finally {
     s.cleanup();
   }

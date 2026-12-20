@@ -135,7 +135,7 @@
  * done --id <id> [--note <evidence>]: ends awaiting_operator_action (`--note` optional; if given, trimmed and stored as `done_note`), or ends a
  * pending_dispatch card whose work was carried out without a dispatch (`--note` REQUIRED and non-empty, else exit 2; sets status closed, closed_at,
  * closed_via 'done_without_dispatch', done_note). Refuses an open decide/go card (exit 2). A --kind step card: `done` is accepted while open, awaiting_operator_action or pending_dispatch (pending still requires --note); a card already verifying refuses a concurrent done.
- * If the card stored `verify` (`open --kind step --verify <command>`), status first becomes verifying, the command runs in its own process group (timeout 120s, then the group is killed), and evidence records rc, the last 20 stdout/stderr lines, and time; rc=0 closes the card; rc!=0 returns awaiting_operator_action with verify_failed and verify_rc. A step card with no verify requires `--evidence <path or command output summary>` (new log, rc, service state) in every eligible state, or done is refused. An answered awaiting_operator_action step that already stores `awaiting_operator` (from `close --answer --awaiting-operator`) may still end with bare `done`; close/done then only print same-topic live cards and do not close them.
+ * If the card stored `verify` (`open --kind step --verify <command>`), status first becomes verifying, the command runs in its own process group (timeout 120s, then the group is killed), and evidence records rc, the last 20 stdout/stderr lines, and time; rc=0 closes the card; rc!=0 returns awaiting_operator_action with verify_failed and verify_rc. A step card with no verify requires `--evidence <path or command output summary>` (new log, rc, service state) in every eligible state, or done is refused. Stored `awaiting_operator` text from `close --answer --awaiting-operator` is the requested action, not completion evidence.
  * --awaiting-operator <step> (the CALLER decides, nothing is guessed): the answer is recorded but the card goes to awaiting_operator_action instead of
  * closed (with an executor the same dispatch JSON is printed, its task saying the operator still has a step); the panel shows it differently from a
  * question; `close` on such a card is refused (exit 2); `done --id <id> [--note <evidence>]` ends it. The same transition happens with no flag when the card has
@@ -1550,8 +1550,8 @@ function main(argv) {
         process.stdout.write(`verify_failed ${args.id} rc=${evidence.rc}\n`);
         return 2;
       }
-      const answeredAwaiting = isAwaitingEntry(hit.entry) && typeof hit.entry.awaiting_operator === 'string' && hit.entry.awaiting_operator.trim();
-      if (!evidenceArg && !answeredAwaiting) {
+      if (!evidenceArg) {
+        reportRelatedCards(args.cwd, hit.entry);
         process.stderr.write(`open-decision: ${args.id} 是步驟卡且沒有 --verify：done 必須帶 --evidence <路徑或命令輸出摘要>，要附機器證據（新 log、rc、服務狀態）\n`);
         return 2;
       }

@@ -3381,11 +3381,14 @@ NODE
     --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" \
     ${ledger_usage_json:+--usage-json "$ledger_usage_json"} || true
   # Auto-refill trigger (fleet 01M9K9EM79K96S5PTNVZQ6WQER): after the finished ledger row, a
-  # background dispatch-refill.sh picks the seat's next startable ticket when
-  # AUTOPILOT_AUTO_REFILL=1. Never waits, never changes the result or the exit code.
+  # background dispatch-refill.sh water-level round keeps the seat at its target when
+  # AUTOPILOT_AUTO_REFILL=1. lane-pipe-cutover u1: this is ONE of the auto-refill entries — the
+  # sweep, this hook and a manual run all go through the same `--target N` path; the round
+  # recomputes active/reserved under the per-seat flock, reserves what it starts and writes its
+  # census row. Never waits, never changes the result or the exit code.
   # AUTOPILOT_REFILL_CHILD=1 marks a run the refill itself dispatched: its finish triggers the
-  # NEXT refill too (one layer at a time); the slot cap of 2 inside dispatch-refill.sh is what
-  # bounds the chain, so the marker does not stop recursion.
+  # NEXT refill too (one layer at a time); the water level is what bounds the chain, so the
+  # marker does not stop recursion.
   if [ "${AUTOPILOT_AUTO_REFILL:-0}" = "1" ] && [ -r "$SELF_DIR/dispatch-refill.sh" ]; then
     (
       [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
@@ -3394,7 +3397,12 @@ NODE
       [ -n "$_rf_seat" ] || exit 0
       _rf_repo="${IDENTITY_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || true)}"
       [ -n "$_rf_repo" ] || _rf_repo="$SELF_DIR/.."
-      bash "$SELF_DIR/dispatch-refill.sh" --seat "$_rf_seat" --repo-root "$_rf_repo" >/dev/null 2>&1
+      # The seat's water level: the SAME env the sweep reads (scripts/refill-sweep.sh PER_SEAT,
+      # same default of 8) — one water level per seat, never two entries with two targets. A
+      # value the round cannot parse is not passed at all (the hook stays silent, as before).
+      _rf_target="${AUTOPILOT_REFILL_PER_SEAT:-8}"
+      case "$_rf_target" in ''|*[!0-9]*) exit 0 ;; esac
+      bash "$SELF_DIR/dispatch-refill.sh" --seat "$_rf_seat" --repo-root "$_rf_repo" --target "$_rf_target" >/dev/null 2>&1
     ) >/dev/null 2>&1 &
     disown 2>/dev/null || true
   fi

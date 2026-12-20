@@ -502,4 +502,244 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_eq "$rc" '1' 'pinseat (c): no resolvable engine returns the failed-run rc'
 assert_eq "$(grep -c . "$HOME/ticket-calls" 2>/dev/null || true)" '1' 'pinseat (c): no resolvable engine does not retry'
 assert_contains "$out" 'a3b fallback: no resolvable engine (tried agy grok glm cursor)' 'pinseat (c): total failure logs one line, not silent'
+# ============================== --target: the water-level round (lane-pipe-cutover u1) =============================
+# The queue-owner quota state machine is absorbed into dispatch-refill's --target N: strictly
+# single shot (no resident mode, no watch, no sleep loop, and no --once flag exists), ONE
+# per-seat flock around the recompute + claim, started <= min(max(0, N - active - reserved), S),
+# and one census row {at,seat,target,active,reserved,eligible,cap,started,reason} per round in
+# <state>/refill-census.jsonl (started=0 is legal when nothing is eligible). Every start is one
+# detached single-ticket round (a self re-invocation --task <id> --foreground) that rides the
+# FULL classic path — eligibility, claims, and the admission lease that consumes the round's
+# reservation through its token.
+T22="$(printf 'A%.0s' $(seq 1 22))"  # 22 A's: every id below is exactly 26 chars
+install_target_fleet() { # <queue-json> — the target round's queue read stub (fixed show/lock rows)
+  printf '%s\n' "$1" > "$TEST_TMP/fleet-queue.json"
+  cat > "$AUTOPILOT_FLEET_BIN" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') cat "$TEST_TMP/fleet-queue.json" ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+EOF
+  chmod +x "$AUTOPILOT_FLEET_BIN"
+}
+wait_lines() { # <file> <n> — bounded wait until the file has >= n lines
+  local f="$1" want="$2" i n
+  for ((i = 0; i < 150; i++)); do
+    n="$(grep -c . "$f" 2>/dev/null || true)"
+    [ "${n:-0}" -ge "$want" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+lease_count() { find "$AUTOPILOT_STATE_DIR/refill-leases" -name '*.json' 2>/dev/null | grep -c . || true; }
+lease_gone() { local i; for ((i = 0; i < 60; i++)); do [ "$(lease_count)" -eq 0 ] && return 0; sleep 0.1; done; return 1; }
+# The recording ticket-run: the spawned starts run through it in the foreground; each run
+# appends its fleet-task id so the test can count real runs (a refused start never reaches it).
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+task=""
+prev=""
+for a in "$@"; do [ "$prev" = "--fleet-task" ] && task="$a"; prev="$a"; done
+printf '%s\n' "$task" >> "$HOME/target-calls"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+rm -f "$HOME/target-calls" "$AUTOPILOT_STATE_DIR/refill-census.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+# ---- target-below-target: a seat below its target starts up to the water level, no further -------------
+# Three eligible tickets, --target 2 (no --slots: S = LOCAL_START_CAP 4, so the water level is
+# the bound): exactly 2 start — P0 and P1 — the P3 is NOT started, the census row says started=2,
+# and the spawned children actually run (reservation consumed, lease ended, store back to empty).
+BT1="01T${T22}1" ; BT2="01T${T22}2" ; BT3="01T${T22}3"
+install_target_fleet "[{\"task_id\":\"$BT1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$BT2\",\"state\":\"open\",\"priority\":\"P1\"},{\"task_id\":\"$BT3\",\"state\":\"open\",\"priority\":\"P3\"}]"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-below --repo-root "$TEST_TMP/repo" --target 2 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-below: the round exits 0'
+assert_contains "$out" 'target=2 active=0 reserved=0 eligible=3 cap=2 started=2' 'target-below: starts up to the water level'
+assert_contains "$out" "ids=$BT1 $BT2" 'target-below: the two highest-priority tickets start'
+assert_not_contains "$out" " $BT3" 'target-below: the third eligible ticket does not start'
+wait_lines "$HOME/target-calls" 2 || fail 'target-below: the spawned starts never reached ticket-run'
+assert_eq "$(grep -c . "$HOME/target-calls")" '2' 'target-below: exactly two runs reached ticket-run'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"target":2,' 'target-below: the census row records the target'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"started":2' 'target-below: the census row records started=2'
+assert_eq "$(grep -c . "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" '2' 'target-below: one starts-ledger row per start'
+lease_gone || fail 'target-below: the spawned runs never ended their leases'
+assert_eq "$(lease_count)" '0' 'target-below: no live lease record remains after the runs end'
+# ---- target-slots-min-semantics: started <= min(max(0, N - active - reserved), S) -------------------------
+# (a) S (--slots) is the tighter bound: 5 eligible, target 5, slots 2 -> 2 start.
+ST1="01T${T22}4" ; ST2="01T${T22}5" ; ST3="01T${T22}B" ; ST4="01T${T22}C" ; ST5="01T${T22}D"
+install_target_fleet "[{\"task_id\":\"$ST1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$ST2\",\"state\":\"open\",\"priority\":\"P1\"},{\"task_id\":\"$ST3\",\"state\":\"open\",\"priority\":\"P2\"},{\"task_id\":\"$ST4\",\"state\":\"open\",\"priority\":\"P3\"},{\"task_id\":\"$ST5\",\"state\":\"open\",\"priority\":\"P4\"}]"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl"
+rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-a --repo-root "$TEST_TMP/repo" --target 5 --slots 2 2>&1)"
+assert_contains "$out" 'eligible=5 cap=2 started=2' 'target-slots (a): the explicit --slots caps the round'
+wait_lines "$HOME/target-calls" 2 || fail 'target-slots (a): the starts never ran'
+assert_eq "$(grep -c . "$HOME/target-calls")" '2' 'target-slots (a): exactly two runs (S caps, not N)'
+lease_gone || fail 'target-slots (a): leases never ended'
+# (b) the water level is the tighter bound: the same 5 eligible, target 1, no --slots (S=4) -> 1 starts.
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-b --repo-root "$TEST_TMP/repo" --target 1 2>&1)"
+assert_contains "$out" 'cap=1 started=1' 'target-slots (b): the water level caps the round'
+assert_contains "$out" "ids=$ST1" 'target-slots (b): only the first eligible starts'
+wait_lines "$HOME/target-calls" 1 || fail 'target-slots (b): the start never ran'
+assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'target-slots (b): exactly one run'
+lease_gone || fail 'target-slots (b): leases never ended'
+# (c) target 0: nothing starts, and started=0 with reason at_target is the LEGAL census row.
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-c --repo-root "$TEST_TMP/repo" --target 0 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-slots (c): target 0 exits 0'
+assert_contains "$out" 'target=0 active=0 reserved=0 eligible=5 cap=0 started=0 reason=at_target' 'target-slots (c): zero target is a legal no-start round'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"started":0,"reason":"at_target"' 'target-slots (c): the census row is the at_target no-start'
+# (d) the eligible count is the bound: 5 eligible, target 10 -> all the cap allows (S=4, so 4).
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-d --repo-root "$TEST_TMP/repo" --target 10 --dry-run 2>&1)"
+assert_contains "$out" 'eligible=5 cap=4 started=4 reason=ok' 'target-slots (d): the round starts up to its cap'
+# ---- target-no-eligible: the blocked classes never start; the clean control does -------------------------
+# Migrated from the old test-qo (queue-owner) blocked-class assertions into the water-level
+# vocabulary: a typed-wait ticket, a waiting ticket and an other-seat ticket are never started
+# (the round's eligibility filter is the same dispatch-skip seat guard + state rule the old
+# owner's schedule() ran), and one unmarked ticket on the same queue still starts (the control
+# that proves the refusals are the predicate's, not a general block).
+NB1="01T${T22}E" ; NB2="01T${T22}F" ; NB3="01T${T22}G" ; NB4="01T${T22}H"
+install_target_fleet "[{\"task_id\":\"$NB1\",\"state\":\"open\",\"priority\":\"P0\",\"waiting_on\":\"typed\"},{\"task_id\":\"$NB2\",\"state\":\"waiting\",\"priority\":\"P1\"},{\"task_id\":\"$NB3\",\"state\":\"open\",\"priority\":\"P2\",\"queue\":true,\"to\":\"other-seat\",\"assignee\":\"other-seat\"},{\"task_id\":\"$NB4\",\"state\":\"open\",\"priority\":\"P3\"}]"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl"
+rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-no-elig --repo-root "$TEST_TMP/repo" --target 2 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-no-eligible: the round exits 0'
+assert_contains "$out" 'eligible=1 cap=2 started=1' 'target-no-eligible: only the unmarked ticket is eligible'
+assert_contains "$out" "ids=$NB4" 'target-no-eligible: the control ticket starts (refusals are the predicates, not a general block)'
+# The blocked tickets must not be STARTED (the summary line's ids): NB3 gets a visible skip line
+# on stderr, which is the refusal, not a start — so check the summary, not the whole output.
+summary_line="$(printf '%s\n' "$out" | grep -m1 '^refill: target ')"
+assert_not_contains "$summary_line" "$NB1" 'target-no-eligible: the typed-wait ticket never starts'
+assert_not_contains "$summary_line" "$NB2" 'target-no-eligible: the waiting ticket never starts'
+assert_not_contains "$summary_line" "$NB3" 'target-no-eligible: the other-seat ticket never starts'
+assert_contains "$out" 'skip task='"$NB3"' reason=pinned_to_other_seat' 'target-no-eligible: the other-seat refusal is reported, not silent'
+wait_lines "$HOME/target-calls" 1 || fail 'target-no-eligible: the control ticket never ran'
+assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'target-no-eligible: exactly the control ticket ran'
+lease_gone || fail 'target-no-eligible: leases never ended'
+# Migrated fail-closed: an UNREADABLE queue is a refusal, never a guess — started=0 (legal) with
+# the queue reason on the census row, exit 0, nothing dispatched (the old owner blocked its
+# unreadable rows and failed closed; the round does the same for the whole read).
+printf 'not json\n' > "$TEST_TMP/fleet-queue.json"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-no-elig --repo-root "$TEST_TMP/repo" --target 2 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-no-eligible (unreadable queue): exits 0, nothing dispatched'
+assert_contains "$out" 'started=0 reason=queue_unreadable' 'target-no-eligible (unreadable queue): the refusal is visible on stdout'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"queue_unreadable"' 'target-no-eligible (unreadable queue): the census row names it'
+assert_file_absent "$HOME/target-calls" 'target-no-eligible (unreadable queue): nothing reached ticket-run'
+# ---- target-claim-conflict: a ticket already held by a live lease is refused, never reserved over --------
+CC1="01T${T22}J"
+install_target_fleet "[{\"task_id\":\"$CC1\",\"state\":\"open\",\"priority\":\"P0\"}]"
+mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases"
+# A live, unexpired lease record for the ticket (holder pid $$ is the test's own live process):
+# the round must refuse both entries and leave the record byte-for-byte untouched.
+CC1_BEFORE='{"task_id":"'"$CC1"'","attempt_id":"live1","stage":"running","lease_until":'"$(( $(date +%s) + 6000 ))"',"pid":'$$',"seat":"t-conflict"}'
+printf '%s\n' "$CC1_BEFORE" > "$AUTOPILOT_STATE_DIR/refill-leases/$CC1.json"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-conflict --repo-root "$TEST_TMP/repo" --target 4 --task "$CC1" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-claim-conflict (pinned): the round exits 0'
+assert_contains "$out" 'TARGET_NOT_STARTED' 'target-claim-conflict (pinned): the held ticket is refused'
+assert_not_contains "$out" 'TARGET_ADMITTED=1' 'target-claim-conflict (pinned): nothing is admitted over the live hold'
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-conflict --repo-root "$TEST_TMP/repo" --target 4 2>&1)"
+assert_contains "$out" 'started=0 reason=no_eligible' 'target-claim-conflict (queue): the held ticket is not eligible, started=0 is legal'
+assert_eq "$(cat "$AUTOPILOT_STATE_DIR/refill-leases/$CC1.json")" "$CC1_BEFORE" 'target-claim-conflict: the live lease record is not rewritten'
+assert_file_absent "$HOME/target-calls" 'target-claim-conflict: nothing reached ticket-run'
+rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$CC1.json"
+# ---- target-last-slot-race-timer-vs-hook: two entries race for the last slot -> active <= N --------------
+# The two entry shapes: the timer sweep's queue round (--target N) and the finished-row hook's
+# pinned round (--target N --task <id>). Both take the SAME per-seat flock, so they serialize
+# and the seat's water level is never crossed. N=1, one contested ticket.
+QR="01T${T22}K"
+install_target_fleet "[{\"task_id\":\"$QR\",\"state\":\"open\",\"priority\":\"P0\"}]"
+# Phase A — the slot is FULL (a live run holds the seat's one slot): both entries refuse.
+printf '{"task_id":"%s","attempt_id":"seed1","stage":"running","lease_until":%s,"pid":%s,"seat":"t-race"}\n' "$QR" "$(( $(date +%s) + 6000 ))" "$$" > "$AUTOPILOT_STATE_DIR/refill-leases/$QR.json"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$HOME/target-calls"
+bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-race --repo-root "$TEST_TMP/repo" --target 1 >"$TEST_TMP/race-q.out" 2>&1 &
+race_q=$!
+bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-race --repo-root "$TEST_TMP/repo" --target 1 --task "$QR" >"$TEST_TMP/race-h.out" 2>&1 &
+race_h=$!
+wait "$race_q" ; race_q_rc=$?
+wait "$race_h" ; race_h_rc=$?
+assert_eq "$race_q_rc" '0' 'target-race (full slot): the queue round exits 0'
+assert_eq "$race_h_rc" '0' 'target-race (full slot): the pinned round exits 0'
+assert_contains "$(cat "$TEST_TMP/race-q.out")" 'active=1 reserved=0 eligible=0 cap=0 started=0 reason=at_target' 'target-race (full slot): the queue round sees the live run and starts nothing'
+assert_contains "$(cat "$TEST_TMP/race-h.out")" 'TARGET_NOT_STARTED' 'target-race (full slot): the pinned round is refused at the full slot'
+assert_eq "$(grep -c . "$HOME/target-calls" 2>/dev/null || true)" '0' 'target-race (full slot): nothing ran (active stays at N)'
+assert_eq "$(lease_count)" '1' 'target-race (full slot): exactly the seeded live run remains'
+# Phase B — the slot is FREE: the two entries race for it. The ticket-run stub holds the run
+# open (sleep 2) so the racing check happens while the run is in flight. Exactly ONE run of the
+# contested ticket may happen — the token handoff refuses a second admission of the same
+# reservation — so the seat never runs two at once (active <= N).
+rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$QR.json"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$HOME/target-calls"
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+task=""
+prev=""
+for a in "$@"; do [ "$prev" = "--fleet-task" ] && task="$a"; prev="$a"; done
+sleep 2
+printf '%s\n' "$task" >> "$HOME/target-calls"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-race --repo-root "$TEST_TMP/repo" --target 1 >"$TEST_TMP/race-q.out" 2>&1 &
+race_q=$!
+bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-race --repo-root "$TEST_TMP/repo" --target 1 --task "$QR" >"$TEST_TMP/race-h.out" 2>&1 &
+race_h=$!
+wait "$race_q" ; race_q_rc=$?
+wait "$race_h" ; race_h_rc=$?
+assert_eq "$race_q_rc" '0' 'target-race (last slot): the queue round exits 0'
+assert_eq "$race_h_rc" '0' 'target-race (last slot): the pinned round exits 0'
+wait_lines "$HOME/target-calls" 1 || fail 'target-race (last slot): the free slot was never taken'
+assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'target-race (last slot): exactly one run of the contested ticket (active <= N)'
+assert_eq "$(grep -c '"seat":"t-race"' "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '2' 'target-race (last slot): both entries wrote their census row'
+# ---- target-no-resident: the round and its starts are strictly single shot ----------------------------------
+# No resident mode: after the round and its spawned run settle, no dispatch-refill, ticket-run or
+# renewal-loop process is left behind (the queue-owner's watch process does not exist here).
+NR1="01T${T22}M"
+install_target_fleet "[{\"task_id\":\"$NR1\",\"state\":\"open\",\"priority\":\"P0\"}]"
+cat > "$TEST_TMP/ticket-res-stub" <<'STUB'
+#!/usr/bin/env bash
+task=""
+prev=""
+for a in "$@"; do [ "$prev" = "--fleet-task" ] && task="$a"; prev="$a"; done
+printf '%s\n' "$task" >> "$HOME/target-calls"
+STUB
+chmod +x "$TEST_TMP/ticket-res-stub"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/ticket-res-stub" \
+  bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-res --repo-root "$TEST_TMP/repo" --target 1 2>&1 >/dev/null
+wait_lines "$HOME/target-calls" 1 || fail 'target-no-resident: the start never ran'
+lease_gone || fail 'target-no-resident: the run never ended its lease'
+sleep 0.5
+leftover=""
+for p in /proc/[0-9]*/cmdline; do
+  [ -r "$p" ] || continue
+  cmd="$(tr '\0' ' ' < "$p" 2>/dev/null)" || continue
+  case "$cmd" in
+    *"dispatch-refill.sh --seat t-res"*|*"$TEST_TMP/ticket-res-stub"*) leftover="$p" ;;
+  esac
+done
+assert_eq "$leftover" '' 'target-no-resident: no round/start/renewal process remains (single shot, no watch)'
+# ---- qo-stub-hard-fails: the retired queue-owner scripts are hard-fail stubs --------------------------------
+# rc 2 (never 0, never 75, never a forward), the pointer names the shared water-level round, nothing
+# is read, written or spawned. Restoring the old owner (or making the stub forward) goes red.
+qo_rc=0
+qo_out="$(bash "$REPO_ROOT/scripts/lane-pipe/queue-owner.sh" --once 2>&1)" || qo_rc=$?
+assert_eq "$qo_rc" '2' 'qo-stub: queue-owner.sh hard-fails rc 2'
+assert_contains "$qo_out" 'dispatch-refill.sh --target' 'qo-stub: the pointer names the --target round'
+qo_rc=0
+qo_out="$(bash "$REPO_ROOT/scripts/lane-pipe/queue-owner.sh" --dry-run 2>&1)" || qo_rc=$?
+assert_eq "$qo_rc" '2' 'qo-stub: --dry-run is refused too (no forwarding, no state read)'
+qo_rc=0
+qo_out="$(bash "$REPO_ROOT/scripts/lane-pipe/queue-owner-sup.sh" --once 2>&1)" || qo_rc=$?
+assert_eq "$qo_rc" '2' 'qo-stub: the supervisor hard-fails rc 2'
+assert_contains "$qo_out" 'dispatch-refill.sh --target' 'qo-stub: the supervisor points at the --target round'
+qo_cwd="$TEST_TMP/qo-cwd"
+mkdir -p "$qo_cwd"
+( cd "$qo_cwd" && bash "$REPO_ROOT/scripts/lane-pipe/queue-owner.sh" --once >/dev/null 2>&1 || true )
+assert_eq "$(find "$qo_cwd" -mindepth 1 | wc -l | tr -d ' ')" '0' 'qo-stub: the invocation leaves no file behind'
 finalize_test

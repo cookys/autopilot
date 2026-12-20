@@ -985,15 +985,19 @@ if [ -n "$TARGET" ]; then
   # round reserves each ticket first (a record held by the ROUND's pid, marked reserved: 1,
   # carrying a per-start token), then spawns the start with the token exported. The spawned
   # child is the only process that can consume the reservation (lease_try's reserved branch):
-  # it rewrites the record as claimed at 4b. The census row of THIS round already carried the
-  # reservation counts; the plan's contract clears the mark after the start (啟動或釋放後清除).
+  # it rewrites the record as claimed at 4b and that consuming rewrite is what clears the mark
+  # (the plan's 啟動或釋放後清除: a start that never consumes leaves a dead-holder mark that no
+  # counter counts, abandoned capacity the next round may reserve over). The census row of THIS
+  # round already carried the reservation counts.
   #
   # The PINNED admission (--target N --task <id>, refill-sweep's per-ticket rounds) differs in
   # two ways: the census row is written here (the verdict is known after the loop, and the
-  # classic path below must never reach the generic census/report tail), and NOTHING is spawned —
-  # the round writes the reservation under the same flock, exports the token for THIS process and
-  # falls through to the classic pinned path, whose lease_try consumes the reservation (same pid,
-  # same token) and whose ticket-run holds the record as the seat's active run.
+  # classic path below must never reach the generic census/report tail), and NOTHING is spawned
+  # by the round — it writes the reservation under the same flock, prints the verdict
+  # (TARGET_ADMITTED=1 + TARGET_RESERVE_TOKEN=<token>, or TARGET_NOT_STARTED) and exits 0. The
+  # CALLER (refill-sweep's starts) spawns the run with the token exported; that spawn's lease_try
+  # consumes the reservation (token handoff, same record) and its ticket-run holds the record as
+  # the seat's active run.
   if [ "$TARGET_PINNED" -eq 1 ]; then
     pinned_reserve_ok=0
     cid="$TASK_PIN"
@@ -1061,21 +1065,18 @@ if [ -n "$TARGET" ]; then
       disown 2>/dev/null || true
       started_ids="${started_ids:+$started_ids }$cid"
       target_started=$((target_started + 1))
-      # The start is under way: clear the reservation mark (啟動後清除). The spawned child
-      # consumes the record through its token at 4b; the mark's removal keeps the census honest
-      # — this round's row already counted the reservation, and a live non-reserved record IS
-      # the seat's active count.
-      node -e '
-        const fs = require("fs"), path = require("path");
-        const [dir, ticket, token] = process.argv.slice(1);
-        try {
-          const file = path.join(dir, ticket + ".json");
-          const rec = JSON.parse(fs.readFileSync(file, "utf8"));
-          if (String(rec.reserve_token || "") !== token) process.exit(0); // someone else owns it now
-          delete rec.reserved;
-          fs.writeFileSync(file, JSON.stringify(rec) + "\n");
-        } catch {}
-      ' "$LEASE_DIR" "$cid" "$token" 2>/dev/null || true
+      # The reservation mark (reserved: 1, the token) STAYS on the record until the spawned
+      # start consumes it: lease_try's reserved branch is the ONLY path that admits a token
+      # holder, and it is the consuming rewrite (this function's tail) that clears the mark and
+      # re-stamps the holder pid — the same handoff the pinned admission's caller (refill-
+      # sweep's starts) relies on. Clearing the mark here, before the child's admission, would
+      # turn the record into a plain lease held by this round's dead pid: the child would hit
+      # the plain branch, see the unexpired lease, and refuse (refill: blocked) — the start
+      # would never run. The census honesty the plan wants (a live non-reserved record IS the
+      # seat's active count) holds once the child consumes: its record is non-reserved and
+      # live under its own pid. A start that dies before consuming leaves a reserved record
+      # with a dead holder: both counters (active/reserved) count live holders only, so the
+      # stale mark is abandoned capacity the next round may reserve over, never a hold.
       # The sweep's starts ledger keeps its shape: one row per start, same keys.
       node -e '
         const fs = require("fs");

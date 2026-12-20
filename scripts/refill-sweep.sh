@@ -1979,9 +1979,8 @@ sweep_seat() { # <member>
   # One admission round per collected candidate (the cap and notes gates were applied during
   # collection, so this list is already bounded), and EVERY start goes through the shared
   # water-level path (lane-pipe-cutover u1): each candidate is one
-  # `dispatch-refill.sh --target <headroom> --task <id>` PINNED-ADMISSION round, which takes the
-  # per-seat flock, recomputes active/reserved for the seat, reserves the ticket and reports the
-  # verdict on stdout (`TARGET_STARTED=<pid>` = admitted, this process runs the ticket itself).
+  # `dispatch-refill.sh --target <water-level> --task <id>` PINNED-ADMISSION round, which takes
+  # the per-seat flock, recomputes active/reserved for the seat and reserves the ticket.
   # The sweep keeps what only it knows:
   #   closes fd 9 (`9>&-`) so a started run never holds the sweep's single-instance lock
   #     against the next round (the retired pre-rfa2 fill loop closed it the same way);
@@ -2010,14 +2009,18 @@ sweep_seat() { # <member>
           continue
         fi
         start_log="$starts_log_dir/refill-$sid.log"
-        # The shared admission round: --target is the seat's headroom (PER_SEAT minus what the
-        # six running signals count), --task pins THIS candidate. The round's verdict on stdout
-        # is the authority: TARGET_ADMITTED=1 means the reservation is in the store and the
-        # sweep spawns the run with the reservation token; anything else means no start happened
-        # (the census row names why) and the sweep's claim is released, never left dangling.
+        # The shared admission round: --target is the seat's WATER LEVEL (PER_SEAT, the round's
+        # own bound: it admits while active + reserved < target and its census row records that
+        # target, which the Go/No-Go excess check compares against active+reserved). Passing a
+        # pre-computed headroom instead would make the round subtract the seat's live runs a
+        # SECOND time (once in the headroom, once in its own recompute) and the seat would
+        # converge at half its water level. The round's verdict on stdout is the authority:
+        # TARGET_ADMITTED=1 means the reservation is in the store and the sweep spawns the run
+        # with the reservation token; anything else means no start happened (the census row
+        # names why) and the sweep's claim is released, never left dangling.
         target_out="$(REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
           timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --seat "$seat" --repo-root "$REPO_ROOT" \
-          --target "$seat_headroom" --task "$sid" 2>&1 9>&-)"
+          --target "$PER_SEAT" --task "$sid" 2>&1 9>&-)"
         target_rc=$?
         target_admitted="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_ADMITTED=' | cut -d= -f2)"
         target_token="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_RESERVE_TOKEN=' | cut -d= -f2)"

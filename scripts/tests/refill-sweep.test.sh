@@ -41,6 +41,19 @@ chmod +x "$FAKE_DIR/fleet"
 export AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet"
 cat > "$FAKE_DIR/refill" <<'REFILL'
 #!/usr/bin/env bash
+# Two call shapes (lane-pipe-cutover u1): every start goes through the shared water-level
+# path — the sweep first runs one PINNED-ADMISSION round per candidate (carries --target <N>
+# --task <id>) whose verdict on stdout is the authority, and only an admitted round leads to
+# the detached start (no --target, --task <id> --foreground). The round answers the admitted
+# verdict (TARGET_ADMITTED=1 + TARGET_RESERVE_TOKEN) and is NOT counted as a dispatch call;
+# the dispatch-call recording below is for the admitted starts only.
+is_round=0
+for a in "$@"; do [ "$a" = --target ] && is_round=1; done
+if [ "$is_round" -eq 1 ]; then
+  echo 'TARGET_ADMITTED=1'
+  echo 'TARGET_RESERVE_TOKEN=faketoken'
+  exit 0
+fi
 # Negative control: a call from the sweep is recorded twice (the args file and the marker).
 touch "$FAKE_DIR/refill-called"
 printf '%s\n' "$*" >> "$FAKE_CALLS"

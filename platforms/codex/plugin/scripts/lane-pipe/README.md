@@ -108,9 +108,17 @@ bash scripts/lane-launch.sh --config /abs/config.json --engine grok \
 `env.LANE_PIPE_CONFIG` must point at an EXISTING lane-pipe config file (the example's
 `.../lane-pipe.env` is a placeholder, not shipped): create it with
 `scripts/lane-pipe/install.sh`; a missing file now fails with `lane-pipe: config file not found: <path>`.
-lane-launch runs the dispatcher from `paths.hetero_clone`, with NO `--repo-root`: the rail
-then runs entirely in the clone (single-root admission) and the candidate branch/worktree are
-created there, never in `paths.repo`.
+lane-launch runs the dispatcher from `paths.hetero_clone` and passes the configured
+intake repo as `--intake-repo-root "$CFG_PATHS_REPO"` — it does NOT pass `--repo-root`.
+Execution therefore stays entirely in the clone: the candidate branch and worktree are
+created there, never in `paths.repo`. The two roots must stay DISTINCT and the rail
+enforces it (fail-closed precondition, `dispatch-hetero.sh` item 11): the intake root is
+handed to the closeout hook as `LANE_REPO_ROOT` (ticket-run's review/merge close the
+candidate in the intake repo) while `LANE_HETERO_CLONE` names the clone the work ran in.
+A configuration that collapses them — `paths.repo` equal to `paths.hetero_clone`, or a
+non-absolute / nonexistent intake root — is refused at flag validation, not silently
+resolved. `after-run.sh` fetches the branch from the clone when it is missing in the
+closing repo, so the closeout still verifies the candidate commit.
 
 A run appends `start`, `attempt` and `end` lines to `paths.lane_log`. For a
 dry run, point `paths.dispatch` at a stub that prints a result JSON; the

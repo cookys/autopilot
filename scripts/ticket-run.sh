@@ -1571,13 +1571,20 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
     # the rail's holder_pid equals it AND the locked task equals THIS round's
     # ticket, the lane is busy with our OWN closeout — the lock is held by the very
     # dispatch whose hook is running ticket-run. Waiting would wait for ourselves
-    # until the bound elapses; break and let the round proceed. BOTH identities are
+    # until the bound elapses. BOTH identities are
     # required (MUST-FIX busy-task-identity: an omitted --ticket-lock-task or a pid
     # alone can exempt a foreign holder — a stale lock file from a recycled pid or a
-    # different ticket's lock must never break the wait). The break only ends the
-    # WAIT: it never adopts the refusal as a delivered result (MUST-FIX
-    # busy-result-adoption — the semantic gate below judges lane_busy like any other
-    # non-delivered shape and fails the round).
+    # different ticket's lock must never break the wait).
+    #
+    # Breaking the wait is NOT the round's outcome (MUST-FIX self-lock-no-readmission):
+    # the old `break` left the loop still lane_busy, the semantic gate below then set
+    # IMPL_PROCEEDS=0 and the round ended impl_failed with the lane_busy reason — the
+    # exemption saved the clock and delivered nothing. The branch now performs a
+    # BOUNDED REAL REDISPATCH: the owning closeout released this attempt's lock before
+    # calling the hook, so the next probe of the same ticket admits, and only THAT
+    # dispatch's delivered result may carry the round (the refusal is never adopted).
+    # The bound is the same LANE_BUSY_TIMEOUT: a redispatch that still answers
+    # lane_busy after it falls through to the ordinary foreign-holder path below.
     IMPL_HOLDER_PID="" ; IMPL_LOCK_TASK=""
     if [ -n "$IMPL_JSON" ]; then
       IMPL_HOLDER_PID="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.holder_pid===undefined||j.holder_pid===null?"":String(j.holder_pid))}catch{process.stdout.write("")}' "$IMPL_JSON" 2>/dev/null || true)"
@@ -1587,14 +1594,23 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
         && [ -n "$LOCK_HOLDER_PID" ] && [ -n "$LOCK_TASK" ] \
         && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \
         && [ "$IMPL_LOCK_TASK" = "$LOCK_TASK" ] && [ "$LOCK_TASK" = "$FLEET_TASK" ]; then
-      printf 'ticket-run: lane busy with this round own ticket lock (holder_pid=%s task=%s) — breaking the wait; the round still needs an admitted dispatch\n' "$LOCK_HOLDER_PID" "$IMPL_LOCK_TASK" >&2
-      # The break alone is NOT a successful round: the loop exits still lane_busy, the
-      # semantic gate below sets IMPL_PROCEEDS=0 and the round ends impl_failed with the
-      # lane_busy reason. A lane_busy refusal NEVER becomes an implementation (the old
-      # adoption read the branch tip and fabricated tip_verify=pass — a refusal is not a
-      # delivered result; the owning round's own closeout delivers the work, and this
-      # round only re-admits through a real dispatch once the lane frees).
-      break
+      printf 'ticket-run: lane busy with this round own ticket lock (holder_pid=%s task=%s) — the owning closeout released it; re-dispatching for a real admission\n' "$LOCK_HOLDER_PID" "$IMPL_LOCK_TASK" >&2
+      # Continue the loop (NOT break): the next iteration probes the same ticket again
+      # through the same rail. The retry counter arms the deadline re-check so the
+      # redispatch stays bounded by LANE_BUSY_TIMEOUT like every other wait, and the
+      # refusal is re-judged by the semantic gate if the lane never frees.
+      #
+      # The bound is checked HERE, not only on the next iteration's entry (MUST-FIX
+      # self-lock-redispatch-unbounded): the pre-dispatch re-check at the top of the
+      # loop guards the RETRIES, but this branch re-enters the loop with the SAME
+      # lane_busy result still in IMPL_STATUS — if the lane never frees, every further
+      # iteration takes this same branch and the deadline check above never runs
+      # again, so the round redispatches forever instead of ending impl_failed at the
+      # bound. Checking before the re-dispatch makes the redispatch itself bounded.
+      lane_retried=1
+      lane_now="$(date +%s)"
+      [ "$lane_now" -lt "$lane_deadline" ] || break
+      continue
     fi
 
     [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] || break

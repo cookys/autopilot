@@ -795,10 +795,16 @@ exit 0
 // re-dispatch answer lane_busy. The fix releases the ticket fd (and truncates the lock
 // file) BEFORE the hook call. The proof: the hook stub probes the lock file with a
 // NON-BLOCKING flock at hook-call time — a successful probe means the lock was already
-// free when the hook ran. The negative control below restores the old order AND drops
-// the hook's internal release, which is the only shape that actually sees the lock held
-// (cleanup-order alone cannot: the hook's own release block frees the lock before the
-// hook stub runs regardless of where cleanup calls it).
+// free when the hook ran.
+//
+// The negative control below restores the pre-fix shape by NEUTERING THE HELPER BODY
+// (`_ticket_lock_release` returns before doing anything), so NO site releases: the
+// descriptor is still held when the hook runs and the probe reads `held`.
+// (A one-site mutant at the hook call proves NOTHING and was measured green: cleanup()
+// releases at its own call site BEFORE it invokes the hook, so it covers the hook site
+// unconditionally — removing the hook-site call changes nothing the witness can see.
+// Moving the call is likewise unobservable for the same reason. Only removing the
+// release EVERYWHERE reproduces the defect the fix removes.)
 test('MUST-FIX self-lock: the hook sees the ticket lock already released (flock -n probe at hook-call time)', { timeout: 120000 }, () => {
   const w = makeWorld('lane-selflock-');
   const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
@@ -814,44 +820,25 @@ test('MUST-FIX self-lock: the hook sees the ticket lock already released (flock 
     `the hook must see the ticket lock ALREADY RELEASED (flock -n free), got: ${probe}\n${combined}`);
 });
 
-test('MUST-FIX self-lock negative control: the old order + no internal release sees the lock HELD at hook time (red on mutant)', { timeout: 120000 }, () => {
+test('MUST-FIX self-lock negative control: neutering the release helper leaves the lock HELD at hook time (red on mutant)', { timeout: 120000 }, () => {
   const w = makeWorld('lane-selflock-neg-');
-  // Compound mutant, the exact pre-fix shape (368ca36b6f): cleanup() called the hook
-  // BEFORE releasing the ticket fds, AND lane_after_run_hook had no internal release
-  // block. BOTH halves are required for a red witness: the hook's internal release
-  // (added by the fix) frees the lock before the stub runs even when cleanup calls the
-  // hook first, so an order-only swap stays green and proves nothing. With both
-  // reverted, the stub's flock -n probe at hook-call time finds the lock still held.
+  // Mutant: the release helper becomes a no-op, so NO site releases before the hook —
+  // the pre-fix shape. Red witness: the hook's probe reads `held`.
   // (makeFarm asserts the mutation matched, so a stale anchor fails here rather than
-  // silently passing.)
+  // silently passing. A one-site mutant at the hook call is NOT usable: cleanup()
+  // releases before it calls the hook and covers that site unconditionally, so the
+  // witness stays green and the control proves nothing — measured, not assumed.)
   const farmRail = makeFarm((src) => {
-    const orderAnchor = '  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true\n' +
-      '  # The closes are idempotent (the relay subshell repeats them for its own copies).\n' +
-      '  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true\n' +
-      '  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true\n' +
-      '  # Lane closeout hook: runs AFTER the ticket/digest locks above are released, so\n';
-    assert.ok(src.includes(orderAnchor), 'cleanup release-before-hook anchor missing in dispatch-hetero.sh');
-    // Swap the hook call to the front of cleanup, before the digest release and the
-    // ticket-fd closes (the old order — the defect shape).
-    const reOrdered = src.replace(orderAnchor,
-      '  lane_after_run_hook || true # NEGATIVE CONTROL: hook before the release\n' +
-      '  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true\n' +
-      '  # The closes are idempotent (the relay subshell repeats them for its own copies).\n' +
-      '  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true\n' +
-      '  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true\n' +
-      '  # Lane closeout hook: runs AFTER the ticket/digest locks above are released, so\n');
-    assert.notEqual(reOrdered, src, 'cleanup order mutation matched nothing');
-    // Drop the hook's internal release block (the fix's first MUST-FIX self-lock layer):
-    // without it the hook runs while this process still holds the ticket flock. The
-    // guard is disabled (never-empty fd name), so the close lines inside never run.
-    const internalAnchor = '  if [ -n "${_ticket_lock_fd:-}" ]; then\n' +
-      '    # The digest lock goes with it: a refill round must see the ticket free the moment\n';
-    assert.ok(reOrdered.includes(internalAnchor), 'hook internal-release anchor missing in dispatch-hetero.sh');
-    const internalGone = reOrdered.replace(internalAnchor,
-      '  if [ -n "${_ticket_lock_fd_NEVER:-}" ]; then # NEGATIVE CONTROL: internal release disabled\n' +
-      '    # The digest lock goes with it: a refill round must see the ticket free the moment\n');
-    assert.notEqual(internalGone, reOrdered, 'hook internal-release mutation matched nothing');
-    return internalGone;
+    const defAnchor = '_ticket_lock_release() {';
+    assert.ok(src.includes(defAnchor), '_ticket_lock_release definition anchor missing in dispatch-hetero.sh');
+    const neutered = src.replace(defAnchor, defAnchor + '\n  return 0 # NEGATIVE CONTROL: the release never runs');
+    assert.notEqual(neutered, src, 'release-helper mutation matched nothing');
+    // The mutation must disarm the helper ONLY — its three call sites stay wired, so
+    // the witness isolates "the release never happens", not "a call was deleted".
+    assert.equal((neutered.match(/^  _ticket_lock_release$/gm) || []).length,
+      (src.match(/^  _ticket_lock_release$/gm) || []).length,
+      'release-helper mutation must keep every call site');
+    return neutered;
   });
   const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
   fs.writeFileSync(hookProbe, hookProbeScript(w), { mode: 0o755 });
@@ -860,10 +847,21 @@ test('MUST-FIX self-lock negative control: the old order + no internal release s
   const probeFile = path.join(w.root, 'hook-lock-probe.txt');
   assert.ok(fs.existsSync(probeFile), `the mutant hook must still have run\n${r.out}`);
   const probe = fs.readFileSync(probeFile, 'utf8').trim();
-  // The control: on the mutant the hook runs while the process still holds the lock, so
-  // the probe reads "held" — proving the release-before-hook order is what makes it free.
+  // The control: with no release anywhere the lock is still held when the hook runs, so
+  // the probe reads "held" — proving the release is what makes it free.
   assert.strictEqual(probe, 'probe=held',
     `negative control failed: the mutant must see the lock STILL HELD at hook time, got: ${probe}\n${r.out}`);
+  // Same scenario on the FIXED rail: the probe reads free, so the witness above is
+  // produced by the release and not by the fixture.
+  const w2 = makeWorld('lane-selflock-neg2-');
+  const hookProbe2 = path.join(w2.root, 'after-run-hook-probe.sh');
+  fs.writeFileSync(hookProbe2, hookProbeScript(w2), { mode: 0o755 });
+  const lane2 = laneArgs(w2, { hook: hookProbe2, runsDir: path.join(w2.runs, 'selflock-neg-fixed') });
+  const r2 = runDispatch(HETERO, w2, {}, ['--branch', 'feat/lane-selflock-neg-fixed', ...lane2.args]);
+  const probe2File = path.join(w2.root, 'hook-lock-probe.txt');
+  assert.ok(fs.existsSync(probe2File), `the fixed hook must have run and probed the lock\n${r2.out}`);
+  assert.strictEqual(fs.readFileSync(probe2File, 'utf8').trim(), 'probe=free',
+    `the fixed rail must see the lock released in the same scenario\n${r2.out}`);
 });
 
 test('quota-shaped failure with no commit: class retryable_no_commit; hook still runs; dispatch rc unchanged', { timeout: 120000 }, () => {

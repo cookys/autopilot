@@ -788,18 +788,37 @@ function writeSelfLockFixRoundWorld(prefix) {
   // replacement ran).
   fs.writeFileSync(path.join(w.root, 'bin', 'rail-stub.sh'), `#!/usr/bin/env bash
 set -u
+# The branch is a NAMED flag, never a positional: the rail is invoked with
+# --fleet-task <ticket> --branch <branch> ..., so "$2" is the ticket id. The old stub
+# created and checked out a branch NAMED AFTER THE TICKET (MUST-FIX
+# fixture-branch-positional): the receipt then named lane/x, resolve_tip could not find
+# it, and the round died needs_fix before the merge could ever land.
+branch=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--branch" ] && branch="$a"
+  prev="$a"
+done
+[ -n "$branch" ] || { echo "rail-stub: no --branch in argv" >&2; exit 2; }
 printf 'call\\n' >> "${path.join(w.root, 'bin', 'rail-calls.txt')}"
+# The busy probe DROPS the marker, so the NEXT invocation admits. It cannot ride the
+# admit branch below: that branch is only reached once the marker is already gone, so
+# a release placed there never runs (MUST-FIX self-lock-fixture-unreachable — the same
+# unreachable-release shape the old closeout stub had).
 if [ -f "${state}" ]; then
+  rm -f "${state}"
   printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\\n' "${TASK}" ${process.pid}
   exit 0
 fi
+# Second invocation: no marker — this fixture's stand-in for the owning closeout's
+# release — so the probe admits and the dispatch delivers on the branch.
 git -C "${repo}" checkout -q --detach origin/develop 2>/dev/null || true
-git -C "${repo}" checkout -q -b "$2" 2>/dev/null || true
+git -C "${repo}" checkout -q -b "$branch" 2>/dev/null || true
 echo shipped > "${repo}/deliverable.txt"
 git -C "${repo}" add deliverable.txt
 git -C "${repo}" -c user.name=lane-test -c user.email=t@t commit -q -m "rail-stub(grok): edits"
 sha=$(git -C "${repo}" rev-parse HEAD)
-printf '{ "status": "committed", "runner": "grok", "branch": "%s", "base": "origin/develop", "commit": "%s", "tip_verify": {"status": "pass"} }\\n' "$2" "$sha"
+printf '{ "status": "committed", "runner": "grok", "branch": "%s", "base": "origin/develop", "commit": "%s", "tip_verify": {"status": "pass"} }\\n' "$branch" "$sha"
 exit 0
 `, { mode: 0o755 });
   fs.writeFileSync(ticketRunStub, `#!/usr/bin/env bash

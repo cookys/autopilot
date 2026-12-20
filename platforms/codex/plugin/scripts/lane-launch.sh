@@ -303,15 +303,26 @@ match_task_branch() { # $1=attempt-dir $2=task $3=branch-template
 # Source order: the run's run.json `task` field (written by write_run_receipt on every
 # terminal path), else the `task` on the run's events.jsonl start/attempt/end lines. A
 # run dir with neither is unattributable (empty) — the caller fails closed on it.
+#
+# BOTH sources must carry a WELL-FORMED ticket id (MUST-FIX invalid-task-attribution):
+# the fleet ticket is a 26-char Crockford ULID, and a run.json whose `task` holds
+# anything else ("null", a branch name, a truncated id, an empty string that survived
+# the typeof check) is not proof of ownership. Accepting any nonempty string let a
+# malformed value SHADOW a valid same-task event further down the source order, so a
+# real manual-handling marker of this task was read as belonging to no one and its
+# refusal was skipped. A malformed value now falls through to the next source, and a
+# run where neither source establishes a valid id stays unattributable (the caller
+# fails closed on it).
 marker_task() { # $1=run-dir
   local rj="$1/run.json" ev="$1/events.jsonl" t=""
-  # Source order: run.json first, but ONLY when it actually RECOVERS a task: a
-  # malformed run.json (or one without a task field) yields empty and falls
-  # through to events.jsonl — the old `node ... && return 0` exited 0 even when
-  # the catch wrote nothing, so the fallback never ran and an unattributable
-  # run could be treated as a match by either marker scan.
   if [ -f "$rj" ]; then
-    t="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(typeof j.task==="string"?j.task:"")}catch{}' "$rj" 2>/dev/null || true)"
+    t="$(node -e '
+      try {
+        const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        const t = typeof j.task === "string" ? j.task : "";
+        if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(t)) process.stdout.write(t);
+      } catch {}
+    ' "$rj" 2>/dev/null || true)"
     [ -n "$t" ] && { printf '%s' "$t"; return 0; }
   fi
   if [ -f "$ev" ]; then
@@ -320,7 +331,11 @@ marker_task() { # $1=run-dir
       for (const l of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
         const t = l.trim();
         if (!t.startsWith("{")) continue;
-        try { const o = JSON.parse(t); if (typeof o.task === "string" && o.task) { process.stdout.write(o.task); break; } } catch {}
+        try {
+          const o = JSON.parse(t);
+          const v = typeof o.task === "string" ? o.task : "";
+          if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(v)) { process.stdout.write(v); break; }
+        } catch {}
       }
     ' "$ev" 2>/dev/null || true)"
     [ -n "$t" ] && { printf '%s' "$t"; return 0; }

@@ -35,7 +35,8 @@
 // LOCAL_BOARD_NOW (epoch seconds) pins "now" and the default --date for tests. Exit 0; bad arguments exit 2.
 //
 // Gateway read (§ below): the local model gateway's live status is merged by seat. URL from LOCAL_GATEWAY_STATUS_URL
-// or <state>/local-gateway.json {"status_url":...}. Identity -> seat, in precedence order: the map sources — every
+// or <state>/local-gateway.json {"status_url":...}, else the hangar inventory etc/local-endpoints.tsv (§ below).
+// Identity -> seat, in precedence order: the map sources — every
 // --gateway-map FILE, <state>/local-gateway-map.json and every LOCAL_GATEWAY_MAP_URL (http, same 5 s timeout),
 // merged in that order (first source wins on a key clash; read failures are skipped and recorded in --json
 // gateway.map_errors[]); then identities[].label; then the gateway id formula SHA256("local-llm-gateway/status/v1"
@@ -67,6 +68,7 @@
 // Node >= 20.10, built-ins only.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
@@ -82,10 +84,26 @@ const DEFAULT_REFILL_SECS = 180;
 const FLEET_METRIC = 'seat.local_dispatch';
 const FLEET_LANES_MAX = 92;
 // Gateway read constants. The status URL is never hardcoded: env LOCAL_GATEWAY_STATUS_URL, else the
-// {"status_url": ...} in <state>/local-gateway.json (state-dir lib), else the read counts as "no URL".
+// {"status_url": ...} in <state>/local-gateway.json (state-dir lib), else the hangar inventory
+// (etc/local-endpoints.tsv, see hangarGatewayUrl below), else the read counts as "no URL".
 const GATEWAY_ENV_URL = 'LOCAL_GATEWAY_STATUS_URL';
 const GATEWAY_CONFIG_NAME = 'local-gateway.json';
 const GATEWAY_MAP_NAME = 'local-gateway-map.json';
+// Hangar inventory (etc/local-endpoints.tsv) is the third URL source. Tab-separated data rows
+//   scope(TAB)endpoint(TAB)field(TAB)value(TAB)needs(TAB)source
+// with `#` lines as comments. The selected endpoint is searched in both scopes before any fallback: host
+// rows beat `*` rows for that endpoint, then the same host-then-`*` search runs for qwen4_35b_local.
+// Within one scope the first row wins. The endpoint name is qwen_local by default (LOCAL_GATEWAY_ENDPOINT
+// overrides); a name with no matching row in either scope falls back to qwen4_35b_local.
+// Only field=URL rows count and the value must be an http(s) URL; the status URL is the value with
+// /status?format=json appended. The file comes from HANGAR_LOCAL_ENDPOINTS outright, else the first existing
+// of ~/live/hangar/etc/local-endpoints.tsv and ~/projects/hangar/etc/local-endpoints.tsv under $HOME.
+const HANGAR_ENDPOINTS_ENV = 'HANGAR_LOCAL_ENDPOINTS';
+const GATEWAY_ENDPOINT_ENV = 'LOCAL_GATEWAY_ENDPOINT';
+const HANGAR_ENDPOINTS_DEFAULT = 'qwen_local';
+const HANGAR_ENDPOINTS_FALLBACK = 'qwen4_35b_local';
+const HANGAR_ENDPOINTS_PATHS = ['live/hangar/etc/local-endpoints.tsv', 'projects/hangar/etc/local-endpoints.tsv'];
+const GATEWAY_STATUS_PATH = '/status?format=json';
 // Extra map sources beyond --gateway-map / <state>/local-gateway-map.json: a repeatable env var naming http(s)
 // URLs, comma- or whitespace-separated. Fetched with the same 5 s timeout; an unreadable source is skipped and
 // recorded in --json gateway.map_errors[].
@@ -404,16 +422,71 @@ function gatewayStateDir(o, env) {
 }
 
 // URL resolution, in order: LOCAL_GATEWAY_STATUS_URL (env), then {"status_url": ...} in
-// <state>/local-gateway.json. Neither -> { url: null, source: null }. A broken config file is not an error here:
-// it just does not contribute a URL, and the fetch step reports "no URL" when nothing resolved.
+// <state>/local-gateway.json, then the hangar inventory (etc/local-endpoints.tsv, hangarGatewayUrl below).
+// None -> { url: null, source: null }. A broken config file is not an error here: it just does not
+// contribute a URL, and the fetch step reports "no URL" when nothing resolved.
 function resolveGatewayUrl(o, env) {
   const fromEnv = str(env && env[GATEWAY_ENV_URL]);
   if (fromEnv) return { url: fromEnv, source: 'env' };
   const file = path.join(gatewayStateDir(o, env), GATEWAY_CONFIG_NAME);
   let doc;
-  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return { url: null, source: null }; }
+  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { doc = null; }
   const url = doc && typeof doc === 'object' ? str(doc.status_url) : null;
-  return url ? { url, source: 'config' } : { url: null, source: null };
+  if (url) return { url, source: 'config' };
+  const fromHangar = hangarGatewayUrl(env);
+  if (fromHangar) return { url: fromHangar, source: 'hangar_endpoints' };
+  return { url: null, source: null };
+}
+
+// The local-endpoints.tsv to read: HANGAR_LOCAL_ENDPOINTS outright when set — an explicit override is not
+// silently rerouted, so a missing file contributes no URL — else the first existing default under $HOME.
+function hangarEndpointsFile(env) {
+  const explicit = str(env && env[HANGAR_ENDPOINTS_ENV]);
+  if (explicit) return explicit;
+  const home = str(env && env.HOME);
+  if (!home) return null;
+  for (const rel of HANGAR_ENDPOINTS_PATHS) {
+    const f = path.join(home, rel);
+    try { if (fs.statSync(f).isFile()) return f; } catch (_) { /* keep looking */ }
+  }
+  return null;
+}
+
+// One data row -> { scope, endpoint, field, value }, or null when the row is too short to carry one.
+// Cells are tab-separated; surrounding whitespace (incl. a trailing \r) is trimmed off each cell.
+function parseEndpointRow(line) {
+  const cells = line.split('\t').map((c) => c.trim());
+  if (cells.length < 4 || !cells[1] || !cells[3]) return null;
+  return { scope: cells[0], endpoint: cells[1], field: cells[2], value: cells[3] };
+}
+
+// The gateway status URL from hangar inventory, or null: read the file (hangarEndpointsFile above), keep
+// rows whose scope is this host's short hostname or `*`. Search both scopes for the chosen endpoint name
+// (qwen_local by default, LOCAL_GATEWAY_ENDPOINT overrides) before trying qwen4_35b_local; within each
+// endpoint, host rows beat `*` rows and the first URL row wins. Append /status?format=json to its value.
+// No file, no matching row, an unreadable file: none of it is an error — this source just does not
+// contribute a URL, and the fetch step reports "no URL" when nothing resolved.
+function hangarGatewayUrl(env) {
+  const file = hangarEndpointsFile(env);
+  if (!file) return null;
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return null; }
+  const host = os.hostname().split('.')[0];
+  const rows = text.split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'))
+    .map(parseEndpointRow)
+    .filter(Boolean)
+    .filter((r) => r.scope === host || r.scope === '*');
+  const names = str(env && env[GATEWAY_ENDPOINT_ENV]) || HANGAR_ENDPOINTS_DEFAULT;
+  const names2 = names === HANGAR_ENDPOINTS_FALLBACK ? [names] : [names, HANGAR_ENDPOINTS_FALLBACK];
+  for (const name of names2) {
+    for (const scope of [host, '*']) {
+      const hit = rows.find((r) => r.scope === scope && r.endpoint === name && r.field === 'URL' && /^https?:\/\//.test(r.value));
+      if (hit) return hit.value.replace(/\/+$/, '') + GATEWAY_STATUS_PATH;
+    }
+  }
+  return null;
 }
 
 // One http(s) GET, whole body, 5 s timeout, max 1 MiB. Resolves the parsed JSON or rejects with a short reason.
@@ -664,7 +737,7 @@ const mismatchLine = (m) => `⚠ 不一致：${m.seat} 看板 ${m.running_local}
 // Full gateway read: resolve URL -> fetch+parse -> decode. Never throws; every failure is { ok: false, error }.
 async function readGateway(o, env) {
   const { url, source } = resolveGatewayUrl(o, env);
-  if (!url) return { ok: false, url_source: null, error: 'no status URL: LOCAL_GATEWAY_STATUS_URL unset and no status_url in local-gateway.json' };
+  if (!url) return { ok: false, url_source: null, error: 'no status URL: LOCAL_GATEWAY_STATUS_URL unset, no status_url in local-gateway.json, no hangar local-endpoints.tsv' };
   let doc;
   try {
     doc = await fetchGatewayJson(url);
@@ -837,7 +910,9 @@ module.exports = {
   SCHEMA, isLocalRow, lastWins, buildBoard, seatOf, ledgerName, main, planFiles, readRows, decodeFleetRow, mergeFleet,
   usedLine, readFleet, fleetBin, FLEET_METRIC, FLEET_LANES_MAX, DEFAULT_STALE_MINS, DEFAULT_REFILL_SECS,
   resolveGatewayUrl, readGatewayMaps, gatewayMapUrls, decodeIdentity, mergeGateway, groupBackends, gatewayLine, readGateway,
+  hangarGatewayUrl, hangarEndpointsFile, parseEndpointRow,
   fetchGatewayJson, mismatchLine, activeCols, gatewayIdentityId, memberOf, laneIdCandidates, laneIndex,
   GATEWAY_ENV_URL, GATEWAY_CONFIG_NAME, GATEWAY_MAP_NAME, GATEWAY_MAP_URL_ENV, GATEWAY_ID_PREFIX,
+  HANGAR_ENDPOINTS_ENV, GATEWAY_ENDPOINT_ENV,
   GATEWAY_TIMEOUT_MS, GATEWAY_CAP, BACKEND_GROUPS,
 };

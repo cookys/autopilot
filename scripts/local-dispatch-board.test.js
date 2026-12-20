@@ -56,8 +56,11 @@ function seed(lines) {
 
 // Gateway env cleared by default: the ambient host may set LOCAL_GATEWAY_STATUS_URL / LOCAL_GATEWAY_MAP_URL in
 // process.env, and a no-URL or no-map test would then hit live host config. Per-test `env` overrides re-add what
-// a test needs (test-ambient-gateway-env).
-const GW_ENV_CLEAR = { LOCAL_GATEWAY_STATUS_URL: '', LOCAL_GATEWAY_MAP_URL: '' };
+// a test needs (test-ambient-gateway-env). HANGAR_LOCAL_ENDPOINTS is pinned to a path that does not exist for
+// the same reason: fleet hosts carry a real ~/live|projects/hangar/etc/local-endpoints.tsv, and the hangar URL
+// source would otherwise answer inside tests that assert the no-URL behaviour. Hangar-source tests override it.
+const NO_HANGAR_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ldb-noendpoints-')), 'local-endpoints.tsv');
+const GW_ENV_CLEAR = { LOCAL_GATEWAY_STATUS_URL: '', LOCAL_GATEWAY_MAP_URL: '', HANGAR_LOCAL_ENDPOINTS: NO_HANGAR_FILE, LOCAL_GATEWAY_ENDPOINT: '' };
 
 function run(args, env) {
   return spawnSync(process.execPath, [CLI, ...args], {
@@ -1073,4 +1076,129 @@ test('a gateway identity without an id is unregistered', () => {
   assert.deepStrictEqual(out.seats, []);
   assert.deepStrictEqual(out.mismatches, []);
   assert.deepStrictEqual(out.unregistered, [{ label: '未登記身分 (無 id)', gw_req_1h: 3, gw_out_tok_1h: 4, gw_in_flight: 2 }]);
+});
+
+// ---- the hangar local-endpoints.tsv URL source ------------------------------------------------------------
+// The third URL source, after LOCAL_GATEWAY_STATUS_URL and <state>/local-gateway.json. Data rows are
+// tab-separated scope/endpoint/field/value/needs/source, scope the host's short hostname or `*`, the
+// endpoint name qwen_local by default with a qwen4_35b_local fallback. Fixture URLs use ..invalid (RFC 2606
+// reserved) so no real host is ever contacted; the one reachable URL in the e2e test is the same 127.0.0.1
+// loopback stub every other gateway test here uses.
+const HOST = os.hostname().split('.')[0];
+const tsvRow = (...cells) => cells.join('\t');
+
+function writeEndpoints(name, lines) {
+  const dir = mk();
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  return file;
+}
+
+test('(ha) hangarGatewayUrl: comment/blank rows skipped, selected endpoint searched in both scopes before fallback, host beats * within each endpoint', () => {
+  const { hangarGatewayUrl, parseEndpointRow, HANGAR_ENDPOINTS_ENV, GATEWAY_ENDPOINT_ENV } = require('./local-dispatch-board');
+  // Parser contract: tabs split, cells trim (incl. a trailing \r), a too-short row is null.
+  assert.deepStrictEqual(parseEndpointRow('  *\tqwen_local\tURL\thttp://gw.test.invalid:8780\t-\ttest\r'),
+    { scope: '*', endpoint: 'qwen_local', field: 'URL', value: 'http://gw.test.invalid:8780' });
+  assert.strictEqual(parseEndpointRow('*\tqwen_local\tURL'), null);
+
+  // Default endpoint qwen_local: the host's own row answers, not the * row.
+  const both = writeEndpoints('local-endpoints.tsv', [
+    '# 開頭為註解',
+    '',
+    tsvRow('*', 'qwen_local', 'URL', 'http://gw-star.test.invalid:8780', '-', 'test'),
+    tsvRow(HOST, 'qwen_local', 'URL', 'http://gw-host.test.invalid:8780', 'token', 'test'),
+  ]);
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: both }), 'http://gw-host.test.invalid:8780/status?format=json');
+
+  // The PM's real case: no host row and no qwen_local row anywhere — the * qwen4_35b_local fallback answers.
+  const star4 = writeEndpoints('local-endpoints.tsv', [tsvRow('*', 'qwen4_35b_local', 'URL', 'http://gw-star4.test.invalid:8780', '-', 'test')]);
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: star4 }), 'http://gw-star4.test.invalid:8780/status?format=json');
+  // The fallback name itself is not tried twice.
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: star4, [GATEWAY_ENDPOINT_ENV]: 'qwen4_35b_local' }), 'http://gw-star4.test.invalid:8780/status?format=json');
+
+  // Selected endpoint is searched in both scopes first: a * qwen_local row beats a host qwen4_35b_local row.
+  const hostShadow = writeEndpoints('local-endpoints.tsv', [
+    tsvRow('*', 'qwen_local', 'URL', 'http://gw-star.test.invalid:8780', '-', 'test'),
+    tsvRow(HOST, 'qwen4_35b_local', 'URL', 'http://gw-host4.test.invalid:8780', '-', 'test'),
+    tsvRow('other-host', 'qwen_local', 'URL', 'http://gw-other.test.invalid:8780', '-', 'test'),
+  ]);
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: hostShadow }), 'http://gw-star.test.invalid:8780/status?format=json');
+
+  // LOCAL_GATEWAY_ENDPOINT override picks its own row; a name with no row falls back to qwen4_35b_local.
+  const star = writeEndpoints('local-endpoints.tsv', [
+    tsvRow('*', 'custom', 'URL', 'http://gw-custom.test.invalid:8780', '-', 'test'),
+    tsvRow('*', 'qwen4_35b_local', 'URL', 'http://gw-star4.test.invalid:8780', '-', 'test'),
+  ]);
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: star, [GATEWAY_ENDPOINT_ENV]: 'custom' }), 'http://gw-custom.test.invalid:8780/status?format=json');
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: star, [GATEWAY_ENDPOINT_ENV]: 'missing' }), 'http://gw-star4.test.invalid:8780/status?format=json');
+
+  // Only field=URL rows with an http(s) value count; everything else is skipped until nothing answers.
+  const junk = writeEndpoints('local-endpoints.tsv', [
+    tsvRow('*', 'qwen_local', 'MODEL', 'qwen4-35b', '-', 'test'),
+    tsvRow(HOST, 'qwen_local'),
+    tsvRow('*', 'qwen_local', 'URL', 'not a url', '-', 'test'),
+    tsvRow('other-host', 'qwen_local', 'URL', 'http://gw-other.test.invalid:8780', '-', 'test'),
+  ]);
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: junk }), null, 'no usable row: this source contributes no URL');
+});
+
+test('(hb) resolveGatewayUrl: env beats config beats hangar; an explicit hangar path that is missing yields no URL', () => {
+  const { resolveGatewayUrl, HANGAR_ENDPOINTS_ENV } = require('./local-dispatch-board');
+  const state = mk();
+  const hangar = writeEndpoints('local-endpoints.tsv', [tsvRow('*', 'qwen_local', 'URL', 'http://gw-hangar.test.invalid:8780', '-', 'test')]);
+  const env = { [HANGAR_ENDPOINTS_ENV]: hangar };
+  assert.deepStrictEqual(
+    resolveGatewayUrl({ dirs: [state] }, { ...env, LOCAL_GATEWAY_STATUS_URL: 'http://gw-env.test.invalid:8780/status?format=json' }),
+    { url: 'http://gw-env.test.invalid:8780/status?format=json', source: 'env' },
+  );
+  fs.writeFileSync(path.join(state, 'local-gateway.json'), JSON.stringify({ status_url: 'http://gw-cfg.test.invalid:8780/status?format=json' }));
+  assert.strictEqual(resolveGatewayUrl({ dirs: [state] }, env).source, 'config', 'the state config beats the hangar inventory');
+  assert.deepStrictEqual(
+    resolveGatewayUrl({ dirs: [mk()] }, env),
+    { url: 'http://gw-hangar.test.invalid:8780/status?format=json', source: 'hangar_endpoints' },
+  );
+  // An explicit HANGAR_LOCAL_ENDPOINTS pointing nowhere contributes nothing — it is not silently rerouted
+  // to the $HOME defaults.
+  assert.deepStrictEqual(resolveGatewayUrl({ dirs: [mk()] }, { [HANGAR_ENDPOINTS_ENV]: path.join(mk(), 'absent.tsv') }),
+    { url: null, source: null });
+});
+
+test('(hc) without HANGAR_LOCAL_ENDPOINTS the $HOME defaults are tried in order: live/ then projects/, else no URL', () => {
+  const { hangarGatewayUrl, HANGAR_ENDPOINTS_ENV } = require('./local-dispatch-board');
+  const row = tsvRow('*', 'qwen_local', 'URL', 'http://gw-home.test.invalid:8780', '-', 'test');
+  const home = mk();
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: '', HOME: home }), null, 'an empty $HOME has no inventory');
+  fs.mkdirSync(path.join(home, 'live', 'hangar', 'etc'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'live', 'hangar', 'etc', 'local-endpoints.tsv'), row + '\n');
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: '', HOME: home }), 'http://gw-home.test.invalid:8780/status?format=json', 'live/ wins when present');
+  const home2 = mk();
+  fs.mkdirSync(path.join(home2, 'projects', 'hangar', 'etc'), { recursive: true });
+  fs.writeFileSync(path.join(home2, 'projects', 'hangar', 'etc', 'local-endpoints.tsv'), row + '\n');
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: '', HOME: home2 }), 'http://gw-home.test.invalid:8780/status?format=json', 'projects/ is the second default');
+  // A checkout under live/ AND projects/: the first default wins.
+  fs.mkdirSync(path.join(home2, 'live', 'hangar', 'etc'), { recursive: true });
+  fs.writeFileSync(path.join(home2, 'live', 'hangar', 'etc', 'local-endpoints.tsv'), tsvRow('*', 'qwen_local', 'URL', 'http://gw-live.test.invalid:8780', '-', 'test') + '\n');
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: '', HOME: home2 }), 'http://gw-live.test.invalid:8780/status?format=json', 'live/ is searched before projects/');
+});
+
+test('(hd) end to end: the board resolves the gateway URL from hangar local-endpoints.tsv when no env/config URL is set', async () => {
+  const { HANGAR_ENDPOINTS_ENV } = require('./local-dispatch-board');
+  const dir = seed();
+  // Resolution alone: the reserved-domain URL is picked up (url_source names the hangar source) but cannot answer.
+  const hangar = writeEndpoints('local-endpoints.tsv', [tsvRow('*', 'qwen4_35b_local', 'URL', 'http://gw.test.invalid:8780', '-', 'test')]);
+  const j = JSON.parse((await runAsync(['--state-dir', dir, '--json'], { [HANGAR_ENDPOINTS_ENV]: hangar })).stdout);
+  assert.strictEqual(j.gateway.ok, false);
+  assert.strictEqual(j.gateway.url_source, 'hangar_endpoints', 'the URL came from the hangar inventory, not env or state config');
+
+  // Full read: the row's value is the loopback stub base URL and the board appends /status?format=json itself.
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const live = writeEndpoints('local-endpoints.tsv', [tsvRow('*', 'qwen4_35b_local', 'URL', `http://127.0.0.1:${stub.port}`, '-', 'test')]);
+    const out = await boardAsync(['--state-dir', dir, '--json'], { [HANGAR_ENDPOINTS_ENV]: live });
+    assert.strictEqual(out.gateway.ok, true);
+    assert.strictEqual(out.gateway.url_source, 'hangar_endpoints');
+    assert.strictEqual(out.gateway.total_in_use, 16, 'the read is the ordinary gateway read, only the URL source differs');
+  } finally {
+    await stub.close();
+  }
 });

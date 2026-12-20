@@ -36,9 +36,6 @@ function walk(dir, out) {
 }
 
 const GENERIC = new Set(['tmp', 'temp', 'XXX', 'XXXX', 'XXXXX', 'XXXXXX']);
-// Split so this scanner's own source is not itself a temp-allocation finding.
-const MKTEMP_CALL = 'mk' + 'temp';
-const MKDTEMP_CALL = 'mkd' + 'temp';
 function namedBase(tpl) {
   // a template whose basename is built from a variable (e.g. "$cfg.XXXXXX") inherits that name
   const rawBase = tpl.replace(/\$\{[^}]*\}/g, (x) => x.replace(/\//g, '_')).replace(/["']/g, '');
@@ -55,7 +52,7 @@ function onlyVariable(tpl) {
 
 function shellFindings(lines) {
   const res = [];
-  const re = new RegExp('(^|[\\s(`|;&=]|\\$\\()' + MKTEMP_CALL + '(?=[\\s)`;|&]|$)', 'g');
+  const re = /(^|[\s(`|;&=]|\$\()mktemp(?=[\s)`;|&]|$)/g;
   lines.forEach((line, i) => {
     if (/^\s*#/.test(line) || /^\s*(die_\w+|echo|printf)\b/.test(line)) return;
     let m;
@@ -87,7 +84,7 @@ function jsFindings(lines) {
   const res = [];
   lines.forEach((line, i) => {
     if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
-    const mk = new RegExp(MKDTEMP_CALL + '(?:Sync)?\\s*\\(').exec(line);
+    const mk = /mkdtemp(?:Sync)?\s*\(/.exec(line);
     if (mk) {
       let args = line.slice(mk.index + mk[0].length);
       // capture balanced arg text (same line)
@@ -104,7 +101,7 @@ function jsFindings(lines) {
       if (!namedBase(last.replace(/\$\{[^}]*\}/g, ''))) res.push([i + 1, line.trim()]);
       return;
     }
-    const sp = new RegExp('[\'"]' + MKTEMP_CALL + '[\'"]\\s*,\\s*(\\[[^\\]]*\\]|[^)]*)').exec(line);
+    const sp = /['"]mktemp['"]\s*,\s*(\[[^\]]*\]|[^)]*)/.exec(line);
     if (sp) {
       const lits = [...sp[1].matchAll(/'([^']*)'|"([^"]*)"/g)].map((x) => x[1] ?? x[2]).filter((x) => !/^-/.test(x));
       if (!lits.length || !namedBase(lits[lits.length - 1])) res.push([i + 1, line.trim()]);
@@ -123,7 +120,7 @@ function scan(root, allowlist) {
     const rel = path.relative(root, f);
     let txt;
     try { txt = fs.readFileSync(f, 'utf8'); } catch { continue; }
-    if (!new RegExp(MKTEMP_CALL + '|' + MKDTEMP_CALL).test(txt)) continue;
+    if (!/mktemp|mkdtemp/.test(txt)) continue;
     const lines = txt.split('\n');
     const hits = /\.(js|cjs|mjs)$/.test(f) ? jsFindings(lines) : shellFindings(lines);
     if (!hits.length) continue;
@@ -166,7 +163,7 @@ function main(argv) {
   for (const s of r.stale) console.error(`stale allowlist entry (no unprefixed call left): ${s}`);
   if (logOnly) appendLog(root, r, process.env);
   if (r.findings.length || r.stale.length) {
-    console.error(`check-tmp-prefix: ${r.findings.length} unprefixed call(s), ${r.stale.length} stale allowlist entr(ies). Use a tool-name prefix on every temp allocation.`);
+    console.error(`check-tmp-prefix: ${r.findings.length} unprefixed call(s), ${r.stale.length} stale allowlist entr(ies). Use mktemp -d -t <tool>.XXXXXX or mkdtempSync(path.join(os.tmpdir(), '<tool>-')).`);
     return logOnly ? 0 : 1;
   }
   console.log(`check-tmp-prefix: OK (${r.scanned} files scanned, ${allowlist.length} allowlisted)`);

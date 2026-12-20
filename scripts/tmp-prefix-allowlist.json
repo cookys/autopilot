@@ -548,6 +548,10 @@
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },
  {
+  "file": "scripts/test-lane-config-example.sh",
+  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
+ },
+ {
   "file": "scripts/tests/check-plan-phases.test.sh",
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },

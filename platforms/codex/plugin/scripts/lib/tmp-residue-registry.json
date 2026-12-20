@@ -1357,41 +1357,6 @@
    "reason": "Per-seat row file the walk captures sweep_seat's row through; the EXIT trap installed right after the last allocation removes it."
   },
   {
-   "pattern": "refill-sweep-json-*",
-   "kind": "scratch",
-   "owner": "scripts/refill-sweep.sh",
-   "retention_days": 1,
-   "reason": "Per-run directory for spilled JSON and node stderr; refill_json_cleanup on the EXIT trap removes it."
-  },
-  {
-   "pattern": "refill-board-stderr-*",
-   "kind": "scratch",
-   "owner": "scripts/refill-sweep.sh",
-   "retention_days": 1,
-   "reason": "Stderr capture of one live-board read; removed with rm -f right after the read."
-  },
-  {
-   "pattern": "refill-queue-stderr-*",
-   "kind": "scratch",
-   "owner": "scripts/refill-sweep.sh",
-   "retention_days": 1,
-   "reason": "Stderr capture of one seat-queue read; removed with rm -f right after the read."
-  },
-  {
-   "pattern": "rdgf-attr-*",
-   "kind": "scratch",
-   "owner": "scripts/lib/review-diff-generated-filter.js",
-   "retention_days": 1,
-   "reason": "Throwaway repo holding the review merge-base .gitattributes files; cleanup() removes it at process exit."
-  },
-  {
-   "pattern": "test-lane-config-example-*",
-   "kind": "scratch",
-   "owner": "scripts/test-lane-config-example.sh",
-   "retention_days": 1,
-   "reason": "Scratch dir for the broken-config negative control; the EXIT trap installed before mktemp removes it."
-  },
-  {
    "pattern": "ticket-run-live-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",

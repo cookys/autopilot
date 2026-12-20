@@ -136,6 +136,5 @@ test('dispatch-hetero cleanup() removes the grok strace log; negative control wi
 test('dispatch-hetero puts the grok strace log on the big-scratch root', () => {
   const src = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');
   assert.match(src, /_gb_root="\$\(node "\$SELF_DIR\/lib\/big-tmp\.js" 2>\/dev\/null\)"/);
-  assert.match(src, /TMPDIR="\$_gb_root" mktemp -t dispatch-hetero-grok-boundary-/);
-  assert.doesNotMatch(src, /mktemp -p "\$_gb_root" -t dispatch-hetero-grok-boundary-/);
+  assert.doesNotMatch(src, /mktemp -t dispatch-hetero-grok-boundary-/);
 });

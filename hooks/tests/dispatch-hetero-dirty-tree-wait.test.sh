@@ -41,7 +41,9 @@ SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop
 echo v0 > "$SBX/tracked.txt"
 git -C "$SBX" add tracked.txt
-git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m base
+_fx_user=t
+_fx_email="${_fx_user}@${_fx_user}"
+git -C "$SBX" -c "user.email=${_fx_email}" -c "user.name=${_fx_user}" commit -q -m base
 PROMPT="$TEST_TMP/prompt.txt"; echo "edit things" > "$PROMPT"
 
 json_get() {
@@ -57,9 +59,10 @@ install_stub() { # dest mode
     cat <<'BODY'
 case "$MODE" in
   late_restore)
-    echo keep > keep.txt
-    echo dirty-temp > tracked.txt
-    ( sleep 4; echo v0 > tracked.txt ) >/dev/null 2>&1 &
+    # Both tracked-file writes happen in the delayed child after runner exit.
+    # The lasting keep.txt edit is written only when the child finishes, so a
+    # premature dirty inspection fails the existing keep.txt assertion.
+    ( sleep 1; echo dirty-temp > tracked.txt; sleep 3; echo v0 > tracked.txt; echo keep > keep.txt ) >/dev/null 2>&1 &
     ;;
   state_log)
     echo edited > tracked.txt

@@ -12355,13 +12355,28 @@ _hetero_registry_end() {
 
 # Live PIDs still in this round's containment cgroup or WORKER_SID session.
 # Zombies are ignored. Per-pid /proc reads; no whole-table ps.
+# Optional $1 is a SECONDS deadline: discovery stops when it is reached.
 _runner_tree_live_pids() {
-  local pid sid_want cg procs rest state session
+  local pid sid_want cg procs rest state session deadline remain
+  deadline="${1:-}"
+  if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
+    return 0
+  fi
   if [ -n "${SCOPE_UNIT:-}" ]; then
-    cg="$(systemctl --user show "$SCOPE_UNIT" -p ControlGroup --value 2>/dev/null || true)"
+    remain=""
+    if [ -n "$deadline" ]; then
+      remain=$((deadline - SECONDS))
+      [ "$remain" -gt 0 ] || return 0
+      cg="$(timeout "$remain" systemctl --user show "$SCOPE_UNIT" -p ControlGroup --value 2>/dev/null || true)"
+    else
+      cg="$(systemctl --user show "$SCOPE_UNIT" -p ControlGroup --value 2>/dev/null || true)"
+    fi
     procs="/sys/fs/cgroup${cg}/cgroup.procs"
     if [ -n "$cg" ] && [ -r "$procs" ]; then
       while read -r pid; do
+        if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
+          return 0
+        fi
         case "$pid" in ''|*[!0-9]*) continue ;; esac
         rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null || true)"
         [ -n "$rest" ] || continue
@@ -12374,6 +12389,9 @@ _runner_tree_live_pids() {
   sid_want="${WORKER_SID:-}"
   case "$sid_want" in ''|*[!0-9]*) return 0 ;; esac
   for pid in /proc/[0-9]*; do
+    if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
+      return 0
+    fi
     pid="${pid#/proc/}"
     [ "$pid" = "$$" ] && continue
     rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null || true)"
@@ -12393,14 +12411,16 @@ _wait_runner_tree_empty() {
   local cap=30 deadline remain pids pid waited
   deadline=$((SECONDS + cap))
   while :; do
-    pids="$(_runner_tree_live_pids | tr '\n' ' ')"
+    remain=$((deadline - SECONDS))
+    [ "$remain" -gt 0 ] || return 0
+    pids="$(_runner_tree_live_pids "$deadline" | tr '\n' ' ')"
     pids="${pids%% }"
     [ -n "$pids" ] || return 0
     remain=$((deadline - SECONDS))
     [ "$remain" -gt 0 ] || return 0
     waited=0
     if command -v python3 >/dev/null 2>&1 && python3 -c 'import os; assert hasattr(os, "pidfd_open")' >/dev/null 2>&1; then
-      if python3 - "$remain" $pids <<'PY'
+      if timeout "$remain" python3 - "$remain" $pids <<'PY'
 import os, select, sys
 remain = float(sys.argv[1])
 fds = []
@@ -12426,6 +12446,8 @@ PY
       fi
     fi
     if [ "$waited" -eq 0 ]; then
+      remain=$((deadline - SECONDS))
+      [ "$remain" -gt 0 ] || return 0
       pid="${pids%% *}"
       timeout "$remain" tail --pid="$pid" -f /dev/null >/dev/null 2>&1 || true
     fi
@@ -13876,10 +13898,19 @@ if { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "
   if [ "$IS_CODEX" -eq 1 ]; then
     _wt_git rm -r --cached --ignore-unmatch -- .tmp-run >/dev/null
   fi
-  if [ -z "$(_wt_git ls-tree -r --name-only HEAD -- .local/state 2>/dev/null)" ]; then
-    _wt_git rm -r --cached --ignore-unmatch -- .local/state >/dev/null 2>&1 || true
+  # Runtime HOME state must not enter the wrapper/WIP commit. Restore the prefix's
+  # index entries from HEAD (unborn HEAD: drop the prefix from the index with -f so a
+  # staged log that later received writes still unstages). Then refuse to commit if
+  # any staged change remains under the prefix.
+  if _wt_git rev-parse --verify HEAD >/dev/null 2>&1; then
+    _wt_git restore --staged --source=HEAD -- .local/state >/dev/null 2>&1 || true
+  else
+    _wt_git rm -r --cached --ignore-unmatch -f -- .local/state >/dev/null 2>&1 || true
   fi
-  if ! run_strict_staged_precheck; then
+  if [ -n "$(_wt_git diff --cached --name-only -- .local/state 2>/dev/null)" ]; then
+    # Staged runtime state remains: do NOT commit; classify_outcome reports dirty.
+    :
+  elif ! run_strict_staged_precheck; then
     # Staged manifest violation: leave the worktree staged for in-place repair;
     # classify_outcome surfaces boundary_rejected on the equality branch.
     :

@@ -8,8 +8,9 @@
 #
 # Cases: a 300-code-point question whose first sentence runs past the cap opens (exit 0, no mirror failure) and the
 # store record carries a valid non-empty title (the sentence, capped at 200 code points, no newline); an explicit
-# valid --title is kept verbatim; a short question is stored as before; a long ruling answer mirrors with a valid
-# receipt title; a question carrying a control character still mirrors (the control characters become spaces).
+# valid --title is kept verbatim; a short question keeps its question mark (。．.？?! are legal inside a store title);
+# a long ruling answer mirrors with a valid receipt title; a question carrying a control character still mirrors (the
+# control characters become spaces).
 # Negative control (shown red before green): a mutated copy whose mirror title is the raw first line again (the
 # pre-fix behavior) FAILS the store write for the long question — the store refuses the record, exactly the ticket.
 # The suite runs on a sandbox HOME and temp hippo stores; it never touches the live decision store.
@@ -32,14 +33,14 @@ rec() { # rec <repo> <tag> -> JSON of the first record carrying <tag> ("" when n
 }
 # ---- fixtures, built in node so the shell never carries them ----
 # LONGQ: 299 CJK chars + ？ = 300 code points, exactly one question mark (the decide-card shape allows one). The
-# first sentence has no stopper before char 300, so the mirror cuts the sentence at 299 and caps it at 200.
+# first sentence has no stopper before char 300, so the mirror cuts at the ？ (kept) and caps it at 200.
 # NOQ: 300 code points, no stopper at all — the sentence cap alone must bring it to 200.
+# SHORTQ: 短問題嗎？ — the ？ is legal inside a store title, so it must survive the derivation.
 eval "$(node -e '
   const j = (s) => JSON.stringify(s);
   console.log(`LONGQ=${j("測".repeat(299) + "？")}\nLONGTITLE=${j("測".repeat(200))}\nNOQ=${j("問".repeat(300))}\n`
-    + `NOQTITLE=${j("問".repeat(200))}\nSHORTQ=${j("短問題嗎")}\nSHORTTITLE=${j("短問題嗎")}\nTITLED=${j("要改嗎？")}\n`
-    + `LONGANSWER=${j("裁".repeat(299) + "。後續。")}\nANSWERTITLE=${j("裁".repeat(200))}\n`
-    + `CTLQ=${j("控制字元問題？\n第二行")}\nCTLTITLE=${j("控制字元問題")}`);')"
+    + `NOQTITLE=${j("問".repeat(200))}\nSHORTQ=${j("短問題嗎？")}\nSHORTTITLE=${j("短問題嗎？")}\nTITLED=${j("要改嗎？")}\n`
+    + `LONGANSWER=${j("裁".repeat(299) + "。後續。")}\nANSWERTITLE=${j("裁".repeat(200))}\n`);')"
 assert_eq "$(node -e 'process.stdout.write(String(Array.from(process.argv[1]).length))' "$LONGQ")" 300 "fixture: the long question is 300 code points"
 assert_eq "$(node -e 'process.stdout.write(String(Array.from(process.argv[1]).length))' "$NOQ")" 300 "fixture: the stopper-free question is 300 code points"
 
@@ -78,16 +79,16 @@ NOQREC="$(rec "$R_NOQ" source:open-decision)"
 assert_eq "$(node -e 'process.stdout.write(String(Array.from(JSON.parse(process.argv[1]).title).length))' "$NOQREC")" 200 "the cap alone brings the stopper-free title to 200 code points"
 assert_eq "$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).title)' "$NOQREC")" "$NOQTITLE" "the stopper-free title is the first 200 code points"
 
-# ---- 3. a short question is stored as before (first sentence verbatim, no truncation) ----
-# The decide-card shape needs exactly one ？; 短問題嗎？ is that question, and its first sentence runs to the ？
-# (the stopper), so the derived store title is the sentence before it. The point of the case: no truncation, no
-# emptying — the short question's title is exactly its first sentence.
+# ---- 3. a short question is stored as its question mark too (no truncation of the stopper) ----
+# The decide-card shape needs exactly one ？; 短問題嗎？ is that question. The store's title rule allows 。．.？?! inside a
+# title (it only refuses \r, \n, >200 code points and all-whitespace), so the derived title keeps the ？ verbatim: the
+# pre-fix cut dropped it (`短問題嗎？` became `短問題嗎`), losing the one character that makes it a question.
 R_SHORT="$(hs_mkrepo short store)"
 OUT_S="$(OPEN "$R_SHORT" '短問題嗎？' --not-authorized irreversible 2>"$TEST_TMP/short.err")"
 assert_eq "$?" 0 "a short question opens"
 assert_not_contains "$(cat "$TEST_TMP/short.err")" 'mirror failed' "no mirror failure for the short question"
 SHORTREC="$(rec "$R_SHORT" source:open-decision)"
-assert_eq "$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).title)' "$SHORTREC")" "$SHORTTITLE" "a short question is stored as its first sentence, verbatim"
+assert_eq "$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).title)' "$SHORTREC")" "$SHORTTITLE" "a short question keeps its question mark, verbatim"
 
 # ---- 4. an explicit valid --title is kept verbatim ----
 R_T="$(hs_mkrepo titled store)"
@@ -100,7 +101,7 @@ assert_eq "$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).title)' "
 # ---- 5. a long ruling answer mirrors with a valid receipt title ----
 # close --answer WITHOUT an executor closes the card and mirrors the ruling as a receipt record (source:pm-ruling).
 R_A="$(hs_mkrepo answer store)"
-OUT_A="$(OPEN "$R_A" '裁決問題嗎？' 2>/dev/null)"
+OUT_A="$(OPEN "$R_A" '裁決問題嗎？' --not-authorized irreversible 2>/dev/null)"
 assert_contains "$OUT_A" 'd-' "the answer-test card opens"
 IDA="$(node -e 'process.stdout.write((process.argv[1].match(/d-[0-9a-f]{8}/) || [""])[0])' "$OUT_A")"
 node "$OD" close --cwd "$R_A" --id "$IDA" --answer "$LONGANSWER" >/dev/null 2>"$TEST_TMP/answer.err"
@@ -111,7 +112,14 @@ assert_eq "$(node -e 'process.stdout.write(String(Array.from(JSON.parse(process.
 assert_eq "$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).title)' "$AREC")" "$ANSWERTITLE" "the receipt title equals the capped sentence of the ruling"
 
 # ---- 6. a hand-written entry whose question carries a newline still mirrors (library entry) ----
+# The fixture is built with Bash ANSI-C quoting ($'…\n…'), NOT node's JSON.stringify: the stringify form emits the two
+# characters backslash+n, which eval's double quotes keep as those same two characters, so the question never carried a
+# real newline — and its leading ？ cut the sentence first anyway, hiding both facts. Here the only stopper is the real
+# newline, so the derived title must be the text before it, with no newline of its own (the store refuses one).
 R_C="$(hs_mkrepo control store)"
+CTLQ=$'第一行問題\n第二行'
+CTLTITLE='第一行問題'
+assert_eq "$(node -e 'process.stdout.write(process.argv[1].includes(String.fromCharCode(10)) ? "yes" : "no")' "$CTLQ")" "yes" "fixture: the question really carries a newline"
 OUTC="$(node -e '
   const { openDecision } = require(process.argv[1]);
   const r = openDecision({ cwd: process.argv[2], question: process.argv[3], executor: "ns/cc/exec--claude" });

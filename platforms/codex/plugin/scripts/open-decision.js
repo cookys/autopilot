@@ -726,17 +726,20 @@ function cardTag(id) {
 // the whole record with `invalid value for \`title\`` when it fails, so a long question used to drop the card out of the
 // store (mirror failure) while the local queue kept it. The mirror title is derived, never a refusal: an explicit --title
 // that is already valid is used as is (the open checks keep it <= TITLE_MAX and control-free); otherwise the first sentence
-// of the question (up to the first 。．.？?！! or newline) is cut to the cap in code points (Array.from never splits a
+// of the question (up to the first 。．.？?！!, which is KEPT — a short question keeps its question mark — or up to the
+// first newline, which ends the sentence and is cut) is then cut to the cap in code points (Array.from never splits a
 // surrogate pair), and the remaining control characters (the store allows none; a hand-written entry can carry them) become
 // spaces, so the result can never come back empty or all-whitespace. An empty outcome falls back to the card id, which is
 // always a valid title. The body keeps the full text; only the store title is shortened.
 const STORE_TITLE_MAX = 200;
-const STORE_TITLE_SENTENCE = /[。．？！.?!\n\r]/;
+const STORE_TITLE_STOP = /[。．？！.?!\n\r]/;
 const STORE_TITLE_CTL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g;
 function storeTitle(text, fallback) {
   let s = String(text === undefined || text === null ? '' : text);
-  const stop = s.search(STORE_TITLE_SENTENCE);
-  if (stop >= 0) s = s.slice(0, stop);
+  const stop = s.search(STORE_TITLE_STOP);
+  // The store refuses \r and \n outright, so a newline ENDS the sentence and is cut; 。．.？?! are legal in a title and
+  // are part of it, so a short question keeps its stopper (`短問題嗎？` stays `短問題嗎？`).
+  if (stop >= 0) s = s[stop] === '\n' || s[stop] === '\r' ? s.slice(0, stop) : s.slice(0, stop + 1);
   s = s.replace(STORE_TITLE_CTL, ' ').trim();
   const chars = Array.from(s);
   if (chars.length > STORE_TITLE_MAX) s = chars.slice(0, STORE_TITLE_MAX).join('').trim();

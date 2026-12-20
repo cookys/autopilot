@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-conv-LPU2A.md@0fb873752f9f8a1b0ae9c771c867f93c0a9df7bd#conv-LPU2A",
+  "plan_base_sha": "0fb873752f9f8a1b0ae9c771c867f93c0a9df7bd",
+  "trio_artifact": "trio-conv-LPU2A.json",
+  "pm_ruling": "01MA9TCK2SJFREFJABK5N5XDCN",
+  "note": "PM ruling 01MA9TCK2SJFREFJABK5N5XDCN: one single-seat SHIP-AS-IS review (of f387a42ced7819ece93e5f3a88584e9d1adb5d79) counts as implements.",
+  "impl_review": {
+    "reviewer": "cursor/grok-4.7-low",
+    "verdict": "implements",
+    "mechanism_id": "conv-LPU2A",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f387a42ced7819ece93e5f3a88584e9d1adb5d79",
+    "review_verbatim": {
+      "runner": "cursor",
+      "model": "grok-4.7-low",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=from-branch receipt seed and same-family repair refusal on scripts/ticket-run.sh and platforms/codex/plugin/scripts/ticket-run.sh; exhausted-budget wait on red-gate, known-red, and conflict/merge_failed terminals; dispatch-skip escalation identity and both script-tree mirrors; evidence=--from-branch now reads TICKET_RUN_IMPL_RECEIPT/LANE_IMPL_JSON, prefers resolved_runner then runner plus model, fills IMPL_ACTUAL_* and IMPL_SEATS_RIDDEN before the walk, and escalate_finish writes needs_review_escalation when no different-family seat remains; after an already-full budget, fixcap_gate_spent/fixcap_landing_spent may refuse the spend but fixcap_write_wait still runs; official after-run hook mode keeps LANE_IMPL_JSON in the child env and dispatch-hetero impl.json carries runner/model; mainline ticket-run-fixcap.test.sh 65 assertions PASS including from-branch-delivered-family and exhausted-budget-wait; conclusion=both prior MUST-FIX items are closed on the official --from-branch and exhausted-budget paths, mirrors match, and no in-scope failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-hS4dcy",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f37ec0242c297e7b8a918a2ac15d58ed16f100fd8202c229782ff21a240b4520",
+      "head_sha": "f387a42ced7819ece93e5f3a88584e9d1adb5d79"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/dispatch-skip.js",
+      "mode": "100644",
+      "before": "94f53444735a3feb2097b4895fc28139bcb2b481",
+      "after": "5cbc38aa6885d456240188dd08e90065c46d39c0"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100755",
+      "before": "361a20215ae32be12ebf2d76b0f4135f56daaabd",
+      "after": "371f90f8fb6c27223bced745e2f4fad6e6cc129e"
+    }
+  ]
+}

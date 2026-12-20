@@ -2253,3 +2253,38 @@ test('01MA7Q5280: CLAUDE_CONFIG_DIR profile own-project session reads follow rea
   denied(call('Read', { file_path: otherSeatSession }, extra));
   denied(call('Read', { file_path: cred }, extra));
 });
+
+// 01MA7Q5280 review fix 1 (project-root-symlink-escape): the own-project allowlist is anchored at a
+// fixed lexical path beneath the resolved config dir. A symlink planted at projects/<ownHash> must
+// not redirect the allowlist to another project or profile: the read target resolves outside the
+// fixed anchor and is denied.
+test('01MA7Q5280 fix: symlink at projects/<ownHash> does not redirect the own-project allowlist', () => {
+  const profile = path.join(home, '.claude', 'cfg-symlink-anchor');
+  const elsewhere = path.join(profile, 'projects', '-redirect-target');
+  const redirected = path.join(profile, 'projects', ownHash); // becomes a symlink
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, 's.jsonl'), '{}\n');
+  fs.mkdirSync(path.dirname(redirected), { recursive: true });
+  try { fs.symlinkSync(elsewhere, redirected); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const extra = { CLAUDE_CONFIG_DIR: profile };
+  // The lexical own-hash path resolves through the symlink into the other project: denied.
+  denied(call('Read', { file_path: path.join(redirected, 's.jsonl') }, extra));
+  // The resolved target itself is another project's session, not the seat's own: denied.
+  denied(call('Read', { file_path: path.join(elsewhere, 's.jsonl') }, extra));
+});
+
+// 01MA7Q5280 review fix 2 (profile-memory-write): the CLAUDE_CONFIG_DIR profile exception applies to
+// reads only. A memory write under a non-default profile's projects/<ownHash>/memory keeps the
+// original write authorization boundary and is denied; the default seat's memory write stays allowed.
+test('01MA7Q5280 fix: non-default profile memory writes stay denied, reads allowed', () => {
+  const profile = path.join(home, '.claude', 'cfg-memory-boundary');
+  const ownSession = path.join(profile, 'projects', ownHash, 'x.jsonl');
+  const memDir = path.join(profile, 'projects', ownHash, 'memory');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.writeFileSync(ownSession, '{}\n');
+  const extra = { CLAUDE_CONFIG_DIR: profile };
+  allowed(call('Read', { file_path: ownSession }, extra));
+  denied(call('Write', { file_path: path.join(memDir, 'x.md') }, extra));
+  // Original boundary preserved: the default seat config's own-project memory write is still allowed.
+  allowed(call('Write', { file_path: `${home}/.claude/projects/${ownHash}/memory/x.md` }));
+});

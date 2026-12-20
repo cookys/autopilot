@@ -457,11 +457,22 @@ function seatConfigDir() {
 }
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
-  const own = realOrLexical(ownRoot);
-  if (isOwnProject(p, own)) {
-    const rel = path.relative(own, p);
-    if (isWrite) return rel === 'memory' || rel.startsWith(`memory${path.sep}`);
-    return true;
+  if (isWrite) {
+    // Write authorization keeps the original default-config boundary: only this seat's
+    // HOME/.claude/projects/<hash>/memory may be written. The CLAUDE_CONFIG_DIR profile exception is
+    // for reads only, so a non-default profile's projects/<ownHash>/memory stays denied. A non-memory
+    // write falls through to the card-exception branches (updater) exactly as before.
+    const defaultOwn = realOrLexical(path.join(home, '.claude', 'projects', path.basename(ownRoot)));
+    const rel = path.relative(defaultOwn, p);
+    if (rel === 'memory' || rel.startsWith(`memory${path.sep}`)) return true;
+  } else {
+    // Anchor the own-project allowlist at a FIXED lexical path beneath the seat's resolved config dir:
+    // never re-resolve ownRoot, because a symlink planted at projects/<ownHash> would otherwise
+    // redirect the allowlist to another project or profile. p arrives already realpath-resolved, so a
+    // symlink at the anchor can only move the target outside this fixed prefix — which then fails the
+    // prefix check and is denied.
+    const ownLex = path.join(seatConfigDir(), 'projects', path.basename(ownRoot));
+    if (isOwnProject(p, ownLex)) return true;
   }
   if (envMode === 'usage' && !isWrite) {
     const projects = realOrLexical(path.join(home, '.claude', 'projects'));

@@ -448,13 +448,37 @@ function ownSeatHomeNamesOnly(p, ws) {
   return !(accounts.includes('*') || accounts.includes(path.basename(home)));
 }
 function isOwnProject(p, ownRoot) { return p === ownRoot || p.startsWith(ownRoot + path.sep); }
+// Current seat config dir: CLAUDE_CONFIG_DIR when set, otherwise HOME/.claude. Always realpath so a
+// symlink into or out of the profile is judged where the files actually live.
+function seatConfigDir() {
+  const raw = process.env.CLAUDE_CONFIG_DIR
+    || path.join(process.env.HOME || require('node:os').homedir(), '.claude');
+  return realOrLexical(raw);
+}
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
-  const own = path.join(home, '.claude', 'projects', path.basename(ownRoot));
-  if (isOwnProject(p, realOrLexical(own))) {
-    const rel = path.relative(realOrLexical(own), p);
-    if (isWrite) return rel === 'memory' || rel.startsWith(`memory${path.sep}`);
-    return true;
+  if (isWrite) {
+    // Write authorization keeps the original default-config boundary: only this seat's
+    // HOME/.claude/projects/<hash>/memory may be written. The CLAUDE_CONFIG_DIR profile exception is
+    // for reads only, so a non-default profile's projects/<ownHash>/memory stays denied. A non-memory
+    // write falls through to the card-exception branches (updater) exactly as before.
+    // Anchor at a fixed lexical path: resolve only the default config dir, then append
+    // projects/<hash> without re-resolving — a symlink planted at projects/<hash> (or any
+    // intermediate segment) must not redirect the write authorization. p arrives already
+    // realpath-resolved, so a planted symlink can only move the target outside this fixed
+    // prefix, which then fails the prefix check and is denied.
+    const defaultCfg = realOrLexical(path.join(home, '.claude'));
+    const defaultOwn = path.join(defaultCfg, 'projects', path.basename(ownRoot));
+    const rel = path.relative(defaultOwn, p);
+    if (rel === 'memory' || rel.startsWith(`memory${path.sep}`)) return true;
+  } else {
+    // Anchor the own-project allowlist at a FIXED lexical path beneath the seat's resolved config dir:
+    // never re-resolve ownRoot, because a symlink planted at projects/<ownHash> would otherwise
+    // redirect the allowlist to another project or profile. p arrives already realpath-resolved, so a
+    // symlink at the anchor can only move the target outside this fixed prefix — which then fails the
+    // prefix check and is denied.
+    const ownLex = path.join(seatConfigDir(), 'projects', path.basename(ownRoot));
+    if (isOwnProject(p, ownLex)) return true;
   }
   if (envMode === 'usage' && !isWrite) {
     const projects = realOrLexical(path.join(home, '.claude', 'projects'));
@@ -749,13 +773,14 @@ function copyCommandAllowed(command, payload, grant) {
 function projectRoot(payload) {
   const project = process.env.CLAUDE_PROJECT_DIR || payload.cwd || process.cwd();
   const hash = path.resolve(project).replace(/[^a-zA-Z0-9]/g, '-');
-  return path.join(realOrLexical(process.env.HOME || require('node:os').homedir()), '.claude', 'projects', hash);
+  return path.join(seatConfigDir(), 'projects', hash);
 }
 // d-522f32f4 covers the seat's own sessions even when the tool ran from another cwd
 // (e.g. a jq against the transcript while cd'd elsewhere): the session's project is
 // CLAUDE_PROJECT_DIR, or any ancestor of the cwd, not just the cwd itself.
 function ownProjectRoots(payload) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  const cfg = seatConfigDir();
   const dirs = [];
   if (process.env.CLAUDE_PROJECT_DIR) dirs.push(path.resolve(process.env.CLAUDE_PROJECT_DIR));
   let cur = path.resolve(payload.cwd || process.cwd());
@@ -766,7 +791,7 @@ function ownProjectRoots(payload) {
     if (parent === cur || parent === stop) break;
     cur = parent;
   }
-  return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
+  return dirs.map((d) => path.join(cfg, 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;

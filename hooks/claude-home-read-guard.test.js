@@ -18,9 +18,13 @@ process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
 const { handle, expand } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
-  for (const [k, v] of Object.entries({ ...env, ...extraEnv })) { old[k] = process.env[k]; process.env[k] = v; }
+  const merged = { ...env, ...extraEnv };
+  const keys = new Set([...Object.keys(merged), 'CLAUDE_CONFIG_DIR']);
+  for (const k of keys) old[k] = process.env[k];
+  for (const [k, v] of Object.entries(merged)) process.env[k] = v;
+  if (!Object.prototype.hasOwnProperty.call(extraEnv, 'CLAUDE_CONFIG_DIR')) delete process.env.CLAUDE_CONFIG_DIR;
   try { return handle({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: cwdOverride }); }
-  finally { for (const k of Object.keys({ ...env, ...extraEnv })) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
+  finally { for (const k of keys) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 }
 function denied(result) { assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny'); }
 function allowed(result) { assert.equal(result, null); }
@@ -2221,4 +2225,84 @@ test('permission failure completing after the deadline fails closed, not empty (
     return readdir.apply(this, arguments);
   });
   denied(call('Bash', { command: `ls ${root}/*/*` }));
+});
+
+// 01MA7Q5280: own-session allow must follow the seat's current config dir (CLAUDE_CONFIG_DIR),
+// judged on the realpath. Profile lives under the already-protected sandbox `.claude` so a
+// non-default projects path is denied by the old HOME/.claude/projects rule.
+test('01MA7Q5280: CLAUDE_CONFIG_DIR profile own-project session reads follow realpath', () => {
+  const profile = path.join(home, '.claude', 'cfg-profile');
+  const otherProfile = path.join(home, '.claude', 'cfg-other');
+  const ownSession = path.join(profile, 'projects', ownHash, 'x.jsonl');
+  const otherProject = path.join(profile, 'projects', '-elsewhere', 'x.jsonl');
+  const otherSeatSession = path.join(otherProfile, 'projects', ownHash, 'x.jsonl');
+  const cred = path.join(profile, '.credentials.json');
+  fs.mkdirSync(path.dirname(ownSession), { recursive: true });
+  fs.mkdirSync(path.dirname(otherProject), { recursive: true });
+  fs.mkdirSync(path.dirname(otherSeatSession), { recursive: true });
+  fs.writeFileSync(ownSession, '{}\n');
+  fs.writeFileSync(otherProject, '{}\n');
+  fs.writeFileSync(otherSeatSession, '{}\n');
+  fs.writeFileSync(cred, '{}\n');
+  const extra = { CLAUDE_CONFIG_DIR: profile };
+  allowed(call('Read', { file_path: ownSession }, extra));
+  const link = path.join(temp, 'own-session-link.jsonl');
+  try { fs.symlinkSync(ownSession, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  allowed(call('Read', { file_path: link }, extra));
+  denied(call('Read', { file_path: otherProject }, extra));
+  denied(call('Read', { file_path: otherSeatSession }, extra));
+  denied(call('Read', { file_path: cred }, extra));
+});
+
+// 01MA7Q5280 review fix 1 (project-root-symlink-escape): the own-project allowlist is anchored at a
+// fixed lexical path beneath the resolved config dir. A symlink planted at projects/<ownHash> must
+// not redirect the allowlist to another project or profile: the read target resolves outside the
+// fixed anchor and is denied.
+test('01MA7Q5280 fix: symlink at projects/<ownHash> does not redirect the own-project allowlist', () => {
+  const profile = path.join(home, '.claude', 'cfg-symlink-anchor');
+  const elsewhere = path.join(profile, 'projects', '-redirect-target');
+  const redirected = path.join(profile, 'projects', ownHash); // becomes a symlink
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, 's.jsonl'), '{}\n');
+  fs.mkdirSync(path.dirname(redirected), { recursive: true });
+  try { fs.symlinkSync(elsewhere, redirected); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const extra = { CLAUDE_CONFIG_DIR: profile };
+  // The lexical own-hash path resolves through the symlink into the other project: denied.
+  denied(call('Read', { file_path: path.join(redirected, 's.jsonl') }, extra));
+  // The resolved target itself is another project's session, not the seat's own: denied.
+  denied(call('Read', { file_path: path.join(elsewhere, 's.jsonl') }, extra));
+});
+
+// 01MA7Q5280 review fix 2 (profile-memory-write): the CLAUDE_CONFIG_DIR profile exception applies to
+// reads only. A memory write under a non-default profile's projects/<ownHash>/memory keeps the
+// original write authorization boundary and is denied; the default seat's memory write stays allowed.
+test('01MA7Q5280 fix: non-default profile memory writes stay denied, reads allowed', () => {
+  const profile = path.join(home, '.claude', 'cfg-memory-boundary');
+  const ownSession = path.join(profile, 'projects', ownHash, 'x.jsonl');
+  const memDir = path.join(profile, 'projects', ownHash, 'memory');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.writeFileSync(ownSession, '{}\n');
+  const extra = { CLAUDE_CONFIG_DIR: profile };
+  allowed(call('Read', { file_path: ownSession }, extra));
+  denied(call('Write', { file_path: path.join(memDir, 'x.md') }, extra));
+  // Original boundary preserved: the default seat config's own-project memory write is still allowed.
+  allowed(call('Write', { file_path: `${home}/.claude/projects/${ownHash}/memory/x.md` }));
+});
+
+// 01MA7Q5280 review fix 3 (default-write-root-symlink): the write branch anchors the write
+// authorization at a fixed lexical default-config path (only HOME/.claude is realpath-resolved;
+// projects/<hash> is appended lexically). A symlink planted at the default projects/<ownHash>
+// must not redirect memory-write authorization into another project or profile: the write target
+// resolves outside the fixed anchor and is denied.
+test('01MA7Q5280 fix: symlink at default projects/<ownHash> does not redirect the memory write authorization', () => {
+  const attacker = path.join(home, '.claude', 'projects', '-redirect-writer');
+  const redirected = path.join(home, '.claude', 'projects', ownHash); // becomes a symlink
+  fs.mkdirSync(path.join(attacker, 'memory'), { recursive: true });
+  fs.mkdirSync(path.dirname(redirected), { recursive: true });
+  try { fs.symlinkSync(attacker, redirected); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  // The write path under the redirected own project resolves through the symlink into the attacker
+  // project's memory: the fixed lexical anchor no longer matches, so it is denied.
+  denied(call('Write', { file_path: path.join(redirected, 'memory', 'x.md') }));
+  // The resolved attacker target itself is not this seat's default own memory: denied.
+  denied(call('Write', { file_path: path.join(attacker, 'memory', 'x.md') }));
 });

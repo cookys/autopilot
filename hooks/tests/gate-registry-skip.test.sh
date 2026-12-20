@@ -187,10 +187,10 @@ for (const row of rows) {
   const [id, ...fields] = row.split('\t');
   assert(!names.has(id), id);
   assert.equal(fields.length, 9);
-  if (fields[7] === 'autopilot') {
+  if (fields[6] === 'autopilot') {
     assert.equal(fields[0], 'autopilot', id);
-    assert.equal(fields[8], 'hook', id);
-    assert.equal(fields[9], `hooks/${id}.js`, id);
+    assert.equal(fields[7], 'hook', id);
+    assert.equal(fields[8], `hooks/${id}.js`, id);
   }
   assert.match(fields[1], /^(?:[A-Za-z0-9]{26})?$/);
   for (const date of fields.slice(2,4)) assert.match(date, /^\d{4}-\d{2}-\d{2}$/);

@@ -341,6 +341,13 @@
 #                                               #   Refused together with --verify-cmd.
 #                                               #   Ignored under --strict-contract
 #                                               #   (that path does not emit tip_verify).
+#       [--gate-host <ns/courier/member>]      # build-host seat that runs tip-verify /
+#                                               #   suite gates when this host is ctl.
+#                                               #   Wins over FLEET_TRAIN_BUILD_HOST /
+#                                               #   dispatch.train_build_host. Ctl never
+#                                               #   runs those gates locally; missing host
+#                                               #   refuses. No flag re-enables local gates
+#                                               #   on ctl.
 #       [env AUTOPILOT_TIP_VERIFY_REQUIRE=1]   # when no source yields a command,
 #                                               #   refuse before the worker starts
 #                                               #   (the die_precondition text below).
@@ -1398,6 +1405,7 @@ OFFLOAD_TARGET=""          # resolved target seat address (ns/courier/member); e
 OFFLOAD_TARGET_SOURCE=""   # "env" | "config" | "" (where the target came from; provenance only)
 OFFLOAD_RESOLVED=0         # 1 once offload_resolve_target has run (idempotent guard)
 PUBLISH_BRANCH=""          # --publish-branch <remote>: non-force push the committed branch here before the closeout line
+GATE_HOST=""               # --gate-host <seat>: ctl tip-verify/suite gates run on this build-host seat
 # offload payload / artifact scratch path, reaped by cleanup (every mktemp here carries its own rm -f on success and every failure path)
 OFFLOAD_TMP_FILE=""
 PROVIDER_ERROR_RUNNER=""
@@ -6057,6 +6065,10 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_precondition "--verify-timeout requires a positive integer number of seconds"
       VERIFY_TIMEOUT="$2"; shift 2 ;;
     --no-verify-tip) NO_VERIFY_TIP=1; shift ;;
+    --gate-host)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] \
+        || die_precondition "--gate-host requires a non-empty ns/courier/member seat address"
+      GATE_HOST="$2"; shift 2 ;;
     --reclaim) RECLAIM=1; shift ;;
     --conformance-intent) CONFORMANCE_INTENT_FILE="${2:-}"; shift 2 ;;
     --keep-worktree) KEEP=1; shift ;;
@@ -8913,6 +8925,147 @@ _verify_slot_release() {
   return 0
 }
 
+# dispatch_host_is_ctl — this process is the control host when the seat address
+# courier segment is `ctl` or ends in `-ctl` (plan 2026-12-20-ctl-dispatch-offload.md
+# §0: ctl seats use courier cookys-ctl). No OS hostname is compared. Tests fake the
+# determination by setting FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS.
+dispatch_host_is_ctl() {
+  local addr="" courier=""
+  addr="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"
+  addr="${addr%%@*}"
+  case "$addr" in
+    */*/*)
+      courier="${addr#*/}"
+      courier="${courier%%/*}"
+      ;;
+    *) return 1 ;;
+  esac
+  case "$courier" in
+    ctl|*-ctl) return 0 ;;
+  esac
+  return 1
+}
+
+# resolve_ctl_gate_host — --gate-host wins; otherwise the same resolver offload uses
+# (env FLEET_TRAIN_BUILD_HOST > operator config dispatch.train_build_host).
+resolve_ctl_gate_host() {
+  if [ -n "${GATE_HOST:-}" ]; then
+    printf '%s' "$GATE_HOST"
+    return 0
+  fi
+  offload_resolve_target
+  printf '%s' "${OFFLOAD_TARGET:-}"
+}
+
+# ctl_refuse_missing_gate_host — ctl must not fall back to local gates.
+ctl_refuse_missing_gate_host() {
+  die_precondition "ctl 不跑閘門，找不到建置主機"
+}
+
+# ctl_require_gate_host_before_worker — refuse before any local suite can start.
+ctl_require_gate_host_before_worker() {
+  dispatch_host_is_ctl || return 0
+  [ "${STRICT_CONTRACT:-0}" -eq 1 ] && return 0
+  [ "${TIP_VERIFY_SKIP:-0}" -eq 1 ] && return 0
+  [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && return 0
+  local host=""
+  host="$(resolve_ctl_gate_host)"
+  [ -n "$host" ] || ctl_refuse_missing_gate_host
+}
+
+# run_tip_verify_remote — send the captured tip-verify commands to the build host.
+# Never runs bats/xargs/affected-suites on ctl. Missing host or unreachable runner
+# fails closed (no local fallback).
+run_tip_verify_remote() {
+  local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
+  host="$(resolve_ctl_gate_host)"
+  if [ -z "$host" ]; then
+    printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl 不跑閘門，找不到建置主機"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  fleet_bin="$(offload_fleet_bin)"
+  if ! command -v "$fleet_bin" >/dev/null 2>&1; then
+    printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機 (fleet CLI ${fleet_bin} is not on PATH)" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate host unreachable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  payload="$(node -e '
+const cmds = JSON.parse(process.argv[1] || "[]");
+process.stdout.write(JSON.stringify({
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  host: process.argv[2],
+  commit: process.argv[3],
+  worktree: process.argv[4],
+  branch: process.argv[5],
+  commands: cmds
+}));
+' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "${HEAD_SHA:-}" "${WT:-}" "${BRANCH:-}")" || payload=""
+  if [ -z "$payload" ]; then
+    TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate payload failed"}]}'
+    return 1
+  fi
+  title="hetero ctl gate: ${BRANCH:-<branch>}"
+  rc=0
+  offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new "${title}"$'\n\n'"${payload}" || rc=$?
+  out="${OFFLOAD_CAP_OUT:-}"
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  task_id="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  for (const line of String(s).split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const j = JSON.parse(t);
+      const id = j.task_id || j.message_id || (j.task && j.task.id) || "";
+      if (id) { process.stdout.write(String(id)); return; }
+    } catch {}
+    const m = t.match(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
+    if (m) { process.stdout.write(m[0]); return; }
+  }
+});' 2>/dev/null)" || task_id=""
+  if [ -z "$task_id" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
+    return 1
+  fi
+  timeout "$(( ${VERIFY_TIMEOUT:-1800} + 30 ))" "$fleet_bin" watch --task "$task_id" --timeout "${VERIFY_TIMEOUT:-1800}" >/dev/null 2>&1 || true
+  rc=0
+  offload_capture timeout 60 "$fleet_bin" task show "$task_id" --json || rc=$?
+  out="${OFFLOAD_CAP_OUT:-}"
+  gate_rc="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const m = String(s).match(/\[ctl-gate\]\s+rc=([0-9]+)/);
+  if (m) process.stdout.write(m[1]);
+});' 2>/dev/null)" || gate_rc=""
+  if [ "$rc" -ne 0 ] || [ -z "$gate_rc" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  if [ "$gate_rc" -eq 0 ]; then
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"pass",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:0,duration_s:0,tail:"ran on gate host"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"pass","commit":"","source":"","commands":[]}'
+    return 0
+  fi
+  TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:"gate host reported failure"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc")" \
+    || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+  return 1
+}
+
 # run_tip_verify — re-run the captured commands at the committed tip.
 # Returns 0 on pass or an explicit skip. Returns 2 when the only non-pass result is a
 # timeout (tip_verify.status "timeout"), 1 on fail. The caller maps 2 to status
@@ -8929,6 +9082,11 @@ run_tip_verify() {
       TIP_VERIFY_RESULT_JSON='"skipped_by_flag"'
     fi
     return 0
+  fi
+  # Ctl never runs tip-verify / suite gates on this host (rule: ctl 不跑測試).
+  if dispatch_host_is_ctl; then
+    run_tip_verify_remote
+    return $?
   fi
   local cmdfile="" tip_verify_out="" tip_verify_rc=0
   cmdfile="$(mktemp -t 'dispatch-hetero-tip-verify-XX''XX''XX')" || {
@@ -10604,6 +10762,7 @@ if [ -z "$REUSE_WORKTREE" ] \
   REUSE_BRANCH_TIP_RESOLVED=1
 fi
 resolve_tip_verify_commands
+ctl_require_gate_host_before_worker
 # Claim the durable implementation tuple before branch/worktree/manifest
 # creation. This parent-owned lease is required whenever detach was requested,
 # even when this host cannot provide setsid --wait and execution later falls
@@ -16587,6 +16746,7 @@ dispatch_detached_run() {
     # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): the detached child owns the
     # committed-outcome publish, so the flag value must cross the setsid boundary with the state.
     declare -p PUBLISH_BRANCH 2>/dev/null || true
+    declare -p GATE_HOST 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
     declare -p _CONT_WO_CLAIMED_ROOT _CONT_WO_CLAIMED_STAGE _CONT_WO_PARENT_TRANSFERRED 2>/dev/null

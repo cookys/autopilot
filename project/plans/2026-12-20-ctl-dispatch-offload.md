@@ -113,9 +113,15 @@ ctl 席派工時 worktree＋runner 落在 ctl 本機執行：根分割區 81%、
 3. P3 負對照（刻意弄紅再轉綠）：(a) **非 ctl 呼叫端**（env 未設）：同一 dispatch → 本機 `.claude/worktrees` 照舊建 worktree、JSON 形狀不變（既有 dispatch-hetero 套件全綠＝回歸）；(b) target 已設＋stub fleet 不可達 → 非零 exit、`offload_target_unavailable`、無 worktree、無本機 fallback；(c) origin 同支已存在且分叉 → 執行端拒 push（非 force），ctl 收到 refused receipt；(d) target 已設＋`--sandbox bwrap` / `--reuse-worktree` → 帶明確理由拒絕；(e) **分支在回讀前被快進**：終端行發出後、ctl fetch 前，同支被另一輪提交快進 → 抓回 head ≠ 本輪 receipt `sha` → ctl 拒絕（非零 exit、明確理由），不把另一輪的 commit 當成本輪結果。
 4. P4：操作文檔與 CHANGELOG 落地後 `check-claude-md-inventory.js`、`check-config-docs.js` 仍綠（登錄本身在 P1，P4 只防操作文檔改動造成漂移）。
 
+**P2 合併前 live 驗收（e）——intake 契約，通過才能合併（可執行順序）：**
+
+- 前置：建置端**先**部署 intake adapter 上線於建置主機（承接單已合併並部署，§4 P2、§7）。
+- 順序：adapter 上線後，以 **P2 候選版本**（含 P2 新增 `--publish-branch` 的 candidate branch，非 develop）從 ctl（已設 `FLEET_TRAIN_BUILD_HOST`）跑一次真實 `dispatch-hetero.sh`，驗證建置主機 lane（intake adapter）實際接收結構化 payload、以指定旗標啟動 rail（含 `--publish-branch`）、rail 結束後 publish 完整結果 JSON——**成功與失敗結果皆驗證既有欄位與值**（失敗可用一次會被拒的 payload 觸發，不佔用有效 run）。
+- 門鎖：(e) 通過後 P2 才得合併；adapter 未上線或 (e) 未過前，P2 不得合併。
+
 **operator-gated live 驗收（合併後、PM go；本單的驗收）：**
 
-- 從 ctl（已設 `FLEET_TRAIN_BUILD_HOST`）跑一次真實 `dispatch-hetero.sh`：(a) ctl 的 `git worktree list` 前後無差（`.claude/worktrees` 無新增目錄）；(b) 建置主機 `git worktree list` 看得到 lane worktree；(c) ctl 結果 JSON 帶 `offload` 區塊、branch 本地 fetchable **且抓回 head 等於本輪終端行 receipt `sha`**；(d) ctl 上 disk-guard 不再擋這條路徑（執行主機磁碟壓力時仍由該主機的 disk-guard 拒絕——fail closed）；(e) **intake 契約（即 P2 的前置驗收）**：建置主機 lane（intake adapter）實際接收結構化 payload、以指定旗標啟動 rail（含 `--publish-branch`）、rail 結束後 publish 完整結果 JSON——成功與失敗結果皆驗證既有欄位與值（失敗可用一次會被拒的 payload 觸發，不佔用有效 run）。
+- 從 ctl（已設 `FLEET_TRAIN_BUILD_HOST`）跑一次真實 `dispatch-hetero.sh`：(a) ctl 的 `git worktree list` 前後無差（`.claude/worktrees` 無新增目錄）；(b) 建置主機 `git worktree list` 看得到 lane worktree；(c) ctl 結果 JSON 帶 `offload` 區塊、branch 本地 fetchable **且抓回 head 等於本輪終端行 receipt `sha`**；(d) ctl 上 disk-guard 不再擋這條路徑（執行主機磁碟壓力時仍由該主機的 disk-guard 拒絕——fail closed）。
 - 反向探针（閘門紀律）：ctl 上把 target 指到不可達席位再跑一次，確認 P3(b) 的拒單在 live 生效一次。
 
 ## 6. Risks + inversion

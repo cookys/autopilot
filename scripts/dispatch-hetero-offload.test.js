@@ -159,11 +159,18 @@ function railEnv(dir, opts = {}) {
 //               the receipt sha was recorded: the head the ctl fetches back will NOT
 //               equal this round's receipt sha (fail closed).
 //   nofetch   — only the receipt line, no artifact: the ctl must refuse unreadable.
+//   refused   — the executor refused the run: NO commit, NO branch publication, NO push;
+//               the answer is a refused terminal receipt (sha=-) plus the result artifact.
 //   publish_fail — the executor's own push to <remote> is rejected (diverged same-name
 //               branch on origin): the --publish-branch receipt must be refused.
 function executorScript(w, opts) {
   const mode = opts.executor || 'ok';
   const receiptStatus = opts.receiptStatus || 'committed';
+  // forceNoSha: a committed receipt that carries sha=- (negative control — the ctl must
+  // refuse instead of skipping branch verification); receiptRunId: the run id the terminal
+  // line names (default the executor's own), so a mismatching ARTIFACT run_id is testable.
+  const forceNoSha = opts.forceNoSha === true;
+  const receiptRunId = opts.receiptRunId || 'offload-executor-run';
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -172,6 +179,8 @@ const path = require('path');
 const w = ${JSON.stringify(w)};
 const mode = ${JSON.stringify(mode)};
 const receiptStatus = ${JSON.stringify(receiptStatus)};
+const forceNoSha = ${JSON.stringify(forceNoSha)};
+const receiptRunId = ${JSON.stringify(receiptRunId)};
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
@@ -215,11 +224,12 @@ if (args[0] === 'task' && args[1] === 'create') {
     process.exit(0);
   }
 
-  // Materialise the executor side: commit the branch on origin.
+  // Materialise the executor side: commit the branch on origin. A refused executor
+  // publishes NOTHING: no commit, no branch, no push (sha stays empty → receipt sha=-).
   const clone = path.join(w.dir, 'executor-clone');
   const co = git(clone, ['clone', '-q', w.origin, clone]);
   let head = '';
-  if (co.status === 0) {
+  if (mode !== 'refused' && co.status === 0) {
     git(clone, ['config', 'user.name', 'executor']);
     git(clone, ['config', 'user.email', 'e@e']);
     fs.writeFileSync(path.join(clone, 'offloaded.txt'), 'from the build host\\n');
@@ -250,24 +260,29 @@ if (args[0] === 'task' && args[1] === 'create') {
   }
 
   // Answer on the task: terminal receipt line FIRST (task update = progress field),
-  // then the [offload:json] comment. The receipt sha is this round's commit.
-  const sha = mode === 'nofetch' ? head : head;
-  fs.writeFileSync(w.receiptLine, '[dispatch:implementer] offload-executor-run ' + receiptStatus + ' sha=' + (sha || '-') + ' log=-');
+  // then the [offload:json] comment. The receipt sha is this round's commit; a refused
+  // run publishes nothing, so its sha is "-" and its artifact carries branch/commit null.
+  // forceNoSha: the receipt line claims <receiptStatus> but sha=- (negative control).
+  // The artifact's run_id stays the executor's own ('offload-executor-run'), so a receipt
+  // naming a DIFFERENT run id (receiptRunId) makes the ctl refuse the artifact as unbound.
+  const sha = forceNoSha ? '' : (mode === 'nofetch' ? head : head);
+  fs.writeFileSync(w.receiptLine, '[dispatch:implementer] ' + receiptRunId + ' ' + receiptStatus + ' sha=' + (sha || '-') + ' log=-');
   if (mode !== 'nofetch') {
     // The complete result JSON is the rail stdout shape; upload it as an artifact.
+    const refused = mode === 'refused';
     const doc = {
       status: receiptStatus,
       runner: 'grok',
       model: 'grok-4.5',
-      branch: branch,
+      branch: refused ? null : branch,
       base: payload && payload.base ? payload.base : null,
-      commit: sha || null,
-      files_changed: 1,
-      insertions: 1,
+      commit: refused ? null : (sha || null),
+      files_changed: refused ? 0 : 1,
+      insertions: refused ? 0 : 1,
       deletions: 0,
       worktree: null,
       agent_log: null,
-      error: null,
+      error: refused ? 'executor refused the run' : null,
       run_id: 'offload-executor-run',
     };
     fs.writeFileSync(w.result, JSON.stringify(doc));
@@ -352,7 +367,12 @@ function setupFixture(dir, opts = {}) {
   const binDir = path.join(dir, 'bin');
   const fleetBin = path.join(binDir, 'fleet');
   fs.writeFileSync(fleetBin, executorScript(w, opts), { mode: 0o755 });
+  // BOTH names, both priorities: the rail resolves the fleet CLI through
+  // AUTOPILOT_FLEET_BIN (higher priority) with FLEET_BIN as the fallback. Setting only
+  // FLEET_BIN leaves an ambient AUTOPILOT_FLEET_BIN override in the environment free to
+  // send test tasks through a REAL fleet executable — the fixture must own both.
   env.FLEET_BIN = fleetBin;
+  env.AUTOPILOT_FLEET_BIN = fleetBin;
   return { env, bin, w, mainRepo, cloneRepo, originDir, baseSha, fleetBin };
 }
 
@@ -402,6 +422,9 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
   const wtDir = path.join(cloneRepo, '.claude', 'worktrees');
   const worktreesBefore = fs.existsSync(wtDir) ? fs.readdirSync(wtDir).length : 0;
 
+  // The prompt file dispatch() writes lives next to the clone (opts.promptDir unset):
+  // read it back for the exact inline-brief equality assertion below.
+  const promptPath = path.join(path.dirname(cloneRepo), 'prompt-feat_offload-ok.txt');
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-ok');
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
@@ -452,7 +475,13 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
   assert.ok(payload.base_sha, 'payload.base_sha must be set');
   assert.ok(payload.timeouts && typeof payload.timeouts === 'object', 'payload.timeouts missing');
   assert.ok(typeof payload.wall_seconds === 'number', 'payload.wall_seconds must be a number');
+  // EXACT inline brief equality: command substitution used to strip the trailing newline
+  // from the prompt file, so the builder now reads the file inside Node. Assert the byte
+  // for byte — a lost newline fails here, not silently on the executor.
   assert.strictEqual(typeof payload.brief, 'string', 'payload.brief must be inline for a small brief');
+  const briefOnDisk = fs.readFileSync(promptPath, 'utf8');
+  assert.strictEqual(payload.brief, briefOnDisk,
+    `payload.brief must equal the prompt file byte-for-byte (trailing newline included)\ngot: ${JSON.stringify(payload.brief)}`);
   // Absent means no upload happened. The payload is built with a `null` STRING literal for
   // unset members ("null" !== null), which the fleet parser on the real path would reject —
   // so the stub rejects it here too instead of letting the test pass on a wire-incompatible payload.
@@ -520,10 +549,13 @@ test('offload large brief: payload carries an upload artifact ref, not a truncat
 });
 
 // (d) result JSON readback: a refused remote result (no branch) comes back through the
-// artifact ref with the frozen fields validated; the ctl exits non-zero.
+// artifact ref with the frozen fields validated; the ctl exits non-zero. The executor
+// actually REFUSED (mode 'refused'): nothing was committed or pushed, so the ctl must
+// NOT fetch any branch and the receipt sha stays null — branch verification is restricted
+// to committed receipts.
 test('offload readback: refused result (no branch) is validated field-by-field', { timeout: 90000 }, () => {
   const dir = mk('offload-refused-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', receiptStatus: 'refused' });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'refused', receiptStatus: 'refused' });
   const { env, w, cloneRepo } = fx;
 
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-refused');
@@ -532,12 +564,56 @@ test('offload readback: refused result (no branch) is validated field-by-field',
   assert.notStrictEqual(res.status, 0, `expected non-zero exit for a refused remote result\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   // Frozen fields present and validated; refused results carry no branch.
-  for (const k of ['status', 'branch', 'base', 'commit', 'files_changed', 'insertions', 'deletions', 'error']) {
+  for (const k of ['status', 'runner', 'model', 'branch', 'base', 'commit', 'files_changed', 'insertions', 'deletions', 'error']) {
     assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
   }
   assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.branch, null, `a refused receipt carries no branch\n${combined}`);
+  assert.strictEqual(parsed.commit, null, `a refused receipt carries no commit\n${combined}`);
   assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
   assert.strictEqual(parsed.offload.receipt_status, 'refused', combined);
+  assert.strictEqual(parsed.offload.receipt_sha, null, `a refused receipt sha must be null\n${combined}`);
+  // Branch verification is restricted to committed receipts: the refused run published
+  // nothing, so the ctl must not have fetched the (nonexistent) branch from origin.
+  // (git fetch runs on the ctl, not through the fleet stub, so probe the origin ref
+  // directly: a fetch of a branch the executor never published would have created it.
+  // GIT_ALLOW_PROTOCOL is scrubbed by the fixture env, so allow the local file transport.)
+  const headOnOrigin = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet',
+    'refs/heads/feat/offload-refused'], { cwd: fx.originDir, encoding: 'utf8', env: fx.env });
+  assert.strictEqual((headOnOrigin.stdout || '').trim(), '',
+    `a refused receipt must not leave or fetch a branch on origin\n${combined}`);
+});
+
+test('offload readback: a committed receipt with sha=- is refused (no branch verification)', { timeout: 90000 }, () => {
+  const dir = mk('offload-committed-nosha-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', receiptStatus: 'committed', forceNoSha: true });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-committed-nosha');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // A committed receipt with sha=- carries NO verified commit: the ctl must refuse,
+  // never skip branch verification and exit successfully.
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a committed receipt with sha=-\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  const errText = `${parsed.error || ''}`;
+  assert.match(errText, /sha|commit|binding/i, `refusal must name the missing commit sha\n${combined}`);
+});
+
+test('offload readback: an artifact from another run (run_id mismatch) is refused', { timeout: 90000 }, () => {
+  const dir = mk('offload-wrong-run-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', receiptRunId: 'some-other-run-id' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-wrong-run');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // The artifact's run_id (offload-executor-run) differs from the receipt's run id:
+  // the artifact is not bound to this round — refuse.
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a run_id mismatch\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.match(`${parsed.error || ''}`, /run_id|binding|invalid|validation/i, combined);
 });
 
 test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 90000 }, () => {

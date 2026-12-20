@@ -8729,6 +8729,8 @@ fi
 #     "schema": 1,                          // int; payload shape version
 #     "kind": "hetero_dispatch",             // string; intake discriminator
 #     "task": "<ULID>|null",                 // the caller's fleet task this dispatch was for (null when none resolved)
+#     "run_id": "<id>|null",                 // string|null; this round's DISPATCH_RUN_ID — the executor MUST echo it on the
+#                                            //   terminal receipt line so the ctl can bind the artifact to this run
 #     "branch": "<name>",                    // string; candidate branch the run must create/attach
 #     "base": "<ref>",                       // string; base ref (post-resolution, e.g. origin/develop)
 #     "base_sha": "<sha>",                   // string; resolved base commit sha
@@ -8823,6 +8825,17 @@ offload_wait_seconds_bound() {
   printf '%s' "$secs"
 }
 
+# The OUTER `timeout` for `fleet watch`: the effective watch bound plus a 60s grace for
+# the watch's own startup/teardown. The outer timeout must never be shorter than the
+# bound it wraps — a fixed 60s outer killed healthy multi-minute watches and refused
+# them as offload_wait_timeout before `fleet watch` itself ever hit its bound.
+offload_watch_outer_timeout() { # $1 = effective watch bound (seconds)
+  local secs="${1:-}" outer=""
+  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
+  outer=$((secs + 60))
+  printf '%s' "$outer"
+}
+
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
@@ -8842,10 +8855,18 @@ offload_refuse() { # $1 reason  $2 detail
 }
 
 offload_run() {
-  local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound=""
+  local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound="" watch_outer=""
   fleet_bin="$(offload_fleet_bin)"
   command -v "$fleet_bin" >/dev/null 2>&1 \
     || offload_refuse "offload_target_unavailable" "fleet CLI (${fleet_bin}) is not on PATH; the offload target seat cannot be reached — no local fallback (a fallback re-runs the 81%-disk failure mode)"
+
+  # Gated offloads: the per-turn gate rules are armed LOCALLY (--gate-rules arms the
+  # local cc-shim/claude-native session via per-turn-gate-arm.js). The offload payload
+  # carries no gate configuration the executor could enforce, so a gated dispatch is
+  # refused BEFORE any task is created — never silently dropped.
+  if [ -n "${GATE_RULES_FILE:-}" ]; then
+    offload_refuse "offload_gate_rules_unsupported" "--gate-rules arms a local per-turn gate; the offload payload carries no gate configuration the executor can enforce — gated dispatches must run local (unset --gate-rules, or unset the offload target)"
+  fi
 
   # --- payload: task, branch, base, runner, model, effort, timeouts, brief (+ref) ---
   # Every nullable member starts empty: the builder maps "" to JSON null. (It once started
@@ -8878,14 +8899,24 @@ process.stdin.on("end", () => {
   payload_file="$(mktemp -t 'dispatch-hetero-offload-XXXXXX')" || offload_refuse "offload_payload_failed" "cannot allocate the offload payload temp"
   OFFLOAD_TMP_FILE="$payload_file"
   local base_sha="${BASE_SHA:-}"
+  # The brief is read INSIDE the builder from its file path — never through shell command
+  # substitution: $(cat ...) strips the file's trailing newlines (the contract is the prompt
+  # byte-for-byte, invariant 4) and `|| true` there would also swallow a read failure.
+  # A read error is a refusal, not a silently shortened payload.
   node -e '
 const fs = require("fs");
 const a = process.argv.slice(1);
-const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, briefInline, briefRef, publishBranch] = a;
+const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch] = a;
+let brief = null;
+if (briefPath) {
+  try { brief = fs.readFileSync(briefPath, "utf8"); }
+  catch (e) { process.stderr.write("brief read failed: " + e.message + "\n"); process.exit(1); }
+}
 const payload = {
   schema: 1,
   kind,
   task: task || null,
+  run_id: runId || null,
   branch,
   base,
   base_sha: baseSha || null,
@@ -8895,7 +8926,7 @@ const payload = {
   size: size || null,
   timeouts: { wall: wallSpec, idle: idleSpec, hard: hardSpec || null },
   wall_seconds: Number(wallSeconds),
-  brief: briefInline || null,
+  brief,
   brief_ref: briefRef || null,
   publish_branch: publishBranch || null,
 };
@@ -8903,9 +8934,9 @@ process.stdout.write(JSON.stringify(payload) + "\n");
 ' 1 "hetero_dispatch" "${HETERO_FLEET_TASK_ID:-}" "${BRANCH:-}" "${BASE:-}" "$base_sha" \
     "${RUNNER:-auto}" "${MODEL:-}" "$([ "${EFFORT_EXPLICIT:-0}" -eq 1 ] && printf '%s' "${EFFORT:-}" || true)" "${DISPATCH_SIZE_VALUE:-}" \
     "${TIMEOUT:-9m}" "${IDLE_TIMEOUT:-5m}" "${HARD_TIMEOUT:-}" "$wall_secs" \
-    "$([ -n "$brief_field" ] && cat "$brief_field" || true)" "$brief_ref" "${PUBLISH_BRANCH:-}" \
+    "${DISPATCH_RUN_ID:-}" "$brief_field" "$brief_ref" "${PUBLISH_BRANCH:-}" \
     >"$payload_file" 2>/dev/null \
-    || { rm -f "$payload_file"; offload_refuse "offload_payload_failed" "cannot build the offload payload"; }
+    || { rm -f "$payload_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_payload_failed" "cannot build the offload payload (the brief is read inline from its file; a read failure refuses, never shortens the contract)"; }
 
   # --- send: fleet task create on the target seat, body on stdin ---
   local title="hetero offload: ${BRANCH:-<branch>}"
@@ -8929,17 +8960,29 @@ process.stdin.on("end", () => {
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
   # --- wait: fleet watch only (the repo's sanctioned wait; bound = contract wall) ---
+  # The OUTER timeout is derived from the effective watch bound (bound + 60s grace), so a
+  # healthy multi-minute watch is never killed prematurely by a fixed 60s outer. A watch
+  # failure is handled independently from the task-show below: a watch that fails for any
+  # other reason is a warning (the readback still proceeds — the receipt may already be on
+  # the task), while ONLY the outer-timeout kill (124) is the offload_wait_timeout refusal.
   watch_bound="$(offload_wait_seconds_bound)"
-  out="$(timeout 60 "$fleet_bin" watch --task "$task_id" --timeout "$watch_bound" 2>&1)" || rc=$?
+  watch_outer="$(offload_watch_outer_timeout "$watch_bound")"
+  rc=0
+  out="$(timeout "$watch_outer" "$fleet_bin" watch --task "$task_id" --timeout "$watch_bound" 2>&1)" || rc=$?
   if [ "$rc" -eq 124 ]; then
-    offload_refuse "offload_wait_timeout" "fleet watch on offload task ${task_id} exceeded its bound (${watch_bound}s); the remote run continues within its own limits — trace it on task ${task_id}"
+    offload_refuse "offload_wait_timeout" "fleet watch on offload task ${task_id} exceeded its bound (${watch_bound}s, outer ${watch_outer}s); the remote run continues within its own limits — trace it on task ${task_id}"
+  elif [ "$rc" -ne 0 ]; then
+    printf 'dispatch-hetero: warn: fleet watch on task %s failed (rc=%s): %s — reading the task anyway\n' \
+      "$task_id" "$rc" "$(printf '%s' "$out" | head -n 1)" >&2
   fi
+  rc=0
 
   # --- read the task: terminal receipt line + [offload:json] ref ---
   out="$(timeout 60 "$fleet_bin" task show "$task_id" --json 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed (rc=${rc}): $(printf '%s' "$out" | head -n 1)"
   fi
+  rc=0
   local receipt_line="" artifact_ref=""
   # The terminal line goes through `fleet task update` (the task's `progress` field); the
   # [offload:json] ref comment goes through `fleet task comment` (the comments array). Read
@@ -8986,10 +9029,24 @@ process.stdin.on("end", () => {
   receipt_sha="$(printf '%s' "$receipt_line" | sed -nE 's/.*sha=([^ ]+).*/\1/p')"
   [ -n "$receipt_status" ] || receipt_status="failure"
   { [ "$receipt_sha" = "-" ] || [ -z "$receipt_sha" ]; } && receipt_sha=""
+  # Only a COMMITTED receipt names a commit: a "-" sha means nothing was published, and
+  # branch verification is restricted to committed receipts. An unpublished sha is cleared
+  # here so it can never drive a fetch or replace the executor's verdict.
+  if [ "$receipt_status" != "committed" ]; then receipt_sha=""; fi
+  case "$receipt_sha" in
+    ""|-) receipt_sha="" ;;
+    *[!0-9a-fA-F]*)
+      offload_refuse "offload_receipt_binding_failed" "terminal receipt sha '${receipt_sha}' is not a valid commit sha; refusing to bind an unrecognizable receipt" ;;
+  esac
 
   # --- fetch back the branch from origin, NO force; head must equal the receipt sha ---
-  local fetch_rc=0 fetch_err="" head_sha="" stats_json="{}"
-  if [ -n "$receipt_sha" ]; then
+  # Branch verification runs ONLY for committed receipts: every other status is read back
+  # as-is (the executor's verdict stands; an unpublished sha must never trigger a fetch).
+  local fetch_rc=0 fetch_err="" head_sha="" stats_json=""
+  if [ "$receipt_status" = "committed" ]; then
+    if [ -z "$receipt_sha" ]; then
+      offload_refuse "offload_receipt_binding_failed" "committed receipt carries no commit sha (sha='-'): nothing to verify against origin/${BRANCH}"
+    fi
     fetch_err="$(timeout 120 git fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
     if [ "$fetch_rc" -ne 0 ]; then
       offload_refuse "offload_fetch_failed" "git fetch origin refs/heads/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$fetch_err" | head -n 1)"
@@ -9007,6 +9064,8 @@ process.stdin.on("end", () => {
     # Local re-derivation of the stats (invariant 2: never trust the remote's numbers).
     # `git show --numstat --format=` handles the parentless-commit edge (a single commit
     # whose parent is empty would make `<sha>^` invalid); an empty diff is all-zero stats.
+    # Fail CLOSED: a committed receipt whose stats cannot be derived locally is refused —
+    # never fall back to {} and let unverified remote numbers stand.
     stats_json="$(git show --numstat --format= "$receipt_sha" 2>/dev/null | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
@@ -9020,34 +9079,66 @@ process.stdin.on("end", () => {
     if (m[1] !== "-") del += Number(m[1]);
   }
   process.stdout.write(JSON.stringify({ files_changed: files, insertions: ins, deletions: del }));
-});' 2>/dev/null)" || stats_json="{}"
-    [ -n "$stats_json" ] || stats_json="{}"
+});' 2>/dev/null)"
+    local git_show_rc="${PIPESTATUS[0]:-0}"
+    if [ "$git_show_rc" -ne 0 ] || ! printf '%s' "$stats_json" | node -e '
+const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const ok = j && typeof j === "object"
+  && Number.isInteger(j.files_changed) && j.files_changed >= 0
+  && Number.isInteger(j.insertions) && j.insertions >= 0
+  && Number.isInteger(j.deletions) && j.deletions >= 0;
+process.exit(ok ? 0 : 1);
+' 2>/dev/null; then
+      offload_refuse "offload_stats_unavailable" "local stats re-derivation over the committed sha ${receipt_sha} failed (git show rc=${git_show_rc}); a committed receipt is never reported with unverified stats"
+    fi
   fi
 
   # --- complete result JSON: fleet fetch <ref> ---
   result_file="$(mktemp -t 'dispatch-hetero-offload-result-XXXXXX')" || { offload_refuse "offload_result_unreadable" "cannot allocate the result temp"; }
   OFFLOAD_TMP_FILE="$result_file"
+  rc=0
   timeout 120 "$fleet_bin" fetch "$artifact_ref" "$result_file" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -ne 0 ] || [ ! -s "$result_file" ]; then
     rm -f "$result_file"; OFFLOAD_TMP_FILE=""
     offload_refuse "offload_result_unreadable" "fleet fetch ${artifact_ref} failed (rc=${rc}); the artifact is the only complete-result channel for an offloaded run"
   fi
-  # Validate: parseable JSON object; every frozen-contract field the executor reports
-  # must be present with a usable type. Missing fields = refusal (non-zero exit).
+  # Validate: parseable JSON object; the COMPLETE frozen-contract field set present with
+  # status-appropriate usable types. Missing/bad fields = refusal (non-zero exit). The
+  # artifact is bound to THIS round: run_id must equal the receipt run id, the artifact's
+  # status must equal the receipt status, and a committed artifact's branch/commit must
+  # equal the requested branch and the receipt sha (an artifact from another run — or
+  # carrying a different commit, branch or status — fails here).
   rc="$(node -e '
 const fs = require("fs");
 let doc;
 try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { console.log("parse:" + e.message); process.exit(0); }
 if (!doc || typeof doc !== "object" || Array.isArray(doc)) { console.log("not_an_object"); process.exit(0); }
-const required = ["status", "branch", "base", "commit", "files_changed", "insertions", "deletions", "error"];
+const [receiptRunId, receiptStatus, receiptSha, branch] = process.argv.slice(2);
+const required = ["status", "runner", "model", "branch", "base", "commit", "files_changed", "insertions", "deletions", "error"];
 const missing = required.filter((k) => !(k in doc));
 if (missing.length) { console.log("missing:" + missing.join(",")); process.exit(0); }
-if (typeof doc.status !== "string") { console.log("bad:status"); process.exit(0); }
+if (typeof doc.status !== "string" || !doc.status) { console.log("bad:status"); process.exit(0); }
+if (typeof doc.runner !== "string" || !doc.runner) { console.log("bad:runner"); process.exit(0); }
+if (typeof doc.model !== "string" || !doc.model) { console.log("bad:model"); process.exit(0); }
 for (const k of ["files_changed", "insertions", "deletions"]) {
   if (!(typeof doc[k] === "number" || doc[k] === null)) { console.log("bad:" + k); process.exit(0); }
 }
+if (doc.status === "committed") {
+  if (typeof doc.branch !== "string" || !doc.branch) { console.log("bad:branch"); process.exit(0); }
+  if (branch && doc.branch !== branch) { console.log("bad:branch_mismatch"); process.exit(0); }
+  if (typeof doc.base !== "string" || !doc.base) { console.log("bad:base"); process.exit(0); }
+  if (typeof doc.commit !== "string" || !/^[0-9a-f]{7,64}$/i.test(doc.commit)) { console.log("bad:commit"); process.exit(0); }
+  if (receiptSha && doc.commit !== receiptSha) { console.log("bad:commit_mismatch"); process.exit(0); }
+} else {
+  if (doc.branch !== null) { console.log("bad:branch_not_null"); process.exit(0); }
+  if (doc.commit !== null) { console.log("bad:commit_not_null"); process.exit(0); }
+  if (typeof doc.base !== "string") { console.log("bad:base"); process.exit(0); }
+}
+if (doc.error !== null && typeof doc.error !== "string") { console.log("bad:error"); process.exit(0); }
+if (doc.status !== receiptStatus) { console.log("bad:status_mismatch"); process.exit(0); }
+if (receiptRunId && doc.run_id !== receiptRunId) { console.log("bad:run_id_mismatch"); process.exit(0); }
 console.log("ok");
-' "$result_file" 2>/dev/null)"
+' "$result_file" "$receipt_run_id" "$receipt_status" "$receipt_sha" "${BRANCH:-}" 2>/dev/null)"
   if [ "$rc" != "ok" ]; then
     rm -f "$result_file"; OFFLOAD_TMP_FILE=""
     offload_refuse "offload_result_invalid" "offload result artifact ${artifact_ref} failed validation (${rc})"
@@ -9056,13 +9147,19 @@ console.log("ok");
   # --- output: the remote result JSON + the appended `offload` provenance block ---
   # Existing fields are never removed or renamed: the committed stats are re-stamped
   # with the LOCAL re-derivation (receipt sha binds identity only; stats come from the
-  # local re-push — invariant 2). The offload block is appended, never merged over.
+  # local re-derivation — invariant 2). The offload block is appended, never merged over.
+  # A committed receipt whose local stats are missing cannot be stamped (fail closed —
+  # the refusal above already covers it; this is the belt).
+  if [ "$receipt_status" = "committed" ] && [ -z "$stats_json" ]; then
+    rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+    offload_refuse "offload_stats_unavailable" "committed receipt reached output without local stats; refusing to report unverified stats"
+  fi
   node -e '
 const fs = require("fs");
 let doc;
 try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
-const stats = JSON.parse(process.argv[2] || "{}");
-if (doc.status === "committed" && stats.files_changed !== undefined) {
+const stats = JSON.parse(process.argv[2] || "null");
+if (doc.status === "committed" && stats) {
   doc.files_changed = stats.files_changed;
   doc.insertions = stats.insertions;
   doc.deletions = stats.deletions;
@@ -9081,7 +9178,10 @@ process.stdout.write(JSON.stringify(doc) + "\n");
     "$receipt_run_id" "$receipt_status" "$receipt_sha" "$artifact_ref" \
     || { rm -f "$result_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_result_invalid" "cannot stamp the offload provenance block onto the result JSON"; }
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
-  # committed landed: the rail's own exit contract for a committed run is 0.
+  # The exit status comes from the VALIDATED result, not the raw receipt word: the
+  # validator above already refused every artifact whose status disagrees with the
+  # receipt, so a committed result reaching here is committed AND bound AND locally
+  # re-derived.
   case "$receipt_status" in
     committed) exit 0 ;;
     *) exit 1 ;;
@@ -14627,15 +14727,21 @@ sync_branch_to_repo_root() {
 # and BEFORE the closeout terminal line, push the committed candidate branch to <remote> with
 # NO force. A same-name remote branch that has diverged (the push is rejected) or any push
 # failure is a refused receipt — committed is NEVER reported when the push did not land.
+# $1 = remote name; $2 = the classified OUTCOME_COMMIT. The push source is that recorded
+# commit EXPLICITLY (`<sha>:refs/heads/<branch>`), never the mutable branch tip: a concurrent
+# branch advance between classification and push would otherwise publish unverified commits
+# while the receipt still reported the earlier sha.
 # Returns 0 when the push landed (or there is nothing to do); returns non-zero with the reason
 # on stdout when the receipt must be refused.
-publish_candidate_branch() { # $1 = remote name
-  local remote="${1:-}" push_out="" push_rc=0
+publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
+  local remote="${1:-}" commit="${2:-}" push_out="" push_rc=0
   [ -n "${BRANCH:-}" ] || { printf 'publish_candidate_branch: BRANCH is empty\n'; return 1; }
   [ -n "$remote" ] || { printf 'publish_candidate_branch: remote name is empty\n'; return 1; }
-  # Non-force, explicit refspec: `refs/heads/<branch>` on both ends. No `+`, no --force: a
-  # diverged same-name remote branch makes git reject the push, which is the refusal path.
-  push_out="$(git push "$remote" "refs/heads/${BRANCH}:refs/heads/${BRANCH}" 2>&1)" || push_rc=$?
+  [ -n "$commit" ] || { printf 'publish_candidate_branch: classified commit sha is empty\n'; return 1; }
+  # Non-force, explicit refspec from the RECORDED commit: `<sha>:refs/heads/<branch>` on the
+  # remote. No `+`, no --force: a diverged same-name remote branch makes git reject the push,
+  # which is the refusal path.
+  push_out="$(git push "$remote" "${commit}:refs/heads/${BRANCH}" 2>&1)" || push_rc=$?
   if [ "$push_rc" -ne 0 ]; then
     printf 'publish push failed (rc=%s): %s\n' "$push_rc" "$(printf '%s' "$push_out" | head -n 3 | tr '\n' ' ')"
     return 1
@@ -14734,12 +14840,17 @@ detached_main() {
   if [ "$OUTCOME_STATUS" = "committed" ]; then
     sync_branch_to_repo_root
     # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): push BEFORE the closeout
-    # terminal line; a failed/diverged push is a refused receipt, never committed.
+    # terminal line; a failed/diverged push is a refused receipt, never committed. The push
+    # source is the classified OUTCOME_COMMIT, not the mutable branch tip.
     if [ -n "${PUBLISH_BRANCH:-}" ]; then
       local _pub_err=""
-      if ! _pub_err="$(publish_candidate_branch "$PUBLISH_BRANCH")"; then
+      if ! _pub_err="$(publish_candidate_branch "$PUBLISH_BRANCH" "$OUTCOME_COMMIT")"; then
         OUTCOME_STATUS="refused"; OUTCOME_EXIT=1
         OUTCOME_ERR="publish-branch '${PUBLISH_BRANCH}' failed; committed never reported: ${_pub_err}"
+        # A refused receipt carries NO commit: clear the unpublished sha so a controller-side
+        # branch readback (which fetches whenever a receipt sha exists) cannot fetch the
+        # unpublished commit and replace the executor's refusal with a binding error.
+        OUTCOME_COMMIT=""
         printf 'dispatch-hetero: warn: publish_candidate_branch failed: %s\n' "$_pub_err" >&2
       fi
     fi
@@ -15122,12 +15233,17 @@ fi
 if [ "$OUTCOME_STATUS" = "committed" ]; then
   sync_branch_to_repo_root
   # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): push BEFORE the closeout
-  # terminal line; a failed/diverged push is a refused receipt, never committed.
+  # terminal line; a failed/diverged push is a refused receipt, never committed. The push
+  # source is the classified OUTCOME_COMMIT, not the mutable branch tip.
   if [ -n "${PUBLISH_BRANCH:-}" ]; then
     _pub_err=""
-    if ! _pub_err="$(publish_candidate_branch "$PUBLISH_BRANCH")"; then
+    if ! _pub_err="$(publish_candidate_branch "$PUBLISH_BRANCH" "$OUTCOME_COMMIT")"; then
       OUTCOME_STATUS="refused"; OUTCOME_EXIT=1
       OUTCOME_ERR="publish-branch '${PUBLISH_BRANCH}' failed; committed never reported: ${_pub_err}"
+      # A refused receipt carries NO commit: clear the unpublished sha so a controller-side
+      # branch readback (which fetches whenever a receipt sha exists) cannot fetch the
+      # unpublished commit and replace the executor's refusal with a binding error.
+      OUTCOME_COMMIT=""
       printf 'dispatch-hetero: warn: publish_candidate_branch failed: %s\n' "$_pub_err" >&2
     fi
   fi

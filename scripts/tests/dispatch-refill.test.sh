@@ -781,4 +781,345 @@ qo_cwd="$TEST_TMP/qo-cwd"
 mkdir -p "$qo_cwd"
 ( cd "$qo_cwd" && bash "$REPO_ROOT/scripts/lane-pipe/queue-owner.sh" --once >/dev/null 2>&1 || true )
 assert_eq "$(find "$qo_cwd" -mindepth 1 | wc -l | tr -d ' ')" '0' 'qo-stub: the invocation leaves no file behind'
+# ============================== the P1 duplicate-refill gates (01MAABG6GCXMNHST5SP19J9SYR) =============================
+# (a) a NON-auto branch on origin, ahead of origin/develop, carrying the ticket's full 26-char
+# Fleet-Task trailer in an ahead commit → the ticket is already in flight: not dispatched, the
+# reason names the branch. The rail's OWN feat/auto-<id8>[-rN] names are excluded (their rotation
+# logic owns re-dispatch), so a ticket whose only trailer-bearing branch is its own auto branch
+# stays dispatchable.
+# (b) the ticket's LAST dispatch result (the existing per-run record: the run manifest under the
+# runs dir) is a no_op → the re-dispatch is held with the reason printed (no engine swap, stop).
+# (c) the brief temp file lands in the engine-sandbox-readable scratch root: under $TMPDIR when
+# TMPDIR is set (an absolute path the sandbox can read), else the repo's fast-root temp setting,
+# else .tmp-refill beside the checkout — never /tmp.
+# The ids below are 26 chars of the fleet base32 alphabet (no I/L/O/U): "01X" + 22 A's + a digit.
+X22="$(printf 'A%.0s' $(seq 1 22))"
+AF1="01F${X22}1" ; AF2="01G${X22}2"          # (a) in-flight / own-auto-branch control
+IG1="01D${X22}1" ; IS1="01W${X22}2" ; IF1="01X${X22}3"  # (ig-pipe / is-shadow / if-unreadable) must-fix round
+NF1="01M${X22}3" ; NF2="01N${X22}4"          # (b) no_op holds
+NF3="01P${X22}5" ; NF4="01T${X22}6" ; NF5="01V${X22}7"  # (b) controls
+SR1="01J${X22}8" ; SR2="01K${X22}9" ; SR3="01H${X22}0"  # (c) scratch root
+# a fresh state: no live lease, no failure history, no manifest from an earlier section
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/"*.manifest.json 2>/dev/null || true
+# the queue stub for this section: (a) starts with AF1 (P0, in flight) + AF2 (P1, control);
+# the sections below rewrite it as they need.
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$AF1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$AF2\",\"state\":\"open\",\"priority\":\"P1\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+# the recording ticket-run: records its own args (the --brief path is what (c) asserts on)
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$HOME/p1args"
+brief=""
+prev=""
+for a in "$@"; do [ "$prev" = "--brief" ] && brief="$a"; prev="$a"; done
+printf '%s\n' "$brief" > "$HOME/p1brief"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+# (a) the delivered shape: fix/other-lane is ahead of origin/develop, its commit carries
+# AF1's trailer, its name is not feat/auto-<id8>. AF2 is a clean control on the same queue.
+git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test checkout -q -b fix/other-lane origin/develop 2>/dev/null || git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test checkout -q -B fix/other-lane origin/develop
+git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test commit -q --allow-empty -m "deliver AF1 on a foreign branch
+
+Fleet-Task: $AF1"
+git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/fix/other-lane HEAD
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(a): the round exits 0 when the in-flight ticket is skipped'
+assert_contains "$out" "already_in_flight_branch=origin/fix/other-lane" 'P1(a): the in-flight ticket is refused and the branch is named'
+assert_not_contains "$out" "dry-run seat=alpha task=$AF1" 'P1(a): the in-flight ticket is not dispatched'
+assert_contains "$out" "dry-run seat=alpha task=$AF2" 'P1(a): the clean control ticket is still dispatched'
+# (a-neg-branch) the same trailer on the RAIL'S OWN auto branch is not "in flight": the rotation
+# logic owns that name, and the ticket must stay dispatchable (over-excluding it kills the
+# re-dispatch-after-failure path the -rN rotation exists for). This case owns its OWN repo and
+# its OWN queue stub: its meaning is "the ticket's ONLY trailer-bearing branch is its own auto
+# branch", and the shared repo leaks (a)'s fix/other-lane — a foreign in-flight branch that
+# re-introduces exactly the `already_in_flight_branch=` line the last assertion denies. The
+# queue drops AF1: in the fresh repo AF1 has no in-flight branch, so it would simply be picked
+# first (P0) and AF2 would never be this round's ticket.
+AF2_ID8="$(printf '%s' "$AF2" | tr 'A-Z' 'a-z' | tail -c 9)"; AF2_ID8="${AF2_ID8: -8}"
+mkdir -p "$TEST_TMP/repo-aneg"
+git -C "$TEST_TMP/repo-aneg" init -q
+git -C "$TEST_TMP/repo-aneg" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-aneg" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-aneg" -c user.name=test -c user.email=test checkout -q -b "feat/auto-$AF2_ID8" origin/develop
+git -C "$TEST_TMP/repo-aneg" -c user.name=test -c user.email=test commit -q --allow-empty -m "AF2 on its own auto branch
+
+Fleet-Task: $AF2"
+git -C "$TEST_TMP/repo-aneg" update-ref "refs/remotes/origin/feat/auto-$AF2_ID8" HEAD
+# the -rN rotation name carries the same trailer too: it is the rail's own name as well.
+git -C "$TEST_TMP/repo-aneg" -c user.name=test -c user.email=test branch "feat/auto-$AF2_ID8-r2" "feat/auto-$AF2_ID8"
+git -C "$TEST_TMP/repo-aneg" update-ref "refs/remotes/origin/feat/auto-$AF2_ID8-r2" HEAD
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$AF2\",\"state\":\"open\",\"priority\":\"P1\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-aneg" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(a-neg): the round exits 0 with a trailer on the own auto branch'
+assert_contains "$out" "dry-run seat=alpha task=$AF2" 'P1(a-neg): the own feat/auto-<id8> branch never blocks the re-dispatch'
+assert_not_contains "$out" "already_in_flight_branch=" 'P1(a-neg): no in-flight refusal for the own auto branch'
+# (a-pinned) the pinned path refuses the in-flight ticket NON-zero with the branch named (the
+# relay must see why the leased ticket was not dispatched).
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$AF1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'P1(a-pinned): the in-flight pinned ticket is refused non-zero'
+assert_contains "$out" "already_in_flight_branch=origin/fix/other-lane" 'P1(a-pinned): the refusal names the in-flight branch'
+assert_not_contains "$out" 'refill: dispatched' 'P1(a-pinned): nothing was dispatched'
+# (ig-pipe) MUST-FIX inflight-pipefail-head: the ahead-walk must not lose a REAL match when
+# the in-flight branch carries MORE THAN ONE trailer commit. Pre-fix the walk piped
+# `git log` into `head -n 1` under set -o pipefail: once the matched output is large enough
+# to flush more than once, head exits after line one, the next flush hits the closed pipe,
+# git log dies of SIGPIPE, `|| sha=""` clears the match, and refill re-dispatches live
+# in-flight work. The branch below carries 2000 trailer commits — the 32KB-of-x padding keeps
+# the walk slow enough that the SIGPIPE lands even on a warm object cache — and the repo is
+# otherwise healthy: the only defect is the second (and later) ahead trailer commit.
+mkdir -p "$TEST_TMP/repo-igpipe"
+git -C "$TEST_TMP/repo-igpipe" init -q
+git -C "$TEST_TMP/repo-igpipe" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-igpipe" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-igpipe" checkout -q -b fix/many origin/develop
+IG1_BASE="$(git -C "$TEST_TMP/repo-igpipe" rev-parse HEAD)"
+IG1_PAD="$(head -c 32768 /dev/zero | tr '\0' 'x')"
+{
+  printf 'blob\nmark :90000\ndata 0\n\n'
+  for ((i = 1; i <= 2000; i++)); do
+    IG1_MSG="work $i
+
+$IG1_PAD
+
+Fleet-Task: $IG1
+"
+    printf 'commit refs/heads/fix/many\nmark :%s\nauthor test <test@test> %s +0000\ncommitter test <test@test> %s +0000\ndata %s\n%s\n' "$i" "$i" "$i" "${#IG1_MSG}" "$IG1_MSG"
+    if (( i == 1 )); then printf 'from %s\n' "$IG1_BASE"; else printf 'from :%s\n' $((i-1)); fi
+    printf 'M 100644 :90000 f.txt\n'
+  done
+} | git -C "$TEST_TMP/repo-igpipe" fast-import --quiet 2>/dev/null
+git -C "$TEST_TMP/repo-igpipe" update-ref refs/remotes/origin/fix/many HEAD
+assert_eq "$(git -C "$TEST_TMP/repo-igpipe" rev-list --count refs/remotes/origin/develop..refs/remotes/origin/fix/many 2>/dev/null)" '2000' 'P1(ig-pipe): the fixture imported 2000 ahead trailer commits'
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$IG1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-igpipe" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(ig-pipe): the round exits 0 when the multi-commit in-flight ticket is skipped'
+assert_contains "$out" "already_in_flight_branch=origin/fix/many" 'P1(ig-pipe): a second ahead trailer commit still blocks (the SIGPIPE-loss shape)'
+assert_not_contains "$out" "dry-run seat=alpha task=$IG1" 'P1(ig-pipe): the multi-commit in-flight ticket is not dispatched'
+# (is-shadow) MUST-FIX inflight-own-auto-shadow: the walk must not let the ticket's OWN newer
+# auto-branch trailer commit shadow an OLDER foreign in-flight branch. git log is
+# newest-first, so pre-fix the taken SHA was the own-auto commit; the contains-walk then saw
+# only the auto ref, the name filter skipped it, and the ticket was dispatched while
+# fix/late was still ahead of develop. The own auto branch below carries the SAME trailer,
+# dated a day AFTER the foreign one — exactly the post-failure re-dispatch shape.
+IS1_ID8="$(printf '%s' "$IS1" | tr 'A-Z' 'a-z' | tail -c 9)"; IS1_ID8="${IS1_ID8: -8}"
+mkdir -p "$TEST_TMP/repo-shadow"
+git -C "$TEST_TMP/repo-shadow" init -q
+git -C "$TEST_TMP/repo-shadow" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-shadow" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-shadow" checkout -q -b fix/late origin/develop
+GIT_AUTHOR_DATE="2026-01-02T00:00:00 +0000" GIT_COMMITTER_DATE="2026-01-02T00:00:00 +0000" \
+  git -C "$TEST_TMP/repo-shadow" -c user.name=test -c user.email=test commit -q --allow-empty -m "late foreign work
+
+Fleet-Task: $IS1"
+git -C "$TEST_TMP/repo-shadow" update-ref refs/remotes/origin/fix/late HEAD
+git -C "$TEST_TMP/repo-shadow" checkout -q -b "feat/auto-$IS1_ID8" origin/develop
+GIT_AUTHOR_DATE="2026-01-03T00:00:00 +0000" GIT_COMMITTER_DATE="2026-01-03T00:00:00 +0000" \
+  git -C "$TEST_TMP/repo-shadow" -c user.name=test -c user.email=test commit -q --allow-empty -m "own auto newer
+
+Fleet-Task: $IS1"
+git -C "$TEST_TMP/repo-shadow" update-ref "refs/remotes/origin/feat/auto-$IS1_ID8" HEAD
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$IS1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-shadow" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(is-shadow): the round exits 0 when the shadowed foreign branch is named'
+assert_contains "$out" "already_in_flight_branch=origin/fix/late" 'P1(is-shadow): the older FOREIGN branch is named, not shadowed by the newer own-auto commit'
+assert_not_contains "$out" "dry-run seat=alpha task=$IS1" 'P1(is-shadow): not dispatched while a foreign branch is still ahead'
+# (if-unreadable) MUST-FIX inflight-git-fail-open: when the in-flight check's OWN git queries
+# fail, the candidate must be refused — not re-dispatched on the merged-check's word. The
+# fixture destroys the foreign branch's ahead-commit object: the ahead-walk dies on it
+# (bad object) while origin/develop stays fully readable, so the merged-check PASSES (the
+# trailer is not on develop) — pre-fix that was enough to dispatch a ticket whose in-flight
+# state is now undecidable. (for-each-ref and rev-parse --verify only read the ref store, so
+# they survive the destroyed object; it is the object-walking queries that die.)
+mkdir -p "$TEST_TMP/repo-ifail"
+git -C "$TEST_TMP/repo-ifail" init -q
+git -C "$TEST_TMP/repo-ifail" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-ifail" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-ifail" checkout -q -b fix/gone origin/develop
+git -C "$TEST_TMP/repo-ifail" -c user.name=test -c user.email=test commit -q --allow-empty -m "in-flight work
+
+Fleet-Task: $IF1"
+IF1_SHA="$(git -C "$TEST_TMP/repo-ifail" rev-parse HEAD)"
+git -C "$TEST_TMP/repo-ifail" update-ref refs/remotes/origin/fix/gone HEAD
+rm -f "$TEST_TMP/repo-ifail/.git/objects/${IF1_SHA:0:2}/${IF1_SHA:2}"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$IF1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-ifail" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(if-unreadable): the round exits 0 when the undecidable candidate is skipped'
+assert_contains "$out" "reason=in_flight_check_unreadable" 'P1(if-unreadable): the git-failed in-flight check skips the candidate (fail closed)'
+assert_not_contains "$out" "dry-run seat=alpha task=$IF1" 'P1(if-unreadable): a ticket with an unreadable in-flight state is not dispatched'
+rm -f "$HOME/p1args" "$HOME/p1brief"   # the (b) section below asserts p1args absent after a refusal
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-ifail" --task "$IF1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'P1(if-unreadable): the pinned ticket is refused non-zero when the check is undecidable'
+assert_contains "$out" "in_flight_check_unreadable" 'P1(if-unreadable): the refusal names the undecidable check'
+assert_not_contains "$out" 'refill: dispatched' 'P1(if-unreadable): nothing was dispatched'
+# (b) manifests under the runs dir (the existing per-run record the rails write — no new store).
+# NF1: no_op kind=already_equivalent carried on the manifest itself → held.
+printf '{"schema":1,"run_id":"hetero-nf1","role":"implementer","fleet_task":"%s","final_status":"no_op","no_op_kind":"already_equivalent","started_epoch":1799999900,"ended_epoch":1800000000}\n' "$NF1" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf1.manifest.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$NF1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'P1(b): a last no_op already_equivalent result is refused non-zero (no re-dispatch)'
+assert_contains "$out" 'last dispatch result was no_op' 'P1(b): the refusal prints the reason'
+assert_contains "$out" 'already_equivalent' 'P1(b): the reason names the kind'
+assert_file_absent "$HOME/p1args" 'P1(b): the held no_op ticket never reaches ticket-run (no engine swap)'
+# (b-linked) NF2: kind NOT on the manifest — the production shape — resolved from the same run's
+# result document linked through the manifest (ledger-less rail: the repo-root .results dir).
+mkdir -p "$TEST_TMP/repo/.results"
+printf '{"schema":1,"run_id":"hetero-nf2","role":"implementer","fleet_task":"%s","final_status":"no_op","ledger":null,"stage":"impl","started_epoch":1799999950,"ended_epoch":1800000050}\n' "$NF2" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf2.manifest.json"
+printf '{"status":"no_op","no_op_kind":"already_equivalent"}\n' > "$TEST_TMP/repo/.results/hetero-nf2.impl.result.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$NF2" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'P1(b-linked): a no_op whose kind lives in the run result document is held too'
+assert_contains "$out" 'already_equivalent' 'P1(b-linked): the linked kind is named in the reason'
+# (b-unresolved) NF5: no_op with the kind unresolvable from the existing records → fail closed
+# (the finished run already spent the rail's one partner-seat re-dispatch; looping is the P1).
+printf '{"schema":1,"run_id":"hetero-nf5","role":"implementer","fleet_task":"%s","final_status":"no_op","ledger":null,"stage":"impl","started_epoch":1799999990,"ended_epoch":1800000090}\n' "$NF5" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf5.manifest.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$NF5" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'P1(b-unresolved): an unresolvable no_op kind fails closed (no silent loop)'
+assert_contains "$out" 'last dispatch result was no_op' 'P1(b-unresolved): the hold is printed, not silent'
+# (b-control) NF3: an explicit no_op kind=refused stays re-dispatchable (the depth0-E swap is
+# that path's own) — the gate must key on already_equivalent, not on no_op in general.
+printf '{"schema":1,"run_id":"hetero-nf3","role":"implementer","fleet_task":"%s","final_status":"no_op","no_op_kind":"refused","started_epoch":1799999930,"ended_epoch":1800000030}\n' "$NF3" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf3.manifest.json"
+rm -f "$HOME/p1args" "$HOME/p1brief"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$NF3" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(b-control): an explicit no_op kind=refused still dispatches'
+assert_file_exists "$HOME/p1args" 'P1(b-control): the refused-kind ticket reached ticket-run'
+# (b-control2) NF4: the LATEST result is a failure, not a no_op → nothing to hold.
+printf '{"schema":1,"run_id":"hetero-nf4a","role":"implementer","fleet_task":"%s","final_status":"no_op","no_op_kind":"already_equivalent","started_epoch":1799900000,"ended_epoch":1799900100}\n' "$NF4" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf4a.manifest.json"
+printf '{"schema":1,"run_id":"hetero-nf4b","role":"implementer","fleet_task":"%s","final_status":"failure","started_epoch":1799950000,"ended_epoch":1799950100}\n' "$NF4" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf4b.manifest.json"
+rm -f "$HOME/p1args"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$NF4" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(b-control2): a latest non-no_op result does not hold the ticket'
+assert_file_exists "$HOME/p1args" 'P1(b-control2): the ticket after a failed run still dispatches'
+# (b-queue) queue mode: the held no_op candidate is skipped (a visible reason), the next ticket
+# takes its place; nothing dispatched when the queue is only held tickets.
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$NF1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$NF3\",\"state\":\"open\",\"priority\":\"P1\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(b-queue): the round exits 0 when the no_op ticket is skipped'
+assert_contains "$out" "reason=no_op_already_equivalent" 'P1(b-queue): the skip line carries the no_op reason'
+assert_contains "$out" "dry-run seat=alpha task=$NF3" 'P1(b-queue): the next eligible ticket is picked instead'
+assert_not_contains "$out" "dry-run seat=alpha task=$NF1" 'P1(b-queue): the held no_op ticket is not dispatched'
+# (c) the brief lands in the engine-sandbox-readable scratch root, never /tmp.
+# (c1) TMPDIR set (an absolute path the sandbox can read — not /tmp, not under the
+# sandbox-masked /run/user) → the brief is under TMPDIR. The base comes from the repo's own
+# big-scratch resolver (never under /run/user); the fast root is pinned to a test dir so a
+# rejected TMPDIR is visible as "not under TMPDIR", not silently relocated to the host's disk.
+C1ROOT="$(node "$REPO_ROOT/scripts/lib/big-tmp.js" 2>/dev/null || true)"
+case "$C1ROOT" in ""|/run/user|/run/user/*) C1ROOT="$TEST_TMP" ;; esac
+mkdir -p "$C1ROOT/c1tmp" "$TEST_TMP/c1fast"
+rm -f "$HOME/p1args" "$HOME/p1brief"
+out="$(TMPDIR="$C1ROOT/c1tmp" AUTOPILOT_FAST_ROOT="$TEST_TMP/c1fast" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$SR1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(c1): the dispatch with TMPDIR set exits 0'
+assert_file_exists "$HOME/p1brief" 'P1(c1): the ticket-run received a brief path'
+brief_path="$(cat "$HOME/p1brief" 2>/dev/null)"
+case "$brief_path" in
+  "$C1ROOT/c1tmp/"*) : ;;
+  *) fail "P1(c1): the brief is not under the set TMPDIR: $brief_path" ;;
+esac
+assert_contains "$brief_path" 'dispatch-refill-brief-' 'P1(c1): the brief file name is the rail's own'
+# (c2) TMPDIR UNSET and the repo's fast-root setting names a usable root → the brief lands in
+# the fast root's tmp, never /tmp (the pre-fix mktemp -t shape).
+mkdir -p "$TEST_TMP/c2fast"
+rm -f "$HOME/p1args" "$HOME/p1brief"
+out="$(env -u TMPDIR AUTOPILOT_FAST_ROOT="$TEST_TMP/c2fast" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$SR2" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(c2): the dispatch with an unset TMPDIR exits 0'
+brief_path="$(cat "$HOME/p1brief" 2>/dev/null)"
+case "$brief_path" in
+  "$TEST_TMP/c2fast/tmp/"*) : ;;
+  *) fail "P1(c2): the brief is not under the fast-root tmp: $brief_path" ;;
+esac
+# (c3) TMPDIR UNSET and no fast root (off) → .tmp-refill beside the checkout, never /tmp.
+rm -f "$HOME/p1args" "$HOME/p1brief"
+out="$(env -u TMPDIR AUTOPILOT_FAST_ROOT=off bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$SR3" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(c3): the dispatch with no fast root exits 0'
+brief_path="$(cat "$HOME/p1brief" 2>/dev/null)"
+case "$brief_path" in
+  "$(dirname "$TEST_TMP/repo")/.tmp-refill/"*) : ;;
+  *) fail "P1(c3): the brief is not in .tmp-refill beside the checkout: $brief_path" ;;
+esac
+case "$brief_path" in
+  /tmp/*) fail 'P1(c3): the brief landed in /tmp — unreadable by the engine sandbox' ;;
+esac
+# (c-neg) the production incident shape: TMPDIR=/tmp must never be handed to mktemp — with a
+# fast root available the brief relocates to it (pre-fix this brief sat in /tmp and the engine
+# answered precondition_failed).
+mkdir -p "$TEST_TMP/c4fast"
+rm -f "$HOME/p1args" "$HOME/p1brief"
+out="$(TMPDIR=/tmp AUTOPILOT_FAST_ROOT="$TEST_TMP/c4fast" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task "$SR1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(c-neg): the dispatch with TMPDIR=/tmp exits 0'
+brief_path="$(cat "$HOME/p1brief" 2>/dev/null)"
+case "$brief_path" in
+  /tmp/*) fail 'P1(c-neg): the brief landed in /tmp — the incident shape' ;;
+  "$TEST_TMP/c4fast/tmp/"*) : ;;
+  *) fail "P1(c-neg): the brief is not in the fast-root alternate: $brief_path" ;;
+esac
+# clean up the section's state so a later run of the suite starts fresh
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf1.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf2.manifest.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf3.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf4a.manifest.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf4b.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf5.manifest.json"
+rm -rf "$TEST_TMP/repo/.results"
 finalize_test

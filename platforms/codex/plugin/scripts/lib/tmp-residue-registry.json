@@ -1446,6 +1446,13 @@
    "owner": "scripts/lane-pipe/test/install.sh",
    "retention_days": 1,
    "reason": "Scratch HOME/config root of the lane-pipe installer regression; the node finally block removes it after the attempt chain."
+  },
+  {
+   "pattern": "cts-*",
+   "kind": "scratch",
+   "owner": "scripts/cache-ttl-scan.test.js",
+   "retention_days": 1,
+   "reason": "Synthetic transcript scratch of the cache-ttl-scan suite (cts-probe-/cts-mix-/cts-chunk- and siblings); t.after rmSync removes each dir, age-reaped after a hard kill."
   }
  ]
 }

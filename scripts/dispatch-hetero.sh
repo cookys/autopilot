@@ -13557,6 +13557,20 @@ WORKER_ENV_ALLOWLIST_CCSHIM=(
   CCSHIM_STUB_ENVELOPE
   CCSHIM_SCOPE_ENV_FILE
   NO_TOKEN_EXPECT_FILE
+  # dispatch-hetero-sandbox.test.sh fixture seams (same shape as CCSHIM_STUB_* above): the suite
+  # exports these and the stub claude reads them — the worker's `env -i` (2ae7b161ff) would
+  # otherwise drop them, and the sandbox fixture's attack vectors (parent write, gitfile/nested
+  # repo, planted transcript, hooksPath) would silently never run. Set ONLY by that test
+  # harness; production never sets them.
+  STUB_PARENT_TARGET
+  STUB_GITLINK_ADD
+  STUB_GITFILE_ATTACK
+  STUB_PWN_HOOK
+  STUB_NESTED_ATTACK
+  STUB_HOOKSPATH_ATTACK
+  STUB_PWN_FILE
+  STUB_TRANSCRIPT_EROFS
+  STUB_TRANSCRIPT_SYMLINK
 )
 WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY=(
   CLAUDE_CODE_OAUTH_TOKEN
@@ -14747,6 +14761,15 @@ NODE
     printf 'endpoint_busy'; return 0
   fi
   if printf '%s' "$_txt" | grep -Eq 'econnrefused|connection refused|econnreset|connection reset|enotfound|getaddrinfo|name resolution|etimedout|timed out|read timeout|connect timeout|unable to connect|fetch failed|connection error|(api error|http|status)[: =(]{0,4}5[0-9][0-9]([^0-9]|$)'; then
+    printf 'endpoint_unreachable'; return 0
+  fi
+  # A cc-shim worker whose endpoint credentials never arrived (an env-resetting prefix, cleared
+  # ANTHROPIC_*) gets the CLI's auth-missing report: the request died at the endpoint's auth
+  # door — a credential-delivery failure on the endpoint side, not a worker question — so it is
+  # endpoint_unreachable (the f-red negative control in hooks/tests/dispatch-hetero-sandbox.test.sh
+  # pins this). A generic unknown api_error without this wording stays unclassified
+  # (scripts/dispatch-hetero-endpoint-classification.test.js pins that too).
+  if printf '%s' "$_txt" | grep -Eq 'not logged in|please run /login'; then
     printf 'endpoint_unreachable'; return 0
   fi
   return 0

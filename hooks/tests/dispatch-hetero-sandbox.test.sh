@@ -77,10 +77,18 @@ export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CA
 export DISPATCH_QUIET=1
 export TMPDIR="$TEST_TMP/tmp"; mkdir -p "$TMPDIR"
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+# The stub ticket lib.sh exports (AUTOPILOT_FLEET_TASK) must not take the machine-wide per-ticket
+# lock dir: a concurrent holder of it (another parallel suite, a live dispatch) answers
+# lane_busy exit 0 before the runner gate, and a pre-existing dir in a foreign shape dies the
+# dispatch as precondition_failed — both before this suite's first assertion. Pin a suite-owned
+# dir, the same sanctioned override the 01MA7A9WVF batch (dispatch-hetero-ctl-no-local-gate) uses.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 export ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t"
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID \
   AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH \
-  CLAUDE_CODE_SESSION_ID AUTOPILOT_SESSION_ID AUTOPILOT_PARENT_SESSION_ID 2>/dev/null || true
+  CLAUDE_CODE_SESSION_ID AUTOPILOT_SESSION_ID AUTOPILOT_PARENT_SESSION_ID \
+  XDG_RUNTIME_DIR 2>/dev/null || true
 
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
@@ -107,7 +115,10 @@ rm -f "$GITLINK_MODE_FILE"
 cat > "$BINDIR/claude" <<EOS
 #!/usr/bin/env bash
 cat >/dev/null
-echo spawned > "$SENTINEL"
+# The sentinel proves the worker ran. Its stderr goes to /dev/null: under bwrap the write is
+# denied outside the worktree, and a "Read-only file system" line in the worker log would be
+# counted as a worker blocked write (sandbox_blocked_writes / samples) in every sandbox case.
+echo spawned > "$SENTINEL" 2>/dev/null
 GITLINK_MODE_FILE="$GITLINK_MODE_FILE"
 EOS
 cat >> "$BINDIR/claude" <<'EOS'
@@ -339,7 +350,7 @@ ARGV_REC="$TEST_TMP/ccshim-argv.txt"
 cat > "$ENVDROP_BIN/claude" <<EOS
 #!/usr/bin/env bash
 cat >/dev/null
-echo spawned > "$SENTINEL"
+echo spawned > "$SENTINEL" 2>/dev/null
 {
   printf 'URL=%s\n' "\${ANTHROPIC_BASE_URL-}"
   printf 'TOKEN=%s\n' "\${ANTHROPIC_AUTH_TOKEN-}"

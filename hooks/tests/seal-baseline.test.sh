@@ -13,6 +13,14 @@ has() { if grep -q -- "$2" "$T/out"; then ok; else bad "$1 (no '$2' in output)";
 hasnt() { if grep -q -- "$2" "$T/out"; then bad "$1 ('$2' present)"; else ok; fi; }
 
 C="$T/c"
+# Harness GIT_CONFIG_COUNT protocol.*=never overrides repo-level protocol.file.allow and makes the
+# local clone below fail closed ("transport 'file' not allowed"). lib.sh cannot scrub it: git's
+# --local-env-vars list omits GIT_CONFIG_COUNT/GIT_ALLOW_PROTOCOL/GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_*.
+unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL
+for _git_cfg_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  unset "GIT_CONFIG_KEY_${_git_cfg_i}" "GIT_CONFIG_VALUE_${_git_cfg_i}"
+done
+unset _git_cfg_i
 git clone -q "$REPO_ROOT" "$C" 2>/dev/null || { echo "FAIL: cannot clone $REPO_ROOT"; exit 1; }
 G() { git -C "$C" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t "$@"; }
 BASE="$(G rev-parse HEAD)"
@@ -31,17 +39,21 @@ node -e '
 const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const o=j.objects;const ids=Object.keys(o);
 const e=(c,m)=>{if(!c){console.log("BAD "+m);process.exit(1)}};
 const cat=(c,s)=>ids.filter(i=>o[i].category===c&&(!s||o[i].status===s)).length;
-e(cat("mission-graph")===38&&cat("mission-graph","red")===8,"8 of 38 graphs red");
-e(cat("task-authority")===23&&cat("task-authority","red")===13,"13 of 23 authorities red");
-e(cat("stamp-row")===13&&cat("stamp-row","red")===1&&o["evals/skill-onoff/prereg/stage-graph-g8.json"].status==="red","g8 is the one red stamp row");
+// Counts re-pinned at 35c1ca8eb2 (2026-12-20): the 2026-12-04 leak forward-fix (333c453a46, evidence/ out of
+// develop) and 9f85bd3fe9 (redact-tree) moved the red counts off the 2026-11-01 pin (108197816e / 9df305b4eb).
+e(cat("mission-graph")===38&&cat("mission-graph","red")===11,"11 of 38 graphs red");
+e(cat("task-authority")===23&&cat("task-authority","red")===15,"15 of 23 authorities red");
+e(cat("stamp-row")===13&&cat("stamp-row","red")===5&&o["evals/skill-onoff/prereg/stage-graph-g8.json"].status==="red","g8 is red among the five red stamp rows");
 e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].status==="red","g67 amendment generator red");
 e(o["evals/skill-onoff/prereg/d0gate.json#runner_pin"].status==="red","rail pin red");
-e(o["evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json"].status==="red"&&o["evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json"].status==="green","platform capability receipts");
+// The strict-l5 receipts left develop in 333c453a46; the only tracked platform-capabilities.json files now
+// are the 2026-08-04 archive pair (docs/ + the codex mirror), both green under validate-consumers.
+e(cat("platform-capabilities")===2&&cat("platform-capabilities","green")===2,"the two tracked platform capability receipts are green");
 e(cat("phase-review")===2&&cat("phase-review","red")===2,"two phase-review artifacts red");
 const red=(k)=>o["evals/skill-onoff/prereg/FROZEN.json#"+k];
 e(red("stage-graph-g67.files").diagnostics.mismatch.length===5,"g67 body 5 files");
-e(red("stage-graph-g67.amendments.amend-1-plugin-scripts.files").diagnostics.mismatch.length===3,"g67 amend-1 walk 3 files");
-e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].diagnostics.mismatch.length===2,"g67 amend-1 generator 2 files");
+e(red("stage-graph-g67.amendments.amend-1-plugin-scripts.files").diagnostics.mismatch.length===5,"g67 amend-1 walk 5 files");
+e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].diagnostics.mismatch.length===4,"g67 amend-1 generator 4 files");
 e(red("amendments.stage-graph.amend-5-same-command-order.files").status==="red"&&red("amendments.stage-graph.amend-7-v11.files").status==="red","amend-5 and amend-7");
 e(!/"\/(home|tmp)\//.test(require("fs").readFileSync(process.argv[1],"utf8")),"no absolute path in the record");
 ' "$T/base.json" && ok || bad "baseline contents match the D9.1 red list"
@@ -58,36 +70,48 @@ rec "$T/cur.json"; rcis 1 "a green stamp row made red -> compare red" cmpr
 has "reports new red" "green object turned red"
 reset; rec "$T/cur.json"; rcis 0 "green object restored -> green" cmpr
 
-# ---- negative control: a new red object (a copy of the red receipt added under a new name)
+# ---- negative control: a new red object (an invalid receipt planted under a new name)
+# evidence/ is gitignored since 333c453a46, so the plant is force-added; an empty claims array fails
+# validate-consumers (receipt.claims must be non-empty), which is what makes the new object red.
 mkdir -p "$C/evidence/zz-new"
-cp "$C/evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json" "$C/evidence/zz-new/platform-capabilities.json"
-G add -A
+printf '{"schema_version":1,"claims":[]}\n' > "$C/evidence/zz-new/platform-capabilities.json"
+G add -f evidence/zz-new/platform-capabilities.json
 rec "$T/cur.json"; rcis 1 "a new red object appears -> compare red" cmpr
 has "reports new red object" "new red object: evidence/zz-new"
 reset; rec "$T/cur.json"; rcis 0 "new red object removed -> green" cmpr
 
 # ---- negative control: an object disappears
-G rm -q evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
+# The tracked platform-capabilities receipts are the 2026-08-04 archive pair since 333c453a46 moved
+# evidence/ out of develop; removing one of them must surface as "object gone".
+GONE=docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json
+G rm -q "$GONE"
 rec "$T/cur.json"; rcis 1 "a baseline object gone -> compare red" cmpr
 has "reports object gone" "object gone"
 reset
 
 # ---- red -> green: undeclared is red, declared is green
-RED=evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json
-cp "$C/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json" "$C/$RED"
+# The tracked receipts are green at the base, so the red side is planted by corrupting one of them.
+RED=docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json
+printf 'not json' > "$C/$RED"
+rec "$T/cur.json"; rcis 1 "a green object corrupted -> compare red" cmpr
+has "reports new red" "green object turned red"
+G checkout -q -- "$RED"   # back to the green bytes: red -> green, undeclared
 rec "$T/cur.json"; rcis 1 "red object turned green, undeclared -> red" cmpr
 has "reports undeclared green" "turned green without a declared reason"
 NEW="$(sha "$C/$RED")"
-printf '[{"object":"%s","reason":"test: receipt replaced","status":"green","files":{"%s":"%s"}}]\n' "$RED" "$RED" "$NEW" > "$T/decl-ok.json"
+printf '[{"object":"%s","reason":"test: receipt restored","status":"green","files":{"%s":"%s"}}]\n' "$RED" "$RED" "$NEW" > "$T/decl-ok.json"
 rcis 0 "red -> green with a declaration (status, file sha, reason) -> green" cmpr --declared-changes "$T/decl-ok.json"
+printf 'not json' > "$C/$RED"; rec "$T/cur.json"
 printf '[{"object":"%s","reason":"test","status":"green"}]\n' "$RED" > "$T/decl-nofiles.json"
 rcis 1 "declaration that omits the changed file -> red" cmpr --declared-changes "$T/decl-nofiles.json"
+printf 'x' >> "$C/$RED"   # still invalid JSON (red), but the bytes changed
+rec "$T/cur.json"
 printf '[{"object":"%s","reason":"test","status":"green","files":{"%s":"%s"}}]\n' "$RED" "$RED" "0000000000000000000000000000000000000000000000000000000000000000" > "$T/decl-wrong.json"
 rcis 1 "declaration with the wrong sha -> red" cmpr --declared-changes "$T/decl-wrong.json"
 printf '[{"object":"%s","reason":"","status":"green"}]\n' "$RED" > "$T/decl-noreason.json"
 rcis 2 "declaration without a reason is bad input" cmpr --declared-changes "$T/decl-noreason.json"
 reset
-printf '[{"object":"evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json","reason":"stale","files":{"x":"%s"}}]\n' "$NEW" > "$T/decl-stale.json"
+printf '[{"object":"%s","reason":"stale","files":{"x":"%s"}}]\n' "$RED" "$NEW" > "$T/decl-stale.json"
 rec "$T/cur.json"; rcis 1 "stale declaration (nothing changed) -> red" cmpr --declared-changes "$T/decl-stale.json"
 
 # ---- D9.1 second exit: a rail file edited by plan; the rail object is baseline red with new fingerprints
@@ -103,7 +127,7 @@ rec "$T/cur.json"; rcis 1 "the declaration does not cover a later further edit -
 reset
 
 # ---- layout-map: a pure move of a green object
-GREEN=evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
+GREEN=docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json
 mkdir -p "$C/evidence/moved"; G mv "$GREEN" evidence/moved/platform-capabilities.json
 rec "$T/cur.json"; rcis 1 "moved object without a layout-map -> red" cmpr
 printf '{"%s":"evidence/moved/platform-capabilities.json"}\n' "$GREEN" > "$T/map.json"
@@ -196,7 +220,8 @@ rcis 1 "pure copy (original untouched) with layout-map -> red" node "$SB" check-
 G reset -q --hard "$BASE"
 
 # compare: copy of a green object to a mapped place while the original stays
-mkdir -p "$C/evidence/copied"; cp "$C/$GREEN" "$C/evidence/copied/platform-capabilities.json"; printf ' ' >> "$C/$GREEN"; G add -A
+# evidence/ is gitignored since 333c453a46, so the copy target is force-added (add -A would skip it).
+mkdir -p "$C/evidence/copied"; cp "$C/$GREEN" "$C/evidence/copied/platform-capabilities.json"; printf ' ' >> "$C/$GREEN"; G add -A; G add -f evidence/copied/platform-capabilities.json
 rec "$T/cur.json"
 printf '{"%s":"evidence/copied/platform-capabilities.json"}\n' "$GREEN" > "$T/map2.json"
 rcis 1 "compare: object copied, original still present, with layout-map -> red" cmpr --layout-map "$T/map2.json"
@@ -331,8 +356,9 @@ printf '{"evals/":"evals/moved/"}\n' > "$T/prefix.json"
 rcis 1 "directory-prefix map that does not match what moved -> red" node "$SB" check-rewrite --root "$C" --range "$BASE..HEAD" --layout-map "$T/prefix.json"
 G reset -q --hard "$BASE"; G clean -qfd
 # compare: the fake shift on objects
-RB=evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
-mkdir -p "$C/evidence/q"; cp "$C/$RB" "$C/evidence/q/platform-capabilities.json"; printf ' ' >> "$C/$RB"; G add -A
+# evidence/ is gitignored since 333c453a46, so the copy target is force-added (add -A would skip it).
+RB=docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json
+mkdir -p "$C/evidence/q"; cp "$C/$RB" "$C/evidence/q/platform-capabilities.json"; printf ' ' >> "$C/$RB"; G add -A; G add -f evidence/q/platform-capabilities.json
 rec "$T/cur.json"
 printf '{"%s":"evidence/q/platform-capabilities.json","evidence/nonexistent/platform-capabilities.json":"%s"}\n' "$RB" "$RB" > "$T/cfake.json"
 rcis 1 "compare: fake shift of an object (nonexistent source, original edited) -> red" cmpr --layout-map "$T/cfake.json"

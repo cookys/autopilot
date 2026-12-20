@@ -16,7 +16,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 require('./lib/test-git-env');
 
@@ -166,6 +166,7 @@ function runPanel(sb, args, extraEnv = {}, scriptPath = PANEL_JS) {
     DP_TEST_LOG_DIR: sb.logDir,
     AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
     AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
+    CLAUDECODE: '',
     ...extraEnv,
   };
   return spawnSync(process.execPath, [scriptPath, ...args], {
@@ -1337,4 +1338,210 @@ test('identifier list keeps name-field identifiers and compound address prefixes
   // A two-segment compound is not a full address: no segment blocks on its own.
   const compound = extractDirectoryIdentifiers({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] });
   assert.deepEqual(compound, [{ name: 'rig-tango-3/lane-sigma--seat', kind: 'name' }]);
+});
+
+// 01MAANREBRQW3A2VC299F3RWKS: Claude chair + Claude-family seat routes in-session.
+// Negative control: without the in-session branch, dry-run has no route line and the
+// author stub is invoked for claude-native:claude-fable-5-2.
+test('claude chair + fable seat dry-run prints in-session route and does not call author', () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-dry-claude');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-fable-5-2',
+      '--out-dir', outDir,
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { CLAUDECODE: '1' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /route=in-session-agent model=\S+ prompt=\S+ out=\S+/);
+    assert.equal(readCalls(sb.logDir).length, 0);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('non-claude chair still calls the external author runner for a fable seat', () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-cli-fable');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-fable-5-2',
+      '--out-dir', outDir,
+      '--author-cmd', sb.authorStub,
+    ], { CLAUDECODE: '' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(readCalls(sb.logDir).length, 1);
+    assert.doesNotMatch(res.stdout, /route=in-session-agent/);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('claude chair waits for the in-session out file and skips the author runner', async () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-wait-claude');
+    const env = {
+      ...process.env,
+      PATH: `${sb.binDir}:${process.env.PATH || '/usr/bin:/bin'}`,
+      DP_TEST_LOG_DIR: sb.logDir,
+      AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
+      AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
+      CLAUDECODE: '1',
+    };
+    const child = spawn(process.execPath, [
+      PANEL_JS,
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-fable-5-2',
+      '--out-dir', outDir,
+      '--author-cmd', sb.authorStub,
+      '--timeout', '8s',
+    ], { env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    const outPath = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
+      const check = () => {
+        const m = /route=in-session-agent model=\S+ prompt=\S+ out=(\S+)/.exec(stdout);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      };
+      child.stdout.on('data', check);
+      child.on('close', () => {
+        check();
+        if (!/route=in-session-agent/.test(stdout)) {
+          clearTimeout(timer);
+          reject(new Error(`panel exited before route line stdout=${stdout} stderr=${stderr}`));
+        }
+      });
+    });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, 'in-session-answer\n');
+    const rc = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(rc, 0, stderr);
+    assert.equal(readCalls(sb.logDir).length, 0);
+    const panel = JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+    assert.equal(panel.seats[0].status, 'ok');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+function spawnClaudeChairPanel(sb, promptFile, outDir, timeoutSpec) {
+  const env = {
+    ...process.env,
+    PATH: `${sb.binDir}:${process.env.PATH || '/usr/bin:/bin'}`,
+    DP_TEST_LOG_DIR: sb.logDir,
+    AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
+    AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
+    CLAUDECODE: '1',
+  };
+  const child = spawn(process.execPath, [
+    PANEL_JS,
+    '--prompt-file', promptFile,
+    '--seat', 'claude-native:claude-fable-5-2',
+    '--out-dir', outDir,
+    '--author-cmd', sb.authorStub,
+    '--timeout', timeoutSpec,
+  ], { env });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+  child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+  const route = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
+    const check = () => {
+      const m = /route=in-session-agent model=\S+ prompt=(\S+) out=(\S+)/.exec(stdout);
+      if (m) {
+        clearTimeout(timer);
+        resolve({ promptPath: m[1], outPath: m[2] });
+      }
+    };
+    child.stdout.on('data', check);
+    child.on('close', () => {
+      check();
+      if (!/route=in-session-agent/.test(stdout)) {
+        clearTimeout(timer);
+        reject(new Error(`panel exited before route line stdout=${stdout} stderr=${stderr}`));
+      }
+    });
+  });
+  return { child, route, getStdout: () => stdout, getStderr: () => stderr };
+}
+
+// Negative control: a 0-byte out stub (open-then-write / truncate-then-write) must
+// not settle the waiter as failed while the real reply is still being written.
+test('in-session waiter keeps watching a 0-byte out stub until bytes land', async () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-empty-stub');
+    const spawned = spawnClaudeChairPanel(sb, promptFile, outDir, '8s');
+    const { outPath } = await spawned.route;
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, '');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(spawned.child.exitCode, null, 'empty stub must not settle the waiter');
+    fs.writeFileSync(outPath, 'in-session-answer-after-stub\n');
+    const rc = await new Promise((resolve) => spawned.child.on('close', resolve));
+    assert.equal(rc, 0, spawned.getStderr());
+    const panel = JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+    assert.equal(panel.seats[0].status, 'ok');
+    assert.ok(panel.seats[0].bytes > 0);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+// Negative control: prepending trio-seat as line 1 makes the live fable Agent gate
+// deny the chair dispatch, so the printed prompt= path never becomes a reply.
+test('in-session seat brief keeps Engine: as line 1 and passes the fable Agent gate', async () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-brief-gate');
+    const spawned = spawnClaudeChairPanel(sb, promptFile, outDir, '8s');
+    const { promptPath, outPath } = await spawned.route;
+    const brief = fs.readFileSync(promptPath, 'utf8');
+    const lines = brief.split('\n');
+    const first = lines.find((l) => l.trim().length > 0);
+    assert.match(first, /^Engine:/);
+    assert.ok(lines.slice(0, 8).some((l) => /^trio-seat:/.test(l)), brief);
+    assert.ok(lines.slice(0, 8).some((l) => /^Model-Reason:[ \t]*\S/.test(l)), brief);
+    const payload = JSON.stringify({
+      tool_name: 'Agent',
+      tool_input: { model: 'fable', prompt: brief },
+      hook_event_name: 'PreToolUse',
+      cwd: sb.dir,
+    });
+    const hook = spawnSync(process.execPath, [path.join(REPO_ROOT, 'hooks', 'dispatch-model-guard.js')], {
+      encoding: 'utf8',
+      input: payload,
+      env: {
+        ...process.env,
+        HOME: sb.dir,
+        AUTOPILOT_STATE_DIR: path.join(sb.dir, 'guard-state'),
+        AUTOPILOT_HOOK_LOG: 'off',
+        AUTOPILOT_DISPATCH_ROLE: 'probe-model-guard-test',
+        CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+      },
+    });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, 'brief-gate-answer\n');
+    await new Promise((resolve) => spawned.child.on('close', resolve));
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.doesNotMatch(hook.stdout, /"permissionDecision":"deny"/);
+  } finally {
+    sb.cleanup();
+  }
 });

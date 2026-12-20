@@ -1,0 +1,72 @@
+# live readback — 01MA5P31X7ZBGZS5WVABSE8FGR
+# live autopilot 50761cdaed8a (worktree HEAD identical); task merge 20be60c81b (lane/co2-fx3)
+# readback date 2026-12-20; all commands prefixed timeout -k 10 120 (or 500 for the long suite)
+# method: real execution in sandbox (fake fleet binary, scratch repos under .scratch/, sandbox HOME),
+# NOT code reading only. Scratch removed after the run; no product code touched.
+
+## in-live check
+$ timeout -k 10 120 git merge-base --is-ancestor 20be60c81b HEAD && echo in-live
+in-live
+$ timeout -k 10 120 git rev-parse HEAD | cut -c1-10
+50761cdaed
+
+## done_when 1 — 交付與使用證據 (check=judgment), verified as two online behaviors:
+
+### A. closeout 不刪還沒合併的 tip — OK
+Real CLI execution (scripts/lib/dispatch-residue.js closeout) on a scratch repo with an
+UNMERGED committed tip:
+$ node scripts/lib/dispatch-residue.js closeout --repo $S/repo --run rbreadback1 \
+    --branch fix/unmerged-tip --tip 20ab4e240e --worktree $S/wt1 \
+    --outcome committed --integration-ref develop --size M
+dispatch-residue: kept=1 run=rbreadback1 reasons=committed_tip
+{"ok":true,"worktree":{"kept":true,...},"branch":{"state":"kept",...},"reasons":["committed_tip"],...}
+post-checks: worktree KEPT; feature.txt still on disk; branch tip intact;
+tip NOT an ancestor of develop (unmerged work preserved). Record recorded_tip matches the tip.
+
+Counter-case (merged tip + --phase lane-end): worktree removed, branch deleted, zero_residue=true —
+cleanup is not over-blocked; the guard only holds unmerged/committed tips at closeout phase.
+
+Shipped suites, all green at live SHA:
+$ timeout -k 10 120 node --test scripts/lib/dispatch-residue.test.js   -> 48 pass / 0 fail, RC=0
+  (includes: 'committed KEEPS the worktree until merge / lane end', 'verify_failed with a real tip
+  keeps the worktree under the committed-tip guard', lane-end removal, vf-no-tip removal)
+$ timeout -k 10 500 bash hooks/tests/dispatch-hetero-closeout-contract.test.sh
+NEG-CONTROL: mutant removed the committed worktree (red as expected)
+PASS [dispatch-hetero-closeout-contract] 11 assertions   RC=0
+(end-to-end dispatch-hetero.sh closeout with negative control on a mutant copy)
+
+### B. child 租約起訖對得上 — OK
+Executed the LIVE blocks extracted verbatim from scripts/lane-pipe/launch.sh (lines 77-94) and
+scripts/lane-pipe/after-run.sh (lines 212-218, 221-228) with a fake fleet binary in PATH:
+
+A. fresh start: cid=q-s1-p15395 assigned; fleet child start logged with that cid;
+   childfile written {"child":"q-s1-p15395","engine":"qwen4","task":"TASK1"}
+B. rerun with lease on disk: stderr "child_lease_reused TASK1 s1"; cid identical;
+   fleet log EMPTY (no second child start); childfile byte-identical
+C. after-run precedence: with re-derived (wrong) values cid=q-s1-p9999 engine=kimi-gk9,
+   the persisted lease wins -> "final cid=q-s1-p15395 engine=qwen4"
+D. child end success: fleet log shows
+   "fleet child end ... --child q-s1-p8888 ... --status ok --result committed"
+   (the LEASE cid, not a re-derived one) and child.json removed
+E. child end failure (fleet exits 1): "child end failed for TASK1" on stderr and
+   child.json KEPT (lease stays open for retry)
+
+Start/end match: start closes on the persisted child id+engine, reruns reuse instead of
+re-opening, failed end preserves the lease.
+Shipped suite covering the same contract end-to-end (fake fleet, real launch/after-run):
+$ timeout -k 10 120 bash scripts/lane-pipe/test/pipe.sh   -> RC=0
+  (checks: child.json removed after successful end / kept after failed end /
+   rerun reuses lease byte-identical + reports child_lease_reused)
+
+## 無法在沙箱驗
+- Real fleet CLI behavior (seat/session bookkeeping beyond the invocation): the fake fleet
+  stands in; argument shape and lease identity are what the ticket claims, and those are verified.
+- Production host state at 50761cdaed8a beyond the SHA pin: readback ran in the sandbox clone
+  at the same SHA, not on the live host (no fetch/push per role rules).
+
+## changed files
+- readback-out/01MA5P31X7ZBGZS5WVABSE8FGR.txt — this file (new). No other file changed.
+
+## not done / out of scope
+- No product-code edits (readback role).
+- No fleet task state writes (no fleet CLI in sandbox; recorded here for the PM to mirror).

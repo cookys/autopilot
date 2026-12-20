@@ -325,4 +325,124 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_eq "$rc" '1' 'pinned result_reported ticket exits 1 (not 0)'
 assert_contains "$out" 'state not dispatchable (state=result_reported)' 'the result_reported refusal names the state'
 assert_file_absent "$HOME/taskargs" 'the result_reported refusal runs no ticket-run'
+# ---- pinseat (a): a queue=true ticket named to another seat is not picked -----------------
+# Negative control on the old picker: the other-seat row is open/queued and would dispatch.
+PIN_OTHER="01P1NTHERSEAT0000000000001"
+PIN_SELF="01P1NSE1FSEAT0000000000001"
+PIN_NONE="01P1NN0NESEAT0000000000001"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other"}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other"}]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"pinned-other","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+echo '{"runner":"local","model":"qwen4-a3b"}' > "$HOME/route"
+rm -f "$HOME/args" "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinseat: other-seat queue ticket exits 0 with nothing dispatched'
+assert_contains "$out" 'pinned_to_other_seat' 'pinseat: skip line names pinned_to_other_seat'
+assert_file_absent "$HOME/args" 'pinseat: other-seat ticket starts 0 refill runs'
+assert_file_absent "$HOME/taskargs" 'pinseat: other-seat ticket does not reach ticket-run'
+# Negative control: named to this seat, and unnamed, are still picked.
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self"}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self"}]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"pinned-self","state":"open","to":"alpha","assignee":"alpha"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$HOME/args"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+rm -f "$HOME/args"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinseat: ticket named to this seat is dispatched'
+assert_file_exists "$HOME/args" 'pinseat: named-to-this-seat ticket reaches ticket-run'
+assert_contains "$(cat "$HOME/args" 2>/dev/null)" "--fleet-task $PIN_SELF" 'pinseat: named-to-this-seat ticket is the one dispatched'
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"unnamed","state":"open"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/args"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinseat: unnamed ticket is dispatched'
+assert_contains "$(cat "$HOME/args" 2>/dev/null)" "--fleet-task $PIN_NONE" 'pinseat: unnamed ticket is the one dispatched'
+# ---- pinseat (b): local a3b engine_unavailable retries once on cursor grok -----------------
+# Fake a3b runner returns engine_unavailable. Negative control on the old launcher: one
+# ticket-run call, refill fails. After the fix: a second launch with cursor grok, rc not fail.
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"unnamed","state":"open"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<'STUB'
+#!/usr/bin/env bash
+engine=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--engine" ]; then engine="$2"; shift 2; continue; fi
+  shift
+done
+if [ "$engine" = "cursor" ] || [ "$engine" = "grok-4.7-low" ] || [ "$engine" = "cursor-grok-4.7-low" ]; then
+  printf '%s\n' '{"runner":"cursor","model":"grok-4.7-low","mode":"default","agent":"","source":"test"}'
+else
+  printf '%s\n' '{"runner":"local","model":"qwen4-a3b","mode":"default","agent":"","source":"test"}'
+fi
+STUB
+chmod +x "$DISPATCH_REFILL_RESOLVE_DISPATCH"
+: > "$HOME/ticket-calls"
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/ticket-calls"
+out=""
+prev=""
+runner=""
+for a in "$@"; do
+  [ "$prev" = "--out" ] && out="$a"
+  [ "$prev" = "--impl-runner" ] && runner="$a"
+  prev="$a"
+done
+if [ "$runner" = "local" ] || [ "$runner" = "cc-shim" ]; then
+  [ -n "$out" ] && printf '%s\n' '{"status":"engine_unavailable","reason":"engine_unavailable","impl_reason":"engine_unavailable"}' > "$out"
+  exit 1
+fi
+[ -n "$out" ] && printf '%s\n' '{"terminal":"merged","status":"ok"}' > "$out"
+exit 0
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+export AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL="http://127.0.0.1:9"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinseat: a3b engine_unavailable retry is not fail'
+assert_eq "$(grep -c . "$HOME/ticket-calls" 2>/dev/null || true)" '2' 'pinseat: a3b unavailable launches ticket-run twice'
+assert_contains "$(sed -n '1p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-model qwen4-a3b' 'pinseat: first launch is local a3b'
+assert_contains "$(sed -n '2p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-runner cursor' 'pinseat: second launch uses cursor'
+assert_contains "$(sed -n '2p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-model grok-4.7-low' 'pinseat: second launch uses grok-4.7-low'
 finalize_test

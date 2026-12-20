@@ -83,6 +83,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const runtimePaths = require('./lib/runtime-paths');
 const { findLivePids, logWorktreeRemoval } = require('./lib/worktree-removal-log');
+const { cleanGitEnv } = require('../src/status/git-env');
 
 const DEFAULT_STALL_SECS = 180;
 const TIP_VERIFY_VALUES = new Set(['pass', 'fail', 'timeout', 'no_source', 'skipped_by_flag']);
@@ -696,20 +697,20 @@ function commitResolves(manifest, sha) {
   if (!manifest || !sha) return false;
   const attempts = [];
   if (typeof manifest.worktree === 'string' && manifest.worktree && fs.existsSync(manifest.worktree)) {
-    attempts.push(['-C', manifest.worktree, 'cat-file', '-e', sha]);
+    attempts.push(['-C', manifest.worktree, 'cat-file', '-e', `${sha}^{commit}`]);
   }
   if (typeof manifest.repo_root === 'string' && manifest.repo_root && fs.existsSync(manifest.repo_root)) {
-    attempts.push(['-C', manifest.repo_root, 'cat-file', '-e', sha]);
+    attempts.push(['-C', manifest.repo_root, 'cat-file', '-e', `${sha}^{commit}`]);
   }
   if (typeof manifest.repo === 'string' && path.isAbsolute(manifest.repo) && fs.existsSync(manifest.repo)) {
-    attempts.push(['-C', manifest.repo, 'cat-file', '-e', sha]);
+    attempts.push(['-C', manifest.repo, 'cat-file', '-e', `${sha}^{commit}`]);
   }
   if (typeof manifest.repo_identity === 'string' && manifest.repo_identity.startsWith('git-common-dir:')) {
     const gitDir = manifest.repo_identity.slice('git-common-dir:'.length);
-    if (gitDir) attempts.push(['--git-dir', gitDir, 'cat-file', '-e', sha]);
+    if (gitDir) attempts.push(['--git-dir', gitDir, 'cat-file', '-e', `${sha}^{commit}`]);
   }
   for (const args of attempts) {
-    const r = spawnSync('git', args, { stdio: 'ignore', timeout: 5000 });
+    const r = spawnSync('git', args, { stdio: 'ignore', timeout: 5000, env: cleanGitEnv() });
     if (!r.error && r.status === 0) return true;
   }
   return false;

@@ -6,11 +6,13 @@
  * Run: node --test scripts/dispatch-status-outcome-mismatch.test.js
  */
 'use strict';
+require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { cleanGitEnv } = require('../src/status/git-env');
 
 const SCRIPT = path.join(__dirname, 'dispatch-status.js');
 const ROOT = path.join(__dirname, '..');
@@ -24,7 +26,7 @@ function scratchDir() {
 function git(cwd, args) {
   const r = spawnSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    env: cleanGitEnv({ ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }),
   });
   assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
   return (r.stdout || '').trim();
@@ -60,7 +62,7 @@ function writeManifest(runsDir, id, fields) {
 }
 
 function runStatus(args, env) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: cleanGitEnv({ ...process.env, ...env }) });
 }
 
 test('classifies ended_no_commit, commit_marked_failed, and a normal run', () => {
@@ -160,6 +162,88 @@ test('reads commit from result JSON when the manifest commit is missing', () => 
     const out = runStatus(['--run', 'from-result', '--dir', runs], { AUTOPILOT_DISPATCH_RUNS_DIR: runs });
     assert.equal(out.status, 0, out.stderr);
     assert.equal(JSON.parse(out.stdout).outcome_mismatch, 'commit_marked_failed');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('inherited GIT_DIR cannot override the manifest worktree lookup', () => {
+  const tmp = scratchDir();
+  try {
+    const fixture = path.join(tmp, 'fixture');
+    const decoy = path.join(tmp, 'decoy');
+    const fixtureSha = initRepo(fixture);
+    initRepo(decoy);
+    git(decoy, ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'decoy-only']);
+    const decoySha = git(decoy, ['rev-parse', 'HEAD']);
+    assert.notEqual(fixtureSha, decoySha);
+    const runs = path.join(tmp, 'runs');
+    fs.mkdirSync(runs);
+    writeManifest(runs, 'failed-fixture-sha', {
+      final_status: 'failed',
+      commit: fixtureSha,
+      worktree: fixture,
+    });
+    writeManifest(runs, 'failed-decoy-sha', {
+      final_status: 'failed',
+      commit: decoySha,
+      worktree: fixture,
+    });
+    // Pass GIT_DIR through to dispatch-status so this asserts the production scrub,
+    // not the test helper. Negative control: without cleanGitEnv, fixtureSha is
+    // commit_unverified and decoySha is commit_marked_failed.
+    const poisoned = {
+      AUTOPILOT_DISPATCH_RUNS_DIR: runs,
+      GIT_DIR: path.join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+    };
+    const fixtureHit = spawnSync(process.execPath, [SCRIPT, '--run', 'failed-fixture-sha', '--dir', runs], {
+      encoding: 'utf8',
+      env: { ...process.env, ...poisoned },
+    });
+    assert.equal(fixtureHit.status, 0, fixtureHit.stderr);
+    assert.equal(JSON.parse(fixtureHit.stdout).outcome_mismatch, 'commit_marked_failed');
+
+    const decoyHit = spawnSync(process.execPath, [SCRIPT, '--run', 'failed-decoy-sha', '--dir', runs], {
+      encoding: 'utf8',
+      env: { ...process.env, ...poisoned },
+    });
+    assert.equal(decoyHit.status, 0, decoyHit.stderr);
+    assert.equal(JSON.parse(decoyHit.stdout).outcome_mismatch, 'commit_unverified');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a blob or tree hash is commit_unverified, not commit_marked_failed', () => {
+  const tmp = scratchDir();
+  try {
+    const repo = path.join(tmp, 'repo');
+    initRepo(repo);
+    fs.writeFileSync(path.join(repo, 'blob.txt'), 'hello\n');
+    git(repo, ['add', 'blob.txt']);
+    const blob = git(repo, ['hash-object', 'blob.txt']);
+    const tree = git(repo, ['rev-parse', 'HEAD^{tree}']);
+    const runs = path.join(tmp, 'runs');
+    fs.mkdirSync(runs);
+    writeManifest(runs, 'failed-blob', {
+      final_status: 'failed',
+      commit: blob,
+      worktree: repo,
+    });
+    writeManifest(runs, 'failed-tree', {
+      final_status: 'failed',
+      commit: tree,
+      worktree: repo,
+    });
+    // Negative control: cat-file -e <blob|tree> succeeds, so dropping ^{commit}
+    // would mark these commit_marked_failed and this test would go red.
+    const blobOut = runStatus(['--run', 'failed-blob', '--dir', runs], { AUTOPILOT_DISPATCH_RUNS_DIR: runs });
+    assert.equal(blobOut.status, 0, blobOut.stderr);
+    assert.equal(JSON.parse(blobOut.stdout).outcome_mismatch, 'commit_unverified');
+    const treeOut = runStatus(['--run', 'failed-tree', '--dir', runs], { AUTOPILOT_DISPATCH_RUNS_DIR: runs });
+    assert.equal(treeOut.status, 0, treeOut.stderr);
+    assert.equal(JSON.parse(treeOut.stdout).outcome_mismatch, 'commit_unverified');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

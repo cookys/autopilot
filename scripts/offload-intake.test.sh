@@ -13,6 +13,10 @@
 #                          no command after the failure ran (negative control)
 #   (f) ctl gate, unknown repo -> declined (exit 2), no command executed (negative
 #                          control), no [ctl-gate] verdict posted, no worktree, no clone
+#   (g) ctl gate, commit=HEAD  -> declined (exit 2) BEFORE the clone probe: a named
+#                          commit (HEAD/branch/tag) resolves in any local clone and
+#                          would run the commands on the host's own HEAD (negative
+#                          control for the non-hex commit hole)
 #
 # Run:  timeout 300 env -u TMPDIR TMPDIR=<tmp> bash scripts/offload-intake.test.sh
 # Uses throwaway git repos under a mktemp dir (honors TMPDIR); never touches the real
@@ -438,6 +442,34 @@ if grep -q "commit $SHA_UNKNOWN" "$STATE_F/comments.jsonl" \
   pass "f: reason names the unresolvable commit and refuses to clone"
 else
   fail "f: reason names the unresolvable commit and refuses to clone"
+fi
+
+# ================= (g) ctl gate, non-hex commit: declined before the clone probe ====
+# Negative control for the "commit is a name" hole: "HEAD" (or any branch/tag name)
+# resolves in EVERY local clone, so without the object-id check the gate would run
+# payload.commands on the build host's OWN HEAD instead of the ctl's tip.
+STATE_G="$(new_state g)"
+GATE_G_RAN="$WORK/gate-g-ran.txt"
+rm -f "$GATE_G_RAN"
+PAYLOAD_G="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: "HEAD",
+  commands: ["touch " + process.argv[1]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$GATE_G_RAN")"
+write_task "$STATE_G" "$PAYLOAD_G"
+run_intake "$REPO_KNOWN" "$STATE_G" "$STATE_G/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "g: gate with commit=HEAD declines with exit 2"; else fail "g: gate with commit=HEAD declines with exit 2 (rc=$RC)"; fi
+check_not "g: no gate command executed for a named commit (negative control)" test -f "$GATE_G_RAN"
+check_not "g: no [ctl-gate] verdict posted for a declined gate" grep -q '\[ctl-gate\]' "$STATE_G/comments.jsonl"
+if grep -q 'not a 40- or 64-hex object id' "$STATE_G/comments.jsonl"; then
+  pass "g: reason names the object-id requirement"
+else
+  fail "g: reason names the object-id requirement (comments: $(tr '\n' ';' < "$STATE_G/comments.jsonl" 2>/dev/null))"
 fi
 
 echo

@@ -55,8 +55,10 @@
 // kind "hetero_ctl_gate" (the ctl's tip-verify / suite gate — the ctl never runs its
 // gates locally). The payload carries ONLY repo (string, the ctl's origin url, empty
 // when it has none), commit, and commands — no ctl-local paths. For one such task:
-//   1. `commit` (non-empty), `repo` (string), `commands` (non-empty array of
-//      command lines) are required; otherwise DECLINE as above.
+//   1. `commit` (a 40- or 64-hex OBJECT ID — a named ref like HEAD or a branch
+//      would resolve in any local clone to the host's own state, so it is
+//      DECLINED before the clone probe), `repo` (string), `commands` (non-empty
+//      array of command lines) are required; otherwise DECLINE as above.
 //   2. The commit must resolve in this host's clone — the same fetch-once rule as
 //      the dispatch kind (a stale clone of the SAME repo passes after the fetch; a
 //      clone of a DIFFERENT repo never gains the commit) — otherwise DECLINE (the
@@ -83,7 +85,8 @@
 //   OFFLOAD_INTAKE_GATE_TIMEOUT (per-command gate deadline, seconds; default 1800).
 // Test: scripts/offload-intake.test.sh (fake fleet + fake rail stubs; rail happy
 // path, wrong-kind decline, unknown-repo decline, gate pass / gate fail / gate
-// unknown-repo) and hooks/tests/dispatch-hetero-ctl-no-local-gate.test.sh (the
+// unknown-repo / gate non-hex-commit decline) and
+// hooks/tests/dispatch-hetero-ctl-no-local-gate.test.sh (the
 // ctl side end-to-end: the fake fleet hands the payload to this real adapter).
 
 const { spawnSync } = require('child_process');
@@ -380,6 +383,14 @@ let POST_RAIL_ERROR = '';
 function validateGatePayload(p) {
   const commit = cleanToken(p.commit);
   if (!commit) return { ok: false, reason: 'payload has no usable commit (non-empty string required)' };
+  // A named commit (HEAD, a branch, a tag, a short prefix) resolves in ANY local
+  // clone to that clone's OWN state: `cat-file -e HEAD^{commit}` passes in every
+  // repo, and the gate would then run payload.commands on the build host's HEAD
+  // instead of the ctl's tip. Only a full 40- or 64-hex object id is accepted —
+  // checked HERE, before the known-clone probe and the worktree add.
+  if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(commit)) {
+    return { ok: false, reason: `payload commit ${JSON.stringify(commit)} is not a 40- or 64-hex object id (a named ref would resolve against this host's own clone, not the ctl's tip — only a full object id is accepted)` };
+  }
   if (typeof p.repo !== 'string') {
     return { ok: false, reason: 'payload has no repo field (string required; empty when the ctl repo has no origin)' };
   }

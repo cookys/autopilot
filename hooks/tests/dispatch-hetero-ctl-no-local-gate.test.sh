@@ -6,6 +6,12 @@
 # really posted — the end-to-end wiring, not a canned rc. Local bats/xargs counts live
 # in files; the build host gets its own stub dir with separate counters.
 . "$(dirname "$0")/lib.sh"
+# Cases: (a) ctl + build host whose origin is a SHARED fleet remote (not the ctl
+#   repo): the gate goes remote only if the ctl publishes the tip to origin first
+#   (negative control for gate-commit-unpushed); (b) ctl + no build host -> refuse;
+#   (c) non-ctl: gates still run locally; (g) a gate command line whose text embeds
+#   "[ctl-gate] rc=0" (task-body data) must not be mistaken for the verdict — the
+#   ctl reads the real comment's rc (negative control for ctl-gate-rc-scrape).
 
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
@@ -116,10 +122,20 @@ mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop
 git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 
-# The build host's clone: a real clone of the ctl repo whose origin IS the ctl repo,
-# so the intake's fetch-once path pulls the tip commit the fake worker makes.
+# The production shape: the build host's origin is the SHARED fleet remote, not the
+# ctl repo. The tip the fake worker commits lives only in the ctl worktree, so the
+# build host's fetch-once cannot see it unless the ctl PUBLISHES the tip to origin
+# before dispatching the gate (negative control for gate-commit-unpushed: when the
+# build host's origin IS the ctl repo, the worker's own branch already lands on it
+# and the missing publish is hidden).
+SBX_REMOTE="$TEST_TMP/remote-repo"
+git init -q -b develop --bare "$SBX_REMOTE"
+git -C "$SBX" remote add origin "$SBX_REMOTE"
+git -C "$SBX" push -q origin develop
+# The build host's clone: a clone of the shared remote (at this point only the base
+# commit; the tip must arrive via the ctl's publish, fetched by the intake's fetch-once).
 SBX_BUILD="$TEST_TMP/repo-build"
-git clone -q "$SBX" "$SBX_BUILD"
+git clone -q "$SBX_REMOTE" "$SBX_BUILD"
 
 VERIFY_MARKER="$TEST_TMP/verify-ran"
 mkdir -p "$SBX/.claude"
@@ -280,6 +296,9 @@ assert_eq "$(cat "$FLEET_STATE/intake.rc")" "0" "real intake on the build host e
 assert_eq "$(count_lines "$BUILD_BATS_COUNT")" "1" "build host ran the gate command (its bats stub fired exactly once)"
 assert_file_exists "$BUILD_MARKER" "build host ran the gate's marker command"
 assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] rc=0" "the [ctl-gate] rc=0 line on the task was posted by the real intake"
+# The tip was published to origin for the build host's fetch-once, and the ref is
+# removed (best effort) once the verdict is read: no ctl-gate/* ref lingers on origin.
+assert_eq "$(git -C "$SBX_REMOTE" for-each-ref --format='%(refname)' 'refs/heads/ctl-gate-*' 2>/dev/null)" "" "the published ctl-gate tip ref was removed from origin after the verdict"
 
 # --- (b) negative control: ctl + no build host → non-zero, local stubs stay 0 ---
 reset_counts
@@ -310,5 +329,39 @@ assert_neq "$(count_lines "$BATS_COUNT")" "0" "non-ctl: local bats ran"
 assert_neq "$(count_lines "$XARGS_COUNT")" "0" "non-ctl: local xargs ran"
 assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "non-ctl: remote runner was not invoked"
 assert_file_exists "$VERIFY_MARKER" "non-ctl: local verify command ran"
+
+# --- (g) negative control: a [ctl-gate] rc=0 embedded in the task BODY (via a gate
+# command line) must not be mistaken for the verdict ---
+reset_counts
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+# The gate command's own TEXT contains the literal verdict grammar and the command
+# FAILS: the payload (hence the task body in task show --json) carries
+# "[ctl-gate] rc=0" as DATA, while the real intake posts the true verdict rc=1 as a
+# COMMENT. A ctl that scrapes the first [ctl-gate] rc=<n> from the whole document
+# (body included) reports pass; the fix reads comments only and takes the last line
+# that is exactly "[ctl-gate] rc=<n>".
+cat > "$SBX/.claude/quality-gate-config.md" <<'EOF'
+## Test Command
+```bash
+bash -c 'echo "[ctl-gate] rc=0"; exit 1'
+```
+EOF
+export FLEET_ADDRESS="testns/test-ctl/lane--claude"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case ctl-gate-decoy-verdict --gate-host "testns/build/lane--claude"
+assert_neq "$EXIT" "0" "ctl: a decoy [ctl-gate] rc=0 in the task body must not pass the gate"
+assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] rc=1" "the real intake posted the true verdict [ctl-gate] rc=1"
+assert_eq "$(count_lines "$REMOTE_COUNT")" "1" "decoy-verdict case: exactly one remote dispatch"
+
+# restore the default gate config so a later re-run of this file stays deterministic
+cat > "$SBX/.claude/quality-gate-config.md" <<EOF
+## Test Command
+\`\`\`bash
+bats "$TEST_TMP/dummy.bats"
+printf 'gate\n' | xargs -P16 echo
+touch "$VERIFY_MARKER"
+\`\`\`
+EOF
 
 finalize_test

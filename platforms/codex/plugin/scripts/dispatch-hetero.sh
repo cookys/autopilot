@@ -8979,9 +8979,15 @@ ctl_require_gate_host_before_worker() {
 # The build host runs them: scripts/offload-intake.js (kind hetero_ctl_gate) checks
 # payload.commit out into a throwaway worktree of its own clone, runs payload.commands
 # in order, and answers the [ctl-gate] rc=<n> comment on the same task — posted FIRST,
-# then the intake's own terminal line. The ctl reads exactly that [ctl-gate] line.
+# then the intake's own terminal line. The ctl reads exactly that [ctl-gate] line
+# (comments only — the task body embeds payload.commands and is never parsed for it).
+# BEFORE dispatch, the tip is published to origin under refs/heads/ctl-gate/<sha>:
+# the tip exists only in the ctl worktree, and the intake does ONE `git fetch origin`
+# on its own clone before probing the commit, so a real remote build host can never
+# resolve an unpublished tip. The ref is removed (best effort) once the verdict is read.
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
+  local gate_ref="" gate_pub_err=""
   host="$(resolve_ctl_gate_host)"
   if [ -z "$host" ]; then
     printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
@@ -9018,12 +9024,35 @@ process.stdout.write(JSON.stringify({
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate payload failed"}]}'
     return 1
   fi
+  # Publish the tip to origin BEFORE dispatching the gate: the tip commit exists only
+  # in the ctl worktree, and the build host's intake does ONE `git fetch origin` on
+  # its own clone and probes the sha there — a real remote build host can never resolve
+  # an unpublished tip, would decline, and the ctl would fail closed even when the
+  # suite would pass. The ref name carries the sha, so a retry of the same tip
+  # re-pushes the identical object (pushing an equal ref is a no-op; no force). The
+  # ref is removed (best effort) once the verdict is read — see ctl_gate_tip_unpublish.
+  gate_ref="ctl-gate/${HEAD_SHA:-}"
+  if [ "$gate_ref" = "ctl-gate/" ] || [ -z "$repo_url" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate cannot publish the tip (HEAD_SHA missing, or this clone has no origin for the build host to fetch); not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip publish unavailable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  if ! gate_pub_err="$(git -C "$WT" push origin "${HEAD_SHA}:refs/heads/${gate_ref}" 2>&1)"; then
+    printf 'dispatch-hetero: ctl gate: publishing the tip to origin failed: %s\n' "$(printf '%s' "$gate_pub_err" | head -1)" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip publish failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  _CTL_GATE_WT="$WT"
+  _CTL_GATE_REF="$gate_ref"
   title="hetero ctl gate: ${BRANCH:-<branch>}"
   rc=0
   offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new "${title}"$'\n\n'"${payload}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
+    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
@@ -9046,6 +9075,7 @@ process.stdin.on("end", () => {
 });' 2>/dev/null)" || task_id=""
   if [ -z "$task_id" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
+    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
     return 1
   fi
@@ -9057,23 +9087,62 @@ process.stdin.on("end", () => {
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
-  const m = String(s).match(/\[ctl-gate\]\s+rc=([0-9]+)/);
-  if (m) process.stdout.write(m[1]);
+  // Read ONLY the comments of the task document. The task body embeds payload.commands,
+  // so a command line containing the literal "[ctl-gate] rc=0" is DATA and must not
+  // be mistaken for the verdict. The verdict is the LAST comment line that is
+  // EXACTLY "[ctl-gate] rc=<n>" (the intake posts exactly one such line per run).
+  let doc = null;
+  try { doc = JSON.parse(s); } catch {}
+  if (!doc || typeof doc !== "object") {
+    for (const line of String(s).split("\n")) {
+      const t = line.trim();
+      if (t.startsWith("{") && t.endsWith("}")) {
+        try { const j = JSON.parse(t); if (j && typeof j === "object") { doc = j; break; } } catch {}
+      }
+    }
+  }
+  if (!doc || typeof doc !== "object") return;
+  const task = doc.task && typeof doc.task === "object" ? doc.task : doc;
+  const comments = Array.isArray(task.comments) ? task.comments : [];
+  let verdict = null;
+  for (const c of comments) {
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    const m = String(t).trim().match(/^\[ctl-gate\] rc=([0-9]+)$/);
+    if (m) verdict = m[1];
+  }
+  if (verdict !== null) process.stdout.write(verdict);
 });' 2>/dev/null)" || gate_rc=""
   if [ "$rc" -ne 0 ] || [ -z "$gate_rc" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
+    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
   fi
   if [ "$gate_rc" -eq 0 ]; then
+    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"pass",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:0,duration_s:0,tail:"ran on gate host"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"pass","commit":"","source":"","commands":[]}'
     return 0
   fi
+  ctl_gate_tip_unpublish
   TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:"gate host reported failure"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc")" \
     || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
   return 1
+}
+
+# ctl_gate_tip_unpublish — best-effort removal of the published ctl-gate tip ref after
+# the verdict is read (or the dispatch failed, so the verdict can never come). The ref
+# name carries the sha, so a later run of the same tip re-publishes it; a leftover ref
+# under the ctl-gate/ prefix is inert (the intake fetches the whole origin and probes
+# the sha by object id, never by branch name). Never fails the gate: cleanup is
+# best-effort, the verdict has already been read (or the run already refused).
+ctl_gate_tip_unpublish() {
+  [ -n "${_CTL_GATE_REF:-}" ] || return 0
+  git -C "${_CTL_GATE_WT:-.}" push origin ":refs/heads/${_CTL_GATE_REF}" >/dev/null 2>&1 \
+    || printf '%s\n' "dispatch-hetero: warn: could not remove the ctl gate tip ref refs/heads/${_CTL_GATE_REF} from origin (best effort)" >&2
+  _CTL_GATE_REF=""
+  return 0
 }
 
 # run_tip_verify — re-run the captured commands at the committed tip.

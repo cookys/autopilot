@@ -1533,6 +1533,7 @@ FLEET_RELAY_LOG=""          # log file the detached relay's stdout+stderr land i
 LANE_ADMISSION_REPO_ROOT="" # item 11 admission snapshot: the absolute intake repo (--repo-root), frozen at flag validation
 LANE_ADMISSION_HETERO_CLONE="" # item 11 admission snapshot: the absolute dispatch clone (main checkout), frozen at flag validation
 LANE_CALLER_CHECKOUT=""     # item 11: the dispatch clone's toplevel, captured from the caller's cwd BEFORE cd "$REPO_ROOT" (after the cd it would always equal REPO_ROOT)
+LANE_INTAKE_REPO_ROOT=""    # --intake-repo-root: the configured intake repo (paths.repo) named as the hook's LANE_REPO_ROOT WITHOUT moving execution there (lane-launch defect 5 / repository-root-conflation): distinct from --repo-root, which cds the whole rail into the target repo
 EFFORT_REJECTED_ERR_LINE=""   # verbatim effort-rejection line (<=300 chars) for the manifest error field; set by passive_capture, consumed by classify_outcome
 # FINDING 6 fix (2026-08-22 review repair): AUTOPILOT_STRIKE_WRITER=off is a debug
 # escape hatch that suppresses seat_strike_capture's write. Left silent, a suppressed
@@ -1754,12 +1755,15 @@ dispatch_residue_closeout() {
 # catchable signal — worktree exists, impl JSON may not — is the plan's unknown verdict: the
 # cleanup-pass guard below creates the attempt tree and lands the unknown receipt.
 #
-# PLACEMENT: cleanup() calls lane_after_run_hook FIRST, before the digest/ticket locks are
-# released. cleanup() is the one process-wide exit funnel: it fires after the inline path's
-# final emit, after the detached parent relays the child's result, and on every early exit and
-# signal path (the re-trapped INT/TERM/HUP traps all `exit`, and exit runs the EXIT trap).
-# That gives one call site with exactly the plan's ordering — result + branch sync final,
-# resources still held — with NO hook call on lane_busy (exit 0 happens before the locks are
+# PLACEMENT: cleanup() releases the digest/ticket locks FIRST, THEN calls
+# lane_after_run_hook (MUST-FIX self-lock-still-fails): the hook's fix-round
+# re-dispatch probes this ticket with flock -n, and the lock lives on the open
+# descriptor — a hook called while the descriptor is still held would meet the
+# attempt's own lock. cleanup() is the one process-wide exit funnel: it fires after
+# the inline path's final emit, after the detached parent relays the child's result,
+# and on every early exit and signal path (the re-trapped INT/TERM/HUP traps all
+# `exit`, and exit runs the EXIT trap). That gives one call site with NO hook call on
+# lane_busy (exit 0 happens before the locks are
 # taken and no worktree exists), on any die_* early refusal (nothing was accepted; the plan
 # says early refusals never call the hook), or on a NON-FINAL redispatch re-exec
 # (AFTER_RUN_REEXEC=1 with no classified outcome; MUST-FIX reexec-closeout-owner).
@@ -1860,14 +1864,42 @@ lane_after_run_hook() {
     return 0
   fi
   local impl_json="${AFTER_RUN_IMPL_JSON:-}" branch="${BRANCH:-}" ticket="${HETERO_FLEET_TASK_ID:-}"
+  # Release this attempt's OWN locks BEFORE the hook runs (MUST-FIX
+  # self-lock-still-fails): the hook delegates to ticket-run --from-branch, whose fix
+  # rounds re-dispatch the SAME ticket through this rail and probe it with flock -n.
+  # flock lives on the OPEN DESCRIPTOR, so a hook called while this process still holds
+  # _ticket_lock_fd makes every fix-round re-dispatch answer lane_busy with the holder
+  # pid of the process that is doing the closeout. Closing the fds releases the lock
+  # (the detached parent holds an inherited COPY, so a child's own close never touches
+  # the parent's lock — that path keeps the identity/truncate backstop at the hook
+  # call site). The lock FILE still names this process, so rewrite it empty right after
+  # the close: a contender's flock -n probe against the freed lock reads holder_pid null
+  # instead of this process's pid. The close is idempotent with cleanup()'s release (the
+  # non-empty fd check makes the repeat a no-op). The same-round identity below is only
+  # read when a lock STILL stands between this process and the hook.
+  if [ -n "${_ticket_lock_fd:-}" ]; then
+    # The digest lock goes with it: a refill round must see the ticket free the moment
+    # the hook's fix round re-admits, and the digest release is a fleet-CLI call that
+    # must not sit behind a closeout that can take minutes.
+    declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
+    { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    _ticket_lock_fd=""
+    { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+    _ticket_meta_fd=""
+    [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && : >"$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null
+  fi
   # Same-round ticket-lock identity (lane.log 2026-12-20 "lane busy ... residual dispatch"
-  # until the 600s closeout timeout): this attempt's closeout hook runs INSIDE the process
-  # that HOLDS the ticket lock — inline cleanup runs here before the fds close, and the
-  # detached child rewrote the lock file to its own $$ at acquisition. The hook passes the
-  # holder pid (and the task it locks) to ticket-run so a same-round lane_busy — the lock
-  # held by THIS process — is recognized and let through instead of waited out.
+  # until the 600s closeout timeout): the hook passes the holder pid (and the task it locks)
+  # to ticket-run so a lane_busy whose holder_pid names THIS process family is recognized
+  # instead of waited out. The release above already freed this attempt's own lock on the
+  # inline path, so the identity is only a meaningful backstop when a lock STILL stands
+  # between this process and the hook — the detached child, whose parent holds the
+  # inherited flock across setsid while the child rewrote the lock file to its own $$ at
+  # acquisition. An empty lock file reads as holder_pid null on the ticket-run side, so
+  # pass no identity at all once this process freed its own lock: the identity must never
+  # name a lock that is gone.
   local lock_holder_pid="" lock_task=""
-  if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+  if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && [ -n "${_ticket_lock_fd:-}" ]; then
     lock_holder_pid="$$"
     lock_task="${HETERO_FLEET_TASK_ID:-}"
   fi
@@ -1917,22 +1949,21 @@ lane_after_run_hook() {
       case "$OUTCOME_STATUS" in
         committed|verify_timeout)
           cls="candidate" ;;
-        no_op|question_suspected|failure|engine_unavailable)
+        # engine_unavailable gets its OWN arm (MUST-FIX unavailable-still-terminal): the
+        # status IS the harness verdict that the endpoint is unavailable — a secondary
+        # reason that is empty or unrecognised never downgrades it to terminal and
+        # suppresses the fallback chain. Retryable, full stop.
+        engine_unavailable)
+          cls="retryable_no_commit" ;;
+        no_op|question_suspected|failure)
           # The retryable set mirrors _is_engine_unavailable (auth_failed, endpoint_busy) —
-          # engine_unavailable with those reasons IS a known-unavailable endpoint, so it
-          # follows the fallback chain instead of ending the run (lane.log 2026-12-20:
+          # a known-unavailable reason IS a known-unavailable endpoint, so it follows the
+          # fallback chain instead of ending the run (lane.log 2026-12-20:
           # engine=glm engine_unavailable rc=1 ended without falling back to config fallback).
-          # engine_down arrives via ENGINE_UNAVAIL_REASON (the LOCAL_RUNNER=1 channel), not
-          # CLASSIFIED_ERROR, so it is checked too.
           case "${CLASSIFIED_ERROR:-}" in
             quota_exhausted|rate_limited|auth_failed|overloaded|network_failed|endpoint_busy|endpoint_unreachable)
               cls="retryable_no_commit" ;;
-            *)
-              if [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${ENGINE_UNAVAIL_REASON:-}" = "engine_down" ]; then
-                cls="retryable_no_commit"
-              else
-                cls="terminal"
-              fi ;;
+            *) cls="terminal" ;;
           esac ;;
         dirty|boundary_rejected|secret_in_diff|scope_violation)
           # No commit survived these gates; the verdict stands, nothing is redispatched.
@@ -1984,22 +2015,30 @@ lane_after_run_hook() {
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
-  # Lane closeout hook: runs BEFORE the ticket/digest locks below are released, so the hook
-  # observes the same admission the attempt held. Never changes _cleanup_entry_rc. The hook's
-  # own guards make this exactly-once: the inline path and the early-exit paths call it here;
-  # the detached child calls it explicitly after its result is durable and sets AFTER_RUN_DONE,
-  # so this cleanup pass skips; a child that died before that point writes the plan's unknown
-  # verdict here (receipt absent => no double call, worktree kept for manual verification).
-  lane_after_run_hook || true
-  # Release the digest:<ticket> fleet lock FIRST: from the moment the lane ends, a refill
-  # round must be able to see the ticket as free (success, failure and timeout alike).
+  # Release this attempt's ticket lock BEFORE the closeout hook runs (MUST-FIX
+  # self-lock-still-fails): the hook delegates to ticket-run --from-branch, whose
+  # fix rounds re-dispatch the SAME ticket through this rail — and a re-dispatch
+  # probes the ticket with flock -n. flock lives on the OPEN DESCRIPTOR, so a hook
+  # called while this process still holds _ticket_lock_fd makes every fix-round
+  # re-dispatch answer lane_busy with the holder pid of the process that is doing
+  # the closeout: the same-round identity only breaks the wait, and the round still
+  # ends impl_failed. Releasing first lets the fix round admit; foreign-owner
+  # exclusion is untouched (the lock was never ours to release otherwise, and a
+  # contender's flock -n still refuses against a genuinely held lock). The digest
+  # lock goes first for the same reason — a refill round must see the ticket free.
   declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
-  # Release the ticket-lock fds BEFORE the relay spawn below (review r1 fix round): flock is
-  # held on the OPEN DESCRIPTOR, so the relay — which takes the ticket as its next step — must
-  # never observe this lane still holding it. The closes are idempotent (the relay subshell
-  # repeats them for its own copies).
+  # The closes are idempotent (the relay subshell repeats them for its own copies).
   [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
   [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+  # Lane closeout hook: runs AFTER the ticket/digest locks above are released, so
+  # the hook's fix-round re-dispatch can admit on this ticket instead of meeting
+  # this attempt's own lock. Never changes _cleanup_entry_rc. The hook's own guards
+  # make this exactly-once: the inline path and the early-exit paths call it here;
+  # the detached child calls it explicitly after its result is durable and sets
+  # AFTER_RUN_DONE, so this cleanup pass skips; a child that died before that point
+  # writes the plan's unknown verdict here (receipt absent => no double call,
+  # worktree kept for manual verification).
+  lane_after_run_hook || true
   # Fleet relay step (relay plan § Autopilot; review r1 fix): AFTER both locks are released —
   # the digest lock above and the ticket fds just closed — so the relay can re-enter this
   # ticket the moment it is spawned (its flock -n probe MUST succeed). Exactly once per
@@ -5439,6 +5478,8 @@ while [ $# -gt 0 ]; do
     --after-run-timeout) AFTER_RUN_TIMEOUT_INPUT="${2:-}"; shift 2 ;;
     --attempt-id) LANE_ATTEMPT_ID="${2:-}"; shift 2 ;;
     --lane-runs) LANE_RUNS_DIR="${2:-}"; shift 2 ;;
+    --intake-repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--intake-repo-root requires a non-empty directory path"; LANE_INTAKE_REPO_ROOT="$2"; shift 2 ;;
+    --intake-repo-root=*) LANE_INTAKE_REPO_ROOT="${1#--intake-repo-root=}"; [ -n "$LANE_INTAKE_REPO_ROOT" ] || die_precondition "--intake-repo-root requires a non-empty directory path"; shift ;;
     --after-run-ticket-run) AFTER_RUN_TICKET_RUN="${2:-}"; shift 2 ;;
     --stage) STAGE="${2:-}"; shift 2 ;;
     --continuation-checkpoint) CONTINUATION_CHECKPOINT="${2:-}"; shift 2 ;;
@@ -5486,6 +5527,25 @@ if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
   # which covers both admissions.
   if [ -n "${REPO_ROOT:-}" ] && [[ "${REPO_ROOT:-}" != /* ]]; then
     die_precondition "--repo-root must be an absolute path (got: $REPO_ROOT); the after-run hook contract has no live fallback, MUST-FIX lane-repo-root-unspecified"
+  fi
+  # --intake-repo-root (lane-launch defect 5, repository-root-conflation): the CONFIGURED
+  # intake repo (paths.repo) rides to the hook as LANE_REPO_ROOT while execution STAYS in
+  # the dispatch clone. Same shape as --repo-root's validation (absolute existing git
+  # directory) but WITHOUT the cd: the candidate branch is created in the clone, and the
+  # closeout hook verifies the candidate in the intake repo. Mutually exclusive with
+  # --repo-root: one names the root the rail RUNS in, the other only names the hook's
+  # intake root.
+  if [ -n "${LANE_INTAKE_REPO_ROOT:-}" ]; then
+    [[ "${LANE_INTAKE_REPO_ROOT:-}" == /* ]] || die_precondition "--intake-repo-root must be an absolute path (got: $LANE_INTAKE_REPO_ROOT); the after-run hook contract has no live fallback, MUST-FIX lane-repo-root-unspecified"
+    [ -d "$LANE_INTAKE_REPO_ROOT" ] || die_precondition "--intake-repo-root is not an existing directory: $LANE_INTAKE_REPO_ROOT"
+    LANE_INTAKE_REPO_ROOT="$(cd "$LANE_INTAKE_REPO_ROOT" 2>/dev/null && pwd -P)" \
+      || die_precondition "--intake-repo-root cannot be resolved: $LANE_INTAKE_REPO_ROOT"
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+      git -C "$LANE_INTAKE_REPO_ROOT" rev-parse --git-common-dir >/dev/null 2>&1 \
+      || die_precondition "--intake-repo-root is not a git repository: $LANE_INTAKE_REPO_ROOT"
+    if [ -n "${REPO_ROOT:-}" ]; then
+      die_precondition "--intake-repo-root and --repo-root are mutually exclusive: --repo-root runs the rail INSIDE the target repo; --intake-repo-root only names the hook's intake root while execution stays in the dispatch clone (MUST-FIX lane-repo-root-unspecified)"
+    fi
   fi
   mkdir -p "$LANE_RUNS_DIR" 2>/dev/null || die_precondition "--lane-runs is not a creatable directory: $LANE_RUNS_DIR"
   # Item 2: the default when --after-run-timeout is absent is 10m, and the value that was
@@ -9778,7 +9838,15 @@ if [ -n "${AFTER_RUN_CMD:-}" ] && [ "${AFTER_RUN_REEXEC:-0}" -eq 0 ]; then
   if [ -z "$LANE_ADMISSION_HETERO_CLONE" ] || [[ "$LANE_ADMISSION_HETERO_CLONE" != /* ]]; then
     die_precondition "--after-run requires an absolute dispatch clone for LANE_HETERO_CLONE (the caller's cwd is not a git checkout; run lane-launch from the dispatch clone, or pass --repo-root pointing elsewhere; MUST-FIX lane-repo-root-unspecified)"
   fi
-  if [ -z "${REPO_ROOT:-}" ]; then
+  if [ -n "${LANE_INTAKE_REPO_ROOT:-}" ]; then
+    # The configured intake repo (--intake-repo-root) is the hook's LANE_REPO_ROOT; execution
+    # never moved (no cd), so the clone stays the caller's checkout. The distinctness
+    # validation applies exactly as in the explicit two-root admission.
+    LANE_ADMISSION_REPO_ROOT="$LANE_INTAKE_REPO_ROOT"
+    if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then
+      die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"
+    fi
+  elif [ -z "${REPO_ROOT:-}" ]; then
     LANE_ADMISSION_REPO_ROOT="$LANE_ADMISSION_HETERO_CLONE"
   else
     LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"
@@ -14353,8 +14421,11 @@ detached_main() {
   # exit-code sidecar (atomic) so the supervising parent relays the SAME exit code
   printf '%s' "$OUTCOME_EXIT" > "$EXIT_FILE.tmp.$$" && mv "$EXIT_FILE.tmp.$$" "$EXIT_FILE"
   # Lane hook (plan 2026-12-18-lane-launch.md): the detached child owns the hook. Result and
-  # exit sidecar are now durable; persist the impl JSON and run the hook BEFORE the EXIT cleanup
-  # releases the ticket/digest locks. The hook never changes OUTCOME_EXIT (the dispatch result).
+  # exit sidecar are now durable; persist the impl JSON, release this attempt's ticket lock
+  # (MUST-FIX self-lock-still-fails: the parent still holds the inherited flock across
+  # setsid, but the lock FILE names this child — releasing it and passing the holder
+  # identity lets the hook's fix-round re-dispatch admit instead of self-busy), then run
+  # the hook. The hook never changes OUTCOME_EXIT (the dispatch result).
   # On a crash path (the child dies before this point) no receipt exists: the plan's
   # unknown verdict, and dispatch_residue_closeout above already kept the worktree as evidence.
   # MUST-FIX reexec-closeout-owner: a re-exec marker that reached a classified FINAL result IS
@@ -14365,6 +14436,21 @@ detached_main() {
     mkdir -p "${LANE_RUNS_DIR}/${DISPATCH_RUN_ID}/${LANE_ATTEMPT_ID}" 2>/dev/null || true
     printf '%s\n' "${_LAST_EMIT_JSON:-$json}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \
       || echo "dispatch-hetero: warn: could not persist the impl JSON for the after-run hook at $AFTER_RUN_IMPL_JSON" >&2
+    if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && [ -f "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+      # Best effort: the parent's cleanup closes these fds after the relay, and the
+      # relay's flock -n probe must see the lock free the moment this child exits.
+      [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+      [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+      # The lock FILE names this child (rewritten at acquisition) and the PARENT still
+      # holds the inherited flock across setsid, so the file cannot be unheld by
+      # closing fds alone. Truncate it instead: a fix-round re-dispatch of THIS child
+      # (the hook's ticket-run --from-branch) reads the holder pid from this file, and
+      # a pid of a process that is about to exit would send ticket-run into the
+      # same-round identity path for a lock this attempt no longer claims. An empty
+      # file reads as holder_pid null: a FOREIGN contender still refuses (the parent's
+      # flock is real), only this child's own stale name is cleared.
+      : >"$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null || true
+    fi
     lane_after_run_hook || true
     # Mark done explicitly: the hook sets AFTER_RUN_DONE only after the receipt path ran; an
     # early return (reexec/dedup guards) must not leave cleanup calling it a second time.

@@ -7,7 +7,8 @@
 # Otherwise runs a blocking guard through `fleet-hook run` when it returns 0 or 2 and its last stderr line is
 # `fleet-hook-ok v1 <hook-name> <allow|warn|block>`. The marker is stripped before forwarding output.
 # Otherwise, discards binary output and replays the same stdin into `node hooks/<name>.js <args>`.
-# About one call in ten sweeps stale $TMPDIR/autopilot-fleet-hook.* (>10 min, left by SIGKILL); FLEET_HOOK_RUN_SWEEP=0 forces it (tests).
+# Leftover $TMPDIR/autopilot-fleet-hook.* dirs (a run killed with SIGKILL never reaches the cleanup trap) are
+# reaped by the hangar tmp-gc timer, not here: the hot path forks no cleanup process (fork-storm finding, fleet 01MA8T4RNZBP3D9DQCRG5KWVT8).
 # AUTOPILOT_NATIVE_ENFORCE=0 stops defaulting decision-gate-guard/class-close-guard to enforce for the binary (see node_fallback).
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 name=$1
@@ -360,18 +361,10 @@ tmp=$(mktemp -d "$tmp_root/autopilot-fleet-hook.XXXXXX" 2>/dev/null) || {
   trap - EXIT HUP INT TERM
   node_fallback_replay "$@"
 }
-# A run killed with SIGKILL (hook timeout) never reaches cleanup. About one call in ten sweeps such leftovers older than
-# 10 minutes, in the background so the hook budget is not spent on it.
-# Test hooks: FLEET_HOOK_RUN_SWEEP=0 forces the sweep (in the foreground); FLEET_HOOK_RUN_TEST_FAIL_SAVE=1 makes the input save fail.
-case "${FLEET_HOOK_RUN_SWEEP:-$$}" in
-  *0)
-    if [ -n "${FLEET_HOOK_RUN_SWEEP:-}" ]; then
-      find "$tmp_root" -maxdepth 1 -type d -name 'autopilot-fleet-hook.*' -mmin +10 -exec rm -rf {} + >/dev/null 2>&1 </dev/null
-    else
-      find "$tmp_root" -maxdepth 1 -type d -name 'autopilot-fleet-hook.*' -mmin +10 -exec rm -rf {} + >/dev/null 2>&1 </dev/null &
-    fi
-    ;;
-esac
+# A run killed with SIGKILL (hook timeout) never reaches cleanup; the hangar tmp-gc timer reaps such
+# leftovers on its own schedule. The hot path forks no cleanup process (fork-storm finding, fleet
+# 01MA8T4RNZBP3D9DQCRG5KWVT8): FLEET_HOOK_RUN_SWEEP is gone with the in-script sweep.
+# FLEET_HOOK_RUN_TEST_FAIL_SAVE=1 makes the input save fail (tests).
 
 # Probe with real bytes before stdin is consumed (full disk).
 if ! printf '%4096s' '' >"$tmp/probe"; then

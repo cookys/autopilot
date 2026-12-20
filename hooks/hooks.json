@@ -497,7 +497,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.js"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.sh"
           }
         ]
       },

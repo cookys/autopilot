@@ -7831,7 +7831,8 @@
       "group": "hooks",
       "default": "on",
       "readers": [
-        "hooks/dirty-protected-paths.js"
+        "hooks/dirty-protected-paths.js",
+        "hooks/dirty-protected-paths.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
@@ -13616,11 +13617,12 @@
       "class": "probe_toggle",
       "default": "1",
       "readers": [
-        "hooks/fleet-hook-run.sh"
+        "hooks/fleet-hook-run.sh",
+        "hooks/dirty-protected-paths.sh"
       ],
       "doc": null,
       "relates": [],
-      "note": "Set to 0 to disable the pure-sh post-tool-chain early-exit scan and restore the pre-S5 shape where everything goes to node (rollback switch, exercised by the early-exit test's negative control)."
+      "note": "Set to 0 to disable the pure-sh post-tool-chain early-exit scan and restore the pre-S5 shape where everything goes to node (rollback switch, exercised by the early-exit test's negative control). Also 0 disables the dirty-protected-paths sh prefilter, restoring direct node registration (ticket 01M9V94HT5PSXH5PH9X1P428SF)."
     },
     {
       "name": "AUTOPILOT_PRE_PREFILTER",

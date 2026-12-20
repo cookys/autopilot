@@ -502,13 +502,32 @@ out_engine_unavailable() { # <out-file>
 
 # After the local a3b identity above answers engine_unavailable, walk the CONFIGURED fallback
 # chain (scripts/lib/fallback-chain.js, chains.implementer) through resolve-dispatch --engine and
-# take the first non-local seat. The chain is DATA: no engine key is ever injected here — a chain
-# that does not name a usable seat retires with nothing dispatched. A chain read that fails
-# outright (module missing/unreadable) is a loud stderr line, not a silent hardcoded retreat. A
-# ticket that named an engine (engine_req / body) is never retreated: that named engine stays
-# unavailable.
+# take the first non-local seat. A chain that does not name a usable seat retires with ONE loud
+# stderr line, never a silent no-op (the live defect below, fleet 01MA8AQTAHF2576FVR06953AYX). A
+# chain read that fails outright (module missing/unreadable) is likewise a loud stderr line, not
+# a silent hardcoded retreat. A ticket that named an engine (engine_req / body) is never
+# retreated: that named engine stays unavailable. The local a3b seat is never a retreat: every
+# resolve here must clear impl_is_local_a3b.
+# The chain keys are engine FAMILIES, and the resolver only knows the routing-table implementer
+# engines (scripts/lib/routing-table.json implementer_engines: qwen4-35b-a3b and
+# cursor-grok-4.7-low). A family the table does not serve as-is (grok — served as
+# cursor-grok-4.7-low) is retried through its routing-table alias before retiring; if the whole
+# chain fails to resolve, the last seat is that same table seat, --engine cursor. The alias and
+# the last resort name the TABLE's own engine keys (whatever runner/model the resolver returns
+# rides) — no engine identity is ever injected here.
+# a3b_chain_key_alias <chain-key> — the routing-table engine key that serves a fallback-chain
+# family the resolver does not know as-is. Prints the key and returns 0, or returns 1 when the
+# key has no alias (it is tried as-is and retired on failure). When the table grows a direct row
+# for the family, --engine <key> resolves and this never fires.
+a3b_chain_key_alias() {
+  case "${1:-}" in
+    grok) printf 'cursor\n' ;;
+    *) return 1 ;;
+  esac
+}
+
 resolve_a3b_fallback() {
-  local keys="" key="" chain_json=""
+  local keys="" key="" chain_json="" alias_key="" tried=""
   chain_json="$(timeout 20 node "$SELF_DIR/lib/fallback-chain.js" 2>/dev/null)" || chain_json=""
   if [ -z "$chain_json" ]; then
     echo "dispatch-refill: fallback chain unavailable; no retreat dispatched" >&2
@@ -531,10 +550,29 @@ resolve_a3b_fallback() {
     case "$key" in
       local|qwen|qwen4|qwen4-a3b|a3b) continue ;;
     esac
+    case " $tried " in *" $key "*) ;; *) tried="${tried:+$tried }$key";; esac
     if resolve_engine "$key" && ! impl_is_local_a3b; then
       return 0
     fi
+    # The key is a family the resolver does not serve as-is: retry it through the routing-table
+    # engine key that actually exists (grok -> cursor, the grok-4.7-low seat). An unmapped key
+    # (agy, glm) is retired as-is — no other alias is ever injected.
+    if alias_key="$(a3b_chain_key_alias "$key")" && [ -n "$alias_key" ] \
+       && resolve_engine "$alias_key" && ! impl_is_local_a3b; then
+      return 0
+    fi
   done <<< "$keys"
+  # Every chain key failed to resolve (or resolved onto the local a3b seat): the last seat is the
+  # routing table's remote implementer engine, --engine cursor. The local a3b identity still
+  # never rides a retreat (the impl_is_local_a3b guard in every branch above).
+  case " $tried " in
+    *" cursor "*) : ;; # already refused through the chain itself; no duplicate resolve
+    *) tried="${tried:+$tried }cursor"
+       if resolve_engine cursor && ! impl_is_local_a3b; then
+         return 0
+       fi ;;
+  esac
+  echo "dispatch-refill: a3b fallback: no resolvable engine (tried $tried)" >&2
   return 1
 }
 

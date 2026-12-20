@@ -9,14 +9,18 @@
 #   2. rollback switch AUTOPILOT_SH_EARLY_EXIT=0 → exec node unchanged (old behaviour)
 #   3. opt-out env (AUTOPILOT_DIRTY_TREE_REMINDER=false/0/off/no) → silent return (env checked
 #      BEFORE the config file, same as main(): `userCfg.dirty_tree_reminder === false` in
-#      config.json can only ever ADD silence, never remove it)
+#      config.json can only ever ADD silence, never remove it). An EXIT trap unlinks any captured
+#      replay file on every early exit; the exec-free fall-through unlinks it explicitly (below).
 #   4. payload is a JSON object whose `"cwd"` is a plain string (parse gate below) AND that cwd
 #      is not a git repo → hook's rev-parse throws → silent return
-#   5. `git status --porcelain` in the payload cwd empty → the hook's
-#      `--untracked-files=all` measure is also empty (normal ⊆ all), files==0 → silent return
+#   5. `git status --porcelain --untracked-files=all` in the payload cwd SUCCEEDS with empty
+#      output → the hook's measure is also empty → files==0 → silent return. (The explicit
+#      --untracked-files=all is required: under a host `status.showUntrackedFiles=no` the default
+#      hides newly created files from porcelain, so empty output would no longer prove clean.
+#      A FAILED status is NOT proof — it falls through to node.)
 #
 # Anything the sh layer cannot PROVE silent (garbage/invalid-JSON stdin, missing or malformed
-# `"cwd"`, dirty tree, missing git, unreadable status output, any doubt) falls through: node runs
+# `"cwd"`, dirty tree, missing git, a failed status command, any doubt) falls through: node runs
 # with the original stdin, so the reminder/warn cases are never filtered out. The .js stays the
 # single source of truth for all decisions.
 #
@@ -48,13 +52,19 @@ fi
 # falls through to node (readPayload there fail-opens on unreadable stdin, exit 0).
 SCRATCH="${TMPDIR:-/tmp}"
 [ -d "$SCRATCH" ] || SCRATCH=/tmp
+replay=""
 replay=$(mktemp "$SCRATCH/dirty-protected-paths-prefilter.XXXXXX" 2>/dev/null) || replay=""
 if [ -n "$replay" ]; then
+  # The EXIT/INT/TERM trap covers every `exit 0` early-exit path (opt-out, non-repo, clean tree).
+  # It does NOT cover the fall-through below, because `exec` replaces this shell without running
+  # traps — that was the original leak (ticket 01M9V94HT5PSXH5PH9X1P428SF review 🟠
+  # [replay-leak]). The fall-through therefore runs node WITHOUT exec, propagates its exit
+  # status, and unlinks the capture itself before exiting (the trap's second rm is a no-op).
   trap 'rm -f "$replay"' EXIT INT TERM
   cat >"$replay" 2>/dev/null || true
 fi
 
-# 3. Opt-out env → hook returns silently before any git call.
+# 3. Opt-out env → hook returns silently before any git call. The EXIT trap unlinks any capture.
 case "${AUTOPILOT_DIRTY_TREE_REMINDER:-}" in
   false|False|FALSE|0|off|Off|OFF|no|No|NO)
     exit 0 ;;
@@ -76,6 +86,7 @@ esac
 #      arrays, bare scalars and truncated JSON never reach the git checks. Single-line payloads
 #      (the production shape) are covered by the same two checks.
 # One grep extracts the value; sed/head forks only run when a usable cwd was actually captured.
+cwd_key_count=""
 if [ -n "$replay" ]; then
   cwd_key_count=$(grep -o '"cwd"[[:space:]]*:' "$replay" 2>/dev/null | wc -l || true)
   [ "$cwd_key_count" = "1" ] || cwd_key_count=""
@@ -100,9 +111,16 @@ if [ -n "$cwd" ] && [ -d "$cwd" ]; then
     # Not a repo: hook's rev-parse throws → silent return.
     exit 0
   fi
-  # `porcelain` with default untracked-files=normal: empty ⇒ the hook's
-  # `--untracked-files=all` output is empty too ⇒ files==0 ⇒ silent return.
-  if [ -z "$(git -C "$cwd" status --porcelain 2>/dev/null)" ]; then
+  # Explicit --untracked-files=all: a host `status.showUntrackedFiles=no` hides newly created
+  # files from porcelain, so default-mode empty output would no longer prove a clean tree and
+  # the prefilter would suppress reminders node would emit (ticket 01M9V94HT5PSXH5PH9X1P428SF
+  # review 🟠 [untracked-suppression]). With --untracked-files=all the prefilter's measure is a
+  # superset of the hook's; empty output therefore still proves files==0 → silent return.
+  # A FAILED status (missing git, unreadable repo, ...) with empty stdout is NOT proof of
+  # clean — require success AND empty before exiting early (review 🟠 [status-failure-clean]).
+  status_out=$(git -C "$cwd" status --porcelain --untracked-files=all 2>/dev/null)
+  status_rc=$?
+  if [ "$status_rc" -eq 0 ] && [ -z "$status_out" ]; then
     exit 0
   fi
 fi
@@ -110,7 +128,12 @@ fi
 # Fall-through: node runs with the original stdin replayed byte-identically (or blind when the
 # capture failed — node fail-opens on unreadable stdin, exit 0).
 if [ -n "$replay" ]; then
-  exec "$NODE_BIN" "$HOOK_DIR/dirty-protected-paths.js" <"$replay"
+  # No exec here: exec would replace this shell before the EXIT trap could unlink the capture
+  # (review 🟠 [replay-leak]). Run node, keep its exit status, unlink, exit.
+  "$NODE_BIN" "$HOOK_DIR/dirty-protected-paths.js" <"$replay"
+  rc=$?
+  rm -f "$replay"
+  exit "$rc"
 else
   exec "$NODE_BIN" "$HOOK_DIR/dirty-protected-paths.js"
 fi

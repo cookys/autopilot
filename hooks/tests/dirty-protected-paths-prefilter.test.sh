@@ -139,4 +139,70 @@ else
   no "node child received the replayed stdin"
 fi
 
+# ── review MUST-FIX cases (ticket 01M9V94HT5PSXH5PH9X1P428SF, round 2) ───────────────────────
+# Restore the counting fake node for the cases below.
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$TEST_TMP/node.calls"\nexec "$(cat "$TEST_TMP/real-node")" "$@"\n' >"$TEST_TMP/bin/node"
+chmod +x "$TEST_TMP/bin/node"
+git -C "$REPO" checkout -q -- . 2>/dev/null; git -C "$REPO" clean -qfd 2>/dev/null
+
+# 7. [untracked-suppression] host `status.showUntrackedFiles=no` hides newly created files from
+#    default porcelain; the prefilter must pass --untracked-files=all explicitly so an
+#    untracked-only change still reaches node (negative control: before the fix the wrapper
+#    early-exited on the EMPTY default-mode status and suppressed the reminder node would emit).
+git -C "$REPO" config status.showUntrackedFiles no
+printf 'u\n' >"$REPO/src/untracked-only.js"
+run_wrap "$(payload s10)"
+git -C "$REPO" config --unset status.showUntrackedFiles 2>/dev/null
+[ "$NODES" -ge 1 ] && ok "showUntrackedFiles=no + untracked-only change: node still invoked" \
+  || no "showUntrackedFiles=no + untracked-only change: node still invoked [nodes=$NODES]"
+
+# 7b. same configuration, genuinely clean tree → the explicit flag proves clean → silent skip.
+git -C "$REPO" config status.showUntrackedFiles no
+rm -f "$REPO/src/untracked-only.js"
+run_wrap "$(payload s11)"
+git -C "$REPO" config --unset status.showUntrackedFiles 2>/dev/null
+[ "$NODES" = 0 ] && [ "$RC" = 0 ] && [ -z "$OUT" ] \
+  && ok "showUntrackedFiles=no + clean tree: prefilter still skips node" \
+  || no "showUntrackedFiles=no + clean tree: prefilter skips node [nodes=$NODES rc=$RC]"
+
+# 8. [status-failure-clean] a FAILED git status with empty stdout is not proof of a clean tree:
+#    corrupt the index so status exits non-zero while stdout stays empty; the prefilter must
+#    fall through to node instead of early-exiting.
+mv "$REPO/.git/index" "$REPO/.git/index.bak"
+printf 'broken\n' >"$REPO/.git/index" # status: fatal, empty stdout, rc != 0
+run_wrap "$(payload s12)"
+mv -f "$REPO/.git/index.bak" "$REPO/.git/index"
+[ "$NODES" -ge 1 ] && ok "failed git status (empty stdout): falls through to node" \
+  || no "failed git status (empty stdout): falls through to node [nodes=$NODES]"
+
+# 9. [replay-leak] every fallback path must unlink the captured replay file: exec replaces the
+#    shell without running EXIT traps, so a trap-protected capture leaked on each dirty/garbage
+#    turn. Point TMPDIR at a watched dir and prove nothing survives a fall-through.
+LEAK_TMP="$TEST_TMP/leak-watch"; mkdir -p "$LEAK_TMP"
+rm -f "$LEAK_TMP"/dirty-protected-paths-prefilter.*
+printf 'a\n' >"$REPO/src/a.js"; printf 'b\n' >"$REPO/src/b.js"
+rm -f "$TEST_TMP/node.calls"
+printf '%s' "$(payload s13)" | env PATH="$TEST_TMP/bin:$PATH" HOME="$HOME" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" TMPDIR="$LEAK_TMP" timeout 30 sh "$WRAP" >/dev/null 2>&1
+if ls "$LEAK_TMP"/dirty-protected-paths-prefilter.* >/dev/null 2>&1; then
+  no "dirty fall-through leaks a replay file under TMPDIR"
+else
+  ok "dirty fall-through leaves no replay file under TMPDIR"
+fi
+# garbage stdin (no cwd) → node runs, capture must be gone afterwards
+rm -f "$LEAK_TMP"/dirty-protected-paths-prefilter.*
+printf 'not json' | env PATH="$TEST_TMP/bin:$PATH" HOME="$HOME" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" TMPDIR="$LEAK_TMP" timeout 30 sh "$WRAP" >/dev/null 2>&1
+if ls "$LEAK_TMP"/dirty-protected-paths-prefilter.* >/dev/null 2>&1; then
+  no "garbage fall-through leaks a replay file under TMPDIR"
+else
+  ok "garbage fall-through leaves no replay file under TMPDIR"
+fi
+
+# 10. [capture-fallback] node's exit status must propagate through the wrapper's fall-through
+#     (the capture path no longer execs, so a silent exit 0 would mask a broken hook).
+printf '#!/bin/sh\nexit 7\n' >"$TEST_TMP/bin/node"; chmod +x "$TEST_TMP/bin/node"
+printf 'a\n' >"$REPO/src/a.js"
+run_wrap "$(payload s14)"
+[ "$RC" = 7 ] && ok "node exit status propagates through the fall-through" \
+  || no "node exit status propagates through the fall-through [rc=$RC]"
+
 finalize_test

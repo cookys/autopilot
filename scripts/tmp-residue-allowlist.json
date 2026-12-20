@@ -88,7 +88,28 @@
   },
   {
    "file": "scripts/check-tmp-prefix.js",
-   "reason": "The prefix linter's own detection regexes and help strings name mktemp/mkdtemp as text; those lines allocate nothing."
+   "match": "const re = /(^|[\\s(`|;&=]|\\$\\()mktemp",
+   "reason": "Shell mktemp detection regex; this line names the construct as text and allocates nothing."
+  },
+  {
+   "file": "scripts/check-tmp-prefix.js",
+   "match": "const mk = /mkdtemp(?:Sync)?",
+   "reason": "JS mkdtemp detection regex; this line names the construct as text and allocates nothing."
+  },
+  {
+   "file": "scripts/check-tmp-prefix.js",
+   "match": "const sp = /['\"]mktemp['\"]",
+   "reason": "JS spawn-of-mktemp detection regex; this line names the construct as text and allocates nothing."
+  },
+  {
+   "file": "scripts/check-tmp-prefix.js",
+   "match": "/mktemp|mkdtemp/.test(txt)",
+   "reason": "File-content prefilter for mktemp/mkdtemp; this line names the constructs as text and allocates nothing."
+  },
+  {
+   "file": "scripts/check-tmp-prefix.js",
+   "match": "Use mktemp -d -t <tool>.XXXXXX",
+   "reason": "Help string naming the preferred mktemp/mkdtempSync form; this line allocates nothing."
   },
   {
    "file": "scripts/lib/tmp-residue.js",

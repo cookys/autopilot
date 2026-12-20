@@ -858,7 +858,7 @@ test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
 test('_MODEL and _TRANSPORT that live only in the endpoints env file reach the health probe (fix/endpoints-model-key)', async (t) => {
   // RED before the fix: the caller env lacked both keys, so the probe expected id "glm"
   // (model_missing) and a loopback URL was never health-eligible (endpoint_not_ready).
-  const served = 'GLM-5.3-Flash';
+  const served = 'GLM-5.3-Flash-NVFP4';
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push([req.method, req.url]);
@@ -1021,7 +1021,7 @@ test('health mode negative control: picks glm twice when only glm is healthy', a
 
 test('health mode rotates across a third registered family (qwen4_35b_local)', async (t) => {
   const { env, rrFile } = await startHealthEndpoints(t, [
-    { endpoint: 'glm_local', status: 200, model: 'GLM-5.3-Flash' },
+    { endpoint: 'glm_local', status: 200, model: 'GLM-5.3-Flash-NVFP4' },
     { endpoint: 'qwen_local', status: 200, model: 'Qwen3.8-27B-QUASAR-NVFP4' },
     { endpoint: 'qwen4_35b_local', status: 200, model: 'Qwen4-35B-A3B' },
   ]);
@@ -1048,7 +1048,7 @@ test('extensible family list: previousFamily, namesFamily separation, and 3-fami
 
   const qwen4Ep = { id: 'qwen4-a', models: ['Qwen4-35B-A3B'], state: 'up', free: 2 };
   const qwen27bEp = { id: 'qwen-a', models: ['Qwen3.8-27B-QUASAR-NVFP4'], state: 'up', free: 2 };
-  const glmEp = { id: 'glm-a', models: ['GLM-5.3-Flash'], state: 'up', free: 2 };
+  const glmEp = { id: 'glm-a', models: ['GLM-5.3-Flash-NVFP4'], state: 'up', free: 2 };
 
   assert.equal(mod.namesFamily(qwen4Ep, 'qwen4', threeFamilies), true);
   assert.equal(mod.namesFamily(qwen4Ep, 'qwen', threeFamilies), false);

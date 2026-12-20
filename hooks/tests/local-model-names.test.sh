@@ -20,7 +20,7 @@ OUT="$(node "$LMN" check qwen_local qwen_local 2>&1)"; RC=$?
 assert_eq "0" "$RC" "cli: alias qwen_local is accepted (rc 0)"
 OUT="$(node "$LMN" check QWEN_LOCAL QWEN-LOCAL 2>&1)"; RC=$?
 assert_eq "0" "$RC" "cli: matching is case-insensitive (rc 0)"
-OUT="$(node "$LMN" check glm_local GLM-5.3-Flash 2>&1)"; RC=$?
+OUT="$(node "$LMN" check glm_local GLM-5.3-Flash-NVFP4 2>&1)"; RC=$?
 assert_eq "0" "$RC" "cli: glm_local full name is accepted (rc 0)"
 
 # ─── 2. CLI: a wrong name is rc 2 and lists the endpoints ───

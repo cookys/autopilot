@@ -2173,9 +2173,17 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   fs.writeFileSync(tmp, `${JSON.stringify({ schema: report.schema, ran_at: report.ran_at, ran_at_epoch: report.ran_at_epoch, removed, archived, tmp_prune, needs_human: report.needs_human, needs_human_count: report.needs_human_count, needs_human_bytes: report.needs_human_bytes })}\n`);
   fs.renameSync(tmp, resultPath);
   writeStdout(`${JSON.stringify(report)}\n`);
-  const leftover = kept.filter((k) => /^(worktree remove failed|git worktree prune|git update-ref failed|git status failed|flock unavailable)/.test(k.why || ''));
+  const pruneFailed = kept.some((k) => /^git worktree prune/.test(k.why || ''));
+  const protectiveSkipWhy = /^(lock held|became dirty)/;
+  let recordedFailed = 0;
+  for (const p of failedWorktrees) {
+    const row = kept.find((k) => k.kind === 'worktree' && k.path === p);
+    if (row && protectiveSkipWhy.test(row.why || '')) continue;
+    recordedFailed += 1;
+  }
   // Kept rows (no_marker, dirty, became dirty, lock held, unmerged_content, …) are not an --auto error.
-  return leftover.length > 0 ? 1 : 0;
+  // Recorded removal failures (lock lstat failed, remove helper failed, git/flock errors, …) and prune failures are.
+  return (recordedFailed > 0 || pruneFailed) ? 1 : 0;
 }
 
 // ------------------------------------------------------------------ dispatch-branch ledger + close-session

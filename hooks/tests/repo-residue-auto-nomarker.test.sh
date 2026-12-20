@@ -145,11 +145,12 @@ REAL_FLOCK="$(command -v flock)"
 cat > "$WRAP/flock" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = "-n" ] && [ "\$2" = "-E" ] && [ "\$3" = "75" ] && [ "\$4" = "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" ]; then
-  nohup "$REAL_FLOCK" -n "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" sleep 30 </dev/null >/dev/null 2>&1 &
+  rm -f "$TEST_TMP/lock-ready"
+  nohup "$REAL_FLOCK" "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" bash -c 'echo ready > "\$1"; exec sleep 30' _ "$TEST_TMP/lock-ready" </dev/null >/dev/null 2>&1 &
   echo \$! > "$TEST_TMP/lockpid"
   held=0
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
-    if ! "$REAL_FLOCK" -n "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" true; then held=1; break; fi
+    if [ -f "$TEST_TMP/lock-ready" ]; then held=1; break; fi
     sleep 0.05
   done
   [ "\$held" = 1 ] || { echo "lock holder failed to acquire" >&2; exit 1; }
@@ -217,7 +218,7 @@ exit \$rc
 EOF
 chmod +x "$WRAP/git"
 OUT_MUT="$(PATH="$WRAP:$PATH" node "$MUT/scripts/repo-residue-sweep.js" reap --repo "$MSBX" --auto --yes --json)"
-jx "$OUT_MUT" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-mut-late")&&k.why==="dirty")' | grep -qx true && fail "negative control: without the (b) clean gate the late-dirt dirty-keep assertion must go red" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+assert_eq "$(jx "$OUT_MUT" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-mut-late")&&k.why==="became dirty")')" "true" "negative control: without the (b) clean gate late dirt is kept as became dirty, not dirty"
 
 # negative control: --force mutant is detected as an attempted unsafe removal (no data-loss requirement)
 MUT2="$TEST_TMP/mut-force"; mkdir -p "$MUT2/scripts"; ln -s "$REPO_ROOT/src" "$MUT2/src"
@@ -233,7 +234,7 @@ echo a > "$FSBX/a.txt"; F add a.txt; F commit -q -m base
 FBASE="$(F rev-parse HEAD)"
 F worktree add -q "$TEST_TMP/wt-mut-force" -b mut-force "$FBASE" 2>/dev/null
 age_wt "$TEST_TMP/wt-mut-force" mut-force
-: > "$TEST_TMP/force-seen"
+rm -f "$TEST_TMP/force-seen"
 cat > "$WRAP/git" <<EOF
 #!/usr/bin/env bash
 if printf '%s\n' "\$@" | grep -q 'worktree' && printf '%s\n' "\$@" | grep -q 'remove' && printf '%s\n' "\$@" | grep -q -- '--force'; then

@@ -176,8 +176,13 @@
   },
   {
     "file": "session-start.js",
+    "sites": 2,
+    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); compact refill spawnSync of fleet recent via recent-fill runner (read, fail-open); not a tool call"
+  },
+  {
+    "file": "state-checkpoint.js",
     "sites": 1,
-    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); not a tool call"
+    "reason": "PreCompact: one fleet recent --member --json read to save the recent-fill snapshot (3s cap, fail-open, never blocks compaction)"
   },
   {
     "file": "stop-aggregator-lib.js",

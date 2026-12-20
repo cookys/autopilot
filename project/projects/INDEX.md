@@ -951,3 +951,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-20 | [cache-ttl-scan](../plans/2026-12-20-cache-ttl-scan.md) | active | — | [plan](../plans/2026-12-20-cache-ttl-scan.md) |
 | 2026-12-20 | [ctl-offload-p2](../plans/2026-12-20-ctl-offload-p2.md) | active | — | [plan](../plans/2026-12-20-ctl-offload-p2.md) |
 | 2026-12-20 | [depth0-h-detached](../plans/2026-12-20-depth0-h-detached.md) | active | — | [plan](../plans/2026-12-20-depth0-h-detached.md) |
+| 2026-12-20 | [conv-HKSTOP](../plans/2026-12-20-conv-HKSTOP.md) | active | — | [plan](../plans/2026-12-20-conv-HKSTOP.md) |

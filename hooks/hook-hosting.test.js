@@ -131,14 +131,18 @@ test('wiring: PostToolUse(Bash) spawns no awaiting-owner process; audit-log is t
   const cmds = entries('PostToolUse', 'Bash');
   assert.ok(!cmds.some((c) => c.includes('/hooks/awaiting-owner.js')), 'awaiting-owner must not be a PostToolUse process');
   assert.ok(cmds.some((c) => hostsStem(c, 'audit-log')), 'host hook stays wired on PostToolUse .* (directly or inside the post-tool-chain argv)');
-  // the chain plus the three hooks that keep their own process (context-budget, no-op-rerun-guard, lease-progress-emit)
-  assert.strictEqual(cmds.length, 4, `4 default-on PostToolUse processes: ${cmds.join(' | ')}`);
+  // the chain plus the four hooks that keep their own process (context-budget, subagent-self-cap,
+  // no-op-rerun-guard, lease-progress-emit). subagent-self-cap.js was added deliberately by 647f5340bb
+  // (PostToolUse `.*`, default-on; later wrapped in gate-preload by a25f19440a), not a duplicate registration.
+  assert.strictEqual(cmds.length, 5, `5 default-on PostToolUse processes: ${cmds.join(' | ')}`);
 });
 
-test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), past-reference-recall and opt-in-multiplexer (timeout 5, fail-open); autostart + awaiting-owner stay hosted', () => {
+test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), rolling-input-record, past-reference-recall and opt-in-multiplexer (timeout 5, fail-open); autostart + awaiting-owner stay hosted', () => {
   const ups = entries('UserPromptSubmit', null);
+  // rolling-input-record.js sits second by design: 02aeadd89c (cherry-picked from 867adb1f0c) added it to the
+  // UserPromptSubmit group (rolling file records human input; timeout 2, onFailure continue).
   assert.deepStrictEqual(ups.map((c) => path.basename(c.split(' ')[1])), [
-    'advisory-relay.js', 'past-reference-recall.js', 'opt-in-multiplexer.js',
+    'advisory-relay.js', 'rolling-input-record.js', 'past-reference-recall.js', 'opt-in-multiplexer.js',
     'bg-quiet-sweep.js', 'pm-intake-a.js', 'session-mode-refresh.js',
   ]);
   const g = HOOKS.UserPromptSubmit.find((x) => x.hooks.some((h) => h.command.includes('/hooks/advisory-relay.js')));

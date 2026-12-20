@@ -206,6 +206,15 @@ case "$mode" in
     printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\\n' "$task"
     exit 0
     ;;
+  no_commit)
+    # A terminal NO-COMMIT verdict (Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E): the
+    # attempt ends without a candidate commit, so the completion-queue write path
+    # must stay silent (the positive case proves the write is committed-only).
+    printf '{ "status": "no_op", "runner": "grok", "branch": "%s", "base": "%s", "commit": null, "run_id": "%s" }\\n' "$branch" "$base" "$run_id"
+    printf '{ "status": "no_op", "runner": "grok", "branch": "%s", "base": "%s", "commit": null, "run_id": "%s" }\\n' "$branch" "$base" "$run_id" > "$impl"
+    maybe_call_hook terminal 1
+    exit 1
+    ;;
 esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'ticket-run-stub.sh'), `#!/usr/bin/env bash
@@ -262,6 +271,10 @@ function runLane(w, engineKey, opts = {}) {
     // The child-status world (defect 1 / premature-child-success): a nonzero hook exit
     // code the dispatch stub records on the receipt (closeout_failed / closeout_timeout).
     LANE_TEST_HOOK_EXIT: String(opts.hookExit ?? 0),
+    // Per-case extra env (Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E: REFILL_CLAIM_STORE
+    // for the completion-row cases). The spawn env replaces wholesale, so an unset
+    // opt must not leak a key.
+    ...(opts.env || {}),
   };
   const r = cp.spawnSync('bash', [opts.script || LANE_LAUNCH,
     '--config', opts.config || path.join(w.root, 'config.json'),
@@ -1305,4 +1318,87 @@ test('negative control N9: a mutant launcher that passes --repo-root from paths.
   } finally {
     fs.rmSync(mutant, { force: true });
   }
+});
+
+// =====================================================================================================================
+// Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E: the lane launcher writes the durable completion row.
+//
+// The completion queue (lib/completion-queue.js) is only ever written by ticket-run.sh, and
+// only under COMPLETION_ENABLED=1 (a claim token + version in the environment). The lane
+// launcher never carries one, so a lane attempt that ends committed leaves NO (task, sha)
+// row: the refill re-drive / completion-repair reserve path never sees the work and never
+// fires (live: completion/repairs/ stays 0). Per PM ruling 01MA9QNG17 the fix is ONE path
+// in the launcher — at the attempt wrap-up, when the implementation result is committed,
+// enqueue one row through the SAME completion-queue.js API and parameter format
+// ticket-run.sh uses (completion_open_row: --task --version --token --sha --attempt
+// --branch --repo). The claim identity comes from the task's CURRENT claim in the store
+// (same resolution as refill-completion-redrive.js); the store location is the queue's own
+// default resolution (REFILL_CLAIM_STORE env), so readers find the same rows.
+// A result that is NOT committed writes nothing (the negative control below).
+// =====================================================================================================================
+
+// Seed a live claim for (task, version) through the real refill-claim.sh acquire verb —
+// the same entry every claim-taking writer uses — and return its fencing token. The store
+// root is a scratch dir under w.root; the launcher reaches it through the inherited
+// REFILL_CLAIM_STORE env (runLane passes opts.env).
+function seedClaim(w, task, version) {
+  const store = path.join(w.root, 'claim-store');
+  const r = cp.spawnSync('bash', [path.join(SCRIPTS, 'refill-claim.sh'), 'acquire',
+    '--ticket', task, '--version', version, '--seat', 'lane-test', '--run', `lane-test:${task}`,
+    '--executor', String(process.pid)],
+  { encoding: 'utf8', timeout: 60000, env: { ...process.env, REFILL_CLAIM_STORE: store } });
+  assert.equal(r.status, 0, `claim acquire must succeed: ${r.stderr}`);
+  const token = (r.stdout || '').trim();
+  assert.match(token, /^[0-9a-f]{32}$/, `acquire must print a fencing token: ${r.stdout}`);
+  return { store, version, token };
+}
+
+// The completion rows of one task, read through the real lib/completion-queue.js list verb
+// (read-only, never fenced): the same reader the repair path uses.
+function completionRows(store, task) {
+  const r = cp.spawnSync('node', [path.join(SCRIPTS, 'lib', 'completion-queue.js'), 'list',
+    '--store', store, '--task', task], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, `completion list must succeed: ${r.stderr}`);
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { /* not json */ }
+  return (j && Array.isArray(j.rows)) ? j.rows : [];
+}
+
+test('completion row: a committed attempt writes one (task, sha) row through the ticket-run enqueue format', { timeout: 120000 }, () => {
+  const w = makeWorld('completion-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  const claim = seedClaim(w, TASK, 'v1');
+  const r = runLane(w, 'alpha', { env: { REFILL_CLAIM_STORE: claim.store } });
+  assert.equal(r.rc, 0, `committed run must exit 0\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  // The committed sha the stub put on the branch (the result JSON's commit field).
+  const args = fs.readFileSync(path.join(w.root, 'args.txt'), 'utf8');
+  const lines = args.split('\n');
+  const branch = lines[lines.indexOf('--branch') + 1];
+  const sha = cp.spawnSync('git', ['-C', path.join(w.root, 'clone'), 'rev-parse', `refs/heads/${branch}`], { encoding: 'utf8' }).stdout.trim();
+  assert.match(sha, /^[0-9a-f]{40}$/, `the stub branch must resolve to a full sha\n${sha}`);
+  const rows = completionRows(claim.store, TASK);
+  assert.equal(rows.length, 1, `exactly one completion row must exist\n${JSON.stringify(rows)}`);
+  const row = rows[0];
+  // The row carries the task/branch/sha identity, in the ticket-run format (same field
+  // names the enqueue verb writes: commit_sha, branch, repo, stage committed).
+  assert.equal(row.task, TASK, 'row task');
+  assert.equal(row.commit_sha, sha, 'row commit_sha must be the attempt committed sha');
+  assert.equal(row.branch, branch, 'row branch');
+  assert.equal(row.stage, 'committed', 'row stage');
+  assert.ok(row.repo, 'row repo must be named');
+  // The attempt id rides the row (the same --attempt parameter ticket-run passes).
+  assert.match(String(row.attempt_id || ''), /^[A-Za-z0-9._-]+$/, 'row attempt_id');
+});
+
+test('negative control N10: a non-committed attempt result writes NO completion row (red on mutant)', { timeout: 120000 }, () => {
+  const w = makeWorld('completion-neg-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  const claim = seedClaim(w, TASK, 'v1');
+  const r = runLane(w, 'alpha', { dispatchMode: 'no_commit', env: { REFILL_CLAIM_STORE: claim.store } });
+  // The no_commit stub exits 1 with a terminal class: the run ends non-committed.
+  assert.notEqual(r.rc, 0, 'a terminal no-commit run must not exit 0');
+  const rows = completionRows(claim.store, TASK);
+  assert.equal(rows.length, 0, `a non-committed result must write no completion row\n${JSON.stringify(rows)}`);
 });

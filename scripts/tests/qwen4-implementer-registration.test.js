@@ -95,6 +95,16 @@ test('gateway model qwen4-a3b is the roster primary and the old id Qwen4-35B-A3B
   assert.ok(row.aliases.includes('qwen4-a3b'));
 });
 
+test('registry: glm_local and qwen4_35b_local are no_token=true local lanes', () => {
+  // Fleet-Task 01MA8JJ0F257SGTV9FGK9PT0Z8: glm_local joins qwen4_35b_local as a
+  // no_token lane — seats run it through the gateway lane identity (x-lane, no
+  // bearer) instead of demanding AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN (auth_failed).
+  const doc = JSON.parse(fs.readFileSync(ENDPOINTS_JSON, 'utf8'));
+  for (const name of ['glm_local', 'qwen4_35b_local']) {
+    assert.equal(doc.endpoints[name].no_token, true, `${name}.no_token must be true`);
+  }
+});
+
 test('resolve-dispatch --role implementer --engine qwen4 reads max_running dynamically from endpoint_max_running', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-maxrun-'));
   try {

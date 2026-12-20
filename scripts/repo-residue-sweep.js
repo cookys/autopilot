@@ -15,7 +15,9 @@
 //   repo-residue-sweep.js reap     --repo <dir> --yes [--delete-branches] [--preserve-dir <dir>] [--older-than-days N]
 //                                  [--integration-ref <ref>] [--json]
 //   repo-residue-sweep.js reap     --repo <dir> --yes --worktree <path>...   (only those worktrees; no branch or seat phase)
-//   repo-residue-sweep.js reap     --repo <dir> --auto --yes [--delete-branches] [--integration-ref <ref>] [--tmpdir <dir>] [--json]
+//   repo-residue-sweep.js reap     --repo <dir> --auto --yes [--delete-branches] [--integration-ref <ref>] [--tmpdir <dir>] [--json] [--out <file>]
+//     --out <file> writes the full JSON report to <file>; stdout then prints a count summary plus exit_reasons.
+//     Without --out, stdout still prints the full JSON (unchanged).
 //   scan/reap (non-auto) also take --orphan-root <dir> [--orphan-min-age-days N, default 3]: class orphan_worktree_dir =
 //     a dir under <dir> whose .git FILE points at a deleted gitdir (parent repo gone). scan reports
 //     report.orphan_worktree_dirs {count,reapable,kept,items}; reap removes only those idle >= N days
@@ -94,8 +96,14 @@
 //      (default 24 h; AUTOPILOT_RESIDUE_RECENT_HOURS=0 leaves unmarked trees kept).
 //      Detached HEAD is allowed. Removal is `git worktree remove` (archive-pin first
 //      when HEAD is not a local branch tip, the cmdRemoveSafe path). The branch always stays.
-//      Reason: no_marker_integrated. Kept rows are not an --auto error: rc≠0 only on a real
-//      failure (git command failed, leftover remove/prune errors). Non --auto semantics unchanged.
+//      Reason: no_marker_integrated. Unmarked keeps that used to share why "no_marker" are split:
+//      no_marker_integration_unknown (isIntegrated returned null), no_marker_activity_unknown
+//      (recentActivityMs returned null), no_marker_recent (inside the 24 h window). Window off
+//      (AUTOPILOT_RESIDUE_RECENT_HOURS=0) still keeps why "no_marker" so existing suites hold.
+//      Kept rows are not an --auto error: rc≠0 only on a real failure (git command failed,
+//      leftover remove/prune errors). Those failures are listed in JSON exit_reasons.
+//      missing-dir prune leftovers count: auto promised to drop the registration.
+//      Non --auto semantics unchanged.
 //   3. dispatch branches (^(hands|hetero|foreman)/ + residue.branch_prefixes) are NOT deleted
 //      and NOT archived unless --delete-branches or residue.delete_branches is set
 //      (env AUTOPILOT_RESIDUE_DELETE_BRANCHES=1). Without it, integrated ones idle >= 1 h and
@@ -245,7 +253,7 @@ const AUTO_RESULT_NAME = 'autopilot-residue-auto.json';
 
 function usage(msg) {
   if (msg) process.stderr.write(`repo-residue-sweep: ${msg}\n`);
-  process.stderr.write('usage: repo-residue-sweep.js scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]\n');
+  process.stderr.write('usage: repo-residue-sweep.js scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir|file>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]\n');
   process.exit(2);
 }
 
@@ -526,6 +534,9 @@ function headLogStamp(file, stamps) {
 function recentActivityMs(repo, p, branch) {
   const stamps = [];
   const mt = (f) => { try { stamps.push(fs.statSync(f).mtimeMs); } catch { /* absent */ } };
+  // Detached / no-branch worktrees (hottree-*: path outside the repo, branch null) still stamp
+  // the worktree directory, gitdir HEAD/index, and logs/HEAD. A missing branch skips only the
+  // branch reflog; it does not make the answer null while the directory exists.
   mt(p);
   const gd = git(p, ['rev-parse', '--absolute-git-dir']);
   if (gd.ok) {
@@ -1115,6 +1126,27 @@ function writeStdout(text) {
     try { off += fs.writeSync(1, buf, off, buf.length - off); } catch (e) { if (e.code === 'EAGAIN') continue; if (e.code === 'EPIPE') return; throw e; }
   }
 }
+// --out <file> (scan/reap): full JSON to the file, stdout gets counts + exit_reasons.
+// preserve still uses --out as a directory and never comes through here.
+function emitJsonReport(o, report) {
+  const text = `${JSON.stringify(report)}\n`;
+  if (o && o.out && o.cmd !== 'preserve') {
+    fs.writeFileSync(o.out, text);
+    const summary = {
+      schema: `${report.schema || report.command || 'autopilot.residue'}-summary`,
+      out: o.out,
+      removed_count: Array.isArray(report.removed) ? report.removed.length
+        : (report.actions && Array.isArray(report.actions.worktrees_removed) ? report.actions.worktrees_removed.length : 0),
+      kept_count: Array.isArray(report.kept) ? report.kept.length
+        : (report.actions && Array.isArray(report.actions.worktrees_kept) ? report.actions.worktrees_kept.length : 0),
+      archived_count: Array.isArray(report.archived) ? report.archived.length : 0,
+      exit_reasons: Array.isArray(report.exit_reasons) ? report.exit_reasons : [],
+    };
+    writeStdout(`${JSON.stringify(summary)}\n`);
+    return;
+  }
+  writeStdout(text);
+}
 function shq(v) { return `'${String(v).replace(/'/g, `'\\''`)}'`; }
 function isDispatchBranch(name, cfg) { return DISPATCH_BRANCH_RE.test(name) || cfg.branch_prefixes.some((p) => name.startsWith(p)); }
 function daysSince(unix, nowMs) { return unix ? Math.round(((nowMs / 1000 - unix) / 86400) * 100) / 100 : null; }
@@ -1547,13 +1579,18 @@ function noMarkerWorktreeClean(worktree) {
   return { state: lines.length === 0 ? 'clean' : 'dirty' };
 }
 function noMarkerIdleEnough(repo, w, nowMs) {
+  return noMarkerIdleWhy(repo, w, nowMs) === null;
+}
+// null = idle enough to reap. Otherwise the keep why: window off stays "no_marker"
+// (existing auto suites disable the window and assert that string); unknown activity
+// and a still-warm tree get distinct reasons so live JSON is readable.
+function noMarkerIdleWhy(repo, w, nowMs) {
   const rh = recentActivityHours();
-  // Window off (rh==0) keeps the legacy unmarked keep: existing auto suites disable the
-  // window and still assert no_marker. Production default is 24 h, so hangar still reaps.
-  if (!(rh > 0)) return false;
+  if (!(rh > 0)) return 'no_marker';
   const last = recentActivityMs(repo, w.path, w.branch);
-  if (last === null) return false;
-  return nowMs - last >= rh * 3600 * 1000;
+  if (last === null) return 'no_marker_activity_unknown';
+  if (nowMs - last < rh * 3600 * 1000) return 'no_marker_recent';
+  return null;
 }
 // cmdRemoveSafe path: pin detached / non-tip HEAD under refs/archive, then `git worktree remove`
 // without --force so files written after the clean check are kept. When a lifetime lock file
@@ -1713,9 +1750,11 @@ function taskMergeEvidenceRepo(repo, task, candidateTip) {
 }
 
 // Release-condition cleanliness (unmerged-auto-remove fix): `git status --ignored` must show
-// NOTHING outside the lifetime-file whitelist (.autopilot-worktree marker + .autopilot-worktree.lock
-// — the same two names removeMarkerWorktree's own recheck ignores). Untracked AND ignored files
-// both count; a git failure is not clean. Mirrors statusIgnoredClean in scripts/lib/dispatch-residue.js.
+// no untracked/modified path outside the lifetime-file whitelist (.autopilot-worktree marker +
+// .autopilot-worktree.lock — the same two names removeMarkerWorktree's own recheck ignores).
+// Ignored (`!!`) lines are not commit content: they never belonged in unmerged_content
+// (live hetero-wt leftovers were only hub/node_modules, __pycache__, .local/state). Untracked
+// non-ignored (`??`) and dirty tracked paths still keep the tree. A git failure is not clean.
 // No --ignore-submodules=dirty (submodule-dirty-hidden fix): a dirty submodule must stay an offender.
 const RELEASE_WHITELIST_SWEEP = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
 function statusIgnoredCleanSweep(worktree) {
@@ -1723,7 +1762,7 @@ function statusIgnoredCleanSweep(worktree) {
   const st = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all']);
   if (!st.ok) return { clean: false, lines: ['status_failed'] };
   const lines = st.out.split('\n').filter(Boolean);
-  const offenders = lines.filter((line) => !RELEASE_WHITELIST_SWEEP.has(line.slice(3).trim()));
+  const offenders = lines.filter((line) => !line.startsWith('!!') && !RELEASE_WHITELIST_SWEEP.has(line.slice(3).trim()));
   return { clean: offenders.length === 0, lines: offenders };
 }
 // HEAD-outside-develop verdict (unmerged-auto-remove fix): 'none' (tip landed on developSha:
@@ -1755,8 +1794,8 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   const nowMs = Date.now();
   const resultPath = path.join(common, AUTO_RESULT_NAME);
   if (!cfg.auto_reap) {
-    const skipped = { schema: 'autopilot.residue-auto/1', skipped: 'auto_reap_disabled', config: cfg };
-    writeStdout(`${JSON.stringify(skipped)}\n`);
+    const skipped = { schema: 'autopilot.residue-auto/1', skipped: 'auto_reap_disabled', config: cfg, exit_reasons: [] };
+    emitJsonReport(o, skipped);
     return 0;
   }
   const procs = readProcUse();
@@ -1819,12 +1858,13 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       }
       if (w.class !== 'clean-integrated') { keep('no_marker'); continue; }
       const integNm = w.head ? isIntegrated(mainPath, w.head, integrationSha) : null;
-      if (integNm === null) { keep('no_marker'); continue; }
+      if (integNm === null) { keep('no_marker_integration_unknown'); continue; }
       if (integNm.integrated !== true) { keep('unmerged_content'); continue; }
       const cleanNm = noMarkerWorktreeClean(w.path);
       if (cleanNm.state === 'error') { keep(cleanNm.why); failedWorktrees.add(w.path); continue; }
       if (cleanNm.state !== 'clean') { keep('dirty'); continue; }
-      if (!noMarkerIdleEnough(mainPath, w, nowMs)) { keep('no_marker'); continue; }
+      const idleWhy = noMarkerIdleWhy(mainPath, w, nowMs);
+      if (idleWhy) { keep(idleWhy); continue; }
       const livePidsNowNm = findLivePids(w.path, { procRoot: procRootDir() });
       const againNm = busyNow(w.path);
       if (livePidsNowNm.length > 0 || againNm.busy) {
@@ -1832,7 +1872,8 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
         keep(why, livePidsNowNm.length > 0 ? { live_pids: livePidsNowNm } : undefined);
         continue;
       }
-      if (!noMarkerIdleEnough(mainPath, w, Date.now())) { keep('no_marker'); continue; }
+      const idleWhyNow = noMarkerIdleWhy(mainPath, w, Date.now());
+      if (idleWhyNow) { keep(idleWhyNow); continue; }
       const rNm = removeNoMarkerWorktree(mainPath, w, nowMs);
       if (rNm.ok) {
         removed.push({ kind: 'worktree', path: w.path, class: w.class, reason: 'no_marker_integrated', branch: w.branch || null });
@@ -1934,8 +1975,9 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     }
     // The release condition (unmerged-auto-remove fix, finding 2): an automatic removal of a
     // marker worktree is allowed only when BOTH hold —
-    //   (a) `git status --ignored` carries nothing outside the lifetime-file whitelist (the
-    //       untracked marker + lock the rail owns); any other untracked/ignored payload keeps it;
+    //   (a) `git status` carries no untracked/modified path outside the lifetime-file whitelist
+    //       (the marker + lock the rail owns). Ignored (`!!`) files are not commit content and
+    //       do not keep the tree as unmerged_content;
     //   (b) HEAD carries no commit of its OWN outside the pinned develop_sha: with the ticket
     //       evidence the binding is the landing proof (a squash re-land leaves the original
     //       commits outside develop by design); without it (clean-integrated / lease-expired
@@ -2169,20 +2211,29 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, notes, anchors, ledger, tmp_prune };
   const ctx = { mainPath, cfg, nowMs: Date.now(), sig, failedWorktrees, failedBranches, deleteBranches: branchDelete, common };
   attachNeedsHuman(report, rows, branches, ctx, 'measure', null);
-  const tmp = `${resultPath}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ schema: report.schema, ran_at: report.ran_at, ran_at_epoch: report.ran_at_epoch, removed, archived, tmp_prune, needs_human: report.needs_human, needs_human_count: report.needs_human_count, needs_human_bytes: report.needs_human_bytes })}\n`);
-  fs.renameSync(tmp, resultPath);
-  writeStdout(`${JSON.stringify(report)}\n`);
   const pruneFailed = kept.some((k) => /^git worktree prune/.test(k.why || ''));
   const protectiveSkipWhy = /^(lock held|became dirty)/;
+  const exit_reasons = [];
+  for (const k of kept) {
+    if (k.kind === 'worktree' && /^git worktree prune/.test(k.why || '')) {
+      exit_reasons.push({ kind: 'worktree', path: k.path, class: k.class, why: k.why });
+    }
+  }
   let recordedFailed = 0;
   for (const p of failedWorktrees) {
     const row = kept.find((k) => k.kind === 'worktree' && k.path === p);
     if (row && protectiveSkipWhy.test(row.why || '')) continue;
     recordedFailed += 1;
+    exit_reasons.push({ kind: 'worktree', path: p, class: row ? row.class : null, why: row ? row.why : 'recorded_failure' });
   }
+  report.exit_reasons = exit_reasons;
+  const tmp = `${resultPath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ schema: report.schema, ran_at: report.ran_at, ran_at_epoch: report.ran_at_epoch, removed, archived, tmp_prune, needs_human: report.needs_human, needs_human_count: report.needs_human_count, needs_human_bytes: report.needs_human_bytes, exit_reasons })}\n`);
+  fs.renameSync(tmp, resultPath);
+  emitJsonReport(o, report);
   // Kept rows (no_marker, dirty, became dirty, lock held, unmerged_content, …) are not an --auto error.
   // Recorded removal failures (lock lstat failed, remove helper failed, git/flock errors, …) and prune failures are.
+  // missing-dir prune leftovers count: auto promised to drop that registration; a locked leftover is a real miss.
   return (recordedFailed > 0 || pruneFailed) ? 1 : 0;
 }
 
@@ -2471,7 +2522,7 @@ function main() {
   } catch (e) {
     if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine setup failure stays fatal
     deadline.hit('setup');
-    writeStdout(`${JSON.stringify({ command: o.cmd, repo, integration_ref: reportedRef, integration_sha: null, worktrees: [], branches: [], final_panel_seats: [], needs_human: [], needs_human_count: 0, summary: { worktrees: {}, branches: {}, final_panel_seats: {} }, partial: true })}\n`);
+    emitJsonReport(o, { command: o.cmd, repo, integration_ref: reportedRef, integration_sha: null, worktrees: [], branches: [], final_panel_seats: [], needs_human: [], needs_human_count: 0, summary: { worktrees: {}, branches: {}, final_panel_seats: {} }, partial: true });
     return 0;
   }
   if (o.cmd === 'close-session') {
@@ -2546,7 +2597,7 @@ function main() {
       report.partial = true;
     }
     if (o.orphanRoot) report.orphan_worktree_dirs = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
-    writeStdout(`${JSON.stringify(report)}\n`);
+    emitJsonReport(o, report);
     return 0;
   }
 
@@ -2728,7 +2779,7 @@ function main() {
   report.actions = actions;
   const after = classifyWorktrees(mainPath, mainPath, integrationSha.out);
   report.after = { worktrees: count(after, 'class'), final_panel_seats: count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
-  writeStdout(`${JSON.stringify(report)}\n`);
+  emitJsonReport(o, report);
   const leftover = actions.worktrees_kept.filter((k) => ['missing-dir', 'clean-integrated'].includes(k.class) || (onlyWt.length > 0 && k.class === 'busy'))
     .concat(actions.final_panel_seats_kept.filter((k) => /^reap (failed|refused)/.test(k.why)));
   return leftover.length > 0 ? 1 : 0;

@@ -13,7 +13,7 @@ const crypto = require('crypto');
 
 const REVIEW = path.join(__dirname, 'dispatch-review.sh');
 const dirs = [];
-function mk(p) { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), p))); dirs.push(d); return d; }
+function mk(p) { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rdgf-test-'))); dirs.push(d); return d; }
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
 
 // ~40KB of random base64 on one line (runtime-built, random so the entropy rule fires)

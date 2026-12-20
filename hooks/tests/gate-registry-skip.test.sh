@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 hooks=$(cd "$(dirname "$0")/.." && pwd)
-box=$(mktemp -d)
+box=$(mktemp -d -t "gate-registry-skip-XXXXXX")
 trap 'rm -rf "$box"' EXIT
 export HOME="$box/home" XDG_STATE_HOME="$box/state" CLAUDE_PLUGIN_ROOT="$box"
 export FLEET_SEAT=fixture FLEET_HOOK_OFF=1 AUTOPILOT_GUARD_STATS=off

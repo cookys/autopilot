@@ -1,0 +1,70 @@
+# 讀回 01MA664KZZBNRKBAQGBY2ZADAX — 測試 worktree parent 沙箱化並守門
+# live: autopilot 50761cdaed8a（與本 worktree 同版：git rev-parse HEAD = 50761cdaed8a622efe27af1738aef939a8a1d87d）
+# fix commit: 977818595b（Merge 91a582b1b4），receipt: .autopilot/mech-receipts/mech-receipt-test-wt-sandbox-guard.json
+# 讀回者不改產品碼；以下全部為實跑（sandbox = bwrap，/ 唯讀、/tmp 唯讀、TMPDIR=/fast/seats-twgame/tmp/dispatch-hetero-sandbox-2vCeb7/tmp、
+# 注入 GIT_CONFIG protocol.*.allow=never、HOME=/home/seats-twgame）。所有指令前綴 timeout -k 10 120。
+
+## done_when 逐條
+
+### 1) 測試 worktree parent 沙箱化（套件不再寫真實 /fast/seats-twgame/hetero-wt）— OK
+hooks/tests/lib.sh 現預設 pin：AUTOPILOT_FAST_ROOT=$TEST_TMP/fast-root（套件可用 off 或自訂 re-export 覆蓋）、
+export AUTOPILOT_TEST_TMP_ROOTS（測試根清單）。實跑（先預設 host 值 /fast/seats-twgame 證明 pin 會覆蓋）：
+  指令: mkdir -p .scratch/tmp; export TMPDIR=$PWD/.scratch/tmp; export AUTOPILOT_FAST_ROOT=/fast/seats-twgame; . hooks/tests/lib.sh; node scripts/resolve-repo-placement.js worktree --prefix hetero --slug p --from "$(pwd)"
+  輸出前幾行:
+    TEST_TMP=/run/user/1002/autopilot-local-sbx-1002/hetero-lane-rb5-01MA664KZZ-lN5AfC/.scratch/tmp/autopilot-test-bash-wIrsrs
+    AUTOPILOT_FAST_ROOT=.../autopilot-test-bash-wIrsrs/fast-root
+    resolver rc=0 out=.../autopilot-test-bash-wIrsrs/fast-root/hetero-wt/hetero-p-XXXXXX
+    PIN-E2E: OK — parent under TEST_TMP
+    real host hetero-wt entries before=1970 after=1970 → 真實 host root 未被觸碰
+  off 免扣路徑（AUTOPILOT_FAST_ROOT=off 預設）：lib.sh 不覆蓋（保持 off），resolver rc=0 走 in-repo/temp 落點，不寫 fast root。
+
+### 2) 守門負控制：測試標記在、parent 落在測試根外 → 直接 fail（exit 3），不靜默寫真實 host — OK
+  指令: AUTOPILOT_TEST_TMP_ROOTS="$PWD/.scratch/tmp/only-here" AUTOPILOT_FAST_ROOT="$PWD/.scratch/tmp/outside" node scripts/resolve-repo-placement.js worktree --prefix hetero --slug g --from .scratch/repo
+  rc=3；stderr: "resolve-repo-placement: test sandbox active but worktree parent .../outside is outside the test temp dirs (.../only-here); set AUTOPILOT_FAST_ROOT under TEST_TMP or off"
+  正對照：parent 在根內 → rc=0 out=.../tmp/fr/hetero-wt/hetero-g-XXXXXX；AUTOPILOT_FAST_ROOT=off → rc=0。
+
+### 3) 沙箱 HOME 回退（無 TEST_TMP_ROOTS 時）— OK
+  HOME 看似沙箱（含 autopilot-test）+ parent 在 HOME 外 → rc=3，stderr "sandbox HOME ... but worktree parent ... is outside it"
+  同 HOME + parent 在 HOME 內 → rc=0 out=<HOME>/fr/hetero-wt/hetero-g-XXXXXX
+  非沙箱 HOME（/srv/example-nonsandbox，正式席位樣態）→ rc=0，守門不作用（符合「測試專用守門，正式席位不作用」）
+
+### 4) 命名套件 resolve-repo-placement.test.sh 全綠 — OK（附沙箱環境註記）
+  指令（seat 同型 git 環境）: unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_* GIT_CONFIG_VALUE_* GIT_ALLOW_PROTOCOL; bash hooks/tests/resolve-repo-placement.test.sh
+  輸出: 45 passed, 0 failed（rc=0）。8 條新 guard/lib.sh-pin 案全 ok，含負控制「parent outside test roots exits 3」。
+  環境註記：未 unset 時本沙箱有 5 條「既有用例」失敗（bare-repo 段：behind/bare temp-dir/fallback stderr/manual bare），
+  根因是本讀回沙箱注入 GIT_CONFIG protocol.*.allow=never 把 git 本地 push（file transport）打死（fatal: transport 'file' not allowed），
+  與本 fix 無關（該 5 條不經 guard 代碼路徑；fix 前基線在同一環境會同樣紅）。
+
+### 5) 票面点名套件 dispatch-foreman-cgroup 實跑 — OK（cgroup scope 案在沙箱 SKIP）
+  指令: 同上 git env; bash hooks/tests/dispatch-foreman-cgroup.test.sh
+  輸出: SKIP: systemd-run --user --scope is unusable on this host（case 3/4 同）; PASS [dispatch-foreman-cgroup] 1 assertions; rc=0
+  setsid 回退案通過；cgroup scope 模式本沙箱（bwrap 無 systemd user bus）無法驗，正式席位上由原套件覆蓋。
+  該套件 . lib.sh → parent pin 生效，未寫真實 /fast/seats-twgame/hetero-wt。
+
+### 6) dispatch-hetero 系列（4990 孤兒的另一來源）— 守門路徑已覆核；全套實跑無法在沙箱驗
+  77 支 dispatch-hetero*/dispatch-foreman* 套件中 75 支 source hooks/tests/lib.sh（pin 全面適用）；
+  其餘 7 支（codex-inherit、heartbeat-owner-exit、local-lane-auth、part2、part4、part5、tokenless）經 grep 確認
+  0 處使用 resolve-repo-placement / AUTOPILOT_FAST_ROOT / git worktree add — 不產生 worktree，無需 pin。
+  全套實跑需真實引擎端點/憑證（kimi/codex/cc-shim），本沙箱無 → 無法在沙箱驗（原因：需引擎與憑證，且禁止讀 ~/.claude）。
+
+### 7) 正式席位行為不 regression（守門測試專用）— OK
+  - 無測試標記 + 非沙箱 HOME：resolver 照舊解析 <AUTOPILOT_FAST_ROOT 或 /fast/<user>>/hetero-wt（見 3 之第 3 案 rc=0）。
+  - node scripts/check-config-docs.js → rc=0 "OK: 944 registered (412 user, 532 internal); 777 env tokens and 100 config properties scanned; 0 finding(s)"
+    （AUTOPILOT_TEST_TMP_ROOTS 已登記為 internal/test_seam，兩份 config-keys.json 同步）。
+  - codex 鏡像同步：diff -q scripts/resolve-repo-placement.js platforms/codex/plugin/scripts/resolve-repo-placement.js → 一致；
+    scripts/lib/config-keys.json 與鏡像亦一致。
+
+### 8) 真實 host 孤兒現狀（觀測，非 fix 本身）— OK（減量中）
+  指令: ls /fast/seats-twgame/hetero-wt | wc -l; find ... -newermt "2026-12-19 09:00" | wc -l
+  輸出: total entries: 1969（票面 4990，已明顯回收）; past 24h: 578（票面近 1 天 525，量級一致）
+  最新條目為正式 lane 的 worktree（hetero-feat-*/hetero-lane-*/hetero-fix-*，2026-12-20 09:11 +0800）— 正式席位繼續使用此 root 屬設計；
+  短 slug（測試樣態）殘留僅 25 個，lane 樣態 808 個。測試來源的增量由本 fix 的 pin+守門切斷；存量回收由 reap/residue 流程負責（本票不做）。
+
+## 改動檔（本讀回）
+- readback-out/01MA664KZZBNRKBAQGBY2ZADAX.txt — 本檔（新增，交付物；無產品碼改動）
+
+## 未做（deferred / 出界）
+- 不改產品碼（讀回者角色）；不 commit/push（harness 統一提交）。
+- dispatch-hetero 系列全套實跑（需引擎端點與憑證，沙箱無）。
+- cgroup scope 收容模式實跑（沙箱無 systemd user bus）。
+- 真實 host 存量孤兒的清理（屬 reap/residue 流程，非本票）。

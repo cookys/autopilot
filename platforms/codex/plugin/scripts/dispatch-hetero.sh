@@ -8481,14 +8481,22 @@ base_repo_git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not insid
 # Common-ancestor guard (cross-repo publish safety, 2026-12-10 incident): a candidate commit
 # that shares NO history with the target repository must never be synced/pushed into it —
 # the 12-10 dispatch commits landed in ANOTHER repo's origin because neither the fetch-back
-# nor the push checked ancestry first. Resolves the candidate sha INSIDE the target repo
-# (the sha itself is only fetchable/pushable if the transport already carries it), then
-# requires `git merge-base <sha> <target mainline>` to find a common ancestor:
+# nor the push checked ancestry first. Requires `git merge-base <sha> <target mainline>`
+# to find a common ancestor, run where the candidate OBJECT already lives — the object is
+# NEVER required to pre-exist in the target, because the sync/publish below is exactly
+# what imports it (requiring it there false-blocked the normal first fetch-back of a
+# same-history worker commit; MUST-FIX sync-requires-sha-in-target):
+#   - object already in the target (the offload readback fetches origin/<branch> into
+#     --repo-root before this guard runs) => the check runs in the target, as before;
+#   - object only in the source (the worker clone) => the target's mainline is fetched
+#     into the source under a scratch ref (refs/dispatch-hetero/ancestry-mainline; local
+#     file transport; the target never gains or moves a ref) and merge-base runs there;
 #   - target mainline = the target remote's develop/main when the remote is configured,
 #     else the target repo's HEAD;
-#   - no common ancestor (or the sha is unknown to the target repo) => rc 1, reason on stdout.
+#   - no common ancestor (or the sha is unknown to both repos) => rc 1, reason on stdout.
 # The reason names the error class (cross_repo_no_common_ancestor), BOTH repo paths and the
-# candidate sha — no remote URL (it may carry credentials). Pure read: no ref is touched.
+# candidate sha — no remote URL (it may carry credentials). The target stays a pure read;
+# the source gains only the scratch mainline ref.
 # Defined BEFORE offload_run (which calls _candidate_ancestry_ok at its rr_sync_pending site):
 # bash functions must be defined before the line that CALLS them executes.
 _candidate_mainline_ref() { # $1 = target repo dir, $2 = remote name (may be empty)
@@ -8514,7 +8522,8 @@ _candidate_mainline_ref() { # $1 = target repo dir, $2 = remote name (may be emp
 }
 
 _candidate_ancestry_ok() { # $1 = target repo dir  $2 = candidate sha  $3 = remote name (may be empty)  $4 = source repo path (may be empty)
-  local repo="$1" sha="$2" remote="${3:-}" src="${4:-}" mainline="" mb="" tgt=""
+  local repo="$1" sha="$2" remote="${3:-}" src="${4:-}" mainline="" mainline_ref="" mb="" tgt="" in_target="" fetch_rc=0 fetch_err=""
+  local guardref="refs/dispatch-hetero/ancestry-mainline"
   [ -n "$src" ] || src="unknown"
   # The error names BOTH sides: the candidate's source repo and the target (a remote,
   # by name — never its URL, which may carry credentials — or a repo path).
@@ -8524,16 +8533,54 @@ _candidate_ancestry_ok() { # $1 = target repo dir  $2 = candidate sha  $3 = remo
     tgt="the target repo $repo"
   fi
   [ -n "$repo" ] && [ -d "$repo" ] || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): target repo directory is missing: %s\n' "$sha" "$src" "$repo"; return 1; }
-  # The candidate sha must exist INSIDE the target repo for the ancestry check to mean
-  # anything: an unknown sha is exactly the cross-repo shape (the transport would carry
-  # the commit in only after this guard, so it is treated as no-common-ancestor).
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    git -C "$repo" rev-parse --verify --end-of-options "${sha}^{commit}" >/dev/null 2>&1 \
-    || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s) is not a commit in %s\n' "$sha" "$src" "$tgt"; return 1; }
   mainline="$(_candidate_mainline_ref "$repo" "$remote")" \
     || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): cannot resolve a mainline (develop/main or HEAD) in %s\n' "$sha" "$src" "$tgt"; return 1; }
+  # The check runs where the candidate OBJECT already lives. It is NOT required to
+  # pre-exist in the target: the caller's sync/publish is what imports it, and requiring
+  # it here would false-block the normal first fetch-back of a same-history worker commit
+  # (MUST-FIX sync-requires-sha-in-target). When it IS already in the target (the offload
+  # readback fetches origin/<branch> into --repo-root before this guard runs), the check
+  # runs in the target exactly as the original guard did.
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$repo" rev-parse --verify --end-of-options "${sha}^{commit}" >/dev/null 2>&1 && in_target=1
+  if [ "$in_target" = "1" ]; then
+    mb="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+      git -C "$repo" merge-base "$sha" "$mainline" 2>/dev/null || true)"
+    [ -n "$mb" ] && return 0
+    printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s) shares no common ancestor with %s (mainline %s)\n' "$sha" "$src" "$tgt" "$mainline"
+    return 1
+  fi
+  # Cross-repo: the candidate exists only in the source. Decide the shared history there,
+  # against the target's mainline; the caller fetches the candidate into the target only
+  # after this passes.
+  [ -d "$src" ] || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): source repo directory is missing: %s\n' "$sha" "$src" "$src"; return 1; }
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$src" rev-parse --verify --end-of-options "${sha}^{commit}" >/dev/null 2>&1 \
+    || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s) is not a commit in the source repo %s\n' "$sha" "$src" "$src"; return 1; }
+  # The target mainline as a FETCHABLE ref of the target: a remote-tracking name when
+  # the mainline is one, else the branch behind a (non-detached) HEAD.
+  if [ "$mainline" != "HEAD" ]; then
+    mainline_ref="$mainline"
+  else
+    mainline_ref="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+      git -C "$repo" symbolic-ref --quiet HEAD 2>/dev/null || true)"
+    [ -n "$mainline_ref" ] || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): cannot resolve a fetchable mainline ref (detached HEAD?) in %s\n' "$sha" "$src" "$tgt"; return 1; }
+  fi
+  # Fetch the target mainline into the source under a scratch ref: local file transport
+  # (the target is a repo path here) and it writes ONLY in the source — never a ref of
+  # the target. The source is the worker's scratch clone (or, in the offload arm, the
+  # readback repo), so a leftover scratch ref is harmless.
+  fetch_err="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+    git -C "$src" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
+    fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
+    "$repo" "+${mainline_ref}:${guardref}" 2>&1)" || fetch_rc=$?
+  if [ "$fetch_rc" -ne 0 ]; then
+    printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): cannot fetch %s mainline %s into the source for the ancestry check (rc=%s)\n' "$sha" "$src" "$tgt" "$mainline_ref" "$fetch_rc"
+    return 1
+  fi
   mb="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    git -C "$repo" merge-base "$sha" "$mainline" 2>/dev/null || true)"
+    git -C "$src" merge-base "$sha" "$guardref" 2>/dev/null || true)"
   [ -n "$mb" ] && return 0
   printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s) shares no common ancestor with %s (mainline %s)\n' "$sha" "$src" "$tgt" "$mainline"
   return 1

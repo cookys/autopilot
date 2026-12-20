@@ -15,6 +15,10 @@
 #                                                  B's refs AND object store unchanged;
 #   3. negative control (same repo family): A -> a clone of A shares history, so the
 #      sync and the publish still succeed exactly as before the guard.
+#   4. allow (missing object): A -> a single-branch clone of A's develop, whose object
+#      store does NOT yet contain the candidate (the real fetch-back shape). The shared
+#      history must be decided from the source against the target mainline, so this sync
+#      succeeds even though the candidate pre-exists nowhere in the target.
 . "$(dirname "$0")/lib.sh"
 
 # An inherited GIT_CONFIG_COUNT protocol.*=never would fail the file transports below for
@@ -121,5 +125,24 @@ git -C "$SB/a" fetch -q origin2
 )
 assert_eq "0" "$(cat "$SB/pub_ok_rc")" "same-history publish succeeds"
 assert_eq "$A_CAND" "$(git -C "$SB/a2" rev-parse refs/heads/feat/x)" "candidate branch landed on the same-history remote"
+
+# --- 4. allow: shared history, candidate ABSENT from the target until the sync -------
+# (allow-control-masks-missing-object) Case 3's clone a2 was made AFTER the candidate
+# existed, so the target's object store already held the candidate and a guard that
+# requires the sha to pre-exist in the target passes there for the wrong reason.
+# $SB/c is a single-branch clone of A's develop: SAME history, but the candidate object
+# is NOT in c until the sync imports it — the shape of a real fetch-back target created
+# before the worker commit. This path must succeed. --no-local: a plain local-transport
+# clone hardlinks the WHOLE object store (the candidate would leak into c and the case
+# would be green for the wrong reason); --no-local transfers only the reachable objects
+# of the single develop branch.
+git -c protocol.file.allow=always clone -q --no-local --single-branch --branch develop "$SB/a" "$SB/c"
+git -C "$SB/c" cat-file -e "$A_CAND" 2>/dev/null && fail "precondition: candidate already known to the pre-sync target c"
+REPO_ROOT="$SB/c"; BRANCH="feat/x"; MAIN_CHECKOUT="$SB/a"
+sync_branch_to_repo_root; SYNC_RC=$?
+assert_eq "0" "$SYNC_RC" "shared-history sync with the candidate absent from the target returns 0"
+assert_eq "" "$REPO_ROOT_BRANCH_ERROR" "shared-history sync with an absent candidate carries no error"
+assert_eq "\"feat/x\"" "$REPO_ROOT_BRANCH_JSON" "shared-history sync with an absent candidate publishes the branch"
+assert_eq "$A_CAND" "$(git -C "$SB/c" rev-parse refs/heads/feat/x)" "candidate branch landed in the pre-absent target"
 
 finalize_test

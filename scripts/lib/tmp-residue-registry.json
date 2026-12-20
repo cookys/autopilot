@@ -35,7 +35,7 @@
    "kind": "scratch",
    "owner": "hooks/fleet-hook-run.sh",
    "retention_days": 1,
-   "reason": "stdin replay file of one early-exit scan (original hook bytes); unlinked on every exit path (early exit, save-fail exit 0, replay before exec node) and swept by the >10-min find only if the hook is SIGKILLed."
+   "reason": "stdin replay file of one early-exit scan (original hook bytes); unlinked on every exit path (early exit, save-fail exit 0, replay before exec node) and reaped by the hangar tmp-gc timer only if the hook is SIGKILLed."
   },
   {
    "pattern": "fleet-read-count.*",

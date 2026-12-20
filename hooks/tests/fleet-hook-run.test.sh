@@ -477,14 +477,22 @@ if [ "$out" = node-ran ] && [ "$(residue "$d")" = 0 ]; then ok "fleet-hook failu
 d=$TEST_TMP/res-kill; mkdir -p "$d"
 out=$(runres "$d" "$TEST_TMP/res/hookq-hang" "$TEST_TMP/res/hook-fail" AUTOPILOT_HOOKQ=1)
 if [ "$out" = node-ran ] && [ "$(residue "$d")" = 0 ]; then ok "killed hookq leaves no temp dir"; else no "killed hookq leaves temp dir (out=$out)"; fi
-d=$TEST_TMP/res-sweep; mkdir -p "$d/autopilot-fleet-hook.old" "$d/autopilot-fleet-hook.new"
-touch -d '20 minutes ago' "$d/autopilot-fleet-hook.old"
-runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" FLEET_HOOK_RUN_SWEEP=0 >/dev/null
-if [ ! -e "$d/autopilot-fleet-hook.old" ] && [ -d "$d/autopilot-fleet-hook.new" ]; then ok "sweep removes stale dir, keeps fresh one"; else no "sweep result wrong"; fi
-d=$TEST_TMP/res-nosweep; mkdir -p "$d/autopilot-fleet-hook.old"
-touch -d '20 minutes ago' "$d/autopilot-fleet-hook.old"
-runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" FLEET_HOOK_RUN_SWEEP=1 >/dev/null
-if [ -d "$d/autopilot-fleet-hook.old" ]; then ok "no sweep when the counter does not hit"; else no "swept without trigger"; fi
+# No fork on the hot path: the wrapper must never spawn a cleanup `find` (the old $$-sweep forked one
+# on about one call in ten; leftover autopilot-fleet-hook.* dirs now belong to the hangar tmp-gc timer).
+# A fake find on PATH logs every invocation; 20 runs cover every $$ tail digit class, so the old code
+# (sweep whenever $$ ends in 0) is caught red here. Negative control: restore the pre-fix case block
+# (git show a143cd0f63 -- hooks/fleet-hook-run.sh) into the wrapper and run it with
+# FLEET_HOOK_RUN_SWEEP=0; this case then fails with a non-zero find count.
+d=$TEST_TMP/res-nofind; mkdir -p "$d" "$TEST_TMP/findbin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$TEST_TMP/find.calls"\nexit 0\n' >"$TEST_TMP/findbin/find"
+chmod +x "$TEST_TMP/findbin/find"
+rm -f "$TEST_TMP/find.calls"
+nofind_i=0
+while [ "$nofind_i" -lt 20 ]; do
+  runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" PATH="$TEST_TMP/findbin:$PATH" >/dev/null
+  nofind_i=$((nofind_i + 1))
+done
+if [ ! -e "$TEST_TMP/find.calls" ]; then ok "no find fork on the hook hot path"; else no "find forked on the hook hot path: $(head -c 200 "$TEST_TMP/find.calls" | tr '\n' ' ')"; fi
 d=$TEST_TMP/res-save; mkdir -p "$d"
 runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" FLEET_HOOK_RUN_TEST_FAIL_SAVE=1 >/dev/null
 st=$?

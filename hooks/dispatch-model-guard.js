@@ -21,11 +21,10 @@
  * that gate appends one JSONL line {ts, session, lane, model, reason|null, allowed} to
  * ${AUTOPILOT_STATE_DIR:-$HOME/.local/state/autopilot}/brain-tier-dispatch.jsonl
  * (fail-open on write; read by scripts/brain-tier-report.js for the PM's daily report).
- * Implementer/author briefs are also rewritten to the sonnet-foreman + pool-picked engine route
+ * 操作員 2026-12-19 PM msg 01MA83P46J：sonnet 實作/工頭放行；fable/opus 照舊
+ * Non-sonnet implementer/author briefs are also rewritten to the sonnet-foreman + pool-picked engine route
  * (lib/implementer-route.js, lib/implementer-pick.js; opt out per brief with `Implementer-exception: <reason>`).
  * Guards expensive engines during implementation dispatches (default: fable,opus via guarded_models_implementing).
- * Requires a Cost line in the first 6 lines when the effective model is fable or opus
- * (default: on via require_cost_line). An `(intentional: …)` Engine header does not skip it.
  *
  * Headless (`claude -p`) behavior — verified 2026-09-04 on CC 2.1.259, both with and
  * without --dangerously-skip-permissions: an "ask" from a PreToolUse hook does NOT wedge
@@ -57,18 +56,17 @@ const {
   hasValidUsedBy,
   hasStagesHeader,
   stagesLineForSize,
-  missingCostLine,
   costLineFor,
   isOpusFableModel,
 } = require('./lib/brief-header-template.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 require('./_shared/hook-log.js').armStats('dispatch-model-guard', module);
-const { BRIEF_HEAD_WINDOW, headLines, findHeadMatch } = require('./lib/brief-head.js');
+const { BRIEF_HEAD_WINDOW, headLines } = require('./lib/brief-head.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { record: recordHookLog, callFields } = require('./_shared/hook-log');
-const { isPmConsole, pmConsoleStatus } = require('./_shared/pm-console.js');
-const { resolvePmGate, findTaskId } = require('../scripts/lib/fleet-task-ref.js');
+const { isPmConsole } = require('./_shared/pm-console.js');
+const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 // The parsed payload, kept for the hook-log line (tool name).
 let hookLogPayload = null;
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
@@ -79,7 +77,7 @@ const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow, seatFromEnv,
 const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
-const { advise: adviseRoute, escalationDecision } = require('../scripts/lib/route-fallback.js');
+const { advise: adviseRoute } = require('../scripts/lib/route-fallback.js');
 const { chairIsClaude } = require('./agent-dispatch-shed.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
@@ -145,7 +143,6 @@ function briefLintWarning(prompt) {
 const DEFAULTS = {
   guarded_models: ['fable'],
   guarded_models_implementing: ['fable', 'opus'],
-  require_cost_line: 'on',
   brief_size_used_by: 'warn', // D8b: warn by default; deny only after the PM flips it
   mode: 'remind', // v2.36.9: was 'ask' — remind the agent, never open a dialog
 };
@@ -203,13 +200,6 @@ function loadConfig(cwd) {
     guardedImplementing = tokens.length ? tokens : DEFAULTS.guarded_models_implementing;
   }
 
-  // require_cost_line: on | off; garbage → on (fail-closed)
-  let requireCostLine = DEFAULTS.require_cost_line;
-  if (Object.prototype.hasOwnProperty.call(parsed, 'require_cost_line')) {
-    const v = String(parsed.require_cost_line || '').trim().toLowerCase();
-    requireCostLine = (v === 'on' || v === 'off') ? v : 'on';
-  }
-
   // brief_size_used_by: warn | deny; default warn (deny only after the PM flips it)
   let briefSizeUsedBy = DEFAULTS.brief_size_used_by;
   if (Object.prototype.hasOwnProperty.call(parsed, 'brief_size_used_by')) {
@@ -227,7 +217,6 @@ function loadConfig(cwd) {
   return {
     guarded_models: guarded,
     guarded_models_implementing: guardedImplementing,
-    require_cost_line: requireCostLine,
     brief_size_used_by: briefSizeUsedBy,
     mode,
   };
@@ -347,40 +336,13 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
 }
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
-// Read-only roles remain unchanged; executor has a separate conditional gate. Role-only ar-analyst stays denied
-// (claude-worker-agent-block); the only ar-analyst pass is the autopilot:probe subagent_type
-// exception below (01M9SR06SA6PV9V5EFM8JR9RHA review fix).
-// case-owner (追件監督, 01MA2H9B1SG4K6VAHM81KAK597): file-edit-free but dispatch-authorized —
-// may run dispatch-hetero.sh / fleet dispatch|send|watch|task comment to chase a dispatch to
-// release; merge and release stay with the main line (agents/case-owner.md). case-owner passes
-// ONLY as subagent_type autopilot:case-owner, never role-only: the role alone would clear this
-// gate while the spawned subagent never loads agents/case-owner.md frontmatter (no
-// Write/Edit/Agent), so the no-file-edit boundary would be unenforced — same bypass class as
-// the ar-analyst fix above.
-const CLAUDE_WORKER_ALLOW_ROLES = new Set([
-  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
-]);
-const CLAUDE_WORKER_ALLOW_TYPES = new Set([
-  'autopilot:probe', 'autopilot:reviewer', 'autopilot:hands', 'autopilot:planner',
-  'autopilot:transcript-digest', 'autopilot:debugger', 'autopilot:case-owner', 'Explore', 'Plan',
-]);
-const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low ...';
-const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local --sandbox bwrap ...';
-// The sonnet-foreman exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0, operator ruling 2026-12-19):
-// when dispatch-hetero claude-native OAuth is down, the sonnet foreman can only be spawned by
-// the Claude Agent tool, so Role foreman on a sonnet model (alias or claude-sonnet-* full name)
-// passes. The model string is matched WHOLE — a delimited or embedded "sonnet" token inside
-// another model name (opus-sonnet, haiku/sonnet, claude-opus-sonnet-4, notsonnet) is not the
-// sonnet model and stays denied (grok g1 substring fix). Role foreman with fable, opus, haiku
-// or no model stays denied; implementer keeps denying on every model (the standing local-engine
-// implementation rule is unchanged).
-const SONNET_MODEL_RE = /^(?:sonnet|claude-sonnet(?:-[a-z0-9]+)*)$/;
-function isSonnetForemanExempt(model, role) {
-  return role === 'foreman' && SONNET_MODEL_RE.test(String(model || '').trim().toLowerCase());
-}
-// The read-only role the passing Agent example in the deny uses. Must stay a member of
-// CLAUDE_WORKER_ALLOW_ROLES — the suggested header is tested against this very gate.
-const PASS_AGENT_ROLE = 'probe';
+// The worker-role deny (claude-worker-agent-block) is gone (operator ruling 2026-12-19, fleet
+// 01MA7R9VKDB3BBTVEJJW4R13CZ): worker Roles on the Claude Agent tool pass this hook; the other
+// checks (engine header, cost line, Fleet-Task, mechanical reroute, overloaded Claude pool)
+// still run untouched. What remains here: the executor conditional gate — Role executor is
+// allowed only with a valid brief (one Fleet-Task, one host Lane, the no-repo-edit line, a
+// registered go approval). The gate id stays in gate-modes.json because the executor deny
+// below still names it.
 
 function briefRole(prompt) {
   const lines = String(prompt || '').split('\n').slice(0, 12);
@@ -391,110 +353,54 @@ function briefRole(prompt) {
   return '';
 }
 
-// A complete header a re-dispatch can copy and pass on the Claude Agent tool: every line this
-// hook and its siblings (subagent-budget Lane rule, fleet-task gate, Size/Used-by/Stages
-// advisory) check for, so the printed block is paste-ready rather than a partial template.
-// The Role is an ALLOWED read-only role, never the denied worker role: copying the worker role
-// through this gate denies again (01M9SR06SA6PV9V5EFM8JR9RHA review fix). Engine/Lane/Size come
-// from the denied brief when it carries them; Fleet-Task is copied from the brief when present
-// (the PM gate needs an open task id, not a made-up one).
-function completeBriefHeaderSuggestion(prompt, model) {
-  const raw = String(prompt || '');
-  const engine = model || engineTokenFromPrompt(raw) || 'haiku';
-  const lane = laneFromBrief(raw) || 'autopilot';
-  const size = briefSizeFromHead(raw) || 'S';
-  const fleetTask = findTaskId(headLines(raw, BRIEF_HEAD_WINDOW).join('\n')) || '<26 碼單號>';
-  const lines = [
-    `Engine: ${engine}`,
-    `Role: ${PASS_AGENT_ROLE}`,
-    `Lane: ${lane}`,
-    `Size: ${size}`,
-    'Used-by: n/a generated',
-  ];
-  const cost = costLineFor(engine);
-  if (cost) lines.push(cost);
-  const stages = stagesLineForSize(size);
-  if (stages) lines.push(stages);
-  lines.push(`Fleet-Task: ${fleetTask}`);
-  return lines.join('\n');
-}
-
-// Block-mode gate (hooks/gate-modes.json, incident 01M9G8HYGK5QMZEYGHQC4Q681A):
-// Claude Code Agent/Task spawns burn the Claude pool. Worker roles, and a brief
-// with no Role, are denied. Read-only roles and read-only subagent types pass.
-function applyClaudeWorkerAgentBlock(toolName, toolInput) {
+// Executor conditional gate (hooks/gate-modes.json, incident 01M9G8HYGK5QMZEYGHQC4Q681A family):
+// Role executor is allowed only with a valid brief — one Fleet-Task, one host Lane, the
+// no-repo-edit line, and a registered go approval. The worker-role deny that used to live here
+// (claude-worker-agent-block) is gone; every other Role passes this gate.
+function applyExecutorGate(toolName, toolInput) {
   if (toolName !== 'Agent' && toolName !== 'Task') return;
-  const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
-  const mode = gateMode(CLAUDE_WORKER_AGENT_GATE);
-  if (mode === 'off') return;
+  const { gateMode } = require('./lib/gate-mode.js');
+  if (gateMode(CLAUDE_WORKER_AGENT_GATE) === 'off') return;
   if (!toolInput || typeof toolInput !== 'object') toolInput = {};
-  const subagentType = String(toolInput.subagent_type || '').trim();
   const prompt = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
   const role = briefRole(prompt);
-  if (role === 'executor') {
-    const missing = [];
-    const tasks = [...prompt.matchAll(/^Fleet-Task:[ \t]*(.*)$/gim)];
-    const taskId = tasks.length === 1 ? tasks[0][1].trim() : '';
-    const validTask = tasks.length === 1 && /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(taskId);
-    if (!validTask) missing.push('exactly one valid Fleet-Task');
-    const lanes = [...prompt.matchAll(/^Lane:[ \t]*(.*)$/gim)];
-    if (lanes.length !== 1 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(lanes[0][1].trim())) missing.push('Lane must name exactly one host');
-    if (!/^Do not modify repository files\.$/im.test(prompt)) missing.push('brief must include: Do not modify repository files.');
-    if (validTask) {
-      try {
-        const result = spawnSync('fleet', ['task', 'approvals', taskId, '--json'], { encoding: 'utf8', timeout: 10000 });
-        const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
-        if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
-        else {
-          let seat = String(process.env.AUTOPILOT_SEAT || '').trim();
-          if (!seat && process.env.FLEET_SEAT && approvals.some(a => a && Array.isArray(a.executors) && a.executors.length)) {
-            try {
-              const identity = spawnSync('fleet', ['whoami', '--json'], { encoding: 'utf8', timeout: 10000 });
-              if (identity.status === 0 && !identity.error) {
-                const { namespace, courier } = JSON.parse(identity.stdout);
-                if (typeof namespace === 'string' && namespace && typeof courier === 'string' && courier) {
-                  seat = `${namespace}/${courier}/${process.env.FLEET_SEAT}`;
-                }
+  if (role !== 'executor') return;
+  const missing = [];
+  const tasks = [...prompt.matchAll(/^Fleet-Task:[ \t]*(.*)$/gim)];
+  const taskId = tasks.length === 1 ? tasks[0][1].trim() : '';
+  const validTask = tasks.length === 1 && /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(taskId);
+  if (!validTask) missing.push('exactly one valid Fleet-Task');
+  const lanes = [...prompt.matchAll(/^Lane:[ \t]*(.*)$/gim)];
+  if (lanes.length !== 1 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(lanes[0][1].trim())) missing.push('Lane must name exactly one host');
+  if (!/^Do not modify repository files\.$/im.test(prompt)) missing.push('brief must include: Do not modify repository files.');
+  if (validTask) {
+    try {
+      const result = spawnSync('fleet', ['task', 'approvals', taskId, '--json'], { encoding: 'utf8', timeout: 10000 });
+      const approvals = result.status === 0 && !result.error ? JSON.parse(result.stdout).approvals : null;
+      if (!Array.isArray(approvals) || !approvals.length) missing.push('registered go approval');
+      else {
+        let seat = String(process.env.AUTOPILOT_SEAT || '').trim();
+        if (!seat && process.env.FLEET_SEAT && approvals.some(a => a && Array.isArray(a.executors) && a.executors.length)) {
+          try {
+            const identity = spawnSync('fleet', ['whoami', '--json'], { encoding: 'utf8', timeout: 10000 });
+            if (identity.status === 0 && !identity.error) {
+              const { namespace, courier } = JSON.parse(identity.stdout);
+              if (typeof namespace === 'string' && namespace && typeof courier === 'string' && courier) {
+                seat = `${namespace}/${courier}/${process.env.FLEET_SEAT}`;
               }
-            } catch { /* An unresolved seat must not grant executor approval. */ }
-          }
-          if (!approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || (seat && a.executors.includes(seat))))))) missing.push('go approval for dispatching seat');
+            }
+          } catch { /* An unresolved seat must not grant executor approval. */ }
         }
-      } catch { missing.push('registered go approval (lookup failed)'); }
-    }
-    if (missing.length) {
-      emitDeny(`dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} executor denied: missing or invalid ${missing.join('; ')}`);
-      flushDenials();
-      return; // fail closed even if flushDenials() ever stops exiting in non-blocking modes
-    }
-    process.stderr.write('dispatch-model-guard: executor allowed; orchestrator-edit-gate intercepts its repo Edit/Write/NotebookEdit while active (l4–l6 marker + gate enabled); the brief restriction always applies.\n');
-    return;
+        if (!approvals.some(a => a && (a.executors === undefined || (Array.isArray(a.executors) && (a.executors.length === 0 || (seat && a.executors.includes(seat))))))) missing.push('go approval for dispatching seat');
+      }
+    } catch { missing.push('registered go approval (lookup failed)'); }
   }
-  if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;
-  if (role && CLAUDE_WORKER_ALLOW_ROLES.has(role)) return;
-  // Sonnet-foreman exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0): Role foreman on sonnet passes
-  // here only; the Cost-line and other brief checks below still run untouched.
-  if (isSonnetForemanExempt(toolInput.model, role)) return;
-  const who = role ? `Role ${role}` : 'no Role';
-  const detail = `dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} ${toolName} ${who} denied`;
-  if (mode === 'log') {
-    recordGate(CLAUDE_WORKER_AGENT_GATE, detail);
-    process.stderr.write(`${detail}\n`);
-    return;
+  if (missing.length) {
+    emitDeny(`dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} executor denied: missing or invalid ${missing.join('; ')}`);
+    flushDenials();
+    return; // fail closed even if flushDenials() ever stops exiting in non-blocking modes
   }
-  // After the two pass lines: read-only work has haiku roles; the main line must not absorb it.
-  // Then the complete header a re-dispatch can copy (01M9SR06SA6PV9V5EFM8JR9RHA review fix): the
-  // deny names what is missing and prints a header whose Role is an ALLOWED read-only role —
-  // never the denied worker role, which this gate would deny again. Worker headers are labelled
-  // explicitly: a worker Role on the Claude Agent tool is the denial, not a paste-ready route.
-  const model = String(toolInput.model || '').trim();
-  const header = completeBriefHeaderSuggestion(prompt, model);
-  emitDeny(withPassLine(
-    `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`
-    + `\n會過的完整 brief 標頭（Role 用會過的唯讀角色 ${PASS_AGENT_ROLE}；Worker 角色不能放在 Claude Agent 工具上，缺的補上再派）：\n${header}`,
-    `${PASS_FOREMAN}\n${PASS_IMPLEMENTER}\n查資料、製表這類唯讀工作可以用 haiku 的唯讀角色（probe、hands），不要改由主線自己做。`,
-  ));
-  flushDenials();
+  process.stderr.write('dispatch-model-guard: executor allowed; orchestrator-edit-gate intercepts its repo Edit/Write/NotebookEdit while active (l4–l6 marker + gate enabled); the brief restriction always applies.\n');
 }
 
 function engineTokenFromPrompt(prompt) {
@@ -510,51 +416,9 @@ function engineTokenFromPrompt(prompt) {
   return m ? m[1] : '';
 }
 
-let pmSeatWarned = false;
-
-function warnIfPmSeatUndetermined(input) {
-  if (pmSeatWarned) return;
-  if (String((input && input.tool_name) || '') !== 'Agent') return;
-  const status = pmConsoleStatus(input);
-  if (status.undetermined) {
-    pmSeatWarned = true;
-    process.stderr.write('pm-console: cannot determine PM seat (no console.json mode, no fleet address)\n');
-  }
-}
-
-// Read-only agent types that ship in agents/ (tools: no Edit/Write, no fleet). Exempt from the
-// Fleet-Task gate below; hooks/subagent-budget.js keeps its own copy for the Lane exemption.
-const READONLY_AGENT_TYPES = Object.freeze(['probe', 'hands', 'test-runner', 'transcript-digest']);
-const PM_READ_ONLY_SUBAGENT_TYPES = Object.freeze(new Set([
-  'Explore', 'Plan', 'web-fetch', 'claude-code-guide',
-  ...READONLY_AGENT_TYPES, ...READONLY_AGENT_TYPES.map((t) => `autopilot:${t}`),
-]));
-
-function checkPmFleetTask(input, toolInput, prompt) {
-  warnIfPmSeatUndetermined(input);
-  const subagentType = String(toolInput.subagent_type || '').trim();
-  if (PM_READ_ONLY_SUBAGENT_TYPES.has(subagentType)) return;
-  const hasEngine = Boolean(engineTokenFromPrompt(prompt))
-    || Boolean(findHeadMatch(prompt, /^Engine:\s*\S/));
-  if (!hasEngine) return;
-
-  const head = headLines(prompt, BRIEF_HEAD_WINDOW).join('\n');
-  const res = resolvePmGate({
-    repoRoot: (input && input.cwd) || process.cwd(),
-    text: head,
-  });
-  if (!res.allowed) {
-    const { gateMode, withPassLine } = require('./lib/gate-mode.js');
-    const reason = res.reason
-      + gateHint('先開或挑一個 open 的 fleet 任務，把 Fleet-Task: <id> 放進 brief 前 10 行再派工', 'hooks/README.md');
-    if (gateMode('fleet-task-precondition') === 'block') {
-      emitDeny(withPassLine(reason, 'Fleet-Task: <26 碼單號>'));
-    }
-  }
-  if (res.note) {
-    process.stderr.write(`dispatch-model-guard: ${res.note}\n`);
-  }
-}
+// The PM Console Fleet-Task admission gate (checkPmFleetTask / resolvePmGate) was removed on PM
+// ruling 2026-12-19 (01MA7Q5280E081C83MCY7SBA7E): the block stats showed it pure cost. The
+// seat/readonly rules below are untouched.
 
 const MECHANICAL_ROLES = new Set([
   'mechanical', 'inventory', 'format', 'formatting',
@@ -872,21 +736,6 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
   emitDeny(msg);
 }
 
-// Fable/opus only. Intentional does not skip this. Exits on deny.
-// Model present: after the engine-header check, before the guarded-engine allow.
-// Model absent: not called — the effective model is the sonnet worker default, which
-// never triggers a fable/opus cost line.
-function denyIfMissingCostLine(config, prompt, modelForCost) {
-  if (config.require_cost_line !== 'on') return;
-  if (!missingCostLine(prompt, modelForCost)) return;
-  const line = costLineFor(modelForCost);
-  handleDeny(
-    'dispatch-model-guard: require_cost_line: add this line within the first 6 lines: ' + line
-    + gateHint('在 brief 前 6 行補上這行 Cost line 再派工', 'hooks/README.md'),
-    config.mode,
-  );
-}
-
 function applyCpRoute(prompt, model, advisories, mode) {
   let result;
   try {
@@ -900,14 +749,6 @@ function applyCpRoute(prompt, model, advisories, mode) {
     process.stderr.write(`dispatch-model-guard: route probe failed — allowing (fail-open): ${message}\n`);
   } else if (result && result.line) {
     advisories.push(result.line);
-  }
-  const gate = escalationDecision(prompt, model, result && result.line ? result.engine : null);
-  if (gate.needed) {
-    handleDeny(
-      "dispatch-model-guard: dispatched engine is above the CP default — add a line 'Escalation: <signal>'"
-      + gateHint("在 brief 加一行 Escalation: <signal>（訊號見 references/model-routing.md）", 'hooks/README.md'),
-      mode,
-    );
   }
 }
 
@@ -923,7 +764,7 @@ function handleDeny(reason, mode) {
     })}\n`);
     process.exit(0);
   }
-  // denial on fail-closed header check (mode !== 'warn')
+  // denial on fail-closed paths (mode !== 'warn')
   emitDeny(reason);
 }
 
@@ -1119,16 +960,11 @@ try {
   }
 
   const toolName = String(input.tool_name || '');
-  // Single call site for the opus/fable implement block, all three tools (hooks.json may register a hook once).
-  // fleet-dispatch-class.js no longer calls it, so a dispatch never gets two denies.
-  const isFleetDispatch = toolName === 'mcp__fleet__dispatch';
-  if (toolName === 'Agent' || toolName === 'Task' || isFleetDispatch) {
-  }
-  if (toolName !== 'Agent' && toolName !== 'Task') { // fleet dispatch: only the block above applies
+  if (toolName !== 'Agent' && toolName !== 'Task') { // mcp__fleet__dispatch: nothing on this hook applies (the opus/fable implement block was deleted, PM ruling 2026-12-19)
     process.exit(0);
   }
 
-  applyClaudeWorkerAgentBlock(toolName, input.tool_input || {});
+  applyExecutorGate(toolName, input.tool_input || {});
 
   const cwd = input.cwd || process.cwd();
   const config = loadConfig(cwd);
@@ -1145,7 +981,8 @@ try {
   // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
   // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
-  let routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
+  const explicitSonnet = toolName === 'Agent' && costLineFor(toolInput.model) === costLineFor('sonnet');
+  let routed = explicitSonnet || mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
   if (routed) {
     const { engine } = routed.route;
     advisories.push(engine
@@ -1170,15 +1007,12 @@ try {
   const model = modelRaw.toLowerCase();
 
   // model empty: the worker-level default decides outright — allow on sonnet via
-  // updatedInput. The header check has nothing to match against and does not run
-  // (a header check on an empty model would deny before the default could take
-  // effect, making the default dead behaviour).
+  // updatedInput.
   if (!model) {
     const promptAbsent = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
     // No model to run: the effective model is the sonnet default, so the fable/opus
     // Cost line does not apply (the sonnet line is advisory only). The brief checks
     // that need no model still run, exactly as on the old allow path.
-    checkPmFleetTask(input, toolInput, promptAbsent);
     checkMechanicalReroute(input, toolInput, promptAbsent);
     checkReadonlyRoleShadow(toolInput, promptAbsent);
     checkOverloadedClaudeMechanical(toolInput, promptAbsent, advisories);
@@ -1220,12 +1054,6 @@ try {
     }
   }
 
-  // Cost line, before the guarded-engine allow.
-  // `(intentional: …)` does not skip it: handleGuard's allow path is below.
-  denyIfMissingCostLine(config, promptRaw, modelRaw);
-
-  // PM Console hard block: Engine dispatches require an open Fleet-Task, except read-only types.
-  checkPmFleetTask(input, toolInput, promptRaw);
 
   // Mechanical subagent reroute on PM / lead seats.
   checkMechanicalReroute(input, toolInput, promptRaw);

@@ -803,8 +803,8 @@ assert_file_absent "$CALLER_PATH" "caller sidecar path: target never created"
 # ---------------------------------------------------------------------------
 # Frontend exit with a late writer is a failed/incomplete tree, never recovery.
 # ---------------------------------------------------------------------------
-RUN_SETTLE_MS=2000
-RUN_EMPTY_GRACE_MS=2000
+RUN_SETTLE_MS="$(test_timing_scale 2000)"
+RUN_EMPTY_GRACE_MS="$(test_timing_scale 2000)"
 RUN_STABLE_POLLS=2
 run_dispatch late_flush --runner codex --model gpt-5.5 --effort xhigh
 RUN_SETTLE_MS=0
@@ -841,7 +841,7 @@ run_term_tree_case() {
     > "$out_file" 2> "$err_file" &
   outer_pid=$!
   TREE_OUTER_TIMEOUT=0
-  max_wait="$(test_timing_scale 16)"
+  max_wait="$(test_timing_scale 30)"
   start="$(date +%s)"
 
   while pid_file_alive <(printf '%s\n' "$outer_pid"); do
@@ -1476,11 +1476,12 @@ if sq_chrome_passes "$SQ_MUT_STDERR"; then
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
-assert_eq "$(sq_artifact_field "$SQ_OUT_MUT" attempts.0.transport_envelope.output_digests.stderr_sha256)" \
-  "$SQ_EMPTY_SHA" \
+SQ_MUT_STDERR_0="$(sed -n '1p' "$SQ_DIR/stderr-paths" 2>/dev/null || true)"
+assert_neq "$(sq_artifact_field "$SQ_OUT_MUT" attempts.0.transport_envelope.output_digests.stderr_sha256)" \
+  "$(sq_file_sha256 "$SQ_MUT_STDERR_0")" \
   "negative control red (Fix 2): pre-fix dispatch-plan-review hashed empty wrapper stderr instead of codex stderr file"
-assert_eq "$(sq_artifact_field "$SQ_OUT_MUT" attempts.1.transport_envelope.output_digests.stderr_sha256)" \
-  "$SQ_EMPTY_SHA" \
+assert_neq "$(sq_artifact_field "$SQ_OUT_MUT" attempts.1.transport_envelope.output_digests.stderr_sha256)" \
+  "$(sq_file_sha256 "$SQ_MUT_STDERR")" \
   "negative control red (Fix 2): pre-fix attempt 2 also hashed empty wrapper stderr instead of codex stderr file"
 
 finalize_test

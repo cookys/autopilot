@@ -2,8 +2,10 @@
 # LANE DISPATCH CALIBRATION (Fleet-Task 01M9E7214EB4450HE5XH3CGBDT): the lane dispatch ceiling is no longer a fixed
 # 40. The hook reads TWO sources for a lane's per-day dispatch counts:
 #   1. <liveBase>/subagent-budget/dispatch-history.jsonl — one line per counted dispatch EVENT of a lane
-#      ({lane, id, day}); the daily count is the number of DISTINCT ids of that day, so concurrent invocations never
-#      collapse a cumulative total.
+#      ({lane, id, day, corr}); the daily count is the number of DISTINCT ids of that day, so concurrent invocations
+#      never collapse a cumulative total. `id` is the identity of the TOOL INVOCATION (never the transcript name:
+#      two invocations of one session see the same transcript), `corr` is the dispatch-usage ledger identity of the
+#      same dispatch, so a dispatch recorded in BOTH sources counts once no matter which session requests the lane.
 #   2. the persistent dispatch-usage ledger (<state dir>/dispatch-usage-YYYYMM.jsonl): rows with a requester.lane,
 #      deduplicated by run_id — a lane with 14 days of recorded dispatch activity is calibrated on day one.
 # Calibration reads the 14 COMPLETED days PRECEDING today (today's own growing count never moves the ceiling during
@@ -29,6 +31,10 @@ HIST="$AUTOPILOT_LIVE_DIR/subagent-budget/dispatch-history.jsonl"
 # an explicit AUTOPILOT_STATE_DIR wins; an AUTOPILOT_LIVE_DIR without it is the isolation request the writer honours.
 STATE_DIR="$TEST_TMP/state"; mkdir -p "$STATE_DIR"
 export AUTOPILOT_STATE_DIR="$STATE_DIR"
+# The hook's dispatch-correlation identity reads these from the environment (a rail exports AUTOPILOT_PARENT_RUN_ID
+# to its child; a depth-0 session keys its ledger row by tool_use_id). This suite tests the hook in isolation, so
+# the rail identity must never leak in from the invoking session.
+unset AUTOPILOT_PARENT_RUN_ID AUTOPILOT_ROOT_RUN_ID
 mk() { node "$FIX" "$PROJ" "$1" "$NOW" "$2"; }
 same_lane() { node -e 'const [n,lane,extra]=process.argv.slice(1);const a=[];for(let i=0;i<+n;i++)a.push(Object.assign({id:`${lane}-${i}`,brief:[`Lane: ${lane}`],turns:1},JSON.parse(extra||"{}")));console.log(JSON.stringify(a))' "$1" "$2" "${3:-}"; }
 payload() {
@@ -161,8 +167,9 @@ mk usage113 "$(same_lane 113 usagelane)"
 expect_deny usage113 'Engine: sonnet\nLane: usagelane\ngo' "" "ledger source: 113 dispatches are over the calibrated ceiling 112"
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112, p90-calibrated" "ledger source: the warning is calibrated on the existing ledger, not the default 40"
 
-# A lane whose ledger rows are all of THIS session: the history events own them; the ledger must not double-count.
-# Same 90/day but written under the dispatching session id -> the hook's own-session skip leaves the lane unknown.
+# Ledger rows are NOT skipped by the requesting session (the old own-session skip double-counted the OTHER
+# direction): the same 90/day written under the dispatching session id still calibrates — the session is not the
+# dedupe key, the corr identity is.
 rm -f "$HIST"
 seed_usage selfsession '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
 node -e '
@@ -171,10 +178,40 @@ node -e '
   const file=path.join(dir, `dispatch-usage-${new Date(Number(now)).toISOString().slice(0,7).replace("-","")}.jsonl`);
   const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map((l)=>{const r=JSON.parse(l);r.requester.session_id=sid;return JSON.stringify(r);});
   fs.writeFileSync(file, rows.join("\n")+"\n");
-' "$STATE_DIR" selfsession "$NOW" self41
-mk self41 "$(same_lane 41 selfsession)"
-expect_deny self41 'Engine: sonnet\nLane: selfsession\ngo' "" "own-session ledger rows are skipped: 41 dispatches trip the default ceiling 40 (no double count)"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "own-session ledger rows: the default ceiling stands"
+' "$STATE_DIR" selfsession "$NOW" self60
+mk self60 "$(same_lane 60 selfsession)"
+expect_allow self60 'Engine: sonnet\nLane: selfsession\ngo' "" "ledger rows of the requesting session still count: 60 dispatches of a 90/day lane are under the calibrated ceiling"
+assert_not_contains "$__RUN_STDOUT" "lane_dispatch_max 40" "ledger rows of the requesting session are not skipped by session identity"
+# HISTORY-SOURCE OVERLAP: the same dispatch recorded in BOTH sources counts once, independent of session. The
+# history events carry corr = the ledger run_id; the ledger rows of that run_id are dropped for ANY session.
+# 7 ledger days of 8/day (56 run ids) + the same 56 dispatches re-recorded as today's history events (same corr,
+# the hook's own invocations of them): without the corr dedupe the ledger days would count 8 history ids + 8 runs
+# = 16 each, p90 = 16, ceiling 20 — and 15 dispatches would pass. With it each day counts once: p90 = 8,
+# ceiling 10, so 15 is denied.
+rm -f "$HIST"
+seed_usage overlap '8,8,8,8,8,8,8'
+node -e '
+  const fs=require("fs"), path=require("path");
+  const [dir,lane,now,histFile]=process.argv.slice(1);
+  const file=path.join(dir, `dispatch-usage-${new Date(Number(now)).toISOString().slice(0,7).replace("-","")}.jsonl`);
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map((l)=>JSON.parse(l));
+  const byDay=new Map();
+  for (const r of rows) {
+    if (r.status!=="running") continue; // one history event per dispatch, keyed by its start row
+    const day=new Date(r.started_at*1000).toISOString().slice(0,10);
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(r.run_id);
+  }
+  const hist=[];
+  for (const [day, runIds] of byDay) for (const runId of runIds) {
+    hist.push(JSON.stringify({lane, id:`inv:overlap-${runId}`, day, at:new Date(Number(now)).toISOString(), corr:runId}));
+  }
+  fs.mkdirSync(path.dirname(histFile), { recursive: true });
+  fs.writeFileSync(histFile, hist.join("\n")+"\n");
+' "$STATE_DIR" overlap "$NOW" "$HIST"
+mk overlap15 "$(same_lane 15 overlap)"
+expect_deny overlap15 'Engine: sonnet\nLane: overlap\ngo' "" "overlap: 15 dispatches trip the once-counted ceiling 10 (the overlapping ledger rows did not inflate it to 20)"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 10, p90-calibrated" "overlap: the ceiling counts the overlapping dispatch once"
 
 # ---- explicit config wins over calibration (operator override first) ------------------------------------------------
 seed_hist cfg90 '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
@@ -201,20 +238,44 @@ expect_allow rec1 'Engine: sonnet\nLane: rec\ngo' "" "record: the first dispatch
 assert_file_exists "$HIST" "record: the first dispatch of an empty window writes the history file"
 REC_LANES=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="rec"&&r.day===today);console.log(mine.length+" "+(mine.length===1&&typeof mine[0].id==="string"&&mine[0].id?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
 assert_eq "1 ok" "$REC_LANES" "record: exactly one event with an id for the first dispatch of the window"
-# A SECOND invocation of the same session on the same lane: the event id is the newest counted transcript, which is
-# unchanged, so the repeat must NOT add a second distinct id (one dispatch, one count).
+# A SECOND invocation of the same session on the same lane: the event id is the identity of THIS tool invocation
+# (tool_use_id, else a per-invocation random), NOT the transcript name — two invocations of one session see the
+# same transcript snapshot, so a transcript-derived id would collapse them into one event and undercount the day.
+# Every attempt is its own event: the second invocation appends a SECOND distinct id.
 fire rec1 'Engine: sonnet\nLane: rec\ngo'
-REC_LANES2=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="rec"&&r.day===today);const ids=new Set(mine.map(r=>r.id));console.log(mine.length+" "+ids.size+" "+(mine.length===2&&ids.size===1?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
-assert_eq "2 1 ok" "$REC_LANES2" "record: a repeat invocation of one dispatch appends an event but adds no second distinct id"
+REC_LANES2=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="rec"&&r.day===today);const ids=new Set(mine.map(r=>r.id));console.log(mine.length+" "+ids.size+" "+(mine.length===2&&ids.size===2?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
+assert_eq "2 2 ok" "$REC_LANES2" "record: two invocations of one session (same transcript) leave two distinct events (no collapse)"
+# DISPATCH-ATTEMPT IDENTITY, the reviewer's exact case: two SIMULTANEOUS dispatches of one session against the
+# SAME transcript snapshot (identical preceding transcript, one denied attempt among them) must not share an
+# event id. Same session, same fixture, two tool_use_ids fired concurrently: two events, two distinct ids.
+rm -f "$HIST"
+mk twin "$(same_lane 1 twin)"
+P1=$(payload twin 'Engine: sonnet\nLane: twin\ngo')
+P2=$(payload twin 'Engine: sonnet\nLane: twin\ngo')
+P1="${P1%\}},\"tool_use_id\":\"toolu_twin_a\"}"
+P2="${P2%\}},\"tool_use_id\":\"toolu_twin_b\"}"
+run_hook "$HOOK" "$P1" & pid1=$!
+run_hook "$HOOK" "$P2" & pid2=$!
+wait "$pid1" "$pid2" 2>/dev/null
+TWIN=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="twin"&&r.day===today);const ids=new Set(mine.map(r=>r.id));console.log(mine.length+" "+ids.size+" "+(mine.length===2&&ids.size===2&&ids.has("inv:toolu_twin_a")&&ids.has("inv:toolu_twin_b")?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
+assert_eq "2 2 ok" "$TWIN" "attempt identity: two simultaneous invocations of one session against the same transcript leave two distinct events keyed by their tool invocation"
 # A DENIED dispatch still records: the attempt was an eligible dispatch the ceiling saw. Ceiling 4 (explicit), 4
-# existing, the 5th is denied in remind mode — and the denial appends one more event.
+# existing, the 5th is denied in remind mode — and the denial appends one more event. A SECOND denied attempt of
+# the same lane creates no new transcript, so its event id must still be its own invocation identity: two denials,
+# two distinct ids (the collapse the old transcript-derived id caused).
 rm -f "$HIST"
 printf '{"subagent_budget":{"lane_dispatch_max":4}}' >"$AUTOPILOT_CONFIG_FILE"
 seed_hist deniedlane '4,4,4,4,4,4,4'
 mk denied5 "$(same_lane 5 deniedlane)"
 expect_deny denied5 'Engine: sonnet\nLane: deniedlane\ngo' "" "denied dispatch: the 5th is denied under the pinned ceiling 4"
-REC_DENIED=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="deniedlane"&&r.day===today);console.log(mine.length===1?"ok":"bad")' "$HIST" "$NOW" 2>&1)
-assert_eq "ok" "$REC_DENIED" "denied dispatch: the denied attempt appended one event of its own"
+D1=$(payload denied5 'Engine: sonnet\nLane: deniedlane\ngo')
+D2=$(payload denied5 'Engine: sonnet\nLane: deniedlane\ngo')
+D1="${D1%\}},\"tool_use_id\":\"toolu_denied_a\"}"
+D2="${D2%\}},\"tool_use_id\":\"toolu_denied_b\"}"
+run_hook "$HOOK" "$D1" >/dev/null 2>&1
+run_hook "$HOOK" "$D2" >/dev/null 2>&1
+REC_DENIED=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="deniedlane"&&r.day===today);const ids=new Set(mine.map(r=>r.id));console.log(mine.length+" "+ids.size+" "+(mine.length===3&&ids.size===3&&ids.has("inv:toolu_denied_a")&&ids.has("inv:toolu_denied_b")?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
+assert_eq "3 3 ok" "$REC_DENIED" "denied dispatch: two denied attempts of one lane (no new transcript) append two distinct events of their own"
 printf '{}\n' >"$AUTOPILOT_CONFIG_FILE"
 # Reviewers take no dispatch slot, so a reviewer-only session records nothing.
 rm -f "$HIST"
@@ -227,8 +288,9 @@ assert_file_absent "$HIST" "record: a reviewer-only dispatch writes no history r
 rm -f "$HIST"
 mk concA2 "$(same_lane 1 conc '{"id":"cA"}')"
 mk concB2 "$(same_lane 1 conc '{"id":"cB"}')"
-# Fire two payloads concurrently (same lane, distinct sessions). The fixture for each session holds one agent with a
-# DISTINCT id, so each invocation's newest counted transcript differs and each appends a distinct event.
+# Fire two payloads concurrently (same lane, distinct sessions). Each invocation's event id is its own tool
+# invocation identity (a per-invocation random here: the payloads carry no tool_use_id), so each appends a
+# distinct event no matter that the fixtures could look alike.
 P1=$(payload concA2 'Engine: sonnet\nLane: conc\ngo')
 P2=$(payload concB2 'Engine: sonnet\nLane: conc\ngo')
 run_hook "$HOOK" "$P1" & pid1=$!

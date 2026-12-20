@@ -1937,6 +1937,7 @@ lane_after_run_hook() {
   # Finding [resume-final-closeout]: a timeout that will resume is a handoff, not the
   # final attempt. The predecessor must not close out; the one-resume cap makes the
   # resumed process the final attempt, and that process owns the hook exactly once.
+  # 已知限制（PM 01MA8S6R5N 裁定）：前一輪依資格即抑制收尾；若 worktree 雜湊或殘留發布失敗（例如殘留目錄不可寫）使續派未啟動，該次逾時會失去收尾。人工補救：手動跑 lane 收尾或重派。
   if declare -F _resume_on_timeout_eligible >/dev/null 2>&1 && _resume_on_timeout_eligible; then
     return 0
   fi

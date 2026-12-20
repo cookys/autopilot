@@ -782,15 +782,30 @@ test('(l) an unmapped hash that matches no board seat is listed separately', asy
 
 // ---- round 3: fleet-gateway merge order and totals, stream settling, same-seat identity accumulation -------
 
-// A fake `fleet metrics current` binary: prints $FLEET_ROWS_JSON verbatim. The board's readFleet resolves the
-// binary through AUTOPILOT_FLEET_BIN / FLEET_BIN, so no real fleet is touched.
-function fakeFleet(rowsJson) {
+// A fake `fleet metrics fleet` binary: logs argv, answers 404 on the old `metrics current` query, and prints
+// rowsJson only for `metrics fleet seat.local_dispatch`. The board's readFleet resolves the binary through
+// AUTOPILOT_FLEET_BIN / FLEET_BIN, so no real fleet is touched.
+function fakeFleet(rowsJson, extra) {
   const dir = mk();
   const bin = path.join(dir, 'fleet');
-  fs.writeFileSync(bin, '#!/usr/bin/env bash\ncat <<\'EOF\'\n' + rowsJson + '\nEOF\n');
+  const log = path.join(dir, 'argv.log');
+  const notConfigured = extra && extra.notConfigured;
+  const script = notConfigured
+    ? '#!/usr/bin/env bash\n'
+      + 'printf \'%s\\n\' "$*" >> ' + JSON.stringify(log) + '\n'
+      + 'echo "fleet metrics: metrics not configured: add a [metrics] table (read_url, pinned_fingerprint_sha256) to hub.toml" >&2\n'
+      + 'exit 1\n'
+    : '#!/usr/bin/env bash\n'
+      + 'printf \'%s\\n\' "$*" >> ' + JSON.stringify(log) + '\n'
+      + 'if [ "$1 $2" = "metrics current" ]; then echo "404 unknown_query" >&2; exit 1; fi\n'
+      + 'if [ "$1" != "metrics" ] || [ "$2" != "fleet" ] || [ "$3" != "seat.local_dispatch" ]; then echo "unexpected fleet argv: $*" >&2; exit 1; fi\n'
+      + 'cat <<\'EOF\'\n' + rowsJson + '\nEOF\n';
+  fs.writeFileSync(bin, script);
   fs.chmodSync(bin, 0o755);
   return bin;
 }
+
+const fleetArgv = (bin) => fs.readFileSync(path.join(path.dirname(bin), 'argv.log'), 'utf8');
 
 test('(m) --fleet + gateway: fleet merges first, remote counts survive, gw totals reach merged.total', async () => {
   // remote-seat is the remote fleet seat whose X-Lane identity the gateway reports by lane hash; local-seat has
@@ -808,9 +823,11 @@ test('(m) --fleet + gateway: fleet merges first, remote counts survive, gw total
       window_15m: { requests: 6, output_tokens: 600, http_429: 0 },
     }],
   }));
+  // Adopted `metrics fleet --json` shape: an array of `metrics get` rows
+  // {seat, name, values, window_s, at_ms, age_s, stale}. Parser also accepts {rows:[...]}.
   const bin = fakeFleet(JSON.stringify([
-    { seat: 'local-seat', values: { running: 1, done_today: 2, refills_today: 1 } },
-    { seat: 'remote-seat', values: { running: 4, done_today: 9, refills_today: 2 } },
+    { seat: 'local-seat', name: 'seat.local_dispatch', values: { running: 1, done_today: 2, refills_today: 1 }, window_s: 600, at_ms: 1, age_s: 1, stale: false },
+    { seat: 'remote-seat', name: 'seat.local_dispatch', values: { running: 4, done_today: 9, refills_today: 2 }, window_s: 600, at_ms: 1, age_s: 1, stale: false },
   ]));
   try {
     const dir = seed([
@@ -854,9 +871,41 @@ test('(m) --fleet + gateway: fleet merges first, remote counts survive, gw total
     assert.strictEqual(lines[lines.length - 1], '本機路數 已用 5 / 92', `merged fleet sum: ${lines[lines.length - 1]}`);
     const totalLine = lines.find((l) => l.startsWith('TOTAL'));
     assert.ok(/\b6\b/.test(totalLine), `the TOTAL row shows the gw totals: ${totalLine}`);
+    const argv = fleetArgv(bin);
+    assert.match(argv, /^metrics fleet seat\.local_dispatch --json$/m, `the board reads seat metrics via metrics fleet: ${argv}`);
+    assert.doesNotMatch(argv, /metrics current/, 'the old current query is no longer called');
+    assert.doesNotMatch(plain.stderr, /unknown_query|404/, `404/unknown_query must not appear: ${plain.stderr}`);
+    assert.strictEqual(r.gw_in_flight, 1, 'each merged seat still carries gateway in-flight');
   } finally {
     await stub.close();
   }
+});
+
+test('--fleet parses {rows:[...]} from metrics fleet and does not call metrics current', async () => {
+  const bin = fakeFleet(JSON.stringify({
+    rows: [{ seat: 'remote-seat', name: 'seat.local_dispatch', values: { running: 3, done_today: 1, refills_today: 0 }, window_s: 600, at_ms: 1, age_s: 1, stale: false }],
+  }));
+  const dir = seed([row('rows-1', 'local-seat', { status: 'running', started_at: T(300), ended_at: null })]);
+  const env = { AUTOPILOT_FLEET_BIN: bin };
+  const out = await boardAsync(['--state-dir', dir, '--fleet'], env);
+  assert.strictEqual(cell(out, 'remote-seat').running_local, 3);
+  assert.strictEqual(cell(out, 'remote-seat').source, 'remote');
+  assert.strictEqual(out.fleet_local_used, 4);
+  const argv = fleetArgv(bin);
+  assert.match(argv, /^metrics fleet seat\.local_dispatch --json$/m);
+  assert.doesNotMatch(argv, /metrics current/, 'the old current query is no longer called');
+});
+
+test('--fleet relays metrics not configured verbatim and exits 3', () => {
+  const bin = fakeFleet('[]', { notConfigured: true });
+  const dir = seed();
+  const r = run(['--state-dir', dir, '--fleet'], { AUTOPILOT_FLEET_BIN: bin });
+  assert.strictEqual(r.status, 3, r.stderr);
+  assert.strictEqual(r.stdout, '');
+  assert.match(r.stderr, /^fleet metrics: metrics not configured: add a \[metrics\] table \(read_url, pinned_fingerprint_sha256\) to hub\.toml\n$/);
+  const argv = fleetArgv(bin);
+  assert.match(argv, /^metrics fleet seat\.local_dispatch --json$/m);
+  assert.doesNotMatch(argv, /metrics current/, 'the old current query is no longer called');
 });
 
 test('(n) gateway body over 1 MiB degrades to the reason line; a mid-body reset does not crash the read', async () => {

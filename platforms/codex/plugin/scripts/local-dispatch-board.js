@@ -51,16 +51,18 @@
 // --json adds gateway:{ok, url_source, error?, backends, total_in_use, cap}, mismatches[] and the gw_* seat
 // fields; the read is one awaited http request (5 s timeout) inside main(), so --json still prints one line.
 //
-// --fleet: after the local board, `fleet metrics current seat.local_dispatch --json` merges every seat that published
+// --fleet: after the local board, `fleet metrics fleet seat.local_dispatch --json` merges every seat that published
 // (each courier publishes only its own seat's row; see scripts/dispatch-board-publish.js) with the local rows by
-// seat name — a seat present in both keeps its local counts, remote-only seats join. Per-seat lines print
-// running / done_today / refills_today; the LAST line is `本機路數 已用 X / 92`, X the sum of every seat's running
-// (the fleet-wide local-engine lanes in use). The TOTAL row and the JSON total are re-summed over the MERGED
-// seats, so they never disagree with the rows on screen (grok g2 fleet-total-stale). When the read fails because
-// metrics are not configured on this host,
-// the CLI's own `metrics not configured` line is relayed verbatim on stderr and the exit code is 3 — never a
-// silently empty board. Any other fleet failure is one warn line and the local board prints as if --fleet were
-// absent (exit stays 0). --json merges into seats[] with source "local"|"remote" and adds fleet_local_used.
+// seat name — a seat present in both keeps its local counts, remote-only seats join. Seat metrics are read on
+// this courier path (`metrics fleet` for every seat, `metrics get` for one); `metrics current` is the hub TSDB
+// query set and answers 404 unknown_query for seat.*. Per-seat lines print running / done_today / refills_today
+// and, when the gateway read succeeded, each seat's gw_in_flight; the LAST line is `本機路數 已用 X / 92`, X the
+// sum of every seat's running (the fleet-wide local-engine lanes in use). The TOTAL row and the JSON total are
+// re-summed over the MERGED seats, so they never disagree with the rows on screen (grok g2 fleet-total-stale).
+// When the read fails because metrics are not configured on this host, the CLI's own `metrics not configured`
+// line is relayed verbatim on stderr and the exit code is 3 — never a silently empty board. Any other fleet
+// failure is one warn line and the local board prints as if --fleet were absent (exit stays 0). --json merges
+// into seats[] with source "local"|"remote" and adds fleet_local_used.
 //
 // Node >= 20.10, built-ins only.
 
@@ -280,10 +282,12 @@ function buildBoard(o, now, dateStart, rows) {
 
 // ---- the fleet read (--fleet) ------------------------------------------------------------------------------
 // One row per seat that published seat.local_dispatch (scripts/dispatch-board-publish.js, once per ledger write,
-// 5 s throttled per seat). The reader side is `fleet metrics current seat.local_dispatch --json`: the CLI prints
-// the reply's rows array, or fails with exit 1 and an error line on stderr. Row shapes seen in the fleet repo,
-// parsed leniently (numbers only, never a row body):
-//   {"seat": <addr>, "values": {running, done_today, refills_today}}   (seat-metric row, the publisher's shape)
+// 5 s throttled per seat). The reader side is `fleet metrics fleet seat.local_dispatch --json`: the CLI prints
+// every seat's latest value (an array, or {rows:[...]}), or fails with exit 1 and an error line on stderr.
+// Row shapes parsed leniently (numbers only, never a row body):
+//   {"seat": <addr>, "name": "seat.local_dispatch", "values": {running, done_today, refills_today}, ...}
+//     (the `metrics get` row; `metrics fleet` is every seat's latest of that shape)
+//   {"seat": <addr>, "values": {running, done_today, refills_today}}
 //   {"labels": {seat, ...}, "value": n} / {"labels": {...}, "values": {...}} / {"seat", "value"} / bare number
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
 const METRIC_KEYS = ['running', 'done_today', 'refills_today'];
@@ -320,31 +324,33 @@ function fleetBin(env) {
   return (env && (env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN)) || 'fleet';
 }
 
-// `fleet metrics current seat.local_dispatch --json` -> { ok: true, rows } | { ok: false, notConfigured, message }.
+// `fleet metrics fleet seat.local_dispatch --json` -> { ok: true, rows } | { ok: false, notConfigured, message }.
 // notConfigured: the CLI's own `metrics not configured` line is relayed verbatim (caller exits 3 with it).
+// Seat metrics live on the courier path (`metrics fleet` / `metrics get`); `metrics current` is the hub TSDB
+// query set (m1_probe, llmgw_*) and answers 404 unknown_query for seat.*.
 function readFleet(env) {
   const bin = fleetBin(env);
   let r;
   try {
-    r = spawnSync(bin, ['metrics', 'current', FLEET_METRIC, '--json'],
+    r = spawnSync(bin, ['metrics', 'fleet', FLEET_METRIC, '--json'],
       { encoding: 'utf8', timeout: 20_000, env: env || process.env });
   } catch (e) {
-    return { ok: false, notConfigured: false, message: `fleet metrics current failed to start: ${e && e.message ? e.message : e}` };
+    return { ok: false, notConfigured: false, message: `fleet metrics fleet failed to start: ${e && e.message ? e.message : e}` };
   }
   const errText = String((r && r.stderr) || '').trim();
   const notCfg = /metrics not configured/i;
   if (r && r.status !== 0) {
-    const line = errText.split('\n').pop() || `fleet metrics current exited ${r.status}`;
+    const line = errText.split('\n').pop() || `fleet metrics fleet exited ${r.status}`;
     return { ok: false, notConfigured: notCfg.test(line) || notCfg.test(String((r && r.stdout) || '')), message: line };
   }
   const text = String((r && r.stdout) || '').trim();
   if (!text) return { ok: true, rows: [] };
   let doc;
-  try { doc = JSON.parse(text); } catch (_) { return { ok: false, notConfigured: false, message: 'fleet metrics current did not answer JSON' }; }
+  try { doc = JSON.parse(text); } catch (_) { return { ok: false, notConfigured: false, message: 'fleet metrics fleet did not answer JSON' }; }
   if (Array.isArray(doc)) return { ok: true, rows: doc };
   if (doc && typeof doc === 'object' && Array.isArray(doc.rows)) return { ok: true, rows: doc.rows };
   if (doc && typeof doc === 'object' && doc.seat !== undefined) return { ok: true, rows: [doc] };
-  return { ok: false, notConfigured: false, message: 'fleet metrics current answered an unexpected JSON shape' };
+  return { ok: false, notConfigured: false, message: 'fleet metrics fleet answered an unexpected JSON shape' };
 }
 
 // Local rows win on a seat present in both (this host just counted them); remote-only seats join, sorted after.

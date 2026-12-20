@@ -150,6 +150,59 @@ CFG_SIZE_CFG="$(cfg size)"
 # one JSON line appended per finished run, EVERY engine. Unset -> the launcher stays silent.
 CFG_ENGINE_STATS="$(cfg paths engine_stats)"
 
+# --- durable completion queue (Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E; PM 01MA9QNG17 裁 B) --------
+# ticket-run.sh owns the completion rows today (COMPLETION_ENABLED needs a claim token + version
+# in its env, which the lane launcher never carries), so a lane attempt that ends committed left
+# NO (task, sha) row: the refill re-drive / completion-repair reserve path never fired. This is
+# the ONE lane-side writer path (the two paths never coexist: the delegated ticket-run closeout
+# keeps its own writer for the routes that carry a claim). Identity resolution mirrors
+# refill-completion-redrive.js exactly — the task's CURRENT claim under
+# active/<task>/*/claim.json gives version + fencing token; the store location is the queue's
+# own default resolution (REFILL_CLAIM_STORE env), so every reader finds the same rows. An
+# unreadable/absent claim leaves COMPLETION_ROW_ENABLED=0: nothing is written, never fabricated.
+COMPLETION_QUEUE_JS="${AUTOPILOT_COMPLETION_QUEUE_JS:-$SCRIPT_DIR/lib/completion-queue.js}"
+COMPLETION_ROW_ENABLED=0
+COMPLETION_CLAIM_VERSION=""
+COMPLETION_CLAIM_TOKEN=""
+if [ -r "$COMPLETION_QUEUE_JS" ]; then
+  COMPLETION_CLAIM_VERSION="$(node -e '
+    const fs = require("fs"), path = require("path");
+    const [store, task] = process.argv.slice(1);
+    let dir; try { dir = path.join(store, "active", task); } catch { process.exit(0); }
+    let names; try { names = fs.readdirSync(dir); } catch { process.exit(0); }
+    for (const v of names.sort()) {
+      try {
+        const c = JSON.parse(fs.readFileSync(path.join(dir, v, "claim.json"), "utf8"));
+        if (c && c.fencing) { process.stdout.write(v); break; }
+      } catch { /* not a claim dir */ }
+    }
+  ' "${REFILL_CLAIM_STORE:-${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-claims}" "$TASK" 2>/dev/null || true)"
+  if [ -n "$COMPLETION_CLAIM_VERSION" ]; then
+    COMPLETION_CLAIM_TOKEN="$(node -e '
+      const fs = require("fs"), path = require("path");
+      const [store, task, version] = process.argv.slice(1);
+      try {
+        const c = JSON.parse(fs.readFileSync(path.join(store, "active", task, version, "claim.json"), "utf8"));
+        if (c && typeof c.fencing === "string" && c.fencing) process.stdout.write(c.fencing);
+      } catch {}
+    ' "${REFILL_CLAIM_STORE:-${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-claims}" "$TASK" "$COMPLETION_CLAIM_VERSION" 2>/dev/null || true)"
+  fi
+  [ -n "$COMPLETION_CLAIM_TOKEN" ] && COMPLETION_ROW_ENABLED=1
+fi
+# One row per committed attempt: the SAME completion-queue.js enqueue verb and parameter format
+# ticket-run.sh's completion_open_row uses (--task --version --token --sha --attempt --branch
+# --repo). Enqueue is idempotent on (task, sha) and fenced by the claim's current token; a
+# refusal is logged (lane log), never fatal — the run's own verdict stands either way.
+completion_write_row() { # $1=sha $2=branch $3=attempt-id
+  [ "$COMPLETION_ROW_ENABLED" = 1 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  node "$COMPLETION_QUEUE_JS" enqueue \
+    --task "$TASK" --version "$COMPLETION_CLAIM_VERSION" --token "$COMPLETION_CLAIM_TOKEN" --sha "$1" \
+    ${3:+--attempt "$3"} \
+    --branch "${2:-}" --repo "$CFG_PATHS_REPO" >/dev/null 2>&1 || \
+    lane_log "completion_enqueue_failed $TASK ${1:0:12}"
+}
+
 # expand() and CHILD_ID are defined BEFORE the first load_engine_fields call below: the loader
 # ends with CHILD_ID="$(expand ...)", and a function definition is not a call-time binding —
 # under set -u an unbound variable in a substitution kills the script at startup (bash -n cannot
@@ -1026,6 +1079,14 @@ attempt_loop() {
     cp -f "$RESULT_JSON_FILE" "$CFG_PATHS_RUNS/$RUN_ID/$attempt/impl.json" 2>/dev/null || true
     ev --event attempt run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$cur" impl_status="$IMPL_STATUS" dispatch_rc="$rc"
     lane_log "attempt $SHORT engine=$cur class=$ATTEMPT_CLASS status=$IMPL_STATUS rc=$rc"
+    # The durable completion row of THIS attempt (Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E):
+    # written when the attempt's implementation result is committed (a commit exists on the
+    # branch, not yet merged) — the same completion-queue.js enqueue format ticket-run uses.
+    # A non-committed result writes nothing (the negative control N10 proves it); enqueue is
+    # idempotent on (task, sha), so a later round of the same sha never duplicates a row.
+    if [ "$IMPL_STATUS" = "committed" ] && [[ "$st_commit" =~ ^[0-9a-f]{40}$ ]]; then
+      completion_write_row "$st_commit" "$branch" "$attempt"
+    fi
     # A dispatch that printed NO parseable result JSON is an unknown verdict whatever
     # the receipt says: a fallback attempt must NEVER fire on it (the receipt then
     # classifies `unknown` from a hook that never ran — dispatching again on top of

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # LANE DISPATCH CALIBRATION (Fleet-Task 01M9E7214EB4450HE5XH3CGBDT): the lane dispatch ceiling is no longer a fixed
-# 40. The hook keeps <liveBase>/subagent-budget/dispatch-history.jsonl (one row per counted dispatch of a lane:
-# {lane, day, n}); with >= 7 days of history inside the last 14 the ceiling is floor(p90(daily n) * 1.25), floored
-# up to lane_dispatch_max; fewer days fall back to the configured ceiling. An explicit lane_dispatch_max (env or
+# 40. The hook reads TWO sources for a lane's per-day dispatch counts:
+#   1. <liveBase>/subagent-budget/dispatch-history.jsonl — one line per counted dispatch EVENT of a lane
+#      ({lane, id, day}); the daily count is the number of DISTINCT ids of that day, so concurrent invocations never
+#      collapse a cumulative total.
+#   2. the persistent dispatch-usage ledger (<state dir>/dispatch-usage-YYYYMM.jsonl): rows with a requester.lane,
+#      deduplicated by run_id — a lane with 14 days of recorded dispatch activity is calibrated on day one.
+# Calibration reads the 14 COMPLETED days PRECEDING today (today's own growing count never moves the ceiling during
+# the day's own spike) and needs >= 7 such days; then ceiling = floor(p90(daily n) * 1.25) with NO floor (a quiet
+# lane gets a quiet ceiling). Fewer days fall back to the configured ceiling. An explicit lane_dispatch_max (env or
 # config) always wins. The warning names the effective ceiling and its source (p90-calibrated / config / default).
 # Sandbox: HOME, AUTOPILOT_LIVE_DIR (lib.sh), TMPDIR all live under TEST_TMP; the history file is written there.
 . "$(dirname "$0")/lib.sh"
@@ -19,6 +25,10 @@ git -C "$REPO" init -q 2>/dev/null
 PROJ="$TEST_TMP/claude/projects/p"; mkdir -p "$PROJ"
 HOOK=subagent-budget.js
 HIST="$AUTOPILOT_LIVE_DIR/subagent-budget/dispatch-history.jsonl"
+# The persistent dispatch-usage ledger lives in the state dir. Isolation mirrors lib/dispatch-usage.js ledgerDir:
+# an explicit AUTOPILOT_STATE_DIR wins; an AUTOPILOT_LIVE_DIR without it is the isolation request the writer honours.
+STATE_DIR="$TEST_TMP/state"; mkdir -p "$STATE_DIR"
+export AUTOPILOT_STATE_DIR="$STATE_DIR"
 mk() { node "$FIX" "$PROJ" "$1" "$NOW" "$2"; }
 same_lane() { node -e 'const [n,lane,extra]=process.argv.slice(1);const a=[];for(let i=0;i<+n;i++)a.push(Object.assign({id:`${lane}-${i}`,brief:[`Lane: ${lane}`],turns:1},JSON.parse(extra||"{}")));console.log(JSON.stringify(a))' "$1" "$2" "${3:-}"; }
 payload() {
@@ -33,7 +43,8 @@ payload() {
 fire() { run_hook "$HOOK" "$(payload "$@")"; }
 expect_deny() { fire "$1" "$2" "${3:-}"; assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "${4:-}: denied"; }
 expect_allow() { fire "$1" "$2" "${3:-}"; assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "${4:-}: not denied"; assert_eq 0 "$__RUN_EXIT" "${4:-}: exit 0"; }
-# seed_hist <lane> <comma-separated daily counts>: one history row per day (day = NOW - i days); a 0 count is skipped.
+# seed_hist <lane> <comma-separated daily counts over the COMPLETED days>: one event row per unit of a day
+# (day = NOW - (i+1) days; a 0 count is skipped). Distinct ids per day make the day's count = number of ids.
 seed_hist() {
   node -e '
     const fs=require("fs"), path=require("path");
@@ -43,14 +54,39 @@ seed_hist() {
     countsArg.split(",").forEach((s,i)=>{
       const n=Number(s.trim());
       if (!(n>=1)) return;
-      const day=new Date(Number(now)-i*86400000).toISOString().slice(0,10);
-      rows.push(JSON.stringify({lane, day, n, at:new Date(Number(now)).toISOString()}));
+      const day=new Date(Number(now)-(i+1)*86400000).toISOString().slice(0,10);
+      for (let k=0;k<n;k++) rows.push(JSON.stringify({lane, id:`${lane}-${i}-${k}`, day, at:new Date(Number(now)).toISOString()}));
     });
     fs.writeFileSync(file, rows.length?rows.join("\n")+"\n":"");
   ' "$HIST" "$1" "$NOW" "$2"
 }
+# seed_usage <lane> <comma-separated daily counts over the COMPLETED days>: dispatch-usage ledger rows in the UTC
+# month of each day (a start row + a finished row of the SAME run_id must collapse to one dispatch).
+seed_usage() {
+  node -e '
+    const fs=require("fs"), path=require("path");
+    const [dir,lane,now,countsArg]=process.argv.slice(1);
+    fs.mkdirSync(dir, { recursive: true });
+    const byMonth=new Map();
+    countsArg.split(",").forEach((s,i)=>{
+      const n=Number(s.trim());
+      if (!(n>=1)) return;
+      const ms=Number(now)-(i+1)*86400000;
+      const d=new Date(ms);
+      const ym=`${d.getUTCFullYear()}${String(d.getUTCMonth()+1).padStart(2,"0")}`;
+      let rows=byMonth.get(ym); if (!rows) { rows=[]; byMonth.set(ym, rows); }
+      for (let k=0;k<n;k++) {
+        const run_id=`${lane}-u${i}-${k}`;
+        const base={schema:"dispatch_usage/1", run_id, status:"done", started_at:Math.floor(ms/1000), ended_at:Math.floor(ms/1000)+5, runner:"claude", usage:{input_tokens:1,output_tokens:1}, usage_source:"provider_response", provider_session_id:`ps-${run_id}`, requester:{member:null, session_id:"other-session", lane}};
+        rows.push(JSON.stringify(base));
+        rows.push(JSON.stringify(Object.assign({}, base, {status:"running", ended_at:null})));
+      }
+    });
+    for (const [ym, rows] of byMonth) fs.writeFileSync(path.join(dir, `dispatch-usage-${ym}.jsonl`), rows.join("\n")+"\n");
+  ' "$STATE_DIR" "$1" "$NOW" "$2"
+}
 
-# ---- p90 calibration: 14 days of 90/day -> ceiling floor(90*1.25)=112, source p90-calibrated -----------------------
+# ---- p90 calibration: 14 COMPLETED days of 90/day -> ceiling floor(90*1.25)=112, source p90-calibrated ------------
 seed_hist cal90 '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
 mk cal60 "$(same_lane 60 cal90)"
 expect_allow cal60 'Engine: sonnet\nLane: cal90\ngo' "" "p90: 60 dispatches of a 90/day lane are under the calibrated ceiling"
@@ -59,22 +95,48 @@ expect_deny cal113 'Engine: sonnet\nLane: cal90\ngo' "" "p90: 113 dispatches are
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112, p90-calibrated" "p90: warning names the calibrated ceiling and its source"
 
 # p90 is the nearest-rank ceiling index over the 14 daily counts (index ceil(0.9*14)-1 = 12, the 13th largest):
-# 13 days of 20 + 1 day of 3 -> p90 = 20, ceiling floor(20*1.25) = 25, but the floor is lane_dispatch_max 40.
+# 13 days of 20 + 1 day of 3 -> p90 = 20, ceiling floor(20*1.25) = 25. There is NO floor: the default 40 does not
+# hold a quiet lane up (an operator who wants 40 sets lane_dispatch_max explicitly).
 seed_hist cal20 '20,20,20,20,20,20,20,20,20,20,20,20,20,3'
-mk cal41 "$(same_lane 41 cal20)"
-expect_deny cal41 'Engine: sonnet\nLane: cal20\ngo' "" "p90 floor: 41 dispatches of a 20/day lane trip the floored ceiling 40"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, p90-calibrated" "p90 floor: the floored ceiling is still named p90-calibrated"
-# A busy day lifts p90 above the floor: 13 days of 90 + 1 day of 5 -> p90 = 90, ceiling 112.
+mk cal26 "$(same_lane 26 cal20)"
+expect_deny cal26 'Engine: sonnet\nLane: cal20\ngo' "" "no floor: 26 dispatches of a 20/day lane trip the calibrated ceiling 25"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 25, p90-calibrated" "no floor: the calibrated ceiling is named p90-calibrated"
+mk cal20 "$(same_lane 20 cal20)"
+expect_allow cal20 'Engine: sonnet\nLane: cal20\ngo' "" "no floor: 20 dispatches are under the calibrated ceiling 25"
+# A busy day lifts p90 above the quiet one: 13 days of 90 + 1 day of 5 -> p90 = 90, ceiling 112.
 seed_hist cal20b '90,90,90,90,90,90,90,90,90,90,90,90,90,5'
 mk cal20b113 "$(same_lane 113 cal20b)"
 expect_deny cal20b113 'Engine: sonnet\nLane: cal20b\ngo' "" "p90: 113 dispatches are over the calibrated ceiling 112"
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112, p90-calibrated" "p90: busy history names the calibrated ceiling"
 
-# Calibration only relaxes: p90*1.25 below lane_dispatch_max (40) stays 40, still labelled p90-calibrated.
+# Calibration is honest in BOTH directions: a quiet lane's p90*1.25 below the default 40 stays low (10/day -> 12),
+# still labelled p90-calibrated. The 13th dispatch of such a lane trips it.
 seed_hist cal10 '10,10,10,10,10,10,10'
-mk cal10x "$(same_lane 41 cal10)"
-expect_deny cal10x 'Engine: sonnet\nLane: cal10\ngo' "" "p90 floor: 41 dispatches of a 10/day lane still trip 40"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, p90-calibrated" "p90 floor: the floored ceiling is still named p90-calibrated"
+mk cal10x "$(same_lane 13 cal10)"
+expect_deny cal10x 'Engine: sonnet\nLane: cal10\ngo' "" "no floor: 13 dispatches of a 10/day lane trip the calibrated ceiling 12"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 12, p90-calibrated" "no floor: the low calibrated ceiling is still named p90-calibrated"
+
+# ---- the moving ceiling: today's growing count never moves it -------------------------------------------------------
+# Seven previous days of 90 -> p90 = 90 -> ceiling 112 no matter how many dispatches the lane adds TODAY. An earlier
+# build counted today too: 112 dispatches today became the nearest-rank p90 of eight observations and lifted the
+# ceiling to 140, so the ceiling rose during the very spike it should catch. Today's events are recorded (the
+# history file grows) but calibration must stay at 112.
+seed_hist move90 '90,90,90,90,90,90,90'
+mk move113 "$(same_lane 113 move90)"
+expect_deny move113 'Engine: sonnet\nLane: move90\ngo' "" "moving ceiling: 113 dispatches trip 112 even though today is a spike day"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112, p90-calibrated" "moving ceiling: today's 113 did not lift the ceiling to 140"
+# The boundary itself: the ceiling is a ">= limit" gate (the 4th dispatch of a ceiling-4 lane is the 4th, denied).
+# 112 dispatches today are AT the calibrated ceiling 112 -> denied with the calibrated warning; 111 is allowed with
+# no lane warning. The ceiling stays 112 no matter that today's own count is part of the spike (it is excluded from
+# calibration, so today's 112 never lifted the ceiling to 140 the way the old build's eight-observation p90 did).
+rm -f "$HIST"
+seed_hist move90b '90,90,90,90,90,90,90'
+mk move111 "$(same_lane 111 move90b)"
+expect_allow move111 'Engine: sonnet\nLane: move90b\ngo' "" "moving ceiling boundary: 111 dispatches today are under the calibrated ceiling 112"
+assert_not_contains "$__RUN_STDOUT" "lane_dispatch_max" "moving ceiling boundary: no lane warning at 111"
+mk move112 "$(same_lane 112 move90b)"
+expect_deny move112 'Engine: sonnet\nLane: move90b\ngo' "" "moving ceiling boundary: 112 dispatches today trip the calibrated ceiling 112"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112, p90-calibrated" "moving ceiling boundary: the ceiling is still 112 (today did not lift it to 140)"
 
 # ---- fewer than 7 days of history: fall back to lane_dispatch_max (40), source default ------------------------------
 seed_hist short6 '90,90,90,90,90,90'
@@ -86,6 +148,33 @@ assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "short history: 
 mk unknown41 "$(same_lane 41 never-seen)"
 expect_deny unknown41 'Engine: sonnet\nLane: never-seen\ngo' "" "unknown lane: 41 dispatches trip the default ceiling 40"
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "unknown lane: warning names the default ceiling"
+
+# ---- existing dispatch records count from day one (dispatch-history-source) ------------------------------------------
+# The lane has NO rows in the new history file but 14 days of rows in the persistent dispatch-usage ledger: the
+# calibration must read them, so day one already calibrates instead of starting at 40. The ledger rows carry a
+# requester.lane; a start row and its finished row share one run_id and must collapse to one dispatch.
+rm -f "$HIST"
+seed_usage usagelane '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
+mk usage60 "$(same_lane 60 usagelane)"
+expect_allow usage60 'Engine: sonnet\nLane: usagelane\ngo' "" "ledger source: 60 dispatches of a 90/day ledger lane are under the calibrated ceiling"
+mk usage113 "$(same_lane 113 usagelane)"
+expect_deny usage113 'Engine: sonnet\nLane: usagelane\ngo' "" "ledger source: 113 dispatches are over the calibrated ceiling 112"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112, p90-calibrated" "ledger source: the warning is calibrated on the existing ledger, not the default 40"
+
+# A lane whose ledger rows are all of THIS session: the history events own them; the ledger must not double-count.
+# Same 90/day but written under the dispatching session id -> the hook's own-session skip leaves the lane unknown.
+rm -f "$HIST"
+seed_usage selfsession '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
+node -e '
+  const fs=require("fs"), path=require("path");
+  const [dir,lane,now,sid]=process.argv.slice(1);
+  const file=path.join(dir, `dispatch-usage-${new Date(Number(now)).toISOString().slice(0,7).replace("-","")}.jsonl`);
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map((l)=>{const r=JSON.parse(l);r.requester.session_id=sid;return JSON.stringify(r);});
+  fs.writeFileSync(file, rows.join("\n")+"\n");
+' "$STATE_DIR" selfsession "$NOW" self41
+mk self41 "$(same_lane 41 selfsession)"
+expect_deny self41 'Engine: sonnet\nLane: selfsession\ngo' "" "own-session ledger rows are skipped: 41 dispatches trip the default ceiling 40 (no double count)"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "own-session ledger rows: the default ceiling stands"
 
 # ---- explicit config wins over calibration (operator override first) ------------------------------------------------
 seed_hist cfg90 '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
@@ -102,22 +191,51 @@ expect_deny env60 'Engine: sonnet\nLane: cfg90\ngo' "" "env: explicit lane_dispa
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 50, config" "env: warning names the env ceiling and its source"
 unset AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX
 
-# ---- the hook records its own counted dispatches --------------------------------------------------------------------
-# One lane, one session, 3 existing dispatches (under the default ceiling): the 4th is allowed. Each hook invocation
-# appends exactly ONE row whose `n` is the lane's counted dispatches today including this call — so a lane seeded at
-# n=2 grows to n=3 after the next counted dispatch of the same day.
+# ---- the hook records one event per dispatch attempt ------------------------------------------------------------------
+# First dispatch of an empty window: the OLD code gated on c.laneDispatches > 0 and skipped recording the first
+# dispatch of every empty lane window. One session, one lane, no prior rows: this invocation must append exactly one
+# event (the first attempt IS an eligible dispatch the ceiling saw).
 rm -f "$HIST"
-mk rec4 "$(same_lane 4 rec)"
-seed_hist rec '2'
-expect_allow rec4 'Engine: sonnet\nLane: rec\ngo' "" "record: the 4th dispatch of the lane is allowed"
-assert_file_exists "$HIST" "record: the history file exists after counted dispatches"
-REC_LANES=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="rec"&&r.day===today);console.log(mine.length+" "+(mine.length===2&&mine[0].n===2&&mine[1].n===3?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
-assert_eq "2 ok" "$REC_LANES" "record: one row per invocation with the running same-day count (seeded 2, appended 3)"
+mk rec1 "$(same_lane 1 rec)"
+expect_allow rec1 'Engine: sonnet\nLane: rec\ngo' "" "record: the first dispatch of an empty lane window is allowed"
+assert_file_exists "$HIST" "record: the first dispatch of an empty window writes the history file"
+REC_LANES=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="rec"&&r.day===today);console.log(mine.length+" "+(mine.length===1&&typeof mine[0].id==="string"&&mine[0].id?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
+assert_eq "1 ok" "$REC_LANES" "record: exactly one event with an id for the first dispatch of the window"
+# A SECOND invocation of the same session on the same lane: the event id is the newest counted transcript, which is
+# unchanged, so the repeat must NOT add a second distinct id (one dispatch, one count).
+fire rec1 'Engine: sonnet\nLane: rec\ngo'
+REC_LANES2=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="rec"&&r.day===today);const ids=new Set(mine.map(r=>r.id));console.log(mine.length+" "+ids.size+" "+(mine.length===2&&ids.size===1?"ok":"bad"))' "$HIST" "$NOW" 2>&1)
+assert_eq "2 1 ok" "$REC_LANES2" "record: a repeat invocation of one dispatch appends an event but adds no second distinct id"
+# A DENIED dispatch still records: the attempt was an eligible dispatch the ceiling saw. Ceiling 4 (explicit), 4
+# existing, the 5th is denied in remind mode — and the denial appends one more event.
+rm -f "$HIST"
+printf '{"subagent_budget":{"lane_dispatch_max":4}}' >"$AUTOPILOT_CONFIG_FILE"
+seed_hist deniedlane '4,4,4,4,4,4,4'
+mk denied5 "$(same_lane 5 deniedlane)"
+expect_deny denied5 'Engine: sonnet\nLane: deniedlane\ngo' "" "denied dispatch: the 5th is denied under the pinned ceiling 4"
+REC_DENIED=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="deniedlane"&&r.day===today);console.log(mine.length===1?"ok":"bad")' "$HIST" "$NOW" 2>&1)
+assert_eq "ok" "$REC_DENIED" "denied dispatch: the denied attempt appended one event of its own"
+printf '{}\n' >"$AUTOPILOT_CONFIG_FILE"
 # Reviewers take no dispatch slot, so a reviewer-only session records nothing.
 rm -f "$HIST"
 mk revonly '[{"id":"r1","brief":["Lane: revrec","Role: reviewer"],"turns":1}]'
 fire revonly 'Engine: sonnet\nRole: reviewer\nLane: revrec\ngo'
 assert_file_absent "$HIST" "record: a reviewer-only dispatch writes no history row"
+# CONCURRENT invocations: two hook processes, same lane, different sessions, each appending an event. The old build
+# wrote a cumulative `n` read-then-append, so two concurrent calls appended the SAME total and Math.max collapsed
+# them into one count. Each event now carries its own id; the day's count is the number of distinct ids.
+rm -f "$HIST"
+mk concA2 "$(same_lane 1 conc '{"id":"cA"}')"
+mk concB2 "$(same_lane 1 conc '{"id":"cB"}')"
+# Fire two payloads concurrently (same lane, distinct sessions). The fixture for each session holds one agent with a
+# DISTINCT id, so each invocation's newest counted transcript differs and each appends a distinct event.
+P1=$(payload concA2 'Engine: sonnet\nLane: conc\ngo')
+P2=$(payload concB2 'Engine: sonnet\nLane: conc\ngo')
+run_hook "$HOOK" "$P1" & pid1=$!
+run_hook "$HOOK" "$P2" & pid2=$!
+wait "$pid1" "$pid2" 2>/dev/null
+CONC=$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);const today=new Date(Number(process.argv[2])).toISOString().slice(0,10);const mine=rows.filter(r=>r.lane==="conc"&&r.day===today);const ids=new Set(mine.map(r=>r.id));console.log(ids.size>=2?"ok":"bad "+mine.length+"/"+ids.size)' "$HIST" "$NOW" 2>&1)
+assert_eq "ok" "$CONC" "concurrent: two concurrent invocations leave two distinct events (no cumulative collapse)"
 
 # ---- negative control: history cannot lift a ceiling the operator pinned in config ----------------------------------
 # With 90/day of history but an explicit config ceiling of 30, the 31st dispatch still trips (deny in remind) — the
@@ -131,13 +249,24 @@ printf '{}\n' >"$AUTOPILOT_CONFIG_FILE"
 mk neg31b "$(same_lane 31 neg90)"
 expect_allow neg31b 'Engine: sonnet\nLane: neg90\ngo' "" "negative control: without the config ceiling the same 31 dispatches are under 40"
 
-# ---- warn mode: the same calibrated ceiling only warns, never denies -----------------------------------------------
+# ---- warn mode: the same calibrated ceiling only warns, never denies ------------------------------------------------
+# The warning must be ASSERTED, not just the absence of a decision: at 60 of a 90/day lane (ceiling 112) there is no
+# lane warning; above the ceiling the calibrated warning AND its source are present; still no permission decision.
 unset AUTOPILOT_SUBAGENT_BUDGET_MODE
 seed_hist warn90 '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
 mk warn60 "$(same_lane 60 warn90)"
 fire warn60 'Engine: sonnet\nLane: warn90\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "warn mode: 60 dispatches under the calibrated ceiling are not denied"
-fire warn60 'Engine: sonnet\nLane: warn90\ngo'  # second call: now 61 recorded dispatches; still under 112
+assert_not_contains "$__RUN_STDOUT" "lane_dispatch_max" "warn mode: 60 dispatches under 112 emit NO lane warning"
+assert_eq 0 "$__RUN_EXIT" "warn mode: exit 0 under the ceiling"
+fire warn60 'Engine: sonnet\nLane: warn90\ngo'  # second call: one more event recorded; still under 112
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "warn mode: still not denied above 60"
+assert_not_contains "$__RUN_STDOUT" "lane_dispatch_max" "warn mode: still no lane warning above 60"
+mk warn113 "$(same_lane 113 warn90)"
+fire warn113 'Engine: sonnet\nLane: warn90\ngo'
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "warn mode: 113 dispatches over the ceiling are still not denied"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "warn mode: the over-ceiling dispatch warns"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112" "warn mode: the warning names the calibrated ceiling 112"
+assert_contains "$__RUN_STDOUT" "p90-calibrated" "warn mode: the warning names the calibration source"
 
 finalize_test

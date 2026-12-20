@@ -153,6 +153,36 @@ run_stub "$clean_tp"
 assert_contains "$(cat "$NODE_CALLS")" "context-land-gate" "state file present: context-land-gate kept"
 assert_contains "$(cat "$NODE_CALLS")" "per-turn-gate" "gate file present: per-turn-gate kept"
 
+# --- 7b. uid unknown (both lookups fail): fail closed on the default branch -----
+# The real /proc/self/status always yields a uid and this sandbox cannot mask /proc, so the test
+# drives the uid-unknown branch through the two documented test seams: AUTOPILOT_STOP_PREFILTER_PROC_STATUS
+# (the worker-containment.sh WORKER_MOUNT_PROC_STATUS precedent) points at a status file without a
+# Uid line, and a stub `id` that exits 1 defeats the `id -u` fallback. With the uid unknown the
+# default candidate branch cannot name the uid-derived dirs, so the list is incomplete and the two
+# state-gated members must be KEPT even though the visible candidates hold no state (review
+# live-uid-lookup). Negative control: without the fail-closed guard both members drop on the
+# incomplete list and no node starts — the asserts below turn red there.
+printf 'Name:\tk\nPid:\t1\n' >"$TEST_TMP/status-nouid"
+printf '#!/bin/sh\nexit 1\n' >"$STUBBIN/id"
+chmod +x "$STUBBIN/id"
+# Clear the state files section 7 planted, so the XDG/HOME candidates are a real absence:
+rm -f "$XDG/autopilot/context-budget/$SID.json" "$XDG/autopilot/per-turn-gate/$SID.gate.json" \
+  "${AUTOPILOT_LIVE_DIR:-/nonexistent}/context-budget/$SID.json" \
+  "${AUTOPILOT_LIVE_DIR:-/nonexistent}/per-turn-gate/$SID.gate.json"
+: >"$NODE_CALLS"
+printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"Stop","stop_hook_active":false}\n' \
+  "$SID" "$clean_tp" "$REPO_ROOT" >"$TEST_TMP/stdin.json"
+env -u AUTOPILOT_LIVE_DIR \
+  PATH="$STUBBIN:$PATH" HOME="$HOME" TMPDIR="$TEST_TMP" XDG_RUNTIME_DIR="$XDG" \
+  AUTOPILOT_STOP_PREFILTER_PROC_STATUS="$TEST_TMP/status-nouid" \
+  CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FLEET_ADDRESS="org/bench-seat--claude" \
+  sh "$FILTER" "${STEMS[@]}" <"$TEST_TMP/stdin.json" >"$TEST_TMP/out" 2>"$TEST_TMP/err"
+uid_unknown_rc=$?
+assert_eq 0 "$uid_unknown_rc" "uid unknown: exit 0"
+assert_contains "$(cat "$NODE_CALLS")" "context-land-gate" "uid unknown: context-land-gate kept (incomplete candidate list)"
+assert_contains "$(cat "$NODE_CALLS")" "per-turn-gate" "uid unknown: per-turn-gate kept (incomplete candidate list)"
+rm -f "$STUBBIN/id"
+
 # --- 8. every doubt falls through to node with the full argv --------------------
 run_stub "$TEST_TMP/missing-transcript.jsonl"
 assert_contains "$(cat "$NODE_CALLS")" "$FULL_ARGS" "unreadable transcript: full argv, no drops"

@@ -8,9 +8,14 @@
 //   NC3  the 不可派 marker must skip. Mutate notDispatchable to always false -> pickable.
 //   NC4  an EMPTIED wait ({} / null / "") must NOT skip: the retired String() shape read
 //        String({}) as "[object Object]" and stranded every requeued ticket.
+//   NC5  the escalation wait is matched on the WHOLE token: a wait that merely contains the
+//        phrase must not be read as the repair-loop stop.
 const assert = require('node:assert')
 const test = require('node:test')
-const { NO_DISPATCH_TAGS, hasWait, notDispatchable, skipReason, pinnedToOtherSeat } = require('./dispatch-skip.js')
+const {
+  NO_DISPATCH_TAGS, ESCALATION_WAIT_KIND, escalationWait, isEscalationWait,
+  hasWait, notDispatchable, skipReason, pinnedToOtherSeat,
+} = require('./dispatch-skip.js')
 
 const row = (over) => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'open', ...over })
 
@@ -71,4 +76,39 @@ test('a ticket named to another seat is pinned_to_other_seat; this seat or unnam
   assert.equal(pinnedToOtherSeat(row({ to: 'alpha', assignee: 'alpha' }), 'ns/box/alpha'), false)
   assert.equal(pinnedToOtherSeat(row({ title: 'unnamed' }), 'alpha'), false)
   assert.equal(pinnedToOtherSeat(row({ assignee: { member: 'beta' } }), 'alpha'), true)
+})
+
+// ---- the escalation wait (plan 2026-12-19-lane-pipe-cutover.md §3, unit u2) ----
+// A spent repair loop parks the ticket on this ONE typed wait; both auto entries skip it
+// through the shared hasWait() above. These assertions pin the IDENTITY both sides use.
+test('the escalation wait is one spelling, written and read the same way', () => {
+  assert.equal(ESCALATION_WAIT_KIND, 'needs_review_escalation')
+  assert.equal(escalationWait(), ESCALATION_WAIT_KIND)
+  // fleet stores waiting_on as an object with kind/target/raw/id; a bare string is also read.
+  for (const waiting of [
+    ESCALATION_WAIT_KIND,
+    { kind: ESCALATION_WAIT_KIND },
+    { raw: ESCALATION_WAIT_KIND },
+    { kind: ESCALATION_WAIT_KIND, target: '01BBBBBBBBBBBBBBBBBBBBBBBB' },
+  ]) {
+    assert.equal(isEscalationWait(waiting), true, `${JSON.stringify(waiting)} must read as the escalation stop`)
+  }
+})
+
+test('an escalation wait reaches skipReason as a plain waiting_on (the shared class)', () => {
+  // No new skip class: the escalation stop IS a typed wait, so both entries already refuse it.
+  assert.equal(skipReason(row({ waiting_on: { kind: ESCALATION_WAIT_KIND } })), 'waiting_on')
+  assert.equal(skipReason(row({ state: 'waiting', waiting_on: { kind: ESCALATION_WAIT_KIND } })), 'state_waiting')
+})
+
+test('NC5: a wait that only CONTAINS the escalation phrase is not the escalation stop', () => {
+  // Substring matching would read a different wait as "the repair loop is spent".
+  for (const waiting of ['needs_review_escalation_pending', 'not_needs_review_escalation', 'escalation']) {
+    assert.equal(isEscalationWait(waiting), false, `${JSON.stringify(waiting)} must not match`)
+    assert.equal(hasWait(waiting), true, `a non-empty wait is still a wait`)
+  }
+  // An emptied wait is neither the stop nor a wait.
+  assert.equal(isEscalationWait(null), false)
+  assert.equal(isEscalationWait({}), false)
+  assert.equal(isEscalationWait(''), false)
 })

@@ -35,18 +35,61 @@
 //                         unnamed ticket, or one named to this seat, stays pickable. A
 //                         named other seat is never reassigned to a different engine.
 //
+// THE ESCALATION WAIT (plan 2026-12-19-lane-pipe-cutover.md §3, unit u2 — Fleet-Task
+// 01MA5P35TD47ZYS64P6YQDVNYV): a review/fix loop that ran out of its repair budget stops
+// re-dispatching and parks the ticket on the typed wait `needs_review_escalation`. That
+// wait is the ONE stop signal shared by both auto entries: ticket-run writes it (the
+// escalation), and BOTH refill-sweep and dispatch-refill --target already skip any row
+// carrying a non-empty wait — so the shared predicate needs no new class for it. What
+// this module adds is the IDENTITY: `escalationWait()` builds the exact value the two
+// sides must agree on, so a writer and a reader can never drift onto two spellings of
+// the same stop. A different typed wait (a release wait, an external CI wait) is NOT an
+// escalation and stays a plain `waiting_on`.
+//
 // Exports:
-//   NO_DISPATCH_TAGS     the accepted marker spellings (lowercased, trimmed for comparison)
-//   notDispatchable(r)   true when the row's title or explicit field carries the marker
-//   hasWait(w)           true when waiting_on demonstrably carries a wait
-//   namedSeat(row)       the ticket's named to/assignee seat, or '' when unnamed
+//   NO_DISPATCH_TAGS        the accepted marker spellings (lowercased, trimmed for comparison)
+//   ESCALATION_WAIT_KIND    the typed wait value that means "the repair loop is spent"
+//   escalationWait()        the typed wait value both sides write/read
+//   isEscalationWait(w)     true when `w` demonstrably IS the escalation wait
+//   notDispatchable(r)      true when the row's title or explicit field carries the marker
+//   hasWait(w)              true when waiting_on demonstrably carries a wait
+//   namedSeat(row)          the ticket's named to/assignee seat, or '' when unnamed
 //   pinnedToOtherSeat(row, seat) true when namedSeat is a different seat than `seat`
-//   skipReason(row)      'state_waiting' | 'waiting_on' | 'not_dispatchable' | null
+//   skipReason(row)         'state_waiting' | 'waiting_on' | 'not_dispatchable' | null
 //
 // `skipReason` is PURE: it takes one task row and answers, with no I/O and no state. Callers
 // own the surrounding policy (which states are pickable at all, ordering, caps).
 
 const NO_DISPATCH_TAGS = ['不可派', '不可派工', 'no-dispatch', 'no_dispatch']
+
+// The typed wait a spent repair loop parks the ticket on. One spelling, one place: ticket-run
+// writes it through `fleet task progress <id> waiting --waiting-on <value>`, and both auto
+// entries read it back through the shared hasWait() below (any non-empty wait already stops
+// the pick). Keeping the literal here is what stops a writer from parking on a value the
+// readers do not recognize as the same stop.
+const ESCALATION_WAIT_KIND = 'needs_review_escalation'
+
+const escalationWait = () => ESCALATION_WAIT_KIND
+
+// The wait token of a waiting_on value: fleet stores it as an object ({kind,target,raw,id}),
+// an older row may carry a bare string. `raw` is what the writers put there (see
+// release-wait-backfill.js / land-branch.js), so a raw match and a kind match are both read.
+function waitToken(waiting) {
+  if (waiting === null || waiting === undefined) return ''
+  if (typeof waiting === 'object') {
+    if (Array.isArray(waiting)) return waiting.map((x) => String(x).trim()).filter(Boolean).join(' ')
+    return [waiting.kind, waiting.raw].map((v) => (v === null || v === undefined ? '' : String(v).trim())).filter(Boolean).join(' ')
+  }
+  return String(waiting).trim()
+}
+
+// True when this wait IS the escalation stop. Matched on the whole token, not as a substring:
+// a wait that merely CONTAINS the phrase is a different wait and must stay a plain waiting_on.
+function isEscalationWait(waiting) {
+  const token = waitToken(waiting)
+  if (!token) return false
+  return token.split(/[\s,]+/).includes(ESCALATION_WAIT_KIND)
+}
 
 const nonEmpty = (v) => v !== null && v !== undefined && String(v).trim() !== ''
 
@@ -117,4 +160,14 @@ function skipReason(row) {
   return null
 }
 
-module.exports = { NO_DISPATCH_TAGS, notDispatchable: marked, hasWait, namedSeat, pinnedToOtherSeat, skipReason }
+module.exports = {
+  NO_DISPATCH_TAGS,
+  ESCALATION_WAIT_KIND,
+  escalationWait,
+  isEscalationWait,
+  notDispatchable: marked,
+  hasWait,
+  namedSeat,
+  pinnedToOtherSeat,
+  skipReason,
+}

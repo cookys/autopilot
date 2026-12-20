@@ -1,0 +1,123 @@
+Readback — Fleet-Task 01MA04P8TG2QC7FS064B7316K2
+Lane rb-01MA04P8TG · readback · 2026-12-20
+Worktree HEAD: 50761cdaed8a622efe27af1738aef939a8a1d87d (= live pin 50761cdaed8a, verified with `git rev-parse HEAD`)
+Mode: readback only — no product-code edits, no ~/.claude reads, no credential prints, no fetch/push.
+All commands prefixed `timeout -k 10 120` (suite runs used the harness background limit, noted per item).
+Sandbox note: /tmp and the git metadata dir are read-only in this sandbox; scratch lived under the
+worktree (rbtmp/), removed before finishing so nothing scratch is committed.
+
+==================================================================
+1. 版本一致 (worktree == live pin)
+==================================================================
+判定: OK
+指令:
+  timeout -k 10 120 git rev-parse HEAD
+輸出:
+  50761cdaed8a622efe27af1738aef939a8a1d87d
+與 live pin 50761cdaed8a 一致。修復鏈 commits 均在 live 祖先鏈上:
+  0a17add5c3 Merge lane/fp8-fx: dispatch-foreman 支援 codex gpt-6.1-terra 當工頭
+  3edbaf5ba2 Merge fix/foreman-terra-backend-r2: (同標題)
+  cbe3849bce / 82abe8e0de / f67a64eac6 / a4d7a5c503 / 55b25b6b91 (Fleet-Task: 01MA04P8TG2QC7FS064B7316K2)
+
+==================================================================
+2. codex gpt-6.1-terra 當工頭 — 完整一輪 (sandbox HOME、stub codex CLI、實跑 rail)
+==================================================================
+判定: OK
+指令 (單行，scratch 在 worktree 內，HOME 為沙箱假 HOME):
+  cd <sbx repo> && TMPDIR=<scratch> HOME=<scratch>/fake-home PATH=<stubdir>:$PATH \
+  bash scripts/dispatch-foreman.sh --brief-file <brief.md> --plan-file <plan.md> \
+    --model gpt-6.1-terra --codex-bin <stubdir>/codex --run-id rb-ok \
+    --run-dir <scratch>/runs/rb-ok --max-turns 1 --poll 0.1
+輸出 (前幾行):
+  {"status":"completed","run_id":"rb-ok",...,"backend":"codex","model":"gpt-6.1-terra",
+   "tool_calls":2,"tool_cap":40,"main_checkout_boundary":"verified",...,"error":""}
+  rc=0
+佐證:
+  - stub 收到的 argv 前幾行: exec / --json / --sandbox read-only / --skip-git-repo-check /
+    -C <foreman worktree> / -m gpt-6.1-terra  → codex 用要求的模型、read-only sandbox。
+  - REPORT.md 由 rail 代跑 write action 寫出 (「done: unit-1 not done: none」)。
+  - turn-1-result.json: status=executed, actions a1:128 (git status 在無 commit 的沙箱 repo
+    回 128，action 失敗被誠實記錄), a2:0。
+  - completed 後 worktree 自動回收 (sandbox .claude/worktrees/ 清空)。
+
+==================================================================
+3. rail 強制 Bash 上限 (codex 路徑) — tool-cap 1、stream 兩條 command_execution
+==================================================================
+判定: OK
+指令: 同上，--run-id rb-cap2 --tool-cap 1 (stub 改為只吐兩條 item.started command_execution)
+輸出:
+  rail rc=1
+  {"status":"tool_cap_reached","tool_calls":2,"tool_cap":1,"handoff_written":false,...}
+佐證: run dir 內有 turn-2-prompt.md 與 foreman.stream.handoff.json → 強制 handoff turn 有跑;
+  handoff_written=false 誠實 (stub 未寫 HANDOFF.md)。
+
+==================================================================
+4. 負對照: argv 白名單外 decisioin 整筆拒絕、從不執行
+==================================================================
+判定: OK
+指令: 同上，--run-id rb-off，stub 回 actions=[{run, argv:["rm","-rf","/tmp/x"]}]
+輸出:
+  turn-1-result.json: decision_rejected | argv outside whitelist
+  rail rc=1, status=tool_cap_reached (handoff turn 後)
+  decision-1.json 不存在 (拒絕的決策不記錄) — 與 suite section 17 斷言一致。
+
+==================================================================
+5. 負對照: 模型家族與 backend 不符一律拒
+==================================================================
+判定: OK
+指令 A: --model gpt-6.1-terra --foreman-backend kimi (無 codex-bin 也先拒)
+輸出 A: stderr "dispatch-foreman: model/backend mismatch", status=precondition_failed
+指令 B: --model qwen4-a3b
+輸出 B: stderr "dispatch-foreman: --model must be gpt-*, grok*/composer*, or kimi*
+  (needs AUTOPILOT_FOREMAN_ALLOW_KIMI=1)", status=precondition_failed
+  → 非 grok/kimi/codex 家族模型在 worktree/git 動作之前就被拒。
+
+==================================================================
+6. PM 常設規則落地: grok 派不出去 → 工頭走 codex gpt-6.1-terra (resolver 層)
+==================================================================
+判定: OK
+指令:
+  AUTOPILOT_FOREMAN_SKIP=grok,cursor MODEL_ROUTING_CONFIG_OVERRIDE=/dev/null \
+  bash scripts/resolve-dispatch.sh --role foreman
+輸出:
+  {"model":"gpt-6.1-terra","mode":"default","agent":"","runner":"codex","effort":"medium","source":"default"}
+  rc=0
+對照 (無 skip，grok 可用):
+  {"model":"grok-4.7",...,"runner":"grok","effort":"low",...}
+→ grok 階被跳過時 resolver 給的就是 codex gpt-6.1-terra 工頭路由，本單修的 rail
+  (--model gpt-6.1-terra → backend codex) 正好接住這條路由。routing-table.json roles.foreman
+  同為 gpt-6.1-terra/codex。
+
+==================================================================
+7. 全套測試 (含本單新增 section 17 codex stream cap)
+==================================================================
+判定: OK
+指令:
+  cd hooks/tests && TMPDIR=<worktree>/rbtmp bash dispatch-foreman.test.sh
+輸出 (尾兩行):
+  PASS [dispatch-foreman] 228 assertions
+  suite-rc=0
+section 17 (codex) 14 條斷言全在其中 (grep 計數 14，suite 結尾即 section 17)。
+備註: 第一次執行因 harness 120s 前景上限被 timeout 中斷 (非測試失敗); 第二次以背景
+  590s 跑完。log 首行 mktemp "Permission denied" 是 section 14b 故意 chmod 500 的
+  負對照 (unwritable dir 必须報 filesystem 失敗)，非套件錯誤; finalize_test 確認零 FAIL。
+  section 14b 的 chmod 500 → 500 目錄下 mktemp 拒绝 (EXPECTED-REFUSAL 實測) 已另行重現。
+
+==================================================================
+8. 鏡像與文件
+==================================================================
+判定: OK (文件落後列為發現項，非本單 done_when 失敗)
+- platforms/codex/plugin/scripts/dispatch-foreman.sh 與 scripts/dispatch-foreman.sh
+  diff 相同 (845 行 identical)。
+- references/hetero-dispatch.md § A non-Claude foreman 與 docs/scripts-inventory.md 的
+  foreman-backend 條目仍只寫 kimi/grok，未提 codex gpt-6.1-terra 工頭;
+  scripts/dispatch-foreman.sh 標頭註解 (line 50-53) 亦仍寫 "only drives the kimi CLI"。
+  功能已上線且本讀回實測通過，但文件敘述落後 → 建議開跟進單更新文件 (不擋本單)。
+
+==================================================================
+結論
+==================================================================
+done_when 1「交付與使用證據」: OK。
+修復在 live 同版 worktree 上以實際指令逐條驗收通過 (第 2–6 項)，全套 228 斷言綠 (第 7 項)。
+未做 (deferred/out of scope): 不改產品碼、不动 ref、不 commit/push (harness 規則);
+文件落後 (第 8 項) 未修，僅記錄為發現項。

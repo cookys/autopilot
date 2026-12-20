@@ -212,11 +212,12 @@ LOCAL_START_CAP=4
 #   active     = live admission-lease records for THIS seat (the lease store IS the active count:
 #                every entry passes through this script's admission lease, so a live record is a
 #                run in flight).
-#   reserved   = live lease records written by a previous round that have not started yet
-#                (record field "reserved": 1). The census row of a starting round carries them and
-#                clears the mark on every started ticket; a reservation with no live record behind
-#                it is abandoned and never counted (its row's reserved is what the ledger keeps).
-#   admission  = ONE per-seat flock (<state>/refill-target.lock) around the recompute + claim: two
+#   reserved   = UNEXPIRED reservation records written by a previous round that have not started
+#                yet (record field "reserved": 1, lease_until > now). The admitting round exits
+#                before the spawned child consumes the reservation, so it is held by TTL, not by the
+#                round's (dead) pid; only an expired reservation (child never consumed it) is
+#                abandoned and never counted.
+#   admission  = ONE per-seat flock (<state>/refill-target-<seat>.lock) around the recompute + claim: two
 #                entries racing for the seat's last slot serialize, so active + reserved never
 #                crosses N.
 #   census     = one JSON line {at,seat,target,active,reserved,eligible,cap,started,reason} per
@@ -234,7 +235,11 @@ LOCAL_START_CAP=4
 #                census path and the reservation handoff.
 STATE_DIR_T="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
 CENSUS_JSONL="$STATE_DIR_T/refill-census.jsonl"
-TARGET_LOCK="$STATE_DIR_T/refill-target.lock"
+# The water-level flock is PER-SEAT (<state>/refill-target-<sanitized-seat>.lock): the path is
+# derived from the seat key in the target block below (the seat is only known after arg parsing).
+# One file per seat so a busy seat's round — which holds the lock across fleet reads and
+# per-candidate merged-checks — can never make another seat's hook/sweep wait out the 60s.
+TARGET_LOCK=""
 # Liveness probe seam (same shape as refill-claim.sh's REFILL_CLAIM_PROC_ROOT): tests point it at
 # a dir whose <pid> file says alive|dead|unknown; production reads /proc.
 REFILL_LEASE_PROC_ROOT="${REFILL_CLAIM_PROC_ROOT:-}"
@@ -446,14 +451,19 @@ NODE
 # The store has one record per ticket and no seat index; the record carries `seat` from the
 # admission that took it (every entry stamps it — see TARGET_SEAT_KEY below). Liveness follows
 # the store's OWN contract (lease_pid_state): with the REFILL_CLAIM_PROC_ROOT seam set, the
-# <pid> file decides (tests); without it, kill -0 / EPERM→unknown / /proc. A record counts only
-# while its holder is confirmed ALIVE — a dead or unconfirmable holder's record is abandoned
-# capacity, never a hold. Unreadable records are skipped here; the per-ticket admission gate
-# (lease_try) is where an unreadable record fails closed.
+# <pid> file decides (tests); without it, kill -0 / EPERM→unknown / /proc. A PLAIN record counts
+# only while its holder is confirmed ALIVE — a dead or unconfirmable holder's record is abandoned
+# capacity, never a hold. A RESERVATION (reserved: 1) follows a different contract: the admitting
+# --target round exits (its pid dies) BEFORE the spawned child consumes it, so the round's pid is
+# not the reservation's liveness — its TTL is. An UNEXPIRED reservation is a hold (a start is in
+# the air) even though the round that wrote it is already gone; only an EXPIRED one (the child
+# never consumed it) is abandoned capacity the next round may reserve over. Unreadable records are
+# skipped here; the per-ticket admission gate (lease_try) is where an unreadable record fails closed.
 
 # target_counts [seat] — "<active>TAB<reserved>TAB<reserved-id,id,...>" for the seat ("" = all).
 #   active   = records with stage != done, no reservation mark, holder pid ALIVE.
-#   reserved = records with reserved: 1, holder pid ALIVE (a start is pending or in the air).
+#   reserved = records with reserved: 1 that are UNEXPIRED (lease_until > now), regardless of the
+#              admitting round's (already dead) pid — the round exits before the child consumes it.
 target_counts() { # [seat] -> "<active>\t<reserved>\t<ids>"
   node -e '
     const fs = require("fs"), path = require("path");
@@ -469,6 +479,7 @@ target_counts() { # [seat] -> "<active>\t<reserved>\t<ids>"
       if (!/^[0-9]+$/.test(String(p || ""))) return "unknown";
       try { process.kill(Number(p), 0); return "alive"; } catch (e) { return e && e.code === "EPERM" ? "unknown" : "dead"; }
     }
+    const now = Math.floor(Date.now() / 1000);
     let active = 0; const ids = [];
     try {
       for (const name of fs.readdirSync(dir)) {
@@ -477,8 +488,13 @@ target_counts() { # [seat] -> "<active>\t<reserved>\t<ids>"
         try { rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { continue; }
         if (!rec || rec.stage === "done") continue;
         if (seat && String(rec.seat || "") !== seat) continue;
+        if (rec.reserved === 1) {
+          // Unexpired reservation: a hold even though the admitting round that wrote it is gone;
+          // an expired one (child never consumed it) is abandoned capacity, not counted.
+          if (rec.lease_until > now) ids.push(name.slice(0, -5));
+          continue;
+        }
         if (pidState(rec.pid) !== "alive") continue;
-        if (rec.reserved === 1) { ids.push(name.slice(0, -5)); continue; }
         active += 1;
       }
     } catch {}
@@ -488,26 +504,39 @@ target_counts() { # [seat] -> "<active>\t<reserved>\t<ids>"
 
 # target_reserve <ticket> <token> — persist the reservation for one start: a record held by THIS
 # round's pid, marked reserved: 1, carrying the round's token so the spawned child is the ONLY
-# process that can consume it (lease_try's reserved branch). rc 0 written, 1 not (fail closed:
-# no reservation, no start).
+# process that can consume it (lease_try's reserved branch). Fail closed BEFORE writing: an
+# UNEXPIRED record (an unexpired reservation — its contract is the TTL, not the admitting round's
+# dead pid — or a live lease) is never reserved over; only a missing, done, or EXPIRED record can
+# be taken (the expired record is the abandoned capacity a dead start leaves behind). rc 0 written,
+# 1 not (fail closed: no reservation, no start).
 target_reserve() { # <ticket> <token>
   node -e '
     const fs = require("fs"), path = require("path");
     const [dir, ticket, seat, pidStr, token, ttlStr] = process.argv.slice(1);
+    const now = Math.floor(Date.now() / 1000);
+    const file = path.join(dir, ticket + ".json");
+    try {
+      let rec = null;
+      if (fs.existsSync(file)) rec = JSON.parse(fs.readFileSync(file, "utf8"));
+      // An unexpired record (reservation or live lease) is a hold: refuse to overwrite it.
+      if (rec && rec.stage !== "done" && rec.lease_until > now) process.exit(1);
+    } catch { process.exit(1); }  // unreadable/corrupt: never stomp a possibly-held ticket
     try {
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, ticket + ".json"),
+      fs.writeFileSync(file,
         JSON.stringify({ task_id: ticket, attempt_id: require("crypto").randomBytes(8).toString("hex"),
           stage: "reserved", reserved: 1, seat, pid: Number(pidStr), reserve_token: token,
-          lease_until: Math.floor(Date.now() / 1000) + Number(ttlStr) }) + "\n");
+          lease_until: now + Number(ttlStr) }) + "\n");
     } catch { process.exit(1); }
   ' "$LEASE_DIR" "$1" "$TARGET_SEAT_KEY" "$$" "$2" "$LEASE_TTL_SECS" 2>/dev/null
 }
 
 # target_record_held <ticket> — rc 0 when a live lease or reservation record holds this ticket
 # (any seat: a run in flight elsewhere is never re-picked), rc 1 when the store has no record
-# that blocks. Mirrors lease_try's own vocabulary: reserved → held only while the holder is
-# alive; a plain record → held while the lease is unexpired, or the holder is not confirmed dead.
+# that blocks. A plain record → held while the lease is unexpired, or the holder is not confirmed
+# dead (lease_try's fail-closed vocabulary). A RESERVATION → held while UNEXPIRED, regardless of
+# the admitting round's dead pid (the round exits before the child consumes it); only an expired
+# reservation is abandoned and re-pickable.
 target_record_held() { # <ticket>
   node -e '
     const fs = require("fs"), path = require("path");
@@ -527,7 +556,7 @@ target_record_held() { # <ticket>
     try { rec = JSON.parse(fs.readFileSync(path.join(dir, ticket + ".json"), "utf8")); } catch { process.exit(1); }
     if (!rec || rec.stage === "done") process.exit(1);
     const now = Math.floor(Date.now() / 1000);
-    if (rec.reserved === 1) { process.exit(pidState(rec.pid) === "alive" ? 0 : 1); }
+    if (rec.reserved === 1) { process.exit(rec.lease_until > now ? 0 : 1); }
     if (rec.lease_until > now) process.exit(0);
     process.exit(pidState(rec.pid) === "dead" ? 1 : 0);
   ' "$LEASE_DIR" "$1" "$REFILL_LEASE_PROC_ROOT" 2>/dev/null
@@ -854,7 +883,10 @@ if [ -n "$TARGET" ]; then
   # its row right before the handoff (there is no detached spawn to report from).
   # The one flock that makes the recompute atomic against the other entries (timer sweep, hook,
   # manual): bounded, never silent — a lock the seat cannot take in 60s fails the round loudly
-  # (a quiet exit here is how a water level silently stops refilling).
+  # (a quiet exit here is how a water level silently stops refilling). It is PER-SEAT (the
+  # sanitized seat key in the filename): a busy seat blocks only its own entries, never another
+  # seat's hook/sweep.
+  TARGET_LOCK="$STATE_DIR_T/refill-target-${SEAT//[^A-Za-z0-9-]/_}.lock"
   mkdir -p "$(dirname "$TARGET_LOCK")" 2>/dev/null || true
   exec {target_fd}>"$TARGET_LOCK" || { echo "dispatch-refill: target lock unavailable: $TARGET_LOCK" >&2; exit 1; }
   flock -w 60 "$target_fd" || { echo "dispatch-refill: target lock busy past 60s (seat=$SEAT)" >&2; exit 1; }
@@ -985,10 +1017,11 @@ if [ -n "$TARGET" ]; then
   # round reserves each ticket first (a record held by the ROUND's pid, marked reserved: 1,
   # carrying a per-start token), then spawns the start with the token exported. The spawned
   # child is the only process that can consume the reservation (lease_try's reserved branch):
-  # it rewrites the record as claimed at 4b and that consuming rewrite is what clears the mark
-  # (the plan's 啟動或釋放後清除: a start that never consumes leaves a dead-holder mark that no
-  # counter counts, abandoned capacity the next round may reserve over). The census row of THIS
-  # round already carried the reservation counts.
+  # it rewrites the record as claimed at 4b and that consuming rewrite is what clears the mark.
+  # Until the TTL lapses the unexpired mark is a HOLD (counted as reserved regardless of the
+  # rounds dead pid); only once it expires without a consuming start does it become abandoned
+  # capacity the next round may reserve over. The census row of THIS round already carried the
+  # reservation counts.
   #
   # The PINNED admission (--target N --task <id>, refill-sweep's per-ticket rounds) differs in
   # two ways: the census row is written here (the verdict is known after the loop, and the
@@ -1074,9 +1107,9 @@ if [ -n "$TARGET" ]; then
       # the plain branch, see the unexpired lease, and refuse (refill: blocked) — the start
       # would never run. The census honesty the plan wants (a live non-reserved record IS the
       # seat's active count) holds once the child consumes: its record is non-reserved and
-      # live under its own pid. A start that dies before consuming leaves a reserved record
-      # with a dead holder: both counters (active/reserved) count live holders only, so the
-      # stale mark is abandoned capacity the next round may reserve over, never a hold.
+      # live under its own pid. A start that dies before consuming leaves an UNEXPIRED reserved
+      # record (a HOLD: counted as reserved regardless of the rounds dead pid) until its TTL
+      # lapses; only the expired remainder is abandoned capacity the next round may reserve over.
       # The sweep's starts ledger keeps its shape: one row per start, same keys.
       node -e '
         const fs = require("fs");

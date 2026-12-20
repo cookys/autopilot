@@ -649,6 +649,32 @@ assert_contains "$out" 'started=0 reason=no_eligible' 'target-claim-conflict (qu
 assert_eq "$(cat "$AUTOPILOT_STATE_DIR/refill-leases/$CC1.json")" "$CC1_BEFORE" 'target-claim-conflict: the live lease record is not rewritten'
 assert_file_absent "$HOME/target-calls" 'target-claim-conflict: nothing reached ticket-run'
 rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$CC1.json"
+# ---- target-unexpired-reservation: a prior round's unexpired reservation (dead round pid) is a HOLD ----
+# The admitting --target round exits (its pid dies) BEFORE the spawned child consumes the
+# reservation, so the next round must (a) count the unexpired reserved: 1 record as reserved
+# regardless of the round's dead pid (it cannot admit past the water level) and (b) refuse to
+# reserve over it. Liveness is pinned via the REFILL_CLAIM_PROC_ROOT seam (a dead pid file) so the
+# case is deterministic; a live pid would need a real (and flaky) process to die.
+UR1="01T${T22}N" ; UR2="01T${T22}P"
+install_target_fleet "[{\"task_id\":\"$UR1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$UR2\",\"state\":\"open\",\"priority\":\"P1\"}]"
+mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases" "$TEST_TMP/ur-proc"
+echo "dead" > "$TEST_TMP/ur-proc/424242"
+printf '{"task_id":"%s","attempt_id":"seed","stage":"reserved","reserved":1,"seat":"t-ur","pid":424242,"reserve_token":"seedtok","lease_until":%s}\n' "$UR1" "$(( $(date +%s) + 6000 ))" > "$AUTOPILOT_STATE_DIR/refill-leases/$UR1.json"
+ur_before="$(cat "$AUTOPILOT_STATE_DIR/refill-leases/$UR1.json")"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+# (a) the queue round counts the dead-pid unexpired reservation as reserved: headroom 2-0-1 = 1.
+out="$(REFILL_CLAIM_PROC_ROOT="$TEST_TMP/ur-proc" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-ur --repo-root "$TEST_TMP/repo" --target 2 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-unexpired-reservation: the dry-run round exits 0'
+assert_contains "$out" 'active=0 reserved=1' 'target-unexpired-reservation: the dead-pid unexpired reservation counts as reserved'
+assert_contains "$out" 'cap=1' 'target-unexpired-reservation: headroom is 1, not 2 (cannot admit past the level)'
+# (b) the pinned round refuses to reserve over the held ticket and leaves it byte-for-byte untouched.
+out="$(REFILL_CLAIM_PROC_ROOT="$TEST_TMP/ur-proc" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-ur --repo-root "$TEST_TMP/repo" --target 2 --task "$UR1" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-unexpired-reservation: the pinned round exits 0'
+assert_contains "$out" 'TARGET_NOT_STARTED' 'target-unexpired-reservation: the held ticket is refused, never reserved over'
+assert_not_contains "$out" 'TARGET_ADMITTED=1' 'target-unexpired-reservation: nothing is admitted over the hold'
+assert_eq "$(cat "$AUTOPILOT_STATE_DIR/refill-leases/$UR1.json")" "$ur_before" 'target-unexpired-reservation: the held reservation is not rewritten'
+rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$UR1.json"
+rm -rf "$TEST_TMP/ur-proc"
 # ---- target-last-slot-race-timer-vs-hook: two entries race for the last slot -> active <= N --------------
 # The two entry shapes: the timer sweep's queue round (--target N) and the finished-row hook's
 # pinned round (--target N --task <id>). Both take the SAME per-seat flock, so they serialize
@@ -672,8 +698,12 @@ assert_eq "$(grep -c . "$HOME/target-calls" 2>/dev/null || true)" '0' 'target-ra
 assert_eq "$(lease_count)" '1' 'target-race (full slot): exactly the seeded live run remains'
 # Phase B — the slot is FREE: the two entries race for it. The ticket-run stub holds the run
 # open (sleep 2) so the racing check happens while the run is in flight. Exactly ONE run of the
-# contested ticket may happen — the token handoff refuses a second admission of the same
-# reservation — so the seat never runs two at once (active <= N).
+# contested ticket may happen: whichever entry reserves it first holds an UNEXPIRED reservation
+# that blocks the other (the queue round refuses to reserve over a live reservation), so the seat
+# never runs two at once (active <= N). The queue round spawns its own start; the pinned round
+# (refill-sweep's entry shape) admits but does NOT spawn — its caller does. The test plays that
+# caller (spawn the admitted run with the token) so the assertion is deterministic regardless of
+# which entry wins the race.
 rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$QR.json"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$HOME/target-calls"
 cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
@@ -693,6 +723,15 @@ wait "$race_q" ; race_q_rc=$?
 wait "$race_h" ; race_h_rc=$?
 assert_eq "$race_q_rc" '0' 'target-race (last slot): the queue round exits 0'
 assert_eq "$race_h_rc" '0' 'target-race (last slot): the pinned round exits 0'
+# The pinned round never spawns itself (refill-sweep does). If it ADMITTED — meaning the queue
+# round backed off to its unexpired reservation — the test plays the caller and spawns the
+# admitted run with the reservation token, so exactly one run happens whichever entry won.
+h_admitted="$(grep -m1 '^TARGET_ADMITTED=' "$TEST_TMP/race-h.out" 2>/dev/null | cut -d= -f2)"
+h_token="$(grep -m1 '^TARGET_RESERVE_TOKEN=' "$TEST_TMP/race-h.out" 2>/dev/null | cut -d= -f2)"
+if [ "$h_admitted" = "1" ] && [ -n "$h_token" ]; then
+  DISPATCH_REFILL_RESERVE_TOKEN="$h_token" \
+    bash "$REPO_ROOT/scripts/dispatch-refill.sh" --task "$QR" --foreground --seat t-race --repo-root "$TEST_TMP/repo" >/dev/null 2>&1 &
+fi
 wait_lines "$HOME/target-calls" 1 || fail 'target-race (last slot): the free slot was never taken'
 assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'target-race (last slot): exactly one run of the contested ticket (active <= N)'
 assert_eq "$(grep -c '"seat":"t-race"' "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '2' 'target-race (last slot): both entries wrote their census row'

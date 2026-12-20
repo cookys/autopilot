@@ -91,9 +91,10 @@ const GATEWAY_CONFIG_NAME = 'local-gateway.json';
 const GATEWAY_MAP_NAME = 'local-gateway-map.json';
 // Hangar inventory (etc/local-endpoints.tsv) is the third URL source. Tab-separated data rows
 //   scope(TAB)endpoint(TAB)field(TAB)value(TAB)needs(TAB)source
-// with `#` lines as comments. Rows whose scope is this host's short hostname beat scope `*` (a host-specific
-// row shadows every `*` row); within one scope the first row wins. The endpoint name is qwen_local by
-// default (LOCAL_GATEWAY_ENDPOINT overrides); a name with no matching row falls back to qwen4_35b_local.
+// with `#` lines as comments. The selected endpoint is searched in both scopes before any fallback: host
+// rows beat `*` rows for that endpoint, then the same host-then-`*` search runs for qwen4_35b_local.
+// Within one scope the first row wins. The endpoint name is qwen_local by default (LOCAL_GATEWAY_ENDPOINT
+// overrides); a name with no matching row in either scope falls back to qwen4_35b_local.
 // Only field=URL rows count and the value must be an http(s) URL; the status URL is the value with
 // /status?format=json appended. The file comes from HANGAR_LOCAL_ENDPOINTS outright, else the first existing
 // of ~/live/hangar/etc/local-endpoints.tsv and ~/projects/hangar/etc/local-endpoints.tsv under $HOME.
@@ -460,11 +461,11 @@ function parseEndpointRow(line) {
 }
 
 // The gateway status URL from hangar inventory, or null: read the file (hangarEndpointsFile above), keep
-// rows whose scope is this host's short hostname or `*` — host rows win as a class over `*` rows, first row
-// wins within a scope — then take the first URL row of the chosen endpoint name (qwen_local by default,
-// LOCAL_GATEWAY_ENDPOINT overrides; a name with no matching row falls back to qwen4_35b_local) and append
-// /status?format=json to its value. No file, no matching row, an unreadable file: none of it is an error —
-// this source just does not contribute a URL, and the fetch step reports "no URL" when nothing resolved.
+// rows whose scope is this host's short hostname or `*`. Search both scopes for the chosen endpoint name
+// (qwen_local by default, LOCAL_GATEWAY_ENDPOINT overrides) before trying qwen4_35b_local; within each
+// endpoint, host rows beat `*` rows and the first URL row wins. Append /status?format=json to its value.
+// No file, no matching row, an unreadable file: none of it is an error — this source just does not
+// contribute a URL, and the fetch step reports "no URL" when nothing resolved.
 function hangarGatewayUrl(env) {
   const file = hangarEndpointsFile(env);
   if (!file) return null;
@@ -479,8 +480,8 @@ function hangarGatewayUrl(env) {
     .filter((r) => r.scope === host || r.scope === '*');
   const names = str(env && env[GATEWAY_ENDPOINT_ENV]) || HANGAR_ENDPOINTS_DEFAULT;
   const names2 = names === HANGAR_ENDPOINTS_FALLBACK ? [names] : [names, HANGAR_ENDPOINTS_FALLBACK];
-  for (const scope of [host, '*']) {
-    for (const name of names2) {
+  for (const name of names2) {
+    for (const scope of [host, '*']) {
       const hit = rows.find((r) => r.scope === scope && r.endpoint === name && r.field === 'URL' && /^https?:\/\//.test(r.value));
       if (hit) return hit.value.replace(/\/+$/, '') + GATEWAY_STATUS_PATH;
     }

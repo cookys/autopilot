@@ -1094,7 +1094,7 @@ function writeEndpoints(name, lines) {
   return file;
 }
 
-test('(ha) hangarGatewayUrl: comment/blank rows skipped, host rows beat * rows as a class, qwen_local falls back to qwen4_35b_local', () => {
+test('(ha) hangarGatewayUrl: comment/blank rows skipped, selected endpoint searched in both scopes before fallback, host beats * within each endpoint', () => {
   const { hangarGatewayUrl, parseEndpointRow, HANGAR_ENDPOINTS_ENV, GATEWAY_ENDPOINT_ENV } = require('./local-dispatch-board');
   // Parser contract: tabs split, cells trim (incl. a trailing \r), a too-short row is null.
   assert.deepStrictEqual(parseEndpointRow('  *\tqwen_local\tURL\thttp://gw.test.invalid:8780\t-\ttest\r'),
@@ -1116,13 +1116,13 @@ test('(ha) hangarGatewayUrl: comment/blank rows skipped, host rows beat * rows a
   // The fallback name itself is not tried twice.
   assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: star4, [GATEWAY_ENDPOINT_ENV]: 'qwen4_35b_local' }), 'http://gw-star4.test.invalid:8780/status?format=json');
 
-  // Host rows win as a class: the host's qwen4_35b_local row shadows a * qwen_local row.
+  // Selected endpoint is searched in both scopes first: a * qwen_local row beats a host qwen4_35b_local row.
   const hostShadow = writeEndpoints('local-endpoints.tsv', [
     tsvRow('*', 'qwen_local', 'URL', 'http://gw-star.test.invalid:8780', '-', 'test'),
     tsvRow(HOST, 'qwen4_35b_local', 'URL', 'http://gw-host4.test.invalid:8780', '-', 'test'),
     tsvRow('other-host', 'qwen_local', 'URL', 'http://gw-other.test.invalid:8780', '-', 'test'),
   ]);
-  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: hostShadow }), 'http://gw-host4.test.invalid:8780/status?format=json');
+  assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: hostShadow }), 'http://gw-star.test.invalid:8780/status?format=json');
 
   // LOCAL_GATEWAY_ENDPOINT override picks its own row; a name with no row falls back to qwen4_35b_local.
   const star = writeEndpoints('local-endpoints.tsv', [

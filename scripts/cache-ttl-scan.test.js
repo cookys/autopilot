@@ -213,6 +213,39 @@ test('--fail-on-hit keeps the full report on a pipe: no truncation at exit 3', (
   assert.equal(out.hits.length, 10000);
 });
 
+test('64-byte read chunks still parse JSON lines that span chunks', (t) => {
+  const root = fs.mkdtempSync(path.join(tmpRoot(), 'cts-chunk-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const mainLine = assistantRow({ sessionId: 'sess-main', five: 0, one: 2000 });
+  const subLine = assistantRow({
+    sessionId: 'sess-main', agentId: 'agent-5m', sidechain: true, five: 2000, one: 0,
+  });
+  assert.ok(Buffer.byteLength(mainLine) > 64, 'fixture line must exceed the 64-byte chunk');
+  assert.ok(Buffer.byteLength(subLine) > 64, 'fixture line must exceed the 64-byte chunk');
+  writeJsonl(path.join(root, 'sess-main.jsonl'), [mainLine]);
+  writeJsonl(path.join(root, 'sess-main', 'subagents', 'agent-5m.jsonl'), [subLine]);
+  const baseline = run(SCRIPT, ['--dir', root, '--json']);
+  assert.equal(baseline.status, 0, baseline.stderr);
+  const chunked = spawnSync(process.execPath, [SCRIPT, '--dir', root, '--json'], {
+    encoding: 'utf8',
+    env: { ...process.env, CACHE_TTL_SCAN_READ_CHUNK: '64' },
+  });
+  assert.equal(chunked.status, 0, chunked.stderr);
+  const a = parseJson(baseline.stdout);
+  const b = parseJson(chunked.stdout);
+  assert.deepEqual(b.totals, a.totals);
+  assert.deepEqual(b.hits, a.hits);
+  assert.equal(b.hits.length, 1);
+  assert.equal(b.hits[0].kind, 'subagent');
+  assert.equal(b.hits[0].group, 'agent-5m');
+  assert.equal(b.hits[0].five_m, 2000);
+  assert.equal(b.hits[0].one_h, 0);
+  assert.equal(b.totals.five_m, 2000);
+  assert.equal(b.totals.one_h, 2000);
+  assert.ok(!chunked.stdout.includes(MARKER));
+  assert.ok(!chunked.stderr.includes(MARKER));
+});
+
 test('negative control: reversing the 1h-ratio comparison drops the 5m hit', (t) => {
   const root = fs.mkdtempSync(path.join(tmpRoot(), 'cts-neg-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -24,9 +24,18 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const readline = require('node:readline');
 
 const WRITE_MIN = 1000;
 const RATIO_1H_MAX = 0.5;
+// Default stream chunk; tests may shrink this via CACHE_TTL_SCAN_READ_CHUNK.
+const DEFAULT_READ_CHUNK = 64 * 1024;
+
+function readChunkSize() {
+  const n = Number(process.env.CACHE_TTL_SCAN_READ_CHUNK);
+  if (Number.isFinite(n) && n >= 1) return Math.floor(n);
+  return DEFAULT_READ_CHUNK;
+}
 
 function usage() {
   process.stdout.write(
@@ -93,7 +102,54 @@ function groupKey(kind, id) {
   return `${kind}\t${id}`;
 }
 
-function scan(dir, sinceMs) {
+function ingestLine(line, sinceMs, fileIsSub, base, bump) {
+  if (!line) return;
+  let o;
+  try { o = JSON.parse(line); } catch { return; }
+  if (!isAssistant(o)) return;
+
+  const tsRaw = typeof o.timestamp === 'string' ? o.timestamp : null;
+  if (sinceMs != null) {
+    const ts = tsRaw ? Date.parse(tsRaw) : NaN;
+    if (!Number.isFinite(ts) || ts < sinceMs) return;
+  }
+
+  const msg = o.message && typeof o.message === 'object' ? o.message : null;
+  const usage = msg && msg.usage && typeof msg.usage === 'object' ? msg.usage : null;
+  const created = usage && usage.cache_creation && typeof usage.cache_creation === 'object'
+    ? usage.cache_creation : null;
+  const five = created ? num(created.ephemeral_5m_input_tokens) : 0;
+  const one = created ? num(created.ephemeral_1h_input_tokens) : 0;
+  // Allow-listed identity fields only; message.model is read and discarded.
+  const model = msg && typeof msg.model === 'string' ? msg.model : null;
+  void model;
+  const sessionId = typeof o.sessionId === 'string' && o.sessionId ? o.sessionId : null;
+  const agentId = typeof o.agentId === 'string' && o.agentId ? o.agentId : null;
+  const side = o.isSidechain === true;
+  const kind = side || fileIsSub ? 'subagent' : 'main';
+  const id = kind === 'subagent' ? (agentId || base) : (sessionId || base);
+  bump(kind, id, five, one);
+}
+
+async function scanFile(file, sinceMs, bump) {
+  const base = path.basename(file, '.jsonl');
+  const fileIsSub = underSubagents(file);
+  const input = fs.createReadStream(file, {
+    encoding: 'utf8',
+    highWaterMark: readChunkSize(),
+  });
+  const lines = readline.createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) ingestLine(line, sinceMs, fileIsSub, base, bump);
+  } catch {
+    fail('cannot read a transcript file under --dir');
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+async function scan(dir, sinceMs) {
   const files = [];
   walkJsonl(dir, files);
   const groups = new Map();
@@ -107,39 +163,7 @@ function scan(dir, sinceMs) {
   };
 
   for (const file of files) {
-    let text;
-    try { text = fs.readFileSync(file, 'utf8'); }
-    catch { fail('cannot read a transcript file under --dir'); }
-    const base = path.basename(file, '.jsonl');
-    const fileIsSub = underSubagents(file);
-    for (const line of text.split('\n')) {
-      if (!line) continue;
-      let o;
-      try { o = JSON.parse(line); } catch { continue; }
-      if (!isAssistant(o)) continue;
-
-      const tsRaw = typeof o.timestamp === 'string' ? o.timestamp : null;
-      if (sinceMs != null) {
-        const ts = tsRaw ? Date.parse(tsRaw) : NaN;
-        if (!Number.isFinite(ts) || ts < sinceMs) continue;
-      }
-
-      const msg = o.message && typeof o.message === 'object' ? o.message : null;
-      const usage = msg && msg.usage && typeof msg.usage === 'object' ? msg.usage : null;
-      const created = usage && usage.cache_creation && typeof usage.cache_creation === 'object'
-        ? usage.cache_creation : null;
-      const five = created ? num(created.ephemeral_5m_input_tokens) : 0;
-      const one = created ? num(created.ephemeral_1h_input_tokens) : 0;
-      // Allow-listed identity fields only; message.model is read and discarded.
-      const model = msg && typeof msg.model === 'string' ? msg.model : null;
-      void model;
-      const sessionId = typeof o.sessionId === 'string' && o.sessionId ? o.sessionId : null;
-      const agentId = typeof o.agentId === 'string' && o.agentId ? o.agentId : null;
-      const side = o.isSidechain === true;
-      const kind = side || fileIsSub ? 'subagent' : 'main';
-      const id = kind === 'subagent' ? (agentId || base) : (sessionId || base);
-      bump(kind, id, five, one);
-    }
+    await scanFile(file, sinceMs, bump);
   }
 
   const hits = [];
@@ -172,7 +196,7 @@ function scan(dir, sinceMs) {
   };
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) { usage(); return; }
   if (!opts.dir) fail('--dir is required');
@@ -180,7 +204,7 @@ function main() {
   try { st = fs.statSync(opts.dir); } catch { fail(`cannot read --dir`); }
   if (!st.isDirectory()) fail('--dir is not a directory');
 
-  const result = scan(opts.dir, opts.sinceMs);
+  const result = await scan(opts.dir, opts.sinceMs);
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } else {

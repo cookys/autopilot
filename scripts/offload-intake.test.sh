@@ -7,6 +7,12 @@
 #                          terminal line posted BEFORE the [offload:json] comment
 #   (b) wrong kind      -> declined (exit 2), rail stub NOT executed (negative control)
 #   (c) unknown repo    -> declined (exit 2), rail stub NOT executed, no clone
+#   (d) ctl gate, pass  -> [ctl-gate] rc=0 comment FIRST, commands ran in a throwaway
+#                          worktree of the payload commit, worktree removed, rail NOT run
+#   (e) ctl gate, fail  -> the failing command's rc written as-is ([ctl-gate] rc=3);
+#                          no command after the failure ran (negative control)
+#   (f) ctl gate, unknown repo -> declined (exit 2), no command executed (negative
+#                          control), no [ctl-gate] verdict posted, no worktree, no clone
 #
 # Run:  timeout 300 env -u TMPDIR TMPDIR=<tmp> bash scripts/offload-intake.test.sh
 # Uses throwaway git repos under a mktemp dir (honors TMPDIR); never touches the real
@@ -331,6 +337,107 @@ if [ "$GITCOUNT" = "2" ]; then
   pass "c: no clone created (git dirs: $GITCOUNT)"
 else
   fail "c: no clone created (git dirs: $GITCOUNT, expected 2)"
+fi
+
+# ================= (d) ctl gate, pass: [ctl-gate] rc=0, worktree of the commit =====
+STATE_D="$(new_state d)"
+# A second commit in the known repo: the gate must run in a tree at THIS commit.
+( cd "$REPO_KNOWN" && echo tip >> base.txt && git add base.txt && git commit -q -m tip )
+SHA_GATE="$(git -C "$REPO_KNOWN" rev-parse HEAD)"
+GATE_HEAD_FILE="$WORK/gate-head.txt"
+rm -f "$GATE_HEAD_FILE"
+PAYLOAD_D="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  host: "ns/build/lane--claude",
+  repo: "no-origin-fixture",
+  run_id: "gate-test-run-d",
+  commit: process.argv[1],
+  branch: "feat/offload-x",
+  commands: ["test -f base.txt", "git rev-parse HEAD > " + process.argv[2], "true"],
+  bogus_field: "never-spliced",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_GATE" "$GATE_HEAD_FILE")"
+write_task "$STATE_D" "$PAYLOAD_D"
+run_intake "$REPO_KNOWN" "$STATE_D" "$STATE_D/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "d: gate (pass) exit 0 (relayed)"; else fail "d: gate (pass) exit 0 (rc=$RC)"; fi
+check_not "d: the rail stub was NOT executed for a gate payload" test -f "$STATE_D/rail-args.txt"
+if grep -q '^\[ctl-gate\] rc=0$' "$STATE_D/comments.jsonl"; then
+  pass "d: [ctl-gate] rc=0 comment on the task"
+else
+  fail "d: [ctl-gate] rc=0 comment (comments: $(tr '\n' ';' < "$STATE_D/comments.jsonl" 2>/dev/null))"
+fi
+# the verdict line is written FIRST (before the intake's own terminal line)
+G_LINE="$(grep -n 'task comment' "$STATE_D/calls.log" | grep '\[ctl-gate\]' | head -1 | cut -d: -f1)"
+T_LINE="$(grep -n '^task update ' "$STATE_D/calls.log" | head -1 | cut -d: -f1)"
+if [ -n "$G_LINE" ] && [ -n "$T_LINE" ] && [ "$G_LINE" -lt "$T_LINE" ]; then
+  pass "d: [ctl-gate] comment ($G_LINE) before the terminal line ($T_LINE)"
+else
+  fail "d: verdict line first (comment=$G_LINE update=$T_LINE)"
+fi
+if [ -f "$GATE_HEAD_FILE" ] && [ "$(cat "$GATE_HEAD_FILE")" = "$SHA_GATE" ]; then
+  pass "d: commands ran in a worktree checked out at the payload commit"
+else
+  fail "d: commands ran at the payload commit (head file: $(cat "$GATE_HEAD_FILE" 2>/dev/null || echo '<none>'))"
+fi
+# the throwaway worktree is cleaned up: the known repo lists only its main worktree
+WT_COUNT="$(git -C "$REPO_KNOWN" worktree list | wc -l | tr -d ' ')"
+if [ "$WT_COUNT" = "1" ]; then
+  pass "d: throwaway worktree removed (worktrees: $WT_COUNT)"
+else
+  fail "d: throwaway worktree removed (worktrees: $WT_COUNT, expected 1)"
+fi
+
+# ================= (e) ctl gate, fail: rc written as-is, later cmds not run ========
+STATE_E="$(new_state e)"
+GATE_E_LATER="$WORK/gate-e-later.txt"
+rm -f "$GATE_E_LATER"
+PAYLOAD_E="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  commands: ["true", "exit 3", "touch " + process.argv[2]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_GATE" "$GATE_E_LATER")"
+write_task "$STATE_E" "$PAYLOAD_E"
+run_intake "$REPO_KNOWN" "$STATE_E" "$STATE_E/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "e: gate (fail) exit 0 (the verdict rides on the task)"; else fail "e: gate (fail) exit 0 (rc=$RC)"; fi
+if grep -q '^\[ctl-gate\] rc=3$' "$STATE_E/comments.jsonl"; then
+  pass "e: [ctl-gate] rc=3 (the failing command's rc, as-is)"
+else
+  fail "e: [ctl-gate] rc=3 (comments: $(tr '\n' ';' < "$STATE_E/comments.jsonl" 2>/dev/null))"
+fi
+check_not "e: no command after the failing one ran" test -f "$GATE_E_LATER"
+
+# ================= (f) ctl gate, unknown repo: declined, nothing executed ==========
+STATE_F="$(new_state f)"
+GATE_F_RAN="$WORK/gate-f-ran.txt"
+rm -f "$GATE_F_RAN"
+PAYLOAD_F="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "elsewhere/repo",
+  commit: process.argv[1],
+  commands: ["touch " + process.argv[2]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_UNKNOWN" "$GATE_F_RAN")"
+write_task "$STATE_F" "$PAYLOAD_F"
+run_intake "$REPO_KNOWN" "$STATE_F" "$STATE_F/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "f: gate on unknown repo declines with exit 2"; else fail "f: gate on unknown repo declines with exit 2 (rc=$RC)"; fi
+check_not "f: no gate command executed (negative control)" test -f "$GATE_F_RAN"
+check_not "f: no [ctl-gate] verdict posted for a declined gate" grep -q '\[ctl-gate\]' "$STATE_F/comments.jsonl"
+if grep -q "commit $SHA_UNKNOWN" "$STATE_F/comments.jsonl" \
+   && grep -q 'not a known clone' "$STATE_F/comments.jsonl"; then
+  pass "f: reason names the unresolvable commit and refuses to clone"
+else
+  fail "f: reason names the unresolvable commit and refuses to clone"
 fi
 
 echo

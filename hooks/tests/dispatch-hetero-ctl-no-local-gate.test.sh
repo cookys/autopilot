@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Ctl must not run tip-verify / suite gates locally (Fleet-Task 01MAA3KK6QPWZ14SGD5QD0444G).
-# Fake ctl determination + fake remote runner; local bats/xargs counts live in files.
+# Fake ctl determination; the fake fleet's `dispatch` hands the payload to the REAL
+# scripts/offload-intake.js running in a build-host clone (its fleet writes are the
+# stubbed state files), so the ctl's task-show reads the [ctl-gate] line the intake
+# really posted — the end-to-end wiring, not a canned rc. Local bats/xargs counts live
+# in files; the build host gets its own stub dir with separate counters.
 . "$(dirname "$0")/lib.sh"
 
 install_cli_sentinels
@@ -60,6 +64,35 @@ EOF
 chmod +x "$STUB_BIN/bats" "$STUB_BIN/xargs"
 export PATH="$STUB_BIN:$PATH"
 
+# Build-host stand-ins: the gate commands run in the intake's process environment,
+# so the "build host" gets its OWN stub dir. Its counters/marker are separate from
+# the ctl-side ones — case (a) asserts the ctl-side counts stay 0 AND the build-host
+# counts go 1: the same commands, provably run remotely, never locally.
+STUB_BUILD="$TEST_TMP/gate-stubs-build"
+mkdir -p "$STUB_BUILD"
+BUILD_BATS_COUNT="$TEST_TMP/build-bats.count"
+BUILD_MARKER="$TEST_TMP/verify-ran-build"
+: > "$BUILD_BATS_COUNT"
+cat > "$STUB_BUILD/bats" <<EOF
+#!/usr/bin/env bash
+printf '1\n' >> "$BUILD_BATS_COUNT"
+exit 0
+EOF
+cat > "$STUB_BUILD/xargs" <<EOF
+#!/usr/bin/env bash
+# Drain stdin so a pipeline does not SIGPIPE; do not exec the real xargs.
+cat >/dev/null || true
+exit 0
+EOF
+cat > "$STUB_BUILD/touch" <<EOF
+#!/usr/bin/env bash
+# Stand-in for the fixture's marker touch: record the build-host run with the
+# build-host marker; the ctl-side marker path is never touched.
+: > "$BUILD_MARKER"
+exit 0
+EOF
+chmod +x "$STUB_BUILD/bats" "$STUB_BUILD/xargs" "$STUB_BUILD/touch"
+
 count_lines() {
   local f="$1" n=0
   if [ -f "$f" ]; then
@@ -72,12 +105,21 @@ reset_counts() {
   : > "$BATS_COUNT"
   : > "$XARGS_COUNT"
   : > "$REMOTE_COUNT"
+  : > "$BUILD_BATS_COUNT"
+  rm -f "$BUILD_MARKER"
+  rm -f "$FLEET_STATE/task-text.txt" "$FLEET_STATE/progress.txt" \
+    "$FLEET_STATE/comments.jsonl" "$FLEET_STATE/intake.log" "$FLEET_STATE/intake.rc"
 }
 
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop
 git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+
+# The build host's clone: a real clone of the ctl repo whose origin IS the ctl repo,
+# so the intake's fetch-once path pulls the tip commit the fake worker makes.
+SBX_BUILD="$TEST_TMP/repo-build"
+git clone -q "$SBX" "$SBX_BUILD"
 
 VERIFY_MARKER="$TEST_TMP/verify-ran"
 mkdir -p "$SBX/.claude"
@@ -115,28 +157,89 @@ exit 1
 EOF
 chmod +x "$STUB"
 
-# Fake remote runner: records the gate host; never invokes local bats/xargs.
+# Fake fleet = the "wire". For the ctl it is the fleet CLI; its `dispatch` verb hands
+# the task text (payload = last line) to the REAL scripts/offload-intake.js running in
+# the build-host clone, with the build-host stubs on PATH and this same script as the
+# intake's fleet (the stub that replaces the fleet comment/update writes: plain state
+# files). The ctl's later `task show` then reads back the [ctl-gate] line the intake
+# actually posted.
+FLEET_STATE="$TEST_TMP/fleet-state"
+mkdir -p "$FLEET_STATE"
+export FAKE_FLEET_STATE="$FLEET_STATE" \
+  FAKE_FLEET_TASK_ID="01CTLGATEFAKEREMOTE00000001" \
+  FAKE_FLEET_COUNT="$REMOTE_COUNT" \
+  FAKE_FLEET_DISPATCH_LOG="$TEST_TMP/remote.dispatch" \
+  FAKE_FLEET_BUILD_CLONE="$SBX_BUILD" \
+  FAKE_FLEET_BUILD_STUBS="$STUB_BUILD" \
+  FAKE_FLEET_INTAKE="$REPO_ROOT/scripts/offload-intake.js"
 FAKE_FLEET="$TEST_TMP/fake-fleet"
-cat > "$FAKE_FLEET" <<EOF
+cat > "$FAKE_FLEET" <<'EOF'
 #!/usr/bin/env bash
 set -u
-cmd="\${1:-}"
+STATE="${FAKE_FLEET_STATE:?}"
+cmd="${1:-}"
 shift || true
-case "\$cmd" in
+case "$cmd" in
   dispatch)
-    printf '1\n' >> "$REMOTE_COUNT"
-    printf '%s\n' "\$*" >> "$TEST_TMP/remote.dispatch"
-    printf '{"ok":true,"message_id":"01CTLGATEFAKEREMOTE00000001","task_id":"01CTLGATEFAKEREMOTE00000001"}\n'
+    printf '1\n' >> "${FAKE_FLEET_COUNT:?}"
+    printf '%s\n' "$*" >> "${FAKE_FLEET_DISPATCH_LOG:?}"
+    # The task text is the last positional: dispatch <host> --root new <text>.
+    text=""
+    for a in "$@"; do text="$a"; done
+    printf '%s' "$text" > "$STATE/task-text.txt"
+    # The build host runs the REAL intake in its OWN clone (repo root seam), with the
+    # build-host stubs on PATH and a rail bin that must never be reached for a gate.
+    if ( cd "${FAKE_FLEET_BUILD_CLONE:?}" && env \
+          PATH="${FAKE_FLEET_BUILD_STUBS:?}:$PATH" \
+          OFFLOAD_INTAKE_REPO_ROOT="${FAKE_FLEET_BUILD_CLONE}" \
+          OFFLOAD_INTAKE_DISPATCH_BIN=/nonexistent/gate-never-rails \
+          AUTOPILOT_FLEET_BIN="$0" \
+          node "${FAKE_FLEET_INTAKE:?}" "${FAKE_FLEET_TASK_ID:?}" ) > "$STATE/intake.log" 2>&1
+    then
+      printf '0\n' > "$STATE/intake.rc"
+    else
+      printf '%s\n' "$?" > "$STATE/intake.rc"
+    fi
+    printf '{"ok":true,"message_id":"%s","task_id":"%s"}\n' "$FAKE_FLEET_TASK_ID" "$FAKE_FLEET_TASK_ID"
     exit 0
     ;;
   watch)
     exit 0
     ;;
   task)
-    if [ "\${1:-}" = "show" ]; then
-      printf '%s\n' '{"task":{"id":"01CTLGATEFAKEREMOTE00000001","comments":[{"text":"[ctl-gate] rc=0"}],"progress":"[ctl-gate] rc=0"}}'
-      exit 0
-    fi
+    sub="${1:-}"
+    shift || true
+    case "$sub" in
+      show)
+        node -e '
+const fs = require("fs");
+const path = require("path");
+const state = process.env.FAKE_FLEET_STATE;
+function read(f) { try { return fs.readFileSync(path.join(state, f), "utf8"); } catch (e) { return ""; } }
+const text = read("task-text.txt");
+const nl = text.indexOf("\n");
+const title = nl >= 0 ? text.slice(0, nl) : text;
+const body = nl >= 0 ? text.slice(nl + 1) : "";
+process.stdout.write(JSON.stringify({
+  task_id: process.argv[1],
+  state: "open",
+  title: title,
+  body: body,
+  progress: read("progress.txt"),
+  comments: read("comments.jsonl").split("\n").filter(Boolean).map((t) => ({ text: t })),
+}) + "\n");
+' "${1:-}"
+        exit 0
+        ;;
+      update)
+        printf '%s\n' "${2:-}" > "$STATE/progress.txt"
+        exit 0
+        ;;
+      comment)
+        printf '%s\n' "${2:-}" >> "$STATE/comments.jsonl"
+        exit 0
+        ;;
+    esac
     exit 1
     ;;
   *)
@@ -170,6 +273,13 @@ assert_eq "$(count_lines "$BATS_COUNT")" "0" "ctl with gate host: local bats cou
 assert_eq "$(count_lines "$XARGS_COUNT")" "0" "ctl with gate host: local xargs count is 0"
 assert_neq "$(count_lines "$REMOTE_COUNT")" "0" "ctl with gate host: remote runner was invoked"
 assert_file_absent "$VERIFY_MARKER" "ctl with gate host: local verify command never ran"
+# End-to-end: the [ctl-gate] rc=0 the ctl read back was posted by the REAL intake
+# running the payload's commands in the build-host clone.
+assert_file_exists "$FLEET_STATE/intake.rc" "ctl with gate host: the real intake ran on the build host"
+assert_eq "$(cat "$FLEET_STATE/intake.rc")" "0" "real intake on the build host exited 0"
+assert_eq "$(count_lines "$BUILD_BATS_COUNT")" "1" "build host ran the gate command (its bats stub fired exactly once)"
+assert_file_exists "$BUILD_MARKER" "build host ran the gate's marker command"
+assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] rc=0" "the [ctl-gate] rc=0 line on the task was posted by the real intake"
 
 # --- (b) negative control: ctl + no build host → non-zero, local stubs stay 0 ---
 reset_counts

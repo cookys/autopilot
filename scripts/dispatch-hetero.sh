@@ -8976,6 +8976,10 @@ ctl_require_gate_host_before_worker() {
 # run_tip_verify_remote — send the captured tip-verify commands to the build host.
 # Never runs bats/xargs/affected-suites on ctl. Missing host or unreachable runner
 # fails closed (no local fallback).
+# The build host runs them: scripts/offload-intake.js (kind hetero_ctl_gate) checks
+# payload.commit out into a throwaway worktree of its own clone, runs payload.commands
+# in order, and answers the [ctl-gate] rc=<n> comment on the same task — posted FIRST,
+# then the intake's own terminal line. The ctl reads exactly that [ctl-gate] line.
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
   host="$(resolve_ctl_gate_host)"
@@ -8992,18 +8996,24 @@ run_tip_verify_remote() {
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
   fi
+  # The payload carries the build host everything it needs: the repo's origin url
+  # (identity; empty when this clone has no origin), the commit, and the commands.
+  # NO ctl-local paths: the payload's former worktree field was the ctl's path — the
+  # build host (offload-intake.js, kind hetero_ctl_gate) checks payload.commit out
+  # into a throwaway worktree of its OWN clone instead.
+  repo_url="$( [ -n "${WT:-}" ] && git -C "$WT" remote get-url origin 2>/dev/null || true)"
   payload="$(node -e '
 const cmds = JSON.parse(process.argv[1] || "[]");
 process.stdout.write(JSON.stringify({
   schema: 1,
   kind: "hetero_ctl_gate",
   host: process.argv[2],
-  commit: process.argv[3],
-  worktree: process.argv[4],
+  repo: process.argv[3],
+  commit: process.argv[4],
   branch: process.argv[5],
   commands: cmds
 }));
-' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "${HEAD_SHA:-}" "${WT:-}" "${BRANCH:-}")" || payload=""
+' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}")" || payload=""
   if [ -z "$payload" ]; then
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate payload failed"}]}'
     return 1
@@ -9686,10 +9696,10 @@ fi
 # lane drives the adapter, not the raw task text). The adapter does, for one fleet
 # task id:
 #   1. `fleet task show <id> --json`; the payload JSON is the LAST line of the task
-#      text (schema 1, kind "hetero_dispatch") — a mismatching schema/kind, a missing
-#      required field, or a payload whose repo is not a known clone on this host is
-#      DECLINED (reason written on the task, exit 2; the rail is never started and the
-#      adapter never clones a repo itself);
+#      text (schema 1; kind "hetero_dispatch" or "hetero_ctl_gate") — a mismatching
+#      schema/kind, a missing required field, or a payload whose repo is not a known
+#      clone on this host is DECLINED (reason written on the task, exit 2; nothing is
+#      run and the adapter never clones a repo itself);
 #   2. runs scripts/dispatch-hetero.sh with the payload's fields as the corresponding
 #      rail flags (--branch, --runner, --model, --effort, --timeout, --idle-timeout,
 #      --hard-timeout, --publish-branch, --run-id, …), writing payload.brief (or the
@@ -9698,6 +9708,9 @@ fi
 #   3. after the rail ends: `fleet upload <result.json> --summary …`, then answer on
 #      the SAME task — the terminal receipt line FIRST (`fleet task update`, the
 #      progress field), then the `[offload:json] <ref>` comment (`fleet task comment`).
+#      For the gate kind instead (no rail): a throwaway worktree of payload.commit,
+#      payload.commands in order, then the `[ctl-gate] rc=<n>` comment FIRST, the
+#      intake's own terminal line after, and the worktree removed.
 # Usage, exit codes and seams: the adapter's header; test: scripts/offload-intake.test.sh.
 
 offload_fleet_bin() {

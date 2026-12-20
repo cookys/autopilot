@@ -1,0 +1,612 @@
+'use strict';
+require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
+// node --test scripts/dispatch-hetero-offload.test.js
+//
+// Plan 2026-12-20-ctl-dispatch-offload.md §4 P2 / §5 item 2. The offload rail in
+// dispatch-hetero.sh: when the target seat resolves (env FLEET_TRAIN_BUILD_HOST >
+// operator config dispatch.train_build_host), the dispatch is sent to the target as
+// a fleet task carrying a structured payload, waited on with `fleet watch`, read back
+// through the terminal receipt line (task update = the progress field) plus the
+// `[offload:json] <ref>` comment, fetched back from origin WITHOUT force (head must
+// equal this round's receipt sha), re-derived locally, and printed as the standard
+// result JSON plus an appended `offload` block.
+//
+// The fleet CLI is a stub (style: ticket-run-completion-gates.test.js — a script
+// answering only the verbs the rail calls, recording every call); a local bare repo
+// is the origin. The stub also simulates the build-host executor: on `task create`
+// it materialises the executor side (commit the branch on origin, push it, write the
+// result JSON artifact, answer on the task: terminal receipt line first, then the
+// `[offload:json]` comment — in that order).
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const cp = require('child_process');
+
+const SCRIPTS = __dirname;
+const HETERO = path.join(SCRIPTS, 'dispatch-hetero.sh');
+
+const dirs = [];
+function mk(prefix) {
+  const base = process.env.TMPDIR || os.tmpdir();
+  fs.mkdirSync(base, { recursive: true });
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)));
+  dirs.push(dir);
+  return dir;
+}
+test.after(() => {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const GIT_ID = ['GIT_AUTHOR_NAME=offload-test', 'GIT_AUTHOR_EMAIL=t@t',
+  'GIT_COMMITTER_NAME=offload-test', 'GIT_COMMITTER_EMAIL=t@t'];
+
+function git(cwd, args, env, opts = {}) {
+  const res = cp.spawnSync('git', args, { cwd, encoding: 'utf8', env });
+  if (!opts.allowFail) {
+    assert.strictEqual(res.status, 0, `git ${args.join(' ')} failed:\n${res.stderr || ''}`);
+  }
+  return opts.raw ? res : (res.stdout || '').trim();
+}
+
+// The consuming repo (the caller's clone of origin) and a local bare origin.
+function initMainAndClone(dir, env) {
+  const mainRepo = path.join(dir, 'main-repo');
+  const cloneRepo = path.join(dir, 'clone-repo');
+  const originDir = path.join(dir, 'origin.git');
+  fs.mkdirSync(mainRepo, { recursive: true });
+
+  git(mainRepo, ['init', '-q', '-b', 'develop'], env);
+  git(mainRepo, ['config', 'user.name', 'offload-test'], env);
+  git(mainRepo, ['config', 'user.email', 't@t'], env);
+  fs.writeFileSync(path.join(mainRepo, 'README.md'), 'base\n');
+  git(mainRepo, ['add', 'README.md'], env);
+  git(mainRepo, ['commit', '-q', '-m', 'base'], env);
+  const baseSha = git(mainRepo, ['rev-parse', 'HEAD'], env);
+
+  // Publish the base to the bare origin, then clone it as the consuming repo.
+  git(dir, ['init', '-q', '--bare', '-b', 'develop', originDir], env);
+  git(mainRepo, ['remote', 'add', 'origin', originDir], env);
+  git(mainRepo, ['push', '-q', 'origin', 'develop'], env);
+  git(dir, ['clone', '-q', originDir, cloneRepo], env);
+  git(cloneRepo, ['config', 'user.name', 'offload-test'], env);
+  git(cloneRepo, ['config', 'user.email', 't@t'], env);
+
+  return { mainRepo, cloneRepo, originDir, baseSha };
+}
+
+function railEnv(dir, opts = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      key === 'GIT_ALLOW_PROTOCOL' ||
+      key === 'GIT_CONFIG_COUNT' ||
+      key.startsWith('GIT_CONFIG_KEY_') ||
+      key.startsWith('GIT_CONFIG_VALUE_')
+    ) {
+      delete env[key];
+    }
+  }
+  const home = path.join(dir, 'home');
+  const tmp = path.join(dir, 'tmp');
+  const runsDir = path.join(dir, 'runs');
+  const capDir = path.join(dir, 'cap');
+  const bin = path.join(dir, 'bin');
+  const fakeStatfs = path.join(dir, 'fake-statfs.json');
+
+  for (const d of [home, tmp, runsDir, capDir, bin]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  fs.writeFileSync(fakeStatfs, JSON.stringify({ free_pct: 80 }), 'utf8');
+
+  env.HOME = home;
+  env.TMPDIR = tmp;
+  env.AUTOPILOT_ACCOUNTS_DIR = path.join(dir, 'no-accounts');
+  env.AUTOPILOT_DISK_GUARD_FAKE_STATFS = fakeStatfs;
+  env.AUTOPILOT_STRIKE_WRITER = 'off';
+  env.ENGINE_CAPABILITY_DIR = capDir;
+  env.AUTOPILOT_TEST_CN_GATE_OFF = '1';
+  env.AUTOPILOT_NONCLAUDE_HOME_DENY = '0';
+  env.DISPATCH_QUIET = '1';
+  env.AUTOPILOT_DISPATCH_ROLE = 'probe-offload-fixture';
+  env.DISPATCH_DETACH = '0';
+  env.AUTOPILOT_GROK_EFFORT_PROBE = '0';
+  env.AUTOPILOT_DISPATCH_USAGE = 'off';
+  env.AUTOPILOT_RUNNER_HOME_FALLBACK = 'off';
+  env.AUTOPILOT_EMPTY_GRACE_MS = '200';
+  env.AUTOPILOT_SETTLE_MS = '200';
+  env.AUTOPILOT_STABLE_POLLS = '1';
+  env.AUTOPILOT_DISPATCH_RUNS_DIR = runsDir;
+  env.AUTOPILOT_OUTBOUND_SCAN_ALLOW = path.join(dir, 'no-allow');
+  for (const key of [
+    'AUTOPILOT_PARENT_RUN_ID',
+    'AUTOPILOT_ROOT_RUN_ID',
+    'AUTOPILOT_WORKTREE_ROOT_RUN_ID',
+    'AUTOPILOT_PARENT_SESSION_ID',
+    'AUTOPILOT_DISPATCH_DEPTH',
+    'AUTOPILOT_MISSION_ROOT_RUN_ID',
+    'ENGINE_CAPABILITY_FILE',
+    'FLEET_TRAIN_BUILD_HOST',
+  ]) delete env[key];
+  env.PATH = bin + path.delimiter + (env.PATH || '');
+  if (opts.target) env.FLEET_TRAIN_BUILD_HOST = opts.target;
+  return { env, bin };
+}
+
+// The executor simulation the stub runs on `task create`. Modes:
+//   ok        — commit the branch on origin, push it, publish the result JSON artifact,
+//               answer: terminal receipt line (task update) first, [offload:json] after.
+//   diverged  — same, plus a SECOND unrelated commit pushed to the same branch after
+//               the receipt sha was recorded: the head the ctl fetches back will NOT
+//               equal this round's receipt sha (fail closed).
+//   nofetch   — only the receipt line, no artifact: the ctl must refuse unreadable.
+//   publish_fail — the executor's own push to <remote> is rejected (diverged same-name
+//               branch on origin): the --publish-branch receipt must be refused.
+function executorScript(w, opts) {
+  const mode = opts.executor || 'ok';
+  const receiptStatus = opts.receiptStatus || 'committed';
+  return `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const cp = require('child_process');
+const path = require('path');
+const w = ${JSON.stringify(w)};
+const mode = ${JSON.stringify(mode)};
+const receiptStatus = ${JSON.stringify(receiptStatus)};
+
+const GIT_ID = ${JSON.stringify(GIT_ID)};
+function git(cwd, args) {
+  const env = { ...process.env };
+  for (const kv of GIT_ID) { const i = kv.indexOf('='); env[kv.slice(0, i)] = kv.slice(i + 1); }
+  return cp.spawnSync('git', args, { cwd, encoding: 'utf8', env });
+}
+function log(line) { fs.appendFileSync(w.calls, line + '\\n'); }
+function readStdin() {
+  try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
+}
+
+const args = process.argv.slice(2);
+if (args[0] === 'task' && args[1] === 'create') {
+  const body = readStdin();
+  log('task create ' + args.slice(2).join(' '));
+  let payload = null;
+  try { payload = JSON.parse(body); } catch { payload = null; }
+  fs.writeFileSync(w.payload, JSON.stringify(payload));
+  const taskId = '01MOFFLOADTESTTASK0000000A';
+  const branch = payload && payload.branch ? payload.branch : 'feat/offload';
+
+  if (mode === 'publish_fail') {
+    // Diverge a same-name branch on origin so the executor's non-force push is rejected.
+    // (The rail never reaches a committed outcome here: the local run refuses before any
+    // fleet task is created, so nothing is answered on the task.)
+    const mainRepo = w.mainRepo;
+    git(mainRepo, ['checkout', '-q', '-b', branch]);
+    fs.writeFileSync(path.join(mainRepo, 'diverged.txt'), 'diverged on origin\\n');
+    git(mainRepo, ['add', 'diverged.txt']);
+    git(mainRepo, ['commit', '-q', '-m', 'diverged']);
+    git(mainRepo, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+    git(mainRepo, ['checkout', '-q', 'develop']);
+    process.stdout.write(taskId + '\\n');
+    process.exit(0);
+  }
+
+  // Materialise the executor side: commit the branch on origin.
+  const clone = path.join(w.dir, 'executor-clone');
+  const co = git(clone, ['clone', '-q', w.origin, clone]);
+  let head = '';
+  if (co.status === 0) {
+    git(clone, ['config', 'user.name', 'executor']);
+    git(clone, ['config', 'user.email', 'e@e']);
+    fs.writeFileSync(path.join(clone, 'offloaded.txt'), 'from the build host\\n');
+    git(clone, ['add', 'offloaded.txt']);
+    git(clone, ['commit', '-q', '-m', 'offloaded']);
+    const co2 = git(clone, ['checkout', '-q', '-b', branch]);
+    if (co2.status === 0) {
+      git(clone, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+      head = git(clone, ['rev-parse', 'HEAD']).stdout.trim();
+      fs.writeFileSync(w.head, head);
+    }
+  }
+
+  if (mode === 'diverged') {
+    // A second, unrelated commit lands on the same branch AFTER the executor push:
+    // the branch head the ctl fetches back will NOT equal the receipt sha.
+    const clone2 = path.join(w.dir, 'executor-clone2');
+    const co3 = git(clone2, ['clone', '-q', w.origin, clone2]);
+    if (co3.status === 0) {
+      git(clone2, ['config', 'user.name', 'executor2']);
+      git(clone2, ['config', 'user.email', 'e2@e2']);
+      git(clone2, ['checkout', '-q', branch]);
+      fs.writeFileSync(path.join(clone2, 'another.txt'), 'another round\\n');
+      git(clone2, ['add', 'another.txt']);
+      git(clone2, ['commit', '-q', '-m', 'another round']);
+      git(clone2, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+    }
+  }
+
+  // Answer on the task: terminal receipt line FIRST (task update = progress field),
+  // then the [offload:json] comment. The receipt sha is this round's commit.
+  const sha = mode === 'nofetch' ? head : head;
+  fs.writeFileSync(w.receiptLine, '[dispatch:implementer] offload-executor-run ' + receiptStatus + ' sha=' + (sha || '-') + ' log=-');
+  if (mode !== 'nofetch') {
+    // The complete result JSON is the rail stdout shape; upload it as an artifact.
+    const doc = {
+      status: receiptStatus,
+      runner: 'grok',
+      model: 'grok-4.5',
+      branch: branch,
+      base: payload && payload.base ? payload.base : null,
+      commit: sha || null,
+      files_changed: 1,
+      insertions: 1,
+      deletions: 0,
+      worktree: null,
+      agent_log: null,
+      error: null,
+      run_id: 'offload-executor-run',
+    };
+    fs.writeFileSync(w.result, JSON.stringify(doc));
+    log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
+    log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
+    fs.writeFileSync(w.ref, 'a'.repeat(64));
+  } else {
+    log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
+  }
+  process.stdout.write(taskId + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'update') {
+  log('task update ' + args.slice(2).join(' '));
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'comment') {
+  log('task comment ' + args.slice(2).join(' '));
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'show') {
+  log('task show ' + args.slice(2).join(' '));
+  const taskId = args[2];
+  let progressText = '';
+  if (fs.existsSync(w.receiptLine)) progressText = fs.readFileSync(w.receiptLine, 'utf8');
+  const comments = [];
+  if (fs.existsSync(w.ref)) comments.push({ text: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
+  process.stdout.write(JSON.stringify({
+    task_id: taskId,
+    state: 'running',
+    progress: progressText,
+    comments: comments,
+  }) + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'watch') {
+  log('watch ' + args.slice(2).join(' '));
+  process.exit(0);
+}
+if (args[0] === 'upload') {
+  log('upload ' + args.slice(2).join(' '));
+  process.stdout.write('b'.repeat(64) + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'fetch') {
+  log('fetch ' + args.slice(2).join(' '));
+  const dest = args[2];
+  if (fs.existsSync(w.result)) {
+    fs.copyFileSync(w.result, dest);
+    process.exit(0);
+  }
+  process.exit(1);
+}
+log('unknown ' + args.join(' '));
+process.exit(0);
+`;
+}
+
+function setupFixture(dir, opts = {}) {
+  const { env, bin } = railEnv(dir, opts);
+  const { mainRepo, cloneRepo, originDir, baseSha } = initMainAndClone(dir, env);
+  const w = {
+    dir,
+    origin: originDir,
+    mainRepo,
+    cloneRepo,
+    baseSha,
+    calls: path.join(dir, 'fleet-calls.log'),
+    payload: path.join(dir, 'payload.json'),
+    result: path.join(dir, 'result.json'),
+    ref: path.join(dir, 'ref.txt'),
+    head: path.join(dir, 'head.txt'),
+    receiptLine: path.join(dir, 'receipt-line.txt'),
+  };
+  const binDir = path.join(dir, 'bin');
+  const fleetBin = path.join(binDir, 'fleet');
+  fs.writeFileSync(fleetBin, executorScript(w, opts), { mode: 0o755 });
+  env.FLEET_BIN = fleetBin;
+  return { env, bin, w, mainRepo, cloneRepo, originDir, baseSha, fleetBin };
+}
+
+function dispatch(cwd, env, branch, opts = {}) {
+  const prompt = path.join(opts.promptDir || path.dirname(cwd), `prompt-${branch.replace(/[^A-Za-z0-9_-]/g, '_')}.txt`);
+  const brief = opts.brief || 'Make a small clean update.\n';
+  fs.writeFileSync(prompt, brief);
+  const args = [
+    opts.railPath || HETERO,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', branch,
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+    '--no-verify-tip',
+  ];
+  if (opts.repoRoot) args.push('--repo-root', opts.repoRoot);
+  if (opts.publishBranch) args.push('--publish-branch', opts.publishBranch);
+  if (opts.fleetTask) args.push('--fleet-task', opts.fleetTask);
+  const res = cp.spawnSync('bash', args, {
+    encoding: 'utf8',
+    cwd,
+    timeout: 90000,
+    env,
+  });
+  let parsed = null;
+  const stdoutLines = (res.stdout || '').trim().split('\n').filter(Boolean);
+  for (let i = stdoutLines.length - 1; i >= 0; i--) {
+    try { parsed = JSON.parse(stdoutLines[i]); break; } catch { /* scan upward */ }
+  }
+  return { res, parsed };
+}
+
+// (a) happy path: target set → payload received with the expected fields, no new
+// .claude/worktrees dirs on the caller, the branch fetches back from the bare origin
+// with head == the receipt sha, fleet fetch returns the complete result JSON, and the
+// output carries every frozen-contract field plus the appended offload block.
+test('offload happy path: payload received, no local worktree, head==receipt sha, offload block appended', { timeout: 90000 }, () => {
+  const dir = mk('offload-ok-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  const wtDir = path.join(cloneRepo, '.claude', 'worktrees');
+  const worktreesBefore = fs.existsSync(wtDir) ? fs.readdirSync(wtDir).length : 0;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-ok');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+
+  // Frozen contract fields present.
+  for (const k of ['status', 'runner', 'model', 'branch', 'base', 'commit', 'files_changed', 'insertions', 'deletions', 'error']) {
+    assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
+  }
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.branch, 'feat/offload-ok', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+
+  // The offload provenance block is appended (KR3: existing fields never removed).
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  assert.strictEqual(parsed.offload.target, 'ns/build/courier', combined);
+  assert.strictEqual(parsed.offload.source, 'env', combined);
+  assert.match(String(parsed.offload.task || ''), /^[0-9A-HJKMNP-TV-Z]{26}$/, combined);
+  assert.strictEqual(parsed.offload.receipt_status, 'committed', combined);
+  assert.match(String(parsed.offload.receipt_sha || ''), /^[0-9a-f]{40}$/, combined);
+  assert.match(String(parsed.offload.artifact_ref || ''), /^[0-9a-f]{64}$/, combined);
+  // receipt sha == fetched head == the commit reported.
+  assert.strictEqual(parsed.offload.receipt_sha, parsed.commit, combined);
+
+  // Local re-derivation of the stats: the executor reported 1 file / 1 insertion, and
+  // the local re-derivation over the fetched commit must match (invariant 2).
+  assert.strictEqual(parsed.files_changed, 1, combined);
+  assert.strictEqual(parsed.insertions, 1, combined);
+  assert.strictEqual(parsed.deletions, 0, combined);
+
+  // The branch is fetchable on the caller and its head equals the receipt sha.
+  const head = git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/offload-ok'], env);
+  assert.strictEqual(head, parsed.commit, combined);
+
+  // No new .claude/worktrees dirs on the caller (KR1: the offload decision precedes placement).
+  const worktreesAfter = fs.existsSync(wtDir) ? fs.readdirSync(wtDir).length : 0;
+  assert.strictEqual(worktreesAfter, worktreesBefore, 'caller created worktree dirs on the offload path');
+
+  // The payload the stub received carries the contract fields.
+  assert.ok(fs.existsSync(w.payload), 'payload file was not written');
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.strictEqual(payload.schema, 1);
+  assert.strictEqual(payload.kind, 'hetero_dispatch');
+  assert.strictEqual(payload.branch, 'feat/offload-ok');
+  assert.strictEqual(payload.runner, 'grok');
+  assert.strictEqual(payload.model, 'grok-4.5');
+  assert.strictEqual(payload.effort, 'low');
+  assert.ok(payload.base_sha, 'payload.base_sha must be set');
+  assert.ok(payload.timeouts && typeof payload.timeouts === 'object', 'payload.timeouts missing');
+  assert.ok(typeof payload.wall_seconds === 'number', 'payload.wall_seconds must be a number');
+  assert.strictEqual(typeof payload.brief, 'string', 'payload.brief must be inline for a small brief');
+  assert.strictEqual(payload.brief_ref, null, 'a small brief must not carry a brief_ref');
+});
+
+// (b) ordering: the executor's terminal receipt line is published BEFORE the
+// [offload:json] ref comment. The stub records call order; assert the receipt line
+// precedes the comment on the task.
+test('offload ordering: terminal receipt line precedes the [offload:json] comment', { timeout: 90000 }, () => {
+  const dir = mk('offload-order-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-order');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+
+  // The stub logged the executor's task-side writes in order.
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  const updateIdx = calls.indexOf('task update ');
+  const commentIdx = calls.indexOf('task comment ');
+  assert.ok(updateIdx >= 0, `no task update (terminal line) recorded\n${calls}`);
+  assert.ok(commentIdx >= 0, `no task comment ([offload:json]) recorded\n${calls}`);
+  assert.ok(updateIdx < commentIdx, `terminal line must precede the [offload:json] comment\n${calls}`);
+
+  // The terminal line itself carries this round's receipt sha.
+  const line = calls.slice(updateIdx).split('\n')[0];
+  assert.match(line, /^\[dispatch:implementer\] /, combined);
+  assert.match(line, /sha=[0-9a-f]{40}/, combined);
+});
+
+// (c) large brief: the payload carries a `fleet upload` artifact ref, never a
+// truncated body (invariant 4: the contract is the prompt).
+test('offload large brief: payload carries an upload artifact ref, not a truncated body', { timeout: 90000 }, () => {
+  const dir = mk('offload-bigbrief-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  // A brief over the 60000-byte inline cap.
+  const bigBrief = 'x'.repeat(70000) + '\n';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-big', { brief: bigBrief });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  assert.ok(calls.includes('upload '), `large brief must go through fleet upload\n${calls}`);
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.strictEqual(payload.brief, null, 'a large brief must NOT be inline');
+  assert.match(String(payload.brief_ref || ''), /^[0-9a-f]{64}$/, `payload.brief_ref must be the upload ref\n${combined}`);
+});
+
+// (d) result JSON readback: a refused remote result (no branch) comes back through the
+// artifact ref with the frozen fields validated; the ctl exits non-zero.
+test('offload readback: refused result (no branch) is validated field-by-field', { timeout: 90000 }, () => {
+  const dir = mk('offload-refused-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', receiptStatus: 'refused' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-refused');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // A refused remote result is a non-zero exit on the ctl (the run did not commit).
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a refused remote result\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  // Frozen fields present and validated; refused results carry no branch.
+  for (const k of ['status', 'branch', 'base', 'commit', 'files_changed', 'insertions', 'deletions', 'error']) {
+    assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
+  }
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  assert.strictEqual(parsed.offload.receipt_status, 'refused', combined);
+});
+
+test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 90000 }, () => {
+  const dir = mk('offload-noref-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when the artifact ref is missing\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+});
+
+// receipt sha binding: the branch is fast-forwarded by another round AFTER the
+// executor's receipt line — the head the ctl fetches back does NOT equal this round's
+// receipt sha, so the ctl refuses (fail closed; another round's commits are never
+// reported as this round's result).
+test('offload receipt binding: a branch fast-forwarded after the receipt is refused', { timeout: 90000 }, () => {
+  const dir = mk('offload-binding-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'diverged' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-binding');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when head != receipt sha\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  // The refusal reason must name the receipt binding, not a generic failure.
+  const errText = `${parsed.error || ''} ${parsed.offload && parsed.offload.refused ? parsed.offload.refused : ''}`;
+  assert.match(errText, /receipt|head|sha|fast-forward|binding/i, combined);
+});
+
+// --publish-branch: a committed run pushes the candidate branch to the remote BEFORE
+// the closeout terminal line. A diverged same-name remote branch is a refused receipt —
+// committed is never reported when the push did not land.
+test('--publish-branch: committed run pushes the branch to the remote before the terminal line', { timeout: 90000 }, () => {
+  const dir = mk('offload-publish-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, w, cloneRepo, originDir } = fx;
+  // A local grok stub so the local rail can actually run.
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pub', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  // The branch landed on the remote (non-force push before the terminal line).
+  const remoteHead = git(originDir, ['rev-parse', 'refs/heads/feat/offload-pub'], env);
+  assert.strictEqual(remoteHead, parsed.commit, combined);
+});
+
+test('--publish-branch: a diverged same-name remote branch is a refused receipt', { timeout: 90000 }, () => {
+  const dir = mk('offload-pubdiv-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, w, cloneRepo, mainRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+
+  // Diverge a same-name branch on origin FIRST: the local run's non-force push will be rejected.
+  git(mainRepo, ['checkout', '-q', '-b', 'feat/offload-pubdiv'], env);
+  fs.writeFileSync(path.join(mainRepo, 'diverged.txt'), 'diverged on origin\n');
+  git(mainRepo, ['add', 'diverged.txt'], env);
+  git(mainRepo, ['commit', '-q', '-m', 'diverged'], env);
+  git(mainRepo, ['push', '-q', 'origin', 'refs/heads/feat/offload-pubdiv'], env);
+  git(mainRepo, ['checkout', '-q', 'develop'], env);
+  const divergedSha = git(originDir, ['rev-parse', 'refs/heads/feat/offload-pubdiv'], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pubdiv', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // committed is NEVER reported when the push did not land: a refused receipt.
+  assert.notStrictEqual(parsed ? parsed.status : null, 'committed', `committed must not be reported on a failed push\n${combined}`);
+  assert.strictEqual(parsed ? parsed.status : null, 'refused', combined);
+  // The diverged remote branch is untouched.
+  assert.strictEqual(git(originDir, ['rev-parse', 'refs/heads/feat/offload-pubdiv'], env), divergedSha, combined);
+});
+
+// KR1 negative control: with the target UNSET the dispatch stays local — the current
+// behaviour is unchanged (the local rail runs, no offload block, no fleet task sent).
+test('offload unset target: the dispatch stays local and the offload block is absent', { timeout: 90000 }, () => {
+  const dir = mk('offload-local-');
+  const fx = setupFixture(dir, { target: null });
+  const { env, w, cloneRepo } = fx;
+  // A local grok stub so the local rail can actually run.
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-local');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  // No offload block: the target was unset, so the local rail ran unchanged.
+  assert.strictEqual('offload' in parsed, false, `offload block must be absent when the target is unset\n${combined}`);
+  // No fleet task was sent to any target seat.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!calls.includes('task create'), `no fleet task create when the target is unset\n${calls}`);
+});

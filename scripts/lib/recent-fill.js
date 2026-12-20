@@ -12,9 +12,13 @@
 // API:
 //   saveSnapshot({ page, path }) -> snapshot  (atomic write, mode 0600)
 //   loadSnapshot(path) -> snapshot
-//   fill({ snapshot, runner, loadOriginal, path? }) -> { items, gaps, stats }
-// Returned originals are marked injected_unverified. The next saveSnapshot promotes
-// those ids to in_context so a later fill does not return them again.
+//   fill({ snapshot, runner, loadOriginal, path?, persist? }) -> { items, gaps, stats }
+//   commitInjected({ path, items }) -> snapshot
+// Returned originals are marked injected_unverified only when persist is not false
+// (default true). SessionStart passes persist:false and calls commitInjected only
+// after the refill text is actually present in additionalContext. fill skips ids
+// already injected_unverified or in_context so a retry does not re-emit them.
+// The next saveSnapshot promotes injected_unverified to in_context.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -111,7 +115,11 @@ function pageNeedsMore(p) {
   return !!(p && (p.cut === true || p.truncated === true));
 }
 
-function fetchRoute(runner, member, route, sinceId, maxPages, stats, gaps) {
+function deadlineExceeded(deadlineAt) {
+  return typeof deadlineAt === 'number' && Date.now() >= deadlineAt;
+}
+
+function fetchRoute(runner, member, route, sinceId, maxPages, stats, gaps, deadlineAt) {
   const base = ['recent', '--member', member, '--json'];
   const first = route === 'since'
     ? (sinceId ? [...base, '--since', sinceId] : base)
@@ -119,6 +127,10 @@ function fetchRoute(runner, member, route, sinceId, maxPages, stats, gaps) {
   const pages = [];
   let args = first;
   for (let n = 0; n < maxPages; n += 1) {
+    if (deadlineExceeded(deadlineAt)) {
+      gaps.push({ kind: '來源缺口', reason: 'recent-fill total timeout' });
+      break;
+    }
     let p;
     try {
       p = runner(args);
@@ -166,7 +178,20 @@ function applyFyiCap(content, fyi) {
   return { content: `${cut.text}\n${LIMIT_LINE(cut.bytes)}`, limited: true };
 }
 
-function fill({ snapshot, runner, loadOriginal, path: file, maxPages = MAX_PAGES }) {
+function commitInjected({ path: file, items }) {
+  if (!file) throw new Error('commitInjected requires path');
+  const snap = readPrior(file) || {};
+  const nextIds = { ...(snap.ids && typeof snap.ids === 'object' ? snap.ids : {}) };
+  for (const it of items || []) {
+    if (it && it.message_id) nextIds[it.message_id] = 'injected_unverified';
+  }
+  const nextSnap = { ...snap, path: file, ids: nextIds };
+  atomicWrite(file, nextSnap);
+  return nextSnap;
+}
+
+function fill({ snapshot, runner, loadOriginal, path: file, maxPages = MAX_PAGES, persist = true, deadlineMs }) {
+  const deadlineAt = typeof deadlineMs === 'number' && deadlineMs >= 0 ? Date.now() + deadlineMs : null;
   const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
   const member = snap.member;
   const gaps = [];
@@ -194,14 +219,14 @@ function fill({ snapshot, runner, loadOriginal, path: file, maxPages = MAX_PAGES
 
   let sincePages = [];
   try {
-    sincePages = fetchRoute(runner, member, 'since', snap.tail_id, maxPages, stats, gaps);
+    sincePages = fetchRoute(runner, member, 'since', snap.tail_id, maxPages, stats, gaps, deadlineAt);
     stats.since_pages = sincePages.length;
   } catch (e) {
     gaps.push({ kind: '來源缺口', reason: String(e && e.message || e) });
   }
   let unseenPages = [];
   try {
-    unseenPages = fetchRoute(runner, member, 'unseen', null, maxPages, stats, gaps);
+    unseenPages = fetchRoute(runner, member, 'unseen', null, maxPages, stats, gaps, deadlineAt);
     stats.unseen_pages = unseenPages.length;
   } catch (e) {
     gaps.push({ kind: '來源缺口', reason: String(e && e.message || e) });
@@ -245,7 +270,7 @@ function fill({ snapshot, runner, loadOriginal, path: file, maxPages = MAX_PAGES
   const inContext = snap.ids && typeof snap.ids === 'object' ? snap.ids : {};
   const items = [];
   for (const e of byId.values()) {
-    if (inContext[e.message_id] === 'in_context') continue;
+    if (inContext[e.message_id] === 'in_context' || inContext[e.message_id] === 'injected_unverified') continue;
     const raw = resolveContent(e, loadOriginal, gaps);
     if (raw == null) continue;
     const capped = applyFyiCap(raw, e.fyi);
@@ -258,7 +283,7 @@ function fill({ snapshot, runner, loadOriginal, path: file, maxPages = MAX_PAGES
   }
 
   const dest = file || snap.path;
-  if (dest) {
+  if (dest && persist !== false) {
     const nextIds = { ...inContext };
     for (const it of items) nextIds[it.message_id] = 'injected_unverified';
     const nextSnap = { ...snap, path: dest, ids: nextIds };
@@ -268,4 +293,4 @@ function fill({ snapshot, runner, loadOriginal, path: file, maxPages = MAX_PAGES
   return { items, gaps, stats };
 }
 
-module.exports = { saveSnapshot, fill, loadSnapshot, FYI_CAP, MAX_PAGES, cutUtf8 };
+module.exports = { saveSnapshot, fill, loadSnapshot, commitInjected, FYI_CAP, MAX_PAGES, cutUtf8 };

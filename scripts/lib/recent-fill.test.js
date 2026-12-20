@@ -127,6 +127,31 @@ test('cross-page read FYI and tail FYI each return original once; second fill do
   assert.equal(r2.items.filter((i) => i.message_id === ID(10)).length, 0);
 });
 
+test('second fill skips injected_unverified ids so a retry does not re-emit the same originals', () => {
+  const file = tmpFile('snap.json');
+  const tail = msg(1, { fyi: true, content: 'FYI RETRY DEDUP' });
+  saveSnapshot({ page: page([tail]), path: file });
+  const runner = fakeRunner({ 'since:': page([tail]), 'unseen:': page([tail]) });
+  const r1 = fill({ snapshot: loadSnapshot(file), runner, loadOriginal: () => null, path: file });
+  assert.equal(r1.items.filter((i) => i.message_id === ID(1)).length, 1);
+  assert.equal(loadSnapshot(file).ids[ID(1)], 'injected_unverified');
+  const r2 = fill({ snapshot: loadSnapshot(file), runner, loadOriginal: () => null, path: file });
+  assert.equal(r2.items.filter((i) => i.message_id === ID(1)).length, 0);
+});
+
+test('negative control: clearing injected_unverified lets the same fill return the original again', () => {
+  const file = tmpFile('snap.json');
+  const tail = msg(1, { fyi: true, content: 'FYI RETRY DEDUP' });
+  saveSnapshot({ page: page([tail]), path: file });
+  const runner = fakeRunner({ 'since:': page([tail]), 'unseen:': page([tail]) });
+  fill({ snapshot: loadSnapshot(file), runner, loadOriginal: () => null, path: file });
+  const snap = loadSnapshot(file);
+  snap.ids = {};
+  fs.writeFileSync(file, JSON.stringify(snap));
+  const again = fill({ snapshot: loadSnapshot(file), runner, loadOriginal: () => null, path: file });
+  assert.equal(again.items.filter((i) => i.message_id === ID(1)).length, 1);
+});
+
 test('injected_unverified becomes in_context on the next saveSnapshot, not during fill', () => {
   const file = tmpFile('snap.json');
   const tail = msg(1, { fyi: true, content: 'FYI ONE' });
@@ -321,6 +346,44 @@ test('partial fetch: --since pages stay injected when --unseen or later --before
     assert.ok(r.gaps.some((g) => g.kind === '來源缺口'), `${name} before: gap must be 來源缺口`);
     assert.ok(r.stats.since_pages >= 2, `${name} before: collected since pages must be kept`);
   }
+});
+
+test('fill stops paging when the total deadline is exhausted and keeps pages already fetched', () => {
+  const file = tmpFile('snap.json');
+  const tail = msg(10, { fyi: true, content: 'TAIL FYI DEADLINE' });
+  saveSnapshot({ page: page([msg(9), tail]), path: file });
+  let n = 0;
+  const runner = () => {
+    n += 1;
+    const start = Date.now();
+    while (Date.now() - start < 40) { /* busy wait */ }
+    return page([msg(20 - n, { fyi: true, content: `PAGE ${n}` })], { cut: true, truncated: true, high_water: 20 });
+  };
+  const t0 = Date.now();
+  const r = fill({
+    snapshot: loadSnapshot(file),
+    runner,
+    loadOriginal: () => null,
+    path: file,
+    deadlineMs: 100,
+  });
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 400, `deadline fill took ${elapsed}ms`);
+  assert.ok(n < 10, `runner called ${n} times after total deadline`);
+  assert.ok(r.gaps.some((g) => g.kind === '來源缺口' && /timeout|deadline/i.test(g.reason || '')), JSON.stringify(r.gaps));
+  assert.ok(r.stats.pages >= 1, 'pages fetched before the deadline must stay');
+});
+
+test('negative control: fill without a total deadline keeps paging until the page cap', () => {
+  const file = tmpFile('snap.json');
+  saveSnapshot({ page: page([msg(1)]), path: file });
+  let n = 0;
+  const runner = () => {
+    n += 1;
+    return page([msg(1000 - n, { fyi: true, content: `P${n}` })], { cut: true, truncated: true, high_water: 1000 });
+  };
+  fill({ snapshot: loadSnapshot(file), runner, loadOriginal: () => null, path: file });
+  assert.ok(n >= 32, `uncapped fill should page to the cap, got ${n}`);
 });
 
 test('fill does not read process.env or HOME; unread is answered false or receipt unread', () => {

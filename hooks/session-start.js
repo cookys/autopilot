@@ -653,6 +653,10 @@ function injectHandoffSection(baseContext, handoffBody) {
 // SessionStart) expire after the TTL. The pre-per-session global
 // compaction-state.md is never read any more, so it goes regardless of age.
 const RECENT_FILL_TIMEOUT_MS = 3000;
+let recentFillDeadlineAt = 0;
+function armRecentFillDeadline() {
+  recentFillDeadlineAt = Date.now() + RECENT_FILL_TIMEOUT_MS;
+}
 function recentFillSnapshotName(sessionId) {
   if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return null;
   return `recent-fill-${sessionId}.json`;
@@ -662,8 +666,18 @@ function recentFillOverflowName(sessionId) {
   return `recent-fill-${sessionId}.txt`;
 }
 function fleetRecentRunner(args) {
+  const remain = recentFillDeadlineAt ? recentFillDeadlineAt - Date.now() : RECENT_FILL_TIMEOUT_MS;
+  if (remain <= 0) {
+    const err = new Error('recent-fill total timeout');
+    err.code = 'ETIMEDOUT';
+    throw err;
+  }
   const bin = require('../scripts/lib/fleet-task.js').bin(process.env);
-  const r = spawnSync(bin, args, { encoding: 'utf8', timeout: RECENT_FILL_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 });
+  const r = spawnSync(bin, args, {
+    encoding: 'utf8',
+    timeout: Math.max(1, Math.min(RECENT_FILL_TIMEOUT_MS, remain)),
+    maxBuffer: 4 * 1024 * 1024,
+  });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(`fleet recent exit ${r.status}`);
   return JSON.parse(r.stdout);
@@ -676,18 +690,21 @@ function formatGapLine(g) {
 }
 function buildRecentFillBlock(payload, stateDir, ttlSeconds) {
   const snapName = recentFillSnapshotName(payload && payload.session_id);
-  if (!snapName) return '';
+  if (!snapName) return { text: '', items: [], snapFile: null };
   const snapFile = path.join(stateDir, snapName);
-  if (!fs.existsSync(snapFile)) return '';
+  if (!fs.existsSync(snapFile)) return { text: '', items: [], snapFile: null };
   const age = (Date.now() - fs.statSync(snapFile).mtimeMs) / 1000;
-  if (age > ttlSeconds) return '';
+  if (age > ttlSeconds) return { text: '', items: [], snapFile: null };
   const fillLib = require('../scripts/lib/recent-fill.js');
   const snapshot = fillLib.loadSnapshot(snapFile);
+  armRecentFillDeadline();
   const filled = fillLib.fill({
     snapshot,
     runner: fleetRecentRunner,
     loadOriginal: () => null,
     path: snapFile,
+    persist: false,
+    deadlineMs: RECENT_FILL_TIMEOUT_MS,
   });
   const items = Array.isArray(filled.items) ? filled.items : [];
   const gaps = Array.isArray(filled.gaps) ? filled.gaps : [];
@@ -703,14 +720,18 @@ function buildRecentFillBlock(payload, stateDir, ttlSeconds) {
   // Existing compact injection ceiling is 2400 B for the whole SessionStart string. A 9KB FYI cannot ride
   // inline: write the originals locally and inject an index plus the read hint, never dropping gaps.
   const INLINE_CAP = 800;
-  if (Buffer.byteLength(full, 'utf8') <= INLINE_CAP) return full;
+  if (Buffer.byteLength(full, 'utf8') <= INLINE_CAP) return { text: full, items, snapFile };
   const overflowName = recentFillOverflowName(payload.session_id);
   const overflow = path.join(stateDir, overflowName);
   const overflowBody = items.map((it) => `${it.message_id}\n${it.content == null ? '' : it.content}`).join('\n\n');
   fs.writeFileSync(overflow, overflowBody, { mode: 0o600 });
   try { fs.chmodSync(overflow, 0o600); } catch { /* ignore */ }
   const limited = items.some((it) => it.limited) ? '限制：原文超出注入上限，只取前 8192\n' : '';
-  return `${head}索引：${items.length} 則\n${limited}補讀原文：${overflow}，用 fleet recent --unseen 讀\n${gapBlock}`;
+  return {
+    text: `${head}索引：${items.length} 則\n${limited}補讀原文：${overflow}，用 fleet recent --unseen 讀\n${gapBlock}`,
+    items,
+    snapFile,
+  };
 }
 
 function sweepCompactionStates(stateDir, ttlSeconds) {
@@ -896,9 +917,16 @@ function run() {
     sweepCompactionStates(stateDir, ttlSeconds);
 
     // Compact refill (fleet-views-resume 1A-2): snapshot + fleet recent fill. Fail-open.
+    // Ids stay uncommitted until fitInjection keeps the refill text in additionalContext.
     let recentFillBlock = '';
+    let recentFillPending = null;
     if (source === 'compact') {
-      try { recentFillBlock = buildRecentFillBlock(payload, stateDir, ttlSeconds); } catch (err) {
+      try {
+        recentFillPending = buildRecentFillBlock(payload, stateDir, ttlSeconds);
+        recentFillBlock = recentFillPending && recentFillPending.text ? recentFillPending.text : '';
+      } catch (err) {
+        recentFillPending = null;
+        recentFillBlock = '';
         process.stderr.write(`[session-start] recent-fill skipped: ${String(err && err.message || err).slice(0, 160)}\n`);
       }
     }
@@ -1153,6 +1181,22 @@ function run() {
         ? { base: composedPrefix, slimmedBase: baseSlimmed, pinOnReadmission: ['restored-state'], blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null, recentFillBlock ? { name: 'recent-fill', text: recentFillBlock } : null] }
         : null,
     });
+    // Persist injected_unverified only when the refill text actually rode in the final string.
+    // A budget drop leaves ids unchanged so the next compact can retry the originals.
+    if (recentFillPending && recentFillPending.snapFile && Array.isArray(recentFillPending.items) && recentFillPending.items.length) {
+      try {
+        const kept = Array.isArray(budget.kept) && budget.kept.includes('recent-fill');
+        const present = kept && recentFillBlock && budget.text.includes(recentFillBlock);
+        if (present) {
+          require('../scripts/lib/recent-fill.js').commitInjected({
+            path: recentFillPending.snapFile,
+            items: recentFillPending.items,
+          });
+        }
+      } catch (err) {
+        process.stderr.write(`[session-start] recent-fill commit skipped: ${String(err && err.message || err).slice(0, 160)}\n`);
+      }
+    }
     // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was ACTUALLY injected —
     // the surviving recovery body of the final string, not the pre-budget composed text (review coverage-before-cut:
     // an id cut by the budget is never recorded). A DROPPED recovery still writes the record with empty ids, so the

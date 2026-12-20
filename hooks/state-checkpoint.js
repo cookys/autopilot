@@ -243,8 +243,10 @@ function saveRecentFillSnapshot(input) {
     }
     const member = res.seat.member;
     const bin = require('../scripts/lib/fleet-task.js').bin(process.env);
+    const started = Date.now();
+    const remain = Math.max(1, RECENT_FILL_TIMEOUT_MS - (Date.now() - started));
     const r = require('child_process').spawnSync(bin, ['recent', '--member', member, '--json'], {
-      encoding: 'utf8', timeout: RECENT_FILL_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024,
+      encoding: 'utf8', timeout: remain, maxBuffer: 4 * 1024 * 1024,
     });
     if (r.error || r.status !== 0) {
       const why = (r.error && (r.error.code || r.error.message)) || `exit ${r.status}`;

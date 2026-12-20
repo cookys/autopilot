@@ -65,8 +65,12 @@ const fs = require('fs');
 const spec = JSON.parse(fs.readFileSync(${JSON.stringify(specFile)}, 'utf8'));
 const args = process.argv.slice(2);
 if (spec.fail) { process.stderr.write(spec.failReason || 'fleet down'); process.exit(1); }
-if (args[0] === 'pm') { process.stdout.write('IN_FLIGHT 0 張\\n'); process.exit(0); }
-if (args[0] === 'recent') {
+if (args[0] === 'pm') { process.stdout.write((spec.pmResume || 'IN_FLIGHT 0 張') + '\\n'); process.exit(0); }
+  if (args[0] === 'recent') {
+  if (spec.recentDelayMs) {
+    const start = Date.now();
+    while (Date.now() - start < spec.recentDelayMs) { /* busy wait */ }
+  }
   const unseen = args.includes('--unseen');
   const since = args.includes('--since');
   const before = args.includes('--before');
@@ -80,6 +84,25 @@ if (args[0] === 'recent') {
 process.exit(0);
 `, { mode: 0o755 });
   return bin;
+}
+
+function fatCompactState() {
+  return [
+    '# checkpoint',
+    'branch: ' + 'b'.repeat(180),
+    'HEAD: ' + 'c'.repeat(180),
+    'session: ' + 's'.repeat(180),
+    'stage: ' + 't'.repeat(180),
+    'task: ' + 'k'.repeat(180),
+    'Failure counter: 0 ' + 'f'.repeat(80),
+  ].join('\n');
+}
+
+function fatResumeBody() {
+  return [
+    'IN_FLIGHT 4 張',
+    ...Array.from({ length: 4 }, (_, i) => `01FAKETASK00000000000000${i} 在途 ${'工'.repeat(20)}`),
+  ].join('\n');
 }
 
 function sandbox(spec) {
@@ -176,6 +199,21 @@ test('e2e two rounds: compact resume injects tail FYI once; second compact does 
   } finally { sb.cleanup(); }
 });
 
+test('second compact SessionStart after a kept refill does not repeat the tail FYI', () => {
+  const tail = msg(3, { fyi: true, content: TAIL_MARK });
+  const sb = sandbox({ page: page([msg(1), tail]), since: page([tail]), unseen: page([tail]) });
+  try {
+    assert.strictEqual(runPre(sb).status, 0);
+    const ss1 = runSs(sb);
+    assert.strictEqual(countMark(ss1.ctx, TAIL_MARK), 1, ss1.ctx);
+    const afterFill = JSON.parse(fs.readFileSync(snapPath(sb), 'utf8'));
+    assert.strictEqual(afterFill.ids[ID(3)], 'injected_unverified');
+    const ssRetry = runSs(sb);
+    assert.strictEqual(ssRetry.status, 0, ssRetry.stderr);
+    assert.strictEqual(countMark(ssRetry.ctx, TAIL_MARK), 0, ssRetry.ctx);
+  } finally { sb.cleanup(); }
+});
+
 test('negative control: resume that does not write ids back lets the same tail FYI reappear', () => {
   const tail = msg(3, { fyi: true, content: TAIL_MARK });
   const sb = sandbox({ page: page([msg(1), tail]), since: page([tail]), unseen: page([tail]) });
@@ -266,6 +304,94 @@ test('fleet failure: PreCompact still exits 0, compaction is not blocked, no cor
     }
     const state = path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`);
     assert.ok(fs.existsSync(state), 'checkpoint write must still happen');
+  } finally { sb.cleanup(); }
+});
+
+test('dropped recent-fill does not commit ids; next compact still injects the FYI original', () => {
+  const mark = 'TAIL_FYI_DROP_RETRY_MARK';
+  const tail = msg(3, { fyi: true, content: `${mark} ${'Z'.repeat(400)}` });
+  const sb = sandbox({
+    page: page([msg(1), tail]),
+    since: page([tail]),
+    unseen: page([tail]),
+    pmResume: fatResumeBody(),
+  });
+  try {
+    assert.strictEqual(runPre(sb).status, 0);
+    const stateFile = path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`);
+    fs.writeFileSync(stateFile, fatCompactState());
+    const ss1 = runSs(sb);
+    assert.strictEqual(ss1.status, 0, ss1.stderr);
+    assert.match(ss1.ctx, /\[略\] recent-fill/, ss1.ctx);
+    assert.ok(!ss1.ctx.includes(mark), 'dropped refill must not show the FYI original');
+    const afterDrop = JSON.parse(fs.readFileSync(snapPath(sb), 'utf8'));
+    assert.notStrictEqual(afterDrop.ids && afterDrop.ids[ID(3)], 'injected_unverified',
+      'ids must stay uncommitted when recent-fill is omitted from additionalContext');
+    assert.notStrictEqual(afterDrop.ids && afterDrop.ids[ID(3)], 'in_context');
+
+    // Free the byte budget so the retry can actually inject the refill block.
+    fs.writeFileSync(stateFile, 'branch: retry\nHEAD: retry\nFailure counter: 0\n');
+    const specFile = path.join(sb.home, 'fleet-spec.json');
+    const spec = JSON.parse(fs.readFileSync(specFile, 'utf8'));
+    spec.pmResume = 'IN_FLIGHT 0 張';
+    fs.writeFileSync(specFile, JSON.stringify(spec));
+
+    const ssRetry = runSs(sb);
+    assert.strictEqual(ssRetry.status, 0, ssRetry.stderr);
+    assert.ok(ssRetry.ctx.includes(mark), ssRetry.ctx);
+    const afterRetry = JSON.parse(fs.readFileSync(snapPath(sb), 'utf8'));
+    assert.strictEqual(afterRetry.ids[ID(3)], 'injected_unverified');
+  } finally { sb.cleanup(); }
+});
+
+test('negative control: committing ids after a dropped refill loses the FYI on the next compact', () => {
+  const mark = 'TAIL_FYI_DROP_NEG_MARK';
+  const tail = msg(3, { fyi: true, content: `${mark} ${'Z'.repeat(400)}` });
+  const sb = sandbox({
+    page: page([msg(1), tail]),
+    since: page([tail]),
+    unseen: page([tail]),
+    pmResume: fatResumeBody(),
+  });
+  try {
+    assert.strictEqual(runPre(sb).status, 0);
+    const stateFile = path.join(sb.home, '.autopilot', `compaction-state-${SESSION}.md`);
+    fs.writeFileSync(stateFile, fatCompactState());
+    const ss1 = runSs(sb);
+    assert.match(ss1.ctx, /\[略\] recent-fill/, ss1.ctx);
+    const snap = JSON.parse(fs.readFileSync(snapPath(sb), 'utf8'));
+    snap.ids = { ...(snap.ids || {}), [ID(3)]: 'injected_unverified' };
+    fs.writeFileSync(snapPath(sb), JSON.stringify(snap));
+    assert.strictEqual(runPre(sb).status, 0);
+    const afterSave = JSON.parse(fs.readFileSync(snapPath(sb), 'utf8'));
+    assert.strictEqual(afterSave.ids[ID(3)], 'in_context');
+    fs.writeFileSync(stateFile, 'branch: retry\nHEAD: retry\nFailure counter: 0\n');
+    const specFile = path.join(sb.home, 'fleet-spec.json');
+    const spec = JSON.parse(fs.readFileSync(specFile, 'utf8'));
+    spec.pmResume = 'IN_FLIGHT 0 張';
+    fs.writeFileSync(specFile, JSON.stringify(spec));
+    const ss2 = runSs(sb);
+    assert.ok(!ss2.ctx.includes(mark), 'premature id commit must hide the never-shown FYI');
+  } finally { sb.cleanup(); }
+});
+
+test('compact refill shares one total fleet timeout across paged recent calls', () => {
+  const tail = msg(10, { fyi: true, content: 'TAIL FYI TIMEOUT KEEP' });
+  const sb = sandbox({
+    page: page([msg(9), tail]),
+    since: page([tail, msg(11), msg(12)], { cut: true, high_water: 12 }),
+    before: page([msg(7, { fyi: true, content: 'READ FYI PAGE2' }), msg(8)], { cut: true, high_water: 12 }),
+    unseen: page([tail], { cut: true, high_water: 12 }),
+    recentDelayMs: 1200,
+  });
+  try {
+    assert.strictEqual(runPre(sb).status, 0);
+    const t0 = Date.now();
+    const ss = runSs(sb);
+    const elapsed = Date.now() - t0;
+    assert.strictEqual(ss.status, 0, ss.stderr);
+    assert.ok(elapsed < 4500, `SessionStart refill took ${elapsed}ms; total timeout must bound paged recent calls`);
+    assert.match(ss.ctx, /來源缺口|timeout|補讀/, ss.ctx);
   } finally { sb.cleanup(); }
 });
 

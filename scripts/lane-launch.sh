@@ -706,17 +706,24 @@ fleet_child_end() {
 # any other non-ok terminal -> error; only a completed closeout on a committed/
 # verify_timeout candidate -> ok; everything else -> error.
 fleet_child_status() { # $1=impl_status $2=terminal_status -> echoes ok|error|timeout
-  case "${2:-}" in
-    *timeout*|fallback_capacity_timeout) echo timeout; return 0 ;;
-    closeout_failed) echo error; return 0 ;;
-  esac
+  # MUST-FIX verified-candidate-timeout: match the SUCCESSFUL verify_timeout candidate
+  # (the candidate landed AND the terminal is the matching one) BEFORE the broad
+  # *timeout* family arm — FINAL_STATUS=verify_timeout would otherwise be shadowed by
+  # the generic timeout pattern and a cleanly closed run would report timeout.
   case "${1:-}" in
     committed|verify_timeout)
       case "${2:-}" in
         "") echo ok; return 0 ;;                      # lane_busy exit: no terminal yet
         committed|verify_timeout) echo ok; return 0 ;;  # the candidate landed AND the run is ok
       esac
-      echo error; return 0 ;;
+      ;;
+  esac
+  case "${2:-}" in
+    *timeout*|fallback_capacity_timeout) echo timeout; return 0 ;;
+    closeout_failed) echo error; return 0 ;;
+  esac
+  case "${1:-}" in
+    committed|verify_timeout) echo error; return 0 ;;
   esac
   echo error
 }

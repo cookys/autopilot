@@ -1,0 +1,114 @@
+讀回報告 — 單 01MA3NH4YPFTAHZJJ40EMV91EA
+自動派工入口（refill-sweep、queue-owner）要跳過 waiting 單和收件類單
+讀回者：lane/rb-01MA3NH4YP @ 50761cdaed8a（沙箱 worktree，唯讀驗證；未改產品碼、未 fetch/push）
+日期：2026-12-20（所有時間 +0800）
+
+done_when item 1 逐條：
+「測試裡各放一張 waiting 單與一張收件類單，兩個入口的 dry-run 都把它們列為 skip，
+拿掉修正後轉紅。上線後一週內，runs/ 不再出現這兩類單的 lane。 check=sha-in-live=live」
+
+────────────────────────────────────────────────
+clause 1a — refill-sweep dry-run 把 waiting 單與收件類單列為 skip：OK
+────────────────────────────────────────────────
+fixture（.scratch/phase-a-sweep.sh，自建沙箱 HOME/AUTOPILOT_STATE_DIR，fake fleet/board）：
+queue 放 01SSS…（state=waiting）、01TTT…（title 含「不可派」）、01AAA…（plain 對照）。
+
+指令：bash .scratch/phase-a-sweep.sh   → rc=0
+實際輸出（dry-run JSON 前幾行）：
+  "startable":1,
+  "candidates":[{"id":"01AAAAAAAAAAAAAAAAAAAAAAAA", …}],
+  "reasons":[
+    {"id":"01SSSSSSSSSSSSSSSSSSSSSSSS","reason":"state_waiting"},
+    {"id":"01TTTTTTTTTTTTTTTTTTTTTTTT","reason":"not_dispatchable"}]
+
+正式測試套間亦含同型 fixture（scripts/tests/refill-sweep.test.sh caseX：
+X_WAITING=01SSS…、X_INTAKE=01TTT…「長期用量收件 不可派」、X_REQUEUED 空 wait 仍為 candidate）：
+  bash scripts/tests/refill-sweep.test.sh   → rc=0（PASS，145 assertions）
+
+────────────────────────────────────────────────
+clause 1b — queue-owner dry-run 把同兩類單列為 blocked：OK
+────────────────────────────────────────────────
+fixture（.scratch/phase-b-owner.sh，fake fleet stub + LANE_PIPE_CONFIG 沙箱）：
+queue 放 01SSS…（waiting）、01TTT…（不可派）、01WWW…（帶型別 waiting_on）、01VVV…（plain）。
+
+指令：bash .scratch/phase-b-owner.sh   → rc=0
+實際輸出：
+  actions=4 (fix=0 retry=1 pipe=0 ready=0 blocked=3)
+  queue-blocked.txt:
+    01TTT… blocked not_dispatchable
+    01SSS… blocked state_waiting
+    01WWW… blocked waiting_on
+  01VVV… 正常 retry（對照組未被誤傷）
+
+正式測試套間（scripts/lane-pipe/test/owner.sh，含 01SSS/01TTT/01WWW/01VVV 四張 fixture）：
+  bash scripts/lane-pipe/test/owner.sh   → rc=0（PASS owner）
+
+────────────────────────────────────────────────
+clause 2 — 拿掉修正後轉紅（negative control）：OK
+────────────────────────────────────────────────
+(1) queue-owner mutant：把 scripts/lane-pipe/queue-owner.sh 的 `if (skip) {` sed 成 `if (false) {`
+    （mutant 副本置於 scripts/lane-pipe/ 內、trap 清除，未動原檔）：
+    bash .scratch/phase-b2-mutant.sh   → rc=0，RED CONFIRMED ×3
+    （三張 skip 單全部變成 actions 起 lane，斷言轉紅）
+(2) refill-sweep mutants：suite 內建 mutant A（拿掉 state==="waiting" 判斷）與
+    mutant B（拿掉 notDispatchable 判斷），在 green run 中執行並斷言其轉紅：
+    bash scripts/tests/refill-sweep.test.sh   → rc=0（含 A/B 紅斷言通過）
+    註：獨立的 phase-a2 外掛 mutant 因 .scratch 被 reap 中斷未取得乾淨 rc，
+    以 suite 內建 A/B 為準；兩者是同一程式路徑的變體。
+
+────────────────────────────────────────────────
+clause 3 — 上線後一週內，runs/ 不再出現這兩類單的 lane：
+         無法在沙箱完整驗（一週觀察期未滿；fix 上線至今約 2 天）
+         ＋部分正面證據（下列掃描零違規）
+────────────────────────────────────────────────
+時間錨點：
+  fix afb1c88748 = 2026-12-18 12:31:28 +0800；603d608f0b = 12:43:48 +0800。
+  live pin 50761cdaed8a commit 於 2026-12-20 07:22 +0800。觀察窗僅 ~2 天。
+
+掃描一（decisive，.scratch/zz-entry.sh，一次呼叫完成）：
+  /fast/seats-twgame/tmp/autopilot-dispatch-runs/ 全部 5642 支 *.manifest.json，
+  fix 後 1411 支；只歸屬兩個自動入口（branch 型態 lane/qo* = queue-owner、
+  feat/auto-* = sweep），對照 sqlite replica（mode=ro）state=4 的 165 張 waiting 單
+  之 ball_since_ms（park 時間）：
+    lane-pipe post-park starts: 0
+    sweep-auto post-park starts: 0
+  fix 後 references 目前 waiting 單的 manifest 共 484 支，全部來自非自動入口
+  （agent 自命名 lane/*、impl/* — 人工/代理派工，不在本單範圍）；其中
+  lane/qo108-01MA3NH4YP…（本單自己的實作 lane）start 時間早於 park 時間，合規。
+
+掃描二（journal）：
+  journalctl --user -u autopilot-refill-sweep.service --since "2026-12-18 12:31"
+  對 fix 後曾於此期間 park 的 waiting 單 01MA2Y7WBDEQ6G8JGTHKF5FKVP 的 37 筆提及
+  全部是「refill-sweep: claim refused task=… rc=2」— sweep 拒絕領單，未起 lane。
+
+掃描三（先前已做）：
+  fix 後 live sweep 起過的 28 張不同單，零張 title 含不可派；
+  兩張現行 waiting 單（01M9MEY…、01MA48RY…）所有 start 均早於 park 時間；
+  queue-owner 9 張可比 waiting 單的 lane 全部 start 於 park 前（epoch 比較）；
+  /fast/seats-twgame/lp/state/queue-blocked.txt 現為空。
+
+結論：觀察窗內零違規；「一週」要件須待 2026-12-25 12:31 後補驗，非沙箱可結。
+
+────────────────────────────────────────────────
+clause 4 — check=sha-in-live=live：OK
+────────────────────────────────────────────────
+指令與輸出：
+  git rev-parse HEAD                                    → 50761cdaed8a622efe27af1738aef939a8a1d87d
+  git -C /home/seats-twgame/projects/autopilot rev-parse HEAD → 50761cdaed8a622efe27af1738aef939a8a1d87d（相同）
+  git merge-base --is-ancestor afb1c88748 HEAD   → yes
+  git merge-base --is-ancestor 603d608f0b HEAD   → yes
+  git merge-base --is-ancestor afb1c88748 50761cdaed8a → yes（fix 在 live pin 之內）
+驗證版本 == live pin，且含 fix 兩 commit。
+
+────────────────────────────────────────────────
+總評：clause 1a OK、1b OK、2 OK、3 無法在沙箱完整驗（一週期未滿，附 2 天內零違規之正面證據）、4 OK。
+────────────────────────────────────────────────
+
+未做（explicit）：
+- 未改任何產品碼；queue-owner mutant 副本為 untracked scratch，已 trap 清除。
+- 未 commit／push（依 harness 指令，由 harness 提交）。
+- 未讀 ~/.claude、未印憑證；sqlite 全程 mode=ro。
+- 一週窗口（至 2026-12-25）未滿，clause 3 只能給部分證據；補驗方式：重跑
+  .scratch/zz-entry.sh 同型掃描（manifest epoch ≥ ball_since_ms 且入口為
+  lane/qo* 或 feat/auto-* 者應恆為 0）。
+- .scratch/ 與 readback-out/ 以外無任何寫入；working tree 除本檔外乾淨。

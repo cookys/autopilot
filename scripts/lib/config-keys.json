@@ -13649,6 +13649,32 @@
       "note": "Seat id dispatch-hetero.sh derives from FLEET_ADDRESS/AUTOPILOT_FLEET_ADDRESS/FLEET_MEMBER/FLEET_SEAT and passes as --owner-seat on every registry call."
     },
     {
+      "name": "HANGAR_LOCAL_ENDPOINTS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/local-dispatch-board.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Names the hangar local-endpoints.tsv the dispatch board reads for the gateway status URL outright; unset, the board tries $HOME/live/hangar/etc/local-endpoints.tsv then $HOME/projects/hangar/etc/local-endpoints.tsv."
+    },
+    {
+      "name": "LOCAL_GATEWAY_ENDPOINT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/local-dispatch-board.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Endpoint name the dispatch board looks up in hangar local-endpoints.tsv for the gateway status URL (default qwen_local, falling back to qwen4_35b_local when no row carries the chosen name)."
+    },
+    {
       "name": "role_endpoints",
       "kind": "config_key",
       "audience": "user",

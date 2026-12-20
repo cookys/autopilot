@@ -104,6 +104,31 @@ assert_contains "$PUB_OUT" "origin" "publish refusal names the remote"
 git -C "$SB/b" show-ref --verify -q refs/heads/feat/x && fail "cross-repo publish pushed into B"
 git -C "$SB/b" cat-file -e "$A_CAND" 2>/dev/null && fail "candidate object pushed into B"
 
+# --- 2b. MUST-FIX publish-mainline-fail-open: configured remote, NO tracking refs ---
+# `orphan` points at the UNRELATED repo B but was NEVER fetched: no refs/remotes/orphan/*
+# exists. Pre-fix, _candidate_mainline_ref fell back to this checkout's HEAD; the candidate
+# (made HERE) trivially shares the local ancestry, the merge-base against local HEAD passed,
+# and the push landed in the unrelated B. A named remote's mainline is that remote's fetched
+# tracking refs (develop/main/default branch) and NOTHING else — none present => refusal.
+git -C "$SB/a" remote add orphan "$SB/b"
+[ -z "$(git -C "$SB/a" for-each-ref --format='%(refname)' 'refs/remotes/orphan/')" ] || fail "precondition: orphan remote unexpectedly has tracking refs"
+(
+  cd "$SB/a" || exit 1
+  BRANCH="feat/x"
+  WATCHDOG_SOFT_S=30
+  PUB_OUT="$(publish_candidate_branch orphan "$A_CAND" 2>&1)"; PUB_RC=$?
+  printf '%s\n' "$PUB_RC" > "$SB/pub_unfetched_rc"
+  printf '%s\n' "$PUB_OUT" > "$SB/pub_unfetched_out"
+)
+assert_eq "1" "$(cat "$SB/pub_unfetched_rc")" "publish to a remote with no fetched tracking refs refuses (fail-open closed)"
+PUB_OUT="$(cat "$SB/pub_unfetched_out")"
+assert_contains "$PUB_OUT" "cross_repo_no_common_ancestor" "unfetched-remote refusal names the error class"
+assert_contains "$PUB_OUT" "$A_CAND" "unfetched-remote refusal names the candidate sha"
+assert_contains "$PUB_OUT" "orphan" "unfetched-remote refusal names the remote"
+assert_contains "$PUB_OUT" "cannot resolve a mainline" "unfetched-remote refusal names the missing mainline"
+git -C "$SB/b" show-ref --verify -q refs/heads/feat/x && fail "unfetched-remote publish pushed into B"
+git -C "$SB/b" cat-file -e "$A_CAND" 2>/dev/null && fail "candidate object pushed to the unfetched remote"
+
 # --- 3. negative control: shared history still syncs and publishes ------------------
 git clone -q "$SB/a" "$SB/a2"
 REPO_ROOT="$SB/a2"; BRANCH="feat/x"; MAIN_CHECKOUT="$SB/a"

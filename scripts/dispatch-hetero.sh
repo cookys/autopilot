@@ -8491,8 +8491,9 @@ base_repo_git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not insid
 #   - object only in the source (the worker clone) => the target's mainline is fetched
 #     into the source under a scratch ref (refs/dispatch-hetero/ancestry-mainline; local
 #     file transport; the target never gains or moves a ref) and merge-base runs there;
-#   - target mainline = the target remote's develop/main when the remote is configured,
-#     else the target repo's HEAD;
+#   - target mainline = the target remote's FETCHED tracking ref (develop/main or its
+#     default branch) when the remote is named — with none fetched, rc 1, NEVER the
+#     local HEAD — else (no remote) the target repo's HEAD;
 #   - no common ancestor (or the sha is unknown to both repos) => rc 1, reason on stdout.
 # The reason names the error class (cross_repo_no_common_ancestor), BOTH repo paths and the
 # candidate sha — no remote URL (it may carry credentials). The target stays a pure read;
@@ -8502,16 +8503,21 @@ base_repo_git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not insid
 _candidate_mainline_ref() { # $1 = target repo dir, $2 = remote name (may be empty)
   local repo="$1" remote="${2:-}" cand=""
   # Prints the mainline as a REF NAME (merge-base accepts it, and the name carries the
-  # remote identity into guard errors). For a named remote: its develop, else main;
-  # without a remote (or when neither tracking ref exists): the repo's HEAD.
+  # remote identity into guard errors). For a named remote: its develop, else main, else
+  # the remote's default-branch symref refs/remotes/<remote>/HEAD — and ONLY that remote's
+  # tracking refs: when none of them exists (never fetched, or a foreign remote) the
+  # function fails (rc 1). It must NOT fall back to this checkout's HEAD — a local ancestry
+  # hit proves nothing about an unfetched remote (MUST-FIX publish-mainline-fail-open,
+  # 01MAA093VP9XHC2XBBXMGEQRS0). Without a remote: the repo's HEAD.
   if [ -n "$remote" ]; then
-    for cand in "refs/remotes/${remote}/develop" "refs/remotes/${remote}/main"; do
+    for cand in "refs/remotes/${remote}/develop" "refs/remotes/${remote}/main" "refs/remotes/${remote}/HEAD"; do
       if env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
         git -C "$repo" rev-parse --verify --end-of-options "$cand" >/dev/null 2>&1; then
         printf '%s' "$cand"
         return 0
       fi
     done
+    return 1
   fi
   if env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
     git -C "$repo" rev-parse --verify --end-of-options HEAD >/dev/null 2>&1; then
@@ -8534,7 +8540,7 @@ _candidate_ancestry_ok() { # $1 = target repo dir  $2 = candidate sha  $3 = remo
   fi
   [ -n "$repo" ] && [ -d "$repo" ] || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): target repo directory is missing: %s\n' "$sha" "$src" "$repo"; return 1; }
   mainline="$(_candidate_mainline_ref "$repo" "$remote")" \
-    || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): cannot resolve a mainline (develop/main or HEAD) in %s\n' "$sha" "$src" "$tgt"; return 1; }
+    || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): cannot resolve a mainline (a fetched tracking ref develop/main/HEAD of the named remote, or this checkout HEAD without one) in %s\n' "$sha" "$src" "$tgt"; return 1; }
   # The check runs where the candidate OBJECT already lives. It is NOT required to
   # pre-exist in the target: the caller's sync/publish is what imports it, and requiring
   # it here would false-block the normal first fetch-back of a same-history worker commit
@@ -16448,9 +16454,12 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
   fi
   # Cross-repo ancestry guard (2026-12-10 incident): before the push moves ANY ref on
   # the remote, the classified commit must share a common ancestor with the remote's
-  # mainline (the remote's develop/main, else this checkout's HEAD). A candidate that
-  # descends from no history of the target repository is refused (rc 1 => the caller
-  # turns it into a refused receipt); nothing is pushed and no ref is touched.
+  # mainline — that remote's FETCHED tracking ref (develop/main or its default branch
+  # refs/remotes/<remote>/HEAD). An unfetched or foreign remote has no resolvable
+  # mainline and is refused: this checkout's HEAD is NEVER a substitute (MUST-FIX
+  # publish-mainline-fail-open). A candidate that descends from no history of the
+  # target repository is refused (rc 1 => the caller turns it into a refused receipt);
+  # nothing is pushed and no ref is touched.
   # The check runs in THIS checkout: the remote's refs are the local remote-tracking
   # refs (refs/remotes/<remote>/*), and the push destination is that remote's repo.
   local ancestry_err=""

@@ -636,6 +636,14 @@
 set -uo pipefail
 # Later stages point fd 2 at the worker log. Failure-line notices stay on the original stderr.
 exec {HETERO_ORIG_STDERR}>&2
+# Per-ticket lock ownership record (see _ticket_lock_owned / _ticket_lock_release).
+# Declared empty here so every later reader is `set -u` safe on the paths that never
+# acquire the lock (no resolved ticket, --allow-parallel, review-class role, read-only
+# fleet): empty means "this process never took the lock", which is exactly the
+# condition the release helper and the hook's identity block test.
+_ticket_lock_fd=""
+_ticket_meta_fd=""
+_ticket_lock_owner_pid=""
 # The dup is not FD_CLOEXEC. Export the number so a setsid child can close it;
 # re-exec sites close it themselves before exec so the next process does not inherit it.
 export HETERO_ORIG_STDERR
@@ -1810,6 +1818,86 @@ _lane_hook_write_receipt() { # status closeout_rc extra_stderr_path
   return 0
 }
 
+# _ticket_lock_owned — 1 when THIS process still owns the per-ticket lock: its own
+# _ticket_lock_fd is set AND the acquiring pid is recorded. The fd variable, not the
+# lock file, is the ownership proof: a lock file that still names a pid says nothing
+# about who holds the descriptor (MUST-FIX foreign-holder-exemption).
+_ticket_lock_owned() {
+  [ -n "${_ticket_lock_fd:-}" ] || return 1
+  # The recorded acquirer pid is the second half of the proof: the descriptor alone
+  # says a lock exists somewhere, not WHOSE it is. A stale fd from an earlier
+  # acquisition (cleared without the owner pid) must not read as ownership.
+  [ -n "${_ticket_lock_owner_pid:-}" ] || return 1
+  return 0
+}
+
+# _ticket_lock_family_pid — print the pid of the process in THIS attempt's family that
+# acquired the per-ticket lock, or nothing when the family is not independently known.
+#
+# Both sources are records this attempt made ABOUT ITSELF, never a value read out of
+# the lock file: the acquirer pid recorded at acquisition, or (detached path) the
+# supervising parent's pid handed to the child in its spawn environment. A successor
+# that took the same ticket after our release rewrites the lock file with its own pid,
+# and passing THAT as the same-round identity makes ticket-run break its
+# foreign-holder wait for a holder that is not ours (MUST-FIX
+# foreign-holder-exemption).
+_ticket_lock_family_pid() {
+  if [ -n "${_ticket_lock_owner_pid:-}" ] && [[ "${_ticket_lock_owner_pid:-}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$_ticket_lock_owner_pid"
+    return 0
+  fi
+  if [ -n "${DETACH_PARENT_PID:-}" ] && [[ "${DETACH_PARENT_PID:-}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$DETACH_PARENT_PID"
+    return 0
+  fi
+  return 0
+}
+
+# _ticket_lock_release — release this attempt's OWN ticket lock and clear EVERY piece
+# of owned metadata, in the one order that cannot corrupt a successor's record.
+#
+# Called from exactly three places (cleanup, lane_after_run_hook, the detached
+# child's closeout) with the SAME sequence, which is why it is one helper: the three
+# inline copies drifted, and the drift was the defect.
+#
+# Order, and why each step sits where it does:
+#   1. digest lock first — a refill round must see the ticket free the moment a
+#      fix round re-admits, and the release is a fleet-CLI call that must not sit
+#      behind a closeout that can take minutes.
+#   2. clear the owned holder metadata WHILE the lock is still held. A truncate
+#      AFTER the close lands in a window where a successor may already have taken
+#      the lock and written its own pid: the truncate would then erase the
+#      SUCCESSOR's metadata (MUST-FIX lock-metadata-race / post-release-metadata-write).
+#   3. close the descriptors — flock lives on the OPEN DESCRIPTOR, so the close is
+#      what actually releases the lock.
+#   4. clear the fd variables LAST, after their closes. The holder identity below
+#      reads _ticket_lock_owned() to decide whether this process held the lock;
+#      clearing before the close made that answer unreachable, and leaving it set
+#      after the close let a later pass truncate the file with no lock held.
+#
+# Idempotent: step 4 empties the variable the guard in step 3 tests, so a repeat
+# (cleanup after an explicit child release) is a no-op. Returns 0 always.
+_ticket_lock_release() {
+  # The guard is the fd alone: an owner pid without a live descriptor means the lock
+  # is already released, and returning early there would SKIP the metadata clear
+  # (leaving a stale holder pid in the file). Both being empty is the no-op case.
+  [ -n "${_ticket_lock_fd:-}" ] || return 0
+  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
+  # Clear the owned holder metadata WHILE the lock is still held: a truncate after
+  # the close lands in a window where a successor may have taken the lock and
+  # written its own pid, and would then be erased.
+  [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && : >"$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null
+  { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+  { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+  # Every piece of owned metadata is cleared after the closes and before the fd
+  # guard empties, so a re-entry cannot take the early return above and leave a
+  # stale record behind.
+  _ticket_lock_owner_pid=""
+  _ticket_lock_fd=""
+  _ticket_meta_fd=""
+  return 0
+}
+
 lane_after_run_hook() {
   [ -n "${AFTER_RUN_CMD:-}" ] || return 0
   # MUST-FIX reexec-closeout-owner: only a NON-FINAL redispatch re-exec stands down. A marker
@@ -1864,36 +1952,18 @@ lane_after_run_hook() {
     return 0
   fi
   local impl_json="${AFTER_RUN_IMPL_JSON:-}" branch="${BRANCH:-}" ticket="${HETERO_FLEET_TASK_ID:-}"
-  # Release this attempt's OWN locks BEFORE the hook runs (MUST-FIX
-  # detached-self-lock): the hook delegates to ticket-run --from-branch, whose fix
-  # rounds re-dispatch the SAME ticket through this rail and probe it with flock -n.
-  # flock lives on the OPEN DESCRIPTOR, so a hook called while this process still
-  # holds _ticket_lock_fd makes every fix-round re-dispatch answer lane_busy with the
-  # holder pid of the process that is doing the closeout. Closing the fds releases the
-  # lock (the close is idempotent with cleanup()'s release — the non-empty fd check
-  # makes the repeat a no-op). The lock FILE still names this process: clear it WHILE
-  # the lock is still held (MUST-FIX lock-metadata-race: a truncate after the close
-  # could erase a successor's holder metadata written between the close and the
-  # truncate) — a contender's flock -n probe against the freed lock then reads
-  # holder_pid null instead of this process's pid.
-  if [ -n "${_ticket_lock_fd:-}" ]; then
-    # The digest lock goes with it: a refill round must see the ticket free the moment
-    # the hook's fix round re-admits, and the digest release is a fleet-CLI call that
-    # must not sit behind a closeout that can take minutes.
-    declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
-    # Clear the owned holder metadata WHILE the lock is still held (the close that
-    # follows releases it): a truncate AFTER the close could erase a successor's
-    # newly written holder metadata written in the close-to-truncate window.
-    [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && : >"$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null
-    { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-    # The fd is cleared LAST, AFTER the close: the holder identity below must see
-    # whether THIS process held the lock (and released it here) or whether the fd
-    # was never this process's to release. (Clearing before the close-and-probe made
-    # the identity unreachable — the exact defect MUST-FIX detached-self-lock named.)
-    _ticket_lock_fd=""
-    { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-    _ticket_meta_fd=""
-  fi
+  # Release this attempt's OWN locks BEFORE the hook runs (MUST-FIX detached-self-lock):
+  # the hook delegates to ticket-run --from-branch, whose fix rounds re-dispatch the
+  # SAME ticket through this rail and probe it with flock -n. flock lives on the OPEN
+  # DESCRIPTOR, so a hook called while this process still holds _ticket_lock_fd makes
+  # every fix-round re-dispatch answer lane_busy with the holder pid of the process
+  # doing the closeout. ONE helper owns the whole release sequence (digest first, clear
+  # the owned holder metadata while still held, close the fds, clear the fd variables
+  # last): the previous inline copy left the variables set after the close, so the
+  # identity block below read a nonempty descriptor number as ownership and the hook
+  # truncated the lock file with no lock held — erasing a successor's pid
+  # (MUST-FIX inline-lock-metadata-race).
+  _ticket_lock_release
   # Same-round ticket-lock identity backstop (lane.log 2026-12-20 "lane busy ...
   # residual dispatch" until the 600s closeout timeout): the release above already
   # freed this attempt's own lock, so the identity is only meaningful when a lock
@@ -1901,28 +1971,34 @@ lane_after_run_hook() {
   # PARENT holds the inherited flock copy across setsid and the child's fd close
   # cannot release it. The hook then passes the holder pid (and the task it locks)
   # to ticket-run so a lane_busy whose holder_pid names THIS process family is
-  # recognized instead of waited out. The child rewrote the lock file to its own $$
-  # at acquisition, so the file's holder names the family. An EMPTY lock file reads
-  # as holder_pid null on the ticket-run side: with no lock held and a cleared file
-  # pass no identity at all — the identity must never name a lock that is gone.
+  # recognized instead of waited out.
+  #
+  # The identity is established INDEPENDENTLY of the lock file's contents
+  # (MUST-FIX foreign-holder-exemption): _ticket_lock_family_pid reports the pid this
+  # attempt recorded for ITSELF — the acquirer pid written at acquisition, or the
+  # supervising parent's pid handed over in the detach spawn environment. A pid merely
+  # READ OUT of the lock file was not accepted: a successor that took the same ticket
+  # after our release wrote its own pid there, and the old code passed that foreign
+  # pid as the same-round identity — ticket-run then matched it against the rail's
+  # lane_busy holder_pid and broke the wait for a holder that was NOT ours,
+  # terminating the normal foreign-holder wait early. When no source establishes this
+  # attempt's family, NO identity is passed: the exemption is omitted and the
+  # foreign-holder wait stands.
   local lock_holder_pid="" lock_task=""
-  if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
-    local _lock_file_holder=""
-    _lock_file_holder="$(cat "$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null || true)"
-    if [ -z "${_ticket_lock_fd:-}" ]; then
-      # No own lock: a foreign holder only (a lock file that still names this
-      # process family is OUR release's backstop; a foreign pid is not ours to
-      # exempt).
-      if [[ "$_lock_file_holder" =~ ^[0-9]+$ ]] && [ "$_lock_file_holder" != "$$" ]; then
-        lock_holder_pid="$_lock_file_holder"
-        lock_task="${HETERO_FLEET_TASK_ID:-}"
-      fi
-    elif [[ "$_lock_file_holder" =~ ^[0-9]+$ ]]; then
-      # A foreign lock stands between this process and the hook: the file names the
-      # holder (this process or a family member — the detached child rewrote it to
-      # its own $$ — a contender process wrote its own pid at acquisition).
-      lock_holder_pid="$_lock_file_holder"
-      lock_task="${HETERO_FLEET_TASK_ID:-}"
+  local _lock_file_holder=""
+  [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && _lock_file_holder="$(cat "$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null || true)"
+  if [ -n "${_lock_file_holder:-}" ] && [[ "$_lock_file_holder" =~ ^[0-9]+$ ]]; then
+    local _family
+    _family="$(_ticket_lock_family_pid)"
+    if [ -n "$_family" ]; then
+      # The file's holder must be a member of that independently known family: the
+      # process that acquired the descriptor, or this process itself. Anything else
+      # is a foreign holder — no exemption, the normal wait stands.
+      case "$_lock_file_holder" in
+        "$$"|"$_family")
+          lock_holder_pid="$_lock_file_holder"
+          lock_task="${HETERO_FLEET_TASK_ID:-}" ;;
+      esac
     fi
   fi
   # The impl JSON must exist and be reliable, and the ticket must be a ULID or empty. Anything
@@ -2049,9 +2125,16 @@ cleanup() {
   # contender's flock -n still refuses against a genuinely held lock). The digest
   # lock goes first for the same reason — a refill round must see the ticket free.
   declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
-  # The closes are idempotent (the relay subshell repeats them for its own copies).
-  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+  # ONE helper owns the whole release sequence (also called from lane_after_run_hook and
+  # the detached child's closeout): digest first, clear the owned holder metadata while
+  # the lock is still held, close the descriptors, clear the fd variables and the
+  # ownership record last. The previous inline copy closed the descriptors and left the
+  # variables set, so the hook's identity block read a stale descriptor number as
+  # ownership and truncated the lock file with no lock held (MUST-FIX
+  # inline-lock-metadata-race). Idempotent: the guard inside the helper makes this a
+  # no-op when the detached child already released (the relay subshells below repeat
+  # the closes for their own inherited copies).
+  _ticket_lock_release
   # Lane closeout hook: runs AFTER the ticket/digest locks above are released, so
   # the hook's fix-round re-dispatch can admit on this ticket instead of meeting
   # this attempt's own lock. Never changes _cleanup_entry_rc. The hook's own guards
@@ -6414,6 +6497,11 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   flock -u "$_ticket_meta_fd"
   exec {_ticket_meta_fd}>&-
   export AUTOPILOT_TICKET_LOCK_PATH="$_ticket_lock_path"
+  # Ownership record for the release helper (_ticket_lock_owned) and the hook's
+  # same-round identity: the fd THIS process opened, plus the pid that acquired it.
+  # Both are set only on the branch that actually holds the lock, so an empty pair
+  # means "never ours" (the lane_busy refusal above exits before reaching here).
+  _ticket_lock_owner_pid="$$"
 fi
 # ---- digest:<ticket> fleet lock: the refill-sweep half of the per-ticket lock above --------------
 # The local flock serializes the dispatchers of THIS host; refill-sweep (any seat, any clone)
@@ -14382,6 +14470,13 @@ detached_main() {
     printf '%s\n' "$$" > "$AUTOPILOT_TICKET_LOCK_PATH"
     flock -u "$_ticket_meta_fd"
     exec {_ticket_meta_fd}>&-
+    # The child rewrote the holder metadata to its own $$: record it as the family pid
+    # so the closeout's identity block can match a lane_busy against a pid THIS
+    # attempt established, not one read out of the file (MUST-FIX
+    # foreign-holder-exemption). The inherited DESCRIPTOR is not re-opened here —
+    # the parent's open file description is already this process's — but the record
+    # must name the child, which is what the lock file now says.
+    _ticket_lock_owner_pid="$$"
   fi
   set -uo pipefail
   IN_DETACHED_CHILD=1
@@ -14472,22 +14567,20 @@ detached_main() {
     printf '%s\n' "${_LAST_EMIT_JSON:-$json}" > "$AFTER_RUN_IMPL_JSON" 2>/dev/null \
       || echo "dispatch-hetero: warn: could not persist the impl JSON for the after-run hook at $AFTER_RUN_IMPL_JSON" >&2
     if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && [ -f "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
-      # MUST-FIX detached-self-lock + lock-metadata-race, the same release order as
-      # lane_after_run_hook: clear the owned holder metadata WHILE the inherited fds
-      # are still open (a truncate after the close could erase a successor's newly
-      # written holder metadata), close the fds exactly once, then let
-      # lane_after_run_hook's identity block read whatever holder remains. flock lives
-      # on the OPEN DESCRIPTOR and the PARENT holds its inherited copy across setsid,
-      # so closing this fd releases the child's own claim but may not fully free the
-      # lock — the identity block passes the real holder (the parent's pid, read from
-      # the lock file this child rewrote to its own $$ at acquisition) so a fix-round
-      # re-dispatch's lane_busy is recognized as same-family instead of waited out.
+      # MUST-FIX detached-flock-retained + lock-metadata-race: release this child's claim
+      # through the ONE helper cleanup() and lane_after_run_hook use. The previous inline
+      # copy cleared the lock file's holder metadata and closed the descriptors while the
+      # SUPERVISING PARENT still held its inherited flock across setsid — flock lives on
+      # the open file description, so the lock stayed held with no holder pid for a
+      # fix-round probe to match, and the round waited until the closeout timeout.
+      #
+      # The parent relinquishes its own copy in dispatch_detached_run right after the
+      # spawn, so by the time this runs no process in the family holds the descriptor.
+      # The hook's identity block then matches a lane_busy against _ticket_lock_family_pid
+      # — a pid this attempt recorded for itself — never a value read out of the lock
+      # file (MUST-FIX foreign-holder-exemption).
       declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
-      : >"$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null || true
-      [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-      [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-      [ -n "${_ticket_lock_fd:-}" ] && _ticket_lock_fd=""
-      [ -n "${_ticket_meta_fd:-}" ] && _ticket_meta_fd=""
+      _ticket_lock_release
     fi
     lane_after_run_hook || true
     # Mark done explicitly: the hook sets AFTER_RUN_DONE only after the receipt path ran; an
@@ -14590,6 +14683,13 @@ dispatch_detached_run() {
     # is durable. The parent's cleanup writes the unknown verdict ONLY when the child died
     # before running the hook, so at most one process ever calls it (receipt + DONE dedup).
     declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN LANE_ADMISSION_REPO_ROOT LANE_ADMISSION_HETERO_CLONE 2>/dev/null || true
+    # Per-ticket lock ownership record (_ticket_lock_owned / _ticket_lock_family_pid /
+    # _ticket_lock_release): the child's closeout releases through the same helper and its
+    # same-round identity reads the acquirer pid. The DESCRIPTOR NUMBER does not cross
+    # (an fd number is only meaningful inside the process that opened it); the child
+    # inherits the open file description through the fork, and its own close releases
+    # its claim. DETACH_PARENT_PID crosses in the spawn environment (below), not here.
+    declare -p _ticket_lock_owner_pid 2>/dev/null || true
     # Fleet relay step (relay plan § Autopilot): the exactly-once guard must cross the setsid
     # boundary with the hook state — the detached child owns the one relay spawn when its result
     # is durable; the parent's cleanup skips on a DONE the child already set. The log path
@@ -14628,7 +14728,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step 2>/dev/null || true
+      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release 2>/dev/null || true
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
@@ -14652,10 +14752,26 @@ dispatch_detached_run() {
   # Preserve WT_LOCK_FD across setsid/execve via POSIX fd 9, then re-dup to a CLOEXEC shell fd
   # inside detached_main's shell so the lifetime flock stays held until detached_main exits
   # without leaking into worker subprocesses.
+  #
+  # This process keeps its OWN inherited copy of the per-ticket flock across the
+  # setsid (the descriptor is inherited, not duplicated by the child's close), so the
+  # PARENT is the real holder once the child's closeout runs. The child's identity
+  # backstop must therefore know the parent's pid from the ENVIRONMENT it is handed
+  # at spawn — never read out of the lock file, which a successor may have rewritten
+  # (MUST-FIX foreign-holder-exemption / detached-flock-retained).
+  #
+  # The parent also RELINQUISHES its own copy of the descriptor before the child's
+  # closeout can run: waiting for the child first would leave the lock held for the
+  # whole run, and a fix-round re-dispatch probing it would meet a lock whose holder
+  # metadata was already cleared — no pid to match, wait until the closeout timeout.
+  # The child keeps working regardless: it holds the worktree lifetime lock (WT_LOCK_FD,
+  # fd 9) for the rest of its life, and the ticket lock's only remaining job is to keep
+  # a CONTENDER out, which the released lock no longer needs to do for THIS family.
+  DETACH_PARENT_PID="$$"
   if [ -n "${WT_LOCK_FD:-}" ]; then
-    setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
+    DETACH_PARENT_PID="$DETACH_PARENT_PID" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
   else
-    setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
+    DETACH_PARENT_PID="$DETACH_PARENT_PID" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
   fi
   local child=$!
   # The detached child owns scratch until it has captured and committed the output.
@@ -14666,6 +14782,13 @@ dispatch_detached_run() {
   NONCLAUDE_HOME_DENY_CODEX_HOME=""
   # Clear parent claim after child is launched so parent EXIT cleanup cannot fail-mark the WO.
   _CONT_WO_CLAIMED_ROOT=""
+  # Relinquish the PARENT's inherited copy of the per-ticket flock NOW, while the child
+  # runs (MUST-FIX detached-flock-retained). flock lives on the open file description:
+  # the child's fd close cannot release the parent's copy, so a lock left held here has
+  # no holder pid for a fix-round probe to match and the round waits until the closeout
+  # timeout. The child is unaffected — it keeps the worktree lifetime lock (WT_LOCK_FD)
+  # and its own result path; this only frees the ticket for the next contender.
+  _ticket_lock_release
   wait "$child"; local wait_rc=$?
   # Reaching here means the caller was NOT killed → relay the durable result transparently.
   local out_rc="$wait_rc"

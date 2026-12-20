@@ -18,6 +18,8 @@
 // Usage: node scripts/cache-ttl-scan.js --dir <transcripts-root> [--since <ISO>] [--json]
 //        [--fail-on-hit]
 // Exit: 0 ok (hits may be present); 2 usage/IO; 3 --fail-on-hit and hits.length > 0.
+// IO failures (readdir/read on the transcript tree) exit 2 with a content-free
+// diagnostic: no message text, error text, or path is ever printed.
 // Tests: scripts/cache-ttl-scan.test.js
 
 const fs = require('node:fs');
@@ -78,7 +80,8 @@ function underSubagents(filePath) {
 
 function walkJsonl(root, acc) {
   let entries;
-  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
+  try { entries = fs.readdirSync(root, { withFileTypes: true }); }
+  catch { fail('cannot enumerate a directory under --dir'); }
   for (const ent of entries) {
     const p = path.join(root, ent.name);
     if (ent.isDirectory()) walkJsonl(p, acc);
@@ -105,7 +108,8 @@ function scan(dir, sinceMs) {
 
   for (const file of files) {
     let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    try { text = fs.readFileSync(file, 'utf8'); }
+    catch { fail('cannot read a transcript file under --dir'); }
     const base = path.basename(file, '.jsonl');
     const fileIsSub = underSubagents(file);
     for (const line of text.split('\n')) {
@@ -185,7 +189,9 @@ function main() {
       process.stdout.write(`${h.kind}\t${h.group}\t${h.five_m}\t${h.one_h}\t${h.ratio_1h}\n`);
     }
   }
-  if (opts.failOnHit && result.hits.length > 0) process.exit(3);
+  // Set the code and let Node drain stdout naturally: a hard process.exit() right
+  // after a large write can truncate piped output mid-JSON.
+  if (opts.failOnHit && result.hits.length > 0) process.exitCode = 3;
 }
 
 main();

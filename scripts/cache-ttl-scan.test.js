@@ -148,6 +148,71 @@ test('--since drops rows before the cutoff', (t) => {
   assert.equal(out.hits[0].five_m, 2000);
 });
 
+test('unreadable subdirectory fails exit 2 instead of a silent zero-hit scan', (t) => {
+  if (process.getuid && process.getuid() === 0) return t.skip('permissions cannot block root');
+  const root = fs.mkdtempSync(path.join(tmpRoot(), 'cts-ioreaddir-'));
+  t.after(() => {
+    try { fs.chmodSync(path.join(root, 'blocked'), 0o755); } catch { /* already gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  writeJsonl(path.join(root, 'sess-main.jsonl'), [
+    assistantRow({ sessionId: 'sess-main', five: 2000, one: 0 }),
+  ]);
+  const blocked = path.join(root, 'blocked');
+  fs.mkdirSync(blocked);
+  fs.chmodSync(blocked, 0o000);
+  const r = run(SCRIPT, ['--dir', root, '--json']);
+  assert.equal(r.status, 2, r.stderr);
+  assert.ok(r.stderr.includes('cache-ttl-scan:'));
+  assert.equal(r.stdout.includes(MARKER), false);
+  assert.equal(r.stderr.includes(MARKER), false);
+});
+
+test('unreadable transcript file fails exit 2 instead of a silent skip', (t) => {
+  if (process.getuid && process.getuid() === 0) return t.skip('permissions cannot block root');
+  const root = fs.mkdtempSync(path.join(tmpRoot(), 'cts-ioread-'));
+  t.after(() => {
+    try { fs.chmodSync(path.join(root, 'blocked.jsonl'), 0o644); } catch { /* already gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  writeJsonl(path.join(root, 'sess-main.jsonl'), [
+    assistantRow({ sessionId: 'sess-main', five: 2000, one: 0 }),
+  ]);
+  const blocked = path.join(root, 'blocked.jsonl');
+  fs.writeFileSync(blocked, '{"type":"assistant"}\n');
+  fs.chmodSync(blocked, 0o000);
+  const r = run(SCRIPT, ['--dir', root, '--json']);
+  assert.equal(r.status, 2, r.stderr);
+  assert.ok(r.stderr.includes('cache-ttl-scan:'));
+  assert.equal(r.stdout.includes(MARKER), false);
+  assert.equal(r.stderr.includes(MARKER), false);
+});
+
+test('--fail-on-hit keeps the full report on a pipe: no truncation at exit 3', (t) => {
+  const root = fs.mkdtempSync(path.join(tmpRoot(), 'cts-bigpipe-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const rows = [];
+  for (let i = 0; i < 10000; i++) {
+    rows.push(assistantRow({ sessionId: `sess-${String(i).padStart(5, '0')}`, five: 2000, one: 0 }));
+  }
+  writeJsonl(path.join(root, 'sess-main.jsonl'), rows);
+  const outFile = path.join(root, 'piped-out.json');
+  // Consumer delays reading past the producer's exit so any buffered-but-unflushed
+  // stdout is lost if the script hard-exits instead of draining. outFile is absolute
+  // because the sh child does not inherit this process's cwd.
+  const cmd = [
+    JSON.stringify(process.execPath), JSON.stringify(SCRIPT),
+    '--dir', JSON.stringify(root), '--json', '--fail-on-hit',
+    `| { sleep 1; cat > ${JSON.stringify(path.resolve(outFile))}; }`,
+  ].join(' ');
+  const r = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(r.status, 0, r.stderr);
+  const got = fs.readFileSync(outFile, 'utf8');
+  const out = JSON.parse(got); // throws on truncated JSON
+  assert.equal(out.totals.hits, 10000);
+  assert.equal(out.hits.length, 10000);
+});
+
 test('negative control: reversing the 1h-ratio comparison drops the 5m hit', (t) => {
   const root = fs.mkdtempSync(path.join(tmpRoot(), 'cts-neg-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

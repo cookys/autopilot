@@ -1,0 +1,52 @@
+# live 讀回 50761cdaed8a — 01M9TH43500T3NVNW7517GKB3V（本席 lane.sh＋sub.sh 併入 ticket-run／dispatch-ticket）
+# 讀回者：rb lane（readback），2026-12-20。worktree HEAD = 50761cdaed8a622efe27af1738aef939a8a1d87d（與 live pin 同版）。
+# 方法：不改產品碼；在沙箱 HOME（.scratch/rb-*，每輪重建，因 sandbox 遮罩 /run/user 下寫入）用實際指令跑
+# scripts/dispatch-ticket.sh 與 scripts/ticket-run.sh；fleet 以 stub（AUTOPILOT_FLEET_BIN/FLEET_BIN seam）取代；
+# 真實 launch 用 DISPATCH_TICKET_TICKET_RUN seam 指向 stub ticket-run（記錄收到的 argv）；另有對沙箱 tiny repo
+# 的真實 precheck 跑（T12）。所有指令前綴 timeout -k 10 120。
+
+## done_when 1：實作與測試（計畫裁定後）— 線上行為逐條驗證
+
+### Gap 1：接續既有分支（LANE_BASE）— --base <ref>
+指令：bash scripts/dispatch-ticket.sh 01M9TH43500T3NVNW7517GKB3V --dry-run --base feat/existing-branch
+結果：OK（rc=0）。輸出前幾行：
+  would run:
+    bash .../ticket-run.sh --brief ...md.dry --fleet-task 01M9TH... --branch feat/517gkb3v --base feat/existing-branch ...
+  brief 內「分支 `feat/517gkb3v`，base `feat/existing-branch`」；省略 --base 時 base=origin/develop（T2 對照）。
+真實 launch（T6，stub ticket-run 記 argv）：--base feat/existing 原樣傳入 ticket-run。OK。
+
+### Gap 2：指定引擎 — --impl-runner / --impl-model / --impl-endpoint
+指令：bash scripts/dispatch-ticket.sh <id> --dry-run --impl-runner codex --impl-model terra --impl-endpoint sandbox-ep
+結果：OK（rc=0）。would-run 行尾含 `--impl-runner codex --impl-model terra --impl-endpoint sandbox-ep`；
+brief 第 2 行 `Engine: terra`。T9：無 override 時改用 resolve-dispatch 解析席（stub 給 sandbox-seat-model，
+brief Engine 行與 launch argv 皆跟随，OK）。T12：真實 ticket-run 預檢接受這三個旗標（impl 行显示
+`--runner codex --model terra`），rc=0。
+
+### Gap 3：worktree 放置 — --worktree-parent <abs dir>
+指令：bash scripts/dispatch-ticket.sh <id> --dry-run --worktree-parent <dir>
+結果：OK（rc=0）。would-run 行尾含 `--worktree-parent <dir>`；T6 真實 launch argv 亦含。
+
+### 其他線上行為（同屬本單交付面）
+- T1a --help：OK（usage 全文列出 gap 1/2/3 旗標，rc=2 為 usage 預期）。
+- T1b fleet 不在 PATH：OK（rc=3，「fleet task show ... failed」）。
+- T7a/b 既有 job（terminal=merged 或 unreadable）：OK（rc=1，印 terminal 狀態＋一条可复制 mv 到 .prev.<epoch>）。
+- T7c terminal=running：OK（rc=1，僅狀態行、無 mv 行）。
+- T8 預檢被拒（stub ticket-run 印 branch already exists）：OK（rc=5，blocked: 原文＋try: resolve-dispatch --emit-command 行）。
+- T10 缺 done_when 的單：OK（role=foreman、branch foreman/517gkb3v、needs_spec=true）。
+- T11 REQUIRE_A3B=1：非 a3b 席 exit 3（OK）；a3b 席放行（OK）。
+- T12 真實 ticket-run 預檢＋detached launch（沙箱 tiny repo、base=develop）：OK（rc=0，單行 JSON payload；
+  dispatch log 顯示 ticket-run 實跑至 writeback 被拒——沙箱無真 fleet，屬預期）。
+- T13 dry_run 預覽殘留（無 log）：OK（rc=0，正常 launch，stale preview 不擋）。
+
+## done_when 2：上線與使用證據 — 沙箱可驗範圍
+- live pin 同版（50761cdaed8a）已確認：worktree HEAD 與 live 一致，以上全部指令在此 SHA 上實跑。OK。
+- 「真實流量使用證據」（Q2 管線實際收件）無法在本沙箱驗：沙箱無真 fleet courier、無 live 流量；
+  以 stub seam 驗到 launch 邊界為止（T6/T12/T13）。此條標「無法在沙箱驗（無真 fleet/流量）」，
+  需 PM 席以 live fleet task show 的實際計數補證。
+
+## 未做（deferred/out of scope）
+- 未改任何產品碼（讀回者角色）。
+- 未跑完整測試套件（讀回只驗線上行為，不跑 suites）。
+- 未驗證 private repo /fast/seats-twgame/tmp/tipverify、rb 腳本退役本身（該兩路徑在本 sandbox 不存在，
+  ls 無此目錄；退役屬本席後續工作，非本讀回范疇）。
+- 未 fetch/push、未動 live。

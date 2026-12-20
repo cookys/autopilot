@@ -787,12 +787,16 @@ test('offload readback: a mutually consistent wrong-run pair is refused (submitt
   assert.strictEqual(artifact.run_id, wrongRun, 'artifact must carry the same wrong run id');
 });
 
-test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 330000 }, () => {
+test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 400000 }, () => {
   const dir = mk('offload-noref-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
   const { env, w, cloneRepo } = fx;
 
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { timeout: '1s', spawnTimeout: 320000 });
+  // The rail's watch bound is wall_seconds + a 300s courier grace
+  // (offload_wait_seconds_bound): a 1s fixture waits 301s before it may refuse an
+  // incomplete receipt pair, so the spawn budget must clear that wait plus fixture
+  // setup — 320s did not (the test died mid-watch). 390s does.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { timeout: '1s', spawnTimeout: 390000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit when the artifact ref is missing\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
@@ -1060,7 +1064,7 @@ test('offload base binding: a commit not descending from the submitted base is r
 // the real phase, the task id, dispatcher_called true and null (unknown) counters; and
 // every controller-generated refusal carries branch null, the shape the controller's
 // own result validator requires for non-committed results.
-test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 330000 }, () => {
+test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 400000 }, () => {
   const dir = mk('offload-acct-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
   const { env, w, cloneRepo } = fx;
@@ -1069,7 +1073,9 @@ test('offload refusal accounting: a post-submission refusal reports the phase, t
   fs.writeFileSync(w.receiptLine, '');
   fs.writeFileSync(w.ref, '');
 
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', timeout: '1s', spawnTimeout: 320000 });
+  // Same budget reasoning as the missing-ref test above: the rail waits wall + a 300s
+  // courier grace before it may refuse, so the spawn budget must clear that wait.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', timeout: '1s', spawnTimeout: 390000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);

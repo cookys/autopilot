@@ -856,6 +856,50 @@ Exit 2 is a usage/environment failure. Bundles default under the git common dir;
 
 Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE_DIR:-${TMPDIR:-/tmp}/autopilot-${UID}}`. It must be a real owner-owned mode-0700 directory; unsafe mode, symlink, non-directory, or foreign ownership fails startup closed with exit 2. `--gc` retries only exact registered own-user worktrees and holds the normal lifetime-flock proof through removal, so a live or unsafe/unsupported lock preserves the worktree and its retry entry.
 
+## Offload to the build host
+
+The control host's early offload branch (plan `project/plans/2026-12-20-ctl-dispatch-offload.md`): when the offload target is resolved, `dispatch-hetero.sh` sends the dispatch as a fleet task to the build-host seat — payload JSON (schema 1, kind `hetero_dispatch`) as the LAST line of the task text — and waits with `fleet watch` for the receipt pair on that task. The full contract (payload shape, terminal-line grammar, `[offload:json]` artifact, receipt-sha binding, `--publish-branch`) is the comment block in `scripts/dispatch-hetero.sh` under `# offload to the build host`.
+
+### Intake adapter (build host) — [`scripts/offload-intake.js`](../scripts/offload-intake.js)
+
+The build host runs the adapter once per offload task (wired into the build-host lane inbox):
+
+```
+scripts/offload-intake.js <fleet-task-id>
+```
+
+1. `fleet task show <id> --json`; the payload JSON is the LAST line of the task text.
+   Unreadable task, no parseable payload line, `schema != 1`, `kind != "hetero_dispatch"`,
+   or a missing required field (branch, base, brief) → **declined**: the reason is written
+   on the task (terminal line `declined` + one comment), the rail is NOT started, exit 2.
+2. Repo binding: the adapter runs in this host's clone of the payload's repo — the git root
+   of the cwd (or `OFFLOAD_INTAKE_REPO_ROOT`). The payload's `base_sha` (or the `base` ref
+   when base_sha is absent) must resolve in that clone; one `git fetch --no-tags origin`
+   happens when an origin remote exists and the sha is not there yet (stale clone of the
+   SAME repo). Still unresolvable → declined — the adapter **never clones** a repo itself.
+3. The brief is written byte-for-byte to a scratch prompt file (inline `brief`, or
+   `fleet fetch` of `brief_ref` for large briefs — a truncated body is never run), then
+   `scripts/dispatch-hetero.sh` runs with the payload's fields as rail flags: `--branch`,
+   `--base`, `--runner`, `--model`, `--effort`, `--size`, `--timeout` (timeouts.wall),
+   `--idle-timeout` (timeouts.idle), `--hard-timeout` (timeouts.hard),
+   `--publish-branch`, `--run-id` (payload.run_id, so the result JSON's run_id binds to
+   the ctl's submitted round) and `--prompt-file`. Unknown payload fields are ignored,
+   never spliced into the command line.
+4. After the rail ends, on the SAME task, in this order: `fleet upload <result.json> --summary …`
+   (ref = sha256) → terminal receipt line `[dispatch:offload-intake] <run_id> <status>
+   sha=<sha|-> log=<path|->` via `fleet task update` (progress field; sha only for
+   `status=committed`) → `[offload:json] <ref>` via `fleet task comment`. A rail crash that
+   emits no result JSON publishes a synthetic `failure` document so the artifact channel
+   stays complete.
+
+Exit codes: 0 = relayed (the outcome status lives on the task / in the artifact, not in
+the exit code) · 1 = post-rail error (upload/terminal-line/comment failed — the ctl's
+watch times out and refuses; it never falls back to a local run) · 2 = declined · 64 = usage.
+
+Seams (env): `AUTOPILOT_FLEET_BIN`/`FLEET_BIN` · `OFFLOAD_INTAKE_DISPATCH_BIN` ·
+`OFFLOAD_INTAKE_REPO_ROOT`. Test: `scripts/offload-intake.test.sh` (fake fleet + fake
+rail stubs; happy path, wrong-kind decline, unknown-repo decline).
+
 ## Mid-run observability — run manifest + [`scripts/dispatch-status.js`](../scripts/dispatch-status.js)
 
 A dispatch is no longer fire-and-forget (Stage 1, BACKLOG "Dispatch observability"). At START,

@@ -54,9 +54,11 @@
 # an under-count, and an under-count divided by tickets reads as a real cost. An explicit numeric
 # 0 IS measured usage and still sums. New tickets during the window are counted through the
 # ticket-source query (RESIDENT_SOURCE_QUERY, default the fleet stub seam AUTOPILOT_FLEET_BIN/
-# FLEET_BIN `tasks --created-since`); a non-zero count is an acceptance FAILURE (exit 1), not a
-# note, and a reply holding a row that yields no ticket id is unparseable rather than a shorter
-# count. --window from_ms,to_ms pins the window (epoch ms, to > from); when it is not usable the
+# FLEET_BIN `tasks --json` — the live fleet CLI has no server-side created-since flag, so the
+# reading filters the rows' created_at at or after the window start itself); a non-zero count is
+# an acceptance FAILURE (exit 1), not a note, and a reply holding a row that yields no ticket id
+# is unparseable rather than a shorter count. --window from_ms,to_ms pins the window (epoch ms,
+# to > from); when it is not usable the
 # query is NOT run and acceptance fails with that window reason, because a zero measured against
 # no window proves nothing. Read-only: it starts, creates and comments on nothing.
 # RESIDENT_INTAKE_RESOLVE / RESIDENT_INTAKE_DISPATCH override the a3b resolver and the
@@ -76,7 +78,8 @@
 #   REFILL_CLAIM_STORE / REFILL_CLAIM_PROC_ROOT   the claim store and the liveness probe root
 #                            (--status reads both; REFILL_CLAIM_PROC_ROOT/<pid> = alive|dead|unknown)
 #   RESIDENT_SOURCE_QUERY    the ticket-source query --batch-read counts new tickets through
-#                            (default: $FLEET tasks --created-since <epoch-ms>, JSON array)
+#                            (default: $FLEET tasks --json — task rows the reading filters by
+#                            created_at >= window start; the live CLI has no created-since flag)
 
 set -uo pipefail
 
@@ -802,8 +805,16 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
     // not zero, so the query does not run at all and the window reason is reported instead.
     // A row that carries no Crockford ULID is not "zero tickets": dropping it would silently
     // shorten the count, so the whole answer is unparseable.
+    // The default query is `fleet tasks --json`: the live fleet CLI has NO server-side
+    // created-since flag (`fleet tasks --created-since` dies on "unknown flag", rc 1 — the
+    // source_query_failed the 2026-12-20 pilot live run hit), so the window scope is applied HERE:
+    // a row counts as new when its created_at is at or after the window start. A row whose
+    // created_at is absent or unparseable is NOT "before the window" — an unknown is never zero,
+    // so it counts (the count can only stay at-or-above truth, failing acceptance when it cannot
+    // prove zero, which is the direction that never invents a zero).
+    const defaultSourceQuery = fleetBin ? JSON.stringify(fleetBin) + " tasks --json" : null;
     function newTicketQuery(window) {
-      const q = sourceQuery || null;
+      const q = sourceQuery || defaultSourceQuery;
       if (!q) return { ok: false, reason: "source_query_not_configured", count: null, rows: [] };
       if (!window || window.ok !== true) {
         return { ok: false, reason: (window && window.reason) || "batch_window_not_pinned", count: null, rows: [] };
@@ -817,6 +828,8 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
         for (const r of rows) {
           const v = r && typeof r === "object" ? (r.task_id || r.id) : r;
           if (!(typeof v === "string" && ULID.test(v))) return { ok: false, reason: "source_query_unparseable", count: null, rows: [] };
+          const at = r && typeof r === "object" && r.created_at != null ? Date.parse(String(r.created_at)) : NaN;
+          if (Number.isFinite(at) && at < window.from) continue; // provably created before the window: not new
           ids.push(v);
         }
         return { ok: true, reason: null, count: ids.length, rows: ids };

@@ -34,17 +34,17 @@ STUB="$TEST_TMP/stub"
 mkdir -p "$STUB"
 CALLS="$TEST_TMP/fleet-calls"
 : > "$CALLS"
-# FAKE_NEW_TICKETS: the ticket-source query's answer. Empty by default = "none new".
-export FAKE_CALLS="$CALLS" FAKE_NEW_TICKETS="$TEST_TMP/new-tickets"
-printf '[]\n' > "$FAKE_NEW_TICKETS"
+# FAKE_TASKS_JSON: the ticket-source query's answer — one row per ticket `fleet tasks --json`
+# would return (the live CLI has no server-side created-since flag; the default query reads the
+# rows and filters created_at at or after the window start). `[]` by default = "none new".
+export FAKE_CALLS="$CALLS" FAKE_TASKS_JSON="$TEST_TMP/tasks-json"
+printf '[]\n' > "$FAKE_TASKS_JSON"
 cat > "$STUB/fleet" <<'FLEET'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_CALLS"
 # Only the ticket-source query reaches the fleet for these readings. Any other verb is a
 # read the two read-only modes have no business making (no directory walk, no lock census).
-case "$1 $2" in
-  'tasks --created-since') cat "$FAKE_NEW_TICKETS"; exit 0 ;;
-esac
+if [ "$1" = tasks ] && [ "$2" = --json ]; then cat "$FAKE_TASKS_JSON"; exit 0; fi
 printf 'stub: --status/--batch-read called a verb it should not: %s\n' "$*" >&2
 exit 1
 FLEET
@@ -54,8 +54,9 @@ export AUTOPILOT_FLEET_BIN="$STUB/fleet" FLEET_BIN="$STUB/fleet"
 # from AUTOPILOT_FLEET_BIN. Without the stub dir on PATH the query would reach the REAL fleet and
 # the reading would fail on the host instead of on the fixture.
 export PATH="$STUB:$PATH"
-# The source query the batch reading counts new tickets through: the fleet, scoped to the window.
-export RESIDENT_SOURCE_QUERY='fleet tasks --created-since {from_ms} --json'
+# The source query the batch reading counts new tickets through: the fleet's task rows, filtered
+# at or after the window start by the reading itself (the live CLI has no created-since flag).
+export RESIDENT_SOURCE_QUERY='fleet tasks --json'
 
 # ---- liveness fixture root: the seam refill-claim.sh and --status both read -------------------------
 PROC_ROOT="$TEST_TMP/proc"
@@ -404,7 +405,10 @@ assert_contains "$out_zero_explicit" "per_ticket=633.33" "explicit zero: the 150
 # ============================ new tickets: a non-zero count FAILS acceptance ========================
 # The ticket-source query is what proves "no new tickets during the window". One new ticket in
 # its answer is an acceptance FAILURE (exit 1), and an unanswerable query is not zero either.
-printf '[{"task_id":"%s"}]\n' "$T_NEW" > "$FAKE_NEW_TICKETS"
+# The stub answers with the rows `fleet tasks --json` gives; the reading itself filters created_at
+# at or after the window start (100000 ms = 1970-01-01T00:01:40Z), because the live fleet CLI
+# has no server-side created-since flag.
+printf '[{"task_id":"%s","created_at":"1970-01-01T00:02:00Z"}]\n' "$T_NEW" > "$FAKE_TASKS_JSON"
 : > "$CALLS"
 run_sweep "$TEST_TMP/batch-new.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
 out_new="$OUT"
@@ -413,17 +417,22 @@ assert_eq "$rc_new" "1" "new ticket: acceptance fails"
 assert_contains "$out_new" "count=1" "new ticket: the count comes from the ticket-source query"
 assert_contains "$out_new" "acceptance FAILS" "new ticket: the failure is stated"
 assert_contains "$out_new" "$T_NEW" "new ticket: the offending ticket is named"
-assert_contains "$(cat "$CALLS")" "tasks --created-since" "new ticket: the query went through the fleet"
+assert_contains "$(cat "$CALLS")" "tasks --json" "new ticket: the query went through the fleet"
 # A zero answer passes and really did ask.
-printf '[]\n' > "$FAKE_NEW_TICKETS"
+printf '[]\n' > "$FAKE_TASKS_JSON"
 : > "$CALLS"
 timeout 60 bash "$SWEEP" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000" >/dev/null 2>&1
 rc_zero_new=$?
 assert_eq "$rc_zero_new" "0" "no new ticket: acceptance passes"
-assert_contains "$(cat "$CALLS")" "tasks --created-since 100000" "no new ticket: the query is scoped to the window start"
+assert_contains "$(cat "$CALLS")" "tasks --json" "no new ticket: the query IS run"
+# The window filter is load-bearing: a row created BEFORE the window start is not a new ticket,
+# so it must not count even though the fleet returned it.
+printf '[{"task_id":"%s","created_at":"1970-01-01T00:01:00Z"}]\n' "$T_NEW" > "$FAKE_TASKS_JSON"
+timeout 60 bash "$SWEEP" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000" >/dev/null 2>&1
+assert_eq "$?" "0" "pre-window row: a ticket created before the window start is not new"
 # A row that yields no Crockford ULID is not "no new tickets": filtering it out would quietly
 # shorten the answer to 0 and pass acceptance. The whole reply is unparseable instead.
-printf '[{"not_an_ulid":"x"},{"task_id":"nope"}]\n' > "$FAKE_NEW_TICKETS"
+printf '[{"not_an_ulid":"x"},{"task_id":"nope"}]\n' > "$FAKE_TASKS_JSON"
 run_sweep "$TEST_TMP/batch-junk.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
 out_junk="$OUT"
 rc_junk="$RC"
@@ -431,12 +440,12 @@ assert_eq "$rc_junk" "1" "unparseable rows: acceptance fails rather than claimin
 assert_contains "$out_junk" "source_query_unparseable" "unparseable rows: the reason is named"
 assert_not_contains "$out_junk" "count=0" "unparseable rows: the count is never reported as 0"
 # One real ticket ALONGSIDE a junk row: the shortened count must not stand in for the answer.
-printf '[{"task_id":"%s"},{"not_an_ulid":"x"}]\n' "$T_NEW" > "$FAKE_NEW_TICKETS"
+printf '[{"task_id":"%s","created_at":"1970-01-01T00:02:00Z"},{"not_an_ulid":"x"}]\n' "$T_NEW" > "$FAKE_TASKS_JSON"
 run_sweep "$TEST_TMP/batch-mixrows.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
 out_mixrows="$OUT"
 assert_eq "$RC" "1" "mixed rows: acceptance fails rather than counting only the readable ones"
 assert_contains "$out_mixrows" "source_query_unparseable" "mixed rows: the whole answer is unparseable"
-printf '[]\n' > "$FAKE_NEW_TICKETS"
+printf '[]\n' > "$FAKE_TASKS_JSON"
 # An unanswerable query is NOT zero: it fails the same way a non-zero count does.
 export RESIDENT_SOURCE_QUERY='false'
 run_sweep "$TEST_TMP/batch-badq.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
@@ -444,7 +453,24 @@ out_badq="$OUT"
 rc_badq="$RC"
 assert_eq "$rc_badq" "1" "unanswerable query: acceptance fails rather than claiming zero"
 assert_contains "$out_badq" "did not prove zero" "unanswerable query: the reading says why"
+# The DEFAULT query (no RESIDENT_SOURCE_QUERY) is what the live batch-read runs: it must go
+# through the fleet seam — `"$FLEET" tasks --json` — not die on the unsupported
+# `fleet tasks --created-since` the live CLI does not know (the 2026-12-20 pilot hit exactly
+# that: source_query_failed). The stub here stands in for the fleet binary.
 unset RESIDENT_SOURCE_QUERY
+printf '[{"task_id":"%s","created_at":"1970-01-01T00:02:00Z"}]\n' "$T_NEW" > "$FAKE_TASKS_JSON"
+: > "$CALLS"
+run_sweep "$TEST_TMP/batch-defaultq.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+out_defaultq="$OUT"
+assert_eq "$RC" "1" "default query: a new-ticket row fails acceptance through the default query"
+assert_contains "$out_defaultq" "count=1" "default query: the default query counted the new ticket"
+assert_contains "$(cat "$CALLS")" "tasks --json" "default query: the reading asked the fleet binary"
+printf '[]\n' > "$FAKE_TASKS_JSON"
+: > "$CALLS"
+run_sweep "$TEST_TMP/batch-defaultq-zero.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+assert_eq "$RC" "0" "default query: an empty answer passes acceptance"
+assert_contains "$(cat "$CALLS")" "tasks --json" "default query: the fleet binary was reached with no RESIDENT_SOURCE_QUERY"
+export RESIDENT_SOURCE_QUERY='fleet tasks --json'
 
 # ==================== negative 7: a window that is not ok runs NO query and fails ==================
 # The window is the query scope. Unpinned or malformed, the query would run against literal null
@@ -460,8 +486,8 @@ unset RESIDENT_SOURCE_QUERY
 # assertions would pass on broken code. Pointing it at this section's own stub makes the
 # "query is NOT run" assertions load-bearing: the difference between failing and passing is
 # whether the reading reached for a query that would have answered.
-export RESIDENT_SOURCE_QUERY="$STUB/fleet tasks --created-since {from_ms} --json"
-printf '[]\n' > "$FAKE_NEW_TICKETS"
+export RESIDENT_SOURCE_QUERY="$STUB/fleet tasks --json"
+printf '[]\n' > "$FAKE_TASKS_JSON"
 for badwin in "unpinned:" "non-numeric:abc,def" "inverted:500000,100000"; do
   label="${badwin%%:*}"; win="${badwin#*:}"
   : > "$CALLS"
@@ -492,7 +518,7 @@ assert_contains "$OUT" "reason=window_malformed" "inverted window: the reading s
 : > "$CALLS"
 run_sweep "$TEST_TMP/batch-goodwin.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
 assert_eq "$RC" "0" "pinned window: the same working query passes acceptance"
-assert_contains "$(cat "$CALLS")" "tasks --created-since 100000" "pinned window: the query IS run when the window is usable"
+assert_contains "$(cat "$CALLS")" "tasks --json" "pinned window: the query IS run when the window is usable"
 
 # ============================ no window pinned: usage is unattributable, never zero ==================
 run_sweep "$TEST_TMP/batch-nowin.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok"

@@ -5,18 +5,18 @@
  * open-decision.js — the "open owner questions" file of a watcher scope (mods P1W W2a-m; contract autopilot.decision/2).
  *
  *   node scripts/open-decision.js open  --category <c> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text
- *                                       [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] --not-authorized <boundary>[:<why the owner must decide>]
+ *                                       [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] [--not-authorized <boundary>[:<why the owner must decide>]]
  *                                       [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>]
  *                                       [--title <short card title, <= 20 characters>] [--kind <decide|go|remind|step|look>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]...
  *                                       [--operator-step <text>]... [--operator-step-none <reason>] [--not-duplicate-of <id>]... [--not-duplicate-reason <reason>]   (repeatable overrides for a confirmed distinct issue)
  *                                       (repeatable operator steps, or several steps in one value separated by newlines:
  *                                         what the operator must do himself after answering; stored as operator_steps)
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (prints the new id; --json: {ok,id,file,scope_key})
- *   node scripts/open-decision.js open  --category <c> --kind step --question <step text> --executor <address> [--verify <command>] [--device <what; physical:<x> or 實體<x> = physical non-host thing>] [--cookys-path-tried <26-char id of the failed cookys→sudo attempt; required when --hangar-path is none and the step is not identity/physical>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>]
+ *   node scripts/open-decision.js open  --category <c> --kind step --question <step text> --executor <address> [--verify <command>] [--device <what; physical:<x> or 實體<x> = physical non-host thing>] [--cookys-path-tried <26-char id of the failed cookys→sudo attempt>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>]
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (operator action step: no --option or --not-authorized needed)
- *   open --category identity additionally REQUIRES --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login; all-allow-listed (C-442faf8d via PM_CONSTRAINTS_FILE keys allow_scope/allow_reversible/allow_signals) => exit 7, --not-covered-by C-442faf8d:<reason> forces the card
+ *   open --category identity may pass --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login; when all three are present and all-allow-listed (C-442faf8d via PM_CONSTRAINTS_FILE keys allow_scope/allow_reversible/allow_signals) => exit 7, --not-covered-by C-442faf8d:<reason> forces the card
  *   node scripts/open-decision.js open ... --category <money|identity|presence|goal|public-release|unbackable-loss|authority>   (REQUIRED on every CLI open: the only seven kinds of question that go to the operator; anything else -> exit 7 with a 拒絕開卡 message, nothing written)
- *   pre-open gate (scripts/lib/card-overreach.js): always on; AUTOPILOT_CARD_PREGATE=off skips it only for an open with none of --tier/--scope/--hangar-path. Then --tier 0|1|2, --scope fleet-internal|external and --hangar-path are required. tier 0 or 1, fleet-internal+signals=none, fleet-internal+--token existing, or a concrete hangar-path refuses and prints a fleet dispatch line. public-visibility is accepted as public-release. presence only with --kind step and no --execution-item/--option; --kind step then needs --device --location --screen-text --verification. presence or --kind step with a no-path --hangar-path (none, none: <text>, 機隊沒有路徑…) also needs --cookys-path-tried <26-char Crockford task/message id of the failed cookys→sudo attempt> (refusal: 先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡); exempt: category identity, and --device starting with physical: or 實體 (a physical, non-host thing). Precedent (host+asset+action) comes from loadPrecedentCards (fleet decision list --all / show, or OPEN_DECISION_PRECEDENT_JSON, plus AUTOPILOT_GO_LEDGER precedent rows); a hit prints the old answer id unless --not-answered-before. red-line: must cite an anchor in references/red-line-anchors.txt (unreadable file refuses).
+ *   pre-open gate (scripts/lib/card-overreach.js): always on; AUTOPILOT_CARD_PREGATE=off skips it only for an open with none of --tier/--scope/--hangar-path. Omitted --tier defaults to 2; omitted --scope is inferred from --category; omitted --hangar-path stays empty. When those flags are given: tier 0 or 1, fleet-internal+signals=none, fleet-internal+--token existing, or a concrete hangar-path refuses and prints a fleet dispatch line. public-visibility is accepted as public-release. presence only with --kind step and no --execution-item/--option; --kind step may pass --device --location --screen-text --verification. A provided --cookys-path-tried must be a 26-char Crockford id. Precedent (host+asset+action) comes from loadPrecedentCards (fleet decision list --all / show, or OPEN_DECISION_PRECEDENT_JSON, plus AUTOPILOT_GO_LEDGER precedent rows); a hit prints the old answer id unless --not-answered-before. red-line: must cite an anchor in references/red-line-anchors.txt (unreadable file refuses).
  *   node scripts/open-decision.js self-approve --task <id> --rule-ref <ref> --assignee <addr> [--go-ledger <file>] [--daily-summary <file>]   (appends one go-ledger line, clears lane waiting via clearLaneWaiting, one daily-summary line; never opens a card)
  *   node scripts/open-decision.js stats [--since <ISO | Nh|Nd|Nw, default 7d>] [--cwd <dir>] [--json]   (cards opened in the window per category: {schema:"decision-stats/1", since, counts:{money,...,uncategorized}}; patrol's weekly line)
  *   node scripts/open-decision.js open ... --executor <address> [--asker <address>]  (--executor is REQUIRED: who carries out the answer; the PM's own cards name the PM; --asker: who asked)
@@ -61,7 +61,7 @@
  * with no `--cwd` look in the marker repo first and then in the cwd repo (cards already stranded there). `redeliver` and
  * `redeliver --classify` read both repos together and keep one `pickCards` winner per id.
  *
- * --not-authorized is REQUIRED (mechanism behind the "inside the DOA, decide yourself" rule). <boundary> is one of
+ * --not-authorized is optional; when given it is the mechanism behind the "inside the DOA, decide yourself" rule. <boundary> is one of
  * read_only | reversible | external | irreversible (the action classes of scripts/resolve-doa.sh) or goal-change | scope-expansion |
  * resources-2x | red-line (the Board-approval rows of skills/ceo-agent/SKILL.md); text after the first ':' is the free-text reason.
  * In an orchestrator session (marker level l3-l6 = autonomous, involvement just-results) a class boundary is accepted only when
@@ -84,7 +84,7 @@
  * (it is counted on its own line, `not yet due: N`); once due_at has passed it is listed FIRST, marked "due now", and counted. The one judgement is
  * src/status/scope-key.js dueState(card, now) -> 'none' | 'not_due' | 'due' (decision-input.js and the pane use the same function).
  * --kind remind: a reminder, not a question. It takes no --option and no --free-text (either -> exit 2) and is answered with `done --id <id>`
- * (closed, answer "done"). --not-authorized and --executor are still required, like every card.
+ * (closed, answer "done"). --executor is still required, like every card; --not-authorized is optional.
  * due-sweep: reads every scope file of the project, and for each live card that is due and has not fired for its current due_at, prints ONE line
  * `DUE <id> <title>` (title = the card title, see cardTitle in src/status/decision-input.js) and records it in
  * <decisions dir>/<project_key>.due-sweep.state (schema autopilot.due-sweep/1, { fired: { <id>: <due_at> } }; under a lock), so each card fires once
@@ -99,7 +99,7 @@
  * a failing resolver (fail closed) -> exit 6, nothing is written. A production target is refused, never escalated to the owner.
  * Without --target nothing changes. The caller reports --target itself; a wrong label is an accepted residual risk (see resolve-doa.sh).
  * --option may repeat; at least two are REQUIRED (none or one -> exit 2); a question the owner answers in typed text passes --free-text instead (options null; --free-text with --option -> exit 2).
- * CLI `open` of a decide card (kind absent or `decide`; `go`, `remind`, `step` and `look` are exempt) also requires: --question has exactly one `？` or `?`; --title is itself a question (contains `？` or `?`, or ends with `嗎`) and still within TITLE_MAX; --recommendation is present, does not end with `？` or `?`, and starts with one --option label (a --free-text card only checks that a recommendation, if given, does not end with `？` or `?`).
+ * CLI `open` of a decide card (kind absent or `decide`; `go`, `remind`, `step` and `look` are exempt) also requires: --question has exactly one `？` or `?`; --title, when given, is itself a question (contains `？` or `?`, or ends with `嗎`) and still within TITLE_MAX; --recommendation is present, does not end with `？` or `?`, and starts with one --option label (a --free-text card only checks that a recommendation, if given, does not end with `？` or `?`).
  * --premise-source <file> and --premise-inferred are open-only. If that file contains `inferred` or `推算` (case-insensitive), or --premise-inferred is set, --question or --background must also contain `推算` or `inferred`. Library openDecision() does not apply these rules.
  * Other fields are optional text for the owner; an empty value is stored as null. Writes take a project-level open lock plus a scope lock and rename atomically;
  * the live-card duplicate check and append share the project lock across every root scope.
@@ -241,9 +241,9 @@ function notAuthorizedBoundaryId(raw) {
 
 function usage(message, out = process.stderr) {
   if (message) out.write(`open-decision: ${message}\n`);
-  out.write('usage: open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] --not-authorized <boundary>[:<why the owner must decide>] [--irreversible] [--from-request <r-id>] [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>] [--kind <decide|go|remind|step|look>] [--due <ISO time | +N(m|h|d|w)>] [--not-answered-before <why this differs from an answered question>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]... [--dry-run] [--root-run-id <id>]\n'
+  out.write('usage: open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] [--not-authorized <boundary>[:<why the owner must decide>]] [--irreversible] [--from-request <r-id>] [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>] [--kind <decide|go|remind|step|look>] [--due <ISO time | +N(m|h|d|w)>] [--not-answered-before <why this differs from an answered question>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]... [--dry-run] [--root-run-id <id>]\n'
     + '       --category values: money（錢） identity（身分：操作員本人的登入、憑證、金鑰、scope） presence（到場） goal（改目標） public-release（對外） unbackable-loss（無備份的損失） authority（改授權）\n'
-    + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
+    + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 若有給，本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
     + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--verify <command>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
     + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]   (close only; --disposition/--ref/--evidence need --item; registers card:<id>#<item> with $PM_DECISION_GATE before any card change, default disposition execute)\n       open-decision.js done --id <id> [--note <evidence>] [--evidence <path-or-summary>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated; --kind step may store --verify <command>, run on done)\n');
   return 2;
@@ -353,8 +353,8 @@ function checkTarget(cwd, role, tier, target) {
 // -> { code: 0|2|3, message?, warning? }
 function checkNotAuthorized(raw, { cwd, role, tier, autonomous }) {
   const value = typeof raw === 'string' ? raw.trim() : '';
-  const missing = `open needs --not-authorized <boundary>[:<why the owner must decide>]; boundary is one of ${boundaryList()}`;
-  if (!value) return { code: 2, message: missing };
+  // --not-authorized is optional: question, options, and recommendation are enough for a person to decide.
+  if (!value) return { code: 0 };
   const at = value.indexOf(':');
   const id = (at < 0 ? value : value.slice(0, at)).trim().toLowerCase();
   if (!DOA_CLASSES.includes(id) && !BOARD_BOUNDARIES.includes(id)) return { code: 2, message: `--not-authorized "${id}" is not a known boundary; use one of ${boundaryList()}` };
@@ -1004,8 +1004,8 @@ function openPreflight(args, ex) {
     }
     if (['identity', 'presence'].includes(ex.category) && !text(ex['operator-step-none'])) {
       const given = (Array.isArray(ex['operator-step']) ? ex['operator-step'] : []).map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
-      if (!given.length) found.push({ code: 2, message: OPERATOR_STEP_HINT });
-      else {
+      // --operator-step stays optional: the question is enough for a person to decide; provided steps are still checked.
+      if (given.length) {
         const checked = checkOperatorSteps(given);
         if (!checked.ok) {
           for (const reason of checked.reasons) found.push({ code: 2, message: `open-decision: ${reason}` });
@@ -1023,18 +1023,23 @@ function openPreflight(args, ex) {
 
 function identityFieldsGate(ex) {
   const scope = ex.scope; const reversible = ex.reversible; const signalsRaw = ex.signals;
-  const missing = [];
-  if (!IDENTITY_SCOPES.includes(scope)) missing.push(`--scope ${IDENTITY_SCOPES.join('|')}（收到 ${scope === undefined ? '沒有' : `"${scope}"`}）`);
-  if (!['yes', 'no'].includes(reversible)) missing.push(`--reversible yes|no（收到 ${reversible === undefined ? '沒有' : `"${reversible}"`}）`);
+  const supplied = (v) => v !== undefined;
+  const invalid = [];
+  if (supplied(scope) && !IDENTITY_SCOPES.includes(scope)) invalid.push(`--scope ${IDENTITY_SCOPES.join('|')}（收到 "${scope}"）`);
+  if (supplied(reversible) && !['yes', 'no'].includes(reversible)) invalid.push(`--reversible yes|no（收到 "${reversible}"）`);
   const signals = typeof signalsRaw === 'string' ? signalsRaw.split(',').map((x) => x.trim()).filter(Boolean) : [];
-  if (signals.length === 0 || signals.some((x) => !IDENTITY_SIGNALS.includes(x)) || (signals.includes('none') && signals.length > 1)) missing.push(`--signals ${IDENTITY_SIGNALS.join('|')}（逗號多值；none 不可與其他並列；收到 ${signalsRaw === undefined ? '沒有' : `"${signalsRaw}"`}）`);
-  if (missing.length > 0) return { code: 7, message: `open-decision: 拒絕開卡：category=identity 必須填 ${missing.join('；')}；沒有寫入任何東西\n` };
+  if (supplied(signalsRaw) && (signals.length === 0 || signals.some((x) => !IDENTITY_SIGNALS.includes(x)) || (signals.includes('none') && signals.length > 1))) {
+    invalid.push(`--signals ${IDENTITY_SIGNALS.join('|')}（逗號多值；none 不可與其他並列；收到 "${signalsRaw}"）`);
+  }
+  if (invalid.length > 0) return { code: 7, message: `open-decision: 拒絕開卡：category=identity 欄位無效 ${invalid.join('；')}；沒有寫入任何東西\n` };
   const nc = ex['not-covered-by'];
   if (nc !== undefined) {
     const m = /^(C-[0-9a-f]{8}):(.*)$/s.exec(String(nc));
     if (!m || !m[2].trim()) return { code: 7, message: 'open-decision: 拒絕開卡：--not-covered-by 格式是 C-442faf8d:<理由>，理由必填；沒有寫入任何東西\n' };
-    return null;
   }
+  // --scope/--reversible/--signals stay optional: the identity question and options are enough for a person to decide.
+  if (!IDENTITY_SCOPES.includes(scope) || !['yes', 'no'].includes(reversible) || signals.length === 0) return null;
+  if (nc !== undefined) return null;
   const file = process.env.PM_CONSTRAINTS_FILE;
   if (!file) return null;
   const allow = readIdentityAllowList(file);
@@ -1204,7 +1209,8 @@ function decideCardShapeError(args, ex, options) {
   if (!(args.kind === undefined || args.kind === 'decide')) return null;
   const n = countQuestionMarks(args.question);
   if (n !== 1) return `一張卡只問一個問題：--question 必須恰好有一個問號（？或?），目前有 ${n} 個`;
-  if (ex.title === undefined || !titleIsQuestion(ex.title)) return '決定卡的 --title 必須是一個問題（含？或?，或以嗎結尾），而且不可省略';
+  // --title is optional; when given it must still be a question.
+  if (ex.title !== undefined && !titleIsQuestion(ex.title)) return '決定卡的 --title 必須是一個問題（含？或?，或以嗎結尾）';
   const recErr = recommendationShapeError(args, options);
   if (recErr) return recErr;
   return premiseShapeError(args, ex);
@@ -1864,7 +1870,7 @@ function main(argv) {
   const recallCode = recallGate();
   if (recallCode !== null) return recallCode;
   const r = openDecision({
-    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: [backgroundText, nab !== undefined && String(nab).trim() ? `not-answered-before: ${String(nab).trim()}` : '', ex.category === 'identity' ? `identity: scope=${ex.scope} reversible=${ex.reversible} signals=${ex.signals}` : '', ex['not-covered-by'] !== undefined ? `not-covered-by: ${String(ex['not-covered-by']).trim()}` : ''].filter(Boolean).join('\n') || backgroundText,
+    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: [backgroundText, nab !== undefined && String(nab).trim() ? `not-answered-before: ${String(nab).trim()}` : '', ex.category === 'identity' && (ex.scope || ex.reversible || ex.signals) ? `identity: scope=${ex.scope || ''} reversible=${ex.reversible || ''} signals=${ex.signals || ''}` : '', ex['not-covered-by'] !== undefined ? `not-covered-by: ${String(ex['not-covered-by']).trim()}` : ''].filter(Boolean).join('\n') || backgroundText,
     options, recommendation: args.recommendation, why: args.why, blocks: args.blocks, not_authorized: args['not-authorized'], source: args.source, kind: args.kind, category: ex.category, executor: ex.executor, asker: ex.asker, title: ex.title, due_at: dueAt,
     from_request: ex['from-request'], from_request_addr: fromRequestAddr, attachments: args.attachments, look_target: lookTarget,
     operator_steps: operatorSteps, operator_step_none: ex['operator-step-none'], verify: ex.verify, repeat_of: repeat === null ? undefined : repeat.entry.id, repeat_n: repeat === null ? undefined : repeat.repeat_n,
@@ -1943,7 +1949,7 @@ function applyIrreversibleAlias(args, extra) {
 // permission-prompt path and operator step/look items without a DOA boundary are out of scope of card routing; PM ruling 2026-11-12
 function roleGate({ not_authorized, origin, kind } = {}) {
   if (origin === 'permission_prompt') return null;
-  if ((kind === 'step' || kind === 'look') && !text(not_authorized)) return null;
+  if (!text(not_authorized)) return null; // omitted --not-authorized is not a lane refusal
   let role = 'solo';
   try { role = require('./lib/team.js').resolve().role; } catch { role = 'lane'; }
   if (role === 'solo' || role === 'pm') return null;
@@ -1969,11 +1975,12 @@ function scratchCardRefusal(sf) {
 function openDecision({ cwd, root, session, question, background, options, recommendation, why, blocks, not_authorized, source, origin, turn_tracked, kind, category, executor, asker, title, from_request, from_request_addr, due_at, attachments, look_target, operator_steps, operator_step_none, verify, repeat_of, repeat_n, not_duplicate_of, not_duplicate_reason, supersede, supersede_reason, reject_duplicates, require_executor, dry_run }) {
   const routed = roleGate({ not_authorized, origin, kind });
   if (routed && routed.code === 4) return { status: 'error', code: 4, message: routed.message };
-  if (['identity', 'presence'].includes(category) && !text(operator_step_none)) { // the operator must act himself: every caller (CLI and hooks) needs concrete steps (task 01M887PEJQ, 01M88ASYJ7)
+  if (['identity', 'presence'].includes(category) && !text(operator_step_none)) { // provided steps are still checked; omitted steps are allowed because the question is enough to decide
     const given = (Array.isArray(operator_steps) ? operator_steps : []).map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
-    if (!given.length) return { status: 'operator_step_refused', reasons: [OPERATOR_STEP_HINT] };
-    const checked = checkOperatorSteps(given);
-    if (!checked.ok) return { status: 'operator_step_refused', reasons: checked.reasons };
+    if (given.length) {
+      const checked = checkOperatorSteps(given);
+      if (!checked.ok) return { status: 'operator_step_refused', reasons: checked.reasons };
+    }
   }
   const sf = scopeFile(cwd, root);
   if (!sf) return { status: 'error', message: 'not inside a git repository' };

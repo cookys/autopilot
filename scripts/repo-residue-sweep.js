@@ -1538,13 +1538,13 @@ function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes, de
 
 // ------------------------------------------------------------------ auto reap
 // Porcelain cleanliness for an unmarked auto-reap candidate: untracked non-ignored files count,
-// ignored files do not. A git failure is not clean.
+// ignored files do not. Distinct clean / dirty / error so a git failure is not an ordinary dirty keep.
 function noMarkerWorktreeClean(worktree) {
-  if (!worktree || !fs.existsSync(worktree)) return false;
+  if (!worktree || !fs.existsSync(worktree)) return { state: 'error', why: 'git status failed: worktree absent' };
   const st = git(worktree, ['status', '--porcelain', '--untracked-files=all', '--ignored=no']);
-  if (!st.ok) return false;
+  if (!st.ok) return { state: 'error', why: `git status failed: ${(st.err || '').trim().slice(0, 200)}` };
   const lines = st.out ? st.out.split('\n').filter((l) => l) : [];
-  return lines.length === 0;
+  return { state: lines.length === 0 ? 'clean' : 'dirty' };
 }
 function noMarkerIdleEnough(repo, w, nowMs) {
   const rh = recentActivityHours();
@@ -1555,22 +1555,53 @@ function noMarkerIdleEnough(repo, w, nowMs) {
   if (last === null) return false;
   return nowMs - last >= rh * 3600 * 1000;
 }
-// cmdRemoveSafe path: pin detached / non-tip HEAD under refs/archive, then `git worktree remove`.
-// --force is used only after the clean gate has already passed (same as removeMarkerWorktree).
+// cmdRemoveSafe path: pin detached / non-tip HEAD under refs/archive, then `git worktree remove`
+// without --force so files written after the clean check are kept. When a lifetime lock file
+// exists, flock -n is held across the final cleanliness check, archival, and removal.
 function removeNoMarkerWorktree(mainPath, w, nowMs) {
-  if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, outcome: 'skipped', why: 'tampered' };
-  if (!noMarkerWorktreeClean(w.path)) return { ok: false, outcome: 'skipped', why: 'became dirty' };
-  if (w.detached || w.head_is_branch_tip !== true) {
-    const ref = `refs/archive/${utcDate(nowMs)}/detached/${archiveRefLeaf(w.path, w.head)}`;
-    const cur = git(mainPath, ['rev-parse', '--verify', '--quiet', ref]);
-    if (!(cur.ok && cur.out.trim() === w.head)) {
-      const pinned = git(mainPath, ['update-ref', ref, w.head, '']);
-      if (!pinned.ok) return { ok: false, outcome: 'failed', why: `git update-ref failed: ${(pinned.err || '').trim().slice(0, 200)}` };
+  if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, lock: 'free', outcome: 'skipped', why: 'tampered' };
+  const lockPath = path.join(w.path, '.autopilot-worktree.lock');
+  let lockExists = false;
+  try { fs.lstatSync(lockPath); lockExists = true; }
+  catch (e) {
+    if (!(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'))) {
+      return { ok: false, lock: 'unavailable', outcome: 'failed', why: `lock lstat failed: ${String(e.message || e).slice(0, 200)}` };
     }
   }
-  const r = git(mainPath, ['worktree', 'remove', '--force', w.path]);
-  if (!r.ok) return { ok: false, outcome: 'failed', why: `worktree remove failed: ${(r.err || '').trim().slice(0, 200)}` };
-  return { ok: true, outcome: 'removed' };
+  const detached = w.detached || w.head_is_branch_tip !== true;
+  const ref = detached ? `refs/archive/${utcDate(nowMs)}/detached/${archiveRefLeaf(w.path, w.head)}` : '';
+  const head = w.head || '';
+  const gitFlags = '-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.file.allow=always';
+  const script = [
+    `st=$(git ${gitFlags} -C "$1" status --porcelain --untracked-files=all --ignored=no) || exit 3`,
+    '[ -z "$st" ] || exit 4',
+    'if [ -n "$3" ]; then',
+    `  cur=$(git ${gitFlags} -C "$2" rev-parse --verify --quiet "$3" || true)`,
+    `  if [ "$cur" != "$4" ]; then git ${gitFlags} -C "$2" update-ref "$3" "$4" "" || exit 5; fi`,
+    `  st=$(git ${gitFlags} -C "$1" status --porcelain --untracked-files=all --ignored=no) || exit 3`,
+    '  [ -z "$st" ] || exit 4',
+    'fi',
+    `exec git ${gitFlags} -C "$2" worktree remove "$1"`,
+  ].join('\n');
+  const bashArgs = ['-c', script, '_', w.path, mainPath, ref, head];
+  const r = lockExists
+    ? spawnSync('flock', ['-n', '-E', '75', lockPath, 'bash', ...bashArgs], { encoding: 'utf8' })
+    : spawnSync('bash', bashArgs, { encoding: 'utf8' });
+  const lock = lockExists ? 'held_by_us' : 'free';
+  if (r.error) return { ok: false, lock: lockExists ? 'unavailable' : lock, outcome: 'failed', why: `${lockExists ? 'flock unavailable' : 'remove helper failed'}: ${r.error.message}` };
+  if (lockExists && (r.status === 75 || (r.status === 1 && !(r.stderr || '').trim()))) {
+    return { ok: false, lock: 'unavailable', outcome: 'skipped', why: 'lock held (live) at removal time' };
+  }
+  if (r.status === 0) return { ok: true, lock, outcome: 'removed' };
+  if (r.status === 3) return { ok: false, lock, outcome: 'failed', why: `git status failed: ${(r.stderr || '').trim().slice(0, 200)}` };
+  if (r.status === 4) return { ok: false, lock, outcome: 'skipped', why: 'became dirty' };
+  if (r.status === 5) return { ok: false, lock, outcome: 'failed', why: `git update-ref failed: ${(r.stderr || '').trim().slice(0, 200)}` };
+  if (fs.existsSync(w.path)) {
+    const after = noMarkerWorktreeClean(w.path);
+    if (after.state === 'dirty') return { ok: false, lock, outcome: 'skipped', why: 'became dirty' };
+    if (after.state === 'error') return { ok: false, lock, outcome: 'failed', why: after.why };
+  }
+  return { ok: false, lock, outcome: 'failed', why: `worktree remove failed: ${(r.stderr || '').trim().slice(0, 200)}` };
 }
 
 function removeMarkerWorktree(mainPath, w) {
@@ -1774,9 +1805,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     if (w.class === 'missing-dir') continue;
     const keep = (why, extra) => kept.push(Object.assign({ kind: 'worktree', path: w.path, class: w.class, why }, extra || {}));
     if (w.class === 'live' || w.class === 'unverifiable' || w.class === 'tampered') { keep(w.class); continue; }
-    // Marked (or invalid-marker) dirty trees stay on the existing keep. Unmarked dirty trees fall
-    // through to the no-marker path so the (b) clean gate is the judge (negative-control seam).
-    if (w.class === 'dirty' && w.marker_valid !== null) { keep(w.class); continue; }
+    if (w.class === 'dirty') { keep(w.class); continue; }
     if (w.marker_valid === false) { keep('marker_invalid'); continue; }
     if (w.marker_valid !== true) {
       if (w.class === 'busy' || w.cwd_busy !== false) {
@@ -1788,11 +1817,13 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
         logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: why === 'process_cwd_inside' ? 'live_process_cwd' : why, lock: w.lock_held === false ? 'free' : 'unavailable', live_pids: livePidsNm, outcome: 'skipped' });
         continue;
       }
-      if (w.class !== 'clean-integrated' && w.class !== 'dirty') { keep('no_marker'); continue; }
+      if (w.class !== 'clean-integrated') { keep('no_marker'); continue; }
       const integNm = w.head ? isIntegrated(mainPath, w.head, integrationSha) : null;
       if (integNm === null) { keep('no_marker'); continue; }
-      if (integNm.integrated !== true) { keep(w.class === 'dirty' ? 'dirty' : 'unmerged_content'); continue; }
-      if (!noMarkerWorktreeClean(w.path)) { keep('dirty'); continue; }
+      if (integNm.integrated !== true) { keep('unmerged_content'); continue; }
+      const cleanNm = noMarkerWorktreeClean(w.path);
+      if (cleanNm.state === 'error') { keep(cleanNm.why); failedWorktrees.add(w.path); continue; }
+      if (cleanNm.state !== 'clean') { keep('dirty'); continue; }
       if (!noMarkerIdleEnough(mainPath, w, nowMs)) { keep('no_marker'); continue; }
       const livePidsNowNm = findLivePids(w.path, { procRoot: procRootDir() });
       const againNm = busyNow(w.path);
@@ -1804,12 +1835,12 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       if (!noMarkerIdleEnough(mainPath, w, Date.now())) { keep('no_marker'); continue; }
       const rNm = removeNoMarkerWorktree(mainPath, w, nowMs);
       if (rNm.ok) {
-        removed.push({ kind: 'worktree', path: w.path, class: 'clean-integrated', reason: 'no_marker_integrated', branch: w.branch || null });
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: 'no_marker_integrated', lock: 'free', live_pids: [], outcome: 'removed' });
+        removed.push({ kind: 'worktree', path: w.path, class: w.class, reason: 'no_marker_integrated', branch: w.branch || null });
+        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: 'no_marker_integrated', lock: rNm.lock || 'free', live_pids: [], outcome: 'removed' });
       } else {
         keep(rNm.why);
         if (rNm.outcome === 'failed') failedWorktrees.add(w.path);
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: rNm.why || 'no_marker_integrated', lock: 'free', live_pids: [], outcome: rNm.outcome || 'failed' });
+        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: rNm.why || 'no_marker_integrated', lock: rNm.lock || 'unavailable', live_pids: [], outcome: rNm.outcome || 'failed' });
       }
       continue;
     }
@@ -2142,8 +2173,8 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   fs.writeFileSync(tmp, `${JSON.stringify({ schema: report.schema, ran_at: report.ran_at, ran_at_epoch: report.ran_at_epoch, removed, archived, tmp_prune, needs_human: report.needs_human, needs_human_count: report.needs_human_count, needs_human_bytes: report.needs_human_bytes })}\n`);
   fs.renameSync(tmp, resultPath);
   writeStdout(`${JSON.stringify(report)}\n`);
-  const leftover = kept.filter((k) => /^(worktree remove failed|became dirty|lock held|git worktree prune|git update-ref failed|git status failed)/.test(k.why || ''));
-  // Kept rows (no_marker, dirty, unmerged_content, …) are not an --auto error.
+  const leftover = kept.filter((k) => /^(worktree remove failed|git worktree prune|git update-ref failed|git status failed|flock unavailable)/.test(k.why || ''));
+  // Kept rows (no_marker, dirty, became dirty, lock held, unmerged_content, …) are not an --auto error.
   return leftover.length > 0 ? 1 : 0;
 }
 

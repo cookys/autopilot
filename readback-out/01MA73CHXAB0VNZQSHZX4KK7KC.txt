@@ -1,0 +1,157 @@
+Readback — Fleet-Task 01MA73CHXAB0VNZQSHZX4KK7KC
+Lane rb-01MA73CHXAB0VNZQSHZX4KK7KC · stage: verify · role: readback
+Worktree HEAD: 50761cdaed8a622efe27af1738aef939a8a1d87d (== live autopilot per PM 23:52Z)
+
+=== TASK IN MY OWN WORDS ===
+The defect (found by readback of 01M9XCRQAQ) was that the two `codex exec` argvs in
+scripts/dispatch-hetero.sh lacked `-c shell_environment_policy.inherit=all`, so codex
+filtered the worker environment and FLEET_READ_ONLY_SOCKET never reached the in-sandbox
+fleet CLI (it failed with "courier socket not found"). The fix merged as 3bd731416d.
+
+Acceptance criteria I could verify, and how:
+  A1. The fix is present at live SHA 50761cdaed (both argv sites carry the flag).
+  A2. codex actually honours inherit=all — a dispatcher env var reaches the worker shell.
+  A3. The read-only broker read verb succeeds and a disallowed write is refused.
+  A4. The real end-to-end dispatch (--runner codex + FLEET_READ_ONLY_SOCKET) is green.
+
+=== A1 — fix present at live SHA : OK ===
+3bd731416d is an ancestor of HEAD:
+  $ timeout -k 10 120 git merge-base --is-ancestor 3bd731416d HEAD; echo rc=$?
+  rc=0
+The fix diff (3bd731416d^1..3bd731416d) adds exactly the flag at both argv sites:
+  $ timeout -k 10 120 git diff 3bd731416d^1 3bd731416d -- scripts/dispatch-hetero.sh
+  +      -c shell_environment_policy.inherit=all \      (primary argv, scripts/dispatch-hetero.sh:11491)
+  +            -c shell_environment_policy.inherit=all \ (model-substitute retry, :11507)
+Live source confirms both sites (scripts/dispatch-hetero.sh:11488-11493 and :11504-11509).
+
+Static guard test at live SHA:
+  $ timeout -k 10 120 bash hooks/tests/dispatch-hetero-codex-inherit.test.sh
+  PASS dispatch-hetero codex argv carries inherit=all (2/2)          rc=0
+
+=== A2 — codex honours inherit=all : OK (with a caveat worth recording) ===
+Real codex CLI (codex-cli 0.177.1, the pinned live binary) was run against the staged
+sandbox HOME. Canary env vars, one per arm, so the two runs cannot cross-contaminate:
+
+  WITH    inherit=all,   CANARY_A exported, CANARY_B unset:
+    $ FLEET_READ_ONLY_SOCKET=/tmp/ro-canary.sock ... codex exec \
+        --ignore-user-config --model gpt-6.1-terra --dangerously-bypass-hook-trust \
+        -c shell_environment_policy.inherit=all ... <<< "printenv CANARY_A || echo A_UNSET; printenv CANARY_B || echo B_UNSET"
+    worker shell output: CANARY_WITH_INHERIT / B_UNSET
+    and the earlier FLEET_READ_ONLY_SOCKET arm printed: /tmp/ro-canary.sock   rc=0
+
+  WITHOUT inherit=all,  CANARY_A unset,   CANARY_B exported:
+    same argv minus the -c flag:
+    worker shell output: A_UNSET / CANARY_WITHOUT_INHERIT                rc=0
+
+The flag is therefore load-bearing in this build: the env var is visible only on the arm
+that carries it. CAVEAT: my first negative control re-used the FLEET_READ_ONLY_SOCKET
+name on both arms and BOTH printed the value, which looked like the flag did nothing.
+Re-running with a distinct canary per arm is what separated the two cases. Recorded here
+because the same mistake would let a future readback "confirm" a no-op fix.
+
+=== A3 — broker read OK / disallowed write refused : OK, but the ticket's wording is stale ===
+Real broker + real shim (scripts/lib/fleet-readonly-broker.js, fleet-readonly-shim.js)
+over a stub fleet, ticket id = 01MA73CHXAB0VNZQSHZX4KK7KC:
+
+  $ node scripts/lib/fleet-readonly-broker.js <sock> <stub> <ticket> codex rb-probe &
+  $ node scripts/lib/fleet-readonly-shim.js task show <ticket>
+  STUB_SHOW_OK task_id=01MA73CHXAB0VNZQSHZX4KK7KC                          rc=0   <-- read OK
+  $ node scripts/lib/fleet-readonly-shim.js task update  <ticket> text
+  fleet command denied by read-only broker                                       <-- refused
+  $ node scripts/lib/fleet-readonly-shim.js task cancel   <ticket>
+  fleet command denied by read-only broker                                       <-- refused
+  $ node scripts/lib/fleet-readonly-shim.js task comment  <OTHER_ID> text
+  fleet comment denied by read-only broker: target OTHER_ID is not the dispatched
+  ticket or one of its children                                                  <-- refused
+  $ node scripts/lib/fleet-readonly-shim.js task comment  <ticket> probe
+  rc=0  (STUB_COMMENT_REACHED)                                                 <-- ALLOWED
+
+The done_when text says "comment 被 read_only_refused". That is no longer the policy:
+plan 2026-12-19-sandbox-outbox P2 (Fleet-Task 01MA7EBAFSQSQH32QBSQSS1MKT) added LIMITED
+WRITES — `task comment` / `task progress` on the dispatched ticket or its children are
+permitted (capped, secret-scanned, state-words refused); everything else is refused. The
+refusal half of the criterion is satisfied by the writes that ARE refused (update/cancel/
+send/foreign-id comment). I did not change the criterion; I am reporting that it is
+worded against a superseded policy.
+
+=== A4 — real end-to-end dispatch : FAIL (cannot be verified in this sandbox) ===
+Four independent blockers, each reproduced, not inferred:
+
+  (1) No user namespaces -> the worker sandbox cannot start.
+      $ bwrap --bind / / --dev-bind /dev /dev --proc /proc true
+      bwrap: No permissions to create a new namespace ...            rc=1
+      $ unshare --user --map-root-user true
+      unshare: write failed /proc/self/uid_map: Operation not permitted
+      The codex arm hard-requires the home-deny prefix:
+      scripts/lib/nonclaude-home-deny.sh:396-401 fails closed with
+      `nonclaude_home_deny_bwrap_unavailable` when the bwrap probe fails, and
+      scripts/dispatch-hetero.sh:7691 turns that into die_precondition. The only
+      override, AUTOPILOT_NONCLAUDE_HOME_DENY=0, would run the worker WITHOUT
+      sandbox isolation — not a faithful probe of the shipped path.
+
+  (2) Fleet is unreachable from a sandbox HOME.
+      $ HOME=<sandbox-home> fleet task show 01MA73CHXAB0VNZQSHZX4KK7KC
+      fleet: no courier to ask: courier socket not found (tried: <sandbox-home>/.local/
+      state/fleet/courier.sock ...)
+      The real hub answers from the operator HOME (task show returned the ticket, state
+      `merged`), but the dispatch rail resolves fleet through HOME, so the ticket
+      precondition fails first:
+      "Fleet-Task precondition failed: Fleet-Task 01MA73... was not_found"
+      Using the operator HOME would mean reading live fleet state from a test run,
+      which the worktree rule forbids ("測試不碰正式環境").
+
+  (3) bwrap is also the FLEET_READ_ONLY_SOCKET carrier, and it cannot mount here.
+      scripts/lib/nonclaude-home-deny.sh:247-292 is the code that binds the one socket
+      file read-only. Its functional probe self-reports SKIP on this host:
+      $ timeout -k 10 120 bash hooks/tests/nonclaude-home-deny-rossock.test.sh
+      SKIP [nonclaude-home-deny-rossock] functional probe: bwrap cannot create a
+      namespace on this host
+      PASS [nonclaude-home-deny-rossock] 42 assertions                    rc=0
+      So the argument-construction half is verified (42 assertions green); the
+      "socket is reachable from inside the sandbox" half is not verifiable here.
+
+  (4) The ticket is already merged, so it is not a live open dispatch target.
+      `fleet task show` reports `stage: merged`, next_step "已合 develop 3bd731416d
+      (grok g1 SHIP, new_red 0)；上 live 後 ... 再交件 by 2026-12-22". A real dispatch
+      of it would need --allow-merged, i.e. re-running a dispatch whose verdict is
+      already recorded.
+
+=== WHAT I DID NOT DO ===
+- Did not change product code (readback role). No product file was touched.
+- Did not run the real --runner codex dispatch to completion (blockers 1-4 above).
+- Did not use the operator HOME for a dispatch, and did not read ~/.claude or print
+  any credential value. codex auth.json was COPIED (never printed) into the sandbox
+  HOME to make the canary runs possible.
+- Did not reword the done_when criterion; A3 reports the drift instead.
+- Did not fetch/push, and did not commit (git objects and refs are read-only in this
+  sandbox: both `touch` probes on .git returned Read-only file system). The harness
+  commits these edits.
+
+=== SECOND-ORDER FINDING (for the ticket owner, not a verdict change) ===
+The A2 fix makes codex stop filtering, but the worker is still launched through
+`env -i` with an explicit allowlist (scripts/dispatch-hetero.sh:11299-11302,
+worker_env_build at :11231). FLEET_READ_ONLY_SOCKET is in NO allowlist:
+  $ for v in BASE CCSHIM CNATIVE_LEGACY CNATIVE_ACCOUNT CODEX GROK AGY QODER OPENCODE \
+      KIMI_CLI BROKER PI; do sed -n "/WORKER_ENV_ALLOWLIST_$v=(/,/^)/p" scripts/dispatch-hetero.sh \
+      | grep -c FLEET_READ_ONLY_SOCKET; done
+  0 0 0 0 0 0 0 0 0 0 0 0
+and no --setenv for it exists on either sandbox argv path
+(`grep -c "setenv FLEET_READ_ONLY_SOCKET"` -> 0 in dispatch-hetero.sh and
+nonclaude-home-deny.sh; only AUTOPILOT_FLEET_READONLY_SOCKET has a --setenv, for the
+bwrap broker). Exercise of the real worker_env_build against a fixture env:
+  $ bash .scratch/probe/extract-probe.sh          (allowlist arrays + worker_env_build
+                                                  extracted verbatim from the live script)
+  WORKER_ENV_ARGS: PATH=... HOME=... LANG=... TMPDIR=... TERM=... AUTOPILOT_EVIDENCE_NOTES=...
+  RESULT_BLOCKED_BY_ALLOWLIST
+Reading of that result: inherit=all relaxes CODEX's own filter, but the value must first
+survive the dispatcher's env -i allowlist. Today it does not, so on the codex arm the
+worker still cannot see FLEET_READ_ONLY_SOCKET unless a caller puts it in an allowlist.
+I am flagging this as a follow-up candidate for the ticket owner. It is an observation
+about the shipped code, not a change I made.
+
+=== SUMMARY ===
+A1 fix at live SHA           OK
+A2 inherit=all is real       OK      (negative control needed a per-arm canary)
+A3 read OK / writes refused  OK      (criterion wording predates the limited-write policy)
+A4 real end-to-end dispatch  CANNOT VERIFY IN SANDBOX (no userns; fleet unreachable from
+                                   sandbox HOME; bwrap mount probe SKIPs; ticket merged)

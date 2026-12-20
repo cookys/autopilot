@@ -641,7 +641,7 @@
   {
    "file": "hooks/fleet-hook-run.sh",
    "match": "tmp=$(mktemp -d \"$tmp_root/autopilot-fleet-hook.XXXXXX\"",
-   "reason": "Allocates the registered autopilot-fleet-hook.* dir under the resolved temp root; the EXIT trap removes it and the in-script find sweep reaps SIGKILLed leftovers (the trap's rm is guarded, so the gate's trap rule does not see it)."
+   "reason": "Allocates the registered autopilot-fleet-hook.* dir under the resolved temp root; the EXIT trap removes it and the hangar tmp-gc timer reaps SIGKILLed leftovers (the trap's rm is guarded, so the gate's trap rule does not see it)."
   },
   {
    "file": "scripts/followup-list.js",

@@ -118,7 +118,9 @@ test('explicit caller model overrides agent frontmatter model and runs normal ch
     });
     assert.equal(res.status, 0);
     assert.equal(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
-    assert.match(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /model:\s*opus/i);
+    // h07 (e607fcff1d / b97005aef3) deleted the Engine-header mismatch deny; caller opus
+    // now fails the remaining Model-Reason / guarded-engine checks, which name model 'opus'.
+    assert.match(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /model 'opus'/i);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }

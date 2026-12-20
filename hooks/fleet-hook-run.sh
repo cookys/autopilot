@@ -206,23 +206,32 @@ fi
 # mktemp, no `cat`), one builtin read for the marker. Skip conditions, each mirroring one early-return of
 # decide() (hooks/pm-resume-stop.js); ANY doubt goes to node:
 #   1. opt-out: AUTOPILOT_PM_RESUME_STOP whose trimmed value is exactly false/0/off/no in any case shape
-#      (the bracket-class case covers every case shape; a padded or mixed value keeps the node path —
-#      node trims and lowercases, so only an exactly-matching word can skip on this condition).
+#      (the bracket-class case covers every case shape; sh trims exactly like node's v.trim(), so a
+#      padded value — e.g. `\r off \r` — trims to the matching word and skips too; a mixed value like
+#      `off0` keeps the node path, which node's trim-then-exact check also rejects).
 #   2. no session id: the payload carries no `"session_id"` value AND $CLAUDE_CODE_SESSION_ID is unset/empty
-#      (decide: sessionId = payload.session_id || env.CLAUDE_CODE_SESSION_ID; empty ⇒ null).
+#      (decide: sessionId = payload.session_id || env.CLAUDE_CODE_SESSION_ID; empty ⇒ null), and the
+#      payload is a single line: in multiline JSON the id (or its value) may sit on a later line, which
+#      the single-line scan cannot read, so multiline input goes to node intact.
 #   3. reminded marker: $XDG_RUNTIME_DIR absolute, the session id made of [A-Za-z0-9_-] only (then the sh
 #      path equals markerFile()'s sanitised path — no substitution needed) and <base>/autopilot/pm-resume/
-#      <sid>.json contains the literal `"reminded":true`. writeMarker serialises { ...marker, reminded: true }
-#      with no spaces, and the only writer is this hook, so that literal appears iff reminded is true. When
-#      XDG is unset or unwritable, userRuntimeBase falls back to /tmp/autopilot-<uid>; the sh side does not
-#      reproduce that fallback (no fork for uid): the marker check simply does not fire and node decides.
+#      <sid>.json is a recognizable complete marker record: exactly one line (writeMarker writes the
+#      compact JSON object with no trailing newline, and the only writer is this hook) that starts with
+#      `{` and ends with `,"reminded":true}` — writeMarker serialises { ...marker, reminded: true } with
+#      no spaces and reminded is always the last key. Anything unrecognizable (spaced, truncated,
+#      extra content) is delegated to node: its JSON.parse would fail, so a record node cannot read
+#      must not prove reminder delivery. When XDG is unset or unwritable, userRuntimeBase falls back to
+#      /tmp/autopilot-<uid>; the sh side does not reproduce that fallback (no fork for uid): the marker
+#      check simply does not fire and node decides.
 # The doubt path must hand node the ORIGINAL stdin bytes, and `read` consumed them. POSIX sh cannot give a
 # variable to a child as stdin without a file or a fork, so the doubt path pays ONE fork here — the rare
 # path (first Stop of a session, or a payload the scan cannot prove silent); the skip path (the common
-# path, every Stop after the first reminder) pays none. Byte-exactness: $ptsnl says whether the original
-# ended with a newline (read returning 1 = the line was the last, no trailing newline); the replay
-# re-adds exactly that. The fork is a subshell pipeline: printf (builtin) writes the bytes into the pipe
-# and node_fallback execs node on that stdin, so no temp file is created and nothing leaks into TMPDIR.
+# path, every Stop after the first reminder) pays none. Byte-exactness: stdin is consumed line by line
+# into $ptsall — each newline-terminated line appended WITH its newline, a final unterminated line (read
+# returns 1 but still populates the variable) appended verbatim — so the newline state lives in the
+# reassembled bytes and one printf hands node the original bytes with nothing lost. The fork is a
+# subshell pipeline: printf (builtin) writes the bytes into the pipe and node_fallback execs node on that
+# stdin, so no temp file is created and nothing leaks into TMPDIR.
 # Rollback: AUTOPILOT_SH_EARLY_EXIT=0 restores the pre-wrap shape (every call goes to node).
 # Drift control: hooks/tests/pm-resume-stop-early-exit.test.sh — the has-work payloads must still reach
 # node and produce the real reminder text, stdin byte-exact.
@@ -236,14 +245,42 @@ if [ "$name" = pm-resume-stop ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; the
     [Nn][Oo]) exit 0 ;;
     0) exit 0 ;;
   esac
-  # Consume stdin with the read builtin. A Stop payload is one line of JSON; `read` returns 1 on a final
-  # chunk without a newline yet still populates the variable, so the status cannot gate — emptiness of
-  # $ptsreplay is the test (an empty payload has no session_id needle and falls to node as a doubt case).
-  IFS= read -r ptsreplay || ptsnl=
+  # Consume stdin entirely with the read builtin, reassembling the original bytes into $ptsall: a
+  # newline-terminated line is appended WITH its newline, a final unterminated line (read returns 1 on
+  # a final chunk without a newline yet still populates the variable) is appended verbatim — the read
+  # status is preserved in the reassembled bytes, so the replay needs no separate flag. $ptssingle
+  # stays set only for the one-line shape (with or without the trailing newline) that the single-line
+  # scan below can judge; any input after the first newline makes the payload multiline and it goes
+  # to node intact. An empty payload reassembles to empty (no session_id needle, falls to node as a
+  # doubt case).
+  ptsall=
+  ptssingle=1
+  ptsline=
+  if IFS= read -r ptsline; then
+    ptsall="$ptsline
+"
+    ptsline=
+    IFS= read -r ptsline
+    if [ $? -eq 0 ]; then
+      ptssingle=
+      ptsall="$ptsall$ptsline
+"
+      while IFS= read -r ptsline; do
+        ptsall="$ptsall$ptsline
+"
+      done
+      [ -n "$ptsline" ] && ptsall="$ptsall$ptsline"
+    elif [ -n "$ptsline" ]; then
+      ptssingle=
+      ptsall="$ptsall$ptsline"
+    fi
+  else
+    ptsall="$ptsline"
+  fi
   ptsid=
-  case $ptsreplay in
+  case $ptsall in
     *'"session_id"'*)
-      ptsrest=${ptsreplay#*'"session_id"'}
+      ptsrest=${ptsall#*'"session_id"'}
       ptsrest=${ptsrest#*:}
       ptsrest=${ptsrest#*\"}
       case $ptsrest in
@@ -253,7 +290,9 @@ if [ "$name" = pm-resume-stop ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; the
   esac
   ptsfallback=${CLAUDE_CODE_SESSION_ID-}
   ptsmarker=
-  if [ -z "$ptsid" ] && [ -z "$ptsfallback" ]; then
+  if [ -z "$ptssingle" ]; then
+    : # multiline payload: the id or its value may sit on a later line — node decides
+  elif [ -z "$ptsid" ] && [ -z "$ptsfallback" ]; then
     ptsmarker=x # decide(): no session id at all ⇒ null
   else
     [ -n "$ptsid" ] || ptsid=$ptsfallback
@@ -264,17 +303,29 @@ if [ "$name" = pm-resume-stop ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; the
         case $ptsxdg in
           /*)
             ptsf="$ptsxdg/autopilot/pm-resume/$ptsid.json"
-            # One builtin read of the whole file (markers are a few hundred bytes). A file without a
-            # trailing newline makes read return 1 WITH the line populated, so the exit status cannot
-            # gate: the populated line itself is the test (read failure leaves it empty). A missing
-            # marker is the common doubt case, so the open error is silenced here and re-checked with
-            # -r afterwards (dash prints the redirect error even when read's stderr is redirected).
-            # No fork.
+            # A missing marker is the common doubt case, so the open error is silenced here and
+            # re-checked with -r afterwards (dash prints the redirect error even when read's stderr
+            # is redirected). No fork.
             if [ -r "$ptsf" ]; then
-              IFS= read -r ptsline <"$ptsf" 2>/dev/null || :
-              if [ -n "$ptsline" ]; then
+              # One builtin read. A genuine marker file has NO trailing newline (writeMarker writes
+              # the compact object verbatim and this hook is the only writer), so the read status IS
+              # the test here: status 0 = a newline-terminated first line = the file is not a genuine
+              # record (trailing newline, multiline, appended content) — delegate to node. Status 1
+              # with the variable populated = the whole file is one newline-free line: it must be
+              # the complete record to skip. (An earlier two-read form could not work: each
+              # <"$file" redirect reopens the file at offset 0, and exec-fd guarding exits the
+              # shell on a failed redirect in dash.) A missing marker is the common doubt case, so
+              # the open error is silenced here and re-checked with -r afterwards (dash prints the
+              # redirect error even when read's stderr is redirected). No fork.
+              IFS= read -r ptsline <"$ptsf" 2>/dev/null
+              if [ $? -eq 1 ] && [ -n "$ptsline" ]; then
+                # A genuine reminded record is the complete serialised object: one line starting
+                # with `{` and ending with `,"reminded":true}` — writeMarker appends reminded as the
+                # last key of a compact (no-space) object and this hook is the only writer. A file
+                # that is not exactly one recognizable record line (spaced, truncated, extra content)
+                # is delegated to node: its JSON.parse would fail, so it must not prove delivery.
                 case $ptsline in
-                  *'"reminded":true'*) ptsmarker=x ;;
+                  {*,\"reminded\":true}) ptsmarker=x ;;
                 esac
               fi
             fi
@@ -286,19 +337,16 @@ if [ "$name" = pm-resume-stop ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; the
   if [ -n "$ptsmarker" ]; then
     exit 0 # the common path: zero forks after the wrapper's own startup
   fi
-  # Doubt: replay the consumed stdin to node, byte-exact, through one pipeline. $ptsnl empty means the
-  # original ended with a newline (read succeeded); read returning 1 means it did not. node JSON.parses
-  # stdin and the hook fails open on any malformed payload, so a payload the scan cannot parse behaves
-  # exactly as it would unwrapped. The replay is a subshell pipeline (the one fork this rare path pays):
-  # printf (builtin) writes the original bytes into the pipe, node_fallback inside the subshell execs
-  # node on that stdin, keeping the gate-preload and enforce-default handling.
-  if [ -n "$ptsnl" ]; then
-    (printf '%s\n' "$ptsreplay" | node_fallback "$@")
-    exit $?
-  else
-    (printf '%s' "$ptsreplay" | node_fallback "$@")
-    exit $?
-  fi
+  # Doubt: replay the consumed stdin to node, byte-exact, through one pipeline. $ptsall holds the
+  # original bytes — a newline-terminated payload keeps its trailing newline in the reassembled
+  # string, an unterminated one does not — so the single printf passes them through untouched.
+  # node JSON.parses stdin and the hook fails open on any malformed payload, so a payload the scan
+  # cannot parse behaves exactly as it would unwrapped. The replay is a subshell pipeline (the one
+  # fork this rare path pays): printf (builtin) writes the original bytes into the pipe,
+  # node_fallback inside the subshell execs node on that stdin, keeping the gate-preload and
+  # enforce-default handling.
+  (printf '%s' "$ptsall" | node_fallback "$@")
+  exit $?
 fi
 
 # S5a/S5b sh-side early exit (cpu4-plan S5): post-tool-chain registrations (--pre and --parallel) reach here on EVERY

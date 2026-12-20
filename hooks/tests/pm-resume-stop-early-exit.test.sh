@@ -26,8 +26,11 @@ scrub_session_env
 export AUTOPILOT_GUARD_STATS=off TEST_TMP
 WRAP="$REPO_ROOT/hooks/fleet-hook-run.sh"
 printf '%s' "$(command -v node)" >"$TEST_TMP/real-node"
-# Marker node stub on PATH: every `node ...` the wrapper execs appends one line, then runs the real node.
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$TEST_TMP/node.calls"\nexec "$(cat "$TEST_TMP/real-node")" "$@"\n' >"$TEST_TMP/bin/node"
+# Marker node stub on PATH: every `node ...` the wrapper execs appends one argv line, saves the exact
+# stdin bytes it received to node.stdin.<n>, then runs the real node on those same bytes (the hook
+# reads stdin itself, so the saved bytes must be handed back as fd 0).
+printf '#!/bin/sh\nn=0\n[ -f "%s/node.calls" ] && n=$(wc -l <"%s/node.calls" | tr -d " ")\nn=$((n + 1))\ncat >"%s/node.stdin.$n"\nprintf "%%s\\n" "$*" >>"%s/node.calls"\nexec "$(cat "%s/real-node")" "$@" <"%s/node.stdin.$n"\n' \
+  "$TEST_TMP" "$TEST_TMP" "$TEST_TMP" "$TEST_TMP" "$TEST_TMP" "$TEST_TMP" >"$TEST_TMP/bin/node"
 chmod +x "$TEST_TMP/bin/node"
 
 # Sandbox runtime dir: the marker lives under $XDG_RUNTIME_DIR/autopilot/pm-resume/<sid>.json.
@@ -90,10 +93,15 @@ for v in false 0 off no; do
   EXTRA_ENV=
   [ "$NODES" = 0 ] && [ -z "$OUT$ERR" ] && ok "AUTOPILOT_PM_RESUME_STOP=$v skips node" || no "AUTOPILOT_PM_RESUME_STOP=$v skips node [nodes=$NODES]"
 done
-# padded value: sh cannot trim, node must decide (the node side trims, so this reaches node and stays silent)
+# padded value: sh trims exactly like node (v.trim().toLowerCase()) and matches the trimmed word, so a
+# padded opt-out skips node just like the bare one. The padding is \r (CR): it is in [:space:] (both
+# trim it) but not an IFS character, so the value survives $EXTRA_ENV's word split in run_wrap.
+CR=$(printf '\r')
 rm_marker s-optpad
+EXTRA_ENV="AUTOPILOT_PM_RESUME_STOP=${CR}off${CR}"
 run_wrap "$(stop_payload s-optpad "$TR")"
-[ "$NODES" -ge 1 ] && [ -z "$OUT$ERR" ] && ok "padded opt-out value keeps the node path (silent)" || no "padded opt-out value keeps the node path [nodes=$NODES out=$OUT err=$ERR]"
+EXTRA_ENV=
+[ "$NODES" = 0 ] && [ -z "$OUT$ERR" ] && ok "padded opt-out value skips node (sh trims like node)" || no "padded opt-out value skips node [nodes=$NODES out=$OUT err=$ERR]"
 
 # 3. no session id at all: payload has none AND $CLAUDE_CODE_SESSION_ID is unset/empty
 rm_marker s-nosid
@@ -103,10 +111,11 @@ run_wrap '{"hook_event_name":"Stop","transcript_path":"'"$TR"'"}'
 run_wrap '{"hook_event_name":"Stop","session_id":"","transcript_path":"'"$TR"'"}'
 [ "$NODES" = 0 ] && ok "empty session_id skips node" || no "empty session_id skips node [nodes=$NODES]"
 
-# 4. CLAUDE_CODE_SESSION_ID fallback: env session id, no payload session_id, reminded marker under it
+# 4. CLAUDE_CODE_SESSION_ID fallback: env session id, no payload session_id, reminded marker under it.
+# The marker is a valid complete record (the id quoted, so node's own JSON.parse agrees with the sh skip).
 TR_E=$(mk_tr '{}')
 rm_marker s-envsid
-mk_marker s-envsid '{"ok":true,"ids":['"$ID"'],"reminded":true}'
+mk_marker s-envsid '{"ok":true,"ids":["'"$ID"'"],"reminded":true}'
 EXTRA_ENV='CLAUDE_CODE_SESSION_ID=s-envsid'
 run_wrap '{"hook_event_name":"Stop","transcript_path":"'"$TR_E"'"}'
 EXTRA_ENV=
@@ -140,6 +149,16 @@ run_wrap "$(stop_payload s-spaced "$TR_TOUCHED")"
 [ "$NODES" -ge 1 ] && [ -z "$OUT$ERR" ] && ok "spaced reminded:true does not false-skip (node decides, silent)" || no "spaced reminded:true does not false-skip [nodes=$NODES out=$OUT err=$ERR]"
 rm_marker s-spaced
 
+# truncated marker: holds the `"reminded":true` substring but is not a recognizable complete record
+# (missing closing brace) — the sh side must NOT skip on it; node's JSON.parse fails, so node decides.
+# (Negative control for the complete-record check: the pre-fix substring check skipped this.)
+EXTRA_ENV="$SEAT_ENV"
+mk_marker s-trunc '{"ok":true,"ids":['"$ID"'],"reminded":true'
+run_wrap "$(stop_payload s-trunc "$TR_TOUCHED")"
+EXTRA_ENV=
+[ "$NODES" -ge 1 ] && ok "truncated marker (no closing brace) delegates to node" || no "truncated marker (no closing brace) delegates to node [nodes=$NODES]"
+rm_marker s-trunc
+
 # no marker on a fleet seat → 沒有記錄到 fleet pm resume (seat from FLEET_ADDRESS)
 rm_marker s-noseat
 EXTRA_ENV="$SEAT_ENV"
@@ -165,9 +184,12 @@ EXTRA_ENV=
 [ -z "$OUT$ERR" ] && ok "manual-resume seat stays silent" || no "manual-resume seat stays silent [$OUT$ERR]"
 
 # --- stdin byte-exact replay: a has-work payload reaching node must arrive unchanged (trailing newline kept) ---
-rm -f "$TEST_TMP/node.calls"
+rm -f "$TEST_TMP/node.calls" "$TEST_TMP"/node.stdin.*
 mk_marker s-replay '{"ok":false,"ids":[]}'
-printf '{"hook_event_name":"Stop","session_id":"s-replay","transcript_path":"%s"}\n' "$TR_TOUCHED" |
+REPLAY_BASE=$(printf '{"hook_event_name":"Stop","session_id":"s-replay","transcript_path":"%s"}' "$TR_TOUCHED")
+# original payload: the base line plus its trailing newline (the $() above stripped it)
+printf '%s\n' "$REPLAY_BASE" >"$TEST_TMP/replay.orig"
+printf '%s\n' "$REPLAY_BASE" |
   env PATH="$TEST_TMP/bin:$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$XDG" \
     FLEET_HOOK_BIN=/nonexistent FLEET_HOOKQ_BIN=/nonexistent \
     CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
@@ -175,6 +197,30 @@ printf '{"hook_event_name":"Stop","session_id":"s-replay","transcript_path":"%s"
 ERR=$(cat "$TEST_TMP/err.capture" 2>/dev/null)
 # the real hook ran on the replayed bytes: the failed-injection reminder proves it saw the payload
 case $ERR in *"resume 沒讀到"*) ok "stdin replayed byte-exact to node";; *) no "stdin replayed byte-exact to node [$ERR]";; esac
+# the stub captured the stdin node actually received: it must equal the original payload byte-for-byte
+# (the reminder text alone cannot detect a lost trailing newline — JSON.parse ignores it)
+if [ -f "$TEST_TMP/node.stdin.1" ] && cmp -s "$TEST_TMP/node.stdin.1" "$TEST_TMP/replay.orig"; then
+  ok "node received the original stdin bytes (trailing newline kept)"
+else
+  no "node received the original stdin bytes (trailing newline kept) [captured: $(ls "$TEST_TMP"/node.stdin.* 2>/dev/null | tr '\n' ' ')]"
+fi
+# same byte-exactness without a trailing newline (read fails on the final chunk; the tail is replayed verbatim).
+# re-arm the marker: the run above made node write reminded:true, which would silence the second one.
+rm -f "$TEST_TMP/node.calls" "$TEST_TMP"/node.stdin.*
+mk_marker s-replay '{"ok":false,"ids":[]}'
+printf '%s' "$REPLAY_BASE" >"$TEST_TMP/replay.orig"
+printf '%s' "$REPLAY_BASE" |
+  env PATH="$TEST_TMP/bin:$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$XDG" \
+    FLEET_HOOK_BIN=/nonexistent FLEET_HOOKQ_BIN=/nonexistent \
+    CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+    timeout 20 sh "$WRAP" pm-resume-stop 2>"$TEST_TMP/err.capture" >/dev/null
+ERR=$(cat "$TEST_TMP/err.capture" 2>/dev/null)
+if [ -f "$TEST_TMP/node.stdin.1" ] && cmp -s "$TEST_TMP/node.stdin.1" "$TEST_TMP/replay.orig"; then
+  ok "unterminated stdin replayed byte-exact to node"
+else
+  no "unterminated stdin replayed byte-exact to node [captured: $(ls "$TEST_TMP"/node.stdin.* 2>/dev/null | tr '\n' ' ')]"
+fi
+case $ERR in *"resume 沒讀到"*) ok "unterminated payload still produces the reminder";; *) no "unterminated payload still produces the reminder [$ERR]";; esac
 rm_marker s-replay
 
 # --- rollback switch: AUTOPILOT_SH_EARLY_EXIT=0 keeps every call on node, even the skip cases ---

@@ -65,7 +65,9 @@ done |
   awk -v runs="$runs" '
     { a[NR] = $1 }
     END {
-      if (NR == 0) { print "bench-pm-resume-stop: no samples" > "/dev/stderr"; exit 2 }
+      # a failed iteration short-circuits the loop (set -e) and starves the pipeline: without this
+      # check the partial sample set would be reported at the REQUESTED run count and exit 0
+      if (NR != runs) { print "bench-pm-resume-stop: incomplete samples: " NR " of " runs " runs (an iteration failed)" > "/dev/stderr"; exit 2 }
       mid = int((NR + 1) / 2)
       printf "pm-resume-stop Stop hook: %d runs, median %d ms (min %d, max %d)\n", runs, a[mid], a[1], a[NR]
     }'

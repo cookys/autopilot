@@ -982,6 +982,66 @@ assert_contains "$out" '"startable":2' 'pinseat: named-to-this-seat and unnamed 
 assert_contains "$out" '"title":"pinned-self"' 'pinseat: ticket named to this seat is a candidate'
 assert_contains "$out" '"title":"unnamed"' 'pinseat: unnamed ticket is a candidate'
 assert_not_contains "$out" 'pinned_to_other_seat' 'pinseat: own-seat and unnamed tickets are not skipped as other-seat'
+# Restore the plain default board stub (the combined-error case above left it crashing).
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
+BOARD
+# ---- digest census: ONE unreadable ticket is named and skipped, never the sweep ------------------------------
+# PM 01MAAARC6R (hangar seat 01MA9YAXT5): the digest census aborted the WHOLE sweep (exit 3, no
+# row at all) when one digest lock's `task show` failed. After the fix the unreadable ticket is
+# named on stderr, skipped in the per-seat census, and the seat's dispatchable list prints.
+# Negative control: restore `exit 3` on the unreadable read and every assertion in this block
+# goes red (exit 3, empty stdout, no candidate).
+CENSUS_TICKET=01AAAAAAAAAAAAAAAAAAAAAAAA
+CENSUS_OK=01ZZZZZZZZZZZZZZZZZZZZZZZZ
+make_locks 0
+printf '%s\n' "[{\"task_id\":\"$CENSUS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"lock-unreadable\"},{\"task_id\":\"$CENSUS_OK\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"fine\"}]" > "$FAKE_DIR/queue"
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+printf '{"name":"digest:%s","state":"ACTIVE","holder":"other-courier"}\n' "$CENSUS_TICKET" > "$FAKE_DIR/locks"
+cat > "$FAKE_DIR/fleet" <<FLEET
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') cat "\$FAKE_DIR/locks" ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') case "\$3" in
+    $CENSUS_TICKET) echo 'fleet: task store timeout' >&2; exit 1 ;;
+    *) printf '{"assignee":{"member":"alpha"}}\n' ;;
+  esac ;;
+  'tasks --assignee') cat "\$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>"$TEST_TMP/census-stderr")"
+census_rc=$?
+assert_eq "$census_rc" '0' 'census-unreadable: the sweep exits 0 with one unreadable digest ticket'
+assert_contains "$(cat "$TEST_TMP/census-stderr" 2>/dev/null)" "task $CENSUS_TICKET unreadable" 'census-unreadable: stderr names the unreadable ticket'
+assert_contains "$out" '"seat":"ns/box/alpha"' 'census-unreadable: the seat row still prints'
+assert_contains "$out" "\"id\":\"$CENSUS_OK\"" 'census-unreadable: the readable ticket stays a dispatchable candidate'
+# The unreadable lock still occupies a machine slot: the census counts it (fail-closed census).
+printf '%s\n' "[{\"task_id\":\"$CENSUS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"lock-unreadable\"}]" > "$FAKE_DIR/queue"
+out="$(AUTOPILOT_REFILL_MACHINE_CAP=1 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
+assert_contains "$out" '"reason":"machine_cap"' 'census-unreadable: the unreadable digest lock still counts toward the machine cap'
+# Restore the default fleet stub for the cases below.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
 # Restore the default open queue the later cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.

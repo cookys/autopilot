@@ -61,8 +61,11 @@
 # no window proves nothing. Read-only: it starts, creates and comments on nothing.
 # RESIDENT_INTAKE_RESOLVE / RESIDENT_INTAKE_DISPATCH override the a3b resolver and the
 # dispatch-ticket entry (tests point both at stubs; nothing here calls a live fleet).
-# Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
-# lock list or a task cannot be read. AUTOPILOT_REFILL_PER_SEAT defaults to 8 and
+# Count active digest:<task-id> fleet locks by task assignee member. A lock list that cannot be
+# read fails closed; ONE ticket whose read fails or names no assignee is named on stderr and
+# skipped — it is unattributed for this census, never a reason to abort the sweep (PM 01MAAARC6R:
+# a hangar-seat ticket unreadable through `task show` must not leave every seat without a
+# dispatchable list). AUTOPILOT_REFILL_PER_SEAT defaults to 8 and
 # AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
 # A dry run prints measured running, up to three candidates and rejection reasons.
 #
@@ -1218,11 +1221,22 @@ if [ "$lock_rc" -ne 0 ]; then
   exit 3
 fi
 digest_total=0
+digest_unreadable=0
 running_counts=""
 while IFS= read -r id; do
   [ -n "$id" ] || continue
   digest_total=$((digest_total + 1))
-  task_json="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || { echo "refill-sweep: task $id unreadable" >&2; exit 3; }
+  task_rc=0
+  task_json="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || task_rc=$?
+  # PM 01MAAARC6R: one unreadable ticket is named and SKIPPED, never the sweep — the abort left
+  # every seat without a dispatchable list (hangar seat 01MA9YAXT5). The lock still counts in
+  # digest_total: the ticket IS held, only its assignee is unknown, and the machine census must
+  # not free a slot a held lock occupies.
+  if [ "$task_rc" -ne 0 ]; then
+    digest_unreadable=$((digest_unreadable + 1))
+    echo "refill-sweep: task $id unreadable; skipped in the digest census" >&2
+    continue
+  fi
   task_file="$(refill_json_spill "task-$id" "$task_json")" || { echo "refill-sweep: mktemp failed" >&2; exit 1; }
   assignee_rc=0
   assignee="$(refill_node_retry node -e '
@@ -1230,12 +1244,14 @@ while IFS= read -r id; do
     try { const j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); const a = j.assignee || j.assignee_addr; const member = typeof a === "string" ? a.split("/").pop() : a && a.member; if (!member) process.exit(1); process.stdout.write(member); } catch { process.exit(1); }
   ' "$task_file")" || assignee_rc=$?
   if [ "$assignee_rc" -ne 0 ]; then
+    digest_unreadable=$((digest_unreadable + 1))
     refill_record_node_fail shared "node task assignee $id" "$assignee_rc"
-    echo "refill-sweep: task $id has no assignee member" >&2
-    exit 3
+    echo "refill-sweep: task $id has no assignee member; skipped in the digest census" >&2
+    continue
   fi
   running_counts="${running_counts}${assignee}"$'\n'
 done <<< "$lock_ids"
+[ "$digest_unreadable" -eq 0 ] || echo "refill-sweep: digest census skipped $digest_unreadable unreadable ticket(s); counts below are a lower bound" >&2
 running_of() { printf '%s' "$running_counts" | awk -v member="${1##*/}" '$0 == member {n++} END {print n+0}'; }
 
 # ---- 2b. running beyond the digest locks: manifest / worktree ------------------------------------------------------

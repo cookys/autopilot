@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# repo-residue-auto-nomarker.test.sh — reap --auto may remove an unmarked worktree only when it is
+# clean-integrated, porcelain-clean, idle (no flock, no process cwd/exe/maps), and older than the
+# 24 h recent-activity window. The branch always stays. Kept rows are not an --auto error.
+. "$(dirname "$0")/lib.sh"
+
+SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
+export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
+unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_RECENT_HOURS AUTOPILOT_RESIDUE_DELETE_BRANCHES
+SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
+G() { git -C "$SBX" -c user.email=t@t -c user.name=t "$@"; }
+jx() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=eval(process.argv[1]);process.stdout.write(typeof v==="string"?v:JSON.stringify(v));})' "$2"; }
+
+G init -q -b develop
+G config core.logAllRefUpdates true
+echo a > "$SBX/a.txt"; G add a.txt; G commit -q -m base
+BASE="$(G rev-parse HEAD)"
+
+mk_wt() { G worktree add -q "$TEST_TMP/wt-$1" -b "$1" "$BASE" 2>/dev/null; }
+mk_wt_detached() { G worktree add -q --detach "$TEST_TMP/wt-$1" "$BASE" 2>/dev/null; }
+
+age_wt() { # <dir> [branch] — directory, git admin files, and branch reflog older than 24 h
+  local wt="$1" br="${2:-}" admin common old
+  old=$(( $(date +%s) - 3 * 86400 ))
+  admin="$(git -C "$wt" rev-parse --absolute-git-dir)"
+  common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
+  if [ -n "$br" ] && [ -f "$common/logs/refs/heads/$br" ]; then
+    sed -i "s/> [0-9]\{10\} /> $old /" "$common/logs/refs/heads/$br"
+  fi
+  touch -d "@$old" "$wt" "$admin/HEAD" "$admin/index" "$admin/logs/HEAD" 2>/dev/null || true
+}
+
+# positive: unmarked, integrated, clean, idle, older than 24 h
+mk_wt nm-old
+age_wt "$TEST_TMP/wt-nm-old" nm-old
+# positive: detached HEAD with the same (a)-(d) facts
+mk_wt_detached nm-det
+age_wt "$TEST_TMP/wt-nm-det"
+# keep: unmarked but dirty
+mk_wt nm-dirty
+echo dirt > "$TEST_TMP/wt-nm-dirty/dirt.txt"
+age_wt "$TEST_TMP/wt-nm-dirty" nm-dirty
+# keep: unmarked but unmerged
+mk_wt nm-unmerged
+git -C "$TEST_TMP/wt-nm-unmerged" -c user.email=t@t -c user.name=t commit -q --allow-empty -m ahead-nm-unmerged
+age_wt "$TEST_TMP/wt-nm-unmerged" nm-unmerged
+# keep: unmarked, integrated, clean, but activity inside 24 h
+mk_wt nm-recent
+# keep: unmarked, integrated, clean, aged, but a process cwd is inside
+mk_wt nm-busy
+age_wt "$TEST_TMP/wt-nm-busy" nm-busy
+( cd "$TEST_TMP/wt-nm-busy" && exec sleep 600 ) & BUSY_PID=$!
+
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes --json)"; RC=$?
+assert_eq "$RC" "0" "auto: kept rows with no git/errors failure exit 0"
+assert_eq "$(jx "$OUT" 'j.kept.length>0')" "true" "auto: kept is non-empty on this fixture (dirty/unmerged/recent/busy remain)"
+
+[ ! -d "$TEST_TMP/wt-nm-old" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "positive: aged clean integrated unmarked worktree must be removed"
+G rev-parse --verify -q refs/heads/nm-old >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "positive: branch nm-old must stay"
+assert_eq "$(jx "$OUT" 'j.removed.some(r=>r.path&&r.path.endsWith("/wt-nm-old")&&r.reason==="no_marker_integrated")')" "true" "positive: removal reason no_marker_integrated"
+
+[ ! -d "$TEST_TMP/wt-nm-det" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "positive: aged clean integrated unmarked detached worktree must be removed"
+assert_eq "$(jx "$OUT" 'j.removed.some(r=>r.path&&r.path.endsWith("/wt-nm-det")&&r.reason==="no_marker_integrated")')" "true" "positive: detached removal reason no_marker_integrated"
+
+[ -d "$TEST_TMP/wt-nm-dirty" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked dirty worktree must stay"
+[ -d "$TEST_TMP/wt-nm-unmerged" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked unmerged worktree must stay"
+[ -d "$TEST_TMP/wt-nm-recent" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked worktree with activity inside 24 h must stay"
+[ -d "$TEST_TMP/wt-nm-busy" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked worktree with a process cwd inside must stay"
+
+kill "$BUSY_PID" 2>/dev/null; wait "$BUSY_PID" 2>/dev/null
+
+# dirt introduced after classification: the independent cleanliness check keeps it, rc 0
+mk_wt nm-late
+age_wt "$TEST_TMP/wt-nm-late" nm-late
+REAL_GIT="$(command -v git)"
+WRAP="$TEST_TMP/bin"; mkdir -p "$WRAP"
+cat > "$WRAP/git" <<EOF
+#!/usr/bin/env bash
+is_status=0
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "status" ] && [ "\$a" = "--porcelain" ]; then is_status=1; fi
+  prev="\$a"
+done
+"$REAL_GIT" "\$@"
+rc=\$?
+in_late=0
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "-C" ] && [ "\$a" = "$TEST_TMP/wt-nm-late" ]; then in_late=1; fi
+  prev="\$a"
+done
+if [ "\$is_status" = 1 ] && [ "\$in_late" = 1 ] && [ ! -f "$TEST_TMP/late-dirtied" ]; then
+  : > "$TEST_TMP/late-dirtied"
+  echo dirt-after-classify > "$TEST_TMP/wt-nm-late/late.txt"
+  old=\$(( \$(date +%s) - 3 * 86400 ))
+  touch -d "@\$old" "$TEST_TMP/wt-nm-late" 2>/dev/null || true
+fi
+exit \$rc
+EOF
+chmod +x "$WRAP/git"
+OUT_LATE="$(PATH="$WRAP:$PATH" node "$SCRIPT" reap --repo "$SBX" --auto --yes --json)"; RC_LATE=$?
+assert_eq "$RC_LATE" "0" "late dirt: protective dirty keep is not an --auto error"
+[ -d "$TEST_TMP/wt-nm-late" ] && [ -f "$TEST_TMP/wt-nm-late/late.txt" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "late dirt: unmarked tree dirtied after classification must stay with its new file"
+assert_eq "$(jx "$OUT_LATE" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-nm-late")&&k.why==="dirty")')" "true" "late dirt: independent cleanliness check reports dirty"
+
+# git status failure after classification is an error, not a dirty keep
+mk_wt nm-stfail
+age_wt "$TEST_TMP/wt-nm-stfail" nm-stfail
+cat > "$WRAP/git" <<EOF
+#!/usr/bin/env bash
+is_status=0
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "status" ] && [ "\$a" = "--porcelain" ]; then is_status=1; fi
+  prev="\$a"
+done
+in_st=0
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "-C" ] && [ "\$a" = "$TEST_TMP/wt-nm-stfail" ]; then in_st=1; fi
+  prev="\$a"
+done
+if [ "\$is_status" = 1 ] && [ "\$in_st" = 1 ]; then
+  echo status >> "$TEST_TMP/stfail.log"
+  n=\$(grep -c . "$TEST_TMP/stfail.log" || true)
+  if [ "\$n" -ge 2 ]; then echo "forced status failure" >&2; exit 128; fi
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WRAP/git"
+: > "$TEST_TMP/stfail.log"
+OUT_ST="$(PATH="$WRAP:$PATH" node "$SCRIPT" reap --repo "$SBX" --auto --yes --json)"; RC_ST=$?
+assert_eq "$RC_ST" "1" "status failure: --auto exits nonzero"
+[ -d "$TEST_TMP/wt-nm-stfail" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "status failure: worktree must stay"
+assert_eq "$(jx "$OUT_ST" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-nm-stfail")&&/^git status failed/.test(k.why||""))')" "true" "status failure: keep reason is git status failed"
+
+# lifetime lock acquired at removal time: keep, rc 0
+rm -f "$WRAP/git"
+mk_wt nm-lock
+: > "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock"
+printf '.autopilot-worktree.lock\n' >> "$SBX/.git/info/exclude"
+age_wt "$TEST_TMP/wt-nm-lock" nm-lock
+REAL_FLOCK="$(command -v flock)"
+cat > "$WRAP/flock" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "-n" ] && [ "\$2" = "-E" ] && [ "\$3" = "75" ] && [ "\$4" = "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" ]; then
+  rm -f "$TEST_TMP/lock-ready"
+  nohup "$REAL_FLOCK" "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" bash -c 'echo ready > "\$1"; exec sleep 30' _ "$TEST_TMP/lock-ready" </dev/null >/dev/null 2>&1 &
+  echo \$! > "$TEST_TMP/lockpid"
+  held=0
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+    if [ -f "$TEST_TMP/lock-ready" ]; then held=1; break; fi
+    sleep 0.05
+  done
+  [ "\$held" = 1 ] || { echo "lock holder failed to acquire" >&2; exit 1; }
+fi
+exec "$REAL_FLOCK" "\$@"
+EOF
+chmod +x "$WRAP/flock"
+OUT_LK="$(PATH="$WRAP:$PATH" node "$SCRIPT" reap --repo "$SBX" --auto --yes --json)"; RC_LK=$?
+assert_eq "$RC_LK" "0" "lock held at removal: protective skip is not an --auto error"
+[ -d "$TEST_TMP/wt-nm-lock" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "lock held at removal: worktree must stay"
+assert_eq "$(jx "$OUT_LK" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-nm-lock")&&/^lock held/.test(k.why||""))')" "true" "lock held at removal: keep reason is lock held"
+[ -f "$TEST_TMP/lockpid" ] && kill "$(cat "$TEST_TMP/lockpid")" 2>/dev/null || true
+rm -f "$WRAP/flock" "$WRAP/git"
+
+# unmarked removal must not pass --force
+cat > "$WRAP/git" <<EOF
+#!/usr/bin/env bash
+echo "\$@" >> "$TEST_TMP/git-argv.log"
+if printf '%s\n' "\$@" | grep -q 'worktree' && printf '%s\n' "\$@" | grep -q 'remove' && printf '%s\n' "\$@" | grep -q -- '--force'; then
+  echo "unsafe forced removal" >&2
+  exit 1
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WRAP/git"
+mk_wt nm-noforce
+age_wt "$TEST_TMP/wt-nm-noforce" nm-noforce
+: > "$TEST_TMP/git-argv.log"
+PATH="$WRAP:$PATH" node "$SCRIPT" reap --repo "$SBX" --auto --yes --json >/dev/null
+[ ! -d "$TEST_TMP/wt-nm-noforce" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "no-force: clean unmarked worktree must still be removed"
+grep -F -- '--force' "$TEST_TMP/git-argv.log" | grep -q 'worktree' && fail "no-force: unmarked removal must not invoke worktree remove --force" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+
+# negative control: drop the (b) clean gate; dirt after classification must make the dirty-keep assertion go red
+MUT="$TEST_TMP/mut-clean"; mkdir -p "$MUT/scripts"; ln -s "$REPO_ROOT/src" "$MUT/src"
+for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUT/scripts/$(basename "$f")"; done
+rm -f "$MUT/scripts/repo-residue-sweep.js"
+sed_mutant "$SCRIPT" "$MUT/scripts/repo-residue-sweep.js" \
+  's/^function noMarkerWorktreeClean(worktree) {$/function noMarkerWorktreeClean(worktree) { return { state: "clean" }; \/\/ MUTANT: (b) clean gate removed/' \
+  || fail "clean-gate mutation did not apply"
+MSBX="$TEST_TMP/mut-repo"; mkdir -p "$MSBX"
+M() { git -C "$MSBX" -c user.email=t@t -c user.name=t "$@"; }
+M init -q -b develop
+echo a > "$MSBX/a.txt"; M add a.txt; M commit -q -m base
+MBASE="$(M rev-parse HEAD)"
+M worktree add -q "$TEST_TMP/wt-mut-late" -b mut-late "$MBASE" 2>/dev/null
+age_wt "$TEST_TMP/wt-mut-late" mut-late
+rm -f "$TEST_TMP/late-dirtied"
+cat > "$WRAP/git" <<EOF
+#!/usr/bin/env bash
+is_status=0
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "status" ] && [ "\$a" = "--porcelain" ]; then is_status=1; fi
+  prev="\$a"
+done
+"$REAL_GIT" "\$@"
+rc=\$?
+if [ "\$is_status" = 1 ] && [ ! -f "$TEST_TMP/late-dirtied" ]; then
+  : > "$TEST_TMP/late-dirtied"
+  echo dirt-after-classify > "$TEST_TMP/wt-mut-late/late.txt"
+  old=\$(( \$(date +%s) - 3 * 86400 ))
+  touch -d "@\$old" "$TEST_TMP/wt-mut-late" 2>/dev/null || true
+fi
+exit \$rc
+EOF
+chmod +x "$WRAP/git"
+OUT_MUT="$(PATH="$WRAP:$PATH" node "$MUT/scripts/repo-residue-sweep.js" reap --repo "$MSBX" --auto --yes --json)"
+assert_eq "$(jx "$OUT_MUT" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-mut-late")&&k.why==="became dirty")')" "true" "negative control: without the (b) clean gate late dirt is kept as became dirty, not dirty"
+
+# negative control: --force mutant is detected as an attempted unsafe removal (no data-loss requirement)
+MUT2="$TEST_TMP/mut-force"; mkdir -p "$MUT2/scripts"; ln -s "$REPO_ROOT/src" "$MUT2/src"
+for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUT2/scripts/$(basename "$f")"; done
+rm -f "$MUT2/scripts/repo-residue-sweep.js"
+sed_mutant "$SCRIPT" "$MUT2/scripts/repo-residue-sweep.js" \
+  "s/worktree remove \\\"\\\$1\\\"/worktree remove --force \\\"\\\$1\\\"/" \
+  || fail "force-remove mutation did not apply"
+FSBX="$TEST_TMP/mut-force-repo"; mkdir -p "$FSBX"
+F() { git -C "$FSBX" -c user.email=t@t -c user.name=t "$@"; }
+F init -q -b develop
+echo a > "$FSBX/a.txt"; F add a.txt; F commit -q -m base
+FBASE="$(F rev-parse HEAD)"
+F worktree add -q "$TEST_TMP/wt-mut-force" -b mut-force "$FBASE" 2>/dev/null
+age_wt "$TEST_TMP/wt-mut-force" mut-force
+rm -f "$TEST_TMP/force-seen"
+cat > "$WRAP/git" <<EOF
+#!/usr/bin/env bash
+if printf '%s\n' "\$@" | grep -q 'worktree' && printf '%s\n' "\$@" | grep -q 'remove' && printf '%s\n' "\$@" | grep -q -- '--force'; then
+  : > "$TEST_TMP/force-seen"
+  echo "unsafe forced removal" >&2
+  exit 1
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WRAP/git"
+PATH="$WRAP:$PATH" node "$MUT2/scripts/repo-residue-sweep.js" reap --repo "$FSBX" --auto --yes --json >/dev/null
+[ -f "$TEST_TMP/force-seen" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "negative control: --force mutant must be observed as an attempted unsafe removal"
+[ -d "$TEST_TMP/wt-mut-force" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "negative control: intercepting --force must not require destroying the worktree"
+
+finalize_test

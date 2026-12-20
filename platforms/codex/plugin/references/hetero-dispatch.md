@@ -476,8 +476,11 @@ runner). It stays EXPLICIT-only and sits behind a **one-time owner confirmation*
 `status: precondition_failed` and depth 0 must ask the owner once, then run
 `node scripts/run-approval.js confirm-claude-native` (no flag on the dispatch command line grants it). The claude
 child gets a throwaway `CLAUDE_CONFIG_DIR` seeded by `scripts/lib/seed-claude-config.js` with ONLY a mode-0600
-`.credentials.json` (never the real `~/.claude`), removed when the dispatch ends. Review, consult and discuss
-use of `claude-native` is unchanged.
+`.credentials.json` (never the real `~/.claude`), removed when the dispatch ends. The result JSON records
+`credential_source`: the class of directory that supplied the credentials (`env` the seat's current pool config
+dir, `helper` the seat pool resolved through `scripts/lib/pool-dir.js` — `claude_pools_dir` /
+`AUTOPILOT_CLAUDE_POOLS_DIR`, else `~/.claude-pools` — `default` `$HOME/.claude`, or `none` for a token seat with
+no file). Review, consult and discuss use of `claude-native` is unchanged.
 
 **Token-seat refusal on a Claude Code seat.** When `AUTOPILOT_TOKEN_SEAT=1` is set but `CLAUDE_CODE_OAUTH_TOKEN` is missing (and no explicit endpoint auth is set), every claude-native spawn rail (`dispatch-author.sh`, `dispatch-hetero.sh`, `dispatch-review.sh`) refuses with `token seat refused: ...` and exit 78 instead of falling back to the host login. The refusal text also says what to do: inside a Claude Code session, use the Agent tool with `model: fable` (or the needed model) instead of a claude-native runner. Do not export a token to get around it.
 

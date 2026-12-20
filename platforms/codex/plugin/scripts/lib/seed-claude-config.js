@@ -123,7 +123,9 @@ if (seatErr) fail(seatErr);
 // CLAUDE_CONFIG_DIR, then CLAUDE_SECURESTORAGE_CONFIG_DIR (both when set) — tier "env". A profile
 // dir often holds no credentials (profile-link never links them); then the repo's seat-pool
 // helper (lib/pool-mech-route.js seatPool: AUTOPILOT_ACCOUNT, else the <name> of a
-// CLAUDE_CONFIG_DIR=.../.claude-profiles/<name> path), resolved under $HOME — tier "helper".
+// CLAUDE_CONFIG_DIR=.../.claude-profiles/<name> path), resolved through the repo's pool-directory
+// resolver (lib/pool-dir.js: the claude_pools_dir config.json key, else $HOME/.claude-pools) —
+// tier "helper".
 // Last the plain default $HOME/.claude/.credentials.json, which may itself be a symlink into
 // another account dir — tier "default". stat follows that symlink. A missing file falls through
 // to the next tier. Never the passwd home when HOME is set, so a fixture HOME cannot pick up the
@@ -138,11 +140,13 @@ function credentialCandidates(env) {
     // The repo's seat-pool helper (pool-mech-route.js): AUTOPILOT_ACCOUNT when it matches its
     // grammar, else the <name> of a CLAUDE_CONFIG_DIR=.../.claude-profiles/<name> path. Pure
     // (no fs, no clock). The name is validated before it joins a path, so nothing from the
-    // environment can escape $HOME; no directory is ever hardcoded.
+    // environment can escape the pools root; the root itself comes from the repo's
+    // pool-directory resolver (lib/pool-dir.js), never hardcoded here.
     ({ seatPool } = require('./pool-mech-route'));
+    const { poolsDir } = require('./pool-dir');
     const poolName = seatPool(env);
     if (poolName && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(poolName)) {
-      list.push({ source: 'helper', file: path.join(home, '.claude-pools', poolName, '.credentials.json') });
+      list.push({ source: 'helper', file: path.join(poolsDir(env, home), poolName, '.credentials.json') });
     }
   } catch { /* helper unusable: fall through to the default */ }
   list.push({ source: 'default', file: path.join(home, '.claude', '.credentials.json') });

@@ -9501,12 +9501,34 @@ fi
 #                                            //   when defined, else the fetch URL) resolves to the same repository as
 #                                            //   origin before pushing, and refuse (refused receipt) when it does not.
 #   }
-# The task body is this JSON on `fleet task create "<title>" --to "<target>"` stdin.
+# The task is SENT with `fleet dispatch <target> [flags] <text>` — the only task-creating
+# verb the fleet CLI actually ships (`fleet task create` does NOT exist: the real CLI
+# answers `usage: fleet task list` and exits non-zero, which is how the
+# offload_target_unavailable red path was first hit on live). The body rides as the
+# positional <text> (`fleet dispatch --help`: no --body-file, no stdin): the first line is
+# the title and the payload JSON is the LAST line of the task text, one line, verbatim
+# (JSON.stringify; the inline brief is capped at 60000 bytes precisely so the text stays
+# inside the OS per-argument limit).
 # The executor answers on the SAME task: a terminal line `[dispatch:<role>] <run_id>
 # <status> sha=<sha> log=<path|->` first, then one comment `[offload:json] <ref>` whose
 # ref is the `fleet upload` artifact of the COMPLETE result JSON (rail stdout verbatim —
 # the frozen contract; refused/failed results carry no branch, so the artifact is the
 # only complete-result channel for them).
+#
+# RECEIVING END — NOT IN THIS REPO YET. The build-host intake adapter is a separate
+# prerequisite ticket (plan 2026-12-20-ctl-dispatch-offload.md §0/§4: the existing
+# scripts/lane-pipe intake supports none of the contract, and this repo deliberately
+# ships no resident receiver of its own). Until that adapter is deployed on the build
+# host, the target seat must be driven BY HAND from the task text:
+#   1. read the task on the target seat (the console / fleet inbox); the payload JSON
+#      is the LAST line of its text (schema 1, kind "hetero_dispatch");
+#   2. run scripts/dispatch-hetero.sh on the build host with the payload's fields as
+#      the corresponding rail flags (--branch, --runner, --model, --effort, --timeout,
+#      --idle-timeout, --publish-branch, …), writing payload.brief to a prompt file
+#      for --prompt-file;
+#   3. after the rail ends: `fleet upload <result.json> --summary …`, then answer on
+#      the SAME task — the terminal receipt line first (`fleet task update`, the
+#      progress field), then the `[offload:json] <ref>` comment (`fleet task comment`).
 
 offload_fleet_bin() {
   local b="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
@@ -10012,37 +10034,73 @@ process.stdout.write(JSON.stringify(payload) + "\n");
     >"$payload_file" 2>/dev/null \
     || { rm -f "$payload_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_payload_failed" "cannot build the offload payload (the brief is read inline from its file; a read failure refuses, never shortens the contract)"; }
 
-  # --- send: fleet task create on the target seat, body on stdin ---
-  # A create that fails or returns no id is AMBIGUOUS: the request reached the server, so
+  # --- send: fleet dispatch to the target seat, payload as the task text ---
+  # A send that fails or returns no id is AMBIGUOUS: the request reached the server, so
   # the task may exist even though this process saw no id (timeout, lost reply, a non-zero
   # exit after acceptance). Marking that "not dispatched, zero activity" is the
   # duplicate-dispatch hazard: a caller reading the receipt would re-dispatch the same
   # unit. From here on the phase is "submitted" and the counters unknown — see
   # offload_refuse. (MUST-FIX offload-create-uncertain.)
+  # The task text is positional (fleet dispatch --help: no --body-file, no stdin):
+  # first line = title, payload JSON = the last line, verbatim.
   local title="hetero offload: ${BRANCH:-<branch>}"
+  local task_text=""
+  task_text="$(cat "$payload_file")" || task_text=""
+  if [ -z "$task_text" ]; then
+    rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
+    offload_refuse "offload_payload_failed" "the offload payload is empty or unreadable; refusing to send an empty dispatch text"
+  fi
+  local -a send_args=()
+  # The hub refuses a dispatch without --size; when a size resolved, this is the same
+  # classified value the local path stamps — never an invented one (the size source
+  # contract is "never guessed"): an empty size sends without the flag and the hub's
+  # own refusal surfaces through offload_target_unavailable.
+  [ -n "${DISPATCH_SIZE_VALUE:-}" ] && send_args+=(--size "$DISPATCH_SIZE_VALUE")
+  # Nest under the caller's fleet task when there is one; otherwise this is deliberately
+  # a root (a shell dispatch has no "current task" to inherit).
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    send_args+=(--parent "$HETERO_FLEET_TASK_ID")
+  else
+    send_args+=(--root new)
+  fi
   OFFLOAD_PHASE="submitted"
   rc=0
-  offload_capture timeout 60 "$fleet_bin" task create "$title" --to "$OFFLOAD_TARGET" <"$payload_file" || rc=$?
+  offload_capture timeout 60 "$fleet_bin" dispatch "$OFFLOAD_TARGET" "${send_args[@]}" "${title}"$'\n\n'"${task_text}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
   fi
   if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
-    printf 'dispatch-hetero: warn: fleet task create stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
+    printf 'dispatch-hetero: warn: fleet dispatch stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
   fi
   task_id="$(printf '%s' "$out" | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
+  // fleet dispatch answers with a success JSON line carrying ok:true and message_id
+  // (the created task id). Progress lines around it may echo OTHER ids (the parent the
+  // send nested under), so the structured field wins over any raw ULID scan; the old
+  // bare-id scan stays as the fallback for a shim that prints only the id.
+  for (const line of String(s).split("\n")) {
+    const t = line.trim();
+    if (!t.startsWith("{") || !t.endsWith("}")) continue;
+    try {
+      const j = JSON.parse(t);
+      if (j && j.ok === true && typeof j.message_id === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(j.message_id.trim())) {
+        process.stdout.write(j.message_id.trim());
+        return;
+      }
+    } catch { /* not JSON; keep scanning */ }
+  }
   const m = String(s).match(/\b[0-9A-HJKMNP-TV-Z]{26}\b/) || String(s).match(/\b[0-9A-Za-z]{20,}\b/);
   if (m) process.stdout.write(m[0]);
 });' 2>/dev/null)"
   if [ -z "$task_id" ]; then
-    # Same ambiguity as a failed create: no id back does not prove no task exists. The
+    # Same ambiguity as a failed send: no id back does not prove no task exists. The
     # phase is already "submitted" (set above the call) and the counters stay unknown.
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} returned no task id; the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} returned no task id; the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
   fi
   OFFLOAD_TASK_ID="$task_id"
   OFFLOAD_PHASE="submitted"

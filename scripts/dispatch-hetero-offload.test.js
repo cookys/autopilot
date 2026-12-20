@@ -13,7 +13,7 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 //
 // The fleet CLI is a stub (style: ticket-run-completion-gates.test.js — a script
 // answering only the verbs the rail calls, recording every call); a local bare repo
-// is the origin. The stub also simulates the build-host executor: on `task create`
+// is the origin. The stub also simulates the build-host executor: on `dispatch`
 // it materialises the executor side (commit the branch on origin, push it, write the
 // result JSON artifact, answer on the task: terminal receipt line first, then the
 // `[offload:json]` comment — in that order).
@@ -152,7 +152,7 @@ function railEnv(dir, opts = {}) {
   return { env, bin };
 }
 
-// The executor simulation the stub runs on `task create`. Modes:
+// The executor simulation the stub runs on `dispatch`. Modes:
 //   ok        — commit the branch on origin, push it, publish the result JSON artifact,
 //               answer: terminal receipt line (task update) first, [offload:json] after.
 //   diverged  — same, plus a SECOND unrelated commit pushed to the same branch after
@@ -215,14 +215,29 @@ function readStdin() {
 }
 
 const args = process.argv.slice(2);
-if (args[0] === 'task' && args[1] === 'create') {
+if (args[0] === 'dispatch') {
+  // The rail's send verb: fleet dispatch <target> [flags] <text>. The payload JSON is
+  // the LAST line of the positional task text (first line = the title); stdin is
+  // recorded too, to prove the payload no longer rides on it.
   const body = readStdin();
-  log('task create ' + args.slice(2).join(' '));
+  const text = String(args[args.length - 1] || '');
+  log('dispatch ' + args.slice(1, -1).join(' ') + ' <text:' + text.length + ' bytes>');
   let payload = null;
-  try { payload = JSON.parse(body); } catch { payload = null; }
+  try { payload = JSON.parse(text.split('\\n').pop()); } catch { payload = null; }
   fs.writeFileSync(w.payload, JSON.stringify(payload));
+  fs.writeFileSync(w.text, text);
+  fs.writeFileSync(w.stdin, body);
+  if (mode === 'send_fails') {
+    // Negative control: the send itself fails (rc != 0) — the controller must refuse
+    // with offload_target_unavailable and never fall back to a local run.
+    log('dispatch failed (send_fails mode)');
+    process.stderr.write('fleet: hub refused the dispatch\\n');
+    process.exit(7);
+  }
   // A real fleet task id is a ULID: Crockford base32 (no I, L, O, U), 26 chars — the happy path
   // asserts offload.task against that shape, so the stub must not invent an id outside it.
+  // The real CLI answers with a success JSON line (ok:true, message_id) — the shape the
+  // controller's structured id read prefers over a raw ULID scan.
   const taskId = '01M0FF40ADTESTTASK0000000A';
   const branch = payload && payload.branch ? payload.branch : 'feat/offload';
 
@@ -237,7 +252,7 @@ if (args[0] === 'task' && args[1] === 'create') {
     git(mainRepo, ['commit', '-q', '-m', 'diverged']);
     git(mainRepo, ['push', '-q', 'origin', 'refs/heads/' + branch]);
     git(mainRepo, ['checkout', '-q', 'develop']);
-    process.stdout.write(taskId + '\\n');
+    process.stdout.write(JSON.stringify({ ok: true, message_id: taskId }) + '\\n');
     process.exit(0);
   }
 
@@ -338,8 +353,18 @@ if (args[0] === 'task' && args[1] === 'create') {
     // A diagnostic ULID on stderr must never be taken as the created task id.
     process.stderr.write('warn: diagnostic 01M0FF40ADTESTTASK0000000B extra\\n');
   }
-  process.stdout.write(taskId + '\\n');
+  process.stdout.write(JSON.stringify({ ok: true, message_id: taskId }) + '\\n');
   process.exit(0);
+}
+// Negative control (red): the REAL fleet CLI has no 'task create' subcommand — it prints
+// its usage line and exits non-zero. The stub answers the removed verb exactly so, which
+// makes a rail regression to the old call shape fail the send here (and the send-verb
+// test asserts the log never contains it).
+if (args[0] === 'task' && args[1] === 'create') {
+  log('task create ' + args.slice(2).join(' '));
+  process.stdout.write('usage: fleet task list\\n');
+  process.stderr.write('error: unknown command "task create"\\n');
+  process.exit(2);
 }
 if (args[0] === 'task' && args[1] === 'update') {
   log('task update ' + args.slice(2).join(' '));
@@ -428,6 +453,8 @@ function setupFixture(dir, opts = {}) {
     baseSha,
     calls: path.join(dir, 'fleet-calls.log'),
     payload: path.join(dir, 'payload.json'),
+    text: path.join(dir, 'task-text.txt'),
+    stdin: path.join(dir, 'task-stdin.txt'),
     result: path.join(dir, 'result.json'),
     ref: path.join(dir, 'ref.txt'),
     head: path.join(dir, 'head.txt'),
@@ -760,12 +787,16 @@ test('offload readback: a mutually consistent wrong-run pair is refused (submitt
   assert.strictEqual(artifact.run_id, wrongRun, 'artifact must carry the same wrong run id');
 });
 
-test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 330000 }, () => {
+test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 400000 }, () => {
   const dir = mk('offload-noref-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
   const { env, w, cloneRepo } = fx;
 
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { timeout: '1s', spawnTimeout: 320000 });
+  // The rail's watch bound is wall_seconds + a 300s courier grace
+  // (offload_wait_seconds_bound): a 1s fixture waits 301s before it may refuse an
+  // incomplete receipt pair, so the spawn budget must clear that wait plus fixture
+  // setup — 320s did not (the test died mid-watch). 390s does.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { timeout: '1s', spawnTimeout: 390000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit when the artifact ref is missing\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
@@ -877,7 +908,7 @@ process.exit(0);
   assert.strictEqual('offload' in parsed, false, `offload block must be absent when the target is unset\n${combined}`);
   // No fleet task was sent to any target seat.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), `no fleet task create when the target is unset\n${calls}`);
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch when the target is unset\n${calls}`);
 });
 
 // ── review MUST-FIX round (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN) ──
@@ -993,9 +1024,9 @@ test('offload strict contract: refused before task creation when the target is s
   assert.strictEqual(parsed.status, 'refused', `strict-contract offload must be refused, not dispatched\n${combined}`);
   const errText = `${parsed.error || ''} ${parsed.reason || ''}`;
   assert.match(errText, /strict|contract/i, `refusal must name the strict-contract binding\n${combined}`);
-  // BEFORE task creation: no fleet task create on the stub, no payload written.
+  // BEFORE task creation: no fleet dispatch on the stub, no payload written.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), `no fleet task create for a strict-contract offload\n${calls}`);
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch for a strict-contract offload\n${calls}`);
   assert.ok(!fs.existsSync(w.payload), 'no offload payload may be built for a strict-contract offload');
   // Refusal schema: branch null (the controller's own validator rejects a string branch
   // on a non-committed result) and no false activity counters.
@@ -1033,7 +1064,7 @@ test('offload base binding: a commit not descending from the submitted base is r
 // the real phase, the task id, dispatcher_called true and null (unknown) counters; and
 // every controller-generated refusal carries branch null, the shape the controller's
 // own result validator requires for non-committed results.
-test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 330000 }, () => {
+test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 400000 }, () => {
   const dir = mk('offload-acct-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
   const { env, w, cloneRepo } = fx;
@@ -1042,7 +1073,9 @@ test('offload refusal accounting: a post-submission refusal reports the phase, t
   fs.writeFileSync(w.receiptLine, '');
   fs.writeFileSync(w.ref, '');
 
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', timeout: '1s', spawnTimeout: 320000 });
+  // Same budget reasoning as the missing-ref test above: the rail waits wall + a 300s
+  // courier grace before it may refuse, so the spawn budget must clear that wait.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', timeout: '1s', spawnTimeout: 390000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
@@ -1058,9 +1091,10 @@ test('offload refusal accounting: a post-submission refusal reports the phase, t
   assert.strictEqual(parsed.mutation_attempts, null, 'remote mutations are unknown, not zero');
   assert.strictEqual(parsed.gate_attempts, null, 'remote gate attempts are unknown, not zero');
   assert.strictEqual(parsed.resources_created, null, 'remote resources are unknown, not zero');
-  // The task create DID happen on the stub (negative control on the accounting claim).
+  // The task send DID happen on the stub (negative control on the accounting claim), as
+  // `fleet dispatch <target>` — the verb the fleet CLI actually ships.
   const calls = fs.readFileSync(w.calls, 'utf8');
-  assert.ok(calls.includes('task create'), `fixture must have created the task\n${calls}`);
+  assert.ok(calls.includes('dispatch ns/build/courier '), `fixture must have dispatched the task\n${calls}`);
 });
 
 // MUST-FIX publish-remote-option: a leading-dash --publish-branch value is a Git
@@ -1085,7 +1119,7 @@ process.exit(0);
   assert.match(errText, /dash|remote|option/i, `the refusal must name the dash/option problem\n${combined}`);
   // No engine ran and no push happened.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), combined);
+  assert.ok(!/^dispatch /m.test(calls), combined);
 });
 
 // ── review MUST-FIX round, take 2 (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN):
@@ -1115,7 +1149,7 @@ test('offload publish guard: a pushurl diverging from origin is refused before t
   assert.strictEqual(parsed.reason, 'offload_publish_remote_mismatch', combined);
   // BEFORE task creation: the guard runs at payload time, not after submission.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), `no fleet task create for a divergent pushurl\n${calls}`);
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch for a divergent pushurl\n${calls}`);
   // Nothing landed in the "other" repository either.
   const otherHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-pushurl'],
     { cwd: otherDir, encoding: 'utf8', env });
@@ -1298,7 +1332,7 @@ test('offload publish guard: an SCP-style origin with a nested repository path i
   assert.notStrictEqual(parsed.reason, 'offload_publish_remote_mismatch',
     `an SCP-style nested origin must not be classified as a local path\n${combined}`);
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(calls.includes('task create'),
+  assert.ok(/^dispatch /m.test(calls),
     `the SCP-style origin must pass the publish guard and create a task\n${combined}\n${calls}`);
   assert.strictEqual(res.status, 0, `the hermetic SCP fetch must finish the run\n${combined}`);
   assert.strictEqual(parsed.status, 'committed',
@@ -1410,7 +1444,7 @@ exec '${realNode.replace(/'/g, `'\\''`)}' "$@"
   assert.strictEqual(parsed.offload && parsed.offload.target, 'ns/build/courier', combined);
 });
 
-test('offload mixed output: task create/show stderr is not parsed as machine stdout', { timeout: 90000 }, () => {
+test('offload mixed output: dispatch/show stderr is not parsed as machine stdout', { timeout: 90000 }, () => {
   const dir = mk('offload-mix-fleet-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', stderrNoise: true });
   const { env, cloneRepo } = fx;
@@ -1422,6 +1456,69 @@ test('offload mixed output: task create/show stderr is not parsed as machine std
   assert.strictEqual(parsed.status, 'committed', combined);
   assert.strictEqual(parsed.offload && parsed.offload.task, '01M0FF40ADTESTTASK0000000A',
     `task id must come from stdout, not a diagnostic ULID on stderr\n${combined}`);
+});
+
+// The send verb: the rail creates the task with `fleet dispatch <target>` — the only
+// task-creating verb the fleet CLI actually ships. RED control: the stub answers the
+// removed `task create` the way the real CLI does (usage + exit 2), so a regression to
+// the old call shape fails the send (offload_target_unavailable) instead of passing.
+test('offload send verb: fleet dispatch <target> with the payload intact, never task create', { timeout: 90000 }, () => {
+  const dir = mk('offload-sendverb-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, fleetBin } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-send');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed && parsed.status, 'committed', combined);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  // GREEN: the send went out as `fleet dispatch <target>`. A resolved size rides as
+  // --size (the hub refuses a dispatch without one); this fixture resolves none — the
+  // size source contract is "never guessed" — and an explicit parent/root is always
+  // carried (a shell dispatch has no current task to inherit a parent from).
+  assert.match(calls, /^dispatch ns\/build\/courier /m,
+    `send must be \`fleet dispatch <target> ...\`\n${calls}`);
+  assert.match(calls, / --parent [0-9A-HJKMNP-TV-Z]{26} | --root new /m,
+    `send must carry an explicit parent or root\n${calls}`);
+  // RED control armed: the stub refuses the removed verb exactly like the real CLI.
+  const probe = cp.spawnSync(fleetBin, ['task', 'create', 'x', '--to', 'y'], { encoding: 'utf8', env });
+  assert.strictEqual(probe.status, 2, `the stub must answer the removed verb like the real CLI\n${probe.stdout || ''}`);
+  assert.match(probe.stdout || '', /usage: fleet task list/);
+  assert.ok(!calls.includes('task create'), `the rail must never call the removed task create verb\n${calls}`);
+
+  // The payload rode in the task text (the positional argument), never on stdin.
+  const stdin = fs.readFileSync(w.stdin, 'utf8');
+  assert.strictEqual(stdin, '', 'the payload must not ride on stdin any more');
+  const text = fs.readFileSync(w.text, 'utf8');
+  const payload = JSON.parse(text.split('\n').pop());
+  assert.strictEqual(payload.schema, 1);
+  assert.strictEqual(payload.kind, 'hetero_dispatch');
+  assert.strictEqual(payload.branch, 'feat/offload-send');
+});
+
+// The send failed (the shim exits non-zero): the controller refuses with
+// offload_target_unavailable — never a silent local fallback. The phase is already
+// "submitted" when the send is attempted (the ambiguity contract: the task may exist
+// server-side), so the refusal reports the submitted phase, no task id (none came
+// back) and unknown counters — never a false zero.
+test('offload send failure: a non-zero fleet dispatch refuses offload_target_unavailable', { timeout: 90000 }, () => {
+  const dir = mk('offload-sendfail-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'send_fails' });
+  const { env, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-sendfail');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_target_unavailable', combined);
+  assert.strictEqual(parsed.branch, null, combined);
+  assert.strictEqual(parsed.offload && parsed.offload.task, null,
+    `no id back means the refusal claims no task\n${combined}`);
+  assert.strictEqual(parsed.offload && parsed.offload.phase, 'submitted', combined);
+  assert.strictEqual(parsed.dispatcher_called, true, combined);
+  assert.strictEqual(parsed.model_calls, null, 'remote model calls are unknown, not zero');
 });
 
 // MUST-FIX offload-receipt-race: the terminal progress update can wake fleet watch

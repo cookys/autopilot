@@ -82,7 +82,7 @@ chmod +x "$CR_LAUNCHER"
 OUT="$(AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP=/nonexistent AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "blind cleanroom with missing bwrap is exit 2"
 assert_contains "$OUT" 'bwrap not found' "missing bwrap names bwrap"
 
@@ -92,7 +92,7 @@ OUT="$(CR_LAUNCH_LOG="$CR_LAUNCH_LOG" CR_LAUNCH_ARGV="$CR_LAUNCH_ARGV" CR_PREFLI
   AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP="$CR_BWRAP" AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$TEST_TMP/no-such-auth.json" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "explicit credential override that is missing is exit 2"
 assert_contains "$OUT" 'codex credential file not found: AUTOPILOT_CLEANROOM_CODEX_AUTH=' "missing explicit credential override is named, not silently replaced"
 
@@ -102,7 +102,7 @@ OUT="$(CR_LAUNCH_LOG="$CR_LAUNCH_LOG" CR_LAUNCH_ARGV="$CR_LAUNCH_ARGV" CR_PREFLI
   AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP="$CR_BWRAP" AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "preflight failure is exit 2"
 assert_contains "$OUT" 'cleanroom runtime unusable: userns blocked' "preflight stderr is named"
 assert_eq "0" "$(grep -cx launch "$CR_LAUNCH_LOG")" "failed preflight never calls launch mode"
@@ -114,7 +114,7 @@ OUT="$(TMPDIR="$PF_ISOLATED" CR_LAUNCH_LOG="$CR_LAUNCH_LOG" CR_LAUNCH_ARGV="$CR_
   AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP="$CR_BWRAP" AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "isolated preflight failure is exit 2"
 assert_contains "$OUT" 'cleanroom runtime unusable: userns blocked' "isolated preflight stderr is named"
 assert_eq "0" "$(find "$PF_ISOLATED" -name 'dispatch-review-cleanroom-preflight-*' | wc -l | tr -d ' ')" "preflight failure leaves no cleanroom preflight temp"
@@ -125,7 +125,7 @@ OUT="$(TMPDIR="$PF_ISOLATED" CR_LAUNCH_LOG="$CR_LAUNCH_LOG" CR_LAUNCH_ARGV="$CR_
   AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP="$CR_BWRAP" AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "isolated preflight success still reviews"
 assert_eq "0" "$(find "$PF_ISOLATED" -name 'dispatch-review-cleanroom-preflight-*' | wc -l | tr -d ' ')" "preflight success leaves no cleanroom preflight temp"
 rm -rf "$PF_ISOLATED"
@@ -142,7 +142,7 @@ TMPDIR="$PF_ISOLATED" CR_LAUNCH_LOG="$CR_LAUNCH_LOG" CR_LAUNCH_ARGV="$CR_LAUNCH_
   AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP="$CR_BWRAP" AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_CODEX" >/dev/null 2>&1 &
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_CODEX" >/dev/null 2>&1 &
 SCRIPT_PID=$!
 PF_SEEN=""
 for _pf_i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -173,7 +173,7 @@ OUT="$(CR_LAUNCH_LOG="$CR_LAUNCH_LOG" CR_LAUNCH_ARGV="$CR_LAUNCH_ARGV" \
   AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP="$CR_BWRAP" AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_BADBIN/codex" 2>&1)"; EXIT=$?
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_BADBIN/codex" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "codex without code-mode-host is exit 2"
 assert_contains "$OUT" 'codex binary directory unresolved' "missing helper names unresolved directory"
 
@@ -219,7 +219,7 @@ OUT="$(CR_LAUNCH_LOG="$CR_LAUNCH_LOG" CR_LAUNCH_ARGV="$CR_LAUNCH_ARGV" \
   AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$CR_PKT" \
   AUTOPILOT_CLEANROOM_BWRAP="$CR_BWRAP" AUTOPILOT_CLEANROOM_LAUNCHER="$CR_LAUNCHER" \
   AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_CODEX" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "parity extension: cleanroom launch succeeds via stub launcher"
 assert_eq "1" "$(grep -cx launch "$CR_LAUNCH_LOG")" "parity extension: launcher launch mode was called exactly once"
 

@@ -5,6 +5,12 @@ export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi bina
 # stub is never invoked. An ordinary seat (no flag) is unchanged.
 # The stub writes only the sha256. It never writes the token.
 . "$(dirname "$0")/lib.sh"
+# Default /tmp/autopilot-ticket-locks-<uid> is shared with every other suite that uses
+# lib.sh's synthetic AUTOPILOT_FLEET_TASK; a leftover flock there makes dispatch-hetero
+# answer lane_busy (exit 0) and the hetero cases never reach the token-seat guard.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 unset CLAUDE_CODE_OAUTH_TOKEN AUTOPILOT_TOKEN_SEAT AUTOPILOT_ENDPOINTS_ENV ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME"
@@ -180,7 +186,8 @@ run_cc() { ANTHROPIC_BASE_URL="$FAKE_URL" ANTHROPIC_AUTH_TOKEN="$FAKE_AUTH" run_
 reset_stub
 OUT="$(CLAUDE_CODE_OAUTH_TOKEN="$TOKEN_A" run_cc feat/cc-inherit)"; RC=$?
 assert_file_exists "$INVOKED" "(hetero cc-shim inherit) stub was invoked (rc=$RC)"
-assert_eq "$(see_sha)" "$EXPECT" "(hetero cc-shim inherit) child sha prefix ${EXPECT:0:8}"
+# 3d53e906fe: cc-shim exec unsets CLAUDE_CODE_OAUTH_TOKEN so the child cannot fall back to host login.
+assert_eq "$(see_sha)" "$EMPTY_SHA" "(hetero cc-shim inherit) child does not receive the parent oauth token"
 # endpoint + auth token -> allowed
 reset_stub
 OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_cc feat/cc-ep-auth)"; RC=$?

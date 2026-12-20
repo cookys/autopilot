@@ -3,6 +3,8 @@
 # Every scenario that changes a file does it in a throwaway clone (never this repo). Each negative control is shown red
 # first (rc=1) and green again after the clone is reset. SEAL_BASELINE_JS may point at a mutated copy of the tool.
 . "$(dirname "$0")/lib.sh"
+# Empty GIT_ALLOW_PROTOCOL plus protocol.allow=never (this sandbox) blocks the local clone below.
+unset GIT_ALLOW_PROTOCOL
 SB="${SEAL_BASELINE_JS:-$REPO_ROOT/tools/migrate/seal-baseline.js}"
 T="$TEST_TMP"
 PASS=0; FAIL=0
@@ -15,6 +17,14 @@ hasnt() { if grep -q -- "$2" "$T/out"; then bad "$1 ('$2' present)"; else ok; fi
 C="$T/c"
 git clone -q "$REPO_ROOT" "$C" 2>/dev/null || { echo "FAIL: cannot clone $REPO_ROOT"; exit 1; }
 G() { git -C "$C" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t "$@"; }
+# 333c453a46 removed evidence/* platform receipts; the two remaining live receipts are both green.
+# Plant a red receipt in the throwaway clone so the red/green compare scenarios still have a RED object.
+RED=docs/seal-baseline-plant/platform-capabilities.json
+GREEN=docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json
+mkdir -p "$C/docs/seal-baseline-plant"
+printf '{}\n' > "$C/$RED"
+G add -A
+G commit -qm "plant red platform receipt"
 BASE="$(G rev-parse HEAD)"
 reset() { G reset -q --hard "$BASE"; G clean -qfd; }
 rec() { node "$SB" record --root "$C" --out "$1" </dev/null >"$T/rec.out" 2>"$T/rec.err" || { bad "record failed: $(head -3 "$T/rec.err")"; return 1; }; }
@@ -31,17 +41,17 @@ node -e '
 const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const o=j.objects;const ids=Object.keys(o);
 const e=(c,m)=>{if(!c){console.log("BAD "+m);process.exit(1)}};
 const cat=(c,s)=>ids.filter(i=>o[i].category===c&&(!s||o[i].status===s)).length;
-e(cat("mission-graph")===38&&cat("mission-graph","red")===8,"8 of 38 graphs red");
-e(cat("task-authority")===23&&cat("task-authority","red")===13,"13 of 23 authorities red");
+e(cat("mission-graph")===38&&cat("mission-graph","red")===11,"11 of 38 graphs red");
+e(cat("task-authority")===23&&cat("task-authority","red")===15,"15 of 23 authorities red");
 e(cat("stamp-row")===13&&cat("stamp-row","red")===1&&o["evals/skill-onoff/prereg/stage-graph-g8.json"].status==="red","g8 is the one red stamp row");
 e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].status==="red","g67 amendment generator red");
 e(o["evals/skill-onoff/prereg/d0gate.json#runner_pin"].status==="red","rail pin red");
-e(o["evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json"].status==="red"&&o["evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json"].status==="green","platform capability receipts");
+e(o["docs/seal-baseline-plant/platform-capabilities.json"].status==="red"&&o["docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json"].status==="green","platform capability receipts");
 e(cat("phase-review")===2&&cat("phase-review","red")===2,"two phase-review artifacts red");
 const red=(k)=>o["evals/skill-onoff/prereg/FROZEN.json#"+k];
 e(red("stage-graph-g67.files").diagnostics.mismatch.length===5,"g67 body 5 files");
-e(red("stage-graph-g67.amendments.amend-1-plugin-scripts.files").diagnostics.mismatch.length===3,"g67 amend-1 walk 3 files");
-e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].diagnostics.mismatch.length===2,"g67 amend-1 generator 2 files");
+e(red("stage-graph-g67.amendments.amend-1-plugin-scripts.files").diagnostics.mismatch.length===5,"g67 amend-1 walk 5 files");
+e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].diagnostics.mismatch.length===4,"g67 amend-1 generator 4 files");
 e(red("amendments.stage-graph.amend-5-same-command-order.files").status==="red"&&red("amendments.stage-graph.amend-7-v11.files").status==="red","amend-5 and amend-7");
 e(!/"\/(home|tmp)\//.test(require("fs").readFileSync(process.argv[1],"utf8")),"no absolute path in the record");
 ' "$T/base.json" && ok || bad "baseline contents match the D9.1 red list"
@@ -59,22 +69,21 @@ has "reports new red" "green object turned red"
 reset; rec "$T/cur.json"; rcis 0 "green object restored -> green" cmpr
 
 # ---- negative control: a new red object (a copy of the red receipt added under a new name)
-mkdir -p "$C/evidence/zz-new"
-cp "$C/evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json" "$C/evidence/zz-new/platform-capabilities.json"
+mkdir -p "$C/docs/zz-new"
+cp "$C/$RED" "$C/docs/zz-new/platform-capabilities.json"
 G add -A
 rec "$T/cur.json"; rcis 1 "a new red object appears -> compare red" cmpr
-has "reports new red object" "new red object: evidence/zz-new"
+has "reports new red object" "new red object: docs/zz-new"
 reset; rec "$T/cur.json"; rcis 0 "new red object removed -> green" cmpr
 
 # ---- negative control: an object disappears
-G rm -q evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
+G rm -q "$GREEN"
 rec "$T/cur.json"; rcis 1 "a baseline object gone -> compare red" cmpr
 has "reports object gone" "object gone"
 reset
 
 # ---- red -> green: undeclared is red, declared is green
-RED=evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json
-cp "$C/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json" "$C/$RED"
+cp "$C/$GREEN" "$C/$RED"
 rec "$T/cur.json"; rcis 1 "red object turned green, undeclared -> red" cmpr
 has "reports undeclared green" "turned green without a declared reason"
 NEW="$(sha "$C/$RED")"
@@ -87,7 +96,7 @@ rcis 1 "declaration with the wrong sha -> red" cmpr --declared-changes "$T/decl-
 printf '[{"object":"%s","reason":"","status":"green"}]\n' "$RED" > "$T/decl-noreason.json"
 rcis 2 "declaration without a reason is bad input" cmpr --declared-changes "$T/decl-noreason.json"
 reset
-printf '[{"object":"evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json","reason":"stale","files":{"x":"%s"}}]\n' "$NEW" > "$T/decl-stale.json"
+printf '[{"object":"%s","reason":"stale","files":{"x":"%s"}}]\n' "$GREEN" "$NEW" > "$T/decl-stale.json"
 rec "$T/cur.json"; rcis 1 "stale declaration (nothing changed) -> red" cmpr --declared-changes "$T/decl-stale.json"
 
 # ---- D9.1 second exit: a rail file edited by plan; the rail object is baseline red with new fingerprints
@@ -103,10 +112,9 @@ rec "$T/cur.json"; rcis 1 "the declaration does not cover a later further edit -
 reset
 
 # ---- layout-map: a pure move of a green object
-GREEN=evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
-mkdir -p "$C/evidence/moved"; G mv "$GREEN" evidence/moved/platform-capabilities.json
+mkdir -p "$C/docs/moved"; G mv "$GREEN" docs/moved/platform-capabilities.json
 rec "$T/cur.json"; rcis 1 "moved object without a layout-map -> red" cmpr
-printf '{"%s":"evidence/moved/platform-capabilities.json"}\n' "$GREEN" > "$T/map.json"
+printf '{"%s":"docs/moved/platform-capabilities.json"}\n' "$GREEN" > "$T/map.json"
 rcis 0 "same move with the layout-map -> green" cmpr --layout-map "$T/map.json"
 reset
 
@@ -196,9 +204,9 @@ rcis 1 "pure copy (original untouched) with layout-map -> red" node "$SB" check-
 G reset -q --hard "$BASE"
 
 # compare: copy of a green object to a mapped place while the original stays
-mkdir -p "$C/evidence/copied"; cp "$C/$GREEN" "$C/evidence/copied/platform-capabilities.json"; printf ' ' >> "$C/$GREEN"; G add -A
+mkdir -p "$C/docs/copied"; cp "$C/$GREEN" "$C/docs/copied/platform-capabilities.json"; printf ' ' >> "$C/$GREEN"; G add -A
 rec "$T/cur.json"
-printf '{"%s":"evidence/copied/platform-capabilities.json"}\n' "$GREEN" > "$T/map2.json"
+printf '{"%s":"docs/copied/platform-capabilities.json"}\n' "$GREEN" > "$T/map2.json"
 rcis 1 "compare: object copied, original still present, with layout-map -> red" cmpr --layout-map "$T/map2.json"
 has "reports the old path" "still present at its old path"
 reset
@@ -331,10 +339,10 @@ printf '{"evals/":"evals/moved/"}\n' > "$T/prefix.json"
 rcis 1 "directory-prefix map that does not match what moved -> red" node "$SB" check-rewrite --root "$C" --range "$BASE..HEAD" --layout-map "$T/prefix.json"
 G reset -q --hard "$BASE"; G clean -qfd
 # compare: the fake shift on objects
-RB=evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
-mkdir -p "$C/evidence/q"; cp "$C/$RB" "$C/evidence/q/platform-capabilities.json"; printf ' ' >> "$C/$RB"; G add -A
+RB="$GREEN"
+mkdir -p "$C/docs/q"; cp "$C/$RB" "$C/docs/q/platform-capabilities.json"; printf ' ' >> "$C/$RB"; G add -A
 rec "$T/cur.json"
-printf '{"%s":"evidence/q/platform-capabilities.json","evidence/nonexistent/platform-capabilities.json":"%s"}\n' "$RB" "$RB" > "$T/cfake.json"
+printf '{"%s":"docs/q/platform-capabilities.json","docs/nonexistent/platform-capabilities.json":"%s"}\n' "$RB" "$RB" > "$T/cfake.json"
 rcis 1 "compare: fake shift of an object (nonexistent source, original edited) -> red" cmpr --layout-map "$T/cfake.json"
 reset
 

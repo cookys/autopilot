@@ -7,6 +7,12 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
 export DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
+# A host that forbids unprivileged user namespaces makes the bwrap home-deny probe fail,
+# and every grok seat would die_precondition before the idle watcher runs. Probe first,
+# same pattern as dispatch-review-head-sha-lock.test.sh. Never a skip.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
 unset AUTOPILOT_REVIEW_IDLE_TIMEOUT AUTOPILOT_IDLE_WATCH_SCRIPT
 
 GC_PID_FILE="$TEST_TMP/gc.pid"; DONE_FILE="$TEST_TMP/done"; export GC_PID_FILE DONE_FILE
@@ -31,7 +37,7 @@ run_seat() { # <mode> <extra args...>; sets OUT RC ELAPSED
   local mode="$1"; shift
   rm -f "$GC_PID_FILE" "$DONE_FILE"
   local t0=$SECONDS
-  OUT="$(STUB_MODE="$mode" env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID timeout 90 "$SCRIPT" --runner grok --model fixture --diff-file "$DIFF" --bin "$STUB" "$@" 2>/dev/null < /dev/null)"
+  OUT="$(STUB_MODE="$mode" env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID timeout 90 "$SCRIPT" --runner grok --model grok-build --diff-file "$DIFF" --bin "$STUB" "$@" 2>/dev/null < /dev/null)"
   RC=$?; ELAPSED=$((SECONDS - t0))
 }
 alive() { local p; p="$(cat "$GC_PID_FILE" 2>/dev/null)"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }

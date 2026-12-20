@@ -10840,8 +10840,10 @@ _arm_worker_watchdog() {
 }
 
 # True (rc 0) when the agent CLI process has any live descendant (a running tool or test).
-# The agent CLI is rp, or rp's sole child when rp is a forking `setsid --wait` or `sudo` (sudo_private_ns
-# containment) wrapper: those wrappers stay alive above the worker and must not count as its tools.
+# The agent CLI is rp, or rp's sole child when rp is a forking wrapper that stays alive
+# above the worker: `setsid --wait`, `sudo` (sudo_private_ns), `env -i` (worker env
+# allowlist), or `strace` (grok ownproc boundary). Those wrappers must not count as
+# the worker's tools — otherwise commit-quiet never sees an idle grok stub.
 # Unknown (unreadable stat) counts as busy: the fail-closed side never ends a worker early.
 # Per-pid reads only (01MA4B4HHM): no whole-table `ps -e`; children come from
 # /proc/<pid>/task/*/children, one hop per wrapper level.
@@ -10874,7 +10876,7 @@ _worker_has_busy_descendant() {
     fi
     [ "$live" -eq 0 ] && return 1
     comm="$(cat "/proc/$pid/comm" 2>/dev/null)" || return 0
-    if { [ "$comm" = setsid ] || [ "$comm" = sudo ]; } && [ "$live" -eq 1 ]; then
+    if { [ "$comm" = setsid ] || [ "$comm" = sudo ] || [ "$comm" = env ] || [ "$comm" = strace ]; } && [ "$live" -eq 1 ]; then
       pid="$sole"
       continue
     fi
@@ -14230,7 +14232,19 @@ sync_branch_to_repo_root() {
 # inside the detached child and is killed once the worker completes; it also exits on its
 # own when the detached child (DETACH_SELF_PID) is no longer alive.
 heartbeat_loop() {
-  local run_ledger="$SELF_DIR/run-ledger.sh"
+  local run_ledger="$SELF_DIR/run-ledger.sh" _hb_fd _hb_tgt
+  # Ticket flock lives on an inherited fd. `sleep` below must not keep that fd after
+  # the detached child exits, or the next dispatch of the same ticket sees lane_busy.
+  if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+    for _hb_fd in /proc/$$/fd/*; do
+      _hb_tgt="$(readlink "$_hb_fd" 2>/dev/null || true)"
+      case "$_hb_tgt" in
+        "$AUTOPILOT_TICKET_LOCK_PATH"|"${AUTOPILOT_TICKET_LOCK_PATH}.meta")
+          eval "exec ${_hb_fd##*/}>&-" 2>/dev/null || true
+          ;;
+      esac
+    done
+  fi
   while :; do
     # Stop once the detached child that owns this beat is gone (killed, or a test that
     # tore it down): otherwise the loop is reparented to pid 1 and beats forever

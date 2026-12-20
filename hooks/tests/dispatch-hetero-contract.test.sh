@@ -11,19 +11,22 @@ ENGINE_SCORES_DIR="$TEST_TMP/engine-scores"
 ENGINE_CAPS_DIR="$TEST_TMP/engine-caps"
 SESSION_MODE_DIR="$TEST_TMP/session-mode"
 RUN_MARKER_PATH="$TEST_TMP/run-marker"
+PREFLIGHT_SENTINEL_PATH="$TEST_TMP/preflight-sentinel"
 
 mkdir -p "$MINI_REPO" "$ENGINE_SCORES_DIR" "$ENGINE_CAPS_DIR" "$SESSION_MODE_DIR"
 
-cat > "$STUB" <<'EOF_STUB'
+# Paths are baked into the stub: 2ae7b161ff starts every worker under env -i +
+# WORKER_ENV_ALLOWLIST_*, so RUN_MARKER_PATH / PREFLIGHT_SENTINEL never reach the child.
+cat > "$STUB" <<EOF_STUB
 #!/usr/bin/env bash
-case "$*" in
+case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
 echo done > done.txt
 git add done.txt
 git -c user.email=t@t -c user.name=t commit -q -m "stub work"
-if [ -n "${PREFLIGHT_SENTINEL:-}" ] && [ -e "$PREFLIGHT_SENTINEL" ]; then
+if [ -e "$PREFLIGHT_SENTINEL_PATH" ]; then
   echo PREFLIGHT_RAN > "$RUN_MARKER_PATH"
   exit 73
 fi

@@ -5,6 +5,7 @@
 // Used-by are checked by dispatch-model-guard for autopilot briefs (Lane: present).
 // Fable/opus add a Cost line (see costLineFor); the session hint names it.
 const BRIEF_HEADER_TEMPLATE = 'Engine: <model>\nRole: <role>\nLane: <slug>\nSize: XS|S|M|L|XL\nUsed-by: user|e2e|n/a <reason>\nrefs 已由派工端備好，不要 git fetch';
+// Trio Claude-family seats: chair dispatches with Agent; include `trio-seat: <model>` in the first 8 lines.
 
 // Advisory only (dispatch-model-guard never denies on it). One canonical sentence.
 const REPORT_CAP_RULE = 'Report-cap: final report <=1200 chars; write details to a file and give its path.';

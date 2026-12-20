@@ -6,6 +6,7 @@
 SCRIPT="$REPO_ROOT/scripts/hetero-panel.sh"
 BIN_DIR="$TEST_TMP/bin"
 mkdir -p "$BIN_DIR"
+unset CLAUDECODE
 
 # Fake fleet CLI: handles `directory` (for dispatch-panel.js) and `upload` (for --upload)
 cat > "$BIN_DIR/fleet" <<'EOF'
@@ -501,5 +502,22 @@ assert_neq "$COLLIDING_TMP" "" "preload recorded the pre-existing colliding temp
 assert_contains "$(cat "$ERR_EEXIST")" "EEXIST" "EEXIST error is surfaced on stderr"
 assert_file_exists "$COLLIDING_TMP" "pre-existing colliding temp file is NOT unlinked on EEXIST"
 assert_eq "$(cat "$COLLIDING_TMP" 2>/dev/null || true)" "foreign-owner-sentinel" "pre-existing colliding temp file content remains intact"
+
+# 01MAANREBRQW3A2VC299F3RWKS: Claude chair dry-run names the in-session route.
+# Negative control: without --dry-run / in-session routing, this output has no route line.
+OUT_DRY_CLAUDE="$TEST_TMP/out-dry-claude"
+DRY_CLAUDE_STDOUT="$(CLAUDECODE=1 "$SCRIPT" "$PROMPT_OK" --dry-run --trio --out-dir "$OUT_DRY_CLAUDE" --run-id "run-dry-claude" --author-cmd "$BIN_DIR/fake-author.sh")"
+RC_DRY_CLAUDE=$?
+assert_eq "$RC_DRY_CLAUDE" "0" "claude chair --dry-run --trio exits 0"
+assert_contains "$DRY_CLAUDE_STDOUT" "route=in-session-agent" "claude chair --dry-run --trio prints in-session route"
+
+# Non-claude chair keeps the external runner (no in-session route line).
+OUT_CLI_TRIO="$TEST_TMP/out-cli-trio"
+CLI_TRIO_STDOUT="$("$SCRIPT" "$PROMPT_OK" --trio --out-dir "$OUT_CLI_TRIO" --run-id "run-cli-trio" --author-cmd "$BIN_DIR/fake-author.sh")"
+RC_CLI_TRIO=$?
+assert_eq "$RC_CLI_TRIO" "0" "non-claude chair --trio exits 0"
+assert_not_contains "$CLI_TRIO_STDOUT" "route=in-session-agent" "non-claude chair does not print in-session route"
+CLI_RECEIPT_COUNT="$(find "$OUT_CLI_TRIO/receipts/run-cli-trio" -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')"
+assert_eq "$CLI_RECEIPT_COUNT" "3" "non-claude chair --trio still writes three receipts via the external runner"
 
 finalize_test

@@ -16,7 +16,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 require('./lib/test-git-env');
 
@@ -166,6 +166,7 @@ function runPanel(sb, args, extraEnv = {}, scriptPath = PANEL_JS) {
     DP_TEST_LOG_DIR: sb.logDir,
     AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
     AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
+    CLAUDECODE: '',
     ...extraEnv,
   };
   return spawnSync(process.execPath, [scriptPath, ...args], {
@@ -1337,4 +1338,101 @@ test('identifier list keeps name-field identifiers and compound address prefixes
   // A two-segment compound is not a full address: no segment blocks on its own.
   const compound = extractDirectoryIdentifiers({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] });
   assert.deepEqual(compound, [{ name: 'rig-tango-3/lane-sigma--seat', kind: 'name' }]);
+});
+
+// 01MAANREBRQW3A2VC299F3RWKS: Claude chair + Claude-family seat routes in-session.
+// Negative control: without the in-session branch, dry-run has no route line and the
+// author stub is invoked for claude-native:claude-fable-5-2.
+test('claude chair + fable seat dry-run prints in-session route and does not call author', () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-dry-claude');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-fable-5-2',
+      '--out-dir', outDir,
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { CLAUDECODE: '1' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /route=in-session-agent model=\S+ prompt=\S+ out=\S+/);
+    assert.equal(readCalls(sb.logDir).length, 0);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('non-claude chair still calls the external author runner for a fable seat', () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-cli-fable');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-fable-5-2',
+      '--out-dir', outDir,
+      '--author-cmd', sb.authorStub,
+    ], { CLAUDECODE: '' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(readCalls(sb.logDir).length, 1);
+    assert.doesNotMatch(res.stdout, /route=in-session-agent/);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('claude chair waits for the in-session out file and skips the author runner', async () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-wait-claude');
+    const env = {
+      ...process.env,
+      PATH: `${sb.binDir}:${process.env.PATH || '/usr/bin:/bin'}`,
+      DP_TEST_LOG_DIR: sb.logDir,
+      AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
+      AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
+      CLAUDECODE: '1',
+    };
+    const child = spawn(process.execPath, [
+      PANEL_JS,
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-fable-5-2',
+      '--out-dir', outDir,
+      '--author-cmd', sb.authorStub,
+      '--timeout', '8s',
+    ], { env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    const outPath = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
+      const check = () => {
+        const m = /route=in-session-agent model=\S+ prompt=\S+ out=(\S+)/.exec(stdout);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      };
+      child.stdout.on('data', check);
+      child.on('close', () => {
+        check();
+        if (!/route=in-session-agent/.test(stdout)) {
+          clearTimeout(timer);
+          reject(new Error(`panel exited before route line stdout=${stdout} stderr=${stderr}`));
+        }
+      });
+    });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, 'in-session-answer\n');
+    const rc = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(rc, 0, stderr);
+    assert.equal(readCalls(sb.logDir).length, 0);
+    const panel = JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+    assert.equal(panel.seats[0].status, 'ok');
+  } finally {
+    sb.cleanup();
+  }
 });

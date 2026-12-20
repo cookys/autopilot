@@ -2,7 +2,7 @@
 # hetero-panel.sh — thin wrapper around scripts/dispatch-panel.js for PM two-engine panel runs.
 #
 # Usage:
-#   scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--trio] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH]
+#   scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--trio] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH] [--dry-run]
 #
 # Seats:
 #   Default: PM's pinned judge engine resolved via scripts/resolve-dispatch.sh --role reviewer.
@@ -36,10 +36,11 @@ TIMEOUT="15m"
 RUN_ID=""
 OUT_DIR=""
 AUTHOR_CMD=""
+DRY_RUN=0
 
 usage() {
   cat <<'EOF' >&2
-Usage: scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--trio] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH]
+Usage: scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--trio] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH] [--dry-run]
 EOF
   exit 2
 }
@@ -85,6 +86,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || usage
       AUTHOR_CMD="$2"
       shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
       ;;
     --*)
       echo "hetero-panel: unknown option: $1" >&2
@@ -172,6 +177,7 @@ const data = JSON.parse(process.argv[1]);
 const m = String(data.model || "").trim();
 if (!m) process.exit(1);
 if (m.includes(":")) { console.log(m); }
+else if (String(data.runner || "").trim()) { console.log(String(data.runner).trim() + ":" + m); }
 else if (["sonnet","opus","haiku","fable"].includes(m)) { console.log("claude-native:" + m); }
 else { console.log(m); }
 ' "$RESOLVED_JSON")"
@@ -183,6 +189,9 @@ fi
 if [[ -n "$AUTHOR_CMD" ]]; then
   PANEL_ARGS+=(--author-cmd "$AUTHOR_CMD")
 fi
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  PANEL_ARGS+=(--dry-run)
+fi
 
 # Run dispatch-panel in foreground; propagate its exit code (e.g. exit 4 on leak-guard hit)
 set +e
@@ -191,6 +200,9 @@ PANEL_RC=$?
 set -e
 if [[ "$PANEL_RC" -ne 0 ]]; then
   exit "$PANEL_RC"
+fi
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  exit 0
 fi
 
 PANEL_JSON="$PANEL_OUT/panel.json"

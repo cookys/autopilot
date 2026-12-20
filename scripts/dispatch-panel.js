@@ -5,7 +5,7 @@
  * dispatch-panel.js — parallel consultant barrier with fail-closed de-identification.
  *
  * Usage:
- *   node scripts/dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>] [--lane <name>] [--base-url <url>]
+ *   node scripts/dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>] [--lane <name>] [--base-url <url>] [--dry-run]
  *
  * Flow (fail-closed before any disk write or model call):
  *   1. Read F once into memory; empty, binary, or unreadable -> exit 4.
@@ -200,7 +200,7 @@ function isKnownModelForRunner(runner, model) {
 }
 
 function usageText() {
-  return 'usage: dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>] [--lane <name>] [--base-url <url>]\n'
+  return 'usage: dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>] [--lane <name>] [--base-url <url>] [--dry-run]\n'
     + 'Lane defaults to AUTOPILOT_REVIEW_LANE or the caller repo origin (dispatch-hetero check-lane). supplier-preflight runs before any seat spawn; refusal exits 3.\n';
 }
 
@@ -256,6 +256,7 @@ function parseArgs(argv) {
     timeout: DEFAULT_TIMEOUT,
     authorCmd: process.env.AUTOPILOT_DISPATCH_AUTHOR_BIN || path.join(SELF_DIR, 'dispatch-author.sh'),
     seats: [],
+    dryRun: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -280,6 +281,7 @@ function parseArgs(argv) {
     }
     else if (a === '--base-url') opts.baseUrl = next();
     else if (a === '--allow-same-family') opts.allowSameFamily = true;
+    else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--seat') {
       const parsed = parseSeat(next());
       if (!parsed) fail(2, 'invalid --seat format (expected <runner>:<model>[:<effort>])');
@@ -616,6 +618,23 @@ function sanitizeOutName(model) {
   return reduced || 'seat';
 }
 
+// Claude Code sets CLAUDECODE=1. resolve-dispatch.sh / dispatch-panel.js /
+// hetero-panel.sh had no chair-harness probe, so this env var is the chair test.
+function chairIsClaudeHarness(env = process.env) {
+  return String(env.CLAUDECODE || '') === '1';
+}
+
+function isClaudeFamilySeat(resolved) {
+  if (!resolved || !resolved.allowed) return false;
+  if (resolved.runner === 'claude-native') return true;
+  if (resolved.family === 'anthropic') return true;
+  return isClaudeNativeModel(resolved.model);
+}
+
+function inSessionRouteLine(model, promptPath, outPath) {
+  return `route=in-session-agent model=${model} prompt=${promptPath} out=${outPath}`;
+}
+
 function safeOutPath(outDir, index, model) {
   const fileName = `${index}-${sanitizeOutName(model)}.out`;
   const target = path.resolve(outDir, fileName);
@@ -811,28 +830,92 @@ async function runPanel(opts, outDir, promptPath) {
       expectKeys.push(expectKey);
 
       const outPath = safeOutPath(outDir, i, resolved.model);
-      const args = [
-        '--runner', resolved.runner,
-        '--model', resolved.model,
-        '--prompt-file', seatPrompt,
-        '--timeout', opts.timeoutSpec.authorStr,
-      ];
-      // Seats run in a non-git temp cwd, so the author's Fleet-Task gate cannot see the caller's task.
-      if (opts.fleetTask) args.push('--fleet-task', opts.fleetTask);
-      if (resolved.effort) args.push('--effort', resolved.effort);
-      if (resolved.endpoint) args.push('--endpoint', resolved.endpoint);
+      const useInSession = chairIsClaudeHarness() && isClaudeFamilySeat(resolved);
+      if (useInSession) {
+        const marker = `trio-seat: ${resolved.model}\n`;
+        const existing = fs.readFileSync(seatPrompt, 'utf8');
+        if (!existing.startsWith('trio-seat:')) {
+          fs.writeFileSync(seatPrompt, marker + existing, { mode: 0o600 });
+        }
+        process.stdout.write(`${inSessionRouteLine(resolved.model, path.resolve(seatPrompt), outPath)}\n`);
+      }
 
-      const child = spawn(opts.authorCmd, args, {
-        cwd: seatCwd,
-        env: childEnv,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      activeChildren.set(expectKey, child);
+      if (opts.dryRun) {
+        seatMeta.push({
+          index: i,
+          barred: false,
+          record: {
+            seat: parsed.raw,
+            status: useInSession ? 'dry-run' : 'dry-run',
+            rc: 0,
+            out_path: outPath,
+            bytes: 0,
+          },
+        });
+        continue;
+      }
+
+      const resultFile = path.join(resultsDir, `${expectKey}.result.json`);
+      const exitFile = path.join(resultsDir, `${expectKey}.exit`);
       const outChunks = [];
       const errChunks = [];
       seatKeyMap.set(expectKey, { index: i, seat: parsed.raw, outPath, errChunks });
       seatMeta.push({ index: i, barred: false, expectKey, seat: parsed.raw });
+
+      let child;
+      if (useInSession) {
+        const waiter = `
+'use strict';
+const fs = require('fs');
+const outPath = process.argv[1];
+const resultFile = process.argv[2];
+const exitFile = process.argv[3];
+const seat = process.argv[4];
+function land() {
+  let st;
+  try { st = fs.statSync(outPath); } catch { return false; }
+  if (!st.isFile()) return false;
+  let buf;
+  try { buf = fs.readFileSync(outPath); } catch { return false; }
+  const ok = buf.length > 0;
+  const record = {
+    seat,
+    status: ok ? 'ok' : 'failed',
+    rc: ok ? 0 : 1,
+    out_path: ok ? outPath : null,
+    bytes: buf.length,
+  };
+  fs.writeFileSync(resultFile, JSON.stringify(record) + '\\n');
+  fs.writeFileSync(exitFile, String(record.rc));
+  process.exit(record.rc);
+}
+if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
+`;
+        child = spawn(process.execPath, ['-e', waiter, outPath, resultFile, exitFile, parsed.raw], {
+          cwd: seatCwd,
+          env: childEnv,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } else {
+        const args = [
+          '--runner', resolved.runner,
+          '--model', resolved.model,
+          '--prompt-file', seatPrompt,
+          '--timeout', opts.timeoutSpec.authorStr,
+        ];
+        // Seats run in a non-git temp cwd, so the author's Fleet-Task gate cannot see the caller's task.
+        if (opts.fleetTask) args.push('--fleet-task', opts.fleetTask);
+        if (resolved.effort) args.push('--effort', resolved.effort);
+        if (resolved.endpoint) args.push('--endpoint', resolved.endpoint);
+        child = spawn(opts.authorCmd, args, {
+          cwd: seatCwd,
+          env: childEnv,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      }
+      activeChildren.set(expectKey, child);
       child.stdout.on('data', (d) => outChunks.push(d));
       child.stderr.on('data', (d) => errChunks.push(d));
 
@@ -842,6 +925,20 @@ async function runPanel(opts, outDir, promptPath) {
         settled = true;
         activeChildren.delete(expectKey);
         if (cleaned || timedOutKeys.has(expectKey)) return;
+        if (useInSession) {
+          if (fs.existsSync(resultFile) && fs.existsSync(exitFile)) return;
+          const rc = typeof code === 'number' ? code : 1;
+          const record = {
+            seat: parsed.raw,
+            status: 'failed',
+            rc,
+            out_path: null,
+            bytes: 0,
+          };
+          writeAtomic(resultFile, JSON.stringify(record) + '\n', 0o600);
+          writeAtomic(exitFile, String(rc), 0o600);
+          return;
+        }
         const rc = typeof code === 'number' ? code : 1;
         const { envelopeOk, bytesBuf, rawBuf } = extractSeatOutput(Buffer.concat(outChunks));
         const ok = rc === 0 && envelopeOk;
@@ -878,14 +975,26 @@ async function runPanel(opts, outDir, promptPath) {
             record.error = redactSeatError(chosenLine.slice(0, 300));
           }
         }
-        const resultFile = path.join(resultsDir, `${expectKey}.result.json`);
-        const exitFile = path.join(resultsDir, `${expectKey}.exit`);
         writeAtomic(resultFile, JSON.stringify(record) + '\n', 0o600);
         writeAtomic(exitFile, String(rc), 0o600);
       };
 
       child.on('error', () => finishSeat(1));
       child.on('close', (code) => finishSeat(code));
+    }
+
+    if (opts.dryRun) {
+      const finalSeats = seatMeta.map((m) => m.record);
+      const panelDoc = {
+        schema: 'autopilot.panel/1',
+        seats: finalSeats,
+        complete: true,
+        dry_run: true,
+      };
+      const panelPath = path.join(outDir, 'panel.json');
+      writeAtomic(panelPath, JSON.stringify(panelDoc, null, 2) + '\n', 0o600);
+      process.stdout.write(`panel: dry-run ${finalSeats.length} seats -> ${panelPath}\n`);
+      return;
     }
 
     let waitResult = { complete: true, done: [], missing: [] };
@@ -904,7 +1013,7 @@ async function runPanel(opts, outDir, promptPath) {
     }
 
     const finalSeats = seatMeta.map((m) => {
-      if (m.barred) return m.record;
+      if (m.barred || m.record) return m.record;
       if (missingSet.has(m.expectKey)) {
         const record = {
           seat: m.seat,

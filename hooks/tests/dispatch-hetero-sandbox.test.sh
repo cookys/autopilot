@@ -118,7 +118,9 @@ cat >/dev/null
 # The sentinel proves the worker ran. Its stderr goes to /dev/null: under bwrap the write is
 # denied outside the worktree, and a "Read-only file system" line in the worker log would be
 # counted as a worker blocked write (sandbox_blocked_writes / samples) in every sandbox case.
-echo spawned > "$SENTINEL" 2>/dev/null
+# Redirect stderr on the group, not after the output redirect: bash applies redirections
+# left to right, so a trailing 2>/dev/null still prints the failed open on the original stderr.
+{ echo spawned > "$SENTINEL"; } 2>/dev/null || true
 GITLINK_MODE_FILE="$GITLINK_MODE_FILE"
 EOS
 cat >> "$BINDIR/claude" <<'EOS'
@@ -237,11 +239,13 @@ assert_implies_bwrap() {
 
 # (a) direct dispatch-hetero, cc-shim + qwen_local implementer, no --sandbox.
 # The flag is implied. Red if the run still dies as local_implementer_sandbox_required.
+# qwen_local cases pass --model qwen-local: local-model-names.js refuses MiniMax-M3
+# for that endpoint before the imply-bwrap gate, so the imply line never prints.
 rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-a-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a")" || RC=$?
@@ -253,7 +257,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-auto-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-auto")" || RC=$?
@@ -264,7 +268,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint=qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-eq-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-eq")" || RC=$?
@@ -275,7 +279,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint glm --endpoint=qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-eq-last-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-eq-last")" || RC=$?
@@ -287,7 +291,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint QWEN_LOCAL \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-case-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-case")" || RC=$?
@@ -298,7 +302,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint=Qwen_Local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-case-eq-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-case-eq")" || RC=$?
@@ -350,7 +354,7 @@ ARGV_REC="$TEST_TMP/ccshim-argv.txt"
 cat > "$ENVDROP_BIN/claude" <<EOS
 #!/usr/bin/env bash
 cat >/dev/null
-echo spawned > "$SENTINEL" 2>/dev/null
+{ echo spawned > "$SENTINEL"; } 2>/dev/null || true
 {
   printf 'URL=%s\n' "\${ANTHROPIC_BASE_URL-}"
   printf 'TOKEN=%s\n' "\${ANTHROPIC_AUTH_TOKEN-}"
@@ -510,7 +514,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local --sandbox bwrap --worktree-parent "$WTPARENT" \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-b-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-b")" || RC=$?
@@ -526,7 +530,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local --sandbox bwrap --worktree-parent "$WTPARENT" \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-b-auto-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-b-auto")" || RC=$?

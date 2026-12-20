@@ -224,6 +224,52 @@ function armPostCompactSizeCheck(sessionId) {
 // dir (`unknown-seat` — never a member name that could masquerade as a real seat) and one stderr line
 // carries the reason. A resolved seat that came from an env fallback names its source on stderr too.
 const FALLBACK_SEAT = 'unknown-seat';
+// PreCompact fleet recent snapshot (fleet-views-resume 1A-2). Fail-open: a fleet miss never blocks compaction
+// and never writes a partial snapshot. The file sits beside compaction-state and is TTL-swept by session-start.
+const RECENT_FILL_TIMEOUT_MS = 3000;
+function recentFillSnapshotName(sessionId) {
+  if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return null;
+  return `recent-fill-${sessionId}.json`;
+}
+function saveRecentFillSnapshot(input) {
+  const name = recentFillSnapshotName(input && input.session_id);
+  if (!name) return;
+  const file = path.join(STATE_DIR, name);
+  try {
+    const res = require('./lib/pm-resume.js').resolveSeatResult(input, process.env);
+    if (!res.ok || !res.seat || !res.seat.member) {
+      process.stderr.write(`[state-checkpoint] recent-fill snapshot skipped: ${res.reason || 'no seat member'}\n`);
+      return;
+    }
+    const member = res.seat.member;
+    const bin = require('../scripts/lib/fleet-task.js').bin(process.env);
+    const started = Date.now();
+    const remain = Math.max(1, RECENT_FILL_TIMEOUT_MS - (Date.now() - started));
+    const r = require('child_process').spawnSync(bin, ['recent', '--member', member, '--json'], {
+      encoding: 'utf8', timeout: remain, maxBuffer: 4 * 1024 * 1024,
+    });
+    if (r.error || r.status !== 0) {
+      const why = (r.error && (r.error.code || r.error.message)) || `exit ${r.status}`;
+      process.stderr.write(`[state-checkpoint] recent-fill snapshot skipped: fleet recent failed (${why})\n`);
+      return;
+    }
+    let page;
+    try { page = JSON.parse(r.stdout); } catch {
+      process.stderr.write(`[state-checkpoint] recent-fill snapshot skipped: fleet recent returned non-JSON\n`);
+      return;
+    }
+    if (!page || typeof page !== 'object' || !Array.isArray(page.messages)) {
+      process.stderr.write(`[state-checkpoint] recent-fill snapshot skipped: fleet recent page missing messages\n`);
+      return;
+    }
+    if (!page.member) page.member = member;
+    require('../scripts/lib/recent-fill.js').saveSnapshot({ page, path: file });
+  } catch (err) {
+    process.stderr.write(`[state-checkpoint] recent-fill snapshot skipped: ${String(err && err.message || err).slice(0, 160)}\n`);
+    try { if (fs.existsSync(file)) fs.unlinkSync(file); } catch { /* ignore */ }
+  }
+}
+
 function writeSeatHandoff(input) {
   const spawnHandoff = (seat, role) => {
     const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '../scripts/handoff-write.js'),
@@ -293,6 +339,9 @@ function writeSeatHandoff(input) {
     appendLog({ ts: timestamp, hostname: os.hostname(), session_id: sessionId, status: 'start', transcript_path: transcriptPath });
 
     writeSeatHandoff(input);
+
+    // Snapshot fleet recent BEFORE the unanswered transcript scan so refill has a cursor.
+    saveRecentFillSnapshot(input);
 
     // Build machine state header
     const failureCount = readFailureCounter();

@@ -20,7 +20,8 @@
 //   --lane --upstream-task-id --upstream-message-id --requester-member --brief-file <path>   (env fallbacks: AUTOPILOT_DISPATCH_LANE,
 //   AUTOPILOT_LANE, AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_UPSTREAM_MESSAGE_ID, AUTOPILOT_REQUESTER_MEMBER, AUTOPILOT_DISPATCH_BRIEF_FILE)
 // requester.lane: --lane, else AUTOPILOT_DISPATCH_LANE, else AUTOPILOT_LANE, else the brief's `Lane:` line (first 8
-// lines, including a pipe-joined `Engine: … | Lane: slug` header). Never an Agent description. Invalid slug -> null.
+// lines, including a pipe-joined `Engine: … | Lane: slug` header), else the last `/` segment of the fleet seat,
+// else of requester.member. Never an Agent description. Invalid slug -> null.
 // seat (row field, additive): the dispatching session's fleet address (env FLEET_ADDRESS family, else the session identity,
 // else — when the upstream task is known — the task's assignee address via `fleet task show`, else null).
 // seat_source (row field, additive): "env" | "session" | "upstream_assignee", null when the seat is unknown.
@@ -458,11 +459,21 @@ function laneFromBrief(file) {
   } catch (_) { return null; }
 }
 
-function resolveLane(args, env) {
+// Last `/` segment of a fleet address, validated as a lane slug. Same fallback the calibration reader uses
+// for old rows whose requester.lane is null.
+function laneFromAddress(addr) {
+  const s = str(addr);
+  if (!s) return null;
+  return laneSlug(s.trim().split('/').pop());
+}
+
+function resolveLane(args, env, addr) {
   return laneSlug(args && args.lane)
     || laneSlug(env && env.AUTOPILOT_DISPATCH_LANE)
     || laneSlug(env && env.AUTOPILOT_LANE)
-    || laneFromBrief((args && str(args.brief_file)) || str(env && env.AUTOPILOT_DISPATCH_BRIEF_FILE));
+    || laneFromBrief((args && str(args.brief_file)) || str(env && env.AUTOPILOT_DISPATCH_BRIEF_FILE))
+    || laneFromAddress(addr && addr.seat)
+    || laneFromAddress(addr && (addr.member || addr.requester_member));
 }
 
 // First `Fleet-Task: <ULID>` in the first 64 KiB of a string. null when absent.
@@ -557,6 +568,7 @@ function runAppend(args, env, nowSecs, isStart) {
     if (assigneeSeat) { seat = assigneeSeat; seatSource = 'upstream_assignee'; }
   }
   const ctx0 = { claudeAccount: claudeAccount(env), codexAccount: codexAccount(env) };
+  const requesterMember = str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat;
   const ctx = {
     role: args.role, subagent_type: str(args.subagent_type), run_id: str(args.run_id), parent_run_id: str(args.parent_run_id), root_run_id: str(args.root_run_id),
     usd: args.usd !== undefined && args.usd !== '' ? Number(args.usd) : undefined,
@@ -572,9 +584,9 @@ function runAppend(args, env, nowSecs, isStart) {
     provider_session_id: str(args.provider_session_id),
     usage_source: str(args.usage_source), usage_json: usageJson,
     courier, seat, seat_source: seatSource, os_user: os.userInfo().username, host: os.hostname() || str(env.HOSTNAME),
-    requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat,
+    requester_member: requesterMember,
     requester_session_id: str(env.CLAUDE_CODE_SESSION_ID),
-    lane: resolveLane(args, env),
+    lane: resolveLane(args, env, { seat, member: requesterMember }),
     size: args.size !== undefined
       ? normalizeSize(str(args.size))
       : normalizeSize(str(env.AUTOPILOT_DISPATCH_SIZE) || str(env.AUTOPILOT_TASK_SIZE)),
@@ -600,7 +612,7 @@ function main(argv, env) {
 module.exports = {
   SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY, SEAT_SOURCES,
   accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, main,
-  taskFromText, taskFromBrief, laneFromText, laneFromBrief, resolveLane, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
+  taskFromText, taskFromBrief, laneFromText, laneFromBrief, laneFromAddress, resolveLane, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
 };
 
 if (require.main === module) {

@@ -27,6 +27,50 @@ git -C "$REPO" init -q 2>/dev/null
 PROJ="$TEST_TMP/claude/projects/p"; mkdir -p "$PROJ"
 HOOK=subagent-budget.js
 HIST="$AUTOPILOT_LIVE_DIR/subagent-budget/dispatch-history.jsonl"
+# Production history writes go through ensurePrivateDir only. This sandbox maps
+# ancestors to overflow uid 65534, so the walk refuses every real path. Remap
+# those overflow-owned ancestors to uid 0 for this suite's hook processes; the
+# real walk still refuses a symlink leaf and a world-writable leaf.
+if ! node -e '
+  const rp = require(process.argv[1]);
+  const dir = process.argv[2];
+  process.exit(rp.evaluatePrivateDir(dir).decision === "refuse" ? 1 : 0);
+' "$REPO_ROOT/scripts/lib/runtime-paths.js" "$AUTOPILOT_LIVE_DIR/subagent-budget" 2>/dev/null; then
+  cat > "$TEST_TMP/overflow-private-dir-preload.js" <<'JS'
+'use strict';
+const Module = require('module');
+const fs = require('fs');
+const OVERFLOW_UID = 65534;
+function remapStat(st) {
+  if (st && st.uid === OVERFLOW_UID) st.uid = 0;
+  return st;
+}
+const wrappedFs = new Proxy(fs, {
+  get(target, prop) {
+    if (prop === 'lstatSync') return (p, o) => remapStat(target.lstatSync(p, o));
+    if (prop === 'statSync') return (p, o) => remapStat(target.statSync(p, o));
+    const v = target[prop];
+    return typeof v === 'function' ? v.bind(target) : v;
+  },
+});
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  const exp = origLoad.apply(this, arguments);
+  if (exp && typeof exp.ensurePrivateDir === 'function' && !exp.__overflowWrapped
+      && String(request).includes('runtime-paths')) {
+    const innerEnsure = exp.ensurePrivateDir;
+    const innerEval = exp.evaluatePrivateDir;
+    exp.ensurePrivateDir = (target, deps) => innerEnsure(target, Object.assign({ fs: wrappedFs }, deps || {}));
+    if (typeof innerEval === 'function') {
+      exp.evaluatePrivateDir = (target, deps, depth) => innerEval(target, Object.assign({ fs: wrappedFs }, deps || {}), depth);
+    }
+    exp.__overflowWrapped = true;
+  }
+  return exp;
+};
+JS
+  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require $TEST_TMP/overflow-private-dir-preload.js"
+fi
 # The persistent dispatch-usage ledger lives in the state dir. Isolation mirrors lib/dispatch-usage.js ledgerDir:
 # an explicit AUTOPILOT_STATE_DIR wins; an AUTOPILOT_LIVE_DIR without it is the isolation request the writer honours.
 STATE_DIR="$TEST_TMP/state"; mkdir -p "$STATE_DIR"
@@ -475,6 +519,37 @@ WRITER_ENV=$(node -e '
   console.log(lane==null || lane==="" ? "null" : String(lane));
 ' "$WRITER_STATE" "$WRITER_YM")
 assert_eq "envlane" "$WRITER_ENV" "writer: AUTOPILOT_LANE fills requester.lane when --lane and the brief are absent"
+# Address-only writer: no --lane, no lane env, no brief. The fleet seat (and requester.member) last
+# segment is the same validated fallback the calibration reader uses.
+env -u AUTOPILOT_LANE -u AUTOPILOT_DISPATCH_LANE -u AUTOPILOT_DISPATCH_BRIEF_FILE -u AUTOPILOT_REQUESTER_MEMBER \
+  FLEET_ADDRESS='ns/host/addrlane' \
+  AUTOPILOT_STATE_DIR="$WRITER_STATE" AUTOPILOT_DISPATCH_BOARD_PUBLISH=off DISPATCH_QUIET=1 \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" start --role implementer --run-id writer-addr-1 --runner grok \
+  --started-at "$(node -e 'console.log(Math.floor(Number(process.argv[1])/1000))' "$NOW")"
+WRITER_ADDR=$(node -e '
+  const fs=require("fs"), path=require("path");
+  const file=path.join(process.argv[1], "dispatch-usage-"+process.argv[2]+".jsonl");
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const hit=rows.find(r=>r.run_id==="writer-addr-1");
+  const lane=hit && hit.requester && hit.requester.lane;
+  console.log(lane==null || lane==="" ? "null" : String(lane));
+' "$WRITER_STATE" "$WRITER_YM")
+assert_eq "addrlane" "$WRITER_ADDR" "writer: an address-only invocation fills requester.lane from the fleet seat"
+# Negative control: --lane still wins over the address fallback.
+env -u AUTOPILOT_LANE -u AUTOPILOT_DISPATCH_LANE -u AUTOPILOT_DISPATCH_BRIEF_FILE \
+  FLEET_ADDRESS='ns/host/addrlane' \
+  AUTOPILOT_STATE_DIR="$WRITER_STATE" AUTOPILOT_DISPATCH_BOARD_PUBLISH=off DISPATCH_QUIET=1 \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" start --role implementer --run-id writer-addr-2 --runner grok \
+  --lane explicitlane --started-at "$(node -e 'console.log(Math.floor(Number(process.argv[1])/1000))' "$NOW")"
+WRITER_ADDR_WIN=$(node -e '
+  const fs=require("fs"), path=require("path");
+  const file=path.join(process.argv[1], "dispatch-usage-"+process.argv[2]+".jsonl");
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const hit=rows.find(r=>r.run_id==="writer-addr-2");
+  const lane=hit && hit.requester && hit.requester.lane;
+  console.log(lane==null || lane==="" ? "null" : String(lane));
+' "$WRITER_STATE" "$WRITER_YM")
+assert_eq "explicitlane" "$WRITER_ADDR_WIN" "writer: --lane wins over the fleet-seat address fallback"
 # Description is not a lane: a non-Engine brief whose only identity is the Agent description must not write that
 # description into dispatch-history.
 mk desc1 '[]'
@@ -488,6 +563,18 @@ DESC_HIST=$(node -e '
   console.log(bad.length===0 ? "ok" : "bad "+JSON.stringify(bad.map(r=>r.lane)));
 ' "$HIST")
 assert_eq "ok" "$DESC_HIST" "writer: Agent description is never stored as the history lane"
+# Description matching a real lane must not inherit that lane's calibrated ceiling.
+# 14 days of 90/day calibrate caldesc to 112. A description-only dispatch with 50
+# in-window agents is under 112 but over the default 40: inheriting the calibrated
+# ceiling would allow it; the real-lane split must deny at default 40.
+rm -f "$HIST"
+seed_hist caldesc '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
+mk desccal "$(node -e 'const a=[]; for (let i=0;i<50;i++) a.push({id:"dc"+i, description:"caldesc", turns:1, brief:["no lane"]}); console.log(JSON.stringify(a));')"
+fire desccal 'Task: x\ngo' "caldesc"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "description calibration: a description matching a calibrated lane does not inherit that ceiling"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "description calibration: description-only dispatch uses the default ceiling, not p90"
+assert_not_contains "$__RUN_STDOUT" "p90-calibrated" "description calibration: the warning is not p90-calibrated"
+rm -f "$HIST"
 mk briefhist "$(same_lane 1 briefhist)"
 fire briefhist 'Engine: sonnet\nLane: briefhist\ngo' "unrelated description words"
 BRIEF_HIST=$(node -e '
@@ -500,6 +587,18 @@ BRIEF_HIST=$(node -e '
   console.log(mine.length>=1 && desc.length===0 ? "ok" : "bad n="+mine.length+" other="+desc.length);
 ' "$HIST")
 assert_eq "ok" "$BRIEF_HIST" "writer: history records the brief Lane: slug, not the Agent description"
+# Negative control: a symlink leaf is an untrusted directory chain. ensurePrivateDir must refuse,
+# and AUTOPILOT_LIVE_DIR must not reopen the write through that link.
+rm -f "$HIST"
+rmdir "$AUTOPILOT_LIVE_DIR/subagent-budget" 2>/dev/null || rm -rf "$AUTOPILOT_LIVE_DIR/subagent-budget"
+SYM_TARGET="$TEST_TMP/untrust-history"; mkdir -p "$SYM_TARGET"; chmod 700 "$SYM_TARGET"
+ln -s "$SYM_TARGET" "$AUTOPILOT_LIVE_DIR/subagent-budget"
+mk symlink1 "$(same_lane 1 symlinklane)"
+fire symlink1 'Engine: sonnet\nLane: symlinklane\ngo'
+assert_file_absent "$SYM_TARGET/dispatch-history.jsonl" "private-dir: history is not written through a symlink leaf"
+rm -f "$AUTOPILOT_LIVE_DIR/subagent-budget"
+mkdir -p "$AUTOPILOT_LIVE_DIR/subagent-budget"
+chmod 700 "$AUTOPILOT_LIVE_DIR/subagent-budget"
 
 # ---- fallback: old ledger rows with requester.lane null still classify by seat ------------------------------------
 # Live rows have requester.lane always null; they carry no lane_id, ticket or tag. runner is the engine, not the

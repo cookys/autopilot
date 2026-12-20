@@ -911,25 +911,10 @@ function recordLaneDispatch(lane, eventId, now, corr) {
     const file = laneDispatchHistoryFile();
     const day = utcDay(now);
     const line = `${JSON.stringify({ lane, id: eventId, day, at: new Date(now).toISOString(), corr: corr || null })}\n`;
-    const dir = path.dirname(file);
     const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
-    const ensured = ensurePrivateDir(dir);
-    let writeDir = ensured.ok ? ensured.path : null;
-    // Tests pin AUTOPILOT_LIVE_DIR. In a sandbox whose `/` is not uid 0, ensurePrivateDir refuses every
-    // path; still append inside that isolation dir when the leaf is absent or already private (0700).
-    // A world-writable leaf (the malformed-history fixture chmod 777) stays refused.
-    if (!writeDir && process.env.AUTOPILOT_LIVE_DIR) {
-      let st = null;
-      try { st = fs.statSync(dir); } catch { st = null; }
-      if (st) {
-        if (st.isDirectory() && (st.mode & 0o077) === 0) writeDir = dir;
-      } else {
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        writeDir = dir;
-      }
-    }
-    if (!writeDir) return; // fail-open: never write outside a private dir
-    fs.appendFileSync(path.join(writeDir, path.basename(file)), line, { mode: 0o600 });
+    const ensured = ensurePrivateDir(path.dirname(file));
+    if (!ensured.ok) return; // fail-open: never write outside a private dir
+    fs.appendFileSync(path.join(ensured.path, path.basename(file)), line, { mode: 0o600 });
   } catch { /* fail-open: the history only informs a ceiling */ }
 }
 
@@ -1287,8 +1272,11 @@ function run(payload) {
   // sources no matter which session requests the lane. Calibration itself reads only the COMPLETED days, so today's
   // rows never move the ceiling during the day's own spike — and no global "already known today" filter is needed
   // (it would delete completed-day events whose ids recur today).
+  // Calibration and dispatch-history accounting key on a real Lane: (brief or inherited).
+  // An Agent description is not a lane identity and must not inherit that lane's calibrated ceiling.
+  const calibLane = laneFromDesc ? null : lane;
   const dispatchEventId = (function () {
-    if (!lane) return null;
+    if (!calibLane) return null;
     const tui = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
     if (tui) return `inv:${tui}`;
     try {
@@ -1297,11 +1285,10 @@ function run(payload) {
       return `inv:${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
     }
   })();
-  // Calibration history keys on a real Lane: (brief or inherited). An Agent description is not a lane.
-  const countedDispatch = Boolean(lane) && !reviewer;
+  const countedDispatch = Boolean(calibLane) && !reviewer;
   const corr = countedDispatch ? dispatchCorrelationId(payload) : null;
-  if (countedDispatch && !laneFromDesc) recordLaneDispatch(lane, dispatchEventId, now, corr);
-  const ceiling = laneDispatchCeiling(lane, cfg, laneDispatchMaxExplicit, now);
+  if (countedDispatch) recordLaneDispatch(calibLane, dispatchEventId, now, corr);
+  const ceiling = laneDispatchCeiling(calibLane, cfg, laneDispatchMaxExplicit, now);
 
   // Same Fleet-Task reopened 3 or more times inside 10 minutes: the only deny in warn mode.
   if (ticket && c.ticketStartsInWindow >= TICKET_REOPEN_BLOCK_AT) {

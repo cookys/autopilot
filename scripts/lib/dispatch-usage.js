@@ -18,7 +18,9 @@
 //   --endpoint <name>            (named endpoint the run was sent to)   --runner/--model override the result's
 //   --served-runner --served-model --served-endpoint --fallbacks-json '[{runner,model,endpoint,reason}]'
 //   --lane --upstream-task-id --upstream-message-id --requester-member --brief-file <path>   (env fallbacks: AUTOPILOT_DISPATCH_LANE,
-//   AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_UPSTREAM_MESSAGE_ID, AUTOPILOT_REQUESTER_MEMBER, AUTOPILOT_DISPATCH_BRIEF_FILE)
+//   AUTOPILOT_LANE, AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_UPSTREAM_MESSAGE_ID, AUTOPILOT_REQUESTER_MEMBER, AUTOPILOT_DISPATCH_BRIEF_FILE)
+// requester.lane: --lane, else AUTOPILOT_DISPATCH_LANE, else AUTOPILOT_LANE, else the brief's `Lane:` line (first 8
+// lines, including a pipe-joined `Engine: … | Lane: slug` header). Never an Agent description. Invalid slug -> null.
 // seat (row field, additive): the dispatching session's fleet address (env FLEET_ADDRESS family, else the session identity,
 // else — when the upstream task is known — the task's assignee address via `fleet task show`, else null).
 // seat_source (row field, additive): "env" | "session" | "upstream_assignee", null when the seat is unknown.
@@ -421,6 +423,47 @@ function seatOfTaskAssignee(env, taskId, opts = {}) {
 }
 
 const FLEET_TASK_TEXT_RE = /^[ \t]*Fleet-Task:[ \t]*([0-9A-HJKMNP-TV-Z]{26})\b/m;
+const LANE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const LANE_LINE_RE = /^Lane:[ \t]*([A-Za-z0-9][A-Za-z0-9._-]{0,63})[ \t]*$/;
+
+function laneSlug(v) {
+  const s = str(v);
+  if (!s) return null;
+  const t = s.trim();
+  return LANE_SLUG_RE.test(t) ? t : null;
+}
+
+// First `Lane: <slug>` in the brief head (first 8 lines). A pipe-joined header is split on `|`.
+function laneFromText(text) {
+  const lines = String(text == null ? '' : text).slice(0, 65536).split(/\r?\n/).slice(0, 8);
+  for (const raw of lines) {
+    const segs = raw.includes('|') ? raw.split('|').map((s) => s.trim()) : [raw.trim()];
+    for (const line of segs) {
+      const m = LANE_LINE_RE.exec(line);
+      if (m) return m[1];
+    }
+  }
+  return null;
+}
+
+function laneFromBrief(file) {
+  if (!str(file)) return null;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(65536);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      return laneFromText(buf.toString('utf8', 0, n));
+    } finally { fs.closeSync(fd); }
+  } catch (_) { return null; }
+}
+
+function resolveLane(args, env) {
+  return laneSlug(args && args.lane)
+    || laneSlug(env && env.AUTOPILOT_DISPATCH_LANE)
+    || laneSlug(env && env.AUTOPILOT_LANE)
+    || laneFromBrief((args && str(args.brief_file)) || str(env && env.AUTOPILOT_DISPATCH_BRIEF_FILE));
+}
 
 // First `Fleet-Task: <ULID>` in the first 64 KiB of a string. null when absent.
 function taskFromText(text) {
@@ -531,7 +574,7 @@ function runAppend(args, env, nowSecs, isStart) {
     courier, seat, seat_source: seatSource, os_user: os.userInfo().username, host: os.hostname() || str(env.HOSTNAME),
     requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat,
     requester_session_id: str(env.CLAUDE_CODE_SESSION_ID),
-    lane: str(args.lane) || str(env.AUTOPILOT_DISPATCH_LANE),
+    lane: resolveLane(args, env),
     size: args.size !== undefined
       ? normalizeSize(str(args.size))
       : normalizeSize(str(env.AUTOPILOT_DISPATCH_SIZE) || str(env.AUTOPILOT_TASK_SIZE)),
@@ -557,7 +600,7 @@ function main(argv, env) {
 module.exports = {
   SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY, SEAT_SOURCES,
   accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, main,
-  taskFromText, taskFromBrief, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
+  taskFromText, taskFromBrief, laneFromText, laneFromBrief, resolveLane, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
 };
 
 if (require.main === module) {

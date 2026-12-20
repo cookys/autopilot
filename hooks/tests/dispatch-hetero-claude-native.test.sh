@@ -152,4 +152,34 @@ assert_neq "$REAL_CLAUDE" "$CFG" "(c) child config dir is not the real one"
 [ ! -e "$CFG" ] && assert_eq "gone" "gone" "(c) seeded config dir removed after dispatch" || assert_eq "gone" "present" "(c) seeded config dir removed after dispatch"
 assert_eq "0" "$(find "$TMPDIR" -maxdepth 1 -name 'claude-config-*' | wc -l)" "(c) no leftover claude-config-* temp dirs"
 
+# (h) credential_source: the runner records which tier supplied the seeded credentials (fleet
+# 01MA8P5YX9SNJ1BM7VSCN50GKZ). The run above seeded tier "env" (CLAUDE_CONFIG_DIR was set).
+# The helper tier is exercised with CLAUDE_CONFIG_DIR UNSET (the env tier empty — with it set the
+# env tier would always win) and AUTOPILOT_CONFIG_FILE naming a scratch config whose
+# claude_pools_dir holds the pool file: the same file the hardcoded $HOME/.claude-pools root
+# would miss (seeder-level counterpart: seed-claude-config-exec.test.sh case l2/l2a). The
+# confirmation gate reads os.homedir()/.autopilot/config.json (not AUTOPILOT_CONFIG_FILE), so
+# pointing the env there cannot fake a confirmation; the file above holds the real one.
+# Which file fed the seed is proven by the seeder-level stub-child hash comparison
+# (seed-claude-config-exec.test.sh case l2); the runner-level proof here is the credential_source
+# field itself plus the env-tier precedence below.
+HELPROOT="$TEST_TMP/hetero-pools-root"; mkdir -p "$HELPROOT/cn-pool"
+printf '{"claudeAiOauth":{"accessToken":"FAKE-helper-pool"}}\n' > "$HELPROOT/cn-pool/.credentials.json"
+printf '{"claude_pools_dir":"%s"}\n' "$HELPROOT" > "$TEST_TMP/hetero-config.json"
+unset AUTOPILOT_ACCOUNT AUTOPILOT_CONFIG_FILE
+# helper tier: the parent's env config dir is cleared for the run and restored below
+SAVED_CFG="$CLAUDE_CONFIG_DIR"
+unset CLAUDE_CONFIG_DIR
+OUT="$(AUTOPILOT_ACCOUNT="cn-pool" AUTOPILOT_CONFIG_FILE="$TEST_TMP/hetero-config.json" run --branch feat/cn-helpersrc)"; RC=$?
+assert_eq "0" "$RC" "(h) confirmed claude-native with a configured pools root exits 0"
+H_JSON="$(printf '%s\n' "$OUT" | grep '^{ "status"' | tail -1)"
+assert_contains "$H_JSON" '"credential_source": "helper"' "(h) result JSON records the helper tier"
+# the env tier still wins when both the env config dir and a configured pools root are present
+OUT="$(CLAUDE_CONFIG_DIR="$REAL_CLAUDE" AUTOPILOT_ACCOUNT="cn-pool" AUTOPILOT_CONFIG_FILE="$TEST_TMP/hetero-config.json" run --branch feat/cn-envwins)"; RC=$?
+assert_eq "0" "$RC" "(h) env tier wins with the pools root configured"
+E_JSON="$(printf '%s\n' "$OUT" | grep '^{ "status"' | tail -1)"
+assert_contains "$E_JSON" '"credential_source": "env"' "(h) result JSON records the env tier"
+export CLAUDE_CONFIG_DIR="$SAVED_CFG"
+rm -rf "$HELPROOT" "$TEST_TMP/hetero-config.json"
+
 finalize_test

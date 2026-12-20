@@ -226,6 +226,85 @@ export CLAUDE_CONFIG_DIR="$REAL"
 rm -f "$HOME/.claude/.credentials.json"
 rm -rf "$POOLCFG" "$DEFAULTCFG"
 
+# l2. the helper tier resolves through the repo's pool-directory resolver (pool-dir.js), and the
+# native execution path carries the source class: a stub child compares the credential sha256 of
+# the seeded dir against the configured pools root, and --json-source names the tier.
+HELPCFG="$TEST_TMP/helper-pools-root"
+HELPROOT="$HELPCFG/pools"
+mkdir -p "$HELPROOT/helper-pool" "$HELPCFG/cfg"
+printf '%s\n' '{"fake":"FAKE-helper-pool-value"}' > "$HELPROOT/helper-pool/.credentials.json"
+HELPER_SHA="$(sha256sum "$HELPROOT/helper-pool/.credentials.json" | cut -d' ' -f1)"
+assert_neq "$HELPER_SHA" "$(printf '%s' 'FAKE-default-value' | sha256sum | cut -d' ' -f1)" "l2: the helper fixture credential differs from the default fixture value"
+unset CLAUDE_CONFIG_DIR
+export AUTOPILOT_ACCOUNT="helper-pool"
+# The default pools root ($HOME/.claude-pools) holds NO credentials: a hardcoded root misses the
+# configured one and the seed fails closed (exit 2), so the resolver is what makes this green.
+# AUTOPILOT_CONFIG_FILE points the repo's ONE config resolver (config-path.js) at a scratch config.
+export AUTOPILOT_CONFIG_FILE="$HELPCFG/cfg/config.json"
+printf '%s\n' "{\"claude_pools_dir\":\"$HELPROOT\"}" > "$AUTOPILOT_CONFIG_FILE"
+JSONH="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l2: --json-source exits 0 with a pool name in the env"
+case "$JSONH" in *'"source":"helper"'*) : ;; *) fail "l2: claude_pools_dir serves the helper tier: $JSONH" ;; esac
+assert_not_contains "$JSONH" "FAKE-" "l2: --json-source carries no credential bytes"
+rm -rf "$(printf '%s' "$JSONH" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+# l2a. the env wins over the config: pointed at the real root the seed is green even though the
+# config names an EMPTY root; with the env unset the same config fails closed (exit 2).
+printf '%s\n' '{"claude_pools_dir":"'"$TEST_TMP"'/empty-pools-root"}' > "$AUTOPILOT_CONFIG_FILE"
+export AUTOPILOT_CLAUDE_POOLS_DIR="$HELPROOT"
+JSONHA="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l2a: the env pools dir wins over a config.json naming another root"
+case "$JSONHA" in *'"source":"helper"'*) : ;; *) fail "l2a: the env root serves the helper tier: $JSONHA" ;; esac
+rm -rf "$(printf '%s' "$JSONHA" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "$?" "0" "l2a: --check passes on the env precedence too"
+unset AUTOPILOT_CLAUDE_POOLS_DIR
+node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "$?" "2" "l2a: without the env the empty config root fails closed (the env tier is what made it green)"
+# the config tier again, for the --exec case below
+printf '%s\n' "{\"claude_pools_dir\":\"$HELPROOT\"}" > "$AUTOPILOT_CONFIG_FILE"
+# l2b. the native execution path: the stub child hashes the seeded credentials itself and writes
+# only the sha256; the wrapper must hand the child the CONFIGURED root's pool file (the default
+# $HOME/.claude-pools holds none), proving the resolver — not a hardcoded root — feeds --exec.
+export AUTOPILOT_ACCOUNT="helper-pool"
+STUBH="$TEST_TMP/helper-stub.sh"
+cat > "$STUBH" <<EOF
+#!/usr/bin/env bash
+sha256sum "\$CLAUDE_CONFIG_DIR/.credentials.json" | cut -d' ' -f1 > "$TEST_TMP/helper-child-sha"
+EOF
+chmod +x "$STUBH"
+rm -f "$TEST_TMP/helper-child-sha"
+node "$SCRIPT" --exec --parent "$PARENT" -- "$STUBH" >/dev/null 2>&1
+assert_eq "$?" "0" "l2: --exec exits 0 with the stub child"
+assert_eq "$(cat "$TEST_TMP/helper-child-sha" 2>/dev/null || echo missing)" "$HELPER_SHA" "l2: the child through --exec got the configured pools root's credentials, not the default"
+assert_eq "$(left)" "0" "l2: no claude-config-* dir left after --exec"
+# negative control: a mutant that hardcodes $HOME/.claude-pools must go red on the --json-source
+# helper assertion above (the configured root is elsewhere) while the rest of the file stays green.
+MUTHDIR="$TEST_TMP/seed-hardcode-lib"
+mkdir -p "$MUTHDIR"
+MUTH="$MUTHDIR/seed-hardcode.js"
+cp "$SCRIPT" "$MUTH"
+cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/pool-mech-route.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/pool-dir.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/routing-table.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/routing-table.json" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/data-class-policy.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/stage-write.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/cn-model-dispatch-gate.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/ar-redact-rules.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/outbound-secret-scan.js" "$MUTHDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/local-sandbox-roster.js" "$MUTHDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTHDIR/" 2>/dev/null || true
+sed_mutate "$MUTH" 's/path.join(poolsDir(env, home), poolName, /path.join(home, ".claude-pools", poolName, /'
+rm -f "$TEST_TMP/helper-child-sha"
+JSONHNC="$(node "$MUTH" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "2" "l2-nc: the hardcoded-root mutant fails closed (exit 2) where the real resolver is green"
+unset AUTOPILOT_ACCOUNT AUTOPILOT_CONFIG_FILE
+# case i relies on the file baseline env (CLAUDE_CONFIG_DIR="$REAL"); restore it after the unset above.
+export CLAUDE_CONFIG_DIR="$REAL"
+rm -rf "$HELPCFG" "$STUBH" "$TEST_TMP/helper-child-sha" "$HOME/.claude-pools"
+
 # i. negative control: neutralising fs.rmSync must leave a dir (the leftover check can fail)
 # The mutant sits in its own lib dir next to a copy of token-seat.js: seed-claude-config.js requires './token-seat'.
 MUTDIR="$TEST_TMP/seed-noclean-lib"

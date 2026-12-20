@@ -53,9 +53,11 @@
 #
 # USAGE:
 #   scripts/dispatch-author.sh --runner codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor --model <name> --prompt-file <file>
-#       # local: shorthand for cc-shim + --endpoint <routing-table roles.implementer.endpoint>
-#       #   (qwen4_35b_local today) + --sandbox bwrap. --endpoint or --sandbox with any other
-#       #   value is a precondition conflict (the same default value is allowed). Result and
+#       # local: shorthand for cc-shim + --sandbox bwrap; the endpoint is the one in
+#       #   scripts/lib/local-sandbox-endpoints.json whose models/aliases list --model
+#       #   (qwen_local when none, same resolution as dispatch-hetero.sh --runner local).
+#       #   --endpoint must then agree with that resolved endpoint (any other value is a
+#       #   precondition conflict; the resolved value itself is allowed). Result and
 #       #   manifest record runner local, resolved_runner cc-shim, that endpoint. Child env sets
 #       #   ENABLE_TOOL_SEARCH=false and does not set
 #       #   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC.
@@ -103,7 +105,7 @@
 # OUTPUT: one JSON object on stdout:
 #   {
 #     "runner": "codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor",
-#     "resolved_runner": "cc-shim", "endpoint": "<qwen4_35b_local>",   # only when --runner local
+#     "resolved_runner": "cc-shim", "endpoint": "<the local endpoint that lists --model>",   # only when --runner local
 #     "model": "...",
 #     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted|rate_limited",
 #     "raw_log": "<path>",
@@ -787,6 +789,35 @@ hint_for_message() {
   printf '%s hint: %s' "$msg" "$hint"
 }
 
+# local_sandbox_endpoint_for_model — prints the endpoint name whose models/aliases list
+# <model> (case-insensitive, first match in endpoints order) from
+# scripts/lib/local-sandbox-endpoints.json. Empty output (exit 0) when <model> is empty, no
+# endpoint lists it, or the registry cannot be read/parsed. Same resolution dispatch-hetero.sh
+# --runner local uses; the caller falls back to the routing-table implementer endpoint.
+local_sandbox_endpoint_for_model() {
+  node -e '
+    const fs = require("fs");
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+    catch (e) { process.exit(0); }
+    const want = String(process.argv[2] == null ? "" : process.argv[2]).toLowerCase();
+    if (!want) process.exit(0);
+    const eps = doc && doc.endpoints;
+    if (!eps || typeof eps !== "object") process.exit(0);
+    for (const [name, rec] of Object.entries(eps)) {
+      if (!rec || typeof rec !== "object") continue;
+      for (const key of ["models", "aliases"]) {
+        const list = rec[key];
+        if (Array.isArray(list) && list.some((x) => typeof x === "string" && x.toLowerCase() === want)) {
+          process.stdout.write(name);
+          process.exit(0);
+        }
+      }
+    }
+    process.exit(0);
+  ' "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
+}
+
 # local_default_route — prints "<model> <endpoint>" from the routing table's implementer row.
 # Never hardcoded: the qualified local model name and its endpoint both come from
 # roles.implementer (lib/routing-table.js). Empty output = the table has no usable local row,
@@ -869,31 +900,35 @@ local_rate_limit_wait() {
   printf '%s' "$sleep_s"
 }
 
-# --runner local maps onto the cc-shim path with the routing table's local implementer endpoint +
-# bwrap. Both the default endpoint and the default model are READ from routing-table.json's
-# roles.implementer row (never hardcoded here): 01M9K9EM79K96S5PTNVZQ6WQER. A supplied
-# endpoint or sandbox equal to that default is allowed; any other value conflicts.
+# --runner local maps onto the cc-shim path with bwrap. The endpoint is the one whose
+# models/aliases list --model (local_sandbox_endpoint_for_model, same resolution as
+# dispatch-hetero.sh --runner local); with no --model the routing table's implementer row
+# (roles.implementer, lib/routing-table.js) supplies the default model (never hardcoded
+# here): 01M9K9EM79K96S5PTNVZQ6WQER. A supplied endpoint must agree with the resolved one;
+# any other value conflicts. A sandbox other than bwrap conflicts.
 if [[ "$RUNNER" == "local" ]]; then
-  _local_route="$(local_default_route)"
-  _local_def_model="${_local_route%% *}"; _local_def_endpoint="${_local_route##* }"
-  if [[ -z "$_local_def_endpoint" || -z "$_local_def_model" ]]; then
-    die_precondition "--runner local has no default route: routing-table roles.implementer is missing model/endpoint"
-  fi
-  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "$_local_def_endpoint" ]]; then
-    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint ${_local_def_endpoint}; omit --endpoint or pass ${_local_def_endpoint})"
-  fi
   if [[ "$SANDBOX_SUPPLIED" -eq 1 && "$SANDBOX" != "bwrap" ]]; then
     die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
+  fi
+  if [[ "$MODEL_SUPPLIED" -eq 0 ]]; then
+    # No --model on the local rail: the routing table's implementer model IS the default, and one
+    # stderr line says so. The caller who pinned --model keeps their pin (MODEL_SUPPLIED gate).
+    _local_route="$(local_default_route)"
+    _local_def_model="${_local_route%% *}"
+    if [[ -z "$_local_def_model" ]]; then
+      die_precondition "--runner local has no default route: routing-table roles.implementer is missing model"
+    fi
+    MODEL="$_local_def_model"
+    LOCAL_RUNNER_MODEL_DEFAULT=1
+  fi
+  _local_def_endpoint="$(local_sandbox_endpoint_for_model "$MODEL")"
+  [ -n "$_local_def_endpoint" ] || _local_def_endpoint="qwen_local"
+  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "$_local_def_endpoint" ]]; then
+    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint ${_local_def_endpoint}; omit --endpoint or pass ${_local_def_endpoint})"
   fi
   ENDPOINT="$_local_def_endpoint"
   SANDBOX="bwrap"
   LOCAL_RUNNER=1
-  # No --model on the local rail: the routing table's implementer model IS the default, and one
-  # stderr line says so. The caller who pinned --model keeps their pin (MODEL_SUPPLIED gate).
-  if [[ "$MODEL_SUPPLIED" -eq 0 ]]; then
-    MODEL="$_local_def_model"
-    LOCAL_RUNNER_MODEL_DEFAULT=1
-  fi
   RUNNER="cc-shim"
 elif [[ "$SANDBOX_SUPPLIED" -eq 1 ]]; then
   die_precondition "--sandbox applies only to --runner local (got runner: ${AUTHOR_PUBLIC_RUNNER:-$RUNNER})"

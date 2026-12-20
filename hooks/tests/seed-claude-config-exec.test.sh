@@ -158,12 +158,168 @@ mkdir -p "$MUTKDIR"
 MUTK="$MUTKDIR/seed-nofallback.js"
 cp "$SCRIPT" "$MUTK"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTKDIR/"
+cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTKDIR/" 2>/dev/null || true
 sed_mutate "$MUTK" 's/path.join(home, .\.claude., .\.credentials.json.)/path.join(home, ".missing-account", ".missing")/'
 node "$MUTK" --check >/dev/null 2>"$TEST_TMP/k-nc.err"
 assert_eq "$?" "2" "k-nc: without the HOME fallback, --check exits 2"
 export CLAUDE_CONFIG_DIR="$REAL"
 # HOME symlink must not shadow the explicit config dir used by the cases above
 rm -f "$HOME/.claude/.credentials.json"
+
+# l. credential source order (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ): the seat's current pool config dir
+# (caller env CLAUDE_CONFIG_DIR) wins; with no env the seeder falls back to the default chain. Two fake
+# config dirs hold meaningless strings; comparison is by sha256 only, never by printing content.
+POOLCFG="$TEST_TMP/pool-config-dir"
+DEFAULTCFG="$TEST_TMP/default-config-dir"
+mkdir -p "$POOLCFG" "$DEFAULTCFG" "$HOME/.claude"
+printf '%s\n' '{"fake":"FAKE-pool-value"}' > "$POOLCFG/.credentials.json"
+printf '%s\n' '{"fake":"FAKE-default-value"}' > "$DEFAULTCFG/.credentials.json"
+ln -sfn "$DEFAULTCFG/.credentials.json" "$HOME/.claude/.credentials.json"
+POOL_SHA="$(sha256sum "$POOLCFG/.credentials.json" | cut -d' ' -f1)"
+DEFAULT_SHA="$(sha256sum "$DEFAULTCFG/.credentials.json" | cut -d' ' -f1)"
+assert_neq "$POOL_SHA" "$DEFAULT_SHA" "l: the two fixture credentials differ"
+export CLAUDE_CONFIG_DIR="$POOLCFG"
+reset_parent
+SHOTL="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/l.err")"
+assert_eq "$?" "0" "l: single-shot exits 0 with the env config dir set"
+assert_eq "$(sha256sum "$SHOTL/.credentials.json" | cut -d' ' -f1)" "$POOL_SHA" "l: the child config carries the env pool credentials, not the default"
+assert_eq "$(grep -c FAKE-pool-value "$TEST_TMP/l.err" || true)" "0" "l: stderr does not contain credential bytes"
+rm -rf "$SHOTL"
+unset CLAUDE_CONFIG_DIR
+# Default-source isolation (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ): a dispatch seat may export
+# AUTOPILOT_ACCOUNT and a readable AUTOPILOT_CLAUDE_POOLS_DIR; with either still set the l2 lookup
+# would resolve the helper tier's real pool credentials instead of this case's fixture. Clear both
+# before the two default-source lookups below.
+unset AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR
+reset_parent
+SHOTL2="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/l2.err")"
+assert_eq "$?" "0" "l: single-shot exits 0 with the env config dir unset"
+assert_eq "$(sha256sum "$SHOTL2/.credentials.json" | cut -d' ' -f1)" "$DEFAULT_SHA" "l: without the env the seeder falls back to the default source"
+rm -rf "$SHOTL2"
+# --json-source records the source class (env / default) and never credential bytes
+export CLAUDE_CONFIG_DIR="$POOLCFG"
+reset_parent
+JSONL="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l: --json-source exits 0"
+case "$JSONL" in *'"source":"env"'*) : ;; *) fail "l: --json-source with the env set reports source env: $JSONL" ;; esac
+rm -rf "$(printf '%s' "$JSONL" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+unset CLAUDE_CONFIG_DIR AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR
+JSONL2="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l: --json-source exits 0 without the env"
+case "$JSONL2" in *'"source":"default"'*) : ;; *) fail "l: --json-source without the env reports source default: $JSONL2" ;; esac
+rm -rf "$(printf '%s' "$JSONL2" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+assert_not_contains "$JSONL$JSONL2" "FAKE-" "l: --json-source carries no credential bytes"
+node "$SCRIPT" --check --json-source >/dev/null 2>&1
+assert_eq "$?" "2" "l: --json-source with --check exits 2"
+node "$SCRIPT" --exec --json-source -- true >/dev/null 2>&1
+assert_eq "$?" "2" "l: --json-source with --exec exits 2"
+# negative control: the old behaviour (ignore the env, seed from $HOME/.claude) must be caught red.
+# The mutant drops the env tier; case l's env assertion goes red on it while the fallback stays green.
+MUTLDIR="$TEST_TMP/seed-noenv-lib"
+mkdir -p "$MUTLDIR"
+MUTL="$MUTLDIR/seed-noenv.js"
+cp "$SCRIPT" "$MUTL"
+cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTLDIR/"
+cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTLDIR/" 2>/dev/null || true
+sed_mutate "$MUTL" "s/if (env.CLAUDE_CONFIG_DIR) list.push/if (false) list.push/"
+reset_parent
+export CLAUDE_CONFIG_DIR="$POOLCFG"
+SHOTLNC="$(node "$MUTL" --parent "$PARENT" 2>/dev/null)"
+assert_eq "$(sha256sum "$SHOTLNC/.credentials.json" | cut -d' ' -f1)" "$DEFAULT_SHA" "l-nc: the env-ignoring mutant seeds the default source (the env assertion above would be red on it)"
+rm -rf "$SHOTLNC"
+# restore the caller env case i relies on (the file's baseline: CLAUDE_CONFIG_DIR="$REAL"); the symlink
+# fixture below is dropped so case i keeps the pre-existing layout.
+export CLAUDE_CONFIG_DIR="$REAL"
+rm -f "$HOME/.claude/.credentials.json"
+rm -rf "$POOLCFG" "$DEFAULTCFG"
+
+# l2. the helper tier resolves through this file's poolsDir resolver (seed-claude-config.js), and the
+# native execution path carries the source class: a stub child compares the credential sha256 of
+# the seeded dir against the configured pools root, and --json-source names the tier.
+HELPCFG="$TEST_TMP/helper-pools-root"
+HELPROOT="$HELPCFG/pools"
+mkdir -p "$HELPROOT/helper-pool" "$HELPCFG/cfg"
+printf '%s\n' '{"fake":"FAKE-helper-pool-value"}' > "$HELPROOT/helper-pool/.credentials.json"
+HELPER_SHA="$(sha256sum "$HELPROOT/helper-pool/.credentials.json" | cut -d' ' -f1)"
+assert_neq "$HELPER_SHA" "$(printf '%s' 'FAKE-default-value' | sha256sum | cut -d' ' -f1)" "l2: the helper fixture credential differs from the default fixture value"
+unset CLAUDE_CONFIG_DIR
+unset AUTOPILOT_CLAUDE_POOLS_DIR   # the caller seat may export an override; the config precedence below must see only the fixture config
+export AUTOPILOT_ACCOUNT="helper-pool"   # set explicitly: case l above cleared the inherited one; never rely on seat inheritance
+# The default pools root ($HOME/.claude-pools) holds NO credentials: a hardcoded root misses the
+# configured one and the seed fails closed (exit 2), so the resolver is what makes this green.
+# AUTOPILOT_CONFIG_FILE points the repo's ONE config resolver (config-path.js) at a scratch config.
+export AUTOPILOT_CONFIG_FILE="$HELPCFG/cfg/config.json"
+printf '%s\n' "{\"claude_pools_dir\":\"$HELPROOT\"}" > "$AUTOPILOT_CONFIG_FILE"
+JSONH="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l2: --json-source exits 0 with a pool name in the env"
+case "$JSONH" in *'"source":"helper"'*) : ;; *) fail "l2: claude_pools_dir serves the helper tier: $JSONH" ;; esac
+assert_not_contains "$JSONH" "FAKE-" "l2: --json-source carries no credential bytes"
+rm -rf "$(printf '%s' "$JSONH" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+# l2a. the env wins over the config: pointed at the real root the seed is green even though the
+# config names an EMPTY root; with the env unset the same config fails closed (exit 2).
+printf '%s\n' '{"claude_pools_dir":"'"$TEST_TMP"'/empty-pools-root"}' > "$AUTOPILOT_CONFIG_FILE"
+export AUTOPILOT_CLAUDE_POOLS_DIR="$HELPROOT"
+JSONHA="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l2a: the env pools dir wins over a config.json naming another root"
+case "$JSONHA" in *'"source":"helper"'*) : ;; *) fail "l2a: the env root serves the helper tier: $JSONHA" ;; esac
+rm -rf "$(printf '%s' "$JSONHA" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "$?" "0" "l2a: --check passes on the env precedence too"
+unset AUTOPILOT_CLAUDE_POOLS_DIR
+node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "$?" "2" "l2a: without the env the empty config root fails closed (the env tier is what made it green)"
+# the config tier again, for the --exec case below
+printf '%s\n' "{\"claude_pools_dir\":\"$HELPROOT\"}" > "$AUTOPILOT_CONFIG_FILE"
+# l2c. regression (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ review): an EXPLICITLY EMPTY override does not win —
+# the resolver only honours a non-empty value, so the config root still serves the helper tier. A mutant
+# that treated "" as "set" would return the empty root and fail closed, going red here.
+export AUTOPILOT_CLAUDE_POOLS_DIR=""
+JSONHC="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l2c: an explicitly empty override does not beat the config root"
+case "$JSONHC" in *'"source":"helper"'*) : ;; *) fail "l2c: the config root serves the helper tier with the empty override set: $JSONHC" ;; esac
+rm -rf "$(printf '%s' "$JSONHC" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+unset AUTOPILOT_CLAUDE_POOLS_DIR
+# l2b. the native execution path: the stub child hashes the seeded credentials itself and writes
+# only the sha256; the wrapper must hand the child the CONFIGURED root's pool file (the default
+# $HOME/.claude-pools holds none), proving the resolver — not a hardcoded root — feeds --exec.
+export AUTOPILOT_ACCOUNT="helper-pool"
+STUBH="$TEST_TMP/helper-stub.sh"
+cat > "$STUBH" <<EOF
+#!/usr/bin/env bash
+sha256sum "\$CLAUDE_CONFIG_DIR/.credentials.json" | cut -d' ' -f1 > "$TEST_TMP/helper-child-sha"
+EOF
+chmod +x "$STUBH"
+rm -f "$TEST_TMP/helper-child-sha"
+node "$SCRIPT" --exec --parent "$PARENT" -- "$STUBH" >/dev/null 2>&1
+assert_eq "$?" "0" "l2: --exec exits 0 with the stub child"
+assert_eq "$(cat "$TEST_TMP/helper-child-sha" 2>/dev/null || echo missing)" "$HELPER_SHA" "l2: the child through --exec got the configured pools root's credentials, not the default"
+assert_eq "$(left)" "0" "l2: no claude-config-* dir left after --exec"
+# negative control: a mutant that hardcodes $HOME/.claude-pools must go red on the --json-source
+# helper assertion above (the configured root is elsewhere) while the rest of the file stays green.
+MUTHDIR="$TEST_TMP/seed-hardcode-lib"
+mkdir -p "$MUTHDIR"
+MUTH="$MUTHDIR/seed-hardcode.js"
+cp "$SCRIPT" "$MUTH"
+cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/pool-mech-route.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/routing-table.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/routing-table.json" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/data-class-policy.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/stage-write.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/cn-model-dispatch-gate.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/ar-redact-rules.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$MUTHDIR/"
+cp "$REPO_ROOT/scripts/lib/outbound-secret-scan.js" "$MUTHDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/local-sandbox-roster.js" "$MUTHDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTHDIR/" 2>/dev/null || true
+sed_mutate "$MUTH" 's/path.join(poolsDir({ env, home }), poolName, /path.join(home, ".claude-pools", poolName, /'
+rm -f "$TEST_TMP/helper-child-sha"
+JSONHNC="$(node "$MUTH" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "2" "l2-nc: the hardcoded-root mutant fails closed (exit 2) where the real resolver is green"
+unset AUTOPILOT_ACCOUNT AUTOPILOT_CONFIG_FILE
+# case i relies on the file baseline env (CLAUDE_CONFIG_DIR="$REAL"); restore it after the unset above.
+export CLAUDE_CONFIG_DIR="$REAL"
+rm -rf "$HELPCFG" "$STUBH" "$TEST_TMP/helper-child-sha" "$HOME/.claude-pools"
 
 # i. negative control: neutralising fs.rmSync must leave a dir (the leftover check can fail)
 # The mutant sits in its own lib dir next to a copy of token-seat.js: seed-claude-config.js requires './token-seat'.
@@ -172,6 +328,7 @@ mkdir -p "$MUTDIR"
 MUT="$MUTDIR/seed-noclean.js"
 cp "$SCRIPT" "$MUT"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTDIR/"
+cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTDIR/" 2>/dev/null || true
 sed_mutate "$MUT" 's/fs\.rmSync(/(()=>{})(/'
 reset_parent
 node "$MUT" --exec --parent "$PARENT" -- true >/dev/null

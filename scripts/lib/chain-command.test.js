@@ -81,6 +81,17 @@ test('unwraps fleet hook commands', () => {
   assert.equal(unwrapHookCommand(null), '');
 });
 
+test('unwraps the pure-sh prefilters in front of their .js hooks', () => {
+  assert.equal(unwrapHookCommand('sh ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.sh'), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.js');
+  assert.equal(unwrapHookCommand('sh "/opt/plugin/hooks/dirty-protected-paths.sh"'), 'node "/opt/plugin/hooks/dirty-protected-paths.js"');
+  assert.equal(unwrapHookCommand('sh hooks/dirty-protected-paths.sh'), 'node hooks/dirty-protected-paths.js');
+  assert.equal(unwrapHookCommand('sh ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator-prefilter.sh native-msg-record pm-intake-b'), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record pm-intake-b');
+  // negative controls: an unrelated .sh is not a prefilter unwrap, and the prefilter name alone in a non-sh
+  // command is not a prefilter unwrap either
+  assert.equal(unwrapHookCommand('sh ${CLAUDE_PLUGIN_ROOT}/hooks/other-gate.sh'), 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/other-gate.sh');
+  assert.equal(unwrapHookCommand('bash hooks/dirty-protected-paths.sh'), 'bash hooks/dirty-protected-paths.sh');
+});
+
 test('--parallel is a mode flag, not a member', () => {
   assert.deepEqual(parseChainCommand('node /x/post-tool-chain.js --parallel intent-capture reload-watch'), { members: ['intent-capture', 'reload-watch'], parallel: true });
   assert.throws(() => parseChainCommand('node /x/post-tool-chain.js --parallel'), /names no members/);

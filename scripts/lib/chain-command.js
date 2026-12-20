@@ -94,10 +94,16 @@ function parseChainCommand(cmd) {
 // `sh <p>hooks/stop-aggregator-prefilter.sh <stem>...` is the Stop pre-filter in front of
 // hooks/stop-aggregator.js: it execs the aggregator with the surviving stems (the full argv on
 // any doubt), so the line unwraps to the same node command and still counts as the chain.
+// `sh <p>hooks/dirty-protected-paths.sh` is the pure-sh prefilter in front of
+// hooks/dirty-protected-paths.js (01M9V94HT5PSXH5PH9X1P428SF): it execs the .js with the
+// original stdin on every path it cannot prove silent, so the line unwraps to the same
+// node command and still counts as the hook.
 function unwrapHookCommand(cmd) {
   if (typeof cmd !== 'string') return '';
   const pf = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/stop-aggregator-prefilter\.sh"|(?:[^\s"]*\/)?hooks\/stop-aggregator-prefilter\.sh)([\s\S]*)$/);
   if (pf) return `${pf[1]}node ${pf[2].replace('hooks/stop-aggregator-prefilter.sh', 'hooks/stop-aggregator.js')}${pf[3]}`;
+  const dt = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/dirty-protected-paths\.sh"|(?:[^\s"]*\/)?hooks\/dirty-protected-paths\.sh)([\s\S]*)$/);
+  if (dt) return `${dt[1]}node ${dt[2].replace('hooks/dirty-protected-paths.sh', 'hooks/dirty-protected-paths.js')}${dt[3]}`;
   const match = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/fleet-hook-run\.sh"|(?:[^\s"]*\/)?hooks\/fleet-hook-run\.sh)\s+([A-Za-z0-9_-]+)(?=\s|$)([\s\S]*)$/);
   if (!match) return cmd;
   const script = match[2].replace('hooks/fleet-hook-run.sh', `hooks/${match[3]}.js`);

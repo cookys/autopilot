@@ -335,10 +335,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "subagent-self-cap": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "suggest-compact": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"

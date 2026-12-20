@@ -554,10 +554,15 @@ assert.deepEqual(
     'bash-workdir-prefix',
     'bg-quiet-sweep',
     'design-quality',
+    'session-poll-warn',
     'suggest-compact',
+    'waiting-on-remind',
   ],
 );
-assert.deepEqual(autonomousBundle.hooks.guidance_hooks, ['bash-workdir-prefix', 'bg-quiet-sweep']);
+assert.deepEqual(
+  autonomousBundle.hooks.guidance_hooks,
+  ['bash-workdir-prefix', 'bg-quiet-sweep', 'session-poll-warn', 'waiting-on-remind'],
+);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('large-file-warner'), true);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('session-start'), false);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('version-drift-check'), false);

@@ -262,7 +262,7 @@ if (!fs.existsSync(hookBaseline)) {
 const hookEntries = fs.existsSync(path.join(pluginDir, 'hooks'))
   ? fs.readdirSync(path.join(pluginDir, 'hooks')).sort() : [];
 if (JSON.stringify(hookEntries) !== JSON.stringify([
-  '_shared', 'ask-decision.js', 'askpm-log.js', 'dirty-protected-paths.js', 'hooks.json', 'lane-rule-landing-guard.js', 'lib', 'live-session-lib.js', 'native-msg-flush.js', 'native-msg-record.js', 'orchestrator-edit-gate-lib.js',
+  '_shared', 'ask-decision.js', 'askpm-log.js', 'dirty-protected-paths.js', 'gates-nongate.txt', 'gates-registry.tsv', 'hooks.json', 'lane-rule-landing-guard.js', 'lib', 'live-session-lib.js', 'native-msg-flush.js', 'native-msg-record.js', 'orchestrator-edit-gate-lib.js',
   'owner-question-guard.js', 'permission-block-lib.js', 'pm-own-fault-gate.js', 'post-compact.js', 'pre-effect.js', 'redo-on-reject.js',
   'state-checkpoint-lib.js', 'stop-aggregator-lib.js', 'transcript-reader-lib.js',
 ])) {
@@ -477,7 +477,8 @@ for rel in \
   project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md \
   docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json \
   project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json \
-  project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md
+  project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md \
+  docs/examples/lane-launch.autopilot--claude.config.json
 do
   mkdir -p "$SYNC_SANDBOX/$(dirname "$rel")" "$SYNC_SANDBOX/platforms/codex/plugin/$(dirname "$rel")"
   printf 'doc %s\n' "$rel" > "$SYNC_SANDBOX/$rel"
@@ -490,7 +491,7 @@ printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/pre-effect.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/post-compact.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/orchestrator-edit-gate-lib.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/dirty-protected-paths.js"
-for hook_lib in transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js; do
+for hook_lib in transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js gates-registry.tsv gates-nongate.txt; do
   printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/$hook_lib"
   cp "$SYNC_SANDBOX/hooks/$hook_lib" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/$hook_lib"
 done

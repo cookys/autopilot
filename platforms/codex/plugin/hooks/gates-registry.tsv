@@ -40,5 +40,4 @@ pm-own-fault-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-o
 pm-terminal-call-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-terminal-call-guard.js
 promise-needs-id-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/promise-needs-id-guard.js
 subagent-budget	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/subagent-budget.js
-subagent-self-cap	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/subagent-self-cap.js
 waiting-typed-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/waiting-typed-guard.js

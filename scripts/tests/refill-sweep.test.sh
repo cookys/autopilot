@@ -838,6 +838,19 @@ out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/gw-err-stderr")"
 assert_contains "$out" '"live_error":"node '"$FAKE_DIR"'/board.js --json gateway rc=0: gateway read failed: connection refused"' 'gateway: the extracted reason is the recorded line'
 assert_not_contains "$out" 'no stderr' 'gateway: a gateway failure never reports no stderr'
 assert_eq "$(grep -c 'gateway' "$TEST_TMP/gw-err-stderr" 2>/dev/null || true)" '1' 'gateway: exactly one diagnostic line on stderr'
+# ---- multiline gateway reason: one failure is ONE stderr line --------------------------------------------------------------
+# Review 01MA8HYZGPG01RVYYJ25502X8A (multiline-gateway-error): a gateway error that wraps a
+# subprocess failure with its stderr on the next line produced several stderr lines for ONE
+# failure, breaking the exactly-once reporting. The extraction now normalizes CR/LF runs to
+# spaces before recording. Negative control: drop the .replace(/[\r\n]+/g, " ") from the gateway
+# extraction and these assertions go red (the reason splits across 3 stderr lines).
+printf '%s\n' '{"gateway":{"ok":false,"error":"subprocess failed: gateway fetch\nstderr: curl: (7) Failed to connect\r\nsecond detail"},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/gw-ml-stderr")"
+assert_contains "$out" '"live_error":"node '"$FAKE_DIR"'/board.js --json gateway rc=0: subprocess failed: gateway fetch stderr: curl: (7) Failed to connect second detail"' 'multiline gateway: the reason is recorded as ONE normalized line'
+assert_not_contains "$out" 'connect\r\n' 'multiline gateway: no raw CRLF escape survives in live_error'
+assert_eq "$(grep -cE 'gateway fetch|curl|second detail' "$TEST_TMP/gw-ml-stderr" 2>/dev/null || true)" '1' 'multiline gateway: the whole failure is ONE stderr line (old code split it into 3)'
+assert_eq "$(grep -c 'gateway' "$TEST_TMP/gw-ml-stderr" 2>/dev/null || true)" '1' 'multiline gateway: exactly one gateway diagnostic on stderr'
 # ---- overbroad crash signature: an ordinary warning is NOT a crash ----------------------------------------------------------
 # Review 01MA8HYZGPG01RVYYJ25502X8A: the bare `corrupted` alternative classified "skipping
 # corrupted cache entry" as a native crash, discarding valid board data. The board now exits 0
@@ -892,6 +905,15 @@ assert_contains "$alpha_row" 'shared board error: node '"$FAKE_DIR"'/board.js --
 beta_row="$(printf '%s\n' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{for(const l of s.trim().split("\n")){try{const j=JSON.parse(l);if(j.seat==="ns/box/beta"){console.log(j.live_error||"");}}catch{}}})')"
 assert_contains "$beta_row" 'node '"$FAKE_DIR"'/board.js --json rc=134: free(): invalid next size (normal)' 'combined: the healthy seat still carries the shared board diagnostic'
 assert_not_contains "$beta_row" 'fleet: broken pipe' 'combined: one seat queue failure never leaks into another seat row'
+# Review 01MA8HYZGPG01RVYYJ25502X8A (duplicate-board-diagnostic): with the board AND a seat queue
+# both failing, record_seat_error printed the COMBINED value to stderr — the shared board
+# diagnostic a SECOND time (once when recorded, once inside the seat line), breaking the
+# exactly-once contract. stderr carries only the queue diagnostic; the combined value stays in
+# the row JSON. Negative control: print $SEAT_LOCAL_ERROR to stderr again and both counts below
+# go red (the board diagnostic appears 2x).
+assert_eq "$(grep -cF 'free(): invalid next size (normal)' "$TEST_TMP/combined-err-stderr" 2>/dev/null || true)" '1' 'combined: the board diagnostic reaches stderr exactly once (never replayed by the seat line)'
+assert_eq "$(grep -cF "$FAKE_DIR/board.js --json rc=134" "$TEST_TMP/combined-err-stderr" 2>/dev/null || true)" '1' 'combined: exactly ONE board diagnostic line on stderr'
+assert_eq "$(grep -cF 'fleet: broken pipe' "$TEST_TMP/combined-err-stderr" 2>/dev/null || true)" '1' 'combined: the seat queue diagnostic reaches stderr exactly once'
 # Restore the default fleet stub for the cases below.
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash

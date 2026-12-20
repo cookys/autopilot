@@ -97,7 +97,12 @@ fi
 # its own SEAT_LOCAL_ERROR from that shared value, so a seat whose queue read failed never
 # overwrites the sweep-global: the next healthy seat must not inherit this seat's failure, and
 # the shared board diagnostic stays the value the sweep prints. Every recorded line is echoed to
-# stderr the moment it is recorded — exactly one emission per failure, never replayed.
+# stderr the moment it is recorded — exactly one emission per failure, never replayed. A seat
+# row may carry both diagnostics in its JSON, but stderr stays one line per failure: the shared
+# board diagnostic already printed once when it was recorded, so record_seat_error prints only
+# the queue diagnostic. Every recorded diagnostic is a SINGLE line: embedded CR/LF (a gateway
+# reason that wraps a subprocess failure with its stderr on the next line, for example) are
+# normalized to spaces, because one failure must never emit several stderr lines.
 LIVE_ERROR=""
 LIVE_ERROR_FILE=""
 # Crash signatures of an external read. A wrapped command can die NATIVELY while the wrapper
@@ -116,26 +121,31 @@ crash_line() { # <stderr-file> -> the first line matching a crash signature, or 
   hit="$(grep -m 1 -E "$CRASH_SIG_RE" "$1" 2>/dev/null)" || hit=""
   printf '%s' "$hit"
 }
-record_live_error() { # <command> <rc> <line> -> sets the SHARED LIVE_ERROR to <command> rc=<rc>: <line>, echoes it to stderr once. The caller passes the diagnostic line directly (first stderr line, or the matched crash line): a warning preceding the crash on stderr must never hide it.
+record_live_error() { # <command> <rc> <line> -> sets the SHARED LIVE_ERROR to <command> rc=<rc>: <line>, echoes it to stderr once. The caller passes the diagnostic line directly (first stderr line, or the matched crash line): a warning preceding the crash on stderr must never hide it. Embedded CR/LF are normalized to spaces: one failure is ONE line on stderr and in the recorded value.
   local cmd="$1" rc="$2" line="${3:-}"
   if [ -z "$LIVE_ERROR_FILE" ]; then
     LIVE_ERROR_FILE="$(mktemp -t refill-sweep-live-error-XXXXXX)" || return 1
   fi
+  line="${line//$'\r'/ }"
+  line="${line//$'\n'/ }"
   LIVE_ERROR="$cmd rc=$rc: ${line:-no stderr}"
   printf '%s\n' "$LIVE_ERROR" >> "$LIVE_ERROR_FILE" 2>/dev/null || true
   printf '%s\n' "$LIVE_ERROR" >&2
 }
-record_seat_error() { # <command> <rc> <line> -> sets only the SEAT-local error; the shared LIVE_ERROR is never touched. An inherited shared board diagnostic is APPENDED to, never replaced: the every-row guarantee keeps the shared failure on this seat's row too.
+record_seat_error() { # <command> <rc> <line> -> sets only the SEAT-local error; the shared LIVE_ERROR is never touched. An inherited shared board diagnostic is APPENDED to the JSON value, never replaced: the every-row guarantee keeps the shared failure on this seat's row too. stderr gets ONLY this call's queue diagnostic — the shared board diagnostic already reached stderr once when it was recorded, so printing the combined value again here would replay it. Embedded CR/LF are normalized to spaces: one failure is ONE line on stderr.
   local cmd="$1" rc="$2" line="${3:-}"
   if [ -z "$LIVE_ERROR_FILE" ]; then
     LIVE_ERROR_FILE="$(mktemp -t refill-sweep-live-error-XXXXXX)" || return 1
   fi
-  SEAT_LOCAL_ERROR="$cmd rc=$rc: ${line:-no stderr}"
+  line="${line//$'\r'/ }"
+  line="${line//$'\n'/ }"
+  local queue_only="$cmd rc=$rc: ${line:-no stderr}"
+  SEAT_LOCAL_ERROR="$queue_only"
   if [ -n "$LIVE_ERROR" ]; then
     SEAT_LOCAL_ERROR="$SEAT_LOCAL_ERROR; shared board error: $LIVE_ERROR"
   fi
   printf '%s\n' "$SEAT_LOCAL_ERROR" >> "$LIVE_ERROR_FILE" 2>/dev/null || true
-  printf '%s\n' "$SEAT_LOCAL_ERROR" >&2
+  printf "%s\n" "$queue_only" >&2
 }
 BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
@@ -1433,7 +1443,7 @@ else
   # branch above and the gateway reason is not recorded over it.
   board_gw_error="$(printf '%s' "$board_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      try { const j = JSON.parse(s); if (j && j.gateway && j.gateway.ok === false) process.stdout.write(String(j.gateway.error || "gateway read failed")); } catch {}
+      try { const j = JSON.parse(s); if (j && j.gateway && j.gateway.ok === false) process.stdout.write(String(j.gateway.error || "gateway read failed").replace(/[\r\n]+/g, " ")); } catch {}
     });')"
   if [ -n "$board_gw_error" ]; then
     record_live_error "node $BOARD_JS --json gateway" 0 "$board_gw_error"

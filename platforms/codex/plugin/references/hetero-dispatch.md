@@ -479,8 +479,12 @@ child gets a throwaway `CLAUDE_CONFIG_DIR` seeded by `scripts/lib/seed-claude-co
 `.credentials.json` (never the real `~/.claude`), removed when the dispatch ends. The result JSON records
 `credential_source`: the class of directory that supplied the credentials (`env` the seat's current pool config
 dir, `helper` the seat pool resolved through the `poolsDir` resolver in `scripts/lib/seed-claude-config.js` — `claude_pools_dir` /
-`AUTOPILOT_CLAUDE_POOLS_DIR`, else `~/.claude-pools` — `default` `$HOME/.claude`, or `none` for a token seat with
-no file). Review, consult and discuss use of `claude-native` is unchanged.
+`AUTOPILOT_CLAUDE_POOLS_DIR`, else `~/.claude-pools` — or `none` for a token seat with no file). There is no
+`default` tier: when neither `env` nor `helper` has a readable file the seed fails closed (exit 2) rather than
+silently using the host's `$HOME/.claude` login, so a token seat never falls back to a stale default session.
+A non-empty `CLAUDE_CODE_OAUTH_TOKEN` (with or without the `AUTOPILOT_TOKEN_SEAT=1` declaration) makes the seat a
+token seat: the seed dir is created empty and the child authenticates from the inherited env token. Review,
+consult and discuss use of `claude-native` is unchanged.
 
 **Token-seat refusal on a Claude Code seat.** When `AUTOPILOT_TOKEN_SEAT=1` is set but `CLAUDE_CODE_OAUTH_TOKEN` is missing (and no explicit endpoint auth is set), every claude-native spawn rail (`dispatch-author.sh`, `dispatch-hetero.sh`, `dispatch-review.sh`) refuses with `token seat refused: ...` and exit 78 instead of falling back to the host login. The refusal text also says what to do: inside a Claude Code session, use the Agent tool with `model: fable` (or the needed model) instead of a claude-native runner. Do not export a token to get around it.
 

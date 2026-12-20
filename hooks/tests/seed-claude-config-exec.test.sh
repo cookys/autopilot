@@ -135,40 +135,43 @@ for SIGNAME in TERM HUP INT; do
   assert_eq "$(left)" "0" "j: SIG$SIGNAME inside the seeding window leaves no claude-config-* dir"
 done
 
-# k. profile dir has no credentials; the account file is only a symlink under $HOME/.claude
-# into another account dir. --check and single-shot must copy those bytes and not print them.
+# k. (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ) the default tier is gone: a profile dir with no credentials
+# and a $HOME/.claude symlink into another account dir no longer serve as a fallback. --check and
+# single-shot must FAIL CLOSED (exit 2) with the seat-config remedy, not copy the symlinked bytes.
 PROF="$TEST_TMP/profile-no-creds"
 ACCT="$TEST_TMP/other-account"
 mkdir -p "$PROF" "$ACCT" "$HOME/.claude"
 printf '%s\n' '{"fake":"FAKE-other-account"}' > "$ACCT/.credentials.json"
 ln -s "$ACCT/.credentials.json" "$HOME/.claude/.credentials.json"
 export CLAUDE_CONFIG_DIR="$PROF"
-node "$SCRIPT" --check
-assert_eq "$?" "0" "k: --check finds the HOME symlink when the profile dir has no credentials"
+node "$SCRIPT" --check >/dev/null 2>"$TEST_TMP/k.err"
+assert_eq "$?" "2" "k: --check fails closed when the profile dir has no credentials (no HOME fallback)"
+assert_contains "$(cat "$TEST_TMP/k.err")" "CLAUDE_CONFIG_DIR" "k: the refusal names the seat-config remedy"
 reset_parent
-SHOTK="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/k.err")"
-assert_eq "$?" "0" "k: single-shot exits 0 for a symlink source"
-cmp -s "$SHOTK/.credentials.json" "$ACCT/.credentials.json"
-assert_eq "$?" "0" "k: seeded bytes match the other account file"
+node "$SCRIPT" --parent "$PARENT" >/dev/null 2>>"$TEST_TMP/k.err"
+assert_eq "$?" "2" "k: single-shot fails closed for a symlink-only source"
+assert_eq "$(left)" "0" "k: nothing seeded when it fails closed"
 assert_eq "$(grep -c FAKE-other-account "$TEST_TMP/k.err" || true)" "0" "k: stderr does not contain credential bytes"
-rm -rf "$SHOTK"
-# negative control: drop the HOME fallback. The same layout must go red.
-MUTKDIR="$TEST_TMP/seed-nofallback-lib"
+# negative control: a mutant that RE-ADDS the HOME default tier must go red on the fail-closed
+# assertions above (it would seed from the symlink and exit 0). The anchor is the candidate-list
+# return, so re-adding the default push sits just before it.
+MUTKDIR="$TEST_TMP/seed-default-back-lib"
 mkdir -p "$MUTKDIR"
-MUTK="$MUTKDIR/seed-nofallback.js"
+MUTK="$MUTKDIR/seed-default-back.js"
 cp "$SCRIPT" "$MUTK"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTKDIR/"
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTKDIR/" 2>/dev/null || true
-sed_mutate "$MUTK" 's/path.join(home, .\.claude., .\.credentials.json.)/path.join(home, ".missing-account", ".missing")/'
+sed_mutate "$MUTK" 's/^  return list;$/  list.push({ source: "default", file: path.join(home, ".claude", ".credentials.json") });\n  return list;/'
 node "$MUTK" --check >/dev/null 2>"$TEST_TMP/k-nc.err"
-assert_eq "$?" "2" "k-nc: without the HOME fallback, --check exits 2"
+assert_eq "$?" "0" "k-nc: the re-added-default mutant seeds from the HOME symlink (the fail-closed assertion above would be red on it)"
 export CLAUDE_CONFIG_DIR="$REAL"
 # HOME symlink must not shadow the explicit config dir used by the cases above
 rm -f "$HOME/.claude/.credentials.json"
 
 # l. credential source order (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ): the seat's current pool config dir
-# (caller env CLAUDE_CONFIG_DIR) wins; with no env the seeder falls back to the default chain. Two fake
-# config dirs hold meaningless strings; comparison is by sha256 only, never by printing content.
+# (caller env CLAUDE_CONFIG_DIR) wins; with no env and no helper pool the seeder FAILS CLOSED instead
+# of falling back to $HOME/.claude. Two fake config dirs hold meaningless strings; comparison is by
+# sha256 only, never by printing content.
 POOLCFG="$TEST_TMP/pool-config-dir"
 DEFAULTCFG="$TEST_TMP/default-config-dir"
 mkdir -p "$POOLCFG" "$DEFAULTCFG" "$HOME/.claude"
@@ -186,47 +189,48 @@ assert_eq "$(sha256sum "$SHOTL/.credentials.json" | cut -d' ' -f1)" "$POOL_SHA" 
 assert_eq "$(grep -c FAKE-pool-value "$TEST_TMP/l.err" || true)" "0" "l: stderr does not contain credential bytes"
 rm -rf "$SHOTL"
 unset CLAUDE_CONFIG_DIR
-# Default-source isolation (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ): a dispatch seat may export
-# AUTOPILOT_ACCOUNT and a readable AUTOPILOT_CLAUDE_POOLS_DIR; with either still set the l2 lookup
-# would resolve the helper tier's real pool credentials instead of this case's fixture. Clear both
-# before the two default-source lookups below.
+# Helper-tier isolation (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ): a dispatch seat may export AUTOPILOT_ACCOUNT
+# and a readable AUTOPILOT_CLAUDE_POOLS_DIR; with either still set the lookup would resolve the helper
+# tier's real pool credentials. Clear both so the no-env lookup below genuinely finds nothing.
 unset AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR
+# No env, no helper pool -> fail closed. The $HOME/.claude symlink above must NOT be consulted.
 reset_parent
-SHOTL2="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/l2.err")"
-assert_eq "$?" "0" "l: single-shot exits 0 with the env config dir unset"
-assert_eq "$(sha256sum "$SHOTL2/.credentials.json" | cut -d' ' -f1)" "$DEFAULT_SHA" "l: without the env the seeder falls back to the default source"
-rm -rf "$SHOTL2"
-# --json-source records the source class (env / default) and never credential bytes
+node "$SCRIPT" --parent "$PARENT" >/dev/null 2>"$TEST_TMP/l2.err"
+assert_eq "$?" "2" "l: single-shot fails closed with no env and no helper pool (no default tier)"
+assert_contains "$(cat "$TEST_TMP/l2.err")" "CLAUDE_CONFIG_DIR" "l: the fail-closed refusal names the seat-config remedy"
+assert_contains "$(cat "$TEST_TMP/l2.err")" "AUTOPILOT_ACCOUNT" "l: the fail-closed refusal names the account remedy"
+assert_eq "$(left)" "0" "l: nothing seeded when it fails closed"
+# --json-source with the env set records source env and never credential bytes
 export CLAUDE_CONFIG_DIR="$POOLCFG"
 reset_parent
 JSONL="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
 assert_eq "$?" "0" "l: --json-source exits 0"
 case "$JSONL" in *'"source":"env"'*) : ;; *) fail "l: --json-source with the env set reports source env: $JSONL" ;; esac
 rm -rf "$(printf '%s' "$JSONL" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+# No env -> fail closed; --json-source never prints a source line because there is no file to seed.
 unset CLAUDE_CONFIG_DIR AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR
-JSONL2="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
-assert_eq "$?" "0" "l: --json-source exits 0 without the env"
-case "$JSONL2" in *'"source":"default"'*) : ;; *) fail "l: --json-source without the env reports source default: $JSONL2" ;; esac
-rm -rf "$(printf '%s' "$JSONL2" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
-assert_not_contains "$JSONL$JSONL2" "FAKE-" "l: --json-source carries no credential bytes"
+reset_parent
+node "$SCRIPT" --parent "$PARENT" --json-source >/dev/null 2>"$TEST_TMP/l3.err"
+assert_eq "$?" "2" "l: --json-source fails closed with no env and no helper pool"
+assert_eq "$(left)" "0" "l: --json-source seeded nothing when it fails closed"
+assert_not_contains "$(cat "$TEST_TMP/l2.err")$JSONL" "FAKE-" "l: the refusal and json-source carry no credential bytes"
 node "$SCRIPT" --check --json-source >/dev/null 2>&1
 assert_eq "$?" "2" "l: --json-source with --check exits 2"
 node "$SCRIPT" --exec --json-source -- true >/dev/null 2>&1
 assert_eq "$?" "2" "l: --json-source with --exec exits 2"
-# negative control: the old behaviour (ignore the env, seed from $HOME/.claude) must be caught red.
-# The mutant drops the env tier; case l's env assertion goes red on it while the fallback stays green.
-MUTLDIR="$TEST_TMP/seed-noenv-lib"
+# negative control: a mutant that RE-ADDS the default tier must go red on the fail-closed assertion
+# above (it would seed from the $HOME/.claude symlink and exit 0).
+MUTLDIR="$TEST_TMP/seed-default-back-lib"
 mkdir -p "$MUTLDIR"
-MUTL="$MUTLDIR/seed-noenv.js"
+MUTL="$MUTLDIR/seed-default-back.js"
 cp "$SCRIPT" "$MUTL"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTLDIR/"
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTLDIR/" 2>/dev/null || true
-sed_mutate "$MUTL" "s/if (env.CLAUDE_CONFIG_DIR) list.push/if (false) list.push/"
+sed_mutate "$MUTL" 's/^  return list;$/  list.push({ source: "default", file: path.join(home, ".claude", ".credentials.json") });\n  return list;/'
 reset_parent
-export CLAUDE_CONFIG_DIR="$POOLCFG"
-SHOTLNC="$(node "$MUTL" --parent "$PARENT" 2>/dev/null)"
-assert_eq "$(sha256sum "$SHOTLNC/.credentials.json" | cut -d' ' -f1)" "$DEFAULT_SHA" "l-nc: the env-ignoring mutant seeds the default source (the env assertion above would be red on it)"
-rm -rf "$SHOTLNC"
+node "$MUTL" --parent "$PARENT" >/dev/null 2>"$TEST_TMP/l-nc.err"
+assert_eq "$?" "0" "l-nc: the re-added-default mutant seeds from the HOME symlink (the fail-closed assertion above would be red on it)"
+rm -rf "$PARENT"/claude-config-*
 # restore the caller env case i relies on (the file's baseline: CLAUDE_CONFIG_DIR="$REAL"); the symlink
 # fixture below is dropped so case i keeps the pre-existing layout.
 export CLAUDE_CONFIG_DIR="$REAL"
@@ -334,5 +338,67 @@ reset_parent
 node "$MUT" --exec --parent "$PARENT" -- true >/dev/null
 assert_neq "$(left)" "0" "i: negative control leaves a claude-config-* dir when removal is neutralised"
 rm -rf "$PARENT"/claude-config-*
+
+# m. (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ) token seat by env token alone. A seat with
+# CLAUDE_CODE_OAUTH_TOKEN set but NO CLAUDE_CONFIG_DIR / AUTOPILOT_ACCOUNT (and no AUTOPILOT_TOKEN_SEAT)
+# is authenticated by the inherited env token: the seed dir must be empty (no .credentials.json), and a
+# readable $HOME/.claude/.credentials.json must NOT be copied or used. The negative control re-adds the
+# default tier, which would make the empty-dir assertion go red.
+unset CLAUDE_CONFIG_DIR AUTOPILOT_TOKEN_SEAT AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR
+mkdir -p "$HOME/.claude"
+printf '%s\n' '{"fake":"FAKE-home-default"}' > "$HOME/.claude/.credentials.json"
+reset_parent
+SHOTM="$(CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/m.err")"
+assert_eq "$?" "0" "m: token seat seeds with the env token alone"
+assert_eq "$(stat -c %a "$SHOTM")" "700" "m: seeded dir mode is 700"
+assert_eq "$(ls -A "$SHOTM" | wc -l | tr -d ' ')" "0" "m: token seat seeds an EMPTY dir (no .credentials.json)"
+assert_eq "$(grep -c FAKE-home-default "$TEST_TMP/m.err" || true)" "0" "m: stderr does not carry the HOME default bytes"
+rm -rf "$SHOTM"
+# --check on the same seat passes (token present, no file needed)
+CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "$?" "0" "m: --check passes for a token seat with no credentials file"
+# --exec: the child sees an empty seeded dir and the inherited token
+reset_parent
+SEENM="$TEST_TMP/m-seen"
+rm -f "$SEENM"
+CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$SCRIPT" --exec --parent "$PARENT" -- bash -c 'printf "%s\n" "$(ls -A "$CLAUDE_CONFIG_DIR" | wc -l)" "${CLAUDE_CODE_OAUTH_TOKEN-}" > "$1"' _ "$SEENM"
+assert_eq "$?" "0" "m: --exec child exits 0 for a token seat"
+assert_eq "$(sed -n '1p' "$SEENM")" "0" "m: child saw an empty seeded dir"
+assert_eq "$(sed -n '2p' "$SEENM")" "fake-token-for-test" "m: child inherited the env token"
+assert_eq "$(left)" "0" "m: no claude-config-* dir left after --exec"
+rm -f "$SEENM"
+# negative control: re-add the default tier; the token seat would now copy $HOME/.claude bytes and the
+# empty-dir assertion above (m) would go red.
+MUTMDIR="$TEST_TMP/seed-default-back-m-lib"
+mkdir -p "$MUTMDIR"
+MUTM="$MUTMDIR/seed-default-back-m.js"
+cp "$SCRIPT" "$MUTM"
+cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTMDIR/"
+cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTMDIR/" 2>/dev/null || true
+sed_mutate "$MUTM" 's/^  return list;$/  list.push({ source: "default", file: path.join(home, ".claude", ".credentials.json") });\n  return list;/'
+reset_parent
+SHOTMNC="$(CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$MUTM" --parent "$PARENT" 2>/dev/null)"
+assert_eq "$(ls -A "$SHOTMNC" 2>/dev/null | wc -l | tr -d ' ')" "1" "m-nc: the re-added-default mutant copies the HOME default into a token seat (the empty-dir assertion m above would be red on it)"
+rm -rf "$SHOTMNC"
+rm -f "$HOME/.claude/.credentials.json"
+
+# n. (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ) no regression: a seat that DOES set CLAUDE_CONFIG_DIR at a pool
+# config dir seeds from that pool exactly as before, even with no token. (Task case 3.)
+unset CLAUDE_CODE_OAUTH_TOKEN
+POOLN="$TEST_TMP/pool-config-n"
+mkdir -p "$POOLN"
+printf '%s\n' '{"fake":"FAKE-pool-n"}' > "$POOLN/.credentials.json"
+POOLN_SHA="$(sha256sum "$POOLN/.credentials.json" | cut -d' ' -f1)"
+export CLAUDE_CONFIG_DIR="$POOLN"
+reset_parent
+SHOTN="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/n.err")"
+assert_eq "$?" "0" "n: single-shot exits 0 with CLAUDE_CONFIG_DIR at a pool"
+assert_eq "$(sha256sum "$SHOTN/.credentials.json" | cut -d' ' -f1)" "$POOLN_SHA" "n: the seeded bytes are the pool's, not a default"
+JSONN="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+case "$JSONN" in *'"source":"env"'*) : ;; *) fail "n: --json-source reports source env for a pool config dir: $JSONN" ;; esac
+rm -rf "$(printf '%s' "$JSONN" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')" "$SHOTN"
+rm -rf "$POOLN"
+# restore the file baseline for any later case
+export CLAUDE_CONFIG_DIR="$REAL"
 
 finalize_test

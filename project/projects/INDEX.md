@@ -957,3 +957,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-20 | [conv-LPU1](../plans/2026-12-20-conv-LPU1.md) | active | — | [plan](../plans/2026-12-20-conv-LPU1.md) |
 | 2026-12-20 | [conv-LPU2A](../plans/2026-12-20-conv-LPU2A.md) | active | — | [plan](../plans/2026-12-20-conv-LPU2A.md) |
 | 2026-12-21 | [conv-INTAKE](../plans/2026-12-21-conv-INTAKE.md) | active | — | [plan](../plans/2026-12-21-conv-INTAKE.md) |
+| 2026-12-21 | [conv-CTLGATE](../plans/2026-12-21-conv-CTLGATE.md) | active | — | [plan](../plans/2026-12-21-conv-CTLGATE.md) |

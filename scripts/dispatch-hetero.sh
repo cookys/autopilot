@@ -1860,6 +1860,17 @@ lane_after_run_hook() {
     return 0
   fi
   local impl_json="${AFTER_RUN_IMPL_JSON:-}" branch="${BRANCH:-}" ticket="${HETERO_FLEET_TASK_ID:-}"
+  # Same-round ticket-lock identity (lane.log 2026-12-20 "lane busy ... residual dispatch"
+  # until the 600s closeout timeout): this attempt's closeout hook runs INSIDE the process
+  # that HOLDS the ticket lock — inline cleanup runs here before the fds close, and the
+  # detached child rewrote the lock file to its own $$ at acquisition. The hook passes the
+  # holder pid (and the task it locks) to ticket-run so a same-round lane_busy — the lock
+  # held by THIS process — is recognized and let through instead of waited out.
+  local lock_holder_pid="" lock_task=""
+  if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+    lock_holder_pid="$$"
+    lock_task="${HETERO_FLEET_TASK_ID:-}"
+  fi
   # The impl JSON must exist and be reliable, and the ticket must be a ULID or empty. Anything
   # else is unknown without a call (manual verification), never a fabricated receipt success.
   if [ ! -f "$impl_json" ] || ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$impl_json" 2>/dev/null; then
@@ -1907,10 +1918,21 @@ lane_after_run_hook() {
         committed|verify_timeout)
           cls="candidate" ;;
         no_op|question_suspected|failure|engine_unavailable)
+          # The retryable set mirrors _is_engine_unavailable (auth_failed, endpoint_busy) —
+          # engine_unavailable with those reasons IS a known-unavailable endpoint, so it
+          # follows the fallback chain instead of ending the run (lane.log 2026-12-20:
+          # engine=glm engine_unavailable rc=1 ended without falling back to config fallback).
+          # engine_down arrives via ENGINE_UNAVAIL_REASON (the LOCAL_RUNNER=1 channel), not
+          # CLASSIFIED_ERROR, so it is checked too.
           case "${CLASSIFIED_ERROR:-}" in
-            quota_exhausted|rate_limited|overloaded|network_failed|endpoint_unreachable)
+            quota_exhausted|rate_limited|auth_failed|overloaded|network_failed|endpoint_busy|endpoint_unreachable)
               cls="retryable_no_commit" ;;
-            *) cls="terminal" ;;
+            *)
+              if [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${ENGINE_UNAVAIL_REASON:-}" = "engine_down" ]; then
+                cls="retryable_no_commit"
+              else
+                cls="terminal"
+              fi ;;
           esac ;;
         dirty|boundary_rejected|secret_in_diff|scope_violation)
           # No commit survived these gates; the verdict stands, nothing is redispatched.
@@ -1940,6 +1962,8 @@ lane_after_run_hook() {
     LANE_RUN_ID="$DISPATCH_RUN_ID" \
     LANE_ATTEMPT_ID="$LANE_ATTEMPT_ID" \
     LANE_ATTEMPT_CLASS="$cls" \
+    LANE_LOCK_HOLDER_PID="${lock_holder_pid:-}" \
+    LANE_LOCK_TASK="${lock_task:-}" \
     "$AFTER_RUN_CMD" "$impl_json" "$branch" "$ticket" >>"$err_log" 2>&1 </dev/null || hook_rc=$?
   local status="closeout_ok"
   case "$hook_rc" in
@@ -5454,8 +5478,14 @@ if [ -n "$AFTER_RUN_CMD" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
   # are snapshotted ONCE here (the admission snapshot) and read from the snapshot at hook time,
   # never from the live variables. MAIN_CHECKOUT resolves at line ~9247 (after the cd into
   # --repo-root), so the snapshot is taken THERE; this block only requires the intake root.
-  if [ -z "${REPO_ROOT:-}" ] || [[ "${REPO_ROOT:-}" != /* ]]; then
-    die_precondition "--after-run requires an absolute intake repo for LANE_REPO_ROOT (pass --repo-root <abs dir>; the hook contract has no fallback, MUST-FIX lane-repo-root-unspecified)"
+  #
+  # --repo-root is OPTIONAL with --after-run (lane-launch defect 5): without it the rail runs
+  # entirely in the caller's checkout and the intake repo IS the dispatch clone (the
+  # single-root admission, lane-pipe/launch.sh). An EXPLICIT but non-absolute --repo-root is
+  # still refused here; the absolute-clone requirement is enforced at the snapshot (~9762),
+  # which covers both admissions.
+  if [ -n "${REPO_ROOT:-}" ] && [[ "${REPO_ROOT:-}" != /* ]]; then
+    die_precondition "--repo-root must be an absolute path (got: $REPO_ROOT); the after-run hook contract has no live fallback, MUST-FIX lane-repo-root-unspecified"
   fi
   mkdir -p "$LANE_RUNS_DIR" 2>/dev/null || die_precondition "--lane-runs is not a creatable directory: $LANE_RUNS_DIR"
   # Item 2: the default when --after-run-timeout is absent is 10m, and the value that was
@@ -5514,6 +5544,13 @@ if [ -n "$REPO_ROOT" ]; then
   # $REPO_ROOT and MAIN_CHECKOUT would always equal REPO_ROOT, making the distinctness
   # requirement unsatisfiable. Empty when the caller's cwd is not a git checkout (the hook
   # validation then refuses: LANE_HETERO_CLONE must be absolute).
+  #
+  # This block only runs when --repo-root was PASSED. Without --repo-root the rail never
+  # cds and runs entirely in the caller's cwd: the lane-launch admission is then "the
+  # intake repo IS the dispatch clone" (the lane config names no separate intake repo; the
+  # branch and worktree are created in the clone — lane-pipe/launch.sh behaves the same).
+  # The admission snapshot at hook time must not then refuse "repo == clone": the
+  # distinctness check applies to the EXPLICIT two-root admission only.
   LANE_CALLER_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
   # Drop the process into the consuming repository so that every subsequent
@@ -9728,14 +9765,26 @@ MAIN_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 # is where the roots must come from. A marker process that reaches hook time with no snapshot
 # hands the adapter empty LANE_REPO_ROOT/LANE_HETERO_CLONE (the adapter falls back to its own
 # config roots) rather than fabricating a wrong one.
+#
+# NO --repo-root admission (lane-launch defect 5, lane.log 2026-12-20 branch-in-repo):
+# when --repo-root was NOT passed, the rail never cds and runs entirely in the caller's
+# checkout — the intake repo IS the dispatch clone (lane-pipe/launch.sh admission). The
+# snapshot then names the caller's checkout for BOTH roots, and the distinctness refusal
+# does NOT apply: the two-root distinctness contract exists to catch a mislabelled
+# EXPLICIT admission, not the legitimate single-root one. The explicit two-root
+# admission (--repo-root passed) keeps the original fail-closed behaviour.
 if [ -n "${AFTER_RUN_CMD:-}" ] && [ "${AFTER_RUN_REEXEC:-0}" -eq 0 ]; then
-  LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"
   LANE_ADMISSION_HETERO_CLONE="${LANE_CALLER_CHECKOUT:-$MAIN_CHECKOUT}"
   if [ -z "$LANE_ADMISSION_HETERO_CLONE" ] || [[ "$LANE_ADMISSION_HETERO_CLONE" != /* ]]; then
     die_precondition "--after-run requires an absolute dispatch clone for LANE_HETERO_CLONE (the caller's cwd is not a git checkout; run lane-launch from the dispatch clone, or pass --repo-root pointing elsewhere; MUST-FIX lane-repo-root-unspecified)"
   fi
-  if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then
-    die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"
+  if [ -z "${REPO_ROOT:-}" ]; then
+    LANE_ADMISSION_REPO_ROOT="$LANE_ADMISSION_HETERO_CLONE"
+  else
+    LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"
+    if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then
+      die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"
+    fi
   fi
 fi
 # The fingerprint and the env block are ONE implementation shared with dispatch-foreman.sh:

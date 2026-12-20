@@ -6547,7 +6547,73 @@
         "scripts/dispatch-hetero.sh"
       ],
       "doc": null,
-      "relates": []
+      "relates": [
+        "AUTOPILOT_TEST_DETACH_DROP_FUNC"
+      ],
+      "note": "Single test-mode switch for the HETERO_TEST_* fault-injection knobs and AUTOPILOT_TEST_DETACH_DROP_FUNC (BL-0099): without it =1 those inherited knobs are dropped before they reach any code path."
+    },
+    {
+      "name": "AUTOPILOT_TEST_DETACH_DROP_FUNC",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TEST_ALLOW_HETERO_SEAMS"
+      ],
+      "note": "Negative-control seam at the detach boundary: names one function the serialized detached state must NOT carry, proving the detached child's behavior depends on that function crossing the boundary (finding [detached-gate-helper]). Honoured only with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1; production never sets it."
+    },
+    {
+      "name": "AUTOPILOT_RESUME_COUNT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RESUMED_FROM_RUN",
+        "AUTOPILOT_RESUME_REDISPATCH"
+      ],
+      "note": "Resume-lineage counter for the --resume-on-timeout re-exec: maybe_resume_on_timeout exports RESUME_COUNT+1 together with AUTOPILOT_RESUMED_FROM_RUN and AUTOPILOT_RESUME_REDISPATCH=1 so the resumed run knows how deep the lineage is; a nonzero count is part of the cap (one resume per lineage, a second timeout stays terminal). Adopted only on a validated continuation (marker + predecessor id + nonzero counter); the script reads it with a 0 default."
+    },
+    {
+      "name": "AUTOPILOT_RESUME_REDISPATCH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RESUMED_FROM_RUN",
+        "AUTOPILOT_RESUME_COUNT"
+      ],
+      "note": "Resume re-dispatch marker: maybe_resume_on_timeout exports it =1 on the timeout-resume re-exec, alongside AUTOPILOT_RESUME_COUNT and AUTOPILOT_RESUMED_FROM_RUN. The resumed run adopts the lineage only from a validated continuation (marker + predecessor id + nonzero counter); inherited markers alone never manufacture a retry (finding [resume-opt-in])."
+    },
+    {
+      "name": "AUTOPILOT_RESUMED_FROM_RUN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RESUME_COUNT",
+        "AUTOPILOT_RESUME_REDISPATCH"
+      ],
+      "note": "Predecessor run id of the timeout resume: maybe_resume_on_timeout exports the timed-out run's DISPATCH_RUN_ID here (the child drops --run-id and gets a fresh one), and the resumed run adopts it only on a validated continuation — the id must match ^[A-Za-z0-9._-]{1,128}$ together with AUTOPILOT_RESUME_REDISPATCH=1 and a nonzero AUTOPILOT_RESUME_COUNT. The emit result carries it as resumed_from_run."
     },
     {
       "name": "AUTOPILOT_TEST_ALLOW_MISSION_RUNTIME_SEAMS",

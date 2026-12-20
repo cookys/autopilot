@@ -1,0 +1,134 @@
+Readback — Fleet-Task 01M9REQBEPA0D22J8S571AVPSF
+Lane rb-01M9REQBEP · readback · 2026-12-20
+Worktree HEAD: 50761cdaed8a622efe27af1738aef939a8a1d87d (= live pin 50761cdaed8a, `git rev-parse HEAD`)
+Mode: readback only — 不改產品碼、不讀 ~/.claude（probe 用 sandbox HOME 假路徑）、不印憑證、不 fetch/push。
+所有指令前綴 `timeout -k 10 120`。沙箱注意：/tmp 與 git metadata dir 唯讀，TMPDIR 指到
+/fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/tmp；probe 與沙箱 HOME 全部放 worktree 外
+（dispatch rail 會清 worktree 的 .scratch/），路徑記在 `/fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/rbscratch/`。
+
+==================================================================
+1. 交付與使用證據（done_when item 1，check=judgment，evidence=99e0884b18）
+==================================================================
+判定: OK
+指令:
+  timeout -k 10 120 git rev-parse HEAD
+  timeout -k 10 120 git merge-base --is-ancestor 99e0884b18 HEAD; echo rc=$?
+  timeout -k 10 120 git merge-base --is-ancestor 2f8816be6d HEAD; echo rc=$?
+輸出:
+  50761cdaed8a622efe27af1738aef939a8a1d87d
+  rc=0
+  rc=0
+佐證:
+  - 99e0884b18 =「Merge origin/feat/pm-force-hooks7: PM 席強制通過（PM 01M9RMDN 裁定後的測試修正）」，
+    是 live 50761cdaed8a 的祖先；審查過的 head 2f8816be6d 同為祖先。
+  - 功能在 live 版實際行為（下方 §2–§4 的 20 個 probe 全部在 HEAD=live 的 tree 上實跑）。
+
+==================================================================
+2. PM force-pass 主要行為 probes（harness A：rbscratch/probe.js，沙箱 HOME + fleet stub）
+==================================================================
+判定: OK（13/13）
+指令:
+  TMPDIR=/fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/tmp timeout -k 10 120 \
+    node /fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/rbscratch/probe.js
+輸出（每條前幾行；完整結果在 rbscratch/probe-results.json）:
+  OK   A1 terminal-call no-flag PM blocked :: exit=2 stderr1=BLOCKED: fleet 終態呼叫…audit=0
+  OK   A2 terminal-call PM force passes + audit :: exit=0 stderr1=pm-force 放行…
+       audit={"namespace":"autopilot","actor":"ns/pm/pm--claude","target":"01M7RSNEWJ85N4906CNC4Z3QFX",
+       "skipped":["pm-terminal-call-guard"],"reason":"readback probe 01M9REQBEPA0D22J8S571AVPSF"}
+  OK   A3 terminal-call worker force still blocked + tag :: exit=2 … pm_force_not_pm … audit=0
+  OK   A4 foreman-guard PM force passes + audit :: exit=0 stderr1=pm-force 放行 … skipped=["foreman-guard"]
+  OK   A5 foreman-guard worker force denied + tag :: stdout="permissionDecision":"deny" … pm_force_not_pm … audit=0
+  OK   A6 pm-intake-c PM force passes + audit :: exit=0 … skipped=["pm-intake-c"] … audit=1
+       （注意：--force --reason 必須在 --scope 引號「外」；引號內是 scope 文字不是旗標。）
+  OK   A7 pm-intake-c worker seat inert (silent, no deny) :: exit=0 stdout="" audit=0
+  OK   A8 pm-intake-b PM force passes + audit :: exit=0 … skipped=["pm-intake-b"] … audit=1
+  OK   A9 pm-intake-b worker seat silent (PM-only hook) :: exit=0 stdout="" audit=0
+  OK   A10 pm-intake-b stale-turn force does not disarm :: stdout="decision":"block" audit=0
+       （force ride 在較早 turn 的 tool call 不會解除當前 turn 的 block。）
+  OK   A11 terminal-call PM note pass + pm-force-pass audit :: exit=0 stderr1=PM 席帶 note 放行…
+       audit={"seat":"ns/pm/pm--claude","task_id":"01M7RSNEWJ85N4906CNC4Z3QFX","hook":"pm-terminal-call-guard",
+       "rule":"terminal-call","reason":"operator override probe"}（寫進 <fleet-state>/pm-force-pass.jsonl）
+  OK   A12 red-line ~/.claude read denied despite force flag :: denied=true（claude-home-read-guard 從不呼叫 pm-force）
+  OK   A13 red-line tier-2 recursive rm denied despite force flag :: exit=2 stderr1=exec-boundary DENY [E2-recursive-rm]…
+  13/13 probes OK（rc=0）
+
+==================================================================
+3. 讀回憑據路徑 probes（harness B：rbscratch/probe2.js；前次 5883 讀回走的就是這條）
+==================================================================
+判定: OK（4/4）
+指令:
+  TMPDIR=/fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/tmp timeout -k 10 120 \
+    node /fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/rbscratch/probe2.js
+輸出:
+  OK   B1 readback required + no cred blocks :: exit=2 stderr1=…尚未讀回當前版本…pm-task-readback.js…audit=0
+  OK   B2 readback records cred then terminal call passes :: rb-exit=0 rb-out1=## 01M7RSNEWJ85N4906CNC4Z3QFX [running]
+       rb stub cred=true guard-exit=0（scripts/pm-task-readback.js 記錄憑據後同指令放行）
+  OK   B3 stale cred (version moved) blocks again :: exit=2 …尚未讀回當前版本…（任務版本變動後擋回）
+  OK   B4 readback-required + force flag: force still passes + audit :: exit=0 … pm-force 放行 … audit=1
+  4/4 probes OK（rc=0）
+沙箱實作注意: show 路徑 spawn 的是 PATH 上的字面 `fleet`（不是 FLEET_BIN），stub 必須命名為
+`fleet`、放在沙箱 PATH 最前面、且 JSON 要在頂層吐 task_id（巢狀在 "task" 下會被 showTask 判
+task_id mismatch）。
+
+==================================================================
+4. 紅線負對照（rbscratch/redline.js，live pin 直接跑）
+==================================================================
+判定: OK（3/3）
+指令:
+  TMPDIR=/fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/tmp timeout -k 10 120 \
+    node /fast/seats-twgame/tmp/dispatch-hetero-sandbox-8KRwX7/rbscratch/redline.js
+輸出:
+  OK   R1 claude-home-read-guard deny despite force flag :: denied=true reason1=這個操作會讀到真正的 Claude 預設設定目錄…
+  OK   R2 exec-boundary E2 deny despite force flag :: exit=2 stderr1=exec-boundary DENY [E2-recursive-rm]: …outside sanctioned roots…
+  OK   R3 self-successor cancel blocked (no fleet read needed) :: exit=2 stderr1=BLOCKED: …successor 不能等於被取消的單號…
+  3/3 redline checks OK（rc=0）
+四條紅線（tier-2 破壞性、憑證/金鑰、~/.claude、fleet approve）的守衛程式碼從不 require pm-force/pm-seat；
+R1/R2 實跑證實帶 force flag 也照樣 deny，且兩種稽核檔（pm-force-audit.jsonl、pm-force-pass.jsonl）皆 0 筆。
+
+==================================================================
+5. Repo 測試套件在 live pin 的實際狀態
+==================================================================
+5a. 守衛自己的套件: OK
+指令:
+  TMPDIR=… timeout -k 10 120 node --test hooks/pm-terminal-call-guard.test.js
+輸出: ℹ tests 101 / pass 101 / fail 0
+5b. pm-force 兩套（hooks/lib/pm-force.test.js + hooks/tests/pm-force-pass.test.js）: 6 條紅，
+    判定＝預期的測試漂移（非產品回歸、非沙箱環境偽影），與 force-pass 功能本身無關。
+指令:
+  TMPDIR=… timeout -k 10 120 node --test hooks/lib/pm-force.test.js hooks/tests/pm-force-pass.test.js
+輸出: ℹ tests 59 / pass 53 / fail 6
+失敗的 6 條全部依賴同一個「保證會擋」的紅例：twoCalls / cliTwoCalls
+（`fleet task accept ID; fleet task reject ID`，兩筆終態呼叫同一指令）。
+根因（git 追追追）: commit 2e21ee6edf（2026-12-20，Fleet-Task 01MA7Q5280E081C83MCY7SBA7E，
+QC-Verdict PASS reviewer astra SHIP-AS-IS）「刪 pm-terminal-call-guard 的『一個命令只能一筆終態呼叫』」
+移除了 decide() 的 `if (found.length > 1) problems.push(...)`，並把 guard 自己的測試把該例從 DENY 移到
+PASS。但 pm-force.test.js（最後改於 8de029d02e，2026-12-19，早於 2e21ee6edf）與 pm-force-pass.test.js
+沒同步改：它們仍假設 twoCalls 會擋，於是
+  - 3 條「沒有/無效 flag 應該擋」的測試拿到 exit 0（規則已刪，指令現在合法）→ 紅；
+  - 3 條「有 flag 應該放行 + 寫稽核」的測試拿到 exit 0 但稽核 0 筆（沒有問題就沒有任何要繞過的東西，
+    稽核路徑根本不進）→ 紅。
+實跑佐證（同一指令在 live 版）:
+  - decide() 直接呼叫 twoCalls 指令（無 flag）→ problems=null（規則確實已刪）；
+  - 純靜態紅例仍在: self-successor cancel → exit 2 BLOCKED（R3）；
+  - guard 自己的 101 條全綠，含新搬遷的 two-literal-ids PASS 例。
+處置: 本單不改產品碼也不改測試（讀回者範圍外）。建議開一張小單：把 pm-force 兩套測試的 twoCalls 紅例
+換成 live 版仍然擋得的紅例（例如 self-successor cancel、或 loop/pipe/sub 內的終態呼叫），讓
+「flag 放行 + 稽核」與「非 PM 擋 + tag」的斷言重新有真實的擋點可測。影響：pre-merge 套件會持續紅 6 條，
+且 force-pass 的稽核斷言在兩套裡實際處在「碰巧綠」狀態（綠的是通過路徑，不是稽核路徑；真正的稽核
+路徑已由 §2 的 A2/A4/A6/A8 與 §3 的 B4 在沙箱實跑證實）。
+
+==================================================================
+6. 接手強制通過 fleet 側 cli 段（done_when item 2）
+==================================================================
+判定: 無法在本 worktree 驗
+原因: 該項是 fleet repo 側（impl/q-pmf-cli-clean 收尾、≥10 張獨立單）的工作，不在本 autopilot
+worktree；本沙箱也不該碰 fleet repo。autopilot 側的對應面（force flag 格式、稽核格式、PM 席判定）
+已在 §2/§3 用與 fleet 側對齊的格式驗證（pm-force-audit.jsonl / pm-force-pass.jsonl 欄位見上）。
+
+==================================================================
+7. 最終盤點
+==================================================================
+- 改動檔: 只有本檔（readback-out/01M9REQBEPA0D22J8S571AVPSF.txt）。無產品碼、無測試改動。
+- probe/沙箱產物全在 worktree 外（rbscratch/），worktree 內無 .target-local/、target/ 殘留。
+- 未 commit（harness 指示由 dispatch 層處理）；未 fetch/push。
+- 指令全數 rc=0，除了 §5b 的 6 條已知測試漂移（根因與處置見上）。

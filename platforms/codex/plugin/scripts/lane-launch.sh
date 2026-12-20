@@ -299,6 +299,64 @@ match_task_branch() { # $1=attempt-dir $2=task $3=branch-template
   return 1
 }
 
+# marker_task <run-dir> -> the task that run belongs to, or empty when unattributable.
+# Source order: the run's run.json `task` field (written by write_run_receipt on every
+# terminal path), else the `task` on the run's events.jsonl start/attempt/end lines. A
+# run dir with neither is unattributable (empty) — the caller fails closed on it.
+#
+# BOTH sources must carry a WELL-FORMED ticket id (MUST-FIX invalid-task-attribution):
+# the fleet ticket is a 26-char Crockford ULID, and a run.json whose `task` holds
+# anything else ("null", a branch name, a truncated id, an empty string that survived
+# the typeof check) is not proof of ownership. Accepting any nonempty string let a
+# malformed value SHADOW a valid same-task event further down the source order, so a
+# real manual-handling marker of this task was read as belonging to no one and its
+# refusal was skipped. A malformed value now falls through to the next source, and a
+# run where neither source establishes a valid id stays unattributable (the caller
+# fails closed on it).
+marker_task() { # $1=run-dir
+  local rj="$1/run.json" ev="$1/events.jsonl" t=""
+  if [ -f "$rj" ]; then
+    t="$(node -e '
+      try {
+        const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        const t = typeof j.task === "string" ? j.task : "";
+        if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(t)) process.stdout.write(t);
+      } catch {}
+    ' "$rj" 2>/dev/null || true)"
+    [ -n "$t" ] && { printf '%s' "$t"; return 0; }
+  fi
+  if [ -f "$ev" ]; then
+    t="$(node -e '
+      const fs = require("fs");
+      for (const l of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+        const t = l.trim();
+        if (!t.startsWith("{")) continue;
+        try {
+          const o = JSON.parse(t);
+          const v = typeof o.task === "string" ? o.task : "";
+          if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(v)) { process.stdout.write(v); break; }
+        } catch {}
+      }
+    ' "$ev" 2>/dev/null || true)"
+    [ -n "$t" ] && { printf '%s' "$t"; return 0; }
+  fi
+  return 0
+}
+
+# match_task <run-dir> <task> -> 0 when the run provably belongs to THIS task, 1 when it
+# provably belongs to ANOTHER task, 2 when unattributable (fail closed: the caller treats 2
+# as a match). Branch-template matching alone is NOT task attribution: the lane/{short}
+# template of two different tasks collides on a shared short (lane.log 2026-12-20 — a
+# closeout_failed run of task A refused a new dispatch of task B and printed B's id as the
+# old run's). The run's own recorded task is the attribution source.
+match_task() { # $1=run-dir $2=task
+  local rt
+  rt="$(marker_task "$1")"
+  [ -n "$rt" ] || return 2   # unattributable: fail closed
+  [ "$rt" = "$2" ] && return 0
+  return 1
+}
+
 find_closeout_marker() { # <task> <branch-template> -> first runs/<run_id> dir with a manual-handling marker for THIS task+branch, else empty
   local runs="$CFG_PATHS_RUNS" task="$1" tpl="$2" run_dir receipt st mrc btpl
   [ -d "$runs" ] || return 0
@@ -311,9 +369,15 @@ find_closeout_marker() { # <task> <branch-template> -> first runs/<run_id> dir w
         # A dispatcher precondition refusal (no dispatcher call, no model call) left the "unknown"
         # sentinel receipt but changed nothing: it is not a manual-handling marker.
         node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(r.status==="precondition_failed"&&r.dispatcher_called===false&&!r.model_calls?0:1)}catch{process.exit(1)}' "${receipt%after-run.json}impl.json" 2>/dev/null && continue
-        # This task AND branch: another task's or branch's marker is another lane's business.
+        # THIS task first: a run that provably belongs to another task is another lane's
+        # business, never this task's refusal source (branch-template matching alone is not
+        # task attribution — see match_task). Unattributable (rc 2) fails closed.
+        match_task "${run_dir%/}" "$task"; mrc=$?
+        [ "$mrc" = 1 ] && continue    # provably another task
+        # This task's marker: the branch must also match (a same-task marker of a different
+        # branch is a different lane's business).
         match_task_branch "${receipt%/after-run.json}" "$task" "$tpl"; mrc=$?
-        [ "$mrc" = 1 ] && continue    # provably another lane
+        [ "$mrc" = 1 ] && continue    # provably another branch
         printf '%s' "${run_dir%/}"
         return 0
       fi
@@ -322,8 +386,10 @@ find_closeout_marker() { # <task> <branch-template> -> first runs/<run_id> dir w
     for impl in "$run_dir"*/impl.json; do
       [ -f "$impl" ] || continue
       if [ ! -f "${impl%impl.json}after-run.json" ]; then
+        match_task "${run_dir%/}" "$task"; mrc=$?
+        [ "$mrc" = 1 ] && continue    # provably another task
         match_task_branch "${impl%impl.json}" "$task" "$tpl"; mrc=$?
-        [ "$mrc" = 1 ] && continue    # provably another lane
+        [ "$mrc" = 1 ] && continue    # provably another branch
         printf '%s' "${run_dir%/}"
         return 0
       fi
@@ -356,8 +422,12 @@ RUN_STARTED_EPOCH="$(date +%s)"
 # again into a manual-handling state. The existing impl.json/receipt of that run is kept untouched.
 MARKER_RUN="$(find_closeout_marker "$TASK" "$CFG_BRANCH_TPL")"
 if [ -n "$MARKER_RUN" ]; then
+  # The refused run's REAL task, not this invocation's: a marker run belongs to the task
+  # that recorded it (lane.log 2026-12-20 printed the NEW task's id for an OLD run of a
+  # different task). Unattributable -> the run id is the only honest handle.
+  MARKER_TASK="$(marker_task "$MARKER_RUN")"
   printf 'lane-launch: refusing a new attempt: run %s of task %s ended closeout_failed/unknown (manual handling required; MUST-FIX manual-restart-open)\n' \
-    "${MARKER_RUN##*/}" "$TASK" >&2
+    "${MARKER_RUN##*/}" "${MARKER_TASK:-<unattributable>}" >&2
   exit 2
 fi
 RUN_ID="lane-$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -525,11 +595,49 @@ lifecycle_receipt() { # $1=event $2=rc — one JSON line per failed lifecycle ca
 # the structured lifecycle notification. CHILD_START_FIRED keeps the pair
 # one-to-one: a lane_busy early exit calls fleet_child_event end as well, and
 # the run-end block only ends when start fired.
+# MUST-FIX child-end-status / child-start-engine-enum (lane.log 2026-12-20
+# child_event_failed rc=64/rc=2): the fleet child contract is
+#   start --engine <claude|codex|grok|glm|kimi|agy|opencode|qwen|fleet> (required, enum-checked, rc 2 outside it)
+#   end   --status ok|error|killed|timeout (required; rc 64 without it)
+# The config ENGINE is the lane config key ("glm"/"q27"/...), NOT that enum: the
+# fleet --engine value is the ENGINE config KEY when the key itself is in the fleet
+# enum (production "glm" passes), else the engine's RUNNER when the runner is in the
+# enum, else the child event is SKIPPED with one warning — a doomed fleet call (start
+# without --engine is usage rc=64; an out-of-enum value is rc=2) never fires. The end
+# STATUS is derived from the terminal class at every call site: committed -> ok,
+# timeout family -> timeout, everything else -> error.
 CHILD_START_FIRED=0
 CHILD_START_CID=""
+# The last start attempt SKIPPED its fleet call (missing identity / no fleet CLI /
+# engine unresolvable)? fleet_child_end stays silent then: the pair is one-to-one
+# only when start actually fired — an orphan end would report a child the fleet
+# never saw as in-progress (MUST-FIX child-end-orphan).
+CHILD_START_SKIPPED=0
+# The fleet child --engine enum (courier child_event.rs RUNNERS). Mirrored here so the
+# launcher never needs the fleet CLI to decide whether an event can carry --engine.
+FLEET_CHILD_ENGINES='claude codex grok glm kimi agy opencode qwen fleet'
+# Explicit local-alias map: a local engine key that is NOT in the fleet enum resolves
+# through here to its Fleet engine BEFORE the runner fallback. "local" as a runner
+# carries no enum value (q27/runner local used to skip the whole pair), but the local
+# route IS a Fleet engine: lane-pipe/common.sh LOCAL_FAMILY defaults to qwen. The map
+# is explicit (never a pattern guess) so an unknown local key still skips with the
+# engine_not_in_fleet_enum warning instead of inventing an identity.
+fleet_child_engine_alias() { # $1=config engine key -> the mapped fleet engine, or empty
+  case "${1:-}" in
+    q27) printf 'qwen' ;;
+    *)   printf '' ;;
+  esac
+}
+fleet_child_engine_ok() { # $1=candidate engine value -> rc 0 when it is in the fleet enum
+  case " $FLEET_CHILD_ENGINES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
 fleet_child_event() { # $1=start|end [extra fleet args...]
   local ev="$1"; shift
-  local seat session cid
+  local seat session cid engine_arg=() eng_candidate=""
+  # The pair is one-to-one only when start actually FIRED a fleet call: every
+  # skip path here records the reason so fleet_child_start can keep the pair
+  # closed (MUST-FIX child-end-orphan).
+  CHILD_START_SKIPPED=0
   seat="${FLEET_SEAT:-${CFG_SEAT:-}}"
   session="${FLEET_SESSION:-${AUTOPILOT_SESSION:-${CFG_SESSION:-}}}"
   # end reuses the id start registered: a fallback engine with another prefix must not
@@ -537,34 +645,102 @@ fleet_child_event() { # $1=start|end [extra fleet args...]
   if [ "$ev" = end ] && [ -n "$CHILD_START_CID" ]; then cid="$CHILD_START_CID"; else cid="$(expand "$CFG_CHILD_TPL")"; fi
   [ "$ev" = start ] && CHILD_START_CID="$cid"
   [ -n "$seat" ] && [ -n "$session" ] && [ -n "$cid" ] || {
+    CHILD_START_SKIPPED=1
     lane_log "child_event_skipped $ev $TASK missing_identity"
     return 0
   }
   command -v fleet >/dev/null 2>&1 || {
+    CHILD_START_SKIPPED=1
     lane_log "child_event_skipped $ev $TASK no_fleet_cli"
     return 0
   }
+  # --engine carries a fleet-enum value, never an arbitrary config string: the ENGINE
+  # config KEY first (production "glm" is in the enum; "q27" is not), else the explicit
+  # local-alias map (fleet_child_engine_alias: the local qwen route resolves to qwen —
+  # lane-pipe/common.sh LOCAL_FAMILY), else the engine's RUNNER. start REQUIRES
+  # --engine (usage rc=64 without it; rc=2 outside the enum), so when NOTHING resolves
+  # the whole pair is SKIPPED with one warning — a doomed call never fires. end may omit
+  # --engine (the receiver keeps the start's), so an end whose engine does not resolve
+  # still runs without the flag.
+  eng_candidate="$ENGINE"
+  if ! fleet_child_engine_ok "$eng_candidate"; then
+    eng_candidate="$(fleet_child_engine_alias "$ENGINE")"
+  fi
+  if ! fleet_child_engine_ok "$eng_candidate"; then
+    eng_candidate="${ENG_RUNNER:-}"
+  fi
+  if fleet_child_engine_ok "$eng_candidate"; then
+    [ "$ev" = start ] && engine_arg=(--engine "$eng_candidate")
+  elif [ "$ev" = start ]; then
+    CHILD_START_SKIPPED=1
+    lane_log "child_event_skipped $ev $TASK engine_not_in_fleet_enum ${ENGINE:-?}"
+    return 0
+  fi
   local rc=0
   fleet child "$ev" --seat "${seat##*/}" --session "$session" --child "$cid" \
-    --source external --engine "$ENGINE" --task "$TASK" "$@" >/dev/null 2>&1 || rc=$?
+    --source external --task "$TASK" "${engine_arg[@]}" "$@" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 0 ] || lane_log "child_event_failed $ev $TASK rc=$rc"
   return 0
 }
-# The start/end pair, one-to-one: start marks the pair as fired; end is only
-# emitted for a run that started (a refusal before dispatch never ends a
-# child the fleet never saw as in-progress).
+# The start/end pair, one-to-one: start marks the pair as fired ONLY when the
+# fleet call actually went out (a skipped start — missing identity, no fleet CLI,
+# engine outside the enum — fires no fleet call, so end must stay silent too);
+# end is emitted only for a run that started (a refusal before dispatch never
+# ends a child the fleet never saw as in-progress).
 fleet_child_start() {
   # MUST-FIX child-start-repeats: a retryable fallback re-enters the attempt
   # body; the pair stays one start / one end, so a second start is a no-op.
   [ "$CHILD_START_FIRED" = 1 ] && return 0
+  CHILD_START_SKIPPED=0
   fleet_child_event start || true
-  CHILD_START_FIRED=1
+  if [ "$CHILD_START_SKIPPED" = 1 ]; then
+    # The start never reached the fleet: do NOT mark the pair as fired, or the
+    # terminal path would emit an orphan end for a child the fleet never saw.
+    CHILD_START_FIRED=0
+  else
+    CHILD_START_FIRED=1
+  fi
 }
-fleet_child_end() { # [extra fleet args...]
+# The fleet child contract REQUIRES --status on end (rc=64 without it — the
+# 2026-12-20 lane.log child_event_failed rc=64). The wrapper derives it from the
+# run's current IMPL_STATUS/FINAL_STATUS via fleet_child_status, so EVERY end
+# call carries a valid status and no call site can forget it. Call sites pass
+# only extra END_FLAGS (none of the lane's sites need any).
+fleet_child_end() {
   [ "$CHILD_START_FIRED" = 1 ] || return 0
-  fleet_child_event end "$@" || true
+  fleet_child_event end --status "$(fleet_child_status "$IMPL_STATUS" "$FINAL_STATUS")" "$@" || true
   CHILD_START_FIRED=0
   CHILD_START_CID=""
+}
+# The end --status of the fleet child contract (ok|error|killed|timeout) from the
+# run's terminal class. The FINAL terminal outcome decides FIRST (MUST-FIX
+# premature-child-success: IMPL_STATUS=committed with a failed or timed-out
+# closeout is NOT ok — the old committed|verify_timeout arm fired before the
+# final status was read and reported ok over a closeout_failed run): the
+# timeout family -> timeout; a closeout that did not land (closeout_failed) or
+# any other non-ok terminal -> error; only a completed closeout on a committed/
+# verify_timeout candidate -> ok; everything else -> error.
+fleet_child_status() { # $1=impl_status $2=terminal_status -> echoes ok|error|timeout
+  # MUST-FIX verified-candidate-timeout: match the SUCCESSFUL verify_timeout candidate
+  # (the candidate landed AND the terminal is the matching one) BEFORE the broad
+  # *timeout* family arm — FINAL_STATUS=verify_timeout would otherwise be shadowed by
+  # the generic timeout pattern and a cleanly closed run would report timeout.
+  case "${1:-}" in
+    committed|verify_timeout)
+      case "${2:-}" in
+        "") echo ok; return 0 ;;                      # lane_busy exit: no terminal yet
+        committed|verify_timeout) echo ok; return 0 ;;  # the candidate landed AND the run is ok
+      esac
+      ;;
+  esac
+  case "${2:-}" in
+    *timeout*|fallback_capacity_timeout) echo timeout; return 0 ;;
+    closeout_failed) echo error; return 0 ;;
+  esac
+  case "${1:-}" in
+    committed|verify_timeout) echo error; return 0 ;;
+  esac
+  echo error
 }
 
 # --- engine-stats append (paths.engine_stats): one JSON line per finished run, EVERY engine. ----
@@ -594,7 +770,10 @@ write_engine_stats() {
 }
 
 # --- run state for the final receipt -------------------------------------------------------------------------
-IMPL_STATUS="none" FINAL_STATUS="unknown" DISPATCH_RC="0" CLOSEOUT_RC="0"
+IMPL_STATUS="none" FINAL_STATUS="unknown" DISPATCH_RC="0" CLOSEOUT_RC="0" CLOSEOUT_STATUS=""
+# fleet child end --status: the fleet contract REQUIRES --status on end
+# (rc=64 without it — 2026-12-20 lane.log child_event_failed rc=64). It is
+# derived at the end call from IMPL_STATUS/FINAL_STATUS by fleet_child_status.
 
 write_run_receipt() {
   local run_receipt="$CFG_PATHS_RUNS/$RUN_ID/run.json"
@@ -727,6 +906,15 @@ attempt_loop() {
     # The dispatcher derives LANE_HETERO_CLONE from the CALLER's cwd toplevel (dispatch-hetero.sh
     # LANE_CALLER_CHECKOUT), so run it from paths.hetero_clone: launched from the intake repo
     # (== --repo-root) it refuses the --after-run contract as "repo == clone" (flarb root cause 1).
+    # --repo-root is NOT passed (lane-pipe/launch.sh does the same): the rail then runs ENTIRELY in
+    # paths.hetero_clone — the candidate branch and worktree are created in the clone, never in
+    # paths.repo (lane.log 2026-12-20: lane/ctloff-p1d landed under paths.repo). The configured
+    # intake repo (paths.repo) rides separately as --intake-repo-root: the rail's admission
+    # snapshot names it for the hook's LANE_REPO_ROOT (ticket-run's review/merge close the
+    # candidate in the intake repo) while execution stays in the clone — the two roots stay
+    # distinct and validated, and the hook is never directed at the clone by mistake
+    # (repository-root-conflation). after-run.sh fetches the branch from the clone when it is
+    # missing in the closing repo, so the closeout still verifies the candidate commit.
     ( cd "$CFG_PATHS_HETERO" && exec env ${envargs[@]+"${envargs[@]}"} \
       bash "$CFG_PATHS_DISPATCH" \
         --fleet-task "$TASK" \
@@ -734,13 +922,13 @@ attempt_loop() {
         --branch "$branch" \
         --base "$BASE_SHA" \
         --worktree-parent "$CFG_PATHS_WT" \
-        --repo-root "$CFG_PATHS_REPO" \
         --timeout "${TO_WALL}s" --idle-timeout "${TO_IDLE}s" --hard-timeout "${TO_HARD}s" \
         --run-id "$RUN_ID" \
         --after-run "$AFTER_RUN_CMD" \
         --after-run-timeout "${TO_CLOSEOUT}s" \
         --attempt-id "$attempt" \
         --lane-runs "$CFG_PATHS_RUNS" \
+        --intake-repo-root "$CFG_PATHS_REPO" \
         --after-run-ticket-run "$CFG_PATHS_TICKET_RUN" \
         "${runner_args[@]}" ${flags[@]+"${flags[@]}"} ) >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" || rc=$?
     out="$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)"
@@ -761,6 +949,8 @@ attempt_loop() {
       cap_release
       # MUST-FIX child-start-after-dispatch: the pre-dispatch start fired, so
       # close the pair here — start/end stay one-to-one on the lane_busy exit.
+      # (fleet_child_end derives the required --status from the current state;
+      # IMPL_STATUS is still "none" on this path.)
       fleet_child_end
       write_rejection "lane_busy" "$rc"
       printf '%s\n' "$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)" >&2
@@ -800,10 +990,16 @@ attempt_loop() {
 
     # The hook receipt classifies the attempt. A crash without receipt is
     # unknown: resources kept, NO automatic re-run of hook or implementation.
-    local class="" close_rc=""
+    local class="" close_rc="" close_status=""
     if [ -f "$receipt" ]; then
       class="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.attempt_class||""))}catch{}' "$receipt" 2>/dev/null || true)"
       close_rc="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.closeout_rc??""))}catch{}' "$receipt" 2>/dev/null || true)"
+      # The receipt's OWN status (closeout_ok|closeout_failed|closeout_timeout|unknown):
+      # the candidate arm needs it to tell a FAILED closeout from a TIMED-OUT one, so
+      # fleet_child_status can report error vs timeout instead of a blanket ok (MUST-FIX
+      # premature-child-success).
+      close_status="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.status||""))}catch{}' "$receipt" 2>/dev/null || true)"
+      CLOSEOUT_STATUS="$close_status"
     fi
     ATTEMPT_CLASS="${class:-unknown}"
     CLOSEOUT_RC="${close_rc:-0}"
@@ -830,10 +1026,27 @@ attempt_loop() {
     cp -f "$RESULT_JSON_FILE" "$CFG_PATHS_RUNS/$RUN_ID/$attempt/impl.json" 2>/dev/null || true
     ev --event attempt run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$cur" impl_status="$IMPL_STATUS" dispatch_rc="$rc"
     lane_log "attempt $SHORT engine=$cur class=$ATTEMPT_CLASS status=$IMPL_STATUS rc=$rc"
+    # A dispatch that printed NO parseable result JSON is an unknown verdict whatever
+    # the receipt says: a fallback attempt must NEVER fire on it (the receipt then
+    # classifies `unknown` from a hook that never ran — dispatching again on top of
+    # an unjudged attempt would double-dispatch; manual restart owns that shape).
+    [ -z "$IMPL_STATUS" ] && ATTEMPT_CLASS="unknown"
 
     case "$ATTEMPT_CLASS" in
       candidate)
-        FINAL_STATUS="$IMPL_STATUS"
+        # Derive the child status from the FINAL terminal outcome FIRST (MUST-FIX
+        # premature-child-success): a committed candidate whose closeout then FAILED or
+        # TIMED OUT must never report ok. The receipt's own status names which; the old
+        # shape kept FINAL_STATUS="$IMPL_STATUS" over a non-zero closeout_rc, so
+        # fleet_child_status read committed+committed and answered ok.
+        if [ "$CLOSEOUT_RC" != 0 ]; then
+          case "$CLOSEOUT_STATUS" in
+            closeout_timeout) FINAL_STATUS="closeout_timeout" ;;
+            *)                FINAL_STATUS="closeout_failed" ;;
+          esac
+        else
+          FINAL_STATUS="$IMPL_STATUS"
+        fi
         cap_release
         [ "$CLOSEOUT_RC" = 0 ] || return 3
         return 0
@@ -898,7 +1111,13 @@ write_run_receipt
 write_engine_stats
 # MUST-FIX child-start-after-dispatch: the pair is closed here for every
 # terminal path; the lane_busy exit closes it inside attempt_loop instead.
-fleet_child_end --impl-status "$IMPL_STATUS" --terminal "$FINAL_STATUS"
+# MUST-FIX child-end-flags: the fleet child contract (courier child_event.rs) accepts only
+# seat/session/child/source/engine/task/parent/status/ended-at/duration/tokens/cost/result/sha on
+# end — anything else (the old --impl-status/--terminal) is "unknown flag" rc=64, the SAME
+# rc=64 as the missing --status. The impl/terminal detail already lives in the run receipt
+# (write_run_receipt) and the lane event log; fleet gets the contract shape only, with the
+# required --status derived by fleet_child_end itself.
+fleet_child_end
 lifecycle end --task "$TASK" --short "$SHORT" --engine "$ENGINE" --run-id "$RUN_ID" \
   --impl-status "$IMPL_STATUS" --terminal "$FINAL_STATUS" --closeout-rc "$CLOSEOUT_RC"
 

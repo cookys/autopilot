@@ -132,7 +132,7 @@ function writeStub(bin, mode) {
     mode === 'always-hang'
       ? `const n = Number(cp.execSync('git rev-list --count HEAD', { cwd: process.cwd(), encoding: 'utf8' }).trim());
 if (n <= 2) {
-  fs.writeFileSync(path.join(process.cwd(), 'partial.txt'), 'partial work');
+  fs.writeFileSync(path.join(process.cwd(), 'partial.txt'), 'partial work ' + n);
   sh('git add -A && git commit -q -m candidate');
 }
 cp.execSync('sleep 300');`

@@ -22,6 +22,8 @@
 //   dispatch-status.js --log <path> --usage-only [--format F] # ONE line: usage object or `null`
 //   dispatch-status.js --log <path> --agy-envelope             # strict {response,usage}
 //   dispatch-status.js --list [--dir <manifest-dir>]
+//   dispatch-status.js --mismatches [--dir <manifest-dir>] [--json]
+//   --mismatches: runs whose outcome_mismatch is non-null. --json prints an array. Exit 0.
 //   dispatch-status.js --reconcile [--dir <manifest-dir>]
 //   --reconcile: {ordinary, fell_back, unreadable}. A non-array object fell_back counts only
 //   as fell_back. JSON that does not parse counts unreadable. A plan_review_panel_manifest
@@ -48,7 +50,8 @@
 //     alive: bool|null, liveness: {lock, pid, scope}, log: {path, exists, bytes,
 //     mtime_age_s}, last_event_age_s, events, tool_calls, last_action,
 //     files_touched, tokens, usage_source, final_status, tip_verify, tip_verify_source,
-//     stall, manifest }
+//     stall, outcome_mismatch, manifest }
+//   outcome_mismatch is ended_no_commit | commit_marked_failed | commit_unverified | null.
 //   tip_verify is pass|fail|timeout|no_source|skipped_by_flag or null.
 //   tip_verify_source is flag|brief|repo_config or null, and only when tip_verify
 //   is pass, fail, or timeout. A missing or unknown token is null.
@@ -80,12 +83,18 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const runtimePaths = require('./lib/runtime-paths');
 const { findLivePids, logWorktreeRemoval } = require('./lib/worktree-removal-log');
+const { cleanGitEnv } = require('../src/status/git-env');
 
 const DEFAULT_STALL_SECS = 180;
 const TIP_VERIFY_VALUES = new Set(['pass', 'fail', 'timeout', 'no_source', 'skipped_by_flag']);
 const TIP_VERIFY_OBJECT = new Set(['pass', 'fail', 'timeout']);
 const TIP_VERIFY_SOURCES = new Set(['flag', 'brief', 'repo_config']);
 const FILES_TOUCHED_CAP = 50;
+const COMMIT_SHA_RE = /^[0-9a-f]{7,64}$/i;
+// Success / failure classes used only to cross-read final_status against a commit.
+// Any non-empty final_status is already treated as terminal in this file (ended / result_written).
+const SUCCESS_FINAL_STATUSES = new Set(['completed', 'committed', 'done', 'ok', 'success']);
+const FAILURE_FINAL_STATUSES = new Set(['failed', 'timeout', 'precondition_failed', 'verify_failed', 'failure', 'verify_timeout']);
 // Runners whose CLI prints nothing until it finishes (`claude -p`, kimi `-p --output-format text`, anthropic-compatible / claude-native review calls): a quiet log is normal for them, so "quiet for stallSecs" proves nothing.
 // A review-role dispatch on any runner but codex also writes its plain log at the end (dispatch-review.sh declares log_format plain
 // for every non-codex runner). opencode / grok / cursor implementers stream events and keep the quiet-log rule.
@@ -661,6 +670,86 @@ function filesTouched(worktree, baseSha) {
   return Array.from(files).slice(0, FILES_TOUCHED_CAP);
 }
 
+// --- outcome mismatch (status vs commit; report-only) ----------------------------
+
+function shaOrNull(v) {
+  return typeof v === 'string' && COMMIT_SHA_RE.test(v) ? v : null;
+}
+
+function readResultCommit(manifest) {
+  if (!manifest) return null;
+  const fromManifest = shaOrNull(manifest.commit);
+  if (fromManifest) return fromManifest;
+  const ledger = typeof manifest.ledger === 'string' && manifest.ledger ? manifest.ledger : null;
+  const stage = typeof manifest.stage === 'string' && manifest.stage ? manifest.stage : null;
+  const runId = typeof manifest.run_id === 'string' && manifest.run_id ? manifest.run_id : null;
+  if (!ledger || !stage || !runId) return null;
+  const resultPath = path.join(`${ledger}.results`, `${runId}.${stage}.result.json`);
+  try {
+    const doc = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+    return doc && typeof doc === 'object' ? shaOrNull(doc.commit) : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function commitResolves(manifest, sha) {
+  if (!manifest || !sha) return false;
+  const attempts = [];
+  if (typeof manifest.worktree === 'string' && manifest.worktree && fs.existsSync(manifest.worktree)) {
+    attempts.push(['-C', manifest.worktree, 'cat-file', '-e', `${sha}^{commit}`]);
+  }
+  if (typeof manifest.repo_root === 'string' && manifest.repo_root && fs.existsSync(manifest.repo_root)) {
+    attempts.push(['-C', manifest.repo_root, 'cat-file', '-e', `${sha}^{commit}`]);
+  }
+  if (typeof manifest.repo === 'string' && path.isAbsolute(manifest.repo) && fs.existsSync(manifest.repo)) {
+    attempts.push(['-C', manifest.repo, 'cat-file', '-e', `${sha}^{commit}`]);
+  }
+  if (typeof manifest.repo_identity === 'string' && manifest.repo_identity.startsWith('git-common-dir:')) {
+    const gitDir = manifest.repo_identity.slice('git-common-dir:'.length);
+    if (gitDir) attempts.push(['--git-dir', gitDir, 'cat-file', '-e', `${sha}^{commit}`]);
+  }
+  for (const args of attempts) {
+    const r = spawnSync('git', args, { stdio: 'ignore', timeout: 5000, env: cleanGitEnv() });
+    if (!r.error && r.status === 0) return true;
+  }
+  return false;
+}
+
+function runHasEnded(manifest) {
+  if (!manifest) return false;
+  if (manifest.ended_at) return true;
+  return typeof manifest.final_status === 'string' && manifest.final_status.length > 0;
+}
+
+// ended_no_commit | commit_marked_failed | commit_unverified | null
+function outcomeMismatch(manifest) {
+  if (!manifest) return null;
+  const status = typeof manifest.final_status === 'string' ? manifest.final_status : '';
+  const sha = readResultCommit(manifest);
+  if (runHasEnded(manifest) && !sha && SUCCESS_FINAL_STATUSES.has(status)) return 'ended_no_commit';
+  if (sha && FAILURE_FINAL_STATUSES.has(status)) {
+    return commitResolves(manifest, sha) ? 'commit_marked_failed' : 'commit_unverified';
+  }
+  return null;
+}
+
+function listMismatches({ dir: explicitDir, env = process.env } = {}) {
+  const listed = listRuns({ dir: explicitDir, env });
+  if (!listed.dir) return listed;
+  const rows = [];
+  for (const row of listed.rows) {
+    let manifest;
+    try {
+      manifest = readManifest(row.manifest);
+    } catch (_e) { continue; }
+    const mismatch = outcomeMismatch(manifest);
+    if (!mismatch) continue;
+    rows.push({ ...row, outcome_mismatch: mismatch });
+  }
+  return { dir: listed.dir, rows };
+}
+
 // --- modes -----------------------------------------------------------------------
 
 function buildStatus(manifest, manifestPath, logOverride, stallSecs, formatOverride) {
@@ -708,6 +797,7 @@ function buildStatus(manifest, manifestPath, logOverride, stallSecs, formatOverr
     stall_limit_s: stallLimit,
     // result written = the dispatcher finalized the manifest (final_status / ended_at); never worker self-report.
     result_written: !!(manifest && (manifest.final_status || manifest.ended_at)),
+    outcome_mismatch: outcomeMismatch(manifest),
     manifest: manifestPath || null,
   };
   if (manifest && Object.prototype.hasOwnProperty.call(manifest, 'unit_id')) {
@@ -935,6 +1025,8 @@ function main(argv) {
     else if (a === '--usage-only') { args.usageOnly = true; }
     else if (a === '--agy-envelope') { args.agyEnvelope = true; }
     else if (a === '--list') { args.list = true; }
+    else if (a === '--mismatches') { args.mismatches = true; }
+    else if (a === '--json') { args.json = true; }
     else if (a === '--reconcile') { args.reconcile = true; }
     else if (a === '--panels') { args.panels = true; }
     else if (a === '--panel') {
@@ -1106,6 +1198,23 @@ function main(argv) {
     return 0;
   }
 
+  if (args.mismatches) {
+    if (args.list || args.reap || args.panels || args.panel || args.run || args.log || args.summary || args.usageOnly || args.agyEnvelope || args.reconcile) {
+      process.stderr.write('--mismatches lists mismatched runs only; do not combine it with another mode\n');
+      return 2;
+    }
+    const listed = listMismatches({ dir: args.dir });
+    if (!listed.dir) return unusableRunsDir(listed.reason);
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify(listed.rows)}\n`);
+    } else {
+      for (const row of listed.rows) {
+        process.stdout.write(`${row.run_id || ''} ${row.outcome_mismatch}\n`);
+      }
+    }
+    return 0;
+  }
+
   if (args.summary) {
     if (!args.log) { process.stderr.write('--summary requires --log <path>\n'); return 2; }
     const parsed = parseLog(args.log, args.format || 'auto');
@@ -1150,4 +1259,4 @@ function main(argv) {
 // few hundred manifests lost its tail, so every consumer parsed null and saw zero runs).
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { manifestDir, ensuredManifestDir, listRuns, runStatus };
+module.exports = { manifestDir, ensuredManifestDir, listRuns, runStatus, outcomeMismatch, listMismatches };

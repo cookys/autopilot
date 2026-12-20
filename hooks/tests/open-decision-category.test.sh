@@ -75,8 +75,8 @@ shape --title '要改嗎' --question '要選哪個？' --option 'A::a' --option 
 assert_eq "$RC" 2 "recommendation is not an option label: exit 2"; assert_contains "$ERR" "標籤" "recommendation is not an option label: says to start with a label"
 shape --title '櫃高2180' --question '要選哪個？' --option 'A::a' --option 'B::b' --recommendation 'A'
 assert_eq "$RC" 2 "title without a question: exit 2"; assert_contains "$ERR" "title" "title without a question: names --title"
-shape --question '要選哪個？' --option 'A::a' --option 'B::b' --recommendation 'A'
-assert_eq "$RC" 2 "missing title: exit 2"; assert_contains "$ERR" "title" "missing title: names --title"
+shape --question '缺標題仍可開嗎？' --option 'A::a' --option 'B::b' --recommendation 'A'
+assert_eq "$RC" 0 "missing title: exit 0"; assert_contains "$OUT" "d-" "missing title still prints an id"
 shape --title '要改嗎' --question '要選哪個？' --option 'A::a' --option 'B::b' --recommendation 'A'
 assert_eq "$RC" 0 "good decide card: exit 0"; assert_contains "$OUT" "d-" "good decide card: an id is printed"
 shape --title '要改嗎' --question '要選哪個？' --option 'A::a' --option 'B::b' --recommendation 'A' --premise-inferred

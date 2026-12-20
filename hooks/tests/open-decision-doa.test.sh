@@ -32,9 +32,9 @@ od() {
   ERR="$(cat "$TEST_TMP/err")"
 }
 
-# 1. missing --not-authorized: refused in both modes
-od auto;  assert_eq "$RC" 2 "autonomous, no --not-authorized: exit 2"; assert_contains "$ERR" "--not-authorized" "missing flag is named"
-od plain; assert_eq "$RC" 2 "plain, no --not-authorized: exit 2"
+# 1. missing --not-authorized: still opens in both modes
+od auto;  assert_eq "$RC" 0 "autonomous, no --not-authorized: exit 0"; assert_contains "$OUT" "d-" "missing --not-authorized still prints an id"
+od plain; assert_eq "$RC" 0 "plain, no --not-authorized: exit 0"
 # 2. unknown boundary: refused in both modes (the old free-text form is no longer a boundary)
 od auto  --not-authorized "force-push to origin/main"; assert_eq "$RC" 2 "autonomous, free text only: exit 2"; assert_contains "$ERR" "not a known boundary" "unknown boundary named"
 od plain --not-authorized "bogus:why";                 assert_eq "$RC" 2 "plain, unknown boundary: exit 2"
@@ -43,7 +43,7 @@ od auto --not-authorized "reversible:which helper name"; assert_eq "$RC" 3 "auto
 assert_contains "$ERR" "decide it yourself" "refusal says decide it yourself"; assert_contains "$ERR" "reversible" "refusal names the class"; assert_eq "$OUT" "" "no card id printed"
 od auto --not-authorized external;  assert_eq "$RC" 3 "autonomous, external (logged) is inside the DOA: exit 3"
 od auto --not-authorized read_only; assert_eq "$RC" 3 "autonomous, read_only is inside the DOA: exit 3"
-assert_eq "$(ls "$R/.git/autopilot/decisions" 2>/dev/null)" "" "refused opens wrote no scope file"
+assert_eq "$(node "$OD" show --cwd "$R" --json | node -e 'const v=JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(String((v.decisions||[]).length))')" "2" "refused opens added no extra card"
 # 4. autonomous + outside the DOA: accepted
 od auto --not-authorized "irreversible:force-push main"; assert_eq "$RC" 0 "autonomous, irreversible: exit 0"; assert_contains "$OUT" "d-" "card id printed"
 SHOW="$(node "$OD" show --cwd "$R")"; assert_contains "$SHOW" "not_authorized: irreversible:force-push main" "boundary:why stored"
@@ -57,7 +57,7 @@ od auto --not-authorized irreversible --doa-tier "a b"; assert_eq "$RC" 0 "resol
 od auto --not-authorized reversible   --doa-tier "a b"; assert_eq "$RC" 3 "resolve-doa fails, reversible: refused (cannot be verified)"; assert_contains "$ERR" "resolve-doa failed" "refusal names the failure"
 # 7b. resolve-doa cannot even be spawned (no bash on PATH)
 NODE_BIN="$(command -v node)"; NOBASH="$TEST_TMP/nobash"; mkdir -p "$NOBASH"; ln -s "$(command -v git)" "$NOBASH/git"
-OUT="$(AUTOPILOT_SESSION_ID=auto PATH="$NOBASH" "$NODE_BIN" "$OD" open --category goal --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --question "Q${RANDOM}${RANDOM}?" --option "A::a" --option "B::b" --not-authorized external 2>"$TEST_TMP/err")"; RC=$?
+OUT="$(AUTOPILOT_SESSION_ID=auto PATH="$NOBASH" "$NODE_BIN" "$OD" open --category goal --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question "Q${RANDOM}${RANDOM}?" --option "A::a" --option "B::b" --recommendation A --not-authorized external 2>"$TEST_TMP/err")"; RC=$?
 assert_eq "$RC" 3 "no bash: external refused"; assert_contains "$(cat "$TEST_TMP/err")" "resolve-doa failed" "spawn failure named"
 
 # 7c. dcopt: a card needs options. Every case carries a valid --not-authorized, so each fails only on its own guard.

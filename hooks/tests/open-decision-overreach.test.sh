@@ -107,11 +107,10 @@ node "$OD" open --category identity --tier 1 --scope fleet-internal --hangar-pat
 assert_eq "$?" 0 "identity tier 1 with hangar-path none opens"
 assert_contains "$(cat "$TEST_TMP/idt1.out")" "d-" "identity tier 1 none prints an id"
 
-# 閘：presence step 寫 none 又沒有 --cookys-path-tried → 拒絕（負控）
+# 缺 --cookys-path-tried 仍可開卡（必填已砍）
 node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "none: 需操作員" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰無實證" "${STEP_F[@]}" >"$TEST_TMP/cpt1.out" 2>"$TEST_TMP/cpt1.err"
-assert_eq "$?" 7 "presence step with none and no --cookys-path-tried is refused"
-assert_contains "$(cat "$TEST_TMP/cpt1.err")" "先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡" "refusal carries the cookys→sudo sentence"
-assert_contains "$(cat "$TEST_TMP/cpt1.err")" "--cookys-path-tried" "refusal names the missing flag"
+assert_eq "$?" 0 "presence step with none and no --cookys-path-tried still opens"
+assert_contains "$(cat "$TEST_TMP/cpt1.out")" "d-" "missing cookys-path-tried still prints an id"
 node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "none: 需操作員" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰有實證" "${STEP_F[@]}" --cookys-path-tried 01M97NVZ07R4D4660985655W3E >"$TEST_TMP/cpt2.out" 2>"$TEST_TMP/cpt2.err"
 assert_eq "$?" 0 "presence step with none and a valid --cookys-path-tried opens"
 node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰壞id" "${STEP_F[@]}" --cookys-path-tried SHORT >"$TEST_TMP/cpt3.out" 2>"$TEST_TMP/cpt3.err"
@@ -120,20 +119,20 @@ node "$OD" open --category presence --kind step --tier 1 --scope external --hang
 assert_eq "$?" 0 "physical: device without --cookys-path-tried opens"
 # identity + none 無 --cookys-path-tried 照舊放行：見下方 idnonec / idt1
 
-# missing step field
-node "$OD" open --category presence --kind step --tier 2 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按允許" --device phone-1 --location "example-host bench" --screen-text 允許 >/dev/null 2>"$TEST_TMP/miss.err"
-assert_eq "$?" 7 "step missing --verification is refused"
-assert_contains "$(cat "$TEST_TMP/miss.err")" "--verification" "missing verification is named"
+# missing step field still opens
+node "$OD" open --category presence --kind step --tier 2 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按允許缺驗證" --device phone-1 --location "example-host bench" --screen-text 允許 >"$TEST_TMP/miss.out" 2>"$TEST_TMP/miss.err"
+assert_eq "$?" 0 "step missing --verification still opens"
+assert_contains "$(cat "$TEST_TMP/miss.out")" "d-" "missing verification still prints an id"
 
 # red-line allow-list unreadable
 OPEN_DECISION_RED_LINE_ANCHORS="$TEST_TMP/no-anchors" node "$OD" open --category goal --tier 2 --scope external --hangar-path none --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized 'red-line:outward-facing' >/dev/null 2>"$TEST_TMP/anchor.err"
 assert_eq "$?" 7 "unreadable red-line allow-list refuses"
 assert_contains "$(cat "$TEST_TMP/anchor.err")" "fail closed" "unreadable red-line allow-list says fail closed"
 
-# the gate is not opt-in: an open with none of --tier/--scope/--hangar-path is refused, not waved through
-env -u AUTOPILOT_CARD_PREGATE node "$OD" open --category goal --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >/dev/null 2>"$TEST_TMP/nogate.err"
-assert_neq "$?" 0 "open without --tier/--scope/--hangar-path is refused"
-assert_contains "$(cat "$TEST_TMP/nogate.err")" "tier" "the refusal names the missing field"
+# omitted --tier/--scope/--hangar-path still opens
+env -u AUTOPILOT_CARD_PREGATE node "$OD" open --category goal --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改目標嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/nogate.out" 2>"$TEST_TMP/nogate.err"
+assert_eq "$?" 0 "open without --tier/--scope/--hangar-path still opens"
+assert_contains "$(cat "$TEST_TMP/nogate.out")" "d-" "omitted gate flags still print an id"
 
 # identity whitelist unreadable fails closed
 printf 'C-442faf8d\n' > "$TEST_TMP/constraints.md"

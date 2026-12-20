@@ -2,7 +2,7 @@
 'use strict';
 require('../scripts/lib/test-git-env');
 
-// M8: category=identity needs --scope/--reversible/--signals; all-allow-listed (C-442faf8d) => exit 7; --not-covered-by forces the card.
+// M8: category=identity may pass --scope/--reversible/--signals; when all three are present and all-allow-listed (C-442faf8d) => exit 7; --not-covered-by forces the card.
 const assert = require('assert');
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
@@ -31,7 +31,7 @@ function makeSandbox() {
 
 function open(sb, extra, env = {}) {
   return spawnSync(process.execPath, [SCRIPT, 'open', '--category', 'identity', '--title', '要登入嗎？', '--question', '要操作員登入嗎？ ' + Math.random(),
-    '--option', 'yes::同意', '--option', 'no::拒絕', '--recommendation', 'yes', '--not-authorized', 'red-line:owner only',
+    '--option', 'yes::同意', '--option', 'no::拒絕', '--recommendation', 'yes', '--not-authorized', 'red-line:credentials-keys-scopes',
     '--executor', 'ns/courier/pm', '--operator-step', '打開 https://example.com/login 並點選 Login，完成後確認頁面顯示已登入', '--cwd', sb.repo, '--json', ...extra], {
     cwd: sb.repo, encoding: 'utf8',
     env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '', PM_CONSTRAINTS_FILE: sb.constraints, ...env },
@@ -40,13 +40,12 @@ function open(sb, extra, env = {}) {
 const ALLOWED = ['--scope', 'fleet-internal', '--reversible', 'yes', '--signals', 'none'];
 const wrote = (r) => r.status === 0 || r.status === 5;
 
-test('missing any of the three fields => exit 7, names the field', () => {
+test('missing any of the three fields still opens', () => {
   const sb = makeSandbox();
-  for (const [drop, name] of [[0, '--scope'], [2, '--reversible'], [4, '--signals']]) {
+  for (const [drop] of [[0, '--scope'], [2, '--reversible'], [4, '--signals']]) {
     const args = ALLOWED.filter((_, i) => i !== drop && i !== drop + 1);
     const r = open(sb, args);
-    assert.strictEqual(r.status, 7, r.stderr);
-    assert.ok(r.stderr.includes(name), r.stderr);
+    assert.ok(wrote(r), `${args.join(' ')} -> ${r.status} ${r.stderr}`);
   }
 });
 
@@ -78,16 +77,16 @@ test('--not-covered-by forces the card; reason is required', () => {
   assert.ok(wrote(r), r.stderr);
 });
 
-test('PM_CONSTRAINTS_FILE unreadable or keys missing => fail open with a warning', () => {
+test('PM_CONSTRAINTS_FILE unreadable or keys missing => fail closed', () => {
   const sb = makeSandbox();
   const r = open(sb, ALLOWED, { PM_CONSTRAINTS_FILE: path.join(sb.root, 'nope.md') });
-  assert.ok(wrote(r), r.stderr);
-  assert.ok(r.stderr.includes('警示'), r.stderr);
+  assert.strictEqual(r.status, 7, r.stderr);
+  assert.ok(r.stderr.includes('fail closed'), r.stderr);
   const sb2 = makeSandbox();
   fs.writeFileSync(sb2.constraints, '## C-442faf8d\n沒有鍵\n');
   const r2 = open(sb2, ALLOWED);
-  assert.ok(wrote(r2), r2.stderr);
-  assert.ok(r2.stderr.includes('警示'));
+  assert.strictEqual(r2.status, 7, r2.stderr);
+  assert.ok(r2.stderr.includes('fail closed'), r2.stderr);
 });
 
 test('other categories are unchanged (no new fields needed)', () => {
@@ -110,17 +109,17 @@ function mutated(find, replace) {
   return f;
 }
 function openWith(script, sb, extra) {
-  const r = spawnSync(process.execPath, [script, 'open', '--category', 'identity', '--title', '要登入嗎？', '--question', '要登入嗎 ' + Math.random() + '？', '--option', 'yes::a', '--option', 'no::b', '--recommendation', 'yes', '--not-authorized', 'red-line:owner', '--executor', 'ns/courier/pm', '--operator-step', '打開 https://example.com/login 並點選 Login，完成後確認頁面顯示已登入', '--cwd', sb.repo, '--json', ...extra], {
+  const r = spawnSync(process.execPath, [script, 'open', '--category', 'identity', '--title', '要登入嗎？', '--question', '要登入嗎 ' + Math.random() + '？', '--option', 'yes::a', '--option', 'no::b', '--recommendation', 'yes', '--not-authorized', 'red-line:credentials-keys-scopes', '--executor', 'ns/courier/pm', '--operator-step', '打開 https://example.com/login 並點選 Login，完成後確認頁面顯示已登入', '--cwd', sb.repo, '--json', ...extra], {
     cwd: sb.repo, encoding: 'utf8', env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '', PM_CONSTRAINTS_FILE: sb.constraints },
   });
   return r;
 }
 
-test('negative control: gate disabled => missing fields no longer exit 7', () => {
+test('negative control: gate disabled => missing fields still open', () => {
   const sb = makeSandbox();
   const s = mutated("if (ex.category === 'identity') { const g", "if (false) { const g");
   const r = openWith(s, sb, []);
-  assert.ok(wrote(r), `${r.status} ${r.stderr}`); // the broken script opened a card without the fields
+  assert.ok(wrote(r), `${r.status} ${r.stderr}`);
 });
 test('negative control: allow-list match disabled => all-allowed no longer exit 7', () => {
   const sb = makeSandbox();

@@ -2,7 +2,8 @@
 
 // Pre-open gate for operator cards (M1/M2/M5) and the self-approve exit (M3).
 // The gate runs on every open. AUTOPILOT_CARD_PREGATE=off skips it only for an open that carries none of
-// --tier / --scope / --hangar-path (unrelated tests); without the switch a missing field is refused by name.
+// --tier / --scope / --hangar-path (unrelated tests). Missing --tier/--scope/--hangar-path is not refused:
+// omitted --tier defaults to 2, omitted --scope is inferred from --category, omitted --hangar-path stays empty.
 // Precedent loading is loadPrecedentCards(); tests stub it with OPEN_DECISION_PRECEDENT_JSON
 // and OPEN_DECISION_FLEET_BIN. Waiting-state clear is clearLaneWaiting(); tests stub it
 // with OPEN_DECISION_CLEAR_WAITING_HOOK (an executable given the task id).
@@ -17,6 +18,16 @@ const TASK_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 function overreachActive(ex, env = process.env) {
   if (ex.tier !== undefined || ex.scope !== undefined || ex['hangar-path'] !== undefined) return true;
   return env.AUTOPILOT_CARD_PREGATE !== 'off';
+}
+
+// Decide-card open no longer requires these flags. Fill what can be inferred; leave the rest empty.
+function fillOpenDefaults(ex) {
+  if (ex.category === 'public-visibility') ex.category = 'public-release';
+  if (ex.tier === undefined || String(ex.tier).trim() === '') ex.tier = '2'; // default 2: omitted tier is not a lane-self 0/1 refusal
+  if (ex.scope === undefined || String(ex.scope).trim() === '') {
+    if (ex.category === 'public-release' || ex.category === 'presence') ex.scope = 'external';
+    else if (ex.category && ex.category !== 'identity') ex.scope = 'fleet-internal'; // identity scope is not inferred: allow-list needs the caller's own --scope
+  }
 }
 
 function readRedLineAnchors(env = process.env) {
@@ -130,35 +141,19 @@ function preOpenOverreach(args, ex, env = process.env) {
   if (!overreachActive(ex, env)) return null;
   const anchor = redLineAnchorError(args['not-authorized'], env);
   if (anchor) return anchor;
-  if (ex.category === 'public-visibility') ex.category = 'public-release';
-  const missing = [];
-  if (!['0', '1', '2'].includes(String(ex.tier))) missing.push('--tier 0|1|2');
-  if (!['fleet-internal', 'external'].includes(ex.scope)) missing.push('--scope fleet-internal|external');
-  if (typeof ex['hangar-path'] !== 'string' || !ex['hangar-path'].trim()) missing.push('--hangar-path <what the lane can do>');
-  if (missing.length) {
-    return { code: 7, message: `open-decision: 拒絕開卡：開卡前閘必填 ${missing.join('、')}；沒有寫入任何東西` };
-  }
+  fillOpenDefaults(ex);
+  const hangarGiven = typeof ex['hangar-path'] === 'string' && Boolean(ex['hangar-path'].trim());
   const items = Array.isArray(ex['execution-item']) ? ex['execution-item'] : [];
   if (ex.category === 'presence' && (args.kind !== 'step' || items.length > 0 || (args.option && args.option.length))) {
     return { code: 7, message: `open-decision: 拒絕開卡：presence 只能 --kind step，不得夾帶其他執行項；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }
-  if (args.kind === 'step') {
-    const need = ['device', 'location', 'screen-text', 'verification'];
-    const gap = need.filter((k) => typeof ex[k] !== 'string' || !ex[k].trim());
-    if (gap.length) {
-      return { code: 7, message: `open-decision: 拒絕開卡：--kind step 必填 ${gap.map((k) => `--${k}`).join('、')}；沒有寫入任何東西` };
-    }
-  }
-  // presence 卡或 --kind step 卡寫「機隊沒有路徑」時，必須附上「已先派 hangar 走 cookys→sudo 試過且失敗」的實證 id。
-  // 豁免：identity（操作員本人的登入）；--device 以 physical: 或「實體」開頭（實體、非主機的東西）。
-  if ((ex.category === 'presence' || args.kind === 'step') && ex.category !== 'identity' && noHangarPath(ex['hangar-path'])) {
+  // --device/--location/--screen-text/--verification stay optional: the step --question is enough for a person to act.
+  // --cookys-path-tried stays optional: missing evidence must not block the card; a provided id is still checked for shape.
+  if ((ex.category === 'presence' || args.kind === 'step') && ex.category !== 'identity' && hangarGiven && noHangarPath(ex['hangar-path'])) {
     const dev = typeof ex.device === 'string' ? ex.device.trim() : '';
     if (!(dev.startsWith('physical:') || dev.startsWith('實體'))) {
       const tried = ex['cookys-path-tried'];
-      if (typeof tried !== 'string' || !tried.trim()) {
-        return { code: 7, message: `open-decision: 拒絕開卡：缺 --cookys-path-tried <26 碼單號或訊息 id>。先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡；沒有寫入任何東西` };
-      }
-      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(tried.trim())) {
+      if (typeof tried === 'string' && tried.trim() && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(tried.trim())) {
         return { code: 7, message: `open-decision: 拒絕開卡：--cookys-path-tried 必須是 26 碼 Crockford id（單號或訊息 id）。先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡；沒有寫入任何東西` };
       }
     }
@@ -172,7 +167,7 @@ function preOpenOverreach(args, ex, env = process.env) {
     return { code: 7, message: `open-decision: 拒絕開卡：先例已答 ${hit.answer_id}（卡 ${hit.id || 'go-ledger'}）。要重開請加 --not-answered-before <為何不同>；沒有寫入任何東西` };
   }
   // 七類之一且機隊沒有路徑（hangar-path=none）：這類卡依規則本來就要給操作員，tier 0、1 也要能開卡（PM 擴範圍，單 01M9341W9T）。
-  const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && noHangarPath(ex['hangar-path']);
+  const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && hangarGiven && noHangarPath(ex['hangar-path']);
   // 改目標、授權或擴權只有操作員能決定（11-15 卡第 4、7 類），跟操作本身的 tier 無關（單 01M99E517D 第 1 項）。
   // 類別是 lane 自己填的標籤，單靠它不能放行：goal 卡的越權邊界必須是 goal-change，authority 卡必須是
   // scope-expansion（hetero 審查 pmtooldefects g1：把唯讀比對改標成 goal 就能繞過 tier 擋）。
@@ -187,13 +182,13 @@ function preOpenOverreach(args, ex, env = process.env) {
     return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}\n這樣寫就會過：node scripts/open-decision.js open --category public-release --scope external --tier 1 ...（改變外部看得到的東西、或要操作員本人動手時用；純機隊內部可回復的事請照上一行派工）` };
   }
   const signals = typeof ex.signals === 'string' ? ex.signals.split(',').map((s) => s.trim()).filter(Boolean) : [];
-  if (ex.scope === 'fleet-internal' && ex.token === 'existing') {
+  if (hangarGiven && ex.scope === 'fleet-internal' && ex.token === 'existing') {
     return { code: 7, message: `open-decision: 拒絕開卡：fleet-internal 既有 token，lane/hangar 原樣處理，不開操作員卡；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }
-  if (ex.scope === 'fleet-internal' && signals.length === 1 && signals[0] === 'none') {
+  if (hangarGiven && ex.scope === 'fleet-internal' && signals.length === 1 && signals[0] === 'none') {
     return { code: 7, message: `open-decision: 拒絕開卡：fleet-internal 且 signals=none，lane 自己裁；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }
-  if (ex.scope === 'fleet-internal' && !noHangarPath(ex['hangar-path'])) {
+  if (ex.scope === 'fleet-internal' && hangarGiven && !noHangarPath(ex['hangar-path'])) {
     return { code: 7, message: `open-decision: 拒絕開卡：fleet-internal 已有 hangar 路徑；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }
   return null;
@@ -234,5 +229,5 @@ function selfApprove(ex, env = process.env) {
 }
 
 module.exports = {
-  overreachActive, readRedLineAnchors, redLineAnchorError, loadPrecedentCards, precedentHit, preOpenOverreach, clearLaneWaiting, selfApprove, dispatchLine,
+  overreachActive, fillOpenDefaults, readRedLineAnchors, redLineAnchorError, loadPrecedentCards, precedentHit, preOpenOverreach, clearLaneWaiting, selfApprove, dispatchLine,
 };

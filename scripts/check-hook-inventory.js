@@ -57,6 +57,7 @@ const NON_HOOK = [
   /^transcript-reader\.test\.js$/, /\.bak$/,
   /^opt-in-multiplexer\.js$/, // D6 infrastructure, not a user-facing hook stem
   /^stop-aggregator\.js$/, // M0 Stop aggregator: infrastructure that hosts wired Stop stems (same expansion as the chain)
+  /^stop-aggregator-prefilter\.sh$/, // the sh pre-filter in front of the aggregator: same chain, drops provably idle members before node starts
   /^post-tool-chain\.js$/, // guard-port chain (BL-0241): infrastructure that hosts wired stems; expanded via CHAIN_COMMANDS below
   /^fleet-hook-run\.sh$/, // wrapper around wired hooks; unwrapHookCommand credits the wrapped stem
 ];

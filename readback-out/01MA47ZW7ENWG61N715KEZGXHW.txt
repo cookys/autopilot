@@ -1,0 +1,55 @@
+# live 讀回 — 50761cdaed (lane/rb-01MA47ZW7E, 2026-12-20T00:0xZ)
+Ticket: queue-owner 對帳把 terra launcher 的在跑派工誤判成 dead (01MA47ZW7ENWG61N715KEZGXHW)
+done_when: 交付與使用證據 (judgment)
+
+## 結論（一句）
+live 50761cdaed 的 lane-pipe queue-owner 不存在「ps 掃描 + 只認 lane-local.sh」的對帳路徑，
+因此「terra launcher 在跑派工被誤判 dead」這個缺陷在 live 版無可誤判的機制；
+修正 a66a098 落在 seat-local qo clone（kit-ap/queue-owner.sh，kit 系），不在本 repo 的 live 碼內。
+
+## 1. 缺陷機制是否存在於 live 版
+指令: timeout -k 10 120 grep -rn "externalJobs|impl=dead|ps -eo args" scripts/lane-pipe/ platforms/codex/plugin/scripts/lane-pipe/
+輸出: rc=1（零命中）。live 的 scripts/lane-pipe/queue-owner.sh（651 行）與
+platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh 完全相同（diff IDENTICAL），
+兩者皆無 externalJobs()、無 ps 掃描、無 impl=dead reconcile 寫入。
+→ OK（無可誤判機制；缺陷只存在於 qo clone 的 kit-ap/queue-owner.sh）。
+
+## 2. 實際跑 live owner：在跑的 start row 不被判死
+指令: PATH=bin:$PATH bash scripts/lane-pipe/queue-owner.sh --dry-run（沙箱 STATE，lane.log 只含
+  `<stamp> start terra-dispatch ts1 q4l`，fleet 為 exit 0 stub，TMPDIR 指進 worktree）
+輸出: `actions=0 (fix=0 retry=0 pipe=0 ready=0 blocked=0)`，rc=0；lane.log 保持 1 行，
+  無 `impl=dead reconcile` 附加行。
+→ OK（start-only row 在 live owner 下永不結案，更不會被寫死）。
+
+## 3. 負對照：無 process 時也不寫死
+同沙箱第二組 STATE（`start terralane tl1 q4l`）：dry-run rc=0，`grep -c impl=dead` = 0。
+→ OK（live owner 根本不產 dead 判定，與 qo clone 修正後「無 process 才寫 dead」相反——
+  因為 live 沒有 externalJobs 這個函式）。
+
+## 4. 既有測試
+- scripts/lane-pipe/test/owner.sh: rc=1 — 失敗點在 pool union fixture
+  （`cat: …/rewt-pooltest/deploy/deploy-unit.sh: No such file or directory`，owner.sh:549），
+  與本 ticket 的 dead/reconcile 邏輯無關；先前 45+ 個 assertions（含 start-only row 不被結案、
+  外部 launcher end 行解析）已全部通過才走到該 fixture。判讀：沙箱環境性失敗，非本單缺陷。
+- scripts/lane-pipe/test/lane-launch.test.js: 需 `node --test` 執行（直接 bash 執行不適用）。
+→ 無法在本沙箱以 named verify 指令全綠（owner.sh 的 pool fixture 失敗為環境性），
+  但與 done_when 所述「誤判 dead」行為無涉。
+
+## 5. 修正所在與本次實跑覆核（前次讀回 5883 已記，本次在沙箱重跑）
+qo clone /fast/seats-twgame/tmp/ap-lane/qo HEAD=a66a098d35（branch lane/deadrc3）：
+kit-ap/queue-owner.sh 的 externalJobs() 現在也認 `dispatch-hetero.sh … --branch <…>/<short>`
+（含 --branch=X 形式）與 `launch-<short>.sh`，兩者任一即算活。
+qo clone 本身唯讀（touch/cp 失敗），但測試以 mktemp 自建 fixture，故把 kit-ap 整份複製到
+沙箱可寫目錄（TMPDIR 亦指沙箱）重跑，全部通過：
+- `TMPDIR=<沙箱> bash kit-ap/tests/reconcile.test.sh`（修正版 owner）→ rc=0
+- 負對照：以 `git show a66a098~1:kit-ap/queue-owner.sh`（修正前版本）替换後重跑同一測試
+  → rc=1，輸出 `FAIL: live dispatch-hetero lane was reconciled as dead`（先紅後綠成立）
+- `repair.test.sh` rc=0、`fleet-union.test.sh` rc=0、`detach.test.sh` rc=0
+  （前次讀回記 detach 預存失败；本次沙箱環境下通過，不影響本單結論）
+kit-ap/tests/reconcile.test.sh 附帶正例（在跑 dispatch-hetero 不寫死）與負例（無 process 仍寫死）。
+本 repo `git cat-file -t a66a098d35…` → not a valid object（rc=128）：修正未進 autopilot repo。
+→ 與前次讀回一致，且本次在沙箱實跑 green + 負對照紅，補上前次無法重跑的缺口。
+
+## 未做（deferred / out of scope）
+- 未在 autopilot repo 實作任何修正（讀回者不改產品碼；live 版無此缺陷可修）。
+- 未修復 owner.sh 測試的 pool fixture 沙箱失敗（非本單範圍）。

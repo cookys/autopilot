@@ -431,12 +431,13 @@ runs_dir() {
 # the resolve in 3c's else branch (the cn-model-dispatch-gate local check), no body parse, and
 # `reason=no_local_engine` when no local engine answers.
 # resolve_engine <engine-name> — one resolve-dispatch call; sets impl_runner/impl_model/impl_endpoint
-# (empty on failure) and returns 0 when the seat resolved. A resolve failure is the caller's
-# engine_unavailable (or, on the default path, the pre-existing no-engine handling).
+# (empty on failure), impl_local (the resolver's own `local` flag, "" when absent) and returns 0
+# when the seat resolved. A resolve failure is the caller's engine_unavailable (or, on the default
+# path, the pre-existing no-engine handling).
 resolve_engine() { # <engine-name>
   local eng="$1" rj
   rj="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer --engine "$eng" 2>/dev/null)" || rj=""
-  impl_runner="" impl_model="" impl_endpoint=""
+  impl_runner="" impl_model="" impl_endpoint="" impl_local=""
   [ -n "$rj" ] || return 1
   local fields
   fields="$(node -e '
@@ -444,48 +445,84 @@ resolve_engine() { # <engine-name>
       const r=JSON.parse(process.argv[1]), runner=String(r.runner||""), model=String(r.model||""), endpoint=String(r.endpoint||"");
       if (!runner || !model) process.exit(1);
       if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
-      console.log([runner,model,endpoint].join("\t"));
+      const local=r.local===true?"true":(r.local===false?"false":"");
+      console.log([runner,model,endpoint,local].join("\t"));
     } catch { process.exit(1); }
   ' "$rj" 2>/dev/null)" || return 1
-  IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$fields"
+  IFS=$'\t' read -r impl_runner impl_model impl_endpoint impl_local <<< "$fields"
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
-# Local a3b (or the local runner family refill uses by default). A named remote engine is not this.
+# The local a3b engine identity refill's default path rides (scripts/lib/routing-table.json
+# implementer_engines qwen4-35b-a3b: model qwen4-a3b, runner cc-shim, endpoint qwen4_35b_local,
+# resolver `local: true`). The engine_unavailable retreat (below) fires ONLY when BOTH hold:
+#   - local execution: the resolver's own `local` flag is not false, and the runner is a local
+#     seat (cc-shim is the fleet's local shim runner; `local`/qwen are the resolver's local
+#     names). A remote runner is never this seat, whatever its model says.
+#   - the resolved A3B identity: the model is EXACTLY one of the engine's served identities.
+#     A substring match (*a3b*) is too broad — an unrelated engine whose model name happens
+#     to carry a3b must never trigger a remote dispatch — and a bare local-runner match is too
+#     broad too — any cc-shim/local failure (qwen-local, glm) would retreat to the fallback chain.
 impl_is_local_a3b() {
-  case "${impl_runner:-}" in
-    local|cc-shim|qwen|qwen4) return 0 ;;
-  esac
+  [ "${impl_local:-}" != "false" ] || return 1
   case "${impl_model:-}" in
-    *a3b*|*A3B*) return 0 ;;
+    qwen4-a3b|Qwen4-35B-A3B|qwen4-35b) : ;;
+    *) return 1 ;;
   esac
-  return 1
+  case "${impl_runner:-}" in
+    cc-shim|local|qwen|qwen4) : ;;
+    *) return 1 ;;
+  esac
+  return 0
 }
 
-# ticket-run --out (or its stderr log) named engine_unavailable.
+# ticket-run --out (or its stderr log) named engine_unavailable. The match is on the STRUCTURED
+# terminal fields of the --out state JSON — a top-level `terminal`, a top-level `reason`, or a
+# `detail.impl_status` / `detail.impl_reason` — never on the whole file: diagnostic text (an error
+# string, a log line) that merely CONTAINS the substring must not trigger a retreat, and only an
+# exact engine_unavailable value does. The file must parse as JSON with at least one of those
+# fields; an unparseable --out is not an engine_unavailable (fail closed: no retreat).
 out_engine_unavailable() { # <out-file>
   local f="${1:-}"
   [ -n "$f" ] && [ -r "$f" ] || return 1
-  grep -q 'engine_unavailable' "$f" 2>/dev/null
+  node -e '
+    let s=""; process.stdin.on("data",(d)=>{s+=d}); process.stdin.on("end",()=>{
+      let j; try { j = JSON.parse(s); } catch { process.exit(1); }
+      if (!j || typeof j !== "object") process.exit(1);
+      const d = j.detail && typeof j.detail === "object" ? j.detail : {};
+      const hit = (v) => typeof v === "string" && v.trim() === "engine_unavailable";
+      process.exit(hit(j.terminal) || hit(j.reason) || hit(d.impl_status) || hit(d.impl_reason) ? 0 : 1);
+    });' < "$f" 2>/dev/null
 }
 
-# After local a3b answers engine_unavailable, walk the fallback chain through
-# resolve-dispatch --engine (never a hardcoded runner/model) and take the first
-# non-local seat. cursor is appended when the chain does not already name it, so
-# the specified retreat remains reachable. A ticket that named an engine
-# (engine_req / body) is never retreated: that named engine stays unavailable.
+# After the local a3b identity above answers engine_unavailable, walk the CONFIGURED fallback
+# chain (scripts/lib/fallback-chain.js, chains.implementer) through resolve-dispatch --engine and
+# take the first non-local seat. The chain is DATA: no engine key is ever injected here — a chain
+# that does not name a usable seat retires with nothing dispatched. A chain read that fails
+# outright (module missing/unreadable) is a loud stderr line, not a silent hardcoded retreat. A
+# ticket that named an engine (engine_req / body) is never retreated: that named engine stays
+# unavailable.
 resolve_a3b_fallback() {
-  local keys="" key=""
-  keys="$(timeout 20 node "$SELF_DIR/lib/fallback-chain.js" 2>/dev/null | node -e '
+  local keys="" key="" chain_json=""
+  chain_json="$(timeout 20 node "$SELF_DIR/lib/fallback-chain.js" 2>/dev/null)" || chain_json=""
+  if [ -z "$chain_json" ]; then
+    echo "dispatch-refill: fallback chain unavailable; no retreat dispatched" >&2
+    return 1
+  fi
+  keys="$(printf '%s' "$chain_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      let j; try { j = JSON.parse(s); } catch { j = {}; }
+      let j; try { j = JSON.parse(s); } catch { process.exit(1); }
       const keys = Array.isArray(j.chains && j.chains.implementer) ? j.chains.implementer.slice() : [];
-      if (!keys.includes("cursor")) keys.push("cursor");
       process.stdout.write(keys.join("\n"));
-    });' 2>/dev/null)" || keys="cursor"
-  [ -n "$keys" ] || keys="cursor"
+    });' 2>/dev/null)" || keys=""
+  if [ -z "$keys" ]; then
+    echo "dispatch-refill: fallback chain unreadable or empty; no retreat dispatched" >&2
+    return 1
+  fi
   while IFS= read -r key; do
     [ -n "$key" ] || continue
+    # Skip the local keys the chain may legitimately carry (a retreat onto a local seat is not a
+    # retreat at all). The skip list is the local identities, never an engine injection.
     case "$key" in
       local|qwen|qwen4|qwen4-a3b|a3b) continue ;;
     esac
@@ -505,7 +542,7 @@ resolve_a3b_fallback() {
 resolve_default_engine() {
   local route
   route="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer 2>/dev/null)" || route=""
-  impl_runner="" impl_model="" impl_endpoint=""
+  impl_runner="" impl_model="" impl_endpoint="" impl_local=""
   [ -n "$route" ] || return 1
   local fields
   fields="$(node -e '
@@ -576,8 +613,14 @@ if [ -n "$TASK_PIN" ]; then
       if (state !== "open" && state !== "queued" && state !== "task_accepted" && state !== "running") { process.stdout.write("state=" + (state || "unknown")); process.exit(0); }
       try {
         const { pinnedToOtherSeat } = require(process.argv[1]);
+        if (typeof pinnedToOtherSeat !== "function") throw new Error("dispatch-skip: pinnedToOtherSeat missing");
         if (pinnedToOtherSeat(task, process.argv[2])) { process.stdout.write("pinned_to_other_seat"); process.exit(0); }
-      } catch {}
+      } catch {
+        // The seat guard must EVALUATE: a missing/unloadable module (or a broken one) is not an
+        // empty guard — an unavailable guard makes this pin undecidable, and the pin refuses
+        // (fail closed: never dispatch a ticket whose seat pinning cannot be read).
+        process.stdout.write("guard_unreadable"); process.exit(0);
+      }
       const waiting = task.waiting_on;
       const raw = waiting && typeof waiting === "object" ? waiting.raw : waiting;
       if (raw !== null && raw !== undefined && String(raw).trim() !== "") { process.stdout.write("typed_wait"); process.exit(0); }
@@ -586,6 +629,7 @@ if [ -n "$TASK_PIN" ]; then
   case "$pinned_verdict" in
     ok) : ;;
     unreadable) pinned_refusal "state unreadable (fail closed)" ;;
+    guard_unreadable) pinned_refusal "seat guard (dispatch-skip.js) unavailable; pin eligibility undecidable (fail closed)" ;;
     typed_wait) pinned_refusal "carries a typed wait (waiting_on non-empty); only open tickets without a wait are refillable" ;;
     pinned_to_other_seat) echo "refill: skip task=$pick_id reason=pinned_to_other_seat" >&2; pinned_refusal "pinned_to_other_seat" ;;
     *) pinned_refusal "state not dispatchable ($pinned_verdict)" ;;
@@ -632,8 +676,18 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         try { const r = JSON.parse(line); if (r.task && r.reason) { const a = failures.get(r.task) || []; a.push(r.reason); failures.set(r.task, a.slice(-2)); } } catch {}
       }
     } catch {}
-    let pinnedToOtherSeat = () => false;
-    try { pinnedToOtherSeat = require(process.argv[3]).pinnedToOtherSeat; } catch {}
+    let pinnedToOtherSeat = null;
+    try {
+      pinnedToOtherSeat = require(process.argv[3]).pinnedToOtherSeat;
+      if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
+    } catch { pinnedToOtherSeat = null; }
+    if (!pinnedToOtherSeat) {
+      // The seat guard could not be loaded: the queue pin state is undecidable, and an
+      // undecidable guard must not make ANY ticket eligible (fail closed, 01MA8AQTAHF2576FVR06953AYX:
+      // a missing module used to silently re-admit every other seat pinned ticket).
+      process.stderr.write("dispatch-refill: seat guard (dispatch-skip.js) unavailable; queue not dispatched\n");
+      process.exit(2);
+    }
     const refillSeat = process.argv[4] || "";
 
     const out = [];
@@ -1199,8 +1253,10 @@ if [ "$FOREGROUND" -eq 1 ]; then
   wait "$fg_worker_pid"
   fg_rc=$?
   fg_worker_pid=""
-  # Local a3b engine_unavailable: retry once on the fallback seat (cursor grok via
-  # resolve-dispatch). A named engine_req stays blocked; do not substitute.
+  # Local a3b engine_unavailable: retry once along the CONFIGURED fallback chain (the chain is
+  # data, read from scripts/lib/fallback-chain.js — no engine key is injected here). The retry
+  # fires ONLY on the exact local a3b identity AND a structured engine_unavailable terminal field
+  # of the run's --out. A named engine_req stays blocked; do not substitute.
   if [ "$fg_rc" -ne 0 ] && impl_is_local_a3b && [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ] \
      && out_engine_unavailable "$out_file"; then
     if resolve_a3b_fallback; then

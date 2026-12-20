@@ -1524,6 +1524,7 @@ function main(argv) {
       if (ex.evidence !== undefined && !evidenceArg) return usage('done --evidence needs a non-empty path or command output summary');
       const verifyCmd = typeof hit.entry.verify === 'string' ? hit.entry.verify.trim() : '';
       if (verifyCmd) {
+        // 已知限制（PM 01MA8S6R5N 裁定）：done 寫入 verifying 後若行程被中斷，卡片會停在 verifying，之後的 done 一律拒絕。人工復原：用 fleet decision 改狀態，或重開一張卡。
         const verifyingPatch = { status: 'verifying', verifying_at: new Date().toISOString(), reask_at: undefined };
         const vr = patchDecision(hit.file, args.id, verifyingPatch, { any: true, isOurs: stepDoneEligible });
         if (vr.status === 'error') { process.stderr.write(`open-decision: ${vr.message}\n`); return 4; }

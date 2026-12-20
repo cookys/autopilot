@@ -9,17 +9,66 @@
 # the gateway carrying a token and was refused (auth_failed).
 # No token value is ever printed: the stub compares ANTHROPIC_AUTH_TOKEN against a sentinel file and
 # commits a booleans-only probe (auth=placeholder|endpoint-token|other|unset).
+. "$(dirname "$0")/lib.sh"
+# The dispatch's private dirs (runs dir / manifests, worker scratch TMPDIR) go through
+# scripts/lib/runtime-paths.js, which refuses any chain below a parent not owned by this user
+# or root. Some sandboxes make the ambient TMPDIR chain unusable (here /fast's root is uid
+# 65534): the manifest is then never written and the local worker cannot make its sandbox
+# parent. Pick the first candidate the trust check accepts BEFORE sourcing the prelude, so
+# TEST_TMP, the runs dir and TMPDIR all live under a usable base (the pattern of
+# dispatch-hetero-manifest-usage.test.sh / dispatch-hetero-local-busy-minimax.test.sh,
+# 01MA8JJ0F257SGTV9FGK9PT0Z8).
+NT_REAL_NODE="$(command -v node)"
+# REPO_ROOT comes from lib.sh (sourced above): the suite's own directory is NOT the repo root.
+NT_REPO_ROOT="$REPO_ROOT"
+nt_private_ok() { # $1 = candidate runs dir
+  "$NT_REAL_NODE" -e '
+    const rp = require(process.argv[1]);
+    const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: process.argv[2] });
+    process.exit(rp.evaluateRunsDir(env).decision === "refuse" ? 1 : 0);
+  ' "$NT_REPO_ROOT/scripts/lib/runtime-paths.js" "$1" 2>/dev/null
+}
+NT_PRIVATE_BASE=""
+for _nt_cand in "${TMPDIR:-/tmp}" /dev/shm "$HOME"; do
+  [ -n "$_nt_cand" ] && [ -d "$_nt_cand" ] && [ -w "$_nt_cand" ] || continue
+  if nt_private_ok "$_nt_cand/nt-runs-probe"; then NT_PRIVATE_BASE="$_nt_cand"; break; fi
+done
+unset _nt_cand
+if [ -z "$NT_PRIVATE_BASE" ]; then
+  echo "FAIL: no usable private-dir base (runs/manifests) found" >&2
+  exit 1
+fi
+NT_TMPDIR="$NT_PRIVATE_BASE/nt-tmp-$$"
+mkdir -p "$NT_TMPDIR" || { echo "FAIL: cannot create $NT_TMPDIR" >&2; exit 1; }
+export TMPDIR="$NT_TMPDIR"
+
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
+
+# Chain lib.sh's EXIT trap: the scratch TMPDIR may live outside TEST_TMP (e.g. /dev/shm);
+# clean it up, then hand back to the standard TEST_TMP cleanup.
+nt_cleanup_private() {
+  if [ "$BASHPID" = "$__TEST_TOP_BASHPID" ]; then
+    case "${TMPDIR:-}" in "$NT_PRIVATE_BASE"/nt-tmp-*) rm -rf "$TMPDIR" 2>/dev/null || true ;; esac
+  fi
+  cleanup_test_tmp
+}
+trap nt_cleanup_private EXIT
 
 # The suite's --model mini is not in the tracked endpoint roster; since 01M9R4ZATFV7TSNG0RNXT5TX0E
 # the roster check refuses it. Stub the roster with the fixture pattern from
 # dispatch-hetero-local-lane-auth.test.sh so the cases keep running the real dispatch path.
 REAL_NODE="$(command -v node)"
+# The node stub lands in $TEST_TMP/bin (created below with the claude stub); the
+# directory must exist before the stub file is written (01MA8JJ0F257SGTV9FGK9PT0Z8).
+mkdir -p "$TEST_TMP/bin"
 cat > "$TEST_TMP/local-model-names-fixture.js" <<'NODE'
 const names = require(process.argv[2]);
 const doc = names.load();
 // This suite's fixture model "mini" is not a roster name; accept it for any
-// roster endpoint so the token cases exercise the real dispatch path.
+// roster endpoint so the token cases exercise the real dispatch path. The stub
+// forwards node's own argv: script=<...>/local-model-names.js at argv[2], "check"
+// at argv[3], endpoint at argv[4], model at argv[5] (same shape as the
+// lane-auth / local-default fixtures, 01MA8JJ0F257SGTV9FGK9PT0Z8).
 const endpoint = process.argv[4];
 const model = process.argv[5];
 if (names.isRosterEndpoint(doc, endpoint) && String(model).toLowerCase() === 'mini') {
@@ -39,10 +88,28 @@ exec "$REAL_NODE" "\$@"
 EOF
 chmod +x "$TEST_TMP/bin/node"
 
+# User namespaces are blocked in this environment (the real bwrap refuses to start), so --runner
+# local's implied --sandbox bwrap preflight would refuse every case before the worker. Same bwrap
+# stub as dispatch-hetero-local-lane-auth.test.sh: drop the bind flags and run the command.
+cat > "$TEST_TMP/bin/bwrap" <<'EOF'
+#!/usr/bin/bash
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  case "${args[$i]}" in
+    bash|true) exec "${args[@]:$i}" ;;
+  esac
+  i=$((i + 1))
+done
+printf '%s\n' "bwrap stub found no command" >&2
+exit 2
+EOF
+chmod +x "$TEST_TMP/bin/bwrap"
+
 # Fake cc-shim worker (fake claude on PATH): record env facts as booleans only, then commit them so
 # the suite reads them back from the branch. NO_TOKEN_EXPECT_FILE holds the endpoint sentinel the
-# stub compares against; the value never reaches this suite's output.
-mkdir -p "$TEST_TMP/bin"
+# stub compares against; the value never reaches this suite's output. ($TEST_TMP/bin was created
+# above, before the node stub.)
 cat > "$TEST_TMP/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null
@@ -78,6 +145,12 @@ mkdir -p "$TEST_TMP/worktrees" "$TEST_TMP/no-gw-tokens"
 # Keep the host's endpoints.env out of the resolver; every endpoint var below is explicit.
 export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env"
 : > "$AUTOPILOT_ENDPOINTS_ENV"
+# The harness seat carries an inherited x-lane header (and possibly other caller headers); a
+# local dispatch keeps the caller's headers and appends ITS resolved lane after them, so a
+# first-x-lane probe would read the inherited seat lane instead of this case's. Drop them so
+# the stub sees only the lane the dispatch itself resolved (same hygiene as
+# dispatch-hetero-local-lane-auth.test.sh, 01MA8JJ0F257SGTV9FGK9PT0Z8).
+unset ANTHROPIC_CUSTOM_HEADERS 2>/dev/null || true
 
 run_case() { # <branch> <runs-dir> <run-id> <expect-file> <extra env assignments...> -- <script args...>
   local branch="$1" runs="$2" run_id="$3" expect="$4"
@@ -115,7 +188,11 @@ assert_contains "$GLM_PROBE" "auth=placeholder" "no_token glm_local: worker carr
 assert_contains "$GLM_PROBE" "xlane=nt-lane" "no_token glm_local: lane identity (x-lane) still reaches the worker"
 NT_MF="$GLM_RUNS/local-nt-glm.manifest.json"
 assert_file_exists "$NT_MF" "no_token glm_local manifest written"
-assert_contains "$(cat "$NT_MF")" '"gateway_token": "no_token"' "no_token glm_local manifest records gateway_token no_token"
+# The manifest is re-serialized compact (JSON.stringify) once engine_preflight lands, so a
+# space-sensitive grep would miss it; parse the JSON instead (sibling convention,
+# dispatch-hetero-local-default.test.sh json_get). 01MA8JJ0F257SGTV9FGK9PT0Z8.
+NT_MF_GT="$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(m.gateway_token??""))' "$NT_MF")"
+assert_eq "no_token" "$NT_MF_GT" "no_token glm_local manifest records gateway_token no_token"
 NT_GT="$(printf '%s' "$OUT" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{let o={};try{o=JSON.parse(t.trim().split("\n").pop())}catch{}process.stdout.write(String(o.gateway_token||""))})')"
 assert_eq "no_token" "$NT_GT" "no_token glm_local result records gateway_token no_token"
 # The sentinel must not leak into the result, the manifest, or stderr.
@@ -140,7 +217,8 @@ NL_PROBE="$(git -C "$SBX" show "${NL_SHA}:local-token-probe.txt")"
 assert_contains "$NL_PROBE" "auth=endpoint-token" "no_token=false qwen_local: worker still carries the endpoint token"
 NL_MF="$NL_RUNS/local-nl-qwen.manifest.json"
 assert_file_exists "$NL_MF" "no_token=false qwen_local manifest written"
-assert_contains "$(cat "$NL_MF")" '"gateway_token": "endpoint"' "no_token=false qwen_local manifest records gateway_token endpoint"
+NL_MF_GT="$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(m.gateway_token??""))' "$NL_MF")"
+assert_eq "endpoint" "$NL_MF_GT" "no_token=false qwen_local manifest records gateway_token endpoint"
 
 assert_real_strike_store_untouched
 finalize_test

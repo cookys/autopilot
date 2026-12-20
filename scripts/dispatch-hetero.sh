@@ -11129,8 +11129,10 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #                   CCSHIM_SCOPE_ENV_FILE are the cc-shim test-fixture seams (same shape as
 #                   GROK_FIXTURE_HELPER / AGY_FIXTURE_HELPER above): the suite's stub claude
 #                   records its argv, headers and envelope text through these paths, which the
-#                   worker's `env -i` would otherwise drop. Set ONLY by test harnesses;
-#                   production never sets them.
+#                   worker's `env -i` would otherwise drop. NO_TOKEN_EXPECT_FILE is the same
+#                   kind of seam: a registry no_token suite's stub compares the worker's bearer
+#                   against a sentinel file it must be handed (01MA8JJ0F257SGTV9FGK9PT0Z8).
+#                   Set ONLY by test harnesses; production never sets them.
 #   claude-native — legacy seeded path needs CLAUDE_CODE_OAUTH_TOKEN (seat token, PM 01M7975S),
 #                   AUTOPILOT_TOKEN_SEAT, AUTOPILOT_SESSION_MODE_DIR; active account-registry
 #                   path spawns node scripts/claude-account.js run (which applies its own strict
@@ -11161,6 +11163,7 @@ WORKER_ENV_ALLOWLIST_CCSHIM=(
   CCSHIM_STUB_ENV_FILE
   CCSHIM_STUB_ENVELOPE
   CCSHIM_SCOPE_ENV_FILE
+  NO_TOKEN_EXPECT_FILE
 )
 WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY=(
   CLAUDE_CODE_OAUTH_TOKEN
@@ -11691,9 +11694,15 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     CCSHIM_ENV_FILE="$CCSHIM_ENV_DIR/endpoint.env"
     ( umask 077
       # A listed gateway host gets the fixed placeholder. The personal token is not written.
+      # CCSHIM_TOKENLESS=1 (registry no_token endpoint, 01MA8JJ0F257SGTV9FGK9PT0Z8): the bearer
+      # was unset above, so the env file gets the placeholder too — an unset %q is an empty
+      # expansion, and the write subshell would fail under set -u.
       if [ "${LOCAL_LANE_GATEWAY:-0}" -eq 1 ]; then
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
           "$ANTHROPIC_BASE_URL" "lane" > "$CCSHIM_ENV_FILE"
+      elif [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
+        printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
+          "$ANTHROPIC_BASE_URL" "local-no-auth" > "$CCSHIM_ENV_FILE"
       else
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
           "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$CCSHIM_ENV_FILE"

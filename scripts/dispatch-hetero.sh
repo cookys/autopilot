@@ -28,7 +28,7 @@
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
 #                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
-#                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
+#                                             #   Passed to fleet-task-ref.js resolve-parent.
 #                                             #   The per-ticket lock is taken on the FINAL resolved ticket
 #                                             #   (after the fill list), before any worktree is created.
 #       [--allow-parallel]                    # bypass the per-ticket implementation lock
@@ -375,8 +375,7 @@
 #                                                # already created (ticket-run's round-2 ladder
 #                                                # and timeout re-dispatch; env
 #                                                # AUTOPILOT_HETERO_REUSE_BRANCH=1 also enables
-#                                                # it). Lifts the "branch already exists" refusal
-#                                                # only: the rail attaches a worktree to the
+#                                                # it). The rail attaches a worktree to the
 #                                                # existing branch WITHOUT re-creating it, and
 #                                                # the per-attempt base becomes the branch tip the
 #                                                # previous attempt left, so the wrapper-commit
@@ -991,19 +990,7 @@ RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
 REUSE_WORKTREE=""
 REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the branch already exists; attach, do not re-create
-# Branch continuation (intake pipelines re-dispatching onto a branch an earlier round already
-# created — ticket-run's second round and no_op re-dispatch): the parent rail exports
-# AUTOPILOT_HETERO_REUSE_BRANCH=1 for exactly that redispatch. It lifts the branch-exists
-# refusal below ONLY — the worktree is still new (created at the branch's CURRENT tip) and
-# the per-attempt delta is still measured from the resolved reuse tip, never from --base
-# (the content gates keep scanning from --base; see CONTENT_BASE_SHA). A flag-less
-# call keeps refusing a pre-created branch (do not pre-create it). When another worktree
-# holds the branch checked out, the attach refuses and the rail continues on a new branch
-# `<BRANCH>-c<nonce>` (the nonce is mktemp's per-call random suffix ONLY — no PID — so a
-# concurrent re-dispatch computes a different name and can never pre-register this one) at
-# the branch's current tip — the holder is never read, locked or modified (see the attach
-# block). The continuation section deletes nothing: a failed add leaves its residue for
-# scripts/reap-dispatch-worktrees.sh.
+# Existing branches attach at their current tip; occupied branches use a continuation.
 BRANCH_REUSE="${AUTOPILOT_HETERO_REUSE_BRANCH:-0}"
 case "$BRANCH_REUSE" in
   1|true|TRUE|yes|YES) BRANCH_REUSE=1 ;;
@@ -6167,7 +6154,7 @@ esac
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
 # --- ticket resolution: ONE implementation for every consumer (the per-ticket lock below, the
-# fill list, fleet-task-ref resolve-parent, pm-check and the manifest). Precedence: --fleet-task,
+# fill list, fleet-task-ref resolve-parent and the manifest). Precedence: --fleet-task,
 # AUTOPILOT_FLEET_TASK, AUTOPILOT_UPSTREAM_TASK_ID, the [fill] list claim, then the brief's
 # Fleet-Task line — exactly lib/fleet-task-ref.js resolveParentTaskId plus the fill source.
 # AUTOPILOT_FLEET_TASK=none means "resolved, no task" (dispatch_export_attribution) and stops
@@ -6175,8 +6162,8 @@ esac
 # caller error: die_precondition (exit 2) instead of silently resolving empty and skipping the
 # lock. An explicitly passed --fleet-task is still validated by the parser (26-char ULID).
 # The function assigns FLEET_TASK_RESOLVED in the PARENT shell (called directly, never in a
-# command substitution, so the fill-claim side effect on FLEET_TASK_ARG — which pm-check and
-# the ledger read — survives) and prints nothing.
+# command substitution, so the fill-claim side effect on FLEET_TASK_ARG — which the ledger
+# reads — survives) and prints nothing.
 _ticket_resolved() {
   FLEET_TASK_RESOLVED=""
   local v="${FLEET_TASK_ARG:-}"
@@ -6834,27 +6821,9 @@ fi
 _gate_cwd="${SCRATCH_WORK_DIR:-$(pwd)}"
 _gate_prompt="${SCRATCH_WORK_DIR:+$SCRATCH_WORK_DIR/brief.md}"
 _gate_prompt="${_gate_prompt:-$PROMPT_FILE}"
-# Fleet-Task gate (P4): before any worktree or runner launch, require open Fleet-Task unless exempt.
-_pm_repo="${REPO_ROOT:-}"
-if [ -z "$_pm_repo" ]; then
-  _pm_repo="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P 2>/dev/null || true)"
-fi
-_pm_out_err="$(mktemp -t dispatch-hetero-pm-XXXXXX)"
-# AUTOPILOT_PARENT_RUN_ID was exported for children above; the gate must see the caller's original value or every run looks inherited.
-if _pm_resolved="$(AUTOPILOT_PARENT_RUN_ID="${LINEAGE_PARENT:-}" node "$SELF_DIR/lib/fleet-task-ref.js" pm-check \
-    --repo-root "${_pm_repo:-$PWD}" \
-    ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
-    --prompt-file "$_gate_prompt" \
-    --bin-stub "${BIN_SUPPLIED:-0}" 2>"$_pm_out_err")"; then
-  if [ -s "$_pm_out_err" ]; then cat "$_pm_out_err" >&2 || true; fi
-  [ -n "$_pm_resolved" ] && [ -z "${FLEET_TASK_ARG:-}" ] && FLEET_TASK_ARG="$_pm_resolved"
-  rm -f "$_pm_out_err" 2>/dev/null || true
-else
-  _pm_msg="$(tr '\n' ' ' < "$_pm_out_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
-  rm -f "$_pm_out_err" 2>/dev/null || true
-  die_precondition "${_pm_msg:-Fleet-Task precondition failed}"
-fi
-unset _pm_repo _pm_out_err _pm_resolved _pm_msg
+# Fleet-Task precondition gate: REMOVED on PM ruling 2026-12-19 (01MA7Q5280E081C83MCY7SBA7E) —
+# the 79-block stats showed it pure cost (missing id -> exit 2, no dispatch). Ticket-id resolution
+# above (_ticket_resolved) and the umbrella preflight below remain.
 # CN gate endpoint when --endpoint is empty: pi routes through its provider (a registered endpoint row), every other runner by name.
 _gate_default_endpoint() { if [ "$RUNNER" = pi ]; then printf %s "${PI_RPC_PROVIDER:-minimax}"; else printf %s "$RUNNER"; fi; }
 _gate_exam_args=()
@@ -8712,9 +8681,6 @@ REUSE_BRANCH_PRE_TIP=""
 REUSE_BRANCH_CONTINUATION=0
 if [ -z "$REUSE_WORKTREE" ] \
   && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  if [ "$REUSE_BRANCH" -ne 1 ] && [ "$BRANCH_REUSE" -ne 1 ]; then
-    die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one)"
-  fi
   # --reuse-branch: the branch owner (ticket-run's round-2 ladder / timeout re-dispatch)
   # already created this branch. Attach instead of refusing:
   #   - the worktree attaches with `git worktree add <path> <branch>` (no -b): the branch
@@ -10080,7 +10046,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
   _wt_reg_activate
 fi
 DIFF_BASE_SHA="$BASE_SHA"
-# --reuse-branch: the per-attempt base (wrapper-commit detection, shortstat, tip_verify)
+# Existing branch: the per-attempt base (wrapper-commit detection, shortstat, tip_verify)
 # is the branch tip this attempt attaches onto (re-read under the branch-existence lock
 # above), NOT the caller's --base: the worker inherits the branch with the previous
 # attempt's commits already on it, and the round's own accounting must judge only THIS
@@ -10093,8 +10059,7 @@ DIFF_BASE_SHA="$BASE_SHA"
 # edits dirty. The same holds for a branch continuation (REUSE_BRANCH_CONTINUATION):
 # the new `<BRANCH>-c<nonce>` branch is created AT that tip, so the per-attempt base is
 # still the tip, not --base.
-if [ \( "$REUSE_BRANCH" -eq 1 \) -o \( "$BRANCH_REUSE" -eq 1 \) ] \
-   && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
+if [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
   DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
 fi
 # CONTENT gates (check-hands-commit.js, the self-commit secret scan, the strict

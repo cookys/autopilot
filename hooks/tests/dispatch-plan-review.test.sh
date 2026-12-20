@@ -2443,7 +2443,8 @@ assert_eq "$CODEX_SHA_MUTANT_ACTUAL" "$CODEX_SHA_WRAPPER_EXPECTED" \
 assert_neq "$CODEX_SHA_MUTANT_ACTUAL" "$CODEX_SHA_EXPECTED" \
   "negative control: without codex stderr read, stderr_sha256 fails the actual-stderr digest equality check"
 
-# ─── PM Console Fleet-Task gate (Commit 1) ───
+# ─── Fleet-Task dispatch on a PM-console repo still succeeds (the admission gate was removed
+#     on PM ruling 2026-12-19, 01MA7Q5280E081C83MCY7SBA7E; the open-task path must not regress) ───
 PR_PM_DIR="$TEST_TMP/pr-pm-console"
 PR_PM_REPO="$PR_PM_DIR/repo"
 PR_PM_TASK="01M7R609WK44HJP629E6C93Q9N"
@@ -2458,22 +2459,8 @@ mkdir -p "$PR_PM_REPO/.claude"
 printf '{"schema":"autopilot.console/1","mode":"program"}\n' > "$PR_PM_REPO/.claude/console.json"
 
 PR_FLEET_OPEN="$PR_PM_DIR/fleet-open"
-PR_FLEET_DONE="$PR_PM_DIR/fleet-done"
-PR_FLEET_NF="$PR_PM_DIR/fleet-nf"
 printf '#!/usr/bin/env bash\nprintf '\''{"status":"open"}\\n'\''\n' > "$PR_FLEET_OPEN"
-printf '#!/usr/bin/env bash\nprintf '\''{"status":"done"}\\n'\''\n' > "$PR_FLEET_DONE"
-printf '#!/usr/bin/env bash\nprintf '\''{"error":"not_found"}\\n'\'' ; exit 1\n' > "$PR_FLEET_NF"
-chmod +x "$PR_FLEET_OPEN" "$PR_FLEET_DONE" "$PR_FLEET_NF"
-
-PR_OUT="$(env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$PR_FLEET_OPEN" node "$SCRIPT" --repo-root "$PR_PM_REPO" --plan-file "$PR_PM_REPO/plan.md" --rubric-file "$PR_PM_REPO/rubric.md" --ticket "pm-miss-1" --session-id "pm-s1" --generation 1 --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$PR_PM_DIR/state1" --allow-unregistered 2>&1)"; PR_RC=$?
-assert_exit_code "$PR_RC" "2" "plan-review PM missing Fleet-Task exits 2"
-assert_contains "$PR_OUT" "Fleet-Task" "plan-review PM missing names Fleet-Task"
-
-PR_OUT="$(FLEET_BIN="$PR_FLEET_DONE" node "$SCRIPT" --repo-root "$PR_PM_REPO" --plan-file "$PR_PM_REPO/plan.md" --rubric-file "$PR_PM_REPO/rubric.md" --ticket "pm-done-1" --session-id "pm-s2" --generation 1 --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$PR_PM_DIR/state2" --fleet-task "$PR_PM_TASK" --allow-unregistered 2>&1)"; PR_RC=$?
-assert_exit_code "$PR_RC" "2" "plan-review PM closed Fleet-Task exits 2"
-
-PR_OUT="$(FLEET_BIN="$PR_FLEET_NF" AUTOPILOT_FLEET_TASK="$PR_PM_TASK" node "$SCRIPT" --repo-root "$PR_PM_REPO" --plan-file "$PR_PM_REPO/plan.md" --rubric-file "$PR_PM_REPO/rubric.md" --ticket "pm-nf-1" --session-id "pm-s3" --generation 1 --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$PR_PM_DIR/state3" --allow-unregistered 2>&1)"; PR_RC=$?
-assert_exit_code "$PR_RC" "2" "plan-review PM not_found Fleet-Task exits 2"
+chmod +x "$PR_FLEET_OPEN"
 
 TMPDIR="$CODEX_SHA_TMP" PATH="$CODEX_SHA_BIN:$PATH" WORKER_MOUNT_FORCE_MODE=no_root \
 AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_MS=0 AUTOPILOT_STABLE_POLLS=1 \

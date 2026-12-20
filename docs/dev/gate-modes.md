@@ -11,7 +11,6 @@
 | owner-question-guard | `hooks/owner-question-guard.js` | log | 1309 |
 | commit-needs-object-id | `hooks/promise-needs-id-guard.js` | log | 見 gate-block-count |
 | size-m-plan | `hooks/fleet-send-work-order-guard.js` | log | 見 gate-block-count |
-| fleet-task-precondition | `hooks/dispatch-model-guard.js` | log | 見 gate-block-count |
 | foreman-sleep | `hooks/foreman-guard.js` | block | 見 gate-block-count |
 | foreman-liveness-poll | `hooks/foreman-guard.js` | block | 見 gate-block-count |
 | bash-poll-loop | `hooks/foreman-guard.js`（主線、子代理、foreman 的 Bash 都算；until/while/for 本體含 sleep 才擋；單一 sleep 仍只走 foreman-sleep） | block | 見 gate-block-count |

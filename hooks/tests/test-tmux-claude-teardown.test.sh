@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0433: a harness that starts its own tmux -L server and a recorded child must tear both down
 # on exit (kill-server on that socket, kill only that pid). Never pkill.

@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 require('./lib/test-git-env');
 // node --test scripts/review-diff-generated-filter.test.js

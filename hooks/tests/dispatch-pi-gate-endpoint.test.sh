@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_TEST_CN_GATE_OFF
 # CN gate endpoint for runner pi: provider (minimax), not the runner name "pi" (unknown endpoint row).

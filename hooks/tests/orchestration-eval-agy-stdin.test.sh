@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # orchestration-eval-agy-stdin.test.sh — BL-0302: run-orchestration-eval.sh --runner agy sends the prompt
 # on STDIN through lib/agy-stream-json.js, not as an argv argument. A recording fake agy on PATH captures

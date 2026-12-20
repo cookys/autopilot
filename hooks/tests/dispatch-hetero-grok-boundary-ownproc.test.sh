@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Grok main-checkout boundary attributes writes to this dispatch's worker only.
 # Another lane committing on the main checkout during the round is not

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # manifest usage: the agy native envelope's usage object must land on BOTH the result JSON
 # ("usage") and the manifest sidecar ("usage"), and dispatch-usage-report.js must then sum

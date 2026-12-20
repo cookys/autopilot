@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0149: dispatch-author stamps the run manifest role from the caller (AUTOPILOT_DISPATCH_ROLE);
 # plan review's seats are "plan-review", never "author". Unset or malformed falls back to "author".

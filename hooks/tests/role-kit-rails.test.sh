@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # --role-kit <dir> on the Claude dispatch rails (dispatch-hetero worker, dispatch-review, dispatch-author; claude-native only).
 # No model call: `claude` is a stub that records its argv (NUL separated) and answers like the rail expects; the account

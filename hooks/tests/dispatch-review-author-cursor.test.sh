@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-review-author-cursor.test.sh — oracle for the `--runner cursor` branches
 # added to scripts/dispatch-review.sh (~L955-991) and scripts/dispatch-author.sh

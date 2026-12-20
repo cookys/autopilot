@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # residue-recent-activity.test.sh — a brand-new clean worktree (0 commits, branch at the integration ref) looks exactly like a merged one.
 # (the JSON reader gets the path through the environment, not argv: an argument naming the worktree on a concurrently running process is, correctly, an in-use signal)

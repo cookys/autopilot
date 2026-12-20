@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 process.env.AUTOPILOT_ALLOW_SCRATCH_CARD = '1'; // this suite opens cards in temp repos on purpose (scratch-card guard, scripts/open-decision.js)
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo

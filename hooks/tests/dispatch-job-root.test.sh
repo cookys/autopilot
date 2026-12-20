@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-job-root.test.sh — mods P1W W1f: ad-hoc dispatches from ONE marked session share
 # the session's job root (marker root_run_id) instead of each becoming its own lineage root.

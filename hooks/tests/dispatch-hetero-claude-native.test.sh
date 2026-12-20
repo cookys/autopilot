@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-hetero --runner claude-native: first-party Claude implementer behind a ONE-TIME owner
 # confirmation. Only the `claude` binary is stubbed; the real dispatch-hetero.sh and run-approval.js run.

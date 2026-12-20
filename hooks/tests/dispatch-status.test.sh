@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-status.js + run-manifest observability test (Stage 1, BACKLOG
 # "Dispatch observability Stage 1"). Covers:

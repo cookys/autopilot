@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tests for resolve-review-loop.sh on_engine_unavailable config key.
 . "$(dirname "$0")/lib.sh"

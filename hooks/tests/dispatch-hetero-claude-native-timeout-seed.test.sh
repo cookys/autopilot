@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-hetero --runner claude-native: after the wall timeout (TERM ignored by the child, then group SIGKILL)
 # no seeded claude-config-* dir may remain under the parent (PM gap, seedclean g2). Only `claude` is stubbed.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # layout-readers-guard.test.sh - guards for the consumers that read the layout registry (relayout regcons lane).
 #   1. bootstrap sets: every list / allowlist / deny list / prefix set a consumer builds from the registry equals, at stage

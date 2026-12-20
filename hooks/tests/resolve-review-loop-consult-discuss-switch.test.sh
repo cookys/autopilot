@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # resolve-review-loop-consult-discuss-switch.test.sh — D6 acceptance surface
 # (docs/plans/_archive/2026/08/2026-08-28-consult-discuss-qualification.md § D6). Covers the

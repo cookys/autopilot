@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # scripts/accept-dev-channel-prompt.sh against a fake fleet on PATH (never a real courier/pane).
 # The fake also provides a tmux that records any call: the script must never touch it.

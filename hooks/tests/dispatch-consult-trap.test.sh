@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # KR3 (docs/plans/_archive/2026/10/2026-10-12-tmp-residue-containment.md): dispatch-consult.sh owns one scratch dir
 # for every temp file it writes and removes it on EVERY exit path, including SIGTERM mid-transport.

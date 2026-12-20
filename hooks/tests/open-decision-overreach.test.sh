@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # M1-M3/M5 pre-open gate on scripts/open-decision.js. Replay fixture uses placeholders only.
 # Negative control: delete the OVERREACH_TIER_GATE return and the tier-0 card opens (this assertion would go red).

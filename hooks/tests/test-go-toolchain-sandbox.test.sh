@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # test-go-toolchain-sandbox.test.sh — negative control: a suite that runs go under the sandbox HOME must
 # not download a GOTOOLCHAIN into it (read-only module cache => rm -rf fails => ~240 MB leaks per run).

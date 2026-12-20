@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # agy-worktree-git-test.test.sh — 驗證 neon（agy runner）在 dispatch-hetero.sh 派工的
 # worktree 內能同時：

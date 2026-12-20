@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # WLB P0 failure oracle. Production is expected to be RED until Phase 1 adds
 # the locked per-root occupancy budget. All repositories and worktrees live

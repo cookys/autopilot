@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Idle limit vs hard cap for every runner dispatch-author launches.
 # --timeout is the idle limit: progress (capture bytes or process-tree CPU)

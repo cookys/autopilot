@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # RED at 2377ad913: FAIL [dispatch-hetero-real-store-guard] a: default store has no new strike: expected '0', got '1'
 # RED at 43a0ff230: FAIL [dispatch-hetero-real-store-guard] f: bare name matching PATH writes a strike: expected '1', got '0'

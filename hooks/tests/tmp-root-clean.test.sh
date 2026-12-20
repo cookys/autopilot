@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # tmp-root-clean.test.sh — the temp-writing suites leave no residue in the temp roots.
 #

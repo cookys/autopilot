@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/test-git-env-bash.test.sh — negative control for the bash side of the ambient-GIT_DIR fix.
 #

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Operator 12-09 fallback (Fleet-Task 01M99NQP8Z2JJ1959P3G58A98J): the unpinned implementer
 # default seat is local (Qwen4, then 27b). When the local slot probe reports the slots full

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # codex model_unsupported: (1) error lists the cache's model ids, (2) a same-tier model from the
 # cache is retried once and recorded as model_substituted {from,to} in the manifest, (3) no

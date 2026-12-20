@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # A base_url that ends in /v1 is stripped, not refused (PM #9).
 . "$(dirname "$0")/lib.sh"

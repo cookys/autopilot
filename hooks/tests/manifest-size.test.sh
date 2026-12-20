@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # manifest-size.test.sh — implementer manifest & receipt `size` field + implementer-ctx-stats size grouping.
 # Covers:

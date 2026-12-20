@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Engine scratch (.scratch/) at the worktree root is never a nested-repo boundary: a committed
 # result must survive residue repos under it (the rail removes .scratch/ before the scan — restoring

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # campaign resume: a transient final-panel review failure leaves the ICC projection in
 # REVIEWING (vertical_verified landed, review_completed did not). That phase must be

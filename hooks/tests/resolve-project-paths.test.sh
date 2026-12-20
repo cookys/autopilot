@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # resolve-project-paths.test.sh — the project-document locations must come from the
 # TARGET project, and a location that does not exist must come back `none`.

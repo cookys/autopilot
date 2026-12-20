@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # repo-residue-sweep.test.sh — repo-wide residue: classification from git facts, preserve that
 # verifies before it claims, reap that refuses everything it cannot prove safe.

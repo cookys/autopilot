@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0194 P5 write boundary: a headless exam may change only --store and --raw-dir.
 # Negative controls (stray file, outbox line) pass only when the checker reports a violation.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # mods plan P1a R1 — every dispatch rail that writes a run manifest records
 # repo_identity + repo_identity_source (dispatch-hetero / dispatch-review /

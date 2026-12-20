@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0062: superseded same-graph adoptions are retired automatically at the moment the
 # integration step CONFIRMS the merge (next-touch-validation.js executeAuthorizedIntegration),

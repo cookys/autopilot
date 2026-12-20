@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-discuss.test.sh — D9 acceptance surface (plan
 # docs/plans/_archive/2026/08/2026-08-28-consult-discuss-qualification.md, D9).

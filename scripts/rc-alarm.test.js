@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

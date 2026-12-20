@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # review-candidate (BL-0090 P1): `autopilot engine review-candidate` reviews ONE externally produced
 # base..head range with no writer. Every scenario runs in its own throwaway git repo (ledger in that

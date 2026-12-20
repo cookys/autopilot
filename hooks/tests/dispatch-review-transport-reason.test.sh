@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0246: a codex seat whose transport fails (runner or cleanroom) must leave its reason in the
 # no_verdict emission (exit_code, stage, secret-masked stderr_tail), and the final-panel seat

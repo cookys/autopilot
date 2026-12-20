@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Structured provider-error evidence on dispatch-hetero (owner d-8e9de3b3, option A).
 # RED at 740f48841: cc-shim 529 envelope and opencode APIError were engine_unavailable from log text and had no provider_error key (2 failed, 1 passed).

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Previously refused inputs now continue: an image prompt, an over-budget context
 # window, and a campaign digest mismatch inside the strict projection.

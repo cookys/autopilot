@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # agy reviewer post-failure cloud retreat. An agy gemini-4-carbon-* seat whose
 # effective policy is cloud-fallback (unset resolves to cloud-fallback + the neon

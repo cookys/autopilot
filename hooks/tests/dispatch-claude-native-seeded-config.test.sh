@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0290: the claude-native branches of dispatch-review.sh and dispatch-author.sh hand the claude child a
 # seeded CLAUDE_CONFIG_DIR holding ONLY .credentials.json, never the real config dir, and remove it on every

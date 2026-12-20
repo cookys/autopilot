@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 
 // engine-preflight tests. Temp HOME and temp dispatch-runs dir only.

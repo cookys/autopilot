@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: stub seat dispatches carry no Size/Role/Scope
 # check-phase-review-receipt-recheck.test.sh — Mode A adopts a generation-cap repair recheck (recheck-g<N>.json)

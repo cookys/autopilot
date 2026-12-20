@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-hetero.sh disk guard: a nearly full disk is a precondition failure (exit 2, "nothing was
 # created") before any worktree, branch or record; a healthy disk dispatches as before.

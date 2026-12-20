@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # RED at 0968fc9c4: Bash-Cap 60 call 41 is denied on the unmodified hook

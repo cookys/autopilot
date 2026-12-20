@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Marker repo wins over the process cwd: `open` with no --cwd, a live session marker for a different repo -> the card is written
 # into the marker's repo_root (stderr: "card routed to marker repo X（cwd 是 Y）"). A marker with no repo_root refuses (exit 17, nothing

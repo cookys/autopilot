@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0146 D4: wiring of the incremental return review (src/engine/review-increment-wiring.js) and the
 # refusals D4 owes earlier deliverables:

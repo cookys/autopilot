@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/p2-batch-lifecycle.test.sh - BL-0055 P2-3: stop signals, SIGKILL of the launcher or the wrapper, multi-pause resume, resume position. Fake claude only.
 . "$(dirname "$0")/lib.sh"

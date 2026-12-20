@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/claude-call-capture.test.sh -- scripts/lib/claude-call-capture.js (BL-0294): the byte-exact mirror and the record states
 # used by the judge. The wrapper-level behaviour (run_eval stand-ins, orphans, boundary probe) is in paid-batch-auth-stop.test.sh.

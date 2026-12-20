@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 
 // d-80d327c9 (2026-10-17): an exam seat that attempts a tool when its prompt forbade

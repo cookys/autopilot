@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # resolve-review-loop.sh integration test, shard d: topology auto matrix and later knobs. No network.
 # Split from resolve-review-loop.test.sh; shared setup in lib/rrl-common.sh.

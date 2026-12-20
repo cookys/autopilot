@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # pending-revocation-fold.test.sh — P3 / KR3 + KR4 + KR7 + negative controls
 # (plan 2026-09-11-operator-pin-supersedes-qualification).

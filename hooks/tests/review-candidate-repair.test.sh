@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # review-candidate (BL-0090 P5): the `repair` disposition. A parked review-only campaign closes not-ready
 # and emits a seeded implement-review contract (base = the reviewed head, task = the findings, paths and

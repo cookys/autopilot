@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // M1 PM backlog Stop gate (plan pm:knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M1).
 // Everything runs in a sandbox: HOME, state, audit and patrol files are temp; `fleet` is a stub (FLEET_BIN) that serves

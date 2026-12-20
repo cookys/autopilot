@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Stage events written by the transition script itself (fleet progress via stage-event.js).
 # RED before the helper and the four call sites: no fleet log line, or a second call, or a changed exit.

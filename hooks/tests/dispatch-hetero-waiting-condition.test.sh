@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0012: question_suspected emits a waiting worker_event the watcher can read.
 # RED at 2efd32b23: waiting worker_event count was 0 (expected 1) and watch-foreman printed no CONDITION line containing waiting.

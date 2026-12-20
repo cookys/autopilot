@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # rolling-input — rolling file of human prompts, reload after clear, in-presence clear deferral (hooks/lib/rolling-input.js).
 set -u

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # plan-review-lcb-gaps.test.sh — covers the 3 lc-b gaps ported to develop:
 # 1. schemas/plan-review-artifact.schema.json generation 1..5 & next_generation 2..5|null (+ dropped_findings)

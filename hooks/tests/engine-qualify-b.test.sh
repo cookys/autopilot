@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Stage-1 reviewer qualifier tests, shard b (sections 6-8, 10-13).
 . "$(dirname "$0")/lib.sh"

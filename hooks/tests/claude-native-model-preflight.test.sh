@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # claude-native-model-preflight.test.sh — BL-0364 names that the claude CLI rejects a bare family
 # (`claude-opus` -> unrecognized_model). The dispatch rails note that and continue.

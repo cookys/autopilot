@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-refill-pins.test.sh — the pre-claim classifier + pinned inputs (refill-unification
 # step 3, 釘住輸入) in scripts/dispatch-refill.sh.

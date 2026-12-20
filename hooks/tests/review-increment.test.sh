@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0146 D1: src/engine/review-increment.js (eligibility + changed/carried/re-check sets).
 # Every guard has a negative control: the module is copied to a temp dir, ONE check is mutated out,

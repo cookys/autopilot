@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0416 plus fleet 01M788GD: the round fingerprint watches the main checkout's HEAD (sha and
 # symbolic target), the branch that checkout is on, this round's --base when it names a ref, and

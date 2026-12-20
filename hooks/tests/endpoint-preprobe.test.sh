@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Endpoint pre-probe: a dispatch to a local endpoint (--endpoint) first does one GET <base>/models
 # (2 s total) before any worker is opened, and a consult does the same before its question is sent.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # A card written is a card SEEN (BL cardvis). Owner report: in a repo with no `.claude/` and no session marker, `open-decision.js open`
 # wrote two cards and exited 0, but no watcher ran and no pane listed them. This suite reproduces that with a real watcher, a real card

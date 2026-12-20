@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # record-files.test.sh — scripts/lib/record-files.js (Files-mode writers of project-record, plan A3.1).
 #

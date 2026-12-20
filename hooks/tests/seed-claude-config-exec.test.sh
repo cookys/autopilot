@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # seed-claude-config.js --exec removes the seeded dir on every child outcome, and --sweep only lists.
 # Every case points CLAUDE_CONFIG_DIR and HOME at fixtures under $TEST_TMP. A case that can reach the

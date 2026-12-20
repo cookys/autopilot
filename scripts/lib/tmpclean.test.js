@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // Proof that the temp dirs these four spots create are gone after the run, on pass AND failure paths.
 // Each case runs under its own fresh parent TMPDIR; the count of prefixed dirs left in it must be 0.

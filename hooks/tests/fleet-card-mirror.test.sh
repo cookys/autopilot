@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # fleetcards phase 1 (PM ruling 01M6W4RNP6): open-decision.js tells the PM when a card opens or leaves "open" (AUTOPILOT-CARD/1 fleet message),
 # scripts/fleet-card-mirror.js folds those messages into a mirror the live panel reads. Against a STUB `fleet`.

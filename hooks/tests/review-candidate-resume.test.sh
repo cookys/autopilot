@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # review-candidate (BL-0090 P2): `autopilot engine review-candidate --resume` for an interrupted or parked
 # review, the end/return dispositions, the sealed adoption.disposition_preset, the run-time quorum reading

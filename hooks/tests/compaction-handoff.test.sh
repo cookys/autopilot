@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # compaction-handoff — BL-0147 mechanism: PreCompact writes a deterministic handoff (repo, dispatches,
 # marker/ledger, model note, machine state, tail LAST); SessionStart warns when t2 + gap cannot fit under

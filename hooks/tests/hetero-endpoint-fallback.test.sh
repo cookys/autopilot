@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0435: dispatch-hetero --endpoint re-dispatches to the configured cloud rung when the
 # pre-probe is unreachable or busy, inside the same bwrap sandbox, and writes fell_back.

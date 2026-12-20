@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-refill-admission.test.sh — the renewable per-ticket admission lease (refill-unification
 # step 2, centralize admission) in scripts/dispatch-refill.sh.

@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 /**
  * Tests for mods P1W WATCHVER repair: an update that installs into a NEW plugin directory (the marketplace path
  * ~/.claude/plugins/cache/autopilot/autopilot/<version>/) never touches the old watcher's files, so its own code fingerprint cannot

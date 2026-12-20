@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # suite-timeout-secs: 320
 # dispatch-hetero-ticket-lock.test.sh — per-ticket implementation lock.

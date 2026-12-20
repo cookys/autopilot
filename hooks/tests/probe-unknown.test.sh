@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Fixtures for scripts/probe-unknown.js + the ladder telemetry kinds in
 # scripts/decision-ledger.js + the rehydration-bundle tail priority

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Test for the worker-bound arming of hooks/per-turn-gate.js (BL-0306 P2, plan
 # docs/plans/2026-10-26-depth0-per-turn-gate.md section 5 P2 and section 3.1): T-N1..T-N5, T-G1..T-G3 of the

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # major-disposition-gate.test.sh — gate rule A as a machine check (G14): a Critical/Major finding is
 # verified (and resolved later), refuted as false (refutation_kind + evidence) or downgraded

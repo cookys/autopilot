@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-review.sh test, shard b (split from dispatch-review.test.sh for wall time).
 . "$(dirname "$0")/lib.sh"

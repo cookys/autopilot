@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # checkpoint-fleet-state — the post-compaction handoff always carries a Fleet State block: `fleet tasks --stuck --mine`,
 # `fleet tasks --tree --mine`, the PM ledger tail and capacity's ar-gate differences for this lane. fleet is a stub

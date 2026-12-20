@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Mechanical unpinned work on a listed seat routes to the shed target and reports its run id.
 . "$(dirname "$0")/lib.sh"

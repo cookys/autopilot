@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-review.sh opencode: descendants must not survive the child (reparent orphan) and
 # the whole process group is reaped even when there is no session launcher. Stubs only.

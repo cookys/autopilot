@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # scripts/land-branch.js — one command merges a reviewed branch and prints one JSON line.
 # Each case is a throwaway clone of a local bare remote. No real remote is contacted.

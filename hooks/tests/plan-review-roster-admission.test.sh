@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Plan-review roster admission: BL-0108 (stop instead of the silent single-family fallback)
 # and BL-0145 (auto-fill seat fallbacks from the topology before the manifest is sealed).

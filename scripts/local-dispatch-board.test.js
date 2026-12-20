@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // scripts/local-dispatch-board.test.js — the local dispatch board over fake dispatch_usage/1 ledgers. Tempdirs only:
 // every run points --state-dir / --file at a throwaway dir, so the real ledger is never read or written.

@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 // # RED at 4777a2e0b: node --test exit 1; 3 failed, 0 passed; ENOENT copyfile scripts/replay-test-integrity.js (script absent on base).
 // RED at 373bd49b5: node scripts/replay-test-integrity.test.js exit 1; 4 failed, 3 passed; SIGTERM did not exit within 6s; cleanup failure still exit 0; --help has no --ref; both worktree basenames are wt.
 'use strict';

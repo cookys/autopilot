@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # agy carbon reviewer: an unset reviewer_on_engine_unavailable becomes
 # cloud-fallback whether reviewer_cloud_fallback_rung was written or filled.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/dispatch-hetero-agent-commit-secret.test.sh
 # An agent that commits by itself must pass the delivery secret scan too:

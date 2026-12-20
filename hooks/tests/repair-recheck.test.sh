@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Plan-loop generation-cap repair recheck, generation-2 demotion, usage/duration fields.
 # Stub runners only (the plan-review response-sequence seam); no real CLI, fleet or endpoint is called.

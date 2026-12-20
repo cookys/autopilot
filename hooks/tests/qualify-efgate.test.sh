@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # NOTE: keep this file name short: TEST_TMP is derived from it and the per-case Unix socket path under it has a 108-byte limit (a long name makes every case a transport failure).
 # The fake provider only counts its calls and fails them, so each exam that is allowed to start stops at its first case.

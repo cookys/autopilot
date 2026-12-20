@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # plan-review-transport-fallback.test.sh — contract for a seat's optional, frozen
 # `transport_fallback`: retrying the SAME logical reviewer over a second authorized pipe.

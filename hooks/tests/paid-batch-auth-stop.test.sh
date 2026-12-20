@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/paid-batch-auth-stop.test.sh -- BL-0294: every per-id paid batch stops at the FIRST authentication
 # failure (STOP_AUTH line + exit 6, no later id launched) and keeps going on a generic failure.

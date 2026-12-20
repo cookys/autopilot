@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-contract-pin.test.sh — P2b / KR1 + KR2 + KR11
 # (plan 2026-09-11-operator-pin-supersedes-qualification).

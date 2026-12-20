@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 /**
  * Tests for orchestrator-edit-gate: pure decision lib + wrapper black-box.
  * Run: node --test hooks/orchestrator-edit-gate.test.js

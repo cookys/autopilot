@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # qoderclicn is explicit-only. A stub via --qoder-bin records argv and stdin.
 # Never invokes the real qoderclicn binary.

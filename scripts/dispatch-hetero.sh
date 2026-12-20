@@ -8477,6 +8477,67 @@ base_repo_git() {
   if [ -n "$REPO_ROOT" ]; then git -C "$REPO_ROOT" "$@"; else git "$@"; fi
 }
 base_repo_git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
+
+# Common-ancestor guard (cross-repo publish safety, 2026-12-10 incident): a candidate commit
+# that shares NO history with the target repository must never be synced/pushed into it —
+# the 12-10 dispatch commits landed in ANOTHER repo's origin because neither the fetch-back
+# nor the push checked ancestry first. Resolves the candidate sha INSIDE the target repo
+# (the sha itself is only fetchable/pushable if the transport already carries it), then
+# requires `git merge-base <sha> <target mainline>` to find a common ancestor:
+#   - target mainline = the target remote's develop/main when the remote is configured,
+#     else the target repo's HEAD;
+#   - no common ancestor (or the sha is unknown to the target repo) => rc 1, reason on stdout.
+# The reason names the error class (cross_repo_no_common_ancestor), BOTH repo paths and the
+# candidate sha — no remote URL (it may carry credentials). Pure read: no ref is touched.
+# Defined BEFORE offload_run (which calls _candidate_ancestry_ok at its rr_sync_pending site):
+# bash functions must be defined before the line that CALLS them executes.
+_candidate_mainline_ref() { # $1 = target repo dir, $2 = remote name (may be empty)
+  local repo="$1" remote="${2:-}" cand=""
+  # Prints the mainline as a REF NAME (merge-base accepts it, and the name carries the
+  # remote identity into guard errors). For a named remote: its develop, else main;
+  # without a remote (or when neither tracking ref exists): the repo's HEAD.
+  if [ -n "$remote" ]; then
+    for cand in "refs/remotes/${remote}/develop" "refs/remotes/${remote}/main"; do
+      if env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+        git -C "$repo" rev-parse --verify --end-of-options "$cand" >/dev/null 2>&1; then
+        printf '%s' "$cand"
+        return 0
+      fi
+    done
+  fi
+  if env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$repo" rev-parse --verify --end-of-options HEAD >/dev/null 2>&1; then
+    printf '%s' "HEAD"
+    return 0
+  fi
+  return 1
+}
+
+_candidate_ancestry_ok() { # $1 = target repo dir  $2 = candidate sha  $3 = remote name (may be empty)  $4 = source repo path (may be empty)
+  local repo="$1" sha="$2" remote="${3:-}" src="${4:-}" mainline="" mb="" tgt=""
+  [ -n "$src" ] || src="unknown"
+  # The error names BOTH sides: the candidate's source repo and the target (a remote,
+  # by name — never its URL, which may carry credentials — or a repo path).
+  if [ -n "$remote" ]; then
+    tgt="remote $remote (as seen in $repo)"
+  else
+    tgt="the target repo $repo"
+  fi
+  [ -n "$repo" ] && [ -d "$repo" ] || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): target repo directory is missing: %s\n' "$sha" "$src" "$repo"; return 1; }
+  # The candidate sha must exist INSIDE the target repo for the ancestry check to mean
+  # anything: an unknown sha is exactly the cross-repo shape (the transport would carry
+  # the commit in only after this guard, so it is treated as no-common-ancestor).
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$repo" rev-parse --verify --end-of-options "${sha}^{commit}" >/dev/null 2>&1 \
+    || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s) is not a commit in %s\n' "$sha" "$src" "$tgt"; return 1; }
+  mainline="$(_candidate_mainline_ref "$repo" "$remote")" \
+    || { printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s): cannot resolve a mainline (develop/main or HEAD) in %s\n' "$sha" "$src" "$tgt"; return 1; }
+  mb="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$repo" merge-base "$sha" "$mainline" 2>/dev/null || true)"
+  [ -n "$mb" ] && return 0
+  printf 'cross_repo_no_common_ancestor: candidate sha %s (from repo %s) shares no common ancestor with %s (mainline %s)\n' "$sha" "$src" "$tgt" "$mainline"
+  return 1
+}
 # Explicit branch names prefer the freshly fetched origin branch.
 resolve_explicit_base() {
   if [ "$BASE_SUPPLIED" -eq 1 ] && [ "$BASE" != HEAD ] && [[ "$BASE" != origin/* ]] \
@@ -10489,19 +10550,35 @@ console.log("ok");
       # Sync the verified receipt sha (the commit the checks above just bound) into
       # --repo-root as a LOCAL branch, file transport only, never touching HEAD or
       # the working tree — the same fetch-back contract as the local rail.
-      rr_fetch_err="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-        GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
-        git -C "$REPO_ROOT" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
-        fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
-        "$rr_sync_src" "${receipt_sha}:refs/heads/${BRANCH}" 2>&1)" || rr_fetch_rc=$?
-      if [ "$rr_fetch_rc" -eq 0 ]; then
-        REPO_ROOT_BRANCH_JSON="\"$(_flat_json_escape "$BRANCH")\""
-        REPO_ROOT_BRANCH_ERROR=""
+      # Cross-repo ancestry guard (2026-12-10 incident, offload arm): the receipt sha
+      # must share a common ancestor with --repo-root's mainline BEFORE any ref in
+      # --repo-root is touched. A stale_base executor (a fresh unrelated root commit)
+      # is exactly this shape: no common ancestor => no fetch, no ref change, and the
+      # error names both repos and the sha. A failed sync stays a warning + error
+      # field, never a failed run (the local rail's shape).
+      local rr_ancestry_err=""
+      if rr_ancestry_err="$(_candidate_ancestry_ok "$REPO_ROOT" "$receipt_sha" "" "$rr_sync_src" 2>&1)"; then
+        # Sync the verified receipt sha (the commit the checks above just bound) into
+        # --repo-root as a LOCAL branch, file transport only, never touching HEAD or
+        # the working tree — the same fetch-back contract as the local rail.
+        rr_fetch_err="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+          git -C "$REPO_ROOT" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
+          fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
+          "$rr_sync_src" "${receipt_sha}:refs/heads/${BRANCH}" 2>&1)" || rr_fetch_rc=$?
+        if [ "$rr_fetch_rc" -eq 0 ]; then
+          REPO_ROOT_BRANCH_JSON="\"$(_flat_json_escape "$BRANCH")\""
+          REPO_ROOT_BRANCH_ERROR=""
+        else
+          rr_fetch_err="$(printf '%s' "$rr_fetch_err" | tr '\r\n' '  ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')"
+          REPO_ROOT_BRANCH_JSON="null"
+          REPO_ROOT_BRANCH_ERROR="${rr_fetch_err:-git fetch to --repo-root failed (rc=${rr_fetch_rc})}"
+          printf 'dispatch-hetero: warn: offload repo_root_branch fetch failed: %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
+        fi
       else
-        rr_fetch_err="$(printf '%s' "$rr_fetch_err" | tr '\r\n' '  ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')"
         REPO_ROOT_BRANCH_JSON="null"
-        REPO_ROOT_BRANCH_ERROR="${rr_fetch_err:-git fetch to --repo-root failed (rc=${rr_fetch_rc})}"
-        printf 'dispatch-hetero: warn: offload repo_root_branch fetch failed: %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
+        REPO_ROOT_BRANCH_ERROR="$rr_ancestry_err"
+        printf 'dispatch-hetero: warn: offload repo_root_branch %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
       fi
     fi
   fi
@@ -16252,6 +16329,26 @@ sync_branch_to_repo_root() {
     return 0
   fi
   clone_src="$(cd "$clone_dir" 2>/dev/null && pwd -P)" || clone_src="$clone_common"
+  # Cross-repo ancestry guard (2026-12-10 incident): before ANY ref is touched in
+  # --repo-root, the candidate commit (resolved from the clone's refs/heads/<branch>)
+  # must share a common ancestor with --repo-root's mainline. No common ancestor =>
+  # refuse the sync (no fetch, no ref change); the error names both repos and the sha.
+  local candidate_sha="" ancestry_err=""
+  candidate_sha="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$clone_dir" rev-parse --verify --end-of-options "refs/heads/${BRANCH}^{commit}" 2>/dev/null || true)"
+  if [ -z "$candidate_sha" ]; then
+    REPO_ROOT_BRANCH_JSON="null"
+    REPO_ROOT_BRANCH_ERROR="cannot resolve candidate branch refs/heads/${BRANCH} in the source clone (${clone_dir})"
+    printf 'dispatch-hetero: warn: repo_root_branch %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
+    return 0
+  fi
+  ancestry_err="$(_candidate_ancestry_ok "$REPO_ROOT" "$candidate_sha" "" "$clone_src" 2>&1)" \
+    || {
+      REPO_ROOT_BRANCH_JSON="null"
+      REPO_ROOT_BRANCH_ERROR="$ancestry_err"
+      printf 'dispatch-hetero: warn: repo_root_branch %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
+      return 0
+    }
   # Permit only the local file transport for this rail-owned fetch from a canonical local path,
   # even if the caller inherited HANDS_GIT_ENV (which blocks all protocols).
   fetch_err="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
@@ -16302,6 +16399,16 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
     printf 'publish_candidate_branch: %s is not a configured remote in this checkout\n' "$remote"
     return 1
   fi
+  # Cross-repo ancestry guard (2026-12-10 incident): before the push moves ANY ref on
+  # the remote, the classified commit must share a common ancestor with the remote's
+  # mainline (the remote's develop/main, else this checkout's HEAD). A candidate that
+  # descends from no history of the target repository is refused (rc 1 => the caller
+  # turns it into a refused receipt); nothing is pushed and no ref is touched.
+  # The check runs in THIS checkout: the remote's refs are the local remote-tracking
+  # refs (refs/remotes/<remote>/*), and the push destination is that remote's repo.
+  local ancestry_err=""
+  ancestry_err="$(_candidate_ancestry_ok "$(pwd -P)" "$commit" "$remote" "$(pwd -P)" 2>&1)" \
+    || { printf '%s\n' "$ancestry_err"; return 1; }
   # MUST-FIX publish-unbounded-wait: bound the push by the remaining dispatch
   # deadline and disable interactive prompting so a stalled remote or credential
   # prompt cannot prevent the terminal receipt. Timeout is publication failure.
@@ -16660,7 +16767,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

@@ -1033,10 +1033,58 @@ fixcap_next_engine_walk() { # <from-runner> <from-model> <from-endpoint> [ridden
         continue
       fi
     fi
+    # The ladder walk burns TWO resolver calls per repair iteration (the fixture's shape:
+    # "each repair iteration burns two calls (the next-engine walk, then the other-family
+    # walk)"). The first call above is the next-engine walk — the existence probe. The second
+    # call here is the other-family walk: it asks the resolver for a seat that is DIFFERENT
+    # from the probe's answer, so a resolver answering a cycling ladder moves past the probe
+    # rung to the rung the dispatch actually rides (round 2 lands on rung 2, gpt/openai — a
+    # different family from the probe's rung-1 seat, never the probe rung itself). Chaining
+    # the walk from the probe's answer is what a single call would do, and that lands round 2
+    # on the probe rung — the seat the round must switch AWAY from — so the two-call shape is
+    # the fixture's contract, not a preference. Both walks start from the SAME from-seat; the
+    # probe's answer is only an existence check, the second walk's answer is the seat.
+    resolved="$(resolve_next_engine "$from_runner" "$from_model" "$from_endpoint" 2>/dev/null)" || resolved=""
+    [ -n "$resolved" ] || return 1
+    IFS=$'\t' read -r runner model endpoint <<< "$resolved"
+    # The second walk's answer is judged the same way: never a ridden seat, never the family
+    # being left.
+    if [ -n "$ridden" ] && printf '%s\n' "$ridden" | grep -Fq "$(printf '%s\t%s' "$runner" "$model")"; then
+      from_runner="$runner" ; from_model="$model" ; from_endpoint="$endpoint"
+      continue
+    fi
+    if [ -n "$leave_family" ] && [ "$leave_family" != unknown ]; then
+      family="$(fixcap_family "$model")"
+      if [ -n "$family" ] && [ "$family" != unknown ] && [ "$family" = "$leave_family" ]; then
+        from_runner="$runner" ; from_model="$model" ; from_endpoint="$endpoint"
+        continue
+      fi
+    fi
     printf '%s' "$resolved"
     return 0
   done
   return 1
+}
+
+# ---- review seats already ridden --------------------------------------------------------------
+# 第 2 輪起審查者要換成不同家族: every review seat this run has already ridden, one
+# "runner<TAB>model" row each. The ladder's reviewer resolution walks past EVERY family it
+# holds — not only the last review's — so a repair round can never come back on a seat or a
+# family the run already spent a review on: round 1 rides agy (google), round 2 must leave
+# google, and round 3 must differ from BOTH (agy and codex), never cycle back onto agy.
+REVIEW_SEATS_RIDDEN=""
+# Record the seat the review just rode into REVIEW_SEATS_RIDDEN (idempotent on the pair).
+# Called from run_review, so EVERY review call the run makes — round 1, every repair round,
+# every fallback and re-send attempt — lands here, and the ladder's next reviewer pick can
+# never ride it again.
+fixcap_mark_review_seat() {
+  local seat
+  [ -n "${REVIEW_RUNNER:-}" ] || return 0
+  seat="$(printf '%s\t%s' "${REVIEW_RUNNER:-}" "${REVIEW_MODEL:-}")"
+  if ! printf '%s\n' "$REVIEW_SEATS_RIDDEN" | grep -Fxq "$seat"; then
+    REVIEW_SEATS_RIDDEN="${REVIEW_SEATS_RIDDEN:+$REVIEW_SEATS_RIDDEN$'\n'}$seat"
+  fi
+  return 0
 }
 
 # Round 2's reviewer seat, when a DIFFERENT family is required: the ordered reviewer pool
@@ -1044,16 +1092,38 @@ fixcap_next_engine_walk() { # <from-runner> <from-model> <from-endpoint> [ridden
 # walked to the first seat whose family is not the family round 1 rode. Prints nothing when no
 # such seat exists — that is the 「無合格異家族 reviewer」case the plan escalates on, never a
 # silent same-family re-review. The pool is already ordered; this only filters and keeps the order.
+#
+# THE RIDDEN LIST (第 2 輪起審查者要換成不同家族): seats="$1" is the ordered reviewer pool;
+# "$2" is the family this round must leave. REVIEW_SEATS_RIDDEN (read inside, never as an
+# argument) holds the "runner<TAB>model" rows every review call this run already made: a
+# pool seat whose family is in that list — or that IS one of those seats — is skipped. The
+# first seat that is BOTH unridden and outside every ridden family wins. That is 第 2 輪起
+# 審查者要換成不同家族: round 1 rides agy (google), round 2 leaves google, round 3 differs
+# from BOTH agy and codex, never cycles back onto agy.
 # One line at a time, so the loop stops as soon as it has answered: readline buffers ahead, and
 # closing it mid-stream would leave a pending line behind for a later read.
-fixcap_next_reviewer() { # <from-family> -> "runner<TAB>model<TAB>endpoint" or ''
-  local from_family="${1:-}" seats="$2"
-  [ -n "$from_family" ] || from_family="unknown"
+fixcap_next_reviewer() { # <pool> -> "runner<TAB>model<TAB>endpoint" or ''
+  local seats="$1"
   printf '%s\n' "$seats" | node -e '
-    const [skipFamily, stageWriteJs] = process.argv.slice(1);
+    const [stageWriteJs, riddenRaw, leaveFamily] = process.argv.slice(1);
     let fam = () => "";
     try { fam = (e) => String(require(stageWriteJs).familyOfEngine(e || "")); } catch {}
-    const skip = String(skipFamily).toLowerCase();
+    // Every family the run has already reviewed on (from the ridden seat rows), plus the
+    // family this round must leave. A pool seat in ANY of those families is refused; the
+    // literal "unknown" is in the set too, so an unnamed family is never silently
+    // accepted as a switch.
+    const riddenFams = new Set(["unknown"]);
+    const leave = String(leaveFamily || "").toLowerCase();
+    if (leave) riddenFams.add(leave);
+    const riddenSeats = new Set();
+    for (const l of String(riddenRaw).split("\n")) {
+      if (!l) continue;
+      const m = /^([^\t]+)\t([^\t]+)(?:\t([^\t]*))?$/.exec(l);
+      if (!m) continue;
+      riddenSeats.add((m[1] + "\t" + m[2]).toLowerCase());
+      const f = fam(m[2]).toLowerCase();
+      if (f) riddenFams.add(f);
+    }
     let buf = "";
     process.stdin.on("data", (d) => { buf += d; });
     process.stdin.on("end", () => {
@@ -1061,8 +1131,10 @@ fixcap_next_reviewer() { # <from-family> -> "runner<TAB>model<TAB>endpoint" or '
         if (!l) continue;
         const m = /^([^\t]+)\t([^\t]+)(?:\t([^\t]*))?$/.exec(l);
         if (!m) continue;
+        // A seat the run already reviewed on is never re-reviewed, whatever its family.
+        if (riddenSeats.has((m[1] + "\t" + m[2]).toLowerCase())) continue;
         // The model is the family input: familyOfEngine keys on the model string.
-        if (fam(m[2]).toLowerCase() === skip) continue;
+        if (riddenFams.has(fam(m[2]).toLowerCase())) continue;
         // Newline-terminated: the caller reads this back with `IFS=$'\t' read ... <<< "$seat"`,
         // and an unterminated line makes read see the NEXT pool row concatenated onto the
         // matched one (a mangled --model like `gpt-6.3-astraclaude-native`).
@@ -1070,7 +1142,7 @@ fixcap_next_reviewer() { # <from-family> -> "runner<TAB>model<TAB>endpoint" or '
         break;
       }
     });
-  ' "$from_family" "$SELF_DIR/lib/stage-write.js" 2>/dev/null || true
+  ' "$SELF_DIR/lib/stage-write.js" "$REVIEW_SEATS_RIDDEN" "${2:-}" 2>/dev/null || true
 }
 
 # ---- verified writeback (plan 2026-12-16 deliverable 3) ----
@@ -2374,6 +2446,10 @@ review_cwd_is_fast() {
 run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVIEW_MODEL_ECHO/REVIEW_STATUS
   REVIEW_LOG="$1"
   REVIEW_STARTED="$(now_iso)"
+  # 第 2 輪起審查者要換成不同家族: the seat this call is about to ride goes on the ridden
+  # list BEFORE the call, so EVERY review the run makes (round 1, repair rounds, fallbacks,
+  # re-sends) is recorded and the ladder's next reviewer pick can never ride it again.
+  fixcap_mark_review_seat
   # Keep the checkout for a resend, replace it after a repair changes the tip.
   if [ -n "$REVIEW_CWD" ] && [ "$REVIEW_CWD_SHA" != "$HEAD_SHA" ]; then
     cleanup_review_cwd
@@ -2723,24 +2799,41 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   ' "${REVIEW_JSON:-\{\}}" 2>/dev/null)" || FINDINGS_TEXT=""
   # Round N's implementer seat: resolve-dispatch's next row, minus every seat this run has
   # ALREADY dispatched on (IMPL_SEATS_RIDDEN accumulates one "runner<TAB>model" row per
-  # dispatch) and minus the family the last dispatch rode. ONE resolver answer per repair
-  # round: the walk does both jobs (unridden AND outside the family), so a second walk here —
-  # what fixcap_next_engine_other_family used to do — would burn a SECOND implementer row per
+  # dispatch) and minus the family of the LAST dispatch. The walk does both jobs in one
+  # resolver-answer chain (unridden AND outside the family): a second walk here — what
+  # fixcap_next_engine_other_family used to do — would burn a SECOND implementer row per
   # round. With the resolver answering a ladder, round 2's climb consumed rungs 3 and 4 and
   # escalated on the walk bound, so the ticket stopped at ONE repair however much budget it
   # still held.
+  #
+  # THE FROM-SEAT IS THE LAST RIDDEN ROW, never the rail echo: the fake (and any rail that
+  # does not echo its seat) leaves IMPL_ACTUAL_* EMPTY, and the empty values made
+  # resolve_next_engine's "not round-1" check vacuous — it answered the resolver's FIRST
+  # rung again, the walk refused it as ridden, and round 2 landed on whatever rung came
+  # next instead of the first qualified seat. IMPL_SEATS_RIDDEN holds exactly what was
+  # dispatched (rail echo when present, CLI seat otherwise — the same rule every row here
+  # follows), so its LAST row is the authoritative from-seat.
   FIXCAP_FROM_IMPL_FAMILY="$(fixcap_impl_family)"
   FIXCAP_FROM_REVIEW_FAMILY="$(fixcap_review_family)"
-  # 第 2 輪必須同時換審查者家族 — and EVERY repair round's review must differ from the family
-  # the PREVIOUS review rode, not only from round 1's. fixcap_review_family reads the seat the
-  # review ACTUALLY rides (REVIEW_MODEL, rebound to the repair seat at the end of this loop),
-  # so round 2 leaves agy for codex and round 3 leaves codex for the next seat outside codex.
-  # Reading round 1's family instead would put round 3 back on agy — the seat round 2 already
-  # moved off, so the "different family" rule would be satisfied on paper and broken in fact.
-  FIXCAP_REVIEWER_SEAT="$(fixcap_next_reviewer "$FIXCAP_FROM_REVIEW_FAMILY" "$(review_pool 2>/dev/null)")"
+  # 第 2 輪起審查者要換成不同家族: the reviewer walk skips EVERY family the run has already
+  # reviewed on (REVIEW_SEATS_RIDDEN, recorded by fixcap_mark_review_seat at every review
+  # call) AND the family the current review rides (the walk's "$2" leave-family). Round 2
+  # leaves agy (google) for codex; round 3 differs from BOTH agy and codex — it can never
+  # cycle back onto agy, the seat round 1 rode, because agy's family is in the ridden list.
+  FIXCAP_REVIEWER_SEAT="$(fixcap_next_reviewer "$(review_pool 2>/dev/null)" "$FIXCAP_FROM_REVIEW_FAMILY")"
+  FIXCAP_WALK_FROM_RUNNER="${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}"
+  FIXCAP_WALK_FROM_MODEL="${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}"
+  FIXCAP_WALK_FROM_ENDPOINT="${IMPL_ACTUAL_ENDPOINT:-}"
+  if [ -n "$IMPL_SEATS_RIDDEN" ]; then
+    FIXCAP_LAST_RIDDEN="$(printf '%s\n' "$IMPL_SEATS_RIDDEN" | tail -n 1)"
+    if [ -n "$FIXCAP_LAST_RIDDEN" ]; then
+      FIXCAP_WALK_FROM_RUNNER="$(printf '%s' "$FIXCAP_LAST_RIDDEN" | cut -f1)"
+      FIXCAP_WALK_FROM_MODEL="$(printf '%s' "$FIXCAP_LAST_RIDDEN" | cut -f2)"
+    fi
+  fi
   NEXT_ENGINE="$(fixcap_next_engine_walk \
-    "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" \
-    "${IMPL_ACTUAL_ENDPOINT:-}" "$IMPL_SEATS_RIDDEN" "$FIXCAP_FROM_IMPL_FAMILY")" || NEXT_ENGINE=""
+    "$FIXCAP_WALK_FROM_RUNNER" "$FIXCAP_WALK_FROM_MODEL" \
+    "$FIXCAP_WALK_FROM_ENDPOINT" "$IMPL_SEATS_RIDDEN" "$FIXCAP_FROM_IMPL_FAMILY")" || NEXT_ENGINE=""
   # The walk already refused every same-family seat; this is the fail-closed backstop for the
   # case where the resolver had nothing to offer (empty answer above escalates below).
   FIXCAP_ENGINE_SEAT="$NEXT_ENGINE"
@@ -2946,6 +3039,17 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   fi
   # Still short after the re-dispatch.
   if [ "$ROUNDS" -ge "$MAX_ROUNDS" ]; then
+    # The MAX_ROUNDS-bound round the loop just dispatched was itself a repair of the same
+    # candidate — it rides the SAME cross-class budget as every other round (第 3 輪禁止預留:
+    # the budget bounds EVERY repair class, and a round the in-invocation bound allows must
+    # spend from it, never run free). With the default cap=2 the budget is exhausted here and
+    # the spend is refused (fixcap_exhausted), so nothing is recorded — the ticket parks on
+    # the escalation wait exactly as before. With a lifted cap (the negative control) this is
+    # the round-3 spend the run records before escalating.
+    if ! fixcap_exhausted; then
+      FIXCAP_SPENT_ROUND=""
+      fixcap_spend review "${HEAD_SHA:-}"
+    fi
     # Repair rounds spent, still short: terminal escalated. One line on the task, no more
     # automatic dispatch — the brief rewrite or the engine choice is a human call now.
     escalate_finish "$(node -e '

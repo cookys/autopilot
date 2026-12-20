@@ -200,8 +200,8 @@ fi
 # turn (node startup + a ~200 KB require chain on EVERY Stop), yet the common path — every Stop after the
 # first reminder of the session — is a provable silence: decide() returns null once the marker records
 # `reminded`. This branch skips node when the payload cannot lead to a reminder, and it sits BEFORE the
-# opt-in scan and the gate lookup because those cost forks too (awk+date for the lookup, ~8-9 ms measured
-# with scripts/bench-pm-resume-stop.sh): a skip must cost the wrapper's own startup alone. The scan is
+# opt-in scan and the gate lookup because those cost forks too (awk+date for the lookup): a skip must cost the
+# wrapper's own startup alone. The scan is
 # zero-fork pure sh — one bracket-class case for the opt-out (no `tr`), the `read` builtin for stdin (no
 # mktemp, no `cat`), one builtin read for the marker. Skip conditions, each mirroring one early-return of
 # decide() (hooks/pm-resume-stop.js); ANY doubt goes to node:

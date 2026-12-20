@@ -280,7 +280,7 @@
     },
     {
       "path": "skills/dev-flow/SKILL.md",
-      "sha256": "4af9b77a0ded749aa33aa509f864223ce405ad90ec9d951fbb27a7d2a066de9e",
+      "sha256": "7ccc5db7a5f18cdcd20e648f704e3c08109178d212ee8733da3478277a9fe728",
       "segments": [
         {
           "id": "dev.frontmatter",

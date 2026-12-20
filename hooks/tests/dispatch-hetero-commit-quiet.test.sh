@@ -22,6 +22,20 @@ DEFAULT_CAP_ISOLATION_DIR="$TEST_TMP/engine-capability-default"
 mkdir -p "$DEFAULT_CAP_ISOLATION_DIR"
 export ENGINE_CAPABILITY_DIR="$DEFAULT_CAP_ISOLATION_DIR"
 
+# lib.sh exports the shared stub AUTOPILOT_FLEET_TASK, so every dispatch-hetero run in this
+# suite resolves the SAME ticket. Without a per-suite lock dir they flock the machine-wide
+# default (/tmp/autopilot-ticket-locks-<uid>) and any concurrent holder of that stub ticket
+# (another parallel suite, a live dispatch) answers lane_busy exit 0 before the runner starts
+# (host red 01MAAETYPNVC9Z66KGXJHH78Y5: DIAG out {"status":"lane_busy",...}). Pin a
+# suite-owned dir, the same sanctioned override dispatch-hetero-provider-error uses.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+# Hosts without unprivileged user namespaces cannot run the bwrap Claude-home deny
+# sandbox; grok workers then die precondition_failed before commit-quiet starts
+# (this sandbox: bwrap probe rc=1). Commit-quiet supervision is independent of
+# that deny wrapper — same off-switch dispatch-hetero-wall-timeout.test.sh uses.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop

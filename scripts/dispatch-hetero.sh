@@ -13131,9 +13131,12 @@ _arm_worker_watchdog() {
 
 # True (rc 0) when the agent CLI process has any live descendant (a running tool or test).
 # The agent CLI is rp, or rp's sole child when rp is a forking wrapper that stays alive
-# above the worker: `setsid --wait`, `sudo` (sudo_private_ns), `env -i` (worker env
-# allowlist), or `strace` (grok ownproc boundary). Those wrappers must not count as
-# the worker's tools — otherwise commit-quiet never sees an idle grok stub.
+# above the worker: `setsid --wait`, `sudo` (sudo_private_ns), `unshare` (mount isolation,
+# WORKER_MOUNT_PREFIX), `bwrap` (non-Claude home deny / --sandbox bwrap), `env -i` (worker
+# env allowlist), or `strace` (grok ownproc boundary). Those wrappers must not count as
+# the worker's tools — otherwise commit-quiet never sees an idle grok stub (host red
+# 01MAAETYPNVC9Z66KGXJHH78Y5: on a bwrap host the deny/mount wrappers made an idle worker
+# look perpetually busy and it ran to the hard timeout).
 # Unknown (unreadable stat) counts as busy: the fail-closed side never ends a worker early.
 # Per-pid reads only (01MA4B4HHM): no whole-table `ps -e`; children come from
 # /proc/<pid>/task/*/children, one hop per wrapper level.
@@ -13166,7 +13169,7 @@ _worker_has_busy_descendant() {
     fi
     [ "$live" -eq 0 ] && return 1
     comm="$(cat "/proc/$pid/comm" 2>/dev/null)" || return 0
-    if { [ "$comm" = setsid ] || [ "$comm" = sudo ] || [ "$comm" = env ] || [ "$comm" = strace ]; } && [ "$live" -eq 1 ]; then
+    if { [ "$comm" = setsid ] || [ "$comm" = sudo ] || [ "$comm" = unshare ] || [ "$comm" = bwrap ] || [ "$comm" = env ] || [ "$comm" = strace ]; } && [ "$live" -eq 1 ]; then
       pid="$sole"
       continue
     fi

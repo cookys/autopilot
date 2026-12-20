@@ -842,6 +842,11 @@
    "file": "scripts/completion-repair.js",
    "match": "const tmp = fs.realpathSync(os.tmpdir());",
    "reason": "Resolves the temp root to pick the repair worktree parent; it allocates nothing itself (the worktree is created and removed by runRepair)."
+  },
+  {
+   "file": "scripts/ticket-run.sh",
+   "match": "/fixcap",
+   "reason": "fixcap 是修正輪預算的持久計數目錄（跨輪保留以計 class 合計上限），刻意不清理，不是暫存殘留；優先放 rail runs dir，TMPDIR 只是無 node 時的退路。"
   }
  ]
 }

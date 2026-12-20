@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { taskHeldBy } = require('../seat-addr.js');
-const { fleet, quota, gitSource, inFlightSource, ID_RE, clipBytes } = require('./common.js');
+const { fleet, quota, gitSource, inFlightSource, taskFilterArgs, ID_RE, clipBytes } = require('./common.js');
 
 const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -25,7 +25,7 @@ function collect({ seat, timeoutMs, cwd, env, sessionId }) {
   const sources = {};
   const openIds = [];
   let workCursor = computeWorkCursor([]);
-  const r = fleet(['tasks', '--json'], o);
+  const r = fleet(taskFilterArgs(env), o);
   if (!r.ok) sources.tasks = { status: 'unavailable', reason: r.reason };
   else {
     try {

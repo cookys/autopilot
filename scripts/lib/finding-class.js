@@ -55,7 +55,7 @@ function coerceFindingItem(item) {
 // an empty value after the marker is unreachable, not missing.
 function parseScenarioMarker(text) {
   if (typeof text !== 'string' || text.length === 0) return { present: false, value: '' };
-  const match = /(?:^|[\s\n])(?:failure_scenario|失敗情境)\s*[:=：]\s*([^\n]*)/i.exec(text);
+  const match = /(?:^|\n)[ \t]*(?:failure_scenario|失敗情境)[ \t]*[:=：][ \t]*([^\n]*)/i.exec(text);
   if (!match) return { present: false, value: '' };
   return { present: true, value: match[1].trim() };
 }

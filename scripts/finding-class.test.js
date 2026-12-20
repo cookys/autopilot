@@ -597,3 +597,47 @@ test('string finding without a scenario marker stays MUST-FIX and marks scenario
   assert.equal(listed.findings[0].severity, 'Major');
   assert.equal(listed.findings[0].scenario_missing, true);
 });
+
+// Ticket 01MAAR2ME9G92DSCQEHHDC3C73 repair: parseScenarioMarker used `\s*`
+// around the separator, and `\s` matches newlines, so an empty marker that is
+// not the last line captured the following field. That value looked reachable,
+// the finding stayed Major, and a truly unreachable string finding was not
+// demoted. Negative control: restore `\s*` around the separator and this
+// assertion turns red (severity Major, scenario `class: logic-drift`).
+test('empty failure_scenario= before the next field line stays empty and demotes', () => {
+  const text = [
+    '🟠 [str-cross] MUST-FIX real defect',
+    'failure_scenario=',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].failure_scenario, '', 'empty marker must not capture the following field line');
+  assert.equal(result.findings[0].severity, 'Minor', 'unreachable empty marker before the next field still demotes');
+  assert.equal(result.findings[0].demoted_to_note, true);
+  assert.equal(result.findings[0].demotion_reason, 'no_reachable_scenario');
+  assert.notEqual(result.findings[0].scenario_missing, true);
+});
+
+// Ticket 01MAAR2ME9G92DSCQEHHDC3C73 repair: the same regex matched
+// failure_scenario / 失敗情境 after any whitespace, so claim prose ending in
+// `failure_scenario=` was treated as a present empty scenario and the MUST-FIX
+// was silently demoted. Negative control: drop the line-start anchor and this
+// assertion turns red (severity Minor, demoted_to_note).
+test('claim prose ending in failure_scenario= is not a field line and stays MUST-FIX', () => {
+  const text = [
+    '🟠 [str-unanchored] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+    'the claim prose ends with failure_scenario=',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].severity, 'Major', 'prose ending in failure_scenario= is not a present empty scenario');
+  assert.equal(result.findings[0].scenario_missing, true);
+  assert.equal(result.findings[0].demoted_to_note, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(result.findings[0], 'failure_scenario'), false);
+});

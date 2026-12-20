@@ -47,7 +47,14 @@ const server = http.createServer((req, res) => {
 server.listen(0,'127.0.0.1',()=>fs.writeFileSync(portFile,String(server.address().port)));
 NODE
 LEASE_SERVER_PID=$!
-XDG_RUNTIME_DIR=""   # set in case (c) below; removed on EXIT by cleanup_lease_server
+# XDG_RUNTIME_DIR must point at a writable uid-owned dir: the product's worktree-parent
+# resolver (local-sandbox-parent.js) uses ${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}} and refuses a
+# base whose owner is not the current uid. On a host with read-only /tmp owned by nobody,
+# the empty-string default fell through to /tmp and every local dispatch died with
+# "local runner could not create a worktree parent outside the repo". Pin it under TEST_TMP
+# so all cases (not just case c) get a usable base. Removed on EXIT by cleanup_lease_server.
+XDG_RUNTIME_DIR="$(mktemp -d "$TEST_TMP/local-default-xdg.XXXXXX")"
+chmod 700 "$XDG_RUNTIME_DIR"
 # This trap registration replaced lib.sh's `trap cleanup_test_tmp EXIT`, so the
 # TEST_TMP cleanup is chained back in at the end — otherwise the whole sandbox
 # (and the case-(c) XDG scratch inside it) leaked into the temp root on exit.
@@ -240,6 +247,30 @@ run_local() {
   ERR="$(cat "$TEST_TMP/$tag.err" 2>/dev/null || true)"
   MF="$(manifest_in "$runs")"
 }
+
+# Host pins (same pattern as dispatch-hetero-ticket-lock.test.sh): the ticket-lock default and the
+# orphan-state default both live under /tmp, and this host's /tmp is read-only — every unpinned
+# dispatch dies "cannot open ticket lock metadata" / "unsafe orphan state directory" before the
+# worker starts. Pinned HERE, before the first run_local call: the suite's own cases dispatch from
+# the very first case (a2), so a pin exported only in the later sbxtmp block would arrive too late.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.t/locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+# m/n1/n2/n4 dispatch from the suite root, whose cwd is this worktree; GIT_CEILING_DIRECTORIES
+# keeps git from discovering a real repo above it. A read-only /tmp host must still pin the
+# orphan dir or the rail's ${TMPDIR:-/tmp} orphan default dies "unsafe orphan state directory".
+_ORPHAN_ROOT_PREV="${AUTOPILOT_ORPHAN_STATE_DIR-}"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans"
+mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
+chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+# sbxtmp-b's empty-TMPDIR fallback resolves through AUTOPILOT_FAST_ROOT first (same pin pattern as
+# dispatch-hetero-agent-commit-secret.test.sh): on a host whose real fast root is read-only the
+# fallback would degrade and the scratch dir would land in the cwd — inside the worktree. Pin it
+# at a writable fixture dir so the case is hermetic on any host.
+_FAST_ROOT_PREV="${AUTOPILOT_FAST_ROOT-}"
+export AUTOPILOT_FAST_ROOT="$TEST_TMP/.t/fast-root"
+mkdir -p "$AUTOPILOT_FAST_ROOT"
+chmod 700 "$AUTOPILOT_FAST_ROOT"
 
 # (a2) A free GLM slot wins before a fixture that otherwise selects codex; the slot flow's CN gate
 # call carries GLM, and the run itself carries the routing table's qualified implementer seat.
@@ -467,12 +498,10 @@ assert_contains "$DISPATCHED" "please add a Task-Class: header" "b2: dispatched 
 assert_not_contains "$DISPATCHED" "Task-Class: simple-script" "b2: gate adds no Task-Class metadata"
 
 # (c) local, no --worktree-parent -> worktree is outside the repo root.
-# Under $TEST_TMP (lib.sh re-exports TMPDIR=$TEST_TMP/tmp): the 0700 parent lands
-# inside the trap-cleaned sandbox instead of leaking in the /tmp root. No unix
-# socket is bound under it in this suite (the stub endpoints listen on TCP
-# loopback), so the longer path is safe.
-XDG_RUNTIME_DIR="$(mktemp -d "$TEST_TMP/local-default-xdg.XXXXXX")"
-chmod 700 "$XDG_RUNTIME_DIR"
+# XDG_RUNTIME_DIR is already pinned under TEST_TMP at the top of the suite; case (c)
+# reuses it. The 0700 parent lands inside the trap-cleaned sandbox instead of leaking
+# in the /tmp root. No unix socket is bound under it in this suite (the stub endpoints
+# listen on TCP loopback), so the longer path is safe.
 PROMPT="$TEST_TMP/prompt-c.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 run_local c --runner local --pin-reason "test fixture" --model qwen
@@ -1017,29 +1046,6 @@ export AUTOPILOT_ENDPOINT_MINIMAX_URL=https://api.minimax.example
 export AUTOPILOT_ENDPOINT_MINIMAX_TOKEN=fixture-token
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 export AUTOPILOT_DATA_CLASS_LANE_MODE=off
-# Host pins (same pattern as dispatch-hetero-ticket-lock.test.sh): the ticket-lock default and the
-# orphan-state default both live under /tmp, and this host's /tmp is read-only — every unpinned
-# dispatch dies "cannot open ticket lock metadata" / "unsafe orphan state directory" before the
-# worker starts. sbxtmp-b empties TMPDIR, which drags the rail's own ${TMPDIR:-/tmp} orphans path
-# onto read-only /tmp too, so the orphan pin is scoped with it and restored afterwards.
-export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.t/locks"
-mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
-chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
-# m/n1/n2/n4 dispatch from the suite root, whose cwd is this worktree; GIT_CEILING_DIRECTORIES
-# keeps git from discovering a real repo above it. A read-only /tmp host must still pin the
-# orphan dir or the rail's ${TMPDIR:-/tmp} orphan default dies "unsafe orphan state directory".
-_ORPHAN_ROOT_PREV="${AUTOPILOT_ORPHAN_STATE_DIR-}"
-export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans"
-mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
-chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
-# sbxtmp-b's empty-TMPDIR fallback resolves through AUTOPILOT_FAST_ROOT first (same pin pattern as
-# dispatch-hetero-agent-commit-secret.test.sh): on a host whose real fast root is read-only the
-# fallback would degrade and the scratch dir would land in the cwd — inside the worktree. Pin it
-# at a writable fixture dir so the case is hermetic on any host.
-_FAST_ROOT_PREV="${AUTOPILOT_FAST_ROOT-}"
-export AUTOPILOT_FAST_ROOT="$TEST_TMP/.t/fast-root"
-mkdir -p "$AUTOPILOT_FAST_ROOT"
-chmod 700 "$AUTOPILOT_FAST_ROOT"
 
 # (sbxtmp-b) The same leg with the parent's TMPDIR exported empty: the incident shape (child env
 # carried an empty TMPDIR, mktemp fell back to read-only /tmp). The allowlist drops an empty

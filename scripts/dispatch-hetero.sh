@@ -3024,9 +3024,12 @@ NODE
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ -n "${GATEWAY_TOKEN_SOURCE:-}" ] && sandbox_fields="$sandbox_fields, \"gateway_token\": \"$(_flat_json_escape "$GATEWAY_TOKEN_SOURCE")\""
   # depth0-H (a): additive field — the tip-verify / repo-gate executables resolved against
   # the PATH the worker runs with (under bwrap: the sandbox PATH, incl. the broker bin;
-  # otherwise the inherited PATH). Resolvable -> absolute path, else "missing". Existing
-  # fields are untouched; a resolution failure never fails the run (observation only).
-  local gate_bins_fields=", \"sandbox_gate_bins\": $(sandbox_gate_bins_json "${SANDBOX_GATE_PATH:-$PATH}")"
+  # otherwise the inherited PATH). Finding [gate-path-resolution]: PATH components resolve
+  # against the WORKER's working directory (bwrap --chdir target / the runner's --cwd), not
+  # the dispatcher's. Resolvable -> absolute path, else "missing". Existing fields are
+  # untouched; a resolution failure never fails the run (observation only).
+  local _gate_bins_cwd="${WORKER_CWD:-${SANDBOX_WT_PATH:-$WT}}"
+  local gate_bins_fields=", \"sandbox_gate_bins\": $(sandbox_gate_bins_json "${SANDBOX_GATE_PATH:-$PATH}" "$_gate_bins_cwd")"
   # depth0-H (c): additive — present ONLY on a resumed run (its timed-out predecessor's
   # identity rides through, _cont_action resume semantics). First dispatch omits both keys.
   local resume_fields=""
@@ -4705,10 +4708,12 @@ NODE
 # _gb_json_escape: JSON string-escape a value — backslash, double quote, and every JSON
 # control character (the C0 range 0x00–0x1F). A path value may legitimately carry control
 # bytes (an attacker-chosen worktree name); raw C0 inside a JSON string is invalid per
-# RFC 8259, so each is escaped (\n \r \t \b \f, else \u00XX via node). Kept tiny and
-# dependency-free so the gate-bins test can lift the pair verbatim out of this script.
+# RFC 8259, so each is escaped (\n \r \t \b \f, else \u00XX). Node, when present, does the
+# C0 pass; the pure-bash fallback below does it too, so a node-less host still emits valid
+# JSON. Kept tiny and dependency-free so the gate-bins test can lift the pair verbatim out
+# of this script.
 _gb_json_escape() {
-  local s="$1"
+  local s="$1" LC_ALL=C
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
@@ -4716,27 +4721,48 @@ _gb_json_escape() {
   s="${s//$'\t'/\\t}"
   s="${s//$'\b'/\\b}"
   s="${s//$'\f'/\\f}"
-  # Remaining C0 bytes -> \u00XX. node is the rail's own floor (the resolver itself runs on
-  # it); if node is unavailable the named escapes still stand (fail-open, observation only).
-  # The node pass is one line and no line inside this function may start with `}`: the
-  # gate-bins test lifts this function with a [\s\S]*?\n\} regex, which would truncate at
-  # any line-leading brace and emit a syntax error into the lifted harness.
+  # Remaining C0 bytes -> \u00XX (lowercase hex, matching the node pass byte-for-byte).
+  # Finding [gate-json-control-bytes]: the node pass is a nicety, not a requirement — a
+  # node-less host must NOT leave unnamed C0 bytes (e.g. 0x1B) raw, or the whole result
+  # JSON is invalid. The fallback walks the string char-by-char and escapes every 0x01-0x1F
+  # the named replacements above did not already cover. 0x00 is unreachable (bash cannot
+  # hold a NUL in $1). No line inside this function may start with `}`: the gate-bins test
+  # lifts this function with a [\s\S]*?\n\} regex, which would truncate at any
+  # line-leading brace and emit a syntax error into the lifted harness.
+  local _ch _code _esc _res="" _i
+  for (( _i = 0; _i < ${#s}; _i++ )); do
+    _ch="${s:_i:1}"
+    printf -v _code '%d' "'$_ch" 2>/dev/null || _code=""
+    if [ -n "$_code" ] && [ "$_code" -le 31 ]; then
+      printf -v _esc '\\u%04x' "$_code" 2>/dev/null || _esc=""
+      if [ -n "$_esc" ]; then _res+="$_esc"; else _res+="$_ch"; fi
+    else
+      _res+="$_ch"
+    fi
+  done
+  s="$_res"
   if command -v node >/dev/null 2>&1; then
     s="$(printf '%s' "$s" | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write(d.replace(/[\x00-\x1f]/g,ch=>"\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"))));')" || true
   fi
   printf '%s' "$s"
 }
 
-# sandbox_gate_bins_json <PATH>: emit the additive `sandbox_gate_bins` result object —
-# depth0-H (a): the executables the tip verification and repo gates invoke, resolved against
-# the PATH the sandboxed worker runs with ($1; empty = current PATH):
+# sandbox_gate_bins_json <PATH> [<WORKER_CWD>]: emit the additive `sandbox_gate_bins`
+# result object — depth0-H (a): the executables the tip verification and repo gates invoke,
+# resolved against the PATH the sandboxed worker runs with ($1; empty = current PATH):
 #   - node/git/bash/timeout: first executable match walking the PATH directories;
 #   - the repo scripts/ gate entry points: checked against $SELF_DIR (the host root is bound
 #     read-only into the bwrap sandbox, so they are visible at their host paths).
-# Each key maps to the resolved absolute path, or "missing" when unresolvable. Observation
+# Finding [gate-path-resolution]: PATH components are resolved against the WORKER's working
+# directory ($2; the bwrap --chdir target / the runner's --cwd), not the dispatcher's: an
+# empty component means "." for the worker, and a relative component ("./bin", "bin") is
+# only meaningful from where the worker actually runs. Resolving them against the dispatcher
+# cwd can report the wrong executable (or none) — the resolver exists to prevent that lie.
+# Each key maps to the resolved ABSOLUTE path, or "missing" when unresolvable. Observation
 # only: never fails the run, never touches an existing result field.
 sandbox_gate_bins_json() {
   local _path="${1:-$PATH}"
+  local _wcwd="${2:-}"
   local _name _dir _rest _val _out="" _first=1
   local -a _gate_bins=(node git bash timeout)
   local -a _gate_scripts=(
@@ -4752,13 +4778,23 @@ sandbox_gate_bins_json() {
     while [ -n "$_rest" ]; do
       _dir="${_rest%%:*}"
       case "$_rest" in *:*) _rest="${_rest#*:}" ;; *) _rest="" ;; esac
-      [ -n "$_dir" ] || continue
+      # Empty component = "." resolved against the worker cwd (never the dispatcher's).
+      [ -n "$_dir" ] || _dir="."
+      # Relative components resolve against the worker cwd; the result is always absolute.
+      case "$_dir" in
+        /*) ;;
+        *) [ -n "$_wcwd" ] && _dir="$_wcwd/$_dir" || _dir="$_dir" ;;
+      esac
       if [ -x "$_dir/$_name" ] && [ ! -d "$_dir/$_name" ]; then
         _val="$_dir/$_name"
         break
       fi
     done
     if [ -n "$_val" ]; then
+      # realpath collapses the "." / relative joins into one absolute path; when it fails
+      # (a dangling component) the joined path still carries the worker-cwd prefix.
+      _val="$(realpath -m -- "$_val" 2>/dev/null)" || true
+      [ -n "$_val" ] || _val="$_dir/$_name"
       _val="$(_gb_json_escape "$_val")"
     else
       _val="missing"
@@ -5066,13 +5102,20 @@ maybe_resume_on_timeout() {
   # Finding [resume-candidate-ref]: eligibility reads the candidate the timeout result
   # construction selected — candidate_ref, which emit publishes from $2 (OUTCOME_COMMIT).
   # A timeout carrying candidate_ref with a null commit must NOT be skipped: the worktree
-  # HEAD at kill time IS the candidate, so fall back to it (and re-check cleanliness) when
-  # the classified commit is empty.
+  # HEAD at kill time IS the candidate, so fall back to it when the classified commit is
+  # empty. The fallback must apply the SAME published-candidate semantics as the detached
+  # twin (a NON-NULL candidate_ref): an unchanged base HEAD is NOT a candidate (the worker
+  # produced nothing to resume from), and a git failure is NOT a clean tree — require the
+  # rev-parse to succeed, HEAD to have moved past the run base, and the cleanliness check
+  # to run successfully with empty output before the fallback is accepted.
   local _cand="${OUTCOME_COMMIT:-}"
   if [ -z "$_cand" ] && [ -n "${WT:-}" ] && [ -d "${WT:-}" ]; then
-    _cand="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
-    if [ -n "$_cand" ] && [ -z "$(git -C "$WT" status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then
-      : # candidate_ref recovered from the worktree HEAD (clean tree)
+    local _head="" _status_out="" _status_rc=0
+    _head="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+    _status_out="$(git -C "$WT" status --porcelain --ignore-submodules=dirty 2>/dev/null)" || _status_rc=$?
+    if [ -n "$_head" ] && [ "$_status_rc" -eq 0 ] && [ -z "$_status_out" ] \
+        && [ -z "${BASE_SHA:-}" -o "$_head" != "$BASE_SHA" ]; then
+      _cand="$_head" # HEAD moved past base and the tree is verified clean: a real candidate
     else
       _cand=""
     fi

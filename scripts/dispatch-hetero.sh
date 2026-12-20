@@ -4756,15 +4756,19 @@ _wt_safe_run() {
 # target/ .target-local/ .scratch/ node_modules/ at any depth are excluded for every wrapper git call
 # (core.excludesFile = a file under the worktree's own gitdir, so no shared repo exclude is touched
 # and the tree stays "clean" for the dirty check). Already-tracked files are unaffected.
+# .local/state/ is runtime HOME state that lands in the worktree when HOME points there
+# (fleet 01MA6R0SP4); only that prefix is excluded.
 _wt_junk_excludes_file() {
   local f="${WT_GITFILE_EXPECTED:-}/autopilot-build-junk-exclude" prev=""
   [ -n "${WT_GITFILE_EXPECTED:-}" ] && [ -d "$WT_GITFILE_EXPECTED" ] || return 1
   if [ ! -f "$f" ]; then
     prev="$(git config --get core.excludesFile 2>/dev/null || true)"
     case "$prev" in "~/"*) prev="${HOME:-}/${prev#\~/}" ;; esac
-    { printf '%s\n' 'target/' '.target-local/' '.scratch/' 'node_modules/'
+    { printf '%s\n' 'target/' '.target-local/' '.scratch/' 'node_modules/' '.local/state/'
       if [ -n "$prev" ] && [ -r "$prev" ]; then cat "$prev"; fi
     } > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null || { rm -f "$f.tmp.$$" 2>/dev/null; return 1; }
+  elif ! grep -qxF '.local/state/' "$f" 2>/dev/null; then
+    printf '%s\n' '.local/state/' >> "$f" 2>/dev/null || true
   fi
   printf '%s' "$f"
 }
@@ -12349,6 +12353,85 @@ _hetero_registry_end() {
     --result-path "$res_path" >/dev/null 2>&1 || true
 }
 
+# Live PIDs still in this round's containment cgroup or WORKER_SID session.
+# Zombies are ignored. Per-pid /proc reads; no whole-table ps.
+_runner_tree_live_pids() {
+  local pid sid_want cg procs rest state session
+  if [ -n "${SCOPE_UNIT:-}" ]; then
+    cg="$(systemctl --user show "$SCOPE_UNIT" -p ControlGroup --value 2>/dev/null || true)"
+    procs="/sys/fs/cgroup${cg}/cgroup.procs"
+    if [ -n "$cg" ] && [ -r "$procs" ]; then
+      while read -r pid; do
+        case "$pid" in ''|*[!0-9]*) continue ;; esac
+        rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null || true)"
+        [ -n "$rest" ] || continue
+        [ "${rest%% *}" = Z ] && continue
+        printf '%s\n' "$pid"
+      done < "$procs"
+      return 0
+    fi
+  fi
+  sid_want="${WORKER_SID:-}"
+  case "$sid_want" in ''|*[!0-9]*) return 0 ;; esac
+  for pid in /proc/[0-9]*; do
+    pid="${pid#/proc/}"
+    [ "$pid" = "$$" ] && continue
+    rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null || true)"
+    [ -n "$rest" ] || continue
+    state="${rest%% *}"
+    [ "$state" = Z ] && continue
+    # stat rest: state ppid pgrp session ...
+    set -- $rest
+    session="${4:-}"
+    [ "$session" = "$sid_want" ] && printf '%s\n' "$pid"
+  done
+}
+
+# Block until that tree is empty or 30s elapse. pidfd wait (python3) or tail --pid;
+# never a sleep-poll loop. Cap reached: return so git status / the dirty path still run.
+_wait_runner_tree_empty() {
+  local cap=30 deadline remain pids pid waited
+  deadline=$((SECONDS + cap))
+  while :; do
+    pids="$(_runner_tree_live_pids | tr '\n' ' ')"
+    pids="${pids%% }"
+    [ -n "$pids" ] || return 0
+    remain=$((deadline - SECONDS))
+    [ "$remain" -gt 0 ] || return 0
+    waited=0
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import os; assert hasattr(os, "pidfd_open")' >/dev/null 2>&1; then
+      if python3 - "$remain" $pids <<'PY'
+import os, select, sys
+remain = float(sys.argv[1])
+fds = []
+for tok in sys.argv[2:]:
+    try:
+        fds.append(os.pidfd_open(int(tok)))
+    except (ProcessLookupError, PermissionError, ValueError, OSError):
+        pass
+if not fds:
+    sys.exit(2)
+poller = select.poll()
+for fd in fds:
+    poller.register(fd, select.POLLIN)
+poller.poll(max(1, int(remain * 1000)))
+for fd in fds:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+PY
+      then
+        waited=1
+      fi
+    fi
+    if [ "$waited" -eq 0 ]; then
+      pid="${pids%% *}"
+      timeout "$remain" tail --pid="$pid" -f /dev/null >/dev/null 2>&1 || true
+    fi
+  done
+}
+
 _wait_worker_with_watchdog() {
   local rp="$1"
   local secs=""
@@ -12798,6 +12881,9 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     fi
     _wait_worker_with_watchdog "$rp"
   fi
+  # Dirty / wrapper-commit must not race descendant cleanup (fleet 01MA6R0SP4):
+  # wait until the containment cgroup or worker session is empty, then reap leftovers.
+  _wait_runner_tree_empty
   reap_container   # reap on the NORMAL exit path too (catch escaped survivors), set CONTAINED
   _hetero_registry_end "${AGENT_EXIT:-1}"
   declare -F agent_event_progress_watch_stop >/dev/null 2>&1 && agent_event_progress_watch_stop
@@ -13766,6 +13852,8 @@ if ! wt_gitfile_check; then
   HEAD_SHA="$DIFF_BASE_SHA"; DIRTY=""; FILES=0; INS=0; DEL=0
   return 0
 fi
+# Re-check the runner tree immediately before dirty / top-up judgement.
+_wait_runner_tree_empty
 # Top-up (fleet 01MA6R0SP4): the worker committed (HEAD moved) but left TRACKED edits
 # (unstaged or staged-only) behind. Previously that skipped the wrapper commit and the round
 # was scored `dirty`, forcing a re-dispatch. Now a WIP commit of the tracked changes only
@@ -13774,15 +13862,22 @@ fi
 _ca_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
 _ca_topup=0
 if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] \
-   && [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty)" ]; then
+   && [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
   _ca_topup=1
 fi
 if { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
-   && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty)" ]; then
+   && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
-  if [ "$_ca_topup" -eq 1 ]; then _wt_git add -u; else _wt_git add -A; fi
+  if [ "$_ca_topup" -eq 1 ]; then
+    _wt_git add -u -- . ':(exclude).local/state' ':(exclude).local/state/**'
+  else
+    _wt_git add -A -- . ':(exclude).local/state' ':(exclude).local/state/**'
+  fi
   if [ "$IS_CODEX" -eq 1 ]; then
     _wt_git rm -r --cached --ignore-unmatch -- .tmp-run >/dev/null
+  fi
+  if [ -z "$(_wt_git ls-tree -r --name-only HEAD -- .local/state 2>/dev/null)" ]; then
+    _wt_git rm -r --cached --ignore-unmatch -- .local/state >/dev/null 2>&1 || true
   fi
   if ! run_strict_staged_precheck; then
     # Staged manifest violation: leave the worktree staged for in-place repair;
@@ -13838,9 +13933,9 @@ fi
 HEAD_SHA="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
 if [ -z "$HEAD_SHA" ] && [ "${SCRATCH:-0}" -eq 1 ]; then HEAD_SHA="$DIFF_BASE_SHA"; fi
 if [ "$IS_CODEX" -eq 1 ]; then
-  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).tmp-run')"
+  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**')"
 else
-  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty)"
+  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
 fi
   FILES=0; INS=0; DEL=0
   EVIDENCE_PACK_WRITTEN=""
@@ -15987,7 +16082,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

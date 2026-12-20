@@ -26,15 +26,27 @@ const path = require('path');
 const cp = require('child_process');
 
 const SCRIPTS = __dirname;
+const REPO_ROOT = path.resolve(SCRIPTS, '..');
 const HETERO = path.join(SCRIPTS, 'dispatch-hetero.sh');
 
 const dirs = [];
 function mk(prefix) {
-  const base = process.env.TMPDIR || os.tmpdir();
-  fs.mkdirSync(base, { recursive: true });
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)));
-  dirs.push(dir);
-  return dir;
+  // The host /tmp can be read-only (dispatch sandboxes); fall back to a writable scratch chain
+  // (same shape as dispatch-hetero-lane.test.js / dispatch-hetero-mode-mismatch.test.js).
+  const candidates = [process.env.TMPDIR, os.tmpdir(), '/dev/shm', path.join(REPO_ROOT, '.scratch')];
+  let lastErr;
+  for (const base of candidates) {
+    if (!base) continue;
+    try {
+      fs.mkdirSync(base, { recursive: true });
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)));
+      dirs.push(dir);
+      return dir;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('no writable scratch base');
 }
 test.after(() => {
   for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
@@ -120,6 +132,11 @@ function railEnv(dir, opts = {}) {
   env.AUTOPILOT_STABLE_POLLS = '1';
   env.AUTOPILOT_DISPATCH_RUNS_DIR = runsDir;
   env.AUTOPILOT_OUTBOUND_SCAN_ALLOW = path.join(dir, 'no-allow');
+  // AUTOPILOT_FAST_ROOT=off: the scratch HOME lives under TMPDIR (often /tmp or /fast/*/tmp), so
+  // resolve-repo-placement.js treats it as a sandbox and refuses the default /fast/<user>
+  // worktree parent (exit 3) — the rail maps that to "cannot resolve worktree placement".
+  // Same guard as scripts/test-lane-launch.sh (commit 118fb70872) and hooks/tests/lib.sh.
+  env.AUTOPILOT_FAST_ROOT = 'off';
   for (const key of [
     'AUTOPILOT_PARENT_RUN_ID',
     'AUTOPILOT_ROOT_RUN_ID',
@@ -160,6 +177,10 @@ const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
   const env = { ...process.env };
   for (const kv of GIT_ID) { const i = kv.indexOf('='); env[kv.slice(0, i)] = kv.slice(i + 1); }
+  // spawnSync fails with ENOENT before exec when the cwd does not exist: the clone calls below
+  // pass the destination as the cwd (git clone accepts an existing empty target), and the
+  // destination does not exist yet. Make it first.
+  fs.mkdirSync(cwd, { recursive: true });
   return cp.spawnSync('git', args, { cwd, encoding: 'utf8', env });
 }
 function log(line) { fs.appendFileSync(w.calls, line + '\\n'); }
@@ -174,7 +195,9 @@ if (args[0] === 'task' && args[1] === 'create') {
   let payload = null;
   try { payload = JSON.parse(body); } catch { payload = null; }
   fs.writeFileSync(w.payload, JSON.stringify(payload));
-  const taskId = '01MOFFLOADTESTTASK0000000A';
+  // A real fleet task id is a ULID: Crockford base32 (no I, L, O, U), 26 chars — the happy path
+  // asserts offload.task against that shape, so the stub must not invent an id outside it.
+  const taskId = '01M0FF40ADTESTTASK0000000A';
   const branch = payload && payload.branch ? payload.branch : 'feat/offload';
 
   if (mode === 'publish_fail') {
@@ -286,7 +309,14 @@ if (args[0] === 'watch') {
 }
 if (args[0] === 'upload') {
   log('upload ' + args.slice(2).join(' '));
-  process.stdout.write('b'.repeat(64) + '\\n');
+  // The real fleet upload returns the blob sha256 as ref (skills/fleet-usage/SKILL.md).
+  // The stub derives it from the uploaded file (args[1]: args[0] is 'upload', args[2] is
+  // '--summary') so the ref is a real sha256 — the rail's large-brief path pins the ref
+  // to one (style: fleet-tools-regress.js).
+  const upPath = args[1];
+  let ref = 'b'.repeat(64);
+  try { ref = require('crypto').createHash('sha256').update(fs.readFileSync(upPath)).digest('hex'); } catch { /* keep the fallback */ }
+  process.stdout.write(ref + '\\n');
   process.exit(0);
 }
 if (args[0] === 'fetch') {
@@ -423,7 +453,11 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
   assert.ok(payload.timeouts && typeof payload.timeouts === 'object', 'payload.timeouts missing');
   assert.ok(typeof payload.wall_seconds === 'number', 'payload.wall_seconds must be a number');
   assert.strictEqual(typeof payload.brief, 'string', 'payload.brief must be inline for a small brief');
-  assert.strictEqual(payload.brief_ref, null, 'a small brief must not carry a brief_ref');
+  // Absent means no upload happened. The payload is built with a `null` STRING literal for
+  // unset members ("null" !== null), which the fleet parser on the real path would reject —
+  // so the stub rejects it here too instead of letting the test pass on a wire-incompatible payload.
+  assert.ok(payload.brief_ref === null || payload.brief_ref === undefined,
+    'a small brief must not carry a brief_ref (got the string "null" on the wire)', JSON.stringify(payload.brief_ref));
 });
 
 // (b) ordering: the executor's terminal receipt line is published BEFORE the
@@ -447,8 +481,10 @@ test('offload ordering: terminal receipt line precedes the [offload:json] commen
   assert.ok(commentIdx >= 0, `no task comment ([offload:json]) recorded\n${calls}`);
   assert.ok(updateIdx < commentIdx, `terminal line must precede the [offload:json] comment\n${calls}`);
 
-  // The terminal line itself carries this round's receipt sha.
-  const line = calls.slice(updateIdx).split('\n')[0];
+  // The terminal line itself carries this round's receipt sha. (The stub logs the executor-side
+  // writes prefixed with the fleet call it mirrors — "task update <id> <line>" — the shape a real
+  // executor's progress update takes; strip that prefix before asserting on the line itself.)
+  const line = calls.slice(updateIdx).split('\n')[0].replace(/^task update \S+ /, '');
   assert.match(line, /^\[dispatch:implementer\] /, combined);
   assert.match(line, /sha=[0-9a-f]{40}/, combined);
 });
@@ -470,8 +506,17 @@ test('offload large brief: payload carries an upload artifact ref, not a truncat
   const calls = fs.readFileSync(w.calls, 'utf8');
   assert.ok(calls.includes('upload '), `large brief must go through fleet upload\n${calls}`);
   const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
-  assert.strictEqual(payload.brief, null, 'a large brief must NOT be inline');
-  assert.match(String(payload.brief_ref || ''), /^[0-9a-f]{64}$/, `payload.brief_ref must be the upload ref\n${combined}`);
+  // Absent means the rail did not inline a body. The payload builder emits `null` STRING
+  // literals for unset members; a wire "null" is not the contract, but the assertion here is
+  // about the brief field, so accept absent or literal-null and keep the message precise.
+  assert.ok(payload.brief === null || payload.brief === undefined,
+    'a large brief must NOT be inline', JSON.stringify(String(payload.brief).slice(0, 40)));
+  assert.match(String(payload.brief_ref || ''), /^[0-9a-f]{64}$/, `payload.brief_ref must be the upload ref — the blob sha256 of the uploaded brief\\n${combined}`);
+  // The ref is the sha256 of the brief file, not a marker the stub invented: the rail must
+  // have passed the prompt path through to fleet upload (invariant 4: contract is the prompt).
+  const crypto = require('crypto');
+  const expectedRef = crypto.createHash('sha256').update(bigBrief).digest('hex');
+  assert.strictEqual(payload.brief_ref, expectedRef, `payload.brief_ref must equal the sha256 of the uploaded brief\\n${combined}`);
 });
 
 // (d) result JSON readback: a refused remote result (no branch) comes back through the

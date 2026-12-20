@@ -8848,7 +8848,10 @@ offload_run() {
     || offload_refuse "offload_target_unavailable" "fleet CLI (${fleet_bin}) is not on PATH; the offload target seat cannot be reached — no local fallback (a fallback re-runs the 81%-disk failure mode)"
 
   # --- payload: task, branch, base, runner, model, effort, timeouts, brief (+ref) ---
-  local brief_bytes=0 brief_ref="null"
+  # Every nullable member starts empty: the builder maps "" to JSON null. (It once started
+  # brief_ref at the STRING "null", which the builder passed through verbatim — a wire payload
+  # carrying "null" as a value where the contract says null, for every run.)
+  local brief_bytes=0 brief_ref=""
   brief_bytes="$(wc -c < "${PROMPT_FILE:-/nonexistent}" 2>/dev/null | tr -d ' ' || printf '0')"
   [[ "$brief_bytes" =~ ^[0-9]+$ ]] || brief_bytes=0
   local brief_field=""
@@ -8861,7 +8864,7 @@ let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
   const m = String(s).match(/\b[0-9a-f]{64}\b/);
-  if (m) process.stdout.write(JSON.stringify(m[0]));
+  if (m) process.stdout.write(m[0]);
 });' 2>/dev/null)"
     if [ -z "$brief_ref" ]; then
       offload_refuse "offload_target_unavailable" "fleet upload of the offload brief failed; the payload must never carry a truncated brief"

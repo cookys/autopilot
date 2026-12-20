@@ -1,0 +1,124 @@
+讀回報告 — 單 01MA5N8HHNY3RAA59AJC8Q92BC
+把 fleet--claude 自製的 kimi 派工包裝收進 autopilot，讓全機隊各席都能用同一條路派 kimi
+讀回者：lane/rb-01MA5N8HHN @ 50761cdaed8a（沙箱 worktree，與 live 同版；未改產品碼、未讀 ~/.claude、未印憑證、未 fetch/push）
+日期：2026-12-20（所有時間 +0800）。每條指令前綴 timeout -k 10 <秒>。
+
+done_when item 1 — 交付與使用證據（check=judgment）：線上行為逐條實跑驗證。
+
+────────────────────────────────────────────────
+clause A — kimi 包裝已在 live（50761cdaed8a）：OK
+────────────────────────────────────────────────
+指令：git merge-base --is-ancestor 0ee1275a62 HEAD → rc=0（in-live）
+      git merge-base --is-ancestor c051e82150 HEAD → rc=0（in-live）
+      git merge-base --is-ancestor 25ff34c6ca HEAD → rc=0（in-live）
+0ee1275a62 = 「Merge lane/kimi-mg: kimi 包裝搬遷到 lane-launch」，QC-Verdict: PASS
+（reviewer grok-4.7 SHIP-AS-IS, 2026-12-19），Fleet-Task 即本單。
+
+────────────────────────────────────────────────
+clause B — 同一條路：scripts/lane-launch.sh 與 codex 鏡像位元組相同：OK
+────────────────────────────────────────────────
+指令：diff <(git show HEAD:platforms/codex/plugin/scripts/lane-launch.sh) <(git show HEAD:scripts/lane-launch.sh) → rc=0（identical）
+      diff <(git show HEAD:references/lane-launch.example.json) <(git show HEAD:platforms/codex/plugin/references/lane-launch.example.json) → rc=0（identical）
+
+────────────────────────────────────────────────
+clause C — 全套測試實跑（live 版 test-lane-launch.sh，含 26 個 kimi 案例）：OK（kimi 全綠）
+────────────────────────────────────────────────
+指令：timeout -k 10 300 bash scripts/test-lane-launch.sh（沙箱 HOME=/dev/shm 世界、全部樁，不碰 live 設定/狀態/憑證）
+結果：kimi 案例全數 PASS，含负對照（mutant 轉紅）：
+  PASS kimi model_by_size: size S -> kimi-for-coding
+  PASS kimi model_by_size: no --size, fleet size M -> k3.1-pro
+  PASS kimi config size S beats fleet size M -> kimi-for-coding
+  PASS kimi concurrency: 4th lane refused while 3 slots held (rc=4 fallback_capacity_timeout)
+  PASS kimi task lock: second lane of the same task refuses (rc=2)
+  PASS kimi child events: start+end with env identity (--seat seat-from-env)
+  PASS kimi base fetch: non-develop base resolves after fetch (receipt base=lane/feat-x)
+  PASS kimi engine-stats: one JSON line with all fields (model=kimi-for-coding)
+  PASS child-start-after-dispatch / lane_busy pair / start-repeats guard（含 2 個负對照）
+  PASS fetch-head-race（含负對照）
+  PASS kimi repo gate: hangar-like repo refused rc=2 before any dispatch/brief
+  PASS kimi repo gate: autopilot-like repo passes to dispatch
+  PASS kimi repo gate negative control: mutant without the gate dispatches the hangar-like repo
+  PASS fleet-child-end-cid / kimi fallback gate（含负對照）
+  PASS kimi concurrency negative control（mutant 無 slot 檢查不拒第 4 車道）
+非 kimi 案例中 5 條 FAIL（redispatch-test-stub 及其负對照）：無法在沙箱驗，原因＝環境限制，
+非本單缺陷。實跑輸出：
+  FAIL redispatch-test-stub: attempts=1 first_class='unknown' rc=2 out=lane-launch: dispatch precondition_failed: cannot resolve worktree placement
+根因：該案例走真實 dispatch-hetero，worktree placement 由 resolve-repo-placement.js 解析到
+主 checkout /fast/seats-twgame/tmp/ap-lane/clone-rbshared/.claude/worktrees，該路徑在本沙箱
+為唯讀（mkdir: Read-only file system），故 die_precondition。此案例非 kimi 路徑（grok 引擎），
+且 flarb 案例（真實 rail、同世界）全 PASS，證明失敗是 placement 解析到唯讀主 checkout 所致。
+codex 鏡像套件（platforms/codex/plugin/scripts/test-lane-launch.sh）同樣 5 條 FAIL、kimi 全綠。
+
+────────────────────────────────────────────────
+clause D — 限制 (a) repo 閘門（CN_REPO_ALLOWLIST）線上行為：OK
+────────────────────────────────────────────────
+指令：node -e 'const {CN_REPO_ALLOWLIST, normalizeOriginSlug}=require("./scripts/lib/cn-model-dispatch-gate.js"); …'
+輸出：allowlist: ["cookys/autopilot","cookys/fleet"]
+  https://github.com/cookys/autopilot.git -> cookys/autopilot ALLOWED
+  not-a-slug -> (unrecognized) REFUSED（fail closed）
+程式塢點：scripts/lane-launch.sh:226 kimi_repo_gate()、:242 請求引擎前呼叫（鎖/brief/事件/dispatch 之前）、
+:643 每個 fallback 引擎；allowlist 來源 scripts/lib/cn-model-dispatch-gate.js:25。
+套件案例 kimi-repo 實跑見 clause C（hangar 樣 rc=2、autopilot 樣放行、mutant 負對照轉紅）。
+
+────────────────────────────────────────────────
+clause E — 限制 (b) 出站掃描照舊（outbound-secret-scan + seal_runner_prompt_bytes）：OK
+────────────────────────────────────────────────
+指令：node scripts/lib/outbound-secret-scan.js --categories .scratch/w/bad.md（含 token=abc…）→ rc=1（block，輸出 token_prefix）
+      node scripts/lib/outbound-secret-scan.js --categories .scratch/w/ok.md（乾淨）→ rc=0
+      node scripts/lib/cn-model-dispatch-gate.js check --runner kimi --model kimi-code/k3 --cwd <allowlisted clone> --prompt-file <含 ghp_… 的 brief> → rc=2
+        輸出：cn_model_dispatch_barred moonshot restricted_operator_brief_scan (01M7E2A1, d-1dfcf757) | pass: …
+      同 gate 對乾淨 brief → rc=0（allowlist repo + clean brief 放行）
+程式塢點：scripts/dispatch-hetero.sh:8944（最終 prompt outbound 掃描）、:4986 seal_runner_prompt_bytes、
+:6845/:8922 CN gate check（含 --prompt-file）；lane-launch 不繞過，kimi 照常走 dispatch-hetero。
+
+────────────────────────────────────────────────
+clause F — 限制 (c) CN gate 乾淨 brief / 非 repo 沙箱：OK
+────────────────────────────────────────────────
+指令：node scripts/lib/cn-model-dispatch-gate.js check --runner kimi … --cwd .scratch/w2 --prompt-file <帶主機事實的 brief> → rc=2
+        輸出：cn_model_dispatch_barred moonshot restricted_operator_not_public_source (01M7E2A1, d-1dfcf757) | pass: AUTOPILOT_CN_WORK_TIER=T0 …
+程式塢點：scripts/lib/cn-model-dispatch-gate.js:138 scanBrief、:157 parseBrief、:367 check、:414 allowlist 分支。
+
+────────────────────────────────────────────────
+clause G — kimi 本地 CLI 預設停止、AUTOPILOT_KIMI_LOCAL_ALLOW=1 為測試 seam：OK
+────────────────────────────────────────────────
+指令：node scripts/lib/kimi-local-stop.js check → rc=3
+        輸出：kimi_local_stopped: local kimi CLI start is disabled until the kimi broker ships …
+      AUTOPILOT_KIMI_LOCAL_ALLOW=1 node scripts/lib/kimi-local-stop.js check → rc=0
+      node -e inspectKimiSurface（fake kimi binary）：
+        no-seam  -> {"ready":false,…,"reason":"kimi_local_stopped: …"}
+        with-seam -> {"ready":true,"version":"kimi-code 9.9.9-fake","reason":null}
+程式塢點：src/runners/kimi.js:51、src/readiness/probe.js:318、scripts/dispatch-author.sh:1577
+（無 seam 時走 broker：KIMI_VIA_BROKER=1，socket  unavailable 即 die_precondition）。
+lane-launch 對 runner-kimi 引擎於本次派工呼叫注入 AUTOPILOT_KIMI_LOCAL_ALLOW=1
+（scripts/lane-launch.sh:692-693；引擎自帶 env 時以引擎值為準，:685）。
+
+────────────────────────────────────────────────
+clause H — 全機隊同一條路：model_by_size 設定驅動、config-keys 註冊：OK
+────────────────────────────────────────────────
+指令：node scripts/lib/lane-config.js validate --file references/lane-launch.example.json → rc=0
+        {"ok":true,…,"engines":{"kimi":{…"model_by_size":{"XS":"kimi-for-coding","S":"kimi-for-coding","M":"k3.1-pro",…}}}}
+      node -e 'require("./scripts/lib/config-keys.json")' → lane-launch.sh 已列為 kimi-local-stop 的 reader
+        （git show 0ee1275a62 -- scripts/lib/config-keys.json：readers 增加 scripts/lane-launch.sh）
+model 映射 lives in config，never in code（lane-launch.sh:29-31 標頭、lane-config.js:244-250 驗證 XS|S|M|L|XL）。
+
+────────────────────────────────────────────────
+clause I — runner-smoke（每日唯讀煙霧）kimi 規劃：OK（dry-run，不呼叫雲端）
+────────────────────────────────────────────────
+指令：PATH=<fake kimi> AUTOPILOT_KIMI_LOCAL_ALLOW=1 node scripts/runner-smoke.js --only kimi --dry-run
+        --receipt-dir .scratch/receipts --vetted .scratch/vetted.json → rc=0
+輸出（plan JSON 前幾行）：
+  {"runner":"kimi","bin":"kimi","vetted":[],"wrapper":"dispatch-author",
+   "dispatch_runner":"kimi","model":"kimi-code/k3","effort":"low"}
+無 seam 時：runner-smoke: runner "kimi" is not installed on this host（kimi-local-stop 判定，rc=2）＝預設停止的可見證據。
+（本沙箱無 kimi 真實二進位，故只驗規劃路徑，不驗實際 spawn。）
+
+────────────────────────────────────────────────
+總評：done_when item 1（交付與使用證據）＝ OK（judgment）
+────────────────────────────────────────────────
+kimi 派工包裝已收進 autopilot 並上線（live 50761cdaed8a），全機隊各席可經 lane-launch 同一條路派
+kimi：model 由 config model_by_size 決定、每單一把車道鎖、fleet child start/end、engine-stats、
+repo 閘門（fleet/autopilot only）、出站掃描與 CN gate 照舊、本地 CLI 預設停止（seam 才放行）。
+唯二無法在沙箱驗：(1) redispatch-test-stub 5 條（真實 rail worktree placement 解析到唯讀主 checkout，
+環境限制，非 kimi 路徑）；(2) kimi 實際雲端 spawn（無真實二進位/憑證，且預設停止）。
+前次讀回（5883）摘要所述 live lane-launch.sh 之 kimi 支援（model_by_size、AUTOPILOT_KIMI_LOCAL_ALLOW、
+engine-stats、task lock、repo gate）已於本讀回逐條以實跑指令與輸出確認。

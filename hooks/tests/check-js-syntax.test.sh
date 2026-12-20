@@ -97,6 +97,22 @@ assert_contains "$OUT" "parse cleanly" "clean-pass message shown with mixed modu
   rm -rf esm-pkg cjs-pkg ) >/dev/null 2>&1
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 3b. A tracked file deleted in the working tree but NOT staged is skipped, not
+#     reported: `node --check` on a missing file is MODULE_NOT_FOUND noise, not a
+#     syntax error (a hook-deleting lane on a read-only index must go green).
+#     The file is staged first so `git ls-files` still lists it, then removed
+#     from disk without staging the deletion.
+# ─────────────────────────────────────────────────────────────────────────────
+echo "'use strict';
+module.exports = { goneSoon: 1 };" > "$SCRATCH/deleted-unstaged.js"
+( cd "$SCRATCH" && git add deleted-unstaged.js ) >/dev/null 2>&1
+rm -f "$SCRATCH/deleted-unstaged.js"
+
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "0" "unstaged working-tree deletion is skipped (no false red)"
+assert_neq "$(printf '%s' "$OUT" | grep -c 'deleted-unstaged.js')" "1" "skipped file is not named in the output"
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 4. Stale exclusion → fail-closed exit 2. The shipped EXCLUDED_PREFIXES is empty
 #    (the full tracked-JS sweep is clean), so this exercises the mechanism on a
 #    patched scratch copy of the script rather than the production exclusion list.

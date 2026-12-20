@@ -77,7 +77,6 @@ const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow, seatFromEnv,
 const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
-const { opusImplBlock } = require('./lib/opus-impl-block.js');
 const { advise: adviseRoute } = require('../scripts/lib/route-fallback.js');
 const { chairIsClaude } = require('./agent-dispatch-shed.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
@@ -951,34 +950,7 @@ try {
   }
 
   const toolName = String(input.tool_name || '');
-  // Single call site for the opus/fable implement block, all three tools (hooks.json may register a hook once).
-  // fleet-dispatch-class.js no longer calls it, so a dispatch never gets two denies.
-  const isFleetDispatch = toolName === 'mcp__fleet__dispatch';
-  if (toolName === 'Agent' || toolName === 'Task' || isFleetDispatch) {
-    let blockInput = input.tool_input || {};
-    if (isFleetDispatch) {
-      const { extractRoleHeader, resolveClassFromRole } = require('./fleet-dispatch-class.js');
-      const briefInput = blockInput;
-      const brief = briefInput.task || briefInput.content;
-      blockInput = {
-        ...briefInput,
-        task: brief,
-        class: typeof briefInput.class === 'string' ? briefInput.class : resolveClassFromRole(extractRoleHeader(brief)),
-      };
-    }
-    const opusReason = opusImplBlock(toolName, blockInput);
-    if (opusReason) {
-      process.stdout.write(`${JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'deny',
-          permissionDecisionReason: opusReason,
-        },
-      })}\n`);
-      process.exit(0);
-    }
-  }
-  if (toolName !== 'Agent' && toolName !== 'Task') { // fleet dispatch: only the block above applies
+  if (toolName !== 'Agent' && toolName !== 'Task') { // mcp__fleet__dispatch: nothing on this hook applies (the opus/fable implement block was deleted, PM ruling 2026-12-19)
     process.exit(0);
   }
 

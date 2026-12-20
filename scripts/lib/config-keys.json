@@ -341,19 +341,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_QUOTA_WAIT_GUARD_MODE",
-      "kind": "env",
-      "audience": "user",
-      "default": "block",
-      "readers": [
-        "hooks/fleet-quota-wait-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "group": "Hook switches",
-      "relates": [],
-      "summary": "Mode of the fleet quota-wait guard hook: block (default) refuses a quota-wait command, anything else lets it through."
-    },
-    {
       "name": "AUTOPILOT_R5_FEEDBACK_DIR",
       "kind": "env",
       "audience": "internal",
@@ -10509,6 +10496,22 @@
       "type": "array"
     },
     {
+      "name": "gate_prune.owner_seats",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/gate-prune.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_GATE_OWNER_SEATS"
+      ],
+      "summary": "gate-prune owner_repo→負責席位位址對照；env 優先，其次 config，皆無則 owner_unresolved",
+      "type": "object"
+    },
+    {
       "name": "local_gateway_hosts",
       "kind": "config_key",
       "audience": "user",
@@ -11111,7 +11114,7 @@
       "group": "dispatch",
       "default": "off",
       "readers": [
-        "hooks/fleet-dispatch-class.js"
+        "hooks/lib/shed-routing.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "summary": "Set to `1` when the pool is tight: shed reassignment order becomes agy, codex first and grok is never a target."
@@ -11566,18 +11569,6 @@
       "default": "on",
       "readers": [
         "hooks/class-close-guard.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_WAITING_TYPED_GUARD",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": "on",
-      "readers": [
-        "hooks/waiting-typed-guard.js"
       ],
       "doc": null,
       "relates": []

@@ -232,7 +232,6 @@ test('extractGate: prefix table and post-tool-chain label', () => {
   const { extractGate } = require('./gate-block-stats.js');
   assert.strictEqual(extractGate('PreToolUse:Bash hook error: 這個指令會印出秘密。要檢查設定'), 'secret-print');
   assert.strictEqual(extractGate('PreToolUse:Read hook error: 這個操作會讀到真正的 Claude 預設設定目錄（x）'), 'claude-home-read-guard');
-  assert.strictEqual(extractGate('PreToolUse:mcp__fleet__dispatch hook error: mcp__fleet__dispatch 缺少 Role'), 'fleet-dispatch-class');
   // the chain message names no gate; a known prefix inside it still wins over the chain label
   assert.strictEqual(extractGate('PreToolUse:mcp__fleet__task_accept hook error: [node /x/hooks/post-tool-chain.js --pre a-guard b-guard]: BLOCKED: fleet 終態呼叫（cancel）'), 'pm-terminal-call-guard');
   assert.strictEqual(extractGate('PreToolUse:mcp__fleet__task_accept hook error: [node /x/hooks/post-tool-chain.js --pre a-guard b-guard]: BLOCKED: 結案寫了建議'), 'post-tool-chain');

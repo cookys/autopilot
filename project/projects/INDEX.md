@@ -941,3 +941,5 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-20 | [gate-count-host](../plans/2026-12-20-gate-count-host.md) | active | — | [plan](../plans/2026-12-20-gate-count-host.md) |
 | 2026-12-20 | [fallback-chain-file](../plans/2026-12-20-fallback-chain-file.md) | active | — | [plan](../plans/2026-12-20-fallback-chain-file.md) |
 | 2026-12-20 | [gate-registry-exec](../plans/2026-12-20-gate-registry-exec.md) | active | — | [plan](../plans/2026-12-20-gate-registry-exec.md) |
+| 2026-12-20 | [p0-del-h03](../plans/2026-12-20-p0-del-h03.md) | active | — | [plan](../plans/2026-12-20-p0-del-h03.md) |
+| 2026-12-20 | [gate-prune-age](../plans/2026-12-20-gate-prune-age.md) | active | — | [plan](../plans/2026-12-20-gate-prune-age.md) |

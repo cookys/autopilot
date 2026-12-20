@@ -640,6 +640,40 @@ exec {HETERO_ORIG_STDERR}>&2
 # re-exec sites close it themselves before exec so the next process does not inherit it.
 export HETERO_ORIG_STDERR
 
+# The calling launcher (scripts/lane-launch.sh) holds the engine capacity slot flock on an
+# inherited fd while the dispatch runs. This rail never uses those fds, but it spawns
+# detached children (end-sweep reap, ticket reclaim, relay step, wall-watchdog sleeper)
+# that can outlive this process: one inheriting a slot fd would keep the launcher's lock
+# alive long after cap_release (the end-sweep's timeout holds it up to 2 minutes), and
+# lanes probing the slot read a phantom holder. Close our copies of the capacity slot
+# files at startup. The launcher's own fd is a separate fd on the same open file
+# description, so this does not disturb the lock it legitimately holds for the attempt.
+# Fail-open: no /proc (masked sandbox) means nothing matches and nothing changes.
+for _lane_slot_fd in /proc/self/fd/*; do
+  _lane_slot_n="${_lane_slot_fd##*/}"
+  # Never close stdin/stdout/stderr or the diagnostic dup of the original stderr.
+  case "$_lane_slot_n" in
+    0|1|2) continue ;;
+  esac
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && [ "$_lane_slot_n" = "$HETERO_ORIG_STDERR" ] && continue
+  _lane_slot_target="$(readlink "$_lane_slot_fd" 2>/dev/null)" || continue
+  # Bash case '*' matches '/', so */engines/*/slot.* would also close
+  # .../engines/<engine>/logs/slot.stderr. Require single path components:
+  # .../engines/<engine>/slot.<id>
+  _lane_slot_name="${_lane_slot_target##*/}"
+  _lane_slot_dir="${_lane_slot_target%/*}"
+  _lane_slot_eng="${_lane_slot_dir##*/}"
+  _lane_slot_up="${_lane_slot_dir%/*}"
+  case "$_lane_slot_name" in
+    slot.*)
+      [ -n "$_lane_slot_eng" ] || continue
+      case "$_lane_slot_up" in
+        engines|*/engines) eval "exec ${_lane_slot_n}>&-" 2>/dev/null || true ;;
+      esac
+      ;;
+  esac
+done
+
 # Full original argv, before any shift. Bench-window re-exec rebuilds the next
 # engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
 ORIG_ARGS=("$@")
@@ -9953,6 +9987,36 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] \
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
+fi
+# Record a continuation on its predecessor only after the new branch exists.
+if [ "${BASE_SUPPLIED:-0}" -eq 1 ] && [ "$BASE_INPUT" != "$BRANCH" ]; then
+  _sup_base="${BASE_INPUT#refs/heads/}"
+  case "$_sup_base" in
+    lane/*|hetero/lane/*)
+      git worktree list --porcelain -z | node -e '
+        const fs = require("fs"), path = require("path");
+        const [base, next] = process.argv.slice(1);
+        const entries = fs.readFileSync(0, "utf8").split("\0");
+        let dir = "";
+        for (const entry of entries) {
+          if (entry.startsWith("worktree ")) dir = entry.slice(9);
+          if (entry !== `branch refs/heads/${base}` || !dir) continue;
+          const marker = path.join(dir, ".autopilot-worktree");
+          try {
+            const st = fs.lstatSync(marker);
+            if (!st.isFile() || st.isSymbolicLink() || (process.getuid && st.uid !== process.getuid())) break;
+            const text = fs.readFileSync(marker, "utf8");
+            if (!text.endsWith("\n") || !text.split("\n").includes(`branch=${base}`)) break;
+            const lines = text.split("\n").filter((line) => line && !line.startsWith("superseded_by="));
+            const tmp = `${marker}.superseded-${process.pid}`;
+            try { fs.writeFileSync(tmp, `${lines.join("\n")}\nsuperseded_by=${next}\n`, { flag: "wx", mode: st.mode }); fs.renameSync(tmp, marker); }
+            finally { try { fs.unlinkSync(tmp); } catch {} }
+          } catch (e) { process.stderr.write(`superseded marker: ${e.message}\n`); }
+          break;
+        }
+      ' "$_sup_base" "$BRANCH" || true
+      ;;
+  esac
 fi
 # Release the refill selector as soon as the new branch is visible.
 if [[ ${AUTOPILOT_REFILL_ROTATION_FD:-} =~ ^[0-9]+$ ]]; then

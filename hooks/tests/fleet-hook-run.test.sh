@@ -200,14 +200,10 @@ chmod 644 "$TEST_TMP/not-executable"
 
 guards=(
   bash-test-timeout-guard
-  waiting-typed-guard
-  fleet-quota-wait-guard
   promise-needs-id-guard
 )
 payloads=(
   '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
-  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__task_progress","tool_input":{"state":"waiting"}}'
-  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__send","tool_input":{"content":"等額度"}}'
   '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__send","tool_input":{"to":"pm/console","content":"操作員掛載步驟請 PM 轉交，等操作員"}}'
 )
 
@@ -215,7 +211,9 @@ for i in "${!guards[@]}"; do
   name=${guards[$i]}
   payload=${payloads[$i]}
   printf '%s' "$payload" >"$TEST_TMP/payload"
-  node "$REPO_ROOT/hooks/$name.js" <"$TEST_TMP/payload" \
+  # promise-needs-id-guard reads gate-modes.json (commit-needs-object-id: log in the repo table), so its
+  # block reference needs the assume-block env the gate-mode lib honours; the other guards ignore it.
+  AUTOPILOT_GATE_ASSUME_BLOCK=1 node "$REPO_ROOT/hooks/$name.js" <"$TEST_TMP/payload" \
     >"$TEST_TMP/reference.out" 2>"$TEST_TMP/reference.err"
   reference_status=$?
   if { [ "$reference_status" -eq 2 ] && [ -s "$TEST_TMP/reference.err" ]; } ||
@@ -232,7 +230,7 @@ for i in "${!guards[@]}"; do
       binary="$TEST_TMP/broken-bin"
     fi
     start=$(date +%s)
-    TMPDIR="$TEST_TMP/wtmp" FLEET_HOOK_BIN="$binary" BROKEN_MODE="$mode" \
+    TMPDIR="$TEST_TMP/wtmp" FLEET_HOOK_BIN="$binary" BROKEN_MODE="$mode" AUTOPILOT_GATE_ASSUME_BLOCK=1 \
       timeout 10 sh "$WRAP" "$name" <"$TEST_TMP/payload" \
       >"$TEST_TMP/matrix.out" 2>"$TEST_TMP/matrix.err"
     status=$?
@@ -420,8 +418,6 @@ function visit(value) {
 visit(manifest);
 for (const name of [
   'bash-test-timeout-guard',
-  'waiting-typed-guard',
-  'fleet-quota-wait-guard',
   'promise-needs-id-guard',
 ]) {
   const command = 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ' + name;

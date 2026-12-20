@@ -1,0 +1,154 @@
+讀回證據 — Fleet-Task 01M9QYW4XSG9YYVZ8RDM9Q79Y0
+流水線不停：認錯必須附機制的停止閘門、退回即派的派工入口、讀回腳本整套更新（收斂計畫步驟 P11、P10、P7）
+
+角色：讀回者（lane rb-01M9QYW4XS）。约束：不改產品碼、不讀 ~/.claude、不印憑證、不 fetch/push。
+環境：worktree lane/rb-01M9QYW4XS @ 50761cdaed（與 live 同版）；沙箱 HOME，/tmp 唯讀；每個指令前綴 timeout -k 10 120。
+方法：每條 done_when 用實際指令驗線上行為（跑腳本、沙箱 HOME 實跑、讀 fleet 側真實讀數），不是只讀程式碼。
+
+====================================================================
+done_when 原文（tasks.json 讀回）
+====================================================================
+"(1) 閘門對今天 PM 席 transcript 的 log-only 輸出：攔到幾則、誤攔幾則；(2) 退回入口的實測：一張退回的測試單到活的本機實作路數的秒數；(3) 建置主機上 a3b 與 27b 讀回各一張回 200 的輸出。"
+
+單上 comment（2026-12-19，PM 01MA5TRNQG 路線）：項(1) 修正為「不讀 PM 席 transcript，P11 讀數改用 fleet／閘道讀數（fleet 側 gate 攔截計數 + 閘道 /status 對應讀數原文）」；項(2)(3) 不變。本報告兩版本都給。
+
+====================================================================
+項目 (1) P11 停止閘門：log-only 攔到幾則、誤攔幾則
+====================================================================
+判定：無法在沙箱驗「今天 PM 席 transcript」（附原因）；機制本身以合成 transcript 實跑驗證 OK；fleet 側真實計數已讀回。
+
+a) 沙箱限制（附原因）：
+- pm--claude 席不在本機：~/.local/state/fleet/sessions-claude.json 無 pm--claude 條目
+  （指令：node 讀該檔 grep pm--claude → 0 筆）。今天 PM 席 transcript 在本沙箱不可得，無法對它跑 log-only。
+- 本機無任何 pm-own-fault-gate.jsonl 狀態檔（find / -name pm-own-fault-gate.jsonl 只命中 /fast/seats-twgame/tmp/p11n.wqZo/ 的測試殘留，非正式席）。
+- 單上 PM 裁定（comment 2026-12-19T20:11Z）：「P11（認錯答覆須同輪附停止閘門）已標 dropped：它是新增的阻擋閘，與 12-19 audit-over-output 定案相反。fix/p11-gate-seat-resolve 停掉不合併。同單的 P7、P10 照常做。」——P11 閘門已被 PM 標 dropped，「今天」的攔截計數已無生產意義。
+
+b) 機制實跑（合成 transcript，沙箱 HOME 實跑，非只讀碼）：
+指令：timeout -k 10 120 node --test hooks/tests/pm-own-fault-gate.test.js
+輸出（tail）：rc=0，全綠（suite 17 項，含 log-only 路徑）：
+- log-only 模式命中記 row {hit:true, mode:'log-only'}、回傳 null（不阻擋）— test 第 47-50 行路徑。
+- block 模式無機制回 {decision:'block'}；有機制（dispatch／規則 commit／plans 寫入）放行。
+- 非 PM 席（seat 位址結尾非 pm--claude）不評估，回 null。
+- 無命中記 {hit:false} 內容_free row。
+- 誤攔（false positive）已知限制：否定句「這不是我的問題」仍匹配「是我的問題」（test 第 12-14 行明載，屬設計已知，非新缺陷）。
+
+c) fleet 側真實讀數（不讀 PM transcript，符合修正版 done_when）：
+指令：timeout -k 10 120 node scripts/hook-member-stats.js --days 14 --json
+讀數（window 2026-12-06 → 2026-12-20）：
+  pm-own-fault-gate：calls 98，blocks 0，activation 預設開，medianSeconds 0.0415
+  redo-on-reject：calls 49，blocks 0，activation 預設開，medianSeconds 0.057
+（原始 guard-stats.jsonl 列：pm-own-fault-gate 102 列全 allow；redo-on-reject 51 列全 allow。）
+佐證（同一來源原始檔）：
+- ~/.local/state/autopilot/guard-stats.jsonl：pm-own-fault-gate 102 列全 result=allow；redo-on-reject 51 列全 allow。
+- ~/.local/state/autopilot/gate-events.jsonl：pm-own-fault-gate 172 列全 allow（fleet--claude 85／autopilot--claude 49／fleet-glm--claude 38），無 pm--claude 席列——與 (a) 一致：PM 席不在本機。
+- 三個 guard-stats session 對應席位（sessions-claude.json）：0c9f6022=fleet--claude、8ea3cbd0=fleet-glm--claude、394fd075=autopilot--claude；皆非 PM 席。
+結論：fleet 側 14 天內 0 阻擋、0 誤攔记录；但「對今天 PM 席 transcript」这一量測本沙箱做不到，且 PM 已將 P11 標 dropped。
+
+====================================================================
+項目 (2) 退回入口實測：退回測試單 → 活的本機實作路數秒數
+====================================================================
+判定：無法在沙箱驗（附原因）；機制以 stub 鏈實跑驗證 OK。
+
+沙箱限制（附原因）：
+1) fleet 寫入路徑不通：
+   指令：timeout -k 10 120 fleet task open "rb-verify 退回即派測試單" --kind probe
+   輸出（stderr）：
+   「fleet: no courier to ask: courier socket not found (tried: /home/seats-twgame/.local/state/fleet/courier.sock (io error: No such file or directory))」
+   courierd.pid 存在但 courier.sock 不存在，無法開真單，也無法在單上留「退回」訊息。
+2) 本機實作 endpoint 未配置：
+   指令：timeout -k 10 120 bash scripts/resolve-endpoint.sh qwen4_35b_local ／ qwen_local
+   輸出（兩筆相同）：{"ready":false,"missing":["ANTHROPIC_COMPATIBLE_BASE_URL","ANTHROPIC_COMPATIBLE_AUTH_TOKEN","url_unsafe"],...}
+   local-slot probe 亦回 {"choose":false,"reason":"no_free_slot","detail":"endpoint_not_ready;fallback:endpoint_not_ready"}。
+   即使開得了單，退回後也無本機引擎可派，「到活的本機實作路數」無從計時。
+
+機制驗證（沙箱可驗的部分，全綠）：
+- 指令：timeout -k 10 120 node --test hooks/redo-on-reject.test.js → rc=0（9/9）：
+  含「退回」marker 掃描、REDO_STATES 四態閘（open/running/queued/waiting，無正規化）、assignee 席位比對、每 10 分鐘 stamp、首次掃描 900s 視窗。
+- 指令：timeout -k 10 120 node --test hooks/tests/redo-dispatch.test.js → rc=0（14/14）：
+  含模型階梯 ['qwen4-a3b','qwen-local']、--detach 回 pid/log、probe 失敗記 no_local_engine 且不派工、reason 解析、stderr 截斷 300。
+- 整鏈（hook → redo-dispatch → dispatch-hetero stub）在 tests 內以 FLEET_BIN／DISPATCH_HETERO／AUTOPILOT_LOCAL_SLOT_BIN stub 實跑通過；真实計時需有 courier 寫入與已配置 endpoint 的環境（建置主機），本沙箱两者皆無。
+
+====================================================================
+項目 (3) 建置主機上 a3b 與 27b 讀回各一張回 200
+====================================================================
+判定：無法在沙箱驗「真 200」（附原因）；讀回rail 以 stub 200 server 端到端實跑 OK，x-lane／max_tokens／verdict 解析全數驗證。
+
+沙箱限制（附原因）：
+- 两个 local endpoint 皆 ready:false（見項目(2) 指令與輸出），真引擎無法連；本沙箱不是建置主機，無 a3b（qwen4_35b_local）／27b（qwen_local，Qwen3.8-27B-QUASAR-NVFP4）可打。
+- rail 端到端驗證改以本地 stub Anthropic-compatible server（回 200）代替真引擎，跑的是真實 scripts/dispatch-readback.sh 本體＋真實 fleet 讀數（本單兩張固定讀）。
+
+實跑（指令與輸出前幾行）：
+指令：timeout -k 10 120 bash readback-out/.verify-p7-rail.sh
+（內容：起 stub server → 跑真實 dispatch-readback.sh --task 01M9QYW4XSG9YYVZ8RDM9Q79Y0 --repo-root <worktree> --engine qwen4-a3b --max-turns 3 --timeout 60s，endpoint URL/TOKEN 指向 stub）
+輸出（tail）：
+  {"schema":"readback-verdict/1","status":"verdict","engine":"qwen4-a3b","turns":1,
+   "summary":{"deliverable":1,...},
+   "commands_run":[{"argv":["fleet","task","show","01M9QYW4XSG9YYVZ8RDM9Q79Y0","--json"],"rc":0},
+                   {"argv":["fleet","task","done-when","01M9QYW4XSG9YYVZ8RDM9Q79Y0","show"],"rc":0}],...}
+  stub 收到請求：{"url":"/v1/messages","lane":"rb-verify","model":"qwen4-a3b","max_tokens":16384,"hasTools":false}
+  VERIFY_DONE rc=0
+驗證點：兩張固定 fleet 讀（task show、done-when show）對本單真實執行且 rc=0；x-lane header 送達（fleet 閘道必要，手寫呼叫缺它會 401）；max_tokens 16384；verdict schema readback-verdict/1 解析通過；rail 結束 rc=0。
+配套 suites（全綠）：
+- timeout -k 10 120 node --test scripts/tests/readback-gate.test.js → rc=0（28/28，含 checkArgv allowlist、familyOfModel、validateVerdict 的 bad_turns／bad_summary）
+- timeout -k 10 120 node --test scripts/pm-task-readback.test.js → rc=0（20/20）
+- timeout -k 10 120 node --test scripts/tests/readback-loop-findrun.test.js scripts/tests/readback-loop-thinking.test.js → rc=0
+- timeout -k 10 120 node --test scripts/tests/dispatch-readback.test.js → rc=1（16/17；唯一失敗是 negative control「probe-every-request rail double-spawns a held fixed read」，根因見下）
+
+negative control 失敗根因（已查明，非產品碼缺陷）：
+該 test 的 stub server 序列計數器（let i）是 module 層，shipped runRail 與 mutant runRail 在同一 test 內共用；mutant 的 turn-1 請求拿到 sequence[2]＝空字串 → unparseable_reply: turn 1 → mutant rc=1（測試預期 rc=0 雙跑證據）。三個手動重現（readback-out/.repro-nc.sh、.repro-nc2.sh、.mutant-run.sh、.trace-nc.test.js，各以 fresh stub）全綠：shipped rail 在相同環境 rc=0。缺陷在測試的共享計數器，產品碼未動。
+
+====================================================================
+done_when 修正版（2026-12-19 PM 路線）：P11 停止閘門與退回即派各觸發一次
+====================================================================
+判定：fleet 側讀數已取得（計數原文見上）；閘道 /status 原文無法在沙箱驗（附原因）。
+
+a) fleet 側 gate 攔截計數（讀數原文）：
+  pm-own-fault-gate：14 天 calls 98／blocks 0（guard-stats 原始列 102 全 allow）
+  redo-on-reject：14 天 calls 49／blocks 0（guard-stats 原始列 51 全 allow）
+  两者皆「預設開」、有真實呼叫記錄，但 14 天內無一次攔截事件（blocks=0），redo-on-reject 亦無 audit 攔截列（~/.local/state/autopilot 無 redo-on-reject-audit.jsonl）。
+  →「各觸發過一次」的攔截事件在 fleet 側讀數中不存在；這与 PM 已將 P11 標 dropped 一致。
+
+b) 閘道 /status 對應讀數原文：無法在沙箱驗。
+  指令：timeout -k 10 120 node scripts/local-dispatch-board.js
+  輸出：「閘道讀不到：no status URL: LOCAL_GATEWAY_STATUS_URL unset and no status_url in local-gateway.json」
+  指令：timeout -k 10 120 fleet metrics current …／gw-traffic.js → 「metrics not configured」／「missing AUTOPILOT_GW_METRICS_URL」
+  沙箱無閘道 URL 配置，/status 原文無從讀取；需在建置主機（有閘道配置）補測。
+
+====================================================================
+最終收據：全部驗證指令與 exit code（最終輪重跑）
+====================================================================
+0  node --test hooks/tests/pm-own-fault-gate.test.js                    （P11 gate suite）
+0  node --test hooks/redo-on-reject.test.js                             （P10 hook suite）
+0  node --test hooks/tests/redo-dispatch.test.js                        （P10 dispatch suite）
+0  node --test scripts/tests/readback-gate.test.js                      （P7 gate lib suite）
+0  node --test scripts/pm-task-readback.test.js                         （P7 readback suite）
+0  node --test scripts/tests/readback-loop-findrun.test.js scripts/tests/readback-loop-thinking.test.js
+1  node --test scripts/tests/dispatch-readback.test.js                  （16/17；唯一失敗為 negative control 測試缺陷，根因見項目(3)，非產品碼）
+0  bash readback-out/.verify-p7-rail.sh                                 （P7 rail 端到端，stub 200）
+0  bash scripts/resolve-endpoint.sh qwen4_35b_local / qwen_local        （ready:false — 沙箱無 endpoint）
+0  node scripts/hook-member-stats.js --days 14 --json                   （fleet 側計數讀回）
+0  node scripts/local-dispatch-board.js                                 （閘道讀不到：無 URL 配置）
+1  fleet task open … --kind probe                                       （courier socket 不存在，無法開測試單）
+
+產品碼改動：無。git status 仅 ?? readback-out/（本交付物與驗證輔助腳本）；分支 lane/rb-01M9QYW4XS；未 commit（harness 代為 commit）。
+
+====================================================================
+Changed files（readback-out/，harness commit）
+====================================================================
+readback-out/01M9QYW4XSG9YYVZ8RDM9Q79Y0.txt — 本交付物（任務指定輸出）。
+readback-out/.verify-p7-rail.sh — P7 rail 端到端驗證腳本（stub 200 server + 真實 dispatch-readback.sh + 真實 fleet 讀）。
+readback-out/.stub-server.js — stub Anthropic-compatible server（記錄 url/x-lane/model/max_tokens，依序列回 200）。
+readback-out/.repro-nc.sh、.repro-nc2.sh、.mutant-run.sh、.mutant-run2.sh — negative-control 失敗的手動重現腳本（fresh stub，證明 shipped rail 正確）。
+readback-out/.trace-nc.test.js — 該 negative control 的追蹤副本（不改 shipped code）。
+readback-out/.orig-dispatch-readback.test.js — 臨時 instrument 前的測試檔備份（還原後 git status 已驗證乾淨）。
+注意：輔助腳本含本機絕對路徑（precedent d442d3652f 曾因本地路徑將 readback-out demo 檔移出 repo）；若入 repo 主干，建议仅保留 txt 交付物。
+
+====================================================================
+未做／未驗（stated）
+====================================================================
+- 未對「今天 PM 席 transcript」跑 log-only：pm--claude 席不在本機沙箱（sessions-claude.json 無條目），且 PM 已將 P11 標 dropped（comment 2026-12-19T20:11Z）。
+- 未實測退回測試單→本機實作秒數：courier socket 不存在（無法開單），且 local endpoint 未配置（無法派工計時）。
+- 未取得真引擎 200：非建置主機，qwen4_35b_local／qwen_local 皆 ready:false；以 stub 200 端到端替代，真 200 需在建置主機補測。
+- 未讀閘道 /status 原文：LOCAL_GATEWAY_STATUS_URL 未設定、無 local-gateway.json status_url；需在建置主機補測。
+- 未改任何產品碼、未 commit/push/fetch（harness directive：由 harness commit）。
+- dispatch-readback.test.js 的 negative control 共享計數器缺陷未修（不在讀回角色範圍；根因與重現證據已附，建議開單修測試）。

@@ -1,8 +1,9 @@
 'use strict';
 // pm-force (autopilot side, fleet slice H counterpart): the PM-seat forced bypass of the four
 // guard hooks — one-line reason of at most 300 chars, seat via the shared resolver, one audit
-// line per bypass at <live-state base>/pm-force-audit.jsonl with the fleet field set
-// {namespace, atMs, actor, target, op, skipped, reason}.
+// line per bypass at ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/pm-force-audit.jsonl (the
+// persistent state home; AUTOPILOT_LIVE_DIR keeps its test-isolation override) with the fleet
+// field set {namespace, atMs, actor, target, op, skipped, reason}.
 //
 // Fleet-Task 01M9REQBEPA0D22J8S571AVPSF. One e2e case per hook (PM seat + flag -> pass + one
 // audit line); cross-cutting: non-PM + flag -> blocked with pm_force_not_pm; PM seat without a
@@ -89,18 +90,24 @@ function runHook(hookRel, payload, { seat, home, extra }) {
   });
 }
 
+// The e2e cases read the audit where runHook's AUTOPILOT_LIVE_DIR override puts it: the sandboxed
+// live dir. (The default persistent home — XDG_STATE_HOME — is pinned by the lib audit test below.)
 function auditLines(home) {
   const file = path.join(home, 'live', 'pm-force-audit.jsonl');
   if (!fs.existsSync(file)) return [];
   return fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 
-// A Bash command pm-terminal-call-guard refuses regardless of task state or gate mode: two
-// terminal calls in one command. Both ids are canonical 26-char, so no prefix resolve or task
-// read happens before the count problem is raised — a deterministic red case.
+// A Bash command pm-terminal-call-guard refuses regardless of task state or gate mode: a terminal
+// call on the side of a pipe. Both ids are canonical 26-char, so no prefix resolve or task read
+// happens before the pipe problem is raised — a deterministic red case. (Two plain calls in one
+// command no longer block — 2e21ee6edf dropped the multi-call rule — so the pipe side is the
+// blocking shape these e2e cases pin; pm-force's reason/target extraction treats it exactly like
+// the old two-call form. The pipe rule is retired-log-only, so the cases that expect a BLOCK set
+// AUTOPILOT_GATE_ASSUME_BLOCK=1 — the same knob the guard's own suite uses.)
 function twoCalls(force) {
   const suffix = force ? ` --force --reason "${force}"` : '';
-  return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix}`;
+  return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix} | tee out.txt`;
 }
 
 // A Bash poll loop foreman-guard denies for ANY session (poll_scope=all, enforce-from in the
@@ -482,10 +489,40 @@ test('lib: audit writes one fleet-shaped line under the live-state base and a re
     assert.equal(rows.length, 2);
     assert.equal(rows[1].target, null);
     assert.deepEqual(rows[1].skipped, ['foreman-guard']);
-    // a refused AUTOPILOT_LIVE_DIR override (a plain file) must never break the caller
+    // An explicit AUTOPILOT_LIVE_DIR override keeps its test-isolation behaviour: the audit lands
+    // in the override directory even without XDG_STATE_HOME (01M9REQBEPA0D22J8S571AVPSF).
+    const noState = { ...env, XDG_STATE_HOME: undefined };
+    assert.equal(pmForce.auditFile(noState), path.join(home, 'live', 'pm-force-audit.jsonl'));
+    // A refused AUTOPILOT_LIVE_DIR override (a plain file) must never break the caller: the audit
+    // falls back to the persistent state home instead of throwing or returning null. env carries
+    // no XDG_STATE_HOME, so the fallback is $HOME/.local/state (sandboxed home).
     const blocked = path.join(home, 'blocked-file');
     fs.writeFileSync(blocked, 'x');
-    assert.equal(pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, { ...env, AUTOPILOT_LIVE_DIR: blocked }), null);
+    const refused = pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, { ...env, AUTOPILOT_LIVE_DIR: blocked });
+    assert.equal(refused, path.join(home, '.local', 'state', 'autopilot', 'pm-force-audit.jsonl'));
+    assert.ok(fs.existsSync(refused), 'the fallback file must have been written');
+    // The persistent default (01M9REQBEPA0D22J8S571AVPSF): with no AUTOPILOT_LIVE_DIR the audit
+    // goes to ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/ — dir 0700, file 0600 — NOT the
+    // RAM-backed live-state base. A sandbox HOME only; the real directories are never touched.
+    const home2 = mkScratch('pm-force-audit-state-');
+    try {
+      const stateEnv = { HOME: home2, XDG_STATE_HOME: path.join(home2, 'xdg-state') };
+      const f = pmForce.audit({ op: 'Bash', target: ID26, skipped: ['pm-terminal-call-guard'], reason: 'r' }, stateEnv);
+      assert.equal(f, path.join(home2, 'xdg-state', 'autopilot', 'pm-force-audit.jsonl'));
+      assert.equal(pmForce.auditFile(stateEnv), f);
+      assert.equal(fs.statSync(path.dirname(f)).mode & 0o777, 0o700, 'audit dir must be 0700');
+      assert.equal(fs.statSync(f).mode & 0o777, 0o600, 'audit file must be 0600');
+      // no XDG_STATE_HOME -> $HOME/.local/state
+      const bare = { HOME: home2 };
+      assert.equal(pmForce.auditFile(bare), path.join(home2, '.local', 'state', 'autopilot', 'pm-force-audit.jsonl'));
+      // AUTOPILOT_PM_FORCE_AUDIT replaces the whole file path
+      const ovr = path.join(home2, 'custom-audit.jsonl');
+      assert.equal(pmForce.auditFile({ ...stateEnv, AUTOPILOT_PM_FORCE_AUDIT: ovr }), ovr);
+      assert.equal(pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, { ...stateEnv, AUTOPILOT_PM_FORCE_AUDIT: ovr }), ovr);
+      assert.ok(fs.existsSync(ovr), 'the override file must have been written');
+    } finally {
+      rmScratch(home2);
+    }
   } finally {
     rmScratch(home);
   }
@@ -526,7 +563,7 @@ test('pm-terminal-call-guard: PM seat with the flag passes a blocked accept and 
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: twoCalls('operator override') }, session_id: 'pm-force-test' },
-      { seat: PM, home });
+      { seat: PM, home, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
     const lines = auditLines(home);
     assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
@@ -624,7 +661,7 @@ test('non-PM seat with the flag is still blocked and tagged pm_force_not_pm (no 
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: twoCalls('operator override') }, session_id: 'pm-force-notpm' },
-      { seat: WORKER, home: h1 });
+      { seat: WORKER, home: h1, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}`);
     assert.match(r.stderr, /pm_force_not_pm/);
     assert.equal(auditLines(h1).length, 0, 'no audit line for a non-PM');
@@ -657,7 +694,7 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: twoCalls() }, session_id: 'pm-force-noflag' },
-      { seat: PM, home: h1 });
+      { seat: PM, home: h1, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}`);
     assert.doesNotMatch(r.stderr, /pm_force_not_pm/);
     assert.equal(auditLines(h1).length, 0);
@@ -669,7 +706,7 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: twoCalls('line1\nline2') }, session_id: 'pm-force-multiline' },
-      { seat: PM, home: h2 });
+      { seat: PM, home: h2, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block (exit 2) for a multi-line reason, got ${r.status}: ${r.stderr}`);
     assert.equal(auditLines(h2).length, 0, 'a multi-line reason must not bypass or audit');
   } finally {
@@ -680,7 +717,7 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: twoCalls('x'.repeat(301)) }, session_id: 'pm-force-toolong' },
-      { seat: PM, home: h3 });
+      { seat: PM, home: h3, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block (exit 2) for a >300-char reason, got ${r.status}: ${r.stderr}`);
     assert.equal(auditLines(h3).length, 0, 'a >300-char reason must not bypass or audit');
   } finally {
@@ -703,7 +740,7 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: twoCalls(`line1\nline2 --force --reason embedded ${ID26}`) }, session_id: 'pm-force-embed' },
-      { seat: PM, home: h5 });
+      { seat: PM, home: h5, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block (exit 2) for flag text inside a rejected reason, got ${r.status}: ${r.stderr}`);
     assert.equal(auditLines(h5).length, 0, 'an embedded flag in a rejected reason must not bypass or audit');
   } finally {
@@ -747,7 +784,7 @@ test('PM seat with the flag still cannot read the real ~/.claude (claude-home-re
 // ---- CLI-native `--force --reason <x>` (the fleet CLI has no --force --reason flag) ----
 
 function cliTwoCalls(tail) {
-  return `fleet task accept ${ID26}; fleet task reject ${ID26}${tail}`;
+  return `fleet task accept ${ID26}; fleet task reject ${ID26}${tail} | tee out.txt`;
 }
 
 test('lib: the CLI-native --force --reason is read as a force reason (bare, quoted, = form)', () => {
@@ -773,7 +810,7 @@ test('pm-terminal-call-guard: PM seat with --force --reason passes a blocked cal
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force --reason "readback probe"') }, session_id: 'pm-force-cli' },
-      { seat: PM, home });
+      { seat: PM, home, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
     const lines = auditLines(home);
     assert.equal(lines.length, 1);
@@ -791,7 +828,7 @@ test('pm-terminal-call-guard: --force --reason from a non-PM seat is blocked + p
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force --reason "readback probe"') }, session_id: 'pm-force-cli-notpm' },
-      { seat: WORKER, home: h1 });
+      { seat: WORKER, home: h1, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block, got ${r.status}`);
     assert.match(r.stderr, /pm_force_not_pm/);
     assert.equal(auditLines(h1).length, 0);
@@ -802,7 +839,7 @@ test('pm-terminal-call-guard: --force --reason from a non-PM seat is blocked + p
   try {
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: cliTwoCalls(' --force') }, session_id: 'pm-force-cli-noreason' },
-      { seat: PM, home: h2 });
+      { seat: PM, home: h2, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block, got ${r.status}`);
     assert.doesNotMatch(r.stderr, /pm_force_not_pm/);
     assert.equal(auditLines(h2).length, 0);

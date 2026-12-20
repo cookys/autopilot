@@ -9,8 +9,9 @@
  *
  * Bash: the command is lexed statically (never executed, never expanded, no file read). A terminal call is a simple
  * command `fleet task cancel|accept|reject <id> ...`. The whole command is refused (zero writes) when a terminal call
- * sits in a loop / `$(...)` / backticks / a `bash -c` or `eval` string / either side of a pipe or under xargs, when
- * its id is a variable. Literal calls, queries and text that
+ * sits in a loop / `$(...)` / backticks / a `bash -c` or `eval` string / either side of a pipe or under xargs. When the
+ * id is a variable it cannot be judged statically, so it is allowed and one audit row is written (rule
+ * `task-id-variable`, 01M9REQBEPA0D22J8S571AVPSF PM ruling). Literal calls, queries and text that
  * merely quotes the words all pass.
  *
  * Task id (hook-slim C4, PM ruling 01M99DS50K point 7): a full 26-char id passes as before. A shorter id is a prefix:
@@ -241,8 +242,15 @@ function checkCall(c, problems, env, deps = {}) {
     /* retired log-only: a pipe is not a block */
   } else if (c.why) problems.push(WHY[c.why]);
   if (c.verb !== '?') {
-    if (c.idDyn) problems.push(`單號是變數或命令替換，無法靜態確認，現為「${c.id || '（空）'}」`);
-    else applyResolvedId(c.id, (id) => { c.id = id; }, problems, env, deps);
+    if (c.idDyn) {
+      // 01M9REQBEPA0D22J8S571AVPSF (PM ruling): an id written as a variable cannot be judged
+      // statically, so it is no longer refused — the call is allowed and one audit row records
+      // the pass (rule task-id-variable). A literal id, full 26 chars or a short prefix, still
+      // goes through the original rules below.
+      audit('task-id-variable', 'allow', false, env, { id: c.id || '' });
+    } else {
+      applyResolvedId(c.id, (id) => { c.id = id; }, problems, env, deps);
+    }
     // The successor is not a prefix. Leave an empty one alone. A short or non-26 value is
     // refused with a retry; it is not resolved, so it cannot escape the self-successor check
     // by failing to equal the cancelled task's full id.

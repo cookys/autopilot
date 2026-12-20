@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-21-conv-SLIM33.md@5834e3b85f6613e74acea605807085a45c0a3ce1#conv-SLIM33",
+  "plan_base_sha": "5834e3b85f6613e74acea605807085a45c0a3ce1",
+  "trio_artifact": "trio-conv-SLIM33.json",
+  "pm_ruling": "01MAANW6RXKJ9G1M0H6Q8SFZ2T",
+  "note": "PM ruling 01MAANW6RXKJ9G1M0H6Q8SFZ2T: one single-seat SHIP-AS-IS review (of eed041491ea85b5c08de53eea9388923eaf61f9f) counts as implements.",
+  "impl_review": {
+    "reviewer": "cursor/grok-4.7-low",
+    "verdict": "implements",
+    "mechanism_id": "conv-SLIM33",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "eed041491ea85b5c08de53eea9388923eaf61f9f",
+    "review_verbatim": {
+      "runner": "cursor",
+      "model": "grok-4.7-low",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=.githooks/pre-push M6 removal, deleted .githooks/lib/m6-pre-push.sh and hooks/git/pre-push, retained .githooks/pre-merge-commit M6, scripts/lib/new-mechanism-gate.test.js push/merge tests, CHANGELOG.md, docs/scripts-inventory.md, residual m6-pre-push/hooks/git/pre-push references; evidence=pre-push now goes from the backlog gate straight into validate with no M6/mech-gate call; .githooks/lib contains only test-identity-gate.sh; hooks/git still chains pre-merge-commit to .githooks/pre-merge-commit, whose M6 block still runs check-phase-review-receipt.js --mech-gate and the merge tests still expect a block; inventory now says wired into pre-merge-commit and that push does not run the gate; live m6-pre-push hits are the CHANGELOG deletion note only; rewritten push tests assert status 0 and no m6-merge-gate, including the no-Plan develop merge case; test( count 109 plus 7 generated plan_ref_external cases matches 116; conclusion=the spec removals landed, pre-merge-commit M6 remains effective, docs match current wiring, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-1GobgX",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c31d5b2dbec7140e759d98dd9164dc15d0e61484ce14753bf1de3f7b98d2168c",
+      "head_sha": "eed041491ea85b5c08de53eea9388923eaf61f9f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/git/pre-push",
+      "mode": "100755",
+      "before": "54b1870df3849e540b0d7985f6975e197fa4f122",
+      "after": null
+    }
+  ]
+}

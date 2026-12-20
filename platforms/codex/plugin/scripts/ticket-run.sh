@@ -296,12 +296,20 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
        [--review-runner <runner>] [--review-model <id>] [--base <ref>] [--approved-sha <sha>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
        [--worktree-parent <abs dir>] [--live <name>=<sha>] [--known-red <file>] [--dry-run]
+       [--ticket-lock-holder-pid <pid>] [--ticket-lock-task <26-char ULID>]
 
   --allow-merged   pass --allow-merged through to dispatch-hetero (a ticket that already
                    has a merge commit may still be dispatched for follow-up fixes).
   --from-branch    intake entry: the branch was already delivered (a local implementer's
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
+  --ticket-lock-holder-pid / --ticket-lock-task
+                   same-round ticket-lock identity, passed by the lane closeout adapter
+                   (after-run.sh) that runs INSIDE the dispatch process holding the ticket
+                   lock. When the rail answers lane_busy and the holder_pid equals this pid
+                   with the locked task equal to this ticket, the lane is busy with this
+                   round's own lock: the lane-busy loop proceeds instead of waiting out
+                   LANE_BUSY_TIMEOUT (the self-lock, lane.log 2026-12-20).
   --worktree-parent  absolute directory the implementer's worktree is created under
                    (passed through to dispatch-hetero --worktree-parent; e.g. a /run/user
                    per-uid directory). Omitted => the rail's own placement default.
@@ -335,6 +343,13 @@ IMPL_NOOP_EQUIVALENT=0
 WORKTREE_PARENT=""
 KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
+# Same-round ticket-lock identity (lane.log 2026-12-20 self-lock): the lane
+# closeout adapter (after-run.sh) runs INSIDE the dispatch process that HOLDS
+# the ticket lock, so a lane_busy from a re-dispatch probe is this round's own
+# lock. The adapter passes the holder pid + the task it locks; the lane-busy
+# loop treats a holder_pid equal to this pid as same-round and proceeds.
+LOCK_HOLDER_PID=""   # --ticket-lock-holder-pid <pid>
+LOCK_TASK=""         # --ticket-lock-task <26-char ULID>
 FROM_BRANCH=0            # 1 when --from-branch was given: skip impl, start at review
 FROM_BRANCH_ARG=""       # the branch the intake entry names (informational; --branch is the run's branch)
 LIVE_SPECS=()   # each "<name>=<sha>", in the order given
@@ -355,6 +370,8 @@ while [ $# -gt 0 ]; do
     --from-branch)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; FROM_BRANCH=1; FROM_BRANCH_ARG="$2"; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
     --known-red)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; KNOWN_RED="$2"; shift 2 ;;
+    --ticket-lock-holder-pid) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; LOCK_HOLDER_PID="$2"; shift 2 ;;
+    --ticket-lock-task)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; LOCK_TASK="$2"; shift 2 ;;
     --no-push)       NO_PUSH=1; shift ;;
     --allow-merged)  ALLOW_MERGED=1; shift ;;
     --live)
@@ -1545,6 +1562,55 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       # and an absent field both land as null here.
       IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
       set_tokens_field local "$IMPL_USAGE"
+    fi
+
+    # Same-round ticket-lock identity (lane.log 2026-12-20 self-lock): the rail's
+    # lane_busy JSON names the lock holder pid AND the task it locks. When the
+    # adapter passed BOTH the pid of the process holding THIS round's ticket lock
+    # (--ticket-lock-holder-pid) AND the task it locks (--ticket-lock-task), and
+    # the rail's holder_pid equals it AND the locked task equals THIS round's
+    # ticket, the lane is busy with our OWN closeout — the lock is held by the very
+    # dispatch whose hook is running ticket-run. Waiting would wait for ourselves
+    # until the bound elapses. BOTH identities are
+    # required (MUST-FIX busy-task-identity: an omitted --ticket-lock-task or a pid
+    # alone can exempt a foreign holder — a stale lock file from a recycled pid or a
+    # different ticket's lock must never break the wait).
+    #
+    # Breaking the wait is NOT the round's outcome (MUST-FIX self-lock-no-readmission):
+    # the old `break` left the loop still lane_busy, the semantic gate below then set
+    # IMPL_PROCEEDS=0 and the round ended impl_failed with the lane_busy reason — the
+    # exemption saved the clock and delivered nothing. The branch now performs a
+    # BOUNDED REAL REDISPATCH: the owning closeout released this attempt's lock before
+    # calling the hook, so the next probe of the same ticket admits, and only THAT
+    # dispatch's delivered result may carry the round (the refusal is never adopted).
+    # The bound is the same LANE_BUSY_TIMEOUT: a redispatch that still answers
+    # lane_busy after it falls through to the ordinary foreign-holder path below.
+    IMPL_HOLDER_PID="" ; IMPL_LOCK_TASK=""
+    if [ -n "$IMPL_JSON" ]; then
+      IMPL_HOLDER_PID="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.holder_pid===undefined||j.holder_pid===null?"":String(j.holder_pid))}catch{process.stdout.write("")}' "$IMPL_JSON" 2>/dev/null || true)"
+      IMPL_LOCK_TASK="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.task==="string"?j.task:"")}catch{process.stdout.write("")}' "$IMPL_JSON" 2>/dev/null || true)"
+    fi
+    if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] \
+        && [ -n "$LOCK_HOLDER_PID" ] && [ -n "$LOCK_TASK" ] \
+        && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \
+        && [ "$IMPL_LOCK_TASK" = "$LOCK_TASK" ] && [ "$LOCK_TASK" = "$FLEET_TASK" ]; then
+      printf 'ticket-run: lane busy with this round own ticket lock (holder_pid=%s task=%s) — the owning closeout released it; re-dispatching for a real admission\n' "$LOCK_HOLDER_PID" "$IMPL_LOCK_TASK" >&2
+      # Continue the loop (NOT break): the next iteration probes the same ticket again
+      # through the same rail. The retry counter arms the deadline re-check so the
+      # redispatch stays bounded by LANE_BUSY_TIMEOUT like every other wait, and the
+      # refusal is re-judged by the semantic gate if the lane never frees.
+      #
+      # The bound is checked HERE, not only on the next iteration's entry (MUST-FIX
+      # self-lock-redispatch-unbounded): the pre-dispatch re-check at the top of the
+      # loop guards the RETRIES, but this branch re-enters the loop with the SAME
+      # lane_busy result still in IMPL_STATUS — if the lane never frees, every further
+      # iteration takes this same branch and the deadline check above never runs
+      # again, so the round redispatches forever instead of ending impl_failed at the
+      # bound. Checking before the re-dispatch makes the redispatch itself bounded.
+      lane_retried=1
+      lane_now="$(date +%s)"
+      [ "$lane_now" -lt "$lane_deadline" ] || break
+      continue
     fi
 
     [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] || break

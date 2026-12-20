@@ -947,3 +947,5 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-20 | [p0-del-h08](../plans/2026-12-20-p0-del-h08.md) | active | — | [plan](../plans/2026-12-20-p0-del-h08.md) |
 | 2026-12-20 | [refill-pinned-seat](../plans/2026-12-20-refill-pinned-seat.md) | active | — | [plan](../plans/2026-12-20-refill-pinned-seat.md) |
 | 2026-12-20 | [ctl-offload-p1](../plans/2026-12-20-ctl-offload-p1.md) | active | — | [plan](../plans/2026-12-20-ctl-offload-p1.md) |
+| 2026-12-20 | [refill-sweep-node-file](../plans/2026-12-20-refill-sweep-node-file.md) | active | — | [plan](../plans/2026-12-20-refill-sweep-node-file.md) |
+| 2026-12-20 | [cache-ttl-scan](../plans/2026-12-20-cache-ttl-scan.md) | active | — | [plan](../plans/2026-12-20-cache-ttl-scan.md) |

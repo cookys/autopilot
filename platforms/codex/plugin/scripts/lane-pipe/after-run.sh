@@ -167,11 +167,18 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
 
   # Delegate to ticket-run --from-branch: review, tip/affected-suites gate,
   # fix rounds and merge are ticket-run's state machine (plan §收尾與分支交接).
+  # The same-round ticket-lock identity rides along (LANE_LOCK_HOLDER_PID /
+  # LANE_LOCK_TASK): this closeout runs INSIDE the process holding the ticket
+  # lock, so a lane_busy from the rail's re-dispatch is this round's own lock.
+  # ticket-run must let it through instead of waiting out the bound (lane.log
+  # 2026-12-20: 40x "lane busy ... residual dispatch" until closeout_rc=124).
   brief_arg=${prepared_brief:-$impl}
   out_receipt="$repo/.lane-after-run-ticket.json"
   set +e
   bash "$ticket_run" --brief "$brief_arg" --fleet-task "$ticket" --branch "$branch" \
     --from-branch "$branch" --repo-root "$repo" ${base:+--base "$base"} --out "$out_receipt" \
+    ${LANE_LOCK_HOLDER_PID:+--ticket-lock-holder-pid "$LANE_LOCK_HOLDER_PID"} \
+    ${LANE_LOCK_TASK:+--ticket-lock-task "$LANE_LOCK_TASK"} \
     >&2
   tr_rc=$?
   set -e

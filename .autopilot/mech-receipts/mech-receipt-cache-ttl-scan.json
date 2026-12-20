@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-cache-ttl-scan.md@507a708de03c0bd4ac6cce11187f6912ea88fcdb#cache-ttl-scan",
+  "plan_base_sha": "507a708de03c0bd4ac6cce11187f6912ea88fcdb",
+  "trio_artifact": "trio-cache-ttl-scan.json",
+  "pm_ruling": "01MA8YQDCF9XJ96KXNH5Z7KYP5",
+  "note": "PM ruling 01MA8YQDCF9XJ96KXNH5Z7KYP5: one single-seat SHIP-AS-IS review (of 26aa6e92b259f0753bacf104870088d0832ae1d8) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "cache-ttl-scan",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "26aa6e92b259f0753bacf104870088d0832ae1d8",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=stdout draining, directory enumeration failures, transcript read failures, diagnostic privacy, regression tests and Codex mirror parity; evidence=both scanner copies set process.exitCode to 3 after reporting and route both I/O failure paths through fail() with fixed content-free diagnostics and exit 2. Regression tests cover a delayed pipe with 10000 hits and both unreadable resource cases; conclusion=both required fixes are implemented consistently, and relative-root classification is explicitly deferred",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-LZRifl",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 2,
+      "diff_sha256": "ff6a72c37f63fb7401c16a762e90be788f5d9fa22f751767df734bc76cdb6889",
+      "head_sha": "26aa6e92b259f0753bacf104870088d0832ae1d8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/cache-ttl-scan.js",
+      "mode": "100644",
+      "before": null,
+      "after": "5bc37fd7de607affe84bd4f67323ff2d7108f14b"
+    }
+  ]
+}

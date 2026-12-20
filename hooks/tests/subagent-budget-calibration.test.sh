@@ -27,6 +27,50 @@ git -C "$REPO" init -q 2>/dev/null
 PROJ="$TEST_TMP/claude/projects/p"; mkdir -p "$PROJ"
 HOOK=subagent-budget.js
 HIST="$AUTOPILOT_LIVE_DIR/subagent-budget/dispatch-history.jsonl"
+# Production history writes go through ensurePrivateDir only. This sandbox maps
+# ancestors to overflow uid 65534, so the walk refuses every real path. Remap
+# those overflow-owned ancestors to uid 0 for this suite's hook processes; the
+# real walk still refuses a symlink leaf and a world-writable leaf.
+if ! node -e '
+  const rp = require(process.argv[1]);
+  const dir = process.argv[2];
+  process.exit(rp.evaluatePrivateDir(dir).decision === "refuse" ? 1 : 0);
+' "$REPO_ROOT/scripts/lib/runtime-paths.js" "$AUTOPILOT_LIVE_DIR/subagent-budget" 2>/dev/null; then
+  cat > "$TEST_TMP/overflow-private-dir-preload.js" <<'JS'
+'use strict';
+const Module = require('module');
+const fs = require('fs');
+const OVERFLOW_UID = 65534;
+function remapStat(st) {
+  if (st && st.uid === OVERFLOW_UID) st.uid = 0;
+  return st;
+}
+const wrappedFs = new Proxy(fs, {
+  get(target, prop) {
+    if (prop === 'lstatSync') return (p, o) => remapStat(target.lstatSync(p, o));
+    if (prop === 'statSync') return (p, o) => remapStat(target.statSync(p, o));
+    const v = target[prop];
+    return typeof v === 'function' ? v.bind(target) : v;
+  },
+});
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  const exp = origLoad.apply(this, arguments);
+  if (exp && typeof exp.ensurePrivateDir === 'function' && !exp.__overflowWrapped
+      && String(request).includes('runtime-paths')) {
+    const innerEnsure = exp.ensurePrivateDir;
+    const innerEval = exp.evaluatePrivateDir;
+    exp.ensurePrivateDir = (target, deps) => innerEnsure(target, Object.assign({ fs: wrappedFs }, deps || {}));
+    if (typeof innerEval === 'function') {
+      exp.evaluatePrivateDir = (target, deps, depth) => innerEval(target, Object.assign({ fs: wrappedFs }, deps || {}), depth);
+    }
+    exp.__overflowWrapped = true;
+  }
+  return exp;
+};
+JS
+  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require $TEST_TMP/overflow-private-dir-preload.js"
+fi
 # The persistent dispatch-usage ledger lives in the state dir. Isolation mirrors lib/dispatch-usage.js ledgerDir:
 # an explicit AUTOPILOT_STATE_DIR wins; an AUTOPILOT_LIVE_DIR without it is the isolation request the writer honours.
 STATE_DIR="$TEST_TMP/state"; mkdir -p "$STATE_DIR"
@@ -436,5 +480,218 @@ assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "warn mode: 113 dispa
 assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "warn mode: the over-ceiling dispatch warns"
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112" "warn mode: the warning names the calibrated ceiling 112"
 assert_contains "$__RUN_STDOUT" "p90-calibrated" "warn mode: the warning names the calibration source"
+
+# ---- writer stamps a real lane (never an Agent description) -------------------------------------------------------
+# Live readback: every dispatch-usage row had requester.lane null because the rails never passed --lane, and the
+# one dispatch-history row stored the Agent tool description. The writer must fill requester.lane from --lane,
+# AUTOPILOT_DISPATCH_LANE, AUTOPILOT_LANE, or the brief's Lane: line. The hook must record the brief Lane:, not
+# a description fallback. The warn-mode section above unsets MODE; restore remind so ceiling asserts still deny.
+export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
+rm -f "$HIST"
+WRITER_STATE="$TEST_TMP/writer-state"; mkdir -p "$WRITER_STATE"
+WRITER_BRIEF="$TEST_TMP/writer-brief.md"
+printf 'Engine: grok\nRole: implementer\nLane: writelane\nSize: S\n' >"$WRITER_BRIEF"
+WRITER_YM=$(node -e 'const d=new Date(Number(process.argv[1])); console.log(`${d.getUTCFullYear()}${String(d.getUTCMonth()+1).padStart(2,"0")}`)' "$NOW")
+env -u AUTOPILOT_LANE -u AUTOPILOT_DISPATCH_LANE -u AUTOPILOT_DISPATCH_BRIEF_FILE \
+  AUTOPILOT_STATE_DIR="$WRITER_STATE" AUTOPILOT_DISPATCH_BOARD_PUBLISH=off DISPATCH_QUIET=1 \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" start --role implementer --run-id writer-brief-1 --runner grok \
+  --brief-file "$WRITER_BRIEF" --started-at "$(node -e 'console.log(Math.floor(Number(process.argv[1])/1000))' "$NOW")"
+WRITER_LANE=$(node -e '
+  const fs=require("fs"), path=require("path");
+  const file=path.join(process.argv[1], "dispatch-usage-"+process.argv[2]+".jsonl");
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const last=rows[rows.length-1];
+  const lane=last && last.requester && last.requester.lane;
+  console.log(lane==null || lane==="" ? "null" : String(lane));
+' "$WRITER_STATE" "$WRITER_YM")
+assert_eq "writelane" "$WRITER_LANE" "writer: a start row from a brief Lane: line carries a non-null requester.lane"
+# --lane wins over the brief; AUTOPILOT_LANE fills when the brief has no Lane:.
+env -u AUTOPILOT_DISPATCH_LANE AUTOPILOT_LANE=envlane \
+  AUTOPILOT_STATE_DIR="$WRITER_STATE" AUTOPILOT_DISPATCH_BOARD_PUBLISH=off DISPATCH_QUIET=1 \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" start --role implementer --run-id writer-env-1 --runner grok \
+  --started-at "$(node -e 'console.log(Math.floor(Number(process.argv[1])/1000))' "$NOW")"
+WRITER_ENV=$(node -e '
+  const fs=require("fs"), path=require("path");
+  const file=path.join(process.argv[1], "dispatch-usage-"+process.argv[2]+".jsonl");
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const hit=rows.find(r=>r.run_id==="writer-env-1");
+  const lane=hit && hit.requester && hit.requester.lane;
+  console.log(lane==null || lane==="" ? "null" : String(lane));
+' "$WRITER_STATE" "$WRITER_YM")
+assert_eq "envlane" "$WRITER_ENV" "writer: AUTOPILOT_LANE fills requester.lane when --lane and the brief are absent"
+# Address-only writer: no --lane, no lane env, no brief. The fleet seat (and requester.member) last
+# segment is the same validated fallback the calibration reader uses.
+env -u AUTOPILOT_LANE -u AUTOPILOT_DISPATCH_LANE -u AUTOPILOT_DISPATCH_BRIEF_FILE -u AUTOPILOT_REQUESTER_MEMBER \
+  FLEET_ADDRESS='ns/host/addrlane' \
+  AUTOPILOT_STATE_DIR="$WRITER_STATE" AUTOPILOT_DISPATCH_BOARD_PUBLISH=off DISPATCH_QUIET=1 \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" start --role implementer --run-id writer-addr-1 --runner grok \
+  --started-at "$(node -e 'console.log(Math.floor(Number(process.argv[1])/1000))' "$NOW")"
+WRITER_ADDR=$(node -e '
+  const fs=require("fs"), path=require("path");
+  const file=path.join(process.argv[1], "dispatch-usage-"+process.argv[2]+".jsonl");
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const hit=rows.find(r=>r.run_id==="writer-addr-1");
+  const lane=hit && hit.requester && hit.requester.lane;
+  console.log(lane==null || lane==="" ? "null" : String(lane));
+' "$WRITER_STATE" "$WRITER_YM")
+assert_eq "addrlane" "$WRITER_ADDR" "writer: an address-only invocation fills requester.lane from the fleet seat"
+# Negative control: --lane still wins over the address fallback.
+env -u AUTOPILOT_LANE -u AUTOPILOT_DISPATCH_LANE -u AUTOPILOT_DISPATCH_BRIEF_FILE \
+  FLEET_ADDRESS='ns/host/addrlane' \
+  AUTOPILOT_STATE_DIR="$WRITER_STATE" AUTOPILOT_DISPATCH_BOARD_PUBLISH=off DISPATCH_QUIET=1 \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" start --role implementer --run-id writer-addr-2 --runner grok \
+  --lane explicitlane --started-at "$(node -e 'console.log(Math.floor(Number(process.argv[1])/1000))' "$NOW")"
+WRITER_ADDR_WIN=$(node -e '
+  const fs=require("fs"), path=require("path");
+  const file=path.join(process.argv[1], "dispatch-usage-"+process.argv[2]+".jsonl");
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const hit=rows.find(r=>r.run_id==="writer-addr-2");
+  const lane=hit && hit.requester && hit.requester.lane;
+  console.log(lane==null || lane==="" ? "null" : String(lane));
+' "$WRITER_STATE" "$WRITER_YM")
+assert_eq "explicitlane" "$WRITER_ADDR_WIN" "writer: --lane wins over the fleet-seat address fallback"
+# Description is not a lane: a non-Engine brief whose only identity is the Agent description must not write that
+# description into dispatch-history.
+mk desc1 '[]'
+fire desc1 'Task: x\ngo' "Fix Loader Description"
+DESC_HIST=$(node -e '
+  const fs=require("fs");
+  const file=process.argv[1];
+  if (!fs.existsSync(file)) { console.log("ok"); process.exit(0); }
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const bad=rows.filter(r=>typeof r.lane==="string" && /description|fix loader/i.test(r.lane));
+  console.log(bad.length===0 ? "ok" : "bad "+JSON.stringify(bad.map(r=>r.lane)));
+' "$HIST")
+assert_eq "ok" "$DESC_HIST" "writer: Agent description is never stored as the history lane"
+# Description matching a real lane must not inherit that lane's calibrated ceiling.
+# 14 days of 90/day calibrate caldesc to 112. A description-only dispatch with 50
+# in-window agents is under 112 but over the default 40: inheriting the calibrated
+# ceiling would allow it; the real-lane split must deny at default 40.
+rm -f "$HIST"
+seed_hist caldesc '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
+mk desccal "$(node -e 'const a=[]; for (let i=0;i<50;i++) a.push({id:"dc"+i, description:"caldesc", turns:1, brief:["no lane"]}); console.log(JSON.stringify(a));')"
+fire desccal 'Task: x\ngo' "caldesc"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "description calibration: a description matching a calibrated lane does not inherit that ceiling"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "description calibration: description-only dispatch uses the default ceiling, not p90"
+assert_not_contains "$__RUN_STDOUT" "p90-calibrated" "description calibration: the warning is not p90-calibrated"
+rm -f "$HIST"
+mk briefhist "$(same_lane 1 briefhist)"
+fire briefhist 'Engine: sonnet\nLane: briefhist\ngo' "unrelated description words"
+BRIEF_HIST=$(node -e '
+  const fs=require("fs");
+  const file=process.argv[1];
+  if (!fs.existsSync(file)) { console.log("missing"); process.exit(0); }
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const mine=rows.filter(r=>r.lane==="briefhist");
+  const desc=rows.filter(r=>typeof r.lane==="string" && r.lane!=="briefhist");
+  console.log(mine.length>=1 && desc.length===0 ? "ok" : "bad n="+mine.length+" other="+desc.length);
+' "$HIST")
+assert_eq "ok" "$BRIEF_HIST" "writer: history records the brief Lane: slug, not the Agent description"
+# Negative control: a symlink leaf is an untrusted directory chain. ensurePrivateDir must refuse,
+# and AUTOPILOT_LIVE_DIR must not reopen the write through that link.
+rm -f "$HIST"
+rmdir "$AUTOPILOT_LIVE_DIR/subagent-budget" 2>/dev/null || rm -rf "$AUTOPILOT_LIVE_DIR/subagent-budget"
+SYM_TARGET="$TEST_TMP/untrust-history"; mkdir -p "$SYM_TARGET"; chmod 700 "$SYM_TARGET"
+ln -s "$SYM_TARGET" "$AUTOPILOT_LIVE_DIR/subagent-budget"
+mk symlink1 "$(same_lane 1 symlinklane)"
+fire symlink1 'Engine: sonnet\nLane: symlinklane\ngo'
+assert_file_absent "$SYM_TARGET/dispatch-history.jsonl" "private-dir: history is not written through a symlink leaf"
+rm -f "$AUTOPILOT_LIVE_DIR/subagent-budget"
+mkdir -p "$AUTOPILOT_LIVE_DIR/subagent-budget"
+chmod 700 "$AUTOPILOT_LIVE_DIR/subagent-budget"
+
+# ---- fallback: old ledger rows with requester.lane null still classify by seat ------------------------------------
+# Live rows have requester.lane always null; they carry no lane_id, ticket or tag. runner is the engine, not the
+# lane. seat (and requester.member) is the dispatching fleet address; its last segment is the lane slug. Rows
+# whose only identity is that fallback field must still produce a p90 ceiling. Negative control: if laneDayCounts
+# only reads requester.lane, these rows are invisible, the lane has no history, and the warning names default 40
+# instead of p90-calibrated — this assertion goes red.
+rm -f "$HIST"
+rm -f "$STATE_DIR"/dispatch-usage-*.jsonl
+node -e '
+  const fs=require("fs"), path=require("path");
+  const [dir,lane,now,countsArg]=process.argv.slice(1);
+  fs.mkdirSync(dir, { recursive: true });
+  const byMonth=new Map();
+  countsArg.split(",").forEach((s,i)=>{
+    const n=Number(s.trim());
+    if (!(n>=1)) return;
+    const ms=Number(now)-(i+1)*86400000;
+    const d=new Date(ms);
+    const ym=`${d.getUTCFullYear()}${String(d.getUTCMonth()+1).padStart(2,"0")}`;
+    let rows=byMonth.get(ym); if (!rows) { rows=[]; byMonth.set(ym, rows); }
+    for (let k=0;k<n;k++) {
+      const run_id=`${lane}-fb${i}-${k}`;
+      rows.push(JSON.stringify({
+        schema:"dispatch_usage/1", run_id, status:"done", started_at:Math.floor(ms/1000), ended_at:Math.floor(ms/1000)+5,
+        runner:"grok", usage:{input_tokens:1,output_tokens:1}, usage_source:"provider_response",
+        provider_session_id:`ps-${run_id}`, seat:`ns/host/${lane}`,
+        requester:{member:null, session_id:"other-session", lane:null}
+      }));
+    }
+  });
+  for (const [ym, rows] of byMonth) fs.writeFileSync(path.join(dir, `dispatch-usage-${ym}.jsonl`), rows.join("\n")+"\n");
+' "$STATE_DIR" seatfb "$NOW" '90,90,90,90,90,90,90,90,90,90,90,90,90,90'
+mk seatfb60 "$(same_lane 60 seatfb)"
+expect_allow seatfb60 'Engine: sonnet\nLane: seatfb\ngo' "" "fallback seat: 60 dispatches of a 90/day seat-only ledger lane are under the calibrated ceiling"
+mk seatfb113 "$(same_lane 113 seatfb)"
+expect_deny seatfb113 'Engine: sonnet\nLane: seatfb\ngo' "" "fallback seat: 113 dispatches are over the calibrated ceiling 112"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 112, p90-calibrated" "fallback seat: old rows with requester.lane null still calibrate from seat (negative control: without fallback this is default 40)"
+# requester.member last segment is the second fallback when seat is absent.
+rm -f "$HIST"
+rm -f "$STATE_DIR"/dispatch-usage-*.jsonl
+node -e '
+  const fs=require("fs"), path=require("path");
+  const [dir,lane,now,countsArg]=process.argv.slice(1);
+  fs.mkdirSync(dir, { recursive: true });
+  const byMonth=new Map();
+  countsArg.split(",").forEach((s,i)=>{
+    const n=Number(s.trim());
+    if (!(n>=1)) return;
+    const ms=Number(now)-(i+1)*86400000;
+    const d=new Date(ms);
+    const ym=`${d.getUTCFullYear()}${String(d.getUTCMonth()+1).padStart(2,"0")}`;
+    let rows=byMonth.get(ym); if (!rows) { rows=[]; byMonth.set(ym, rows); }
+    for (let k=0;k<n;k++) {
+      const run_id=`${lane}-mb${i}-${k}`;
+      rows.push(JSON.stringify({
+        schema:"dispatch_usage/1", run_id, status:"done", started_at:Math.floor(ms/1000), ended_at:Math.floor(ms/1000)+5,
+        runner:"codex", usage:{input_tokens:1,output_tokens:1}, usage_source:"provider_response",
+        provider_session_id:`ps-${run_id}`,
+        requester:{member:`ns/host/${lane}`, session_id:"other-session", lane:null}
+      }));
+    }
+  });
+  for (const [ym, rows] of byMonth) fs.writeFileSync(path.join(dir, `dispatch-usage-${ym}.jsonl`), rows.join("\n")+"\n");
+' "$STATE_DIR" memfb "$NOW" '10,10,10,10,10,10,10'
+mk memfb13 "$(same_lane 13 memfb)"
+expect_deny memfb13 'Engine: sonnet\nLane: memfb\ngo' "" "fallback member: 13 dispatches of a 10/day member-only ledger lane trip the calibrated ceiling 12"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 12, p90-calibrated" "fallback member: requester.member classifies old rows when seat is absent"
+# runner is NOT a lane: rows whose only extra field is runner=grok must not calibrate lane "grok".
+rm -f "$HIST"
+rm -f "$STATE_DIR"/dispatch-usage-*.jsonl
+node -e '
+  const fs=require("fs"), path=require("path");
+  const [dir,now]=process.argv.slice(1);
+  fs.mkdirSync(dir, { recursive: true });
+  const rows=[];
+  for (let i=1;i<=7;i++) {
+    const ms=Number(now)-i*86400000;
+    for (let k=0;k<90;k++) {
+      const run_id=`runnerfb-${i}-${k}`;
+      rows.push(JSON.stringify({
+        schema:"dispatch_usage/1", run_id, status:"done", started_at:Math.floor(ms/1000), ended_at:Math.floor(ms/1000)+5,
+        runner:"grok", usage:{input_tokens:1,output_tokens:1}, usage_source:"provider_response",
+        provider_session_id:`ps-${run_id}`,
+        requester:{member:null, session_id:"other-session", lane:null}
+      }));
+    }
+  }
+  const ym=new Date(Number(now)).toISOString().slice(0,7).replace("-","");
+  fs.writeFileSync(path.join(dir, `dispatch-usage-${ym}.jsonl`), rows.join("\n")+"\n");
+' "$STATE_DIR" "$NOW"
+mk runner41 "$(same_lane 41 grok)"
+expect_deny runner41 'Engine: sonnet\nLane: grok\ngo' "" "fallback negative: runner is not a lane, 41 dispatches still trip the default 40"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "fallback negative: runner-only rows do not calibrate"
 
 finalize_test

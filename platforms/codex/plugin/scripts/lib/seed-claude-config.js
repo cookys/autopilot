@@ -9,16 +9,17 @@
 // Single-shot mode creates a fresh mode-0700 directory under --parent (default os.tmpdir()) holding ONLY a
 // mode-0600 copy of `.credentials.json` when a source file is readable. The source is resolved in two tiers and
 // the first readable file wins. Tier "env": the dispatch seat's current pool config dir — CLAUDE_CONFIG_DIR, then
-// CLAUDE_SECURESTORAGE_CONFIG_DIR (both when set). Tier "default": the repo's seat-pool helper (lib/pool-mech-route.js
+// CLAUDE_SECURESTORAGE_CONFIG_DIR (both when set). Tier "helper": the repo's seat-pool helper (lib/pool-mech-route.js
 // seatPool: AUTOPILOT_ACCOUNT, else the <name> of a CLAUDE_CONFIG_DIR=.../.claude-profiles/<name> path) resolved
-// under $HOME as ~/.claude-pools/<name>, then $HOME/.claude — a symlink into another account dir counts. The
-// absolute path is printed on stdout; --json-source prints {dir, source} on stdout instead, where source is the
-// class that supplied the file ("env", "helper" or "default"; a token seat with no file gets "none"). The child
-// therefore gets native auth but never the operator's settings.json, projects/, hooks, plugins or history. The
+// under the poolsDir resolver. The absolute path is printed on stdout; --json-source prints {dir, source} on stdout
+// instead, where source is the class that supplied the file ("env", "helper" or "none"; a token seat with no file
+// gets "none"). There is no default tier: when neither tier has a readable file the seeder fails closed instead of
+// silently using the host's default login, so a token seat never falls back to a stale $HOME/.claude session. The
 // caller owns removal of the directory in single-shot mode.
-// A declared token seat (AUTOPILOT_TOKEN_SEAT=1) with a non-empty CLAUDE_CODE_OAUTH_TOKEN and no readable
-// source file gets that same mode-0700 directory empty: the child authenticates with the inherited env
-// token and still never receives the real config dir. A declared seat with no token is refused first.
+// A token seat — CLAUDE_CODE_OAUTH_TOKEN non-empty, with or without the AUTOPILOT_TOKEN_SEAT=1 declaration — is
+// authenticated by the inherited env token, so a missing source file is not a failure: the throwaway directory is
+// created empty (no .credentials.json) and the child authenticates from the env. A declared seat (flag set) with
+// no token is refused first.
 //
 // --exec seeds that same directory, spawns <cmd> with stdio inherited and CLAUDE_CONFIG_DIR set to
 // the seeded dir, then removes the dir when the child exits, is killed, or cannot be spawned.
@@ -36,7 +37,7 @@
 // credentials copy is written, so a test can signal the wrapper inside the seeding window. Never set in production.
 //
 // --check validates that a source credentials file is readable, or that this process is a token seat
-// with a non-empty CLAUDE_CODE_OAUTH_TOKEN, and creates nothing.
+// (CLAUDE_CODE_OAUTH_TOKEN non-empty), and creates nothing.
 // --check combined with --exec is an error.
 // --json-source (single-shot only) prints one JSON line {dir, source} on stdout instead of the bare dir;
 // it cannot be combined with --check, --exec or --sweep.
@@ -158,10 +159,12 @@ if (seatErr) fail(seatErr);
 // CLAUDE_CONFIG_DIR=.../.claude-profiles/<name> path), resolved through the poolsDir resolver
 // (the claude_pools_dir config.json key, else $HOME/.claude-pools) —
 // tier "helper".
-// Last the plain default $HOME/.claude/.credentials.json, which may itself be a symlink into
-// another account dir — tier "default". stat follows that symlink. A missing file falls through
-// to the next tier. Never the passwd home when HOME is set, so a fixture HOME cannot pick up the
-// real account. No credential bytes are logged.
+// There is deliberately NO default tier: the host's plain $HOME/.claude/.credentials.json is never
+// consulted, so a seat that resolves no pool file fails closed instead of silently authenticating with
+// a stale default login (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ). A missing file falls through to the next
+// tier; a token seat is the one case where no file is acceptable (see tokenSeatEmptyOk below). Never
+// the passwd home when HOME is set, so a fixture HOME cannot pick up the real account. No credential
+// bytes are logged.
 function credentialCandidates(env) {
   const list = [];
   if (env.CLAUDE_CONFIG_DIR) list.push({ source: 'env', file: path.join(env.CLAUDE_CONFIG_DIR, '.credentials.json') });
@@ -181,8 +184,7 @@ function credentialCandidates(env) {
     if (poolName && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(poolName)) {
       list.push({ source: 'helper', file: path.join(poolsDir({ env, home }), poolName, '.credentials.json') });
     }
-  } catch { /* helper unusable: fall through to the default */ }
-  list.push({ source: 'default', file: path.join(home, '.claude', '.credentials.json') });
+  } catch { /* helper unusable: no candidates remain; fail closed below unless a token seat */ }
   return list;
 }
 function readableCredential(p) {
@@ -197,14 +199,17 @@ function readableCredential(p) {
 const candidates = credentialCandidates(process.env);
 const hit = candidates.find((c) => readableCredential(c.file));
 const src = hit ? hit.file : null;
-// Token seat: env token is the auth. A missing credentials file is not a failure; the throwaway
-// dir is empty. An ordinary seat, or a declared seat whose token is empty, still fails closed
-// (the empty-token case already exited via tokenSeatError).
-const tokenSeatEmptyOk = process.env.AUTOPILOT_TOKEN_SEAT === '1'
-  && typeof process.env.CLAUDE_CODE_OAUTH_TOKEN === 'string'
+// Token seat: env token is the auth. A non-empty CLAUDE_CODE_OAUTH_TOKEN makes this a token seat on
+// its own (AUTOPILOT_TOKEN_SEAT=1 only ADDS the guard at the top), so a missing credentials file is
+// not a failure; the throwaway dir is empty and the child authenticates with the inherited env token.
+// Anything else still fails closed — there is no default-tier fallback to a stale host login.
+const tokenSeatEmptyOk = typeof process.env.CLAUDE_CODE_OAUTH_TOKEN === 'string'
   && process.env.CLAUDE_CODE_OAUTH_TOKEN.length > 0;
 if (!src && !tokenSeatEmptyOk) {
-  fail(`source credentials missing or unreadable: ${candidates[0].file} (not a regular file); inside a Claude Code session, run this pass with the Agent tool with model: fable instead of a claude-native runner, or ask the PM for an account-registry alias for this seat`);
+  const first = candidates.length > 0
+    ? `looked in ${candidates.map((c) => c.file).join(', ')} (none is a regular readable file)`
+    : 'no pool config dir is set for this seat';
+  fail(`source credentials missing or unreadable: ${first}; 找不到席位現行池設定目錄，請設 CLAUDE_CONFIG_DIR 或 AUTOPILOT_ACCOUNT; inside a Claude Code session, run this pass with the Agent tool with model: fable instead of a claude-native runner, or ask the PM for an account-registry alias for this seat`);
 }
 if (check) process.exit(0);
 
@@ -235,7 +240,8 @@ if (!execMode) {
   const dir = buildSeed();
   if (jsonSource) {
     // {dir, source}: source is the class that supplied the credentials file ("env", "helper",
-    // "default", or "none" for a token seat with no file). No path beyond dir, no credential bytes.
+    // or "none" for a token seat with no file — there is no default tier). No path beyond dir,
+    // no credential bytes.
     process.stdout.write(`${JSON.stringify({ dir, source: hit ? hit.source : 'none' })}\n`);
   } else {
     process.stdout.write(`${dir}\n`);

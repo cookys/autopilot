@@ -1322,7 +1322,7 @@ IS_PI=0
 IS_CNATIVE=0         # claude-native implementer (first-party Claude CLI, native auth) — owner-confirmation gated
 IS_QODER=0           # Qoder CLI CN. EXPLICIT only; auto never selects it
 CNATIVE_CONFIG_DIR=""  # seeded CLAUDE_CONFIG_DIR (only .credentials.json); removed on every exit path
-CNATIVE_CRED_SOURCE="" # class the seeded credentials came from (env|helper|default|none); recorded as credential_source in the result JSON
+CNATIVE_CRED_SOURCE="" # class the seeded credentials came from (env|helper|none); recorded as credential_source in the result JSON
 # G37 W3: account layer state for claude-native. Prints legacy (no registry, or mode off: the seeded
 # path below is unchanged) | active (registry present: the worker goes through claude-account.js run and
 # the seeded dir is never created) | invalid (registry broken: caller must refuse, nothing is spawned).
@@ -3312,7 +3312,7 @@ NODE
   fi
   local cred_source_fields=""
   case "${CNATIVE_CRED_SOURCE:-}" in
-    env|helper|default|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
+    env|helper|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
   esac
   hetero_log_fallback "$1"
   local _emit_json
@@ -13643,7 +13643,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       # (credential_source). A result line that is not that shape falls back to the bare-dir contract.
       if _cn_seed_json="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --json-source)"; then
         CNATIVE_CONFIG_DIR="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o.dir==="string"&&o.dir)process.stdout.write(o.dir)}catch{}})' 2>/dev/null || true)"
-        CNATIVE_CRED_SOURCE="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&["env","helper","default","none"].includes(o.source))process.stdout.write(o.source)}catch{}})' 2>/dev/null || true)"
+        CNATIVE_CRED_SOURCE="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&["env","helper","none"].includes(o.source))process.stdout.write(o.source)}catch{}})' 2>/dev/null || true)"
       fi
       if [ -z "${CNATIVE_CONFIG_DIR:-}" ]; then
         CNATIVE_CONFIG_DIR="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}")" || CNATIVE_CONFIG_DIR=""

@@ -14,10 +14,11 @@
 //
 // `fleet metrics put` is signed by the calling seat (the courier attests it), so a row for any other seat would
 // either be rejected or, worse, misattributed: only the row this host computed for its own seat is sent. Own seat
-// detection follows scripts/seat-tps.js: AUTOPILOT_REQUESTER_MEMBER, else FLEET_ADDRESS, else the session
-// identity (lib/fleet-task.js ownerAddress); a ledger seat matching any of those names (or its last `/` segment)
-// is the own row — running_local / handed_in_today / refills_today summed, because one host may dispatch under
-// more than one seat name. When no seat identity is known, or no seat matches, nothing is sent (unknown, not 0).
+// detection: AUTOPILOT_REQUESTER_MEMBER, else FLEET_ADDRESS, else FLEET_SEAT (a real seat's hook env carries just
+// that variable, e.g. autopilot--claude), else the session identity (lib/fleet-task.js ownerAddress); a ledger
+// seat matching any of those names, or a ledger seat whose last `/` segment does, is the own row — running_local /
+// handed_in_today / refills_today summed, because one host may dispatch under more than one seat name. When no seat
+// identity is known, or no seat matches, nothing is sent (unknown, not 0).
 //
 // Numbers only: the metric carries three integers, never a seat name, a run id, a row body or a token.
 // `throttled` (fleet drops a second put of the same name within 5 s) is not an error. An unknown subcommand is
@@ -84,7 +85,7 @@ function parseArgs(argv) {
   return o;
 }
 
-// ---- own seat (same detection order as scripts/seat-tps.js seatNames) ----------------------------------------
+// ---- own seat (detection order: AUTOPILOT_REQUESTER_MEMBER > FLEET_ADDRESS > FLEET_SEAT > ownerAddress) --------
 function ownSeatNames(env) {
   const names = [];
   const add = (a) => {
@@ -93,20 +94,22 @@ function ownSeatNames(env) {
   };
   add(env.AUTOPILOT_REQUESTER_MEMBER);
   add(env.FLEET_ADDRESS);
+  add(env.FLEET_SEAT);
   if (names.length === 0) {
     try { add(ownerAddress()); } catch (_) { /* no identity: no row is provably this host's */ }
   }
   return names;
 }
 
-// The own row: the board's seat rows whose seat matches one of ownSeatNames, summed. null when the host has no
-// seat identity or none of the read seats is its own (unknown is never sent as 0).
+// The own row: the board's seat rows whose seat (or, for a namespaced address, its last `/` segment) matches one of
+// ownSeatNames, summed. null when the host has no seat identity or none of the read seats is its own (unknown is
+// never sent as 0).
 function ownRow(seats, names) {
   if (!names.length || !seats.length) return null;
   const want = new Set(names);
   let row = null;
   for (const s of seats) {
-    if (!want.has(s.seat)) continue;
+    if (!want.has(s.seat) && !want.has(String(s.seat).split('/').pop())) continue;
     row = row || { running: 0, done_today: 0, refills_today: 0 };
     row.running += s.running_local;
     row.done_today += s.handed_in_today;
@@ -157,7 +160,7 @@ function main(argv, env) {
   const row = ownRow(seats, ownSeatNames(env));
   const result = { seat: null, running: null, done_today: null, refills_today: null, sent: false };
   if (row) {
-    result.seat = str(env.FLEET_ADDRESS) || str(env.AUTOPILOT_REQUESTER_MEMBER) || null;
+    result.seat = str(env.AUTOPILOT_REQUESTER_MEMBER) || str(env.FLEET_ADDRESS) || str(env.FLEET_SEAT) || null;
     result.running = row.running;
     result.done_today = row.done_today;
     result.refills_today = row.refills_today;

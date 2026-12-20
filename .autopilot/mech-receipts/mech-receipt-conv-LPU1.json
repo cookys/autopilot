@@ -1,0 +1,69 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-conv-LPU1.md@f5ecc02f5d6f7db6512d27df61e7f10fe0529772#conv-LPU1",
+  "plan_base_sha": "f5ecc02f5d6f7db6512d27df61e7f10fe0529772",
+  "trio_artifact": "trio-conv-LPU1.json",
+  "pm_ruling": "01MA9TCK2SJFREFJABK5N5XDCN",
+  "note": "PM ruling 01MA9TCK2SJFREFJABK5N5XDCN: one single-seat SHIP-AS-IS review (of 3a17866ab2374b53360d504123d68d9f5d6f2e23) counts as implements.",
+  "impl_review": {
+    "reviewer": "cursor/grok-4.7-low",
+    "verdict": "implements",
+    "mechanism_id": "conv-LPU1",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3a17866ab2374b53360d504123d68d9f5d6f2e23",
+    "review_verbatim": {
+      "runner": "cursor",
+      "model": "grok-4.7-low",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=delta vs already-reviewed head 50c2060a: scripts/tmp-residue-allowlist.json removal of the scripts/lane-pipe/test/owner.sh pool=$(mktemp -d) item, plus the stubbed owner.sh in the supplied diff; evidence=the allowlist hunk deletes only that object (file scripts/lane-pipe/test/owner.sh, match pool=$(mktemp -d)) and leaves neighboring entries and JSON commas intact; the rewritten scripts/lane-pipe/test/owner.sh and platforms/codex/plugin/scripts/lane-pipe/test/owner.sh keep tmp=$(mktemp -d) and no longer contain pool=$(mktemp -d); conclusion=the stale allowlist row that check-tmp-residue-registry would flag as allowlist_stale is gone, the remaining tmp=$(mktemp -d) allowlist row still matches the stub test, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-41itVQ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "409a0d6af5a09a6e230ce638f65033b5f96cea19d387bed796745510c68f7fa2",
+      "head_sha": "3a17866ab2374b53360d504123d68d9f5d6f2e23"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "6fbcd40507ff0ceda2439bf1d962f00f62956250",
+      "after": "0bab1c884c079c1911d969e0cd4a43302d6b4e43"
+    },
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "e762e1f81b8b03243e0d5b2d393d6105b7bcbc6b",
+      "after": "da2e7b72a4bf8897b40018ad807e75f7714902f1"
+    },
+    {
+      "path": "scripts/lane-pipe/queue-owner-sup.sh",
+      "mode": "100755",
+      "before": "81e1000a8419fa2d72fb7d0eb03d58c5fd6361a8",
+      "after": "52c5c59e37ababed6c5f2432ad0d3328c3fc9950"
+    },
+    {
+      "path": "scripts/lane-pipe/queue-owner.sh",
+      "mode": "100755",
+      "before": "9d125ef88d92a471bfdbbc2c55d3535dc6e4586b",
+      "after": "74f9c74b9edbf677c6cd8f170bd3c0da48ac70b0"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "d61dd214d27d78c972ce4e19087857be3978b10e",
+      "after": "5c682c8050ad69838fffd047487b853fd0933e0b"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "de67ddd94bf0cd570ba123712bfd1a9a68755a24",
+      "after": "368218bfac63f9707157e2e90f4ac8c6eb14077c"
+    }
+  ]
+}

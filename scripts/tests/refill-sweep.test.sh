@@ -789,6 +789,125 @@ make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_not_contains "$out" 'live_error' 'live_error: a healthy round carries no live_error key'
 assert_contains "$out" '"startable":3' 'live_error: the healthy round still counts its candidates'
+# ---- live_error round 2: the recorded line IS the crash line, never the file's first line --------------------------------
+# Review 01MA8HYZGPG01RVYYJ25502X8A: both zero-exit crash branches detect the matching signature
+# but their recorders reread the first stderr line, so a warning preceding an allocator abort hid
+# the actual crash in live_error. The fix passes the MATCHED line to the recorder directly. The
+# board exits 0 (the wrapped abort's rc is swallowed) with a benign warning first and the abort
+# second: live_error must name the abort, and the misleading stdout must never supply the count.
+# Negative control: revert the recorder to `head -n 1` of the stderr file and these assertions
+# go red — the row would carry the warning line instead.
+make_locks 0
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}');
+process.stderr.write('warning: skipping corrupted cache entry\n');
+process.stderr.write('free(): invalid next size (normal)\n');
+process.exit(0);
+BOARD
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/live-err2-stderr")"
+assert_contains "$out" "\"live_error\":\"node $FAKE_DIR/board.js --json rc=0: free(): invalid next size (normal)\"" 'live_error2: the crash branch records the MATCHED line, not the first stderr line'
+assert_not_contains "$out" 'skipping corrupted cache entry' 'live_error2: the preceding warning never becomes live_error'
+assert_eq "$(grep -cF 'free(): invalid next size (normal)' "$TEST_TMP/live-err2-stderr" 2>/dev/null || true)" '1' 'live_error2: the crash line reaches stderr exactly once (no pre-walk replay)'
+assert_eq "$(grep -cF "$FAKE_DIR/board.js --json" "$TEST_TMP/live-err2-stderr" 2>/dev/null || true)" '1' 'live_error2: exactly one board diagnostic line on stderr'
+assert_contains "$out" '"live_source":"unreadable"' 'live_error2: the zero-exit crash still leaves the source unreadable'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.live===0?0:1)' "$out"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'live_error2: the misleading stdout of a crashed board never supplies the live count'
+fi
+# The same crash at rc != 0 with a warning first: the rc path records the first line too when no
+# crash signature matches, but a MATCHING line wins over an earlier non-matching line.
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+process.stderr.write('warning: gateway cache warmup skipped\n');
+process.stderr.write('free(): invalid next size (normal)\n');
+process.exit(134);
+BOARD
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/live-err3-stderr")"
+assert_contains "$out" "\"live_error\":\"node $FAKE_DIR/board.js --json rc=134: free(): invalid next size (normal)\"" 'live_error3: the rc!=0 crash also records the MATCHED line over an earlier warning'
+# ---- gateway failure: the extracted reason is the recorded line, never "no stderr" ---------------------------------------
+# Review 01MA8HYZGPG01RVYYJ25502X8A: the gateway branch passed /dev/null to the recorder, so every
+# gateway failure reported rc=0: no stderr and lost its cause. Negative control: pass /dev/null
+# again (or drop the reason argument) and these assertions go red.
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
+BOARD
+printf '%s\n' '{"gateway":{"ok":false,"error":"gateway read failed: connection refused"},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/gw-err-stderr")"
+assert_contains "$out" '"live_error":"node '"$FAKE_DIR"'/board.js --json gateway rc=0: gateway read failed: connection refused"' 'gateway: the extracted reason is the recorded line'
+assert_not_contains "$out" 'no stderr' 'gateway: a gateway failure never reports no stderr'
+assert_eq "$(grep -c 'gateway' "$TEST_TMP/gw-err-stderr" 2>/dev/null || true)" '1' 'gateway: exactly one diagnostic line on stderr'
+# ---- overbroad crash signature: an ordinary warning is NOT a crash ----------------------------------------------------------
+# Review 01MA8HYZGPG01RVYYJ25502X8A: the bare `corrupted` alternative classified "skipping
+# corrupted cache entry" as a native crash, discarding valid board data. The board now exits 0
+# with that warning and a healthy gateway payload: the read must be ACCEPTED (live_source
+# gateway, no live_error, candidates intact). Negative control: restore the bare `corrupted`
+# alternative and this block goes red — the read would be discarded as a crash.
+printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+process.stderr.write('warning: skipping corrupted cache entry\n');
+process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
+BOARD
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/warn-err-stderr")"
+assert_not_contains "$out" 'live_error' 'crash-sig: an ordinary cache warning is not a crash — no live_error'
+assert_contains "$out" '"live_source":"gateway"' 'crash-sig: the healthy read is accepted despite the warning'
+assert_contains "$out" '"startable":3' 'crash-sig: valid candidates survive a successful read with a warning'
+assert_eq "$(grep -c 'live_error' "$TEST_TMP/warn-err-stderr" 2>/dev/null || true)" '0' 'crash-sig: the warning produces no live_error stderr line'
+# Restore the plain default board stub for the cases below.
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
+BOARD
+# ---- combined error: a seat queue failure APPENDS to the inherited board diagnostic -------------------------------------------------
+# Review 01MA8HYZGPG01RVYYJ25502X8A: record_seat_error replaced the inherited board diagnostic,
+# so that seat's row lost the shared failure despite the every-row guarantee. Negative control:
+# revert to plain assignment and the alpha row below goes red (the shared diagnostic gone).
+printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+process.stderr.write('free(): invalid next size (normal)\n');
+process.exit(134);
+BOARD
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') [ "$3" = ns/box/alpha ] && { echo 'fleet: broken pipe' >&2; exit 2; } || cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+make_locks 0
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --dry-run 2>"$TEST_TMP/combined-err-stderr")"
+alpha_row="$(printf '%s\n' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{for(const l of s.trim().split("\n")){try{const j=JSON.parse(l);if(j.seat==="ns/box/alpha"){console.log(j.live_error||"");}}catch{}}})')"
+assert_contains "$alpha_row" 'fleet tasks --assignee ns/box/alpha --json rc=2: fleet: broken pipe' 'combined: the seat row carries its own queue diagnostic'
+assert_contains "$alpha_row" 'shared board error: node '"$FAKE_DIR"'/board.js --json rc=134: free(): invalid next size (normal)' 'combined: the seat row KEEPS the inherited shared board diagnostic'
+beta_row="$(printf '%s\n' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{for(const l of s.trim().split("\n")){try{const j=JSON.parse(l);if(j.seat==="ns/box/beta"){console.log(j.live_error||"");}}catch{}}})')"
+assert_contains "$beta_row" 'node '"$FAKE_DIR"'/board.js --json rc=134: free(): invalid next size (normal)' 'combined: the healthy seat still carries the shared board diagnostic'
+assert_not_contains "$beta_row" 'fleet: broken pipe' 'combined: one seat queue failure never leaks into another seat row'
+# Restore the default fleet stub for the cases below.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
 # The stuck case below expects the one-candidate queue (ticket A alone), the fixture the block
 # above replaced with the three-ticket one: restore it before handing back to the suite.
 node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"

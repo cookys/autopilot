@@ -462,7 +462,13 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
     // HOME/.claude/projects/<hash>/memory may be written. The CLAUDE_CONFIG_DIR profile exception is
     // for reads only, so a non-default profile's projects/<ownHash>/memory stays denied. A non-memory
     // write falls through to the card-exception branches (updater) exactly as before.
-    const defaultOwn = realOrLexical(path.join(home, '.claude', 'projects', path.basename(ownRoot)));
+    // Anchor at a fixed lexical path: resolve only the default config dir, then append
+    // projects/<hash> without re-resolving — a symlink planted at projects/<hash> (or any
+    // intermediate segment) must not redirect the write authorization. p arrives already
+    // realpath-resolved, so a planted symlink can only move the target outside this fixed
+    // prefix, which then fails the prefix check and is denied.
+    const defaultCfg = realOrLexical(path.join(home, '.claude'));
+    const defaultOwn = path.join(defaultCfg, 'projects', path.basename(ownRoot));
     const rel = path.relative(defaultOwn, p);
     if (rel === 'memory' || rel.startsWith(`memory${path.sep}`)) return true;
   } else {

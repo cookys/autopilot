@@ -142,6 +142,33 @@ eq "0" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a2) negative: no put w
 eq '{"seat":null,"running":null,"done_today":null,"refills_today":null,"sent":false}' "$(cat "$TEST_TMP/pub2.out")" \
   "(a2) stdout: nothing sent"
 
+# ---- (a2b) FLEET_SEAT only: a real seat's hook env carries just this variable ---------------------------------
+# The ledger may hold the seat bare (autopilot--claude) or as an address whose LAST segment is the slug
+# (the writer resolves its seat from the FLEET_ADDRESS family, else FLEET_SEAT, else the session identity).
+# A dedicated state dir keeps the (b) merged sums untouched. (a2) above is the negative half: with no identity
+# at all, nothing is sent — unknown is not 0.
+S5="$TEST_TMP/state-seatenv"; mkdir -p "$S5"
+{
+  ledger "autopilot--claude" 2 1 s5
+  ledger "ns/other/autopilot--claude" 3 0 s5ns
+} > "$S5/dispatch-usage-202612.jsonl"
+: > "$ARGV_LOG"
+FLEET_SEAT="autopilot--claude" node "$PUBLISH" --state-dir "$S5" --now "$NOW" > "$TEST_TMP/pub2b.out" 2>"$TEST_TMP/pub2b.err"
+eq "0" "$?" "(a2b) publish exits 0 with FLEET_SEAT as the only seat identity"
+eq "1" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a2b) the put went out (FLEET_SEAT names the own seat)"
+eq "metrics put seat.local_dispatch running=5 done_today=1 refills_today=0 --window-s 600" \
+  "$(grep '^metrics put ' "$ARGV_LOG" | head -1)" \
+  "(a2b) the put sums the bare-slug seat and the address whose last segment is the slug"
+eq '{"seat":"autopilot--claude","running":5,"done_today":1,"refills_today":0,"sent":true}' "$(cat "$TEST_TMP/pub2b.out")" \
+  "(a2b) stdout: the own row under the FLEET_SEAT name, sent"
+# (a2c) detection order: an address identity outranks FLEET_SEAT — only the FLEET_ADDRESS seat's row goes out.
+: > "$ARGV_LOG"
+FLEET_ADDRESS="ns/cour/me" FLEET_SEAT="autopilot--claude" node "$PUBLISH" --state-dir "$STATE" --now "$NOW" \
+  > "$TEST_TMP/pub2c.out" 2>/dev/null
+eq "1" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a2c) exactly one put"
+eq '{"seat":"ns/cour/me","running":1,"done_today":2,"refills_today":1,"sent":true}' "$(cat "$TEST_TMP/pub2c.out")" \
+  "(a2c) FLEET_ADDRESS outranks FLEET_SEAT: only the address seat's row is sent"
+
 # ---- (a3) the writer trigger: a ledger row spawns publish in the background, throttled to one per 5 s ----------
 # The trigger follows EVERY written row (the writer stamps + spawns inside appendRow), so the trigger case reads
 # its own throwaway state dir: the big fixture above would let the spawned publisher send a second put mid-case.

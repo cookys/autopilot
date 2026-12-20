@@ -5348,8 +5348,8 @@ while [ $# -gt 0 ]; do
     --timeout) TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
     --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; IDLE_TIMEOUT_SOURCE="flag"; shift 2 ;;
     --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--hard-timeout requires a duration"; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; HARD_TIMEOUT_SOURCE="flag"; shift 2 ;;
-    --publish-branch) [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != --* ]] \
-      || die_precondition "--publish-branch requires a non-empty remote name (the remote a committed candidate branch is pushed to, never force)"; PUBLISH_BRANCH="$2"; shift 2 ;;
+    --publish-branch) [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] \
+      || die_precondition "--publish-branch requires a non-empty remote name that does not start with a dash (a leading-dash value is a Git option, not a remote — it could make git push its configured default instead of the classified candidate)"; PUBLISH_BRANCH="$2"; shift 2 ;;
     --gate-rules) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--gate-rules requires a non-empty file path"; GATE_RULES_FILE="$2"; shift 2 ;;
     --role-kit) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--role-kit requires a non-empty directory path"; ROLE_KIT_DIR="$2"; shift 2 ;;
     --commit-quiet-secs) COMMIT_QUIET_SECS="${2:-}"; shift 2 ;;
@@ -8839,23 +8839,49 @@ offload_watch_outer_timeout() { # $1 = effective watch bound (seconds)
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
+# Refusal accounting: the JSON below certifies ZERO activity, which is only true BEFORE
+# any task is created. OFFLOAD_TASK_ID/OFFLOAD_PHASE are maintained by offload_run: once
+# a task exists the controller reports the actual phase and task id, and every counter
+# whose true value depends on the remote run is null ("unknown"), never a false 0 — a
+# false zero after submission can cause a duplicate dispatch.
 offload_refuse() { # $1 reason  $2 detail
   local reason="$1" detail="${2:-}"
-  printf '{ "status": "refused", "reason": "%s", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null, "offload": { "target": "%s", "source": "%s", "phase": "send", "refused": "%s" } }\n' \
+  local phase="${OFFLOAD_PHASE:-send}"
+  local task_json="null"
+  [ -n "${OFFLOAD_TASK_ID:-}" ] && task_json="\"$(_flat_json_escape "$OFFLOAD_TASK_ID")\""
+  # A refusal is a NON-COMMITTED result: the frozen-contract validator requires branch
+  # null for every non-committed result, so the controller emits null here too — the
+  # requested branch string on a refusal would be rejected by the controller's own validator.
+  local branch_json="null"
+  local dispatcher_called="false" model_calls="0" mutation_attempts="0" gate_attempts="0" resources_created="0"
+  if [ "$phase" != "send" ]; then
+    # After submission the dispatcher HAS been called (the task was created) and the
+    # remote activity counts are unknown, not zero. The counters may be emitted as null:
+    # consumers validate required-field PRESENCE, not a closed value set, and a false 0
+    # after submission is the duplicate-dispatch hazard this refuses.
+    dispatcher_called="true"; model_calls="null"; mutation_attempts="null"; gate_attempts="null"; resources_created="null"
+  fi
+  printf '{ "status": "refused", "reason": "%s", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": %s, "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null, "offload": { "target": "%s", "source": "%s", "task": %s, "phase": "%s", "refused": "%s" } }\n' \
     "$(_flat_json_escape "$reason")" \
     "$(declare -F dispatch_fleet_task_json >/dev/null 2>&1 && dispatch_fleet_task_json "${PROMPT_FILE:-}" || printf 'null')" \
-    "$(current_runner_name)" "$(_flat_json_escape "${MODEL:-}")" "$(_flat_json_escape "${BRANCH:-}")" "$(_flat_json_escape "${BASE:-}")" \
+    "$(current_runner_name)" "$(_flat_json_escape "${MODEL:-}")" "$branch_json" "$(_flat_json_escape "${BASE:-}")" \
     "$(_flat_json_escape "${detail:-$reason}")" \
+    "$dispatcher_called" "$model_calls" "$mutation_attempts" "$gate_attempts" "$resources_created" \
     "${EFFECTIVE_SKILL_MODE:-off}" "${SKILLS_INJECTED_JSON:-[]}" \
     "$([ -n "${DISPATCH_RUN_ID:-}" ] && printf '"%s"' "$(_flat_json_escape "$DISPATCH_RUN_ID")" || printf 'null')" \
     "$([ "${IS_PI:-0}" -eq 1 ] 2>/dev/null && printf '"rpc"' || printf 'null')" \
-    "$(_flat_json_escape "$OFFLOAD_TARGET")" "$(_flat_json_escape "$OFFLOAD_TARGET_SOURCE")" "$(_flat_json_escape "$reason")"
+    "$(_flat_json_escape "$OFFLOAD_TARGET")" "$(_flat_json_escape "$OFFLOAD_TARGET_SOURCE")" "$task_json" "$(_flat_json_escape "$phase")" "$(_flat_json_escape "$reason")"
   record_task_fail_line "refused" "${detail:-$reason}" "$reason"
   exit 3
 }
 
 offload_run() {
   local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound="" watch_outer=""
+  # Refusal accounting state (offload_refuse reads these): the phase the controller is
+  # in and the id of the task it created, so a post-submission refusal never certifies
+  # zero activity.
+  OFFLOAD_PHASE="send"
+  OFFLOAD_TASK_ID=""
   fleet_bin="$(offload_fleet_bin)"
   command -v "$fleet_bin" >/dev/null 2>&1 \
     || offload_refuse "offload_target_unavailable" "fleet CLI (${fleet_bin}) is not on PATH; the offload target seat cannot be reached — no local fallback (a fallback re-runs the 81%-disk failure mode)"
@@ -8866,6 +8892,14 @@ offload_run() {
   # refused BEFORE any task is created — never silently dropped.
   if [ -n "${GATE_RULES_FILE:-}" ]; then
     offload_refuse "offload_gate_rules_unsupported" "--gate-rules arms a local per-turn gate; the offload payload carries no gate configuration the executor can enforce — gated dispatches must run local (unset --gate-rules, or unset the offload target)"
+  fi
+
+  # Strict-contract offloads: the contract is enforced by the LOCAL strict postchecks
+  # (run_strict_contract_postchecks) and never travels in the offload payload, so an
+  # executor could report committed without ever enforcing it. Refuse BEFORE task
+  # creation — the same fail-closed shape as the gate-rules refusal above.
+  if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
+    offload_refuse "offload_strict_contract_unsupported" "--strict-contract enforcement (contract checks, scope limits, strict postchecks) runs on the LOCAL rail only; the offload payload carries no contract the executor can enforce — strict-contract dispatches must run local (unset --strict-contract, or unset the offload target)"
   fi
 
   # --- payload: task, branch, base, runner, model, effort, timeouts, brief (+ref) ---
@@ -8953,9 +8987,15 @@ process.stdin.on("end", () => {
   if (m) process.stdout.write(m[0]);
 });' 2>/dev/null)"
   if [ -z "$task_id" ]; then
+    # The create call may still have created a task server-side (an unreadable reply):
+    # from here on the receipt reports phase "submitted" and the unknown counters —
+    # never a false zero that could cause a duplicate dispatch.
+    OFFLOAD_PHASE="submitted"
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
     offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} returned no task id: $(printf '%s' "$out" | head -n 1)"
   fi
+  OFFLOAD_TASK_ID="$task_id"
+  OFFLOAD_PHASE="submitted"
   rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
@@ -9061,6 +9101,13 @@ process.stdin.on("end", () => {
       # prevent this; only the sha equality can).
       offload_refuse "offload_receipt_binding_failed" "fetched head ${head_sha} != this round's receipt sha ${receipt_sha}; the branch moved after the receipt — refusing another round's commits as this round's result"
     fi
+    # Base binding: the fetched commit must DESCEND from the submitted base sha. The
+    # payload carried base_sha (the resolved base this round was dispatched against);
+    # an executor working from a stale checkout would otherwise return an accepted
+    # result whose commit never contained the base — accepted against the wrong base.
+    if [ -n "$base_sha" ] && ! git merge-base --is-ancestor "$base_sha" "$receipt_sha" 2>/dev/null; then
+      offload_refuse "offload_base_binding_failed" "fetched commit ${receipt_sha} does not descend from the submitted base ${base_sha}; the executor ran against a stale base — refusing the result as bound to the wrong base"
+    fi
     # Local re-derivation of the stats (invariant 2: never trust the remote's numbers).
     # `git show --numstat --format=` handles the parentless-commit edge (a single commit
     # whose parent is empty would make `<sha>^` invalid); an empty diff is all-zero stats.
@@ -9104,16 +9151,18 @@ process.exit(ok ? 0 : 1);
   fi
   # Validate: parseable JSON object; the COMPLETE frozen-contract field set present with
   # status-appropriate usable types. Missing/bad fields = refusal (non-zero exit). The
-  # artifact is bound to THIS round: run_id must equal the receipt run id, the artifact's
-  # status must equal the receipt status, and a committed artifact's branch/commit must
-  # equal the requested branch and the receipt sha (an artifact from another run — or
-  # carrying a different commit, branch or status — fails here).
+  # artifact is bound to THIS round: the artifact run_id must equal the run id this
+  # round SUBMITTED (DISPATCH_RUN_ID, echoed by the executor on the receipt line), the
+  # receipt's own run id must agree with it, the artifact's status must equal the
+  # receipt status, and a committed artifact's branch/commit must equal the requested
+  # branch and the receipt sha. Comparing only against the receipt is not enough: a
+  # mutually consistent receipt+artifact pair from ANOTHER run would pass it.
   rc="$(node -e '
 const fs = require("fs");
 let doc;
 try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { console.log("parse:" + e.message); process.exit(0); }
 if (!doc || typeof doc !== "object" || Array.isArray(doc)) { console.log("not_an_object"); process.exit(0); }
-const [receiptRunId, receiptStatus, receiptSha, branch] = process.argv.slice(2);
+const [receiptRunId, receiptStatus, receiptSha, branch, submittedRunId] = process.argv.slice(2);
 const required = ["status", "runner", "model", "branch", "base", "commit", "files_changed", "insertions", "deletions", "error"];
 const missing = required.filter((k) => !(k in doc));
 if (missing.length) { console.log("missing:" + missing.join(",")); process.exit(0); }
@@ -9136,9 +9185,17 @@ if (doc.status === "committed") {
 }
 if (doc.error !== null && typeof doc.error !== "string") { console.log("bad:error"); process.exit(0); }
 if (doc.status !== receiptStatus) { console.log("bad:status_mismatch"); process.exit(0); }
-if (receiptRunId && doc.run_id !== receiptRunId) { console.log("bad:run_id_mismatch"); process.exit(0); }
+if (submittedRunId) {
+  // The submitted run id binds the WHOLE pair: the artifact AND the receipt line must
+  // both carry it. An artifact whose run_id merely matches a receipt from another run
+  // is still another run'"'"'s result.
+  if (doc.run_id !== submittedRunId) { console.log("bad:run_id_mismatch"); process.exit(0); }
+  if (receiptRunId !== submittedRunId) { console.log("bad:receipt_run_id_mismatch"); process.exit(0); }
+} else if (receiptRunId && doc.run_id !== receiptRunId) {
+  console.log("bad:run_id_mismatch"); process.exit(0);
+}
 console.log("ok");
-' "$result_file" "$receipt_run_id" "$receipt_status" "$receipt_sha" "${BRANCH:-}" 2>/dev/null)"
+' "$result_file" "$receipt_run_id" "$receipt_status" "$receipt_sha" "${BRANCH:-}" "${DISPATCH_RUN_ID:-}" 2>/dev/null)"
   if [ "$rc" != "ok" ]; then
     rm -f "$result_file"; OFFLOAD_TMP_FILE=""
     offload_refuse "offload_result_invalid" "offload result artifact ${artifact_ref} failed validation (${rc})"
@@ -14738,10 +14795,18 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
   [ -n "${BRANCH:-}" ] || { printf 'publish_candidate_branch: BRANCH is empty\n'; return 1; }
   [ -n "$remote" ] || { printf 'publish_candidate_branch: remote name is empty\n'; return 1; }
   [ -n "$commit" ] || { printf 'publish_candidate_branch: classified commit sha is empty\n'; return 1; }
+  # A leading-dash remote is a Git OPTION, not a remote: an option that consumes the
+  # following refspec can make git push its configured default instead of the classified
+  # candidate and still return success. Refuse it here as well as at the parser (the
+  # parser check is first; this is the belt for any other caller of this function).
+  case "$remote" in
+    -*) printf 'publish_candidate_branch: remote %s starts with a dash (a Git option, not a remote)\n' "$remote"; return 1 ;;
+  esac
   # Non-force, explicit refspec from the RECORDED commit: `<sha>:refs/heads/<branch>` on the
   # remote. No `+`, no --force: a diverged same-name remote branch makes git reject the push,
-  # which is the refusal path.
-  push_out="$(git push "$remote" "${commit}:refs/heads/${BRANCH}" 2>&1)" || push_rc=$?
+  # which is the refusal path. `--` terminates Git option parsing before the remote, so no
+  # value can be re-interpreted as an option.
+  push_out="$(git push -- "$remote" "${commit}:refs/heads/${BRANCH}" 2>&1)" || push_rc=$?
   if [ "$push_rc" -ne 0 ]; then
     printf 'publish push failed (rc=%s): %s\n' "$push_rc" "$(printf '%s' "$push_out" | head -n 3 | tr '\n' ' ')"
     return 1

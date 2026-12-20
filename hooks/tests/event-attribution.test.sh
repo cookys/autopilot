@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Event attribution (D12): dispatch manifests and cost.turn rows carry run_id / fleet_task / pool / commit / lane so
 # capacity can attribute tokens to an accepted merge. Seams, end to end: a stub grok worker through the hetero rail

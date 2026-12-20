@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Dirty judgement waits for the runner process tree, and runtime HOME state under
 # .local/state/ is never swept into the wrapper/WIP commit (fleet 01MA6R0SP4).

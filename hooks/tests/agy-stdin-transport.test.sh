@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # agy-stdin-transport.test.sh — every agy prompt rail sends the prompt as ONE stream-json NDJSON line
 # on stdin (lib/agy-stream-json.js), so there is no argv-size ceiling. Stub agy only (no real agy):

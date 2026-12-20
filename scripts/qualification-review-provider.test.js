@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 
 // # RED at 572041858: AssertionError [ERR_ASSERTION]: claude reviewer run succeeds (stderr: model call failed: claude CLI identity unverifiable: JSON envelope has no string `result`) with 1 !== 0 at scripts/qualification-review-provider.test.js:99 via line 470.

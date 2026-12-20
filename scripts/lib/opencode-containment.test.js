@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // opencode deny-all containment (lib/opencode-containment.js, qualification-review-provider.js
 // opencode kind, dispatch-review.sh opencode branch). No real opencode and no network: a stub

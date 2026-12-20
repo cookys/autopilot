@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Frozen D0-T v4.1 Codex author-transport contract (sections 12.3-12.7).
 #

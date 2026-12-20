@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/p2-batch-env.test.sh - BL-0055 P2-3: claude child environment (HOME, CLAUDE*, ANTHROPIC*, XDG), expiresAt and window values, --first/--last range, audit git environment, the batch worker entry. Fake claude only.
 . "$(dirname "$0")/lib.sh"

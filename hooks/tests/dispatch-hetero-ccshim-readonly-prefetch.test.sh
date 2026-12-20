@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-hetero --fleet-readonly on the cc-shim seat: the ticket is PREFETCHED by the rail,
 # exactly like the codex read-only seat already does (shared prefetch_ticket_into_prompt).

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # A managed campaign that passed through BOUNDARY_REJECTED reaches terminal success. Run 1 and the
 # real `--resume` run 2 are separate OS processes over a real ledger / real intake / real

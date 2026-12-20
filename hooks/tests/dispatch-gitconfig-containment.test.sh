@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # RED at ea60a552e: FAIL env_unregistered: AUTOPILOT_GITCONFIG_CONTAINMENT_SH - read in scripts/lib/gitconfig-containment.sh but not in the registry
 # RED at 0ae19923b: check-tmp-residue-registry.js exit 1, 6 findings in scripts/lib/gitconfig-containment.sh (unregistered_prefix gitconfig-containment-raw. gitconfig-containment. gitconfig-containment-s. gitconfig-containment-c. gitconfig-containment-cur. gitconfig-containment-after.)

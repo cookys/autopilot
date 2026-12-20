@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # qc-outcome-gate.test.sh — pre-push outcome stage (BL-0050 S3).
 # RED at 83b77e8c1: FAIL 13 passed, 19 failed — base pre-push has no outcome stage (exit 0 where a refuse was required; missing rerun_red, no test run record, hatch line, selector picks, amended or rebased, Treated as warn, fell back to off, NOT JUDGED, checker sentinel, could not check).

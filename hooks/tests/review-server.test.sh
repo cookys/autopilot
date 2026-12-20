@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tests for the host review server (mods plan P1b row B2, plan R4.1): one detached
 # `python3 -m http.server --bind 127.0.0.1 <port> --directory <home>/review` per host, ensured by the

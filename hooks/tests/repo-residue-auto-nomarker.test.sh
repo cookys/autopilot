@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # repo-residue-auto-nomarker.test.sh — reap --auto may remove an unmarked worktree only when it is
 # clean-integrated, porcelain-clean, idle (no flock, no process cwd/exe/maps), and older than the

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0194 P5 headless contract: exit codes 0-5, --seat-file, --emit-record.
 . "$(dirname "$0")/lib.sh"

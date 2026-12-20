@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # G37 W1 (plan 8): dispatch-review.sh claude-native arm goes through claude-account.js run when the account
 # registry exists. Fake tokens + Node claude shim only; the real ~/.claude and ~/.config/autopilot are never read.

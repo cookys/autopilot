@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # pm-switchboard.test.sh — hermetic tests for scripts/pm-switchboard.js,
 # scripts/pm-inbox-done.js, scripts/lib/pm-inbox-adapter.js,

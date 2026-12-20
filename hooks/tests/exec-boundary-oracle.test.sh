@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Reference-parity test for hooks/exec-boundary.js rule E2: run the fixture corpus plus
 # generated variants through real shells (zsh and bash, sandboxed with a stub rm) and

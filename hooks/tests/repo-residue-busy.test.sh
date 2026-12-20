@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # repo-residue-busy.test.sh — a worktree a process is using (cwd, exe or a mapped file inside it;
 # /proc unreadable counts as in use) is class `busy`: never listed as removable, kept by manual and

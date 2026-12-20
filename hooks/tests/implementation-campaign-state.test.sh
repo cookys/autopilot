@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # RED at base 80377e7f: AssertionError actual 'invalid_mission_claim' expected
 #   'final_panel_seat_unqualified' (unadmitted qc_panel_seats[1] reached claim).

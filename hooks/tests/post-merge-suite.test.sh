@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # post-merge-suite.test.sh — the summary JSON must be written even when the base comparison fails,
 # and the verdict must fail closed (new_red unknown, never green) instead of exiting early.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # ICC P4: hermetic 057 miniature-repository convergence dogfood.
 . "$(dirname "$0")/lib.sh"

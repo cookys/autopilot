@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Card short title, write side: `open-decision.js open --category goal --title <t>` stores an additive `title` (<= 20 code points, refused over, never cut), the open notice
 # to the PM carries it, the PM mirror keeps it, `show` prints it; without --title the card entry is byte-identical to before (no title field).

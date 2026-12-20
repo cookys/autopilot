@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # RED at 48aa19a3fdc8eb21ab3a1036dbc7a32a6a61e0ef: 198 passed, 2 failed — Engine-without-Lane deny had no three-line template and no "This brief is still missing:".
 # Test for hooks/subagent-budget.js - per-lane relay and turn ceilings on Agent dispatch (plan

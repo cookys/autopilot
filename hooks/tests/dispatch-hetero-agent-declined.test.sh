@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Clean no_op (dispatcher ran, exit 0, no commit) is agent_declined, not log-prose auth/rate.
 # Text classify and capability-store writes stay off for that no_op when BROKER_RUNNER is empty.

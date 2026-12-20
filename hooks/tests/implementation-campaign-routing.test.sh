@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
 # BL-0077: composition fixtures make effect admission an explicit adapter.

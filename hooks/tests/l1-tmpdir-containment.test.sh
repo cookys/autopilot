@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # l1-tmpdir-containment.test.sh — KR2 of docs/plans/_archive/2026/10/2026-10-12-tmp-residue-containment.md.
 #

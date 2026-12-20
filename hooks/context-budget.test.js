@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 /**
  * Tests for context-budget: pure lib (backward usage scan, tier decision) +
  * wrapper black-box (opt-in gating, fail-open, T1/T2 exit semantics).

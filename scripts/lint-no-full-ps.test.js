@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // lint-no-full-ps.test.js — negative control + contract pins for scripts/lint-no-full-ps.sh.
 // Deliberately-broken fixtures must be RED before the repo scan is GREEN (evidence-discipline §58).

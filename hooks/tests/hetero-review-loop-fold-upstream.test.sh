@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # suite-timeout-secs: 300
 # hetero-review-loop collect folds a merged-in upstream (develop) out of the generation >= 2 diff:

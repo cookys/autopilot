@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Closeout contract (fleet 01MA5P31X7ZBGZS5WVABSE8FGR):
 #  (a) a committed tip keeps its worktree, result JSON carries "kept": true + "path"

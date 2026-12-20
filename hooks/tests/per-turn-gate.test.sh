@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Test for hooks/per-turn-gate.js - opt-in Stop hook that blocks on a verifier's violations
 # (BL-0055 phase 2, docs/plans/2026-10-24-per-turn-gate-phase2.md). NC1-NC4 and the `violations`

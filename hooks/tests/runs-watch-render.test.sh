@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/runs-watch-render.test.sh — mods plan P1b row B3: `status runs --watch --render` republishes job pages
 # on the four events (new manifest, .exit landing, receipt-<phase>.json appearing / mtime change, task_status_receipt

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # cc-shim --endpoint whose resolved base_url ends in /v1 is precondition_failed
 # before any probe or CLI spawn. anthropic-compatible keeps a /v1 base.

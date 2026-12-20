@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # G37 W2 (plan 8): dispatch-author.sh claude-native arm goes through claude-account.js run when an
 # account registry exists. Node shim only, FAKE- tokens, tempdirs only. No network.

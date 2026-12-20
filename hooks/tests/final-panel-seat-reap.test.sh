@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Final-panel seat artifacts (<git-common-dir>/autopilot/final-panel-seats/<campaign_id>/) are
 # reaped by the store helper and by repo-residue-sweep, never for a resumable campaign, and

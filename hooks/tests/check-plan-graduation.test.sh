@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # check-plan-graduation.test.sh — red-first suite for the plan-graduation lifecycle gate.
 #

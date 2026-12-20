@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tests for the pre-dispatch context-window gate:
 #   scripts/check-context-window.js   (estimator + window resolution + verdict)

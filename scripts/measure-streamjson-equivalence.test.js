@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // BL-0372 Task 2: the measurement instrument. Every test runs with ZERO real claude calls: `run` goes through the claude shim only.
 const test = require('node:test');

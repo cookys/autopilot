@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tip verification: the rail re-runs acceptance at the committed tip.
 # A worker that claims green on a failing command must not be reported done.

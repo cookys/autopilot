@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Mods P1W W1h review fix — engine-driven proof that the REAL adjudicate closure appends proxy
 # decision rows. Reuses the campaign-repair-engine-at-file-cap fixture (real engine + intake + real

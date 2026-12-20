@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // The three suite entry points default to the parallel pool and --serial is one at a time.
 // Dry-run only: no suite file is executed.

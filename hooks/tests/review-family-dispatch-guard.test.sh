@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Dispatch-time family guard (PM go 01M74FDC5Z).
 # The same diff must not be implemented and reviewed, nor implemented and

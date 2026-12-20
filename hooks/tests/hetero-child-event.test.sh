@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/hetero-child-event.test.sh — scripts/lib/hetero-child-event.sh against a stub fleet.
 # Never touches the real fleet: AUTOPILOT_FLEET_BIN points at a stub that appends its argv to a log.

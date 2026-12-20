@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0293: dispatch-review.sh --idle-timeout. A seat whose capture output stops growing is killed
 # (whole process group, no orphan) and reported no_verdict / seat_idle_timeout; a slow but steady

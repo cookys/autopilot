@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Final-panel panel re-run (the resume path) re-dispatches only failed seats: verdicts are re-derived
 # from per-seat artifacts bound to the same packet; negative controls and the attempt budget.

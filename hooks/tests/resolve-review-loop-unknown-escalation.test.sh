@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # resolve-review-loop-unknown-escalation.test.sh — the unknown_escalation knob
 # (plan docs/plans/_archive/2026/09/2026-09-07-unknown-escalation-ladder.md P2, rubric R8/R13).

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Lease progress for dispatch-hetero.sh (fleet task 01M8YECCBY1D3TY3K26JRCZN6H, extends 01M8YBCGKXCDNGZV5ZHHNPTC9E):
 #   accepted event carries lease_due_ms; a new worker commit and a `progress:test` log line become

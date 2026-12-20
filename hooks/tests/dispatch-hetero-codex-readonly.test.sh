@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-hetero --sandbox read-only: the codex seat's OWN CLI read-only policy, for a
 # read-only readback that must not write.

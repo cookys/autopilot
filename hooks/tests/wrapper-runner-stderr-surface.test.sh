@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0229: when a runner rejects a model name, the wrapper must surface the runner's
 # (masked, bounded) stderr on ITS OWN stderr and in the result JSON failure field. Before: the

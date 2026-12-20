@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // G40 D4 CLI layer: passive capture, 429 refusal row, audit field `quota_capture`, gated probe (plan 5.1, 5.3, 9, 10, 21.8).
 //   G40-N9   a stream argv with an event records; a json argv records nothing; a malformed event is dropped; exit code and

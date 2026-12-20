@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 
 // P3 acceptance for `engine-qualify.sh brain` (plan 2026-08-17-brain-seat-exam-suite).

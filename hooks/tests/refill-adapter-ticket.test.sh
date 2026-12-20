@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # refill-adapter-ticket.test.sh — the adapter's per-ticket repo resolution and its error/補位
 # reporting (Fleet-Task 01MA0FT00ECE8GA9NH296BQEPT; plan v6 機制 5, v3 修訂 4/5, v4, v5).

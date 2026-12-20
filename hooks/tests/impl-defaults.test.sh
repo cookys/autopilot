@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # impl-defaults.test.sh — dispatch-hetero.sh implementer defaults go cheap (Fleet task 01M7S1X1TD391XTGJ2Q6SEJN6S).
 #   no --runner (implementer)       -> local / qwen           (hooks/tests/dispatch-hetero-local-default.test.sh)

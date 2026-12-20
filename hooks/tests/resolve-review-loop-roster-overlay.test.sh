@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tests for the roster overlay in resolve-review-loop.sh (scripts/lib/roster-overlay.js):
 # the template is the only roster, a repo file overlays it by whole group.

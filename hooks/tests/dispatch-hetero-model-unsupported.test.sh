@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Codex "model is not supported when using Codex" is a caller model pick, not a login failure.
 # RED before the classifier: the exact ERROR line is unknown (error_category null) or, when the

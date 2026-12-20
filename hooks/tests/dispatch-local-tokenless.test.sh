@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER — dispatch-review / dispatch-author tokenless local endpoint.
 #

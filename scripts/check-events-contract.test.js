@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // Tests for scripts/check-events-contract.js (operator console A1 E4). Every case works on copies in a tempdir.
 const test = require('node:test');

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL cardtrail: `open-decision.js close` keeps the card (status closed, closed_at, answer), `show --id` finds a closed card, `list` hides closed ones
 # unless --all. `close --answer --executor` sends NOTHING (PM ruling 01M6RV0Y02, overridden for panel answers by PM 01M6ZXJYTQ, 2026-11-09): it prints one JSON (the executor's dispatch + the asker's fyi, the

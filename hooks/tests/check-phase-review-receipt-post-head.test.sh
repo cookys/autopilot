@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # check-phase-review-receipt-post-head.test.sh — BL-0377: --post-head-ledger <file> (Mode A past the generation cap)
 # Real git repo + real ledger fixtures. The ledger is a declaration; the checker re-derives commits and paths with git.

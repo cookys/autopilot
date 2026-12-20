@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Review-ledger archive: lib copy, import, status. Temp HOME only.
 # RED at 01bd3ae2a866050d4bab9e3ce51005e658f841b0: the suite cannot load

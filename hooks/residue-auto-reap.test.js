@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 // residue-auto-reap (SessionStart hook, residue auto-reap R3): knobs, skips, throttle + flock, spawn argv, advisory.
 // Real hook process against a fixture repo and a STUB sweep script (the real sweep is not run here; hand A owns it).
 // HOME, AUTOPILOT_LIVE_DIR and the stub sweep all live under a mktemp dir: nothing touches the real ~/.autopilot.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Failure lines from dispatch-hetero: one counted implementer failure, one uncounted
 # engine_unavailable, no call on committed, missing stage-event script keeps the exit

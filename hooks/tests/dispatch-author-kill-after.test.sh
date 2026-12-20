@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # RED at 06d4a8724829c0ed357aeeb96b75d50de8c5f538: grok elapsed=21s exit=124 and claude-native elapsed=20s exit=124, no transport_status timeout, sleepers left (pgrep 3320090 and 3326537). Plain timeout never KILLs a TERM-ignoring child.
 # Kill-after for non-agy dispatch-author runners. A child that ignores TERM

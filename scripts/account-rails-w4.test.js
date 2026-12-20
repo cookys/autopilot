@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // G37 W4 tests (plan 8 W4, N9 for A4 A5 A6 A7 A8): the JS/probe callers go through the account layer when a
 // registry exists. Tempdir only, FAKE- tokens, Node claude shim only; no real home, credential or network.

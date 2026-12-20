@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/runs-watch-inputs.test.sh — mods P1W WATCH-A: the watcher's own inputs reach the published model.json
 # (planned W1g, decision W2a-m, compare W2e-m, sources manifest W1i, marker stage (P2b read side)) plus the

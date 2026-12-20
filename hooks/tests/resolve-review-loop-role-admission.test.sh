@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tests for resolve-review-loop.sh per-role heterogeneous seat routing:
 #   * the consult / discuss seats (tuple discipline, enum, --field, emission)

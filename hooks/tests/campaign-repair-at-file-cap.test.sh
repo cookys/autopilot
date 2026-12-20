@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # campaign repair at the changed-file cap: usage.changed_files is the CUMULATIVE DISTINCT path set
 # vs the campaign base (SET, never summed), and the reducer's ceiling is `usage > max`. A campaign

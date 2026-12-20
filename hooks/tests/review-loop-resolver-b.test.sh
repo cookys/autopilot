@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # review-loop-resolver-b.test.sh — row-39+ contract tests for review-loop resolver-b
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: seam suite with Chinese-family fixture seats (kimi/glm)

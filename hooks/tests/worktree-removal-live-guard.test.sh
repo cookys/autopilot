@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # worktree-removal-live-guard.test.sh — proving tests for:
 #   1. Shared live-process cwd exclusion (/proc/<pid>/cwd readlink only) across every automatic worktree remover.

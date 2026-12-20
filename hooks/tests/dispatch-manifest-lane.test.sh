@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # The run manifest of every dispatch rail records `lane`: $AUTOPILOT_LANE, else the `Lane:` field in the first 8
 # lines of the brief (header form `Engine: x | Role: y | Lane: slug | Size: S` or one field per line), else null.

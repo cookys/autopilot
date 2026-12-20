@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # BL-0146 D4: end to end, a returned head of a review-only campaign in a throwaway repo through the real
 # runCampaignComposition (hooks/tests/lib/review-candidate-driver.js, stub dispatch-review.sh). Both modes:

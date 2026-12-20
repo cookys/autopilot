@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Watch-limit defaults for the local implementer seat (01M9K9EM79K96S5PTNVZQ6WQER).
 # dispatch-hetero.sh local runner with NO --timeout/--idle-timeout/--hard-timeout used to keep

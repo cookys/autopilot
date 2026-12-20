@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # suite-residue-reaper.test.sh — proving test for hooks/tests/lib/suite-residue-reap.sh
 # and its wiring into hooks/tests/run.sh.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # fresh-host-boot.test.sh -- a freshly booted / brand-new host: no TMPDIR contents, no dispatch-runs directory, empty HOME (BL-0336 U1).
 #

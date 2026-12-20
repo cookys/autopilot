@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # dispatch-review.sh opencode quota fail-fast + BL-0287 (printf option error). Stubs only.
 . "$(dirname "$0")/lib.sh"

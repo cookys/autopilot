@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # t15 oracle must judge the candidate in a separate process. The N2 fixture
 # walks caller frames for NONCE and never calls compute_fn; an in-process

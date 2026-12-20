@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Final-panel per-seat reuse is proven ACROSS PROCESSES. Run 1 and the real `--resume` run 2 are
 # separate OS processes over a real ledger / real intake; the review batch dispatcher is the real

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # repo-residue-patch-id.test.sh — cherry-picked dispatch branches are integrated
 # only when every non-merge commit in integration..ref has a stable patch-id

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # RED at 3a72a54dc: verify-turn.js missing; FAIL 0 passed, 1 failed; exit 1.
 # t14 turn-aware constraint verifier (BL-0055 S1).

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Live-pane plan 7.1 identity hand-off 2 -- every dispatch rail that writes a run manifest records
 # session_id = $CLAUDE_CODE_SESSION_ID (null when unset, never a failure). Seam: run each rail end to end

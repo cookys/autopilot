@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # RED at ae262ac9: suite missing; group-S hooks do not enqueue; advisory-relay.js absent
 # RED at 344f91602: unwritable scope close: stderr names id A: 'd-1ed25cdf' not found in output; writable scope card B closed: unexpected 'd-4128b4d2' in output (hook exit 0, 104 passed, 2 failed).

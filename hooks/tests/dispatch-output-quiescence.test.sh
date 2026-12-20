@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # born-from "2026-07-05 late-flush empty_output misclassification fix (BACKLOG third occurrence)"
 # Content-driven invariant: size-stable => settled; bounded empty-grace => honest empty.

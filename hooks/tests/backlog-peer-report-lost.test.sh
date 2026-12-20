@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # backlog-peer-report-lost.test.sh — the pre-push range rule of scripts/check-backlog-entries.js
 # (`--range`, peer_report_lost, R3–R6) and its wiring in .githooks/pre-push.

@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/dispatch-author-upstream-429.test.sh
 # Fleet-Task 01M9QWHG73DD1H2GZ3TJCX2PV9 — when the model gateway rejects with HTTP 429

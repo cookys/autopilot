@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tests for resolve-review-loop.sh review_fresh_context config key (BL-0111).
 # on (default) = a reviewer dispatch that would continue an existing session is refused;

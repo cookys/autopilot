@@ -1,3 +1,4 @@
+// fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // runs-watch-start.test.js -- startWatcherDetached and the launch record (BL-0336 U1, review round 1, points 3, 6, 7):
 //   * every failure of the PARENT process after the record directory exists is written to the launch result (flock missing, the log

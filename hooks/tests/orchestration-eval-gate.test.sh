@@ -1,3 +1,4 @@
+# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # hooks/tests/orchestration-eval-gate.test.sh — BL-0055 S2 harness --gate
 # RED at d7ce15a9e: unmodified harness has no gate_enforce_wants_retry; the NC6 mutant step exited 1 with "gate_enforce_wants_retry missing" before any enforce retry could run.

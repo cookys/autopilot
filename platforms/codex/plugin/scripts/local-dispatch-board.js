@@ -62,8 +62,10 @@
 // re-summed over the MERGED seats, so they never disagree with the rows on screen (grok g2 fleet-total-stale).
 // When the read fails because metrics are not configured on this host, the CLI's own `metrics not configured`
 // line is relayed verbatim on stderr and the exit code is 3 — never a silently empty board. Any other fleet
-// failure is one warn line and the local board prints as if --fleet were absent (exit stays 0). --json merges
-// into seats[] with source "local"|"remote" and adds fleet_local_used.
+// failure is one warn line and the local board prints as if --fleet were absent (exit stays 0). A successful
+// read whose seats[] is empty prints `fleet 上尚無席位發佈 seat.local_dispatch` on stderr (not an unexpected
+// shape) and still merges, so the local board remains. --json merges into seats[] with source "local"|"remote"
+// and adds fleet_local_used.
 //
 // Node >= 20.10, built-ins only.
 
@@ -301,7 +303,11 @@ function buildBoard(o, now, dateStart, rows) {
 // ---- the fleet read (--fleet) ------------------------------------------------------------------------------
 // One row per seat that published seat.local_dispatch (scripts/dispatch-board-publish.js, once per ledger write,
 // 5 s throttled per seat). The reader side is `fleet metrics fleet seat.local_dispatch --json`: the CLI prints
-// every seat's latest value (an array, or {rows:[...]}), or fails with exit 1 and an error line on stderr.
+// {"name":"seat.local_dispatch","seats":[...]} (courier/crates/cli/src/seat_metrics.rs execute_fleet). Each seats[]
+// row is the `metrics get` object plus namespace/courier:
+//   {seat, name, values, window_s, at_ms, age_s, stale, namespace, courier}
+// Older readers also accepted a bare array or {rows:[...]}; those shapes stay. Empty seats is a successful read
+// (JSON --json still exits 0); the board then prints `fleet 上尚無席位發佈 seat.local_dispatch`.
 // Row shapes parsed leniently (numbers only, never a row body):
 //   {"seat": <addr>, "name": "seat.local_dispatch", "values": {running, done_today, refills_today}, ...}
 //     (the `metrics get` row; `metrics fleet` is every seat's latest of that shape)
@@ -367,6 +373,8 @@ function readFleet(env) {
   try { doc = JSON.parse(text); } catch (_) { return { ok: false, notConfigured: false, message: 'fleet metrics fleet did not answer JSON' }; }
   if (Array.isArray(doc)) return { ok: true, rows: doc };
   if (doc && typeof doc === 'object' && Array.isArray(doc.rows)) return { ok: true, rows: doc.rows };
+  // Live `fleet metrics fleet <name> --json` shape: {name, seats:[...]}.
+  if (doc && typeof doc === 'object' && Array.isArray(doc.seats)) return { ok: true, rows: doc.seats };
   if (doc && typeof doc === 'object' && doc.seat !== undefined) return { ok: true, rows: [doc] };
   return { ok: false, notConfigured: false, message: 'fleet metrics fleet answered an unexpected JSON shape' };
 }
@@ -826,7 +834,13 @@ async function main(argv, env) {
       return 3;
     }
     if (!read.ok) warn(read.message);
-    else merged = mergeFleet(seats, read.rows.map(decodeFleetRow).filter((r) => r !== null));
+    else {
+      const fleetRows = read.rows.map(decodeFleetRow).filter((r) => r !== null);
+      if (fleetRows.length === 0) {
+        try { fs.writeSync(2, 'fleet 上尚無席位發佈 seat.local_dispatch\n'); } catch (_) { /* nothing left */ }
+      }
+      merged = mergeFleet(seats, fleetRows);
+    }
   }
   // The gateway merge runs AFTER the fleet merge (fleet-gateway-merge-order): a remote fleet seat is already a
   // board row when the gateway merge looks at it, so its lane:<member> identity resolves through laneIndex

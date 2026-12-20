@@ -24,9 +24,14 @@
 // skipped quietly, once per process. This script always exits 0 and prints nothing but the one JSON line
 // { seat, running, done_today, refills_today, sent } on stdout (with --print no put is made).
 //
-// Trigger: scripts/lib/dispatch-usage.js spawns this in the background after every ledger row write, detached and
-// never waited on; the 5 s per-seat throttle lives in the writer (a timestamp file in the state dir), so a burst
+// Trigger: scripts/lib/dispatch-usage.js spawnBoardPublish, called from appendRow after every written ledger
+// row (hooks that require that module — agent-usage-close, dispatch-model-guard — inherit the same trigger).
+// There is no separate hook registration and no opt-in flag: the trigger is ON by default. Set
+// AUTOPILOT_DISPATCH_BOARD_PUBLISH=off to disable it (tests and probes). The spawn is detached and never
+// waited on; the 5 s per-seat throttle lives in the writer (a timestamp file in the state dir), so a burst
 // of rows costs at most one put per 5 s. Failure is silent by contract: the ledger write is never affected.
+// `fleet metrics fleet seat.local_dispatch --json` then answers {"name":"seat.local_dispatch","seats":[...]};
+// an empty seats array means no seat's put is currently in the hub directory.
 //
 // Node >= 20.10, built-ins only.
 

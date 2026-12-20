@@ -46,12 +46,8 @@
  *
  * BASH-LAUNCH GUARD (BL-0019; applies at EVERY depth, subagents included, and runs before the
  * depth-0-only skip; scripts/lib/bash-launch-rules.js defines the rules):
- *   1. DENY  trailing `&` or `setsid -f` launching a dispatch rail entrypoint (see bash-launch-rules.js)
- *            with no wake-up in the same command (wait-dispatch-results / `wait`) — use the Bash
- *            tool's run_in_background. Non-rail detaches (`setsid nohup bash x.sh`) are untouched.
- *            Exception: a `setsid -f` review/author/hetero/foreman launch carrying every ledger arg
- *            (--ledger --run-id [--stage]) is allowed — its <ledger>.results/<id>.<stage>.exit file is
- *            the wake-up source for the next call (foreman --resume and DISPATCH_DETACH=0 excluded).
+ *   1. detach-no-wake — REMOVED (P0 used-by verdict 12-02~12-19: 純成本, 96 hits). Background
+ *            launches are not judged here anymore.
  *   2. DENY  (BL-0148; was WARN) `pkill -f` / `pgrep -f` whose pattern has no `[x]` self-exclusion bracket —
  *            the pattern matches the Bash tool's own command line, so the call can kill its own shell.
  *            Knob (independent of the gate mode): ~/.autopilot/config.json depth0_delegate_gate.pkill_self_match
@@ -70,7 +66,9 @@
  *            scratchpad and is a group/world-writable directory (mode & 0o022) or owned by another uid. Knob:
  *            depth0_delegate_gate.shared_rm or env AUTOPILOT_BASH_GUARD_SHARED_RM_MODE = off|warn|deny (default warn;
  *            garbage ⇒ warn). Rule 2d's deny wins when both apply.
- *   2f. BLOCK secret-print: Docker/env/config-file/Kubernetes/systemd unit/drop-in dumps. Knob: depth0_delegate_gate.secret_print
+ *   2f. BLOCK secret-print: real credential VALUES only — env dumps, sensitive config/key files, Docker
+ *            Config.Env, Kubernetes secrets, systemd unit Environment. Search patterns and key-name-like
+ *            words are NOT secrets (P0 verdict 12-02~12-19: 誤擋為主, 61 hits). Knob: depth0_delegate_gate.secret_print
  *            or AUTOPILOT_BASH_GUARD_SECRET_MODE = block|warn|off (default block; invalid env ⇒ block).
  *            Use node scripts/safe-inspect.js for masked inspection; docs/guide/safe-inspect.md.
  *   2g. DENY `rm` wrapped in `sh -c` / `bash -c` / `zsh -c` (including standalone `rm` prose inside a heredoc inside `-c`),
@@ -86,8 +84,7 @@
  *            hold the call on a permission prompt that auto-denies. Knob: depth0_delegate_gate.zsh_syntax or
  *            AUTOPILOT_BASH_GUARD_ZSH_MODE = off|warn|deny (default deny; garbage ⇒ deny). Rewrite in POSIX/Bash syntax
  *            or use bash -c with a single-quoted command.
- *   3. WARN  (only when the shell is zsh; never a deny, by owner ruling) a word starting with `=`
- *            or an unquoted glob that matches nothing — zsh aborts the whole line.
+ *   3. zsh-expansion — REMOVED (P0 used-by verdict 12-02~12-19: 純成本, 104 hits).
  * Gate mode `off` silences all rules. Per-rule blocks apply in both gate `warn` and `block` modes.
  *
  * MODES: ~/.autopilot/config.json {"depth0_delegate_gate": {"mode": "off"|"warn"|"block",
@@ -110,9 +107,9 @@ const { record, callFields } = require('./_shared/hook-log');
 const { dedupe } = require('./_shared/hook-output.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
-// Bash-launch hazards (BL-0019): detach-without-wake, pkill -f self-match, bare ls, recursive rm guards, zsh syntax.
+// Bash-launch hazards (BL-0019): pkill -f self-match, bare ls, recursive rm guards, secret-print, zsh syntax.
 const {
-  detectDetachNoWake, detectPkillSelfMatch, detectZshExpansion, detectZshSyntax,
+  detectPkillSelfMatch, detectZshSyntax,
   detectBareLs, detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir,
   detectSecretPrint, detectWrappedRm,
 } = require('../scripts/lib/bash-launch-rules.js');
@@ -338,7 +335,7 @@ function classify(tool, input) {
     hookLogPayload = payload;
     if (!payload || typeof payload !== 'object') process.exit(0);
     // BASH-LAUNCH GUARD (all depths — runs BEFORE the depth-0-only skip below). See header.
-    // Rule 1 denies here; rules 2/3 only collect warnings, which ride along with whatever the
+    // Per-rule blocks deny here; the rest only collect warnings, which ride along with whatever the
     // rest of this hook emits (the read counter and the wait advisory still run).
     const launchWarns = [];
     let rewrittenInput = null;
@@ -366,12 +363,6 @@ function classify(tool, input) {
         cfg.lsMode = 'off';
         // E class (PM 01M9FWHVGD): rm-var / subagent-rm / rm-wrapped / shared-rm are not read from the mode table;
         // they keep their own cfg modes (deny) whatever bash-launch-guard says.
-      }
-      const detach = launchOff ? null : detectDetachNoWake(cmd);
-      if (detach) {
-        const detachRewrite = detach.rewrite ? `\n改寫後的指令（直接照抄）：${detach.rewrite}` : '';
-        emitDeny(`bash-launch-guard (${detach.rule}): ${detach.why}. ${detach.advice}` + gateHint('用 run_in_background 啟動並等完成通知（或 Monitor 觀測），不要 detach 後沒人等', 'hooks/README.md') + detachRewrite);
-        process.exit(0);
       }
       const pk = cfg.pkillMode === 'off' ? null : detectPkillSelfMatch(cmd);
       const pkRewrite = pk && pk.rewrite ? `\n改寫後的指令（直接照抄）：${pk.rewrite}` : '';
@@ -453,19 +444,6 @@ function classify(tool, input) {
           recordGate('bash-footgun-guard', 'warn');
         }
       } else if (zs) launchWarns.push(`bash-launch-guard (${zs.rule}): ${zs.why}${zsRewrite}`);
-      const shellName = path.basename(process.env.AUTOPILOT_BASH_GUARD_SHELL || process.env.SHELL || '');
-      if (shellName === 'zsh') {
-        const zshCwd = typeof payload.cwd === 'string' ? payload.cwd : process.cwd();
-        const z = detectZshExpansion(cmd, zshCwd);
-        if (z) {
-          if (z.rewrite && z.rewrite !== cmd && !detectZshExpansion(z.rewrite, zshCwd)) {
-            cmd = z.rewrite;
-          } else {
-            const zRewrite = z.rewrite ? `\n改寫後的指令（直接照抄）：${z.rewrite}` : '';
-            launchWarns.push(`bash-launch-guard (${z.rule}, warn only): ${z.why}${zRewrite}`);
-          }
-        }
-      }
       if (cmd !== origCmd) {
         rewrittenInput = { ...payload.tool_input, command: cmd };
       }

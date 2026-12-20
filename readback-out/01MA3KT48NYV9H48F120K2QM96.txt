@@ -1,0 +1,85 @@
+# live 讀回 01MA3KT48NYV9H48F120K2QM96 — 2026-12-20
+
+worktree HEAD 50761cdaed（= live autopilot 50761cdaed8a 同版）；branch lane/rb-01MA3KT48N，乾淨。
+evidence sha `c85b4729dd225ab19a74dec4708da1cbdac7a8a5`（Merge feat/digestlock-9: 直派 lane 持 digest 鎖、被殺放鎖，
+2026-12-18T16:03+08）：`git merge-base --is-ancestor c85b4729 HEAD` → 0，**check=sha-in-live OK**。
+
+sandbox 限制：`fleet` binary 不在本沙箱 PATH（`command -v fleet` → 127），live hub  lock 狀態讀不到；
+live 真實 runs/ 目錄不在本沙箱（`~/.autopilot` 不可讀，符合不讀 ~/.claude/credentials 的紅線），
+改為掃共享可讀的 /fast/seats-twgame/tmp/autopilot-dispatch-runs/*.manifest.json（9826 份，lane/role/fleet_task/
+started_epoch/ended_epoch/final_status 齊全）。所有指令前綴 `timeout -k 10 <N>`。
+
+## done_when 逐條
+
+### 1a. 測試中先持鎖時，refill-sweep --dry-run 會把該單列為 skip — **OK（沙箱實跑）**
+
+實際指令（worktree 內 .t/ scratch 當 TMPDIR，fake fleet 經 AUTOPILOT_FLEET_BIN 隔離，sandbox HOME）：
+
+```
+$ TMPDIR=$PWD/.t/rbl-scratch bash hooks/tests/dispatch-hetero-digest-lock.test.sh
+SUITE_RC=0
+control A red: the fix-less entry started the lane beside the held digest lock
+control B red: with the fix removed the sweep re-dispatches the running ticket
+PASS digest lock
+PASS [dispatch-hetero-digest-lock] 0 assertions
+```
+
+suite §2 就是 done_when 的 skip 斷言：live 直派 lane 持 `digest:<ticket>` 時，
+`refill-sweep.sh --dry-run --json` 輸出 `running=1`、`running_source.digest_locks=1`、
+`startable=0`、`candidates=[]`（hooks/tests/dispatch-hetero-digest-lock.test.sh:154-168）。
+§3b 是「先持鎖」（外部 refill member 先 acquire）shape：直派入口對外部持鎖拒絕。
+（suite 的 assertion 以显式 exit code 實作，lib.sh 摘要顯示 "0 assertions" 是計數器未接，非未測。）
+
+### 1b. 直派入口拒絕起跑 — **OK（沙箱實跑，同上 suite）**
+
+suite §3a/§3b：同單第二個直派（无论 holder 是 live lane 還是外部 refill member）輸出
+`{"status":"lane_busy","task":...,"digest_holder":...}`、exit 0、stderr 印 holder、
+runner 未起跑（started 計數不變）、branch 未建立（test.sh:172-217, 227-247）。
+
+### 1c. 拿掉修正後兩條都轉紅 — **OK（沙箱實跑，負控制由 suite 自帶）**
+
+suite §5 兩個 negative control（evidence-discipline §58），mutated copy 把 digest block 的
+gate 條件改 false（拿掉修正）：
+- control A：先持鎖不再擋入口，fix-less 直派照樣起跑（2026-12-18 雙派 shape 重現）→ 綠斷言轉紅；
+- control B：fix-less lane 不持 digest 鎖，sweep dry-run 把在跑的單重新列為 startable（重派 bug）→ 綠斷言轉紅。
+兩條在 rc=0 的 run 中都印出 "control A red: ..." / "control B red: ..."。
+
+### 1d. 上線後一週內 runs/ 不再出現同單同時有 qo lane 與直派 lane — **無法在沙箱完整驗；可讀 manifest 面 OK**
+
+- live 真實 runs/（seat 的 AUTOPILOT_REFILL_DISPATCH_RUN_DIRS）與 fleet hub lock 不在本沙箱
+  （fleet binary 127、~/.autopilot 不可讀），無法直接復驗 5883 讀回的 `digest_locks=31` 現場。原因如上述 sandbox 限制。
+- 可讀共享面 /fast/seats-twgame/tmp/autopilot-dispatch-runs/（c85b4729 merge 後 2210 份 implementer/全角色
+  manifest，2026-12-18T08:03Z 起）扫描结果：
+  - **真正的重派 shape（同單同分支兩個 run 時間重疊）＝ 0 對**（scan: 9826 manifests, same ticket+same branch
+    concurrent pairs = 0）。
+  - 同單不同分支的並存 run（如 bundle/umbrella 單 01MA7R9VKDB3…44 個 branch、01MA7A9WVFY…70 個 branch）
+    是一個單拆多條工作分支的 group handling（同 root campaign job fan-out、-fx retry 配對已排除），
+    不是「同單同時兩條 dispatch lane 做同一份工作」的 bug shape。
+  - 結論：在可讀證據面，上線（2026-12-18）至今約 1.7 天內無 bug shape 復發；但 done_when 的一週觀察窗
+    尚未滿（到期 2026-12-25 左右），且 live seat runs/ 面無法從本沙箱直驗，**此條標「無法在沙箱完整驗」，
+    建議 PM 在 live 席以 refill-sweep --status / fleet lock list 複驗後再結**。
+
+## 改了哪些檔、為什麼（每行一句）
+
+- 無產品碼改動（readback role）。
+- 新增 `readback-out/01MA3KT48NYV9H48F120K2QM96.txt`：本讀回報告。
+- `.t/rbl-scratch/`（未 commit，scratch）：suite 沙箱 TMPDIR。`.scratch/` 曾被外部 reap 清掉，改用 `.t/`。
+
+## 沒做（deferred / out of scope）
+
+- 未在 live 席跑真實 `refill-sweep --dry-run`（沙箱無 fleet binary、live state dir 不可讀）。
+- 未讀 ~/.claude／未印憑證／未 fetch/push（紅線）。
+- 未 commit（harness directive：harness 代為 commit）。
+- 一週觀察窗（1d）未滿，未提前結。
+
+## Tests
+
+0 bash hooks/tests/dispatch-hetero-digest-lock.test.sh   # SUITE_RC=0, PASS digest lock, control A/B red 印出
+0 git merge-base --is-ancestor c85b4729dd225ab19a74dec4708da1cbdac7a8a5 HEAD
+1 command -v fleet   # 127 — sandbox 無 fleet binary，live lock 面無法直驗（如實記錄）
+0 node -e '<manifest scan>'   # 9826 manifests, same-ticket-same-branch concurrent pairs = 0
+
+## Risk
+
+low
+讀回-only、無產品碼改動；唯一未green項是 1d 的一週觀察窗與 live seat runs/ 直驗，受限於沙箱無 fleet binary 與 live state dir，已如實標記並建議 live 席複驗。

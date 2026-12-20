@@ -28,8 +28,11 @@
  * the remind-mode deny. A brief not starting with `Engine:` (Explore etc.) still falls back to `description`
  * and only counts toward the root total.
  *
- * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= lane_dispatch_max (default 40, so
- * the 41st is over); lane turns >= lane_turns_max (1500); root subagent turns in the last 60 min >= root_turns_per_hour_max (2000).
+ * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= the lane's effective dispatch
+ * ceiling — the 14-day per-day p90 of this lane's own recorded dispatch counts (dispatch-count history below) times
+ * 1.25, floored, but never below lane_dispatch_max (default 40, so the 41st is over with no history), so a busy lane's
+ * warning stops crying wolf — LANE DISPATCH CALIBRATION below; lane turns >= lane_turns_max (1500); root subagent turns
+ * in the last 60 min >= root_turns_per_hour_max (2000).
  * RUNAWAY CEILING: runaway_multiple (default 3, 0 = off) no longer denies lane_dispatch_max, lane_turns_max or
  * root_turns_per_hour_max. Those three only add additionalContext in warn mode (a `runaway_block` row is not written for them).
  * Remind mode is opt-in and unchanged: any of those ceilings denies and opens one owner card. Foundation seats in
@@ -49,6 +52,19 @@
  * hit id, or 'ticket-reopen' / 'ticket-budget-10x'); a Budget-Ack pass logs 'override' for the hits
  * it passed. The 14-day tally reads warn/block/override per rule, which is what a warn→block ruling
  * needs; 'appeal' stays a vocabulary slot no runtime emits yet.
+ *
+ * LANE DISPATCH CALIBRATION (Fleet-Task 01M9E7214EB4450HE5XH3CGBDT): lane_dispatch_max is a fixed 40, but the fleet
+ * line dispatched 96 times a day, so the lane warning fired daily and stopped warning anything. Every counted
+ * dispatch of a lane (same exclusion as the tally: reviewers and nested transcripts out) appends one line to
+ * <liveBase>/subagent-budget/dispatch-history.jsonl: {lane, day: <UTC YYYY-MM-DD>, n: <counted dispatches that day>,
+ * at}. Before the lane_dispatch_max check the hook reads the file and keeps, for the lane and the last 14 days
+ * (calendar days ending today), days with n >= 1:
+ *   - config or env explicitly sets lane_dispatch_max => config/env wins, source 'config' (operator override first);
+ *   - fewer than 7 such days => fall back to lane_dispatch_max, source 'default';
+ *   - otherwise ceiling = floor(p90(daily n) * 1.25), where p90 is the nearest-rank ceiling method
+ *     (scripts/lib/capacity-metrics.js p90: index = ceil(0.9*n) - 1), never below lane_dispatch_max so calibration
+ *     only relaxes the ceiling, never tightens it; source 'p90'. The warning names the effective ceiling and its
+ *     source. Every file read/parse error, or a lane name the history does not know, fails open to lane_dispatch_max.
  *
  * TICKET CEILING (warn only, per Fleet-Task): the brief's `Fleet-Task: <26-char ULID>` line (scripts/lib/fleet-task-ref.js
  * findTaskId) names the ticket. Spend = the sum over this session's EARLIER subagent dispatches (the subagents dir this
@@ -93,6 +109,9 @@ const READONLY_AGENT_TYPES = new Set(['probe', 'hands', 'test-runner', 'transcri
 const DEFAULTS = { mode: 'warn', lane_dispatch_max: 40, lane_turns_max: 1500, root_turns_per_hour_max: 2000, runaway_multiple: 3, lane_window_minutes: 360, concurrent_advise_max: 1, per_ticket_usd: 25 };
 // These ceilings only warn. runaway_multiple must not deny them (PM 01M9157ZDD).
 const RUNAWAY_WARN_ONLY = new Set(['lane_dispatch_max', 'lane_turns_max', 'root_turns_per_hour_max']);
+// LANE DISPATCH CALIBRATION: p90 of the lane's per-day dispatch counts over the last 14 days, times this multiple,
+// floored up to lane_dispatch_max. A lane needs at least this many days with at least one dispatch in the window.
+const DISPATCH_CALIBRATION = { windowDays: 14, minDays: 7, multiple: 1.25 };
 const TICKET_REOPEN_WINDOW_MS = 10 * 60 * 1000;
 // Prior starts in the window. 3 means this call is the 3rd reopen.
 const TICKET_REOPEN_BLOCK_AT = 3;
@@ -163,7 +182,10 @@ function loadConfig() {
     return f !== null ? f : DEFAULTS[key];
   };
   cfg.mode = normMode(process.env.AUTOPILOT_SUBAGENT_BUDGET_MODE) || normMode(file.mode) || DEFAULTS.mode;
+  // Explicit = env or config file set lane_dispatch_max (operator override wins over p90 calibration, LANE DISPATCH
+  // CALIBRATION). The DEFAULTS fallback does not count as explicit.
   cfg.lane_dispatch_max = pick('lane_dispatch_max', 'AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX');
+  const laneDispatchMaxExplicit = posInt(process.env.AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX) !== null || posInt(file.lane_dispatch_max) !== null;
   cfg.lane_turns_max = pick('lane_turns_max', 'AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX');
   cfg.root_turns_per_hour_max = pick('root_turns_per_hour_max', 'AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX');
   const runEnv = nonNegInt(process.env.AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE);
@@ -178,7 +200,7 @@ function loadConfig() {
   const ticketEnv = usdValue(process.env.AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD);
   const ticketFile = usdValue(file.per_ticket_usd);
   cfg.per_ticket_usd = ticketEnv !== null ? ticketEnv : (ticketFile !== null ? ticketFile : DEFAULTS.per_ticket_usd);
-  return cfg;
+  return { cfg, laneDispatchMaxExplicit };
 }
 
 // Test-only. Ignored unless AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_MUTANT is exactly 1.
@@ -243,7 +265,7 @@ function advisorySuffix(payload) {
   const mutant = testMutant();
   const { knobOff, liveBase } = require('./live-session-lib.js');
   if (knobOff('AUTOPILOT_AGENT_ACTIVITY') && mutant !== 'activity_off_silent') return '';
-  if (loadConfig().concurrent_advise_max === 0 && mutant !== 'knob_zero_silent') return '';
+  if (loadConfig().cfg.concurrent_advise_max === 0 && mutant !== 'knob_zero_silent') return '';
   const fillMax = fillCeiling(payload);
   const startable = fillMax !== null ? fillMax : floorStartableCount();
   if (startable == null) return '';
@@ -508,6 +530,92 @@ function legacyTicketLedgerFile() {
   return path.join(L.liveBase(), 'subagent-budget', 'ticket-usage.jsonl');
 }
 
+// Lane dispatch history (LANE DISPATCH CALIBRATION): one JSONL line per counted dispatch of a lane,
+// {lane, day: <UTC YYYY-MM-DD>, n: <counted dispatches this lane had that day so far>, at}. Lives with the
+// hook's other live-state files so tests point AUTOPILOT_LIVE_DIR at a sandbox dir.
+function laneDispatchHistoryFile() {
+  const L = require('./live-session-lib.js');
+  return path.join(L.liveBase(), 'subagent-budget', 'dispatch-history.jsonl');
+}
+
+// UTC calendar day of an epoch ms.
+function utcDay(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+// Nearest-rank p90 with the ceiling method (scripts/lib/capacity-metrics.js p90: index = ceil(0.9*n) - 1).
+// Null on an empty list.
+function p90NearestRank(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const idx = Math.ceil(0.9 * sorted.length) - 1;
+  return sorted[Math.max(0, idx)];
+}
+
+// Every parsable row of the dispatch history. Torn or malformed lines are skipped (never an error: the
+// calibration only relaxes a ceiling, and a bad row must not change a dispatch decision).
+function readHistoryRows() {
+  const rows = [];
+  let raw = '';
+  try {
+    raw = fs.readFileSync(laneDispatchHistoryFile(), 'utf8');
+  } catch {
+    return rows; // absent or unreadable: no history
+  }
+  for (const line of raw.split('\n')) {
+    const s = line.trim();
+    if (!s) continue;
+    try {
+      const row = JSON.parse(s);
+      if (row && typeof row === 'object') rows.push(row);
+    } catch { /* skip malformed line */ }
+  }
+  return rows;
+}
+
+// Per-day dispatch counts of one lane over the last `windowDays` calendar days ending at `now`. Days with n < 1 are
+// skipped (a day the lane did not dispatch says nothing about its busy day). Returns [{ day, n }] newest-first.
+// Fails open to [] on any read/parse problem.
+function laneDayCounts(lane, now, windowDays = DISPATCH_CALIBRATION.windowDays) {
+  if (!lane) return [];
+  const today = utcDay(now);
+  const byDay = new Map();
+  for (const row of readHistoryRows()) {
+    if (row.lane !== lane) continue;
+    const n = posInt(row.n);
+    const day = typeof row.day === 'string' ? row.day.trim() : '';
+    if (n === null || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today) continue;
+    byDay.set(day, Math.max(byDay.get(day) || 0, n));
+  }
+  const out = [];
+  for (let i = 0; i < windowDays; i++) {
+    const day = utcDay(now - i * 86400000);
+    const n = byDay.get(day);
+    if (typeof n === 'number' && n >= 1) out.push({ day, n });
+  }
+  return out;
+}
+
+// The effective lane dispatch ceiling: { limit, source: 'config'|'p90'|'default' }. An explicit lane_dispatch_max
+// (env or config file) always wins (operator override first). With fewer than DISPATCH_CALIBRATION.minDays days of
+// history in the window the configured ceiling stands. Otherwise ceiling = floor(p90 * multiple), never below
+// lane_dispatch_max: calibration only relaxes, never tightens. Every error fails open to the configured ceiling.
+function laneDispatchCeiling(lane, cfg, explicit, now) {
+  const base = cfg.lane_dispatch_max;
+  if (explicit) return { limit: base, source: 'config' };
+  try {
+    const days = laneDayCounts(lane, now);
+    if (days.length < DISPATCH_CALIBRATION.minDays) return { limit: base, source: 'default' };
+    const counts = days.map((d) => d.n);
+    const p90 = p90NearestRank(counts);
+    if (p90 === null) return { limit: base, source: 'default' };
+    const calibrated = Math.max(base, Math.floor(p90 * DISPATCH_CALIBRATION.multiple));
+    return { limit: calibrated, source: 'p90' };
+  } catch {
+    return { limit: base, source: 'default' };
+  }
+}
+
 function roleFromBrief(brief) {
   if (typeof brief !== 'string' || !brief) return '';
   const firstLine = brief.split(/\r?\n/, 1)[0];
@@ -585,6 +693,24 @@ function recordTicketLedger(sessionId, entries, now, toolInput = {}) {
       }
     }
   } catch { /* fail-open if ledger cannot be written */ }
+}
+
+// Record this call's counted lane dispatch (LANE DISPATCH CALIBRATION): one append of
+// {lane, day, n: <the lane's counted dispatches today including this one>, at}. `day` is the UTC calendar day
+// of `now`. Fails open: the history only relaxes a ceiling, so a failed write never changes a dispatch decision.
+function recordLaneDispatch(lane, now) {
+  if (!lane) return;
+  try {
+    const file = laneDispatchHistoryFile();
+    const day = utcDay(now);
+    const prev = laneDayCounts(lane, now, 1).find((d) => d.day === day);
+    const n = (prev ? prev.n : 0) + 1;
+    const line = `${JSON.stringify({ lane, day, n, at: new Date(now).toISOString() })}\n`;
+    const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
+    const ensured = ensurePrivateDir(path.dirname(file));
+    if (!ensured.ok) return; // fail-open: never write outside a private dir
+    fs.appendFileSync(path.join(ensured.path, path.basename(file)), line, { mode: 0o600 });
+  } catch { /* fail-open: the history only relaxes a ceiling */ }
 }
 
 function ticketLedgerSpend(ticket) {
@@ -868,7 +994,7 @@ function emitAllowContext(payload, key, text) {
 function run(payload) {
   if (!payload || typeof payload !== 'object') return;
   if (payload.hook_event_name === 'SubagentStop') {
-    const cfg = loadConfig();
+    const { cfg } = loadConfig();
     if (cfg.mode === 'off') return;
     if (process.env.AUTOPILOT_TICKET_BUDGET === '0') return;
     if (typeof payload.session_id !== 'string' || !payload.session_id
@@ -878,7 +1004,7 @@ function run(payload) {
     return;
   }
   if (payload.tool_name !== 'Agent' && payload.tool_name !== 'Task') return;
-  const cfg = loadConfig();
+  const { cfg, laneDispatchMaxExplicit } = loadConfig();
   if (cfg.mode === 'off') return;
   const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
   const brief = typeof input.prompt === 'string' ? input.prompt : '';
@@ -926,6 +1052,13 @@ function run(payload) {
   const reviewer = isReviewer(brief);
   const c = tally(entries, lane, now, COUNT_NESTED_DISPATCHES, ticket, cfg.lane_window_minutes, briefHashOf(brief));
 
+  // Lane dispatch history (LANE DISPATCH CALIBRATION): record this call's counted dispatch of the lane (same
+  // exclusions as the tally: reviewers and nested transcripts out), then resolve the lane's effective ceiling.
+  // Recorded before the ceiling check so a dispatch that trips the ceiling still feeds the next day's calibration.
+  const countedDispatch = Boolean(lane) && !reviewer && c.laneDispatches > 0;
+  if (countedDispatch) recordLaneDispatch(lane, now);
+  const ceiling = laneDispatchCeiling(lane, cfg, laneDispatchMaxExplicit, now);
+
   // Same Fleet-Task reopened 3 or more times inside 10 minutes: the only deny in warn mode.
   if (ticket && c.ticketStartsInWindow >= TICKET_REOPEN_BLOCK_AT) {
     logRows([{ id: 'ticket-reopen' }], payload, 'block');
@@ -968,8 +1101,9 @@ function run(payload) {
   }
 
   const hits = [];
-  if (lane && !reviewer && c.laneDispatches >= cfg.lane_dispatch_max && fillCeiling(payload) === null) {
-    hits.push({ id: 'lane_dispatch_max', scope: lane, actual: c.laneDispatches, limit: cfg.lane_dispatch_max, text: `lane '${lane}' already has ${c.laneDispatches} dispatches (lane_dispatch_max ${cfg.lane_dispatch_max})` });
+  if (lane && !reviewer && c.laneDispatches >= ceiling.limit && fillCeiling(payload) === null) {
+    const src = ceiling.source === 'p90' ? 'p90-calibrated' : ceiling.source === 'config' ? 'config' : 'default';
+    hits.push({ id: 'lane_dispatch_max', scope: lane, actual: c.laneDispatches, limit: ceiling.limit, text: `lane '${lane}' already has ${c.laneDispatches} dispatches (lane_dispatch_max ${ceiling.limit}, ${src})` });
   }
   if (lane && c.laneTurns >= cfg.lane_turns_max) {
     hits.push({ id: 'lane_turns_max', scope: lane, actual: c.laneTurns, limit: cfg.lane_turns_max, text: `lane '${lane}' already used ${c.laneTurns} subagent turns (lane_turns_max ${cfg.lane_turns_max})` });

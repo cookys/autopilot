@@ -1,8 +1,10 @@
 'use strict';
 
 // Gate mode table. hooks/gate-modes.json maps a gate id to block | log | off.
-// An id that is missing stays block. AUTOPILOT_GATE_ASSUME_BLOCK=1 forces block
-// (existing suites). AUTOPILOT_GATE_MODE_<ID> (hyphens become underscores, upper case)
+// An id that is missing stays block, except the retired log-only ids below: those
+// stay off so deleting their keys cannot turn a pure log into a block.
+// AUTOPILOT_GATE_ASSUME_BLOCK=1 forces block (existing suites).
+// AUTOPILOT_GATE_MODE_<ID> (hyphens become underscores, upper case)
 // overrides one id with block, log, or off.
 
 const fs = require('fs');
@@ -11,6 +13,18 @@ const path = require('path');
 
 const TABLE = path.join(__dirname, '..', 'gate-modes.json');
 const MODES = new Set(['block', 'log', 'off']);
+// Former gate-modes.json "log" keys. Absent from the table they are off, never block.
+const RETIRED_LOG_IDS = new Set([
+  'owner-question-guard',
+  'fleet-dispatch-role',
+  'commit-needs-object-id',
+  'size-m-plan',
+  'fleet-task-precondition',
+  'foreground-wait-60s',
+  'bash-footgun-guard',
+  'pm-terminal-call-guard',
+  'hub-state-unknown',
+]);
 const DESTRUCTIVE_TMUX = new Set(['kill-server', 'kill-session', 'kill-window', 'kill-pane']);
 
 let cached = null;
@@ -38,7 +52,9 @@ function gateMode(id) {
   const over = process.env[envKey(id)];
   if (typeof over === 'string' && MODES.has(over.trim())) return over.trim();
   const v = loadTable()[id];
-  return MODES.has(v) ? v : 'block';
+  if (MODES.has(v)) return v;
+  if (RETIRED_LOG_IDS.has(id)) return 'off';
+  return 'block';
 }
 
 function resetGateModeCache() {

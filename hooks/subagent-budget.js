@@ -28,8 +28,12 @@
  * the remind-mode deny. A brief not starting with `Engine:` (Explore etc.) still falls back to `description`
  * and only counts toward the root total.
  *
- * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= lane_dispatch_max (default 40, so
- * the 41st is over); lane turns >= lane_turns_max (1500); root subagent turns in the last 60 min >= root_turns_per_hour_max (2000).
+ * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= the lane's effective dispatch
+ * ceiling — the nearest-rank p90 of this lane's own per-day dispatch counts over the 14 COMPLETED days preceding today
+ * (today excluded, so the ceiling never rises during the day's own spike) times 1.25, or lane_dispatch_max (default 40)
+ * when the lane has too little history or the operator set it explicitly — so a busy lane's
+ * warning stops crying wolf — LANE DISPATCH CALIBRATION below; lane turns >= lane_turns_max (1500); root subagent turns
+ * in the last 60 min >= root_turns_per_hour_max (2000).
  * RUNAWAY CEILING: runaway_multiple (default 3, 0 = off) no longer denies lane_dispatch_max, lane_turns_max or
  * root_turns_per_hour_max. Those three only add additionalContext in warn mode (a `runaway_block` row is not written for them).
  * Remind mode is opt-in and unchanged: any of those ceilings denies and opens one owner card. Foundation seats in
@@ -49,6 +53,35 @@
  * hit id, or 'ticket-reopen' / 'ticket-budget-10x'); a Budget-Ack pass logs 'override' for the hits
  * it passed. The 14-day tally reads warn/block/override per rule, which is what a warn→block ruling
  * needs; 'appeal' stays a vocabulary slot no runtime emits yet.
+ *
+ * LANE DISPATCH CALIBRATION (Fleet-Task 01M9E7214EB4450HE5XH3CGBDT): lane_dispatch_max is a fixed 40, but the fleet
+ * line dispatched 96 times a day, so the lane warning fired daily and stopped warning anything. The hook reads TWO
+ * sources for a lane's per-day dispatch counts. (1) Every non-reviewer dispatch attempt of a lane appends one line to
+ * <liveBase>/subagent-budget/dispatch-history.jsonl: {lane, id: <identity of THIS tool invocation — payload
+ * tool_use_id, else `inv:<random>` from a per-invocation random, else a random uuid; it is NOT the transcript name,
+ * so two concurrent invocations of one session (same transcript snapshot) and repeated denied attempts (no new
+ * transcript) each leave their own distinct event and the day never collapses>, day: <UTC YYYY-MM-DD>, at, corr:
+ * <the correlation identity of the same dispatch in the dispatch-usage ledger — the rail run id
+ * (AUTOPILOT_PARENT_RUN_ID) when the hook runs inside a rail, else the tool invocation id — used to dedupe a
+ * dispatch counted by BOTH sources, independent of which session requests the lane>} — one line per EVENT, the
+ * daily count is the number of DISTINCT ids, so the day never undercounts. A denied attempt records too: the
+ * ceiling saw it. (2) The persistent dispatch-usage ledger (<state dir>/dispatch-usage-YYYYMM.jsonl,
+ * scripts/lib/dispatch-usage.js schema dispatch_usage/1): rows with a requester.lane, deduplicated by run_id — a
+ * lane with days of recorded dispatch activity is calibrated on day one instead of starting at the default. Rows
+ * whose run_id equals a completed day's history corr is the same dispatch and counts once; the requesting session
+ * is never the dedupe key (another session replaying the same dispatch must not count it twice). Before the
+ * lane_dispatch_max check
+ * the hook keeps, for the lane and the 14 COMPLETED days PRECEDING today (today's own growing count never moves the
+ * ceiling during the spike it should catch), days with n >= 1:
+ *   - config or env explicitly sets lane_dispatch_max => config/env wins, source 'config' (operator override first);
+ *   - fewer than 7 such days => fall back to lane_dispatch_max, source 'default';
+ *   - otherwise ceiling = floor(p90(daily n) * 1.25), where p90 is the nearest-rank ceiling method
+ *     (scripts/lib/capacity-metrics.js p90: index = ceil(0.9*n) - 1), with NO floor: a quiet lane's ceiling is quiet
+ *     (that is the point of calibration; an operator who wants 40 sets lane_dispatch_max explicitly); source 'p90'.
+ *     The warning names the effective ceiling and its source. A source file that EXISTS but cannot be read or
+ *     parsed is a FAILURE that goes to the default branch (source 'default'): a partial count that looks calm must
+ *     never calibrate a restrictive ceiling out of unreadable busy history (an absent optional file is not a
+ *     failure). A lane name neither source knows also fails open to lane_dispatch_max.
  *
  * TICKET CEILING (warn only, per Fleet-Task): the brief's `Fleet-Task: <26-char ULID>` line (scripts/lib/fleet-task-ref.js
  * findTaskId) names the ticket. Spend = the sum over this session's EARLIER subagent dispatches (the subagents dir this
@@ -93,6 +126,10 @@ const READONLY_AGENT_TYPES = new Set(['probe', 'hands', 'test-runner', 'transcri
 const DEFAULTS = { mode: 'warn', lane_dispatch_max: 40, lane_turns_max: 1500, root_turns_per_hour_max: 2000, runaway_multiple: 3, lane_window_minutes: 360, concurrent_advise_max: 1, per_ticket_usd: 25 };
 // These ceilings only warn. runaway_multiple must not deny them (PM 01M9157ZDD).
 const RUNAWAY_WARN_ONLY = new Set(['lane_dispatch_max', 'lane_turns_max', 'root_turns_per_hour_max']);
+// LANE DISPATCH CALIBRATION: nearest-rank p90 of the lane's per-day dispatch counts over the 14 COMPLETED days
+// preceding today, times this multiple, with NO floor (a quiet lane's ceiling is quiet). A lane needs at least this
+// many of those days with at least one dispatch in the window.
+const DISPATCH_CALIBRATION = { windowDays: 14, minDays: 7, multiple: 1.25 };
 const TICKET_REOPEN_WINDOW_MS = 10 * 60 * 1000;
 // Prior starts in the window. 3 means this call is the 3rd reopen.
 const TICKET_REOPEN_BLOCK_AT = 3;
@@ -163,7 +200,10 @@ function loadConfig() {
     return f !== null ? f : DEFAULTS[key];
   };
   cfg.mode = normMode(process.env.AUTOPILOT_SUBAGENT_BUDGET_MODE) || normMode(file.mode) || DEFAULTS.mode;
+  // Explicit = env or config file set lane_dispatch_max (operator override wins over p90 calibration, LANE DISPATCH
+  // CALIBRATION). The DEFAULTS fallback does not count as explicit.
   cfg.lane_dispatch_max = pick('lane_dispatch_max', 'AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX');
+  const laneDispatchMaxExplicit = posInt(process.env.AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX) !== null || posInt(file.lane_dispatch_max) !== null;
   cfg.lane_turns_max = pick('lane_turns_max', 'AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX');
   cfg.root_turns_per_hour_max = pick('root_turns_per_hour_max', 'AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX');
   const runEnv = nonNegInt(process.env.AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE);
@@ -178,7 +218,7 @@ function loadConfig() {
   const ticketEnv = usdValue(process.env.AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD);
   const ticketFile = usdValue(file.per_ticket_usd);
   cfg.per_ticket_usd = ticketEnv !== null ? ticketEnv : (ticketFile !== null ? ticketFile : DEFAULTS.per_ticket_usd);
-  return cfg;
+  return { cfg, laneDispatchMaxExplicit };
 }
 
 // Test-only. Ignored unless AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_MUTANT is exactly 1.
@@ -243,7 +283,7 @@ function advisorySuffix(payload) {
   const mutant = testMutant();
   const { knobOff, liveBase } = require('./live-session-lib.js');
   if (knobOff('AUTOPILOT_AGENT_ACTIVITY') && mutant !== 'activity_off_silent') return '';
-  if (loadConfig().concurrent_advise_max === 0 && mutant !== 'knob_zero_silent') return '';
+  if (loadConfig().cfg.concurrent_advise_max === 0 && mutant !== 'knob_zero_silent') return '';
   const fillMax = fillCeiling(payload);
   const startable = fillMax !== null ? fillMax : floorStartableCount();
   if (startable == null) return '';
@@ -508,6 +548,234 @@ function legacyTicketLedgerFile() {
   return path.join(L.liveBase(), 'subagent-budget', 'ticket-usage.jsonl');
 }
 
+// Lane dispatch history (LANE DISPATCH CALIBRATION): one JSONL line per counted dispatch EVENT of a lane,
+// {lane, id: <identity of this tool invocation>, day: <UTC YYYY-MM-DD>, at, corr: <ledger run_id of the same
+// dispatch, or null>}. The daily count is the number of DISTINCT ids recorded for the lane-day, so every line is an
+// independent event: concurrent hook invocations append their own line and the count cannot collapse (a cumulative
+// `n` field would, and a transcript-derived id would — two invocations of one session see the same transcript, and
+// a repeated denied attempt creates no new transcript). An append happens on both sides of the decision (allowed and
+// denied) — the attempt was an eligible dispatch the ceiling saw — and reviewers / nested transcripts are excluded
+// exactly as the tally excludes them. `corr` is the run_id the dispatch rails stamp on the dispatch-usage ledger
+// row of the same dispatch, so a dispatch recorded in BOTH sources counts once (correlation, never session). Lives
+// with the hook's other live-state files so tests point AUTOPILOT_LIVE_DIR at a sandbox dir.
+function laneDispatchHistoryFile() {
+  const L = require('./live-session-lib.js');
+  return path.join(L.liveBase(), 'subagent-budget', 'dispatch-history.jsonl');
+}
+
+// The persistent dispatch-usage ledger (scripts/lib/dispatch-usage.js, schema dispatch_usage/1): every dispatch the
+// rails start appends one row with started_at, run_id and (when the rail knew it) requester.lane. This hook reads it
+// so a lane with days of recorded dispatch activity is calibrated on day one instead of starting at the default.
+// Same dir resolution as the writer: an explicit AUTOPILOT_STATE_DIR wins; an AUTOPILOT_LIVE_DIR without it is the
+// test-isolation request the writer honours (lib/dispatch-usage.js ledgerDir).
+function dispatchUsageLedgerFiles(now) {
+  const env = process.env;
+  let dir;
+  if (env.AUTOPILOT_STATE_DIR) dir = env.AUTOPILOT_STATE_DIR;
+  else if (env.AUTOPILOT_LIVE_DIR) dir = env.AUTOPILOT_LIVE_DIR;
+  else dir = require('../scripts/lib/state-dir.js').stateDir(env);
+  const months = new Set();
+  for (let i = 0; i <= DISPATCH_CALIBRATION.windowDays; i++) {
+    const d = new Date(now - i * 86400000);
+    months.add(`${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+  }
+  return [...months].sort().map((ym) => path.join(dir, `dispatch-usage-${ym}.jsonl`));
+}
+
+// UTC calendar day of an epoch ms.
+function utcDay(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+// Nearest-rank p90 with the ceiling method (scripts/lib/capacity-metrics.js p90: index = ceil(0.9*n) - 1).
+// Null on an empty list.
+function p90NearestRank(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const idx = Math.ceil(0.9 * sorted.length) - 1;
+  return sorted[Math.max(0, idx)];
+}
+
+// Every parsable row of the dispatch history. Torn or malformed lines are skipped silently (a truncated tail of one
+// append must not sink the calibration), but the file is an all-or-nothing source: a FILE that exists yet cannot be
+// read, or whose EVERY nonempty line is malformed (no valid records at all), is a FAILURE, not "no history" —
+// readHistoryRows() returns { rows, failed } and the caller propagates `failed` to the default-ceiling branch. A
+// file with even one valid row counts as parsed (its bad lines stay skipped). Only ENOENT (an absent optional
+// file) is not a failure.
+function readHistoryRows() {
+  const rows = [];
+  let sawLine = false;
+  let badLine = false;
+  let raw;
+  try {
+    raw = fs.readFileSync(laneDispatchHistoryFile(), 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { rows, failed: false }; // absent: no history yet, not a failure
+    return { rows, failed: true }; // exists but unreadable (EACCES, EISDIR, ...): the count below is partial
+  }
+  for (const line of raw.split('\n')) {
+    const s = line.trim();
+    if (!s) continue;
+    sawLine = true;
+    try {
+      const row = JSON.parse(s);
+      if (row && typeof row === 'object') rows.push(row);
+      else badLine = true;
+    } catch { badLine = true; /* skip malformed line */ }
+  }
+  // A file with content but not one parsable object carries no history at all: it failed, whatever it is.
+  return { rows, failed: sawLine && badLine && rows.length === 0 };
+}
+
+// Every parsable row of the dispatch-usage ledgers covering the calibration window, with the same failure
+// discipline as readHistoryRows(): a ledger file the window needs that exists yet cannot be read, or whose content
+// is not JSONL at all, is a FAILURE (returned via `failed`), never a silent "no rows". Absent files are skipped and
+// a torn individual line is skipped (the ledger grows without bound; only the window matters, and one bad line must
+// not change a dispatch decision). Files older than the window are not opened at all.
+function readUsageRows(files, now) {
+  const rows = [];
+  let failed = false;
+  for (const file of files) {
+    let st;
+    try {
+      st = fs.statSync(file);
+    } catch (e) {
+      if (e && e.code === 'ENOENT') continue; // absent: outside the lane's recorded history, not a failure
+      return { rows, failed: true }; // exists but uninspectable: the count below is partial
+    }
+    if (!st.isFile()) { failed = true; continue; }
+    if (st.mtimeMs < now - (DISPATCH_CALIBRATION.windowDays + 2) * 86400000) continue; // too old to hold window rows
+    let raw;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch {
+      failed = true; // exists but unreadable: the count below is partial
+      continue;
+    }
+    let sawLine = false;
+    let fileRows = 0;
+    for (const line of raw.split('\n')) {
+      const s = line.trim();
+      if (!s) continue;
+      sawLine = true;
+      try {
+        const row = JSON.parse(s);
+        if (row && typeof row === 'object') { rows.push(row); fileRows += 1; }
+      } catch { /* one torn line: skipped, the rest of the file still counts */ }
+    }
+    // Parse success is tracked PER FILE: a file that exists with content but not one parsable object is not a
+    // ledger, whatever the files before it yielded (a corrupt monthly file must not be masked by an earlier
+    // file's valid rows — that is a partial count of the window, and a partial count calibrates a restrictive
+    // ceiling out of unreadable busy history).
+    if (sawLine && fileRows === 0) failed = true;
+  }
+  return { rows, failed };
+}
+
+// 已知限制（PM 01MA8S6R5N 裁定：不可達邊角，只記註解、不修）：歷史檔整檔損壞但仍可寫入時，每次派工的事件先
+// 寫入（recordLaneDispatch）後才由本函數解析，新寫入的有效行會掩蓋先前的壞行，整檔損壞不會被偵測——只要檔內
+// 還有一行有效，readHistoryRows 就不報 failed，近 7 天安靜時校準上限可能低到 1（floor(p90*1.25)）而不是預設 40。
+// 此檔只由本 hook 寫入，整檔損壞需磁碟故障或外部竄改，正常操作達不到。
+// Per-day dispatch counts of one lane over the DISPATCH_CALIBRATION COMPLETED days preceding `now` (today excluded:
+// the day's own growing count must not move the ceiling during the spike it is meant to catch). Two sources merge:
+//   1. the dispatch-history events of this hook: {lane, id, day, corr}. The daily count is the number of DISTINCT ids
+//      recorded for that lane-day. No global "already known today" filter: the window below excludes today, so this
+//      call's own event can never count twice, and an id that recurs on a completed day (an old transcript-named
+//      row) stays countable — a session spanning midnight keeps all seven of its historical days (HISTORY-DAY
+//      ISOLATION). A completed day's `corr` values (the ledger identity of the same dispatch) are collected per
+//      day, so source 2 can drop the rows that overlap it WITHOUT ever looking at which session requests the lane.
+//      A corr is registered ONLY after the event's id validates: an event without a valid id is discarded, and its
+//      corr must never suppress a matching valid ledger row (premature correlation registration undercounts the day).
+//   2. the persistent dispatch-usage ledger: a row with a lane slug and a usable started_at is one lane dispatch,
+//      deduplicated by run_id (a start row and its finishing row are the same dispatch). A row whose run_id equals
+//      the corr of a history event on the SAME day is the SAME dispatch recorded in both sources and counts once —
+//      correlation, never the requesting session: another session replaying the same dispatch must not count it
+//      twice (HISTORY-SOURCE OVERLAP). Rows of a dispatch the hook never saw as an invocation (rail rows with their
+//      own run_id namespace) are counted: they are real dispatch activity the history does not own.
+// Days with n < 1 are skipped (a day the lane did not dispatch says nothing about its busy day). Returns
+// [{ day, n }] newest-first. Throws when a source that EXISTS could not be read or parsed (PARTIAL-HISTORY
+// FALLBACK): a partial count that looks calm must not calibrate a restrictive ceiling — the caller propagates the
+// failure to the default-ceiling branch. An absent optional file is not a failure.
+function laneDayCounts(lane, now, windowDays = DISPATCH_CALIBRATION.windowDays) {
+  if (!lane) return [];
+  // day -> Set of distinct event ids (source 1) + set of counted run ids (source 2) + set of corr values of the
+  // day's history events (the ledger identities the same day's rows may repeat).
+  const byDay = new Map();
+  const events = (day) => {
+    let e = byDay.get(day);
+    if (!e) { e = { ids: new Set(), runs: new Set(), corrs: new Set() }; byDay.set(day, e); }
+    return e;
+  };
+  const hist = readHistoryRows();
+  const histDayOk = /^\d{4}-\d{2}-\d{2}$/;
+  for (const row of hist.rows) {
+    if (!row || row.lane !== lane) continue;
+    const day = typeof row.day === 'string' ? row.day.trim() : '';
+    if (!histDayOk.test(day)) continue;
+    const id = typeof row.id === 'string' ? row.id : null;
+    // An event the calibration can never use — no valid event id, or a non-string corr it could never dedupe on —
+    // is DISCARDED, and its corr is NEVER registered: registering it first would suppress the matching valid
+    // ledger row of the same day and undercount that day (premature correlation registration). Validate the id
+    // BEFORE the corr; only then does the corr count as this day's ledger identity.
+    if (!id) continue;
+    if (typeof row.corr === 'string' && row.corr.trim()) events(day).corrs.add(row.corr.trim());
+    events(day).ids.add(id);
+  }
+  if (hist.failed) throw new Error(`dispatch history exists but is unreadable: ${laneDispatchHistoryFile()}`);
+  const usage = readUsageRows(dispatchUsageLedgerFiles(now), now);
+  for (const row of usage.rows) {
+    const req = row && row.requester && typeof row.requester === 'object' ? row.requester : null;
+    if (!req) continue;
+    const lane2 = typeof req.lane === 'string' ? req.lane.trim() : '';
+    if (lane2 !== lane) continue;
+    const ms = Number.isInteger(row.started_at) ? row.started_at * 1000
+      : (Number.isInteger(row.ended_at) ? row.ended_at * 1000 : null);
+    if (ms === null || ms <= 0) continue;
+    const day = utcDay(ms);
+    const runId = typeof row.run_id === 'string' && row.run_id.trim() ? row.run_id.trim() : null;
+    if (runId) {
+      const e = events(day);
+      if (e.corrs.has(runId)) continue; // the same dispatch a history event of this day already owns: correlation, any session
+      if (e.runs.has(runId)) continue; // a start row and its finishing row are one dispatch
+      e.runs.add(runId);
+    } else {
+      events(day).ids.add(`usage:${ms}:${row.provider_session_id || ''}`); // no run_id: count the row once by its provider session
+    }
+  }
+  if (usage.failed) throw new Error('dispatch-usage ledger files exist but are unreadable');
+  const out = [];
+  // The window is the `windowDays` COMPLETED days preceding today: i runs from 1, so `now`'s own day is excluded.
+  for (let i = 1; i <= windowDays; i++) {
+    const day = utcDay(now - i * 86400000);
+    const e = byDay.get(day);
+    const n = e ? e.ids.size + e.runs.size : 0;
+    if (n >= 1) out.push({ day, n });
+  }
+  return out;
+}
+
+// The effective lane dispatch ceiling: { limit, source: 'config'|'p90'|'default' }. An explicit lane_dispatch_max
+// (env or config file) always wins (operator override first). With fewer than DISPATCH_CALIBRATION.minDays days of
+// history in the window the configured ceiling stands. Otherwise ceiling = floor(p90 * multiple) over the COMPLETED
+// days only, with NO floor: a quiet lane's ceiling is quiet (that is the point of calibration). laneDayCounts
+// THROWS when a source that exists could not be read or parsed (PARTIAL-HISTORY FALLBACK): a partial count that
+// looks calm must never calibrate a restrictive ceiling out of unreadable busy history, so the failure goes to the
+// configured ceiling with source 'default'. Every other error fails open the same way.
+function laneDispatchCeiling(lane, cfg, explicit, now) {
+  const base = cfg.lane_dispatch_max;
+  if (explicit) return { limit: base, source: 'config' };
+  try {
+    const days = laneDayCounts(lane, now, DISPATCH_CALIBRATION.windowDays);
+    if (days.length < DISPATCH_CALIBRATION.minDays) return { limit: base, source: 'default' };
+    const counts = days.map((d) => d.n);
+    const p90 = p90NearestRank(counts);
+    if (p90 === null) return { limit: base, source: 'default' };
+    return { limit: Math.max(1, Math.floor(p90 * DISPATCH_CALIBRATION.multiple)), source: 'p90' };
+  } catch {
+    return { limit: base, source: 'default' };
+  }
+}
+
 function roleFromBrief(brief) {
   if (typeof brief !== 'string' || !brief) return '';
   const firstLine = brief.split(/\r?\n/, 1)[0];
@@ -585,6 +853,45 @@ function recordTicketLedger(sessionId, entries, now, toolInput = {}) {
       }
     }
   } catch { /* fail-open if ledger cannot be written */ }
+}
+
+// The correlation identity of THIS dispatch in the dispatch-usage ledger, or null. A dispatch the rails start
+// (dispatch-hetero / author / review) is keyed by the rail run id, which the rail exports to the child as
+// AUTOPILOT_PARENT_RUN_ID; a depth-0 session's Agent/Task row is keyed by the tool invocation itself
+// (dispatch-model-guard run_id = tool_use_id). The hook stamps the same value on its history event's `corr`, so a
+// dispatch recorded in BOTH sources counts once no matter which session requests the lane (HISTORY-SOURCE OVERLAP).
+// Fails open to null.
+function dispatchCorrelationId(payload) {
+  try {
+    const rail = typeof process.env.AUTOPILOT_PARENT_RUN_ID === 'string' ? process.env.AUTOPILOT_PARENT_RUN_ID.trim() : '';
+    if (rail) return rail;
+    const tui = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
+    return tui || null;
+  } catch {
+    return null;
+  }
+}
+
+// Record this call's lane dispatch event (LANE DISPATCH CALIBRATION): one append of
+// {lane, id: <eventId>, day, at, corr}, where `id` is the identity of THIS tool invocation and `day` is the UTC
+// calendar day of `now`. The daily count is the number of DISTINCT ids recorded for the lane-day, never a
+// cumulative total: every invocation appends its own event and the count cannot collapse — not two concurrent
+// invocations of one session (they see the same transcript snapshot), not repeated denied attempts (a denied
+// attempt creates no new transcript). The caller records on BOTH sides of the decision — an allowed dispatch and a
+// denied one are each eligible dispatches the ceiling saw. `corr` (dispatchCorrelationId) lets the ledger side of
+// the calibration drop the row of this same dispatch. Fails open: the history only informs a ceiling, so a failed
+// write never changes a dispatch decision.
+function recordLaneDispatch(lane, eventId, now, corr) {
+  if (!lane || !eventId) return;
+  try {
+    const file = laneDispatchHistoryFile();
+    const day = utcDay(now);
+    const line = `${JSON.stringify({ lane, id: eventId, day, at: new Date(now).toISOString(), corr: corr || null })}\n`;
+    const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
+    const ensured = ensurePrivateDir(path.dirname(file));
+    if (!ensured.ok) return; // fail-open: never write outside a private dir
+    fs.appendFileSync(path.join(ensured.path, path.basename(file)), line, { mode: 0o600 });
+  } catch { /* fail-open: the history only informs a ceiling */ }
 }
 
 function ticketLedgerSpend(ticket) {
@@ -868,7 +1175,7 @@ function emitAllowContext(payload, key, text) {
 function run(payload) {
   if (!payload || typeof payload !== 'object') return;
   if (payload.hook_event_name === 'SubagentStop') {
-    const cfg = loadConfig();
+    const { cfg } = loadConfig();
     if (cfg.mode === 'off') return;
     if (process.env.AUTOPILOT_TICKET_BUDGET === '0') return;
     if (typeof payload.session_id !== 'string' || !payload.session_id
@@ -878,7 +1185,7 @@ function run(payload) {
     return;
   }
   if (payload.tool_name !== 'Agent' && payload.tool_name !== 'Task') return;
-  const cfg = loadConfig();
+  const { cfg, laneDispatchMaxExplicit } = loadConfig();
   if (cfg.mode === 'off') return;
   const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
   const brief = typeof input.prompt === 'string' ? input.prompt : '';
@@ -926,6 +1233,32 @@ function run(payload) {
   const reviewer = isReviewer(brief);
   const c = tally(entries, lane, now, COUNT_NESTED_DISPATCHES, ticket, cfg.lane_window_minutes, briefHashOf(brief));
 
+  // Lane dispatch history (LANE DISPATCH CALIBRATION): this call IS one dispatch attempt of the lane — the first of
+  // an empty window included — so every non-reviewer attempt with a lane records ONE event before the ceiling check
+  // (a denied attempt is an eligible dispatch the ceiling saw, and recording it keeps the history honest). The event
+  // id is the identity of THIS tool invocation, never a transcript name: two concurrent invocations of one session
+  // see the same transcript snapshot and a repeated denied attempt creates no new transcript, so a transcript-derived
+  // id would collapse both into one event and undercount the day. tool_use_id scopes the id to the invocation; when
+  // the payload carries none, a per-invocation random keeps every attempt distinct. The correlation id (the ledger
+  // run_id of the same dispatch) is stamped on the event so the calibration can dedupe a dispatch counted by BOTH
+  // sources no matter which session requests the lane. Calibration itself reads only the COMPLETED days, so today's
+  // rows never move the ceiling during the day's own spike — and no global "already known today" filter is needed
+  // (it would delete completed-day events whose ids recur today).
+  const dispatchEventId = (function () {
+    if (!lane) return null;
+    const tui = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
+    if (tui) return `inv:${tui}`;
+    try {
+      return `inv:${crypto.randomBytes(8).toString('hex')}`;
+    } catch {
+      return `inv:${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+  })();
+  const countedDispatch = Boolean(lane) && !reviewer;
+  const corr = countedDispatch ? dispatchCorrelationId(payload) : null;
+  if (countedDispatch) recordLaneDispatch(lane, dispatchEventId, now, corr);
+  const ceiling = laneDispatchCeiling(lane, cfg, laneDispatchMaxExplicit, now);
+
   // Same Fleet-Task reopened 3 or more times inside 10 minutes: the only deny in warn mode.
   if (ticket && c.ticketStartsInWindow >= TICKET_REOPEN_BLOCK_AT) {
     logRows([{ id: 'ticket-reopen' }], payload, 'block');
@@ -968,8 +1301,9 @@ function run(payload) {
   }
 
   const hits = [];
-  if (lane && !reviewer && c.laneDispatches >= cfg.lane_dispatch_max && fillCeiling(payload) === null) {
-    hits.push({ id: 'lane_dispatch_max', scope: lane, actual: c.laneDispatches, limit: cfg.lane_dispatch_max, text: `lane '${lane}' already has ${c.laneDispatches} dispatches (lane_dispatch_max ${cfg.lane_dispatch_max})` });
+  if (lane && !reviewer && c.laneDispatches >= ceiling.limit && fillCeiling(payload) === null) {
+    const src = ceiling.source === 'p90' ? 'p90-calibrated' : ceiling.source === 'config' ? 'config' : 'default';
+    hits.push({ id: 'lane_dispatch_max', scope: lane, actual: c.laneDispatches, limit: ceiling.limit, text: `lane '${lane}' already has ${c.laneDispatches} dispatches (lane_dispatch_max ${ceiling.limit}, ${src})` });
   }
   if (lane && c.laneTurns >= cfg.lane_turns_max) {
     hits.push({ id: 'lane_turns_max', scope: lane, actual: c.laneTurns, limit: cfg.lane_turns_max, text: `lane '${lane}' already used ${c.laneTurns} subagent turns (lane_turns_max ${cfg.lane_turns_max})` });

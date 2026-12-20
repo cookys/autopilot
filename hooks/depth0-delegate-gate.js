@@ -359,51 +359,6 @@ function classify(tool, input) {
         process.exit(0);
       }
       if (tmuxHit.block) recordGate('tmux-server-guard', tmuxHit.rule);
-      const launchOff = gateMode('bash-launch-guard') === 'off';
-      if (launchOff) {
-        cfg.pkillMode = 'off';
-        cfg.busyLoopMode = 'off';
-        cfg.lsMode = 'off';
-        // E class (PM 01M9FWHVGD): rm-var / subagent-rm / rm-wrapped / shared-rm are not read from the mode table;
-        // they keep their own cfg modes (deny) whatever bash-launch-guard says.
-      }
-      const detach = launchOff ? null : detectDetachNoWake(cmd);
-      if (detach) {
-        const detachRewrite = detach.rewrite ? `\n改寫後的指令（直接照抄）：${detach.rewrite}` : '';
-        emitDeny(`bash-launch-guard (${detach.rule}): ${detach.why}. ${detach.advice}` + gateHint('用 run_in_background 啟動並等完成通知（或 Monitor 觀測），不要 detach 後沒人等', 'hooks/README.md') + detachRewrite);
-        process.exit(0);
-      }
-      const pk = cfg.pkillMode === 'off' ? null : detectPkillSelfMatch(cmd);
-      const pkRewrite = pk && pk.rewrite ? `\n改寫後的指令（直接照抄）：${pk.rewrite}` : '';
-      if (pk && cfg.pkillMode === 'deny') {
-        emitDeny(`bash-launch-guard (${pk.rule}): ${pk.why}. Set AUTOPILOT_BASH_GUARD_PKILL_MODE=warn|off `
-          + '(or depth0_delegate_gate.pkill_self_match in ~/.autopilot/config.json) to relax.'
-          + gateHint('要殺流程改用 pidfile 或直接 PID；放寬此規則才設 AUTOPILOT_BASH_GUARD_PKILL_MODE=warn', 'hooks/README.md')
-          + pkRewrite);
-        process.exit(0);
-      }
-      if (pk) launchWarns.push(`bash-launch-guard (${pk.rule}): ${pk.why}${pkRewrite}`);
-      const busy = cfg.busyLoopMode !== 'off' && detectBusyLoop(cmd);
-      if (busy && cfg.busyLoopMode === 'deny') {
-        emitDeny('bash-launch-guard (busy-loop): loop can spin continuously.' + gateHint('Wait with run_in_background plus the completion notification, or fleet watch --until-file / --pid', 'docs/dev/ironlaw-to-gate-map.md'));
-        process.exit(0);
-      }
-      if (busy) launchWarns.push('bash-launch-guard (busy-loop): loop can spin continuously');
-      const ls = cfg.lsMode === 'off' ? null : detectBareLs(cmd);
-      const lsRewrite = ls && ls.rewrite !== null
-        ? `\n改寫後的指令（直接照抄）：${ls.rewrite}`
-        : '';
-      if (ls && cfg.lsMode === 'deny') {
-        if (ls.rewrite && ls.rewrite !== cmd && !detectBareLs(ls.rewrite)) {
-          cmd = ls.rewrite;
-        } else {
-          emitDeny(`bash-launch-guard (bare-ls): 裸 ls 會卡住。改 command ls。AUTOPILOT_BASH_GUARD_LS_MODE=warn|off。`
-            + gateHint('改 command ls 或 Glob/Read', 'hooks/README.md'));
-          process.exit(0);
-        }
-      } else if (ls) {
-        launchWarns.push(`bash-launch-guard (${ls.rule}): ${ls.why}${lsRewrite}`);
-      }
       const rv = cfg.rmVarMode === 'off' ? null : detectRecursiveRmVar(cmd);
       const rvRewrite = rv && rv.rewrite ? `\n改寫後的指令（直接照抄）：${rv.rewrite}` : '';
       if (rv && cfg.rmVarMode === 'deny') {
@@ -447,10 +402,8 @@ function classify(tool, input) {
         }
         if (foot !== 'off' && zs.rewrite && zs.rewrite !== cmd && !detectZshSyntax(zs.rewrite)) {
           cmd = zs.rewrite;
-          recordGate('bash-footgun-guard', 'rewritten');
         } else if (foot !== 'off') {
           launchWarns.push(reason);
-          recordGate('bash-footgun-guard', 'warn');
         }
       } else if (zs) launchWarns.push(`bash-launch-guard (${zs.rule}): ${zs.why}${zsRewrite}`);
       const shellName = path.basename(process.env.AUTOPILOT_BASH_GUARD_SHELL || process.env.SHELL || '');

@@ -22,7 +22,15 @@ function isolated(extra = {}) {
 test('unlisted id defaults to block; table ids match the file', () => {
   resetGateModeCache();
   assert.equal(gateMode('secret-print-guard'), 'block');
-  assert.equal(gateMode('owner-question-guard'), 'log');
+  assert.equal(gateMode('owner-question-guard'), 'off');
+  assert.equal(gateMode('fleet-dispatch-role'), 'off');
+  assert.equal(gateMode('commit-needs-object-id'), 'off');
+  assert.equal(gateMode('size-m-plan'), 'off');
+  assert.equal(gateMode('fleet-task-precondition'), 'off');
+  assert.equal(gateMode('foreground-wait-60s'), 'off');
+  assert.equal(gateMode('bash-footgun-guard'), 'off');
+  assert.equal(gateMode('pm-terminal-call-guard'), 'off');
+  assert.equal(gateMode('hub-state-unknown'), 'off');
   assert.equal(gateMode('bash-launch-guard'), 'off');
   assert.equal(gateMode('tmux-server-guard'), 'block');
 });
@@ -53,7 +61,7 @@ test('B: owner-question and commit-needs-object-id log, then block', () => {
   const input = { session_id: 's', transcript_path: tp, last_assistant_message: 'Shall I deploy this now?', stop_hook_active: false };
   delete process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD;
   assert.equal(decide(input, { guardOn: true }), null);
-  assert.match(fs.readFileSync(box.log, 'utf8'), /owner-question-guard/);
+  assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('owner-question-guard'), false);
   process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD = 'block';
   const blockedReply = decide(input, { guardOn: true });
   assert.equal(blockedReply.decision, 'block');
@@ -64,12 +72,29 @@ test('B: owner-question and commit-needs-object-id log, then block', () => {
   const hit = { tool_name: 'mcp__fleet__send', tool_input: { content: '已報 PM 開卡，等操作員' } };
   delete process.env.AUTOPILOT_GATE_MODE_COMMIT_NEEDS_OBJECT_ID;
   assert.equal(promise(hit), null);
-  assert.match(fs.readFileSync(box.log, 'utf8'), /commit-needs-object-id/);
+  assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('commit-needs-object-id'), false);
   process.env.AUTOPILOT_GATE_MODE_COMMIT_NEEDS_OBJECT_ID = 'block';
   const blocked = promise(hit);
   assert.equal(blocked.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(blocked.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：/);
   delete process.env.AUTOPILOT_GATE_MODE_COMMIT_NEEDS_OBJECT_ID;
+  delete process.env.AUTOPILOT_GATE_MODE_LOG;
+});
+
+test('B: missing Role stamps class subagent; block mode denies', () => {
+  const { decide } = require('./fleet-dispatch-class.js');
+  const input = { tool_name: 'mcp__fleet__dispatch', tool_input: { task: 'do the work' } };
+  process.env.AUTOPILOT_GATE_MODE_LOG = isolated().log;
+  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
+  const allowed = decide(input);
+  assert.equal(allowed.hookSpecificOutput.updatedInput.class, 'subagent');
+  assert.match(allowed.hookSpecificOutput.updatedInput.task, /^Role: subagent\n/);
+  assert.equal(allowed.hookSpecificOutput.permissionDecision, undefined);
+  process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE = 'block';
+  const denied = decide(input);
+  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：Role: subagent/);
+  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
@@ -85,7 +110,7 @@ test('B: Size M without Plan is logged; block mode denies', () => {
   const input = { tool_name: 'mcp__fleet__dispatch', cwd: box.home, tool_input: { task: 'Size: M\n沒有 plan' } };
   delete process.env.AUTOPILOT_GATE_MODE_SIZE_M_PLAN;
   assert.equal(decide(input), null);
-  assert.match(fs.readFileSync(box.log, 'utf8'), /size-m-plan/);
+  assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('size-m-plan'), false);
   process.env.AUTOPILOT_GATE_MODE_SIZE_M_PLAN = 'block';
   const denied = decide(input);
   assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
@@ -93,6 +118,23 @@ test('B: Size M without Plan is logged; block mode denies', () => {
   delete process.env.AUTOPILOT_GATE_MODE_SIZE_M_PLAN;
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
   delete process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
+});
+
+test('B: foreground 60s cap logs; block mode denies with a pass line', () => {
+  const { longCallDeny } = require('./_shared/long-call.js');
+  const box = isolated();
+  const payload = { tool_name: 'Bash', tool_input: { command: 'true', timeout: 120000 } };
+  const env = { ...box.env, FLEET_ADDRESS: 'ns/host/ops--claude' };
+  process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
+  delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
+  assert.equal(longCallDeny(payload, env), null);
+  assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('foreground-wait-60s'), false);
+  process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S = 'block';
+  const denied = longCallDeny(payload, env);
+  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：run_in_background:true/);
+  delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
+  delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
 test('B: foreman sleep and liveness-poll deny (restored to block, PM 01M9G8XFF5)', () => {
@@ -149,10 +191,7 @@ test('C: zsh footgun rewrites and allows; a command with no safe rewrite warns',
   });
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stdout, /permissionDecision":"deny/);
-  const out = JSON.parse(r.stdout);
-  const updated = out.hookSpecificOutput && out.hookSpecificOutput.updatedInput;
-  if (updated) assert.match(updated.command, /echo/);
-  else assert.match(`${r.stderr}\n${r.stdout}`, /bash-footgun-guard|zsh-only-syntax/);
+  assert.doesNotMatch(`${r.stderr}\n${r.stdout}`, /bash-footgun-guard/);
 });
 
 test('D: tmux blocks only default-server kill and untargeted destructive subcommands', () => {
@@ -168,7 +207,7 @@ test('D: tmux blocks only default-server kill and untargeted destructive subcomm
 test('recordGate appends one jsonl row', () => {
   const box = isolated();
   process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
-  const file = recordGate('owner-question-guard', 'sample');
+  const file = recordGate('tmux-server-guard', 'sample');
   assert.equal(file, box.log);
   assert.equal(logPath(), box.log);
   delete process.env.AUTOPILOT_GATE_MODE_LOG;

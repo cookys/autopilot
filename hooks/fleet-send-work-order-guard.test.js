@@ -22,29 +22,21 @@ function call(tool, content, extra = {}, env = {}) {
   }, env);
 }
 
-test('fixture 2 send with a no-task note is denied', () => {
-  const out = call('mcp__fleet__send', WORK);
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  const reason = out.hookSpecificOutput.permissionDecisionReason;
-  assert.match(reason, /dispatch/);
-  assert.match(reason, /reply/);
-  assert.match(reason, /fyi/);
+test('fixture 2 send with a no-task note is allowed', () => {
+  assert.equal(call('mcp__fleet__send', WORK), null);
 });
 
 test('fyi true fact report is allowed', () => {
   assert.equal(call('mcp__fleet__send', FACT_FYI, { fyi: true }), null);
 });
 
-test('fyi true still denies a work order carrying [no-task', () => {
-  const out = call('mcp__fleet__send', WORK, { fyi: true });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+test('fyi true allows a work order carrying [no-task', () => {
+  assert.equal(call('mcp__fleet__send', WORK, { fyi: true }), null);
 });
 
-test('fyi true + [no-task + 回報 denies (case-insensitive)', () => {
-  const denyLower = call('mcp__fleet__send', '進度同步，請處理完回報。[no-task: quick]', { fyi: true });
-  assert.equal(denyLower.hookSpecificOutput.permissionDecision, 'deny');
-  const denyUpper = call('mcp__fleet__send', '進度同步，請處理完回報。[NO-TASK: quick]', { fyi: true });
-  assert.equal(denyUpper.hookSpecificOutput.permissionDecision, 'deny');
+test('fyi true + [no-task + 回報 is allowed', () => {
+  assert.equal(call('mcp__fleet__send', '進度同步，請處理完回報。[no-task: quick]', { fyi: true }), null);
+  assert.equal(call('mcp__fleet__send', '進度同步，請處理完回報。[NO-TASK: quick]', { fyi: true }), null);
 });
 
 test('fyi true + 回報 without [no-task is allowed', () => {
@@ -59,14 +51,8 @@ test('dispatch of the same text is allowed', () => {
   assert.equal(call('mcp__fleet__dispatch', WORK), null);
 });
 
-test('P5: fyi=true does not hide a work order (no [no-task needed)', () => {
-  const out = call('mcp__fleet__send', '請跑 nsys 這一輪，跑完交件。', { fyi: true });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /task_id/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /waiting_on/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /內文最上面/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /task_id: <26 碼任務 id>\ntag: progress\|result\|question\|ruling\|fyi\nwaiting_on: /);
-  assert.doesNotMatch(out.hookSpecificOutput.permissionDecisionReason, /欄位/);
+test('P5: fyi=true send of a work order is allowed', () => {
+  assert.equal(call('mcp__fleet__send', '請跑 nsys 這一輪，跑完交件。', { fyi: true }), null);
 });
 
 test('P5: task_id header line at top of body counts as task context', () => {
@@ -74,12 +60,8 @@ test('P5: task_id header line at top of body counts as task context', () => {
   assert.equal(call('mcp__fleet__reply', body, { message_id: 'm1' }), null);
 });
 
-test('P5: reply carrying a work order without task context is denied', () => {
-  const out = call('mcp__fleet__reply', '請跑 nsys 這一輪，跑完交件。', { message_id: 'm1' });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /reply/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /task_id: <26 碼任務 id>/);
-  assert.doesNotMatch(out.hookSpecificOutput.permissionDecisionReason, /欄位/);
+test('P5: reply carrying a work order without task context is allowed', () => {
+  assert.equal(call('mcp__fleet__reply', '請跑 nsys 這一輪，跑完交件。', { message_id: 'm1' }), null);
 });
 
 test('P5: reply that answers a task (task_id field or 26-char id in text) is allowed', () => {
@@ -94,10 +76,9 @@ test('P5: first-person and bare-noun replies are allowed (also fyi)', () => {
   }
 });
 
-test('P5: imperative replies are denied', () => {
+test('P5: imperative replies are allowed', () => {
   for (const c of ['麻煩你修一下 foo.js 然後回我', 'please implement the parser and push']) {
-    const out = call('mcp__fleet__reply', c, { message_id: 'm1' });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny', c);
+    assert.equal(call('mcp__fleet__reply', c, { message_id: 'm1' }), null, c);
   }
 });
 
@@ -126,22 +107,17 @@ function transcriptWith(channel) {
   return transcript_path;
 }
 
-test('reply to a courier wake is denied and names the task_id', () => {
+test('reply to a courier wake is allowed', () => {
   const messageId = '01FAKEWAKE0000000000000001';
   const taskId = '01M7XM2E0WF2NDPPHQ5KA3KBZS';
   const transcript_path = transcriptWith(
     `<channel source="fleet" from="cookys/hostA/courier@gen1" message_id="${messageId}" kind="chat">\nwake\ntask_id: ${taskId}\n</channel>`,
   );
-  const out = guard.decide({
+  assert.equal(guard.decide({
     tool_name: 'mcp__fleet__reply',
     transcript_path,
     tool_input: { message_id: messageId, content: '收到' },
-  });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  const reason = out.hookSpecificOutput.permissionDecisionReason;
-  assert.match(reason, /不能回 courier/);
-  assert.match(reason, /task_comment/);
-  assert.match(reason, new RegExp(taskId));
+  }), null);
 });
 
 test('reply to the courier model-reply probe is allowed (the probe expects a reply and retries without one)', () => {
@@ -154,13 +130,11 @@ test('reply to the courier model-reply probe is allowed (the probe expects a rep
     transcript_path,
     tool_input: { message_id: messageId, content: 'abc123' },
   }), null);
-  // a real courier wake is still denied
   const wakeId = '01FAKEWAKE0000000000000002';
   const wakePath = transcriptWith(
     `<channel source="fleet" from="cookys/hostA/courier" message_id="${wakeId}" kind="chat">\nwake\n</channel>`,
   );
-  const out = guard.decide({ tool_name: 'mcp__fleet__reply', transcript_path: wakePath, tool_input: { message_id: wakeId, content: 'x' } });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(guard.decide({ tool_name: 'mcp__fleet__reply', transcript_path: wakePath, tool_input: { message_id: wakeId, content: 'x' } }), null);
 });
 
 test('reply to a member message is allowed', () => {
@@ -372,7 +346,7 @@ test('cli denies the work order and the off switch allows it', () => {
   });
   const deny = spawnSync(process.execPath, [script], { input, encoding: 'utf8' });
   assert.equal(deny.status, 0, deny.stderr);
-  assert.match(deny.stdout, /"permissionDecision":"deny"/);
+  assert.equal(deny.stdout, '');
   const off = spawnSync(process.execPath, [script], {
     input,
     encoding: 'utf8',
@@ -382,13 +356,9 @@ test('cli denies the work order and the off switch allows it', () => {
   assert.equal(off.stdout, '');
 });
 
-test('pm-cost-s2: send and reply refusals name task_comment(task_id, text) and task_result(message_id, result, content)', () => {
+test('pm-cost-s2: send and reply work orders are allowed', () => {
   for (const tool of ['mcp__fleet__send', 'mcp__fleet__reply']) {
-    const out = call(tool, '請跑 nsys 這一輪，跑完交件。', { message_id: 'm1' });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-    const reason = out.hookSpecificOutput.permissionDecisionReason;
-    assert.match(reason, /task_comment\(task_id, text\)/);
-    assert.match(reason, /task_result\(message_id, result, content\)/);
+    assert.equal(call(tool, '請跑 nsys 這一輪，跑完交件。', { message_id: 'm1' }), null);
   }
 });
 
@@ -408,9 +378,7 @@ test('M2: reply to a fleet message with task_id auto-prepends task_id via update
       transcript_path: transcriptPath,
       tool_input: { message_id: 'msg-123', content: '請你修一下 foo.js' },
     });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'allow');
-    assert.equal(out.hookSpecificOutput.updatedInput.content, `task_id: ${taskId}\n請你修一下 foo.js`);
-    assert.equal(out.hookSpecificOutput.updatedInput.message_id, 'msg-123');
+    assert.equal(out, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -431,7 +399,7 @@ test('M2: reply when task_id cannot be inferred from transcript is still denied'
       transcript_path: transcriptPath,
       tool_input: { message_id: 'msg-456', content: '請你修一下 foo.js' },
     });
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(out, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

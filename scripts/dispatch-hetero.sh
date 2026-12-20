@@ -96,7 +96,8 @@
 #                                              #   $AUTOPILOT_GATEWAY_TOKEN_DIR/<lane> (default
 #                                              #   $HOME/.config/local-llm-gateway/tokens) overrides
 #                                              #   ANTHROPIC_AUTH_TOKEN with its trimmed contents. Result and
-#                                              #   manifest record gateway_token as lane-file or endpoint,
+#                                              #   manifest record gateway_token as lane-file, endpoint or
+#                                              #   no_token (registry no_token endpoint: no bearer carried),
 #                                              #   never the token value.
 #                                              #   *grok*/*composer*→grok, no --model→grok, else agy (*qwen*/*qwq* refused; use cc-shim + --endpoint).
 #                                              #   qoderclicn (EXPLICIT only, never auto): Qoder CLI CN.
@@ -422,7 +423,7 @@
 #               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "capability_refused" | "secret_in_diff" | "scope_violation",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
 #     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (the routing-table implementer endpoint when none), or the listed --endpoint>",   # only when --runner local
-#     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
+#     "gateway_token": "lane-file"|"endpoint"|"no_token",   # only when --runner local; which auth source won (no_token = registry no_token endpoint, no bearer), never the secret
 #     "containment": "...", "contained": true|false,  # teardown-hygiene provenance
 #     "branch": "...", "base": "...", "commit": "...|null",
 #     "files_changed": N, "insertions": N, "deletions": N,
@@ -1071,7 +1072,7 @@ ENDPOINT_SUPPLIED=0
 CCSHIM_CONFIG_TMP=""
 CCSHIM_TOKENLESS=0
 LOCAL_RUNNER=0       # --runner local: public name stays local; the rail is cc-shim
-GATEWAY_TOKEN_SOURCE="" # local only: lane-file | endpoint. Never the token bytes.
+GATEWAY_TOKEN_SOURCE="" # local only: lane-file | endpoint | no_token. Never the token bytes.
 LOCAL_HEALTH_LEASE_JSON="" LOCAL_LEASE_ID="" LOCAL_LEASE_URL="" LOCAL_LEASE_TOKEN_ENV=""
 LOCAL_LEASE_STATUS="null" LOCAL_LEASE_GRANTED=0 LOCAL_LEASE_RELEASED=0 LOCAL_LEASE_RELEASE_ATTEMPTED=0 LOCAL_LEASE_DETAIL=""
 LOCAL_LEASE_HEARTBEATS=0 LOCAL_LEASE_HEARTBEAT_PID="" LOCAL_LEASE_HEARTBEAT_FILE="" LOCAL_LEASE_HEARTBEAT_SLEEP_FILE=""
@@ -7774,30 +7775,42 @@ if [ -n "$ENDPOINT" ]; then
   # Per-lane gateway token (local seats only). A non-empty file wins over the
   # endpoint key. The bytes stay in ANTHROPIC_AUTH_TOKEN; manifest/result record
   # only which source won. set +x so an ambient trace cannot print the value.
+  # Exception: an endpoint the registry marks no_token carries no bearer at all
+  # (01MA8JJ0F257SGTV9FGK9PT0Z8: glm_local no_token=true still auth_failed here —
+  # the env/lane-file token reached the gateway and was refused).
   if [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
     GATEWAY_TOKEN_SOURCE="endpoint"
-    _gw_lane="$LOCAL_LANE"
-    _gw_dir="${AUTOPILOT_GATEWAY_TOKEN_DIR:-${HOME}/.config/local-llm-gateway/tokens}"
-    _gw_file="${_gw_dir}/${_gw_lane}"
-    if [ -f "$_gw_file" ] && [ -s "$_gw_file" ]; then
-      set +x
-      _gw_raw="$(cat "$_gw_file" 2>/dev/null || true)"
-      _gw_raw="${_gw_raw#"${_gw_raw%%[![:space:]]*}"}"
-      _gw_raw="${_gw_raw%"${_gw_raw##*[![:space:]]}"}"
-      if [ -n "$_gw_raw" ]; then
-        ANTHROPIC_AUTH_TOKEN="$_gw_raw"
-        export -n ANTHROPIC_AUTH_TOKEN
-        GATEWAY_TOKEN_SOURCE="lane-file"
+    if local_sandbox_endpoint_no_token "$ENDPOINT"; then
+      # no_token endpoint: no token carried, lane identity (x-lane) is the seat proof.
+      GATEWAY_TOKEN_SOURCE="no_token"
+      CCSHIM_TOKENLESS=1
+    else
+      _gw_lane="$LOCAL_LANE"
+      _gw_dir="${AUTOPILOT_GATEWAY_TOKEN_DIR:-${HOME}/.config/local-llm-gateway/tokens}"
+      _gw_file="${_gw_dir}/${_gw_lane}"
+      if [ -f "$_gw_file" ] && [ -s "$_gw_file" ]; then
+        set +x
+        _gw_raw="$(cat "$_gw_file" 2>/dev/null || true)"
+        _gw_raw="${_gw_raw#"${_gw_raw%%[![:space:]]*}"}"
+        _gw_raw="${_gw_raw%"${_gw_raw##*[![:space:]]}"}"
+        if [ -n "$_gw_raw" ]; then
+          ANTHROPIC_AUTH_TOKEN="$_gw_raw"
+          export -n ANTHROPIC_AUTH_TOKEN
+          GATEWAY_TOKEN_SOURCE="lane-file"
+        fi
+        unset _gw_raw
       fi
-      unset _gw_raw
+      unset _gw_lane _gw_dir _gw_file
     fi
     # Tokenless: a private-range plaintext endpoint, or a loopback one (127.0.0.1, ::1); the local
     # health-probe services carry no bearer (01M99NQP8Z, glm_local resolves as loopback).
-    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
+    if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
+      # Registry no_token: the worker must not carry a bearer even if one arrived by env.
+      unset ANTHROPIC_AUTH_TOKEN
+    elif [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
           && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
       CCSHIM_TOKENLESS=1
     fi
-    unset _gw_lane _gw_dir _gw_file
   elif local_sandbox_endpoint_no_token "$ENDPOINT" && [ -z "$ANTHROPIC_AUTH_TOKEN" ] && [[ "$_ep_json" == *'"token_present":false,'* ]] \
           && [[ "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ]]; then
     # Tokenless when the registry record says no_token (local-sandbox-endpoints.json endpoints.*.no_token).
@@ -11572,8 +11585,10 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #                   CCSHIM_SCOPE_ENV_FILE are the cc-shim test-fixture seams (same shape as
 #                   GROK_FIXTURE_HELPER / AGY_FIXTURE_HELPER above): the suite's stub claude
 #                   records its argv, headers and envelope text through these paths, which the
-#                   worker's `env -i` would otherwise drop. Set ONLY by test harnesses;
-#                   production never sets them.
+#                   worker's `env -i` would otherwise drop. NO_TOKEN_EXPECT_FILE is the same
+#                   kind of seam: a registry no_token suite's stub compares the worker's bearer
+#                   against a sentinel file it must be handed (01MA8JJ0F257SGTV9FGK9PT0Z8).
+#                   Set ONLY by test harnesses; production never sets them.
 #   claude-native — legacy seeded path needs CLAUDE_CODE_OAUTH_TOKEN (seat token, PM 01M7975S),
 #                   AUTOPILOT_TOKEN_SEAT, AUTOPILOT_SESSION_MODE_DIR; active account-registry
 #                   path spawns node scripts/claude-account.js run (which applies its own strict
@@ -11604,6 +11619,7 @@ WORKER_ENV_ALLOWLIST_CCSHIM=(
   CCSHIM_STUB_ENV_FILE
   CCSHIM_STUB_ENVELOPE
   CCSHIM_SCOPE_ENV_FILE
+  NO_TOKEN_EXPECT_FILE
 )
 WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY=(
   CLAUDE_CODE_OAUTH_TOKEN
@@ -12134,9 +12150,15 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     CCSHIM_ENV_FILE="$CCSHIM_ENV_DIR/endpoint.env"
     ( umask 077
       # A listed gateway host gets the fixed placeholder. The personal token is not written.
+      # CCSHIM_TOKENLESS=1 (registry no_token endpoint, 01MA8JJ0F257SGTV9FGK9PT0Z8): the bearer
+      # was unset above, so the env file gets the placeholder too — an unset %q is an empty
+      # expansion, and the write subshell would fail under set -u.
       if [ "${LOCAL_LANE_GATEWAY:-0}" -eq 1 ]; then
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
           "$ANTHROPIC_BASE_URL" "lane" > "$CCSHIM_ENV_FILE"
+      elif [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
+        printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
+          "$ANTHROPIC_BASE_URL" "local-no-auth" > "$CCSHIM_ENV_FILE"
       else
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
           "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$CCSHIM_ENV_FILE"

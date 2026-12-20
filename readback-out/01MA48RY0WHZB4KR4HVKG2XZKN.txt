@@ -1,0 +1,85 @@
+# live 讀回 01MA48RY0WHZB4KR4HVKG2XZKN — 名下收不了尾的單全部處理掉（astra 6.3 工頭統籌）
+
+- 讀回時間：2026-12-20T00:06Z 前後（sandbox 時鐘 07:56–08:06 本地 = UTC 前一日 23:56–00:06 附近）
+- 版別：worktree HEAD = 50761cdaed（與 live 同版，PM 23:52Z 裁示）
+- 資料來源：本機 courier 快取 `/home/seats-twgame/.local/state/fleet/tasks.json`（exported_at 2026-12-19T23:57:15Z）唯讀交叉核對 `task-replica.db`（mode=ro，seq 23929456）。sandbox 內 courier socket 不在（`fleet whoami` 實跑：`courier socket not found`），所有 hub 路徑指令如實記錄失敗原因。
+- 席內定義：assignee = cookys/4124gs-seats-twgame/autopilot--claude。
+
+## 判準 1：名下除了真的在等外部事件的單以外全部結掉 — **FAIL（未達）**
+
+實跑（唯讀 python3 -I 對 tasks.json 計數）：
+
+```
+$ python3 -I .scratch/final2.py
+tasks.json: open_mine=56 waiting=46
+   task:01MA7929WTS0S0H3EB1NCNY98B x14
+   ...
+non-waiting open: 10 {'open': 3, 'running': 5, 'lost': 1, 'result_reported': 1}
+```
+
+- 名下未結 56 張（terminal = done/failed/cancelled/archived 以外）：waiting 46、running 5、open 3、lost 1、result_reported 1。
+- 前次讀回（5883，22:20Z）为 55 張未結；現在 56，沒有收斂趨勢。
+- 「真的在等外部事件」的單：46 張 waiting 全部是 `task:<26碼>` 型（對內任務等待，見判準 2），0 張 `external:`／`time:` 型。replica 交叉核對同數（open_mine=66 因含較舊快照列，waiting=46 一致）。
+- 10 張非 waiting 的未結單（含 lost 1 張、result_reported 1 張）都還在名下，未結掉：
+  - 01M9DQ3B45GF open（上下文生命週期片 2）
+  - 01M9E7214EB4 running（autopilot 工具摩擦）
+  - 01M9N6TWSSY0 lost（清逾期 autopilot）
+  - 01MA2NSH9A62 running、01MA5X66WBNE running、01MA8AQTAHF2 running、01MA8BP95HTR running
+  - 01MA664KZZBN open、01MA699B3ZXW open
+  - 01MA6YEPJR0P result_reported（M6 認跨 repo 計畫 trailer）
+- 佐證（本單自身）：replica 內本單 next_step = 「PM 01MA7DZS83 選 A 全面換版（含 ctl）到 bca6361f73，hangar 讀回後逐張讀回結案 by 2026-12-20」，state=waiting。等的是內部班車單 01MA7929WTS0S0…（`[event:release] autopilot@bca6361f73…`，state=open），不是外部事件。
+- 結論：判準 1 要求的「除真外部等待外全部結掉」在 live 資料上未發生。
+
+## 判準 2：每張真的在等的單都改成帶型別、能自己觸發的等待 — **FAIL（型別有、觸發性未達）**
+
+實跑：
+
+```
+$ python3 -I .scratch/analyze2.py   （tasks.json）
+wait kinds: {'task': 46}
+untagged count: 0
+self-refs: 0
+$ python3 -I .scratch/final2.py
+all waiting_on match ^task:<26ulid>$: True
+replica: open_mine=66 waiting=46 all-typed=True
+$ fleet task show 01MA48RY0WHZB4KR4HVKG2XZKN --offline --json
+offline show rc=0; state: waiting | waiting_on: {'raw': 'task:01MA7929WTS0S0H3EB1NCNY98B', 'kind': {'kind': 'task', 'value': '01MA7929WTS0S0H3EB1NCNY98B'}}
+```
+
+- 型別面：46/46 皆 `task:<id>` 型別、0 張未帶型、0 張自指——這半部 OK。
+- 觸發面（能自己觸發）：
+  - 14 張等在同一張 01MA7929WTS0S0…（班車 release 單，state=open）；該目標在 tasks.json 本機快照查不到（unknown），在 replica 解析為 open——目標有效但尚未完成，等它本身算可自觸發（目標結案即放）。
+  - 24 張掛 watch_ids、42 張 wait_lifecycle 為空、4 張已 resolved 卻仍 waiting（01M9G8VWFX、01M9KV5GG8、01M9QYW4XS、01MA2Y7WBD）——wait 已解析但單未動，說明「自己觸發」路徑在 live 上沒有生效。
+  - 2 張 snooze 到時未醒（01M9G8VWFX snooze 1797170350734、01M9QYW4XS snooze 1797523200000）。
+- 判準寫的是「真的在等的單」；名下 46 張等待全部是對內任務等待而非外部事件，依判準 1 的定義這些單根本不該以等待狀態留存。型別合格但等待本身不該存在＋resolved 未觸發，綜合判 FAIL。
+
+## 判準 3：總表在 triage/foreman-final.md — **FAIL（檔案不存在）**
+
+實跑（多根搜尋）：
+
+```
+$ find /home/seats-twgame/projects /fast/seats-twgame/tmp/ap-lane /fast/seats-twgame/tmp/qwen30 \
+       /fast/seats-twgame/hetero-wt /fast/seats-twgame/tmp/ap-lane/clone-rbshared \
+       -maxdepth 8 -name "foreman-final*" -not -path "*/.git/*"
+（零結果）
+$ ls /fast/seats-twgame/tmp/ap-lane/triage/
+converge.json  detail.jsonl  ids.txt  ...  report.md  ...        ← 只有 report.md，無 foreman-final.md
+```
+
+- 本 worktree、PM repo（/home/seats-twgame/projects/autopilot）、ap-lane 工作區、clone-rbshared、hetero-wt 各 tree 皆無 `foreman-final.md`。
+- 最接近的產物是 `/fast/seats-twgame/tmp/ap-lane/triage/report.md`（16KB，2026-12-18 17:33，「autopilot--claude 未結單處置」總表），但路徑與檔名都不符 done_when 指定的 `triage/foreman-final.md`，且不在 repo 內（ap-lane 非 git repo）。
+
+## 無法在沙箱驗的项目（附原因）
+
+- `fleet tasks --assignee … --json`（前次讀回用的指令）：本 sandbox courier socket 不在（`/home/seats-twgame/.local/state/fleet/courier.sock` 不存在），`fleet tasks`、`fleet view task` 的 live 路徑全部回報 `courier socket not found`。改用唯讀本機快取 tasks.json + task-replica.db（read-only URI）達成同等讀回，數值雙源一致。
+- `fleet task done-when <id> show`、結單／改等待等寫入操作：sandbox 禁寫 hub 且任務明示不改產品碼、不 fetch/push，未執行。
+
+## 總結
+
+| 判準 | 結果 |
+|---|---|
+| 1. 除真外部等待外全部結掉 | FAIL：56 張未結，0 張 external 型等待，10 張非 waiting 未結 |
+| 2. 等待帶型別、能自己觸發 | FAIL：型別 46/46 OK，但 resolved/snooze 未自觸發，且這些等待依判準 1 不該存在 |
+| 3. 總表在 triage/foreman-final.md | FAIL：各根搜尋無此檔；僅有 ap-lane/triage/report.md（路徑不符、非 repo 內） |
+
+三條全 FAIL。本單自身也處在「等內部班車單」狀態（waiting_on task:01MA7929WT…），與判準 1 的「等外部事件」定義矛盾——工頭宣稱的收尾在 live 資料上沒有發生。

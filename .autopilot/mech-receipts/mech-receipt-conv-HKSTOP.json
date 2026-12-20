@@ -1,0 +1,69 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-conv-HKSTOP.md@ae644d1bf5e8dc304e968243d42beb318529029d#conv-HKSTOP",
+  "plan_base_sha": "ae644d1bf5e8dc304e968243d42beb318529029d",
+  "trio_artifact": "trio-conv-HKSTOP.json",
+  "pm_ruling": "01MA9JD8DSZNMJFWFXVHQEZQ2Q",
+  "note": "PM ruling 01MA9JD8DSZNMJFWFXVHQEZQ2Q: one single-seat SHIP-AS-IS review (of 60c3a96173f582288158ac0ad26a0b08f9f4110b) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-HKSTOP",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "60c3a96173f582288158ac0ad26a0b08f9f4110b",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=bench 腳本,Codex 鏡像,兩份腳本索引及全部差異中的殘留引用; evidence=交付差異未包含 bench-stop-aggregator.sh,其鏡像或索引列,bench-stop-agg 與 bench-seat 僅為測試識別值,未提供 sync-all 執行結果; conclusion=就所附差異,無 bench 腳本出貨或懸空引用,符合本輪限定審查範圍",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ar1DwM",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7fb21afa6323d7b1a21c9ededa3a729c998a2af7fa9540244b0f0a85910d9506",
+      "head_sha": "60c3a96173f582288158ac0ad26a0b08f9f4110b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "2ef80ede244404e808bed8c0dce9d6eeffa4d37b",
+      "after": "59ccaa5515c4a4ab2574c426772da6e8032c2a3c"
+    },
+    {
+      "path": "hooks/stop-aggregator-needles.txt",
+      "mode": "100644",
+      "before": null,
+      "after": "07b718a12fb5f65b0fe7cdc171bd12eda0bcdeeb"
+    },
+    {
+      "path": "hooks/stop-aggregator-prefilter.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "666199546756e194297dcebb97e3223977b9a164"
+    },
+    {
+      "path": "scripts/check-hook-inventory.js",
+      "mode": "100755",
+      "before": "aab2e750d2bfa1f20f6f0df7b66c80b47f0e319f",
+      "after": "4b6c1394693508b543460dd2302c9519589b91b4"
+    },
+    {
+      "path": "scripts/lib/chain-command.js",
+      "mode": "100644",
+      "before": "8711a801d1c17b9a8e401aeb452ea7a19fdb419e",
+      "after": "3e2917874abb6edf1e650df347bdf009678677c5"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "7137f91258bdd86df940eaf6adc5145fe07497ce",
+      "after": "e99df3b2762f94dfeba683fdce3dfebc2abe4b0d"
+    }
+  ]
+}

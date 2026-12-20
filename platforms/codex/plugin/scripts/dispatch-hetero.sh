@@ -4271,7 +4271,7 @@ sandbox_setup() {
     done
     [ -S "$FLEET_BROKER_DIR/s" ] || return 1
     SANDBOX_ARGV+=(--bind "$FLEET_BROKER_DIR" "$FLEET_BROKER_DIR")
-    SANDBOX_ARGV+=(--setenv PATH "$FLEET_BROKER_DIR/bin:$PATH" --setenv AUTOPILOT_FLEET_READONLY_SOCKET "$FLEET_BROKER_DIR/s")
+    SANDBOX_ARGV+=(--setenv AUTOPILOT_FLEET_READONLY_SOCKET "$FLEET_BROKER_DIR/s")
   fi
   # The gitfile stays read-only inside the sandbox: a writable pointer would let the worker aim the rail's own git at a hostile config.
   [ -f "$WT/.git" ] && SANDBOX_ARGV+=(--ro-bind "$WT/.git" "$WT/.git")
@@ -4395,12 +4395,13 @@ sandbox_setup() {
   # sandbox_setup is only reached with them unset, but the deny-prefix path (and any future
   # env carrier) must not resurrect TMUX / TMUX_PANE / TMUX_TMPDIR inside the sandbox.
   SANDBOX_ARGV+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
-  # depth0-H (a): the PATH the sandboxed worker actually runs with. bwrap inherits the
-  # dispatcher's env (no --clearenv); the only PATH rewrite is the FLEET_READONLY broker
-  # bin, so the effective PATH is the broker bin (when present) over the inherited PATH.
-  # sandbox_gate_bins_json (in emit) resolves the gate executables against this.
+  # depth0-H (a): the PATH the sandboxed worker actually runs with. The effective PATH is
+  # the FLEET_READONLY broker bin (when present) over the inherited PATH; it is INSTALLED
+  # into the sandbox with --setenv PATH so the worker and sandbox_gate_bins_json (in emit)
+  # resolve the gate executables against the same environment the resolver reports.
   SANDBOX_GATE_PATH="$PATH"
   [ -n "${FLEET_BROKER_DIR:-}" ] && SANDBOX_GATE_PATH="$FLEET_BROKER_DIR/bin:$SANDBOX_GATE_PATH"
+  SANDBOX_ARGV+=(--setenv PATH "$SANDBOX_GATE_PATH")
   SANDBOX_ARGV+=(--chdir "$WT" --)
   return 0
 }
@@ -4701,14 +4702,28 @@ NODE
   rm -f -- "$out" "$cfg_path"
 }
 
-# _gb_json_escape: JSON string-escape a value (backslash, then double quote). Gate-bin values
-# are absolute paths, so these two substitutions are sufficient (control characters do not
-# occur in paths). Kept tiny and dependency-free so the gate-bins test can lift the pair
-# verbatim out of this script.
+# _gb_json_escape: JSON string-escape a value — backslash, double quote, and every JSON
+# control character (the C0 range 0x00–0x1F). A path value may legitimately carry control
+# bytes (an attacker-chosen worktree name); raw C0 inside a JSON string is invalid per
+# RFC 8259, so each is escaped (\n \r \t \b \f, else \u00XX via node). Kept tiny and
+# dependency-free so the gate-bins test can lift the pair verbatim out of this script.
 _gb_json_escape() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\b'/\\b}"
+  s="${s//$'\f'/\\f}"
+  # Remaining C0 bytes -> \u00XX. node is the rail's own floor (the resolver itself runs on
+  # it); if node is unavailable the named escapes still stand (fail-open, observation only).
+  # The node pass is one line and no line inside this function may start with `}`: the
+  # gate-bins test lifts this function with a [\s\S]*?\n\} regex, which would truncate at
+  # any line-leading brace and emit a syntax error into the lifted harness.
+  if command -v node >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write(d.replace(/[\x00-\x1f]/g,ch=>"\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"))));')" || true
+  fi
   printf '%s' "$s"
 }
 
@@ -4752,7 +4767,10 @@ sandbox_gate_bins_json() {
     _out="$_out\"$_name\": \"$_val\""
   done
   for _name in "${_gate_scripts[@]}"; do
-    if [ -f "$SELF_DIR/$_name" ]; then
+    # Executable resolution, not mere existence: a gate invoked by name inside bwrap fails
+    # when the file is present but not executable, so reporting it as "resolved" would be
+    # a lie the resolver exists to prevent.
+    if [ -x "$SELF_DIR/$_name" ] && [ ! -d "$SELF_DIR/$_name" ]; then
       _val="$(_gb_json_escape "$SELF_DIR/$_name")"
     else
       _val="missing"
@@ -4760,7 +4778,7 @@ sandbox_gate_bins_json() {
     if [ "$_first" -eq 1 ]; then _first=0; else _out="$_out, "; fi
     _out="$_out\"$_name\": \"$_val\""
   done
-  printf '{"%s"}' "$_out"
+  printf '{%s}' "$_out"
 }
 
 # sandbox_json: the `sandbox` object for the result JSON and the manifest.
@@ -5045,7 +5063,21 @@ maybe_redispatch_cloud_busy() {
 maybe_resume_on_timeout() {
   [ "$OUTCOME_STATUS" = "failure" ] || return 1
   [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] || return 1
-  [ -n "${OUTCOME_COMMIT:-}" ] || return 1     # candidate_ref non-empty
+  # Finding [resume-candidate-ref]: eligibility reads the candidate the timeout result
+  # construction selected — candidate_ref, which emit publishes from $2 (OUTCOME_COMMIT).
+  # A timeout carrying candidate_ref with a null commit must NOT be skipped: the worktree
+  # HEAD at kill time IS the candidate, so fall back to it (and re-check cleanliness) when
+  # the classified commit is empty.
+  local _cand="${OUTCOME_COMMIT:-}"
+  if [ -z "$_cand" ] && [ -n "${WT:-}" ] && [ -d "${WT:-}" ]; then
+    _cand="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+    if [ -n "$_cand" ] && [ -z "$(git -C "$WT" status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then
+      : # candidate_ref recovered from the worktree HEAD (clean tree)
+    else
+      _cand=""
+    fi
+  fi
+  [ -n "$_cand" ] || return 1
   [ "$RESUME_ON_TIMEOUT" = "1" ] || return 1
   [ "${RESUME_COUNT:-0}" -lt 1 ] || return 1   # cap: second timeout is terminal
   [ -n "${WT:-}" ] && [ -d "${WT:-}" ] || return 1
@@ -5056,15 +5088,15 @@ maybe_resume_on_timeout() {
     a="${ORIG_ARGS[$i]}"
     case "$a" in
       --base)
-        args+=(--base "$OUTCOME_COMMIT"); saw_base=1; i=$((i + 2)) ;;
+        args+=(--base "$_cand"); saw_base=1; i=$((i + 2)) ;;
       --base=*)
-        args+=(--base "$OUTCOME_COMMIT"); saw_base=1; i=$((i + 1)) ;;
+        args+=(--base "$_cand"); saw_base=1; i=$((i + 1)) ;;
       --run-id) i=$((i + 2)) ;;          # the child gets a fresh run id; the predecessor's
       --run-id=*) i=$((i + 1)) ;;        # id rides in AUTOPILOT_RESUMED_FROM_RUN
       *) args+=("$a"); i=$((i + 1)) ;;
     esac
   done
-  [ "$saw_base" -eq 1 ] || args+=(--base "$OUTCOME_COMMIT")
+  [ "$saw_base" -eq 1 ] || args+=(--base "$_cand")
   # The timed-out attempt still owns the worktree (and its lock): close our fds so the
   # child's --reuse-worktree flock cannot self-deadlock, then hand the path over — its
   # HEAD IS candidate_ref, so the reuse checks (branch, HEAD == --base, clean) hold.
@@ -5098,7 +5130,7 @@ NODE
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
   export AUTOPILOT_RESUMED_FROM_RUN="$DISPATCH_RUN_ID"
   printf 'dispatch-hetero: resume-on-timeout: re-dispatching %s from candidate %s (predecessor run %s, resume %s/1)\n' \
-    "$BRANCH" "$OUTCOME_COMMIT" "$DISPATCH_RUN_ID" "${RESUME_COUNT:-0}" >&2
+    "$BRANCH" "$_cand" "$DISPATCH_RUN_ID" "${RESUME_COUNT:-0}" >&2
   [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
   exec "$0" "${args[@]}" < /dev/null
   return 1
@@ -5813,6 +5845,16 @@ if [ -n "$RUN_ID" ]; then
   DISPATCH_RUN_ID="$RUN_ID"
 else
   DISPATCH_RUN_ID="hetero-${DISPATCH_STARTED_EPOCH}-$$-$(head -c2 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+fi
+# depth0-H (c) — finding [resume-continuation]: the timeout resume re-engages through the
+# EXISTING continuation mechanism (the same re-exec-redispatch family the busy redispatch
+# uses — the prior run id rides AUTOPILOT_RESUMED_FROM_RUN, no new mechanism). Eligibility
+# therefore reads BOTH the --resume-on-timeout flag AND the in-flight resume marker: a
+# detached twin re-execs the parent's serialized argv, and any intermediate redispatch
+# rebuild can drop the flag while the resume lineage is already in flight. The one-resume
+# counter (RESUME_COUNT) stays the sole cap either way.
+if [ "$RESUME_ON_TIMEOUT" -ne 1 ] && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ]; then
+  RESUME_ON_TIMEOUT=1
 fi
 LINEAGE_PARENT="${AUTOPILOT_PARENT_RUN_ID:-}"
 LINEAGE_ROOT=""
@@ -7060,9 +7102,18 @@ fi
 if [ -n "$REUSE_WORKTREE" ]; then
   # busy_at_run reuses the worktree the failed local attempt already prepared.
   # That path is not an operator --keep-worktree lease.
-  # depth0-H (c): a timeout resume reuses the worktree the timed-out attempt left
-  # (candidate commit at its HEAD) — same non-lease reuse as busy_at_run.
-  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" != "1" ]; then
+  # depth0-H (c) — finding [resume-lease-validation]: the timeout-resume exemption is NOT
+  # the marker alone. It stands only for a VERIFIED continuation of the predecessor's
+  # retained worktree: the re-exec marker (set exclusively by maybe_resume_on_timeout),
+  # the one-resume counter already consumed (RESUME_COUNT>=1), and the predecessor run id
+  # (RESUMED_FROM_RUN, grammar-checked at init). The branch/HEAD/clean checks further down
+  # still run; anything that is not such a continuation keeps the ordinary requirement.
+  _resume_continuation=0
+  if [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] && [ "${RESUME_COUNT:-0}" -ge 1 ] \
+      && [ -n "$RESUMED_FROM_RUN" ]; then
+    _resume_continuation=1
+  fi
+  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "$_resume_continuation" -ne 1 ]; then
     [ "$KEEP" -eq 1 ] || die_precondition "--reuse-worktree requires --keep-worktree"
   fi
   [[ "$REUSE_WORKTREE" = /* ]] || die_precondition "--reuse-worktree must be absolute"
@@ -9579,9 +9630,18 @@ NODE
     || die_precondition "retained worktree root identity mismatch"
   # busy_at_run reuses the worktree this process just prepared. The failure path
   # stamps a residue lease; that stamp is not an operator --keep-worktree lease.
-  # depth0-H (c): the timeout resume carries AUTOPILOT_RESUME_REDISPATCH and skips the
-  # same lease match for the same reason (the residue stamp belongs to the predecessor).
-  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" != "1" ]; then
+  # depth0-H (c) — finding [resume-lease-validation]: the timeout-resume exemption stands
+  # only for a VERIFIED continuation of the predecessor's retained worktree: the re-exec
+  # marker, the consumed one-resume counter, a grammar-checked predecessor run id, and the
+  # retained worktree's marker still owned by THAT predecessor run (the residue stamp
+  # belongs to the predecessor — a marker from any other run fails ordinary validation).
+  _resume_continuation=0
+  if [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] && [ "${RESUME_COUNT:-0}" -ge 1 ] \
+      && [ -n "$RESUMED_FROM_RUN" ] \
+      && [ "$_WT_MARKER_RUN_ID" = "$(printf '%s' "$RESUMED_FROM_RUN" | tr -c 'A-Za-z0-9._-' '-')" ]; then
+    _resume_continuation=1
+  fi
+  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "$_resume_continuation" -ne 1 ]; then
     [ "$_WT_MARKER_RETENTION_OWNER" = "$RETENTION_OWNER" ] \
       || die_precondition "retained worktree lease owner mismatch"
     [ "$_WT_MARKER_RETENTION_REASON_SHA256" = "$RETENTION_REASON_SHA256" ] \
@@ -14693,8 +14753,13 @@ dispatch_detached_run() {
     # already emitted the result; when it is a timeout that left a candidate commit and the
     # run asked for it, re-dispatch once from there. Cap still one: RESUME_COUNT rides the
     # re-exec marker, so a timed-out RESUMED run stays terminal here as well.
+    # Finding [resume-candidate-ref]: eligibility reads candidate_ref — the field the
+    # timeout result construction selected — not commit. The two coincide when the attempt
+    # committed (emit publishes both from the same value), but a timeout carrying
+    # candidate_ref with a null commit must still be eligible: maybe_resume_on_timeout
+    # recovers the candidate from the worktree HEAD in that case.
     if [ "${RESUME_ON_TIMEOUT:-0}" = "1" ]; then
-      _resume_seed="$(node -e 'let o; try { o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { o={}; } process.stdout.write(o.status==="failure" && o.timed_out===true && typeof o.commit==="string" && o.commit ? o.commit+" "+(typeof o.run_id==="string"?o.run_id:"") : "");' "$RESULT_FILE" 2>/dev/null || true)"
+      _resume_seed="$(node -e 'let o; try { o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { o={}; } process.stdout.write(o.status==="failure" && o.timed_out===true && typeof o.candidate_ref==="string" && o.candidate_ref ? o.candidate_ref+" "+(typeof o.run_id==="string"?o.run_id:"") : "");' "$RESULT_FILE" 2>/dev/null || true)"
       if [ -n "$_resume_seed" ]; then
         OUTCOME_STATUS="failure"
         WORKER_TIMED_OUT=1

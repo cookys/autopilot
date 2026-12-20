@@ -131,7 +131,7 @@ function writeStub(bin, mode) {
   const body =
     mode === 'always-hang'
       ? `const n = Number(cp.execSync('git rev-list --count HEAD', { cwd: process.cwd(), encoding: 'utf8' }).trim());
-if (n <= 1) {
+if (n <= 2) {
   fs.writeFileSync(path.join(process.cwd(), 'partial.txt'), 'partial work');
   sh('git add -A && git commit -q -m candidate');
 }
@@ -255,14 +255,21 @@ test('negative control: two timeouts is terminal — no second resume', { timeou
   assert.equal(first.timed_out, true, combined);
   assert.match(String(first.candidate_ref || ''), /^[0-9a-f]{40}$/, combined);
 
-  // The resumed run timed out again: terminal failure, still carrying its lineage.
+  // The resumed run timed out again — but this time it FIRST committed a second candidate
+  // (the stub commits whenever the history is <= 2 deep), so the cap guard itself is what
+  // stops the third dispatch: with the counter removed, this candidate_ref would be
+  // eligible for another resume and a third run would appear.
   assert.equal(second.status, 'failure', `second timeout must be terminal\n${JSON.stringify(second)}\n${combined}`);
   assert.equal(second.timed_out, true, combined);
   assert.equal(second.branch, 'feat/resume-neg', combined);
   assert.equal(second.resumed_from_run, first.run_id, `second run is the (single) resume\n${JSON.stringify(second)}`);
   assert.equal(second.resume_count, 1, combined);
-  assert.equal(second.candidate_ref, null, 'second attempt added no new commit, so it carries no candidate of its own');
+  // The second attempt added its OWN candidate commit before hanging — distinct from the
+  // first, and the reason the cap (not a missing candidate) is what terminates the chain.
+  assert.match(String(second.candidate_ref || ''), /^[0-9a-f]{40}$/, `second attempt must carry its own candidate_ref\n${JSON.stringify(second)}\n${combined}`);
+  assert.notStrictEqual(second.candidate_ref, first.candidate_ref, 'the resumed attempt must add a distinct candidate before hanging');
   assert.strictEqual(final, second);
-  // The branch tip never moved past the first candidate.
-  assert.equal(git(repo, ['rev-parse', 'refs/heads/feat/resume-neg'], env), first.candidate_ref);
+  // Exactly two distinct runs (asserted above), and the branch tip is the second candidate:
+  // the cap prevented a third dispatch even though a candidate was available to resume from.
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/feat/resume-neg'], env), second.candidate_ref);
 });

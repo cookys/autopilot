@@ -165,6 +165,67 @@ export CLAUDE_CONFIG_DIR="$REAL"
 # HOME symlink must not shadow the explicit config dir used by the cases above
 rm -f "$HOME/.claude/.credentials.json"
 
+# l. credential source order (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ): the seat's current pool config dir
+# (caller env CLAUDE_CONFIG_DIR) wins; with no env the seeder falls back to the default chain. Two fake
+# config dirs hold meaningless strings; comparison is by sha256 only, never by printing content.
+POOLCFG="$TEST_TMP/pool-config-dir"
+DEFAULTCFG="$TEST_TMP/default-config-dir"
+mkdir -p "$POOLCFG" "$DEFAULTCFG" "$HOME/.claude"
+printf '%s\n' '{"fake":"FAKE-pool-value"}' > "$POOLCFG/.credentials.json"
+printf '%s\n' '{"fake":"FAKE-default-value"}' > "$DEFAULTCFG/.credentials.json"
+ln -sfn "$DEFAULTCFG/.credentials.json" "$HOME/.claude/.credentials.json"
+POOL_SHA="$(sha256sum "$POOLCFG/.credentials.json" | cut -d' ' -f1)"
+DEFAULT_SHA="$(sha256sum "$DEFAULTCFG/.credentials.json" | cut -d' ' -f1)"
+assert_neq "$POOL_SHA" "$DEFAULT_SHA" "l: the two fixture credentials differ"
+export CLAUDE_CONFIG_DIR="$POOLCFG"
+reset_parent
+SHOTL="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/l.err")"
+assert_eq "$?" "0" "l: single-shot exits 0 with the env config dir set"
+assert_eq "$(sha256sum "$SHOTL/.credentials.json" | cut -d' ' -f1)" "$POOL_SHA" "l: the child config carries the env pool credentials, not the default"
+assert_eq "$(grep -c FAKE-pool-value "$TEST_TMP/l.err" || true)" "0" "l: stderr does not contain credential bytes"
+rm -rf "$SHOTL"
+unset CLAUDE_CONFIG_DIR
+reset_parent
+SHOTL2="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/l2.err")"
+assert_eq "$?" "0" "l: single-shot exits 0 with the env config dir unset"
+assert_eq "$(sha256sum "$SHOTL2/.credentials.json" | cut -d' ' -f1)" "$DEFAULT_SHA" "l: without the env the seeder falls back to the default source"
+rm -rf "$SHOTL2"
+# --json-source records the source class (env / default) and never credential bytes
+export CLAUDE_CONFIG_DIR="$POOLCFG"
+reset_parent
+JSONL="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l: --json-source exits 0"
+case "$JSONL" in *'"source":"env"'*) : ;; *) fail "l: --json-source with the env set reports source env: $JSONL" ;; esac
+rm -rf "$(printf '%s' "$JSONL" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+unset CLAUDE_CONFIG_DIR
+JSONL2="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l: --json-source exits 0 without the env"
+case "$JSONL2" in *'"source":"default"'*) : ;; *) fail "l: --json-source without the env reports source default: $JSONL2" ;; esac
+rm -rf "$(printf '%s' "$JSONL2" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+assert_not_contains "$JSONL$JSONL2" "FAKE-" "l: --json-source carries no credential bytes"
+node "$SCRIPT" --check --json-source >/dev/null 2>&1
+assert_eq "$?" "2" "l: --json-source with --check exits 2"
+node "$SCRIPT" --exec --json-source -- true >/dev/null 2>&1
+assert_eq "$?" "2" "l: --json-source with --exec exits 2"
+# negative control: the old behaviour (ignore the env, seed from $HOME/.claude) must be caught red.
+# The mutant drops the env tier; case l's env assertion goes red on it while the fallback stays green.
+MUTLDIR="$TEST_TMP/seed-noenv-lib"
+mkdir -p "$MUTLDIR"
+MUTL="$MUTLDIR/seed-noenv.js"
+cp "$SCRIPT" "$MUTL"
+cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTLDIR/"
+sed_mutate "$MUTL" "s/if (env.CLAUDE_CONFIG_DIR) list.push/if (false) list.push/"
+reset_parent
+export CLAUDE_CONFIG_DIR="$POOLCFG"
+SHOTLNC="$(node "$MUTL" --parent "$PARENT" 2>/dev/null)"
+assert_eq "$(sha256sum "$SHOTLNC/.credentials.json" | cut -d' ' -f1)" "$DEFAULT_SHA" "l-nc: the env-ignoring mutant seeds the default source (the env assertion above would be red on it)"
+rm -rf "$SHOTLNC"
+# restore the caller env case i relies on (the file's baseline: CLAUDE_CONFIG_DIR="$REAL"); the symlink
+# fixture below is dropped so case i keeps the pre-existing layout.
+export CLAUDE_CONFIG_DIR="$REAL"
+rm -f "$HOME/.claude/.credentials.json"
+rm -rf "$POOLCFG" "$DEFAULTCFG"
+
 # i. negative control: neutralising fs.rmSync must leave a dir (the leftover check can fail)
 # The mutant sits in its own lib dir next to a copy of token-seat.js: seed-claude-config.js requires './token-seat'.
 MUTDIR="$TEST_TMP/seed-noclean-lib"

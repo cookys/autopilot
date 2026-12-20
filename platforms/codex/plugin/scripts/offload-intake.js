@@ -11,9 +11,13 @@
 // What it does, in order:
 //   1. `fleet task show <id> --json` — the payload JSON is the LAST line of the task
 //      text (title + body), one line, verbatim. Unreadable task, no parseable payload
-//      line, `schema != 1` or `kind != "hetero_dispatch"`, or a missing required field
-//      (branch, base, and a brief — inline `brief` or `brief_ref`) is a DECLINE: the
-//      reason is written on the task and exit is 2; the rail is never started.
+//      line, `schema != 1`, an unknown `kind`, or a missing required field is a
+//      DECLINE: the reason is written on the task and exit is 2, and neither a rail
+//      nor a gate run is ever started. Two kinds share this envelope and the repo
+//      binding below: "hetero_dispatch" (steps 3-5, the full rail run — required
+//      fields branch, base, and a brief — inline `brief` or `brief_ref`) and
+//      "hetero_ctl_gate" (the GATE kind, documented after the exit codes — required
+//      fields commit, repo, commands).
 //   2. Repo binding: the adapter runs in THIS host's clone of the payload's repo —
 //      the git root of the cwd (or OFFLOAD_INTAKE_REPO_ROOT). The payload's
 //      `base_sha` (or `base` ref when base_sha is absent) must resolve in that clone;
@@ -48,11 +52,42 @@
 //              2 = declined (the rail was NOT run; the reason is on the task)
 //              64 = usage error
 //
+// kind "hetero_ctl_gate" (the ctl's tip-verify / suite gate — the ctl never runs its
+// gates locally). The payload carries ONLY repo (string, the ctl's origin url, empty
+// when it has none), commit, and commands — no ctl-local paths. For one such task:
+//   1. `commit` (a 40- or 64-hex OBJECT ID — a named ref like HEAD or a branch
+//      would resolve in any local clone to the host's own state, so it is
+//      DECLINED before the clone probe), `repo` (string), `commands` (non-empty
+//      array of command lines) are required; otherwise DECLINE as above.
+//   2. The commit must resolve in this host's clone — the same fetch-once rule as
+//      the dispatch kind (a stale clone of the SAME repo passes after the fetch; a
+//      clone of a DIFFERENT repo never gains the commit) — otherwise DECLINE (the
+//      payload's repo is not a known clone here; the adapter never clones).
+//   3. `git worktree add --detach <scratch>/gate-wt <commit>` — a throwaway
+//      worktree of the host's OWN clone checked out at the payload's commit.
+//   4. payload.commands run IN ORDER in that worktree, each under
+//      `setsid timeout --kill-after=5 <sec> bash -c <cmd>` (the same group-kill
+//      construction as the local tip-verify). ONLY the payload's command array is
+//      executed — no other payload field is spliced into a command. Per-command
+//      deadline 1800 s (OFFLOAD_INTAKE_GATE_TIMEOUT overrides in seconds); the
+//      first non-zero rc stops the run and IS the verdict.
+//   5. Answer on the SAME task: the verdict comment `[ctl-gate] rc=<n>` is written
+//      FIRST (the ctl parses exactly that line), then the intake's own terminal
+//      line `[dispatch:offload-intake] <run_id|-> gate rc=<n> sha=<commit> log=-`
+//      via `fleet task update`. The throwaway worktree is removed after the run.
+//      A gate that cannot even be checked out posts NO [ctl-gate] line (nothing
+//      ran): the error goes on the task and the exit is 1 — the ctl reads no
+//      verdict and refuses, never falling back to a local run.
+//
 // Test seams (env):  AUTOPILOT_FLEET_BIN / FLEET_BIN (default `fleet`) ·
 //   OFFLOAD_INTAKE_DISPATCH_BIN (default <this dir>/dispatch-hetero.sh) ·
-//   OFFLOAD_INTAKE_REPO_ROOT (default: the git root of the cwd).
-// Test: scripts/offload-intake.test.sh (fake fleet + fake rail stubs; happy path,
-// wrong-kind decline, unknown-repo decline).
+//   OFFLOAD_INTAKE_REPO_ROOT (default: the git root of the cwd) ·
+//   OFFLOAD_INTAKE_GATE_TIMEOUT (per-command gate deadline, seconds; default 1800).
+// Test: scripts/offload-intake.test.sh (fake fleet + fake rail stubs; rail happy
+// path, wrong-kind decline, unknown-repo decline, gate pass / gate fail / gate
+// unknown-repo / gate non-hex-commit decline) and
+// hooks/tests/dispatch-hetero-ctl-no-local-gate.test.sh (the
+// ctl side end-to-end: the fake fleet hands the payload to this real adapter).
 
 const { spawnSync } = require('child_process');
 const crypto = require('crypto');
@@ -63,6 +98,7 @@ const path = require('path');
 const ROLE = 'offload-intake';
 const SCHEMA = 1;
 const KIND = 'hetero_dispatch';
+const GATE_KIND = 'hetero_ctl_gate';
 
 // --- seams -------------------------------------------------------------------
 
@@ -86,7 +122,7 @@ function cleanup() {
 }
 
 function run(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, {
+  const sopts = {
     encoding: 'utf8',
     // timeoutMs 0 = no timeout (the rail call); unset falls back to 30 s.
     timeout: opts.timeoutMs === 0 ? undefined : opts.timeoutMs || 30000,
@@ -94,7 +130,9 @@ function run(cmd, args, opts = {}) {
     cwd: opts.cwd || process.cwd(),
     stdio: opts.stdio || ['ignore', 'pipe', 'pipe'],
     env: opts.env || process.env,
-  });
+  };
+  if (opts.killSignal) sopts.killSignal = opts.killSignal;
+  const r = spawnSync(cmd, args, sopts);
   return {
     rc: r.status === null ? (r.signal ? 128 + sigNo(r.signal) : 1) : r.status,
     out: r.stdout || '',
@@ -193,13 +231,8 @@ function cleanToken(s) {
 }
 
 // Returns { ok, reason } or { ok: true, f: <normalized mapped fields> }.
+// Schema and kind are already checked in main (the gate kind takes mainGate).
 function validatePayload(p) {
-  if (p.schema !== SCHEMA) {
-    return { ok: false, reason: `payload schema is ${JSON.stringify(p.schema)}, expected ${SCHEMA}` };
-  }
-  if (p.kind !== KIND) {
-    return { ok: false, reason: `payload kind is ${JSON.stringify(p.kind)}, expected ${JSON.stringify(KIND)}` };
-  }
   const branch = cleanToken(p.branch);
   if (!branch) return { ok: false, reason: 'payload has no usable branch (non-empty string required)' };
   const base = cleanToken(p.base);
@@ -341,6 +374,165 @@ function failPostRail(taskId, why) {
 }
 let POST_RAIL_ERROR = '';
 
+// --- ctl gate kind (hetero_ctl_gate) ----------------------------------------------
+// The ctl never runs its tip-verify / suite gates locally: it ships repo, commit and
+// the command array and reads the `[ctl-gate] rc=<n>` comment back on the task. The
+// payload carries no ctl-local worktree path — the run happens in a throwaway
+// worktree of THIS host's own clone, checked out at payload.commit.
+
+function validateGatePayload(p) {
+  const commit = cleanToken(p.commit);
+  if (!commit) return { ok: false, reason: 'payload has no usable commit (non-empty string required)' };
+  // A named commit (HEAD, a branch, a tag, a short prefix) resolves in ANY local
+  // clone to that clone's OWN state: `cat-file -e HEAD^{commit}` passes in every
+  // repo, and the gate would then run payload.commands on the build host's HEAD
+  // instead of the ctl's tip. Only a full 40- or 64-hex object id is accepted —
+  // checked HERE, before the known-clone probe and the worktree add.
+  if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(commit)) {
+    return { ok: false, reason: `payload commit ${JSON.stringify(commit)} is not a 40- or 64-hex object id (a named ref would resolve against this host's own clone, not the ctl's tip — only a full object id is accepted)` };
+  }
+  if (typeof p.repo !== 'string') {
+    return { ok: false, reason: 'payload has no repo field (string required; empty when the ctl repo has no origin)' };
+  }
+  if (!Array.isArray(p.commands)) {
+    return { ok: false, reason: 'payload.commands is not an array' };
+  }
+  const commands = [];
+  for (const c of p.commands) {
+    const t = cleanToken(c);
+    if (!t) return { ok: false, reason: 'payload.commands contains a non-usable entry (non-empty single-line string required)' };
+    commands.push(t);
+  }
+  if (!commands.length) {
+    return { ok: false, reason: 'payload.commands is empty (a gate with no commands passes nothing)' };
+  }
+  return { ok: true, f: { commit, repo: p.repo, commands, runId: cleanToken(p.run_id) } };
+}
+
+// Same known-clone rule as the dispatch kind, probing the gate commit instead of the
+// base: present → ok; absent with an origin remote → one fetch, re-probe; still
+// absent → the payload's repo is not a known clone here (the adapter never clones).
+function checkGateRepoKnown(root, f) {
+  const probe = { desc: `payload commit ${f.commit}`, has: () => repoHasCommit(root, f.commit) };
+  if (probe.has()) return { ok: true };
+  if (git(root, ['remote', 'get-url', 'origin'], 10000).rc === 0) {
+    const fetchR = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', 'origin'], 300000);
+    if (fetchR.rc !== 0) {
+      process.stderr.write(`offload-intake: warn: git fetch origin failed (rc=${fetchR.rc}): ${firstLine(fetchR.err)}\n`);
+    }
+    if (probe.has()) return { ok: true };
+  }
+  const where = f.repo ? ` (${f.repo})` : '';
+  return { ok: false, reason: `${probe.desc} is not present in the local clone${where} — the payload's repo is not a known clone on this host (the adapter never clones)` };
+}
+
+// The ctl's default VERIFY_TIMEOUT is 1800 s per command; the seam overrides in
+// seconds for tests and unusual hosts.
+function gateCmdTimeoutSec() {
+  const raw = process.env.OFFLOAD_INTAKE_GATE_TIMEOUT;
+  if (raw !== undefined && raw !== '') {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1 && n <= 86400) return n;
+    process.stderr.write(`offload-intake: warn: OFFLOAD_INTAKE_GATE_TIMEOUT=${raw} is not a 1..86400 integer; using the 1800 s default\n`);
+  }
+  return 1800;
+}
+
+function gateEnv() {
+  // The gate's tests must reach their own stubs, never an endpoint this process
+  // happened to carry (same scrub as the local tip-verify run).
+  const env = { ...process.env };
+  delete env.AUTOPILOT_SESSION_ID;
+  for (const k of Object.keys(env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete env[k];
+  return env;
+}
+
+// payload.commands run IN ORDER in the gate worktree; the first non-zero rc stops
+// the run and IS the verdict. ONLY the payload's command array is executed — no
+// other payload field is spliced into a command — and each line runs under the same
+// setsid/timeout group-kill construction the local tip-verify uses.
+function runGateCommands(wt, f) {
+  const sec = gateCmdTimeoutSec();
+  for (let i = 0; i < f.commands.length; i++) {
+    const cmd = f.commands[i];
+    process.stderr.write(`offload-intake: gate command ${i + 1}/${f.commands.length}: ${cmd}\n`);
+    let r;
+    try {
+      r = run('setsid', ['timeout', '--kill-after=5', String(sec), 'bash', '-c', cmd], {
+        cwd: wt,
+        env: gateEnv(),
+        timeoutMs: (sec + 20) * 1000, // backstop only: `timeout` owns the deadline
+        killSignal: 'SIGKILL',
+      });
+    } catch (e) {
+      process.stderr.write(`offload-intake: gate command ${i + 1} failed to start: ${String((e && e.message) ? e.message : e)}\n`);
+      return { rc: 1, index: i };
+    }
+    let rc;
+    if (r.error && r.error.code === 'ETIMEDOUT') rc = 124;
+    else if (r.error && r.error.code === 'ENOENT') rc = 127;
+    else if (r.error) rc = 1;
+    else rc = r.rc;
+    if (rc !== 0) {
+      const tail = String(r.out || '').split('\n').map((x) => x.trimEnd()).filter(Boolean).slice(-5).join(' | ');
+      process.stderr.write(`offload-intake: gate command ${i + 1} rc=${rc}${tail ? ` (tail: ${tail})` : ''}\n`);
+      return { rc, index: i };
+    }
+  }
+  return { rc: 0, index: -1 };
+}
+
+function mainGate(taskId, p) {
+  const v = validateGatePayload(p);
+  if (!v.ok) decline(taskId, p.run_id || null, v.reason);
+  const f = v.f;
+
+  // repo binding — the gate commit must live in THIS host's clone (never a clone)
+  const repo = resolveRepoRoot();
+  if (!repo.ok) decline(taskId, f.runId, repo.reason);
+  const known = checkGateRepoKnown(repo.root, f);
+  if (!known.ok) decline(taskId, f.runId, known.reason);
+
+  process.stderr.write(`offload-intake: task ${taskId}: running ctl gate commit=${f.commit} (${f.commands.length} command(s), repo ${repo.root})\n`);
+  SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'offload-intake-'));
+  const wt = path.join(SCRATCH, 'gate-wt');
+  const add = git(repo.root, ['worktree', 'add', '--detach', wt, f.commit], 60000);
+  if (add.rc !== 0) {
+    // Fail closed: nothing ran, so there is NO [ctl-gate] verdict to post. The error
+    // goes on the task and the exit says the receipt is incomplete; the ctl reads no
+    // verdict and refuses — it never falls back to a local gate.
+    const why = `could not check out the gate commit into a scratch worktree (git worktree add rc=${add.rc}): ${firstLine(add.err || add.out)}`;
+    process.stderr.write(`offload-intake: error: ${why}\n`);
+    fleet(['task', 'update', taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate-error sha=${f.commit} log=-`], 60000);
+    const cmErr = fleet(['task', 'comment', taskId, `offload-intake error: ${why}`], 60000);
+    if (cmErr.rc !== 0) process.stderr.write(`offload-intake: warn: error comment failed (rc=${cmErr.rc})\n`);
+    cleanup();
+    process.exit(1);
+  }
+
+  const g = runGateCommands(wt, f);
+
+  // 1) the verdict line FIRST — the ctl parses exactly `[ctl-gate] rc=<n>` from this task
+  const verdict = fleet(['task', 'comment', taskId, `[ctl-gate] rc=${g.rc}`], 60000);
+  if (verdict.rc !== 0) failPostRail(taskId, `fleet task comment ([ctl-gate] line) failed (rc=${verdict.rc}): ${firstLine(verdict.err || verdict.out)}`);
+  // 2) then the intake's own terminal line (observability; the ctl does not parse it)
+  const up = fleet(['task', 'update', taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate rc=${g.rc} sha=${f.commit} log=-`], 60000);
+  if (up.rc !== 0) failPostRail(taskId, `fleet task update (gate terminal line) failed (rc=${up.rc}): ${firstLine(up.err || up.out)}`);
+
+  // 3) the throwaway worktree goes (the scratch dir itself goes via cleanup/exit)
+  const rem = git(repo.root, ['worktree', 'remove', '--force', wt], 30000);
+  if (rem.rc !== 0) process.stderr.write(`offload-intake: warn: git worktree remove failed (rc=${rem.rc}); pruning\n`);
+  git(repo.root, ['worktree', 'prune'], 15000);
+
+  if (FAILED) {
+    cleanup();
+    process.exit(1);
+  }
+  process.stdout.write(`offload-intake: task ${taskId} gate rc=${g.rc} commit=${f.commit}\n`);
+  cleanup();
+  process.exit(0);
+}
+
 // --- main ------------------------------------------------------------------------
 
 function main() {
@@ -359,8 +551,19 @@ function main() {
   if (!t) decline(taskId, null, `fleet task show ${taskId} returned a document without a task object`);
   const got = payloadFromTask(t);
   if (!got.ok) decline(taskId, null, got.reason);
-  const v = validatePayload(got.payload);
-  if (!v.ok) decline(taskId, got.payload.run_id || null, v.reason);
+  const p = got.payload;
+  if (p.schema !== SCHEMA) {
+    decline(taskId, p.run_id || null, `payload schema is ${JSON.stringify(p.schema)}, expected ${SCHEMA}`);
+  }
+  if (p.kind === GATE_KIND) {
+    mainGate(taskId, p);
+    return;
+  }
+  if (p.kind !== KIND) {
+    decline(taskId, p.run_id || null, `payload kind is ${JSON.stringify(p.kind)}, expected ${JSON.stringify(KIND)}`);
+  }
+  const v = validatePayload(p);
+  if (!v.ok) decline(taskId, p.run_id || null, v.reason);
   const f = v.f;
 
   // 2) repo binding — the payload's repo must already be a known clone here

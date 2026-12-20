@@ -5,7 +5,7 @@ Loaded when a session reads or edits a file under `scripts/`. Root `CLAUDE.md` k
 ## Scripts inventory (prefer over LLM judgment)
 
 - `gate-count-host.sh`: courier daily aggregate gate counts to the PM seat (contract in script header).
-- `offload-intake.js`: build-host intake adapter for ctl dispatch offload — reads the offload task's payload (LAST line of the task text; schema 1, kind `hetero_dispatch`), validates it against this host's known clones (never clones), runs `dispatch-hetero.sh` with the payload's fields as rail flags, and posts the receipt pair on the task (terminal line first, then `[offload:json] <ref>`); contract in script header.
+- `offload-intake.js`: build-host intake adapter for ctl dispatch offload — reads the task's payload (LAST line; schema 1): kind `hetero_dispatch` validates it against this host's known clones (never clones), runs `dispatch-hetero.sh` with the payload's fields as rail flags, posts the receipt pair (terminal line, then `[offload:json] <ref>`); kind `hetero_ctl_gate` runs the ctl's gate commands in a throwaway worktree of the commit and posts the `[ctl-gate] rc=<n>` comment first; contract in script header.
 
 `scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Read an unfamiliar script's header comment before running it. Some installers execute immediately even with `--help`.
 

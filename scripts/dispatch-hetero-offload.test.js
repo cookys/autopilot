@@ -1026,3 +1026,122 @@ process.exit(0);
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
   assert.ok(!calls.includes('task create'), combined);
 });
+
+// ── review MUST-FIX round, take 2 (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN):
+// offload-push-destination, offload-remote-url-disclosure, offload-repo-root ──
+
+// NEGATIVE CONTROL for offload-push-destination + offload-remote-url-disclosure: the
+// publish remote's FETCH URL matches origin, but its pushurl points at ANOTHER bare
+// repo — `git push <remote>` lands there and the origin readback would never see it.
+// The fetch-URL-only check passed this; the guard must refuse BEFORE any task is
+// created, naming the remote NAME only — never either raw URL (credential disclosure).
+test('offload publish guard: a pushurl diverging from origin is refused before task creation, with no raw URL in the record', { timeout: 90000 }, () => {
+  const dir = mk('offload-pushurl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  // A second bare repo is the "other" repository the pushurl would silently publish to.
+  const otherDir = path.join(dir, 'other.git');
+  git(dir, ['init', '-q', '--bare', '-b', 'develop', otherDir], env);
+  // Same fetch URL as origin (the old check passed), pushurl elsewhere (git pushes there).
+  git(cloneRepo, ['remote', 'add', 'mirror', fx.originDir], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'mirror', otherDir], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pushurl', { publishBranch: 'mirror', runId: '01JZZOFFLOADPUSHURL000A' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `a divergent pushurl must be refused before any task is created\n${combined}`);
+  assert.strictEqual(parsed.reason, 'offload_publish_remote_mismatch', combined);
+  // BEFORE task creation: the guard runs at payload time, not after submission.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!calls.includes('task create'), `no fleet task create for a divergent pushurl\n${calls}`);
+  // Nothing landed in the "other" repository either.
+  const otherHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-pushurl'],
+    { cwd: otherDir, encoding: 'utf8', env });
+  assert.strictEqual((otherHead.stdout || '').trim(), '', `the divergent pushurl repo must stay untouched\n${combined}`);
+  // DISCLOSURE: the refusal (stdout/stderr) and the task failure record name the
+  // remote NAME — never a raw Git URL (the fixture URLs stand in for
+  // credential-bearing remotes).
+  assert.ok(!combined.includes(otherDir), `the refusal must not disclose the other repo's URL\n${combined}`);
+  assert.ok(!combined.includes(fx.originDir), `the refusal must not disclose origin's URL\n${combined}`);
+  assert.ok(/mirror/.test(`${parsed.error || ''} ${parsed.reason || ''}`), `the refusal must name the remote\n${combined}`);
+});
+
+// POSITIVE CONTROL for the effective-destination guard: a remote whose FETCH URL and
+// pushurl(s) all resolve to origin's repository (the .git-suffix / trailing-slash
+// variants) passes the guard — the run proceeds like the happy path.
+test('offload publish guard: pushurl variants of the same repository pass', { timeout: 90000 }, () => {
+  const dir = mk('offload-pushurl-ok-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, originDir } = fx;
+
+  git(cloneRepo, ['remote', 'add', 'same', `${originDir}/`], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'same', `${originDir}.git`], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pushurl-ok');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `same-repo pushurl variants must not be refused\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+});
+
+// MUST-FIX offload-repo-root: the caller runs from a SEPARATE CLONE with --repo-root
+// pointing at the main repository. The readback must fetch INTO --repo-root and the
+// main repo must RECEIVE the verified candidate branch as a local ref — the old code
+// fetched into the caller's clone and exited, so the main repository never got it.
+// The result carries repo_root_branch (the local-rail contract fields).
+test('offload repo-root: --repo-root receives the verified candidate branch the clone does not hold', { timeout: 90000 }, () => {
+  const dir = mk('offload-reporoot-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, mainRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-reporoot', { repoRoot: mainRepo });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+  // The repo-root sync contract fields are reported on the result.
+  assert.strictEqual(parsed.repo_root_branch, 'feat/offload-reporoot', combined);
+  assert.ok(!('repo_root_branch_error' in parsed) || parsed.repo_root_branch_error == null,
+    `a successful sync carries no error\n${combined}`);
+  // The main repository (--repo-root) RECEIVED the candidate branch as a local ref.
+  const mainBranch = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-reporoot'],
+    { cwd: mainRepo, encoding: 'utf8', env });
+  assert.strictEqual((mainBranch.stdout || '').trim(), parsed.commit,
+    `--repo-root must hold the verified candidate branch at the receipt sha\n${combined}`);
+});
+
+// MUST-FIX offload-repo-root, failure shape: the verified branch cannot sync into
+// --repo-root (a diverged local branch there blocks the non-force mirror fetch). The
+// run stays committed (the local rail's shape: a failed sync is a warning + error
+// field, never a failed run) and the refusal-visible fields report the sync failure.
+test('offload repo-root: a diverged local branch in --repo-root reports repo_root_branch_error without failing the run', { timeout: 90000 }, () => {
+  const dir = mk('offload-reporoot-div-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, mainRepo, baseSha } = fx;
+
+  // A same-name branch in the main repo that does NOT contain the executor's commit:
+  // the non-force mirror fetch into refs/heads/<branch> is rejected (diverged).
+  git(mainRepo, ['checkout', '-q', '-b', 'feat/offload-reporoot-div'], env);
+  fs.writeFileSync(path.join(mainRepo, 'diverged-main.txt'), 'diverged in the main repo\n', env);
+  git(mainRepo, ['add', 'diverged-main.txt'], env);
+  git(mainRepo, ['-c', 'user.name=offload-test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'diverged main'], env);
+  git(mainRepo, ['checkout', '-q', 'develop'], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-reporoot-div', { repoRoot: mainRepo });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `a failed sync must not fail the committed run\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.repo_root_branch, null, `a failed sync reports null\n${combined}`);
+  assert.ok(typeof parsed.repo_root_branch_error === 'string' && parsed.repo_root_branch_error.length > 0,
+    `a failed sync must carry repo_root_branch_error\n${combined}`);
+  assert.ok(/fetch|repo.?root|rc=|non-fast-forward|rejected/i.test(parsed.repo_root_branch_error),
+    `the sync error must name the fetch failure\n${combined}`);
+  // Sanity: the diverged main branch was untouched.
+  const stillDiverged = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-reporoot-div'],
+    { cwd: mainRepo, encoding: 'utf8', env });
+  assert.ok((stillDiverged.stdout || '').trim(), `the diverged local branch must survive\n${combined}`);
+});

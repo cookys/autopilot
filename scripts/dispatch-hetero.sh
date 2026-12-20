@@ -216,7 +216,10 @@
 #       [--repo-root <dir>]                    # main repo to fetch the committed candidate branch back into
 #                                              #   (non-force git fetch <clone> refs/heads/<branch>:refs/heads/<branch>;
 #                                              #   never touches HEAD, working tree, checked-out branch, or remotes;
-#                                              #   omitted or equal to clone => skipped, repo_root_branch: null)
+#                                              #   omitted or equal to clone => skipped, repo_root_branch: null).
+#                                              #   The offload path honors the same contract: the readback fetches
+#                                              #   origin INTO --repo-root and syncs the verified candidate branch
+#                                              #   there (MUST-FIX offload-repo-root).
 #       [--context-window off|warn|block]      # pre-dispatch context-window gate (default:
 #                                              #   block; also AUTOPILOT_CONTEXT_WINDOW_GATE).
 #                                              #   Over budget ⇒ fail closed BEFORE the runner
@@ -8762,7 +8765,12 @@ fi
 #     "brief_ref": "<sha256>|null",          // string|null; `fleet upload` artifact ref when the brief is larger than 60000 bytes
 #                                            //   (never a truncated body — invariant 4: contract is the prompt)
 #     "publish_branch": "<remote>|null"      // string|null; --publish-branch as given (the executor pushes the committed
-#                                            //   branch here before its closeout terminal line)
+#                                            //   branch here before its closeout terminal line). The controller validated
+#                                            //   the remote's EFFECTIVE PUSH destinations against origin on the control
+#                                            //   host, but the executor's checkout may differ: the intake adapter must
+#                                            //   re-check that `git push <remote>`'s effective destination (pushurl(s)
+#                                            //   when defined, else the fetch URL) resolves to the same repository as
+#                                            //   origin before pushing, and refuse (refused receipt) when it does not.
 #   }
 # The task body is this JSON on `fleet task create "<title>" --to "<target>"` stdin.
 # The executor answers on the SAME task: a terminal line `[dispatch:<role>] <run_id>
@@ -8849,6 +8857,79 @@ offload_watch_outer_timeout() { # $1 = effective watch bound (seconds)
   printf '%s' "$outer"
 }
 
+# Compare two remote URLs as the SAME repository, never byte-for-byte (MUST-FIX
+# offload-push-destination). A trailing "/" is stripped and a trailing ".git" is stripped
+# from any scheme-shaped or SCP-style destination, so `https://host/r` and
+# `https://host/r.git` count as one repository. An empty side never compares equal.
+# (Returns 0 same / 1 different. Callers MUST NOT echo either URL — see
+# offload_validate_publish_destination's disclosure rule.)
+offload_urls_same_repo() { # $1 url-a  $2 url-b
+  local a="${1:-}" b="${2:-}"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  a="${a%/}"; b="${b%/}"
+  case "$a" in *.git) a="${a%.git}" ;; esac
+  case "$b" in *.git) b="${b%.git}" ;; esac
+  a="${a%/}"; b="${b%/}"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  # Fold case: hostnames are case-insensitive and comparing case-sensitively would
+  # reject a legitimately identical destination.
+  a="${a,,}"; b="${b,,}"
+  [ "$a" = "$b" ]
+}
+
+# The controller-side publication guard for an offloaded --publish-branch (MUST-FIX
+# offload-push-destination, replacing the old fetch-URL-only check). The payload forwards
+# the remote NAME verbatim and the executor pushes `git push <remote>`, so the EXECUTOR's
+# effective push destinations decide where the branch lands: when the remote defines
+# `remote.<r>.pushurl` (possibly multiple), git pushes to THOSE URLs and ignores the
+# fetch URL entirely (verified against git 2.x). Validating only the fetch URL therefore
+# let a remote with a separate pushurl pass validation, publish to ANOTHER repository,
+# and fail the readback after the publication already happened.
+#
+# For EVERY effective push destination of the named remote (all `remote.<r>.pushurl`
+# values when defined, else its fetch URL) require the destination to resolve to the SAME
+# repository as origin's URL — before any task is submitted. An origin alias (a second
+# remote name whose effective push destination is origin's repository) is fine; a
+# different repository is not. The remote is resolved against the --repo-root repository
+# when one was given (base_repo_git), because that is the repository the readback and
+# the repo-root sync contract run against.
+#
+# DISCLOSURE (MUST-FIX offload-remote-url-disclosure): the refusal names the remote NAME
+# and the mismatch — never a raw Git URL. HTTPS remotes routinely carry credentials
+# (https://user:token@host/...) and every string that leaves here lands in the result
+# JSON's `error` AND in the task failure record via offload_refuse/record_task_fail_line.
+offload_validate_publish_destination() { # $1 = remote name (already dash-checked at the parser)
+  local remote="${1:-}"
+  [ -n "$remote" ] || return 0
+  local origin_url="" pub_url="" u=""
+  # origin's URL is the reference the readback fetches from; without a readable one, no
+  # destination can be proven origin-compatible.
+  origin_url="$(base_repo_git remote get-url origin 2>/dev/null)" || origin_url=""
+  if [ -z "$origin_url" ]; then
+    offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${remote}: origin has no readable URL, so the publication destination cannot be proven origin-compatible; the readback fetches origin and would fail to see a branch published elsewhere"
+  fi
+  # The named remote must exist to be validated at all: an unreadable name cannot be
+  # proven origin-compatible (the same fail-closed shape as the old unknown-remote refusal).
+  pub_url="$(base_repo_git remote get-url "$remote" 2>/dev/null)" || {
+    offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${remote}: no remote named ${remote} is configured, so its effective push destination cannot be proven origin-compatible; the readback fetches origin and would fail to see a branch published elsewhere"
+  }
+  # Effective push destinations: every remote.<r>.pushurl when the remote defines any
+  # (git pushes to those and ignores the fetch URL), else the remote's fetch URL.
+  local dests=()
+  while IFS= read -r u; do [ -n "$u" ] && dests+=("$u"); done \
+    < <(base_repo_git remote get-url --push --all "$remote" 2>/dev/null || true)
+  if [ "${#dests[@]}" -eq 0 ]; then
+    dests=("$pub_url")
+  fi
+  for u in "${dests[@]}"; do
+    if ! offload_urls_same_repo "$u" "$origin_url"; then
+      # The mismatch is reported by REMOTE NAME only — never the raw URLs (credentials).
+      offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${remote}: the remote ${remote}'s effective push destination does not resolve to the same repository as origin; the executor would push the committed branch to another repository while the controller reads the result back from origin — refusing before any task is created"
+    fi
+  done
+  return 0
+}
+
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
@@ -8874,7 +8955,16 @@ offload_refuse() { # $1 reason  $2 detail
     # after submission is the duplicate-dispatch hazard this refuses.
     dispatcher_called="true"; model_calls="null"; mutation_attempts="null"; gate_attempts="null"; resources_created="null"
   fi
-  printf '{ "status": "refused", "reason": "%s", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": %s, "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null, "offload": { "target": "%s", "source": "%s", "task": %s, "phase": "%s", "refused": "%s" } }\n' \
+  # Repository synchronization fields (MUST-FIX offload-repo-root): when the readback
+  # ran with --repo-root, the refusal carries the same repo_root_branch/repo_root_branch_error
+  # fields the local rail reports, so a post-verification refusal never hides the sync
+  # outcome. Empty when the sync never ran (no --repo-root, or a pre-verification refusal).
+  local repo_root_fields=""
+  if [ -n "${REPO_ROOT_BRANCH_JSON:-}" ]; then
+    repo_root_fields=", \"repo_root_branch\": ${REPO_ROOT_BRANCH_JSON}"
+    [ -n "${REPO_ROOT_BRANCH_ERROR:-}" ] && repo_root_fields="${repo_root_fields}, \"repo_root_branch_error\": \"$(_flat_json_escape "$REPO_ROOT_BRANCH_ERROR")\""
+  fi
+  printf '{ "status": "refused", "reason": "%s", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": %s, "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null, "offload": { "target": "%s", "source": "%s", "task": %s, "phase": "%s", "refused": "%s" }%s }\n' \
     "$(_flat_json_escape "$reason")" \
     "$(declare -F dispatch_fleet_task_json >/dev/null 2>&1 && dispatch_fleet_task_json "${PROMPT_FILE:-}" || printf 'null')" \
     "$(current_runner_name)" "$(_flat_json_escape "${MODEL:-}")" "$branch_json" "$(_flat_json_escape "${BASE:-}")" \
@@ -8883,7 +8973,8 @@ offload_refuse() { # $1 reason  $2 detail
     "${EFFECTIVE_SKILL_MODE:-off}" "${SKILLS_INJECTED_JSON:-[]}" \
     "$([ -n "${DISPATCH_RUN_ID:-}" ] && printf '"%s"' "$(_flat_json_escape "$DISPATCH_RUN_ID")" || printf 'null')" \
     "$([ "${IS_PI:-0}" -eq 1 ] 2>/dev/null && printf '"rpc"' || printf 'null')" \
-    "$(_flat_json_escape "$OFFLOAD_TARGET")" "$(_flat_json_escape "$OFFLOAD_TARGET_SOURCE")" "$task_json" "$(_flat_json_escape "$phase")" "$(_flat_json_escape "$reason")"
+    "$(_flat_json_escape "$OFFLOAD_TARGET")" "$(_flat_json_escape "$OFFLOAD_TARGET_SOURCE")" "$task_json" "$(_flat_json_escape "$phase")" "$(_flat_json_escape "$reason")" \
+    "$repo_root_fields"
   record_task_fail_line "refused" "${detail:-$reason}" "$reason"
   exit 3
 }
@@ -8941,25 +9032,19 @@ process.stdin.on("end", () => {
     brief_field="$PROMPT_FILE"
   fi
 
-  # Publication remote must be origin-compatible (MUST-FIX offload-publish-remote). The
-  # payload forwards --publish-branch verbatim, but this controller's readback ALWAYS
-  # fetches the candidate branch back from `origin`. Publishing to a DIFFERENT repository
-  # therefore produces a successful push followed by a readback that cannot see it — a
-  # failed verification of a run that actually published. Require a destination whose URL
-  # matches origin's BEFORE submitting; an origin alias (a second remote name pointing at
-  # the same URL) is fine, a different repository is not.
+  # Publication remote must be origin-compatible (MUST-FIX offload-publish-remote;
+  # MUST-FIX offload-push-destination). The payload forwards --publish-branch verbatim,
+  # but this controller's readback ALWAYS fetches the candidate branch back from `origin`.
+  # Publishing to a DIFFERENT repository therefore produces a successful push followed by
+  # a readback that cannot see it — a failed verification of a run that actually
+  # published. Require the remote's EFFECTIVE PUSH destinations (pushurl(s) when the
+  # remote defines any — git pushes there and ignores the fetch URL — else the fetch URL)
+  # to resolve to origin's repository BEFORE submitting; an origin alias (a second remote
+  # name pointing at the same repository) is fine, a different repository is not. The
+  # refusals name remote names only, never raw URLs (MUST-FIX offload-remote-url-disclosure).
   local publish_remote="${PUBLISH_BRANCH:-}"
   if [ -n "$publish_remote" ]; then
-    local origin_url="" pub_url=""
-    origin_url="$(base_repo_git remote get-url origin 2>/dev/null || true)"
-    pub_url="$(base_repo_git remote get-url "$publish_remote" 2>/dev/null || true)"
-    if [ -z "$pub_url" ]; then
-      # An unknown remote on the controller side is not automatically wrong (the target
-      # seat resolves remotes itself), but it cannot be proven origin-compatible here.
-      offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${publish_remote}: the controller has no such remote, so the publication destination cannot be proven origin-compatible; the readback fetches origin and would fail to see a branch published elsewhere"
-    elif [ -z "$origin_url" ] || [ "$pub_url" != "$origin_url" ]; then
-      offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${publish_remote} resolves to a different URL (${pub_url:-<unreadable>}) than origin (${origin_url:-<unreadable>}); the controller reads the result back from origin, so publishing to another repository would verify as a failed readback"
-    fi
+    offload_validate_publish_destination "$publish_remote"
   fi
 
   local wall_secs
@@ -9160,18 +9245,29 @@ process.stdout.write(String((j && j.sha) || ""));
   # Branch verification runs ONLY for committed receipts: every other status is read back
   # as-is (the executor's verdict stands; an unpublished sha must never trigger a fetch).
   # This fetch is origin-BY-CONSTRUCTION: the publication guard above refuses any
-  # --publish-branch whose URL is not origin's before the task is submitted, so a
-  # successfully published run is always visible here. (MUST-FIX offload-publish-remote.)
+  # --publish-branch whose effective push destination is not origin's repository before
+  # the task is submitted, so a successfully published run is always visible here.
+  # (MUST-FIX offload-publish-remote; MUST-FIX offload-push-destination.)
+  #
+  # EVERY git command below runs against the --repo-root repository when one was given —
+  # the same one the local rail's fetch-back contract targets (MUST-FIX offload-repo-root).
+  # The old code fetched into the caller's checkout and exited: a caller running from a
+  # separate clone never received the candidate branch in the main repository at all.
+  # The timeout-wrapped fetch calls git directly with the same -C selection (timeout(1)
+  # cannot exec the base_repo_git bash function — see the default-base fetch note above);
+  # the unbounded calls run through base_repo_git.
   local fetch_rc=0 fetch_err="" head_sha="" stats_json=""
   if [ "$receipt_status" = "committed" ]; then
     if [ -z "$receipt_sha" ]; then
       offload_refuse "offload_receipt_binding_failed" "committed receipt carries no commit sha (sha='-'): nothing to verify against origin/${BRANCH}"
     fi
-    fetch_err="$(timeout 120 git fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
+    local -a rr_fetch_git=(git)
+    [ -n "$REPO_ROOT" ] && rr_fetch_git+=(-C "$REPO_ROOT")
+    fetch_err="$(timeout 120 "${rr_fetch_git[@]}" fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
     if [ "$fetch_rc" -ne 0 ]; then
       offload_refuse "offload_fetch_failed" "git fetch origin refs/heads/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$fetch_err" | head -n 1)"
     fi
-    head_sha="$(git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
+    head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
     if [ -z "$head_sha" ]; then
       offload_refuse "offload_receipt_binding_failed" "fetched origin/${BRANCH} has no commit"
     fi
@@ -9195,7 +9291,7 @@ process.stdout.write(String((j && j.sha) || ""));
     if [ "$receipt_sha" = "$base_sha" ]; then
       offload_refuse "offload_base_binding_failed" "the committed sha ${receipt_sha} EQUALS the submitted base; the candidate branch never advanced past the base — git would report the base commit's own changes as this round's result"
     fi
-    if ! git merge-base --is-ancestor "$base_sha" "$receipt_sha" 2>/dev/null; then
+    if ! base_repo_git merge-base --is-ancestor "$base_sha" "$receipt_sha" 2>/dev/null; then
       offload_refuse "offload_base_binding_failed" "fetched commit ${receipt_sha} does not descend from the submitted base ${base_sha}; the executor ran against a stale base — refusing the result as bound to the wrong base"
     fi
     # Local re-derivation of the stats (invariant 2: never trust the remote's numbers).
@@ -9203,7 +9299,7 @@ process.stdout.write(String((j && j.sha) || ""));
     # whose parent is empty would make `<sha>^` invalid); an empty diff is all-zero stats.
     # Fail CLOSED: a committed receipt whose stats cannot be derived locally is refused —
     # never fall back to {} and let unverified remote numbers stand.
-    stats_json="$(git show --numstat --format= "$receipt_sha" 2>/dev/null | node -e '
+    stats_json="$(base_repo_git show --numstat --format= "$receipt_sha" 2>/dev/null | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
@@ -9227,6 +9323,54 @@ const ok = j && typeof j === "object"
 process.exit(ok ? 0 : 1);
 ' 2>/dev/null; then
       offload_refuse "offload_stats_unavailable" "local stats re-derivation over the committed sha ${receipt_sha} failed (git show rc=${git_show_rc}); a committed receipt is never reported with unverified stats"
+    fi
+    # Repository synchronization contract (MUST-FIX offload-repo-root): the local rail
+    # fetches the committed candidate branch back into --repo-root after verification
+    # (sync_branch_to_repo_root) and reports repo_root_branch/repo_root_branch_error.
+    # An offloaded run honors the same contract: the readback above fetched the verified
+    # branch's origin ref, so --repo-root reports the branch it now holds. When
+    # --repo-root differs from the readback repository the branch is synced there as a
+    # LOCAL ref, file transport only, never touching HEAD or the working tree — the same
+    # fetch-back shape as the local rail. A failed sync is a warning +
+    # repo_root_branch_error, never a failed run (the local rail's shape).
+    if [ -n "$REPO_ROOT" ]; then
+      # The source of the sync is the checkout the readback wrote
+      # refs/remotes/origin/<branch> into. base_repo_git targets --repo-root when it
+      # is set, so the readback repository IS --repo-root; rev-parse --git-common-dir
+      # runs directly there — the helper takes a DIRECTORY (git -C "<gitdir>" would
+      # fail), and a --git-common-dir inside a linked worktree resolves back to the
+      # main repo's git dir, which is exactly the sync source the local rail uses.
+      local rr_sync_src="" rr_fetch_err="" rr_fetch_rc=0
+      rr_sync_src="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+        git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+      if [ -z "$rr_sync_src" ]; then
+        REPO_ROOT_BRANCH_JSON="null"
+        REPO_ROOT_BRANCH_ERROR="cannot resolve the readback repository git dir for the --repo-root sync"
+      else
+        case "$rr_sync_src" in
+          /*) ;;
+          *) rr_sync_src="$REPO_ROOT/$rr_sync_src" ;;
+        esac
+        # Sync the verified remote-tracking ref (the readback just wrote it) into
+        # --repo-root as a LOCAL branch, file transport only, never touching HEAD or
+        # the working tree — the same fetch-back contract as the local rail. The
+        # branch is NOT forced: an existing local branch that does not fast-forward
+        # fails this fetch and lands in repo_root_branch_error.
+        rr_fetch_err="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+          git -C "$REPO_ROOT" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
+          fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
+          "$rr_sync_src" "refs/remotes/origin/${BRANCH}:refs/heads/${BRANCH}" 2>&1)" || rr_fetch_rc=$?
+        if [ "$rr_fetch_rc" -eq 0 ]; then
+          REPO_ROOT_BRANCH_JSON="\"$(_flat_json_escape "$BRANCH")\""
+          REPO_ROOT_BRANCH_ERROR=""
+        else
+          rr_fetch_err="$(printf '%s' "$rr_fetch_err" | tr '\r\n' '  ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')"
+          REPO_ROOT_BRANCH_JSON="null"
+          REPO_ROOT_BRANCH_ERROR="${rr_fetch_err:-git fetch to --repo-root failed (rc=${rr_fetch_rc})}"
+          printf 'dispatch-hetero: warn: offload repo_root_branch fetch failed: %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
+        fi
+      fi
     fi
   fi
 
@@ -9328,9 +9472,22 @@ doc.offload = {
   receipt_sha: process.argv[8] || null,
   artifact_ref: process.argv[9],
 };
+// Repository synchronization contract (MUST-FIX offload-repo-root): the offload path
+// honors the same repo_root_branch/repo_root_branch_error fields the local rail reports
+// (the readback fetches into --repo-root and syncs the candidate branch there). The
+// fields are stamped only when the sync actually ran (REPO_ROOT was set); existing
+// fields are never removed (KR3) — these are additive.
+if (process.argv[10] === "1") {
+  try {
+    doc.repo_root_branch = JSON.parse(process.argv[11] || "null");
+  } catch { doc.repo_root_branch = null; }
+  const rrErr = process.argv[12] || "";
+  if (rrErr) doc.repo_root_branch_error = rrErr;
+}
 process.stdout.write(JSON.stringify(doc) + "\n");
 ' "$result_file" "$stats_json" "$OFFLOAD_TARGET" "$OFFLOAD_TARGET_SOURCE" "$task_id" \
     "$receipt_run_id" "$receipt_status" "$receipt_sha" "$artifact_ref" \
+    "${REPO_ROOT:+1}" "${REPO_ROOT_BRANCH_JSON:-null}" "${REPO_ROOT_BRANCH_ERROR:-}" \
     || { rm -f "$result_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_result_invalid" "cannot stamp the offload provenance block onto the result JSON"; }
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
   # The exit status comes from the VALIDATED result, not the raw receipt word: the

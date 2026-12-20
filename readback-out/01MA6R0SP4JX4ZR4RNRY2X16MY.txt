@@ -1,0 +1,86 @@
+# live readback — fleet 01MA6R0SP4JX4ZR4RNRY2X16MY (rb-01MA6R0SP4)
+# date: 2026-12-20 (UTC)
+# worktree HEAD: 50761cdaed8a622efe27af1738aef939a8a1d87d  (== live pin per PM 23:52Z note)
+# branch: lane/rb-01MA6R0SP4
+# role: readback — no product code changed, no ~/.claude read, no credentials printed, no fetch/push
+
+## Ticket
+缺陷：dispatch-hetero 的 grok 輪結束時常把改動留在 worktree 沒提交（status dirty），
+後續還得再跑一輪才補得回來。
+done_when: 派一輪 grok，讓它在 commit 之後再改一個 tracked 檔；結束時這個改動要已經在
+分支上，status 不再是 dirty。
+
+## Fix under test
+- fix commit 327e2e4ed8 (bff8de9fd8 "fix(dispatch-hetero): closeout 有 tracked 改動補 WIP 提交再驗證，
+  不再只判 dirty") is an ancestor of live HEAD 50761cdaed8a: YES
+  (git merge-base --is-ancestor 327e2e4ed8 50761cdaed8a... => 0)
+- top-up logic present in live script scripts/dispatch-hetero.sh lines ~12379-12436:
+  _ca_head moved + dirty(tracked) => _ca_topup=1 => `git add -u` + WIP(dispatch-hetero/<runner>)
+  commit on the branch head; WRAPPER_COMMITTED stays 0; untracked residue NOT swept in.
+- platform mirror platforms/codex/plugin/scripts/dispatch-hetero.sh carries the same _ca_topup=1
+  at line 12382.
+
+## Verification method
+Sandbox: /dev/shm scratch (TMPDIR=/dev/shm). Every writable path in this sandbox
+(/run, /fast, /tmp) has a uid-65534 ancestor, which trips the fail-closed private-dir
+parent-ownership guard (scripts/lib/runtime-paths.js:250). /dev/shm (uid 1002) passes.
+HOME pointed at a throwaway dir; CLAUDE_CONFIG_DIR a fake dir — the real ~/.claude and
+~/.grok were never read.
+
+## done_when #1 — grok round leaves tracked edit committed, status not dirty: OK
+Command (the named test, live script, stub grok that commits then edits a tracked file,
+sandbox repo):
+  timeout -k 10 400 env TMPDIR=/dev/shm AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+    HOME=/dev/shm/rb-final/home \
+    bash hooks/tests/dispatch-hetero-dirty-topup.test.sh
+Output: PASS [dispatch-hetero-dirty-topup] 6 assertions
+rc=0
+The test exercises both variants (unstaged edit, staged-only edit) and asserts, per mode:
+  - status == committed (not dirty)
+  - the tracked edit is on the branch head (git show <branch>:tracked.txt == v1)
+  - head subject starts with WIP( (top-up commit, not the wrapper commit)
+  - Fleet-Task trailer present on the head commit
+  - worktree `git status --porcelain` == "" (clean)
+=> the change IS on the branch and status is NOT dirty. OK.
+
+### Negative control (proves the assertion is not vacuous)
+Neutered _ca_topup=1 -> _ca_topup=0 in a backup/restore of scripts/dispatch-hetero.sh
+(marker removed afterwards; git diff --stat vs HEAD empty; grep -c NEGCTL == 0):
+  same command => RED, reproducing the original defect verbatim:
+    - unstaged: status clean: expected '', got ' M tracked.txt'
+    - staged:   status dirty (... "error": "agent committed but left uncommitted changes ...")
+    - unstaged/staged: head subject not WIP: first ; trailer missing
+=> with the fix disabled the round ends dirty, exactly the reported defect. The green run
+above is therefore load-bearing, not a pass-by-omission.
+
+### Independent manual dispatch run (stub grok, sandbox repo, same isolation env)
+  dispatch-hetero.sh --runner grok --grok-bin <stub-that-commits-then-edits-tracked> ...
+  => status=committed, files_changed=2, worktree `git status --porcelain` empty (clean),
+     branch head carries tracked.txt=v1 with the Fleet-Task trailer. OK.
+  (In this manual variant the worker's own commit was visible in the worktree, so the
+  wrapper-commit path fired with subject "dispatch-hetero(grok): edits on ..."; the named
+  test's fixture makes the worker's commit invisible to compute_artifacts, which is the
+  case the top-up exists for, and there the subject is WIP(...). Both end clean.)
+
+## Caveats
+- The engine is a STUB grok binary (deterministic: commit, then edit a tracked file), not a
+  real grok model run. A real grok is installed (/home/seats-twgame/.local/bin/grok, v1.0.92)
+  but is NOT signed in in this sandbox and no XAI_API_KEY is set; authenticating it would
+  require reading real credentials, which the ticket forbids. The dispatch rail's contract is
+  "verdict read from git artifacts, never from the worker committing on its own", so the stub
+  exercises the same closeout path a real grok round would take.
+- bwrap is unavailable in this kernel (non-privileged user namespaces disabled), so
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 was set (the repo's own sanctioned override, used by
+  scripts/test-lane-launch.sh and three dispatch-hetero-*.test.js). HOME/CLAUDE_CONFIG_DIR
+  were pointed at throwaway dirs, so no real Claude home was readable anyway.
+- FLEET_BIN=/nonexistent/fleet-not-for-tests (lib.sh default) so the fixture Fleet-Task id
+  resolves fail-open instead of contacting the real fleet courier.
+
+## What I did NOT do (deferred / out of scope)
+- No product code change (readback role); no commit of the fix itself (it is already live).
+- No real-model grok round (auth unavailable; see caveat).
+- No fetch/push; no ~/.claude read; no credential print.
+- Did not run the full hooks suite (only the named test + negative control).
+
+## Files changed
+- readback-out/01MA6R0SP4JX4ZR4RNRY2X16MY.txt — this readback record (new file).

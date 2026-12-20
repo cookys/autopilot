@@ -639,8 +639,8 @@ test('item 11 (lane-repo-root-unspecified): the hook env carries the absolute ad
 test('item 11 negative control: a mutant that drops the distinctness refusal accepts the equal-roots case (red on mutant)', { timeout: 120000 }, () => {
   const w = makeWorld('lane-admission-neg-');
   const farmRail = makeFarm((src) => src.replace(
-    '  if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then\n    die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"\n  fi',
-    '  : # NEGATIVE CONTROL: distinctness refusal removed',
+    '    if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then\n      die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"\n    fi',
+    '    : # NEGATIVE CONTROL: distinctness refusal removed',
   ));
   const lane = laneArgs(w, { runsDir: path.join(w.runs, 'neg') });
   // The mutant rail accepts the equal-roots case: it must NOT refuse with the distinctness

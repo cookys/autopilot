@@ -7996,6 +7996,32 @@
       "summary": "The reply-language check of owner-question-guard blocks at most once per turn: a retry Stop (stop_hook_active) passes it. Set to 0 to restore the old repeat-block behaviour."
     },
     {
+      "name": "AUTOPILOT_STOP_PREFILTER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": "1",
+      "readers": [
+        "hooks/stop-aggregator-prefilter.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Rollback switch for the pure-sh Stop prefilter: exactly 0 skips the filter and runs hooks/stop-aggregator.js node-side with the full original argv (pre-filter shape); anything else keeps the filter."
+    },
+    {
+      "name": "AUTOPILOT_STOP_PREFILTER_PROC_STATUS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/stop-aggregator-prefilter.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Tests only: replaces /proc/self/status with <file> in the prefilter uid lookup so a test can drive the uid-unknown live-dir branch (worker-containment.sh WORKER_MOUNT_PROC_STATUS precedent). Unset reads the real /proc/self/status."
+    },
+    {
       "name": "AUTOPILOT_SEND_WORK_ORDER_GUARD",
       "kind": "env",
       "audience": "user",

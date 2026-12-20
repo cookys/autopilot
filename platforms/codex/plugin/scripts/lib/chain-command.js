@@ -91,8 +91,13 @@ function parseChainCommand(cmd) {
 
 // `sh <p>hooks/fleet-hook-run.sh <name> [args]` runs hooks/<name>.js (the wrapper's node fallback). Readers of
 // hooks.json command strings unwrap first, so a wrapped hook is still counted as <name>.
+// `sh <p>hooks/stop-aggregator-prefilter.sh <stem>...` is the Stop pre-filter in front of
+// hooks/stop-aggregator.js: it execs the aggregator with the surviving stems (the full argv on
+// any doubt), so the line unwraps to the same node command and still counts as the chain.
 function unwrapHookCommand(cmd) {
   if (typeof cmd !== 'string') return '';
+  const pf = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/stop-aggregator-prefilter\.sh"|(?:[^\s"]*\/)?hooks\/stop-aggregator-prefilter\.sh)([\s\S]*)$/);
+  if (pf) return `${pf[1]}node ${pf[2].replace('hooks/stop-aggregator-prefilter.sh', 'hooks/stop-aggregator.js')}${pf[3]}`;
   const match = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/fleet-hook-run\.sh"|(?:[^\s"]*\/)?hooks\/fleet-hook-run\.sh)\s+([A-Za-z0-9_-]+)(?=\s|$)([\s\S]*)$/);
   if (!match) return cmd;
   const script = match[2].replace('hooks/fleet-hook-run.sh', `hooks/${match[3]}.js`);

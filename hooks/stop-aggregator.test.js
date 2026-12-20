@@ -59,7 +59,7 @@ function envFor(extra = {}) {
 // The registered command, exactly as hooks.json writes it.
 function registeredCommand() {
   const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
-  const cmds = stop.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => /stop-aggregator\.js/.test(c));
+  const cmds = stop.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => /stop-aggregator(\.js|-prefilter\.sh)/.test(c));
   assert.equal(cmds.length, 1, 'exactly one aggregator registration in the Stop event');
   return cmds[0].replace('${CLAUDE_PLUGIN_ROOT}', REPO);
 }
@@ -74,7 +74,10 @@ function mutant(name, from, to) {
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
+    .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
+    .replace(/require\('\.\.\/scripts\/lib\/fleet-task\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'fleet-task.js'))})`)
+    .replace(/require\('\.\.\/scripts\/lib\/fleet-hub-breaker\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'fleet-hub-breaker.js'))})`)
     .replace("const dir = opts.dir || __dirname;", `const dir = opts.dir || ${JSON.stringify(HOOKS)};`);
   fs.writeFileSync(path.join(dir, 'stop-aggregator-lib.js'), lib);
   fs.writeFileSync(path.join(dir, 'stop-aggregator.js'), BIN_SRC);
@@ -97,7 +100,7 @@ test('registration: hooks.json routes the blocking Stop hooks through ONE aggreg
   assert.equal(cmd.split(' ').slice(2).join(' '), MEMBERS.join(' '));
   const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
   const direct = stop.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => MEMBERS.some((m) => new RegExp(`/${m}\\.js`).test(c)));
-  assert.deepEqual(direct.filter((c) => !/stop-aggregator\.js/.test(c)), [], 'no member is registered a second way');
+  assert.deepEqual(direct.filter((c) => !/stop-aggregator(\.js|-prefilter\.sh)/.test(c)), [], 'no member is registered a second way');
 });
 
 // ---- scenario functions: each returns true when the observed behaviour is the specified one ----

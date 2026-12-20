@@ -17,7 +17,7 @@ test('Stop aggregator asks fleet whoami exactly once, <= 2 fleet calls total', (
   const fake = path.join(SB, 'fleet');
   fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${log}\nexit 1\n`, { mode: 0o755 });
   const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
-  const cmd = stop.flatMap((g) => g.hooks.map((h) => h.command)).find((c) => /stop-aggregator\.js/.test(c)).replace('${CLAUDE_PLUGIN_ROOT}', REPO);
+  const cmd = stop.flatMap((g) => g.hooks.map((h) => h.command)).find((c) => /stop-aggregator(\.js|-prefilter\.sh)/.test(c)).replace('${CLAUDE_PLUGIN_ROOT}', REPO);
   const tp = path.join(SB, 't.jsonl');
   fs.writeFileSync(tp, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '已完成。' }] } })}\n`);
   const sid = `whoami-once-${process.pid}`;

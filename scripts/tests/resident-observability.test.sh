@@ -34,9 +34,12 @@ STUB="$TEST_TMP/stub"
 mkdir -p "$STUB"
 CALLS="$TEST_TMP/fleet-calls"
 : > "$CALLS"
-# FAKE_TASKS_JSON: the ticket-source query's answer — one row per ticket `fleet tasks --json`
-# would return (the live CLI has no server-side created-since flag; the default query reads the
-# rows and filters created_at at or after the window start). `[]` by default = "none new".
+# FAKE_TASKS_JSON: the ticket-source query's full answer — one row per ticket the live listing
+# can return. The live CLI has no server-side created-since flag; the default query reads the
+# rows and filters created_at at or after the window start. `[]` by default = "none new".
+# Live listing shape (fleet tasks --help): `tasks --json` drops terminal rows; `tasks --all --json`
+# still returns recently finished rows. The stub models that split so a default of `tasks --json`
+# cannot see a ticket that closed before --batch-read.
 export FAKE_CALLS="$CALLS" FAKE_TASKS_JSON="$TEST_TMP/tasks-json"
 printf '[]\n' > "$FAKE_TASKS_JSON"
 cat > "$STUB/fleet" <<'FLEET'
@@ -44,7 +47,21 @@ cat > "$STUB/fleet" <<'FLEET'
 printf '%s\n' "$*" >> "$FAKE_CALLS"
 # Only the ticket-source query reaches the fleet for these readings. Any other verb is a
 # read the two read-only modes have no business making (no directory walk, no lock census).
-if [ "$1" = tasks ] && [ "$2" = --json ]; then cat "$FAKE_TASKS_JSON"; exit 0; fi
+emit_tasks() { # $1 = 1 keep terminal rows (--all), 0 drop them (default listing)
+  node -e '
+    const fs = require("fs");
+    const rows = JSON.parse(fs.readFileSync(process.env.FAKE_TASKS_JSON, "utf8"));
+    const includeTerminal = process.argv[1] === "1";
+    const terminal = new Set(["done", "failed", "cancelled", "canceled", "closed", "merged"]);
+    const out = includeTerminal ? rows : rows.filter((r) => {
+      const st = r && typeof r === "object" ? String(r.state || r.status || "").toLowerCase() : "";
+      return !terminal.has(st);
+    });
+    process.stdout.write(JSON.stringify(out) + "\n");
+  ' "$1"
+}
+if [ "$1" = tasks ] && [ "$2" = --json ]; then emit_tasks 0; exit 0; fi
+if [ "$1" = tasks ] && [ "$2" = --all ] && [ "$3" = --json ]; then emit_tasks 1; exit 0; fi
 printf 'stub: --status/--batch-read called a verb it should not: %s\n' "$*" >&2
 exit 1
 FLEET
@@ -454,9 +471,10 @@ rc_badq="$RC"
 assert_eq "$rc_badq" "1" "unanswerable query: acceptance fails rather than claiming zero"
 assert_contains "$out_badq" "did not prove zero" "unanswerable query: the reading says why"
 # The DEFAULT query (no RESIDENT_SOURCE_QUERY) is what the live batch-read runs: it must go
-# through the fleet seam — `"$FLEET" tasks --json` — not die on the unsupported
+# through the fleet seam — `"$FLEET" tasks --all --json` — not die on the unsupported
 # `fleet tasks --created-since` the live CLI does not know (the 2026-12-20 pilot hit exactly
-# that: source_query_failed). The stub here stands in for the fleet binary.
+# that: source_query_failed). `--all` is required because `tasks --json` drops terminal rows.
+# The stub here stands in for the fleet binary.
 unset RESIDENT_SOURCE_QUERY
 printf '[{"task_id":"%s","created_at":"1970-01-01T00:02:00Z"}]\n' "$T_NEW" > "$FAKE_TASKS_JSON"
 : > "$CALLS"
@@ -464,12 +482,34 @@ run_sweep "$TEST_TMP/batch-defaultq.err" --batch-read --state-dir "$ledger" --ru
 out_defaultq="$OUT"
 assert_eq "$RC" "1" "default query: a new-ticket row fails acceptance through the default query"
 assert_contains "$out_defaultq" "count=1" "default query: the default query counted the new ticket"
-assert_contains "$(cat "$CALLS")" "tasks --json" "default query: the reading asked the fleet binary"
+assert_contains "$(cat "$CALLS")" "tasks --all --json" "default query: the reading asked the fleet binary"
 printf '[]\n' > "$FAKE_TASKS_JSON"
 : > "$CALLS"
 run_sweep "$TEST_TMP/batch-defaultq-zero.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
 assert_eq "$RC" "0" "default query: an empty answer passes acceptance"
-assert_contains "$(cat "$CALLS")" "tasks --json" "default query: the fleet binary was reached with no RESIDENT_SOURCE_QUERY"
+assert_contains "$(cat "$CALLS")" "tasks --all --json" "default query: the fleet binary was reached with no RESIDENT_SOURCE_QUERY"
+export RESIDENT_SOURCE_QUERY='fleet tasks --json'
+
+# Negative control [default-query-omits-closed]: a ticket created at/after the window start that
+# already closed before --batch-read must still be counted. Live `tasks --json` drops terminal
+# rows, so a default of that listing returns [], the created_at filter counts 0, and acceptance
+# passes. Restoring `tasks --json` as the default makes this section red. The created_at filter
+# stays: a closed row created BEFORE the window start is not new.
+unset RESIDENT_SOURCE_QUERY
+printf '[{"task_id":"%s","created_at":"1970-01-01T00:02:00Z","state":"closed"}]\n' "$T_NEW" > "$FAKE_TASKS_JSON"
+: > "$CALLS"
+run_sweep "$TEST_TMP/batch-closed-in-window.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+out_closed="$OUT"
+assert_eq "$RC" "1" "closed-in-window: a finished ticket created in the window still fails acceptance"
+assert_contains "$out_closed" "count=1" "closed-in-window: the default listing still counted the closed ticket"
+assert_contains "$out_closed" "$T_NEW" "closed-in-window: the offending ticket is named"
+assert_contains "$(cat "$CALLS")" "tasks --all --json" "closed-in-window: the default query asked the listing that keeps finished rows"
+printf '[{"task_id":"%s","created_at":"1970-01-01T00:01:00Z","state":"closed"}]\n' "$T_NEW" > "$FAKE_TASKS_JSON"
+: > "$CALLS"
+run_sweep "$TEST_TMP/batch-closed-prewindow.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+assert_eq "$RC" "0" "closed-pre-window: a finished ticket created before the window start is not new"
+assert_contains "$(cat "$CALLS")" "tasks --all --json" "closed-pre-window: the default query still used the --all listing"
+printf '[]\n' > "$FAKE_TASKS_JSON"
 export RESIDENT_SOURCE_QUERY='fleet tasks --json'
 
 # ==================== negative 7: a window that is not ok runs NO query and fails ==================

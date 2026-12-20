@@ -477,11 +477,11 @@ ev=""
 case "$ev" in
   start)
     [ -n "$eng" ] || exit 64
-    case " $eng " in *" claude "|*" codex "|*" grok "|*" glm "|*" kimi "|*" agy "|*" opencode "|*" qwen "|*" fleet "|*) ;; *) exit 2 ;; esac
+    case " $eng " in *" claude "|*" codex "|*" grok "|*" glm "|*" kimi "|*" agy "|*" opencode "|*" qwen "|*" fleet "|exit 2 ;; esac
     ;;
   end)
     [ -n "$status" ] || exit 64
-    case " $status " in *" ok "|*" error "|*" killed "|*" timeout "|*) ;; *) exit 2 ;; esac
+    case " $status " in *" ok "|*" error "|*" killed "|*" timeout "|exit 2 ;; esac
     ;;
 esac
 if [ "$1" = task ] && [ "$2" = show ]; then
@@ -623,8 +623,11 @@ test('negative control N5: a mutant adapter that drops the lock identity leaves 
 // with the holder pid lets the two arms be driven directly.
 function runTicketRunLaneBusy(w, extraArgs = {}, envExtra = {}) {
   const out = path.join(w.root, 'tr-state.json');
+  // The reviewer seat is explicit so the run never asks the host's resolve-dispatch
+  // table for one (the stub review script ignores the runner/model anyway).
   const argv = ['--brief', w.brief, '--fleet-task', TASK, '--repo-root', path.join(w.root, 'repo'),
-    '--branch', 'lane/x', '--out', out, ...extraArgs.args];
+    '--branch', 'lane/x', '--review-runner', 'grok', '--review-model', 'grok-4.5',
+    '--out', out, ...extraArgs.args];
   const r = cp.spawnSync('bash', [TICKET_RUN, ...argv], {
     cwd: w.root,
     encoding: 'utf8',
@@ -635,6 +638,8 @@ function runTicketRunLaneBusy(w, extraArgs = {}, envExtra = {}) {
       TMPDIR: w.root,
       LANG: 'C.UTF-8',
       TICKET_RUN_HETERO: path.join(w.root, 'bin', 'rail-stub.sh'),
+      TICKET_RUN_REVIEW: path.join(w.root, 'bin', 'review-stub.sh'),
+      TICKET_RUN_SUITES: path.join(w.root, 'bin', 'suites-stub.js'),
       TICKET_RUN_LANE_BUSY_TIMEOUT: String(extraArgs.bound ?? 2),
       AUTOPILOT_TICKET_RUN_NO_COMMENT: '1',
       REFILL_CLAIM_STORE: path.join(w.root, 'claim-store'),
@@ -672,18 +677,122 @@ const writeHermeticTicketRunWorld = (prefix, holderPid) => {
   return w;
 };
 
+// The F1 self-lock world: the REAL ticket-run state machine with every seam stubbed.
+// The rail stub answers lane_busy (holder = the test process) while a state file
+// exists; the closeout stand-in (the after-run adapter's ticket-run --from-branch
+// entry) removes the file — the release the rail's cleanup-before-hook fix makes —
+// and every LATER rail invocation commits on the branch (the re-dispatched fix round
+// ADMITS: the state file is gone, so the rail would no longer answer lane_busy).
+// Review ships, suites pass, hot-path judges non-hot (the REAL judge on the fixture
+// repo), and the direct merge lands --no-ff with the push skipped (--no-push), so the
+// round can reach a real merged terminal.
+function writeSelfLockFixRoundWorld(prefix) {
+  const w = makeWorld(prefix);
+  writeRecordingFleet(w);
+  const state = path.join(w.root, 'rail-holds-lock');
+  fs.writeFileSync(state, 'held\n');
+  const hookEnvFile = path.join(w.root, 'hook-env.txt');
+  const ticketRunStub = path.join(w.root, 'bin', 'ticket-run-stub.sh');
+  // The closeout stand-in doubles as the recorded --from-branch entry: when ticket-run
+  // is invoked with --from-branch (the hook's delegation), it releases the lock (the
+  // state file — what the rail's release-before-hook fix lets the fix round admit)
+  // and exits 0; every other invocation is the normal ticket-run-stub.
+  fs.writeFileSync(path.join(w.root, 'bin', 'rail-stub.sh'), `#!/usr/bin/env bash
+set -u
+printf 'call\\n' >> "${path.join(w.root, 'bin', 'rail-calls.txt')}"
+branch=""
+while [ $# -gt 0 ]; do
+  case "$1" in --branch) branch="$2"; shift 2 ;; *) shift ;; esac
+done
+if [ -f "${state}" ]; then
+  printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\\n' "${TASK}" ${HOLDER_PID}
+  exit 0
+fi
+git -C "$PWD" checkout -q --detach origin/develop 2>/dev/null || true
+git -C "$PWD" checkout -q -b "$branch" 2>/dev/null || true
+echo shipped > "$PWD/deliverable.txt"
+git -C "$PWD" add deliverable.txt
+git -C "$PWD" -c user.name=lane-test -c user.email=t@t commit -q -m "rail-stub(grok): edits on $branch"
+sha=$(git -C "$PWD" rev-parse HEAD)
+printf '{ "status": "committed", "runner": "grok", "branch": "%s", "base": "origin/develop", "commit": "%s", "tip_verify": {"status": "pass"} }\\n' "$branch" "$sha"
+exit 0
+`.replace('${HOLDER_PID}', String(process.pid)), { mode: 0o755 });
+  fs.writeFileSync(ticketRunStub, `#!/usr/bin/env bash
+set -eu
+printf '%s\\n' "$@" > "${path.join(w.root, 'ticketrun-args.txt')}"
+from_branch=0
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--from-branch" ] && from_branch=1
+  prev="$a"
+done
+if [ "$from_branch" = 1 ]; then
+  # The hook's closeout entry: release this attempt's lock, closeout succeeded.
+  rm -f "${state}"
+  exit 0
+fi
+printf '{"terminal":"dry_run"}\\n' > "\${LANE_TEST_OUT_FILE:-/dev/null}" 2>/dev/null || true
+exit 0
+`, { mode: 0o755 });
+  // The after-run adapter: records the LANE_* env block, then delegates to the
+  // closeout stand-in above with the candidate contract (the production adapter's
+  // forwarding job is out of scope here; the bash expansions are template-escaped).
+  fs.writeFileSync(path.join(w.root, 'bin', 'after-run-stub.sh'), `#!/usr/bin/env bash
+set -u
+printf '%s\\n' "class=\${LANE_ATTEMPT_CLASS:-} ticket=\${LANE_TICKET:-} branch=\${LANE_BRANCH:-} holder=\${LANE_LOCK_HOLDER_PID:-}" > "${hookEnvFile}"
+if [ "\${LANE_ATTEMPT_CLASS:-}" = candidate ] && [ -n "\${LANE_TICKET:-}" ]; then
+  exec bash "${ticketRunStub}" --brief "\${LANE_PREPARED_BRIEF:-/dev/null}" \\
+    --fleet-task "$LANE_TICKET" --branch "$LANE_BRANCH" --from-branch "$LANE_BRANCH" \\
+    --repo-root "\${LANE_REPO_ROOT:-/}" --out "${path.join(w.root, 'closeout-out.json')}"
+fi
+exit 0
+`, { mode: 0o755 });
+  // The review stub: SHIP-AS-IS on every call, head_sha = the --head-sha it was
+  // given (the merge triple check compares the receipt sha with the branch tip).
+  fs.writeFileSync(path.join(w.root, 'bin', 'review-stub.sh'), `#!/usr/bin/env bash
+set -u
+head=""
+while [ $# -gt 0 ]; do
+  case "$1" in --head-sha) head="$2"; shift 2 ;; *) shift ;; esac
+done
+printf '{ "verdict": "SHIP-AS-IS", "status": "reviewed", "head_sha": "%s", "findings": "" }\\n' "$head"
+exit 0
+`, { mode: 0o755 });
+  // The suites stub: green. (The real affected-suites.js would scan the fixture's
+  // diff; the seam exists precisely so a lane test never runs a suite.)
+  fs.writeFileSync(path.join(w.root, 'bin', 'suites-stub.js'), `#!/usr/bin/env node
+'use strict';
+process.exit(0);
+`, { mode: 0o755 });
+  return w;
+}
+
+// --- Defect 3 / F1 (ticket-run side): the same-round lane_busy self-lock must end in a
+// SUCCESSFUL closeout with a required fix round, while a foreign holder still waits.
+// Case (a) drives the REAL ticket-run state machine with stubbed seams: the rail stub
+// answers lane_busy with OUR pid while a state file exists; the closeout stand-in (the
+// after-run adapter's ticket-run --from-branch entry) removes the file — the release
+// the rail's cleanup-before-hook fix makes — and the re-dispatched fix round then
+// ADMITS (the state file is gone: the rail would have refused with lane_busy) and
+// commits. The round must reach a real merged terminal: review ships, suites pass,
+// hot-path judges non-hot, the direct merge lands --no-ff with the push skipped.
 test('defect 3: ticket-run breaks the lane-busy wait on a same-round holder pid; a mismatched pid still waits', { timeout: 180000 }, () => {
-  const w = writeHermeticTicketRunWorld('tr-selflock-', String(process.pid));
-  // (a) same round: the rail answers lane_busy with OUR pid -> the loop proceeds
-  // immediately (no wait line, no bound timeout).
+  // (a) same round, SELF-LOCK shape (F1): successful closeout with a required fix round.
+  const w = writeSelfLockFixRoundWorld('tr-selflock-');
   const a = runTicketRunLaneBusy(w, {
-    args: ['--ticket-lock-holder-pid', String(process.pid), '--ticket-lock-task', TASK],
+    args: ['--ticket-lock-holder-pid', String(process.pid), '--ticket-lock-task', TASK, '--no-push'],
     bound: 30,
   });
-  assert.equal(a.rc, 1, `impl_failed must exit 1\n${a.stderr}`);
-  assert.ok(a.state && a.state.terminal === 'impl_failed', `terminal must be impl_failed\n${a.stderr}`);
+  assert.equal(a.rc, 0, `the fix round must complete the closeout\n${a.stderr}`);
+  assert.ok(a.state && a.state.terminal === 'merged', `terminal must be merged\n${a.stderr}\n${JSON.stringify(a.state)}`);
   assert.match(a.stderr, /lane busy with this round own ticket lock/, `the same-round break must be announced\n${a.stderr}`);
   assert.ok(!/waiting for it to release/.test(a.stderr), `the same-round break must NOT wait\n${a.stderr}`);
+  // The fix round really re-admitted: the rail was invoked TWICE (the busy probe +
+  // the admitted fix round) and the branch tip exists in the repo.
+  const railCalls = fs.readFileSync(path.join(w.root, 'bin', 'rail-calls.txt'), 'utf8').trim().split('\n').filter(Boolean);
+  assert.ok(railCalls.length >= 2, `the fix round must re-dispatch the rail\n${railCalls.join('\n')}`);
+  const tip = cp.spawnSync('git', ['-C', path.join(w.root, 'repo'), 'rev-parse', '--verify', '--quiet', 'refs/heads/lane/x'], { encoding: 'utf8' });
+  assert.equal(tip.status, 0, `the fix round's branch tip must exist\n${tip.stderr}`);
   // (b) a DIFFERENT holder pid: the exemption must not fire; the loop waits out the
   // bound and ends impl_failed with the lane_busy reason.
   writeRailBusyStub(w, '999999');

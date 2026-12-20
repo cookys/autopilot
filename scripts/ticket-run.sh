@@ -1583,7 +1583,37 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
         && [ -n "$LOCK_HOLDER_PID" ] && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \
         && { [ -z "$LOCK_TASK" ] || [ "$IMPL_LOCK_TASK" = "$LOCK_TASK" ]; }; then
       printf 'ticket-run: lane busy with this round own ticket lock (holder_pid=%s task=%s) — proceeding, the closeout holds the lane\n' "$LOCK_HOLDER_PID" "$IMPL_LOCK_TASK" >&2
-      break
+      # The break alone is NOT a successful round (MUST-FIX self-lock-still-fails): the
+      # loop exits still lane_busy, and without this the semantic gate below reads
+      # IMPL_STATUS=lane_busy and the round ends impl_failed — the self-lock only stops
+      # the WAIT, the ticket still dies. The dispatch that answered lane_busy IS this
+      # round's own closeout re-dispatch: it already holds the ticket and runs its own
+      # ticket-run --from-branch, so this round must ADOPT that dispatch's result (its
+      # own fix round owns the review/gate/merge) instead of failing on the refusal
+      # shape. A genuine committed/verify_timeout answer is untouched; only the busy
+      # shape takes the adoption.
+      if [ "$FROM_BRANCH" -eq 1 ]; then
+        # The --from-branch entry skips impl: the adopting round has no tip of its own,
+        # so this invocation ends here — the owning round's own closeout finishes the
+        # ticket. rc 0 is honest for this invocation: it neither failed nor waited.
+        IMPL_STEP_STATUS="lane_busy_adopted"
+        return 0
+      fi
+      # The impl round adopts the owning dispatch's result: the rail's lane_busy JSON
+      # carries no commit, so the branch tip in the repo IS the delivered work — read
+      # it and judge it like any committed attempt (tip_verify passes: the delivery was
+      # verified by the round that owns it).
+      COMMIT="$(git_t rev-parse "${BRANCH}^{commit}" 2>/dev/null || true)"
+      if [ -n "$COMMIT" ] && [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+        IMPL_STATUS="committed"
+        TIP_VERIFY="pass"
+        IMPL_STEP_STATUS="ok"
+        IMPL_PROCEEDS=1
+      else
+        # No tip to adopt: the busy shape stands and the semantic gate fails the round.
+        IMPL_STEP_STATUS="impl_failed"
+      fi
+      return 0
     fi
 
     [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] || break

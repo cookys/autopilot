@@ -304,19 +304,26 @@ match_task_branch() { # $1=attempt-dir $2=task $3=branch-template
 # terminal path), else the `task` on the run's events.jsonl start/attempt/end lines. A
 # run dir with neither is unattributable (empty) — the caller fails closed on it.
 marker_task() { # $1=run-dir
-  local rj="$1/run.json" ev="$1/events.jsonl"
+  local rj="$1/run.json" ev="$1/events.jsonl" t=""
+  # Source order: run.json first, but ONLY when it actually RECOVERS a task: a
+  # malformed run.json (or one without a task field) yields empty and falls
+  # through to events.jsonl — the old `node ... && return 0` exited 0 even when
+  # the catch wrote nothing, so the fallback never ran and an unattributable
+  # run could be treated as a match by either marker scan.
   if [ -f "$rj" ]; then
-    node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(typeof j.task==="string"?j.task:"")}catch{}' "$rj" 2>/dev/null && return 0
+    t="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(typeof j.task==="string"?j.task:"")}catch{}' "$rj" 2>/dev/null || true)"
+    [ -n "$t" ] && { printf '%s' "$t"; return 0; }
   fi
   if [ -f "$ev" ]; then
-    node -e '
+    t="$(node -e '
       const fs = require("fs");
       for (const l of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
         const t = l.trim();
         if (!t.startsWith("{")) continue;
         try { const o = JSON.parse(t); if (typeof o.task === "string" && o.task) { process.stdout.write(o.task); break; } } catch {}
       }
-    ' "$ev" 2>/dev/null && return 0
+    ' "$ev" 2>/dev/null || true)"
+    [ -n "$t" ] && { printf '%s' "$t"; return 0; }
   fi
   return 0
 }
@@ -594,6 +601,18 @@ CHILD_START_SKIPPED=0
 # The fleet child --engine enum (courier child_event.rs RUNNERS). Mirrored here so the
 # launcher never needs the fleet CLI to decide whether an event can carry --engine.
 FLEET_CHILD_ENGINES='claude codex grok glm kimi agy opencode qwen fleet'
+# Explicit local-alias map: a local engine key that is NOT in the fleet enum resolves
+# through here to its Fleet engine BEFORE the runner fallback. "local" as a runner
+# carries no enum value (q27/runner local used to skip the whole pair), but the local
+# route IS a Fleet engine: lane-pipe/common.sh LOCAL_FAMILY defaults to qwen. The map
+# is explicit (never a pattern guess) so an unknown local key still skips with the
+# engine_not_in_fleet_enum warning instead of inventing an identity.
+fleet_child_engine_alias() { # $1=config engine key -> the mapped fleet engine, or empty
+  case "${1:-}" in
+    q27) printf 'qwen' ;;
+    *)   printf '' ;;
+  esac
+}
 fleet_child_engine_ok() { # $1=candidate engine value -> rc 0 when it is in the fleet enum
   case " $FLEET_CHILD_ENGINES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
@@ -621,12 +640,17 @@ fleet_child_event() { # $1=start|end [extra fleet args...]
     return 0
   }
   # --engine carries a fleet-enum value, never an arbitrary config string: the ENGINE
-  # config KEY first (production "glm" is in the enum; "q27" is not), else the engine's
-  # RUNNER. start REQUIRES --engine (usage rc=64 without it; rc=2 outside the enum), so
-  # when NEITHER resolves the whole pair is SKIPPED with one warning — a doomed call
-  # never fires. end may omit --engine (the receiver keeps the start's), so an end
-  # whose engine does not resolve still runs without the flag.
+  # config KEY first (production "glm" is in the enum; "q27" is not), else the explicit
+  # local-alias map (fleet_child_engine_alias: the local qwen route resolves to qwen —
+  # lane-pipe/common.sh LOCAL_FAMILY), else the engine's RUNNER. start REQUIRES
+  # --engine (usage rc=64 without it; rc=2 outside the enum), so when NOTHING resolves
+  # the whole pair is SKIPPED with one warning — a doomed call never fires. end may omit
+  # --engine (the receiver keeps the start's), so an end whose engine does not resolve
+  # still runs without the flag.
   eng_candidate="$ENGINE"
+  if ! fleet_child_engine_ok "$eng_candidate"; then
+    eng_candidate="$(fleet_child_engine_alias "$ENGINE")"
+  fi
   if ! fleet_child_engine_ok "$eng_candidate"; then
     eng_candidate="${ENG_RUNNER:-}"
   fi
@@ -674,14 +698,27 @@ fleet_child_end() {
   CHILD_START_CID=""
 }
 # The end --status of the fleet child contract (ok|error|killed|timeout) from the
-# run's terminal class: committed (the candidate landed) -> ok; the timeout family
-# -> timeout; everything else -> error.
+# run's terminal class. The FINAL terminal outcome decides FIRST (MUST-FIX
+# premature-child-success: IMPL_STATUS=committed with a failed or timed-out
+# closeout is NOT ok — the old committed|verify_timeout arm fired before the
+# final status was read and reported ok over a closeout_failed run): the
+# timeout family -> timeout; a closeout that did not land (closeout_failed) or
+# any other non-ok terminal -> error; only a completed closeout on a committed/
+# verify_timeout candidate -> ok; everything else -> error.
 fleet_child_status() { # $1=impl_status $2=terminal_status -> echoes ok|error|timeout
-  case "${1:-}" in committed|verify_timeout) echo ok; return 0 ;; esac
   case "${2:-}" in
-    *timeout*|fallback_capacity_timeout) echo timeout ;;
-    *) echo error ;;
+    *timeout*|fallback_capacity_timeout) echo timeout; return 0 ;;
+    closeout_failed) echo error; return 0 ;;
   esac
+  case "${1:-}" in
+    committed|verify_timeout)
+      case "${2:-}" in
+        "") echo ok; return 0 ;;                      # lane_busy exit: no terminal yet
+        committed|verify_timeout) echo ok; return 0 ;;  # the candidate landed AND the run is ok
+      esac
+      echo error; return 0 ;;
+  esac
+  echo error
 }
 
 # --- engine-stats append (paths.engine_stats): one JSON line per finished run, EVERY engine. ----
@@ -711,7 +748,7 @@ write_engine_stats() {
 }
 
 # --- run state for the final receipt -------------------------------------------------------------------------
-IMPL_STATUS="none" FINAL_STATUS="unknown" DISPATCH_RC="0" CLOSEOUT_RC="0"
+IMPL_STATUS="none" FINAL_STATUS="unknown" DISPATCH_RC="0" CLOSEOUT_RC="0" CLOSEOUT_STATUS=""
 # fleet child end --status: the fleet contract REQUIRES --status on end
 # (rc=64 without it — 2026-12-20 lane.log child_event_failed rc=64). It is
 # derived at the end call from IMPL_STATUS/FINAL_STATUS by fleet_child_status.
@@ -847,12 +884,15 @@ attempt_loop() {
     # The dispatcher derives LANE_HETERO_CLONE from the CALLER's cwd toplevel (dispatch-hetero.sh
     # LANE_CALLER_CHECKOUT), so run it from paths.hetero_clone: launched from the intake repo
     # (== --repo-root) it refuses the --after-run contract as "repo == clone" (flarb root cause 1).
-    # NO --repo-root is passed (lane-pipe/launch.sh does the same): the rail then runs ENTIRELY in
+    # --repo-root is NOT passed (lane-pipe/launch.sh does the same): the rail then runs ENTIRELY in
     # paths.hetero_clone — the candidate branch and worktree are created in the clone, never in
-    # paths.repo (lane.log 2026-12-20: lane/ctloff-p1d landed under paths.repo). The rail's
-    # admission snapshot then names the clone for BOTH roots (the intake repo IS the clone here);
-    # after-run.sh fetches the branch from the clone when it is missing in the closing repo, so
-    # the closeout still verifies the candidate commit.
+    # paths.repo (lane.log 2026-12-20: lane/ctloff-p1d landed under paths.repo). The configured
+    # intake repo (paths.repo) rides separately as --intake-repo-root: the rail's admission
+    # snapshot names it for the hook's LANE_REPO_ROOT (ticket-run's review/merge close the
+    # candidate in the intake repo) while execution stays in the clone — the two roots stay
+    # distinct and validated, and the hook is never directed at the clone by mistake
+    # (repository-root-conflation). after-run.sh fetches the branch from the clone when it is
+    # missing in the closing repo, so the closeout still verifies the candidate commit.
     ( cd "$CFG_PATHS_HETERO" && exec env ${envargs[@]+"${envargs[@]}"} \
       bash "$CFG_PATHS_DISPATCH" \
         --fleet-task "$TASK" \
@@ -866,6 +906,7 @@ attempt_loop() {
         --after-run-timeout "${TO_CLOSEOUT}s" \
         --attempt-id "$attempt" \
         --lane-runs "$CFG_PATHS_RUNS" \
+        --intake-repo-root "$CFG_PATHS_REPO" \
         --after-run-ticket-run "$CFG_PATHS_TICKET_RUN" \
         "${runner_args[@]}" ${flags[@]+"${flags[@]}"} ) >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" || rc=$?
     out="$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)"
@@ -927,10 +968,16 @@ attempt_loop() {
 
     # The hook receipt classifies the attempt. A crash without receipt is
     # unknown: resources kept, NO automatic re-run of hook or implementation.
-    local class="" close_rc=""
+    local class="" close_rc="" close_status=""
     if [ -f "$receipt" ]; then
       class="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.attempt_class||""))}catch{}' "$receipt" 2>/dev/null || true)"
       close_rc="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.closeout_rc??""))}catch{}' "$receipt" 2>/dev/null || true)"
+      # The receipt's OWN status (closeout_ok|closeout_failed|closeout_timeout|unknown):
+      # the candidate arm needs it to tell a FAILED closeout from a TIMED-OUT one, so
+      # fleet_child_status can report error vs timeout instead of a blanket ok (MUST-FIX
+      # premature-child-success).
+      close_status="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.status||""))}catch{}' "$receipt" 2>/dev/null || true)"
+      CLOSEOUT_STATUS="$close_status"
     fi
     ATTEMPT_CLASS="${class:-unknown}"
     CLOSEOUT_RC="${close_rc:-0}"
@@ -965,7 +1012,19 @@ attempt_loop() {
 
     case "$ATTEMPT_CLASS" in
       candidate)
-        FINAL_STATUS="$IMPL_STATUS"
+        # Derive the child status from the FINAL terminal outcome FIRST (MUST-FIX
+        # premature-child-success): a committed candidate whose closeout then FAILED or
+        # TIMED OUT must never report ok. The receipt's own status names which; the old
+        # shape kept FINAL_STATUS="$IMPL_STATUS" over a non-zero closeout_rc, so
+        # fleet_child_status read committed+committed and answered ok.
+        if [ "$CLOSEOUT_RC" != 0 ]; then
+          case "$CLOSEOUT_STATUS" in
+            closeout_timeout) FINAL_STATUS="closeout_timeout" ;;
+            *)                FINAL_STATUS="closeout_failed" ;;
+          esac
+        else
+          FINAL_STATUS="$IMPL_STATUS"
+        fi
         cap_release
         [ "$CLOSEOUT_RC" = 0 ] || return 3
         return 0

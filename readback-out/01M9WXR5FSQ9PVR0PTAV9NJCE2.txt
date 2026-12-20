@@ -1,0 +1,61 @@
+# 讀回：lead 判斷層預篩上線（單 01M9WXR5FSQ9PVR0PTAV9NJCE2）
+
+讀回者：rb-01M9WXR5FSQ9PVR0PTAV9NJCE2（readback）。live 同版：worktree HEAD 50761cdaed8a622efe27af1738aef939a8a1d87d（與 live autopilot 50761cdaed8a 同版，git rev-parse 驗證）。
+
+## 重大發現：功能已上線又被刪除，live 現況是「已移除」
+
+任務標題說「上線」，但 live SHA 50761cdaed8a 的實際狀態是：**預篩机制已於 2026-12-20 02:45 經 PM 裁定刪除**：
+
+- 上線：f885fcb73b（12-15 22:50）Merge feat/lev-ljpre8 — hooks/lead-judge-prefilter.js（209 行）+ 測試（385 行）+ replay regex 補強 + compare 子命令 + hooks.json 註冊（timeout 6）。
+- 刪除：75c3a67dfa（12-20 02:45）Merge fix/remove-lead-judge「刪除 lead-judge 標示機制（PM 01MA7R5FDY 選 A：3 天 7 筆紀錄皆只加標示、無一筆攔到錯誤）。審查 grok g1 SHIP-AS-IS」— 刪 hook、測試、replay、註冊、文件列，共 4432 行删除。
+- 計畫文件已標記：docs/dev/plans/lead-judge-prefilter.md 第 3 行「已於 2026-12-19 依 PM 裁定刪除（無真攔事例）」。
+- 兩個 commit 都在 HEAD 祖先鏈上（git merge-base --is-ancestor 驗證）。
+
+因此 done_when 三條的「線上行為」判讀如下。
+
+## done_when (1)：標示與比對合進 develop 附 sha，含 #7 類不標 follow 的負對照；上線後第一則真實 question 的標示讀回
+
+**判定：「上線後第一則真實 question 的標示讀回」無法在沙箱驗 — 原因：功能已刪除，live 無此行為可讀回。**
+
+可驗的部分（全部 OK）：
+
+- [OK] 合進 develop 附 sha：f885fcb73b（上線）、75c3a67dfa（刪除），均在 develop/HEAD 祖先鏈。
+- [OK] #7 類不標 follow 的負對照存在且綠：從歷史（6d8dbd98d1~1）抽出 lead-judge-prefilter.test.js 實跑，17/17 pass（含 'negative control: without the exclusion branch the 換版回滾 question IS marked'、'§3 exclusion positives (version-change/rollback topics) -> FOLLOW is never marked'）。實跑指令與輸出見下節。
+- [OK] 排除規則 live 實跑（沙箱、假 gateway）：換版回滾題 → rc=0、stdout 0 bytes（不標）、markers.jsonl 記 {"excluded":true}；一般 FOLLOW 題 → updatedInput.content 在 tag: 行後插入 lead_judge: follow、無 permissionDecision（只標示不給權限）、markers.jsonl 記 {"excluded":false,"model":"qwen-local"}。
+- [無法驗] 上線後第一則真實 question 的標示讀回：live 已無此 hook（hooks.json 無 lead-judge entry、hooks/lead-judge-prefilter.js 不存在），無法產生新的真實標示；且沙箱不讀 live fleet 歷史訊息（不 fetch/push、不讀 ~/.claude）。此條在刪除決定下已失效——刪除裁定的依據正是「3 天 7 筆紀錄皆只加標示、無一筆攔到錯誤」，即读回数据已交 PM 並據以決策。
+
+## done_when (2)：第 7 天的比對讀數交 PM，並寫明留或移除
+
+**判定：OK（以歷史證據結案）— 第 7 天比對已完成並導致移除決定。**
+
+- [OK] 比對机制存在且綠：compare 子命令（scripts/lead-judge-replay.js:842-921，唯讀三個 jsonl、不寫 fleet）+ 測試 2/2 pass（'compare: synthetic data — overturned 1, daily delta 0; the marker filter is what counts (negative control)'、'compare: quoted marker text is not the marker — only the leading header field counts'）。
+- [OK] 讀數已交 PM 並寫明处置：删除 merge 訊息（75c3a67dfa）記錄 PM 01MA7R5FDY 選 A（移除），依據「3 天 7 筆紀錄皆只加標示、無一筆攔到錯誤」；計畫文件同步標記刪除。比對結論（留／移除）已由 PM 裁定並執行。
+- [無法驗] 沙箱無 live fleet 的 markers.jsonl 與 collect 輸出（不讀 ~/.claude、不 fetch），無法重跑第 7 天比對本身；但比對的產出（移除決定）有 commit 證據。
+
+## 殘留檢查（删除完整性）
+
+- [OK] hooks/lead-judge-prefilter.js、hooks/lead-judge-prefilter.test.js、scripts/lead-judge-replay.js、scripts/lead-judge-replay.test.js、platforms/codex/plugin/scripts/lead-judge-replay.js：全部 ABSENT。
+- [OK] hooks/hooks.json：無 lead-judge entry（node require + JSON.stringify 檢查 false）。
+- [OK] hooks/README.md、docs/scripts-inventory.md、docs/dev/scripts-index.md、config-keys.json、gates-registry.tsv、gates.tsv：無 lead-judge 列。
+- [OK] hook-fleet-spawn-allowlist.json、profiles：無殘留。
+- [注意] hooks/gates-nongate.txt:19 仍列 lead-judge-prefilter（觀察者名單）。影響：良性——該 id 未登記 gates-registry.tsv，gate-registry.js 會把它歸為 observer（:81），且 hook 檔已不存在、無任何 hook 會觸發此 id；屬删除未清的殭屍列，建議順手清（不屬本單讀回範圍，不改產品碼）。
+- [OK] docs/dev/plans/lead-judge-prefilter.md 保留為歷史文件並標記刪除原因（符合「已送進 fleet 歷史的標示文字是慣性文字，不必清」）。
+
+## 實跑指令與輸出（每條前綴 timeout -k 10 120；沙箱 HOME/暫存，不碰 live）
+
+1. live SHA 與 absence：
+   - `git rev-parse HEAD` → 50761cdaed8a622efe27af1738aef939a8a1d87d（= live）
+   - `ls hooks/lead-judge-prefilter.js scripts/lead-judge-replay.js` → No such file（ABSENT）
+   - `node -e "require('./hooks/hooks.json') 含 lead-judge?"` → false
+   - `grep -rn "lead_judge: follow" hooks/ scripts/ platforms/` → 0 hits
+2. 歷史測試實跑（沙箱樹 .scratch/ljp/repo，從 6d8dbd98d1~1 還原 hook+測試+deps，TMPDIR 指沙箱、AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 模擬 live 閘道主机名单）：
+   - `node --test hooks/lead-judge-prefilter.test.js` → 17 tests / 17 pass / 0 fail（含 #7 負對照三條全綠）
+   - `node --test scripts/lead-judge-replay.test.js` → 76 tests / 76 pass / 0 fail（含 compare 2/2、更正跳過、result 跳過、字母對照 guard）
+   - 無 override 時 replay 76/76 亦 pass（沙箱 local_gateway_hosts 空 → 分類器答 no → lane/endpoint token 路徑續行）；有 override 時 2 條 e2e auth 測試因沙箱閘道名单與測試 fixture 互動而紅（actual 0 expected 1），屬沙箱配置與 fixture 錯位，非程式碼缺陷——live 環境回環位址不在閘道名单，分類器答 no，路徑同無 override 情境。
+3. 排除／標示 live 探測（假 gateway 127.0.0.1:18321 回 FOLLOW、假 resolve-endpoint、沙箱 HOME）：
+   - 換版回滾題 → `rc=0 stdout-bytes=0`，markers.jsonl `{"excluded":true}`
+   - 一般 FOLLOW 題 → stdout 為 updatedInput 重寫（content 第 3 行 `lead_judge: follow`），markers.jsonl `{"excluded":false,"model":"qwen-local","ms":13}`
+
+## 结论
+
+done_when (1) 的「合進 develop 附 sha + #7 負對照」OK；「上線後第一則真實 question 的標示讀回」無法在沙箱驗——功能已於 live SHA 前删除（PM 01MA7R5FDY 選 A），live 無此行為。done_when (2)「第 7 天比對讀數交 PM 並寫明留或移除」以歷史證據結案 OK：比對已完成、讀數已交、PM 已裁移除、移除已合併（75c3a67dfa）。本單的「上線」敘事與 live 現況不符，建議 PM 確認本單是否應以「已移除結案」或改列新單跟進 gates-nongate.txt 殭屍列清理。

@@ -178,6 +178,22 @@ function writeReviewStub(dir, name, findings, verdict = 'FIX-THEN-SHIP') {
   return stub;
 }
 
+// Seat payload whose findings field is class-contract text and whose
+// findings_list is the string-array split of that text (the live seat shape).
+function writeStringFindingsDispatchStub(dir, name, findingsText, verdict = 'FIX-THEN-SHIP') {
+  const findings_list = findingsText.split(/\n(?=🟠 |🔴 |🟡 |🔵 |Major |Critical )/).filter(Boolean);
+  const review = {
+    status: 'reviewed',
+    verdict,
+    findings: findingsText,
+    findings_list,
+  };
+  const stub = path.join(dir, `dispatch-stub-${name}.sh`);
+  fs.writeFileSync(stub, `#!/usr/bin/env bash\nprintf '%s\\n' '${JSON.stringify(review)}'\n`);
+  fs.chmodSync(stub, 0o755);
+  return stub;
+}
+
 function runFinalize({ dir, ledgerDir, phase, dispositionsPath }) {
   return spawnSync(
     process.execPath,
@@ -540,6 +556,60 @@ test('(i) Major with missing failure_scenario stays blocking; explicit empty dem
     assert.equal(withScenario.collected.length, 1);
     assert.equal(withScenario.collected[0].severity, 'Major', `a Major with failure_scenario stays blocking, got ${withScenario.collected[0].severity}`);
     assert.equal(withScenario.collected[0].demoted_to_note, undefined, 'an attached finding is not marked demoted');
+  });
+});
+
+// Replacement for the deleted "Major with no failure_scenario demotes to a note"
+// assertion: a missing field is scenario_missing and stays MUST-FIX. String
+// findings_list items parse failure_scenario= from the text; an unreachable
+// parsed value demotes, and a string with no marker stays scenario_missing.
+test('(i-str) string findings_list: unreachable failure_scenario= is a note; no marker is scenario_missing MUST-FIX', () => {
+  withTempRepo((ctx) => {
+    const runTextCase = (name, findingsText) => {
+      const dispatchStub = writeStringFindingsDispatchStub(ctx.dir, name, findingsText);
+      const res = runCollect({
+        ...ctx,
+        dispatchStub,
+        phase: `p-${name}`,
+        extraArgs: ['--seats', 'gpt-m1/low@codex', '--ledger', ctx.ledgerDir],
+      });
+      assert.equal(res.status, 0, `expected collect exit 0, got ${res.status}: ${res.stderr}`);
+      const collected = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `review-p-${name}`, 'g1', 'findings.json'), 'utf8')).findings;
+      const dispositionsPath = path.join(ctx.dir, `dispositions-${name}.json`);
+      fs.writeFileSync(dispositionsPath, JSON.stringify({
+        schema_version: 1,
+        phase: `p-${name}`,
+        generation: 1,
+        findings: collected.map((f) => ({ id: f.id, disposition: 'verified', rationale: 'verified in sandbox test' })),
+      }));
+      const fin = runFinalize({ dir: ctx.dir, ledgerDir: ctx.ledgerDir, phase: `p-${name}`, dispositionsPath });
+      assert.equal(fin.status, 0, `expected finalize exit 0, got ${fin.status}: ${fin.stderr}`);
+      const receipt = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `receipt-p-${name}.json`), 'utf8'));
+      return { collected, receipt };
+    };
+
+    const unreachable = runTextCase('i-str-empty', [
+      '🟠 [str-empty] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+      'failure_scenario=',
+    ].join('\n'));
+    assert.equal(unreachable.receipt.verdict, 'SHIP-AS-IS', `string with unreachable failure_scenario= must not trigger a fix round, got ${unreachable.receipt.verdict}`);
+    assert.equal(unreachable.collected.length, 1);
+    assert.equal(unreachable.collected[0].severity, 'Minor');
+    assert.equal(unreachable.collected[0].demoted_to_note, true);
+    assert.equal(unreachable.collected[0].demotion_reason, 'no_reachable_scenario');
+
+    const missing = runTextCase('i-str-missing', [
+      '🟠 [str-missing] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+    ].join('\n'));
+    assert.equal(missing.receipt.verdict, 'FIX-THEN-SHIP', `string with no scenario marker must stay MUST-FIX, got ${missing.receipt.verdict}`);
+    assert.equal(missing.collected.length, 1);
+    assert.equal(missing.collected[0].severity, 'Major');
+    assert.equal(missing.collected[0].scenario_missing, true, 'no field and no marker is scenario_missing');
+    assert.equal(missing.collected[0].demoted_to_note, undefined);
   });
 });
 

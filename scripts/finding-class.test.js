@@ -528,3 +528,72 @@ test('missing failure_scenario keeps MUST-FIX and marks scenario_missing; explic
   assert.equal(whitespace.demoted, true);
   assert.equal(whitespace.finding.demotion_reason, 'no_reachable_scenario');
 });
+
+// Ticket 01MAAR2ME9G92DSCQEHHDC3C73 repair: review-seat findings_list items are
+// strings, not objects, so they have no failure_scenario field. Parse
+// failure_scenario= (and synonyms such as 失敗情境：) from the text. A parsed
+// unreachable value demotes to a note; no marker stays scenario_missing and
+// MUST-FIX. Negative control: skip the parse and the unreachable string stays
+// Major with scenario_missing.
+test('string finding with unreachable failure_scenario= demotes to a note', () => {
+  const text = [
+    '🟠 [str-empty] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+    'failure_scenario=',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].severity, 'Minor', 'unreachable string scenario demotes to a note');
+  assert.equal(result.findings[0].demoted_to_note, true);
+  assert.equal(result.findings[0].demotion_reason, 'no_reachable_scenario');
+  assert.notEqual(result.findings[0].scenario_missing, true);
+
+  const zh = findingClass.validateReviewText([
+    '🟠 [str-zh] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+    '失敗情境：',
+  ].join('\n'));
+  assert.equal(zh.ok, true, zh.reason);
+  assert.equal(zh.findings[0].severity, 'Minor', 'empty 失敗情境： is unreachable');
+  assert.equal(zh.findings[0].demotion_reason, 'no_reachable_scenario');
+
+  const listed = findingClass.validateReview({
+    findings: [[
+      '🟠 [str-list] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+      'failure_scenario=',
+    ].join('\n')],
+  });
+  assert.equal(listed.ok, true, listed.reason);
+  assert.equal(listed.findings[0].severity, 'Minor');
+  assert.equal(listed.findings[0].demotion_reason, 'no_reachable_scenario');
+});
+
+test('string finding without a scenario marker stays MUST-FIX and marks scenario_missing', () => {
+  const text = [
+    '🟠 [str-missing] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].severity, 'Major', 'no marker keeps MUST-FIX');
+  assert.equal(result.findings[0].scenario_missing, true);
+  assert.equal(result.findings[0].demoted_to_note, undefined);
+
+  const listed = findingClass.validateReview({
+    findings: [[
+      '🟠 [str-list-missing] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+    ].join('\n')],
+  });
+  assert.equal(listed.ok, true, listed.reason);
+  assert.equal(listed.findings[0].severity, 'Major');
+  assert.equal(listed.findings[0].scenario_missing, true);
+});

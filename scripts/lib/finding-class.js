@@ -28,7 +28,44 @@ function isPathLine(value) {
 function findingList(doc) {
   if (Array.isArray(doc)) return doc;
   if (doc && typeof doc === 'object' && Array.isArray(doc.findings)) return doc.findings;
+  if (doc && typeof doc === 'object' && Array.isArray(doc.findings_list)) return doc.findings_list;
   return null;
+}
+
+// Review-seat findings_list items are strings. A JSON object string is parsed;
+// class-contract text is parsed as a block. Other values pass through.
+function coerceFindingItem(item) {
+  if (typeof item !== 'string') return item;
+  const trimmed = item.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return attachScenarioFromText(parsed, typeof parsed.text === 'string' ? parsed.text : item);
+      }
+    } catch (_err) {
+      // A brace that is not JSON stays class-contract text.
+    }
+  }
+  return parseClassBlock(item);
+}
+
+// Parse failure_scenario= / failure_scenario: / 失敗情境： from finding text.
+// Returns { present, value }. present is true only when a marker is found;
+// an empty value after the marker is unreachable, not missing.
+function parseScenarioMarker(text) {
+  if (typeof text !== 'string' || text.length === 0) return { present: false, value: '' };
+  const match = /(?:^|[\s\n])(?:failure_scenario|失敗情境)\s*[:=：]\s*([^\n]*)/i.exec(text);
+  if (!match) return { present: false, value: '' };
+  return { present: true, value: match[1].trim() };
+}
+
+function attachScenarioFromText(finding, text) {
+  if (!finding || typeof finding !== 'object' || Array.isArray(finding)) return finding;
+  if (Object.prototype.hasOwnProperty.call(finding, 'failure_scenario')) return finding;
+  const parsed = parseScenarioMarker(text);
+  if (!parsed.present) return finding;
+  return { ...finding, failure_scenario: parsed.value };
 }
 
 // Returns { ok:true, findings } or { ok:false, reason }.
@@ -45,7 +82,7 @@ function validateReview(doc, opts = {}) {
   }
   const findings = [];
   for (let i = 0; i < list.length; i += 1) {
-    const finding = list[i];
+    const finding = coerceFindingItem(list[i]);
     if (!finding || typeof finding !== 'object' || Array.isArray(finding)) {
       return { ok: false, reason: `invalid review: finding ${i} is not an object` };
     }
@@ -61,11 +98,11 @@ function validateReview(doc, opts = {}) {
     // validated review (collect, finalize via the snapshot, fix-round, classesOf) sees the note
     // instead of an unattached blocker, and the fix-round class_scan gate never asks for a class
     // that was demoted away.
-    findings.push(demoteNoScenario({
+    findings.push(demoteNoScenario(attachScenarioFromText({
       ...finding,
       class: klass,
       class_sites: finding.class_sites.map((site) => site.trim()),
-    }, { generationAtCap: opts.generationAtCap === true }).finding);
+    }, typeof finding.text === 'string' ? finding.text : ''), { generationAtCap: opts.generationAtCap === true }).finding);
   }
   return { ok: true, findings };
 }
@@ -132,12 +169,13 @@ function parseClassBlock(block) {
     }
   }
   const klass = classMatch ? normalizeClass(classMatch[1].replace(/["'].*$/, '').trim()) : '';
-  return {
+  const parsed = {
     class: klass,
     class_sites: sites.map((site) => (typeof site === 'string' ? site.trim() : site)),
     text: block.trim(),
     severity: severityOf(block),
   };
+  return attachScenarioFromText(parsed, block);
 }
 
 function blockComplete(parsed) {
@@ -313,9 +351,10 @@ function isBlockingSeverity(severity) {
   return severity === 'Critical' || severity === 'Major';
 }
 
-// The failure scenario is its own field, carried by the seat's finding JSON (prompt contract:
-// "failure_scenario=<input or state -> wrong result>"). Prose in the claim text is not the field:
-// an unstructured body is exactly what the guard must not honour.
+// The failure scenario is its own field on a finding object. Review-seat
+// findings_list items are often strings, so the same field is also parsed from
+// the text markers failure_scenario= / failure_scenario: / 失敗情境：. Unmarked
+// prose in the claim text is not the field.
 function scenarioFieldPresent(finding) {
   return Boolean(finding && typeof finding === 'object'
     && Object.prototype.hasOwnProperty.call(finding, 'failure_scenario'));

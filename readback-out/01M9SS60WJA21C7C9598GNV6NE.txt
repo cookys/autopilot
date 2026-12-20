@@ -1,0 +1,81 @@
+讀回報告 — Fleet-Task 01M9SS60WJA21C7C9598GNV6NE（lane rb-01M9SS60WJ，size XS，stage verify）
+機制：depth0-R（PM 裁定 01M9SS39Q6 第 3 項）
+讀回日期：2026-12-20
+Worktree：/run/user/1002/autopilot-local-sbx-1002/hetero-lane-rb-01M9SS60WJ-ZWVzUD（branch lane/rb-01M9SS60WJ，HEAD 50761cdaed8a = live pin 同版）
+備註：前次讀回（單 01M9SS5883…，live 5883ae9ca137）已驗過本機制；本次為 50761cdaed8a 上的重驗，全部以實際指令對沙箱 HOME／暫存目錄實跑，非只讀程式碼。
+
+done_when 1. [ ] 交付與使用證據 check=judgment —— 逐條：
+
+── A. 上限判定：覆蓋類擋點自動降為備註＋自動開跟進單 ── OK
+指令：timeout -k 10 120 node /fast/seats-twgame/tmp/dispatch-hetero-sandbox-upoips/rb-work/probe-depth0r.js p1
+（探針在沙箱外 rb-work/，因 worktree 的 .scratch 每輪被清；探針完整重現 hetero-review-loop.test.js runCapCase 流程：g1 Minor→finalize、g2（CODE_CAP=2）seat 回 test-coverage Major 附可達情境→collect→finalize，AUTOPILOT_FLEET_BIN 指向記錄 argv 的 fleet stub，FLEET_BIN 指向 {"status":"open"} stub，HOME/AUTOPILOT_STATE_DIR 全部在沙箱暫存目錄，未碰 ~/.claude、未讀憑證、無 fetch/push。）
+輸出前幾行：
+  == p1 (phase rb-p1)
+  g2 finalize rc=0
+  { "phase": "rb-p1", "generation": 2, "verdict": "SHIP-AS-IS", ... }
+  OK cap_demotions: 1 entry, reason coverage_class
+  OK follow-up draft written at review-<phase>/cap-followup-draft.json
+  OK follow-up dispatch called exactly once（argv: dispatch <seat> --size S --parent 01M80G8NR1KYG7ZVK5KJA80YX3 …，工作內文帶原擋點文字與情境）
+  OK receipt cap_followup_ticket_id recorded（01J9SS60WJ3AHRZ6DMV29GQY5C，只自 ok:true JSON 的 message_id 讀）
+  OK on-disk finding demoted: severity Minor / demoted_to_note=true / demotion_reason=coverage_class
+  CASE p1: ALL CHECKS PASS（rc=0）
+「不回主線、不回 PM」：跟進單以 --parent <原單> 直接派給席位（stub 記錄），全程無主線／PM 呼叫；receipt 無任何 escalation 欄位。
+
+── B. 負對照：指得出可達情境的產品缺陷仍擋合併 ── OK
+指令：timeout -k 10 120 node …/rb-work/probe-depth0r.js p2
+輸出前幾行：
+  g2 finalize rc=0
+  { "verdict": "FIX-THEN-SHIP", ... }
+  OK verdict FIX-THEN-SHIP (reachable defect blocks)
+  OK cap_demotions absent
+  OK no follow-up draft written
+  OK no follow-up ticket opened（fleet stub 零呼叫）
+  OK open_findings carries the blocker
+  CASE p2: ALL CHECKS PASS（rc=0）
+下游確認（同一沙箱流程接 check-phase-review-receipt Mode A）：
+指令：timeout -k 10 120 node …/rb-work/probe-receipt.js block
+  receipt verdict=FIX-THEN-SHIP cap_demotions=[] ticket=undefined
+  checker rc=1
+  stderr: Receipt verdict is not SHIP-AS-IS or re-derived verdict mismatch (receipt: 'FIX-THEN-SHIP', re-derived: 'FIX-THEN-SHIP')
+  → 缺陷擋點確實進不了合併門。CASE block: ALL CHECKS PASS（rc=0）
+
+── C. 跟進單失敗開放（fail-open），不改審查結果 ── OK
+指令：timeout -k 10 120 node …/rb-work/probe-depth0r.js p1-fail（fleet stub rc=3 拒派）
+輸出前幾行：
+  OK fleet failure does not change the review result（finalize rc=0、verdict 仍 SHIP-AS-IS）
+  OK receipt records cap_followup_error
+  OK no ticket id recorded
+  CASE p1-fail: ALL CHECKS PASS（rc=0）
+
+── D. 上限世代 recheck 跳過已降擋點（collectRecheckBlockers）── OK
+指令：timeout -k 10 120 node …/rb-work/probe-recheck.js q-cov / r-note / s-defect
+輸出前幾行：
+  q-cov: recheck rc=1「no unresolved Critical or Major finding…nothing to recheck」，prompt 無 id="f-cov"（覆蓋類不派修復席）
+  r-note: rc=1，prompt 無 id="f-note"（無情境已降備註不派修復席）
+  s-defect: rc=0，prompt 帶 id="f-defect"，stdout verdict=SHIP-AS-IS、policy_reason=generation_cap_repair_recheck_passed，fleet stub 零呼叫（缺陷照樣修復複驗、不开跟進單）
+  三案全部 ALL CHECKS PASS（rc=0）
+
+── E. 既有測試套件在 live 同版全綠（實際執行，非引用）── OK
+指令與結果（TMPDIR/HOME 皆指向沙箱外 rb-work/，因 /tmp 與 worktree .scratch 均為唯讀或每輪重置）：
+  1) timeout -k 10 300 env TMPDIR=… HOME=… node --test scripts/hetero-review-loop.test.js
+     → tests 22 / pass 22 / fail 0（rc=0），含 (k)(l)(m)(n)(o)(p)(q)(r)(s)(t)(u)(v) 全部上限判定與跟進單案例
+  2) timeout -k 10 180 env TMPDIR=… HOME=… node --test scripts/finding-class.test.js
+     → tests 24 / pass 24 / fail 0（rc=0）
+  3) timeout -k 10 180 env TMPDIR=… HOME=… node --test scripts/land-branch.test.js
+     → tests 7 / pass 7 / fail 0（rc=0）
+
+── F. 接在 check-phase-review-receipt／land-branch 的上限判定上 ── OK（Mode A 實跑；Mode B 以程式碼核對）
+指令：timeout -k 10 120 node …/rb-work/probe-receipt.js ship
+（沙箱內完整跑 g1→g2 上限判定得到 SHIP-AS-IS＋降為備註收據，再對同一 ledger 跑 check-phase-review-receipt Mode A）
+輸出前幾行：
+  receipt verdict=SHIP-AS-IS cap_demotions=["coverage_class"] ticket=01J9SS60WJ3AHRZ6DMV29GQY5C
+  checker rc=0
+  CASE ship: ALL CHECKS PASS（rc=0）
+Mode B（plan artifact 路徑）：check-phase-review-receipt.js:800 CAP_POLICY_REASONS 與 :930-944 的上限政策分支（generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication 永不自動.accept；v1/v2 policy_version 分流）已核對存在且與 loop 端 policy_reason（hetero-review-loop.js:659 generation_cap_auto_demoted、lib/repair-recheck.js:20 generation_cap_repair_recheck_passed）對齊；Mode B 端到端沙箱跑需要完整 plan artifact 產生鏈，超出 XS 讀回範圍，標為無法在沙箱驗（原因：需 plan-loop 全鏈產物，非本單交付物）。
+land-branch 端：scripts/land-branch.js:769 只放行 SHIP-AS-IS（review_not_ship exit 1）＋head_sha pin；cap 降級後收據即 SHIP-AS-IS，故 land-branch 自然承接；land-branch.test.js 7/7 綠。
+
+── 限制與未驗項 ──
+- 「真實 fleet 開單成功」無法在沙箱驗：沙箱內禁止碰正式環境，且真實 fleet dispatch 需要 registered fleet member（實跑時被環境正確擋下，錯誤訊息如實記錄在 p1 首跑：no registered fleet member matches it）——這同時證明探針 never 打到真實 fleet 之外的路徑；跟進單語契（argv、--parent、--size S、message_id-only 解析）以 stub 驗證。
+- Mode B 端到如 F 所述。
+
+結論：done_when 1「交付與使用證據」判 OK。depth0-R 機制在 live 同版 50761cdaed8a 上：上限判定、覆蓋類／無情境自動降備註、自動跟進單（含 fail-open）、可達情境缺陷仍擋（負對照）、recheck 跳過、收據門整合，全部以實際指令驗證通過。

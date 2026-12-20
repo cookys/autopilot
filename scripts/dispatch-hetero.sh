@@ -217,7 +217,10 @@
 #       [--repo-root <dir>]                    # main repo to fetch the committed candidate branch back into
 #                                              #   (non-force git fetch <clone> refs/heads/<branch>:refs/heads/<branch>;
 #                                              #   never touches HEAD, working tree, checked-out branch, or remotes;
-#                                              #   omitted or equal to clone => skipped, repo_root_branch: null)
+#                                              #   omitted or equal to clone => skipped, repo_root_branch: null).
+#                                              #   The offload path honors the same contract: the readback fetches
+#                                              #   origin INTO --repo-root and syncs the verified candidate branch
+#                                              #   there (MUST-FIX offload-repo-root).
 #       [--context-window off|warn|block]      # pre-dispatch context-window gate (default:
 #                                              #   block; also AUTOPILOT_CONTEXT_WINDOW_GATE).
 #                                              #   Over budget ⇒ fail closed BEFORE the runner
@@ -245,6 +248,13 @@
 #       [--hard-timeout 4h]                    # wall cap even while progress continues
 #                                              #   (default 4h, or AUTOPILOT_HETERO_HARD_TIMEOUT;
 #                                              #   local runner with no limit flags: 40m).
+#       [--publish-branch <remote>]             # after status=committed and BEFORE the closeout
+#                                              #   terminal line, non-force push the committed
+#                                              #   candidate branch to <remote>. A same-name remote
+#                                              #   branch that diverged, or a failed push, is a
+#                                              #   refused receipt — committed is never reported
+#                                              #   when the push did not land (plan
+#                                              #   2026-12-20-ctl-dispatch-offload.md P2).
 #       [--gate-rules <file>]                  # claude-native / cc-shim only (any other runner is refused):
 #                                              #   per-turn gate for THIS hand. Mints a fresh session id, arms
 #                                              #   scripts/per-turn-gate-arm.js (gate-verify --check first; nothing
@@ -1347,6 +1357,16 @@ WORKTREE_PARENT=""     # --worktree-parent: directory the new worktree is create
 REPO_ROOT=""           # --repo-root: main repo to fetch committed candidate branch back into
 REPO_ROOT_BRANCH_JSON=""   # set by sync_branch_to_repo_root on status=committed ("<branch>" or null); empty when not run
 REPO_ROOT_BRANCH_ERROR=""  # non-empty iff fetching candidate branch back to --repo-root failed
+# --- offload to the build host (plan 2026-12-20-ctl-dispatch-offload.md P2) ---
+# Target seat resolved once, BEFORE any local side effect (offload_resolve_target);
+# non-empty target => the early offload branch owns the run and the local rail never
+# starts. PUBLISH_BRANCH is the --publish-branch <remote> the EXECUTING host pushes a
+# committed candidate branch to (non force) before its closeout terminal line.
+OFFLOAD_TARGET=""          # resolved target seat address (ns/courier/member); empty = no offload (current behaviour)
+OFFLOAD_TARGET_SOURCE=""   # "env" | "config" | "" (where the target came from; provenance only)
+OFFLOAD_RESOLVED=0         # 1 once offload_resolve_target has run (idempotent guard)
+PUBLISH_BRANCH=""          # --publish-branch <remote>: non-force push the committed branch here before the closeout line
+OFFLOAD_TMP_FILE=""        # offload payload / artifact scratch path, reaped by cleanup (every mktemp here carries its own rm -f on success and every failure path)
 PROVIDER_ERROR_RUNNER=""
 PROVIDER_ERROR_STATUS=""
 PROVIDER_ERROR_FIELD=""
@@ -3612,6 +3632,23 @@ run_strict_contract_preflight() {
     die_precondition "caller --runner ($RUNNER) disagrees with checker resolved_engine.runner ($strict_runner)"
   fi
 
+  # The effective strict contract's forbidden_actions bind the publication step too
+  # (MUST-FIX publish-strict-forbidden-action). Both local closeout paths call
+  # publish_candidate_branch on status=committed; without this guard a contract that
+  # forbids `push` (every fixture-shaped strict contract does) would still have its
+  # candidate branch pushed by --publish-branch. This preflight runs BEFORE the detach
+  # fork, so refusing here covers BOTH the inline and the detached execution.
+  local forbidden_actions_json=""
+  forbidden_actions_json="$(read_contract_array_lines "$CONTRACT_FILE" "no_go.forbidden_actions" 2>/dev/null || true)"
+  if printf '%s\n' "$forbidden_actions_json" | grep -qx 'push'; then
+    # The refusal names that --publish-branch was GIVEN — never its value
+    # (MUST-FIX publish-remote-credential-disclosure): the value can be a
+    # credential-bearing remote name and die_precondition's text lands in the
+    # precondition_failed JSON and the task failure record.
+    [ -z "${PUBLISH_BRANCH:-}" ] \
+      || die_precondition "--publish-branch is refused: the effective strict contract's no_go.forbidden_actions forbids 'push'; a strict-contract run never publishes its candidate branch (the given value is not echoed — it may carry credentials)"
+  fi
+
   if [ "$TIMEOUT_SUPPLIED" -eq 0 ]; then
     TIMEOUT="${contract_wall_seconds}s"
     TIMEOUT_SOURCE="contract_wall"
@@ -5505,6 +5542,22 @@ while [ $# -gt 0 ]; do
     --timeout) TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
     --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; IDLE_TIMEOUT_SOURCE="flag"; shift 2 ;;
     --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--hard-timeout requires a duration"; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; HARD_TIMEOUT_SOURCE="flag"; shift 2 ;;
+    --publish-branch) [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] \
+      || die_precondition "--publish-branch requires a non-empty remote name that does not start with a dash (a leading-dash value is a Git option, not a remote — it could make git push its configured default instead of the classified candidate)"; \
+      # URL-shaped values are refused HERE (MUST-FIX publish-remote-credential-disclosure):
+      # --publish-branch names a REMOTE, never a URL. A credential-bearing URL passed here
+      # would be interpolated verbatim into the refusal JSON, the task failure record and
+      # the local publication failure text — leaking the credentials into every record the
+      # refusal writes. The message names the SHAPE, never the value.
+      case "$2" in
+        *://*|*:*/*) die_precondition "--publish-branch must name a configured remote, not a URL-shaped value; the value is never echoed (it may carry credentials)" ;;
+      esac; \
+      # scp-style [user@]host:path is URL-shaped too: a colon before any slash is not a
+      # legal remote name and the value may carry credentials.
+      if [[ "$2" == *:* && "$2" != */* ]]; then
+        die_precondition "--publish-branch must name a configured remote, not a URL-shaped value; the value is never echoed (it may carry credentials)"
+      fi; \
+      PUBLISH_BRANCH="$2"; shift 2 ;;
     --gate-rules) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--gate-rules requires a non-empty file path"; GATE_RULES_FILE="$2"; shift 2 ;;
     --role-kit) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--role-kit requires a non-empty directory path"; ROLE_KIT_DIR="$2"; shift 2 ;;
     --commit-quiet-secs) COMMIT_QUIET_SECS="${2:-}"; shift 2 ;;
@@ -8914,6 +8967,1073 @@ NODE
 if [ "$BRANCH_REUSE" -eq -1 ]; then
   die_precondition "AUTOPILOT_HETERO_REUSE_BRANCH must be 1 or 0 (got: ${AUTOPILOT_HETERO_REUSE_BRANCH})"
 fi
+
+# ============================ offload to the build host (plan 2026-12-20-ctl-dispatch-offload.md P2) ============================
+# Two roles, one mechanism:
+#
+# (a) EARLY OFFLOAD BRANCH (control host): when a target seat is resolved (env
+#     FLEET_TRAIN_BUILD_HOST > operator config dispatch.train_build_host, through
+#     scripts/lib/offload-target.js — a set-but-malformed value is a hard error, never
+#     treated as unset), the dispatch does NOT run locally. This branch runs BEFORE any
+#     local side effect: no mktemp scratch, no resolve-repo-placement.js (which mkdirs
+#     .claude/worktrees), no branch, no runner. It builds a structured payload, sends it
+#     to the target seat as a fleet task, waits with `fleet watch` (the repo's only
+#     sanctioned wait — no polling, no sleep loops) for the executor's
+#     `[offload:json] <ref>` comment on that task, reads this round's terminal receipt
+#     line `[dispatch:<role>] <run_id> <status> sha=<sha> log=<path|->` from the same
+#     task, fetches the candidate branch back from origin WITHOUT force, asserts the
+#     fetched head EQUALS this round's receipt sha (a branch fast-forwarded by another
+#     round after the receipt line is NOT this round's result — fail closed),
+#     re-derives commit stats locally (invariant 2: verify by artifacts, never by
+#     self-report), fetches the complete result JSON via `fleet fetch <ref>`, and prints
+#     the standard result JSON plus an appended `offload` provenance block. Existing
+#     result-JSON fields are never removed or renamed (KR3). An unreachable target is
+#     refused (`offload_target_unavailable`) — never a silent local fallback.
+#
+# (b) --publish-branch <remote> (EXECUTING host): after status=committed and BEFORE the
+#     closeout terminal line, the committed candidate branch is pushed to <remote>
+#     WITHOUT force. A diverged same-name remote branch or a push failure is a refused
+#     receipt — committed is never reported when the push did not land.
+#
+# Payload JSON shape (the build-host intake adapter implements against this; field names
+# and types are the contract — plan §4 P2):
+#   {
+#     "schema": 1,                          // int; payload shape version
+#     "kind": "hetero_dispatch",             // string; intake discriminator
+#     "task": "<ULID>|null",                 // the caller's fleet task this dispatch was for (null when none resolved)
+#     "run_id": "<id>|null",                 // string|null; this round's DISPATCH_RUN_ID — the executor MUST echo it on the
+#                                            //   terminal receipt line so the ctl can bind the artifact to this run
+#     "branch": "<name>",                    // string; candidate branch the run must create/attach
+#     "base": "<ref>",                       // string; base ref (post-resolution, e.g. origin/develop)
+#     "base_sha": "<sha>",                   // string; resolved base commit sha
+#     "runner": "<name>",                    // string; runner as resolved so far ("auto" stays "auto" — the target host resolves it)
+#     "model": "<id>|null",                  // string|null; --model as given (null = not given)
+#     "effort": "<level>|null",              // string|null; --effort as given (null = not given)
+#     "size": "<XS|S|M|L|XL>|null",          // string|null; size as given (null = not given)
+#     "timeouts": {                          // object; watch limits the executor should adopt
+#       "wall": "<spec>",                    // string; --timeout as given (default "9m" when not given)
+#       "idle": "<spec>",                    // string; --idle-timeout as given (default "5m")
+#       "hard": "<spec>|null"                // string|null; --hard-timeout as given
+#     },
+#     "wall_seconds": N,                     // int; the ctl-side watch upper bound (contract wall when a strict contract
+#                                            //   named one, else the normalized wall timeout) — the `fleet watch --timeout` value
+#     "brief": "<text>",                     // string; the brief text, INLINE only when <= 60000 bytes
+#     "brief_ref": "<sha256>|null",          // string|null; `fleet upload` artifact ref when the brief is larger than 60000 bytes
+#                                            //   (never a truncated body — invariant 4: contract is the prompt)
+#     "publish_branch": "<remote>|null"      // string|null; --publish-branch as given (the executor pushes the committed
+#                                            //   branch here before its closeout terminal line). The controller validated
+#                                            //   the remote's EFFECTIVE PUSH destinations against origin on the control
+#                                            //   host, but the executor's checkout may differ: the intake adapter must
+#                                            //   re-check that `git push <remote>`'s effective destination (pushurl(s)
+#                                            //   when defined, else the fetch URL) resolves to the same repository as
+#                                            //   origin before pushing, and refuse (refused receipt) when it does not.
+#   }
+# The task body is this JSON on `fleet task create "<title>" --to "<target>"` stdin.
+# The executor answers on the SAME task: a terminal line `[dispatch:<role>] <run_id>
+# <status> sha=<sha> log=<path|->` first, then one comment `[offload:json] <ref>` whose
+# ref is the `fleet upload` artifact of the COMPLETE result JSON (rail stdout verbatim —
+# the frozen contract; refused/failed results carry no branch, so the artifact is the
+# only complete-result channel for them).
+
+offload_fleet_bin() {
+  local b="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  printf '%s' "$b"
+}
+
+# Capture stdout and stderr separately so a diagnostic on stderr cannot corrupt
+# machine-readable stdout (MUST-FIX offload-mixed-output). Sets OFFLOAD_CAP_OUT
+# and OFFLOAD_CAP_ERR; returns the command's exit status. stdin is inherited.
+offload_capture() {
+  local outf="" errf="" rc=0
+  OFFLOAD_CAP_OUT=""
+  OFFLOAD_CAP_ERR=""
+  outf="$(mktemp -t 'dispatch-hetero-offload-out-XXXXXX')" || return 1
+  errf="$(mktemp -t 'dispatch-hetero-offload-err-XXXXXX')" || { rm -f "$outf"; return 1; }
+  "$@" >"$outf" 2>"$errf" || rc=$?
+  OFFLOAD_CAP_OUT="$(cat "$outf" 2>/dev/null || true)"
+  OFFLOAD_CAP_ERR="$(cat "$errf" 2>/dev/null || true)"
+  rm -f "$outf" "$errf"
+  return "$rc"
+}
+
+# Resolve the offload target seat through scripts/lib/offload-target.js (env > config >
+# null). Exit 2 from the resolver (set-but-malformed) is a HARD error here too: the
+# dispatch dies with the resolver's message, never runs local (a typo must not silently
+# keep dispatches on a full disk). Idempotent: OFFLOAD_RESOLVED guards repeat calls.
+offload_resolve_target() {
+  [ "${OFFLOAD_RESOLVED:-0}" -eq 1 ] && return 0
+  OFFLOAD_RESOLVED=1
+  local out rc=0 err=""
+  offload_capture node "$SELF_DIR/lib/offload-target.js" || rc=$?
+  out="${OFFLOAD_CAP_OUT:-}"
+  err="${OFFLOAD_CAP_ERR:-}"
+  if [ "$rc" -ne 0 ]; then
+    die_precondition "offload target invalid: ${err:-${out:-offload-target.js exited $rc}} — fix it or unset it; a set-but-malformed target is a hard error, never treated as unset"
+  fi
+  if [ -n "$err" ]; then
+    printf 'dispatch-hetero: warn: offload target resolver stderr: %s\n' "$(printf '%s' "$err" | head -n 1)" >&2
+  fi
+  local target="" source=""
+  target="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  try { const j = JSON.parse(s); process.stdout.write(typeof j.target === "string" ? j.target : ""); }
+  catch { process.exit(1); }
+});' 2>/dev/null)" || die_precondition "offload target resolver returned unreadable output: ${out:-<empty>}"
+  source="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  try { const j = JSON.parse(s); process.stdout.write(typeof j.source === "string" ? j.source : ""); }
+  catch { process.exit(1); }
+});' 2>/dev/null)" || source=""
+  OFFLOAD_TARGET="$target"
+  OFFLOAD_TARGET_SOURCE="$source"
+  return 0
+}
+
+# The wall upper bound for the ctl-side `fleet watch`: the contract wall when a strict
+# contract named one (TIMEOUT_SOURCE=contract_wall), else the normalized wall timeout.
+offload_wall_seconds() {
+  local secs=""
+  if [ -n "${CONTRACT_FILE:-}" ] && [ -r "${CONTRACT_FILE:-}" ]; then
+    secs="$(extract_file_json_value "$CONTRACT_FILE" "budget.wall_seconds" 2>/dev/null || true)"
+  fi
+  if [ -z "$secs" ]; then
+    secs="$(normalize_timeout_seconds "${TIMEOUT:-9m}" 2>/dev/null || true)"
+  fi
+  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
+  printf '%s' "$secs"
+}
+
+# One stderr line naming the wait; the watch itself is `fleet watch` (never a poll loop).
+offload_wait_seconds_bound() {
+  # Contract wall when known, else the wall timeout + a 300s courier grace, so an
+  # executor that legitimately runs to its wall still gets its artifact through.
+  local secs
+  if [ -n "${CONTRACT_FILE:-}" ] && [ -r "${CONTRACT_FILE:-}" ]; then
+    secs="$(extract_file_json_value "$CONTRACT_FILE" "budget.wall_seconds" 2>/dev/null || true)"
+    [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="$(normalize_timeout_seconds "${TIMEOUT:-9m}" 2>/dev/null || true)"
+  else
+    secs="$(normalize_timeout_seconds "${TIMEOUT:-9m}" 2>/dev/null || true)"
+    [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
+    secs=$((secs + 300))
+  fi
+  printf '%s' "$secs"
+}
+
+# The OUTER `timeout` for `fleet watch`: the remaining wait budget. Extra grace
+# past the original deadline would let a late artifact land after expiry
+# (MUST-FIX offload-receipt-deadline).
+offload_watch_outer_timeout() { # $1 = remaining wait budget (seconds)
+  local secs="${1:-}"
+  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
+  printf '%s' "$secs"
+}
+
+# Classify a destination string: URL-shaped (scheme://… or scp-style [user@]host:path)
+# vs a local path. The scp-style arm requires a colon with NO slash before the first
+# colon and the value not to start with "/" — so a path containing a colon (e.g.
+# /srv/a:b/r.git) stays a path, an absolute path never reads as host:path, and a
+# standard SSH origin (scp user, at-sign, host, colon, org/repo.git) stays URL-shaped
+# (MUST-FIX offload-scp-remote: a slash AFTER the colon is the repository path,
+# not evidence of a local filesystem destination).
+# Returns 0 when URL-shaped, 1 when it is a local path (MUST-FIX
+# offload-repository-identity: the parser-side disclosure check and the destination
+# comparison share this one classification).
+offload_is_url_shaped() { # $1 destination
+  local u="${1:-}" before=""
+  case "$u" in
+    *://*) return 0 ;;
+    /*) return 1 ;;
+    *:*)
+      before="${u%%:*}"
+      case "$before" in
+        */*) return 1 ;;  # a slash before the first colon => a path
+      esac
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# Normalize a remote URL's HOSTNAME only: RFC 3986 hostnames are case-insensitive, so
+# `https://Host/r` and `https://host/r` are the same destination. The PATH is NEVER
+# folded (MUST-FIX offload-repository-identity): on a case-sensitive filesystem
+# /srv/Team.git and /srv/team.git are DIFFERENT repositories, and lowercasing the whole
+# URL made them pass the origin-only guard. Accepts scheme://host[:port]/path with optional userinfo
+# and scp-style [user@]host:path; anything else (including a bare local path) is returned
+# unchanged. Callers MUST NOT echo either URL — see offload_validate_publish_destination's
+# disclosure rule.
+offload_url_host_lower() { # $1 url -> normalized url (stdout)
+  local u="${1:-}"
+  case "$u" in
+    *://*)
+      local prefix="${u%%://*}" rest="${u#*://}" auth_host rest2
+      if [[ "$rest" == */* ]]; then
+        auth_host="${rest%%/*}"; rest2="${rest#*/}"
+      else
+        auth_host="$rest"; rest2=""
+      fi
+      local host part hostnorm=""
+      if [[ "$auth_host" == *@* ]]; then
+        part="${auth_host%%@*}"; host="${auth_host#*@}"
+      else
+        part=""; host="$auth_host"
+      fi
+      # Fold the HOST only (the optional :port is numeric — folding it is harmless).
+      hostnorm="${host,,}"
+      if [ -n "$part" ]; then
+        printf '%s://%s@%s' "$prefix" "$part" "$hostnorm"
+      else
+        printf '%s://%s' "$prefix" "$hostnorm"
+      fi
+      # The PATH keeps its case; an empty path prints nothing (no trailing slash).
+      if [ -n "$rest2" ]; then
+        printf '/%s' "$rest2"
+      fi
+      ;;
+    *)
+      # scp-style [user@]host:path — fold only the host part before the first colon.
+      local hostpart="${u%%:*}" pathpart="${u#*:}"
+      if [[ "$u" == *:* ]] && [[ "$hostpart" != */* ]]; then
+        if [[ "$hostpart" == *@* ]]; then
+          local user="${hostpart%%@*}" host="${hostpart#*@}"
+          printf '%s@%s:%s' "$user" "${host,,}" "$pathpart"
+        else
+          printf '%s:%s' "${hostpart,,}" "$pathpart"
+        fi
+      else
+        printf '%s' "$u"
+      fi
+      ;;
+  esac
+}
+
+# Establish the REAL identity of a repository destination (MUST-FIX
+# offload-repository-identity). A URL-shaped destination keeps its URL identity
+# (hostname-folded by offload_url_host_lower); a LOCAL PATH is an alias of another
+# path ONLY when both resolve to the same existing directory: case is preserved
+# (/srv/Team.git and /srv/team.git are different repositories on a case-sensitive
+# filesystem), a non-existent path is never an alias of anything (fail closed — the
+# guard cannot prove it is origin's repository, so the destination comparison
+# refuses), and a symlink/canonicalization difference collapses through
+# `cd ... && pwd -P`. Prints the identity string on stdout; empty when no identity
+# can be established.
+# The Git working directory remotes are resolved against: --repo-root when given,
+# else the process checkout. Relative remote paths are anchored HERE, never at a
+# subdirectory cwd or the caller's original directory (MUST-FIX
+# offload-relative-remote-root).
+offload_remote_path_base() {
+  local base="" top=""
+  if [ -n "${REPO_ROOT:-}" ]; then
+    base="$REPO_ROOT"
+  else
+    base="$(pwd -P 2>/dev/null || pwd)"
+  fi
+  top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$base" rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$top" ]; then
+    (cd "$top" 2>/dev/null && pwd -P) || printf '%s' "$top"
+  else
+    printf '%s' "$base"
+  fi
+}
+
+offload_repo_identity() { # $1 destination (URL or local path)
+  local dest="${1:-}" resolved="" base=""
+  [ -n "$dest" ] || return 0
+  if offload_is_url_shaped "$dest"; then
+    offload_url_host_lower "$dest"
+    return 0
+  fi
+  resolved="$dest"
+  case "$dest" in
+    /*) ;;
+    *)
+      # Relative remote paths are stored relative to the repository, not the
+      # caller's cwd. Resolve from the selected Git working directory before
+      # testing existence and canonicalizing.
+      base="$(offload_remote_path_base)"
+      [ -n "$base" ] && resolved="${base}/${dest}"
+      ;;
+  esac
+  if [ -d "$resolved" ]; then
+    (cd "$resolved" 2>/dev/null && pwd -P) || true
+  fi
+}
+
+# Compare two remote URLs as the SAME repository, never byte-for-byte (MUST-FIX
+# offload-push-destination). A trailing "/" is stripped and ONE trailing ".git" is
+# stripped from any scheme-shaped or SCP-style destination, so `https://host/r` and
+# `https://host/r.git` count as one repository. An empty side never compares equal.
+# (Returns 0 same / 1 different. Callers MUST NOT echo either URL — see
+# offload_validate_publish_destination's disclosure rule.)
+# (MUST-FIX offload-repository-identity) The comparison NEVER folds path case:
+# /srv/Team.git and /srv/team.git are DIFFERENT repositories on a case-sensitive
+# filesystem and must not pass the origin-only guard. Only the HOSTNAME is case-folded
+# (RFC 3986 hostnames are case-insensitive). For two LOCAL-PATH destinations the real
+# identity decides first (offload_repo_identity): both sides must resolve to the same
+# existing directory — a case-differing path that is not an alias fails, and a path
+# that does not exist fails closed (no identity, no alias). One URL-shaped side against
+# one local-path side never compares equal: the two address spaces are distinct and no
+# identity links them here.
+offload_urls_same_repo() { # $1 url-a  $2 url-b
+  local a="${1:-}" b="${2:-}"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  # Classify each side BEFORE any normalization: URL-shaped (scheme:// or
+  # scp-style [user@]host:path) vs everything else (a local path). The class is
+  # taken from the RAW value so a path containing a colon (e.g. /srv/a:b/r.git)
+  # stays a path, and case folding never changes the classification.
+  local a_url=0 b_url=0
+  offload_is_url_shaped "$a" && a_url=1
+  offload_is_url_shaped "$b" && b_url=1
+  if [ "$a_url" -eq 0 ] && [ "$b_url" -eq 0 ]; then
+    # Both local paths: establish actual repository identity — same existing
+    # directory => alias; a case-differing path (/srv/Team.git vs /srv/team.git)
+    # or a path that does not exist fails closed (no identity, no alias).
+    local ida="" idb=""
+    ida="$(offload_repo_identity "$a")" || ida=""
+    idb="$(offload_repo_identity "$b")" || idb=""
+    [ -n "$ida" ] && [ -n "$idb" ] || return 1
+    [ "$ida" = "$idb" ] && return 0
+    return 1
+  fi
+  if [ "$a_url" -ne "$b_url" ]; then
+    # URL-shaped vs local path: distinct address spaces, never an alias.
+    return 1
+  fi
+  a="${a%/}"; b="${b%/}"
+  case "$a" in *.git) a="${a%.git}" ;; esac
+  case "$b" in *.git) b="${b%.git}" ;; esac
+  a="${a%/}"; b="${b%/}"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  # Fold case in the HOSTNAME ONLY (RFC 3986); the path keeps its case.
+  a="$(offload_url_host_lower "$a")"; b="$(offload_url_host_lower "$b")"
+  [ "$a" = "$b" ]
+}
+
+# The controller-side publication guard for an offloaded --publish-branch (MUST-FIX
+# offload-push-destination, replacing the old fetch-URL-only check). The payload forwards
+# the remote NAME verbatim and the executor pushes `git push <remote>`, so the EXECUTOR's
+# effective push destinations decide where the branch lands: when the remote defines
+# `remote.<r>.pushurl` (possibly multiple), git pushes to THOSE URLs and ignores the
+# fetch URL entirely (verified against git 2.x). Validating only the fetch URL therefore
+# let a remote with a separate pushurl pass validation, publish to ANOTHER repository,
+# and fail the readback after the publication already happened.
+#
+# For EVERY effective push destination of the named remote (all `remote.<r>.pushurl`
+# values when defined, else its fetch URL) require the destination to resolve to the SAME
+# repository as origin's URL — before any task is submitted. An origin alias (a second
+# remote name whose effective push destination is origin's repository) is fine; a
+# different repository is not. The remote is resolved against the --repo-root repository
+# when one was given (base_repo_git), because that is the repository the readback and
+# the repo-root sync contract run against.
+#
+# DISCLOSURE (MUST-FIX offload-remote-url-disclosure): the refusal names the remote NAME
+# and the mismatch — never a raw Git URL. HTTPS remotes routinely carry credentials
+# (URLs that carry userinfo credentials before the host) and every string that leaves here lands in the result
+# JSON's `error` AND in the task failure record via offload_refuse/record_task_fail_line.
+offload_validate_publish_destination() { # $1 = remote name (already dash-checked at the parser)
+  local remote="${1:-}"
+  [ -n "$remote" ] || return 0
+  local origin_url="" pub_url="" u=""
+  # origin's URL is the reference the readback fetches from; without a readable one, no
+  # destination can be proven origin-compatible.
+  origin_url="$(base_repo_git remote get-url origin 2>/dev/null)" || origin_url=""
+  if [ -z "$origin_url" ]; then
+    offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${remote}: origin has no readable URL, so the publication destination cannot be proven origin-compatible; the readback fetches origin and would fail to see a branch published elsewhere"
+  fi
+  # The named remote must exist to be validated at all: an unreadable name cannot be
+  # proven origin-compatible (the same fail-closed shape as the old unknown-remote refusal).
+  pub_url="$(base_repo_git remote get-url "$remote" 2>/dev/null)" || {
+    offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${remote}: no remote named ${remote} is configured, so its effective push destination cannot be proven origin-compatible; the readback fetches origin and would fail to see a branch published elsewhere"
+  }
+  # Effective push destinations: every remote.<r>.pushurl when the remote defines any
+  # (git pushes to those and ignores the fetch URL), else the remote's fetch URL.
+  local dests=()
+  while IFS= read -r u; do [ -n "$u" ] && dests+=("$u"); done \
+    < <(base_repo_git remote get-url --push --all "$remote" 2>/dev/null || true)
+  if [ "${#dests[@]}" -eq 0 ]; then
+    dests=("$pub_url")
+  fi
+  for u in "${dests[@]}"; do
+    if ! offload_urls_same_repo "$u" "$origin_url"; then
+      # The mismatch is reported by REMOTE NAME only — never the raw URLs (credentials).
+      offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${remote}: the remote ${remote}'s effective push destination does not resolve to the same repository as origin; the executor would push the committed branch to another repository while the controller reads the result back from origin — refusing before any task is created"
+    fi
+  done
+  return 0
+}
+
+# The control-host offload path. Called once, BEFORE any local side effect (the caller
+# site sits above worktree placement); it never returns — it exits with the result.
+# $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
+# Refusal accounting: the JSON below certifies ZERO activity, which is only true BEFORE
+# any task is created. OFFLOAD_TASK_ID/OFFLOAD_PHASE are maintained by offload_run: once
+# a task exists the controller reports the actual phase and task id, and every counter
+# whose true value depends on the remote run is null ("unknown"), never a false 0 — a
+# false zero after submission can cause a duplicate dispatch.
+offload_refuse() { # $1 reason  $2 detail
+  local reason="$1" detail="${2:-}"
+  local phase="${OFFLOAD_PHASE:-send}"
+  local task_json="null"
+  [ -n "${OFFLOAD_TASK_ID:-}" ] && task_json="\"$(_flat_json_escape "$OFFLOAD_TASK_ID")\""
+  # A refusal is a NON-COMMITTED result: the frozen-contract validator requires branch
+  # null for every non-committed result, so the controller emits null here too — the
+  # requested branch string on a refusal would be rejected by the controller's own validator.
+  local branch_json="null"
+  local dispatcher_called="false" model_calls="0" mutation_attempts="0" gate_attempts="0" resources_created="0"
+  if [ "$phase" != "send" ]; then
+    # After submission the dispatcher HAS been called (the task was created) and the
+    # remote activity counts are unknown, not zero. The counters may be emitted as null:
+    # consumers validate required-field PRESENCE, not a closed value set, and a false 0
+    # after submission is the duplicate-dispatch hazard this refuses.
+    dispatcher_called="true"; model_calls="null"; mutation_attempts="null"; gate_attempts="null"; resources_created="null"
+  fi
+  # Repository synchronization fields (MUST-FIX offload-repo-root / offload-skipped-sync-field):
+  # every controller-generated refusal stamps repo_root_branch from REPO_ROOT_BRANCH_JSON,
+  # defaulting to null when synchronization was skipped (no --repo-root, missing artifact,
+  # or a pre-verification refusal).
+  local repo_root_fields=""
+  repo_root_fields=", \"repo_root_branch\": ${REPO_ROOT_BRANCH_JSON:-null}"
+  [ -n "${REPO_ROOT_BRANCH_ERROR:-}" ] && repo_root_fields="${repo_root_fields}, \"repo_root_branch_error\": \"$(_flat_json_escape "$REPO_ROOT_BRANCH_ERROR")\""
+  printf '{ "status": "refused", "reason": "%s", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": %s, "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null, "offload": { "target": "%s", "source": "%s", "task": %s, "phase": "%s", "refused": "%s" }%s }\n' \
+    "$(_flat_json_escape "$reason")" \
+    "$(declare -F dispatch_fleet_task_json >/dev/null 2>&1 && dispatch_fleet_task_json "${PROMPT_FILE:-}" || printf 'null')" \
+    "$(current_runner_name)" "$(_flat_json_escape "${MODEL:-}")" "$branch_json" "$(_flat_json_escape "${BASE:-}")" \
+    "$(_flat_json_escape "${detail:-$reason}")" \
+    "$dispatcher_called" "$model_calls" "$mutation_attempts" "$gate_attempts" "$resources_created" \
+    "${EFFECTIVE_SKILL_MODE:-off}" "${SKILLS_INJECTED_JSON:-[]}" \
+    "$([ -n "${DISPATCH_RUN_ID:-}" ] && printf '"%s"' "$(_flat_json_escape "$DISPATCH_RUN_ID")" || printf 'null')" \
+    "$([ "${IS_PI:-0}" -eq 1 ] 2>/dev/null && printf '"rpc"' || printf 'null')" \
+    "$(_flat_json_escape "$OFFLOAD_TARGET")" "$(_flat_json_escape "$OFFLOAD_TARGET_SOURCE")" "$task_json" "$(_flat_json_escape "$phase")" "$(_flat_json_escape "$reason")" \
+    "$repo_root_fields"
+  record_task_fail_line "refused" "${detail:-$reason}" "$reason"
+  exit 3
+}
+
+offload_run() {
+  local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound="" watch_outer=""
+  # Refusal accounting state (offload_refuse reads these): the phase the controller is
+  # in and the id of the task it created, so a post-submission refusal never certifies
+  # zero activity.
+  OFFLOAD_PHASE="send"
+  OFFLOAD_TASK_ID=""
+  # --repo-root sync deferral (MUST-FIX offload-sync-before-binding): 1 once the
+  # committed receipt verified, so the sync runs AFTER the artifact + run-ID
+  # validation; 0 for every non-committed receipt (nothing to sync) and at entry.
+  rr_sync_pending=0
+  fleet_bin="$(offload_fleet_bin)"
+  command -v "$fleet_bin" >/dev/null 2>&1 \
+    || offload_refuse "offload_target_unavailable" "fleet CLI (${fleet_bin}) is not on PATH; the offload target seat cannot be reached — no local fallback (a fallback re-runs the 81%-disk failure mode)"
+
+  # Gated offloads: the per-turn gate rules are armed LOCALLY (--gate-rules arms the
+  # local cc-shim/claude-native session via per-turn-gate-arm.js). The offload payload
+  # carries no gate configuration the executor could enforce, so a gated dispatch is
+  # refused BEFORE any task is created — never silently dropped.
+  if [ -n "${GATE_RULES_FILE:-}" ]; then
+    offload_refuse "offload_gate_rules_unsupported" "--gate-rules arms a local per-turn gate; the offload payload carries no gate configuration the executor can enforce — gated dispatches must run local (unset --gate-rules, or unset the offload target)"
+  fi
+
+  # Strict-contract offloads: the contract is enforced by the LOCAL strict postchecks
+  # (run_strict_contract_postchecks) and never travels in the offload payload, so an
+  # executor could report committed without ever enforcing it. Refuse BEFORE task
+  # creation — the same fail-closed shape as the gate-rules refusal above.
+  if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
+    offload_refuse "offload_strict_contract_unsupported" "--strict-contract enforcement (contract checks, scope limits, strict postchecks) runs on the LOCAL rail only; the offload payload carries no contract the executor can enforce — strict-contract dispatches must run local (unset --strict-contract, or unset the offload target)"
+  fi
+
+  # --- payload: task, branch, base, runner, model, effort, timeouts, brief (+ref) ---
+  # Every nullable member starts empty: the builder maps "" to JSON null. (It once started
+  # brief_ref at the STRING "null", which the builder passed through verbatim — a wire payload
+  # carrying "null" as a value where the contract says null, for every run.)
+  local brief_bytes=0 brief_ref=""
+  brief_bytes="$(wc -c < "${PROMPT_FILE:-/nonexistent}" 2>/dev/null | tr -d ' ' || printf '0')"
+  [[ "$brief_bytes" =~ ^[0-9]+$ ]] || brief_bytes=0
+  local brief_field=""
+  if [ "$brief_bytes" -gt 60000 ]; then
+    # Large brief: `fleet upload` artifact id, never a truncated body (invariant 4).
+    local up_out
+    up_out="$(timeout 60 "$fleet_bin" upload "$PROMPT_FILE" --summary "hetero offload payload brief ($(wc -c < "$PROMPT_FILE" | tr -d ' ') bytes)")" || up_out=""
+    brief_ref="$(printf '%s' "$up_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const m = String(s).match(/\b[0-9a-f]{64}\b/);
+  if (m) process.stdout.write(m[0]);
+});' 2>/dev/null)"
+    if [ -z "$brief_ref" ]; then
+      offload_refuse "offload_target_unavailable" "fleet upload of the offload brief failed; the payload must never carry a truncated brief"
+    fi
+  else
+    brief_field="$PROMPT_FILE"
+  fi
+
+  # Publication remote must be origin-compatible (MUST-FIX offload-publish-remote;
+  # MUST-FIX offload-push-destination). The payload forwards --publish-branch verbatim,
+  # but this controller's readback ALWAYS fetches the candidate branch back from `origin`.
+  # Publishing to a DIFFERENT repository therefore produces a successful push followed by
+  # a readback that cannot see it — a failed verification of a run that actually
+  # published. Require the remote's EFFECTIVE PUSH destinations (pushurl(s) when the
+  # remote defines any — git pushes there and ignores the fetch URL — else the fetch URL)
+  # to resolve to origin's repository BEFORE submitting; an origin alias (a second remote
+  # name pointing at the same repository) is fine, a different repository is not. The
+  # refusals name remote names only, never raw URLs (MUST-FIX offload-remote-url-disclosure).
+  local publish_remote="${PUBLISH_BRANCH:-}"
+  if [ -n "$publish_remote" ]; then
+    offload_validate_publish_destination "$publish_remote"
+  fi
+
+  local wall_secs
+  wall_secs="$(offload_wall_seconds)"
+  payload_file="$(mktemp -t 'dispatch-hetero-offload-XXXXXX')" || offload_refuse "offload_payload_failed" "cannot allocate the offload payload temp"
+  OFFLOAD_TMP_FILE="$payload_file"
+  local base_sha="${BASE_SHA:-}"
+  # The run identity is MANDATORY on the wire (MUST-FIX offload-null-run-binding): the
+  # payload's run_id is what binds the readback pair to THIS round, and a null there
+  # downgrades the validator to "compare the pair to itself" — a mutually consistent
+  # receipt+artifact from another round then passes. DISPATCH_RUN_ID is generated above
+  # for every dispatch; if it is somehow empty here, generate one NOW rather than send a
+  # payload the validator cannot bind.
+  if [ -z "${DISPATCH_RUN_ID:-}" ]; then
+    DISPATCH_RUN_ID="hetero-offload-${DISPATCH_STARTED_EPOCH:-$(date -u '+%s')}-$$-$(head -c2 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  fi
+  # The brief is read INSIDE the builder from its file path — never through shell command
+  # substitution: $(cat ...) strips the file's trailing newlines (the contract is the prompt
+  # byte-for-byte, invariant 4) and `|| true` there would also swallow a read failure.
+  # A read error is a refusal, not a silently shortened payload.
+  node -e '
+const fs = require("fs");
+const a = process.argv.slice(1);
+const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch] = a;
+let brief = null;
+if (briefPath) {
+  try { brief = fs.readFileSync(briefPath, "utf8"); }
+  catch (e) { process.stderr.write("brief read failed: " + e.message + "\n"); process.exit(1); }
+}
+const payload = {
+  schema: 1,
+  kind,
+  task: task || null,
+  run_id: runId || null,
+  branch,
+  base,
+  base_sha: baseSha || null,
+  runner: runner || null,
+  model: model || null,
+  effort: effort || null,
+  size: size || null,
+  timeouts: { wall: wallSpec, idle: idleSpec, hard: hardSpec || null },
+  wall_seconds: Number(wallSeconds),
+  brief,
+  brief_ref: briefRef || null,
+  publish_branch: publishBranch || null,
+};
+process.stdout.write(JSON.stringify(payload) + "\n");
+' 1 "hetero_dispatch" "${HETERO_FLEET_TASK_ID:-}" "${BRANCH:-}" "${BASE:-}" "$base_sha" \
+    "${RUNNER:-auto}" "${MODEL:-}" "$([ "${EFFORT_EXPLICIT:-0}" -eq 1 ] && printf '%s' "${EFFORT:-}" || true)" "${DISPATCH_SIZE_VALUE:-}" \
+    "${TIMEOUT:-9m}" "${IDLE_TIMEOUT:-5m}" "${HARD_TIMEOUT:-}" "$wall_secs" \
+    "${DISPATCH_RUN_ID:-}" "$brief_field" "$brief_ref" "${PUBLISH_BRANCH:-}" \
+    >"$payload_file" 2>/dev/null \
+    || { rm -f "$payload_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_payload_failed" "cannot build the offload payload (the brief is read inline from its file; a read failure refuses, never shortens the contract)"; }
+
+  # --- send: fleet task create on the target seat, body on stdin ---
+  # A create that fails or returns no id is AMBIGUOUS: the request reached the server, so
+  # the task may exist even though this process saw no id (timeout, lost reply, a non-zero
+  # exit after acceptance). Marking that "not dispatched, zero activity" is the
+  # duplicate-dispatch hazard: a caller reading the receipt would re-dispatch the same
+  # unit. From here on the phase is "submitted" and the counters unknown — see
+  # offload_refuse. (MUST-FIX offload-create-uncertain.)
+  local title="hetero offload: ${BRANCH:-<branch>}"
+  OFFLOAD_PHASE="submitted"
+  rc=0
+  offload_capture timeout 60 "$fleet_bin" task create "$title" --to "$OFFLOAD_TARGET" <"$payload_file" || rc=$?
+  out="${OFFLOAD_CAP_OUT:-}"
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
+    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
+  fi
+  if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
+    printf 'dispatch-hetero: warn: fleet task create stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
+  fi
+  task_id="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const m = String(s).match(/\b[0-9A-HJKMNP-TV-Z]{26}\b/) || String(s).match(/\b[0-9A-Za-z]{20,}\b/);
+  if (m) process.stdout.write(m[0]);
+});' 2>/dev/null)"
+  if [ -z "$task_id" ]; then
+    # Same ambiguity as a failed create: no id back does not prove no task exists. The
+    # phase is already "submitted" (set above the call) and the counters stay unknown.
+    rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
+    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} returned no task id; the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
+  fi
+  OFFLOAD_TASK_ID="$task_id"
+  OFFLOAD_PHASE="submitted"
+  rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
+  printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
+
+  # --- wait: fleet watch only (the repo's sanctioned wait; bound = contract wall) ---
+  # Watch and task-show are both capped by the remaining budget to the original
+  # deadline (MUST-FIX offload-receipt-deadline). A watch failure other than the
+  # outer-timeout kill (124) is a warning (the readback still proceeds — the receipt
+  # may already be on the task); ONLY 124 is the offload_wait_timeout refusal.
+  # MUST-FIX offload-receipt-race: a wakeup on the terminal progress update can land
+  # before the separate [offload:json] comment. Keep watching and reading until BOTH
+  # records are present or the original deadline expires — never refuse a healthy
+  # dispatch on the first incomplete read.
+  watch_bound="$(offload_wait_seconds_bound)"
+  local wait_deadline remaining now
+  wait_deadline=$(( $(date +%s) + watch_bound ))
+  local receipt_line="" artifact_ref=""
+  while :; do
+    now="$(date +%s)"
+    remaining=$((wait_deadline - now))
+    if [ "$remaining" -lt 1 ]; then
+      break
+    fi
+    watch_outer="$(offload_watch_outer_timeout "$remaining")"
+    rc=0
+    out="$(timeout "$watch_outer" "$fleet_bin" watch --task "$task_id" --timeout "$remaining" 2>&1)" || rc=$?
+    if [ "$rc" -eq 124 ]; then
+      offload_refuse "offload_wait_timeout" "fleet watch on offload task ${task_id} exceeded its bound (${watch_bound}s, outer ${watch_outer}s); the remote run continues within its own limits — trace it on task ${task_id}"
+    elif [ "$rc" -ne 0 ]; then
+      printf 'dispatch-hetero: warn: fleet watch on task %s failed (rc=%s): %s — reading the task anyway\n' \
+        "$task_id" "$rc" "$(printf '%s' "$out" | head -n 1)" >&2
+    fi
+    rc=0
+
+    # --- read the task: terminal receipt line + [offload:json] ref ---
+    now="$(date +%s)"
+    remaining=$((wait_deadline - now))
+    if [ "$remaining" -lt 1 ]; then
+      break
+    fi
+    offload_capture timeout "$remaining" "$fleet_bin" task show "$task_id" --json || rc=$?
+    out="${OFFLOAD_CAP_OUT:-}"
+    if [ "$rc" -ne 0 ]; then
+      offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed (rc=${rc}): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
+    fi
+    if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
+      printf 'dispatch-hetero: warn: fleet task show stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
+    fi
+    rc=0
+    receipt_line=""
+    artifact_ref=""
+    # The terminal line goes through `fleet task update` (the task's `progress` field); the
+    # [offload:json] ref comment goes through `fleet task comment` (the comments array). Read
+    # both channels so either one landing late is still seen.
+    receipt_line="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let task;
+  try { task = JSON.parse(s); } catch { process.exit(0); }
+  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
+  const lines = [];
+  if (t && typeof t.progress === "string" && t.progress.trim()) {
+    for (const l of t.progress.split("\n")) if (l.trim()) lines.push(l);
+  }
+  const comments = t && Array.isArray(t.comments) ? t.comments : [];
+  for (const c of comments) {
+    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
+  }
+  const line = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop();
+  if (line) process.stdout.write(line.trim());
+});' 2>/dev/null)"
+    artifact_ref="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let task;
+  try { task = JSON.parse(s); } catch { process.exit(0); }
+  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
+  const lines = [];
+  const comments = t && Array.isArray(t.comments) ? t.comments : [];
+  for (const c of comments) {
+    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
+  }
+  const line = lines.filter((x) => x.trim().startsWith("[offload:json]")).pop();
+  if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
+});' 2>/dev/null)"
+    if [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
+      now="$(date +%s)"
+      remaining=$((wait_deadline - now))
+      if [ "$remaining" -lt 1 ]; then
+        offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
+      fi
+      break
+    fi
+  done
+  now="$(date +%s)"
+  remaining=$((wait_deadline - now))
+  if [ "$remaining" -lt 1 ] && [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
+    offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
+  fi
+  if [ -z "$receipt_line" ] || [ -z "$artifact_ref" ]; then
+    offload_refuse "offload_result_unreadable" "offload task ${task_id} carries no terminal receipt line / [offload:json] ref yet (receipt='${receipt_line:-<none>}' ref='${artifact_ref:-<none>}')"
+  fi
+  local receipt_run_id="" receipt_status="" receipt_sha="" receipt_parsed=""
+  # Parse the terminal-line grammar ONCE, positionally:
+  #   [dispatch:<role>] <run_id> <status> sha=<sha|-> log=<path|->
+  # Three separate seds are not equivalent: `s/.*sha=([^ ]+).*/\1/p` is GREEDY and takes
+  # the LAST `sha=` anywhere on the line, so a log path containing `sha=` — or a receipt
+  # whose real sha field is `-` — lets that path override the actual field and binds the
+  # readback to a commit the receipt never named. (MUST-FIX offload-receipt-sha-field.)
+  receipt_parsed="$(printf '%s' "$receipt_line" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const m = String(s).match(/^\[dispatch:([^\]]+)\]\s+(\S+)\s+(\S+)\s+sha=(\S+)\s+log=(\S+)\s*$/);
+  if (!m) { process.stdout.write(JSON.stringify({ ok: false })); return; }
+  process.stdout.write(JSON.stringify({ ok: true, run_id: m[2], status: m[3], sha: m[4] }));
+});' 2>/dev/null)"
+  if ! printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = null; }
+process.exit(j && j.ok === true ? 0 : 1);
+' "$receipt_parsed" 2>/dev/null; then
+    offload_refuse "offload_result_unreadable" "terminal receipt line does not match the documented grammar '[dispatch:<role>] <run_id> <status> sha=<sha> log=<path|->': '${receipt_line}'"
+  fi
+  receipt_run_id="$(printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = {}; }
+process.stdout.write(String((j && j.run_id) || ""));
+' "$receipt_parsed" 2>/dev/null)"
+  receipt_status="$(printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = {}; }
+process.stdout.write(String((j && j.status) || ""));
+' "$receipt_parsed" 2>/dev/null)"
+  receipt_sha="$(printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = {}; }
+process.stdout.write(String((j && j.sha) || ""));
+' "$receipt_parsed" 2>/dev/null)"
+  [ -n "$receipt_status" ] || receipt_status="failure"
+  { [ "$receipt_sha" = "-" ] || [ -z "$receipt_sha" ]; } && receipt_sha=""
+  # Only a COMMITTED receipt names a commit: a "-" sha means nothing was published, and
+  # branch verification is restricted to committed receipts. An unpublished sha is cleared
+  # here so it can never drive a fetch or replace the executor's verdict.
+  if [ "$receipt_status" != "committed" ]; then receipt_sha=""; fi
+  case "$receipt_sha" in
+    ""|-) receipt_sha="" ;;
+    *[!0-9a-fA-F]*)
+      offload_refuse "offload_receipt_binding_failed" "terminal receipt sha '${receipt_sha}' is not a valid commit sha; refusing to bind an unrecognizable receipt" ;;
+  esac
+
+  # --- fetch back the branch from origin, NO force; head must equal the receipt sha ---
+  # Branch verification runs ONLY for committed receipts: every other status is read back
+  # as-is (the executor's verdict stands; an unpublished sha must never trigger a fetch).
+  # This fetch is origin-BY-CONSTRUCTION: the publication guard above refuses any
+  # --publish-branch whose effective push destination is not origin's repository before
+  # the task is submitted, so a successfully published run is always visible here.
+  # (MUST-FIX offload-publish-remote; MUST-FIX offload-push-destination.)
+  #
+  # EVERY git command below runs against the --repo-root repository when one was given —
+  # the same one the local rail's fetch-back contract targets (MUST-FIX offload-repo-root).
+  # The old code fetched into the caller's checkout and exited: a caller running from a
+  # separate clone never received the candidate branch in the main repository at all.
+  # The timeout-wrapped fetch calls git directly with the same -C selection (timeout(1)
+  # cannot exec the base_repo_git bash function — see the default-base fetch note above);
+  # the unbounded calls run through base_repo_git.
+  local fetch_rc=0 fetch_err="" head_sha="" stats_json=""
+  if [ "$receipt_status" = "committed" ]; then
+    if [ -z "$receipt_sha" ]; then
+      offload_refuse "offload_receipt_binding_failed" "committed receipt carries no commit sha (sha='-'): nothing to verify against origin/${BRANCH}"
+    fi
+    local -a rr_fetch_git=(git)
+    [ -n "$REPO_ROOT" ] && rr_fetch_git+=(-C "$REPO_ROOT")
+    fetch_err="$(timeout 120 "${rr_fetch_git[@]}" fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
+    if [ "$fetch_rc" -ne 0 ]; then
+      offload_refuse "offload_fetch_failed" "git fetch origin refs/heads/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$fetch_err" | head -n 1)"
+    fi
+    head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
+    if [ -z "$head_sha" ]; then
+      offload_refuse "offload_receipt_binding_failed" "fetched origin/${BRANCH} has no commit"
+    fi
+    if [ "$head_sha" != "$receipt_sha" ]; then
+      # Fail closed: the branch was fast-forwarded by another round after this round's
+      # receipt line — what came back is NOT this round's result (non-force push cannot
+      # prevent this; only the sha equality can).
+      offload_refuse "offload_receipt_binding_failed" "fetched head ${head_sha} != this round's receipt sha ${receipt_sha}; the branch moved after the receipt — refusing another round's commits as this round's result"
+    fi
+    # Base binding, TWO parts (MUST-FIX offload-base-as-result):
+    # (a) the submitted base must be a RESOLVED sha. An empty `base_sha` means the base
+    #     was never resolved, and an unresolved base cannot prove descent — the ancestry
+    #     check below would be silently skipped.
+    # (b) git treats a commit as its OWN ancestor, so `merge-base --is-ancestor $base $c`
+    #     PASSES when $c IS the base: a candidate branch left pointing at the submitted
+    #     base verifies as "committed" and `git show` then attributes the BASE commit's
+    #     own changes to this dispatch. A committed receipt equal to the base is refused.
+    if [ -z "$base_sha" ]; then
+      offload_refuse "offload_base_binding_failed" "the submitted base sha is empty; descent from the base cannot be proven — refusing a committed receipt that cannot be bound to a base"
+    fi
+    if [ "$receipt_sha" = "$base_sha" ]; then
+      offload_refuse "offload_base_binding_failed" "the committed sha ${receipt_sha} EQUALS the submitted base; the candidate branch never advanced past the base — git would report the base commit's own changes as this round's result"
+    fi
+    if ! base_repo_git merge-base --is-ancestor "$base_sha" "$receipt_sha" 2>/dev/null; then
+      offload_refuse "offload_base_binding_failed" "fetched commit ${receipt_sha} does not descend from the submitted base ${base_sha}; the executor ran against a stale base — refusing the result as bound to the wrong base"
+    fi
+    # Local re-derivation of the stats (invariant 2: never trust the remote's numbers).
+    # `git show --numstat --format=` handles the parentless-commit edge (a single commit
+    # whose parent is empty would make `<sha>^` invalid); an empty diff is all-zero stats.
+    # Fail CLOSED: a committed receipt whose stats cannot be derived locally is refused —
+    # never fall back to {} and let unverified remote numbers stand.
+    stats_json="$(base_repo_git show --numstat --format= "$receipt_sha" 2>/dev/null | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let files = 0, ins = 0, del = 0;
+  for (const line of s.split("\n")) {
+    const m = line.split("\t");
+    if (m.length < 3) continue;
+    files += 1;
+    if (m[0] !== "-") ins += Number(m[0]);
+    if (m[1] !== "-") del += Number(m[1]);
+  }
+  process.stdout.write(JSON.stringify({ files_changed: files, insertions: ins, deletions: del }));
+});' 2>/dev/null)"
+    local git_show_rc="${PIPESTATUS[0]:-0}"
+    if [ "$git_show_rc" -ne 0 ] || ! printf '%s' "$stats_json" | node -e '
+const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const ok = j && typeof j === "object"
+  && Number.isInteger(j.files_changed) && j.files_changed >= 0
+  && Number.isInteger(j.insertions) && j.insertions >= 0
+  && Number.isInteger(j.deletions) && j.deletions >= 0;
+process.exit(ok ? 0 : 1);
+' 2>/dev/null; then
+      offload_refuse "offload_stats_unavailable" "local stats re-derivation over the committed sha ${receipt_sha} failed (git show rc=${git_show_rc}); a committed receipt is never reported with unverified stats"
+    fi
+    # Repository synchronization contract (MUST-FIX offload-repo-root): the local rail
+    # fetches the committed candidate branch back into --repo-root after verification
+    # (sync_branch_to_repo_root) and reports repo_root_branch/repo_root_branch_error.
+    # An offloaded run honors the same contract, but the sync runs LATER — only AFTER the
+    # result artifact and the run-ID binding have validated (MUST-FIX
+    # offload-sync-before-binding): syncing here would install another round's commit
+    # into --repo-root before the validator could refuse the pair. The deferred block
+    # below sets rr_sync_pending=1; see the sync site after the artifact validation.
+    # A failed sync is a warning + repo_root_branch_error, never a failed run (the local
+    # rail's shape).
+    rr_sync_pending=0
+    if [ -n "$REPO_ROOT" ]; then
+      rr_sync_pending=1
+      # MUST-FIX offload-same-repo-sync: the documented contract skips local
+      # branch synchronization when --repo-root is the caller's clone. Compare
+      # canonical Git common directories — a path-string equality check misses
+      # a worktree vs its main checkout, and scheduling sync whenever REPO_ROOT
+      # is nonempty created or advanced a local branch the contract leaves alone.
+      local _sync_caller="${LANE_CALLER_CHECKOUT:-}"
+      local _sync_caller_common="" _sync_target_common=""
+      if [ -n "$_sync_caller" ]; then
+        _sync_caller_common="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+          git -C "$_sync_caller" rev-parse --git-common-dir 2>/dev/null || true)"
+        _sync_target_common="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+          git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+        case "$_sync_caller_common" in
+          /*) _sync_caller_common="$(cd "$_sync_caller_common" 2>/dev/null && pwd -P)" || true ;;
+          "") ;;
+          *)  _sync_caller_common="$(cd "$_sync_caller/$_sync_caller_common" 2>/dev/null && pwd -P)" || true ;;
+        esac
+        case "$_sync_target_common" in
+          /*) _sync_target_common="$(cd "$_sync_target_common" 2>/dev/null && pwd -P)" || true ;;
+          "") ;;
+          *)  _sync_target_common="$(cd "$REPO_ROOT/$_sync_target_common" 2>/dev/null && pwd -P)" || true ;;
+        esac
+        if [ -n "$_sync_caller_common" ] && [ "$_sync_caller_common" = "$_sync_target_common" ]; then
+          rr_sync_pending=0
+          REPO_ROOT_BRANCH_JSON="null"
+          REPO_ROOT_BRANCH_ERROR=""
+        fi
+      fi
+    fi
+  fi
+
+  # --- complete result JSON: fleet fetch <ref> ---
+  result_file="$(mktemp -t 'dispatch-hetero-offload-result-XXXXXX')" || { offload_refuse "offload_result_unreadable" "cannot allocate the result temp"; }
+  OFFLOAD_TMP_FILE="$result_file"
+  rc=0
+  timeout 120 "$fleet_bin" fetch "$artifact_ref" "$result_file" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ] || [ ! -s "$result_file" ]; then
+    rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+    offload_refuse "offload_result_unreadable" "fleet fetch ${artifact_ref} failed (rc=${rc}); the artifact is the only complete-result channel for an offloaded run"
+  fi
+  # Validate: parseable JSON object; the COMPLETE frozen-contract field set present with
+  # status-appropriate usable types. Missing/bad fields = refusal (non-zero exit). The
+  # artifact is bound to THIS round: the artifact run_id must equal the run id this
+  # round SUBMITTED (DISPATCH_RUN_ID, echoed by the executor on the receipt line), the
+  # receipt's own run id must agree with it, the artifact's status must equal the
+  # receipt status, and a committed artifact's branch/commit must equal the requested
+  # branch and the receipt sha. Comparing only against the receipt is not enough: a
+  # mutually consistent receipt+artifact pair from ANOTHER run would pass it.
+  rc="$(node -e '
+const fs = require("fs");
+let doc;
+try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { console.log("parse:" + e.message); process.exit(0); }
+if (!doc || typeof doc !== "object" || Array.isArray(doc)) { console.log("not_an_object"); process.exit(0); }
+const [receiptRunId, receiptStatus, receiptSha, branch, submittedRunId] = process.argv.slice(2);
+const required = ["status", "runner", "model", "branch", "base", "commit", "files_changed", "insertions", "deletions", "error"];
+const missing = required.filter((k) => !(k in doc));
+if (missing.length) { console.log("missing:" + missing.join(",")); process.exit(0); }
+if (typeof doc.status !== "string" || !doc.status) { console.log("bad:status"); process.exit(0); }
+if (typeof doc.runner !== "string" || !doc.runner) { console.log("bad:runner"); process.exit(0); }
+if (typeof doc.model !== "string" || !doc.model) { console.log("bad:model"); process.exit(0); }
+for (const k of ["files_changed", "insertions", "deletions"]) {
+  if (!(typeof doc[k] === "number" || doc[k] === null)) { console.log("bad:" + k); process.exit(0); }
+}
+if (doc.status === "committed") {
+  if (typeof doc.branch !== "string" || !doc.branch) { console.log("bad:branch"); process.exit(0); }
+  if (branch && doc.branch !== branch) { console.log("bad:branch_mismatch"); process.exit(0); }
+  if (typeof doc.base !== "string" || !doc.base) { console.log("bad:base"); process.exit(0); }
+  if (typeof doc.commit !== "string" || !/^[0-9a-f]{7,64}$/i.test(doc.commit)) { console.log("bad:commit"); process.exit(0); }
+  if (receiptSha && doc.commit !== receiptSha) { console.log("bad:commit_mismatch"); process.exit(0); }
+} else {
+  if (doc.branch !== null) { console.log("bad:branch_not_null"); process.exit(0); }
+  if (doc.commit !== null) { console.log("bad:commit_not_null"); process.exit(0); }
+  if (typeof doc.base !== "string") { console.log("bad:base"); process.exit(0); }
+}
+if (doc.error !== null && typeof doc.error !== "string") { console.log("bad:error"); process.exit(0); }
+if (doc.status !== receiptStatus) { console.log("bad:status_mismatch"); process.exit(0); }
+if (submittedRunId) {
+  // The submitted run id binds the WHOLE pair: the artifact AND the receipt line must
+  // both carry it, UNCONDITIONALLY. An artifact whose run_id merely matches a receipt
+  // from another run is still another run'"'"'s result. (MUST-FIX offload-null-run-binding:
+  // the nullable form used to fall through to "compare the pair to itself", which a
+  // mutually consistent pair from ANOTHER round passes whenever the submitted id is
+  // empty — so the caller now guarantees a non-empty submitted id before sending.)
+  if (typeof doc.run_id !== "string" || !doc.run_id) { console.log("bad:run_id_missing"); process.exit(0); }
+  if (typeof receiptRunId !== "string" || !receiptRunId) { console.log("bad:receipt_run_id_missing"); process.exit(0); }
+  if (doc.run_id !== submittedRunId) { console.log("bad:run_id_mismatch"); process.exit(0); }
+  if (receiptRunId !== submittedRunId) { console.log("bad:receipt_run_id_mismatch"); process.exit(0); }
+} else {
+  // Unreachable by construction: offload_run generates DISPATCH_RUN_ID before it builds
+  // the payload. An empty submitted id here is a controller bug, not a tolerable input —
+  // fail closed rather than accept a self-consistent pair from another round.
+  console.log("bad:submitted_run_id_missing"); process.exit(0);
+}
+console.log("ok");
+' "$result_file" "$receipt_run_id" "$receipt_status" "$receipt_sha" "${BRANCH:-}" "${DISPATCH_RUN_ID:-}" 2>/dev/null)"
+  if [ "$rc" != "ok" ]; then
+    rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+    offload_refuse "offload_result_invalid" "offload result artifact ${artifact_ref} failed validation (${rc})"
+  fi
+
+  # --- repository synchronization, AFTER the artifact + run-ID validation ---
+  # (MUST-FIX offload-sync-before-binding) The --repo-root sync runs ONLY once the
+  # result artifact and the submitted-run binding have validated: a consistent
+  # wrong-run pair must be refused WITHOUT another round's commit ever landing in
+  # --repo-root. (MUST-FIX offload-sync-mutable-ref) The sync fetches the VERIFIED
+  # RECEIPT SHA as the non-force fetch source — never the mutable
+  # refs/remotes/origin/<branch> ref, which a concurrent fetch could advance between
+  # the sha check above and this fetch, leaving the local branch at an unverified
+  # commit while the result still reported the earlier sha. A sha-shaped refspec
+  # fetches exactly that commit; the branch is NOT forced: an existing local branch
+  # that does not fast-forward fails this fetch and lands in
+  # repo_root_branch_error (a warning, never a failed run — the local rail's shape).
+  if [ "${rr_sync_pending:-0}" -eq 1 ]; then
+    local rr_sync_src="" rr_fetch_err="" rr_fetch_rc=0
+    # The source of the sync is the checkout the readback wrote
+    # refs/remotes/origin/<branch> into. base_repo_git targets --repo-root when it
+    # is set, so the readback repository IS --repo-root; rev-parse --git-common-dir
+    # runs directly there — the helper takes a DIRECTORY (git -C "<gitdir>" would
+    # fail), and a --git-common-dir inside a linked worktree resolves back to the
+    # main repo's git dir, which is exactly the sync source the local rail uses.
+    rr_sync_src="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+      git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+    if [ -z "$rr_sync_src" ]; then
+      REPO_ROOT_BRANCH_JSON="null"
+      REPO_ROOT_BRANCH_ERROR="cannot resolve the readback repository git dir for the --repo-root sync"
+    else
+      case "$rr_sync_src" in
+        /*) ;;
+        *) rr_sync_src="$REPO_ROOT/$rr_sync_src" ;;
+      esac
+      # Sync the verified receipt sha (the commit the checks above just bound) into
+      # --repo-root as a LOCAL branch, file transport only, never touching HEAD or
+      # the working tree — the same fetch-back contract as the local rail.
+      rr_fetch_err="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+        GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+        git -C "$REPO_ROOT" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
+        fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
+        "$rr_sync_src" "${receipt_sha}:refs/heads/${BRANCH}" 2>&1)" || rr_fetch_rc=$?
+      if [ "$rr_fetch_rc" -eq 0 ]; then
+        REPO_ROOT_BRANCH_JSON="\"$(_flat_json_escape "$BRANCH")\""
+        REPO_ROOT_BRANCH_ERROR=""
+      else
+        rr_fetch_err="$(printf '%s' "$rr_fetch_err" | tr '\r\n' '  ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')"
+        REPO_ROOT_BRANCH_JSON="null"
+        REPO_ROOT_BRANCH_ERROR="${rr_fetch_err:-git fetch to --repo-root failed (rc=${rr_fetch_rc})}"
+        printf 'dispatch-hetero: warn: offload repo_root_branch fetch failed: %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
+      fi
+    fi
+  fi
+
+  # --- output: the remote result JSON + the appended `offload` provenance block ---
+  # Existing fields are never removed or renamed: the committed stats are re-stamped
+  # with the LOCAL re-derivation (receipt sha binds identity only; stats come from the
+  # local re-derivation — invariant 2). The offload block is appended, never merged over.
+  # A committed receipt whose local stats are missing cannot be stamped (fail closed —
+  # the refusal above already covers it; this is the belt).
+  if [ "$receipt_status" = "committed" ] && [ -z "$stats_json" ]; then
+    rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+    offload_refuse "offload_stats_unavailable" "committed receipt reached output without local stats; refusing to report unverified stats"
+  fi
+  node -e '
+const fs = require("fs");
+let doc;
+try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
+const stats = JSON.parse(process.argv[2] || "null");
+if (doc.status === "committed" && stats) {
+  doc.files_changed = stats.files_changed;
+  doc.insertions = stats.insertions;
+  doc.deletions = stats.deletions;
+}
+doc.offload = {
+  target: process.argv[3],
+  source: process.argv[4],
+  task: process.argv[5],
+  run_id: process.argv[6] || null,
+  receipt_status: process.argv[7] || null,
+  receipt_sha: process.argv[8] || null,
+  artifact_ref: process.argv[9],
+};
+// Repository synchronization contract (MUST-FIX offload-repo-root): the offload path
+// honors the same repo_root_branch/repo_root_branch_error fields the local rail reports
+// (the readback fetches into --repo-root and syncs the candidate branch there).
+// MUST-FIX offload-skipped-sync-field: stamp repo_root_branch unconditionally,
+// defaulting to null when --repo-root was omitted or the sync was skipped. Existing
+// fields are never removed (KR3) — these are additive.
+try {
+  doc.repo_root_branch = JSON.parse(process.argv[11] || "null");
+} catch { doc.repo_root_branch = null; }
+if (process.argv[10] === "1") {
+  const rrErr = process.argv[12] || "";
+  if (rrErr) doc.repo_root_branch_error = rrErr;
+}
+process.stdout.write(JSON.stringify(doc) + "\n");
+' "$result_file" "$stats_json" "$OFFLOAD_TARGET" "$OFFLOAD_TARGET_SOURCE" "$task_id" \
+    "$receipt_run_id" "$receipt_status" "$receipt_sha" "$artifact_ref" \
+    "${REPO_ROOT:+1}" "${REPO_ROOT_BRANCH_JSON:-null}" "${REPO_ROOT_BRANCH_ERROR:-}" \
+    || { rm -f "$result_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_result_invalid" "cannot stamp the offload provenance block onto the result JSON"; }
+  rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+  # The exit status comes from the VALIDATED result, not the raw receipt word: the
+  # validator above already refused every artifact whose status disagrees with the
+  # receipt, so a committed result reaching here is committed AND bound AND locally
+  # re-derived.
+  case "$receipt_status" in
+    committed) exit 0 ;;
+    *) exit 1 ;;
+  esac
+}
+
+# --- the early decision point (plan §2.5: BEFORE any local side effect) ---
+# Resolve the target seat; when set, the offload path owns the run and the local rail
+# never starts (no worktree, no scratch, no branch, no runner — KR1). Unset target:
+# every line above is a no-op and the current behaviour is byte-equivalent.
+offload_resolve_target
+if [ -n "$OFFLOAD_TARGET" ]; then
+  offload_run
+fi
+
 REUSE_BRANCH_TIP_RESOLVED=0
 REUSE_BRANCH_PRE_TIP=""
 REUSE_BRANCH_CONTINUATION=0
@@ -14479,6 +15599,76 @@ sync_branch_to_repo_root() {
   return 0
 }
 
+# --publish-branch <remote> (plan 2026-12-20-ctl-dispatch-offload.md P2): after status=committed
+# and BEFORE the closeout terminal line, push the committed candidate branch to <remote> with
+# NO force. A same-name remote branch that has diverged (the push is rejected) or any push
+# failure is a refused receipt — committed is NEVER reported when the push did not land.
+# $1 = remote name; $2 = the classified OUTCOME_COMMIT. The push source is that recorded
+# commit EXPLICITLY (`<sha>:refs/heads/<branch>`), never the mutable branch tip: a concurrent
+# branch advance between classification and push would otherwise publish unverified commits
+# while the receipt still reported the earlier sha.
+# Returns 0 when the push landed (or there is nothing to do); returns non-zero with the reason
+# on stdout when the receipt must be refused.
+publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
+  local remote="${1:-}" commit="${2:-}" push_out="" push_rc=0
+  [ -n "${BRANCH:-}" ] || { printf 'publish_candidate_branch: BRANCH is empty\n'; return 1; }
+  [ -n "$remote" ] || { printf 'publish_candidate_branch: remote name is empty\n'; return 1; }
+  [ -n "$commit" ] || { printf 'publish_candidate_branch: classified commit sha is empty\n'; return 1; }
+  # A leading-dash remote is a Git OPTION, not a remote: an option that consumes the
+  # following refspec can make git push its configured default instead of the classified
+  # candidate and still return success. Refuse it here as well as at the parser (the
+  # parser check is first; this is the belt for any other caller of this function).
+  case "$remote" in
+    -*) printf 'publish_candidate_branch: remote %s starts with a dash (a Git option, not a remote)\n' "$remote"; return 1 ;;
+  esac
+  # MUST-FIX publish-unconfigured-path: `git push` accepts a filesystem destination
+  # such as ../other.git, which would publish the candidate outside the configured
+  # remotes. Require the supplied name to resolve as a remote in THIS checkout
+  # before pushing. Both closeout paths call this helper. The refusal names the
+  # remote NAME only — never a URL (it may carry credentials).
+  if ! git remote get-url --push -- "$remote" >/dev/null 2>&1; then
+    printf 'publish_candidate_branch: %s is not a configured remote in this checkout\n' "$remote"
+    return 1
+  fi
+  # MUST-FIX publish-unbounded-wait: bound the push by the remaining dispatch
+  # deadline and disable interactive prompting so a stalled remote or credential
+  # prompt cannot prevent the terminal receipt. Timeout is publication failure.
+  local remain="" now="" wall=""
+  now="$(date +%s)"
+  wall="${WATCHDOG_SOFT_S:-}"
+  if ! [[ "$wall" =~ ^[1-9][0-9]*$ ]]; then
+    wall="$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"
+  fi
+  [[ "$wall" =~ ^[1-9][0-9]*$ ]] || wall="540"
+  if [[ "${DISPATCH_STARTED_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+    remain=$((DISPATCH_STARTED_EPOCH + wall - now))
+  else
+    remain="$wall"
+  fi
+  if [ "$remain" -lt 1 ]; then
+    printf 'publish push timed out (remaining dispatch deadline exhausted)\n'
+    return 1
+  fi
+  # Non-force, explicit refspec from the RECORDED commit: `<sha>:refs/heads/<branch>` on the
+  # remote. No `+`, no --force: a diverged same-name remote branch makes git reject the push,
+  # which is the refusal path. `--` terminates Git option parsing before the remote, so no
+  # value can be re-interpreted as an option. `--no-follow-tags` keeps push.followTags from
+  # publishing unrelated annotated tags (MUST-FIX publish-extra-tags).
+  push_out="$(
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false SSH_ASKPASS_REQUIRE=force \
+      timeout -k 5 "$remain" git push --no-follow-tags -- "$remote" "${commit}:refs/heads/${BRANCH}" 2>&1
+  )" || push_rc=$?
+  if [ "$push_rc" -eq 124 ] || [ "$push_rc" -eq 137 ]; then
+    printf 'publish push timed out (rc=%s)\n' "$push_rc"
+    return 1
+  fi
+  if [ "$push_rc" -ne 0 ]; then
+    printf 'publish push failed (rc=%s): %s\n' "$push_rc" "$(printf '%s' "$push_out" | head -n 3 | tr '\n' ' ')"
+    return 1
+  fi
+  return 0
+}
+
 # ============================ R1 DETACH (setsid kill-survival) ============================
 # heartbeat_loop — periodic liveness beat to the ledger, keyed to the detached child's lease
 # (generation/nonce/pid). Immediate first beat, then every HEARTBEAT_SECS. Runs backgrounded
@@ -14593,8 +15783,28 @@ detached_main() {
   dispatch_residue_closeout || true
   if [ "$OUTCOME_STATUS" = "committed" ]; then
     sync_branch_to_repo_root
+    # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): push BEFORE the closeout
+    # terminal line; a failed/diverged push is a refused receipt, never committed. The push
+    # source is the classified OUTCOME_COMMIT, not the mutable branch tip.
+    if [ -n "${PUBLISH_BRANCH:-}" ]; then
+      local _pub_err=""
+      # The failure record names the remote NAME only (MUST-FIX
+      # publish-remote-credential-disclosure): the value passed the parser's
+      # remote-name validation (no dash, no URL shape), but the git push error text
+      # can still echo a configured URL carrying credentials — _pub_err is reduced
+      # to its exit status here so neither OUTCOME_ERR nor the stderr warning can
+      # carry it into the result JSON / failure record.
+      if ! _pub_err="$(publish_candidate_branch "$PUBLISH_BRANCH" "$OUTCOME_COMMIT")"; then
+        OUTCOME_STATUS="refused"; OUTCOME_EXIT=1
+        OUTCOME_ERR="publish-branch '${PUBLISH_BRANCH}' failed (push rejected or errored); committed never reported — the push error text is not recorded (it can carry a credential-bearing remote URL)"
+        # A refused receipt carries NO commit: clear the unpublished sha so a controller-side
+        # branch readback (which fetches whenever a receipt sha exists) cannot fetch the
+        # unpublished commit and replace the executor's refusal with a binding error.
+        OUTCOME_COMMIT=""
+        printf 'dispatch-hetero: warn: publish_candidate_branch to %s failed; the push error text is not recorded (it can carry a credential-bearing remote URL)\n' "$PUBLISH_BRANCH" >&2
+      fi
+    fi
   fi
-  # Build the SAME outcome JSON the inline path would print, and land it atomically.
   local json; json="$(emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR")"
   # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
   manifest_stamp_usage "$OUTCOME_STATUS"
@@ -14702,6 +15912,9 @@ dispatch_detached_run() {
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PATHS 2>/dev/null || true
     declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR WRAPPER_SCOPE_REJECTED WRAPPER_SCOPE_ERROR WRAPPER_SCOPE_OUTSIDE_JSON WRAPPER_SCOPE_ABSENT_LOGGED 2>/dev/null || true
     declare -p REPO_ROOT REPO_ROOT_BRANCH_JSON REPO_ROOT_BRANCH_ERROR 2>/dev/null || true
+    # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): the detached child owns the
+    # committed-outcome publish, so the flag value must cross the setsid boundary with the state.
+    declare -p PUBLISH_BRANCH 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
     declare -p _CONT_WO_CLAIMED_ROOT _CONT_WO_CLAIMED_STAGE _CONT_WO_PARENT_TRANSFERRED 2>/dev/null
@@ -14775,7 +15988,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
@@ -15022,6 +16235,27 @@ if [ "$_cont_finalizer_failed" = 1 ]; then
 fi
 if [ "$OUTCOME_STATUS" = "committed" ]; then
   sync_branch_to_repo_root
+  # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): push BEFORE the closeout
+  # terminal line; a failed/diverged push is a refused receipt, never committed. The push
+  # source is the classified OUTCOME_COMMIT, not the mutable branch tip.
+  if [ -n "${PUBLISH_BRANCH:-}" ]; then
+    _pub_err=""
+    # The failure record names the remote NAME only (MUST-FIX
+    # publish-remote-credential-disclosure): the value passed the parser's
+    # remote-name validation (no dash, no URL shape), but the git push error text
+    # can still echo a configured URL carrying credentials — _pub_err is reduced
+    # to its exit status here so neither OUTCOME_ERR nor the stderr warning can
+    # carry it into the result JSON / failure record.
+    if ! _pub_err="$(publish_candidate_branch "$PUBLISH_BRANCH" "$OUTCOME_COMMIT")"; then
+      OUTCOME_STATUS="refused"; OUTCOME_EXIT=1
+      OUTCOME_ERR="publish-branch '${PUBLISH_BRANCH}' failed (push rejected or errored); committed never reported — the push error text is not recorded (it can carry a credential-bearing remote URL)"
+      # A refused receipt carries NO commit: clear the unpublished sha so a controller-side
+      # branch readback (which fetches whenever a receipt sha exists) cannot fetch the
+      # unpublished commit and replace the executor's refusal with a binding error.
+      OUTCOME_COMMIT=""
+      printf 'dispatch-hetero: warn: publish_candidate_branch to %s failed; the push error text is not recorded (it can carry a credential-bearing remote URL)\n' "$PUBLISH_BRANCH" >&2
+    fi
+  fi
 fi
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,

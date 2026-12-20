@@ -1,0 +1,1523 @@
+'use strict';
+require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
+// node --test scripts/dispatch-hetero-offload.test.js
+//
+// Plan 2026-12-20-ctl-dispatch-offload.md §4 P2 / §5 item 2. The offload rail in
+// dispatch-hetero.sh: when the target seat resolves (env FLEET_TRAIN_BUILD_HOST >
+// operator config dispatch.train_build_host), the dispatch is sent to the target as
+// a fleet task carrying a structured payload, waited on with `fleet watch`, read back
+// through the terminal receipt line (task update = the progress field) plus the
+// `[offload:json] <ref>` comment, fetched back from origin WITHOUT force (head must
+// equal this round's receipt sha), re-derived locally, and printed as the standard
+// result JSON plus an appended `offload` block.
+//
+// The fleet CLI is a stub (style: ticket-run-completion-gates.test.js — a script
+// answering only the verbs the rail calls, recording every call); a local bare repo
+// is the origin. The stub also simulates the build-host executor: on `task create`
+// it materialises the executor side (commit the branch on origin, push it, write the
+// result JSON artifact, answer on the task: terminal receipt line first, then the
+// `[offload:json]` comment — in that order).
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const cp = require('child_process');
+
+const SCRIPTS = __dirname;
+const REPO_ROOT = path.resolve(SCRIPTS, '..');
+const HETERO = path.join(SCRIPTS, 'dispatch-hetero.sh');
+
+const dirs = [];
+function mk(prefix) {
+  // The host /tmp can be read-only (dispatch sandboxes); fall back to a writable scratch chain
+  // (same shape as dispatch-hetero-lane.test.js / dispatch-hetero-mode-mismatch.test.js).
+  const candidates = [process.env.TMPDIR, os.tmpdir(), '/dev/shm', path.join(REPO_ROOT, '.scratch')];
+  let lastErr;
+  for (const base of candidates) {
+    if (!base) continue;
+    try {
+      fs.mkdirSync(base, { recursive: true });
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)));
+      dirs.push(dir);
+      return dir;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('no writable scratch base');
+}
+test.after(() => {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const GIT_ID = ['GIT_AUTHOR_NAME=offload-test', 'GIT_AUTHOR_EMAIL=t@t',
+  'GIT_COMMITTER_NAME=offload-test', 'GIT_COMMITTER_EMAIL=t@t'];
+
+function git(cwd, args, env, opts = {}) {
+  const res = cp.spawnSync('git', args, { cwd, encoding: 'utf8', env });
+  if (!opts.allowFail) {
+    assert.strictEqual(res.status, 0, `git ${args.join(' ')} failed:\n${res.stderr || ''}${res.error || ''}`);
+  }
+  return opts.raw ? res : (res.stdout || '').trim();
+}
+
+// The consuming repo (the caller's clone of origin) and a local bare origin.
+function initMainAndClone(dir, env) {
+  const mainRepo = path.join(dir, 'main-repo');
+  const cloneRepo = path.join(dir, 'clone-repo');
+  const originDir = path.join(dir, 'origin.git');
+  fs.mkdirSync(mainRepo, { recursive: true });
+
+  git(mainRepo, ['init', '-q', '-b', 'develop'], env);
+  git(mainRepo, ['config', 'user.name', 'offload-test'], env);
+  git(mainRepo, ['config', 'user.email', 't@t'], env);
+  fs.writeFileSync(path.join(mainRepo, 'README.md'), 'base\n');
+  git(mainRepo, ['add', 'README.md'], env);
+  git(mainRepo, ['commit', '-q', '-m', 'base'], env);
+  const baseSha = git(mainRepo, ['rev-parse', 'HEAD'], env);
+
+  // Publish the base to the bare origin, then clone it as the consuming repo.
+  git(dir, ['init', '-q', '--bare', '-b', 'develop', originDir], env);
+  git(mainRepo, ['remote', 'add', 'origin', originDir], env);
+  git(mainRepo, ['push', '-q', 'origin', 'develop'], env);
+  git(dir, ['clone', '-q', originDir, cloneRepo], env);
+  git(cloneRepo, ['config', 'user.name', 'offload-test'], env);
+  git(cloneRepo, ['config', 'user.email', 't@t'], env);
+
+  return { mainRepo, cloneRepo, originDir, baseSha };
+}
+
+function railEnv(dir, opts = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      key === 'GIT_ALLOW_PROTOCOL' ||
+      key === 'GIT_CONFIG_COUNT' ||
+      key.startsWith('GIT_CONFIG_KEY_') ||
+      key.startsWith('GIT_CONFIG_VALUE_')
+    ) {
+      delete env[key];
+    }
+  }
+  const home = path.join(dir, 'home');
+  const tmp = path.join(dir, 'tmp');
+  const runsDir = path.join(dir, 'runs');
+  const capDir = path.join(dir, 'cap');
+  const bin = path.join(dir, 'bin');
+  const fakeStatfs = path.join(dir, 'fake-statfs.json');
+
+  for (const d of [home, tmp, runsDir, capDir, bin]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  fs.writeFileSync(fakeStatfs, JSON.stringify({ free_pct: 80 }), 'utf8');
+
+  env.HOME = home;
+  env.TMPDIR = tmp;
+  env.AUTOPILOT_ACCOUNTS_DIR = path.join(dir, 'no-accounts');
+  env.AUTOPILOT_DISK_GUARD_FAKE_STATFS = fakeStatfs;
+  env.AUTOPILOT_STRIKE_WRITER = 'off';
+  env.ENGINE_CAPABILITY_DIR = capDir;
+  env.AUTOPILOT_TEST_CN_GATE_OFF = '1';
+  env.AUTOPILOT_NONCLAUDE_HOME_DENY = '0';
+  env.DISPATCH_QUIET = '1';
+  env.AUTOPILOT_DISPATCH_ROLE = 'probe-offload-fixture';
+  env.DISPATCH_DETACH = '0';
+  env.AUTOPILOT_GROK_EFFORT_PROBE = '0';
+  env.AUTOPILOT_DISPATCH_USAGE = 'off';
+  env.AUTOPILOT_RUNNER_HOME_FALLBACK = 'off';
+  env.AUTOPILOT_EMPTY_GRACE_MS = '200';
+  env.AUTOPILOT_SETTLE_MS = '200';
+  env.AUTOPILOT_STABLE_POLLS = '1';
+  env.AUTOPILOT_DISPATCH_RUNS_DIR = runsDir;
+  env.AUTOPILOT_OUTBOUND_SCAN_ALLOW = path.join(dir, 'no-allow');
+  // AUTOPILOT_FAST_ROOT=off: the scratch HOME lives under TMPDIR (often /tmp or /fast/*/tmp), so
+  // resolve-repo-placement.js treats it as a sandbox and refuses the default /fast/<user>
+  // worktree parent (exit 3) — the rail maps that to "cannot resolve worktree placement".
+  // Same guard as scripts/test-lane-launch.sh (commit 118fb70872) and hooks/tests/lib.sh.
+  env.AUTOPILOT_FAST_ROOT = 'off';
+  for (const key of [
+    'AUTOPILOT_PARENT_RUN_ID',
+    'AUTOPILOT_ROOT_RUN_ID',
+    'AUTOPILOT_WORKTREE_ROOT_RUN_ID',
+    'AUTOPILOT_PARENT_SESSION_ID',
+    'AUTOPILOT_DISPATCH_DEPTH',
+    'AUTOPILOT_MISSION_ROOT_RUN_ID',
+    'ENGINE_CAPABILITY_FILE',
+    'FLEET_TRAIN_BUILD_HOST',
+  ]) delete env[key];
+  env.PATH = bin + path.delimiter + (env.PATH || '');
+  if (opts.target) env.FLEET_TRAIN_BUILD_HOST = opts.target;
+  return { env, bin };
+}
+
+// The executor simulation the stub runs on `task create`. Modes:
+//   ok        — commit the branch on origin, push it, publish the result JSON artifact,
+//               answer: terminal receipt line (task update) first, [offload:json] after.
+//   diverged  — same, plus a SECOND unrelated commit pushed to the same branch after
+//               the receipt sha was recorded: the head the ctl fetches back will NOT
+//               equal this round's receipt sha (fail closed).
+//   nofetch   — only the receipt line, no artifact: the ctl must refuse unreadable.
+//   refused   — the executor refused the run: NO commit, NO branch publication, NO push;
+//               the answer is a refused terminal receipt (sha=-) plus the result artifact.
+//   publish_fail — the executor's own push to <remote> is rejected (diverged same-name
+//               branch on origin): the --publish-branch receipt must be refused.
+//   stale_base — the executor commits on a checkout that does NOT descend from the
+//               submitted base_sha (an unrelated root commit): the receipt and artifact
+//               are otherwise mutually consistent, so only the ctl's base-ancestry
+//               check can catch it (fail closed).
+function executorScript(w, opts) {
+  const mode = opts.executor || 'ok';
+  const receiptStatus = opts.receiptStatus || 'committed';
+  // forceNoSha: a committed receipt that carries sha=- (negative control — the ctl must
+  // refuse instead of skipping branch verification); receiptRunId: the run id the terminal
+  // line names when opts.receiptRunId is given (negative control for a receipt from
+  // another run). Default: the run id the ctl SUBMITTED (payload.run_id) — a well-behaved
+  // executor echoes it on both the receipt line and the artifact.
+  const forceNoSha = opts.forceNoSha === true;
+  const receiptRunId = opts.receiptRunId || null;
+  // artifactRunId: the run id the ARTIFACT carries. Default: the run id the ctl
+  // SUBMITTED (echoed from payload.run_id) — the well-behaved executor. Set it to a
+  // DIFFERENT value with a matching receiptRunId to build the mutually consistent
+  // WRONG-RUN pair the ctl's submitted-run binding must refuse.
+  const artifactRunId = opts.artifactRunId || null;
+  const stderrNoise = opts.stderrNoise === true;
+  const splitReceipt = opts.splitReceipt === true;
+  return `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const cp = require('child_process');
+const path = require('path');
+const w = ${JSON.stringify(w)};
+const mode = ${JSON.stringify(mode)};
+const receiptStatus = ${JSON.stringify(receiptStatus)};
+const forceNoSha = ${JSON.stringify(forceNoSha)};
+const receiptRunId = ${JSON.stringify(receiptRunId)};
+const artifactRunId = ${JSON.stringify(artifactRunId)};
+const stderrNoise = ${JSON.stringify(stderrNoise)};
+const splitReceipt = ${JSON.stringify(splitReceipt)};
+const watchCountFile = w.calls + '.watch';
+
+const GIT_ID = ${JSON.stringify(GIT_ID)};
+function git(cwd, args) {
+  const env = { ...process.env };
+  for (const kv of GIT_ID) { const i = kv.indexOf('='); env[kv.slice(0, i)] = kv.slice(i + 1); }
+  // spawnSync fails with ENOENT before exec when the cwd does not exist: the clone calls below
+  // pass the destination as the cwd (git clone accepts an existing empty target), and the
+  // destination does not exist yet. Make it first.
+  fs.mkdirSync(cwd, { recursive: true });
+  return cp.spawnSync('git', args, { cwd, encoding: 'utf8', env });
+}
+function log(line) { fs.appendFileSync(w.calls, line + '\\n'); }
+function readStdin() {
+  try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
+}
+
+const args = process.argv.slice(2);
+if (args[0] === 'task' && args[1] === 'create') {
+  const body = readStdin();
+  log('task create ' + args.slice(2).join(' '));
+  let payload = null;
+  try { payload = JSON.parse(body); } catch { payload = null; }
+  fs.writeFileSync(w.payload, JSON.stringify(payload));
+  // A real fleet task id is a ULID: Crockford base32 (no I, L, O, U), 26 chars — the happy path
+  // asserts offload.task against that shape, so the stub must not invent an id outside it.
+  const taskId = '01M0FF40ADTESTTASK0000000A';
+  const branch = payload && payload.branch ? payload.branch : 'feat/offload';
+
+  if (mode === 'publish_fail') {
+    // Diverge a same-name branch on origin so the executor's non-force push is rejected.
+    // (The rail never reaches a committed outcome here: the local run refuses before any
+    // fleet task is created, so nothing is answered on the task.)
+    const mainRepo = w.mainRepo;
+    git(mainRepo, ['checkout', '-q', '-b', branch]);
+    fs.writeFileSync(path.join(mainRepo, 'diverged.txt'), 'diverged on origin\\n');
+    git(mainRepo, ['add', 'diverged.txt']);
+    git(mainRepo, ['commit', '-q', '-m', 'diverged']);
+    git(mainRepo, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+    git(mainRepo, ['checkout', '-q', 'develop']);
+    process.stdout.write(taskId + '\\n');
+    process.exit(0);
+  }
+
+  // Materialise the executor side: commit the branch on origin. A refused executor
+  // publishes NOTHING: no commit, no branch, no push (sha stays empty → receipt sha=-).
+  // stale_base: the commit is made on a checkout that does NOT descend from the
+  // submitted base_sha (a fresh unrelated repo) — a mutually consistent receipt+artifact
+  // pair the ctl's base-ancestry check must still refuse.
+  const clone = path.join(w.dir, mode === 'stale_base' ? 'executor-clone-stale' : 'executor-clone');
+  let co;
+  if (mode === 'stale_base') {
+    const staleDir = path.join(w.dir, 'stale-orphan');
+    fs.mkdirSync(staleDir, { recursive: true });
+    git(staleDir, ['init', '-q', '-b', 'develop']);
+    co = { status: 0 };
+  } else {
+    co = git(clone, ['clone', '-q', w.origin, clone]);
+  }
+  let head = '';
+  if (mode !== 'refused' && co.status === 0) {
+    const workDir = mode === 'stale_base' ? path.join(w.dir, 'stale-orphan') : clone;
+    git(workDir, ['config', 'user.name', 'executor']);
+    git(workDir, ['config', 'user.email', 'e@e']);
+    fs.writeFileSync(path.join(workDir, 'offloaded.txt'), 'from the build host\\n');
+    git(workDir, ['add', 'offloaded.txt']);
+    git(workDir, ['commit', '-q', '-m', 'offloaded']);
+    const co2 = git(workDir, ['checkout', '-q', '-b', branch]);
+    if (co2.status === 0) {
+      if (mode === 'stale_base') {
+        // Publish the orphan commit under the branch name on the real origin: the ctl
+        // fetches it, head == receipt sha, but it never contained the submitted base.
+        git(workDir, ['remote', 'add', 'origin', w.origin]);
+        git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+      } else {
+        git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+      }
+      head = git(workDir, ['rev-parse', 'HEAD']).stdout.trim();
+      fs.writeFileSync(w.head, head);
+    }
+  }
+
+  if (mode === 'diverged') {
+    // A second, unrelated commit lands on the same branch AFTER the executor push:
+    // the branch head the ctl fetches back will NOT equal the receipt sha.
+    const clone2 = path.join(w.dir, 'executor-clone2');
+    const co3 = git(clone2, ['clone', '-q', w.origin, clone2]);
+    if (co3.status === 0) {
+      git(clone2, ['config', 'user.name', 'executor2']);
+      git(clone2, ['config', 'user.email', 'e2@e2']);
+      git(clone2, ['checkout', '-q', branch]);
+      fs.writeFileSync(path.join(clone2, 'another.txt'), 'another round\\n');
+      git(clone2, ['add', 'another.txt']);
+      git(clone2, ['commit', '-q', '-m', 'another round']);
+      git(clone2, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+    }
+  }
+
+  // Answer on the task: terminal receipt line FIRST (task update = progress field),
+  // then the [offload:json] comment. The receipt sha is this round's commit; a refused
+  // run publishes nothing, so its sha is "-" and its artifact carries branch/commit null.
+  // forceNoSha: the receipt line claims <receiptStatus> but sha=- (negative control).
+  // The well-behaved executor echoes the run id the ctl SUBMITTED (payload.run_id) on
+  // BOTH the receipt line and the artifact; receiptRunId overrides the receipt side
+  // only (a receipt from another run — the ctl must refuse that pair too).
+  const sha = forceNoSha ? '' : (mode === 'nofetch' ? head : head);
+  const submittedRunId = payload && payload.run_id ? payload.run_id : 'offload-executor-run';
+  const receiptRun = receiptRunId || submittedRunId;
+  fs.writeFileSync(w.receiptLine, '[dispatch:implementer] ' + receiptRun + ' ' + receiptStatus + ' sha=' + (sha || '-') + ' log=-');
+  if (mode !== 'nofetch') {
+    // splitReceipt: publish the result artifact and the terminal line now, but hold
+    // the [offload:json] comment until a later fleet watch (two events, separately).
+    const refused = mode === 'refused';
+    const doc = {
+      status: receiptStatus,
+      runner: 'grok',
+      model: 'grok-4.5',
+      branch: refused ? null : branch,
+      base: payload && payload.base ? payload.base : null,
+      commit: refused ? null : (sha || null),
+      files_changed: refused ? 0 : 1,
+      insertions: refused ? 0 : 1,
+      deletions: 0,
+      worktree: null,
+      agent_log: null,
+      error: refused ? 'executor refused the run' : null,
+      run_id: artifactRunId || submittedRunId,
+    };
+    fs.writeFileSync(w.result, JSON.stringify(doc));
+    log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
+    if (!splitReceipt) {
+      log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
+      fs.writeFileSync(w.ref, 'a'.repeat(64));
+    }
+  } else {
+    log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
+  }
+  if (stderrNoise) {
+    // A diagnostic ULID on stderr must never be taken as the created task id.
+    process.stderr.write('warn: diagnostic 01M0FF40ADTESTTASK0000000B extra\\n');
+  }
+  process.stdout.write(taskId + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'update') {
+  log('task update ' + args.slice(2).join(' '));
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'comment') {
+  log('task comment ' + args.slice(2).join(' '));
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'show') {
+  log('task show ' + args.slice(2).join(' '));
+  const taskId = args[2];
+  let progressText = '';
+  if (fs.existsSync(w.receiptLine)) progressText = fs.readFileSync(w.receiptLine, 'utf8');
+  const comments = [];
+  if (fs.existsSync(w.ref)) comments.push({ text: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
+  if (stderrNoise) process.stderr.write('warn: task show diagnostic {not json\\n');
+  process.stdout.write(JSON.stringify({
+    task_id: taskId,
+    state: 'running',
+    progress: progressText,
+    comments: comments,
+  }) + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'watch') {
+  log('watch ' + args.slice(2).join(' '));
+  if (splitReceipt) {
+    let n = 0;
+    try { n = Number(fs.readFileSync(watchCountFile, 'utf8')) || 0; } catch { n = 0; }
+    n += 1;
+    fs.writeFileSync(watchCountFile, String(n));
+    // First wakeup: terminal progress is already on the task, the artifact comment
+    // is not. A later watch is the comment arriving as a separate event.
+    if (n >= 2 && !fs.existsSync(w.ref)) {
+      log('task comment 01M0FF40ADTESTTASK0000000A [offload:json] ' + 'a'.repeat(64));
+      fs.writeFileSync(w.ref, 'a'.repeat(64));
+    }
+    process.exit(0);
+  }
+  const hasReceipt = fs.existsSync(w.receiptLine) && String(fs.readFileSync(w.receiptLine, 'utf8')).trim();
+  const hasRef = fs.existsSync(w.ref) && String(fs.readFileSync(w.ref, 'utf8')).trim();
+  if (hasReceipt && hasRef) process.exit(0);
+  // Incomplete records: block until --timeout so the controller waits with fleet
+  // watch instead of spinning, matching a courier that has nothing new to deliver.
+  let bound = 1;
+  const tIdx = args.indexOf('--timeout');
+  if (tIdx >= 0 && /^[1-9][0-9]*$/.test(String(args[tIdx + 1] || ''))) bound = Number(args[tIdx + 1]);
+  cp.spawnSync('sleep', [String(bound)]);
+  process.exit(0);
+}
+if (args[0] === 'upload') {
+  log('upload ' + args.slice(2).join(' '));
+  // The real fleet upload returns the blob sha256 as ref (skills/fleet-usage/SKILL.md).
+  // The stub derives it from the uploaded file (args[1]: args[0] is 'upload', args[2] is
+  // '--summary') so the ref is a real sha256 — the rail's large-brief path pins the ref
+  // to one (style: fleet-tools-regress.js).
+  const upPath = args[1];
+  let ref = 'b'.repeat(64);
+  try { ref = require('crypto').createHash('sha256').update(fs.readFileSync(upPath)).digest('hex'); } catch { /* keep the fallback */ }
+  process.stdout.write(ref + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'fetch') {
+  log('fetch ' + args.slice(2).join(' '));
+  const dest = args[2];
+  if (fs.existsSync(w.result)) {
+    fs.copyFileSync(w.result, dest);
+    process.exit(0);
+  }
+  process.exit(1);
+}
+log('unknown ' + args.join(' '));
+process.exit(0);
+`;
+}
+
+function setupFixture(dir, opts = {}) {
+  const { env, bin } = railEnv(dir, opts);
+  const { mainRepo, cloneRepo, originDir, baseSha } = initMainAndClone(dir, env);
+  const w = {
+    dir,
+    origin: originDir,
+    mainRepo,
+    cloneRepo,
+    baseSha,
+    calls: path.join(dir, 'fleet-calls.log'),
+    payload: path.join(dir, 'payload.json'),
+    result: path.join(dir, 'result.json'),
+    ref: path.join(dir, 'ref.txt'),
+    head: path.join(dir, 'head.txt'),
+    receiptLine: path.join(dir, 'receipt-line.txt'),
+  };
+  const binDir = path.join(dir, 'bin');
+  const fleetBin = path.join(binDir, 'fleet');
+  fs.writeFileSync(fleetBin, executorScript(w, opts), { mode: 0o755 });
+  // BOTH names, both priorities: the rail resolves the fleet CLI through
+  // AUTOPILOT_FLEET_BIN (higher priority) with FLEET_BIN as the fallback. Setting only
+  // FLEET_BIN leaves an ambient AUTOPILOT_FLEET_BIN override in the environment free to
+  // send test tasks through a REAL fleet executable — the fixture must own both.
+  env.FLEET_BIN = fleetBin;
+  env.AUTOPILOT_FLEET_BIN = fleetBin;
+  return { env, bin, w, mainRepo, cloneRepo, originDir, baseSha, fleetBin };
+}
+
+function dispatch(cwd, env, branch, opts = {}) {
+  const prompt = path.join(opts.promptDir || path.dirname(cwd), `prompt-${branch.replace(/[^A-Za-z0-9_-]/g, '_')}.txt`);
+  const brief = opts.brief || 'Make a small clean update.\n';
+  fs.writeFileSync(prompt, brief);
+  const args = [
+    opts.railPath || HETERO,
+  ];
+  // A strict-contract fixture names its own seat (the contract pins model/runner and
+  // the checker refuses a caller --model that disagrees); the default fixture keeps
+  // the grok pin.
+  if (opts.strictContract) {
+    // The contract pins the seat (checker resolved_engine.model = gpt-5.3-codex-spark,
+    // role implementer); a caller-supplied --model/--runner must agree or the strict
+    // preflight refuses before the offload decision.
+    args.push('--runner', 'codex', '--model', 'gpt-5.3-codex-spark', '--pin-reason', 'test fixture');
+  } else {
+    args.push('--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5');
+  }
+  args.push(
+    '--prompt-file', prompt,
+    '--branch', branch,
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+    '--no-verify-tip',
+  );
+  if (opts.repoRoot) args.push('--repo-root', opts.repoRoot);
+  if (opts.publishBranch) args.push('--publish-branch', opts.publishBranch);
+  if (opts.fleetTask) args.push('--fleet-task', opts.fleetTask);
+  if (opts.strictContract && opts.contractFile) {
+    args.push('--strict-contract', '--contract-file', opts.contractFile);
+  }
+  if (opts.runId) args.push('--run-id', opts.runId);
+  if (opts.timeout) {
+    const idx = args.indexOf('--timeout');
+    if (idx >= 0) args[idx + 1] = opts.timeout;
+  }
+  const res = cp.spawnSync('bash', args, {
+    encoding: 'utf8',
+    cwd,
+    timeout: opts.spawnTimeout || 90000,
+    env,
+  });
+  let parsed = null;
+  const stdoutLines = (res.stdout || '').trim().split('\n').filter(Boolean);
+  for (let i = stdoutLines.length - 1; i >= 0; i--) {
+    try { parsed = JSON.parse(stdoutLines[i]); break; } catch { /* scan upward */ }
+  }
+  return { res, parsed };
+}
+
+// (a) happy path: target set → payload received with the expected fields, no new
+// .claude/worktrees dirs on the caller, the branch fetches back from the bare origin
+// with head == the receipt sha, fleet fetch returns the complete result JSON, and the
+// output carries every frozen-contract field plus the appended offload block.
+test('offload happy path: payload received, no local worktree, head==receipt sha, offload block appended', { timeout: 90000 }, () => {
+  const dir = mk('offload-ok-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  const wtDir = path.join(cloneRepo, '.claude', 'worktrees');
+  const worktreesBefore = fs.existsSync(wtDir) ? fs.readdirSync(wtDir).length : 0;
+
+  // The prompt file dispatch() writes lives next to the clone (opts.promptDir unset):
+  // read it back for the exact inline-brief equality assertion below.
+  const promptPath = path.join(path.dirname(cloneRepo), 'prompt-feat_offload-ok.txt');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-ok');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+
+  // Frozen contract fields present.
+  for (const k of ['status', 'runner', 'model', 'branch', 'base', 'commit', 'files_changed', 'insertions', 'deletions', 'error']) {
+    assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
+  }
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.branch, 'feat/offload-ok', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+
+  // The offload provenance block is appended (KR3: existing fields never removed).
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  assert.strictEqual(parsed.offload.target, 'ns/build/courier', combined);
+  assert.strictEqual(parsed.offload.source, 'env', combined);
+  assert.match(String(parsed.offload.task || ''), /^[0-9A-HJKMNP-TV-Z]{26}$/, combined);
+  assert.strictEqual(parsed.offload.receipt_status, 'committed', combined);
+  assert.match(String(parsed.offload.receipt_sha || ''), /^[0-9a-f]{40}$/, combined);
+  assert.match(String(parsed.offload.artifact_ref || ''), /^[0-9a-f]{64}$/, combined);
+  // receipt sha == fetched head == the commit reported.
+  assert.strictEqual(parsed.offload.receipt_sha, parsed.commit, combined);
+  // MUST-FIX offload-skipped-sync-field: omitting --repo-root still stamps
+  // repo_root_branch (null-on-skip). The happy-path artifact must carry the field.
+  assert.ok('repo_root_branch' in parsed, `omitting --repo-root must still stamp repo_root_branch\n${combined}`);
+  assert.strictEqual(parsed.repo_root_branch, null, combined);
+
+  // Local re-derivation of the stats: the executor reported 1 file / 1 insertion, and
+  // the local re-derivation over the fetched commit must match (invariant 2).
+  assert.strictEqual(parsed.files_changed, 1, combined);
+  assert.strictEqual(parsed.insertions, 1, combined);
+  assert.strictEqual(parsed.deletions, 0, combined);
+
+  // The branch is fetchable on the caller and its head equals the receipt sha.
+  const head = git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/offload-ok'], env);
+  assert.strictEqual(head, parsed.commit, combined);
+
+  // No new .claude/worktrees dirs on the caller (KR1: the offload decision precedes placement).
+  const worktreesAfter = fs.existsSync(wtDir) ? fs.readdirSync(wtDir).length : 0;
+  assert.strictEqual(worktreesAfter, worktreesBefore, 'caller created worktree dirs on the offload path');
+
+  // The payload the stub received carries the contract fields.
+  assert.ok(fs.existsSync(w.payload), 'payload file was not written');
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.strictEqual(payload.schema, 1);
+  assert.strictEqual(payload.kind, 'hetero_dispatch');
+  assert.strictEqual(payload.branch, 'feat/offload-ok');
+  assert.strictEqual(payload.runner, 'grok');
+  assert.strictEqual(payload.model, 'grok-4.5');
+  assert.strictEqual(payload.effort, 'low');
+  assert.ok(payload.base_sha, 'payload.base_sha must be set');
+  assert.ok(payload.timeouts && typeof payload.timeouts === 'object', 'payload.timeouts missing');
+  assert.ok(typeof payload.wall_seconds === 'number', 'payload.wall_seconds must be a number');
+  // EXACT inline brief equality: command substitution used to strip the trailing newline
+  // from the prompt file, so the builder now reads the file inside Node. Assert the byte
+  // for byte — a lost newline fails here, not silently on the executor.
+  assert.strictEqual(typeof payload.brief, 'string', 'payload.brief must be inline for a small brief');
+  const briefOnDisk = fs.readFileSync(promptPath, 'utf8');
+  assert.strictEqual(payload.brief, briefOnDisk,
+    `payload.brief must equal the prompt file byte-for-byte (trailing newline included)\ngot: ${JSON.stringify(payload.brief)}`);
+  // Absent means no upload happened. The payload is built with a `null` STRING literal for
+  // unset members ("null" !== null), which the fleet parser on the real path would reject —
+  // so the stub rejects it here too instead of letting the test pass on a wire-incompatible payload.
+  assert.ok(payload.brief_ref === null || payload.brief_ref === undefined,
+    'a small brief must not carry a brief_ref (got the string "null" on the wire)', JSON.stringify(payload.brief_ref));
+});
+
+// (b) ordering: the executor's terminal receipt line is published BEFORE the
+// [offload:json] ref comment. The stub records call order; assert the receipt line
+// precedes the comment on the task.
+test('offload ordering: terminal receipt line precedes the [offload:json] comment', { timeout: 90000 }, () => {
+  const dir = mk('offload-order-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-order');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+
+  // The stub logged the executor's task-side writes in order.
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  const updateIdx = calls.indexOf('task update ');
+  const commentIdx = calls.indexOf('task comment ');
+  assert.ok(updateIdx >= 0, `no task update (terminal line) recorded\n${calls}`);
+  assert.ok(commentIdx >= 0, `no task comment ([offload:json]) recorded\n${calls}`);
+  assert.ok(updateIdx < commentIdx, `terminal line must precede the [offload:json] comment\n${calls}`);
+
+  // The terminal line itself carries this round's receipt sha. (The stub logs the executor-side
+  // writes prefixed with the fleet call it mirrors — "task update <id> <line>" — the shape a real
+  // executor's progress update takes; strip that prefix before asserting on the line itself.)
+  const line = calls.slice(updateIdx).split('\n')[0].replace(/^task update \S+ /, '');
+  assert.match(line, /^\[dispatch:implementer\] /, combined);
+  assert.match(line, /sha=[0-9a-f]{40}/, combined);
+});
+
+// (c) large brief: the payload carries a `fleet upload` artifact ref, never a
+// truncated body (invariant 4: the contract is the prompt).
+test('offload large brief: payload carries an upload artifact ref, not a truncated body', { timeout: 90000 }, () => {
+  const dir = mk('offload-bigbrief-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  // A brief over the 60000-byte inline cap.
+  const bigBrief = 'x'.repeat(70000) + '\n';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-big', { brief: bigBrief });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  assert.ok(calls.includes('upload '), `large brief must go through fleet upload\n${calls}`);
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  // Absent means the rail did not inline a body. The payload builder emits `null` STRING
+  // literals for unset members; a wire "null" is not the contract, but the assertion here is
+  // about the brief field, so accept absent or literal-null and keep the message precise.
+  assert.ok(payload.brief === null || payload.brief === undefined,
+    'a large brief must NOT be inline', JSON.stringify(String(payload.brief).slice(0, 40)));
+  assert.match(String(payload.brief_ref || ''), /^[0-9a-f]{64}$/, `payload.brief_ref must be the upload ref — the blob sha256 of the uploaded brief\\n${combined}`);
+  // The ref is the sha256 of the brief file, not a marker the stub invented: the rail must
+  // have passed the prompt path through to fleet upload (invariant 4: contract is the prompt).
+  const crypto = require('crypto');
+  const expectedRef = crypto.createHash('sha256').update(bigBrief).digest('hex');
+  assert.strictEqual(payload.brief_ref, expectedRef, `payload.brief_ref must equal the sha256 of the uploaded brief\\n${combined}`);
+});
+
+// (d) result JSON readback: a refused remote result (no branch) comes back through the
+// artifact ref with the frozen fields validated; the ctl exits non-zero. The executor
+// actually REFUSED (mode 'refused'): nothing was committed or pushed, so the ctl must
+// NOT fetch any branch and the receipt sha stays null — branch verification is restricted
+// to committed receipts.
+test('offload readback: refused result (no branch) is validated field-by-field', { timeout: 90000 }, () => {
+  const dir = mk('offload-refused-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'refused', receiptStatus: 'refused' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-refused');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // A refused remote result is a non-zero exit on the ctl (the run did not commit).
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a refused remote result\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  // Frozen fields present and validated; refused results carry no branch.
+  for (const k of ['status', 'runner', 'model', 'branch', 'base', 'commit', 'files_changed', 'insertions', 'deletions', 'error']) {
+    assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
+  }
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.branch, null, `a refused receipt carries no branch\n${combined}`);
+  assert.strictEqual(parsed.commit, null, `a refused receipt carries no commit\n${combined}`);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  assert.strictEqual(parsed.offload.receipt_status, 'refused', combined);
+  assert.strictEqual(parsed.offload.receipt_sha, null, `a refused receipt sha must be null\n${combined}`);
+  // Branch verification is restricted to committed receipts: the refused run published
+  // nothing, so the ctl must not have fetched the (nonexistent) branch from origin.
+  // (git fetch runs on the ctl, not through the fleet stub, so probe the origin ref
+  // directly: a fetch of a branch the executor never published would have created it.
+  // GIT_ALLOW_PROTOCOL is scrubbed by the fixture env, so allow the local file transport.)
+  const headOnOrigin = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet',
+    'refs/heads/feat/offload-refused'], { cwd: fx.originDir, encoding: 'utf8', env: fx.env });
+  assert.strictEqual((headOnOrigin.stdout || '').trim(), '',
+    `a refused receipt must not leave or fetch a branch on origin\n${combined}`);
+});
+
+test('offload readback: a committed receipt with sha=- is refused (no branch verification)', { timeout: 90000 }, () => {
+  const dir = mk('offload-committed-nosha-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', receiptStatus: 'committed', forceNoSha: true });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-committed-nosha');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // A committed receipt with sha=- carries NO verified commit: the ctl must refuse,
+  // never skip branch verification and exit successfully.
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a committed receipt with sha=-\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  const errText = `${parsed.error || ''}`;
+  assert.match(errText, /sha|commit|binding/i, `refusal must name the missing commit sha\n${combined}`);
+});
+
+test('offload readback: an artifact from another run (run_id mismatch) is refused', { timeout: 90000 }, () => {
+  const dir = mk('offload-wrong-run-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', receiptRunId: 'some-other-run-id' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-wrong-run', { runId: '01JZZCTLTESTRUNID0000000A' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // The receipt names a run id ('some-other-run-id') that differs from the run id THIS
+  // round submitted: the pair is not bound to this round — refuse.
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a run_id mismatch\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.match(`${parsed.error || ''}`, /run_id|binding|invalid|validation/i, combined);
+});
+
+// NEGATIVE CONTROL for the submitted-run binding (review MUST-FIX offload-run-binding):
+// a MUTUALLY CONSISTENT receipt+artifact pair from ANOTHER run — both sides carry the
+// same wrong run id, their status/branch/commit all agree, and the commit equals the
+// fetched head — must STILL be refused, because the run id the ctl SUBMITTED (sent in
+// the payload, echoed back on the receipt) is the binding identity. Comparing the
+// artifact only against the receipt would pass this pair.
+// MUST-FIX offload-sync-before-binding: the run carries --repo-root. The ctl must
+// refuse WITHOUT syncing: a consistent wrong-run pair used to install the other
+// round's commit into --repo-root before the validator ran, so the local branch in
+// --repo-root must stay UNCHANGED (absent) after the refusal.
+test('offload readback: a mutually consistent wrong-run pair is refused (submitted-run binding)', { timeout: 90000 }, () => {
+  const dir = mk('offload-wrongrun-pair-');
+  const wrongRun = 'some-other-round-run';
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier',
+    executor: 'ok',
+    receiptRunId: wrongRun,
+    artifactRunId: wrongRun,
+  });
+  const { env, w, cloneRepo, mainRepo } = fx;
+
+  // The ctl submits ITS OWN run id (the payload's run_id); the executor pair above
+  // ignores it and answers as another round. --repo-root points at the main repo so
+  // the pre-fix sync would have installed the wrong round's commit there.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-wrongrun-pair', {
+    runId: '01JZZCTLTESTRUNID0000000A',
+    repoRoot: mainRepo,
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a consistent wrong-run pair\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  // The refusal must name the run binding, not a generic failure.
+  const errText = `${parsed.error || ''}`;
+  assert.match(errText, /run_id|run id|binding|invalid|validation/i, combined);
+  // MUST-FIX offload-sync-before-binding: the local branch in --repo-root must remain
+  // UNCHANGED — the refusal happened before any sync could install another round's commit.
+  const localBranch = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-wrongrun-pair'],
+    { cwd: mainRepo, encoding: 'utf8', env });
+  assert.strictEqual((localBranch.stdout || '').trim(), '',
+    `the refused wrong-run pair must NOT install the branch into --repo-root\n${combined}`);
+  // Sanity: the pair really was internally consistent (receipt run id == artifact run
+  // id, both != the submitted one) — otherwise this test proves nothing about binding.
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.ok(payload.run_id, 'payload must carry the submitted run_id');
+  assert.notStrictEqual(payload.run_id, wrongRun, 'fixture must differ from the submitted run id');
+  const receiptLine = fs.readFileSync(w.receiptLine, 'utf8');
+  assert.match(receiptLine, new RegExp(wrongRun), `receipt must carry the wrong run id\n${receiptLine}`);
+  const artifact = JSON.parse(fs.readFileSync(w.result, 'utf8'));
+  assert.strictEqual(artifact.run_id, wrongRun, 'artifact must carry the same wrong run id');
+});
+
+test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 330000 }, () => {
+  const dir = mk('offload-noref-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { timeout: '1s', spawnTimeout: 320000 });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when the artifact ref is missing\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  // MUST-FIX offload-skipped-sync-field: a missing-artifact refusal without --repo-root
+  // still stamps repo_root_branch (null-on-skip).
+  assert.ok('repo_root_branch' in parsed, `missing-artifact refusal must stamp repo_root_branch\n${combined}`);
+  assert.strictEqual(parsed.repo_root_branch, null, combined);
+});
+
+// receipt sha binding: the branch is fast-forwarded by another round AFTER the
+// executor's receipt line — the head the ctl fetches back does NOT equal this round's
+// receipt sha, so the ctl refuses (fail closed; another round's commits are never
+// reported as this round's result).
+test('offload receipt binding: a branch fast-forwarded after the receipt is refused', { timeout: 90000 }, () => {
+  const dir = mk('offload-binding-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'diverged' });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-binding');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when head != receipt sha\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  // The refusal reason must name the receipt binding, not a generic failure.
+  const errText = `${parsed.error || ''} ${parsed.offload && parsed.offload.refused ? parsed.offload.refused : ''}`;
+  assert.match(errText, /receipt|head|sha|fast-forward|binding/i, combined);
+});
+
+// --publish-branch: a committed run pushes the candidate branch to the remote BEFORE
+// the closeout terminal line. A diverged same-name remote branch is a refused receipt —
+// committed is never reported when the push did not land.
+test('--publish-branch: committed run pushes the branch to the remote before the terminal line', { timeout: 90000 }, () => {
+  const dir = mk('offload-publish-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, w, cloneRepo, originDir } = fx;
+  // A local grok stub so the local rail can actually run.
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pub', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  // The branch landed on the remote (non-force push before the terminal line).
+  const remoteHead = git(originDir, ['rev-parse', 'refs/heads/feat/offload-pub'], env);
+  assert.strictEqual(remoteHead, parsed.commit, combined);
+});
+
+test('--publish-branch: a diverged same-name remote branch is a refused receipt', { timeout: 90000 }, () => {
+  const dir = mk('offload-pubdiv-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, w, cloneRepo, mainRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+
+  // Diverge a same-name branch on origin FIRST: the local run's non-force push will be rejected.
+  git(mainRepo, ['checkout', '-q', '-b', 'feat/offload-pubdiv'], env);
+  fs.writeFileSync(path.join(mainRepo, 'diverged.txt'), 'diverged on origin\n');
+  git(mainRepo, ['add', 'diverged.txt'], env);
+  git(mainRepo, ['commit', '-q', '-m', 'diverged'], env);
+  git(mainRepo, ['push', '-q', 'origin', 'refs/heads/feat/offload-pubdiv'], env);
+  git(mainRepo, ['checkout', '-q', 'develop'], env);
+  const divergedSha = git(originDir, ['rev-parse', 'refs/heads/feat/offload-pubdiv'], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pubdiv', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // committed is NEVER reported when the push did not land: a refused receipt.
+  assert.notStrictEqual(parsed ? parsed.status : null, 'committed', `committed must not be reported on a failed push\n${combined}`);
+  assert.strictEqual(parsed ? parsed.status : null, 'refused', combined);
+  // The diverged remote branch is untouched.
+  assert.strictEqual(git(originDir, ['rev-parse', 'refs/heads/feat/offload-pubdiv'], env), divergedSha, combined);
+});
+
+// KR1 negative control: with the target UNSET the dispatch stays local — the current
+// behaviour is unchanged (the local rail runs, no offload block, no fleet task sent).
+test('offload unset target: the dispatch stays local and the offload block is absent', { timeout: 90000 }, () => {
+  const dir = mk('offload-local-');
+  const fx = setupFixture(dir, { target: null });
+  const { env, w, cloneRepo } = fx;
+  // A local grok stub so the local rail can actually run.
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-local');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  // No offload block: the target was unset, so the local rail ran unchanged.
+  assert.strictEqual('offload' in parsed, false, `offload block must be absent when the target is unset\n${combined}`);
+  // No fleet task was sent to any target seat.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!calls.includes('task create'), `no fleet task create when the target is unset\n${calls}`);
+});
+
+// ── review MUST-FIX round (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN) ──
+
+// Seed a qualified scorecard row + available capability event for the fixture seat
+// (gpt-5.3-codex-spark / codex / implementer / effort high / endpoint null), style:
+// hooks/tests/dispatch-contract.test.sh setup_qualified_store.
+function seedQualifiedStores(dir, env) {
+  const store = path.join(dir, 'stores');
+  fs.mkdirSync(store, { recursive: true });
+  env.ENGINE_SCORECARD_DIR = store;
+  env.ENGINE_CAPABILITY_DIR = store;
+  const scoreRow = {
+    engine: 'gpt-5.3-codex-spark', runner: 'codex', family: 'openai', role: 'implementer',
+    model_version: 'v1', version_source: 'manual', corpus_version: 'c@1', harness_version: 'h@1',
+    runner_version: 'rv1', prompt_config_hash: 'sha256:x', date: '2026-06-30',
+    quality: { corpus_pass: '10/10', false_pass_critical: 0, specificity: '3/3' },
+    capability_score: 0.9,
+    cost: { source: 'manual', usd_per_mtok_input: 0, usd_per_mtok_output: 0, sample_tokens: 0 },
+    latency: { sample_wall_time_s: 0 },
+    status: 'qualified', qualified_at: '2026-06-30',
+  };
+  const capEvent = {
+    schema_version: 1,
+    observed_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    runner: 'codex', model: 'gpt-5.3-codex-spark', role: 'implementer',
+    effort: 'high', endpoint: null, runner_version: 'v1.0.0',
+    capability: { quota: { status: 'available', confidence: 'high', ttl_seconds: 3600, reset_at: null, evidence: 'test' } },
+  };
+  const scoreFile = path.join(dir, 'seed-score.json');
+  const capFile = path.join(dir, 'seed-cap.json');
+  fs.writeFileSync(scoreFile, JSON.stringify(scoreRow));
+  fs.writeFileSync(capFile, JSON.stringify(capEvent));
+  const scoreOut = cp.spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'engine-scorecard.js'), 'record', '--file', scoreFile], { encoding: 'utf8', env, cwd: dir });
+  assert.strictEqual(scoreOut.status, 0, `scorecard seeding failed: ${scoreOut.stderr || scoreOut.stdout}`);
+  const capOut = cp.spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'engine-capability-state.js'), 'record', '--file', capFile], { encoding: 'utf8', env, cwd: dir });
+  assert.strictEqual(capOut.status, 0, `capability seeding failed: ${capOut.stderr || capOut.stdout}`);
+}
+
+// Build a contract that passes the checker (GO) against the fixture clone's base, so
+// the rail reaches the strict-contract decision with a fully validated contract.
+// Returns { contractFile, baseSha }.
+function buildStrictContractFixture(dir, cloneRepo, env) {
+  const specDir = path.join(cloneRepo, 'docs', 'plans');
+  fs.mkdirSync(specDir, { recursive: true });
+  fs.writeFileSync(path.join(specDir, 'spec.md'), '## Unit spec\nStable body\n');
+  const rlDir = path.join(cloneRepo, '.claude');
+  fs.mkdirSync(rlDir, { recursive: true });
+  // Same override shape as hooks/tests/dispatch-contract.test.sh (the resolver overlays
+  // the repo file on the roster template; seat fields are legal only inside an override block).
+  fs.writeFileSync(path.join(rlDir, 'review-loop-config.md'),
+    '# Review Loop Config\n'
+    + '- override: implementer | until 2099-01-01 | test fixture seat\n'
+    + '- implementer_engine: gpt-5.3-codex-spark\n'
+    + '- implementer_runner: codex\n'
+    + '- implementer_effort: high\n'
+    + '- override: reviewer | until 2099-01-01 | test fixture seat\n'
+    + '- reviewer_engine: claude-opus\n'
+    + '- reviewer_runner: claude-native\n'
+    + '- reviewer_effort: low\n');
+  git(cloneRepo, ['add', '-A'], env);
+  git(cloneRepo, ['-c', 'user.name=offload-test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'strict fixture seed'], env);
+  const baseSha = git(cloneRepo, ['rev-parse', 'HEAD'], env);
+  const contractFile = path.join(dir, 'contract.json');
+  fs.writeFileSync(contractFile, JSON.stringify({
+    schema: 1,
+    unit_id: 'offload-strict-fixture',
+    role: 'implementer',
+    goal: 'offload strict-contract fixture',
+    spec: { path: 'docs/plans/spec.md', section: 'Unit spec' },
+    base_sha: baseSha,
+    depends_on: [],
+    scope: { allow_paths: ['deliverable.txt'], deny_paths: [], max_files: 2, max_diff_lines: 50 },
+    go: {
+      required_paths: ['docs/plans/spec.md'],
+      required_engine_role: 'implementer',
+      required_red_command: ['true'],
+    },
+    no_go: {
+      on_missing_spec: 'stop', on_dirty_base: 'stop', on_unknown_engine: 'stop',
+      on_quota_unavailable: 'stop', on_scope_violation: 'stop', on_budget_exceeded: 'stop',
+      on_clarification_needed: 'stop',
+      forbidden_actions: ['push', 'merge', 'network', 'dependency-change'],
+    },
+    output: { kind: 'commit', paths: ['deliverable.txt'] },
+    acceptance: [{ argv: ['true'], exit: 0 }],
+    budget: { wall_seconds: 120, max_attempts: 1, max_context_files: 4 },
+  }, null, 2));
+  return { contractFile, baseSha };
+}
+
+// MUST-FIX offload-strict-contract: a strict-contract dispatch with an offload target
+// set is REFUSED BEFORE any fleet task is created — the contract enforcement runs on
+// the local rail only, and the offload payload carries no contract the executor could
+// enforce. A dispatch that reported committed without enforcing its contract is the
+// failure this refuses.
+test('offload strict contract: refused before task creation when the target is set', { timeout: 90000 }, () => {
+  const dir = mk('offload-strict-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+  seedQualifiedStores(dir, env);
+  const { contractFile } = buildStrictContractFixture(dir, cloneRepo, env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-strict', {
+    strictContract: true,
+    contractFile,
+    runId: '01JZZOFFLOADSTRICT0000000A',
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // The contract preflight must have passed (GO) — otherwise this test never reaches
+  // the offload decision and proves nothing.
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `strict-contract offload must be refused, not dispatched\n${combined}`);
+  const errText = `${parsed.error || ''} ${parsed.reason || ''}`;
+  assert.match(errText, /strict|contract/i, `refusal must name the strict-contract binding\n${combined}`);
+  // BEFORE task creation: no fleet task create on the stub, no payload written.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!calls.includes('task create'), `no fleet task create for a strict-contract offload\n${calls}`);
+  assert.ok(!fs.existsSync(w.payload), 'no offload payload may be built for a strict-contract offload');
+  // Refusal schema: branch null (the controller's own validator rejects a string branch
+  // on a non-committed result) and no false activity counters.
+  assert.strictEqual(parsed.branch, null, `a refusal carries no branch\n${combined}`);
+  assert.strictEqual(parsed.commit, null, combined);
+  assert.strictEqual(parsed.dispatcher_called, false, `nothing was dispatched\n${combined}`);
+});
+
+// MUST-FIX offload-base-binding: the fetched commit must descend from the submitted
+// base_sha. An executor working from a stale checkout (an orphan commit that never
+// contained the base) returns a MUTUALLY CONSISTENT receipt+artifact whose commit
+// equals the fetched head — only the ancestry check can catch it.
+test('offload base binding: a commit not descending from the submitted base is refused', { timeout: 90000 }, () => {
+  const dir = mk('offload-stalebase-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'stale_base' });
+  const { env, w, cloneRepo, baseSha } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-stalebase', { runId: '01JZZOFFLOADBASE00000000A' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a stale-base commit\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  const errText = `${parsed.error || ''}`;
+  assert.match(errText, /base|stale|descend|ancestor/i, `refusal must name the base binding\n${combined}`);
+  // Sanity: the executor really published a commit (head was written) and it does not
+  // contain the base — otherwise this proves nothing about ancestry.
+  const head = fs.existsSync(w.head) ? fs.readFileSync(w.head, 'utf8').trim() : '';
+  assert.ok(/^[0-9a-f]{40}$/.test(head), `fixture must publish a commit\n${combined}`);
+  const contains = cp.spawnSync('git', ['merge-base', '--is-ancestor', baseSha, head], { cwd: cloneRepo, encoding: 'utf8', env });
+  assert.notStrictEqual(contains.status, 0, 'fixture commit must NOT descend from the base');
+});
+
+// MUST-FIX offload-refusal-accounting + offload-refusal-branch: a refusal AFTER task
+// creation (the receipt cannot be read back) must NOT certify zero activity: it reports
+// the real phase, the task id, dispatcher_called true and null (unknown) counters; and
+// every controller-generated refusal carries branch null, the shape the controller's
+// own result validator requires for non-committed results.
+test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 330000 }, () => {
+  const dir = mk('offload-acct-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
+  const { env, w, cloneRepo } = fx;
+  // Break the readback AFTER submission: the task carries neither a receipt line nor
+  // an [offload:json] ref with content, so the rail refuses offload_result_unreadable.
+  fs.writeFileSync(w.receiptLine, '');
+  fs.writeFileSync(w.ref, '');
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', timeout: '1s', spawnTimeout: 320000 });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.branch, null, `a refusal carries no branch (the frozen validator rejects a string branch on a non-committed result)\n${combined}`);
+  const off = parsed.offload && typeof parsed.offload === 'object' ? parsed.offload : null;
+  assert.ok(off, `missing offload block\n${combined}`);
+  // The task WAS created: the receipt must say so — never a false zero.
+  assert.strictEqual(off.phase, 'submitted', `phase must be the real post-submission phase\n${combined}`);
+  assert.match(String(off.task || ''), /^[0-9A-HJKMNP-TV-Z]{26}$/, `the refusal must name the created task\n${combined}`);
+  assert.strictEqual(parsed.dispatcher_called, true, `the dispatcher WAS called (the task exists)\n${combined}`);
+  assert.strictEqual(parsed.model_calls, null, 'remote model calls are unknown, not zero');
+  assert.strictEqual(parsed.mutation_attempts, null, 'remote mutations are unknown, not zero');
+  assert.strictEqual(parsed.gate_attempts, null, 'remote gate attempts are unknown, not zero');
+  assert.strictEqual(parsed.resources_created, null, 'remote resources are unknown, not zero');
+  // The task create DID happen on the stub (negative control on the accounting claim).
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  assert.ok(calls.includes('task create'), `fixture must have created the task\n${calls}`);
+});
+
+// MUST-FIX publish-remote-option: a leading-dash --publish-branch value is a Git
+// option, not a remote — rejected at the parser (precondition_failed) before any work.
+test('--publish-branch: a leading-dash remote value is rejected (git option confusion)', { timeout: 90000 }, () => {
+  const dir = mk('offload-pubopt-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pubopt', { publishBranch: '--upload-pack=evil' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'precondition_failed', `a leading-dash remote must die at the parser\n${combined}`);
+  const errText = `${parsed.error || ''}`;
+  assert.match(errText, /dash|remote|option/i, `the refusal must name the dash/option problem\n${combined}`);
+  // No engine ran and no push happened.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!calls.includes('task create'), combined);
+});
+
+// ── review MUST-FIX round, take 2 (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN):
+// offload-push-destination, offload-remote-url-disclosure, offload-repo-root ──
+
+// NEGATIVE CONTROL for offload-push-destination + offload-remote-url-disclosure: the
+// publish remote's FETCH URL matches origin, but its pushurl points at ANOTHER bare
+// repo — `git push <remote>` lands there and the origin readback would never see it.
+// The fetch-URL-only check passed this; the guard must refuse BEFORE any task is
+// created, naming the remote NAME only — never either raw URL (credential disclosure).
+test('offload publish guard: a pushurl diverging from origin is refused before task creation, with no raw URL in the record', { timeout: 90000 }, () => {
+  const dir = mk('offload-pushurl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  // A second bare repo is the "other" repository the pushurl would silently publish to.
+  const otherDir = path.join(dir, 'other.git');
+  git(dir, ['init', '-q', '--bare', '-b', 'develop', otherDir], env);
+  // Same fetch URL as origin (the old check passed), pushurl elsewhere (git pushes there).
+  git(cloneRepo, ['remote', 'add', 'mirror', fx.originDir], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'mirror', otherDir], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pushurl', { publishBranch: 'mirror', runId: '01JZZOFFLOADPUSHURL000A' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `a divergent pushurl must be refused before any task is created\n${combined}`);
+  assert.strictEqual(parsed.reason, 'offload_publish_remote_mismatch', combined);
+  // BEFORE task creation: the guard runs at payload time, not after submission.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!calls.includes('task create'), `no fleet task create for a divergent pushurl\n${calls}`);
+  // Nothing landed in the "other" repository either.
+  const otherHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-pushurl'],
+    { cwd: otherDir, encoding: 'utf8', env });
+  assert.strictEqual((otherHead.stdout || '').trim(), '', `the divergent pushurl repo must stay untouched\n${combined}`);
+  // DISCLOSURE: the refusal (stdout/stderr) and the task failure record name the
+  // remote NAME — never a raw Git URL (the fixture URLs stand in for
+  // credential-bearing remotes).
+  assert.ok(!combined.includes(otherDir), `the refusal must not disclose the other repo's URL\n${combined}`);
+  assert.ok(!combined.includes(fx.originDir), `the refusal must not disclose origin's URL\n${combined}`);
+  assert.ok(/mirror/.test(`${parsed.error || ''} ${parsed.reason || ''}`), `the refusal must name the remote\n${combined}`);
+});
+
+// POSITIVE CONTROL for the effective-destination guard (MUST-FIX
+// offload-positive-guard-fixture): the remote `same` is a GENUINE ALIAS of the
+// fixture origin — its fetch URL AND its pushurl both resolve to origin's repository
+// (trailing-slash / .git-suffix variants). The dispatch MUST pass --publish-branch
+// so the guard actually runs (the old control omitted it and bypassed the guard
+// entirely), and the forwarded payload must name the alias — a guard that refused
+// valid aliases would fail this test.
+test('offload publish guard: a genuine origin alias with pushurl variants passes and is forwarded', { timeout: 90000 }, () => {
+  const dir = mk('offload-pushurl-ok-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, originDir } = fx;
+
+  // origin's URL (as configured in the clone) ends in .git; the alias variants below
+  // are the trailing-slash and .git forms of that SAME path.
+  const originUrl = git(cloneRepo, ['remote', 'get-url', 'origin'], env);
+  assert.ok(originUrl.endsWith('.git'), `fixture origin must end in .git (got ${originUrl})`);
+  git(cloneRepo, ['remote', 'add', 'same', `${originDir}/`], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'same', originUrl], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pushurl-ok', { publishBranch: 'same' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `same-repo pushurl variants must not be refused\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+  // The guard validated `same` and the payload FORWARDED the alias name verbatim:
+  // without publishBranch the control never exercised the guard at all.
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.strictEqual(payload.publish_branch, 'same',
+    `the payload must forward the validated alias remote name\n${combined}`);
+});
+
+// MUST-FIX offload-repo-root: the caller runs from a SEPARATE CLONE with --repo-root
+// pointing at the main repository. The readback must fetch INTO --repo-root and the
+// main repo must RECEIVE the verified candidate branch as a local ref — the old code
+// fetched into the caller's clone and exited, so the main repository never got it.
+// The result carries repo_root_branch (the local-rail contract fields).
+// MUST-FIX offload-sync-mutable-ref: the sync fetches the VERIFIED RECEIPT SHA, so
+// the local branch lands exactly at the receipt sha even though the sync source is a
+// git dir whose mutable origin ref could be advanced by a concurrent fetch.
+test('offload repo-root: --repo-root receives the verified candidate branch the clone does not hold', { timeout: 90000 }, () => {
+  const dir = mk('offload-reporoot-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, mainRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-reporoot', { repoRoot: mainRepo });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+  // The repo-root sync contract fields are reported on the result.
+  assert.strictEqual(parsed.repo_root_branch, 'feat/offload-reporoot', combined);
+  assert.ok(!('repo_root_branch_error' in parsed) || parsed.repo_root_branch_error == null,
+    `a successful sync carries no error\n${combined}`);
+  // The main repository (--repo-root) RECEIVED the candidate branch as a local ref.
+  const mainBranch = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-reporoot'],
+    { cwd: mainRepo, encoding: 'utf8', env });
+  assert.strictEqual((mainBranch.stdout || '').trim(), parsed.commit,
+    `--repo-root must hold the verified candidate branch at the receipt sha\n${combined}`);
+  // MUST-FIX offload-sync-mutable-ref: the sha-pinned sync must also hold the receipt
+  // sha as the commit object identity (the fetch source was the receipt sha, not the
+  // mutable remote-tracking ref).
+  assert.strictEqual(git(mainRepo, ['rev-parse', 'feat/offload-reporoot^{commit}'], env), parsed.commit,
+    `the synced local branch must resolve to the receipt sha commit\n${combined}`);
+});
+
+// MUST-FIX offload-repo-root, failure shape: the verified branch cannot sync into
+// --repo-root (a diverged local branch there blocks the non-force mirror fetch). The
+// run stays committed (the local rail's shape: a failed sync is a warning + error
+// field, never a failed run) and the refusal-visible fields report the sync failure.
+test('offload repo-root: a diverged local branch in --repo-root reports repo_root_branch_error without failing the run', { timeout: 90000 }, () => {
+  const dir = mk('offload-reporoot-div-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, mainRepo, baseSha } = fx;
+
+  // A same-name branch in the main repo that does NOT contain the executor's commit:
+  // the non-force mirror fetch into refs/heads/<branch> is rejected (diverged).
+  git(mainRepo, ['checkout', '-q', '-b', 'feat/offload-reporoot-div'], env);
+  fs.writeFileSync(path.join(mainRepo, 'diverged-main.txt'), 'diverged in the main repo\n', env);
+  git(mainRepo, ['add', 'diverged-main.txt'], env);
+  git(mainRepo, ['-c', 'user.name=offload-test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'diverged main'], env);
+  git(mainRepo, ['checkout', '-q', 'develop'], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-reporoot-div', { repoRoot: mainRepo });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `a failed sync must not fail the committed run\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.repo_root_branch, null, `a failed sync reports null\n${combined}`);
+  assert.ok(typeof parsed.repo_root_branch_error === 'string' && parsed.repo_root_branch_error.length > 0,
+    `a failed sync must carry repo_root_branch_error\n${combined}`);
+  assert.ok(/fetch|repo.?root|rc=|non-fast-forward|rejected/i.test(parsed.repo_root_branch_error),
+    `the sync error must name the fetch failure\n${combined}`);
+  // Sanity: the diverged main branch was untouched.
+  const stillDiverged = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-reporoot-div'],
+    { cwd: mainRepo, encoding: 'utf8', env });
+  assert.ok((stillDiverged.stdout || '').trim(), `the diverged local branch must survive\n${combined}`);
+});
+
+function writeLocalGrokStub(dir) {
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+}
+
+// GIT_SSH_COMMAND stand-in for an SCP-style origin: git invokes
+// `$GIT_SSH_COMMAND <host> git-upload-pack '<path>'`. Ignore the host and the
+// remote path and serve the fixture's local bare origin instead, so a committed
+// receipt never triggers a real SSH fetch.
+function writeGitSshOriginStub(dir, originDir) {
+  const stub = path.join(dir, 'bin', 'git-ssh-origin');
+  const quoted = originDir.replace(/'/g, `'\\''`);
+  fs.writeFileSync(stub, `#!/bin/sh
+origin='${quoted}'
+cmd=""
+for arg in "$@"; do
+  case "$arg" in
+    git-upload-pack*|git-receive-pack*) cmd="$arg" ;;
+  esac
+done
+case "$cmd" in
+  git-upload-pack*) exec git-upload-pack "$origin" ;;
+  git-receive-pack*) exec git-receive-pack "$origin" ;;
+esac
+echo "git-ssh-origin: unexpected args: $*" >&2
+exit 1
+`, { mode: 0o755 });
+  return stub;
+}
+
+// ── review MUST-FIX round, take 3 (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN):
+// offload-scp-remote, publish-unconfigured-path, offload-relative-remote-root,
+// offload-same-repo-sync ──
+
+// MUST-FIX offload-scp-remote: a standard SCP-style origin with a nested repository
+// path (git@host:org/repo.git) contains a slash AFTER the colon. Classifying any
+// slash as a local path made the origin-only guard treat that URL as a missing
+// directory and refuse even --publish-branch origin, before any task was created.
+test('offload publish guard: an SCP-style origin with a nested repository path is accepted', { timeout: 90000 }, () => {
+  const dir = mk('offload-scp-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo } = fx;
+
+  const scpUser = 'git';
+  const scpHost = 'github.com';
+  const scpOrigin = scpUser + '@' + scpHost + ':org/nested/repo.git';
+  git(cloneRepo, ['remote', 'set-url', 'origin', scpOrigin], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'origin', scpOrigin], env);
+  // Keep the SCP URL (the classifier under test) but never leave the fixture:
+  // a committed receipt fetches origin, and a dropped SSH path would hang past
+  // this test's 90s timeout. The stub serves the local bare origin.
+  env.GIT_SSH_COMMAND = writeGitSshOriginStub(dir, fx.originDir);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-scp', {
+    publishBranch: 'origin',
+    runId: '01JZZOFFLOADSCPREMOTE000A',
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  // The slash-anywhere classifier refused this as a missing local directory
+  // (offload_publish_remote_mismatch) and never created a task. After the fix the
+  // SCP URL is URL-shaped, origin matches origin, and the guard lets the task through.
+  assert.notStrictEqual(parsed.reason, 'offload_publish_remote_mismatch',
+    `an SCP-style nested origin must not be classified as a local path\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(calls.includes('task create'),
+    `the SCP-style origin must pass the publish guard and create a task\n${combined}\n${calls}`);
+  assert.strictEqual(res.status, 0, `the hermetic SCP fetch must finish the run\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed',
+    `the stubbed SCP origin must fetch the committed branch back\n${combined}`);
+});
+
+// MUST-FIX publish-unconfigured-path: `git push -- ../other.git` succeeds against a
+// filesystem destination that is not a configured remote. The shared helper must
+// require `git remote get-url --push` of the supplied name before pushing.
+test('--publish-branch: an unconfigured filesystem destination is refused and never pushed', { timeout: 90000 }, () => {
+  const dir = mk('offload-unconf-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo } = fx;
+  writeLocalGrokStub(dir);
+
+  const otherDir = path.join(dir, 'other.git');
+  git(dir, ['init', '-q', '--bare', '-b', 'develop', otherDir], env);
+  const relDest = path.relative(cloneRepo, otherDir);
+  assert.ok(relDest && !path.isAbsolute(relDest), `fixture destination must be a relative path, got ${relDest}`);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-unconf', { publishBranch: relDest });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.notStrictEqual(parsed.status, 'committed',
+    `an unconfigured filesystem destination must not report committed\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  const otherHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-unconf'],
+    { cwd: otherDir, encoding: 'utf8', env });
+  assert.strictEqual((otherHead.stdout || '').trim(), '',
+    `the unconfigured destination must stay untouched\n${combined}`);
+});
+
+// MUST-FIX offload-relative-remote-root: origin on --repo-root is a relative path.
+// Resolving that path against the caller's cwd (or a --repo-root subdirectory)
+// rejects a valid origin. Identity must resolve from the selected repository's
+// Git working directory.
+test('offload publish guard: a relative origin on --repo-root resolves from that repository', { timeout: 90000 }, () => {
+  const dir = mk('offload-relroot-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w, cloneRepo, mainRepo, originDir } = fx;
+
+  const relFromMain = path.relative(mainRepo, originDir);
+  git(mainRepo, ['remote', 'set-url', 'origin', relFromMain], env);
+  git(mainRepo, ['remote', 'set-url', '--push', 'origin', relFromMain], env);
+  // A subdirectory of --repo-root: process cwd after the rail cds there is NOT the
+  // Git working directory, so a cwd-relative existence check misses ../origin.git.
+  const sub = path.join(mainRepo, 'nested-cwd');
+  fs.mkdirSync(sub, { recursive: true });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-relroot', {
+    publishBranch: 'origin',
+    repoRoot: sub,
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `relative origin on --repo-root must not be refused\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.strictEqual(payload.publish_branch, 'origin', combined);
+});
+
+// MUST-FIX offload-same-repo-sync: --repo-root equal to the caller's clone must
+// skip local branch synchronization, matching the documented contract. Scheduling
+// sync whenever REPO_ROOT is nonempty created or advanced a local branch the
+// contract promises to leave alone.
+test('offload repo-root: --repo-root equal to the caller clone skips sync and reports repo_root_branch null', { timeout: 90000 }, () => {
+  const dir = mk('offload-sameroot-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, cloneRepo } = fx;
+
+  const before = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-sameroot'],
+    { cwd: cloneRepo, encoding: 'utf8', env });
+  assert.strictEqual((before.stdout || '').trim(), '', 'fixture clone must not already hold the candidate branch');
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-sameroot', { repoRoot: cloneRepo });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.repo_root_branch, null,
+    `same-repository --repo-root must report repo_root_branch null\n${combined}`);
+  assert.strictEqual('repo_root_branch_error' in parsed, false, combined);
+  const after = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-sameroot'],
+    { cwd: cloneRepo, encoding: 'utf8', env });
+  assert.strictEqual((after.stdout || '').trim(), '',
+    `same-repository --repo-root must not create or advance the local candidate branch\n${combined}`);
+});
+
+// MUST-FIX offload-mixed-output: a diagnostic on stderr must not make resolver JSON
+// unparseable. Wrap `node` so offload-target.js still prints valid JSON on stdout
+// and a warning on stderr.
+test('offload mixed output: resolver stderr warning does not break target JSON', { timeout: 90000 }, () => {
+  const dir = mk('offload-mix-resolve-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, cloneRepo } = fx;
+  const realNode = process.execPath;
+  fs.writeFileSync(path.join(dir, 'bin', 'node'), `#!/usr/bin/env bash
+if printf '%s\\n' "$@" | grep -q 'offload-target.js'; then
+  echo 'warn: resolver diagnostic' >&2
+fi
+exec '${realNode.replace(/'/g, `'\\''`)}' "$@"
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-mix-resolve');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `resolver stderr must not make target JSON unreadable\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.offload && parsed.offload.target, 'ns/build/courier', combined);
+});
+
+test('offload mixed output: task create/show stderr is not parsed as machine stdout', { timeout: 90000 }, () => {
+  const dir = mk('offload-mix-fleet-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', stderrNoise: true });
+  const { env, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-mix-fleet');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `fleet stderr must not break task id / task JSON parse\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.offload && parsed.offload.task, '01M0FF40ADTESTTASK0000000A',
+    `task id must come from stdout, not a diagnostic ULID on stderr\n${combined}`);
+});
+
+// MUST-FIX offload-receipt-race: the terminal progress update can wake fleet watch
+// before the separate [offload:json] comment arrives. The controller must keep
+// waiting with fleet watch until both records land, within the original deadline.
+test('offload receipt race: terminal progress then later artifact comment still succeeds', { timeout: 90000 }, () => {
+  const dir = mk('offload-race-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', splitReceipt: true });
+  const { env, w, cloneRepo } = fx;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-race');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `split receipt/comment arrival must not refuse a healthy dispatch\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  const watchLines = calls.split('\n').filter((l) => l.startsWith('watch '));
+  assert.ok(watchLines.length >= 2, `controller must fleet-watch again after the first incomplete read\n${calls}`);
+});
+
+function writeLocalGrokStubForPublish(dir) {
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+}
+
+// MUST-FIX publish-unbounded-wait: a stalled git push must not outlive the remaining
+// dispatch deadline. The wrapper sleeps on push; the helper must time out and refuse.
+test('--publish-branch: a stalled push is bounded by the remaining dispatch deadline', { timeout: 90000 }, () => {
+  const dir = mk('offload-pubhang-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo } = fx;
+  writeLocalGrokStubForPublish(dir);
+  const realGit = cp.spawnSync('bash', ['-lc', 'command -v git'], { encoding: 'utf8' }).stdout.trim() || '/usr/bin/git';
+  fs.writeFileSync(path.join(dir, 'bin', 'git'), `#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "push" ]; then
+    sleep 40
+    break
+  fi
+done
+exec '${realGit.replace(/'/g, `'\\''`)}' "$@"
+`, { mode: 0o755 });
+
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pubhang', {
+    publishBranch: 'origin',
+    timeout: '3s',
+    spawnTimeout: 25000,
+  });
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(elapsed < 20000, `stalled push must be killed by the remaining deadline, elapsed=${elapsed}ms\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.notStrictEqual(parsed.status, 'committed',
+    `a timed-out publication must not report committed\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+});
+
+// MUST-FIX publish-extra-tags: push.followTags must not publish unrelated annotated tags.
+test('--publish-branch: push.followTags does not publish an unrelated annotated tag', { timeout: 90000 }, () => {
+  const dir = mk('offload-pubtags-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  writeLocalGrokStubForPublish(dir);
+  git(cloneRepo, ['config', 'push.followTags', 'true'], env);
+  git(cloneRepo, ['tag', '-a', 'local-only-tag', '-m', 'stay local'], env);
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-pubtags', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const remoteHead = git(originDir, ['rev-parse', 'refs/heads/feat/offload-pubtags'], env);
+  assert.strictEqual(remoteHead, parsed.commit, combined);
+  const remoteTag = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/tags/local-only-tag'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteTag.stdout || '').trim(), '',
+    `an unpublished annotated tag must stay local when push.followTags is enabled\n${combined}`);
+  const localTag = git(cloneRepo, ['rev-parse', 'refs/tags/local-only-tag'], env);
+  assert.ok(localTag, `the annotated tag must still exist locally\n${combined}`);
+});
+
+test('offload receipt deadline: watch and task show stay inside the remaining budget', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.match(src, /offload_capture timeout "\$remaining" "\$fleet_bin" task show/);
+  assert.doesNotMatch(src, /offload_capture timeout 60 "\$fleet_bin" task show/);
+  assert.doesNotMatch(src, /outer=\$\(\(secs \+ 60\)\)/);
+  assert.match(src, /produced the receipt pair after the original deadline/);
+});
+
+test('--publish-branch: SSH prompts are forced through the failing askpass helper', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.match(src, /SSH_ASKPASS=\/bin\/false SSH_ASKPASS_REQUIRE=force/);
+});

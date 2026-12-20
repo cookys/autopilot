@@ -185,6 +185,11 @@ assert_eq "$(sha256sum "$SHOTL/.credentials.json" | cut -d' ' -f1)" "$POOL_SHA" 
 assert_eq "$(grep -c FAKE-pool-value "$TEST_TMP/l.err" || true)" "0" "l: stderr does not contain credential bytes"
 rm -rf "$SHOTL"
 unset CLAUDE_CONFIG_DIR
+# Default-source isolation (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ): a dispatch seat may export
+# AUTOPILOT_ACCOUNT and a readable AUTOPILOT_CLAUDE_POOLS_DIR; with either still set the l2 lookup
+# would resolve the helper tier's real pool credentials instead of this case's fixture. Clear both
+# before the two default-source lookups below.
+unset AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR
 reset_parent
 SHOTL2="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/l2.err")"
 assert_eq "$?" "0" "l: single-shot exits 0 with the env config dir unset"
@@ -197,7 +202,7 @@ JSONL="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
 assert_eq "$?" "0" "l: --json-source exits 0"
 case "$JSONL" in *'"source":"env"'*) : ;; *) fail "l: --json-source with the env set reports source env: $JSONL" ;; esac
 rm -rf "$(printf '%s' "$JSONL" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
-unset CLAUDE_CONFIG_DIR
+unset CLAUDE_CONFIG_DIR AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR
 JSONL2="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
 assert_eq "$?" "0" "l: --json-source exits 0 without the env"
 case "$JSONL2" in *'"source":"default"'*) : ;; *) fail "l: --json-source without the env reports source default: $JSONL2" ;; esac
@@ -237,7 +242,7 @@ HELPER_SHA="$(sha256sum "$HELPROOT/helper-pool/.credentials.json" | cut -d' ' -f
 assert_neq "$HELPER_SHA" "$(printf '%s' 'FAKE-default-value' | sha256sum | cut -d' ' -f1)" "l2: the helper fixture credential differs from the default fixture value"
 unset CLAUDE_CONFIG_DIR
 unset AUTOPILOT_CLAUDE_POOLS_DIR   # the caller seat may export an override; the config precedence below must see only the fixture config
-export AUTOPILOT_ACCOUNT="helper-pool"
+export AUTOPILOT_ACCOUNT="helper-pool"   # set explicitly: case l above cleared the inherited one; never rely on seat inheritance
 # The default pools root ($HOME/.claude-pools) holds NO credentials: a hardcoded root misses the
 # configured one and the seed fails closed (exit 2), so the resolver is what makes this green.
 # AUTOPILOT_CONFIG_FILE points the repo's ONE config resolver (config-path.js) at a scratch config.

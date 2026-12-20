@@ -10109,7 +10109,7 @@
       "relates": [
         "claude_pools_dir"
       ],
-      "summary": "Root directory holding the per-pool credential directories the claude-native seeder resolves (lib/pool-dir.js). A non-empty value wins over the claude_pools_dir config key; when set to empty it is ignored, as if unset. Unset falls back to ~/.claude-pools."
+      "summary": "Root directory holding the per-pool credential directories the claude-native seeder resolves (lib/pool-dir.js). Precedence: a non-empty value wins; when empty or unset the claude_pools_dir config key is consulted next — a non-empty string wins — and only a missing or empty config key falls back to ~/.claude-pools."
     },
     {
       "name": "AUTOPILOT_QUOTA_MIRROR_DIRS",

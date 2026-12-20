@@ -127,7 +127,7 @@ node -e '
   const w = (n, o) => fs.writeFileSync(path.join(dir, n), JSON.stringify(o) + "\n");
   // new manifests with valid size
   w("new-s.manifest.json",      { run_id: "r-new-s",    role: "implementer", runner: "grok",  model: "grok-4.7",           started_epoch: now - 500, ended_epoch: now - 400, size: "S" });
-  w("new-m.manifest.json",      { run_id: "r-new-m",    role: "implementer", runner: "local", model: "GLM-5.3-Flash-NVFP4", started_epoch: now - 500, ended_epoch: now - 400, size: "M" });
+  w("new-m.manifest.json",      { run_id: "r-new-m",    role: "implementer", runner: "local", model: "GLM-5.3-Flash", started_epoch: now - 500, ended_epoch: now - 400, size: "M" });
   // new manifest with size: null
   w("new-null.manifest.json",   { run_id: "r-new-null", role: "implementer", runner: "grok",  model: "grok-4.7",           started_epoch: now - 500, ended_epoch: now - 400, size: null });
   // new manifest with explicit size: null even though brief_header has size: S
@@ -135,7 +135,7 @@ node -e '
   // legacy manifest missing the size field entirely
   w("old-nosize.manifest.json", { run_id: "r-old-none", role: "implementer", runner: "grok",  model: "grok-4.7",           started_epoch: now - 500, ended_epoch: now - 400 });
   // manifest with invalid size value
-  w("bad-huge.manifest.json",   { run_id: "r-bad-huge", role: "implementer", runner: "local", model: "GLM-5.3-Flash-NVFP4", started_epoch: now - 500, ended_epoch: now - 400, size: "huge" });
+  w("bad-huge.manifest.json",   { run_id: "r-bad-huge", role: "implementer", runner: "local", model: "GLM-5.3-Flash", started_epoch: now - 500, ended_epoch: now - 400, size: "huge" });
 ' "$MIX_RUNS" "$NOW"
 
 JSON_OUT="$(HOME="$HOME" node "$STATS" --days 7 --json --now "$NOW" --runs-dir "$MIX_RUNS" --state-dir "$MIX_STATE" --projects-dir "$MIX_PROJ")"

@@ -389,7 +389,7 @@ cp "$REPO_ROOT/scripts/lib/endpoint-probe.sh" "$SM_LIB/endpoint-probe.sh"
 cat >"$SM_LIB/endpoint-probe.js" <<'EOJS'
 process.stdout.write(JSON.stringify({ decision: 'ok', class: '', status: 200, ms: 3, reason: 'model glm is not listed; served x', served_model: process.env.SM_SERVED }));
 EOJS
-for pair in 'glm|local=glm|local' 'has space=' 'GLM-5.3-Flash-NVFP4=GLM-5.3-Flash-NVFP4'; do
+for pair in 'glm|local=glm|local' 'has space=' 'GLM-5.3-Flash=GLM-5.3-Flash'; do
   served="${pair%%=*}"; want="${pair#*=}"
   got="$(SM_SERVED="$served" bash -c '. "$1"; endpoint_preprobe glm_local glm; printf "%s/%s" "$PROBE_DECISION" "$PROBE_SERVED_MODEL"' _ "$SM_LIB/endpoint-probe.sh")"
   assert_eq "ok/$want" "$got" "served id '$served' reaches the caller as '$want'"

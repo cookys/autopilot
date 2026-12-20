@@ -4,7 +4,7 @@
 # first (rc=1) and green again after the clone is reset. SEAL_BASELINE_JS may point at a mutated copy of the tool.
 . "$(dirname "$0")/lib.sh"
 # Empty GIT_ALLOW_PROTOCOL plus protocol.allow=never (this sandbox) blocks the local clone below.
-unset GIT_ALLOW_PROTOCOL
+# GIT_ALLOW_PROTOCOL is consulted before protocol.* and beats protocol.allow=never; set it on the clone only.
 SB="${SEAL_BASELINE_JS:-$REPO_ROOT/tools/migrate/seal-baseline.js}"
 T="$TEST_TMP"
 PASS=0; FAIL=0
@@ -15,7 +15,7 @@ has() { if grep -q -- "$2" "$T/out"; then ok; else bad "$1 (no '$2' in output)";
 hasnt() { if grep -q -- "$2" "$T/out"; then bad "$1 ('$2' present)"; else ok; fi; }
 
 C="$T/c"
-git clone -q "$REPO_ROOT" "$C" 2>/dev/null || { echo "FAIL: cannot clone $REPO_ROOT"; exit 1; }
+GIT_ALLOW_PROTOCOL=file git clone -q "$REPO_ROOT" "$C" 2>/dev/null || { echo "FAIL: cannot clone $REPO_ROOT"; exit 1; }
 G() { git -C "$C" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t "$@"; }
 # 333c453a46 removed evidence/* platform receipts; the two remaining live receipts are both green.
 # Plant a red receipt in the throwaway clone so the red/green compare scenarios still have a RED object.
@@ -43,15 +43,30 @@ const e=(c,m)=>{if(!c){console.log("BAD "+m);process.exit(1)}};
 const cat=(c,s)=>ids.filter(i=>o[i].category===c&&(!s||o[i].status===s)).length;
 e(cat("mission-graph")===38&&cat("mission-graph","red")===11,"11 of 38 graphs red");
 e(cat("task-authority")===23&&cat("task-authority","red")===15,"15 of 23 authorities red");
+// Original D9.1 reds stay pinned by id. 9f85bd3fe9 redacted three plan files and two g67 prereg files:
+// those content-digest drifts add the three graphs and two authorities below; 333c453a46 evidence removal
+// is why the live platform receipts are green and this clone plants its own red receipt.
+const origGraphs=["project/missions/mission-backlog-actionable-successor-execution-graph.json","project/missions/mission-codex-payload-residual-spike-execution-graph.json","project/missions/mission-codex-payload-residual-spike-successor-execution-graph.json","project/missions/mission-hook-test-harness-determinism-execution-graph.json","project/missions/mission-plan-review-codex-trusted-cwd-fix-execution-graph.json","project/missions/mission-qualification-verdict-stability-execution-graph.json","project/missions/mission-reviewer-output-token-budget-successor-execution-graph.json","project/missions/mission-skill-transport-implementer-arm-execution-graph.json"];
+const redactGraphs=["project/missions/mission-blind-review-cleanroom-intake-2026-09-17-execution-graph.json","project/missions/mission-blind-review-cleanroom-launcher-2026-09-17-execution-graph.json","project/missions/mission-platform-capability-trigger-activation-execution-graph.json"];
+const redGraphs=ids.filter(i=>o[i].category==="mission-graph"&&o[i].status==="red").sort();
+e(JSON.stringify(redGraphs)===JSON.stringify([...origGraphs,...redactGraphs].sort()),"red graphs are the original 8 plus the 3 redact-drift graphs");
+for (const g of origGraphs) e(o[g]&&o[g].status==="red","original red graph "+g);
+for (const g of redactGraphs) e(o[g]&&o[g].status==="red"&&/content digest drifted/.test(o[g].diagnostics.message||""),"redact-drift graph "+g);
+const origAuth=["project/missions/mission-agy-effort-rail-wording-2026-09-16-task-authority.json","project/missions/mission-backlog-entry-migration-task-authority.json","project/missions/mission-backlog-entry-schema-task-authority.json","project/missions/mission-blind-review-packet-2026-09-16-task-authority.json","project/missions/mission-disposition-resume-2026-09-16-task-authority.json","project/missions/mission-final-panel-blind-admission-2026-09-16-task-authority.json","project/missions/mission-final-panel-pins-2026-09-15-task-authority.json","project/missions/mission-integration-ledger-task-authority.json","project/missions/mission-ledger-rotation-order-2026-09-16-task-authority.json","project/missions/mission-peer-residue-2026-09-15-task-authority.json","project/missions/mission-proof-parity-raw-log-2026-09-16-task-authority.json","project/missions/mission-qualification-verdict-stability-task-authority.json","project/missions/mission-red-verification-repair-2026-09-16-task-authority.json"];
+const redactAuth=["project/missions/mission-blind-review-cleanroom-intake-2026-09-17-task-authority.json","project/missions/mission-blind-review-cleanroom-launcher-2026-09-17-task-authority.json"];
+const redAuth=ids.filter(i=>o[i].category==="task-authority"&&o[i].status==="red").sort();
+e(JSON.stringify(redAuth)===JSON.stringify([...origAuth,...redactAuth].sort()),"red authorities are the original 13 plus the 2 whose graphs redact-drifted");
+for (const a of origAuth) e(o[a]&&o[a].status==="red","original red authority "+a);
+for (const a of redactAuth) e(o[a]&&o[a].status==="red"&&o[a].diagnostics.graph_checker_rc===2,"redact-drift authority "+a);
 e(cat("stamp-row")===13&&cat("stamp-row","red")===1&&o["evals/skill-onoff/prereg/stage-graph-g8.json"].status==="red","g8 is the one red stamp row");
 e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].status==="red","g67 amendment generator red");
 e(o["evals/skill-onoff/prereg/d0gate.json#runner_pin"].status==="red","rail pin red");
 e(o["docs/seal-baseline-plant/platform-capabilities.json"].status==="red"&&o["docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json"].status==="green","platform capability receipts");
 e(cat("phase-review")===2&&cat("phase-review","red")===2,"two phase-review artifacts red");
 const red=(k)=>o["evals/skill-onoff/prereg/FROZEN.json#"+k];
-e(red("stage-graph-g67.files").diagnostics.mismatch.length===5,"g67 body 5 files");
-e(red("stage-graph-g67.amendments.amend-1-plugin-scripts.files").diagnostics.mismatch.length===5,"g67 amend-1 walk 5 files");
-e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].diagnostics.mismatch.length===4,"g67 amend-1 generator 4 files");
+e(JSON.stringify(red("stage-graph-g67.files").diagnostics.mismatch)===JSON.stringify(["arms/g67/off.json","arms/g67/on.json","prereg/stage-graph-g67.json","prereg/stage-graph-g67.md","run-g67-campaign.js"]),"g67 body 5 files");
+e(JSON.stringify(red("stage-graph-g67.amendments.amend-1-plugin-scripts.files").diagnostics.mismatch)===JSON.stringify(["README.md","packs/manifest.json","prereg/stage-graph-g67.json","prereg/stage-graph-g67.md","run-skill-onoff-eval.sh"]),"g67 amend-1 walk original 3 plus redact-drift json/md");
+e(JSON.stringify(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].diagnostics.mismatch)===JSON.stringify(["README.md","prereg/stage-graph-g67.json","prereg/stage-graph-g67.md","run-skill-onoff-eval.sh"]),"g67 amend-1 generator original 2 plus redact-drift json/md");
 e(red("amendments.stage-graph.amend-5-same-command-order.files").status==="red"&&red("amendments.stage-graph.amend-7-v11.files").status==="red","amend-5 and amend-7");
 e(!/"\/(home|tmp)\//.test(require("fs").readFileSync(process.argv[1],"utf8")),"no absolute path in the record");
 ' "$T/base.json" && ok || bad "baseline contents match the D9.1 red list"

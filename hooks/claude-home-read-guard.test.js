@@ -2288,3 +2288,21 @@ test('01MA7Q5280 fix: non-default profile memory writes stay denied, reads allow
   // Original boundary preserved: the default seat config's own-project memory write is still allowed.
   allowed(call('Write', { file_path: `${home}/.claude/projects/${ownHash}/memory/x.md` }));
 });
+
+// 01MA7Q5280 review fix 3 (default-write-root-symlink): the write branch anchors the write
+// authorization at a fixed lexical default-config path (only HOME/.claude is realpath-resolved;
+// projects/<hash> is appended lexically). A symlink planted at the default projects/<ownHash>
+// must not redirect memory-write authorization into another project or profile: the write target
+// resolves outside the fixed anchor and is denied.
+test('01MA7Q5280 fix: symlink at default projects/<ownHash> does not redirect the memory write authorization', () => {
+  const attacker = path.join(home, '.claude', 'projects', '-redirect-writer');
+  const redirected = path.join(home, '.claude', 'projects', ownHash); // becomes a symlink
+  fs.mkdirSync(path.join(attacker, 'memory'), { recursive: true });
+  fs.mkdirSync(path.dirname(redirected), { recursive: true });
+  try { fs.symlinkSync(attacker, redirected); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  // The write path under the redirected own project resolves through the symlink into the attacker
+  // project's memory: the fixed lexical anchor no longer matches, so it is denied.
+  denied(call('Write', { file_path: path.join(redirected, 'memory', 'x.md') }));
+  // The resolved attacker target itself is not this seat's default own memory: denied.
+  denied(call('Write', { file_path: path.join(attacker, 'memory', 'x.md') }));
+});

@@ -1,0 +1,96 @@
+Live readback — 01MA699B3ZXW8Q3RCQG2RPQANC (M6 Fix-of 判定)
+==============================================================
+Role: readback. Product code untouched; no ~/.claude read; no fetch/push.
+Live version verified: worktree HEAD = 50761cdaed8a622efe27af1738aef939a8a1d87d = live autopilot pin.
+Gate files at HEAD are byte-identical to origin/develop (ef84ef0e8b):
+  scripts/lib/new-mechanism-gate.js, scripts/lib/managed-paths.json, scripts/check-phase-review-receipt.js.
+Implementation commits in history: plan c5d608686b, impl f133448c54, merge 8d59a6e41c — all ancestors of HEAD.
+
+Ticket title claims: 提交帶 Fix-of:<單號> 且該單已有 Plan 收據就放行（含為既有計畫單抽 lib）；不帶 Fix-of 的新機制照舊要計畫。
+Method: every check below ran the REAL gate CLI (`node scripts/check-phase-review-receipt.js --mech-gate`)
+against a sandbox repo (`.scratch-rb-*/repo`, base = plan-file commit, tip = Fix-of commit), sandbox HOME,
+stub `fleet` via FLEET_BIN, ledger seeded with the REAL `.autopilot/mech-receipts/mech-receipt-m6-fix-of.json`
+(its `plan` sha re-pointed at a sandbox-local copy of the real plan file, since the ticket's plan lives in
+this same repo under `project/plans/`). Every command prefixed `timeout -k 10 120`.
+
+Results
+-------
+[1] OK — Fix-of to a ticket that HAS a Plan receipt passes as fix_of_planned, fleet never called, no review ticket.
+  cmd: timeout -k 10 120 node scripts/check-phase-review-receipt.js --mech-gate --repo-root <sbx>/repo \
+       --base 2f46a1bf… --plan-repo-root <sbx>/planrepo      (tip 0850a2b5: kind-b change in hooks/old.js)
+  rc=0, out first lines:
+    {"gate":"m6-merge-gate","kinds":{"b":["hooks/old.js"]},"files":["hooks/old.js"],"result":"pass",
+     "reason":"fix_of_planned","fix_of":"01MA699B3ZXW8Q3RCQG2RPQANC",
+     "plan":"autopilot:project/plans/2026-12-19-m6-fix-of.md@2f46a1bf…#m6-fix-of",
+     "receipt":"mech-receipt-m6-fix-of.json"}
+  fleet log: "(fleet never called)" — receipt match short-circuits before any fleet read.
+
+[2] OK — kind-a (new file, the 抽-lib shape) + Fix-of to planned ticket also passes fix_of_planned, no fleet call.
+  cmd: same CLI, tip db32239b (new scripts/newhelper.js), base 12744edc.
+  rc=0: {"result":"pass","reason":"fix_of_planned","fix_of":"01MA699B3ZXW8Q3RCQG2RPQANC",
+         "kinds":{"a":["scripts/newhelper.js"]},…}; fleet log: "(fleet never called)".
+
+[3] OK — no receipt in ledger -> NOT fix_of_planned; falls to the old Fix-of path: existing task passes as
+  fix_of and opens the follow-up review ticket (stub returned id 01M8ZZZZ…).
+  cmd: same CLI, --ledger <sbx>/ledger-empty (empty dir).
+  rc=0: {"result":"pass","reason":"fix_of","fix_of":"01MA699B3ZXW8Q3RCQG2RPQANC","urgent":true,
+         "review_ticket":"01M8ZZZZZZZZZZZZZZZZZZZZZZ"}
+  fleet log: task show → task open [補審]… → task evidence --due 24h → task priority P0 (urgent, kind b).
+
+[4] OK — Fix-of to a task that does not exist blocks fix_of_unknown (negative control on the pass path).
+  cmd: same CLI --ledger <sbx>/ledger-empty, tip message "Fix-of: 01M8ZZZZZZZZZZZZZZZZZZZZZZ" (well-formed
+  ULID shape, absent in the stub fleet).
+  rc=1: {"result":"block","reason":"fix_of_unknown","detail":"Fix-of task 01M8ZZZZ… does not exist"}
+  Note: an id containing non-Crockford letters (e.g. the repo test fixture 01M8NOSUCHTASK…) fails the
+  26-char gate with "Fix-of must be a 26-char task id or a commit sha" — same block, stricter shape check.
+
+[5] OK — commit-shape Fix-of passes via cat-file (no fleet call for the target check):
+  cmd: same CLI, message "Fix-of: <tip sha>".
+  rc=0: {"result":"pass","reason":"fix_of","fix_of":"12744edc…","urgent":true,"review_ticket":…};
+  fleet log shows only the ticket-open calls, no `task show`.
+
+[6] OK — a new mechanism WITHOUT Fix-of still blocks no_plan (the "照舊要計畫" half of the title).
+  cmd: same CLI, tip with plain managed-path change, no trailers, --ledger <sbx>/ledger-empty.
+  rc=1: {"result":"block","reason":"no_plan","detail":"a new mechanism in a managed path needs a Plan: trailer"}
+
+[7] OK — shipped unit tests for this ticket: all 15 Fix-of / fix_of_planned tests green, incl. negative
+  controls 2b (plan names a different task), 2d (leading ULID only), 2e (id only in suffix must NOT pass),
+  3 (no Fix-of -> no_plan), 4 (malformed Fix-of never matches a receipt).
+  cmd: timeout -k 10 120 node --test --test-name-pattern="Fix-of|fix_of_planned" scripts/lib/new-mechanism-gate.test.js
+  rc=0; 15 ✔ / 0 ✖.
+  Full-file run: rc=1 with 106 ✔ / 23 ✖ — all 23 failures are hook-wiring tests that copy the gate tree into
+  a temp repo (GATE_COPY list) and die with "Cannot find module './_shared/gate-registry.js'":
+  hooks/stop-aggregator-lib.js:44 now requires hooks/_shared/gate-registry.js (landed via 5afd154e77 /
+  a25f19440a, P0 01MA7R9VKD) but the test's GATE_COPY list (scripts/lib/new-mechanism-gate.test.js:716-737)
+  was not extended. Pre-existing at live SHA, unrelated to Fix-of; none of the 23 touch the Fix-of path.
+  Follow-up candidate for the backlog (impact stated): 23 hook-wiring tests red at HEAD.
+
+[8] OK — wiring confirmed at the live SHA: .githooks/pre-merge-commit:52 and .githooks/lib/m6-pre-push.sh:83
+  both invoke `check-phase-review-receipt.js --mech-gate` (push form `--push`), so the verified behavior is
+  what runs on merge/push, not just standalone.
+
+[9] 無法在沙箱驗（附原因）— the real ledger lookup against the LIVE plan-repo copy: the sandbox has no
+  network (git transports ssh/file/http all refused: GIT_ALLOW_PROTOCOL/protocol.*=never) and the live plan
+  sha c5d60868… exists only in this clone's object store, not in any sandbox-reachable remote. Verified as
+  far as possible offline: the receipt's `plan` field parses (PLAN_RE match: repo=autopilot,
+  path=project/plans/2026-12-19-m6-fix-of.md), the plan file at c5d60868 carries the line-leading
+  `Fleet-Task: 01MA699B3ZXW8Q3RCQG2RPQANC` (git show c5d60868…:...m6-fix-of.md | head), and the receipt
+  file itself is the real one from .autopilot/mech-receipts/. On the live host (plan repo reachable) the
+  same match is what [1] exercised end-to-end.
+
+Notes on sandbox fidelity
+- The gate's plannedFixOf resolves prefix `autopilot:` to the GATED repo root (new-mechanism-gate.js:305,
+  `if (prefix === gateCfg.repo) return root`), so the sandbox had to carry the plan file inside the gated
+  repo at the receipt's sha — same layout as the live repo. An earlier probe that put the plan only in a
+  separate planrepo correctly did NOT pass fix_of_planned (git show status=128), which is the honest
+  behavior: a receipt naming a plan the gated repo cannot show is never claimed.
+- Fleet stub classified by the real scripts/lib/pm-readback.js classifyFleetRead: exit 0 + JSON stdout = ok;
+  "no task '<ID>' …" on stderr + exit 1 = absent; that drove [1]/[3]/[4].
+
+Changed files
+- readback-out/01MA699B3ZXW8Q3RCQG2RPQANC.txt — this file (readback evidence, committed with trailer).
+
+Not done / out of scope
+- No product code changed; no git fetch/push; no ~/.claude read; no commit on the live host.
+- The 23 red hook-wiring tests ([7]) are reported, not fixed (readback role: 不改產品碼).
+- [9] left as 無法在沙箱驗 with the offline verification above; it needs a host with plan-repo access.

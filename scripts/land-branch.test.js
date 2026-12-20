@@ -62,15 +62,20 @@ function tempDir() {
 // the Fleet-Task trailer (or not, when withTrailer is false). develop optionally gets
 // one extra commit with a DIFFERENT Fleet-Task trailer (targetTask): the trailer
 // extractor must not pick it up — it lives on HEAD^1, outside HEAD^1..HEAD^2.
-// Clone left on develop.
-function makeRepo(dir, { withTrailer = true, targetTask = null } = {}) {
+// baseFiles/featFiles replace the a.txt/b.txt defaults with the path->content maps
+// committed on develop / feat/land (the base-attribution fixture uses a scripts/widget.js
+// plus a hooks/tests suite that reads it). Clone left on develop.
+function makeRepo(dir, { withTrailer = true, targetTask = null, baseFiles = null, featFiles = null } = {}) {
   const bare = path.join(dir, 'remote.git');
   const work = path.join(dir, 'work');
   git(['init', '-q', '--bare', bare]);
   git(['clone', '-q', bare, work]);
   git(['checkout', '-q', '-b', 'develop'], work);
-  fs.writeFileSync(path.join(work, 'a.txt'), 'base\n');
-  git(['add', 'a.txt'], work);
+  for (const [rel, content] of Object.entries(baseFiles || { 'a.txt': 'base\n' })) {
+    fs.mkdirSync(path.join(work, path.dirname(rel)), { recursive: true });
+    fs.writeFileSync(path.join(work, rel), content);
+  }
+  git(['add', '-A'], work);
   git(['commit', '-qm', 'base'], work);
   if (targetTask) {
     fs.writeFileSync(path.join(work, 'target-only.txt'), 'target history\n');
@@ -79,8 +84,11 @@ function makeRepo(dir, { withTrailer = true, targetTask = null } = {}) {
   }
   git(['push', '-q', '-u', 'origin', 'develop'], work);
   git(['checkout', '-q', '-b', 'feat/land'], work);
-  fs.writeFileSync(path.join(work, 'b.txt'), 'feature\n');
-  git(['add', 'b.txt'], work);
+  for (const [rel, content] of Object.entries(featFiles || { 'b.txt': 'feature\n' })) {
+    fs.mkdirSync(path.join(work, path.dirname(rel)), { recursive: true });
+    fs.writeFileSync(path.join(work, rel), content);
+  }
+  git(['add', '-A'], work);
   const message = withTrailer ? `feature\n\nFleet-Task: ${TASK_ID}\n` : 'feature\n';
   git(['commit', '-qm', message], work);
   git(['checkout', '-q', 'develop'], work);
@@ -109,8 +117,11 @@ ${fail ? 'exit 1' : 'exit 0'}
 // runLand: temp HOME (land-records.jsonl lands under $HOME/.autopilot when
 // AUTOPILOT_STATE_DIR is not set — spec: never the real home), fake fleet dir
 // prepended to PATH. fleetTask defaults to the 26-char TASK_ID; pass a
-// non-id token to exercise trailer extraction.
-function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push = true } = {}) {
+// non-id token to exercise trailer extraction. suites='none' (default) stubs the
+// suites step like every writeback case; suites='affected' runs the script's real
+// default affected-suites command (with suitesCmd overriding the argv, for example
+// to add --entry-timeout). expectFail keeps a non-zero exit from throwing.
+function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push = true, suites = 'none', suitesCmd = null, expectFail = false } = {}) {
   const home = path.join(work, '..', 'home');
   fs.mkdirSync(home, { recursive: true });
   const body = path.join(work, '..', 'body.txt');
@@ -126,9 +137,15 @@ function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push =
     HOME: home,
     FLEET_BIN: fleetBin,
     AUTOPILOT_STATE_DIR: stateDir,
-    LAND_BRANCH_SUITES_CMD: '["true"]',
     LAND_BRANCH_CHECK_CMDS: '[]',
   };
+  if (suites === 'affected') {
+    // Unset means the script's own default affected-suites argv runs (that default is
+    // under test in the base-attribution cases).
+    if (suitesCmd) env.LAND_BRANCH_SUITES_CMD = JSON.stringify(suitesCmd);
+  } else {
+    env.LAND_BRANCH_SUITES_CMD = '["true"]';
+  }
   // Keep the stage-event merged line (task update) and the hub breaker out of
   // the real home/XDG runtime dir: both land under this test's temp dir.
   env.AUTOPILOT_SESSION_MODE_DIR = path.join(home, 'session-mode');
@@ -146,11 +163,11 @@ function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push =
     '--body-file', body,
     '--review-generation', '1',
     '--base-ref', 'origin/develop',
-    '--suites', 'none',
+    '--suites', suites,
   ];
   if (push) args.push('--push');
-  const result = spawnSync('node', args, { cwd: work, encoding: 'utf8', env, timeout: 60000 });
-  if (result.status !== 0) {
+  const result = spawnSync('node', args, { cwd: work, encoding: 'utf8', env, timeout: 120000 });
+  if (result.status !== 0 && !expectFail) {
     // Print the script's log tail so a failure is diagnosable from the test output.
     let out = {};
     try { out = JSON.parse(result.stdout); } catch { /* not JSON */ }
@@ -393,6 +410,142 @@ test('no FLEET_BIN: the fake fleet resolves through PATH under a temp HOME', (t)
     const records = fs.readFileSync(path.join(stateDir, 'land-records.jsonl'), 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(records.length, 1);
     assert.strictEqual(JSON.parse(records[0]).target, 'develop');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- base attribution (Fleet-Task 01MAANWZ2RCTWB2NGSMHP0N3GJ): before a new_red
+// candidate blocks the land, the default affected-suites run re-runs it at the base
+// (pre-merge develop) via --attribute. Red at the base too is preexisting: absorbed
+// into base_red, the land proceeds (new_red stays empty). Green at the base is a true
+// new red and blocks. A base re-run that timed out is unattributed (fail-closed, never
+// preexisting) and blocks.
+const WIDGET_BASE = 'const widget = 1;\n';
+const WIDGET_FEAT = 'const widget = 2;\n// FEATURE_MARKER\n';
+// The suite reads scripts/widget.js (the mention edge keeps the change selective);
+// the marker it greps decides the suite's outcome per checkout.
+const SUITE_ALWAYS_RED = '#!/usr/bin/env bash\ncat scripts/widget.js >/dev/null 2>&1\nexit 1\n';
+const SUITE_MARKER_RED = '#!/usr/bin/env bash\nif grep -q FEATURE_MARKER scripts/widget.js; then exit 1; fi\nexit 0\n';
+const SUITE_BASE_TIMEOUT = '#!/usr/bin/env bash\nif grep -q FEATURE_MARKER scripts/widget.js; then exit 1; fi\nsleep 300\nexit 1\n';
+
+function widgetRepo(dir, suite) {
+  return makeRepo(dir, {
+    baseFiles: { 'scripts/widget.js': WIDGET_BASE, 'hooks/tests/widget.test.sh': suite },
+    featFiles: { 'scripts/widget.js': WIDGET_FEAT },
+  });
+}
+
+// The fixture repo does not ship the real scripts/, so the suites step runs the REAL
+// affected-suites.js (this repo's copy) against the fixture via --root — the same argv
+// the script's default produces, but rooted at the fixture.
+function affectedSuitesCmd(work, extra = []) {
+  return ['node', path.join(__dirname, 'affected-suites.js'), '--root', work, '--base', 'origin/develop', '--fast', '--run', '--attribute', ...extra];
+}
+
+test('default suites command re-attributes reds at the base (--attribute)', () => {
+  const { suitesArgv } = require('./land-branch.js');
+  assert.deepStrictEqual(
+    suitesArgv('origin/develop'),
+    ['node', 'scripts/affected-suites.js', '--base', 'origin/develop', '--fast', '--run', '--attribute'],
+  );
+});
+
+test('new_red candidate red at the base is preexisting: landed, base_red lists it (negative control)', (t) => {
+  const dir = tempDir();
+  try {
+    const { bare, work } = widgetRepo(dir, SUITE_ALWAYS_RED);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, suites: 'affected',
+      suitesCmd: affectedSuitesCmd(work),
+    });
+
+    assert.strictEqual(result.status, 0, `land failed: ${result.stderr}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'landed');
+    assert.deepStrictEqual(out.new_red, []);
+    assert.deepStrictEqual(out.base_red, ['hooks/tests/widget.test.sh']);
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), out.sha);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('new_red candidate green at the base is new red: still blocked', (t) => {
+  const dir = tempDir();
+  try {
+    const { bare, work } = widgetRepo(dir, SUITE_MARKER_RED);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const before = git(['rev-parse', 'develop'], bare);
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, suites: 'affected', expectFail: true,
+      suitesCmd: affectedSuitesCmd(work),
+    });
+
+    assert.strictEqual(result.status, 1, `land must exit non-zero: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'new_red');
+    assert.deepStrictEqual(out.new_red, ['hooks/tests/widget.test.sh']);
+    assert.strictEqual(out.base_red, undefined);
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), before, 'new red does not push');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('suites command without attribution lines: no red is absolved (fail closed, negative control)', (t) => {
+  // A custom LAND_BRANCH_SUITES_CMD (the stub shape hooks/tests/land-branch.test.sh
+  // uses) reports a red suite but prints no attribution triple: nothing was re-run
+  // at the base, so the red still blocks — the --attribute absorption must never
+  // apply to evidence it did not produce.
+  const dir = tempDir();
+  try {
+    const { bare, work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const stub = path.join(dir, 'fail-suite.sh');
+    fs.writeFileSync(stub, '#!/bin/bash\nprintf "rc=1 x.test.sh\\n"\nexit 1\n');
+    fs.chmodSync(stub, 0o755);
+    const before = git(['rev-parse', 'develop'], bare);
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, suites: 'affected', expectFail: true,
+      suitesCmd: [stub],
+    });
+
+    assert.strictEqual(result.status, 1, `land must exit non-zero: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'new_red');
+    assert.deepStrictEqual(out.new_red, ['x.test.sh']);
+    assert.strictEqual(out.base_red, undefined);
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), before, 'no attribution: no absorption');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('base re-run timeout is unattributed, never preexisting: still blocked', (t) => {
+  const dir = tempDir();
+  try {
+    const { bare, work } = widgetRepo(dir, SUITE_BASE_TIMEOUT);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const before = git(['rev-parse', 'develop'], bare);
+    // The explicit argv is the default command plus --entry-timeout 2 so the base
+    // re-run (sleep 300 at base) is killed quickly instead of running to its 600s cap.
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, suites: 'affected', expectFail: true,
+      suitesCmd: affectedSuitesCmd(work, ['--entry-timeout', '2']),
+    });
+
+    assert.strictEqual(result.status, 1, `land must exit non-zero: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'new_red');
+    assert.deepStrictEqual(out.new_red, ['hooks/tests/widget.test.sh']);
+    assert.strictEqual(out.base_red, undefined);
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), before, 'unattributed red does not push');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

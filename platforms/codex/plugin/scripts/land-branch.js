@@ -65,6 +65,9 @@
 //   | new_red | check_failed | base_moved | push_failed | fetch_failed | checkout_failed
 //   | merge_failed | commit_failed | not_a_repo | usage | verify_not_green | review_head_moved
 // conflict adds conflicted (paths). push_failed adds stderr_tail. new_red lists the names.
+// A live suites run that exits 0 with red entries adds base_red: those entries were re-run
+// at the base (pre-merge develop) by --attribute and were red there too — preexisting, so
+// they are absorbed and do not block (new_red stays empty).
 // checks maps each check that ran to its exit code.
 // A landed or merged_not_pushed line adds writeback (ok | failed | skipped) and, when no
 // task id could be resolved, task: unknown. After a merge the result is written
@@ -101,11 +104,16 @@
 // path is unmerged). A failed restore aborts the merge. Remaining conflicted paths
 // are conflict; if none remain and the merge failed for another reason, merge_failed.
 //
-// --suites affected (default) runs `node scripts/affected-suites.js --base <base-ref> --fast --run`
-// (the same 5-minute fast gate ticket-run.sh's tests step uses).
-// Failing suites are `rc=<nonzero> <path>` lines (the affected-suites contract). --known-red
-// is one suite path per line; only names not listed count as new red. --suites none skips
-// that step. Every child is spawned with stdin from /dev/null.
+// --suites affected (default) runs `node scripts/affected-suites.js --base <base-ref> --fast --run
+// --attribute` (the same 5-minute fast gate ticket-run.sh's tests step uses, plus --attribute:
+// every non-zero entry is re-run once at the base — the pre-merge develop — in a temporary
+// detached worktree, always removed). Failing suites are `rc=<nonzero> <path>` lines (the
+// affected-suites contract). A run that exits 0 with red entries means every red is preexisting
+// (red at the base too): those names are absorbed into the result JSON's base_red and the land
+// proceeds. Any non-zero exit keeps the old rule — the red candidates block as new_red — and a
+// base re-run that timed out or exited 124 is unattributed (fail-closed, never preexisting).
+// --known-red is one suite path per line; only names not listed count as new red. --suites
+// none skips that step. Every child is spawned with stdin from /dev/null.
 //
 // --result-file <file> adopts the sub-executor's dispatch result JSON (dispatch-hetero.sh
 // stdout / <ledger>.results/<run_id>.<stage>.result.json). Its tip_verify is trusted as the
@@ -149,7 +157,7 @@ function usage(stream) {
     '  [--base-ref origin/develop] [--known-red <file>] [--suites affected|none] [--push] [--remote origin]\n' +
     '  [--keep-branch] [--prune-remote] [--component <name>]\n' +
     '  [--result-file <file>] [--suites-result <file>] [--merge-base-move]\n' +
-    'Stdout is one JSON line: {"status","sha","new_red","checks","log"}.\n' +
+    'Stdout is one JSON line: {"status","sha","new_red","checks","log"} ("base_red" when preexisting reds were absorbed at the base).\n' +
     'Exit 0 only for landed or merged_not_pushed.\n',
   );
 }
@@ -394,8 +402,10 @@ function commitMessage(branch, bodyText, model, fleetTask, reviewGeneration, run
 function suitesArgv(baseRef) {
   const raw = process.env.LAND_BRANCH_SUITES_CMD;
   // --fast matches ticket-run.sh's tests step (the 5-minute fast gate); a bare
-  // --run here would select and run the full suite set instead.
-  if (!raw) return ['node', 'scripts/affected-suites.js', '--base', baseRef, '--fast', '--run'];
+  // --run here would select and run the full suite set instead. --attribute re-runs
+  // every non-zero entry at the base (pre-merge develop) so a candidate red that is
+  // preexisting is absorbed into base_red instead of refusing the land (see header).
+  if (!raw) return ['node', 'scripts/affected-suites.js', '--base', baseRef, '--fast', '--run', '--attribute'];
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -444,6 +454,27 @@ function failingSuites(stdout) {
     if (match && Number(match[1]) !== 0) names.push(match[2]);
   }
   return names;
+}
+
+// The --attribute output triple (scripts/affected-suites.js): `attribution:
+// preexisting|new|unattributed N: <paths>` — every non-zero entry re-run at the base,
+// labelled preexisting (red at the base, finished normally), new (green or absent at
+// the base), or unattributed (the base run timed out or exited 124 — fail-closed, never
+// preexisting). Returns the three name lists, or null when the output has no consistent
+// triple (a custom LAND_BRANCH_SUITES_CMD without --attribute, or a run that died before
+// printing them): no base evidence, so no red is absolved.
+function attributionGroups(stdout) {
+  const groups = { preexisting: [], new: [], unattributed: [] };
+  let seen = 0;
+  for (const line of String(stdout).split('\n')) {
+    const match = /^attribution: (preexisting|new|unattributed) (\d+)(: (.*))?$/.exec(line);
+    if (!match) continue;
+    seen += 1;
+    const names = match[4] ? match[4].trim().split(/\s+/).filter(Boolean) : [];
+    if (Number(match[2]) !== names.length) return null;
+    groups[match[1]] = names;
+  }
+  return seen === 3 ? groups : null;
 }
 
 function conflictPaths(git) {
@@ -677,6 +708,7 @@ function emit(logPath, git, result, code) {
     log: logPath,
   };
   if (result.conflicted) payload.conflicted = result.conflicted;
+  if (Array.isArray(result.base_red) && result.base_red.length > 0) payload.base_red = result.base_red;
   if (result.stderr_tail !== undefined) payload.stderr_tail = result.stderr_tail;
   if (result.detail) payload.detail = result.detail;
   if (result.writeback) payload.writeback = result.writeback;
@@ -853,6 +885,10 @@ function main() {
   if (committed.status !== 0) finish({ status: 'commit_failed', detail: tail(committed.stderr || committed.stdout) }, 1);
   mergeCommitCreated = true;
 
+  // Preexisting reds absorbed from the --attribute base re-run (see the --suites
+  // affected header note). Rides the landed/merged_not_pushed line as base_red.
+  let baseRed = [];
+
   if (opts.suitesResult) {
     // The affected-suites outcome of the reviewed diff, recorded by the sub-executor's
     // rail. Same red rule as the live run: the recorded rc lines decide; a summary that
@@ -876,9 +912,25 @@ function main() {
     if (summaries.some((match) => Number(match[1]) > failed.length)) {
       finish({ status: 'new_red', new_red: ['(incomplete suites-result evidence)'] }, 1);
     }
-    let fresh = failed.filter((name) => !opts.known.has(name));
+    // The --jobs pool re-runs a non-zero pool entry once alone: its rc line can appear
+    // twice, so the candidate set is deduplicated. The summary check above keeps the raw
+    // count (the summary's failed count must still be nameable by the rc lines).
+    let fresh = [...new Set(failed)].filter((name) => !opts.known.has(name));
     if (suites.status !== 0 && failed.length === 0) fresh = [`(suites exit ${suites.status})`];
-    if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh }, 1);
+    if (fresh.length > 0 && suites.status === 0) {
+      // A zero exit with red entries is only possible with --attribute: the red entries
+      // were re-run at the base (pre-merge develop) and were red there too — preexisting.
+      // Absorb them into base_red; a green base (new) or a timed-out base run
+      // (unattributed, fail-closed) would have made the run exit non-zero and stays a
+      // block. No consistent attribution triple (a custom suites command without
+      // --attribute): nothing was re-run at base, so nothing is absolved.
+      const attribution = attributionGroups(suites.stdout);
+      if (attribution) {
+        baseRed = attribution.preexisting;
+        fresh = [...new Set([...attribution.new, ...attribution.unattributed])].filter((name) => !opts.known.has(name));
+      }
+    }
+    if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, base_red: baseRed }, 1);
   }
 
   const checks = {};
@@ -896,7 +948,7 @@ function main() {
       releaseWait: null,
     });
     noteMerged(git, opts.fleetTask);
-    finish({ status: 'merged_not_pushed', checks, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
+    finish({ status: 'merged_not_pushed', checks, base_red: baseRed, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
   }
 
   const again = git(['fetch', opts.remote]);
@@ -922,9 +974,18 @@ function main() {
       if (summaries.some((match) => Number(match[1]) > failed.length)) {
         finish({ status: 'new_red', new_red: ['(incomplete suites-result evidence)'], checks }, 1);
       }
-      let fresh = failed.filter((name) => !opts.known.has(name));
+      let fresh = [...new Set(failed)].filter((name) => !opts.known.has(name));
       if (suites.status !== 0 && failed.length === 0) fresh = [`(suites exit ${suites.status})`];
-      if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, checks }, 1);
+      if (fresh.length > 0 && suites.status === 0) {
+        // Same --attribute absorption as the pre-move run: red at the base too is
+        // preexisting (base_red), green or timed-out at base blocks.
+        const attribution = attributionGroups(suites.stdout);
+        if (attribution) {
+          baseRed = attribution.preexisting;
+          fresh = [...new Set([...attribution.new, ...attribution.unattributed])].filter((name) => !opts.known.has(name));
+        }
+      }
+      if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, base_red: baseRed, checks }, 1);
     }
     for (const cmd of opts.checks) {
       const result = run(cmd.argv);
@@ -957,7 +1018,7 @@ function main() {
     releaseWait: 'landed',
   });
   noteMerged(git, opts.fleetTask);
-  finish({ status: 'landed', checks, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
+  finish({ status: 'landed', checks, base_red: baseRed, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
 }
 
 // The base ref moved after the review: merge it into the local merge so the push carries
@@ -1152,4 +1213,4 @@ function writebackMergeResult(opts, git, { cleanup, target, releaseWait }) {
 // `git status --porcelain` merge-state reading. The CLI path (main) is unchanged.
 if (require.main === module) main();
 
-module.exports = { conflictPaths, merging, commitMessage, failEventId, tail, headSha, extractFleetTask };
+module.exports = { conflictPaths, merging, commitMessage, failEventId, tail, headSha, extractFleetTask, suitesArgv, attributionGroups };

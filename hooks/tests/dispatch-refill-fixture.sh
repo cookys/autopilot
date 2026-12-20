@@ -52,9 +52,13 @@ cat > "$GIT_STUB_DIR/git" <<'EOF'
 #!/usr/bin/env bash
 # Answers `git -C <repo> log ...` — the argv check-fleet-task-merged.js runs — when $FLEET_MODE_DIR/git_mode
 # is "hang": the wedged-index / wedged-filesystem git model, sleeping past both bounds so the script's own
-# timeout (not the test's patience) is what bounds the refill. Everything else passes through.
+# timeout (not the test's patience) is what bounds the refill. Match only that checker's --format so
+# in_flight_branch's earlier `git log -n 1 --format=%H` is not hung (that hang is not scaled by case 9
+# and would blow the green wall-time window). Everything else passes through.
 if [ "$(cat "$FLEET_MODE_DIR/git_mode" 2>/dev/null)" = "hang" ] && [ "${1:-}" = "-C" ] && [ "${3:-}" = "log" ]; then
-  exec sleep "$((REFILL_TEST_SECONDS + 4))"
+  case " $* " in
+    *" --format=%h%x00%B%x01 "*) exec sleep "$((REFILL_TEST_SECONDS + 4))" ;;
+  esac
 fi
 exec /usr/bin/git "$@"
 EOF

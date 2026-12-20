@@ -1690,6 +1690,13 @@ fi
 # acquire would itself fail on the mktemp-exhausted path this section must survive, and would
 # leave a file behind on every exit.
 LOCK_ERR_FILE="$(mktemp "$SCRATCH_ROOT/dispatch-refill-lockerr-XXXXXX")" 2>/dev/null || LOCK_ERR_FILE=""
+# Cover every exit from here, including slots-full and lock-unusable before any hold is taken.
+# Replaced by release_all_claims once a slot is claimed; that function still rms this file.
+cleanup_lockerr_scratch() {
+  [ -n "${LOCK_ERR_FILE:-}" ] && rm -f -- "$LOCK_ERR_FILE"
+  return 0
+}
+trap cleanup_lockerr_scratch EXIT
 
 lock_acquire() { # <name> <ttl> — rc 0 acquired, 1 already held, 2 CLI unusable
   local out rc
@@ -1765,6 +1772,10 @@ release_all_claims() {
   [ -n "${claim_ticket:-}" ] && lock_release "digest:$claim_ticket"
   [ -n "${lease_owned:-}" ] && lease_release "$lease_owned" recovery
   [ -n "${LOCK_ERR_FILE:-}" ] && rm -f "$LOCK_ERR_FILE"
+  # Brief is allocated after this trap is armed and before fg_cleanup / the wrapper trap.
+  # Parent exits in that window (runs-dir mkdir, old-output rm, failed detach) must not leak it.
+  # After a verified detach the parent disarms this trap so the wrapper still owns the brief.
+  [ -n "${brief_file:-}" ] && rm -f -- "$brief_file"
   return 0
 }
 claim_ticket=""

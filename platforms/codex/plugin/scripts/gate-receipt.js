@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// gate-receipt.js — write a merge-gate receipt for one develop sha, so the fleet rollout-train
-// autopilot adapter (read-only) can decide whether that sha may go live.
+// gate-receipt.js — write a release-train gate receipt for one develop sha, so the fleet rollout-train
+// autopilot adapter (read-only) can decide whether that sha may go live (once per train, not per ticket).
 //
 // Usage: node scripts/gate-receipt.js --sha <40-hex or rev> --result green|red [--repo <dir>] [--no-push]
 //
@@ -10,7 +10,7 @@
 // after merging origin's notes ref in (ours wins on a same-sha conflict), and
 // (2) ${XDG_STATE_HOME:-~/.local/state}/autopilot-dev/merge-gate-receipts/<sha>.json.
 // Exit: 0 written (and pushed unless --no-push), 2 usage or sha not found, 3 note written but push failed.
-// Contract: this header. Called by scripts/post-merge-suite.sh at the end of a run (green: no new red, red: any new red).
+// Contract: this header. Called by scripts/post-merge-suite.sh at the end of each release-train run, not per ticket (green: no new red, red: any new red).
 
 const fs = require('fs');
 const os = require('os');

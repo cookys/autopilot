@@ -15,7 +15,7 @@
 - **Pre-merge**：跑 `node scripts/affected-suites.js --base develop --fast --run`（上限 5 分鐘，逾時 exit 5 須拆單）；若 `develop` 前進但 `git merge-tree` 乾淨可免重跑。
 - **審查收據**：合併閘門執行 `scripts/check-phase-review-receipt.js` 對齊即將合併的分支 tip（非上次審查 head）；審查後若有產品碼改動須重審；到上限時僅接受 PM 裁定加 post-head ledger（見 `skills/dev-flow/references/hetero-loops.md`）。
 - **合併與清理**：用 `git merge --no-ff` 併入 `develop`，合併訊息附審查結論與 tip 測試綠燈；`main` 僅於 PM 核准 go 後合併。併入後當場刪本地／遠端分支、移除對應 worktree 並跑 `git worktree prune`。
-- **合併後全套**：併入後背景執行 `scripts/post-merge-suite.sh`，出現新增紅測即自行 revert；SHIP-AS-IS 分支測試全綠即合併，不批次囤積（`check-unmerged-ship.js` 逾 1 小時警示）。
+- **換版車全套**：`scripts/post-merge-suite.sh` 每班換版車驗一次（不逐單於併入後執行、不逐單擋 go），出現新增紅測即歸因並 revert 引入該紅測的合併；SHIP-AS-IS 分支測試全綠即合併，不批次囤積（`check-unmerged-ship.js` 逾 1 小時警示）。
 - **Mission 圖驗證**：節點 `verification_commands` 維持快速固定檢查，絕不寫 `bash hooks/tests/run.sh`；已封存（sealed）圖不直接改動以免破壞 pinned digest。
 
 ## 3. Live Pin、換版與 CN Gate

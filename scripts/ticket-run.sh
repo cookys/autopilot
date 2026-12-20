@@ -860,11 +860,21 @@ fixcap_load() {
 # write is atomic (tmp + mv) and carries the store key, the rounds so far, the class of this
 # round, the sha the round produced and the previous round's sha (superseded): the same file is
 # both the budget and the round history, one row per round.
-fixcap_spend() { # <class> <sha> -> prints the round number spent, or nothing when unwritable
+#
+# THE COUNTER IS NOT PRINTED, it is RETURNED IN A GLOBAL. The spend has to move TWO pieces of
+# state — the in-memory FIXCAP_ROUNDS and the file — and a `$(fixcap_spend ...)` capture runs
+# the body in a SUBSHELL: the increment would be discarded and the next round would read the
+# budget as still fresh, so the ladder could climb forever and record the same round number
+# twice. The callers call this bare (no capture) and read the new count from the
+# FIXCAP_SPENT_ROUND global it sets. NOTHING is printed: stdout is the state JSON's channel
+# (finish ends with `cat "$STATE_TMP"`), so a bare call that echoed its round would prepend
+# digits to the JSON every reader then fails to parse.
+fixcap_spend() { # <class> <sha> -> sets FIXCAP_SPENT_ROUND to the round just spent
   local class="$1" sha="$2" rounds_tmp
   FIXCAP_ROUNDS=$((FIXCAP_ROUNDS + 1))
-  [ -n "$FIXCAP_PATH" ] || { printf '%s' "$FIXCAP_ROUNDS"; return 0; }
-  mkdir -p "$FIXCAP_DIR" 2>/dev/null || { printf '%s' "$FIXCAP_ROUNDS"; return 0; }
+  FIXCAP_SPENT_ROUND="$FIXCAP_ROUNDS"
+  [ -n "$FIXCAP_PATH" ] || return 0
+  mkdir -p "$FIXCAP_DIR" 2>/dev/null || return 0
   rounds_tmp="$FIXCAP_PATH.tmp.$$"
   node -e '
     const fs = require("node:fs");
@@ -882,7 +892,7 @@ fixcap_spend() { # <class> <sha> -> prints the round number spent, or nothing wh
   ' "$FIXCAP_PATH" "$FLEET_TASK" "$(fixcap_key)" "$FIXCAP_ROUNDS" "$FIX_ROUND_CAP" "$class" "$sha" "${FIXCAP_LAST_SHA:-}" "$rounds_tmp" 2>/dev/null \
     && mv -f "$rounds_tmp" "$FIXCAP_PATH" 2>/dev/null
   FIXCAP_LAST_SHA="$sha"
-  printf '%s' "$FIXCAP_ROUNDS"
+  return 0
 }
 # Has this ticket already spent its whole repair budget? 1 = yes (no further repair round may
 # start: 第 3 輪禁止預留), 0 = no. Read from the PERSISTED counter, so a restart cannot reset it.
@@ -904,11 +914,11 @@ fixcap_exhausted() {
 # decided by the evidence in front of it. What the class contributes is (a) the round spent on
 # the shared counter and (b) the escalation wait, when the budget is gone. The re-dispatch is
 # the next entry into the ticket, which reads the same persisted file.
-fixcap_gate_spent() { # -> the round number spent on this gate round, or '' when not spent
+fixcap_gate_spent() { # -> sets FIXCAP_SPENT_ROUND to the round spent; rc 1 when the budget is gone
   if fixcap_exhausted; then return 1; fi
   fixcap_spend regate "${HEAD_SHA:-}"
 }
-fixcap_landing_spent() { # -> the round number spent on this landing repair, or '' when not spent
+fixcap_landing_spent() { # -> sets FIXCAP_SPENT_ROUND to the round spent; rc 1 when the budget is gone
   if fixcap_exhausted; then return 1; fi
   fixcap_spend conflict "${HEAD_SHA:-}"
 }
@@ -989,14 +999,15 @@ fixcap_impl_family() { fixcap_family "${IMPL_ACTUAL_MODEL:-${IMPL_ACTUAL_RUNNER:
 
 # Round N's implementer seat: resolve-dispatch's implementer row, minus every seat the run
 # has ALREADY dispatched on (the 4th argument: one "runner<TAB>model" row per dispatched
-# seat). The ladder may spend at most TWO repairs (FIX_ROUND_CAP), so round 3 must not
-# re-pick round 2's engine — it walks the resolver's answer past every ridden seat until it
-# lands on one the run has not ridden. A resolver that answers a single row exhausts the
-# walk on its first call and round 3 then escalates (the plan's 無合格異家族 implementer
-# case) — never a silent same-seat re-dispatch.
-fixcap_next_engine_walk() { # <from-runner> <from-model> <from-endpoint> [ridden-seats] -> "runner<TAB>model<TAB>endpoint" or ''
-  local from_runner="${1:-}" from_model="${2:-}" from_endpoint="${3:-}" ridden="${4:-}"
-  local resolved runner model endpoint
+# seat) and minus the family the round must leave (the 5th argument: the family the last
+# dispatch rode). 第 2 輪必須同時換 implementer 引擎 — so the walk does not stop at the first
+# UNRIDDEN seat, it stops at the first seat that is BOTH unridden and outside that family.
+# A resolver that answers a single row exhausts the walk and the caller escalates (the plan's
+# 無合格異家族 implementer case) — never a silent same-seat or same-family re-dispatch.
+# An EMPTY/unknown family means "nothing to differ from": the first unridden seat stands.
+fixcap_next_engine_walk() { # <from-runner> <from-model> <from-endpoint> [ridden-seats] [from-family]
+  local from_runner="${1:-}" from_model="${2:-}" from_endpoint="${3:-}" ridden="${4:-}" leave_family="${5:-}"
+  local resolved runner model endpoint family
   for _ in 1 2 3 4 5 6; do
     resolved="$(resolve_next_engine "$from_runner" "$from_model" "$from_endpoint" 2>/dev/null)" || resolved=""
     [ -n "$resolved" ] || return 1
@@ -1010,6 +1021,17 @@ fixcap_next_engine_walk() { # <from-runner> <from-model> <from-endpoint> [ridden
       # plain failure — the caller escalates, never re-dispatches a ridden seat.
       from_runner="$runner" ; from_model="$model" ; from_endpoint="$endpoint"
       continue
+    fi
+    # The family rule. An unknown family on EITHER side is not evidence of a switch, but it is
+    # also not evidence of a match: an unnamed engine must not strand the round, so the seat
+    # stands and the caller's own family check above decides.
+    if [ -n "$leave_family" ] && [ "$leave_family" != unknown ]; then
+      family="$(fixcap_family "$model")"
+      if [ -n "$family" ] && [ "$family" != unknown ] && [ "$family" = "$leave_family" ]; then
+        # Same family as the seat being left: keep walking from it for a seat outside.
+        from_runner="$runner" ; from_model="$model" ; from_endpoint="$endpoint"
+        continue
+      fi
     fi
     printf '%s' "$resolved"
     return 0
@@ -1049,39 +1071,6 @@ fixcap_next_reviewer() { # <from-family> -> "runner<TAB>model<TAB>endpoint" or '
       }
     });
   ' "$from_family" "$SELF_DIR/lib/stage-write.js" 2>/dev/null || true
-}
-
-# Round N's implementer engine, when a DIFFERENT family is required: resolve-dispatch's
-# implementer row walked past every seat this run already dispatched on (the 5th argument,
-# one "runner<TAB>model" row per dispatched seat), minus the family the last dispatch
-# actually ran on. '' when the table gives no other-family seat — the "無合格異家族
-# implementer" case the plan escalates on.
-fixcap_next_engine_other_family() { # <from-runner> <from-model> <from-endpoint> <from-family> [ridden-seats]
-  local from_family="${4:-}" ridden="${5:-}"
-  NEXT_ENGINE_CROSS=""
-  if [ -z "$from_family" ] || [ "$from_family" = "unknown" ]; then
-    # Nothing to differ FROM: any resolved seat the run has not already ridden counts (the
-    # walk below excludes the ridden seats), so the ladder's own answer stands.
-    fixcap_next_engine_walk "${1:-}" "${2:-}" "${3:-}" "$ridden" && return 0
-    return 1
-  fi
-  NEXT_ENGINE_CROSS="$(fixcap_next_engine_walk "${1:-}" "${2:-}" "${3:-}" "$ridden")" || NEXT_ENGINE_CROSS=""
-  if [ -n "$NEXT_ENGINE_CROSS" ]; then
-    local model runner
-    IFS=$'\t' read -r runner model _NEXT_ENDPOINT_CROSS <<< "$NEXT_ENGINE_CROSS"
-    if [ -n "$ridden" ] && printf '%s\n' "$ridden" | grep -Fq "$(printf '%s' "$runner")	$(printf '%s' "$model")"; then
-      # The walk answered with a seat this run already dispatched on: no qualified seat left.
-      return 1
-    fi
-    if [ "$(fixcap_family "$model")" != "$from_family" ]; then
-      printf '%s' "$NEXT_ENGINE_CROSS"
-      return 0
-    fi
-  fi
-  # The resolver answered with the SAME family (the table has one implementer row, or its
-  # next row is this family): ask the trio for an implementer-shaped seat outside the family.
-  # No such seat is a plain failure — the caller escalates, never re-dispatches the same family.
-  return 1
 }
 
 # ---- verified writeback (plan 2026-12-16 deliverable 3) ----
@@ -2734,20 +2723,27 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   ' "${REVIEW_JSON:-\{\}}" 2>/dev/null)" || FINDINGS_TEXT=""
   # Round N's implementer seat: resolve-dispatch's next row, minus every seat this run has
   # ALREADY dispatched on (IMPL_SEATS_RIDDEN accumulates one "runner<TAB>model" row per
-  # dispatch). The ladder may spend at most TWO repairs, so round 3 must not re-pick round
-  # 2's engine; the fixcap family rule below adds the cross-family requirement on top.
-  NEXT_ENGINE="$(fixcap_next_engine_walk \
-    "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" "${IMPL_ACTUAL_ENDPOINT:-}" "$IMPL_SEATS_RIDDEN")" || NEXT_ENGINE=""
-  # Round 2's seats must BOTH cross the family boundary. The families are read from the seats
-  # this run actually rode (reviewer: the seat the review carries; implementer: the seat the
-  # last dispatch ran on). An unresolved family ('') is NOT evidence of a different family —
-  # two unknowns must never pass as a switch, so the pair escalates instead (fail closed).
-  FIXCAP_FROM_REVIEW_FAMILY="$(fixcap_review_family)"
+  # dispatch) and minus the family the last dispatch rode. ONE resolver answer per repair
+  # round: the walk does both jobs (unridden AND outside the family), so a second walk here —
+  # what fixcap_next_engine_other_family used to do — would burn a SECOND implementer row per
+  # round. With the resolver answering a ladder, round 2's climb consumed rungs 3 and 4 and
+  # escalated on the walk bound, so the ticket stopped at ONE repair however much budget it
+  # still held.
   FIXCAP_FROM_IMPL_FAMILY="$(fixcap_impl_family)"
+  FIXCAP_FROM_REVIEW_FAMILY="$(fixcap_review_family)"
+  # 第 2 輪必須同時換審查者家族 — and EVERY repair round's review must differ from the family
+  # the PREVIOUS review rode, not only from round 1's. fixcap_review_family reads the seat the
+  # review ACTUALLY rides (REVIEW_MODEL, rebound to the repair seat at the end of this loop),
+  # so round 2 leaves agy for codex and round 3 leaves codex for the next seat outside codex.
+  # Reading round 1's family instead would put round 3 back on agy — the seat round 2 already
+  # moved off, so the "different family" rule would be satisfied on paper and broken in fact.
   FIXCAP_REVIEWER_SEAT="$(fixcap_next_reviewer "$FIXCAP_FROM_REVIEW_FAMILY" "$(review_pool 2>/dev/null)")"
-  FIXCAP_ENGINE_SEAT="$(fixcap_next_engine_other_family \
+  NEXT_ENGINE="$(fixcap_next_engine_walk \
     "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" \
-    "${IMPL_ACTUAL_ENDPOINT:-}" "$FIXCAP_FROM_IMPL_FAMILY" "$IMPL_SEATS_RIDDEN")"
+    "${IMPL_ACTUAL_ENDPOINT:-}" "$IMPL_SEATS_RIDDEN" "$FIXCAP_FROM_IMPL_FAMILY")" || NEXT_ENGINE=""
+  # The walk already refused every same-family seat; this is the fail-closed backstop for the
+  # case where the resolver had nothing to offer (empty answer above escalates below).
+  FIXCAP_ENGINE_SEAT="$NEXT_ENGINE"
   if [ "$REVIEW_STATUS" = no_verdict ] || [ -z "$FINDINGS_TEXT" ]; then
     # Without findings there is nothing to hand back to an implementer.
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -2818,7 +2814,8 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # sha the round works on rides the record so the row history stays readable; the supersede
   # chain is the previous round's sha (fixcap_spend reads FIXCAP_LAST_SHA back from the store
   # on load).
-  FIXCAP_SPENT_ROUND="$(fixcap_spend review "${HEAD_SHA:-}")"
+  FIXCAP_SPENT_ROUND=""
+  fixcap_spend review "${HEAD_SHA:-}"
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   # This repair round's seat is now ridden too (same reasoning as the round-1 row above).
@@ -3116,7 +3113,8 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
       # The regate class spends from the SAME per-ticket budget as every other class (plan §3,
       # unit u2); a red outside the known-red list is a repair of the candidate exactly like a
       # plain red gate. Escalation wait when the spend empties the budget.
-      if FIXCAP_REGATE_SPENT="$(fixcap_gate_spent)"; then
+      if fixcap_gate_spent; then
+        FIXCAP_REGATE_SPENT="$FIXCAP_SPENT_ROUND"
         if fixcap_exhausted; then
           fixcap_write_wait "$(fixcap_note regate "a red outside the known-red list ended the gate")"
         fi
@@ -3152,7 +3150,8 @@ if [ "$TESTS_RC" -ne 0 ]; then
   # that spent the last round here stops re-dispatching instead of leaving an open ticket for the
   # next sweep. A red gate WITH budget left keeps its own `red` terminal and no wait — the next
   # entry may still repair it.
-  if FIXCAP_REGATE_SPENT="$(fixcap_gate_spent)"; then
+  if fixcap_gate_spent; then
+    FIXCAP_REGATE_SPENT="$FIXCAP_SPENT_ROUND"
     if fixcap_exhausted; then
       fixcap_write_wait "$(fixcap_note regate "the gate went red on the candidate")"
     fi
@@ -3419,7 +3418,8 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
     # went red, so neither spends here.
     case "$LAND_STATUS" in
       conflict|merge_failed|"")
-        if FIXCAP_CONFLICT_SPENT="$(fixcap_landing_spent)"; then
+        if fixcap_landing_spent; then
+          FIXCAP_CONFLICT_SPENT="$FIXCAP_SPENT_ROUND"
           if fixcap_exhausted; then
             fixcap_write_wait "$(fixcap_note conflict "the landing of the candidate failed")"
           fi

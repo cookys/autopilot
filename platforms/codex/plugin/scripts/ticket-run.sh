@@ -752,6 +752,327 @@ completion_ancestry_precheck() { # sets MERGE_ALREADY / MERGE_INDECIDE; returns 
   esac
 }
 
+# ---- persistent repair budget (plan 2026-12-19-lane-pipe-cutover.md §3, unit u2) ----
+# THE ONE repair counter for this ticket, shared by every class (review, regate, conflict):
+# at most FIX_ROUND_CAP repair rounds per ticket, counted ACROSS classes, stored in the run
+# state so a restart does NOT zero it. The original candidate is round 0 and never counts
+# against the cap; rounds 1..FIX_ROUND_CAP are the repairs the ladder may spend.
+#
+# THE --out JSON CARRIES THE SAME FILE. The plan pins the store to 「--out／AUTOPILOT_DISPATCH_RUNS_DIR」
+# and --out is resolved BEFORE the budget is loaded, so when a caller named one the file sits
+# next to the state JSON: every entry into the ticket (a re-drive, a second sweep, the
+# restart-recovery entry of §4) can find the spent budget by reading its own --out again, with
+# no dependency on a shared directory that two seats may not share. The runs-dir rule stays the
+# default for the entry that did not name --out (a bare `ticket-run.sh` invocation).
+#
+# WHY a file and not the ladder's in-memory ROUNDS counter: ROUNDS is this invocation's own
+# ladder position. A crash, a re-drive through after-run.sh, or a second entry into the same
+# ticket all start a NEW invocation with ROUNDS back at 0 — the cap would be spent again from
+# scratch and a ticket could burn an unbounded number of repairs. The file is keyed on the
+# TICKET AND the --out path (never on the run id, the attempt id or the sha): every entry into
+# the same ticket that names the SAME --out reads the same budget, which is what 重啟不歸零 asks
+# for, and an entry naming a different --out is a different run's state and must not inherit
+# this run's spend. Each round writes a NEW row (new worktree, new SHA) and marks the previous
+# row superseded, so the history stays readable while the budget stays one number.
+#
+# The store follows the runs-dir rule the rest of the dispatch rails use (AUTOPILOT_DISPATCH_RUNS_DIR
+# when set, else the rail's resolver, else TMPDIR): the same directory that already holds the
+# batch results and the rail's run files. A dry run reads nothing and writes nothing.
+FIX_ROUND_CAP="${TICKET_RUN_FIX_ROUND_CAP:-2}"
+case "$FIX_ROUND_CAP" in ''|*[!0-9]*) FIX_ROUND_CAP=2 ;; esac
+FIXCAP_ROUNDS=0
+FIXCAP_ESCALATED=0
+# The store's home directory, resolved the SAME way the dispatch rails resolve theirs
+# (AUTOPILOT_DISPATCH_RUNS_DIR when set, else runtime-paths rail-runs-dir, else TMPDIR).
+# A caller-named --out directory WINS over all of them: the plan names --out first, and a
+# --out is the caller's own statement of where this run's state lives, so the budget belongs
+# there too — a re-drive that names the same --out reads the same file.
+# Resolved ONCE per invocation: fixcap_load is called at the top of the ladder, and every
+# later read must see the same file (a second resolution could land somewhere else when the
+# environment shifts under a long run).
+fixcap_store_dir() {
+  if [ -n "${OUT:-}" ] && [ -d "$(dirname "$OUT")" ]; then
+    printf '%s' "$(dirname "$OUT")/fixcap"
+  elif [ -n "${AUTOPILOT_DISPATCH_RUNS_DIR:-}" ]; then
+    printf '%s' "$AUTOPILOT_DISPATCH_RUNS_DIR/fixcap"
+  elif command -v node >/dev/null 2>&1 && [ -r "$SELF_DIR/lib/runtime-paths.js" ]; then
+    local rail_dir
+    rail_dir="$(timeout 20 node "$SELF_DIR/lib/runtime-paths.js" rail-runs-dir 2>/dev/null)" || rail_dir=""
+    if [ -n "$rail_dir" ]; then printf '%s' "$rail_dir/fixcap"; else printf '%s' "${TMPDIR:-/tmp}/fixcap"; fi
+  else
+    printf '%s' "${TMPDIR:-/tmp}/fixcap"
+  fi
+}
+# The counter file: one per TICKET PER --out. The key is the ticket id AND the --out path
+# (see the block comment): every entry into the ticket that names the SAME --out reads the
+# same budget, and an entry that names a different --out is a different run's state. This is
+# also why the file is keyed and never a shared directory — two runs of one ticket must not
+# hand each other a spent budget. Non-id characters are folded to '_'.
+#
+# ONE key, computed once, used twice: the file name below and the `key` field the spend record
+# writes. A record that does not say whose budget it is cannot be read back honestly.
+FIXCAP_KEY=""
+fixcap_key() {
+  [ -n "$FIXCAP_KEY" ] && { printf '%s' "$FIXCAP_KEY"; return 0; }
+  FIXCAP_KEY="$(printf '%s' "$FLEET_TASK" | tr -c 'A-Za-z0-9_.-' '_')"
+  if [ -n "${OUT:-}" ]; then
+    FIXCAP_KEY="$FIXCAP_KEY.$(printf '%s' "$OUT" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-120)"
+  fi
+  printf '%s' "$FIXCAP_KEY"
+}
+fixcap_file_for() { # <dir> -> the file path
+  printf '%s' "$1/$(fixcap_key).json"
+}
+# Load the persisted budget into FIXCAP_ROUNDS / FIXCAP_LAST_SHA. A missing, unreadable or
+# corrupt file is 0 rounds spent: the file is the memory, not a gate, so a fresh (or freshly
+# clobbered) ticket starts with its whole budget and the ladder bound still holds for this run.
+fixcap_load() {
+  FIXCAP_DIR="$(fixcap_store_dir)"
+  FIXCAP_PATH=""
+  [ -n "$FIXCAP_DIR" ] || { FIXCAP_ROUNDS=0; FIXCAP_LAST_SHA=""; return 0; }
+  FIXCAP_PATH="$(fixcap_file_for "$FIXCAP_DIR")"
+  [ -n "$FIXCAP_PATH" ] || { FIXCAP_ROUNDS=0; FIXCAP_LAST_SHA=""; return 0; }
+  local loaded
+  loaded="$(node -e '
+    const fs = require("node:fs");
+    let out = { rounds: 0, last: "" };
+    try {
+      const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const n = Number(j && j.rounds);
+      if (Number.isInteger(n) && n >= 0) out.rounds = n;
+      const h = j && Array.isArray(j.rounds_history) ? j.rounds_history : [];
+      const last = h.length ? h[h.length - 1] : null;
+      if (last && typeof last.sha === "string") out.last = last.sha;
+    } catch {}
+    process.stdout.write(JSON.stringify(out));
+  ' "$FIXCAP_PATH" 2>/dev/null)" || loaded=""
+  FIXCAP_ROUNDS="$(node -e '
+    try { const j = JSON.parse(process.argv[1]); const n = Number(j && j.rounds); process.stdout.write(Number.isInteger(n) && n >= 0 ? String(n) : "0"); }
+    catch { process.stdout.write("0"); }
+  ' "$loaded" 2>/dev/null)" || FIXCAP_ROUNDS=0
+  FIXCAP_LAST_SHA="$(node -e '
+    try { const j = JSON.parse(process.argv[1]); process.stdout.write(String((j && j.last) || "")); } catch { process.stdout.write(""); }
+  ' "$loaded" 2>/dev/null)" || FIXCAP_LAST_SHA=""
+  [[ "$FIXCAP_ROUNDS" =~ ^[0-9]+$ ]] || FIXCAP_ROUNDS=0
+  return 0
+}
+# Spend one repair round and persist it. Prints the round number just spent (1-based). The
+# write is atomic (tmp + mv) and carries the store key, the rounds so far, the class of this
+# round, the sha the round produced and the previous round's sha (superseded): the same file is
+# both the budget and the round history, one row per round.
+#
+# THE COUNTER IS NOT PRINTED, it is RETURNED IN A GLOBAL. The spend has to move TWO pieces of
+# state — the in-memory FIXCAP_ROUNDS and the file — and a `$(fixcap_spend ...)` capture runs
+# the body in a SUBSHELL: the increment would be discarded and the next round would read the
+# budget as still fresh, so the ladder could climb forever and record the same round number
+# twice. The callers call this bare (no capture) and read the new count from the
+# FIXCAP_SPENT_ROUND global it sets. NOTHING is printed: stdout is the state JSON's channel
+# (finish ends with `cat "$STATE_TMP"`), so a bare call that echoed its round would prepend
+# digits to the JSON every reader then fails to parse.
+fixcap_spend() { # <class> <sha> -> sets FIXCAP_SPENT_ROUND to the round just spent
+  local class="$1" sha="$2" rounds_tmp
+  FIXCAP_ROUNDS=$((FIXCAP_ROUNDS + 1))
+  FIXCAP_SPENT_ROUND="$FIXCAP_ROUNDS"
+  [ -n "$FIXCAP_PATH" ] || return 0
+  mkdir -p "$FIXCAP_DIR" 2>/dev/null || return 0
+  rounds_tmp="$FIXCAP_PATH.tmp.$$"
+  node -e '
+    const fs = require("node:fs");
+    const [file, task, key, rounds, cap, cls, sha, prev] = process.argv.slice(1);
+    let history = [];
+    try {
+      const j = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (j && Array.isArray(j.rounds_history)) history = j.rounds_history;
+    } catch {}
+    history.push({ round: Number(rounds), class: cls, sha: sha || null, superseded: prev || null });
+    fs.writeFileSync(process.argv[9], JSON.stringify({
+      task, key, rounds: Number(rounds), cap: Number(cap), at: new Date().toISOString(),
+      rounds_history: history,
+    }) + "\n");
+  ' "$FIXCAP_PATH" "$FLEET_TASK" "$(fixcap_key)" "$FIXCAP_ROUNDS" "$FIX_ROUND_CAP" "$class" "$sha" "${FIXCAP_LAST_SHA:-}" "$rounds_tmp" 2>/dev/null \
+    && mv -f "$rounds_tmp" "$FIXCAP_PATH" 2>/dev/null
+  FIXCAP_LAST_SHA="$sha"
+  return 0
+}
+# Has this ticket already spent its whole repair budget? 1 = yes (no further repair round may
+# start: 第 3 輪禁止預留), 0 = no. Read from the PERSISTED counter, so a restart cannot reset it.
+fixcap_exhausted() {
+  [ "$FIXCAP_ROUNDS" -ge "$FIX_ROUND_CAP" ] && return 0
+  return 1
+}
+
+# ---- the cross-class cap: one budget, three classes ---------------------------------------------
+# 每票修復總上限 2，跨 class（review、regate、conflict）合計. The review ladder spends the round
+# at the dispatch that starts it (fixcap_spend review, above). The other two classes are the
+# GATE and the LANDING: a red gate (regate) and a landing failure the queue says to retry
+# (conflict) are each a repair of the same candidate, so each spends from the SAME counter and
+# each is refused once the counter is full. Counted together, never per class — a ticket that
+# spent one repair on a red gate and one on a landing failure has no budget left for a review
+# repair either, and the round-2 review ladder's own exhaustion check reads the same number.
+#
+# A spent gate/landing round does NOT re-dispatch anything here: this run's terminal is already
+# decided by the evidence in front of it. What the class contributes is (a) the round spent on
+# the shared counter and (b) the escalation wait, when the budget is gone. The re-dispatch is
+# the next entry into the ticket, which reads the same persisted file.
+fixcap_gate_spent() { # -> sets FIXCAP_SPENT_ROUND to the round spent; rc 1 when the budget is gone
+  if fixcap_exhausted; then return 1; fi
+  fixcap_spend regate "${HEAD_SHA:-}"
+}
+fixcap_landing_spent() { # -> sets FIXCAP_SPENT_ROUND to the round spent; rc 1 when the budget is gone
+  if fixcap_exhausted; then return 1; fi
+  fixcap_spend conflict "${HEAD_SHA:-}"
+}
+# The escalation note for a class that just spent the last of the budget. One shape, built from
+# the numbers, so the ticket line says what was spent and what remains.
+fixcap_note() { # <class> <reason>
+  node -e '
+    const [cls, rounds, cap, reason] = process.argv.slice(1);
+    process.stdout.write(`${cls}: repair budget spent (rounds=${rounds}/${cap}); ${reason}; escalated to a human`);
+  ' "$1" "${FIXCAP_ROUNDS:-0}" "${FIX_ROUND_CAP:-0}" "${2:-}"
+}
+
+# ---- the escalation wait: ONE stop signal, written the way every other typed wait is written ----
+# A spent repair loop (round 2 still short, no qualified different-family seat, or the budget
+# exhausted) parks the ticket on the typed wait `needs_review_escalation` and stops re-dispatching.
+# Both auto entries already skip any row carrying a non-empty wait (dispatch-skip.js hasWait()),
+# so the shared predicate needs no new class; what this adds is the WRITE, in the exact shape the
+# other writers use (lib/stage-event.js release wait, land-branch.js requestReleaseWait,
+# release-wait-backfill.js applyWaits):
+#   fleet task progress <id> waiting --waiting-on <value> <note>
+# The value is NOT hardcoded here: it comes from the shared lib (dispatch-skip.escalationWait())
+# so a writer and a reader can never drift onto two spellings of the same stop.
+# A failed write is ONE stderr line and never fails the run: the run's own terminal state is the
+# record, and the ticket line is best-effort (same rule as the [intake] comments above).
+# AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses it, exactly as it suppresses intake_comment.
+fixcap_write_wait() { # <note>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  local value note
+  value="$(node -e '
+    try {
+      const s = require(process.argv[1]);
+      process.stdout.write(typeof s.escalationWait === "function" ? String(s.escalationWait()) : "");
+    } catch { process.stdout.write(""); }
+  ' "$SELF_DIR/lib/dispatch-skip.js" 2>/dev/null)" || value=""
+  [ -n "$value" ] || value="needs_review_escalation" # the lib is missing: still write the one literal
+  note="${1:-repair loop spent; needs a human}"
+  # bin() inside resolves FLEET_BIN (test seam), else ~/.local/bin/fleet, else `fleet` on PATH.
+  # The hub-down breaker is parked off: an escalation line must not ride a shared state file.
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const fs = require("node:fs");
+    const { spawnSync } = require("node:child_process");
+    const ft = require(process.argv[1]);
+    const [id, value, note] = process.argv.slice(2);
+    const args = ["task", "progress", String(id), "waiting", "--waiting-on", String(value), String(note)];
+    const run = spawnSync(ft.bin(), args, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+    if (!run) { process.stderr.write("ticket-run: escalation wait write failed (no result)\n"); process.exit(0); }
+    if (run.error) { process.stderr.write(`ticket-run: escalation wait write failed (${run.error.message})\n`); process.exit(0); }
+    if (run.status !== 0) {
+      const why = String(run.stderr || run.stdout || "").trim().split("\n")[0] || `exit ${run.status}`;
+      process.stderr.write(`ticket-run: escalation wait write failed (${why})\n`);
+      process.exit(0);
+    }
+  ' "$FLEET_TASK_JS" "$FLEET_TASK" "$value" "$note" >/dev/null
+  return 0
+}
+
+# ---- the family the round-2 switch must cross --------------------------------------------
+# Round 2 must switch BOTH the reviewer family AND the implementer engine. "Family" is not
+# this script's to invent: lib/stage-write.js familyOfEngine is the ONE map already shared by
+# the stage writers (require'd below, never re-declared). The reviewer's family is the family
+# of the seat the review ACTUALLY rides (REVIEW_RUNNER/REVIEW_MODEL); the implementer's is the
+# family of the seat the last dispatch ACTUALLY ran on (IMPL_ACTUAL_*, falling back to what
+# the caller asked for). An empty/unknown family is '' — two unknowns are NOT proven
+# different, so a pair of unknowns never counts as a switch (fail closed: escalate, do not
+# silently spend a round on a seat the reviewer already judged).
+fixcap_family() { # <engine> -> family id ('' when the engine is empty)
+  local engine="${1:-}"
+  [ -n "$engine" ] || { printf ''; return 0; }
+  node -e '
+    try {
+      const s = require(process.argv[1]);
+      process.stdout.write(typeof s.familyOfEngine === "function" ? String(s.familyOfEngine(process.argv[2])) : "");
+    } catch { process.stdout.write(""); }
+  ' "$SELF_DIR/lib/stage-write.js" "$engine" 2>/dev/null || printf ''
+}
+fixcap_review_family() { fixcap_family "${REVIEW_MODEL:-${REVIEW_RUNNER:-}}"; }
+fixcap_impl_family() { fixcap_family "${IMPL_ACTUAL_MODEL:-${IMPL_ACTUAL_RUNNER:-${IMPL_MODEL:-${IMPL_RUNNER:-}}}}"; }
+
+# Round N's implementer seat: resolve-dispatch's implementer row, minus every seat the run
+# has ALREADY dispatched on (the 4th argument: one "runner<TAB>model" row per dispatched
+# seat) and minus the family the round must leave (the 5th argument: the family the last
+# dispatch rode). 第 2 輪必須同時換 implementer 引擎 — so the walk does not stop at the first
+# UNRIDDEN seat, it stops at the first seat that is BOTH unridden and outside that family.
+# A resolver that answers a single row exhausts the walk and the caller escalates (the plan's
+# 無合格異家族 implementer case) — never a silent same-seat or same-family re-dispatch.
+# An EMPTY/unknown family means "nothing to differ from": the first unridden seat stands.
+fixcap_next_engine_walk() { # <from-runner> <from-model> <from-endpoint> [ridden-seats] [from-family]
+  local from_runner="${1:-}" from_model="${2:-}" from_endpoint="${3:-}" ridden="${4:-}" leave_family="${5:-}"
+  local resolved runner model endpoint family
+  for _ in 1 2 3 4 5 6; do
+    resolved="$(resolve_next_engine "$from_runner" "$from_model" "$from_endpoint" 2>/dev/null)" || resolved=""
+    [ -n "$resolved" ] || return 1
+    IFS=$'\t' read -r runner model endpoint <<< "$resolved"
+    # A seat the run already dispatched on is never re-dispatched, whatever the resolver
+    # answers. The exclusion is the ridden list, not the from-seat alone: the from-seat is
+    # the LAST dispatched seat, and round 3 must differ from BOTH repair seats.
+    if [ -n "$ridden" ] && printf '%s\n' "$ridden" | grep -Fq "$(printf '%s\t%s' "$runner" "$model")"; then
+      # The resolver refused the from-seat and answered this one; walking from it asks for
+      # a seat different from the one just answered. No answer after the walk bound is a
+      # plain failure — the caller escalates, never re-dispatches a ridden seat.
+      from_runner="$runner" ; from_model="$model" ; from_endpoint="$endpoint"
+      continue
+    fi
+    # The family rule. An unknown family on EITHER side is not evidence of a switch, but it is
+    # also not evidence of a match: an unnamed engine must not strand the round, so the seat
+    # stands and the caller's own family check above decides.
+    if [ -n "$leave_family" ] && [ "$leave_family" != unknown ]; then
+      family="$(fixcap_family "$model")"
+      if [ -n "$family" ] && [ "$family" != unknown ] && [ "$family" = "$leave_family" ]; then
+        # Same family as the seat being left: keep walking from it for a seat outside.
+        from_runner="$runner" ; from_model="$model" ; from_endpoint="$endpoint"
+        continue
+      fi
+    fi
+    printf '%s' "$resolved"
+    return 0
+  done
+  return 1
+}
+
+# Round 2's reviewer seat, when a DIFFERENT family is required: the ordered reviewer pool
+# (resolve-dispatch --role trio, the same resolver the run's own reviewer seat comes from)
+# walked to the first seat whose family is not the family round 1 rode. Prints nothing when no
+# such seat exists — that is the 「無合格異家族 reviewer」case the plan escalates on, never a
+# silent same-family re-review. The pool is already ordered; this only filters and keeps the order.
+# One line at a time, so the loop stops as soon as it has answered: readline buffers ahead, and
+# closing it mid-stream would leave a pending line behind for a later read.
+fixcap_next_reviewer() { # <from-family> -> "runner<TAB>model<TAB>endpoint" or ''
+  local from_family="${1:-}" seats="$2"
+  [ -n "$from_family" ] || from_family="unknown"
+  printf '%s\n' "$seats" | node -e '
+    const [skipFamily, stageWriteJs] = process.argv.slice(1);
+    let fam = () => "";
+    try { fam = (e) => String(require(stageWriteJs).familyOfEngine(e || "")); } catch {}
+    const skip = String(skipFamily).toLowerCase();
+    let buf = "";
+    process.stdin.on("data", (d) => { buf += d; });
+    process.stdin.on("end", () => {
+      for (const l of buf.split("\n")) {
+        if (!l) continue;
+        const m = /^([^\t]+)\t([^\t]+)(?:\t([^\t]*))?$/.exec(l);
+        if (!m) continue;
+        // The model is the family input: familyOfEngine keys on the model string.
+        if (fam(m[2]).toLowerCase() === skip) continue;
+        // Newline-terminated: the caller reads this back with `IFS=$'\t' read ... <<< "$seat"`,
+        // and an unterminated line makes read see the NEXT pool row concatenated onto the
+        // matched one (a mangled --model like `gpt-6.3-astraclaude-native`).
+        process.stdout.write(l + "\n");
+        break;
+      }
+    });
+  ' "$from_family" "$SELF_DIR/lib/stage-write.js" 2>/dev/null || true
+}
+
 # ---- verified writeback (plan 2026-12-16 deliverable 3) ----
 # The run's identity for the (run ID, ticket, version) writeback key: REFILL_TICKET_RUN_ID
 # re-enters an existing run (the resident batch report passes the batch run id); otherwise one
@@ -1735,7 +2056,18 @@ impl_noop_retry() { # <from-runner> <from-model>
 
 # escalate_finish <detail-json> — terminal escalated: record the handin line on the task
 # (退回重寫 brief 或換引擎), skipped steps, then finish. No further automatic dispatch.
+#
+# THE ESCALATION WAIT (plan 2026-12-19-lane-pipe-cutover.md §3, unit u2): every escalation is
+# also a stop signal. The repair loop that runs out of budget does not merely end — it parks the
+# ticket on the typed wait `needs_review_escalation` (the one literal lives in
+# lib/dispatch-skip.js, shared with both auto entries), so refill-sweep and dispatch-refill
+# --target both refuse it afterwards. Without that wait, an escalated ticket stays `open` and
+# the next sweep re-dispatches exactly the work the ladder just gave up on. The wait is written
+# BEFORE the steps are recorded: a crash between the two still leaves the stop in place, and
+# the run's own terminal state is never the only record of it.
 escalate_finish() { # detail-json
+  FIXCAP_ESCALATED=1
+  fixcap_write_wait "escalated: repair loop spent (rounds=${FIXCAP_ROUNDS}/${FIX_ROUND_CAP}); needs a human"
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   finish "escalated" 3 "$1"
@@ -1843,10 +2175,25 @@ retry_timeout() { # active brief — ONE timeout retry for the just-finished dis
 AUTOPILOT_LOOP_ID="ticket-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 export AUTOPILOT_LOOP_ID
 
+# ---- the persistent repair budget is loaded BEFORE round 1 (plan §3, unit u2) ----
+# Round 0 is the original candidate and is never counted against the cap; the budget is read
+# here, once per invocation, from the persisted store (fixcap_load above). A dry run reads and
+# writes nothing (DRY_RUN exits before the ladder); every real entry into the ticket — the
+# --from-branch closeout path, a re-drive after a crash, a second sweep — reads the SAME file,
+# so a ticket that already spent its repairs cannot spend them again (重啟不歸零).
+fixcap_load
+FIXCAP_ESCALATED=0
+FIXCAP_LAST_SHA="${FIXCAP_LAST_SHA:-}"
+
 # round 1: implement on the original brief
 ROUNDS=1
 NOOP_RETRIED=0
 TIMEOUT_RETRIED=0
+# The seats this run has dispatched an implementer on, one "runner<TAB>model" row each.
+# The ladder's round-3 seat resolution walks past every row here (a repair round may never
+# re-ride a seat the run already spent a round on). Filled from the seat the dispatch
+# actually ran on (IMPL_ACTUAL_*, falling back to the CLI seat) after every run_impl.
+IMPL_SEATS_RIDDEN=""
 if [ "$FROM_BRANCH" -eq 1 ]; then
   IMPL_STDOUT=""
 else
@@ -1856,6 +2203,10 @@ else
   IMPL_NOOP_EQUIVALENT=0
   run_impl "$BRIEF"
   record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  # The seat round 1 rode is now ridden: the ladder's repair-round seat resolution walks
+  # past every row of IMPL_SEATS_RIDDEN. Read the seat the dispatch ACTUALLY ran on
+  # (IMPL_ACTUAL_*, when the rail reports it), falling back to the CLI seat.
+  IMPL_SEATS_RIDDEN="$(printf '%s\t%s' "${IMPL_ACTUAL_RUNNER:-$IMPL_RUNNER}" "${IMPL_ACTUAL_MODEL:-$IMPL_MODEL}")"
   # Unit 2 (durable completion): the implementer's commit is registered the moment
   # the rail hands it back — BEFORE review, gates or any later step — so a kill
   # anywhere downstream still leaves one durable (task, sha) row to recover from.
@@ -2339,12 +2690,24 @@ if review_passed; then
   : # proceed to the suites gate
 else
 # ---- second-round ladder (Q2b): findings into the brief, re-dispatch on the next engine ----
-# Two-round cap: round 1 (above) plus AT MOST one more implementer dispatch. MAX_ROUNDS is
-# the only bound; lifting it (the mutant in the negative control) makes the ladder dispatch
-# a third time, which is exactly what the cap forbids.
-MAX_ROUNDS=2
+# Three-round ladder: round 1 (above) plus AT MOST TWO repair dispatches (rounds 2 and 3).
+# MAX_ROUNDS is the only in-invocation bound; the PERSISTENT cap (fixcap) bounds the ticket
+# across invocations at FIX_ROUND_CAP=2 repairs. A fresh invocation with an empty budget
+# spends its own round 2 (one repair); a restart with a spent budget escalates before
+# dispatching. MAX_ROUNDS=3 keeps the ladder open for two repairs in one invocation; the
+# fixcap's cap=2 stops the second repair from being re-spent across invocations.
+MAX_ROUNDS=3
 findings_round=0
 while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
+  # The persistent budget decides whether this repair round may start AT ALL. Checked here,
+  # once per round, BEFORE any dispatch: a ticket whose repairs are already spent (by an
+  # earlier invocation of the same ticket) escalates instead of spending a third round.
+  if fixcap_exhausted; then
+    escalate_finish "$(node -e '
+      const [cap, rounds, verdict] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{fix_round_cap:Number(cap),fix_rounds_spent:Number(rounds),verdict:verdict||null,reason:"repair budget exhausted across classes (round 3 is never reserved)"}}));
+    ' "$FIX_ROUND_CAP" "$FIXCAP_ROUNDS" "$VERDICT")"
+  fi
   # Extract the findings to hand back: the verdict's findings string plus any findings_list,
   # deduplicated, trimmed.
   FINDINGS_TEXT="$(node -e '
@@ -2358,7 +2721,29 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
       process.stdout.write(parts.join("\n"));
     } catch { process.stdout.write(""); }
   ' "${REVIEW_JSON:-\{\}}" 2>/dev/null)" || FINDINGS_TEXT=""
-  NEXT_ENGINE="$(resolve_next_engine "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" "${IMPL_ACTUAL_ENDPOINT:-}")" || NEXT_ENGINE=""
+  # Round N's implementer seat: resolve-dispatch's next row, minus every seat this run has
+  # ALREADY dispatched on (IMPL_SEATS_RIDDEN accumulates one "runner<TAB>model" row per
+  # dispatch) and minus the family the last dispatch rode. ONE resolver answer per repair
+  # round: the walk does both jobs (unridden AND outside the family), so a second walk here —
+  # what fixcap_next_engine_other_family used to do — would burn a SECOND implementer row per
+  # round. With the resolver answering a ladder, round 2's climb consumed rungs 3 and 4 and
+  # escalated on the walk bound, so the ticket stopped at ONE repair however much budget it
+  # still held.
+  FIXCAP_FROM_IMPL_FAMILY="$(fixcap_impl_family)"
+  FIXCAP_FROM_REVIEW_FAMILY="$(fixcap_review_family)"
+  # 第 2 輪必須同時換審查者家族 — and EVERY repair round's review must differ from the family
+  # the PREVIOUS review rode, not only from round 1's. fixcap_review_family reads the seat the
+  # review ACTUALLY rides (REVIEW_MODEL, rebound to the repair seat at the end of this loop),
+  # so round 2 leaves agy for codex and round 3 leaves codex for the next seat outside codex.
+  # Reading round 1's family instead would put round 3 back on agy — the seat round 2 already
+  # moved off, so the "different family" rule would be satisfied on paper and broken in fact.
+  FIXCAP_REVIEWER_SEAT="$(fixcap_next_reviewer "$FIXCAP_FROM_REVIEW_FAMILY" "$(review_pool 2>/dev/null)")"
+  NEXT_ENGINE="$(fixcap_next_engine_walk \
+    "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" \
+    "${IMPL_ACTUAL_ENDPOINT:-}" "$IMPL_SEATS_RIDDEN" "$FIXCAP_FROM_IMPL_FAMILY")" || NEXT_ENGINE=""
+  # The walk already refused every same-family seat; this is the fail-closed backstop for the
+  # case where the resolver had nothing to offer (empty answer above escalates below).
+  FIXCAP_ENGINE_SEAT="$NEXT_ENGINE"
   if [ "$REVIEW_STATUS" = no_verdict ] || [ -z "$FINDINGS_TEXT" ]; then
     # Without findings there is nothing to hand back to an implementer.
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -2375,7 +2760,22 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
       process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason:"no next implementer engine from resolve-dispatch"}}));
     ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG")"
   fi
-  IFS=$'\t' read -r NEXT_RUNNER NEXT_MODEL NEXT_ENDPOINT <<< "$NEXT_ENGINE"
+  # 第 2 輪必須同時換審查者家族與 implementer 引擎. Either side unresolved is the escalation
+  # case the plan names (無合格異家族 reviewer／implementer): write the typed wait and stop,
+  # never spend a round re-judging the same family.
+  if [ -z "$FIXCAP_REVIEWER_SEAT" ] || [ -z "$FIXCAP_ENGINE_SEAT" ]; then
+    escalate_finish "$(node -e '
+      const [rv, en, rf, ef] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{
+        reason:"round 2 must switch BOTH families; no qualified different-family seat",
+        reviewer_family:rf||null, implementer_family:ef||null,
+        reviewer_seat_resolved:rv!=="" , implementer_seat_resolved:en!=="" }}));
+    ' "$FIXCAP_REVIEWER_SEAT" "$FIXCAP_ENGINE_SEAT" "$FIXCAP_FROM_REVIEW_FAMILY" "$FIXCAP_FROM_IMPL_FAMILY")"
+  fi
+  # The reviewer seat rides the round-2 review; the implementer engine rides the dispatch.
+  IFS=$'\t' read -r FIXCAP_R2_RUNNER FIXCAP_R2_MODEL FIXCAP_R2_ENDPOINT <<< "$FIXCAP_REVIEWER_SEAT"
+  REVIEW_RUNNER="$FIXCAP_R2_RUNNER" ; REVIEW_MODEL="$FIXCAP_R2_MODEL" ; REVIEW_ENDPOINT="$FIXCAP_R2_ENDPOINT"
+  IFS=$'\t' read -r NEXT_RUNNER NEXT_MODEL NEXT_ENDPOINT <<< "$FIXCAP_ENGINE_SEAT"
   BRIEF2="$(mktemp -t ticket-run-brief-r2-XXXXXX.txt)"
   {
     cat "$BRIEF"
@@ -2398,8 +2798,30 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # round's impl_failed/escalated guard reads the flag below, and a round-1 fall-through
   # flag must not carry into it — only THIS round's own final attempt decides.
   IMPL_NOOP_EQUIVALENT=0
+  # THE CAP CHECK runs BEFORE the spend and the dispatch: a spent budget must stop the climb
+  # at the round that WOULD spend it, never one round later (with MAX_ROUNDS=3 this
+  # invocation may climb to round 3). The loop top guards the first climb of each invocation;
+  # this guards every climb after it (round 2's climb here, round 3's on the next pass).
+  # The spend happens HERE — at the dispatch that starts the round — not at its end: a crash
+  # between the check and the dispatch must not hand the ticket its budget back.
+  if fixcap_exhausted; then
+    escalate_finish "$(node -e '
+      const [cap, rounds, verdict] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{fix_round_cap:Number(cap),fix_rounds_spent:Number(rounds),verdict:verdict||null,reason:"repair budget exhausted across classes (round 3 is never reserved)"}}));
+    ' "$FIX_ROUND_CAP" "$FIXCAP_ROUNDS" "$VERDICT")"
+  fi
+  # SPEND THE ROUND from the persistent budget (persisted, cross-class, restart-proof). The
+  # sha the round works on rides the record so the row history stays readable; the supersede
+  # chain is the previous round's sha (fixcap_spend reads FIXCAP_LAST_SHA back from the store
+  # on load).
+  FIXCAP_SPENT_ROUND=""
+  fixcap_spend review "${HEAD_SHA:-}"
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  # This repair round's seat is now ridden too (same reasoning as the round-1 row above).
+  # Captured BEFORE the seat bindings are restored to round 1's below, so the row names the
+  # seat THIS round actually dispatched on.
+  IMPL_SEATS_RIDDEN="${IMPL_SEATS_RIDDEN:+$IMPL_SEATS_RIDDEN$'\n'}$(printf '%s\t%s' "${IMPL_ACTUAL_RUNNER:-$IMPL_RUNNER}" "${IMPL_ACTUAL_MODEL:-$IMPL_MODEL}")"
   if [ -n "$COMMIT" ]; then completion_open_row "$COMMIT"; fi
   # Unit 3: the round-2 review intent is journaled once the new tip resolves, BEFORE
   # the review runs; the receipt/failure lands after it (below, next to round 1's).
@@ -2524,14 +2946,14 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   fi
   # Still short after the re-dispatch.
   if [ "$ROUNDS" -ge "$MAX_ROUNDS" ]; then
-    # Two rounds spent, still short: terminal escalated. One line on the task, no more
+    # Repair rounds spent, still short: terminal escalated. One line on the task, no more
     # automatic dispatch — the brief rewrite or the engine choice is a human call now.
     escalate_finish "$(node -e '
-      const [rc,verdict,log] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason:"second round still short of SHIP-AS-IS"}}));
-    ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG_R2")"
+      const [rc,verdict,log,rounds,cap] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason:"repair rounds spent (rounds=" + rounds + "/" + cap + "), still short of SHIP-AS-IS"}}));
+    ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG_R2" "$ROUNDS" "$FIX_ROUND_CAP")"
   fi
-  # (Unreachable with MAX_ROUNDS=2; kept only so a lifted cap loops instead of falling
+  # (Unreachable with the default MAX_ROUNDS=3; kept only so a lifted cap loops instead of falling
   # through to the merge gate without a SHIP-AS-IS verdict.)
 done
 fi
@@ -2688,10 +3110,19 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
       record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
       # Unit 3: a red outside the known-red list is the gate_red stage on the durable row.
       if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_gate_failure_row "$HEAD_SHA" "known_red_not_absorbed: $KNOWN_RED_FRESH"; fi
+      # The regate class spends from the SAME per-ticket budget as every other class (plan §3,
+      # unit u2); a red outside the known-red list is a repair of the candidate exactly like a
+      # plain red gate. Escalation wait when the spend empties the budget.
+      if fixcap_gate_spent; then
+        FIXCAP_REGATE_SPENT="$FIXCAP_SPENT_ROUND"
+        if fixcap_exhausted; then
+          fixcap_write_wait "$(fixcap_note regate "a red outside the known-red list ended the gate")"
+        fi
+      fi
       finish "red" "$TESTS_RC" "$(node -e '
-        const [rc,log,freshJson] = process.argv.slice(1);
-        process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log,new_red:JSON.parse(freshJson)}}));
-      ' "$TESTS_RC" "$TESTS_LOG" "$KNOWN_RED_FRESH")"
+        const [rc,log,freshJson,spent,cap] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log,new_red:JSON.parse(freshJson),fix_class:"regate",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)}}));
+      ' "$TESTS_RC" "$TESTS_LOG" "$KNOWN_RED_FRESH" "${FIXCAP_REGATE_SPENT:-}" "$FIX_ROUND_CAP")"
     fi
     # Every red path was absorbed AND the log is complete: the red set is empty, the run
     # continues. TESTS_RC goes back to 0 so the generic red check below does not fire on
@@ -2712,10 +3143,23 @@ if [ "$TESTS_RC" -ne 0 ]; then
   # Unit 3: a red gate is the gate_red stage on the durable row (intent already journaled
   # before the suites ran; the failure evidence names the tests log and the rc).
   if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_gate_failure_row "$HEAD_SHA" "tests_rc=$TESTS_RC log=$TESTS_LOG"; fi
+  # THE REGATE CLASS (plan §3, unit u2): a red gate is a repair of this candidate, so it spends
+  # from the SAME per-ticket budget the review ladder spends from — the cap is 2 across all
+  # three classes, never 2 per class. When the spend leaves the budget empty, the run also parks
+  # the ticket on the typed escalation wait: this gate is where the repair loop ends, so a run
+  # that spent the last round here stops re-dispatching instead of leaving an open ticket for the
+  # next sweep. A red gate WITH budget left keeps its own `red` terminal and no wait — the next
+  # entry may still repair it.
+  if fixcap_gate_spent; then
+    FIXCAP_REGATE_SPENT="$FIXCAP_SPENT_ROUND"
+    if fixcap_exhausted; then
+      fixcap_write_wait "$(fixcap_note regate "the gate went red on the candidate")"
+    fi
+  fi
   finish "red" 1 "$(node -e '
-    const [rc,log] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log}}));
-  ' "$TESTS_RC" "$TESTS_LOG")"
+    const [rc,log,spent,cap] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log,fix_class:"regate",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)}}));
+  ' "$TESTS_RC" "$TESTS_LOG" "${FIXCAP_REGATE_SPENT:-}" "$FIX_ROUND_CAP")"
 fi
 # Unit 3: the gate receipt — the suites log IS the evidence the gate certified this sha.
 if [ "$COMPLETION_ENABLED" -eq 1 ]; then
@@ -2964,6 +3408,23 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
       conflict|merge_failed) LAND_TERMINAL="merge_failed" ;;
       *) LAND_TERMINAL="merge_failed" ;;
     esac
+    # THE CONFLICT CLASS (plan §3, unit u2): a landing failure the queue says to retry (the
+    # conflict/merge_failed statuses, and any refusal land-branch did not name) is a repair of
+    # this candidate — the candidate is still the same work, only its landing broke. It spends
+    # from the SAME per-ticket budget as the review and regate classes (the cap is 2 across all
+    # three, never 2 per class), and when the spend empties the budget the run parks the ticket
+    # on the typed escalation wait so the next sweep stops re-dispatching it. A push failure and
+    # a suite refusal (new_red) are NOT a repair of the candidate: the work merged or the gate
+    # went red, so neither spends here.
+    case "$LAND_STATUS" in
+      conflict|merge_failed|"")
+        if fixcap_landing_spent; then
+          FIXCAP_CONFLICT_SPENT="$FIXCAP_SPENT_ROUND"
+          if fixcap_exhausted; then
+            fixcap_write_wait "$(fixcap_note conflict "the landing of the candidate failed")"
+          fi
+        fi ;;
+    esac
     # Unit 3: the refusal's stage lands on the durable row — merge_failed for a landing
     # failure, gate_red when land-branch itself read a red (new_red), merge_failed for
     # push_failed/review_head_moved (the merge never completed).
@@ -2980,9 +3441,9 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
       esac
     fi
     finish "$LAND_TERMINAL" 1 "$(node -e '
-      const [rc,log,status,newRed] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{land_rc:Number(rc),land_status:status||null,merge_log:log,new_red:newRed?newRed.split("\n"):[]}}));
-    ' "$LAND_RC" "$MERGE_LOG" "$LAND_STATUS" "$LAND_NEW_RED")"
+      const [rc,log,status,newRed,spent,cap] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{land_rc:Number(rc),land_status:status||null,merge_log:log,new_red:newRed?newRed.split("\n"):[],fix_class:spent===""?null:"conflict",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)}}));
+    ' "$LAND_RC" "$MERGE_LOG" "$LAND_STATUS" "$LAND_NEW_RED" "${FIXCAP_CONFLICT_SPENT:-}" "$FIX_ROUND_CAP")"
   fi
   rm -f "$LAND_STDOUT_FILE" "$REVIEW_JSON_FILE"
   # The merge sha is land-branch's own answer: it merges on a detached HEAD (the merge

@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-git-env'); // drop ambient GIT_DIR & co so the fixture repo cannot write into the launching repo
 // node --test scripts/dispatch-hetero-gate-bins.test.js
 //
 // depth0-H (a): dispatch-hetero.sh's additive `sandbox_gate_bins` result field.
@@ -51,7 +52,7 @@ function which(name) {
 function runResolver({ esc, fn, binDir, entries }) {
   const self = path.join(mk('gatebins-self-'), 'scripts');
   fs.mkdirSync(self, { recursive: true });
-  for (const name of entries) fs.writeFileSync(path.join(self, name), `# fixture ${name}\n`, 'utf8');
+  for (const name of entries) fs.writeFileSync(path.join(self, name), `# fixture ${name}\n`, { encoding: 'utf8', mode: 0o755 });
   const harness = `set -u
 SELF_DIR="${self}"
 ${esc}
@@ -125,12 +126,93 @@ for (const script of SCRIPTS) {
   });
 }
 
-test('emit() wires sandbox_gate_bins into the result JSON (additive, after the last existing field)', { timeout: 20000 }, () => {
+test('a fake runner: the emitted result JSON parses and carries sandbox_gate_bins (both copies)', { timeout: 60000 }, () => {
   for (const script of SCRIPTS) {
-    const source = fs.readFileSync(path.join(__dirname, '..', script), 'utf8');
-    // The field is emitted by the main result builder, resolved against the effective
-    // sandbox PATH (broker bin + inherited), captured in sandbox_setup.
-    assert.match(source, /\\\\"sandbox_gate_bins\\\\": \$\(sandbox_gate_bins_json "\$\{SANDBOX_GATE_PATH:-\$PATH\}"/, `${script}: emit() must add the sandbox_gate_bins field`);
-    assert.match(source, /SANDBOX_GATE_PATH="\$PATH"/, `${script}: sandbox_setup must capture the effective sandbox PATH`);
+    const rail = path.join(__dirname, '..', script);
+    const dir = mk('gatebins-run-');
+    const repo = path.join(dir, 'repo');
+    const home = path.join(dir, 'home');
+    const tmp = path.join(dir, 'tmp');
+    const bin = path.join(dir, 'bin');
+    const runsDir = path.join(dir, 'runs');
+    const capDir = path.join(dir, 'cap');
+    for (const d of [repo, home, tmp, bin, runsDir, capDir]) fs.mkdirSync(d, { recursive: true });
+    const fakeStatfs = path.join(dir, 'fake-statfs.json');
+    fs.writeFileSync(fakeStatfs, JSON.stringify({ free_pct: 80 }), 'utf8');
+    git(repo, ['init', '-q', '-b', 'develop']);
+    git(repo, ['config', 'user.name', 'gatebins-test']);
+    git(repo, ['config', 'user.email', 't@t']);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+    git(repo, ['add', 'README.md']);
+    git(repo, ['commit', '-q', '-m', 'base']);
+    const prompt = path.join(dir, 'prompt.txt');
+    fs.writeFileSync(prompt, 'noop fixture\n');
+    const fakeGrok = path.join(bin, 'grok');
+    fs.writeFileSync(fakeGrok, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const env = {
+      ...process.env,
+      HOME: home,
+      TMPDIR: tmp,
+      AUTOPILOT_ACCOUNTS_DIR: path.join(dir, 'no-accounts'),
+      AUTOPILOT_DISK_GUARD_FAKE_STATFS: fakeStatfs,
+      AUTOPILOT_STRIKE_WRITER: 'off',
+      ENGINE_CAPABILITY_DIR: capDir,
+      AUTOPILOT_TEST_CN_GATE_OFF: '1',
+      AUTOPILOT_NONCLAUDE_HOME_DENY: '0',
+      DISPATCH_QUIET: '1',
+      AUTOPILOT_DISPATCH_ROLE: 'probe-gatebins-fixture',
+      DISPATCH_DETACH: '0', // inline: the result JSON lands on this stdout
+      AUTOPILOT_GROK_EFFORT_PROBE: '0',
+      AUTOPILOT_DISPATCH_USAGE: 'off',
+      AUTOPILOT_RUNNER_HOME_FALLBACK: 'off',
+      AUTOPILOT_EMPTY_GRACE_MS: '200',
+      AUTOPILOT_SETTLE_MS: '200',
+      AUTOPILOT_STABLE_POLLS: '1',
+      AUTOPILOT_DISPATCH_RUNS_DIR: runsDir,
+      AUTOPILOT_OUTBOUND_SCAN_ALLOW: path.join(dir, 'no-allow'),
+      PATH: bin + path.delimiter + (process.env.PATH || ''),
+    };
+    for (const key of [
+      'AUTOPILOT_PARENT_RUN_ID', 'AUTOPILOT_ROOT_RUN_ID', 'AUTOPILOT_WORKTREE_ROOT_RUN_ID',
+      'AUTOPILOT_PARENT_SESSION_ID', 'AUTOPILOT_DISPATCH_DEPTH', 'AUTOPILOT_MISSION_ROOT_RUN_ID',
+      'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_RESUME_COUNT', 'AUTOPILOT_RESUMED_FROM_RUN',
+      'AUTOPILOT_RESUME_REDISPATCH', 'LOCAL_BUSY_REDISPATCH', 'AUTOPILOT_HETERO_FELL_BACK',
+    ]) delete env[key];
+    const r = cp.spawnSync('bash', [
+      rail,
+      '--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5',
+      '--prompt-file', prompt, '--branch', 'feat/gatebins-fixture', '--effort', 'low',
+      '--timeout', '120s', '--idle-timeout', '4s', '--commit-quiet-secs', '0',
+      '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off', '--no-verify-tip',
+    ], { cwd: repo, env, encoding: 'utf8', timeout: 55000 });
+    const combined = `${r.stdout || ''}\n${r.stderr || ''}`;
+    const results = [];
+    for (const line of (r.stdout || '').trim().split('\n')) {
+      if (!line.trim().startsWith('{')) continue;
+      try {
+        const o = JSON.parse(line);
+        if (o && typeof o === 'object' && typeof o.status === 'string') results.push(o);
+      } catch { /* not a result line */ }
+    }
+    assert.ok(results.length >= 1, `${script}: no result JSON emitted\n${combined}`);
+    const last = results[results.length - 1];
+    // The field rides the main result builder UNCONDITIONALLY (emit's gate_bins_fields),
+    // independent of sandbox mode — a precondition/refusal result carries it too.
+    const bins = last.sandbox_gate_bins;
+    assert.ok(bins && typeof bins === 'object' && !Array.isArray(bins),
+      `${script}: sandbox_gate_bins must be a JSON object, got ${JSON.stringify(bins)}\n${combined}`);
+    for (const name of ['node', 'git', 'bash', 'timeout']) {
+      assert.ok(typeof bins[name] === 'string' && bins[name].startsWith('/'),
+        `${script}: ${name} must resolve to an absolute path, got ${JSON.stringify(bins[name])}`);
+    }
+    for (const name of ENTRY_POINTS) {
+      assert.ok(typeof bins[name] === 'string',
+        `${script}: gate entry point ${name} must be reported (path or "missing"), got ${JSON.stringify(bins[name])}`);
+    }
   }
 });
+
+function git(cwd, args) {
+  const r = cp.spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env } });
+  assert.strictEqual(r.status, 0, `git ${args.join(' ')} failed:\n${r.stderr}`);
+}

@@ -65,8 +65,16 @@ if [ "${AUTOPILOT_STOP_PREFILTER:-1}" = 0 ]; then exec node "$TARGET" $kept; fi
 
 # Private staging dir (mktemp, 0700) allocated BEFORE stdin is consumed: a predictable shared path
 # at default permissions would expose the Stop payload to other local users (review
-# stop-replay-staging). mktemp failing leaves the routing undecidable, never idle: run node on the
-# ORIGINAL stdin — the rollback shape, nothing dropped, nothing staged.
+# stop-replay-staging). Cleanup is installed BEFORE the staging dir exists: every exit path (a
+# failed mktemp, the node_run exec, the all-idle exit, a signal) then leaves no residue in the
+# temp root — the tmp-residue gate reads exactly this ordering (trap ... EXIT guarding the
+# variable before the mktemp). The handler tolerates an empty $stagedir (trap installed
+# pre-allocation; rm never runs on an empty value). A failed mktemp leaves the routing
+# undecidable, never idle: run node on the ORIGINAL stdin — the rollback shape, nothing dropped,
+# nothing staged.
+cleanup() { [ -n "${stagedir:-}" ] && rm -rf "$stagedir" 2>/dev/null; return 0; }
+stagedir=
+trap 'cleanup' EXIT
 stagedir=$(mktemp -d "${TMPDIR:-/tmp}/stop-aggregator-prefilter.XXXXXX" 2>/dev/null) || stagedir=
 case $stagedir in
   ?*) : ;;
@@ -74,9 +82,6 @@ case $stagedir in
 esac
 replay=$stagedir/replay.json
 facts=$stagedir/facts
-
-cleanup() { [ -n "$stagedir" ] && rm -rf "$stagedir" 2>/dev/null; return 0; }
-trap 'cleanup' EXIT
 
 # Byte-exact stdin via builtins: every 0-returning read had a delimiter, so its newline is
 # re-appended; a final read that hit EOF with data left in $line is the no-newline tail and is

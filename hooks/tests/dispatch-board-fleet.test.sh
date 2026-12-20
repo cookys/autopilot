@@ -9,7 +9,7 @@
 #     line 本機路數 已用 X / 92, X = sum of every seat's running; the TOTAL row and the JSON total are the MERGED
 #     sums (a pre-merge total disagrees with the rows on screen — grok g2 fleet-total-stale); a non-JSON answer
 #     degrades to the local board.
-# (c) when `fleet metrics current` says metrics are not configured, --fleet exits 3 and relays that line verbatim.
+# (c) when `fleet metrics fleet` says metrics are not configured, --fleet exits 3 and relays that line verbatim.
 # Each case carries a negative control. A fake `fleet` on PATH records every argv; sandbox state dirs only.
 . "$(dirname "$0")/lib.sh"
 
@@ -28,20 +28,23 @@ unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT FLEET_BIN AU
 # ---- fake fleet: records every invocation; answers the verbs the two scripts use ----------------------------
 FAKE_DIR="$TEST_TMP/fake-bin"; mkdir -p "$FAKE_DIR"
 export ARGV_LOG="$TEST_TMP/fleet-argv.log"
-export ROWS_JSON="$TEST_TMP/fleet-rows.json"     # what `metrics current` prints (default: a valid empty list)
+export ROWS_JSON="$TEST_TMP/fleet-rows.json"     # what `metrics fleet` prints (default: a valid empty list)
 export CURRENT_RC=0
 cat > "$FAKE_DIR/fleet" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$ARGV_LOG"
 case "$1 $2" in
   "metrics put") exit 0;;
-  "metrics current")
+  "metrics fleet")
     if [ "${CURRENT_RC:-0}" != "0" ]; then
       echo "fleet metrics: metrics not configured: add a [metrics] table (read_url, pinned_fingerprint_sha256) to hub.toml" >&2
       exit 1
     fi
     cat "$ROWS_JSON"
     exit 0;;
+  "metrics current")
+    echo "404 unknown_query" >&2
+    exit 1;;
   "whoami") printf 'namespace: test\nerror: no courier in a test sandbox\n' >&2; exit 1;;
   *) exit 1;;
 esac
@@ -270,7 +273,7 @@ sleep 0.5
 rm -f "$WSTATE"/dispatch-board-publish-*.ts "$DSTATE"/dispatch-board-publish-*.ts
 
 # ---- (b) --fleet merges the published rows with the local board ------------------------------------------------
-# Rows shaped like `fleet metrics current seat.local_dispatch --json` seat rows: the publisher's own shape plus
+# Rows shaped like `fleet metrics fleet seat.local_dispatch --json` seat rows: the publisher's own shape plus
 # a remote-only seat. Local rows win on a shared seat; the remote seat joins; 已用 = 1 (me) + 3 (other) + 4 (remote).
 printf '[{"seat":"ns/cour/me","values":{"running":1,"done_today":2,"refills_today":1}},
        {"seat":"ns/cour/remote","values":{"running":4,"done_today":7,"refills_today":2}}]\n' > "$ROWS_JSON"
@@ -290,6 +293,9 @@ eq "8 9 3" "$TOTAL_ROW" "(b) the TOTAL row sums the merged seats (running / done
 OUTJ="$(node "$BOARD" --state-dir "$STATE" --date 2026-12-12 --fleet --json 2>/dev/null)"
 TOTAL_J="$(printf '%s\n' "$OUTJ" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const o=JSON.parse(s);process.stdout.write(`${o.total.running_local} ${o.total.handed_in_today} ${o.total.refills_today}`)})')"
 eq "8 9 3" "$TOTAL_J" "(b) the JSON total is the merged sum too"
+eq "0" "$(grep -c '^metrics current ' "$ARGV_LOG" || true)" "(b) negative: the old metrics current query is not called"
+grep -q '^metrics fleet seat.local_dispatch --json$' "$ARGV_LOG"
+eq "0" "$?" "(b) --fleet reads seat metrics via metrics fleet"
 # Negative controls, mutants of the fix: each swaps one output back to the pre-merge total, which must redden the
 # two assertions above — the sums only pass because the merged total is re-computed. The mutant boards need
 # scripts/lib/state-dir.js beside them (the board requires ./lib/state-dir) and must still exit 0 with a TOTAL

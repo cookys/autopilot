@@ -1041,6 +1041,16 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, rout
       os_user: os.userInfo().username,
       host: os.hostname() || String(process.env.HOSTNAME || '').trim() || null,
       requester_session_id: String(input.session_id || '').trim() || null,
+      // The lane of the brief (same slug rule subagent-budget reads) so the dispatch-usage ledger can calibrate a
+      // lane's ceiling on day one: a row without the lane is invisible to that calibration. null when the brief
+      // carries no Lane: line.
+      lane: (function () {
+        for (const line of headLines(prompt || '', 5)) {
+          const m = LANE_RE.exec(line);
+          if (m) return m[1];
+        }
+        return null;
+      })(),
       fleet_task: taskFromText(prompt),
       entry: agentEntry(subagentType),
     }));

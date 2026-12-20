@@ -51,7 +51,7 @@ ledger_rows() { [ -f "$LEDGER" ] && wc -l <"$LEDGER" | tr -d ' ' || echo 0; }
 # ---- KR1: the 5th dispatch of a lane is denied, with and without a session-mode marker ----------------------------
 mk s1 "$(same_lane 4 alpha)"
 expect_deny s1 'Engine: sonnet\nLane: alpha\ngo' "" "KR1 5th dispatch, no marker"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4" "KR1 reason names the ceiling"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4, config" "KR1 reason names the ceiling and its source"
 assert_contains "$__RUN_STDOUT" "Budget-Ack:" "KR1 reason names the ack line"
 assert_contains "$__RUN_STDOUT" "panel card d-" "KR1 reason names the card"
 printf '{"session_id":"s1m","level":"l5","expires_at":"2099-01-01T00:00:00Z"}' >"$AUTOPILOT_SESSION_MODE_DIR/s1m.json"
@@ -634,7 +634,7 @@ mk lwBlock "$(same_lane 12 lnew '{"ageMs":60000}')"
 fire lwBlock 'Engine: sonnet\nLane: lnew\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "lane window: 12 dispatches inside 6h are not denied"
 assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "lane window: inside-window overage warns"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4" "lane window: warning names the pinned ceiling"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4, config" "lane window: warning names the pinned ceiling"
 # lane_window_minutes 0 counts every transcript again, including ones older than 6 hours
 printf '{"subagent_budget":{"lane_window_minutes":0}}' >"$AUTOPILOT_CONFIG_FILE"
 mk lwAll "$(same_lane 13 lold2 '{"ageMs":259200000}')"
@@ -720,10 +720,10 @@ assert_not_contains "$__RUN_STDOUT" "只警告，不擋" "ticket at 10x is not t
 export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
 mk sl1 "$(node -e 'console.log(JSON.stringify([0,1,2,3].map(i=>({id:"slp"+i,brief:["Engine: sonnet | Role: implementer | Lane: alpha | Size: S"],turns:1}))))')"
 expect_deny sl1 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL 5th single-line dispatch denied"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4" "SL reason names lane_dispatch_max 4"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4, config" "SL reason names lane_dispatch_max 4"
 mk sl1b "$(same_lane 4 alpha)"
 expect_deny sl1b 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL single-line new dispatch is the 5th"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4" "SL new single-line names the ceiling"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4, config" "SL new single-line names the ceiling"
 mk sl2 "$(node -e 'console.log(JSON.stringify([0,1,2].map(i=>({id:"slu"+i,brief:["Engine: sonnet | Role: implementer | Lane: alpha | Size: S"],turns:1}))))')"
 expect_allow sl2 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL single-line under ceiling allowed"
 assert_not_contains "$__RUN_STDOUT" "lane_missing" "SL under ceiling has no lane_missing"
@@ -749,7 +749,7 @@ for seat in pm--claude hangar--claude; do
   infra_fire "$seat"
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "infra_${seat}_24_of_8_warns: not denied"
   assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "infra_${seat}_24_of_8_warns: warning context"
-  assert_contains "$__RUN_STDOUT" "lane_dispatch_max 8" "infra_${seat}_24_of_8_warns: names the ceiling"
+  assert_contains "$__RUN_STDOUT" "lane_dispatch_max 8, config" "infra_${seat}_24_of_8_warns: names the ceiling"
   assert_eq 0 "$__RUN_EXIT" "infra_${seat}_24_of_8_warns: exit 0"
 done
 FLEET_ADDRESS="fixture/seat/lane--claude" AUTOPILOT_FLEET_ADDRESS="" fire infra24 'Engine: sonnet\nLane: infra\ngo'

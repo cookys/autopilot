@@ -1,0 +1,117 @@
+讀回報告 — Fleet-Task 01MA7D5RH9MZN9HA8NSZ238XRC
+====================================================
+讀回者：rb-01MA7D5RH9 lane（qwen4-a3b）
+日期：2026-12-20
+Live 版：autopilot 50761cdaed8a（worktree HEAD 同版，git status clean）
+
+任務：ctl 上 pm--claude 席的 precompact 和 stop 交接重新寫進 handoff store，
+下次重開時 resume 載回當天的交接，不再載回舊的。
+
+done_when：
+1. [x] 交付與使用證據 — 下方四條沙箱實跑，全部 OK。
+
+環境說明
+--------
+沙箱無法連真 fleet，也無法讀 ~/.claude。所有驗證在 /dev/shm/rb-01MA7D5RH9/
+（RAM，不进 worktree、不 commit）以 FLEET_BIN stub 跑真實 hook 腳本：
+- hooks/state-checkpoint.js（PreCompact）— 真跑
+- scripts/handoff-note.js（stop 觸發，handoff skill 的路徑）— 真跑
+- hooks/session-start.js（SessionStart，resume 讀回）— 真跑
+- AUTOPILOT_HANDOFF_ROOT 指到沙箱 store；FLEET_BIN stub 模擬
+  `fleet pm resume` 輸出與 `whoami --session` 的 session_unknown exit 2
+  （live ctl pm--claude 的原 bug 形狀）。
+腳本：/dev/shm/rb-01MA7D5RH9/t1-precompact.sh、t2-stop-note.sh、
+t3-resume.sh、t4-negative.sh（沙箱內，未 commit；本報告是交付物）。
+
+逐條驗證
+--------
+
+【1】precompact 交接寫進 handoff store — OK
+指令：bash /dev/shm/rb-01MA7D5RH9/t1-precompact.sh
+  （環境：HOME=/dev/shm/.../home、FLEET_SEAT=pm--claude、whoami stub
+   session_unknown exit 2、AUTOPILOT_HANDOFF_ROOT=沙箱 store、
+   cwd=worktree，跑 node hooks/state-checkpoint.js，stdin 給 PreCompact payload）
+輸出前幾行：
+  [state-checkpoint] seat handoff for "pm--claude" resolved from FLEET_SEAT env seat name (whoami unavailable)
+  state-checkpoint rc=0
+  --- store dir ---
+  000001-20261220T000200Z-precompact.md
+  000002-20261220T000231Z-precompact.md
+  LATEST / index.jsonl
+  --- LATEST pointer ---
+  000002-20261220T000231Z-precompact.md
+  --- index.jsonl ---（seq 2 列：trigger=precompact、seat=pm--claude、
+    open_ids=["01MA7D5RH9MZN9HA8NSZ238XRC"]、work_cursor、sha16 齊全）
+判定：PreCompact 經 resolveSeatResult 的 FLEET_SEAT fallback（whoami 仍
+session_unknown）解析出席位，寫進 <store>/pm--claude/，LATEST 指到 newest。
+这就是 fix/pmhandoff-seat（e0c2ab79a9 / 4987700ad2）修的「不再靜默丟交接」。
+
+【2】stop 交接（模型段）寫進 handoff store — OK
+指令：bash /dev/shm/rb-01MA7D5RH9/t2-stop-note.sh
+  （node scripts/handoff-note.js --seat pm--claude --role pm --trigger stop
+   --json-file <沙箱 note>，即 Stop gate 提示的同一條指令、handoff skill 的路徑）
+輸出前幾行：
+  {"ok":true,"file":"000003-20261220T000245Z-stop.md","seq":3,...}
+  handoff-note rc=0
+  LATEST_WITH_NOTE: 000003-20261220T000245Z-stop.md
+  ## 模型段
+  intent: 讀回驗證：stop 觸發的模型段要寫進 pm--claude 席位 store，下次 resume 載回這份而不是舊的
+  ### next_steps / decisions / traps / landing 齊全
+判定：stop 觸發的模型段經 validateSchema→scrub→validateLive 後 commit 進
+store，LATEST_WITH_NOTE 指到它。note 內容完整入檔。
+
+【3】resume 載回「新的」交接，不再載回舊的 — OK
+指令：bash /dev/shm/rb-01MA7D5RH9/t3-resume.sh
+  （node hooks/session-start.js，stdin 給 SessionStart source=clear payload；
+   store 已有 T1 兩份 precompact + T2 一份 stop）
+輸出前幾行：
+  session-start rc=0
+  NEW-T2-INTENT: present        （T2 的 intent 出现在注入块）
+  seat-handoff block: present
+  序號 3                         （讀者挑的是 seq 3，不是 seq 1/2 的舊 precompact）
+  <seat-handoff seat="pm--claude" source="clear" kind="store"
+   file="000003-20261220T000245Z-stop.md" seq="3">
+  ## 模型段（序號 3，2026-12-20T00:02:45.781Z）
+  intent: 讀回驗證：stop 觸發的模型段要寫進 pm--claude 席位 store，...
+判定：resume 走 handoff-read.readHandoff（store 模式），挑 LATEST_WITH_NOTE/
+最大 seq 的檔案，載回的是当天最新那份（seq 3 stop），不是舊的 precompact。
+「不再載回舊的」成立。
+
+【4】負向對照（两条，都照 expected）— OK
+指令：bash /dev/shm/rb-01MA7D5RH9/t4-negative.sh
+(a) 無 FLEET_SEAT/FLEET_ADDRESS、whoami session_unknown 時 PreCompact：
+    [state-checkpoint] seat handoff written to fallback seat "unknown-seat":
+      fleet whoami --session failed (session_unknown exit 2)
+    store 出現 unknown-seat/000001-...-precompact.md
+    → 交接没有被靜默丢棄，寫進可辨識的 fallback 席並留 stderr 原因（fix 的設計）。
+(b) store 空時 resume：
+    交接] 無交接（pm--claude 的交接目錄沒有檔，也沒有舊格式的交接檔）
+    seat-handoff block: absent；fleet-pm-resume block 照常交付
+    → 降级成一行说明，不 crash、不誤讀舊檔。
+
+補充：repo 自帶測試健康
+----------------------
+node --test hooks/tests/pm-resume-handoff.test.js        → 8 pass / 0 fail
+node --test hooks/state-checkpoint-seat-handoff-fallback.test.js → 4 pass / 0 fail
+（这两个是 fix 自带的测试，绿。）
+
+未做／超出范围
+--------------
+- 没有跑真 fleet / 真 ~/.claude（沙箱红线）：store 路径与 resume 注入用
+  stub 验，live 端「真的 pm--claude 席下次重开会载回」需上线后观察一次
+  真实 resume 注入（读回者无法在沙箱替 live 背书）。
+- 没有改任何产品码（readback 角色）；只产出本报告与沙箱脚本。
+- stop 端的「模型段」在 live 是由模型（handoff skill）下 handoff-note.js；
+  本读回验的是该指令本身写得进 store（T2）与 Stop gate 提示文案指向它
+  （context-land-gate.js:434 的 cmd 与 skill SKILL.md:47 一致），没有模拟
+  模型决策。
+- precompact 的 transcript tail 在沙箱因 HOME 祖层 uid 65534 被 symlink
+  check 挡（emitFailure 路径），但 seat handoff 写入不受影响（writeSeatHandoff
+  在 transcript 处理之前、独立 fail-open），T1 已证明 store 写入正确。
+
+结论
+----
+done_when 1「交付與使用證據」：OK。
+precompact 与 stop 交接都写进 handoff store（席位目录、LATEST/LATEST_WITH_NOTE、
+index 齐全），resume 载回当天最新一份而非旧的；负向对照（无席位 env 落
+unknown-seat、空 store 降级）均照 fix 设计。证据绑定在上方四段实跑输出。

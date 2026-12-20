@@ -228,7 +228,7 @@ for (const script of SCRIPTS) {
     const raw = `${binDir}/git\u001bpath`;
     const r = cp.spawnSync(REAL_BASH, ['-c', `${esc}\n_gb_json_escape "$1"`, 'bash', raw], {
       encoding: 'utf8',
-      env: { PATH: binDir, LC_ALL: 'C' },
+      env: { PATH: binDir, LC_ALL: 'C', AUTOPILOT_ACCOUNTS_DIR: path.join(binDir, 'no-accounts') },
     });
     assert.equal(r.status, 0, `escape harness failed:\n${r.stderr}`);
     const escaped = r.stdout || '';
@@ -266,6 +266,9 @@ test('a fake runner: the emitted result JSON parses and carries sandbox_gate_bin
       ...process.env,
       HOME: home,
       TMPDIR: tmp,
+      // Sandbox HOME under /tmp (or /fast/*/tmp) makes resolve-repo-placement refuse the
+      // default /fast/<user> parent; "off" keeps placement inside the fixture repo.
+      AUTOPILOT_FAST_ROOT: 'off',
       AUTOPILOT_ACCOUNTS_DIR: path.join(dir, 'no-accounts'),
       AUTOPILOT_DISK_GUARD_FAKE_STATFS: fakeStatfs,
       AUTOPILOT_STRIKE_WRITER: 'off',

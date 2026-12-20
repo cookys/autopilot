@@ -88,6 +88,9 @@ function railEnv(dir) {
 
   env.HOME = home;
   env.TMPDIR = tmp;
+  // Sandbox HOME under /tmp (or /fast/*/tmp) makes resolve-repo-placement refuse the
+  // default /fast/<user> parent; "off" keeps placement inside the fixture repo.
+  env.AUTOPILOT_FAST_ROOT = 'off';
   env.AUTOPILOT_ACCOUNTS_DIR = path.join(dir, 'no-accounts');
   env.AUTOPILOT_DISK_GUARD_FAKE_STATFS = fakeStatfs;
   env.AUTOPILOT_STRIKE_WRITER = 'off';

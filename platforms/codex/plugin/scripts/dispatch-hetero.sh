@@ -17312,8 +17312,18 @@ node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-
   --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
   --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" || true
 if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-  node "$SELF_DIR/lib/fleet-task-ref.js" progress "$HETERO_FLEET_TASK_ID" \
-    "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] ${DISPATCH_RUN_ID:-unknown} start" >/dev/null 2>&1 || true
+  # Start note as a COMMENT (01MAAFWRG6WC769C2Z9JP4C0QX): the old `progress` write is a state
+  # update the live hub refuses (next_step_required; a waiting ticket is not running) and its
+  # stderr was swallowed, so patrols read no progress at all. `fleet task comment` is
+  # state-independent and lands. Fail-soft: a refusal is ONE stderr line; the dispatch goes on.
+  _ftn_branch="${BRANCH:--}"
+  _ftn_base="${BASE_SHA:0:12}"
+  [ -n "$_ftn_base" ] || _ftn_base="-"
+  _ftn_err="$(node "$SELF_DIR/lib/fleet-task-ref.js" comment "$HETERO_FLEET_TASK_ID" \
+    "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] run_id=${DISPATCH_RUN_ID:-unknown} engine=$(current_runner_name)/${MODEL:--} branch=${_ftn_branch} base=${_ftn_base} start" 2>&1 >/dev/null)"
+  if [ -n "$_ftn_err" ]; then
+    echo "dispatch-hetero: fleet-task start note failed: ${_ftn_err%%$'\n'*}" >&2
+  fi
 fi
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: run_id=${DISPATCH_RUN_ID} manifest=${MANIFEST_FILE:-none} log=${LOG} (watch: scripts/dispatch-status.js --run ${DISPATCH_RUN_ID})" >&2
 if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${HAVE_SETSID:-0}" -eq 1 ]; then

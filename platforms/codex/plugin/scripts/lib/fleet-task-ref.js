@@ -154,7 +154,30 @@ function cli(argv = process.argv.slice(2)) {
     emitProgressFailSoft(argv[1] || '', argv[2] || '');
     return 0;
   }
-  process.stderr.write('usage: fleet-task-ref.js <find-in-file|check-open|resolve-parent|progress>\n');
+  if (cmd === 'comment') {
+    // Hard-signal variant of the fail-soft progress write: `fleet task comment <id> <text>` is
+    // state-independent, so it lands on a ticket in ANY state (a `task update` progress line is
+    // refused live — next_step_required, or the ticket not running — and a swallowed refusal is
+    // how the start note went missing, 01MAAFWRG6WC769C2Z9JP4C0QX). The refusal comes back on
+    // stderr with a nonzero exit so the caller can surface it; success is silent with exit 0.
+    const id = String(argv[1] || '').trim();
+    const text = String(argv[2] || '');
+    if (!isValidTaskId(id) || !text) {
+      process.stderr.write('fleet-task-ref: comment requires a 26-char task id and non-empty text\n');
+      return 2;
+    }
+    let r;
+    try {
+      r = require(path.join(__dirname, 'fleet-task.js')).comment(id, text);
+    } catch (err) {
+      process.stderr.write(`${(err && err.message) || err}\n`);
+      return 1;
+    }
+    if (r.ok) return 0;
+    process.stderr.write(`${r.error || (r.status != null ? `exit ${r.status}` : 'write failed')}\n`);
+    return 1;
+  }
+  process.stderr.write('usage: fleet-task-ref.js <find-in-file|check-open|resolve-parent|progress|comment>\n');
   return 2;
 }
 

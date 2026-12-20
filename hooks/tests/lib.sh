@@ -16,6 +16,7 @@
 
 # Tests never write the real state dir: the hook decision log is off in sandboxes.
 export AUTOPILOT_HOOK_LOG=off
+export AUTOPILOT_GATE_EVENTS=off
 
 # M1 data-class lane gate: unregistered lane = private = Claude-only. Unrelated tests carry no
 # registered Lane, so they run with the gate off; data-class-gate.test.js and the shed tests pin enforce.
@@ -233,8 +234,8 @@ if [ -z "${AUTOPILOT_DISK_GUARD_FAKE_STATFS:-}" ]; then printf '{"free_pct":50}\
 # A token-seat host session (AUTOPILOT_TOKEN_SEAT=1) makes every claude-spawning rail refuse without an OAuth token; a suite result must not
 # depend on the host seat. A suite that tests the seat guard sets the variable itself after this line.
 unset AUTOPILOT_TOKEN_SEAT
-# dispatch-hetero's Fleet-Task precondition rejects a run with no task id; a suite result must not depend on whether the host session exported one.
-# The sentinel fleet above answers the open-check as unavailable (fail-open). A suite that tests the gate unsets/overrides this itself.
+# A suite result must not depend on whether the host session exported a Fleet-Task id (attribution fixtures);
+# suites that need no id unset/override it themselves.
 export AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV
 # The foreman exam keeps a durable anti-rerun log; a test must never write the real one.
 export AUTOPILOT_FOREMAN_EVIDENCE_DIR="$TEST_TMP/foreman-evidence"

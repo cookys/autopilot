@@ -254,10 +254,6 @@ assert_eq "$(json_field "$FLEET_STUB_CHECK" status)" "open" "case 0: fleet stub 
 FLEET_OPEN_CHECK="$(timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" check-open 01M9CWT2FRFD9G5NV66S3B272J)"
 assert_eq "$(json_field "$FLEET_OPEN_CHECK" state)" "open" "case 0: fleet-task-ref.js check-open sees open task (not unavailable fallback)"
 
-PM_CHECK_ERR="$TEST_TMP/pm-check-err.txt"
-PM_CHECK_OUT="$(timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" pm-check --fleet-task 01M9CWT2FRFD9G5NV66S3B272J 2>"$PM_CHECK_ERR")"
-assert_eq "$PM_CHECK_OUT" "01M9CWT2FRFD9G5NV66S3B272J" "case 0: pm-check returns task id"
-assert_eq "$(cat "$PM_CHECK_ERR")" "" "case 0: pm-check emits no unavailable fail-open warning"
 
 # ============================================================================
 # 1. 正向端到端：預設模式 agy（neon）在派工 worktree 跑 node --test + 本地 git commit
@@ -574,8 +570,5 @@ assert_eq "$(json_field "$MUT_FLEET_CHECK" parseOk)" "false" "case 4d negative c
 assert_eq "$(json_field "$MUT_FLEET_CHECK" raw)" '{"status":"open"}n' "case 4d negative control: unquoted printf %s\\n emits malformed trailing n"
 MUT_FLEET_OPEN="$(FLEET_BIN="$MUT_FLEET_STUB" timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" check-open 01M9CWT2FRFD9G5NV66S3B272J)"
 assert_eq "$(json_field "$MUT_FLEET_OPEN" state)" "unavailable" "case 4d negative control: malformed stub JSON forces check-open into unavailable fallback"
-MUT_PM_ERR="$TEST_TMP/pm-check-mut-err.txt"
-FLEET_BIN="$MUT_FLEET_STUB" timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" pm-check --fleet-task 01M9CWT2FRFD9G5NV66S3B272J >/dev/null 2>"$MUT_PM_ERR"
-assert_contains "$(cat "$MUT_PM_ERR")" "unavailable" "case 4d negative control: malformed stub JSON triggers pm-check fail-open warning"
 
 finalize_test

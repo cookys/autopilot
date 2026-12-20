@@ -1,0 +1,117 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-p0-del-h03.md@93cae1418efcc1cb49f6472c8a776a9f4e482bde#p0-del-h03",
+  "plan_base_sha": "93cae1418efcc1cb49f6472c8a776a9f4e482bde",
+  "trio_artifact": "trio-p0-del-h03.json",
+  "pm_ruling": "01MA7SQ9RV2X10DMAFB8END1A5",
+  "note": "PM ruling 01MA7SQ9RV2X10DMAFB8END1A5: one single-seat SHIP-AS-IS review (of 9f8bd9431ddf260ce93b7217a7ac2afcae294645) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "p0-del-h03",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9f8bd9431ddf260ce93b7217a7ac2afcae294645",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hook registrations, environment whitelist, inventory documentation, policy baselines and Codex mirrors; evidence=both deleted hooks remain unregistered, conflicting whitelist entries are removed, inventories consistently report 71 default-on plus 23 opt-in hooks, and mirrored catalog hashes agree; conclusion=the supplied conflict resolutions preserve both deletion sets without introducing blocking behavior or removing unrelated assertions",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-22Ixtg",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4f60a7fa8ecb3e42782dff15dc2d1a31f557f26981aed30c7cb0a0cdd06442a6",
+      "head_sha": "9f8bd9431ddf260ce93b7217a7ac2afcae294645"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "d63d8dcd8ccea1acf129f7ff895e2841e023a4b5",
+      "after": "86d7bdf405a66ab39be376d32d059b3fbb299d21"
+    },
+    {
+      "path": "hooks/agent-dispatch-shed.js",
+      "mode": "100755",
+      "before": "d13869d0b4b5bf6fcafa6bc8ddc9a1c84c6c4b44",
+      "after": "e7a22f4b843078e19d9215e2c01ca3e586456ac3"
+    },
+    {
+      "path": "hooks/dispatch-model-guard.js",
+      "mode": "100644",
+      "before": "04de5af4e41178b0d1047bd6a408548afb7f794a",
+      "after": "17341220599b7541bccfb5fe50d528fd5409808d"
+    },
+    {
+      "path": "hooks/fleet-dispatch-class.js",
+      "mode": "100644",
+      "before": "1ee6609aa57651ff81490a5c1b79e376227d8f06",
+      "after": null
+    },
+    {
+      "path": "hooks/fleet-send-work-order-guard.js",
+      "mode": "100644",
+      "before": "4d048a17588a899932bc6b4670da1ef8c252b859",
+      "after": "35d3f98e1a209b4dc33b0481c9b118de4f3ec4b5"
+    },
+    {
+      "path": "hooks/gate-modes.json",
+      "mode": "100644",
+      "before": "3d5a4e749c64f8c4763de4fc4c14fc1b26e54d30",
+      "after": "7e784f17afbaee3369ab18668cab781e86c2d95c"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "487dfcea337357db6ab7e845241bb77dcdfa4f61",
+      "after": "2ef80ede244404e808bed8c0dce9d6eeffa4d37b"
+    },
+    {
+      "path": "hooks/lib/opus-impl-block.js",
+      "mode": "100644",
+      "before": "030ae6d15261ef024d8b1abca78e2e8a2da4fb56",
+      "after": null
+    },
+    {
+      "path": "hooks/lib/shed-routing.js",
+      "mode": "100644",
+      "before": null,
+      "after": "b15c4ea04ba627e3c31b41297965ec33e4fb2e4a"
+    },
+    {
+      "path": "scripts/convergence-g6-policy.json",
+      "mode": "100644",
+      "before": "f1040cdc49ad7405f22c761760c76a51e28fffda",
+      "after": "db13da4fb6a66049a8b817d1070b7aea3cd64e3c"
+    },
+    {
+      "path": "scripts/gate-block-stats.js",
+      "mode": "100644",
+      "before": "347a2c9be3c8cef8c7062472281d7cacb84de370",
+      "after": "61b12ad937fd17e13f212964b682648f478e3517"
+    },
+    {
+      "path": "scripts/hotpath-node-baseline.json",
+      "mode": "100644",
+      "before": "307ea9b4be6dd1e144e8da90e194356d21b8d802",
+      "after": "be739f91e2f3feb5fdbf21d6207f630d139ea9a6"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "0602981da2d94f5f2bb210eceabe5d613d96a07a",
+      "after": "11f5c76b6293c7449835ffaa8912336b6856f8f7"
+    },
+    {
+      "path": "scripts/tmp-prefix-allowlist.json",
+      "mode": "100644",
+      "before": "6b877729d9ad52de33982fc4203cc244decf0b1d",
+      "after": "1132b9ac61768f6735a9c9dcbeeb72ea78baafb5"
+    }
+  ]
+}

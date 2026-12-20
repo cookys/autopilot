@@ -78,6 +78,19 @@
       "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, when the default-off opt-in sub-stem subagent-refill-hint computes hints."
     },
     {
+      "name": "AUTOPILOT_GATE_OWNER_SEATS",
+      "kind": "env",
+      "audience": "user",
+      "group": "Dispatch and fleet",
+      "default": "unset",
+      "readers": [
+        "scripts/gate-prune.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "JSON mapping owner_repo to full seat addresses for gate-prune delete-code tickets; if no seat can be resolved, it reports owner_unresolved and opens no ticket."
+    },
+    {
       "name": "AUTOPILOT_GATE_RECEIPT",
       "kind": "env",
       "audience": "internal",
@@ -326,19 +339,6 @@
       ],
       "doc": null,
       "relates": []
-    },
-    {
-      "name": "AUTOPILOT_QUOTA_WAIT_GUARD_MODE",
-      "kind": "env",
-      "audience": "user",
-      "default": "block",
-      "readers": [
-        "hooks/fleet-quota-wait-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "group": "Hook switches",
-      "relates": [],
-      "summary": "Mode of the fleet quota-wait guard hook: block (default) refuses a quota-wait command, anything else lets it through."
     },
     {
       "name": "AUTOPILOT_R5_FEEDBACK_DIR",
@@ -3642,6 +3642,21 @@
       "note": "Exactly 0 stops fleet-hook-run.sh defaulting AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD and AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD to enforce for the fleet-hook binary (shipped default: enforce, Rust judges and blocks, node twin not started). Roll back one hook by setting its AUTOPILOT_HOOK_MODE_* to shadow (node judges). The node fallback path never sees the default."
     },
     {
+      "name": "AUTOPILOT_GATE_EVENTS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/_shared/hook-log.js",
+        "hooks/_shared/gate-preload.js",
+        "hooks/fleet-hook-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Gate event JSONL file path or off. Defaults to autopilot/gate-events.jsonl under the XDG state directory."
+    },
+    {
       "name": "AUTOPILOT_GUARD_STATS",
       "kind": "env",
       "audience": "internal",
@@ -6202,11 +6217,11 @@
       "group": "hooks",
       "default": null,
       "readers": [
-        "hooks/pm-terminal-call-guard.js"
+        "hooks/dispatch-model-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
+      "summary": "Seat name checked against a task's registered executors when dispatch-model-guard verifies the executor go approval (FLEET_SEAT fallback when unset). Unset falls back to the FLEET_SEAT whoami lookup."
     },
     {
       "name": "AUTOPILOT_SESSION",
@@ -10424,6 +10439,27 @@
       "note": "Optional override path to a review-loop chain.json read by seat-fallback.js when inferring implementer_family."
     },
     {
+      "name": "AUTOPILOT_FALLBACK_CHAIN_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "group": "routing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fallback-chain.js",
+        "scripts/lib/seat-fallback.js",
+        "scripts/lib/route-fallback.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_HOME",
+        "AUTOPILOT_CHAIN_FILE",
+        "AUTOPILOT_NONCQ_POOLS",
+        "AUTOPILOT_PACE_ROLES"
+      ],
+      "note": "Optional override path to the fallback-chain data file (chains/pools/role_models JSON) that loadFallbackChain() reads before ${AUTOPILOT_HOME:-$HOME/.autopilot}/fallback-chain.json; a bad file falls back to the builtin routing-table chains with one stderr warn and never blocks. The single read point is scripts/lib/fallback-chain.js; seat-fallback.js, route-fallback.js and the dispatch-ticket dry-run line consume it."
+    },
+    {
       "name": "qc_panel.codex_quota_substitutes",
       "kind": "config_key",
       "audience": "user",
@@ -10458,6 +10494,38 @@
       ],
       "summary": "Named endpoints allowlisted as fleet gateways to receive the X-Fleet-Task header (case-insensitive). Empty means no endpoint is a gateway.",
       "type": "array"
+    },
+    {
+      "name": "gate_prune.owner_seats",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/gate-prune.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_GATE_OWNER_SEATS"
+      ],
+      "summary": "gate-prune owner_repo→負責席位位址對照；env 優先，其次 config，皆無則 owner_unresolved",
+      "type": "object"
+    },
+    {
+      "name": "dispatch.train_build_host",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/lib/offload-target.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "FLEET_TRAIN_BUILD_HOST"
+      ],
+      "summary": "Full seat address (ns/courier/member) of the build-host dispatch-lane seat that dispatch offload targets; env FLEET_TRAIN_BUILD_HOST wins, unset means no offload target and the dispatch stays local. A set value that is not a three-segment seat address is a hard error (exit 2), never treated as unset; no hostname is compared (the host declares the role in its own config).",
+      "type": "string"
     },
     {
       "name": "local_gateway_hosts",
@@ -11062,7 +11130,7 @@
       "group": "dispatch",
       "default": "off",
       "readers": [
-        "hooks/fleet-dispatch-class.js"
+        "hooks/lib/shed-routing.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "summary": "Set to `1` when the pool is tight: shed reassignment order becomes agy, codex first and grok is never a target."
@@ -11517,18 +11585,6 @@
       "default": "on",
       "readers": [
         "hooks/class-close-guard.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_WAITING_TYPED_GUARD",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": "on",
-      "readers": [
-        "hooks/waiting-typed-guard.js"
       ],
       "doc": null,
       "relates": []

@@ -90,27 +90,9 @@ test('fleet-send-work-order-guard lists every problem once', () => {
   assert.doesNotMatch(ok.stdout, /"permissionDecision":"deny"/);
 });
 
-test('fleet-dispatch-class denial is aggregated and still denies alone', () => {
-  const guard = path.join(ROOT, 'hooks/fleet-send-work-order-guard.js');
-  const klass = path.join(ROOT, 'hooks/fleet-dispatch-class.js');
-  const env = cleanEnv({
-    AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1',
-    FLEET_ADDRESS: 'x/y/pm--claude',
-  });
-  const input = JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { task: '沒有尺寸也沒有角色' },
-  });
-  const both = runNode(guard, input, env);
-  assert.equal(both.status, 0);
-  const reason = denyReason(both.stdout);
-  assert.match(reason, /Size/);
-  assert.match(reason, /Role:/);
-  const alone = runNode(klass, input, env);
-  assert.equal(alone.status, 0);
-  assert.match(denyReason(alone.stdout), /Role:/);
-});
-
+// h07 (P0 01MA7Q5280): the guard no longer denies a brief header missing on prompt line 1 —
+// the remaining opus/fable rules (Model-Reason justification, guarded-engine reminder) flush
+// together in one payload; a header-less sonnet brief is allowed outright.
 test('dispatch-model-guard flushes every denial in one payload', () => {
   const script = path.join(ROOT, 'hooks/dispatch-model-guard.js');
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'b1-state-'));
@@ -122,20 +104,18 @@ test('dispatch-model-guard flushes every denial in one payload', () => {
   }), env);
   assert.equal(many.status, 0);
   const reason = denyReason(many.stdout);
-  assert.match(reason, /prompt line 1/);
-  assert.match(reason, /Cost/);
+  assert.match(reason, /個問題一次列齊/);
+  assert.doesNotMatch(reason, /prompt line 1/);
   assert.match(reason, /Model-Reason/);
   assert.match(reason, /guarded expensive engine/);
 
-  const one = runNode(script, JSON.stringify({
+  const headerless = runNode(script, JSON.stringify({
     tool_name: 'Agent',
     cwd: HOME,
     tool_input: { model: 'sonnet', prompt: 'do x\nRole: reviewer' },
   }), env);
-  assert.equal(one.status, 0);
-  const oneReason = denyReason(one.stdout);
-  assert.match(oneReason, /prompt line 1/);
-  assert.doesNotMatch(oneReason, /個問題一次列齊/);
+  assert.equal(headerless.status, 0);
+  assert.doesNotMatch(headerless.stdout, /"permissionDecision":"deny"/);
 
   const pass = runNode(script, JSON.stringify({
     tool_name: 'Agent',

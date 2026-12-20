@@ -284,6 +284,10 @@ run_lane() { # <world> <engine> [extra args...]
 # the dispatch clone lane-launch runs from. Running from the world repo instead
 # would make the intake repo and the dispatch clone the same directory and the
 # rail would (correctly) refuse.
+# AUTOPILOT_FAST_ROOT=off: scratch HOME lives under /tmp (or /fast/*/tmp), so
+# resolve-repo-placement.js treats it as a sandbox and refuses the default
+# /fast/<user> worktree parent (exit 3). The rail maps that to
+# "cannot resolve worktree placement" before --worktree-parent is applied.
 run_lane_real() {
   local w="$1" engine="$2"; shift 2
   local task="${LANE_TASK:-01MA1HY7AEYEPF35RGCFV7XERG}"
@@ -298,6 +302,7 @@ run_lane_real() {
     LANE_TEST_STATE="$w/state" \
     LANE_TEST_RUNS_DIR="$w/runs" \
     LANE_PIPE_CONFIG="$w/lane-pipe.env" \
+    AUTOPILOT_FAST_ROOT=off \
     AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_DATA_CLASS_LANE_MODE=off \
     AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_DISPATCH_RUNS_DIR="$w/runs" \
     AUTOPILOT_TICKET_LOCK_DIR="$w/locks" AUTOPILOT_DISPATCH_USAGE=off \

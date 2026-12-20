@@ -50,7 +50,8 @@ if [ "$MODE" = repair_retry ]; then
 fi
 if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
    || [ "$MODE" = timeout_noop_then_commit ] || [ "$MODE" = timeout_partner_seat ] \
-   || [ "$MODE" = timeout_r2_then_commit ] || [ "$MODE" = timeout_both_rounds ]; then
+   || [ "$MODE" = timeout_r2_then_commit ] || [ "$MODE" = timeout_both_rounds ] \
+   || [ "$MODE" = timeout_noop_r2_timeout_fail ]; then
   # 逾時續派 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the FIRST call is a watchdog kill —
   # the candidate commit is already on the branch and the rail preserves it as candidate_ref
   # with timed_out:true. The re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1, counted via the
@@ -99,6 +100,17 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
       # fire HERE, not only on round 1.
       [ "$_seat" = grok ] && [ "$_n_impl" -eq 2 ] && _kill_this=1
       ;;
+    timeout_noop_r2_timeout_fail)
+      # 01M9YNFBPRSPXK223V0R138HF2 sticky-flag negative shape (逾時重派後失敗, round-2
+      # flavor): call 1 (local seat) answers already_equivalent, call 2 (terra partner)
+      # also already_equivalent — round 1 falls through legitimately (the flag is 1 and
+      # STAYS 1: that is the correct verdict, not the bug). Review answers fix, so round
+      # 2 starts. Call 3 (round-2 impl) is a watchdog kill (timed_out:true) — round 2's
+      # retry_timeout fires on call 4 (a reuse dispatch) and FAILS plain. The attempt
+      # that finally stands in round 2 proceeds on neither: a stale round-1 flag must
+      # NOT carry past round 2's guard.
+      [ "$_n_impl" -eq 3 ] && _kill_this=1
+      ;;
   esac
   if [ "$_kill_this" = 1 ]; then
     echo killed-candidate >> impl.txt
@@ -110,6 +122,18 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
   fi
   if { [ "$MODE" = timeout_noop_then_commit ] || [ "$MODE" = timeout_partner_seat ]; } && [ "$_seat" = local ] && [ "$_n_impl" -eq 1 ]; then
     printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+    exit 1
+  fi
+  if [ "$MODE" = timeout_noop_r2_timeout_fail ] && { [ "$_n_impl" -eq 1 ] || [ "$_n_impl" -eq 2 ]; }; then
+    # Calls 1-2 (round 1): local already_equivalent, then the terra partner also
+    # already_equivalent — the fall-through candidate. NOOP_RETRIED blocks any further
+    # partner re-dispatch, so round 2's timed-out kill (call 3) gets the round-2
+    # retry_timeout instead (call 4), exactly the shape the findings name.
+    if [ "$_n_impl" -eq 1 ]; then
+      printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+    else
+      printf '{"status":"no_op","runner":"codex","model":"gpt-6.1-terra","no_op_kind":"already_equivalent","commit":null}\n'
+    fi
     exit 1
   fi
   if [ "$MODE" = timeout_r2_then_commit ] && [ "$_seat" = local ] && [ "$_n_impl" -eq 1 ]; then
@@ -124,6 +148,14 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
   if [ "$_reuse_n" -ge 1 ] && [ "$MODE" != timeout_always ]; then
     # The re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1): the killed attempt's candidate
     # commit is already on the branch; this attempt commits its own work on top.
+    if [ "$MODE" = timeout_noop_r2_timeout_fail ]; then
+      # The round-2 timeout retry (call 4, reuse dispatch) FAILS plain — not a kill,
+      # not a commit, not a no_op. Round 2's finally-standing attempt proceeds on
+      # neither, so round 2's guard must hold: a stale round-1 flag (the bug) would
+      # carry the run past it toward review/tests/merge.
+      printf '{"status":"failure","runner":"codex","model":"gpt-6.1-terra","commit":null,"error":"worker exited nonzero after the timeout retry"}\n'
+      exit 1
+    fi
     echo re-dispatched >> impl.txt
     git add impl.txt
     git commit -qm "re-dispatch: $TICKET_RUN_FLEET"
@@ -263,6 +295,52 @@ case "$MODE" in
     # Same, but the worker declined: no_op_kind refused.
     printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"refused","commit":null}\n'
     exit 1 ;;
+  no_op_eq)
+    # The implementer judged the work already done and the rail classified it
+    # already_equivalent. depth0-E fall-through (01M9YNFBPRSPXK223V0R138HF2): the run
+    # must NOT re-dispatch and NOT end impl_failed — it falls through to review/tests/
+    # merge on the branch tip as-is.
+    printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+    exit 1 ;;
+  no_op_eq_twice)
+    # The negative control shape: the PARTNER seat (call 2, terra) also answers
+    # already_equivalent. The cap is spent, but an already_equivalent second no_op is the
+    # rail's own verdict that the base carries the work — it must NOT end impl_failed
+    # (01M9YNFBPRSPXK223V0R138HF2): the run falls through to review/tests/merge too.
+    _m="$TICKET_RUN_FAKE_MODE_DIR/hetero-calls"
+    _n="$(cat "$_m" 2>/dev/null || echo 0)"
+    _n="$((_n + 1))"
+    printf '%s' "$_n" > "$_m"
+    if [ "$_n" -eq 1 ]; then
+      printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"unclassified","commit":null}\n'
+      exit 1
+    fi
+    printf '{"status":"no_op","runner":"codex","model":"gpt-6.1-terra","no_op_kind":"already_equivalent","commit":null}\n'
+    exit 1 ;;
+  no_op_r2_refused)
+    # 01M9YNFBPRSPXK223V0R138HF2 sticky-flag negative shape (round 2): call 1 (local) is
+    # already_equivalent, call 2 (terra partner) also already_equivalent — round 1 falls
+    # through (the cap spent), review answers fix, so round 2 starts on the next engine.
+    # Call 3 (round-2 impl) answers no_op kind=refused, the partner re-dispatch fires on
+    # call 4 and ALSO answers no_op (refused). The cap is spent on a refused partner:
+    # round 2 must stay terminal impl_failed/escalated. A round-1 fall-through flag that
+    # went STICKY would let round 2's guard sail on to review/tests/merge instead.
+    _m="$TICKET_RUN_FAKE_MODE_DIR/hetero-calls"
+    _n="$(cat "$_m" 2>/dev/null || echo 0)"
+    _n="$((_n + 1))"
+    printf '%s' "$_n" > "$_m"
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    case "$_n" in
+      1) printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+         exit 1 ;;
+      2) printf '{"status":"no_op","runner":"codex","model":"gpt-6.1-terra","no_op_kind":"already_equivalent","commit":null}\n'
+         exit 1 ;;
+      3) printf '{"status":"no_op","runner":"grok","model":"grok-4.7","no_op_kind":"refused","commit":null}\n'
+         exit 1 ;;
+      *) printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","no_op_kind":"refused","commit":null}\n'
+         exit 1 ;;
+    esac ;;
   no_op_then_committed)
     # The no_op seat answers no_op on its FIRST call; the re-dispatched partner seat commits.
     # The fake counts its OWN invocations so the test can assert the cap is exactly one.

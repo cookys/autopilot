@@ -28,7 +28,7 @@
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
 #                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
-#                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
+#                                             #   Passed to fleet-task-ref.js resolve-parent.
 #                                             #   The per-ticket lock is taken on the FINAL resolved ticket
 #                                             #   (after the fill list), before any worktree is created.
 #       [--allow-parallel]                    # bypass the per-ticket implementation lock
@@ -42,11 +42,7 @@
 #                                             #   Before any worktree: check-fleet-task-merged.js
 #                                             #   (--repo-root this checkout, --target origin/develop, --json).
 #                                             #   A merged task exits 3 (status refused, reason already_merged)
-#                                             #   unless --allow-merged. An umbrella task (AUTOPILOT_FLEET_BIN,
-#                                             #   default fleet, tasks --all --json, 20s; any parent_task_id equals
-#                                             #   this id) exits 3 (reason umbrella_task)
-#                                             #   unless --allow-umbrella. Missing fleet, timeout, bad output, or a
-#                                             #   checker failure continues and adds preflight_warning.
+#                                             #   unless --allow-merged. Checker failure adds preflight_warning.
 #       [--reclaim]                          # disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK):
 #                                             #   the disk guard then needs only 1 GiB free instead of
 #                                             #   the 20% / 100 GiB rules, so a P0 cleanup ticket still
@@ -54,7 +50,7 @@
 #                                             #   whole line "Reclaim: disk" in the --prompt-file brief.
 #       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
 #                                             #   Result JSON includes allow_merged:true.
-#       [--allow-umbrella]                    # Dispatch an umbrella task. Prefer a child task.
+#       [--allow-umbrella]                    # 已無作用，保留相容。
 #       [--fill-file <file>]                  # wake-brief text carrying the courier [fill] block.
 #                                             #   With no --fleet-task, no env task and no
 #                                             #   Fleet-Task line in the brief, the oldest listed task nobody claimed
@@ -379,8 +375,7 @@
 #                                                # already created (ticket-run's round-2 ladder
 #                                                # and timeout re-dispatch; env
 #                                                # AUTOPILOT_HETERO_REUSE_BRANCH=1 also enables
-#                                                # it). Lifts the "branch already exists" refusal
-#                                                # only: the rail attaches a worktree to the
+#                                                # it). The rail attaches a worktree to the
 #                                                # existing branch WITHOUT re-creating it, and
 #                                                # the per-attempt base becomes the branch tip the
 #                                                # previous attempt left, so the wrapper-commit
@@ -644,6 +639,40 @@ exec {HETERO_ORIG_STDERR}>&2
 # The dup is not FD_CLOEXEC. Export the number so a setsid child can close it;
 # re-exec sites close it themselves before exec so the next process does not inherit it.
 export HETERO_ORIG_STDERR
+
+# The calling launcher (scripts/lane-launch.sh) holds the engine capacity slot flock on an
+# inherited fd while the dispatch runs. This rail never uses those fds, but it spawns
+# detached children (end-sweep reap, ticket reclaim, relay step, wall-watchdog sleeper)
+# that can outlive this process: one inheriting a slot fd would keep the launcher's lock
+# alive long after cap_release (the end-sweep's timeout holds it up to 2 minutes), and
+# lanes probing the slot read a phantom holder. Close our copies of the capacity slot
+# files at startup. The launcher's own fd is a separate fd on the same open file
+# description, so this does not disturb the lock it legitimately holds for the attempt.
+# Fail-open: no /proc (masked sandbox) means nothing matches and nothing changes.
+for _lane_slot_fd in /proc/self/fd/*; do
+  _lane_slot_n="${_lane_slot_fd##*/}"
+  # Never close stdin/stdout/stderr or the diagnostic dup of the original stderr.
+  case "$_lane_slot_n" in
+    0|1|2) continue ;;
+  esac
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && [ "$_lane_slot_n" = "$HETERO_ORIG_STDERR" ] && continue
+  _lane_slot_target="$(readlink "$_lane_slot_fd" 2>/dev/null)" || continue
+  # Bash case '*' matches '/', so */engines/*/slot.* would also close
+  # .../engines/<engine>/logs/slot.stderr. Require single path components:
+  # .../engines/<engine>/slot.<id>
+  _lane_slot_name="${_lane_slot_target##*/}"
+  _lane_slot_dir="${_lane_slot_target%/*}"
+  _lane_slot_eng="${_lane_slot_dir##*/}"
+  _lane_slot_up="${_lane_slot_dir%/*}"
+  case "$_lane_slot_name" in
+    slot.*)
+      [ -n "$_lane_slot_eng" ] || continue
+      case "$_lane_slot_up" in
+        engines|*/engines) eval "exec ${_lane_slot_n}>&-" 2>/dev/null || true ;;
+      esac
+      ;;
+  esac
+done
 
 # Full original argv, before any shift. Bench-window re-exec rebuilds the next
 # engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
@@ -955,26 +984,13 @@ FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task 
 FLEET_TASK_CLI=0       # 1 only when --fleet-task was on the command line (preflight does not follow an inherited id)
 ALLOW_PARALLEL=0
 ALLOW_MERGED=0         # --allow-merged: a task already on origin/develop may still dispatch
-ALLOW_UMBRELLA=0       # --allow-umbrella: a task that already has children may still dispatch
-PREFLIGHT_WARNING=""   # fail-open note for the merged / umbrella checks; empty when both ran clean
+PREFLIGHT_WARNING=""   # fail-open note for the merged check; empty when it ran clean
 RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
 REUSE_WORKTREE=""
 REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the branch already exists; attach, do not re-create
-# Branch continuation (intake pipelines re-dispatching onto a branch an earlier round already
-# created — ticket-run's second round and no_op re-dispatch): the parent rail exports
-# AUTOPILOT_HETERO_REUSE_BRANCH=1 for exactly that redispatch. It lifts the branch-exists
-# refusal below ONLY — the worktree is still new (created at the branch's CURRENT tip) and
-# the per-attempt delta is still measured from the resolved reuse tip, never from --base
-# (the content gates keep scanning from --base; see CONTENT_BASE_SHA). A flag-less
-# call keeps refusing a pre-created branch (do not pre-create it). When another worktree
-# holds the branch checked out, the attach refuses and the rail continues on a new branch
-# `<BRANCH>-c<nonce>` (the nonce is mktemp's per-call random suffix ONLY — no PID — so a
-# concurrent re-dispatch computes a different name and can never pre-register this one) at
-# the branch's current tip — the holder is never read, locked or modified (see the attach
-# block). The continuation section deletes nothing: a failed add leaves its residue for
-# scripts/reap-dispatch-worktrees.sh.
+# Existing branches attach at their current tip; occupied branches use a continuation.
 BRANCH_REUSE="${AUTOPILOT_HETERO_REUSE_BRANCH:-0}"
 case "$BRANCH_REUSE" in
   1|true|TRUE|yes|YES) BRANCH_REUSE=1 ;;
@@ -1498,6 +1514,22 @@ AFTER_RUN_DONE=0            # 1 once the hook path ran to completion (or the rec
 AFTER_RUN_REEXEC=0          # 1 when this process is a redispatch re-exec: only a NON-FINAL re-exec stands down (a marker that reaches a classified final result IS the final process — MUST-FIX reexec-closeout-owner)
 AFTER_RUN_TICKET_RUN=""     # --after-run-ticket-run: the ticket-run path handed to the hook as LANE_TICKET_RUN
 AFTER_RUN_SIGNALLED=0       # 1 when an INT/TERM/HUP interrupted this process mid-attempt: the hook must not run (unknown)
+# --- fleet relay step (Fleet-Task 01MA7HJ529XH7T30KWVQ6XN7A5, relay plan § Autopilot; review
+# r1 fix round: detached AFTER both locks are released — never from cleanup(), never under a
+# held lock). Opt-in ONLY: when the caller exports FLEET_RELAY_STEP (an executable path, never
+# run through a shell) AND a 26-char ticket id resolved, the dispatcher calls it EXACTLY ONCE
+# per dispatch — every terminal outcome (committed, verify_failed, no_op, ...) AND every early
+# refusal (precondition_failed, capability_refused, lane_busy, ...) — as
+# `"$FLEET_RELAY_STEP" <26-char ticket id>`, detached (setsid, own session, stdin /dev/null,
+# stdout+stderr to one log file, inherited fds closed) and NEVER waited on. No new blocking:
+# a dispatch with no seam and/or no ticket id runs exactly as before. A NON-FINAL redispatch
+# re-exec never calls it (the re-exec chain replaces this process; the final process does).
+# Failure changes NOTHING: no stderr line, no result change, no exit-code change (the relay
+# runs detached — its rc cannot be observed without waiting, which the design forbids); the
+# log path goes to stderr as relay_step_log= when the call is spawned, and the relay's own
+# output lands in that file. Review/chain sub-steps (review-class seats) never call it.
+FLEET_RELAY_DONE=0          # 1 once the relay spawn was made (or the seam/ticket/reexec gate closed it)
+FLEET_RELAY_LOG=""          # log file the detached relay's stdout+stderr land in (one per dispatch)
 LANE_ADMISSION_REPO_ROOT="" # item 11 admission snapshot: the absolute intake repo (--repo-root), frozen at flag validation
 LANE_ADMISSION_HETERO_CLONE="" # item 11 admission snapshot: the absolute dispatch clone (main checkout), frozen at flag validation
 LANE_CALLER_CHECKOUT=""     # item 11: the dispatch clone's toplevel, captured from the caller's cwd BEFORE cd "$REPO_ROOT" (after the cd it would always equal REPO_ROOT)
@@ -1938,6 +1970,19 @@ cleanup() {
   # Release the digest:<ticket> fleet lock FIRST: from the moment the lane ends, a refill
   # round must be able to see the ticket as free (success, failure and timeout alike).
   declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
+  # Release the ticket-lock fds BEFORE the relay spawn below (review r1 fix round): flock is
+  # held on the OPEN DESCRIPTOR, so the relay — which takes the ticket as its next step — must
+  # never observe this lane still holding it. The closes are idempotent (the relay subshell
+  # repeats them for its own copies).
+  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+  # Fleet relay step (relay plan § Autopilot; review r1 fix): AFTER both locks are released —
+  # the digest lock above and the ticket fds just closed — so the relay can re-enter this
+  # ticket the moment it is spawned (its flock -n probe MUST succeed). Exactly once per
+  # dispatch (FLEET_RELAY_DONE): cleanup is the process-wide exit funnel, so every terminal
+  # outcome AND every early refusal (die_precondition, lane_busy, ...) lands here. Never
+  # changes _cleanup_entry_rc.
+  fleet_relay_step || true
   dispatch_residue_closeout || true
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_entry_rc"
   release_local_lease || true
@@ -2300,6 +2345,73 @@ dispatch_is_review_class() {
   return 1
 }
 
+# fleet_relay_step — SPAWN "$FLEET_RELAY_STEP" <ticket id> detached, ONCE per dispatch (relay
+# plan § Autopilot; Fleet-Task 01MA7HJ529XH7T30KWVQ6XN7A5; review r1 fix round). Single
+# executable, never a shell. MUST be called only AFTER both locks are released — cleanup() is
+# the only call site: it calls this after _digest_lock_release and after the ticket-lock fd
+# closes, so every terminal outcome AND every early refusal (ticket lane_busy, digest
+# lane_busy, die_precondition, ...) lands on that one lock-free call (review r2: the digest
+# lane_busy branch used to call inline while the parent still held the ticket flock — the
+# child's fd close cannot release the parent's lock, and the inline FLEET_RELAY_DONE made
+# cleanup skip the relay for good). The relay takes the ticket as its next step, so it must
+# never observe this lane still holding the flock. Skips silently when the seam is unset, not an
+# executable file, this process already spawned it (FLEET_RELAY_DONE), the seat is review-class
+# (review/chain sub-steps never call the relay and never write relay state), a NON-FINAL
+# redispatch re-exec stands down (AFTER_RUN_REEXEC=1 with no classified outcome: the re-exec
+# chain replaces this process, the final process owns the one spawn), or no 26-char ticket id
+# resolved (no id to hand over: skip, never block — the dispatch itself adds no requirement).
+# The spawn: setsid (own session), stdin /dev/null, stdout+stderr to ONE log file, inherited
+# fds closed (the exec closes HETERO_ORIG_STDERR and the two lock fds before exec), never
+# waited on — the dispatch neither blocks on the relay nor can observe its rc (a failure or a
+# long sleep changes NOTHING: no result change, no exit-code change; the log path goes to
+# stderr as one relay_step_log= line). Seat/session identity vars are stripped from the
+# relay's env (FLEET_SEAT FLEET_MEMBER FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+# CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_CHILD_SESSION_ID
+# CHILD_SESSION_ID) so the relay never inherits a wrong seat identity; FLEET_RELAY_STEP itself
+# is unset in the relay's env (it is not a fleet-seat var the relay needs).
+fleet_relay_step() {
+  local seam="${FLEET_RELAY_STEP:-}"
+  [ -n "$seam" ] || return 0
+  [ "${FLEET_RELAY_DONE:-0}" -eq 1 ] && return 0
+  [ -x "$seam" ] && [ ! -d "$seam" ] || return 0
+  # Review/chain sub-steps are exempt (review r1 item C): the reviewer seat's dispatch is not
+  # the ticket's implementation step, and a relay call from it would race the real one.
+  dispatch_is_review_class && return 0
+  if [ "${AFTER_RUN_REEXEC:-0}" -eq 1 ] && [ -z "${OUTCOME_STATUS:-}" ]; then
+    return 0
+  fi
+  local ticket="${HETERO_FLEET_TASK_ID:-}"
+  # Only a 26-char ULID is handed over; an unresolvable id means no call, never a block.
+  [[ "$ticket" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 0
+  FLEET_RELAY_DONE=1
+  local log="${FLEET_RELAY_LOG:-}"
+  if [ -z "$log" ]; then
+    log="$(mktemp -t "hetero-relay-${ticket}-XXXXXX" 2>/dev/null)" || {
+      printf 'dispatch-hetero: relay_step_log mktemp failed; relay not called\n' >&"${HETERO_ORIG_STDERR:-2}"
+      return 0
+    }
+    FLEET_RELAY_LOG="$log"
+  fi
+  # One stderr line naming the log (original stderr: later stages may point fd 2 elsewhere).
+  printf 'dispatch-hetero: relay_step_log=%s\n' "$log" >&"${HETERO_ORIG_STDERR:-2}" || true
+  # Detached spawn (review r1 item B): own session, stdin /dev/null, stdout+stderr to the log,
+  # inherited fds closed (HETERO_ORIG_STDERR + the ticket lock fds — same close idiom the
+  # end-sweep detached children use), backgrounded and NEVER waited: the dispatch does not
+  # block on the relay and cannot observe its rc. The exec's redirections apply to the exec'd
+  # process; the subshell's own fds stay closed across it.
+  (
+    [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+    [ -z "${HETERO_ORIG_STDERR:-}" ] || { exec {HETERO_ORIG_STDERR}>&-; } 2>/dev/null || true
+    unset FLEET_SEAT FLEET_MEMBER FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS \
+      CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID \
+      AUTOPILOT_CHILD_SESSION_ID CHILD_SESSION_ID
+    exec setsid env -u FLEET_RELAY_STEP timeout 60 "$seam" "$ticket" </dev/null >>"$log" 2>&1
+  ) &
+  disown 2>/dev/null || true
+  return 0
+}
+
 # dispatch_record_write_mode_mismatch — C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG). RECORD ONLY:
 # compares what this round NEEDS with what the runner ACTUALLY runs under, and when they
 # disagree stamps the manifest `mode_mismatch` object and prints ONE stderr warn line. No new
@@ -2383,7 +2495,7 @@ task_fail_line_mode() {
     verify_timeout) printf '%s' skip; return 0 ;;
     # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
     # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
-    umbrella_task|already_merged) printf '%s' skip; return 0 ;;
+    already_merged) printf '%s' skip; return 0 ;;
   esac
   if [ "$status" = "no_op" ] && [ "${OUTCOME_EXIT:-1}" = "0" ]; then
     printf '%s' skip
@@ -5175,7 +5287,7 @@ while [ $# -gt 0 ]; do
       FLEET_TASK_ARG="$2"; FLEET_TASK_CLI=1; shift 2 ;;
     --allow-parallel) ALLOW_PARALLEL=1; shift ;;
     --allow-merged) ALLOW_MERGED=1; shift ;;
-    --allow-umbrella) ALLOW_UMBRELLA=1; shift ;;
+    --allow-umbrella) shift ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --fill-file) FILL_FILE_ARG="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
@@ -6042,7 +6154,7 @@ esac
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
 # --- ticket resolution: ONE implementation for every consumer (the per-ticket lock below, the
-# fill list, fleet-task-ref resolve-parent, pm-check and the manifest). Precedence: --fleet-task,
+# fill list, fleet-task-ref resolve-parent and the manifest). Precedence: --fleet-task,
 # AUTOPILOT_FLEET_TASK, AUTOPILOT_UPSTREAM_TASK_ID, the [fill] list claim, then the brief's
 # Fleet-Task line — exactly lib/fleet-task-ref.js resolveParentTaskId plus the fill source.
 # AUTOPILOT_FLEET_TASK=none means "resolved, no task" (dispatch_export_attribution) and stops
@@ -6050,8 +6162,8 @@ esac
 # caller error: die_precondition (exit 2) instead of silently resolving empty and skipping the
 # lock. An explicitly passed --fleet-task is still validated by the parser (26-char ULID).
 # The function assigns FLEET_TASK_RESOLVED in the PARENT shell (called directly, never in a
-# command substitution, so the fill-claim side effect on FLEET_TASK_ARG — which pm-check and
-# the ledger read — survives) and prints nothing.
+# command substitution, so the fill-claim side effect on FLEET_TASK_ARG — which the ledger
+# reads — survives) and prints nothing.
 _ticket_resolved() {
   FLEET_TASK_RESOLVED=""
   local v="${FLEET_TASK_ARG:-}"
@@ -6157,6 +6269,10 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       [[ "$_ticket_holder" =~ ^[0-9]+$ ]] || _ticket_holder=null
       flock -u "$_ticket_meta_fd"
       exec {_ticket_meta_fd}>&-
+      # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE,
+      # detached, AFTER both of this process's lock fds are closed — the contender's flock -n
+      # probe from the relay MUST succeed, so no held fd may survive into the spawn.
+      fleet_relay_step || true
       printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\n' "$FLEET_TASK_RESOLVED" "$_ticket_holder"
       exit 0
     fi
@@ -6228,6 +6344,13 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
 ' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
         if [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
           echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
+          # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE.
+          # NO inline call here (review r2 fix): the parent STILL HOLDS the ticket flock on
+          # _ticket_lock_fd and the EXIT trap has not run yet, so a child closing its own copy
+          # of the fd cannot release the parent's lock — and the one inline call would set
+          # FLEET_RELAY_DONE, making cleanup skip the relay after it closes the fds for real.
+          # cleanup() below calls fleet_relay_step after _digest_lock_release and after the
+          # ticket fds close: the relay's flock -n probe then sees the lock free.
           printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
           exit 0
         fi
@@ -6698,27 +6821,9 @@ fi
 _gate_cwd="${SCRATCH_WORK_DIR:-$(pwd)}"
 _gate_prompt="${SCRATCH_WORK_DIR:+$SCRATCH_WORK_DIR/brief.md}"
 _gate_prompt="${_gate_prompt:-$PROMPT_FILE}"
-# Fleet-Task gate (P4): before any worktree or runner launch, require open Fleet-Task unless exempt.
-_pm_repo="${REPO_ROOT:-}"
-if [ -z "$_pm_repo" ]; then
-  _pm_repo="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P 2>/dev/null || true)"
-fi
-_pm_out_err="$(mktemp -t dispatch-hetero-pm-XXXXXX)"
-# AUTOPILOT_PARENT_RUN_ID was exported for children above; the gate must see the caller's original value or every run looks inherited.
-if _pm_resolved="$(AUTOPILOT_PARENT_RUN_ID="${LINEAGE_PARENT:-}" node "$SELF_DIR/lib/fleet-task-ref.js" pm-check \
-    --repo-root "${_pm_repo:-$PWD}" \
-    ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
-    --prompt-file "$_gate_prompt" \
-    --bin-stub "${BIN_SUPPLIED:-0}" 2>"$_pm_out_err")"; then
-  if [ -s "$_pm_out_err" ]; then cat "$_pm_out_err" >&2 || true; fi
-  [ -n "$_pm_resolved" ] && [ -z "${FLEET_TASK_ARG:-}" ] && FLEET_TASK_ARG="$_pm_resolved"
-  rm -f "$_pm_out_err" 2>/dev/null || true
-else
-  _pm_msg="$(tr '\n' ' ' < "$_pm_out_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
-  rm -f "$_pm_out_err" 2>/dev/null || true
-  die_precondition "${_pm_msg:-Fleet-Task precondition failed}"
-fi
-unset _pm_repo _pm_out_err _pm_resolved _pm_msg
+# Fleet-Task precondition gate: REMOVED on PM ruling 2026-12-19 (01MA7Q5280E081C83MCY7SBA7E) —
+# the 79-block stats showed it pure cost (missing id -> exit 2, no dispatch). Ticket-id resolution
+# above (_ticket_resolved) and the umbrella preflight below remain.
 # CN gate endpoint when --endpoint is empty: pi routes through its provider (a registered endpoint row), every other runner by name.
 _gate_default_endpoint() { if [ "$RUNNER" = pi ]; then printf %s "${PI_RPC_PROVIDER:-minimax}"; else printf %s "$RUNNER"; fi; }
 _gate_exam_args=()
@@ -7468,8 +7573,7 @@ else
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN (install Antigravity CLI or pass --agy-bin)"
 fi
 
-# T5: a --fleet-task that already landed on origin/develop, or that is an umbrella
-# (some other task's parent_task_id), does not get a new branch. Both checks fail open.
+# T5: a --fleet-task already landed on origin/develop does not get a new branch.
 fleet_task_preflight() {
   [ "${FLEET_TASK_CLI:-0}" -eq 1 ] || return 0
   _pf_warn() {
@@ -7489,7 +7593,7 @@ fleet_task_preflight() {
     record_task_fail_line "$1" "" "$1"
     exit 3
   }
-  local repo merged_out merged_rc parsed kind sha fleet_out fleet_rc umb fleet_bin
+  local repo merged_out merged_rc parsed kind sha
   # This checkout only. A leaked GIT_DIR must not make origin/develop mean another repo.
   repo="$(env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$repo" ] || repo="."
@@ -7522,46 +7626,7 @@ fleet_task_preflight() {
   else
     _pf_warn "check-fleet-task-merged 無法判斷（rc ${merged_rc}），照常派工"
   fi
-  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
-  if ! command -v "$fleet_bin" >/dev/null 2>&1; then
-    _pf_warn "fleet 不在 PATH，傘形單檢查略過"
-    return 0
-  fi
-  fleet_out="$(timeout 20 "$fleet_bin" tasks --all --json 2>/dev/null)"
-  fleet_rc=$?
-  if [ "$fleet_rc" -ne 0 ]; then
-    _pf_warn "fleet tasks --all --json 失敗（rc ${fleet_rc}），傘形單檢查略過"
-    return 0
-  fi
-  umb="$(printf '%s' "$fleet_out" | node -e '
-    let s = "";
-    process.stdin.on("data", (d) => { s += d; });
-    process.stdin.on("end", () => {
-      let j;
-      try { j = JSON.parse(s); } catch (e) { process.stdout.write("bad"); return; }
-      const rows = Array.isArray(j) ? j : (j && Array.isArray(j.tasks) ? j.tasks : null);
-      if (!rows) { process.stdout.write("bad"); return; }
-      const id = process.argv[1];
-      const hit = rows.some((t) => {
-        if (!t || typeof t !== "object") return false;
-        const p = t.parent_task_id != null && t.parent_task_id !== "" ? String(t.parent_task_id)
-          : (t.parent_id != null && t.parent_id !== "" ? String(t.parent_id) : "");
-        return p === id;
-      });
-      process.stdout.write(hit ? "umbrella" : "clear");
-    });
-  ' "$FLEET_TASK_ARG")"
-  case "$umb" in
-    umbrella)
-      # A --fleet-readonly dispatch opens no branch, and umbrella tasks are the ones most
-      # often parked waiting on a readback (PM 01M9PG7V95): it is never refused as umbrella.
-      if [ "$ALLOW_UMBRELLA" -ne 1 ] && [ "$FLEET_READONLY" -ne 1 ]; then
-        _pf_refuse "umbrella_task" "傘形單不開新分支，請派到子單：fleet dispatch <自己席位> --parent ${FLEET_TASK_ARG:-<傘形單號>} --size S -- '<子項內容>'，再用子單號重跑；確定要在傘形單上做加 --allow-umbrella" ""
-      fi
-      ;;
-    clear) ;;
-    *) _pf_warn "fleet tasks 輸出無法解析，傘形單檢查略過" ;;
-  esac
+
 }
 
 fleet_task_preflight
@@ -8616,9 +8681,6 @@ REUSE_BRANCH_PRE_TIP=""
 REUSE_BRANCH_CONTINUATION=0
 if [ -z "$REUSE_WORKTREE" ] \
   && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  if [ "$REUSE_BRANCH" -ne 1 ] && [ "$BRANCH_REUSE" -ne 1 ]; then
-    die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one)"
-  fi
   # --reuse-branch: the branch owner (ticket-run's round-2 ladder / timeout re-dispatch)
   # already created this branch. Attach instead of refusing:
   #   - the worktree attaches with `git worktree add <path> <branch>` (no -b): the branch
@@ -9926,6 +9988,36 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] \
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
 fi
+# Record a continuation on its predecessor only after the new branch exists.
+if [ "${BASE_SUPPLIED:-0}" -eq 1 ] && [ "$BASE_INPUT" != "$BRANCH" ]; then
+  _sup_base="${BASE_INPUT#refs/heads/}"
+  case "$_sup_base" in
+    lane/*|hetero/lane/*)
+      git worktree list --porcelain -z | node -e '
+        const fs = require("fs"), path = require("path");
+        const [base, next] = process.argv.slice(1);
+        const entries = fs.readFileSync(0, "utf8").split("\0");
+        let dir = "";
+        for (const entry of entries) {
+          if (entry.startsWith("worktree ")) dir = entry.slice(9);
+          if (entry !== `branch refs/heads/${base}` || !dir) continue;
+          const marker = path.join(dir, ".autopilot-worktree");
+          try {
+            const st = fs.lstatSync(marker);
+            if (!st.isFile() || st.isSymbolicLink() || (process.getuid && st.uid !== process.getuid())) break;
+            const text = fs.readFileSync(marker, "utf8");
+            if (!text.endsWith("\n") || !text.split("\n").includes(`branch=${base}`)) break;
+            const lines = text.split("\n").filter((line) => line && !line.startsWith("superseded_by="));
+            const tmp = `${marker}.superseded-${process.pid}`;
+            try { fs.writeFileSync(tmp, `${lines.join("\n")}\nsuperseded_by=${next}\n`, { flag: "wx", mode: st.mode }); fs.renameSync(tmp, marker); }
+            finally { try { fs.unlinkSync(tmp); } catch {} }
+          } catch (e) { process.stderr.write(`superseded marker: ${e.message}\n`); }
+          break;
+        }
+      ' "$_sup_base" "$BRANCH" || true
+      ;;
+  esac
+fi
 # Release the refill selector as soon as the new branch is visible.
 if [[ ${AUTOPILOT_REFILL_ROTATION_FD:-} =~ ^[0-9]+$ ]]; then
   flock -u "$AUTOPILOT_REFILL_ROTATION_FD" || _wt_lock_fail "cannot release refill rotation lock"
@@ -9954,7 +10046,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
   _wt_reg_activate
 fi
 DIFF_BASE_SHA="$BASE_SHA"
-# --reuse-branch: the per-attempt base (wrapper-commit detection, shortstat, tip_verify)
+# Existing branch: the per-attempt base (wrapper-commit detection, shortstat, tip_verify)
 # is the branch tip this attempt attaches onto (re-read under the branch-existence lock
 # above), NOT the caller's --base: the worker inherits the branch with the previous
 # attempt's commits already on it, and the round's own accounting must judge only THIS
@@ -9967,8 +10059,7 @@ DIFF_BASE_SHA="$BASE_SHA"
 # edits dirty. The same holds for a branch continuation (REUSE_BRANCH_CONTINUATION):
 # the new `<BRANCH>-c<nonce>` branch is created AT that tip, so the per-attempt base is
 # still the tip, not --base.
-if [ \( "$REUSE_BRANCH" -eq 1 \) -o \( "$BRANCH_REUSE" -eq 1 \) ] \
-   && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
+if [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
   DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
 fi
 # CONTENT gates (check-hands-commit.js, the self-commit secret scan, the strict
@@ -11021,6 +11112,12 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #                   ENABLE_TOOL_SEARCH are set explicitly on the exec env line. When
 #                   --gate-rules is armed, AUTOPILOT_LIVE_DIR (or XDG_RUNTIME_DIR) lets
 #                   hooks/per-turn-gate.js locate the armed gate file.
+#                   CCSHIM_STUB_ARGV_FILE, CCSHIM_STUB_ENV_FILE, CCSHIM_STUB_ENVELOPE and
+#                   CCSHIM_SCOPE_ENV_FILE are the cc-shim test-fixture seams (same shape as
+#                   GROK_FIXTURE_HELPER / AGY_FIXTURE_HELPER above): the suite's stub claude
+#                   records its argv, headers and envelope text through these paths, which the
+#                   worker's `env -i` would otherwise drop. Set ONLY by test harnesses;
+#                   production never sets them.
 #   claude-native — legacy seeded path needs CLAUDE_CODE_OAUTH_TOKEN (seat token, PM 01M7975S),
 #                   AUTOPILOT_TOKEN_SEAT, AUTOPILOT_SESSION_MODE_DIR; active account-registry
 #                   path spawns node scripts/claude-account.js run (which applies its own strict
@@ -11046,7 +11143,12 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #   cursor / kimi (broker) — broker socket / work-root locators read by cursor-broker-run.js.
 #   pi            — PI_RPC_* supervisor knobs, PI_MODELS_JSON, PI_CODING_AGENT_DIR, plus only
 #                   the active PI_RPC_PROVIDER's token/endpoint variable.
-WORKER_ENV_ALLOWLIST_CCSHIM=()
+WORKER_ENV_ALLOWLIST_CCSHIM=(
+  CCSHIM_STUB_ARGV_FILE
+  CCSHIM_STUB_ENV_FILE
+  CCSHIM_STUB_ENVELOPE
+  CCSHIM_SCOPE_ENV_FILE
+)
 WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY=(
   CLAUDE_CODE_OAUTH_TOKEN
   AUTOPILOT_TOKEN_SEAT
@@ -14315,6 +14417,11 @@ dispatch_detached_run() {
     # is durable. The parent's cleanup writes the unknown verdict ONLY when the child died
     # before running the hook, so at most one process ever calls it (receipt + DONE dedup).
     declare -p AFTER_RUN_CMD AFTER_RUN_TIMEOUT_INPUT AFTER_RUN_TIMEOUT_SECS AFTER_RUN_TIMEOUT_SOURCE LANE_ATTEMPT_ID LANE_RUNS_DIR AFTER_RUN_RECEIPT AFTER_RUN_IMPL_JSON AFTER_RUN_CLASS AFTER_RUN_DONE AFTER_RUN_REEXEC AFTER_RUN_TICKET_RUN LANE_ADMISSION_REPO_ROOT LANE_ADMISSION_HETERO_CLONE 2>/dev/null || true
+    # Fleet relay step (relay plan § Autopilot): the exactly-once guard must cross the setsid
+    # boundary with the hook state — the detached child owns the one relay spawn when its result
+    # is durable; the parent's cleanup skips on a DONE the child already set. The log path
+    # crosses too, so a second spawn in the same dispatch reuses the one log file.
+    declare -p FLEET_RELAY_DONE FLEET_RELAY_LOG 2>/dev/null || true
     # H01 registry wiring state + seam (plan 2026-12-18-wt-registry-a01-a02.md step 5): the
     # detached child runs the closeout (dispatch_residue_closeout -> _wt_reg_closeout), so the
     # seam env, the resource identity and the create/activate trace must cross the setsid
@@ -14348,7 +14455,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook 2>/dev/null || true
+      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step 2>/dev/null || true
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.

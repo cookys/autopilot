@@ -494,26 +494,6 @@
    "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
   },
   {
-   "file": "scripts/probes/p4.sh",
-   "match": "TMPDIR_PROBE=\"$(mktemp -d -t probe-p4.XXXXXX)\"",
-   "reason": "Probe fixture directory removed by the following EXIT trap."
-  },
-  {
-   "file": "scripts/probes/p4.sh",
-   "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
-   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-  },
-  {
-   "file": "scripts/probes/p4.sh",
-   "match": "export HOME=\"$TMPDIR_PROBE/home\"",
-   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-  },
-  {
-   "file": "scripts/probes/p4.sh",
-   "match": "STUB_FLEET=\"$TMPDIR_PROBE/fleet-stub.sh\"",
-   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-  },
-  {
    "file": "hooks/claude-home-read-guard.js",
    "match": "const dir = path.join",
    "reason": "Read-only lookup of card exception state; allocates nothing."

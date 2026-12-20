@@ -13,10 +13,10 @@
  * caller wrote them, so the audit stays truthful.
  *
  * The shed decision itself is computed by `applyShedRouting` from
- * fleet-dispatch-class.js (d11a0ad1c) on a throwaway copy, so both dispatch
- * paths share one implementation and cannot drift. A `Shed: skipped`
- * outcome (Engine-Pin:, existing Shed: line, stale/missing signal,
- * AUTOPILOT_SHED_ROUTE=0, non-mechanical brief) passes silently.
+ * lib/shed-routing.js on a throwaway copy, so both dispatch paths share one
+ * implementation and cannot drift. A `Shed: skipped` outcome (Engine-Pin:,
+ * existing Shed: line, stale/missing signal, AUTOPILOT_SHED_ROUTE=0,
+ * non-mechanical brief) passes silently.
  *
  * Malformed stdin JSON -> exit 0 silently (fail-open).
  */
@@ -24,8 +24,7 @@
 
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
-const { applyShedRouting } = require('./fleet-dispatch-class.js');
-const { longCallDeny } = require('./_shared/long-call.js');
+const { applyShedRouting } = require('./lib/shed-routing.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 require('./_shared/hook-log.js').armStats('agent-dispatch-shed', module);
@@ -130,11 +129,6 @@ function main() {
     return;
   }
   try {
-    const blocked = longCallDeny(input, process.env);
-    if (blocked) {
-      process.stdout.write(`${JSON.stringify(blocked)}\n`);
-      return;
-    }
     const out = decide(input);
     if (out) {
       const hso = out.hookSpecificOutput;

@@ -1490,26 +1490,9 @@ if [[ "$RUNNER" = "cursor" ]]; then
   cursor_is_family_alias "$MODEL" && die_precondition "--model for --runner cursor must be a full cursor-agent model id, not a family alias (got: $MODEL); see cursor-agent --list-models"
 fi
 [[ -n "$PROMPT_FILE" && -r "$PROMPT_FILE" ]] || die_precondition "--prompt-file is required and must be readable"
-# PM Console hard block: before any runner probe/launch, require open Fleet-Task unless exempt.
-_pm_repo="${REPO_ROOT:-}"
-if [ -z "$_pm_repo" ]; then
-  _pm_repo="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P 2>/dev/null || true)"
-fi
-_pm_out_err="$(mktemp -t dispatch-author-pm-XXXXXX)"
-if _pm_resolved="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-ref.js" pm-check \
-    --repo-root "${_pm_repo:-$PWD}" \
-    ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
-    --prompt-file "$PROMPT_FILE" \
-    --bin-stub "${BIN_SUPPLIED:-0}" 2>"$_pm_out_err")"; then
-  if [ -s "$_pm_out_err" ]; then cat "$_pm_out_err" >&2 || true; fi
-  [ -n "$_pm_resolved" ] && [ -z "${FLEET_TASK_ARG:-}" ] && FLEET_TASK_ARG="$_pm_resolved"
-  rm -f "$_pm_out_err" 2>/dev/null || true
-else
-  _pm_msg="$(tr '\n' ' ' < "$_pm_out_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
-  rm -f "$_pm_out_err" 2>/dev/null || true
-  die_precondition "${_pm_msg:-PM Console requires an open Fleet-Task}"
-fi
-unset _pm_repo _pm_out_err _pm_resolved _pm_msg
+# PM Console Fleet-Task admission gate (pm-check): REMOVED on PM ruling 2026-12-19
+# (01MA7Q5280E081C83MCY7SBA7E) — pure cost per block stats. Ticket-id resolution below
+# (resolve-parent) is untouched.
 # d-1dfcf757 / 01M7E2A1: operator-based cloud gate checks endpoint, workdir and brief before spawn.
 _tfg_msg="$(node "$_AUTHOR_SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"

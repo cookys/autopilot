@@ -183,7 +183,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/ask-decision.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/ask-decision.js"
           }
         ]
       },
@@ -205,22 +205,11 @@
         ]
       },
       {
-        "matcher": "Bash|mcp__fleet__task_progress|mcp__fleet__task_result",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh waiting-typed-guard",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
         "matcher": "Write|Edit",
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lane-rule-landing-guard.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lane-rule-landing-guard.js",
             "timeout": 12,
             "onFailure": "continue"
           }
@@ -231,17 +220,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/dispatch-model-guard.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/dispatch-model-guard.js"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
             "timeout": 5,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/agent-dispatch-shed.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/agent-dispatch-shed.js"
           },
           {
             "type": "command",
@@ -256,7 +245,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pii-read-guard.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/pii-read-guard.js",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -273,29 +262,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__fleet__dispatch",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-dispatch-class.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__fleet__task_result|mcp__fleet__task_comment|mcp__fleet__send",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh fleet-quota-wait-guard",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -330,7 +297,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap pm-terminal-call-guard"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
           },
           {
             "type": "command",
@@ -338,7 +305,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-self-cap.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-self-cap.js",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -375,7 +342,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -386,7 +353,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/native-msg-record.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/native-msg-record.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -587,7 +554,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/decision-unbound-stop.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/decision-unbound-stop.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -645,7 +612,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js",
             "timeout": 60
           },
           {
@@ -660,7 +627,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
             "timeout": 5,
             "onFailure": "continue"
           },

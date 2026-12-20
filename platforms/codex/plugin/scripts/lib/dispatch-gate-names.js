@@ -3,7 +3,6 @@
 // rails (refusal log) and scripts/dispatch-gate-stats.js.
 const RULES = [
   ['cn_model_dispatch_barred', 'cn-gate'],
-  ['umbrella_task', 'umbrella'],
   ['already_merged', 'already-merged'],
   ['branch already exists', 'branch-exists'],
   ['--model is required', 'model-required'],

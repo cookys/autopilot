@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-refill-pinned-seat.md@6788355b8531d7cc3b4a8cd0af53fc10482eeff9#refill-pinned-seat",
+  "plan_base_sha": "6788355b8531d7cc3b4a8cd0af53fc10482eeff9",
+  "trio_artifact": "trio-refill-pinned-seat.json",
+  "pm_ruling": "01MA8AQTAHF2576FVR06953AYX",
+  "note": "PM ruling 01MA8AQTAHF2576FVR06953AYX: one single-seat SHIP-AS-IS review (of 9251c26323d0d875980615dd22a8892b69eb0252) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "refill-pinned-seat",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9251c26323d0d875980615dd22a8892b69eb0252",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=resolver field parsing and retry eligibility in both script copies; evidence=validated 0x1f separators preserve empty endpoints and explicit locality flags, and all four failure fields use strict equality without trimming; conclusion=both specified defects are corrected consistently and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-gYKyRl",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "90605615a36868548aaf4a7c5eb2dd25a8bf20089ab7db3be387e9f14f6d5621",
+      "head_sha": "9251c26323d0d875980615dd22a8892b69eb0252"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "5a001675d711a391716f562cf971e77f4e840e33",
+      "after": "4ae100277f9a8e5a05add613bb5b7848cde04466"
+    },
+    {
+      "path": "scripts/lib/dispatch-skip.js",
+      "mode": "100644",
+      "before": "8ffa9f84bd99dffa839a3b1e17702a01849d6852",
+      "after": "94f53444735a3feb2097b4895fc28139bcb2b481"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "8d8154b1d1210b515142b25d0c68fa9cd306aa2a",
+      "after": "68ae96a7a11152dc225a8c798c4bbaa8b533a364"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "0040f228c031a545af3d67de2bc40b5955f9946c",
+      "after": "8dc42f52cd41a7e6173778da9f0624b5a716ec02"
+    }
+  ]
+}

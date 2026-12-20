@@ -82,7 +82,6 @@ const familyGate = require('./lib/review-family-gate');
 const cnGate = require('./lib/cn-model-dispatch-gate');
 const { loadContextFiles, renderContextBlock } = require('./lib/plan-review-context');
 const LAYOUT = require('./lib/repo-layout.js'); // work-record locations (plans dir, projects index) come from the registry
-const { resolvePmGate } = require('./lib/fleet-task-ref');
 
 const SCRIPT_DIR = __dirname;
 const DISPATCH_AUTHOR = path.join(SCRIPT_DIR, 'dispatch-author.sh');
@@ -2481,18 +2480,8 @@ function main() {
     // The plan is read exactly once; the same Buffer feeds provenance, --expect-revision,
     // plan_sha256 and the seat prompts.
     var planBytes = fs.readFileSync(opts.planFile);
-    const pmGate = resolvePmGate({
-      repoRoot: opts.repoRoot,
-      fleetTaskArg: opts.fleetTask || '',
-      text: planBytes.toString('utf8'),
-    });
-    if (!pmGate.allowed) {
-      throw new CliError(pmGate.reason, 2);
-    }
-    if (pmGate.note) process.stderr.write(`dispatch-plan-review: ${pmGate.note}\n`);
-    if (pmGate.taskId && (!process.env.AUTOPILOT_FLEET_TASK || process.env.AUTOPILOT_FLEET_TASK === 'none')) {
-      process.env.AUTOPILOT_FLEET_TASK = pmGate.taskId;
-    }
+    // The PM Console Fleet-Task admission gate (resolvePmGate) was removed on PM ruling
+    // 2026-12-19 (01MA7Q5280E081C83MCY7SBA7E): it only blocked. Plan reads below are unchanged.
     var provenance = planProvenance(opts, planBytes);
     checkExpectedRevision(opts, provenance);
     if (process.env.AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS === '1' && process.env.AUTOPILOT_TEST_AFTER_PLAN_READ) {

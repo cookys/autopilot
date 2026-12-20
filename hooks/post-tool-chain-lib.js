@@ -261,7 +261,7 @@ function readStdin() {
 const PARALLEL_MEMBERS = [
   'intent-capture', 'audit-log', 'log-error',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
-  'suggest-compact', 'pm-output-cap', 'pm-terminal-call-guard'
+  'suggest-compact', 'pm-output-cap'
 ];
 
 const PARALLEL_SPEC = {
@@ -272,10 +272,7 @@ const PARALLEL_SPEC = {
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
   'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
-  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] },
-  // Receipt check of a waive accept (PM ruling A): warns and audits, never blocks. Same script as
-  // the pre gate in --post mode, so the wired-hook tally gains nothing.
-  'pm-terminal-call-guard': { matcher: 'mcp__fleet__task_accept', timeoutMs: 5000, args: ['--post'] }
+  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
 };
 
 // PreToolUse chain (`post-tool-chain.js --pre`): the synchronous guards that fire on Bash, in hooks.json order. Each keeps
@@ -476,6 +473,7 @@ function workerBootstrap(data) {
 
   for (let i = 0; i < data.units.length; i++) {
     const unit = data.units[i];
+    const start = Date.now();
     parentPort.postMessage({ start: i });
     const script = path.join(data.dir, `${unit.stem}.js`);
     let result;
@@ -494,7 +492,7 @@ function workerBootstrap(data) {
         process.argv = argv;
       }
     }
-    parentPort.postMessage({ done: i, ...result });
+    parentPort.postMessage({ done: i, ms: Date.now() - start, ...result });
   }
 }
 
@@ -557,7 +555,7 @@ function runExecutor(units, stdin, dir, results) {
             retired = true;
             results[unit.index] = {
               stem: unit.stem,
-              code: 0,
+              code: 0, ms: unit.timeoutMs,
               out: Buffer.alloc(0),
               err: Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${unit.timeoutMs}ms\n`)
             };
@@ -572,6 +570,7 @@ function runExecutor(units, stdin, dir, results) {
           const unit = remaining[current];
           results[unit.index] = {
             stem: unit.stem,
+            ms: message.ms,
             code: message.code,
             out: Buffer.from(message.out),
             err: Buffer.from(message.err)
@@ -659,15 +658,25 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
     new RegExp(`^(?:${SPEC[stem].matcher})$`).test(toolName));
   const optInSet = optIn.loadOptInSet();
   const userConfig = selected.some((stem) => optInSet.has(stem)) ? optIn.readUserConfig() : null;
+  const lookup = require('./_shared/gate-registry.js').registry(dir);
+  const { recordGate, gateResult } = require('./_shared/hook-log.js');
   const units = [];
 
   for (const stem of selected) {
-    if (event === 'PreToolUse' && preBashSkip(stem, toolName, bashCommand)) continue;
     if (stem === 'opt-in-multiplexer' &&
         !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName)) {
       continue;
     }
     if (optInSet.has(stem) && !optIn.isEnabled(stem, { config: userConfig })) {
+      continue;
+    }
+    const action = lookup(stem);
+    if (action.startsWith('skipped_')) {
+      recordGate(stem, action, 0, stdin);
+      continue;
+    }
+    if (event === 'PreToolUse' && preBashSkip(stem, toolName, bashCommand)) {
+      if (action === 'run') recordGate(stem, 'allow', 0, stdin);
       continue;
     }
     units.push({ stem, ...SPEC[stem] });
@@ -680,8 +689,9 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
     const unit = units[index];
     const timeoutMs = Math.min(unit.timeoutMs, cap);
     if (unit.stem === 'opt-in-multiplexer' || process.env.AUTOPILOT_HOOK_CHAIN === '0') {
+      const start = Date.now();
       pending.push(runMultiplexer(unit, stdin, dir, timeoutMs).then((result) => {
-        results[index] = result;
+        results[index] = { ...result, ms: Date.now() - start };
       }));
     } else {
       executorUnits.push({ ...unit, index, timeoutMs });
@@ -689,6 +699,9 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   }
   pending.push(runExecutor(executorUnits, stdin, dir, results));
   await Promise.all(pending);
+  for (const { stem, code, out, ms } of results) {
+    if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin);
+  }
   return mergeResults(results, event);
 }
 

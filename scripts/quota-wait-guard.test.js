@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * quota-wait-guard.test.js — Negative control tests for quota-wait-check,
- * fleet-quota-wait-guard hook, and quota-wait-sweep.
+ * quota-wait-guard.test.js — Negative control tests for quota-wait-check and
+ * quota-wait-sweep (the fleet-quota-wait-guard hook was deleted: PM ruling
+ * 01MA7Q5280 — 純成本 14 blocks, no real interception).
  * Uses fake JSON files only; never calls real `fleet` or touches ~/.claude.
  */
 'use strict';
@@ -15,7 +16,6 @@ const origPath = process.env.PATH || '';
 const path = require('path');
 
 const { checkEngineQuota } = require('./quota-wait-check.js');
-const { evaluateQuotaWaitGuard } = require('../hooks/fleet-quota-wait-guard.js');
 const { sweepQuotaWaitTasks } = require('./quota-wait-sweep.js');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-wait-test-'));
@@ -51,43 +51,8 @@ assert.strictEqual(missingRes.verdict, 'unknown');
 
 });
 
-test('no reading blocked', () => {
-// 2. Negative control: "等 carbon 額度" with NO reading -> blocked
-const denyNoReading = evaluateQuotaWaitGuard({
-  tool_name: 'mcp__fleet__task_comment',
-  tool_input: { task_id: '01TESTTASK0000000000000001', text: '等 carbon 額度' },
-});
-assert.strictEqual(denyNoReading.action, 'deny');
-
-});
-
-test('available quota blocked', () => {
-// 3. Negative control: "等 carbon 額度" WITH has_quota reading -> still blocked & prompts direct dispatch
-const denyHasQuota = evaluateQuotaWaitGuard({
-  tool_name: 'mcp__fleet__task_result',
-  tool_input: {
-    content: '等 carbon 額度\nquota_reading: engine=agy 5h=35% 7d=40% reset_at=2026-11-25T14:00:00Z observed_at=2026-11-25T09:00:00Z',
-  },
-});
-assert.strictEqual(denyHasQuota.action, 'deny');
-assert.ok(denyHasQuota.reason.includes('直接派工'), 'should prompt direct dispatch');
-
-});
-
-test('exhausted quota allowed', () => {
-// 4. Positive control: "等 codex 額度" WITH exhausted reading -> allowed
-const allowExhausted = evaluateQuotaWaitGuard({
-  tool_name: 'mcp__fleet__send',
-  tool_input: {
-    content: '等 codex 額度\nquota_reading: engine=codex 5h=100% 7d=60% reset_at=2026-11-25T12:00:00Z observed_at=2026-11-25T09:00:00Z',
-  },
-});
-assert.strictEqual(allowExhausted.action, 'allow');
-
-});
-
 test('fleet failure unknown', () => {
-// 5. fleet command failure -> unknown, never treated as exhausted
+// 2. fleet command failure -> unknown, never treated as exhausted
 const failBinDir = path.join(tmpDir, 'fail-bin');
 fs.mkdirSync(failBinDir);
 fs.writeFileSync(path.join(failBinDir, 'fleet'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -101,24 +66,8 @@ try {
 
 });
 
-test('warn and off', () => {
-// 6. Knob: warn / off
-const warnRes = evaluateQuotaWaitGuard(
-  { tool_input: { text: '等 carbon 額度' } },
-  { AUTOPILOT_QUOTA_WAIT_GUARD_MODE: 'warn' },
-);
-assert.strictEqual(warnRes.action, 'warn');
-
-const offRes = evaluateQuotaWaitGuard(
-  { tool_input: { text: '等 carbon 額度' } },
-  { AUTOPILOT_QUOTA_WAIT_GUARD_MODE: 'off' },
-);
-assert.strictEqual(offRes.action, 'allow');
-
-});
-
 test('dispatch wiring', () => {
-// 7. dispatch-hetero wiring: fake fleet in PATH returning has_quota JSON
+// 3. dispatch-hetero wiring: fake fleet in PATH returning has_quota JSON
 const okBinDir = path.join(tmpDir, 'ok-bin');
 fs.mkdirSync(okBinDir);
 fs.writeFileSync(
@@ -140,7 +89,7 @@ assert.ok(dispatchSh.includes('node "$SELF_DIR/quota-wait-check.js" --engine kim
 });
 
 test('sweep', () => {
-// 8. Sweep test (read-only, including open-fleet-tasks/*.txt and comments)
+// 4. Sweep test (read-only, including open-fleet-tasks/*.txt and comments)
 const openTasksDir = path.join(tmpDir, 'open-fleet-tasks');
 fs.mkdirSync(openTasksDir);
 fs.writeFileSync(path.join(openTasksDir, '01TESTTASK0000000000000003.txt'), '01TESTTASK0000000000000003 waiting 等 codex 額度\n');

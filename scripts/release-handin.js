@@ -77,7 +77,7 @@ const GIT_TIMEOUT_MS = 15000;
 const WRITE_TIMEOUT_MS = 15000;
 const READBACK_TIMEOUT_MS = 6 * 60 * 1000; // the rail's own default wall cap is 5m
 const DEFAULT_READBACK = path.join(__dirname, 'dispatch-readback.sh');
-// release:<component>@<sha>, the grammar hooks/waiting-typed-guard.js and lib/readback-gate.js use.
+// release:<component>@<sha>, the grammar lib/readback-gate.js uses (formerly also hooks/waiting-typed-guard.js, retired).
 const RELEASE_IN_WAIT_RE = /release:[a-z][a-z0-9_-]*@[0-9a-f]{7,40}/g;
 const HANDOFF_STATES = new Set(['done', 'cancelled', 'failed', 'result_reported']);
 const MERGE_NOTE_MAX_BYTES = 3500; // fleet accepts at most 4,000 bytes per comment

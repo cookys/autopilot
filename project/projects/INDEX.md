@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-20 | [ctl dispatch offload：worktree 與 runner 在建置主機執行](../plans/2026-12-20-ctl-dispatch-offload.md) | active | — | [plan](../plans/2026-12-20-ctl-dispatch-offload.md) |
 | 2026-12-16 | [ticket-run-resident](../plans/2026-12-16-ticket-run-resident.md) | active | — | [plan](../plans/2026-12-16-ticket-run-resident.md) |
 | 2026-12-10 | [compact-reinject-trim-g3](../plans/2026-12-10-compact-reinject-trim-g3.md) | active | — | [plan](../plans/2026-12-10-compact-reinject-trim-g3.md) |
 | 2026-12-10 | [codex-mirror-resync-g2](../plans/2026-12-10-codex-mirror-resync-g2.md) | active | — | [plan](../plans/2026-12-10-codex-mirror-resync-g2.md) |
@@ -937,3 +938,12 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-19 | [sandbox-outbox](../plans/2026-12-19-sandbox-outbox.md) | active | — | [plan](../plans/2026-12-19-sandbox-outbox.md) |
 | 2026-12-20 | [sbxoutbox-p1](../plans/2026-12-20-sbxoutbox-p1.md) | active | — | [plan](../plans/2026-12-20-sbxoutbox-p1.md) |
 | 2026-12-20 | [sbxoutbox-p2](../plans/2026-12-20-sbxoutbox-p2.md) | active | — | [plan](../plans/2026-12-20-sbxoutbox-p2.md) |
+| 2026-12-20 | [gate-prune-daily](../plans/2026-12-20-gate-prune-daily.md) | active | — | [plan](../plans/2026-12-20-gate-prune-daily.md) |
+| 2026-12-20 | [gate-count-host](../plans/2026-12-20-gate-count-host.md) | active | — | [plan](../plans/2026-12-20-gate-count-host.md) |
+| 2026-12-20 | [fallback-chain-file](../plans/2026-12-20-fallback-chain-file.md) | active | — | [plan](../plans/2026-12-20-fallback-chain-file.md) |
+| 2026-12-20 | [gate-registry-exec](../plans/2026-12-20-gate-registry-exec.md) | active | — | [plan](../plans/2026-12-20-gate-registry-exec.md) |
+| 2026-12-20 | [p0-del-h03](../plans/2026-12-20-p0-del-h03.md) | active | — | [plan](../plans/2026-12-20-p0-del-h03.md) |
+| 2026-12-20 | [gate-prune-age](../plans/2026-12-20-gate-prune-age.md) | active | — | [plan](../plans/2026-12-20-gate-prune-age.md) |
+| 2026-12-20 | [p0-del-h08](../plans/2026-12-20-p0-del-h08.md) | active | — | [plan](../plans/2026-12-20-p0-del-h08.md) |
+| 2026-12-20 | [refill-pinned-seat](../plans/2026-12-20-refill-pinned-seat.md) | active | — | [plan](../plans/2026-12-20-refill-pinned-seat.md) |
+| 2026-12-20 | [ctl-offload-p1](../plans/2026-12-20-ctl-offload-p1.md) | active | — | [plan](../plans/2026-12-20-ctl-offload-p1.md) |

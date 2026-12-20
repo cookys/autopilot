@@ -63,6 +63,54 @@ function branchExists(repo, branch) {
   return result.status === 0;
 }
 
+test('recent clean integrated worktree is classified as reapable', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-recent-integrated-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const wt = addWorktree(repo, root, 'hetero/lane/recent');
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json'], {
+      encoding: 'utf8', env: { ...process.env, AUTOPILOT_RESIDUE_RECENT_HOURS: '24', AUTOPILOT_CONFIG_FILE: writeConfig(root, {}) },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const row = JSON.parse(run.stdout).worktrees.find((item) => item.path === wt);
+    assert.equal(row.class, 'clean-integrated');
+    assert.equal(row.integrated, true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('superseded predecessor is archived and reaped after successor merges', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-superseded-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '\n.autopilot-worktree\n.autopilot-worktree.lock\n');
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = addWorktree(repo, root, 'lane/old');
+    fs.writeFileSync(path.join(wt, 'old.txt'), 'old\n');
+    git(wt, ['add', 'old.txt']);
+    git(wt, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'old']);
+    const old = git(wt, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree'), `created_at=${Math.floor(Date.now() / 1000)}\nbranch=lane/old\nbase_sha=${base}\nrun_id=old\nroot_run_id=old\nloop_id=old\nschema=2\nsuperseded_by=lane/new\n`);
+    git(repo, ['checkout', '-q', '-b', 'lane/new']);
+    fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+    git(repo, ['add', 'new.txt']);
+    git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'new']);
+    git(repo, ['checkout', '-q', 'develop']);
+    const cfg = writeConfig(root, {});
+    const before = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
+    assert.equal(before.status, 0, before.stderr);
+    assert.equal(fs.existsSync(wt), true);
+    git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'merge', '-q', '--no-ff', 'lane/new', '-m', 'merge']);
+    const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
+    assert.equal(after.status, 0, after.stderr);
+    assert.equal(fs.existsSync(wt), false, after.stdout);
+    assert.equal(git(remote, ['rev-parse', 'refs/heads/archive/lane/old']), old);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('reap --delete-branches keeps protected branches and deletes feat/develop', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-protect-'));
   const configFile = writeConfig(root, {});

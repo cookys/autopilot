@@ -373,7 +373,7 @@ JSON
 SEQ_NC="$(node -e '
 const [r] = process.argv.slice(1);
 process.stdout.write(JSON.stringify({ "auto-fb-architect-1": [{ file: r, classification: "success" }] }));' "$READY")"
-# the Fleet-Task precondition asks the fleet whether the task is open; env -i would reach the real one, so stub it
+# the rail may ask the fleet about the task; env -i would reach the real one, so stub it
 printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$TEST_TMP/fleet-open"; chmod +x "$TEST_TMP/fleet-open"
 run_pr_nocodex() {  # run_pr_nocodex <ticket> <manifest> <topology> <config> [script]
   local ticket="$1" manifest="$2" topo="$3" cfg="$4" script="${5:-$PR}"

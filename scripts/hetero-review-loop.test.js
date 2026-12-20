@@ -43,8 +43,8 @@ function withTempRepo(fn) {
     ].join('\n'));
     fs.chmodSync(dispatchStub, 0o755);
 
-    // The Fleet-Task precondition asks the live fleet whether the task is still open; a real id goes
-    // stale once its task closes. A stub fleet binary keeps the test off the real fleet.
+    // The collect path asks the fleet about the task; a real id goes stale once its task closes.
+    // A stub fleet binary keeps the test off the real fleet.
     const fleetStub = path.join(dir, 'fleet-stub.sh');
     fs.writeFileSync(fleetStub, '#!/usr/bin/env bash\necho \'{"status":"open"}\'\n');
     fs.chmodSync(fleetStub, 0o755);

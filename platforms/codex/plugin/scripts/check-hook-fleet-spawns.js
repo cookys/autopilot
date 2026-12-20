@@ -17,7 +17,7 @@ const BIN_ARG = /^(?:[A-Za-z_.]*[Bb]in[A-Za-z_]*(?:\([^)]*\))?)\s*,/;
 const RUN_FLEET = /\b(?:run|runFleet)\(\s*(?:env\.FLEET_BIN \|\| )?'fleet'/;
 // Helpers (scripts/lib and local wrappers) whose body spawns the fleet CLI or the detached outbox drainer.
 const HELPERS = ['whoamiSession', 'ownerAddress', 'ownerAddressBudgeted', 'dispatchEnding', 'cachedFleetRead', 'checkTaskOpen',
-  'resolvePmGate', 'resolveFleetSeat', 'showTask', 'hubSpawn', 'runFleet', 'runFloor', 'runFleetCached', 'fleetBin',
+  'resolveFleetSeat', 'showTask', 'hubSpawn', 'runFleet', 'runFloor', 'runFleetCached', 'fleetBin',
   'enqueue', 'collectFleetState', 'fleetStateSection', 'fleetCall', 'fleetCallBin',
   // pm-inbox-adapter: listUnread spawns the fleet inbox CLI (review 01M953SYJ2).
   'listUnread'];

@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-gate-prune-age.md@1768620224e81a3dceef50839a68b6c783b3bbe5#gate-prune-age",
+  "plan_base_sha": "1768620224e81a3dceef50839a68b6c783b3bbe5",
+  "trio_artifact": "trio-gate-prune-age.json",
+  "pm_ruling": "01MA7R9VKDB3BBTVEJJW4R13CZ",
+  "note": "PM ruling 01MA7R9VKDB3BBTVEJJW4R13CZ: one single-seat SHIP-AS-IS review (of f67b4d952cba94032fa5e2ed08ef197b3427860b) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "gate-prune-age",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f67b4d952cba94032fa5e2ed08ef197b3427860b",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=config registry, Codex mirror, settings reference and change scope; evidence=both registries contain identical user-facing gate_prune.owner_seats entries with the requested summary, the guide adds the corresponding row and already documents AUTOPILOT_GATE_OWNER_SEATS, and no executable code changed; conclusion=the supplied diff satisfies the registration requirements with no in-scope MUST-FIX identified",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-onglD1",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "155bc01ca87a3f2f62b01f9653ac13d7b1fa75d094329942cdbd4f393930792d",
+      "head_sha": "f67b4d952cba94032fa5e2ed08ef197b3427860b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/gate-prune-daily.sh",
+      "mode": "100755",
+      "before": "de15270fd29f4bc4360cb2b87ee40f3a633ed3e1",
+      "after": "48750ed6631c2d39f17d94b3c3730b78908b3c66"
+    },
+    {
+      "path": "scripts/gate-prune-install.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "cb2a3e0913d93fdc170b5a1f6a779342acd18ead"
+    },
+    {
+      "path": "scripts/gate-prune.js",
+      "mode": "100644",
+      "before": "2a2071c038348311534a85a0a6ac426a70457f26",
+      "after": "6670b5463163986ec77cd38e377e0696dd967f6c"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "11f5c76b6293c7449835ffaa8912336b6856f8f7",
+      "after": "7ae256831b04d9cf07c80893e66ab68cae79b49e"
+    }
+  ]
+}

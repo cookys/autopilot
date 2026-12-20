@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-gate-count-host.md@6a40670b16c758eef87239407b9454d7908f9d56#gate-count-host",
+  "plan_base_sha": "6a40670b16c758eef87239407b9454d7908f9d56",
+  "trio_artifact": "trio-gate-count-host.json",
+  "pm_ruling": "01MA7SFAHCG5N1M1SC34J5YYQW",
+  "note": "PM ruling 01MA7SFAHCG5N1M1SC34J5YYQW: one single-seat SHIP-AS-IS review (of 9aa69bb0679e4dad1f7af39a4933d37a85c3a5c9) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "gate-count-host",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9aa69bb0679e4dad1f7af39a4933d37a85c3a5c9",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/gate-count-host.sh and the identical 100755 codex mirror (defaults, arg parse, dry-run, --help flag gate, awk column filter, upload/send), plus docs/scripts-inventory.md, scripts/CLAUDE.md, and docs/dev/scripts-index.md; evidence=defaults are PM_REPO path, since=14, to=cookys/cookys-ctl/pm--claude; dry-run prints python3 --since --summary-tsv, fleet upload, and fleet send then exits 0 before either fleet call; live path requires help to contain --since and --summary-tsv, writes only a gate/count/friction/latency TSV under ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/gate-count/<host>-<UTC date>.tsv, drops extra columns, and rejects non-token or non-numeric fields so original-text columns cannot be stored or sent; hostname is checked before the path; fleet send is one line gate-count <host> <date> rows=<n> ref=<64-hex> and runs only after that ref check; header notes courier fleet-watch/timer trigger and hangar-owned install; no hook, timer unit, version bump, or .tmp entry is in the diff; conclusion=summary-only output, dry-run with no send, no new blocker, and the declared PM flags all hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SNYJbb",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "2716ff9643ff598841624c67d23fb3dea5362561403c8a7cac7deb221fd0a6f1",
+      "head_sha": "9aa69bb0679e4dad1f7af39a4933d37a85c3a5c9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "54ac43c7cac9250b8e507e922d0fd64cd2e0db8f",
+      "after": "d1902942fffc80997d1ef8d08383fe316191c9fe"
+    },
+    {
+      "path": "scripts/gate-count-host.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "b84eb75f18a55f080fcd0a08f4468b7abef96bd4"
+    }
+  ]
+}

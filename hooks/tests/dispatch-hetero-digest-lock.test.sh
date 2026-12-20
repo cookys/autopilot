@@ -50,7 +50,7 @@ TASK=01MA3KT48NYV9H48F120K2QM96
 # FAKE_MEMBER selects the member identity per call (the hub lock is member-scoped, so "refill"
 # and "direct" can hold the same name at different times). FAKE_SWEEP=1 switches in the census
 # commands the sweep needs; without it every non-lock call exits 1, exactly like the lib.sh
-# sentinel — dispatch-hetero's own fleet reads (pm-check, merged check) stay on the fail-open
+# sentinel — dispatch-hetero's own fleet reads (merged check) stay on the fail-open
 # path they already use in the ticket-lock suite.
 export FAKE_DIR="$T_ROOT/fakefleet"; mkdir -p "$FAKE_DIR"
 : > "$FAKE_DIR/locks"
@@ -83,7 +83,11 @@ case "$1 $2" in
   'lock list')
     if [ -f "$state" ]; then
       while read -r n h; do
-        [ -n "$n" ] && printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":false}\n' "$n" "$h"
+        # Hub semantics (read back 2026-12-19): `mine` is relative to the CALLING member —
+        # _digest_lock_release refuses to release a row the caller does not hold (mine:false),
+        # so a lane's own lock must read back mine:true from its own cleanup.
+        mine=false; [ "$h" = "$me" ] && mine=true
+        [ -n "$n" ] && printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":%s}\n' "$n" "$h" "$mine"
       done < "$state"
     fi
     exit 0

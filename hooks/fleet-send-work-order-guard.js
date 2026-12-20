@@ -366,12 +366,6 @@ function decide(input, env = envBag()) {
   if (input.tool_name === 'mcp__fleet__dispatch') {
     const dispatched = decideDispatch(input);
     if (dispatched) reasons.push(...dispatched.reasons);
-    if (reasons.length > 0) {
-      try {
-        const klassDeny = denyReasonOf(require('./fleet-dispatch-class').decide(input));
-        if (klassDeny) reasons.push(klassDeny);
-      } catch (_err) { /* fleet-dispatch-class keeps blocking on its own */ }
-    }
     if (dispatched && dispatched.hint && reasons.length >= 2) reasons.push(DISPATCH_PLAN_HINT);
     return finishDeny(reasons);
   }

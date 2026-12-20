@@ -45,6 +45,7 @@
 'use strict';
 
 const { execFileSync, execFile } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
@@ -76,7 +77,11 @@ function listTrackedFiles() {
     console.error(`check-js-syntax: git ls-files failed: ${err.message}`);
     process.exit(2);
   }
-  return out.split('\0').filter(Boolean);
+  // A file deleted in the working tree but not yet staged (e.g. a lane that removes a
+  // hook on a read-only-index sandbox) cannot be parsed: `node --check` on a missing
+  // file is MODULE_NOT_FOUND noise, not a syntax error. Skip absent files; the
+  // deletion lands with the commit that stages it.
+  return out.split('\0').filter(Boolean).filter((f) => fs.existsSync(path.join(REPO_ROOT, f)));
 }
 
 function checkExclusions(files) {

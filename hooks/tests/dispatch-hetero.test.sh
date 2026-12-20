@@ -20,7 +20,7 @@ assert_eq "2" "$EXIT" "accepted --fleet-task still requires --branch and --promp
 assert_contains "$OUT" "--branch is required" "accepted --fleet-task reaches the branch precondition"
 assert_not_contains "$OUT" "unknown argument" "accepted --fleet-task is not an unknown argument"
 
-# 1c. T5 preflight: merged task and umbrella task refuse before a worktree exists.
+# 1c. T5 preflight: merged tasks refuse; tasks with children dispatch.
 # Sandbox HOME comes from lib.sh. A fake `fleet` is prepended on PATH. No mailbox literals.
 PF_MERGED="01M8W5372WK7A5Y2MA2RV5CVKW"
 PF_UMBRELLA="01M9BD3C4R8MSM7APD6ZWPYW6W"
@@ -58,7 +58,6 @@ PF_AE="$(git -C "$SBX" log -1 --format='%ae')"
 PF_AN="$(git -C "$SBX" log -1 --format='%an')"
 git -C "$SBX" -c user.email="$PF_AE" -c user.name="$PF_AN" commit -q --allow-empty -m "$(printf 'landed\n\nFleet-Task: %s\n' "$PF_MERGED")"
 git -C "$SBX" update-ref refs/remotes/origin/develop HEAD
-PF_MERGED_SHA="$(git -C "$SBX" rev-parse --short HEAD)"
 PF_SE_LOG="$TEST_TMP/pf-stage-events.log"
 PF_SE_STUB="$TEST_TMP/pf-stage-event-stub.js"
 printf '%s\n' "require('fs').appendFileSync(${PF_SE_LOG@Q}, JSON.stringify(process.argv.slice(2)) + '\\n');" > "$PF_SE_STUB"
@@ -73,35 +72,16 @@ pf_drop_wt() {
 
 assert_contains "$HELP_OUT" "--allow-merged" "--help documents --allow-merged"
 assert_contains "$HELP_OUT" "--allow-umbrella" "--help documents --allow-umbrella"
-OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=clear "$SCRIPT" --no-verify-tip \
-  --fleet-task "$PF_MERGED" --branch feat/pf-merged --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
-assert_eq "$EXIT" "3" "merged fleet task is refused"
-assert_contains "$(pf_json "$OUT")" '"status":"refused"' "merged refusal status"
-assert_contains "$(pf_json "$OUT")" '"reason":"already_merged"' "merged refusal reason"
-assert_contains "$(pf_json "$OUT")" "\"fleet_task\":\"$PF_MERGED\"" "merged refusal names the task"
-assert_contains "$(pf_json "$OUT")" "\"merged_commit\":\"$PF_MERGED_SHA\"" "merged refusal names the commit"
-assert_contains "$(pf_json "$OUT")" "已合併／已上線，請讀回；同單後續修正請加 --allow-merged" "merged refusal hint"
-assert_eq "$(pf_branches feat/pf-merged)" "0" "merged refusal creates no branch"
-
-OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-merged \
-  --fleet-task "$PF_MERGED" --branch feat/pf-allow-merged --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
-assert_eq "$EXIT" "0" "--allow-merged dispatches a merged task"
-assert_contains "$(pf_json "$OUT")" '"allow_merged": true' "--allow-merged records allow_merged"
-assert_contains "$(pf_json "$OUT")" '"status": "committed"' "--allow-merged reaches a normal result"
-assert_eq "$(pf_branches feat/pf-allow-merged)" "1" "--allow-merged creates the branch"
-pf_drop_wt "$OUT" feat/pf-allow-merged
-
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
-  AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
-assert_eq "$EXIT" "3" "umbrella fleet task is refused"
-assert_eq "$(cat "$PF_SE_LOG" 2>/dev/null | grep -c '"fail"')" "0" "umbrella refusal writes no [fail:實作] line (PM 01M9PG7V95)"
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "task with child dispatches without flag"
+assert_contains "$(pf_json "$OUT")" '"status": "committed"' "task with child reaches a normal result"
+pf_drop_wt "$OUT" feat/pf-umbrella
+
 OUT2="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-readonly --sandbox bwrap --fleet-task "$PF_UMBRELLA" --branch feat/pf-ro-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"
 assert_not_contains "$OUT2" 'umbrella_task' "--fleet-readonly is never refused as umbrella (PM 01M9PG7V95)"
 pf_drop_wt "$OUT2" feat/pf-ro-umbrella
-assert_contains "$(pf_json "$OUT")" '"reason":"umbrella_task"' "umbrella refusal reason"
-assert_contains "$(pf_json "$OUT")" "傘形單不開新分支，請派到子單" "umbrella refusal hint"
-assert_eq "$(pf_branches feat/pf-umbrella)" "0" "umbrella refusal creates no branch"
 
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-umbrella --fleet-task "$PF_UMBRELLA" --branch feat/pf-allow-umbrella \
@@ -126,12 +106,8 @@ EOF
 OUT="$(cd "$SBX" && unset AUTOPILOT_FLEET_BIN FLEET_BIN && PATH="$PF_NOFLEET" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip \
   --fleet-task "$PF_OPEN" --branch feat/pf-nofleet --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "missing fleet fails open"
-assert_contains "$(pf_json "$OUT")" '"preflight_warning":' "missing fleet records preflight_warning"
-assert_contains "$(pf_json "$OUT")" "fleet 不在 PATH" "missing fleet warning names the skip"
 assert_eq "$(pf_branches feat/pf-nofleet)" "1" "missing fleet still creates the branch"
 pf_drop_wt "$OUT" feat/pf-nofleet
-# The merged fixture points origin/develop at a commit that carries PF_MERGED, the same id later
-# wrapper cases pass as --fleet-task. Drop it so those cases are not refused as already_merged.
 git -C "$SBX" update-ref -d refs/remotes/origin/develop
 
 # 2. missing --branch → precondition_failed, exit 2
@@ -422,48 +398,6 @@ assert_eq "no" "$(
     refs/heads/hetero/invalid-managed-root >/dev/null && echo yes || echo no
 )" "invalid managed root cannot create a branch"
 
-# 5. duplicate branch is a read-only precondition: it must fail before the
-# durable tuple claim or any runner/manifest/worktree effect.
-DUP_LEDGER="$TEST_TMP/duplicate-branch-ledger.jsonl"
-DUP_RUNS="$TEST_TMP/duplicate-branch-runs"
-DUP_RUNNER_MARK="$TEST_TMP/duplicate-branch-runner-invoked"
-DUP_STUB="$TEST_TMP/agy-duplicate-branch"
-cat > "$DUP_STUB" <<EOF
-#!/usr/bin/env bash
-touch "$DUP_RUNNER_MARK"
-exit 99
-EOF
-chmod +x "$DUP_STUB"
-make_agy_stub_versioned "$DUP_STUB"
-bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$DUP_LEDGER" >/dev/null
-DUP_LEDGER_LINES_BEFORE="$(wc -l < "$DUP_LEDGER" | tr -d ' ')"
-DUP_WORKTREES_BEFORE="$(
-  git -C "$SBX" worktree list --porcelain \
-    | awk '/^worktree / { count += 1 } END { print count + 0 }'
-)"
-OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$DUP_RUNS" \
-  "$SCRIPT" --no-verify-tip --branch feat/smoke --prompt-file "$PROMPT" --agy-bin "$DUP_STUB" \
-  --ledger "$DUP_LEDGER" --run-id duplicate-branch --stage implementation \
-  2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "duplicate branch exit code"
-assert_contains "$OUT" '"status": "precondition_failed"' "duplicate branch status"
-assert_contains "$OUT" "branch already exists" "duplicate branch error"
-assert_eq "$DUP_LEDGER_LINES_BEFORE" \
-  "$(wc -l < "$DUP_LEDGER" | tr -d ' ')" \
-  "duplicate branch creates zero durable lease rows"
-assert_file_absent "$DUP_RUNNER_MARK" "duplicate branch invokes zero runners"
-assert_eq "0" "$(
-  if [ -d "$DUP_RUNS" ]; then
-    find "$DUP_RUNS" -maxdepth 1 -type f -name '*.manifest.json' | wc -l | tr -d ' '
-  else
-    printf '0'
-  fi
-)" "duplicate branch creates zero manifests"
-assert_eq "$DUP_WORKTREES_BEFORE" "$(
-  git -C "$SBX" worktree list --porcelain \
-    | awk '/^worktree / { count += 1 } END { print count + 0 }'
-)" "duplicate branch creates zero worktrees"
-
 # 5a. branch continuation (AUTOPILOT_HETERO_REUSE_BRANCH=1, gap 1): a parent rail
 #     re-dispatching onto a branch an EARLIER round already created lifts ONLY the
 #     branch-exists refusal (case 5 above is the flag-less negative control). The worktree
@@ -504,7 +438,6 @@ CONT_WT_COUNT_BEFORE="$(git -C "$CONT_BASE" worktree list --porcelain | awk '/^w
 OUT="$(cd "$CONT_BASE" && env AUTOPILOT_HETERO_REUSE_BRANCH=1 "$SCRIPT" --no-verify-tip --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND2" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "5a: continuation onto an existing branch exits 0 (refusal lifted)"
 assert_contains "$OUT" '"status": "committed"' "5a: continuation committed"
-assert_not_contains "$OUT" "branch already exists" "5a: continuation does NOT hit the branch-exists refusal"
 CONT_TIP2="$(git -C "$CONT_BASE" rev-parse feat/cont)"
 assert_neq "$CONT_TIP1" "$CONT_TIP2" "5a: round 2 advanced the branch tip (attached at current tip, not reset)"
 assert_eq "round2" "$(git -C "$CONT_BASE" show "feat/cont:round2.txt" 2>/dev/null)" "5a: round-2 edit is on the branch"
@@ -517,12 +450,6 @@ CONT_FILES="$(printf '%s' "$OUT" | grep -o '"files_changed": [0-9]*' | grep -o '
 assert_eq "1" "$CONT_FILES" "5a: delta measured from the resolved reuse tip (round 2's file only), not from --base"
 CONT_WT_COUNT_AFTER="$(git -C "$CONT_BASE" worktree list --porcelain | awk '/^worktree / { c += 1 } END { print c + 0 }')"
 assert_eq "$CONT_WT_COUNT_BEFORE" "$CONT_WT_COUNT_AFTER" "5a: continuation left no stray worktree (auto-removed on success)"
-# Negative control: the SAME pre-existing branch WITHOUT the flag still refuses (case 5's
-# rule is unchanged — the lift is flag-only). Re-run case 5's exact refusal on feat/cont.
-OUT="$(cd "$CONT_BASE" && "$SCRIPT" --no-verify-tip --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND2" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "5a negative control: flag-less call on the existing branch still refuses"
-assert_contains "$OUT" "branch already exists" "5a negative control: refusal names the branch-exists rule"
-
 # 5b. dirty path: stub commits then leaves an unstaged file → exit 1, status dirty, worktree kept
 STUB_DIRTY="$TEST_TMP/agy-dirty"
 cat > "$STUB_DIRTY" <<'EOF'

@@ -12,7 +12,7 @@
     "glm_local": {
       "models": ["GLM-5.3-Flash-NVFP4"],
       "max_running": 32,
-      "no_token": false,
+      "no_token": true,
       "private_lane_ok": false,
       "bench_window": false,
       "kind": "engine",

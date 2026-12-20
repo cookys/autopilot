@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-// run-pilot stops at its Fleet-Task precondition without a task id; the tests need one (a fixed pilot task id, never read as live data).
+// the rails resolve attribution from the environment; the tests pin one (a fixed pilot task id, never read as live data).
 if (!process.env.AUTOPILOT_FLEET_TASK) process.env.AUTOPILOT_FLEET_TASK = '01M894HX0M2ERTZ1V5HVKFCSNK';
 const rp = require('../run-pilot.js');
 const { ROOT, tmp, rm } = require('./helpers.js');
@@ -189,7 +189,7 @@ test('budget: infra attempt then an auth stop, then resume: the lost attempts ar
 
 // ---- account pin (PM ruling A): the rails dispatch as the host default alias, so the runner must refuse unless that alias is --account
 const { makeFixture, readLog } = require('../../../scripts/lib/account-fixtures/shim-install');
-// the account fixture moves XDG_RUNTIME_DIR, so the real `fleet task show` cannot see the task id; a probe- role is the Fleet-Task precondition's own exempt caller
+// the account fixture moves XDG_RUNTIME_DIR, so the real `fleet task show` cannot see the task id; a probe- role keeps the dispatch off gated fleet paths
 const acctEnv = (fx) => ({ ...process.env, AUTOPILOT_DISPATCH_ROLE: 'probe-rolekit-test', AUTOPILOT_ACCOUNTS_DIR: fx.accountsDir, AUTOPILOT_LIVE_DIR: fx.liveDir, AUTOPILOT_STATE_DIR: fx.stateDir, AUTOPILOT_CONFIG: fx.configFile, XDG_RUNTIME_DIR: fx.runtimeDir });
 const setPriority = (fx, alias, priority) => {
   const reg = JSON.parse(fs.readFileSync(fx.regFile, 'utf8'));

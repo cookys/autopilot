@@ -3,7 +3,7 @@
 ## Goal
 
 - End goal: 打造給機隊的好用快速的底層環境，讓 agent 高效率、省 token、省時間、有智慧的系統化持續推進需要的事項。
-- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／land-branch 的單，主線從審查 SHIP 到收尾完成的呼叫數與 token 中位數低於基準（本席 12-09～12-11 共 71 段：14 次、465 萬含快取讀取，量法見單 01M9JRP5TH85W6NATP2DBSAT2N）；(b) 每週已合併的單讀回自動結掉 ≥80%，repo-residue-sweep 的 needs_human 為 0。
+- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／land-branch 的單，主線從審查 SHIP 到收尾完成的呼叫數與 token 中位數低於基準（量法見單 01M9JRP5TH85W6NATP2DBSAT2N）；(b) 每週已合併的單讀回自動結掉 ≥80%，repo-residue-sweep 的 needs_human 為 0。
 - 槓桿優先（PM 裁定）：UTC 12-15 08:00 前五個槓桿優先，清單與期限見 PM repo projects/convergence/levers.tsv；槓桿單未上線前，其他單只用剩餘本機路數，不與槓桿搶同一班核心車與同一審查席。例外照常合併：直接擋住槓桿上車的修正、P11、控制主機 courier 寫入量修正、不進 live binary 的免車合併。UTC 12-15 08:00 後本段失效，回原 milestone。
 - Not goals now: 重排 P2–P5、白名單匯出與 public repo、角色套件往後排（不動派工與收尾路徑，理由見同單）；升 3.1、hosted CI 不做。
 - Source: 操作員在 PM 席親口說（ask a-1d6fdadb），PM 核於單 01M9JRP5TH85W6NATP2DBSAT2N（2026-12-11）。
@@ -50,12 +50,13 @@ Other agents: [`AGENTS.md`](AGENTS.md); [portability](references/multi-agent-por
 
 ## What this repo is
 
-[Overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context index](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 33 skills, 3 methodology agents, 97 hooks (74 default-on, 23 opt-in).
+[Overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context index](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 33 skills, 3 methodology agents, 94 hooks (71 default-on, 23 opt-in).
 
 ## Scripts (prefer over LLM judgment)
 
 **Before hand-coding any mechanical step, check `scripts/` first** ([guidance](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance)): group index and full name list in `scripts/CLAUDE.md`, descriptions in [`docs/scripts-inventory.md`](docs/scripts-inventory.md).
 
+- 新關卡：真事故、登記 gates-registry、14 天到期。
 - Every new or modified check (gate, hook, scan) ships a negative control: a deliberately broken case shown red before green ([evidence-discipline §58](references/evidence-discipline.md)).
 
 ## Skill evolution rules and severity vocabulary

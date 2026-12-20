@@ -1,0 +1,111 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-p0-del-h08.md@c3d203e04c442025a396ea569a12bda68bd5e5da#p0-del-h08",
+  "plan_base_sha": "c3d203e04c442025a396ea569a12bda68bd5e5da",
+  "trio_artifact": "trio-p0-del-h08.json",
+  "pm_ruling": "01MA7SQ9RV2X10DMAFB8END1A5",
+  "note": "PM ruling 01MA7SQ9RV2X10DMAFB8END1A5: one single-seat SHIP-AS-IS review (of 22ce17fd49284b2bb2e6838265406ef83e6fb7c9) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "p0-del-h08",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "22ce17fd49284b2bb2e6838265406ef83e6fb7c9",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=兩份 tmp-prefix-allowlist.json 與 gate-block-stats.js 的衝突解法; evidence=兩份白名單同步移除雙方互留的測試項目,統計表同步移除對應前綴,保留相鄰項目及原有結構; conclusion=解法符合雙方互補刪除,未見復活已刪 hook 或遺失 develop 新增功能的具體證據",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-qzEQ72",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e66e4b95c5bc428986d04a152c4e4cf47d09a989272fa5fb2500037d99d0feb9",
+      "head_sha": "22ce17fd49284b2bb2e6838265406ef83e6fb7c9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/dispatch-model-guard.js",
+      "mode": "100644",
+      "before": "17341220599b7541bccfb5fe50d528fd5409808d",
+      "after": "ab0ab4be92b1bd4b1a39edb243778e735da6a91d"
+    },
+    {
+      "path": "hooks/gate-modes.json",
+      "mode": "100644",
+      "before": "7e784f17afbaee3369ab18668cab781e86c2d95c",
+      "after": "c430a060de05594d7d7352ffd25f433576da48db"
+    },
+    {
+      "path": "scripts/check-hook-fleet-spawns.js",
+      "mode": "100644",
+      "before": "682d9bc9ef9c29d50514ef7c20e361a51eace56e",
+      "after": "1a964137de09a3a97f589422d1b3a82494f59214"
+    },
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "995e710d467bd293e656fc6a13698d6fd2928671",
+      "after": "e9c4fc8206db3fd2c04cdfe6099145785633273c"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "912b2b03b9271c00247a630ddb5d73f6940e4e8a",
+      "after": "ae61a7a2ec5d7528482a665aa1f5953a4c802ef2"
+    },
+    {
+      "path": "scripts/dispatch-plan-review.js",
+      "mode": "100755",
+      "before": "a408ea3cd646a0c9776ed0eebb6df6fd44654ed3",
+      "after": "41f57a6ef432b0615ac74783b8fc9c2356f879da"
+    },
+    {
+      "path": "scripts/gate-block-stats.js",
+      "mode": "100644",
+      "before": "61b12ad937fd17e13f212964b682648f478e3517",
+      "after": "47f23b78d080dbd22e4b2d7fe0189cfa0663391b"
+    },
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "2271698ffa4ad335ec0ccf9b7064746c972921c8",
+      "after": "7581eb96dab8af392b52cddd55b4be4288683572"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "8c1727128f81f232ed36b38fccdb6908678b26f8",
+      "after": "6cb901bf9ec36d57daec71373a22513ddba6f75b"
+    },
+    {
+      "path": "scripts/lib/fleet-task-ref.js",
+      "mode": "100644",
+      "before": "13679f2c960b63e7b360bb07c03eb3e387a2a27d",
+      "after": "441e62fed3e729d1ccd099f3905af4569094d7af"
+    },
+    {
+      "path": "scripts/probes/p4.sh",
+      "mode": "100644",
+      "before": "c7c5d3cdc6228eeb29e4bead8508b0df7535ddd8",
+      "after": null
+    },
+    {
+      "path": "scripts/tmp-prefix-allowlist.json",
+      "mode": "100644",
+      "before": "1132b9ac61768f6735a9c9dcbeeb72ea78baafb5",
+      "after": "d03d6acbab79116550453bdd9fd6ff0f10fe2bd5"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "56b89a2b0b17a5adf844be6e7103c687b8fe5307",
+      "after": "cbf2bfa2891f5ff0a28dd809c1d025b886a853bb"
+    }
+  ]
+}

@@ -1129,13 +1129,12 @@ OUT="$("$REPO_ROOT/scripts/verify-red-green.sh" --base "$POL_BASE" --head "$POL_
 assert_eq "3" "$EXIT" "an out-of-repo verify command is still INCONCLUSIVE under a symlinked repo path"
 assert_contains "$OUT" 'verification-command-does-not-execute-bound-assertion' "out-of-repo verify command is named as not binding the assertion"
 
-# ─── PM Console Fleet-Task gate (Commit 1) + parent progress log (Commit 2) ───
+# ─── Parent progress log (the PM Console admission gate was removed on PM ruling 2026-12-19,
+#     01MA7Q5280E081C83MCY7SBA7E; these cases cover the fail-soft progress lines that remain) ───
 AU_TASK_ID="01M7R609WK44HJP629E6C93Q9N"
 AU_PM_REPO="$TEST_TMP/au-pm-repo"
-AU_NON_PM_REPO="$TEST_TMP/au-non-pm-repo"
-mkdir -p "$AU_PM_REPO/.git" "$AU_PM_REPO/.claude" "$AU_NON_PM_REPO/.git"
+mkdir -p "$AU_PM_REPO/.git" "$AU_PM_REPO/.claude"
 printf 'ref: refs/heads/main\n' > "$AU_PM_REPO/.git/HEAD"
-printf 'ref: refs/heads/main\n' > "$AU_NON_PM_REPO/.git/HEAD"
 printf '{"schema":"autopilot.console/1","mode":"program"}\n' > "$AU_PM_REPO/.claude/console.json"
 
 AU_FLEET_LOG="$TEST_TMP/au-fleet-argv.log"
@@ -1148,10 +1147,6 @@ if [ "\${1:-}" = "task" ] && [ "\${2:-}" = "show" ]; then
 fi
 exit 0
 EOF
-AU_FLEET_DONE="$TEST_TMP/au-fleet-done"
-printf '#!/usr/bin/env bash\nprintf '\''{"id":"%s","status":"done"}\\n'\'' "$3"\n' "$AU_TASK_ID" > "$AU_FLEET_DONE"
-AU_FLEET_NF="$TEST_TMP/au-fleet-nf"
-printf '#!/usr/bin/env bash\nprintf '\''{"error":"not_found"}\\n'\'' ; exit 1\n' > "$AU_FLEET_NF"
 AU_FLEET_EXIT3="$TEST_TMP/au-fleet-exit3"
 cat > "$AU_FLEET_EXIT3" <<'EOF'
 #!/usr/bin/env bash
@@ -1160,28 +1155,15 @@ if [ "${1:-}" = "task" ] && [ "${2:-}" = "show" ]; then
 fi
 exit 3
 EOF
-chmod +x "$AU_FLEET_OPEN" "$AU_FLEET_DONE" "$AU_FLEET_NF" "$AU_FLEET_EXIT3"
+chmod +x "$AU_FLEET_OPEN" "$AU_FLEET_EXIT3"
 
-# Path-based codex stub (no --bin) so PM Console gate runs without triggering --bin stub exemption.
+# Path-based codex stub (no --bin): the dispatch runs without a --bin override.
 AU_PATH_BIN="$TEST_TMP/au-path-bin"
 mkdir -p "$AU_PATH_BIN"
 cp "$STUB_COD" "$AU_PATH_BIN/codex"
 chmod +x "$AU_PATH_BIN/codex"
 
-# PM Console matrix (negative controls first):
 # AUTOPILOT_DISPATCH_USAGE=off suppresses dispatch-usage.js's unconditional `fleet whoami` probe.
-OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "author PM missing Fleet-Task exits 2"
-assert_contains "$OUT" '"status": "precondition_failed"' "author PM missing Fleet-Task emits precondition_failed"
-
-OUT="$(env -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_FLEET_TASK="$AU_TASK_ID" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "author PM done Fleet-Task exits 2"
-assert_contains "$OUT" '"status": "precondition_failed"' "author PM done Fleet-Task emits precondition_failed"
-
-OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_NF" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --fleet-task "$AU_TASK_ID" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "author PM not_found Fleet-Task exits 2"
-assert_contains "$OUT" '"status": "precondition_failed"' "author PM not_found Fleet-Task emits precondition_failed"
-
 rm -f "$AU_FLEET_LOG"
 OUT="$(env -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_FLEET_TASK="$AU_TASK_ID" AUTOPILOT_DISPATCH_ROLE="author-test" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --run-id au-pm-open-1 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "author PM open Fleet-Task exits 0"
@@ -1191,18 +1173,7 @@ assert_contains "$AU_LOG_CONTENT" "task update $AU_TASK_ID [dispatch:author-test
 assert_contains "$AU_LOG_CONTENT" "task update $AU_TASK_ID [dispatch:author-test] au-pm-open-1 authored sha=- log=" "author emits final progress line"
 
 OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="/nonexistent/missing-fleet-bin" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --fleet-task "$AU_TASK_ID" 2>&1)"; EXIT=$?
-assert_eq "0" "$EXIT" "author PM missing FLEET_BIN fails open (exit 0)"
-
-OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_NON_PM_REPO" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "author non-PM console without id exits 2 (the Fleet-Task gate is repo-agnostic since feat/ptt-p4b)"
-
-# Exemptions: --bin stub, engine-qualify role, AUTOPILOT_PARENT_RUN_ID inheritance
-OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --bin "$STUB_COD" 2>&1)"; EXIT=$?
-assert_eq "0" "$EXIT" "author PM --bin stub exempt"
-OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_DISPATCH_ROLE="engine-qualify" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
-assert_eq "0" "$EXIT" "author PM engine-qualify exempt"
-OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_PARENT_RUN_ID="parent-r1" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
-assert_eq "0" "$EXIT" "author PM AUTOPILOT_PARENT_RUN_ID inherited without re-check"
+assert_eq "0" "$EXIT" "author missing FLEET_BIN fails open (exit 0)"
 
 # Fail-soft progress: exit 3 stub never changes stdout JSON or exit code; no id writes no line
 rm -f "$AU_FLEET_LOG"

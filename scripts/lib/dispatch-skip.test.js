@@ -10,7 +10,7 @@
 //        String({}) as "[object Object]" and stranded every requeued ticket.
 const assert = require('node:assert')
 const test = require('node:test')
-const { NO_DISPATCH_TAGS, hasWait, notDispatchable, skipReason } = require('./dispatch-skip.js')
+const { NO_DISPATCH_TAGS, hasWait, notDispatchable, skipReason, pinnedToOtherSeat } = require('./dispatch-skip.js')
 
 const row = (over) => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'open', ...over })
 
@@ -64,4 +64,11 @@ test('state_waiting wins over the others, and a plain open ticket is pickable', 
 test('an array wait is a wait only when it carries entries', () => {
   assert.equal(hasWait([]), false)
   assert.equal(hasWait(['external:ci']), true)
+})
+
+test('a ticket named to another seat is pinned_to_other_seat; this seat or unnamed is not', () => {
+  assert.equal(pinnedToOtherSeat(row({ to: 'fleet-glm--claude', assignee: 'fleet-glm--claude', queue: true }), 'alpha'), true)
+  assert.equal(pinnedToOtherSeat(row({ to: 'alpha', assignee: 'alpha' }), 'ns/box/alpha'), false)
+  assert.equal(pinnedToOtherSeat(row({ title: 'unnamed' }), 'alpha'), false)
+  assert.equal(pinnedToOtherSeat(row({ assignee: { member: 'beta' } }), 'alpha'), true)
 })

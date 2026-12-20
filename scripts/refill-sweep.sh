@@ -1205,8 +1205,7 @@ let s = ""; process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
   let j; try { j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); } catch { process.exit(0); }
   const seats = j && Array.isArray(j.seats) ? j.seats : [];
-  // The same unfinished-state set the queue read applies to open_child rows: a record carrying
-  // one of these states is finished and never a running signal.
+  // A record carrying one of these states is finished and never a running signal.
   const FINISHED = ["done", "failed", "cancelled", "result_reported"];
   for (const seat of seats) {
     for (const c of (seat && Array.isArray(seat.children)) ? seat.children : []) {
@@ -1262,8 +1261,9 @@ seat_queue_rows() {
       // ONE definition of "must not be auto-dispatched", shared with lane-pipe/queue-owner.sh
       // (scripts/lib/dispatch-skip.js). A copy here would have fixed this entry and left the
       // owner disagreeing about the same ticket. node -e argv: [node, ...args], so argv[1] is
-      // the failures ledger and argv[2] this module.
-      const { hasWait, notDispatchable } = require(process.argv[2]);
+      // the failures ledger, argv[2] this module, argv[3] the refill seat being swept.
+      const { hasWait, notDispatchable, pinnedToOtherSeat } = require(process.argv[2]);
+      const refillSeat = process.argv[3] || "";
       const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
       const cands = [], reasons = [], failures = new Map();
       try {
@@ -1301,24 +1301,19 @@ seat_queue_rows() {
         // double-dispatch), result_reported means handed in.
         // A queued ticket the queue has already claimed is on another lane: picking it would
         // double-dispatch, so name it and skip. Open tickets carry no claim, and an unclaimed
-        // queued ticket falls through to the same title/marker/umbrella checks as an open one.
+        // queued ticket falls through to the same title/marker checks as an open one.
         if (state === "queued" && r.queue_claimed) { reasons.push({ id, reason: "queue_claimed" }); continue; }
+        // A ticket whose to/assignee names another seat is not this refill seat work.
+        // Skip with pinned_to_other_seat; never reassign it to a different engine.
+        if (pinnedToOtherSeat(r, refillSeat)) { reasons.push({ id, reason: "pinned_to_other_seat" }); continue; }
         const title = String(r.title || "").trim();
         const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
         const reason = !title || title.startsWith("--") ? "no_title"
           : title.startsWith("Escalation:") ? "escalation_template"
           : r.wait_opened_at_ms != null ? "wait_expired"
           : String(last?.text || "").startsWith("[fail:") ? "last_fail"
-          : rows.some(child => child && child.parent_task_id === id && !["done", "failed", "cancelled", "result_reported"].includes(child.state)) ? "open_child"
           : "";
         if (reason) { reasons.push({ id, reason }); continue; }
-        // An umbrella ticket (any row carries parent_task_id === id — the same parent-only
-        // predicate dispatch-hetero.sh pre-flight uses and the dispatch-refill pick applies)
-        // never opens a branch; report it so the sweep and the picker agree.
-        if (rows.some(child => child && typeof child === "object" && child !== r && String(child.parent_task_id ?? "") === id)) {
-          reasons.push({ id, reason: "umbrella" });
-          continue;
-        }
         // fleet stores waiting_on as an object; String({}) is "[object Object]", so the old
         // String()-based check treated an emptied wait as present and stranded requeued tickets.
         // The wait shape now comes from the shared module (hasWait above), so this entry and
@@ -1337,7 +1332,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-    });' "$state_dir/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" 2>"$REFILL_SWEEP_REASONS_FILE"
+    });' "$state_dir/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "${2:-}" 2>"$REFILL_SWEEP_REASONS_FILE"
 }
 
 # One merged-check for one ticket, the same call dispatch-refill's pick makes: rc 3 merged,
@@ -1426,7 +1421,7 @@ sweep_seat() { # <member>
   local queue_rows="" pre_sources="" fill_exclude="" rid="" src="" probe_n=0 live_ids=""
   running_scan_worktrees "$REPO_ROOT"
   if [ "$queue_ok" -eq 1 ]; then
-    queue_rows="$(seat_queue_rows "$queue_json" 2>/dev/null)"
+    queue_rows="$(seat_queue_rows "$queue_json" "$member" 2>/dev/null)"
     local state_ids
     state_ids="$(printf '%s' "$queue_json" | node -e 'const fs=require("fs"); for (const r of JSON.parse(fs.readFileSync(0,"utf8"))) { const id=r && (r.task_id || r.id); if (r && r.state === "running" && typeof id === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) console.log(id); }')"
     while IFS= read -r rid; do
@@ -1505,9 +1500,19 @@ sweep_seat() { # <member>
     startable=0
   else
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
-    seat_queue_rows "$queue_json" >/dev/null
+    seat_queue_rows "$queue_json" "$member" >/dev/null
     reason_json="$(cat "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null)"
     [ -n "$reason_json" ] || reason_json="[]"
+    printf '%s' "$reason_json" | node -e '
+      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+        let arr; try { arr = JSON.parse(s); } catch { arr = []; }
+        if (!Array.isArray(arr)) return;
+        for (const r of arr) {
+          if (r && r.reason === "pinned_to_other_seat" && r.id) {
+            process.stderr.write("refill-sweep: skip task=" + r.id + " reason=pinned_to_other_seat\n");
+          }
+        }
+      });' || true
     # Candidates are narrowed by the same merged check dispatch-refill's pick runs, so a ticket
     # whose trailer already landed on origin/develop is reported merged and not counted.
     # A candidate that any running signal says is being worked (live manifest, live worktree with

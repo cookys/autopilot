@@ -510,27 +510,13 @@ cat > "$FAKE_DIR/queue" <<'QUEUE'
 [{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template"},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}]},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child"},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two"},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","title":"umbrella parent"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"done","parent_task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","title":"umbrella child"},{"task_id":"01PPPPPPPPPPPPPPPPPPPPPPPP","state":"task_accepted","title":"normal P"},{"task_id":"01QQQQQQQQQQQQQQQQQQQQQQQQ","state":"accepted","title":"normal Q"},{"task_id":"01RRRRRRRRRRRRRRRRRRRRRRRR","state":"result_reported","title":"normal R"}]
 QUEUE
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
-assert_contains "$out" '"startable":4' 'chat, subagent and normal tickets remain startable'
+assert_contains "$out" '"startable":6' 'parents and normal tickets remain startable'
 assert_contains "$out" '"max_start_per_round":2' 'default round cap is two'
-for reason in no_title escalation_template wait_expired last_fail open_child umbrella; do
+for reason in no_title escalation_template wait_expired last_fail; do
   assert_contains "$out" "\"reason\":\"$reason\"" "queue exclusion $reason"
 done
-# The umbrella parent (01NNN…) is named by a child row: dispatch-refill's pick would skip it
-# (umbrella tasks never open a branch), so the sweep must report it, not count it startable.
-assert_not_contains "$out" '"startable":5' 'the umbrella parent is not counted startable'
-# Negative control: with the umbrella reason removed, the umbrella parent counts startable —
-# the assertion above would go red. Mutate the script copy and run the same queue through it.
-MUT_UMB="$(dirname "$SCRIPT")/.refill-sweep-mutant-umb.$$.sh"
-sed 's|if (rows.some(child => child && typeof child === "object" && child !== r && String(child.parent_task_id ?? "") === id)) {|if (false) {|' "$SCRIPT" > "$MUT_UMB"
-if cmp -s "$SCRIPT" "$MUT_UMB"; then
-  fail 'refill-sweep: umbrella mutant identical to the real script (mutation anchor missed)'
-else
-  chmod +x "$MUT_UMB"
-  out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_UMB" bash "$MUT_UMB" --seat alpha --dry-run)"
-  assert_contains "$out_mut" '"startable":5' 'umbrella mutant counts the parent startable (filter is load-bearing)'
-  assert_not_contains "$out_mut" '"reason":"umbrella"' 'umbrella mutant reports no umbrella reason'
-fi
-rm -f "$MUT_UMB"
+assert_not_contains "$out" '"reason":"umbrella"' 'parent with completed child is eligible'
+assert_not_contains "$out" '"reason":"open_child"' 'parent with running child is eligible'
 # ---- queued candidacy (PM 01MA0PMT7K point 4): task_requeue returns a ticket to `queued`, and the
 # sweep must pick it up alongside `open` in the same P0/P1/oldest order. The assignee read already
 # returns every state, so no separate queued-by-state query exists — only the candidate filter and
@@ -760,6 +746,37 @@ out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":0' 'repeated failure is not startable'
 assert_contains "$out" '"reason":"stuck_repeat_failure"' 'repeated failure is explained'
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+# ---- pinseat: a ticket named to another seat is not taken by this seat's refill ----------
+# Fake fleet returns one queue=true ticket whose to/assignee is fleet-glm--claude while the
+# sweep seat is alpha. Negative control on the old picker: the row is startable and a
+# non-dry-run starts a refill. After the fix: startable 0, skip reason pinned_to_other_seat,
+# refill-called absent. Named-to-this-seat and unnamed rows stay startable.
+PIN_OTHER="01P1NTHERSEAT0000000000001"
+PIN_SELF="01P1NSE1FSEAT0000000000001"
+PIN_NONE="01P1NN0NESEAT0000000000001"
+make_locks 0
+: > "$FAKE_CALLS"
+rm -f "$FAKE_DIR/refill-called"
+printf '%s\n' "[{\"task_id\":\"$PIN_OTHER\",\"state\":\"queued\",\"queue\":true,\"to\":\"fleet-glm--claude\",\"assignee\":\"fleet-glm--claude\",\"priority\":\"P0\",\"title\":\"pinned-other\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/pin-other-stderr")"
+assert_contains "$out" '"startable":0' 'pinseat: other-seat queued ticket is not startable'
+assert_contains "$out" '"reason":"pinned_to_other_seat"' 'pinseat: skip reason is pinned_to_other_seat'
+assert_contains "$(cat "$TEST_TMP/pin-other-stderr" 2>/dev/null)" 'pinned_to_other_seat' 'pinseat: skip line names pinned_to_other_seat'
+board_live 0
+make_locks 0
+: > "$FAKE_CALLS"
+rm -f "$FAKE_DIR/refill-called"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json 2>"$TEST_TMP/pin-other-run-stderr")"
+assert_contains "$out" '"started":0' 'pinseat: other-seat ticket starts 0 refill runs'
+assert_file_absent "$FAKE_DIR/refill-called" 'pinseat: other-seat ticket does not invoke dispatch-refill'
+printf '%s\n' "[{\"task_id\":\"$PIN_SELF\",\"state\":\"queued\",\"queue\":true,\"to\":\"alpha\",\"assignee\":\"alpha\",\"priority\":\"P0\",\"title\":\"pinned-self\"},{\"task_id\":\"$PIN_NONE\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"unnamed\"}]" > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":2' 'pinseat: named-to-this-seat and unnamed tickets stay startable'
+assert_contains "$out" '"title":"pinned-self"' 'pinseat: ticket named to this seat is a candidate'
+assert_contains "$out" '"title":"unnamed"' 'pinseat: unnamed ticket is a candidate'
+assert_not_contains "$out" 'pinned_to_other_seat' 'pinseat: own-seat and unnamed tickets are not skipped as other-seat'
+# Restore the default open queue the later cases expect.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"

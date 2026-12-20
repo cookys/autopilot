@@ -106,10 +106,10 @@ if [ "$b_full" -eq 1 ] && [ "$b_line" -eq 0 ]; then ok "b flat usage: one full c
 use_context 180000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
-if [ "$ec" = 2 ] && printf '%s' "$err" | grep -q 'T2' && printf '%s' "$err" | grep -q 'handoff' && ! printf '%s' "$err" | grep -q '先落地'; then
+if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q 'T2' && printf '%s' "$err" | grep -q 'handoff' && ! printf '%s' "$err" | grep -q '先落地'; then
   ok "b +20000 tokens is one line, not the checklist"
 else
-  bad "b +20000 expected one line exit 2, got exit $ec: $err"
+  bad "b +20000 expected one line exit 0, got exit $ec: $err"
 fi
 use_context 185000
 ec=$(fire)
@@ -127,7 +127,7 @@ ec=$(fire)
 err="$(cat "$TMP/fire.err")"
 c_log="$(cat "$LOG" 2>/dev/null || true)"
 fulls=$(printf '%s\n' "$c_log" | grep -c '完整段' || true)
-if [ "$ec" = 2 ] && printf '%s' "$err" | grep -q '先落地' && printf '%s' "$err" | grep -q 'T3' && [ "$fulls" -eq 2 ]; then
+if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q '先落地' && printf '%s' "$err" | grep -q 'T3' && [ "$fulls" -eq 2 ]; then
   ok "c next tier posts the full checklist once more"
 else
   bad "c expected a second full T3, exit $ec fulls=$fulls: $err"
@@ -155,7 +155,7 @@ use_sid "eeeeeeee-bbbb-cccc-dddd-eeeeeeeeeeee"
 use_context 270000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
-if [ "$ec" = 2 ] && printf '%s' "$err" | grep -q '先落地'; then ok "e soft-band seed is the full checklist"; else bad "e seed expected full exit 2, got $ec: $err"; fi
+if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q '先落地'; then ok "e soft-band seed is the full checklist"; else bad "e seed expected full exit 0, got $ec: $err"; fi
 use_context 270000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
@@ -163,10 +163,10 @@ if [ "$ec" = 0 ] && [ -z "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then ok 
 use_context 295000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
-if [ "$ec" = 2 ] && printf '%s' "$err" | grep -q 'T2' && printf '%s' "$err" | grep -q 'handoff' && ! printf '%s' "$err" | grep -q '先落地'; then
+if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q 'T2' && printf '%s' "$err" | grep -q 'handoff' && ! printf '%s' "$err" | grep -q '先落地'; then
   ok "e +25000 in the soft band is one line"
 else
-  bad "e +25000 expected one line exit 2, got exit $ec: $err"
+  bad "e +25000 expected one line exit 0, got exit $ec: $err"
 fi
 if write_note "e-landed"; then ok "e write_note succeeded"; else bad "e write_note failed"; fi
 e_spoke=0

@@ -1,0 +1,96 @@
+Readback — Fleet-Task 01MA5PJR1N1C7CYT0G1AECRHDD
+==================================================
+單：ticket-run 寫回對無 revision 的單必報 version_changed：認領鍵是 refill-claim
+digest，寫回段（ticket-run.sh ~949）仍拿 revision||task.version 比。
+live pin：50761cdaed8a（本 worktree HEAD = 50761cdaed8a622efe27af1738aef939a8a1d87d，
+git status 乾淨）。
+
+方法：不改產品碼；在沙箱 HOME／暫存目錄（sandbox evidence dir，非 ~/.claude、非 /tmp）
+用實際指令跑 scripts/ticket-run.sh 本體（live 同版），三條外部 rail（dispatch-hetero、
+dispatch-review、affected-suites）與 fleet 以 test seam 環境變數換成 fake（與
+hooks/tests/ticket-run-integration.test.sh 同一組 seam）。每個指令前綴 timeout -k 10。
+
+------------------------------------------------------------------
+done_when 1：交付與使用證據（check=judgment）
+判定：OK（以「線上行為在 live 同版可重現」為判準）
+
+(a) 正向：無 revision 的單（task.version 為自由文字 "has space free text"，即 fleet
+    admit dedup key）走完整 run，寫回段不再誤報 version_changed。
+    指令：timeout -k 10 280 bash <sandbox>/probe-work/probe-a.sh
+    （probe-a.sh 以 Write 工具寫於 sandbox evidence dir；內容見档，呼叫
+    scripts/ticket-run.sh --brief … --fleet-task 01M9GB2AN9A20M8P01Z64NRXK9
+    --branch feat/ticket --repo-root <沙箱 clone> --out … --no-push）
+    輸出前幾行：
+      RUN_RC=0
+      --- state terminal ---
+      terminal=merged rc=undefined
+      --- writeback record ---
+      {"run_id":"ticket-run-dea1bc250a4f2f31","task":"01M9GB2AN9A20M8P01Z64NRXK9",
+       "version":"6eccfb3f8dfee6fbe39f0475f9c3e3dd","terminal":"merged",
+       "verdict":"success","reason":null,…,"writeback":"written",
+       "steps":[impl ok, review ok, tests ok, merge ok]}
+      --- fleet task comment count --- 5
+      --- version_changed in fleet log? --- 0
+    佐證：merge 真落地（git log develop：726e881 Merge feat/ticket），寫回 comment
+    真發出（fleet.log：task comment … [writeback] key=ticket-run-…|…|6eccfb3f…）。
+    認領鍵 6eccfb3f8dfee6fbe39f0475f9c3e3dd ＝ sha256(01MA5FZ0… 單號) 前 32 hex，
+    與 node scripts/lib/ticket-claim-key.js digestOf 同式（見下 (c)）。
+
+(b) 負面对照（negative control）：認領時無 revision（digest 鍵），寫回重讀時
+    revision 出現 → 必須報 version_changed 且不貼寫回 comment。
+    指令：timeout -k 10 280 bash <sandbox>/probe-work/probe-b.sh
+    輸出前幾行：
+      RUN_RC=0
+      --- state terminal ---
+      terminal=merged
+      --- writeback record ---
+      {"verdict":"exception","reason":"version_changed","writeback":"not_written",
+       "version":"6eccfb3f8dfee6fbe39f0475f9c3e3dd"}
+      --- writeback comment posted? --- 0
+      --- stderr head ---
+      ticket-run: writeback refused for 01M9GB2AN9A20M8P01Z64NRXK9 (version_changed)
+    → 修正沒有把版本檢查拆掉：真變化仍挡。
+
+(c) 認領鍵推導一致（一行指令）：
+    指令：node -e 'const{digestOf}=require("./scripts/lib/ticket-claim-key.js");
+    console.log(digestOf("01M9GB2AN9A20M8P01Z64NRXK9"))'
+    （同式於 scripts/refill-claim.sh 的 version 動詞與 ticket-run.sh 寫回段
+    1160-1174 行：revisionOf(doc) || digestOf(task)；task.version 永不是候選。）
+
+(d) 完整整合測試：hooks/tests/ticket-run-integration.test.sh case 24（寫回段與認領
+    鍵同式）四 case 全綠：(a) 無 revision＋自由文字 version → 不報 version_changed；
+    (b) revision 全程不變 → success；(c) revision R1→R2 移動 → version_changed；
+    (d) digest 認領後 revision 出現 → version_changed。見下方「驗證指令結果」。
+
+------------------------------------------------------------------
+驗證指令結果（exit codes）
+- git rev-parse HEAD → 50761cdaed8a622efe27af1738aef939a8a1d87d（= live pin）  rc=0
+- timeout -k 10 280 bash <sandbox>/probe-work/probe-a.sh  → rc=0（terminal=merged,
+  verdict=success, writeback=written, version_changed=0）；重跑一次結果相同
+  （run_id 不同、判定相同，輸出存 probe-work/probe-a-out.txt）
+- timeout -k 10 280 bash <sandbox>/probe-work/probe-b.sh  → rc=0（verdict=exception,
+  reason=version_changed, writeback=not_written, comment=0）；重跑一次結果相同
+  （輸出存 probe-work/probe-b-out.txt）
+- node -e '…digestOf("01M9GB2AN9A20M8P01Z64NRXK9")' → 6eccfb3f8dfee6fbe39f0475f9c3e3dd
+  （= probe 的認領鍵與寫回 key 尾段）  rc=0
+- timeout -k 10 900 bash hooks/tests/ticket-run-integration.test.sh → rc=0
+  （PASS [ticket-run-prelude.sh] 173 assertions；含 case 24 a/b/c/d 全綠，
+  輸出存 probe-work/suite-out.txt）
+
+probe 腳本（sandbox evidence dir，非 worktree）：
+- <sandbox>/probe-work/probe-a.sh — 正向：無 revision + 自由文字 version
+- <sandbox>/probe-work/probe-b.sh — 負面对照：digest 認領後 revision 出現
+sandbox = /fast/seats-twgame/tmp/dispatch-hetero-sandbox-neESpq
+
+------------------------------------------------------------------
+做不到的／未做（deferred / out of scope）
+- 不碰 live fleet hub：probe 的 fleet 是 fake（test seam），"線上" 行為以 live 同版
+  腳本＋實際指令重現；真正 live 單 01MA5FZ0RH 的後續 run 不在本沙箱範圍（不 fetch/push、
+  不讀 ~/.claude、不改產品碼）。
+- done_when 只有一條 judgment 項；無其他可驗項目。
+- 未 commit（harness directive：由 harness commit）；readback-out/ 檔為本次交付物。
+
+------------------------------------------------------------------
+Changed files（本次交付）：
+- readback-out/01MA5PJR1N1C7CYT0G1AECRHDD.txt（本檔）— 讀回證據。
+- （無產品碼改動；probe 腳本寫在 sandbox evidence dir，不進 worktree。）

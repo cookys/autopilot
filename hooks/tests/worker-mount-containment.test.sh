@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
+export AUTOPILOT_FOREMAN_ALLOW_KIMI=1  # 55a61b3b44: kimi foreman needs the fleet/autopilot exception
 # Worker mount isolation (01M7E4JC): a dispatched worker must never be able to change the HOST mount
 # table (cuda lost /sys/fs/cgroup when a lane ran `mount --rbind /sys` then `umount -l`).
 # SAFETY: shim cases never run real sudo/mount/umount/unshare. The real sudo_private_ns case runs
 # only when `sudo -n true` succeeds (otherwise it prints SKIP real-sudo-ns), touches only a scratch
 # dir under TEST_TMP, and umounts that dir from a trap. It never touches /sys or any host path.
 . "$(dirname "$0")/lib.sh"
+# Same shared /tmp ticket lock as other lib.sh suites; isolate so dispatch-hetero is not lane_busy.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 
 # eq <expected> <actual> <label>: lib.sh assert_eq takes (actual expected label)
 eq() { assert_eq "$2" "$1" "$3"; }
@@ -373,7 +378,7 @@ exit 0
 EOF
 chmod +x "$TEST_TMP/kimi"
 OUT_F="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=refuse bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
-  --run-id mnt1 --run-dir "$TEST_TMP/runs/mnt1" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman.err" < /dev/null)"; RC_F=$?
+  --model kimi-code/k3 --run-id mnt1 --run-dir "$TEST_TMP/runs/mnt1" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman.err" < /dev/null)"; RC_F=$?
 [ "$RC_F" -ne 0 ] && eq ok ok "foreman refuse exits non-zero" || fail "foreman refuse exited 0"
 assert_file_absent "$MARK_F" "foreman worker never ran under refuse"
 eq "mount_containment_unavailable: forced by WORKER_MOUNT_FORCE_MODE $LINE_TAIL" "$(head -n1 "$TEST_TMP/foreman.err")" "foreman stderr line exact"
@@ -481,13 +486,13 @@ assert_file_exists "$MARK" "hetero runner ran under sudo_private_ns with the sam
 printf 'mount --rbind /sys /x\n' > "$TEST_TMP/brief.md"
 rm -f "$TEST_TMP/foreman.ran"
 OUT_FG="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=no_root bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
-  --run-id mntgate --run-dir "$TEST_TMP/runs/mntgate" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-gate.err" < /dev/null)"; RC_FG=$?
+  --model kimi-code/k3 --run-id mntgate --run-dir "$TEST_TMP/runs/mntgate" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-gate.err" < /dev/null)"; RC_FG=$?
 [ "$RC_FG" -ne 0 ] && eq ok ok "foreman no_root mount brief exits non-zero" || fail "foreman no_root mount brief exited 0"
 assert_file_absent "$TEST_TMP/foreman.ran" "foreman runner never ran under the brief gate"
 assert_contains "$(cat "$TEST_TMP/foreman-gate.err")" "mount_brief_refused: mount at line" "foreman stderr names the word and line"
 rm -f "$TEST_TMP/foreman.ran"
 OUT_FGOK="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=sudo_private_ns bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
-  --run-id mntgateok --run-dir "$TEST_TMP/runs/mntgateok" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-gateok.err" < /dev/null)"; RC_FGOK=$?
+  --model kimi-code/k3 --run-id mntgateok --run-dir "$TEST_TMP/runs/mntgateok" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-gateok.err" < /dev/null)"; RC_FGOK=$?
 assert_file_exists "$TEST_TMP/foreman.ran" "foreman runner ran under sudo_private_ns with the same mount brief (rc=$RC_FGOK)"
 # --resume under no_root must gate the run-dir brief before any runner spawn.
 RES_DIR="$TEST_TMP/runs/mntresume"
@@ -501,7 +506,7 @@ printf 'escalation\n' > "$RES_DIR/ESCALATION.md"
 printf 'answer\n' > "$TEST_TMP/answer-resume.md"
 rm -f "$TEST_TMP/foreman.ran"
 OUT_FR="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=no_root bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --resume --run-dir "$RES_DIR" --answer-file "$TEST_TMP/answer-resume.md" \
-  --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-resume.err" < /dev/null)"; RC_FR=$?
+  --model kimi-code/k3 --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-resume.err" < /dev/null)"; RC_FR=$?
 [ "$RC_FR" -ne 0 ] && eq ok ok "foreman --resume no_root mount brief exits non-zero" || fail "foreman --resume no_root mount brief exited 0"
 assert_file_absent "$TEST_TMP/foreman.ran" "foreman --resume runner never ran under the brief gate"
 assert_contains "$(cat "$TEST_TMP/foreman-resume.err")" "mount_brief_refused: mount at line" "foreman --resume stderr names the word and line"

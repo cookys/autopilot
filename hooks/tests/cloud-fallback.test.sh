@@ -146,27 +146,29 @@ conn_all() {
 }
 conn_all "$REPO_ROOT/scripts" cegood
 assert_eq "endpoint_unreachable" "$CE_CONN" "bare 'API Error: Connection error.' is endpoint_unreachable"
-assert_eq "endpoint_unreachable" "$CE_GENERIC" "an API error with no 4xx and no auth/quota wording is endpoint_unreachable"
+# 28a4a32998 removed the generic api-error branch: unknown wording is not endpoint_unreachable
+# (scripts/dispatch-hetero-endpoint-classification.test.js: 'unknown API error is not endpoint_unreachable').
+assert_eq "status:question_suspected" "$CE_GENERIC" "an API error with no 4xx and no auth/quota wording stays unclassified"
 case "$CE_401" in endpoint_*) fail "401 must stay auth_failed, never retreat (got $CE_401)" ;; esac
 case "$CE_404" in endpoint_*) fail "a 4xx other than auth must not retreat (got $CE_404)" ;; esac
 T="$(mk_tree mutCE1)"
-sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$T/scripts/dispatch-hetero.sh.1" \
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$T/scripts/dispatch-hetero.sh" \
   's/fetch failed|connection error|/fetch failed|/'
-sed_mutant "$T/scripts/dispatch-hetero.sh.1" "$T/scripts/dispatch-hetero.sh" \
-  's/^  if \[ -n "\$_txt" \] \&\& ! printf/  if false \&\& ! printf/'
 chmod +x "$T/scripts/dispatch-hetero.sh"
 conn_all "$T/scripts" cemut1
-[ "$CE_CONN" != "endpoint_unreachable" ] || fail "mutant CE1 (no pattern, no generic branch) must leave 'Connection error.' unclassified"
+[ "$CE_CONN" != "endpoint_unreachable" ] || fail "mutant CE1 (no connection-error pattern) must leave 'Connection error.' unclassified"
 T="$(mk_tree mutCE2)"
+# Negative control: restore the pre-28a4a32998 generic branch; unknown wording must then classify.
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$T/scripts/dispatch-hetero.sh" \
-  's/^  if \[ -n "\$_txt" \] \&\& ! printf/  if false \&\& ! printf/'
+  's/    printf '\''endpoint_unreachable'\''; return 0$/    printf '\''endpoint_unreachable'\''; return 0\n  fi\n  if [ -n "$_txt" ] \&\& ! printf '\''%s'\'' "$_txt" | grep -Eq '\''(api error|http|status)[: =(]{0,4}4[0-9][0-9]([^0-9]|$)'\''; then\n    printf '\''endpoint_unreachable'\''; return 0/'
 conn_all "$T/scripts" cemut2
-[ "$CE_GENERIC" != "endpoint_unreachable" ] || fail "mutant CE2 (no generic api-error branch) must leave the unknown wording unclassified"
+[ "$CE_GENERIC" = "endpoint_unreachable" ] || fail "mutant CE2 (generic api-error branch restored) must classify the unknown wording (got $CE_GENERIC)"
 T="$(mk_tree mutCE3)"
+# Negative control: treating 404 as unreachable must make the 404 case retreat.
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$T/scripts/dispatch-hetero.sh" \
-  's/(api error|http|status)\[: =(\]{0,4}4\[0-9\]\[0-9\](\[^0-9\]|\$)'"'"'; then$/(zzz)'"'"'; then/'
+  's/connection error|/connection error|model not found|/'
 conn_all "$T/scripts" cemut3
-case "$CE_404" in endpoint_unreachable) ;; *) fail "mutant CE3 (no 4xx exclusion) must turn a 404 into endpoint_unreachable (got $CE_404)" ;; esac
+case "$CE_404" in endpoint_unreachable) ;; *) fail "mutant CE3 (404 wording added to unreachable pattern) must turn a 404 into endpoint_unreachable (got $CE_404)" ;; esac
 
 # --- 1b. no blacklist: 503 then a healthy dispatch, local is tried first both times ---------------
 seq_run() {

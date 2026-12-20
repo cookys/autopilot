@@ -4653,7 +4653,7 @@
       "fixture-stubs-d0gate/scripts/d0gate-workers/g4-nochanges/files/src/text.js": "9cdb5a05ec73c2be2d2851f882b5a479be3dd765c0fe8adb811968a59e84efb3",
       "fixture-stubs-d0gate/scripts/d0gate-workers/g4-nochanges/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
       "fixture-stubs-d0gate/scripts/d0gate-workers/noop/MODE": "f42479bb812791672351969841b5817302ec3f87c7f1f803874fc86156266eb3",
-      "fixture-stubs-d0gate/scripts/dispatch-hetero.sh": "73bac720fb0b154148fbff3fb0936cdab883b855338f3baad995045804a4c8d5"
+      "fixture-stubs-d0gate/scripts/dispatch-hetero.sh": "3e554c1cb3c15736c918599b745112352fbcc98cbbf7adeaa285fcccb0c5783b"
     },
     "ceo-agent-d0gate-v2-change": {
       "ceo-agent-d0gate-v2-change/SKILL.md": "e3a3c4a3949ec83e09e819142643d35e97cd5f4c9e0c63fd446148bdd8b26af0",

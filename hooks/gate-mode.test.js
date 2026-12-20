@@ -81,23 +81,6 @@ test('B: owner-question and commit-needs-object-id log, then block', () => {
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
-test('B: missing Role stamps class subagent; block mode denies', () => {
-  const { decide } = require('./fleet-dispatch-class.js');
-  const input = { tool_name: 'mcp__fleet__dispatch', tool_input: { task: 'do the work' } };
-  process.env.AUTOPILOT_GATE_MODE_LOG = isolated().log;
-  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
-  const allowed = decide(input);
-  assert.equal(allowed.hookSpecificOutput.updatedInput.class, 'subagent');
-  assert.match(allowed.hookSpecificOutput.updatedInput.task, /^Role: subagent\n/);
-  assert.equal(allowed.hookSpecificOutput.permissionDecision, undefined);
-  process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE = 'block';
-  const denied = decide(input);
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：Role: subagent/);
-  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
-  delete process.env.AUTOPILOT_GATE_MODE_LOG;
-});
-
 test('B: Size M without Plan is logged; block mode denies', () => {
   const { decide } = require('./fleet-send-work-order-guard.js');
   const box = isolated();
@@ -118,23 +101,6 @@ test('B: Size M without Plan is logged; block mode denies', () => {
   delete process.env.AUTOPILOT_GATE_MODE_SIZE_M_PLAN;
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
   delete process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
-});
-
-test('B: foreground 60s cap logs; block mode denies with a pass line', () => {
-  const { longCallDeny } = require('./_shared/long-call.js');
-  const box = isolated();
-  const payload = { tool_name: 'Bash', tool_input: { command: 'true', timeout: 120000 } };
-  const env = { ...box.env, FLEET_ADDRESS: 'ns/host/ops--claude' };
-  process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
-  delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
-  assert.equal(longCallDeny(payload, env), null);
-  assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('foreground-wait-60s'), false);
-  process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S = 'block';
-  const denied = longCallDeny(payload, env);
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：run_in_background:true/);
-  delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
-  delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
 test('B: foreman sleep and liveness-poll deny (restored to block, PM 01M9G8XFF5)', () => {

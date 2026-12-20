@@ -202,6 +202,11 @@ function validateConfig(raw) {
       for (const k of ['model', 'endpoint', 'effort', 'sandbox', 'binary', 'pin_reason']) {
         if (k in eng && typeof eng[k] !== 'string') errors.push(`engines.${key}.${k}: must be a string`);
       }
+      // `binary` (a runner-kimi engine's local CLI) must be an absolute path: a
+      // relative path would resolve against the dispatcher's cwd, not this config.
+      if ('binary' in eng && typeof eng.binary === 'string' && eng.binary && !eng.binary.startsWith('/')) {
+        errors.push(`engines.${key}.binary: must be an absolute path`);
+      }
       if ('max_parallel' in eng && (!Number.isSafeInteger(eng.max_parallel) || eng.max_parallel < 1)) errors.push(`engines.${key}.max_parallel: positive integer required`);
       if ('stagger_ms' in eng && (!Number.isSafeInteger(eng.stagger_ms) || eng.stagger_ms < 0)) errors.push(`engines.${key}.stagger_ms: non-negative integer required`);
       if ('prefix' in eng && typeof eng.prefix !== 'string') errors.push(`engines.${key}.prefix: must be a string`);

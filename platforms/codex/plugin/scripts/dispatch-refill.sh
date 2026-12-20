@@ -50,6 +50,19 @@
 #   checker dispatch-hetero.sh's pre-flight runs; a checker failure skips the candidate —
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
 #   Nothing startable → exit 0 printing `refill: none`.
+#   "Already someone is doing it" (01MAABG6GCXMNHST5SP19J9SYR) is checked BEFORE the
+#   merged-check: (1) any origin branch — not the rail's own feat/auto-<id8>[-rN] names,
+#   whose rotation logic owns them — whose commits AHEAD of origin/develop carry the
+#   ticket's full 26-char `Fleet-Task: <id>` trailer is in flight: the candidate is skipped
+#   (pinned: refused non-zero) with the reason `already_in_flight_branch=<branch>` printed;
+#   (2) the ticket's LAST dispatch result, read from the EXISTING per-run record (the run
+#   manifests the rails write under the runs dir — no new storage) that is a no_op, holds
+#   the re-dispatch: a finished no_op run already spent the rail's one partner-seat
+#   re-dispatch (ticket-run's NOOP_RETRIED cap), and the fresh ticket-run a refill would
+#   start is a fresh cap — the 4x-in-15-minutes loop the P1 removes. An explicit no_op kind
+#   refused/unclassified stays re-dispatchable (the depth0-E engine swap is that path's own);
+#   an unresolvable kind fails closed, with the kind named in the printed reason when the
+#   records carry it. Pinned: refused with the reason; queue: the candidate is skipped.
 #
 # PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state rule runs against the
 #   pinned ticket's OWN `fleet task show <id> --json` row before any claim. The refillable states
@@ -118,7 +131,13 @@
 #     cap, which is this gate.
 #
 # BRIEF: `fleet task show <id> --json` title + body into a temp file, header line
-#   `Fleet-Task: <id>` first.
+#   `Fleet-Task: <id>` first. The brief, the detached wrapper and the lock-err capture live in
+#   the engine-sandbox-readable scratch root (scratch_root, below): $TMPDIR when it is an
+#   ABSOLUTE path the sandbox can read (not /tmp, not under the sandbox-masked /run/user —
+#   lib/fast-tmp.sh gap 3), else the repo's own temp-root setting (lib/fast-tmp.sh's
+#   autopilot_fast_root: AUTOPILOT_FAST_ROOT, else ~/.config/autopilot/fast-root, else
+#   /fast/<user>), else .tmp-refill beside this checkout. A brief in /tmp is a
+#   precondition_failed the moment the engine reads it (01MAABG6GCXMNHST5SP19J9SYR).
 #
 # DISPATCH (detached, setsid+nohup when available):
 #   bash scripts/ticket-run.sh --brief <file> --fleet-task <id>
@@ -656,6 +675,48 @@ runs_dir() {
   fi
 }
 
+# scratch_root() — the engine-sandbox-readable root for this call's scratch files (the brief,
+# the detached wrapper, the lock-err capture). The engine sandbox (dispatch-hetero's bwrap)
+# never sees the shared /tmp, and it MASKS a TMPDIR under /run/user (lib/fast-tmp.sh gap 3) —
+# a brief that lands in either is a precondition_failed for the engine the moment it reads it,
+# and the next refill re-dispatches the whole run on top of it (the 4x-in-15-minutes loop,
+# 01MAABG6GCXMNHST5SP19J9SYR). Ladder, first writable wins:
+#   1. $TMPDIR when it is an ABSOLUTE path the sandbox can read: not /tmp, not under /run/user;
+#   2. the repo's existing temp-root setting (lib/fast-tmp.sh's autopilot_fast_root):
+#      AUTOPILOT_FAST_ROOT (env; "off" disables), else the first line of
+#      ~/.config/autopilot/fast-root (host config), else /fast/<user> — used as <root>/tmp;
+#   3. .tmp-refill beside this checkout (the worktree's parent dir). No hardcoded host path
+#      anywhere in the ladder.
+# Every rung that cannot be made writable degrades to the next; the absolute last rung keeps
+# the system default (the pre-fix behavior) so a broken temp layout never blocks a dispatch.
+scratch_root() {
+  local t="${TMPDIR:-}"
+  if [ -n "$t" ] && [ "${t#/}" != "$t" ]; then
+    case "${t%/}" in
+      /tmp|/run/user|/run/user/*) : ;;   # not readable inside the engine sandbox
+      *) if mkdir -p -- "$t" 2>/dev/null && [ -w "$t" ]; then printf '%s' "$t"; return 0; fi ;;
+    esac
+  fi
+  local r="${AUTOPILOT_FAST_ROOT:-}" cfg="${HOME:-}/.config/autopilot/fast-root"
+  if [ -z "$r" ] && [ -r "$cfg" ]; then IFS= read -r r <"$cfg" || true; fi
+  if [ "$r" != off ]; then
+    [ -n "$r" ] || r="/fast/$(id -un 2>/dev/null || printf '%s' "$(id -u)")"
+    if [ -n "$r" ] && [ -d "$r" ] && [ -w "$r" ]; then
+      mkdir -p -- "$r/tmp" 2>/dev/null && [ -w "$r/tmp" ] && { printf '%s' "$r/tmp"; return 0; }
+    fi
+  fi
+  local beside
+  beside="$(dirname -- "$REPO_ROOT")"
+  if [ -n "$beside" ] && [ "$beside" != "/" ] \
+     && mkdir -p -- "$beside/.tmp-refill" 2>/dev/null && [ -w "$beside/.tmp-refill" ]; then
+    printf '%s' "$beside/.tmp-refill"
+    return 0
+  fi
+  printf '%s' "${TMPDIR:-/tmp}"
+}
+SCRATCH_ROOT="$(scratch_root)"
+[ -n "$SCRATCH_ROOT" ] || SCRATCH_ROOT="${TMPDIR:-/tmp}"
+
 # ---- the implementation engine: resolve, then pin -----------------------------------------------------
 # The "only a LOCAL engine" restriction is REMOVED (refill-unification step 3) ONLY on the
 # candidate path: an implementer dispatch that rode a `candidate` classification may ride ANY
@@ -840,6 +901,92 @@ resolve_default_engine() {
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
+# in_flight_branch <id> — "already someone is doing it", part 1 (01MAABG6GCXMNHST5SP19J9SYR):
+# an origin branch — NOT the rail's own feat/auto-<id8>[-rN] names, whose rotation logic owns
+# them — whose commits AHEAD of origin/develop carry the ticket's full 26-char
+# `Fleet-Task: <id>` trailer. Prints the branch refname on stdout, rc 0; rc 1 when no such
+# branch (or the refs cannot be read — the caller's merged-check still runs and fails closed).
+# One pass over the union of every origin branch's ahead commits filtered on the ticket's OWN
+# trailer (the full id — a shorter or foreign id never matches); a merged (behind develop)
+# trailer is not in flight — that is the merged-check's own job.
+in_flight_branch() { # <id>
+  local id="$1" refs sha ref id8
+  refs="$(timeout 15 git -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/remotes/origin/ 2>/dev/null)" || return 1
+  [ -n "$refs" ] || return 1
+  timeout 15 git -C "$REPO_ROOT" rev-parse --verify -q origin/develop >/dev/null 2>&1 || return 1
+  sha="$(timeout 60 git -C "$REPO_ROOT" log --format='%H' --fixed-strings --grep="Fleet-Task: $id" $refs ^origin/develop 2>/dev/null | head -n 1)" || sha=""
+  [ -n "$sha" ] || return 1
+  id8="$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
+  for ref in $(timeout 20 git -C "$REPO_ROOT" branch -r --contains "$sha" --format='%(refname)' 2>/dev/null); do
+    ref="${ref#refs/remotes/}"   # branch -r names them refs/remotes/origin/...; the report uses origin/...
+    case "$ref" in
+      "origin/HEAD"|"origin/feat/auto-$id8"|"origin/feat/auto-$id8"-r*) continue ;;
+    esac
+    printf '%s' "$ref"
+    return 0
+  done
+  return 1
+}
+
+# noop_equivalent_holds <id> — "already someone is doing it", part 2 (01MAABG6GCXMNHST5SP19J9SYR):
+# the ticket's LAST dispatch result is a no_op. The result is read from the EXISTING per-run
+# record — the run manifests the rails write under the runs dir (AUTOPILOT_REFILL_DISPATCH_RUN_DIRS
+# overrides the scan for test isolation, the same seam refill-sweep.sh uses); no new storage is
+# created. Prints the one-line reason on stdout, rc 0 when the re-dispatch is held:
+#   - final_status=no_op, kind already_equivalent: the base carries the work — a fresh dispatch
+#     re-spends the verdict (the 4x re-dispatch loop the P1 removes).
+#   - final_status=no_op whose kind the existing records cannot resolve: FAIL CLOSED. The
+#     finished run already spent the rail's one partner-seat re-dispatch (ticket-run's
+#     NOOP_RETRIED cap); a fresh ticket-run is a fresh cap, and looping on it is the defect.
+#     The printed reason names the kind when the records carry it, "unresolved" otherwise.
+#   - final_status=no_op with an explicit kind refused/unclassified: rc 1 — the engine's
+#     refusal stays re-dispatchable (the depth0-E engine swap is that path's own).
+#   - no manifest for the ticket, or a latest result that is not a no_op: rc 1 (nothing to hold).
+noop_equivalent_holds() { # <id>
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [id, repoRoot, dirList] = process.argv.slice(1);
+    let best = null;
+    for (const dir of dirList.split(":")) {
+      if (!dir) continue;
+      let names; try { names = fs.readdirSync(dir); } catch { continue; }
+      for (const n of names) {
+        if (!n.endsWith(".manifest.json")) continue;
+        const p = path.join(dir, n);
+        let m; try { m = JSON.parse(fs.readFileSync(p, "utf8")); } catch { continue; }
+        if (!m || String(m.fleet_task || "") !== id) continue;
+        let ts = Number(m.ended_epoch) || 0;
+        if (!ts) ts = Number(m.started_epoch) || 0;
+        if (!ts) { try { ts = Math.floor(fs.statSync(p).mtimeMs / 1000); } catch { ts = 0; } }
+        if (!best || ts > best.ts) best = { ts, m };
+      }
+    }
+    if (!best) process.exit(1);
+    const m = best.m;
+    if (String(m.final_status || "") !== "no_op") process.exit(1);
+    let kind = typeof m.no_op_kind === "string" && m.no_op_kind ? m.no_op_kind : "";
+    if (!kind) {
+      // The result document of the SAME run (status + no_op_kind), linked through the manifest:
+      // the run ledger when the rail carried one, else the repo-root .results the rail runs from.
+      const rid = typeof m.run_id === "string" ? m.run_id : "";
+      const st = typeof m.stage === "string" ? m.stage : "";
+      if (rid) {
+        const name = rid + (st ? "." + st : "") + ".result.json";
+        const cands = [];
+        const led = typeof m.ledger === "string" ? m.ledger : "";
+        if (led) cands.push(path.join(led.endsWith(".results") ? led : led + ".results", name));
+        cands.push(path.join(repoRoot, ".results", name));
+        for (const c of cands) {
+          let r; try { r = JSON.parse(fs.readFileSync(c, "utf8")); } catch { continue; }
+          if (r && String(r.status || "") === "no_op" && typeof r.no_op_kind === "string" && r.no_op_kind) { kind = r.no_op_kind; break; }
+        }
+      }
+    }
+    process.stdout.write("kind=" + (kind || "unresolved") + " run=" + (typeof m.run_id === "string" ? m.run_id : "?") + "\n");
+    process.exit(kind === "refused" || kind === "unclassified" ? 1 : 0);
+  ' "$1" "$REPO_ROOT" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
+}
+
 # One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
 # failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
 # re-dispatch work that may already be merged. rc 3 = merged. The pick, the claim walk and the
@@ -847,7 +994,18 @@ resolve_default_engine() {
 # The timeout is load-bearing: the checker runs git against a possibly wedged index (or
 # filesystem), and a stuck git would otherwise hang refill forever — with a slot already held on
 # the claim walk, cutting the global cap of N until the process dies. Any non-zero (124 too) skips.
+# The two "already in flight" gates above run FIRST: an in-flight branch and a finished no_op
+# result refuse the dispatch before the merged-check is even asked.
 candidate_is_startable() { # <id>
+  local ib np
+  if ib="$(in_flight_branch "$1")"; then
+    echo "refill: skip task=$1 reason=already_in_flight_branch=$ib" >&2
+    return 1
+  fi
+  if np="$(noop_equivalent_holds "$1")"; then
+    echo "refill: skip task=$1 reason=no_op_already_equivalent $np" >&2
+    return 1
+  fi
   timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
 }
 
@@ -1199,6 +1357,16 @@ if [ -n "$TASK_PIN" ]; then
     pinned_to_other_seat) echo "refill: skip task=$pick_id reason=pinned_to_other_seat" >&2; pinned_refusal "pinned_to_other_seat" ;;
     *) pinned_refusal "state not dispatchable ($pinned_verdict)" ;;
   esac
+  # The two "already in flight" gates get their OWN refusal reason on the pinned path (the relay
+  # must see WHY the leased ticket was not dispatched — a generic merged-check refusal would
+  # name the wrong cause). The same gates re-run inside candidate_is_startable below; on a hit
+  # the explicit refusal above has already exited, so the re-run only pays for the clean case.
+  if ib="$(in_flight_branch "$pick_id")"; then
+    pinned_refusal "already_in_flight_branch=$ib (a branch ahead of origin/develop carries the Fleet-Task trailer; not re-dispatched)"
+  fi
+  if np="$(noop_equivalent_holds "$pick_id")"; then
+    pinned_refusal "last dispatch result was no_op ($np); re-dispatch stopped"
+  fi
   if ! candidate_is_startable "$pick_id"; then
     pinned_refusal "is not startable (merged or undecidable)"
   fi
@@ -1486,7 +1654,7 @@ fi
 # The stderr capture file is made ONCE, before any hold is taken: a helper that called mktemp per
 # acquire would itself fail on the mktemp-exhausted path this section must survive, and would
 # leave a file behind on every exit.
-LOCK_ERR_FILE="$(mktemp -t dispatch-refill-lockerr-XXXXXX)" 2>/dev/null || LOCK_ERR_FILE=""
+LOCK_ERR_FILE="$(mktemp "$SCRATCH_ROOT/dispatch-refill-lockerr-XXXXXX")" 2>/dev/null || LOCK_ERR_FILE=""
 
 lock_acquire() { # <name> <ttl> — rc 0 acquired, 1 already held, 2 CLI unusable
   local out rc
@@ -1700,7 +1868,7 @@ if [ -r "$SELF_DIR/refill-completion-redrive.js" ]; then
 fi
 
 # ---- 5. brief -----------------------------------------------------------------------------------------
-brief_file="$(mktemp -t dispatch-refill-brief-XXXXXX)" || { echo "dispatch-refill: mktemp failed" >&2; exit 1; }
+brief_file="$(mktemp "$SCRATCH_ROOT/dispatch-refill-brief-XXXXXX")" || { echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 # The lease moves to `running` the moment the run starts, and the ticket-run child renews it
 # every LEASE_RENEW_SECS (a renewable lease: the hold outlives one lease period of a long run).
 lease_set_stage "$pick_id" running
@@ -1856,7 +2024,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
   exit "$fg_rc"
 fi
 
-wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
+wrapper_file="$(mktemp "$SCRATCH_ROOT/dispatch-refill-wrap-XXXXXX.sh")" || { rm -f "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 {
   printf '#!/usr/bin/env bash\nset -u\n'
   # rc defaults to FAILURE before the trap is armed: the EXIT trap reads rc on every exit path,

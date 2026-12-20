@@ -740,6 +740,64 @@ assert_file_absent "$FAKE_DIR/refill-called" 'live case: unreadable gateway with
 rm -f "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"/live-*.manifest.json
 mv "$FAKE_DIR/queue.saved" "$FAKE_DIR/queue"
 board_live 0
+# ---- live_error: a crashing live read is surfaced, never swallowed into an empty seat -------------------------------
+# The 2026-12-20 ctl incident: the fleet binary aborted with `free(): invalid next size (normal)`
+# (rc 134) while the sweep read the seat queue; the row said startable 0 / candidates 0 with no
+# hint of why. After the fix the row carries live_error (command + rc + first stderr line) and the
+# digest-lock census keeps counting. Negative control: remove record_live_error from the queue-read
+# failure branch (or the live_error key from the row) and the assertions go red; the healthy round
+# below proves the normal row is untouched.
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+make_locks 1
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') echo 'free(): invalid next size (normal)' >&2; exit 134 ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+board_live 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/live-err-stderr")"
+assert_contains "$out" '"live_error":"fleet tasks --assignee ns/box/alpha --json rc=134: free(): invalid next size (normal)"' 'live_error: the crashed queue read is named with rc and first stderr line'
+assert_contains "$(cat "$TEST_TMP/live-err-stderr" 2>/dev/null)" 'free(): invalid next size (normal)' 'live_error: the crash line also reaches stderr'
+assert_contains "$out" '"reason":"queue_unreadable"' 'live_error: a crashed queue read is not read as an empty queue'
+assert_contains "$out" '"digest_locks":1' 'live_error: the digest census still counts while the queue read crashed'
+assert_file_absent "$FAKE_DIR/refill-called" 'live_error: a crashed queue read never dispatches'
+# Restore the default stub and gateway board for the cases below.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+# Negative control: with the queue read healthy again, the row is unchanged — no live_error key.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
+board_live 0
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_not_contains "$out" 'live_error' 'live_error: a healthy round carries no live_error key'
+assert_contains "$out" '"startable":3' 'live_error: the healthy round still counts its candidates'
+# The stuck case below expects the one-candidate queue (ticket A alone), the fixture the block
+# above replaced with the three-ticket one: restore it before handing back to the suite.
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+board_live 0
 # The refill picker excludes a task after two identical failures; sweep must agree.
 printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"

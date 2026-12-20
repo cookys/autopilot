@@ -87,6 +87,34 @@ if [ "$FLEET" = fleet ] && [ -z "${AUTOPILOT_FLEET_BIN:-}${FLEET_BIN:-}" ] && ! 
     if [ -x "$fleet_candidate" ]; then FLEET="$fleet_candidate"; break; fi
   done
 fi
+# ---- crash surfacing (Fleet-Task 01MA8HYZGPG01RVYYJ25502X8A) -------------------------------------------------------
+# When an external read command crashes (native abort — e.g. `free(): invalid next size (normal)`
+# — or any non-zero exit with stderr), the row carries WHY: `live_error` in the JSON (command +
+# rc + first stderr line) and one stderr line. Candidates are then judged from the other readable
+# sources (task state, digest locks, manifests, …), never zeroed by the crashed read.
+# LIVE_ERROR stays EMPTY until the first crash of the current sweep round: the file is only
+# created lazily, so a normal round leaves no temp file behind (the contention-leak negative
+# control counts TEST_TMP files). record_round_errors prints the round's collected lines before
+# the walk starts (record_live_error itself writes to stderr the moment it records).
+LIVE_ERROR=""
+LIVE_ERROR_FILE=""
+LIVE_ERRORS_SEEN=0
+record_live_error() { # <command> <rc> <stderr-file> -> sets LIVE_ERROR, appends one line to the file, echoes to stderr
+  local cmd="$1" rc="$2" errfile="$3" line=""
+  if [ -z "$LIVE_ERROR_FILE" ]; then
+    LIVE_ERROR_FILE="$(mktemp -t refill-sweep-live-error-XXXXXX)" || return 1
+  fi
+  line="$(head -n 1 "$errfile" 2>/dev/null)"
+  LIVE_ERROR="$cmd rc=$rc: ${line:-no stderr}"
+  printf '%s\n' "$LIVE_ERROR" >> "$LIVE_ERROR_FILE" 2>/dev/null || true
+  printf '%s\n' "$LIVE_ERROR" >&2
+}
+record_round_errors() { # before the walk: print the round's collected crash lines once (idempotent)
+  [ "$LIVE_ERRORS_SEEN" -eq 1 ] && return 0
+  LIVE_ERRORS_SEEN=1
+  [ -n "$LIVE_ERROR_FILE" ] || return 0
+  cat "$LIVE_ERROR_FILE" >&2 2>/dev/null || true
+}
 BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 # The script a non-dry-run round starts, one detached process per candidate. Tests and
@@ -1349,8 +1377,26 @@ merged_verdict() { # <id> -> merged | undecidable | clear
   esac
 }
 
-# Read once per sweep; missing gateway data remains distinguishable from zero.
-board_json="$(timeout 20 node "$BOARD_JS" --json 2>/dev/null)" || board_json=""
+# Read once per sweep; missing gateway data remains distinguishable from zero. A crashing or
+# failing board read (node crash, gateway fetch failure, a native abort inside the board) is
+# recorded as live_error — never silently swallowed into live_source "unreadable".
+board_rc=0
+board_err="$(mktemp -t refill-board-stderr-XXXXXX)" || exit 1
+board_json="$(timeout 20 node "$BOARD_JS" --json 2>"$board_err")" || board_rc=$?
+if [ "$board_rc" -ne 0 ]; then
+  record_live_error "node $BOARD_JS --json" "$board_rc" "$board_err"
+else
+  # The board answers fine but its gateway read failed: gateway.ok=false carries the reason.
+  board_gw_error="$(printf '%s' "$board_json" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try { const j = JSON.parse(s); if (j && j.gateway && j.gateway.ok === false) process.stdout.write(String(j.gateway.error || "gateway read failed")); } catch {}
+    });')"
+  if [ -n "$board_gw_error" ]; then
+    printf '%s\n' "$board_gw_error" >"$board_err"
+    record_live_error "node $BOARD_JS --json gateway" 0 "$board_err"
+  fi
+fi
+rm -f "$board_err"
 
 # ---- 4. one seat ---------------------------------------------------------------------------------------------
 # Prints that seat's row as one JSON line on stdout. Inventories the seat, then reports it.
@@ -1383,9 +1429,20 @@ sweep_seat() { # <member>
   # read returns every state (open, queued, running, …) for the seat — not just open — so a
   # ticket returned to `queued` by task_requeue is already in queue_json and needs no separate
   # queued-by-state query; only the candidate filter decides which states are startable.
-  if queue_json="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>/dev/null)" && queue_ok=1; then
-    :
+  # A crashed or failing queue read (rc != 0 — e.g. the fleet binary aborting with
+  # `free(): invalid next size (normal)`) is recorded as live_error, never silently read as an
+  # empty queue: the row still reports queue_unreadable, and the digest-lock census and the
+  # other running signals keep working so the crash never masquerades as a full or empty seat.
+  local queue_rc=0
+  local queue_err
+  queue_err="$(mktemp -t refill-queue-stderr-XXXXXX)" || return 0
+  queue_json="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>"$queue_err")" || queue_rc=$?
+  if [ "$queue_rc" -eq 0 ]; then
+    queue_ok=1
+  else
+    record_live_error "fleet tasks --assignee $seat --json" "$queue_rc" "$queue_err"
   fi
+  rm -f "$queue_err"
 
   if [ "$queue_ok" -eq 1 ]; then
     printf '%s' "$queue_json" | node -e '
@@ -1643,15 +1700,16 @@ sweep_seat() { # <member>
     reason_json="$(printf '%s' "$reason_json" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:"-",reason:process.argv[1]}); process.stdout.write(JSON.stringify(a));' "$notes")"
   fi
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
       running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
       running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
       skipped_running: JSON.parse(skipped),
+      ...(liveError ? { live_error: liveError } : {}),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$LIVE_ERROR" \
     2>/dev/null
 }
 
@@ -1678,7 +1736,12 @@ REFILL_SWEEP_REASONS_FILE="$(mktemp -t refill-sweep-reasons-XXXXXX)" || {
 # every start is then the updated fleet-wide census the next seat's budget reads.
 REFILL_SWEEP_ROW_FILE="$(mktemp -t refill-sweep-row-XXXXXX)" || {
   echo "refill-sweep: mktemp failed" >&2; exit 1; }
-trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEEP_PROGRESS_SEEN_FILE" "$REFILL_SWEEP_ROW_FILE"' EXIT
+trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEEP_PROGRESS_SEEN_FILE" "$REFILL_SWEEP_ROW_FILE" ${LIVE_ERROR_FILE:+"$LIVE_ERROR_FILE"}' EXIT
+
+# Print the round's collected crash lines (if any) before the walk: the board read happens before
+# sweep_seat, so its live_error is already in the file; per-seat queue crashes land during the
+# walk and print live themselves.
+record_round_errors
 
 while IFS= read -r member; do
   [ -n "$member" ] || continue

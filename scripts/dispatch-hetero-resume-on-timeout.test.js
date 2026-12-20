@@ -136,6 +136,8 @@ if (n <= 2) {
   sh('git add -A && git commit -q -m candidate');
 }
 cp.execSync('sleep 300');`
+      : mode === 'hang-no-commit'
+      ? `cp.execSync('sleep 300');`
       : `const n = Number(cp.execSync('git rev-list --count HEAD', { cwd: process.cwd(), encoding: 'utf8' }).trim());
 if (n <= 1) {
   fs.writeFileSync(path.join(process.cwd(), 'partial.txt'), 'partial work');
@@ -272,4 +274,39 @@ test('negative control: two timeouts is terminal — no second resume', { timeou
   // Exactly two distinct runs (asserted above), and the branch tip is the second candidate:
   // the cap prevented a third dispatch even though a candidate was available to resume from.
   assert.equal(git(repo, ['rev-parse', 'refs/heads/feat/resume-neg'], env), second.candidate_ref);
+});
+
+test('negative control: timeout with unchanged clean base HEAD does not resume', { timeout: 300000 }, () => {
+  const dir = mk('resume-nocand-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env);
+
+  const { res, results } = dispatch(repo, env, 'feat/resume-nocand', 'hang-no-commit', { resumeOnTimeout: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.equal(results.length, 1, `unchanged base HEAD must not trigger a resume dispatch, got ${results.length}\n${combined}`);
+  assert.equal(results[0].status, 'failure', combined);
+  assert.equal(results[0].timed_out, true, combined);
+  assert.equal(results[0].candidate_ref, null, `published candidate_ref must be null\n${JSON.stringify(results[0])}`);
+  assert.equal('resume_count' in results[0], false, combined);
+});
+
+test('negative control: env markers alone cannot skip --keep-worktree', { timeout: 60000 }, () => {
+  const dir = mk('resume-lease-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env);
+  env.AUTOPILOT_RESUME_REDISPATCH = '1';
+  env.AUTOPILOT_RESUME_COUNT = '1';
+  env.AUTOPILOT_RESUMED_FROM_RUN = 'hetero-forged-predecessor';
+  const prompt = path.join(repo, 'prompt-lease.txt');
+  fs.writeFileSync(prompt, 'noop\n');
+  const r = cp.spawnSync('bash', [
+    HETERO,
+    '--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5',
+    '--prompt-file', prompt, '--branch', 'feat/resume-lease', '--effort', 'low',
+    '--timeout', '30s', '--idle-timeout', '4s', '--commit-quiet-secs', '0',
+    '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off', '--no-verify-tip',
+    '--reuse-worktree', repo, '--expected-worktree-instance', 'a'.repeat(64),
+  ], { cwd: repo, env, encoding: 'utf8', timeout: 30000 });
+  const combined = `${r.stdout || ''}\n${r.stderr || ''}`;
+  assert.match(combined, /--reuse-worktree requires --keep-worktree/, combined);
 });

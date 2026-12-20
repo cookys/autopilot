@@ -49,7 +49,7 @@ function which(name) {
 
 // Run the lifted functions in a bare bash with SELF_DIR pointed at a fixture scripts/
 // dir; the PATH string is passed as an argument, so the resolver is fully controlled.
-function runResolver({ esc, fn, binDir, entries }) {
+function runResolver({ esc, fn, binDir, entries, workerCwd, spawnCwd }) {
   const self = path.join(mk('gatebins-self-'), 'scripts');
   fs.mkdirSync(self, { recursive: true });
   for (const name of entries) fs.writeFileSync(path.join(self, name), `# fixture ${name}\n`, { encoding: 'utf8', mode: 0o755 });
@@ -57,10 +57,11 @@ function runResolver({ esc, fn, binDir, entries }) {
 SELF_DIR="${self}"
 ${esc}
 ${fn}
-sandbox_gate_bins_json "$1"
+sandbox_gate_bins_json "$1" "$2"
 `;
-  const r = cp.spawnSync('bash', ['-c', harness, 'bash', binDir], {
+  const r = cp.spawnSync('bash', ['-c', harness, 'bash', binDir, workerCwd || ''], {
     encoding: 'utf8',
+    cwd: spawnCwd || undefined,
     env: { ...process.env, PATH: binDir },
   });
   assert.equal(r.status, 0, `resolver harness failed:\n${r.stderr}`);
@@ -123,6 +124,73 @@ for (const script of SCRIPTS) {
     for (const name of ['git', 'bash', 'timeout']) {
       assert.ok(bins[name].startsWith(`${binDir}/`), `${name} must resolve inside the controlled PATH: ${JSON.stringify(bins[name])}`);
     }
+  });
+
+  test(`${script}: relative and empty PATH components resolve against the worker cwd as absolute paths`, () => {
+    const worker = mk('gatebins-worker-');
+    const dispatcher = mk('gatebins-disp-');
+    const workerBin = path.join(worker, 'bin');
+    const dispBin = path.join(dispatcher, 'bin');
+    fs.mkdirSync(workerBin, { recursive: true });
+    fs.mkdirSync(dispBin, { recursive: true });
+    for (const name of ['node', 'git', 'bash', 'timeout']) {
+      const target = which(name);
+      assert.ok(target, `test environment must have ${name} on PATH`);
+      fs.symlinkSync(target, path.join(workerBin, name));
+      // Dispatcher-cwd decoys: resolving ./bin against the dispatcher would pick these.
+      fs.writeFileSync(path.join(dispBin, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    }
+    const bins = runResolver({
+      esc: lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/),
+      fn: lift(script, /sandbox_gate_bins_json\(\) \{[\s\S]*?\n\}/),
+      binDir: './bin',
+      workerCwd: worker,
+      spawnCwd: dispatcher,
+      entries: ENTRY_POINTS,
+    });
+    for (const name of ['node', 'git', 'bash', 'timeout']) {
+      assert.ok(bins[name].startsWith('/'), `${name} must be absolute, got ${JSON.stringify(bins[name])}`);
+      assert.ok(
+        bins[name].startsWith(`${workerBin}/`) || bins[name] === path.join(workerBin, name),
+        `${name} must resolve under the worker cwd, got ${JSON.stringify(bins[name])}`,
+      );
+    }
+    const emptyBins = runResolver({
+      esc: lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/),
+      fn: lift(script, /sandbox_gate_bins_json\(\) \{[\s\S]*?\n\}/),
+      binDir: '',
+      workerCwd: workerBin,
+      spawnCwd: dispatcher,
+      entries: ENTRY_POINTS,
+    });
+    for (const name of ['node', 'git', 'bash', 'timeout']) {
+      assert.ok(emptyBins[name].startsWith('/'), `${name} empty-PATH component must be absolute, got ${JSON.stringify(emptyBins[name])}`);
+      assert.ok(
+        emptyBins[name].startsWith(`${workerBin}/`),
+        `${name} empty PATH component must resolve against the worker cwd, got ${JSON.stringify(emptyBins[name])}`,
+      );
+    }
+  });
+
+  test(`${script}: missing-node fallback still emits valid JSON when a path carries 0x1B`, () => {
+    const binDir = mk('gatebins-nonode-');
+    for (const name of ['git', 'bash', 'timeout']) {
+      const target = which(name);
+      assert.ok(target, `test environment must have ${name} on PATH`);
+      fs.symlinkSync(target, path.join(binDir, name));
+    }
+    const esc = lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/);
+    const raw = `${binDir}/git\u001bpath`;
+    const r = cp.spawnSync('bash', ['-c', `${esc}\n_gb_json_escape "$1"`, 'bash', raw], {
+      encoding: 'utf8',
+      env: { PATH: binDir, LC_ALL: 'C' },
+    });
+    assert.equal(r.status, 0, `escape harness failed:\n${r.stderr}`);
+    const escaped = r.stdout || '';
+    assert.equal(escaped.includes('\u001b'), false, `raw ESC must not survive: ${JSON.stringify(escaped)}`);
+    assert.match(escaped, /\\u001b/);
+    const parsed = JSON.parse(`{"p":"${escaped}"}`);
+    assert.equal(parsed.p, raw);
   });
 }
 

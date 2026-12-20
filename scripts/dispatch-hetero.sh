@@ -3024,9 +3024,15 @@ NODE
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ -n "${GATEWAY_TOKEN_SOURCE:-}" ] && sandbox_fields="$sandbox_fields, \"gateway_token\": \"$(_flat_json_escape "$GATEWAY_TOKEN_SOURCE")\""
   # depth0-H (a): additive field — the tip-verify / repo-gate executables resolved against
   # the PATH the worker runs with (under bwrap: the sandbox PATH, incl. the broker bin;
-  # otherwise the inherited PATH). Resolvable -> absolute path, else "missing". Existing
-  # fields are untouched; a resolution failure never fails the run (observation only).
-  local gate_bins_fields=", \"sandbox_gate_bins\": $(sandbox_gate_bins_json "${SANDBOX_GATE_PATH:-$PATH}")"
+  # otherwise the inherited PATH). Finding [gate-path-resolution]: PATH components resolve
+  # against the WORKER's working directory (bwrap --chdir target / the runner's --cwd), not
+  # the dispatcher's. Resolvable -> absolute path, else "missing". Existing fields are
+  # untouched; a resolution failure never fails the run (observation only).
+  local _gate_bins_cwd="${WORKER_CWD:-${SANDBOX_WT_PATH:-${WT:-}}}"
+  if [ -n "$_gate_bins_cwd" ]; then
+    _gate_bins_cwd="$(realpath -m -- "$_gate_bins_cwd" 2>/dev/null || printf '%s' "$_gate_bins_cwd")"
+  fi
+  local gate_bins_fields=", \"sandbox_gate_bins\": $(sandbox_gate_bins_json "${SANDBOX_GATE_PATH:-$PATH}" "$_gate_bins_cwd")"
   # depth0-H (c): additive — present ONLY on a resumed run (its timed-out predecessor's
   # identity rides through, _cont_action resume semantics). First dispatch omits both keys.
   local resume_fields=""
@@ -4705,10 +4711,12 @@ NODE
 # _gb_json_escape: JSON string-escape a value — backslash, double quote, and every JSON
 # control character (the C0 range 0x00–0x1F). A path value may legitimately carry control
 # bytes (an attacker-chosen worktree name); raw C0 inside a JSON string is invalid per
-# RFC 8259, so each is escaped (\n \r \t \b \f, else \u00XX via node). Kept tiny and
-# dependency-free so the gate-bins test can lift the pair verbatim out of this script.
+# RFC 8259, so each is escaped (\n \r \t \b \f, else \u00XX). Node, when present, does the
+# C0 pass; the pure-bash fallback below does it too, so a node-less host still emits valid
+# JSON. Kept tiny and dependency-free so the gate-bins test can lift the pair verbatim out
+# of this script.
 _gb_json_escape() {
-  local s="$1"
+  local s="$1" LC_ALL=C
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
@@ -4716,27 +4724,48 @@ _gb_json_escape() {
   s="${s//$'\t'/\\t}"
   s="${s//$'\b'/\\b}"
   s="${s//$'\f'/\\f}"
-  # Remaining C0 bytes -> \u00XX. node is the rail's own floor (the resolver itself runs on
-  # it); if node is unavailable the named escapes still stand (fail-open, observation only).
-  # The node pass is one line and no line inside this function may start with `}`: the
-  # gate-bins test lifts this function with a [\s\S]*?\n\} regex, which would truncate at
-  # any line-leading brace and emit a syntax error into the lifted harness.
+  # Remaining C0 bytes -> \u00XX (lowercase hex, matching the node pass byte-for-byte).
+  # Finding [gate-json-control-bytes]: the node pass is a nicety, not a requirement — a
+  # node-less host must NOT leave unnamed C0 bytes (e.g. 0x1B) raw, or the whole result
+  # JSON is invalid. The fallback walks the string char-by-char and escapes every 0x01-0x1F
+  # the named replacements above did not already cover. 0x00 is unreachable (bash cannot
+  # hold a NUL in $1). No line inside this function may start with `}`: the gate-bins test
+  # lifts this function with a [\s\S]*?\n\} regex, which would truncate at any
+  # line-leading brace and emit a syntax error into the lifted harness.
+  local _ch _code _esc _res="" _i
+  for (( _i = 0; _i < ${#s}; _i++ )); do
+    _ch="${s:_i:1}"
+    printf -v _code '%d' "'${_ch}" 2>/dev/null || _code=""
+    if [ -n "$_code" ] && [ "$_code" -le 31 ]; then
+      printf -v _esc '\\u%04x' "$_code" 2>/dev/null || _esc=""
+      if [ -n "$_esc" ]; then _res+="$_esc"; else _res+="$_ch"; fi
+    else
+      _res+="$_ch"
+    fi
+  done
+  s="$_res"
   if command -v node >/dev/null 2>&1; then
     s="$(printf '%s' "$s" | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write(d.replace(/[\x00-\x1f]/g,ch=>"\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"))));')" || true
   fi
   printf '%s' "$s"
 }
 
-# sandbox_gate_bins_json <PATH>: emit the additive `sandbox_gate_bins` result object —
-# depth0-H (a): the executables the tip verification and repo gates invoke, resolved against
-# the PATH the sandboxed worker runs with ($1; empty = current PATH):
+# sandbox_gate_bins_json <PATH> [<WORKER_CWD>]: emit the additive `sandbox_gate_bins`
+# result object — depth0-H (a): the executables the tip verification and repo gates invoke,
+# resolved against the PATH the sandboxed worker runs with ($1; empty = current PATH):
 #   - node/git/bash/timeout: first executable match walking the PATH directories;
 #   - the repo scripts/ gate entry points: checked against $SELF_DIR (the host root is bound
 #     read-only into the bwrap sandbox, so they are visible at their host paths).
-# Each key maps to the resolved absolute path, or "missing" when unresolvable. Observation
+# Finding [gate-path-resolution]: PATH components are resolved against the WORKER's working
+# directory ($2; the bwrap --chdir target / the runner's --cwd), not the dispatcher's: an
+# empty component means "." for the worker, and a relative component ("./bin", "bin") is
+# only meaningful from where the worker actually runs. Resolving them against the dispatcher
+# cwd can report the wrong executable (or none) — the resolver exists to prevent that lie.
+# Each key maps to the resolved ABSOLUTE path, or "missing" when unresolvable. Observation
 # only: never fails the run, never touches an existing result field.
 sandbox_gate_bins_json() {
   local _path="${1:-$PATH}"
+  local _wcwd="${2:-}"
   local _name _dir _rest _val _out="" _first=1
   local -a _gate_bins=(node git bash timeout)
   local -a _gate_scripts=(
@@ -4746,18 +4775,50 @@ sandbox_gate_bins_json() {
     check-phase-review-receipt.js
     check-unmerged-ship.js
   )
+  # Worker cwd must be absolute: relative PATH components resolve against it, never
+  # against the dispatcher's working directory.
+  if [ -n "$_wcwd" ]; then
+    case "$_wcwd" in
+      /*) ;;
+      *) _wcwd="$(realpath -m -- "$_wcwd" 2>/dev/null || true)" ;;
+    esac
+    case "$_wcwd" in
+      /*) ;;
+      *) _wcwd="" ;;
+    esac
+  fi
   for _name in "${_gate_bins[@]}"; do
     _val=""
-    _rest="$_path"
+    # Trailing colon is an empty component (POSIX: current directory). Append a
+    # sentinel so the last component is not dropped.
+    _rest="${_path}:"
     while [ -n "$_rest" ]; do
       _dir="${_rest%%:*}"
-      case "$_rest" in *:*) _rest="${_rest#*:}" ;; *) _rest="" ;; esac
-      [ -n "$_dir" ] || continue
+      _rest="${_rest#*:}"
+      # Empty component = "." resolved against the worker cwd (never the dispatcher's).
+      [ -n "$_dir" ] || _dir="."
+      # Relative components resolve against the worker cwd; skip them when that cwd
+      # is unknown rather than resolving against the dispatcher or emitting a relative path.
+      case "$_dir" in
+        /*) ;;
+        *)
+          [ -n "$_wcwd" ] || continue
+          _dir="$_wcwd/$_dir"
+          ;;
+      esac
       if [ -x "$_dir/$_name" ] && [ ! -d "$_dir/$_name" ]; then
         _val="$_dir/$_name"
         break
       fi
     done
+    if [ -n "$_val" ]; then
+      # realpath collapses "." / relative joins into one absolute path.
+      _val="$(realpath -m -- "$_val" 2>/dev/null || true)"
+      case "$_val" in
+        /*) ;;
+        *) _val="" ;;
+      esac
+    fi
     if [ -n "$_val" ]; then
       _val="$(_gb_json_escape "$_val")"
     else
@@ -5050,6 +5111,122 @@ maybe_redispatch_cloud_busy() {
   redispatch_cloud_default_busy
 }
 
+# Worktree filesystem-instance hash: the same digest --expected-worktree-instance carries.
+_wt_instance_hash() {
+  local wt="${1:-}"
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  node - "$wt" <<'NODE'
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const worktree = path.resolve(process.argv[2]);
+const stat = fs.statSync(worktree, { bigint: true });
+process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
+  birthtime_ns: stat.birthtimeNs.toString(),
+  device: stat.dev.toString(),
+  inode: stat.ino.toString(),
+  schema: 1,
+  worktree,
+})).digest('hex'));
+NODE
+}
+
+# Timeout-residue record path: <git-common-dir>/autopilot/residue/<run-id>.timeout-resume
+# Bound to the predecessor run id; lives beside the closeout residue JSON, never inside
+# the worktree (an untracked file there would fail the reuse cleanliness check).
+_resume_timeout_residue_path() {
+  local wt="${1:-}" run="${2:-}" common=""
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  [[ "$run" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 1
+  common="$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  case "$common" in
+    /*) ;;
+    *) common="$(realpath -m -- "$wt/$common" 2>/dev/null)" || return 1 ;;
+  esac
+  [ -n "$common" ] || return 1
+  printf '%s/autopilot/residue/%s.timeout-resume' "$common" "$run"
+}
+
+# Write the timeout-residue record maybe_resume_on_timeout publishes before re-exec.
+_resume_timeout_residue_write() {
+  local wt="${1:-}" run="${2:-}" inst="${3:-}" cand="${4:-}" path="" canon=""
+  path="$(_resume_timeout_residue_path "$wt" "$run")" || return 1
+  canon="$(realpath "$wt" 2>/dev/null)" || return 1
+  [[ "$inst" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [[ "$cand" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+  mkdir -p -- "$(dirname -- "$path")" || return 1
+  {
+    printf 'schema=1\n'
+    printf 'timed_out=1\n'
+    printf 'predecessor_run_id=%s\n' "$run"
+    printf 'worktree=%s\n' "$canon"
+    printf 'worktree_instance=%s\n' "$inst"
+    printf 'candidate_ref=%s\n' "$cand"
+  } > "$path" || return 1
+  chmod 600 -- "$path" 2>/dev/null || true
+  return 0
+}
+
+# Finding [resume-lease-validation]: env markers alone never grant the keep-worktree or
+# lease-owner exemption. Require a verified timeout-residue record bound to the
+# predecessor run id and the live worktree instance.
+_resume_timeout_residue_verified() {
+  local wt="${1:-}" run="${2:-}" expect_inst="${3:-}" path="" canon="" live=""
+  local got_schema="" got_timed="" got_run="" got_wt="" got_inst="" got_cand=""
+  [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] || return 1
+  [ "${RESUME_COUNT:-0}" -ge 1 ] || return 1
+  [ -n "$run" ] || return 1
+  [ -n "$wt" ] || return 1
+  canon="$(realpath "$wt" 2>/dev/null)" || return 1
+  live="$(_wt_instance_hash "$canon")" || return 1
+  [[ "$live" =~ ^[0-9a-f]{64}$ ]] || return 1
+  if [ -n "$expect_inst" ]; then
+    [ "$live" = "$expect_inst" ] || return 1
+  fi
+  path="$(_resume_timeout_residue_path "$canon" "$run")" || return 1
+  [ -f "$path" ] && [ ! -L "$path" ] || return 1
+  got_schema="$(sed -n 's/^schema=//p' "$path")"
+  got_timed="$(sed -n 's/^timed_out=//p' "$path")"
+  got_run="$(sed -n 's/^predecessor_run_id=//p' "$path")"
+  got_wt="$(sed -n 's/^worktree=//p' "$path")"
+  got_inst="$(sed -n 's/^worktree_instance=//p' "$path")"
+  got_cand="$(sed -n 's/^candidate_ref=//p' "$path")"
+  [ "$got_schema" = "1" ] && [ "$got_timed" = "1" ] || return 1
+  [ "$got_run" = "$run" ] || return 1
+  [ "$got_wt" = "$canon" ] || return 1
+  [ "$got_inst" = "$live" ] || return 1
+  [[ "$got_cand" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+  if [ -n "${BASE_SHA:-}" ]; then
+    [ "$got_cand" = "$BASE_SHA" ] || return 1
+  fi
+  # Marker must still name the predecessor: an ordinary retained worktree from another
+  # run cannot ride this exemption even if a leftover record were copied.
+  if declare -F _wt_read_schema2_marker >/dev/null 2>&1; then
+    _wt_read_schema2_marker "$canon/.autopilot-worktree" || return 1
+    [ "$_WT_MARKER_RUN_ID" = "$(printf '%s' "$run" | tr -c 'A-Za-z0-9._-' '-')" ] || return 1
+    [ "${_WT_MARKER_RETENTION_REASON:-}" = "failure" ] || return 1
+  fi
+  # Closeout residue JSON, when present, must name the same predecessor and worktree
+  # and record a kept failure — a timeout that left a candidate.
+  local residue_json="${path%.timeout-resume}.json"
+  if [ -f "$residue_json" ] && [ ! -L "$residue_json" ]; then
+    node - "$residue_json" "$run" "$canon" <<'NODE' || return 1
+const fs = require('fs');
+const rec = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const run = process.argv[3];
+const wt = process.argv[4];
+if (!rec || rec.run_id !== run) process.exit(1);
+if (typeof rec.worktree === 'string' && rec.worktree) {
+  const resolved = require('path').resolve(rec.worktree);
+  if (resolved !== wt && rec.worktree !== wt) process.exit(1);
+}
+if (rec.outcome !== 'failure') process.exit(1);
+if (rec.worktree_kept !== true) process.exit(1);
+NODE
+  fi
+  return 0
+}
+
 # depth0-H (c): timeout resume. A timeout that left a clean candidate commit
 # (candidate_ref == worktree HEAD, OUTCOME_STATUS failure + WORKER_TIMED_OUT) re-dispatches
 # ONCE on the same branch from candidate_ref when the run carried --resume-on-timeout.
@@ -5063,21 +5240,20 @@ maybe_redispatch_cloud_busy() {
 maybe_resume_on_timeout() {
   [ "$OUTCOME_STATUS" = "failure" ] || return 1
   [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] || return 1
-  # Finding [resume-candidate-ref]: eligibility reads the candidate the timeout result
-  # construction selected — candidate_ref, which emit publishes from $2 (OUTCOME_COMMIT).
-  # A timeout carrying candidate_ref with a null commit must NOT be skipped: the worktree
-  # HEAD at kill time IS the candidate, so fall back to it (and re-check cleanliness) when
-  # the classified commit is empty.
+  # Finding [resume-candidate-ref]: eligibility is the published candidate_ref, which emit
+  # writes from $2 (OUTCOME_COMMIT) — the same non-null string the detached twin requires.
+  # An empty OUTCOME_COMMIT is a null candidate_ref: recovering worktree HEAD would accept
+  # an unchanged, clean base and re-dispatch even though the worker produced nothing.
+  # Cleanliness must be verified successfully (git status rc 0 and empty); a git failure
+  # is not a clean tree. HEAD must equal the published candidate.
   local _cand="${OUTCOME_COMMIT:-}"
-  if [ -z "$_cand" ] && [ -n "${WT:-}" ] && [ -d "${WT:-}" ]; then
-    _cand="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
-    if [ -n "$_cand" ] && [ -z "$(git -C "$WT" status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then
-      : # candidate_ref recovered from the worktree HEAD (clean tree)
-    else
-      _cand=""
-    fi
-  fi
   [ -n "$_cand" ] || return 1
+  [ -n "${WT:-}" ] && [ -d "${WT:-}" ] || return 1
+  local _head="" _status_out="" _status_rc=0
+  _head="$(git -C "$WT" rev-parse HEAD 2>/dev/null)" || return 1
+  [ "$_head" = "$_cand" ] || return 1
+  _status_out="$(git -C "$WT" status --porcelain --ignore-submodules=dirty 2>/dev/null)" || _status_rc=$?
+  [ "$_status_rc" -eq 0 ] && [ -z "$_status_out" ] || return 1
   [ "$RESUME_ON_TIMEOUT" = "1" ] || return 1
   [ "${RESUME_COUNT:-0}" -lt 1 ] || return 1   # cap: second timeout is terminal
   [ -n "${WT:-}" ] && [ -d "${WT:-}" ] || return 1
@@ -5125,6 +5301,8 @@ NODE
   )" || true
   args+=(--reuse-worktree "$WT")
   [ -n "$_inst" ] && args+=(--expected-worktree-instance "$_inst")
+  [ -n "$_inst" ] || return 1
+  _resume_timeout_residue_write "$WT" "$DISPATCH_RUN_ID" "$_inst" "$_cand" || return 1
   [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
   export AUTOPILOT_RESUME_REDISPATCH=1
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
@@ -7103,14 +7281,12 @@ if [ -n "$REUSE_WORKTREE" ]; then
   # busy_at_run reuses the worktree the failed local attempt already prepared.
   # That path is not an operator --keep-worktree lease.
   # depth0-H (c) — finding [resume-lease-validation]: the timeout-resume exemption is NOT
-  # the marker alone. It stands only for a VERIFIED continuation of the predecessor's
-  # retained worktree: the re-exec marker (set exclusively by maybe_resume_on_timeout),
-  # the one-resume counter already consumed (RESUME_COUNT>=1), and the predecessor run id
-  # (RESUMED_FROM_RUN, grammar-checked at init). The branch/HEAD/clean checks further down
-  # still run; anything that is not such a continuation keeps the ordinary requirement.
+  # the env markers alone. It stands only when a timeout-residue record verifies against
+  # the predecessor run id and the live worktree instance. The branch/HEAD/clean checks
+  # further down still run; anything that is not such a continuation keeps the ordinary
+  # --keep-worktree requirement.
   _resume_continuation=0
-  if [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] && [ "${RESUME_COUNT:-0}" -ge 1 ] \
-      && [ -n "$RESUMED_FROM_RUN" ]; then
+  if _resume_timeout_residue_verified "$REUSE_WORKTREE" "$RESUMED_FROM_RUN" "$EXPECTED_WORKTREE_INSTANCE"; then
     _resume_continuation=1
   fi
   if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "$_resume_continuation" -ne 1 ]; then
@@ -9631,15 +9807,15 @@ NODE
   # busy_at_run reuses the worktree this process just prepared. The failure path
   # stamps a residue lease; that stamp is not an operator --keep-worktree lease.
   # depth0-H (c) — finding [resume-lease-validation]: the timeout-resume exemption stands
-  # only for a VERIFIED continuation of the predecessor's retained worktree: the re-exec
-  # marker, the consumed one-resume counter, a grammar-checked predecessor run id, and the
-  # retained worktree's marker still owned by THAT predecessor run (the residue stamp
-  # belongs to the predecessor — a marker from any other run fails ordinary validation).
+  # only when the timeout-residue record verifies against the predecessor and this
+  # worktree instance, and the marker is still owned by THAT predecessor run.
   _resume_continuation=0
-  if [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] && [ "${RESUME_COUNT:-0}" -ge 1 ] \
-      && [ -n "$RESUMED_FROM_RUN" ] \
+  if _resume_timeout_residue_verified "$WT" "$RESUMED_FROM_RUN" "$EXPECTED_WORKTREE_INSTANCE" \
       && [ "$_WT_MARKER_RUN_ID" = "$(printf '%s' "$RESUMED_FROM_RUN" | tr -c 'A-Za-z0-9._-' '-')" ]; then
     _resume_continuation=1
+    _residue_consume="$(_resume_timeout_residue_path "$WT" "$RESUMED_FROM_RUN" 2>/dev/null || true)"
+    [ -n "${_residue_consume:-}" ] && rm -f -- "$_residue_consume"
+    unset _residue_consume
   fi
   if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "$_resume_continuation" -ne 1 ]; then
     [ "$_WT_MARKER_RETENTION_OWNER" = "$RETENTION_OWNER" ] \
@@ -14754,10 +14930,9 @@ dispatch_detached_run() {
     # run asked for it, re-dispatch once from there. Cap still one: RESUME_COUNT rides the
     # re-exec marker, so a timed-out RESUMED run stays terminal here as well.
     # Finding [resume-candidate-ref]: eligibility reads candidate_ref — the field the
-    # timeout result construction selected — not commit. The two coincide when the attempt
-    # committed (emit publishes both from the same value), but a timeout carrying
-    # candidate_ref with a null commit must still be eligible: maybe_resume_on_timeout
-    # recovers the candidate from the worktree HEAD in that case.
+    # timeout result construction selected — and requires a non-null string. A timeout
+    # whose published candidate_ref is null is not eligible: recovering worktree HEAD
+    # would treat an unchanged clean base as a candidate.
     if [ "${RESUME_ON_TIMEOUT:-0}" = "1" ]; then
       _resume_seed="$(node -e 'let o; try { o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { o={}; } process.stdout.write(o.status==="failure" && o.timed_out===true && typeof o.candidate_ref==="string" && o.candidate_ref ? o.candidate_ref+" "+(typeof o.run_id==="string"?o.run_id:"") : "");' "$RESULT_FILE" 2>/dev/null || true)"
       if [ -n "$_resume_seed" ]; then

@@ -1934,6 +1934,12 @@ _ticket_lock_release() {
 
 lane_after_run_hook() {
   [ -n "${AFTER_RUN_CMD:-}" ] || return 0
+  # Finding [resume-final-closeout]: a timeout that will resume is a handoff, not the
+  # final attempt. The predecessor must not close out; the one-resume cap makes the
+  # resumed process the final attempt, and that process owns the hook exactly once.
+  if declare -F _resume_on_timeout_eligible >/dev/null 2>&1 && _resume_on_timeout_eligible; then
+    return 0
+  fi
   # MUST-FIX reexec-closeout-owner: only a NON-FINAL redispatch re-exec stands down. A marker
   # carried into a process that reached a FINAL result (classify_outcome ran: OUTCOME_STATUS
   # non-empty) IS that final process — the re-exec chain (endpoint fallback, busy retry,
@@ -5461,7 +5467,8 @@ NODE
 # RESUME_COUNT>=1 and stays terminal (no further re-exec). The predecessor's result is
 # already on stdout; this re-exec's result is the final one and carries
 # resumed_from_run + resume_count (emit reads the markers).
-maybe_resume_on_timeout() {
+# Shared with lane_after_run_hook: the predecessor stands down iff this retry will fire.
+_resume_on_timeout_eligible() {
   [ "$OUTCOME_STATUS" = "failure" ] || return 1
   [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] || return 1
   # Finding [resume-candidate-ref]: eligibility is the published candidate_ref, which emit
@@ -5476,12 +5483,20 @@ maybe_resume_on_timeout() {
   local _head="" _status_out="" _status_rc=0
   _head="$(git -C "$WT" rev-parse HEAD 2>/dev/null)" || return 1
   [ "$_head" = "$_cand" ] || return 1
-  _status_out="$(git -C "$WT" status --porcelain --ignore-submodules=dirty 2>/dev/null)" || _status_rc=$?
+  # Finding [resume-dirty-worktree]: force untracked visibility and dirty submodules.
+  # status.showUntrackedFiles=no would hide residual files, and --ignore-submodules=dirty
+  # would hide unfinished submodule work absent from candidate_ref.
+  _status_out="$(git -C "$WT" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null)" || _status_rc=$?
   [ "$_status_rc" -eq 0 ] && [ -z "$_status_out" ] || return 1
   [ "$RESUME_ON_TIMEOUT" = "1" ] || return 1
   [ "${RESUME_COUNT:-0}" -lt 1 ] || return 1   # cap: second timeout is terminal
-  [ -n "${WT:-}" ] && [ -d "${WT:-}" ] || return 1
   [ -n "${DISPATCH_RUN_ID:-}" ] || return 1
+  return 0
+}
+
+maybe_resume_on_timeout() {
+  _resume_on_timeout_eligible || return 1
+  local _cand="${OUTCOME_COMMIT:-}"
   local -a args=()
   local i=0 a saw_base=0 _inst=""
   while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
@@ -5516,6 +5531,10 @@ maybe_resume_on_timeout() {
     exec {WT_BUDGET_LOCK_FD}>&- || true
     WT_BUDGET_LOCK_FD=""
   fi
+  # Inline resume exec keeps this pid and any inherited ticket flock; release so the
+  # final attempt can re-acquire and close out instead of answering lane_busy to itself.
+  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
+  declare -F _ticket_lock_release >/dev/null 2>&1 && _ticket_lock_release || true
   [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
   export AUTOPILOT_RESUME_REDISPATCH=1
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
@@ -6024,11 +6043,14 @@ while [ $# -gt 0 ]; do
 done
 
 # --- lane closeout hook: flag validation (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
-# A redispatch re-exec (endpoint fallback, busy retry, bench-window, timeout resume) carries
+# A redispatch re-exec (endpoint fallback, busy retry, bench-window) carries
 # the hook flags but
 # the hook belongs to the FINAL accepted process only: a mid-run redispatch must not trigger
 # closeout (item 4). Mark it so the preconditions below and the hook gate both stand down.
-if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ] || [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ]; then
+# Finding [resume-final-closeout]: timeout resume is the FINAL attempt (cap: one), so
+# AUTOPILOT_RESUME_REDISPATCH must not set AFTER_RUN_REEXEC — that suppressed validation,
+# admission snapshot, and (on an unclassified exit) the hook of the successful resume.
+if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
   AFTER_RUN_REEXEC=1
 fi
 # A redispatch re-exec carries the hook flags but a NON-FINAL one stands down entirely (item 4):
@@ -15223,7 +15245,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_release 2>/dev/null || true
+      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_release _resume_on_timeout_eligible 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):

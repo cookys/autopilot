@@ -52,7 +52,7 @@ function git(cwd, args, env, opts = {}) {
   return opts.raw ? res : (res.stdout || '').trim();
 }
 
-function initRepo(dir, env) {
+function initRepo(dir, env, opts = {}) {
   const repo = path.join(dir, 'repo');
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init', '-q', '-b', 'develop'], env);
@@ -61,6 +61,11 @@ function initRepo(dir, env) {
   fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
   git(repo, ['add', 'README.md'], env);
   git(repo, ['commit', '-q', '-m', 'base'], env);
+  if (opts.hideUntracked) {
+    // Finding [resume-dirty-worktree]: repo config must not hide residual untracked files
+    // from the resume cleanliness check.
+    git(repo, ['config', 'status.showUntrackedFiles', 'no'], env);
+  }
   return repo;
 }
 
@@ -141,6 +146,11 @@ if (n <= 2) {
 cp.execSync('sleep 300');`
       : mode === 'hang-no-commit'
       ? `cp.execSync('sleep 300');`
+      : mode === 'hang-with-residual'
+      ? `fs.writeFileSync(path.join(process.cwd(), 'partial.txt'), 'partial work');
+  sh('git add -A && git commit -q -m candidate');
+  fs.writeFileSync(path.join(process.cwd(), 'unfinished.txt'), 'residual work not in candidate_ref');
+  cp.execSync('sleep 300');`
       : `const n = Number(cp.execSync('git rev-list --count HEAD', { cwd: process.cwd(), encoding: 'utf8' }).trim());
 if (n <= 1) {
   fs.writeFileSync(path.join(process.cwd(), 'partial.txt'), 'partial work');
@@ -183,6 +193,9 @@ function dispatch(cwd, env, branch, stubMode, opts = {}) {
     '--no-verify-tip',
   ];
   if (opts.resumeOnTimeout) args.push('--resume-on-timeout');
+  if (opts.afterRun) {
+    args.push('--after-run', opts.afterRun, '--attempt-id', opts.attemptId || 'attempt-1', '--lane-runs', opts.laneRuns);
+  }
   writeStub(envBinDir(env), stubMode);
   const res = cp.spawnSync('bash', args, {
     encoding: 'utf8',
@@ -205,6 +218,64 @@ function dispatch(cwd, env, branch, stubMode, opts = {}) {
 function envBinDir(env) {
   return (env.PATH || '').split(path.delimiter)[0];
 }
+
+function writeCloseoutHook(dir) {
+  const hookLog = path.join(dir, 'hook-calls.jsonl');
+  const hook = path.join(dir, 'after-run-hook');
+  fs.writeFileSync(hook, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const rec = { run: process.env.LANE_RUN_ID || '', class: process.env.LANE_ATTEMPT_CLASS || '', impl: null };
+try { rec.impl = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')); } catch (e) { rec.impl = { error: String(e) }; }
+fs.appendFileSync(${JSON.stringify(hookLog)}, JSON.stringify(rec) + '\\n');
+process.exit(0);
+`, { mode: 0o755 });
+  return { hook, hookLog };
+}
+
+function readHookCalls(hookLog) {
+  if (!fs.existsSync(hookLog)) return [];
+  return fs.readFileSync(hookLog, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
+
+function collectReceipts(laneRuns) {
+  const receipts = [];
+  function walk(d) {
+    if (!fs.existsSync(d)) return;
+    for (const name of fs.readdirSync(d)) {
+      const p = path.join(d, name);
+      if (fs.statSync(p).isDirectory()) walk(p);
+      else if (name === 'after-run.json') receipts.push(p);
+    }
+  }
+  walk(laneRuns);
+  return receipts;
+}
+
+test('successful timeout resume invokes the lane closeout hook exactly once', { timeout: 300000 }, () => {
+  const dir = mk('resume-closeout-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env);
+  const laneRuns = path.join(dir, 'lane-runs');
+  fs.mkdirSync(laneRuns, { recursive: true });
+  const { hook, hookLog } = writeCloseoutHook(dir);
+
+  const { res, results } = dispatch(repo, env, 'feat/resume-closeout', 'resume-then-succeed', {
+    resumeOnTimeout: true, afterRun: hook, laneRuns,
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.equal(results.length, 2, `expected timeout + resumed run, got ${results.length}\n${combined}`);
+  assert.equal(results[1].status, 'committed', combined);
+  const calls = readHookCalls(hookLog);
+  assert.equal(calls.length, 1, `final resume must close out exactly once, got ${JSON.stringify(calls)}\n${combined}`);
+  assert.equal(calls[0].impl && calls[0].impl.status, 'committed', JSON.stringify(calls[0]));
+  assert.equal(calls[0].run, results[1].run_id, JSON.stringify(calls[0]));
+  const receipts = collectReceipts(laneRuns);
+  assert.equal(receipts.length, 1, `expected one receipt, got ${JSON.stringify(receipts)}\n${combined}`);
+  assert.ok(receipts[0].includes(results[1].run_id), receipts[0]);
+  assert.equal(fs.existsSync(path.join(laneRuns, results[0].run_id, 'attempt-1', 'after-run.json')), false,
+    'predecessor timeout must not close out during resume handoff');
+});
 
 test('timeout with candidate commit resumes once on the same branch (resume_count=1)', { timeout: 300000 }, () => {
   const dir = mk('resume-ok-');
@@ -277,6 +348,36 @@ test('negative control: two timeouts is terminal — no second resume', { timeou
   // Exactly two distinct runs (asserted above), and the branch tip is the second candidate:
   // the cap prevented a third dispatch even though a candidate was available to resume from.
   assert.equal(git(repo, ['rev-parse', 'refs/heads/feat/resume-neg'], env), second.candidate_ref);
+});
+
+test('negative control: timeout with residual untracked changes does not resume', { timeout: 300000 }, () => {
+  const dir = mk('resume-residual-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env, { hideUntracked: true });
+
+  const { res, results } = dispatch(repo, env, 'feat/resume-residual', 'hang-with-residual', { resumeOnTimeout: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.equal(results.length, 1, `residual untracked work must not trigger a resume dispatch, got ${results.length}\n${combined}`);
+  assert.equal(results[0].status, 'failure', combined);
+  assert.equal(results[0].timed_out, true, combined);
+  assert.match(String(results[0].candidate_ref || ''), /^[0-9a-f]{40}$/, combined);
+  assert.equal('resume_count' in results[0], false, combined);
+});
+
+test('resume cleanliness check forces untracked visibility and dirty submodules', () => {
+  for (const scriptRel of [
+    'scripts/dispatch-hetero.sh',
+    'platforms/codex/plugin/scripts/dispatch-hetero.sh',
+  ]) {
+    const source = fs.readFileSync(path.join(ROOT, scriptRel), 'utf8');
+    const start = source.indexOf('_resume_on_timeout_eligible() {');
+    assert.ok(start >= 0, `${scriptRel}: _resume_on_timeout_eligible missing`);
+    const body = source.slice(start, start + 2500);
+    assert.match(body, /status --porcelain --untracked-files=normal --ignore-submodules=none/,
+      `${scriptRel}: resume cleanliness must force --untracked-files=normal --ignore-submodules=none`);
+    assert.doesNotMatch(body, /status --porcelain --ignore-submodules=dirty/,
+      `${scriptRel}: resume cleanliness must not ignore dirty submodules`);
+  }
 });
 
 test('negative control: timeout with unchanged clean base HEAD does not resume', { timeout: 300000 }, () => {
@@ -376,6 +477,9 @@ function dispatchDetached(dir, env, branch, stubMode, opts = {}) {
     '--stage', 'implement',
   ];
   if (opts.resumeOnTimeout) args.push('--resume-on-timeout');
+  if (opts.afterRun) {
+    args.push('--after-run', opts.afterRun, '--attempt-id', opts.attemptId || 'attempt-1', '--lane-runs', opts.laneRuns);
+  }
   // Finding [detached-fixture-disabled]: the detached tests MUST cross the setsid boundary.
   // railEnv keeps DISPATCH_DETACH=0 so the INLINE tests land both attempts' results on one
   // stdout; passing that env unchanged made every dispatchDetached run take the inline path.
@@ -401,6 +505,29 @@ function dispatchDetached(dir, env, branch, stubMode, opts = {}) {
 // The rail's detach branch builds a state file that serializes `declare -f` lists; the
 // test-only seam below (read only in dispatch_detached_run) drops one named function so
 // the negative control can prove the child really needs it.
+test('detached successful timeout resume invokes the lane closeout hook exactly once', { timeout: 300000 }, () => {
+  const dir = mk('resume-detach-closeout-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env);
+  const laneRuns = path.join(dir, 'lane-runs');
+  fs.mkdirSync(laneRuns, { recursive: true });
+  const { hook, hookLog } = writeCloseoutHook(dir);
+
+  const { res, results } = dispatchDetached(repo, env, 'feat/resume-detach-closeout', 'resume-then-succeed', {
+    resumeOnTimeout: true, afterRun: hook, laneRuns,
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.equal(results.length, 2, `detached run must print both attempts, got ${results.length}\n${combined}`);
+  assert.equal(results[1].status, 'committed', combined);
+  const calls = readHookCalls(hookLog);
+  assert.equal(calls.length, 1, `detached final resume must close out exactly once, got ${JSON.stringify(calls)}\n${combined}`);
+  assert.equal(calls[0].impl && calls[0].impl.status, 'committed', JSON.stringify(calls[0]));
+  const receipts = collectReceipts(laneRuns);
+  assert.equal(receipts.length, 1, `expected one receipt, got ${JSON.stringify(receipts)}\n${combined}`);
+  assert.equal(fs.existsSync(path.join(laneRuns, results[0].run_id, 'attempt-1', 'after-run.json')), false,
+    'detached predecessor timeout must not close out during resume handoff');
+});
+
 test('detached (DISPATCH_DETACH=1): two-attempt resume contract and gate bins survive the boundary', { timeout: 300000 }, () => {
   const dir = mk('resume-detach-');
   const { env } = railEnv(dir);

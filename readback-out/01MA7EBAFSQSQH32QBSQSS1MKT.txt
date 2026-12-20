@@ -1,0 +1,120 @@
+Readback of 01MA7EBAFSQSQH32QBSQSS1MKT — sandbox outbox (P1) + broker limited write (P2)
+==========================================================================================
+Readback role. Worktree HEAD 50761cdaed8a622efe27af1738aef939a8a1d87d = live pin
+(operator: live autopilot 50761cdaed8a). All commands run with `timeout -k 10 120`.
+Date: 2026-12-20 (UTC ~00:00). Engine: qwen4-a3b (readback lane).
+
+done_when item 1: 交付與使用證據（沙箱讀回時報告和單上留言不會不見） — verdict: OK
+(both P1 and P2 behaviours verified by real runs against the REAL production components at
+this SHA; the only substituted piece is the fleet backend binary, stubbed because the
+readback lane must not touch the live fleet. See "Substitutions" below.)
+
+------------------------------------------------------------------------------------------
+P1 — outbox: sandbox readback survives the lane
+------------------------------------------------------------------------------------------
+[OK] P1-a. Leaf creation, mode 0700, lane end line — REAL functions extracted verbatim
+       from scripts/dispatch-hetero.sh (sandbox_outbox_setup / sandbox_outbox_end_line)
+       and run against a scratch state root:
+$ . extracted-fns.sh
+  HETERO_FLEET_TASK_ID=01MA7EBAFSQSQH32QBSQSS1MKT DISPATCH_RUN_ID=hetero-rb-probe-1-2-ab \
+  MANIFEST_DIR_PATH=<state-root> sandbox_outbox_setup
+  SANDBOX_OUTBOX=<state-root>/outbox/01MA7EBAFSQSQH32QBSQSS1MKT/hetero-rb-probe-1-2-ab
+  drwx------ 2 seats-twgame seats-twgame 40 ... outbox/01MA7EBAFSQSQH32QBSQSS1MKT/hetero-rb-probe-1-2-ab
+  sandbox_outbox_end_line -> outbox=<same path>
+  Negative: no ticket -> SANDBOX_OUTBOX empty; run id "../evil" ->
+  "sandbox: outbox skipped: run id unusable (../evil)", no leaf, setup still succeeds.
+
+[OK] P1-b. Worker-side write + main-line collect + idempotent re-run — REAL
+       scripts/outbox-collect.sh against a fixture leaf (report + comments.jsonl):
+$ AUTOPILOT_FLEET_BIN=<stub> AUTOPILOT_DISPATCH_RUNS_DIR=<state-root> \
+    bash scripts/outbox-collect.sh 01MA7EBAFSQSQH32QBSQSS1MKT
+  {"ticket":"01MA7EBAFSQSQH32QBSQSS1MKT",...,"collected":1,"rejected":0,
+   "sha_mismatch":0,"comments_posted":1,"comments_failed":0}   (rc 0)
+  - report copied under <state-root>/collected/<ticket>/hetero-demo-1-2-ab/,
+    sha256-compared, source deleted after match; leaf dir removed.
+  - comments.jsonl posted (NOT copied) with prefix "[sandbox outbox <rid> seq=0]";
+    posted.tsv recorded; re-run: collected 0, comments_posted 0 (no duplicate).
+
+[OK] P1-c. Test suite at this SHA: hooks/tests/sandbox-outbox.test.sh —
+  92 assertions PASS, rc 0. Covers leaf-vs-reap survival (case D), sandbox_json
+  additive `outbox` member (E), end line (F), collector positives/negatives
+  (symlink, directory symlink, nested .git, file/byte caps, hardlink, secret hits, G),
+  dedupe/retry (I), default dest under state root (J).
+
+[无法在沙箱验] P1-d. The REAL bwrap bind itself (`--bind <leaf> <leaf>` +
+  `--setenv AUTOPILOT_OUTBOX`): this sandbox's kernel forbids unprivileged user
+  namespaces — probe:
+$ timeout -k 10 120 bwrap --ro-bind / / --dev /dev --proc /proc -- echo ok
+  bwrap: No permissions to create a new namespace ... (rc 1)
+  The argv assembly IS verified at this SHA by suite case A (SANDBOX_ARGV carries
+  --bind leaf + --setenv AUTOPILOT_OUTBOX; 92 assertions above), and the worker-side
+  behaviour was exercised with exactly what the bwrap argv provides (shim on PATH,
+  AUTOPILOT_OUTBOX exported). Full bwrap containment verified on the dispatch host
+  where user namespaces are allowed, not here.
+
+------------------------------------------------------------------------------------------
+P2 — broker limited write: comments/progress only, guards on
+------------------------------------------------------------------------------------------
+[OK] P2-a. Shim-mediated probes through the REAL production pair
+       (scripts/lib/fleet-readonly-broker.js started exactly as dispatch-hetero.sh:4211
+       does; scripts/lib/fleet-readonly-shim.js copied to bin/fleet + chmod 755 exactly
+       as dispatch-hetero.sh:4209-4210 does; stub fleet backend):
+$ env -i PATH=<shimdir>:<nodedir> AUTOPILOT_FLEET_READONLY_SOCKET=<sock> \
+    AUTOPILOT_OUTBOX=<leaf> fleet <argv>
+  comment own ticket (positive)            rc=0 want=0   ✓
+  comment OTHER ticket (negative)         rc=2 want=2   ✓ "target ... is not the
+    dispatched ticket or one of its children"
+  send (negative)                         rc=2 want=2   ✓ "fleet command denied by
+    read-only broker"
+  task result (negative)                  rc=2 want=2   ✓ same denial
+  progress text on child (positive)       rc=0 want=0   ✓ child allowed via the
+    re-derived tree (tasks --all --json)
+  progress --waiting-on (negative)        rc=2 want=2   ✓ flag form refused
+  progress state word "waiting" (neg)     rc=2 want=2   ✓ "state changes ... are not
+    sandbox writes"
+  Backend calls.log shows ONLY the two allowed writes, each prefixed
+  "[sandbox qwen4-a3b hetero-demo-1-2-ab]"; denials never reached the backend.
+  comments.jsonl absent after pure denials (a refusal is policy, not failure).
+
+[OK] P2-b. Shim fallback on write FAILURE (rc 1, e.g. fleet refused): one line lands in
+       $AUTOPILOT_OUTBOX/comments.jsonl:
+$ (broker backed by a stub whose writes exit 7) fleet task comment <ticket> "fallback probe"
+  shim rc=1 (want 1), stderr "stub: write refused"
+  comments.jsonl -> {"at":"2026-12-20T00:02:58.423Z","seq":0,"argv":["task","comment",
+  "01MA7EBAFSQSQH32QBSQSS1MKT","fallback probe"],...}
+  (Denials rc 2 do NOT write the fallback — verified in P2-a.)
+
+[OK] P2-c. Test suites at this SHA:
+$ node scripts/tests/fleet-readonly-limited-write.test.js   -> 4 tests, 0 fail, rc 0
+  (positive prefixed comment+progress; negatives rc 2 never reaching fleet; shim
+  fallback rc1-vs-rc2; mutant negative control without the write guards)
+$ node scripts/tests/fleet-readonly.test.js                 -> PASS, rc 0 (read-only verbs)
+
+------------------------------------------------------------------------------------------
+Substitutions and limits (what was NOT verified with the real thing)
+------------------------------------------------------------------------------------------
+- The fleet backend binary was a stub (records argv, serves a fixture task tree). The
+  readback lane must not write to the live fleet; every production guard (shape
+  enumeration, per-write child-set re-derivation, per-round cap, byte cap, progress
+  state-word refusal, outbound secret scan, `[sandbox <engine> <dispatch-id>]` prefix,
+  shim fallback) ran for real. Live-fleet acceptance (a real comment appearing on the
+  ticket with the prefix) is the proof-round step the plan reserves for the main line
+  (plan § 暫解退場 condition 2) and is out of scope for this readback.
+- bwrap itself cannot run in this sandbox (no unprivileged userns; probe above).
+- The plan's own done_when is a single judgment item; P1+P2 behaviours are each OK as
+  itemised above. Plan-level conditions 2/3 (proof round on live, live reverse probe)
+  belong to the main line after this readback, not to it.
+
+Commands and exit codes (all prefixed `timeout -k 10 120` where they invoke repo code):
+  0  bash hooks/tests/sandbox-outbox.test.sh
+  0  node scripts/tests/fleet-readonly-limited-write.test.js
+  0  node scripts/tests/fleet-readonly.test.js
+  0  real-component rehearsal (broker+shim+collector, scratch state root)
+  0  P1 collect cycle + idempotent re-run
+  0  P2 seven-probe matrix (rc values as itemised, all matched)
+  1  bwrap probe (expected: no userns in this sandbox)
+
+Changed files: readback-out/01MA7EBAFSQSQH32QBSQSS1MKT.txt (this file, deliverable);
+.rb-work/ (uncommitted scratch: fixture scripts, logs — not part of the deliverable).
+Not done: no commit (harness commits), no product-code change, no live-fleet write,
+no P3 work, no proof round.

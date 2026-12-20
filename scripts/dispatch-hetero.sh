@@ -15001,12 +15001,16 @@ dispatch_detached_run() {
     # whose published candidate_ref is null is not eligible: recovering worktree HEAD
     # would treat an unchanged clean base as a candidate.
     # Finding [detached-resume-output]: maybe_resume_on_timeout EXEC-replaces this parent
-    # when the resume is eligible, so the `cat` below would never run and the timed-out
-    # attempt's result would vanish from stdout — the two-attempt contract (predecessor
-    # result + resumed result) needs the predecessor printed exactly once BEFORE the
-    # eligible re-exec. Eligibility is re-derived here with the same node predicate the
-    # inline path's guards enforce; when re-derivation disagrees with maybe_resume_on_timeout
-    # (declined resume), the cat below still prints this result exactly once.
+    # when the resume is eligible, so the result must already be on stdout BEFORE that call.
+    # Finding [detached-duplicate-result]: the relay sits ONCE here — before the resume
+    # conditional — and both former relay sites (one inside the eligible branch, one after
+    # the conditional) are gone. Previously a declined resume (cap reached, guards disagree,
+    # or re-derivation declined) fell through to the trailing relay and the timed-out result
+    # printed TWICE: once before maybe_resume_on_timeout and once after it declined. Each
+    # attempt now prints exactly once: the eligible branch's exec replaces the shell after
+    # this relay; a declined resume simply reaches the end. Eligibility is re-derived here
+    # with the same node predicate the inline path's guards enforce.
+    cat "$RESULT_FILE"; printf '\n'
     if [ "${RESUME_ON_TIMEOUT:-0}" = "1" ]; then
       _resume_seed="$(node -e 'let o; try { o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { o={}; } process.stdout.write(o.status==="failure" && o.timed_out===true && typeof o.candidate_ref==="string" && o.candidate_ref ? o.candidate_ref+" "+(typeof o.run_id==="string"?o.run_id:"") : "");' "$RESULT_FILE" 2>/dev/null || true)"
       if [ -n "$_resume_seed" ]; then
@@ -15016,13 +15020,9 @@ dispatch_detached_run() {
         if [ -n "${_resume_seed_run:-}" ]; then
           DISPATCH_RUN_ID="$_resume_seed_run"   # the resumed run refers to the child's identity
         fi
-        # Print the predecessor result before the exec replaces this shell — exactly once.
-        # A declined resume exec never happens, so the cat below prints it (once) instead.
-        cat "$RESULT_FILE"; printf '\n'
         maybe_resume_on_timeout
       fi
     fi
-    cat "$RESULT_FILE"; printf '\n'
   else
     emit "failure" "" 0 0 0 "$WT" "detached worker produced no result file (run-id=$RUN_ID stage=$STAGE)"
     out_rc=1

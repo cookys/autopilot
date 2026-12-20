@@ -317,9 +317,10 @@ test('negative control: env markers alone cannot skip --keep-worktree', { timeou
 // resolver trio (_gb_abs_path/_gb_json_escape/sandbox_gate_bins_json) must ALL cross it,
 // or every executable match degrades to "missing" inside the detached child. Negative
 // control: without _gb_abs_path in the list the same detached run reports "missing".
-// Finding [detached-resume-output]: the parent relays the result; maybe_resume_on_timeout
-// EXEC-replaces it before the relay `cat` runs, so the predecessor's result must be
-// printed before the eligible re-exec — both attempts' JSONs on one stdout, in order.
+// Finding [detached-resume-output]: the parent relays the result ONCE — before the resume
+// conditional (finding [detached-duplicate-result] removed the second relay) — so
+// maybe_resume_on_timeout's eligible re-exec happens AFTER the predecessor result is already
+// on stdout; both attempts' JSONs land on one stdout, in order.
 // ---------------------------------------------------------------------------
 
 // Lift the detached child's `declare -f` name lists out of the rail verbatim and check
@@ -372,11 +373,16 @@ function dispatchDetached(dir, env, branch, stubMode, opts = {}) {
     '--stage', 'implement',
   ];
   if (opts.resumeOnTimeout) args.push('--resume-on-timeout');
+  // Finding [detached-fixture-disabled]: the detached tests MUST cross the setsid boundary.
+  // railEnv keeps DISPATCH_DETACH=0 so the INLINE tests land both attempts' results on one
+  // stdout; passing that env unchanged made every dispatchDetached run take the inline path.
+  // Override it HERE only — the env object is rebuilt fresh from railEnv per test, so this
+  // never leaks into an inline run.
   const res = cp.spawnSync('bash', args, {
     encoding: 'utf8',
     cwd: dir,
     timeout: opts.timeoutMs || 300000,
-    env,
+    env: { ...env, DISPATCH_DETACH: '1' },
   });
   const results = [];
   for (const line of (res.stdout || '').trim().split('\n')) {
@@ -437,4 +443,40 @@ test('negative control [detached-gate-helper]: without _gb_abs_path crossing, bi
   const gates = results[0].sandbox_gate_bins;
   assert.ok(gates && typeof gates === 'object', combined);
   assert.equal(gates.node, 'missing', `negative control must degrade node to missing when _gb_abs_path does not cross, got ${JSON.stringify(gates.node)}`);
+});
+
+// Finding [detached-duplicate-result]: the second timeout hits the resume cap (RESUME_COUNT=1),
+// so maybe_resume_on_timeout DECLINES and the parent falls through to the end. Before the fix
+// the timed-out result was relayed twice (once before the resume call, once after it declined):
+// three result JSONs for two attempts. Now each attempt prints exactly once — two records.
+test('detached (DISPATCH_DETACH=1): second timeout is terminal — exactly two result records, no duplicate relay', { timeout: 300000 }, () => {
+  const dir = mk('resume-detach-cap-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env);
+
+  const { res, results } = dispatchDetached(repo, env, 'feat/resume-detach-cap', 'always-hang', { resumeOnTimeout: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+
+  // Exactly two attempts (the resume and its timeout) — the cap stops any third dispatch,
+  // and the single-relay fix stops the duplicate print of the timed-out result.
+  assert.equal(results.length, 2, `expected exactly 2 result JSONs (cap: one resume, no duplicate relay), got ${results.length}\n${combined}`);
+  const [first, second] = results;
+
+  assert.equal(first.status, 'failure', combined);
+  assert.equal(first.timed_out, true, combined);
+  assert.match(String(first.candidate_ref || ''), /^[0-9a-f]{40}$/, combined);
+
+  // The resumed run timed out again but had ALREADY committed its own candidate (the stub
+  // commits whenever the history is <= 2 deep), so the cap guard — not a missing candidate —
+  // is what terminates the chain. The declined resume must NOT reprint this result.
+  assert.equal(second.status, 'failure', `second timeout must be terminal\n${JSON.stringify(second)}\n${combined}`);
+  assert.equal(second.timed_out, true, combined);
+  assert.equal(second.branch, 'feat/resume-detach-cap', combined);
+  assert.equal(second.resumed_from_run, first.run_id, `second run is the (single) resume\n${JSON.stringify(second)}`);
+  assert.equal(second.resume_count, 1, combined);
+  assert.match(String(second.candidate_ref || ''), /^[0-9a-f]{40}$/, `second attempt must carry its own candidate_ref\n${JSON.stringify(second)}\n${combined}`);
+  assert.notStrictEqual(second.candidate_ref, first.candidate_ref, 'the resumed attempt must add a distinct candidate before hanging');
+  assert.strictEqual(results[results.length - 1], second);
+  // The branch tip is the second candidate: the cap prevented a third dispatch.
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/feat/resume-detach-cap'], env), second.candidate_ref);
 });

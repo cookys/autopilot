@@ -788,6 +788,102 @@ exit 0
 `;
 }
 
+// Detach engages only when --ledger/--run-id/--stage are all supplied. DISPATCH_DETACH=1
+// alone stays on the inline path, which is why a hook-time flock probe can pass without
+// ever entering detached_main (MUST-FIX missing-detached-verification).
+function initDetachLedger(w, runId) {
+  const ledger = path.join(w.root, `${runId}.ledger.jsonl`);
+  const init = cp.spawnSync('bash', [path.join(SCRIPTS, 'run-ledger.sh'), 'init', '--ledger', ledger], {
+    encoding: 'utf8',
+    env: w.env,
+  });
+  assert.strictEqual(init.status, 0, `run-ledger init failed\n${init.stderr || ''}`);
+  return {
+    ledger,
+    runId,
+    stage: 'implement',
+    args: ['--ledger', ledger, '--run-id', runId, '--stage', 'implement'],
+    resultFile: `${ledger}.results/${runId}.implement.result.json`,
+  };
+}
+
+function detachedMainAlive() {
+  for (const pid of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(pid)) continue;
+    try {
+      if (fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('detached_main')) return true;
+    } catch { /* pid exited */ }
+  }
+  return false;
+}
+
+function independentTicketFlockRc(w) {
+  const lockPath = path.join(w.locks, `autopilot-ticket-${TASK}.lock`);
+  const r = cp.spawnSync('bash', ['-c', 'exec {fd}<>"$1" || exit 2; flock -n "$fd"', 'probe', lockPath], {
+    encoding: 'utf8',
+  });
+  return r.status;
+}
+
+function writeSlowGrok(w, marker, sleepMs) {
+  fs.writeFileSync(path.join(w.bin, 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+try { fs.writeFileSync(${JSON.stringify(marker)}, 'started'); } catch {}
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped from the lane fixture\\n');
+setTimeout(() => process.exit(0), ${sleepMs});
+`, { mode: 0o755 });
+}
+
+function waitUntil(pred, ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 50) { /* spin: Atomics.wait is unavailable in some sandboxes */ }
+  }
+  return pred();
+}
+
+function spawnDispatch(railPath, w, extraEnv, args) {
+  const child = cp.spawn('bash', [
+    railPath,
+    '--no-verify-tip',
+    '--no-campaign',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+    '--timeout', '30s',
+    '--prompt-file', w.prompt,
+    '--runner', 'grok',
+    '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--effort', 'low',
+    '--fleet-task', TASK,
+    '--repo-root', w.repo,
+    '--worktree-parent', w.worktrees,
+    ...args,
+  ], {
+    cwd: w.clone || w.repo,
+    env: { ...w.env, DISPATCH_DETACH: '1', ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  const done = new Promise((resolve) => {
+    child.once('exit', (code) => resolve({
+      rc: code,
+      stdout,
+      stderr,
+      out: `${stdout}\n${stderr}`,
+    }));
+  });
+  return { child, done };
+}
+
 // ---------- 5f. MUST-FIX self-lock-still-fails: the ticket lock is released BEFORE the hook ----------
 // The hook delegates to ticket-run --from-branch, whose fix rounds re-dispatch the SAME
 // ticket through this rail and probe it with flock -n. flock lives on the OPEN DESCRIPTOR,
@@ -805,14 +901,24 @@ exit 0
 // unconditionally — removing the hook-site call changes nothing the witness can see.
 // Moving the call is likewise unobservable for the same reason. Only removing the
 // release EVERYWHERE reproduces the defect the fix removes.)
-test('MUST-FIX self-lock: the hook sees the ticket lock already released (flock -n probe at hook-call time)', { timeout: 120000 }, () => {
+test('MUST-FIX self-lock: the hook sees the ticket lock already released (flock -n probe at hook-call time)', { timeout: 120000 }, async () => {
   const w = makeWorld('lane-selflock-');
+  const marker = path.join(w.root, 'grok-started');
+  writeSlowGrok(w, marker, 5000);
+  const detach = initDetachLedger(w, 'lane-selflock');
   const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
   fs.writeFileSync(hookProbe, hookProbeScript(w), { mode: 0o755 });
   const lane = laneArgs(w, { hook: hookProbe, runsDir: path.join(w.runs, 'selflock') });
-  const r = runDispatch(HETERO, w, {}, ['--branch', 'feat/lane-selflock', ...lane.args]);
+  const spawned = spawnDispatch(HETERO, w, {}, ['--branch', 'feat/lane-selflock', ...detach.args, ...lane.args]);
+  const started = waitUntil(() => fs.existsSync(marker) && detachedMainAlive(), 60000);
+  assert.ok(started, 'dispatch must enter detached_main and start the worker');
+  assert.strictEqual(independentTicketFlockRc(w), 1,
+    'an independent flock -n must fail while the detached worker still holds the ticket lock');
+  const r = await spawned.done;
   const combined = r.out;
   assert.strictEqual(r.rc, 0, combined);
+  assert.ok(fs.existsSync(detach.resultFile),
+    `detached_main must land the durable result file\n${combined}`);
   const probeFile = path.join(w.root, 'hook-lock-probe.txt');
   assert.ok(fs.existsSync(probeFile), `the hook must have run and probed the lock\n${combined}`);
   const probe = fs.readFileSync(probeFile, 'utf8').trim();
@@ -842,8 +948,11 @@ test('MUST-FIX self-lock negative control: neutering the release helper leaves t
   });
   const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
   fs.writeFileSync(hookProbe, hookProbeScript(w), { mode: 0o755 });
+  const detach = initDetachLedger(w, 'lane-selflock-neg');
   const lane = laneArgs(w, { hook: hookProbe, runsDir: path.join(w.runs, 'selflock-neg') });
-  const r = runDispatch(farmRail, w, {}, ['--branch', 'feat/lane-selflock-neg', ...lane.args]);
+  const r = runDispatch(farmRail, w, { DISPATCH_DETACH: '1' }, ['--branch', 'feat/lane-selflock-neg', ...detach.args, ...lane.args]);
+  assert.ok(fs.existsSync(detach.resultFile),
+    `the mutant must still enter detached_main and land the durable result\n${r.out}`);
   const probeFile = path.join(w.root, 'hook-lock-probe.txt');
   assert.ok(fs.existsSync(probeFile), `the mutant hook must still have run\n${r.out}`);
   const probe = fs.readFileSync(probeFile, 'utf8').trim();
@@ -856,8 +965,11 @@ test('MUST-FIX self-lock negative control: neutering the release helper leaves t
   const w2 = makeWorld('lane-selflock-neg2-');
   const hookProbe2 = path.join(w2.root, 'after-run-hook-probe.sh');
   fs.writeFileSync(hookProbe2, hookProbeScript(w2), { mode: 0o755 });
+  const detach2 = initDetachLedger(w2, 'lane-selflock-neg-fixed');
   const lane2 = laneArgs(w2, { hook: hookProbe2, runsDir: path.join(w2.runs, 'selflock-neg-fixed') });
-  const r2 = runDispatch(HETERO, w2, {}, ['--branch', 'feat/lane-selflock-neg-fixed', ...lane2.args]);
+  const r2 = runDispatch(HETERO, w2, { DISPATCH_DETACH: '1' }, ['--branch', 'feat/lane-selflock-neg-fixed', ...detach2.args, ...lane2.args]);
+  assert.ok(fs.existsSync(detach2.resultFile),
+    `the fixed rail must enter detached_main and land the durable result\n${r2.out}`);
   const probe2File = path.join(w2.root, 'hook-lock-probe.txt');
   assert.ok(fs.existsSync(probe2File), `the fixed hook must have run and probed the lock\n${r2.out}`);
   assert.strictEqual(fs.readFileSync(probe2File, 'utf8').trim(), 'probe=free',

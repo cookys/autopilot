@@ -14791,6 +14791,13 @@ dispatch_detached_run() {
   _ticket_lock_fd=""
   _ticket_meta_fd=""
   _ticket_lock_owner_pid=""
+  # Digest ownership crossed in the state file. cleanup() calls _digest_lock_release
+  # independently of the ticket fds, so a supervisor interrupt during wait would
+  # otherwise drop the fleet lock while the worker is still running (MUST-FIX
+  # incomplete-lock-ownership-transfer). Clear the parent's fields now; the child
+  # remains the owner until its closeout.
+  DIGEST_LOCK_NAME=""
+  DIGEST_LOCK_HOLDER=""
   wait "$child"; local wait_rc=$?
   # Reaching here means the caller was NOT killed → relay the durable result transparently.
   local out_rc="$wait_rc"

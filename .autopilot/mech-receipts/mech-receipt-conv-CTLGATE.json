@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-21-conv-CTLGATE.md@6728c12ee6ceea7231fa3c0fc8bcec870202c641#conv-CTLGATE",
+  "plan_base_sha": "6728c12ee6ceea7231fa3c0fc8bcec870202c641",
+  "trio_artifact": "trio-conv-CTLGATE.json",
+  "pm_ruling": "01MAA0JY869ENRN20DW1QXPTKH",
+  "note": "PM ruling 01MAA0JY869ENRN20DW1QXPTKH: one single-seat SHIP-AS-IS review (of 9320931d9d7d5ebd93d0acd6dcb2f3b46df5db80) counts as implements.",
+  "impl_review": {
+    "reviewer": "cursor/grok-4.7-low",
+    "verdict": "implements",
+    "mechanism_id": "conv-CTLGATE",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9320931d9d7d5ebd93d0acd6dcb2f3b46df5db80",
+    "review_verbatim": {
+      "runner": "cursor",
+      "model": "grok-4.7-low",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=g2 item 1 tip publish before gate dispatch (scripts/dispatch-hetero.sh run_tip_verify_remote plus plugin mirror; hooks/tests/dispatch-hetero-ctl-no-local-gate.test.sh case a shared-remote topology); g2 item 2 commit 40/64-hex gate (scripts/offload-intake.js validateGatePayload plus plugin mirror; scripts/offload-intake.test.sh case g commit=HEAD); g2 item 3 comments-only exact [ctl-gate] rc parse (run_tip_verify_remote node parser; ctl-no-local-gate case g decoy in task body); fail-closed ctl path (no local bats/xargs; missing host refuse); evidence=ctl publishes HEAD_SHA to refs/heads/ctl-gate/<sha> before fleet dispatch and fails closed if origin/HEAD_SHA/push is missing; intake fetch-once then probes that object id; case a clones the build host from a shared bare remote so an unpublished ctl worktree tip cannot be fetched, then asserts local bats/xargs stay 0, build-host bats fires once, real intake posts [ctl-gate] rc=0, and the ctl-gate ref is gone after the verdict; validateGatePayload rejects any commit that is not /^[0-9a-f]{40}$|^[0-9a-f]{64}$/ before the clone probe, and case g asserts commit=HEAD exits 2, runs no command, and posts no [ctl-gate] line; the ctl parser JSON-parses task show, reads only comments, and accepts only a full-line ^[ctl-gate] rc=[0-9]+$, while case g plants [ctl-gate] rc=0 in the gate command text (hence the task body) with a failing command and asserts ctl exit non-zero plus a real [ctl-gate] rc=1 comment; spec-reported main-line runs were ctl-no-local-gate 25 assertions PASS, offload-intake PASS, sync --check 0; conclusion=the three g2 must-fix holes are closed in the diff, each negative control would go red if that hole were reopened, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-k7VzZu",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f21f8b0c8f5e48d975b91096a8cfbed9ba0e57f32079fba7b443636e67d6a7a3",
+      "head_sha": "9320931d9d7d5ebd93d0acd6dcb2f3b46df5db80"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "0bce1aebc14cce48e266a5ca4d24061e9cc2f29c",
+      "after": "87793d7a2ccf77e24c3320886b8439fbf3f61195"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "9aafa42bbf9cfccfe0ceb192974f0f26b21a775c",
+      "after": "bdf44488986510ed6f61601e9f7ae2dfa7e69477"
+    },
+    {
+      "path": "scripts/offload-intake.js",
+      "mode": "100755",
+      "before": "b877d1f2de137dae6c5e85225c9b897f61e869b1",
+      "after": "cbb3e7671766ba50bd56d1cdbe0e39842a1b4dbb"
+    }
+  ]
+}

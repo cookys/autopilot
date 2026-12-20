@@ -167,6 +167,7 @@ HELPROOT="$TEST_TMP/hetero-pools-root"; mkdir -p "$HELPROOT/cn-pool"
 printf '{"claudeAiOauth":{"accessToken":"FAKE-helper-pool"}}\n' > "$HELPROOT/cn-pool/.credentials.json"
 printf '{"claude_pools_dir":"%s"}\n' "$HELPROOT" > "$TEST_TMP/hetero-config.json"
 unset AUTOPILOT_ACCOUNT AUTOPILOT_CONFIG_FILE
+unset AUTOPILOT_CLAUDE_POOLS_DIR   # the caller seat may export an override; the fixture config below must decide the pools root
 # helper tier: the parent's env config dir is cleared for the run and restored below
 SAVED_CFG="$CLAUDE_CONFIG_DIR"
 unset CLAUDE_CONFIG_DIR

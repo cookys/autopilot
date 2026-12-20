@@ -24,8 +24,11 @@
  * is a HARD ERROR (resolveTarget throws OffloadTargetError; the CLI exits 2)
  * and is never treated as unset (engine_exclude precedent: malformed = hard
  * error, never silently ignored) — a typo must not silently keep dispatches
- * on a full disk. A missing file, a missing key, a null or an empty value
- * means "not set". A config file that exists but cannot be parsed, or a
+ * on a full disk. "Not set" is exactly: no value, null, or a string that
+ * trims to empty; any other non-string (number, array, object, boolean) is
+ * set-but-malformed and hard-errors — never coerced to a string and never
+ * silently dropped. A config file that exists but cannot be read (parent
+ * directory denying traversal included) or cannot be parsed, or a
  * `dispatch` of the wrong shape, is a hard error, as in engine-exclude.js.
  *
  * Usage:
@@ -62,15 +65,32 @@ function malformed(where, raw) {
     + 'fix it or unset it — a set-but-malformed target is a hard error, never treated as unset');
 }
 
+/** True when a declared value means "not set": undefined, null, or a string that trims
+ *  to empty. Any other non-string (number, array, object, boolean) is set-but-malformed
+ *  and must hard-error — never coerced (String(["a/b/c"]) would pass segment validation)
+ *  and never dropped as unset (String([]) would silently keep dispatches local). */
+function isSetButEmpty(v) {
+  return v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+}
+
 /** The dispatch.train_build_host value from the operator config; undefined when not set.
  *  Hard errors (throws) on an unreadable/corrupt file or a wrong `dispatch` shape. */
 function readConfigValue(opts = {}) {
   const env = opts.env || process.env;
   const file = configPath({ env, home: opts.home });
-  if (!fs.existsSync(file)) return undefined;
+  let raw;
+  try {
+    // Read directly, no existsSync: a parent directory denying traversal makes
+    // existsSync return false, which would silently resolve an inaccessible
+    // operator config as unset and keep dispatches local.
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return undefined; // missing file = not set
+    throw new OffloadTargetError(`operator config unreadable at ${file}: ${err.message}`);
+  }
   let cfg;
   try {
-    cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    cfg = JSON.parse(raw);
   } catch (err) {
     throw new OffloadTargetError(`operator config unreadable at ${file}: ${err.message}`);
   }
@@ -89,16 +109,16 @@ function readConfigValue(opts = {}) {
 function resolveTarget(opts = {}) {
   const env = opts.env || process.env;
   const ev = env[ENV_NAME];
-  if (ev !== undefined && String(ev).trim() !== '') {
-    const v = String(ev).trim();
-    if (!isValidSeatAddress(v)) throw malformed(ENV_NAME, ev);
-    return { target: v, source: 'env' };
+  // Env values are always strings, but a caller passing a non-string env object gets the
+  // same hard error as a malformed string: no String() coercion, no silent unset.
+  if (ev !== undefined && !isSetButEmpty(ev)) {
+    if (typeof ev !== 'string' || !isValidSeatAddress(ev.trim())) throw malformed(ENV_NAME, ev);
+    return { target: ev.trim(), source: 'env' };
   }
   const cv = readConfigValue(opts);
-  if (cv === undefined || cv === null || String(cv).trim() === '') return { target: null, source: null };
-  const v = String(cv).trim();
-  if (!isValidSeatAddress(v)) throw malformed(CFG_KEY, cv);
-  return { target: v, source: 'config' };
+  if (isSetButEmpty(cv)) return { target: null, source: null };
+  if (typeof cv !== 'string' || !isValidSeatAddress(cv.trim())) throw malformed(CFG_KEY, cv);
+  return { target: cv.trim(), source: 'config' };
 }
 
 function main() {

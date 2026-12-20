@@ -129,6 +129,92 @@ test('malformed config value throws (string, non-string, corrupt file, bad dispa
   }
 });
 
+// ── Regression: non-string values are never coerced, never silently unset ────
+// target-type-coercion: String(["a/b/c"]) used to pass segment validation and be
+// accepted as a valid target; String([]) used to trim to '' and count as unset,
+// keeping dispatches local on a malformed declaration.
+
+test('regression: a configured array value hard-errors, never coerced to a target', () => {
+  // ["a/b/c"] stringifies to "a/b/c" — the old coercion would have accepted it.
+  const cfgArr = writeConfig('cfg-arr.json', JSON.stringify({ dispatch: { train_build_host: ['a/b/c'] } }));
+  assert.throws(
+    () => resolveTarget({ env: { AUTOPILOT_CONFIG_FILE: cfgArr } }),
+    (err) => err instanceof OffloadTargetError && /not a full seat address/.test(err.message),
+    'array config value must be a hard error, not a coerced target');
+  // An array that stringifies to a VALID address must still be refused: set-but-non-string.
+  const cfgValid = writeConfig('cfg-arr-valid.json', JSON.stringify({ dispatch: { train_build_host: [VALID_A] } }));
+  assert.throws(
+    () => resolveTarget({ env: { AUTOPILOT_CONFIG_FILE: cfgValid } }),
+    OffloadTargetError,
+    'a one-element array holding a valid address is still a non-string, never a target');
+  // Empty array: String([]) used to trim to '' and count as unset (silently local);
+  // set-but-malformed now hard-errors.
+  const cfgEmpty = writeConfig('cfg-arr-empty.json', JSON.stringify({ dispatch: { train_build_host: [] } }));
+  assert.throws(
+    () => resolveTarget({ env: { AUTOPILOT_CONFIG_FILE: cfgEmpty } }),
+    OffloadTargetError,
+    '[] is set-but-malformed, never unset');
+});
+
+test('regression: a non-string env value hard-errors, never coerced', () => {
+  // Env is string-typed in practice, but a caller passing a non-string env object
+  // must get the same hard error as a malformed string — no String() coercion.
+  for (const bad of [['a/b/c'], ['ns-one', 'buildhost-seat', 'agent--claude'], [], 123, true]) {
+    assert.throws(
+      () => resolveTarget({ env: { [ENV_NAME]: bad, AUTOPILOT_CONFIG_FILE: NO_CONFIG } }),
+      OffloadTargetError, JSON.stringify(bad));
+  }
+  // A non-string env value must not fall through to a valid config either.
+  const cfg = writeConfig('cfg-envarr.json', JSON.stringify({ dispatch: { train_build_host: VALID_B } }));
+  assert.throws(
+    () => resolveTarget({ env: { [ENV_NAME]: ['a/b/c'], AUTOPILOT_CONFIG_FILE: cfg } }),
+    OffloadTargetError,
+    'non-string env value hard-errors, never falls back to config');
+});
+
+test('regression: an inaccessible operator config is a hard error, not unset', () => {
+  // The old existsSync gate returned false for ANY stat failure, so an
+  // inaccessible path (parent denying traversal) silently resolved as unset
+  // and kept dispatches local. The resolver now reads directly and only
+  // ENOENT means unset, so every non-ENOENT failure surfaces as a hard error.
+  // Repro: a directory where the config file belongs — readFileSync fails with
+  // EISDIR (never ENOENT), which must hard-error, not fall through to unset.
+  const asDir = path.join(TMP, 'config-as-dir.json');
+  fs.mkdirSync(asDir, { recursive: true });
+  assert.throws(
+    () => resolveTarget({ env: { AUTOPILOT_CONFIG_FILE: asDir } }),
+    (err) => err instanceof OffloadTargetError && /operator config unreadable/.test(err.message),
+    'an unreadable config path is a hard error, never treated as unset');
+  // Traversal-denied parent: only when this uid can reproduce the denial (non-root;
+  // root bypasses permission bits). The point is behavioral, not a pinned uid: a
+  // path whose open fails for any reason must throw, never resolve as unset.
+  const deniedParent = path.join(TMP, 'denied-parent');
+  fs.mkdirSync(deniedParent, { recursive: true });
+  const blocked = path.join(deniedParent, 'blocked');
+  fs.mkdirSync(blocked, { recursive: true });
+  fs.writeFileSync(path.join(blocked, 'config.json'), JSON.stringify({ dispatch: { train_build_host: VALID_B } }));
+  try {
+    fs.chmodSync(deniedParent, 0o000);
+    const cfgPath = path.join(blocked, 'config.json');
+    let outcome;
+    try {
+      outcome = { ok: true, value: resolveTarget({ env: { AUTOPILOT_CONFIG_FILE: cfgPath } }) };
+    } catch (err) {
+      outcome = { ok: false, err };
+    }
+    if (outcome.ok) {
+      // Still readable (running as a uid that ignores permission bits): resolution
+      // must succeed with the config value, never silently unset.
+      assert.deepEqual(outcome.value, { target: VALID_B, source: 'config' });
+    } else {
+      assert.ok(outcome.err instanceof OffloadTargetError, 'denied config path throws OffloadTargetError');
+      assert.match(outcome.err.message, /operator config unreadable/, 'denied config path never reports unset');
+    }
+  } finally {
+    fs.chmodSync(deniedParent, 0o755);
+  }
+});
+
 test('malformed env value is a hard error in CLI mode (exit 2, message on stderr)', () => {
   const r = runLib([], { [ENV_NAME]: 'a/b/c/d' });
   assert.equal(r.rc, 2);

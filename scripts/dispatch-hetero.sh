@@ -14476,7 +14476,7 @@ heartbeat_loop() {
   # Ticket flock lives on an inherited fd. `sleep` below must not keep that fd after
   # the detached child exits, or the next dispatch of the same ticket sees lane_busy.
   if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
-    for _hb_fd in /proc/$$/fd/*; do
+    for _hb_fd in /proc/$BASHPID/fd/*; do
       _hb_tgt="$(readlink "$_hb_fd" 2>/dev/null || true)"
       case "$_hb_tgt" in
         "$AUTOPILOT_TICKET_LOCK_PATH"|"${AUTOPILOT_TICKET_LOCK_PATH}.meta")

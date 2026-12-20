@@ -134,8 +134,8 @@
  * Plain `close` (and `done` without `--note`) on a pending_dispatch card is refused (exit 2) with one reason line naming `--dispatched <task_id>`, `--dispatched-msg <message_id>`, and `done --id <id> --note <evidence>`.
  * done --id <id> [--note <evidence>]: ends awaiting_operator_action (`--note` optional; if given, trimmed and stored as `done_note`), or ends a
  * pending_dispatch card whose work was carried out without a dispatch (`--note` REQUIRED and non-empty, else exit 2; sets status closed, closed_at,
- * closed_via 'done_without_dispatch', done_note). Refuses an open decide/go card (exit 2). A --kind step card: `done` is accepted while open, awaiting_operator_action or verifying.
- * If the card stored `verify` (`open --kind step --verify <command>`), status first becomes verifying, the command runs (timeout 120s), and evidence records rc, the last 20 stdout/stderr lines, and time; rc=0 closes the card; rc!=0 returns awaiting_operator_action with verify_failed and verify_rc. A step card with no verify requires `--evidence <path or command output summary>` (new log, rc, service state) or done is refused.
+ * closed_via 'done_without_dispatch', done_note). Refuses an open decide/go card (exit 2). A --kind step card: `done` is accepted while open, awaiting_operator_action or pending_dispatch (pending still requires --note); a card already verifying refuses a concurrent done.
+ * If the card stored `verify` (`open --kind step --verify <command>`), status first becomes verifying, the command runs in its own process group (timeout 120s, then the group is killed), and evidence records rc, the last 20 stdout/stderr lines, and time; rc=0 closes the card; rc!=0 returns awaiting_operator_action with verify_failed and verify_rc. A step card with no verify requires `--evidence <path or command output summary>` (new log, rc, service state) in every eligible state, or done is refused.
  * --awaiting-operator <step> (the CALLER decides, nothing is guessed): the answer is recorded but the card goes to awaiting_operator_action instead of
  * closed (with an executor the same dispatch JSON is printed, its task saying the operator still has a step); the panel shows it differently from a
  * question; `close` on such a card is refused (exit 2); `done --id <id> [--note <evidence>]` ends it. The same transition happens with no flag when the card has
@@ -1248,20 +1248,97 @@ function tailLines(text, n = 20) {
   return lines.slice(-n);
 }
 
+function stepVerifyTimeoutMs() {
+  const raw = process.env.OPEN_DECISION_STEP_VERIFY_TIMEOUT_MS;
+  const n = raw === undefined || raw === '' ? 120000 : Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 120000;
+}
+
 function runStepVerify(command, cwd) {
   const at = new Date().toISOString();
-  const r = spawnSync('/bin/sh', ['-c', String(command)], {
-    cwd: cwd || process.cwd(),
+  const timeout = stepVerifyTimeoutMs();
+  const helper = `'use strict';
+const { spawn } = require('child_process');
+const timeout = Number(process.env.OD_STEP_VERIFY_TIMEOUT_MS) || 120000;
+function makeTail(n) {
+  const lines = [];
+  let cur = '';
+  const pushLine = (line) => { lines.push(line); if (lines.length > n) lines.shift(); };
+  return {
+    push(chunk) {
+      cur += chunk.toString('utf8');
+      let idx;
+      while ((idx = cur.indexOf('\\n')) !== -1) {
+        pushLine(cur.slice(0, idx));
+        cur = cur.slice(idx + 1);
+      }
+      if (cur.length > 65536) cur = cur.slice(-65536);
+    },
+    finish() {
+      if (cur) pushLine(cur);
+      return lines.slice(-n);
+    },
+  };
+}
+const out = makeTail(20);
+const err = makeTail(20);
+const child = spawn('/bin/sh', ['-c', process.env.OD_STEP_VERIFY_CMD || ''], {
+  cwd: process.env.OD_STEP_VERIFY_CWD || process.cwd(),
+  detached: true,
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let timedOut = false;
+const killGroup = () => {
+  try { process.kill(-child.pid, 'SIGKILL'); } catch (_e) { /* gone */ }
+  try { child.kill('SIGKILL'); } catch (_e) { /* gone */ }
+};
+const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeout);
+child.stdout.on('data', (c) => { out.push(c); });
+child.stderr.on('data', (c) => { err.push(c); });
+child.on('error', (e) => {
+  clearTimeout(timer);
+  process.stdout.write(JSON.stringify({ rc: 1, stdout_tail: out.finish(), stderr_tail: [e.message], timedOut: false }));
+});
+child.on('close', (code) => {
+  clearTimeout(timer);
+  if (timedOut) killGroup();
+  const rc = timedOut ? 124 : (typeof code === 'number' ? code : 1);
+  const stderr_tail = err.finish();
+  if (timedOut && stderr_tail.length === 0) stderr_tail.push('timeout ' + timeout + 'ms');
+  process.stdout.write(JSON.stringify({ rc, stdout_tail: out.finish(), stderr_tail, timedOut }));
+});
+`;
+  const r = spawnSync(process.execPath, ['-e', helper], {
     encoding: 'utf8',
-    timeout: 120000,
+    timeout: timeout + 5000,
     killSignal: 'SIGKILL',
-    maxBuffer: 2 * 1024 * 1024,
+    maxBuffer: 1024 * 1024,
+    env: {
+      ...process.env,
+      OD_STEP_VERIFY_CMD: String(command),
+      OD_STEP_VERIFY_CWD: cwd || process.cwd(),
+      OD_STEP_VERIFY_TIMEOUT_MS: String(timeout),
+    },
   });
+  let parsed = null;
+  try { parsed = JSON.parse(String(r.stdout || '').trim() || 'null'); } catch (_e) { parsed = null; }
   let rc = 1;
-  if (r.error && r.error.code === 'ETIMEDOUT') rc = 124;
-  else if (typeof r.status === 'number') rc = r.status;
-  const stderr = r.stderr || (r.error && r.error.code !== 'ETIMEDOUT' ? r.error.message : (r.error ? 'timeout 120s' : ''));
-  return { at, rc, stdout_tail: tailLines(r.stdout), stderr_tail: tailLines(stderr) };
+  let stdout_tail = [];
+  let stderr_tail = [];
+  if (parsed && typeof parsed === 'object') {
+    rc = parsed.timedOut ? 124 : (typeof parsed.rc === 'number' ? parsed.rc : 1);
+    stdout_tail = Array.isArray(parsed.stdout_tail) ? parsed.stdout_tail : tailLines(parsed.stdout);
+    stderr_tail = Array.isArray(parsed.stderr_tail) ? parsed.stderr_tail : tailLines(parsed.stderr);
+  } else if (r.error && r.error.code === 'ETIMEDOUT') {
+    rc = 124;
+    stderr_tail = ['timeout 120s'];
+  } else if (r.error) {
+    stderr_tail = [r.error.message];
+  } else if (typeof r.status === 'number' && r.status !== 0) {
+    rc = r.status;
+    stderr_tail = tailLines(r.stderr || '');
+  }
+  return { at, rc, stdout_tail, stderr_tail };
 }
 
 function isStepCard(e) {
@@ -1269,7 +1346,7 @@ function isStepCard(e) {
 }
 
 function stepDoneEligible(e) {
-  return isStepCard(e) && (isOpenEntry(e) || isAwaitingEntry(e) || isVerifyingEntry(e));
+  return isStepCard(e) && (isOpenEntry(e) || isAwaitingEntry(e) || isPendingDispatchEntry(e));
 }
 
 function main(argv) {
@@ -1437,19 +1514,12 @@ function main(argv) {
       return 0;
     }
     const note = typeof ex.note === 'string' ? ex.note.trim() : '';
-    if (isPendingDispatchEntry(hit.entry)) {
-      if (!note) return refusePendingDispatch(args.id);
-      const pdPatch = { status: 'closed', closed_at: new Date().toISOString(), closed_via: 'done_without_dispatch', done_note: note, reask_at: undefined };
-      const r = patchDecision(hit.file, args.id, pdPatch, { any: true, isOurs: isPendingDispatchEntry });
-      if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
-      if (r.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
-      const stale = closeStaleCopies(args.cwd, args.id, hit.file, pdPatch);
-      if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
-      reportRelatedCards(args.cwd, { ...hit.entry, ...pdPatch });
-      process.stdout.write(`closed ${args.id} (done without dispatch)\n`);
-      return 0;
+    if (isStepCard(hit.entry) && isVerifyingEntry(hit.entry)) {
+      process.stderr.write(`open-decision: ${args.id} is already verifying; concurrent done is refused\n`);
+      return 2;
     }
     if (stepDoneEligible(hit.entry)) {
+      if (isPendingDispatchEntry(hit.entry) && !note) return refusePendingDispatch(args.id);
       const evidenceArg = typeof ex.evidence === 'string' ? ex.evidence.trim() : '';
       if (ex.evidence !== undefined && !evidenceArg) return usage('done --evidence needs a non-empty path or command output summary');
       const verifyCmd = typeof hit.entry.verify === 'string' ? hit.entry.verify.trim() : '';
@@ -1462,6 +1532,7 @@ function main(argv) {
         if (evidence.rc === 0) {
           const donePatch = { status: 'closed', closed_at: new Date().toISOString(), evidence, verify_failed: undefined, verify_rc: undefined, reask_at: undefined };
           if (note) donePatch.done_note = note;
+          if (isPendingDispatchEntry(hit.entry)) donePatch.closed_via = 'done_without_dispatch';
           const r = patchDecision(hit.file, args.id, donePatch, { any: true, isOurs: isVerifyingEntry });
           if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
           if (r.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
@@ -1474,17 +1545,19 @@ function main(argv) {
         const failPatch = { status: 'awaiting_operator_action', evidence, verify_failed: true, verify_rc: evidence.rc, reask_at: undefined };
         const fr = patchDecision(hit.file, args.id, failPatch, { any: true, isOurs: isVerifyingEntry });
         if (fr.status === 'error') { process.stderr.write(`open-decision: ${fr.message}\n`); return 4; }
+        if (fr.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
         process.stderr.write(`open-decision: ${args.id} verify_failed rc=${evidence.rc}\n`);
         process.stdout.write(`verify_failed ${args.id} rc=${evidence.rc}\n`);
         return 2;
       }
-      if (!evidenceArg && isOpenEntry(hit.entry)) {
+      if (!evidenceArg) {
         process.stderr.write(`open-decision: ${args.id} 是步驟卡且沒有 --verify：done 必須帶 --evidence <路徑或命令輸出摘要>，要附機器證據（新 log、rc、服務狀態）\n`);
         return 2;
       }
       const donePatch = { status: 'closed', closed_at: new Date().toISOString(), reask_at: undefined };
       if (evidenceArg) donePatch.evidence = evidenceArg;
       if (note) donePatch.done_note = note;
+      if (isPendingDispatchEntry(hit.entry)) donePatch.closed_via = 'done_without_dispatch';
       const r = patchDecision(hit.file, args.id, donePatch, { any: true, isOurs: stepDoneEligible });
       if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
       if (r.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
@@ -1492,6 +1565,18 @@ function main(argv) {
       if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
       reportRelatedCards(args.cwd, { ...hit.entry, ...donePatch });
       process.stdout.write(`closed ${args.id} (operator step done)\n`);
+      return 0;
+    }
+    if (isPendingDispatchEntry(hit.entry)) {
+      if (!note) return refusePendingDispatch(args.id);
+      const pdPatch = { status: 'closed', closed_at: new Date().toISOString(), closed_via: 'done_without_dispatch', done_note: note, reask_at: undefined };
+      const r = patchDecision(hit.file, args.id, pdPatch, { any: true, isOurs: isPendingDispatchEntry });
+      if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
+      if (r.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
+      const stale = closeStaleCopies(args.cwd, args.id, hit.file, pdPatch);
+      if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
+      reportRelatedCards(args.cwd, { ...hit.entry, ...pdPatch });
+      process.stdout.write(`closed ${args.id} (done without dispatch)\n`);
       return 0;
     }
     if (!isAwaitingEntry(hit.entry)) return usage(`${args.id} is open, not awaiting_operator_action; \`done\` only ends that state (answer the card with \`close --answer\`)`);

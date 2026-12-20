@@ -6,7 +6,7 @@ process.env.AUTOPILOT_DECISION_RECALL = 'off';
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -36,8 +36,8 @@ function scratch() {
     home,
     repo,
     env,
-    run(args) {
-      return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo, env, encoding: 'utf8' });
+    run(args, extraEnv) {
+      return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo, env: extraEnv ? { ...env, ...extraEnv } : env, encoding: 'utf8' });
     },
     card(id) {
       const dir = path.join(repo, '.git', 'autopilot', 'decisions');
@@ -121,6 +121,138 @@ test('step without verify and without --evidence is refused', () => {
     assert.match(done.stderr, /要附機器證據/);
     assert.match(done.stderr, /新 log、rc、服務狀態/);
     assert.equal(s.card(id).status, 'open');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('awaiting step without verify and without --evidence is refused (negative control: open-only check would close)', () => {
+  const s = scratch();
+  try {
+    const id = openStep(s);
+    const dir = path.join(s.repo, '.git', 'autopilot', 'decisions');
+    const file = fs.readdirSync(dir).find((n) => n.endsWith('.json'));
+    const p = path.join(dir, file);
+    const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const hit = doc.decisions.find((e) => e.id === id);
+    hit.status = 'awaiting_operator_action';
+    fs.writeFileSync(p, `${JSON.stringify(doc, null, 2)}\n`);
+    const done = s.run(['done', '--id', id, '--cwd', s.repo]);
+    assert.notEqual(done.status, 0, 'awaiting step without evidence must not close');
+    assert.match(done.stderr, /要附機器證據/);
+    assert.equal(s.card(id).status, 'awaiting_operator_action');
+  } finally {
+    s.cleanup();
+  }
+});
+
+function runDoneAsync(s, id) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [SCRIPT, 'done', '--id', id, '--cwd', s.repo], { cwd: s.repo, env: s.env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+test('overlapping done requests cannot both verify the same step', async () => {
+  const s = scratch();
+  try {
+    const id = openStep(s, ['--verify', 'sleep 1; exit 0']);
+    const [a, b] = await Promise.all([runDoneAsync(s, id), runDoneAsync(s, id)]);
+    const wins = [a, b].filter((r) => r.status === 0);
+    const losses = [a, b].filter((r) => r.status !== 0);
+    assert.equal(wins.length, 1, `exactly one done should close: ${JSON.stringify([a, b])}`);
+    assert.equal(losses.length, 1);
+    assert.equal(s.card(id).status, 'closed');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('already-verifying step rejects a second done (negative control: reclaiming verifying would close)', () => {
+  const s = scratch();
+  try {
+    const id = openStep(s, ['--verify', 'exit 0']);
+    const dir = path.join(s.repo, '.git', 'autopilot', 'decisions');
+    const file = fs.readdirSync(dir).find((n) => n.endsWith('.json'));
+    const p = path.join(dir, file);
+    const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const hit = doc.decisions.find((e) => e.id === id);
+    hit.status = 'verifying';
+    hit.verifying_at = new Date().toISOString();
+    fs.writeFileSync(p, `${JSON.stringify(doc, null, 2)}\n`);
+    const done = s.run(['done', '--id', id, '--cwd', s.repo]);
+    assert.notEqual(done.status, 0, 'concurrent done must not claim a verifying card');
+    assert.equal(s.card(id).status, 'verifying');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('pending step with failing --verify cannot close on --note alone (negative control: pending handler first would close)', () => {
+  const s = scratch();
+  try {
+    const id = openStep(s, ['--verify', 'exit 7']);
+    const dir = path.join(s.repo, '.git', 'autopilot', 'decisions');
+    const file = fs.readdirSync(dir).find((n) => n.endsWith('.json'));
+    const p = path.join(dir, file);
+    const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const hit = doc.decisions.find((e) => e.id === id);
+    hit.status = 'pending_dispatch';
+    hit.pending_dispatch_at = new Date().toISOString();
+    fs.writeFileSync(p, `${JSON.stringify(doc, null, 2)}\n`);
+    const bare = s.run(['done', '--id', id, '--cwd', s.repo]);
+    assert.notEqual(bare.status, 0, 'pending_dispatch still requires --note');
+    const done = s.run(['done', '--id', id, '--cwd', s.repo, '--note', 'did the work']);
+    assert.notEqual(done.status, 0, 'failing verifier must not close a pending step');
+    assert.match(`${done.stdout}\n${done.stderr}`, /verify_failed/);
+    const card = s.card(id);
+    assert.equal(card.status, 'awaiting_operator_action');
+    assert.equal(card.verify_rc, 7);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('verify timeout kills the process group, not only the shell (negative control: leftover child stays alive)', () => {
+  const s = scratch();
+  try {
+    const pidFile = path.join(s.repo, 'verify-child.pid');
+    const id = openStep(s, ['--verify', `sleep 30 & echo $! > "${pidFile}"; wait`]);
+    const done = s.run(['done', '--id', id, '--cwd', s.repo], { OPEN_DECISION_STEP_VERIFY_TIMEOUT_MS: '800' });
+    assert.notEqual(done.status, 0);
+    assert.match(`${done.stdout}\n${done.stderr}`, /verify_failed/);
+    const card = s.card(id);
+    assert.equal(card.status, 'awaiting_operator_action');
+    assert.equal(card.verify_rc, 124);
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(pid > 1, `expected child pid, got ${pid}`);
+    let alive = true;
+    try { process.kill(pid, 0); } catch (_e) { alive = false; }
+    if (alive) {
+      try { process.kill(pid, 'SIGKILL'); } catch (_e) { /* already gone */ }
+    }
+    assert.equal(alive, false, `verify child ${pid} still running after timeout`);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('verbose verify over 2 MiB keeps rc and last lines (negative control: maxBuffer kill would lose rc=0)', () => {
+  const s = scratch();
+  try {
+    const script = `${process.execPath} -e 'for (let i = 0; i < 250000; i++) console.log("L" + i + " " + "x".repeat(80)); console.log("TAIL-MARKER")'`;
+    const id = openStep(s, ['--verify', script]);
+    const done = s.run(['done', '--id', id, '--cwd', s.repo]);
+    assert.equal(done.status, 0, done.stderr + done.stdout);
+    const card = s.card(id);
+    assert.equal(card.status, 'closed');
+    assert.equal(card.evidence.rc, 0);
+    assert.ok(card.evidence.stdout_tail.join('\n').includes('TAIL-MARKER'));
+    assert.ok(card.evidence.stdout_tail.length <= 20);
   } finally {
     s.cleanup();
   }

@@ -1,0 +1,82 @@
+Readback — Fleet-Task 01MA5X66WBNEEXMDNMR2FQRRKZ
+Ticket: ticket-run 審查步驟被 supplier-preflight 擋（空 exam lane → refused supplier_preflight）
+Live pin: 50761cdaed8a（本 worktree 同版；修復 merge 275b22bf45 在 HEAD 祖先）
+Date: 2026-12-20 · Reader: rb lane (readback) · Sandbox: /fast/.../rb-01MA5X66WB-sbx（沙箱 HOME；未讀 ~/.claude、未印憑證、未 fetch/push）
+
+== done_when 1: 交付與使用證據（線上行為，實際指令驗證） ==
+
+verdict: OK — 每一條附實跑指令與輸出前幾行；全部沙箱 HOME 實跑，非只讀程式碼。
+
+[1a] 修復在 live 版本中（交付證據）
+  cmd: git log --oneline -8 ; git merge-base --is-ancestor 275b22bf45 HEAD
+  out: HEAD=50761cdaed；275b22bf45 "Merge lane/trlane-fx2: ticket-run 審查預檢不再因空 exam lane 擋"
+       → IS-ANCESTOR of HEAD（修復已含在 live pin 50761cdaed8a）
+  修復內容（git diff 275b22bf45^1 275b22bf45）：review-supplier-preflight.sh 空 lane 不再直接
+  FAIL step=lane，改傳 --no-exam-lane（lane step 跳過，operator/family 仍跑）；supplier-preflight.js
+  加 skipLane/--no-exam-lane；dispatch-review.sh anthropic 路徑空 lane 不再轉發；codex 鏡像同步；
+  tests +31 行回歸測試。→ OK
+
+[1b] 事故情境實跑：空 lane（非 repo cwd）不再被擋，引擎被呼叫（grok）
+  cmd: cd <sbx>/nonrepo && env -i HOME=<sbx-home> TMPDIR=<sbx-tmp> PATH=... AUTOPILOT_ENDPOINT_PREPROBE=off \
+       bash <repo>/scripts/dispatch-review.sh --runner grok --model grok-4 \
+       --diff-file d.diff --bin stub-engine --timeout 30s --effort low
+  out: rc=1, status=no_verdict（非 refused）；engine-called marker=YES（stub 引擎被呼叫）
+       error="no derived BEGIN frame found in response"（stub 輸出非完整 envelope，預料）
+  → OK：預檢放行、無 supplier_preflight、無 step=lane 擋（修复前＝rc=3 refused，見 [1g]）
+
+[1c] 事故情境實跑：agy（12-19 命中引擎之一）空 lane 不再被擋
+  cmd: 同 [1b]，--runner agy --model gemini-4-neon-high
+  out: rc=1, status=no_verdict（非 refused）；engine-called=YES（agy 分支送到引擎）
+       error="agy exited non-zero (rc=1)"（stub 非完整 agy envelope，預料）
+  → OK
+
+[1d] 反向探測（negative control）：給定但未宣告的 lane 仍被擋
+  cmd: 同 [1b] 加 --lane no-such-exam-lane
+  out: rc=3, status=refused, reason=supplier_preflight, step=lane；engine-called=NO
+  → OK（修復只放行「空 lane＝非考試」，給定 lane 的檢查未放寬）
+
+[1e] 正向案例：已宣告 lane（autopilot）照常放行到引擎
+  cmd: 同 [1b] 加 --lane autopilot
+  out: rc=1（非 3），engine-called=YES；預檢 lane step pass（autopilot=internal）
+  → OK
+
+[1f] ticket-run 端到端（真實 run，非 dry-run）：審查步驟送達、無 supplier 擋
+  cmd: cd <sbx>/tr-repo && env -i HOME=<sbx-home> FLEET_BIN=stub-fleet \
+       TICKET_RUN_REVIEW=<wrapper→real dispatch-review.sh> TICKET_RUN_SUITES=stub TICKET_RUN_HOT_PATH=stub \
+       AUTOPILOT_TICKET_RUN_NO_COMMENT=1 bash <repo>/scripts/ticket-run.sh \
+       --brief brief.md --fleet-task 01MA5X66WBNEEXMDNMR2FQRRKZ --branch feat/rb-e2e \
+       --repo-root <sbx>/tr-repo --review-runner agy --review-model gemini-4-neon-high \
+       --from-branch feat/rb-e2e --no-push
+  out: review step 送達真實 dispatch-review.sh；args log＝ticket-run 帶的參數
+       --runner agy --model gemini-4-neon-high --timeout 25m --diff-file ... --head-sha ...
+       （無 --lane — 與修復前相同的空 lane 條件）；review log 無 supplier/refused/lane 擋；
+       agy 引擎分支被呼叫（rc=1 為 stub 輸出格式，非預檢阻擋）。
+  → OK（ticket-run 審查路徑在 live 版不再因空 exam lane 被擋）
+
+[1g] 反向探測（修復前行為重現）：舊版 wrapper 空 lane 仍挡
+  cmd: bash -c ". <sbx>/old-review-supplier-preflight.sh; review_supplier_preflight_cli <repo>/scripts/lib claude-opus-4-8 \"\" \"\" \"\" <sbx>/nonrepo; echo rc=$? step=$REVIEW_SUPPLIER_STEP"
+  out: supplier-preflight: FAIL step=lane: exam lane "(missing)" is not declared, so it would default to private
+       rc=3 step=lane
+  → OK（修复前事故行為精確重現；修复後同條件放行，見 [1b]）
+
+[1h] 單元測試（修復附帶回歸測試，含 negative control）
+  cmd: node --test scripts/tests/supplier-preflight.test.js
+  out: tests 13 / pass 13 / fail 0（含 "review shell preflight: no resolvable lane ... is not refused; an undeclared given lane still is"）
+  cmd: node --test scripts/review-paths-supplier-preflight.test.js
+  out: tests 8 / pass 8 / fail 0（四條審查路徑 + lane 轉發）
+  → OK
+
+[1i] ticket-run dry-run（沙箱 fixture repo）
+  cmd: cd <sbx>/tr-repo && env -i HOME=<sbx-home> ... bash <repo>/scripts/ticket-run.sh \
+       --brief ... --fleet-task 01MA5X66WBNEEXMDNMR2FQRRKZ --branch feat/rb-e2e --repo-root <sbx>/tr-repo \
+       --review-runner agy --review-model gemini-4-neon-high --from-branch feat/rb-e2e --no-push --dry-run
+  out: rc=0, terminal=dry_run；review 行列出實際席位與參數（--runner agy --model gemini-4-neon-high）
+  → OK
+
+== 結論 ==
+done_when 1（交付與使用證據）: OK。
+修复 275b22bf45（已在 live 50761cdaed8a）使 ticket-run 審查路徑在空 exam lane 下不再被
+supplier-preflight 擋：grok/agy 引擎照常收到審查（[1b][1c][1f]）；給定但未宣告的 lane 仍挡
+（[1d]）；已宣告 lane 放行（[1e]）；修复前行為可重現（[1g]）；測試全綠（[1h]）。
+未能在沙箱驗：真實供應商 API 通風（stub 引擎取代；預檢在引擎 spawn 前，放行語意已證）。
+未做（範圍外）：不改產品碼（readback 角色）、不 fetch/push、不讀 ~/.claude、不印憑證。

@@ -31,16 +31,16 @@ function fixture() {
   for (const d of [runs, state, results]) fs.mkdirSync(d, { recursive: true });
   const w = (f, o) => fs.writeFileSync(f, typeof o === 'string' ? o : JSON.stringify(o));
   // manifests: two glm runs (overlap), one grok run with prompt text
-  w(path.join(runs, 'a.manifest.json'), { run_id: 'r-glm1', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', started_epoch: NOW - 1000, ended_epoch: NOW - 500, prompt_file: SENT, effort: 'SENTINEL free text' });
-  w(path.join(runs, 'b.manifest.json'), { run_id: 'r-glm2', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', started_epoch: NOW - 800, ended_epoch: NOW - 300, final_status: 'truncated', effort: 'high' });
+  w(path.join(runs, 'a.manifest.json'), { run_id: 'r-glm1', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash', started_epoch: NOW - 1000, ended_epoch: NOW - 500, prompt_file: SENT, effort: 'SENTINEL free text' });
+  w(path.join(runs, 'b.manifest.json'), { run_id: 'r-glm2', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash', started_epoch: NOW - 800, ended_epoch: NOW - 300, final_status: 'truncated', effort: 'high' });
   w(path.join(runs, 'c.manifest.json'), { run_id: 'r-grok1', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 100 });
   w(path.join(runs, 'd.manifest.json'), { run_id: 'r-rev1', role: 'reviewer', runner: 'codex', model: 'gpt-6.3-astra', started_epoch: NOW - 900, ended_epoch: NOW - 100 });
   w(path.join(runs, 'e.manifest.json'), { run_id: 'r-old', role: 'implementer', runner: 'codex', model: 'gpt-6.3-astra', started_epoch: NOW - 30 * 86400, ended_epoch: NOW - 30 * 86400 + 10 });
   const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
   fs.writeFileSync(path.join(state, 'dispatch-usage-202612.jsonl'),
-    row({ run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'running', started_at: NOW - 1000, usage: {} }) +
-    row({ run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'committed', started_at: NOW - 1000, ended_at: NOW - 500, wall_secs: 500, usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 3000, reasoning_tokens: null }, note: SENT }) +
-    row({ run_id: 'r-glm2', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'truncated', started_at: NOW - 800, ended_at: NOW - 300, usage: { input_tokens: 2000, output_tokens: 300, cache_read_input_tokens: 2000 } }) +
+    row({ run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash', status: 'running', started_at: NOW - 1000, usage: {} }) +
+    row({ run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash', status: 'committed', started_at: NOW - 1000, ended_at: NOW - 500, wall_secs: 500, usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 3000, reasoning_tokens: null }, note: SENT }) +
+    row({ run_id: 'r-glm2', runner: 'local', model: 'GLM-5.3-Flash', status: 'truncated', started_at: NOW - 800, ended_at: NOW - 300, usage: { input_tokens: 2000, output_tokens: 300, cache_read_input_tokens: 2000 } }) +
     row({ run_id: 'toolu_impl1', runner: 'claude-native', model: 'sonnet', status: 'running', started_at: NOW - 600 }) +
     row({ run_id: 'toolu_impl2', runner: 'claude-native', model: 'sonnet', status: 'running', started_at: NOW - 600 }));
   w(path.join(results, 'result-x.json'), { run_id: 'r-glm1', num_turns: 10, usage: { input_tokens: 1, output_tokens: 1 }, text: SENT });
@@ -71,7 +71,7 @@ test('1 percentile nearest-rank', () => {
 });
 
 test('2 engine classification', () => {
-  assert.strictEqual(M.classifyEngine('local', 'GLM-5.3-Flash-NVFP4'), 'local-glm');
+  assert.strictEqual(M.classifyEngine('local', 'GLM-5.3-Flash'), 'local-glm');
   assert.strictEqual(M.classifyEngine('local', 'Qwen3-27B'), 'local-27b');
   assert.strictEqual(M.classifyEngine('grok', 'grok-4.7'), 'grok');
   assert.strictEqual(M.classifyEngine('agy', 'gemini-4-neon-high'), 'neon');
@@ -193,7 +193,7 @@ test('11 ledger per_request_tokens feeds per_request_receipt and leaves per_run 
   const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
   fs.appendFileSync(path.join(f.state, 'dispatch-usage-202612.jsonl'),
     row({
-      run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'committed',
+      run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash', status: 'committed',
       started_at: NOW - 1000, ended_at: NOW - 500, wall_secs: 500,
       usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 3000 },
       per_request_tokens: [

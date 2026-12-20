@@ -20,7 +20,7 @@ OUT="$(node "$LMN" check qwen_local qwen_local 2>&1)"; RC=$?
 assert_eq "0" "$RC" "cli: alias qwen_local is accepted (rc 0)"
 OUT="$(node "$LMN" check QWEN_LOCAL QWEN-LOCAL 2>&1)"; RC=$?
 assert_eq "0" "$RC" "cli: matching is case-insensitive (rc 0)"
-OUT="$(node "$LMN" check glm_local GLM-5.3-Flash-NVFP4 2>&1)"; RC=$?
+OUT="$(node "$LMN" check glm_local GLM-5.3-Flash 2>&1)"; RC=$?
 assert_eq "0" "$RC" "cli: glm_local full name is accepted (rc 0)"
 
 # ─── 2. CLI: a wrong name is rc 2 and lists the endpoints ───
@@ -30,9 +30,9 @@ assert_eq "2" "$RC" "cli: wrong name glm exits 2"
 assert_contains "$ERR" "qwen_local accepts:" "cli: the endpoint's own accepted names are listed"
 assert_contains "$ERR" "qwen-local" "cli: the list includes qwen-local"
 assert_contains "$ERR" "glm_local accepts:" "cli: the other local endpoints are listed"
-assert_contains "$ERR" "GLM-5.3-Flash-NVFP4" "cli: glm_local's accepted names are listed"
+assert_contains "$ERR" "GLM-5.3-Flash" "cli: glm_local's accepted names are listed"
 assert_contains "$ERR" "qwen4_35b_local accepts:" "cli: qwen4_35b_local is listed too"
-assert_contains "$ERR" "hint: use --runner cc-shim --endpoint glm_local --model GLM-5.3-Flash-NVFP4 --sandbox bwrap" "cli: a glm-looking name gets the glm_local hint line"
+assert_contains "$ERR" "hint: use --runner cc-shim --endpoint glm_local --model GLM-5.3-Flash --sandbox bwrap" "cli: a glm-looking name gets the glm_local hint line"
 OUT="$(node "$LMN" check qwen_local claude-opus 2>"$TEST_TMP/wrong2.err")"; RC=$?
 ERR="$(cat "$TEST_TMP/wrong2.err")"
 assert_eq "2" "$RC" "cli: a name that belongs to no local endpoint exits 2"

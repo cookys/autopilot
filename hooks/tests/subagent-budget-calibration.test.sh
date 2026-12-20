@@ -35,7 +35,7 @@ export AUTOPILOT_STATE_DIR="$STATE_DIR"
 # to its child; a depth-0 session keys its ledger row by tool_use_id). This suite tests the hook in isolation, so
 # the rail identity must never leak in from the invoking session.
 unset AUTOPILOT_PARENT_RUN_ID AUTOPILOT_ROOT_RUN_ID
-mk() { node "$FIX" "$PROJ" "$1" "$NOW" "$2"; }
+mk() { node "$FIX" "$PROJ" "$1" "${3:-$NOW}" "$2"; }
 same_lane() { node -e 'const [n,lane,extra]=process.argv.slice(1);const a=[];for(let i=0;i<+n;i++)a.push(Object.assign({id:`${lane}-${i}`,brief:[`Lane: ${lane}`],turns:1},JSON.parse(extra||"{}")));console.log(JSON.stringify(a))' "$1" "$2" "${3:-}"; }
 payload() {
   node -e '
@@ -212,6 +212,112 @@ node -e '
 mk overlap15 "$(same_lane 15 overlap)"
 expect_deny overlap15 'Engine: sonnet\nLane: overlap\ngo' "" "overlap: 15 dispatches trip the once-counted ceiling 10 (the overlapping ledger rows did not inflate it to 20)"
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 10, p90-calibrated" "overlap: the ceiling counts the overlapping dispatch once"
+
+# MALFORMED-OVERLAP: a history row with a valid lane/day/corr but NO event id is discarded — its corr must NOT be
+# registered, or it would suppress the matching valid ledger row of the same day and undercount that day. The
+# malformed row's corr names a run id the OLDEST day's LEDGER carries but NO history event owns (a dispatch the
+# history never saw): registering the corr early would drop that ledger row, the day would count 9 instead of 10,
+# p90 = 9, ceiling 11 — while with corr registered only after the id validates the day counts 10: p90 = 10,
+# ceiling 12. Discriminating counts: 11 dispatches trip the buggy ceiling 11 but pass the fixed ceiling 12; 12
+# trips both. The oldest day is the p90 index of a 7-day window (ceil(0.9*7)-1 = 6), so the drop moves p90.
+rm -f "$HIST"
+seed_usage ovlp9 '9,9,9,9,9,9,9'
+node -e '
+  const fs=require("fs"), path=require("path");
+  const [dir,lane,now,histFile]=process.argv.slice(1);
+  const file=path.join(dir, `dispatch-usage-${new Date(Number(now)).toISOString().slice(0,7).replace("-","")}.jsonl`);
+  const rows=fs.readFileSync(file,"utf8").trim().split("\n").filter(Boolean); // keep the seed lines as STRINGS
+  const byDay=new Map();
+  for (const l of rows) {
+    const r=JSON.parse(l);
+    if (r.status!=="running") continue;
+    const day=new Date(r.started_at*1000).toISOString().slice(0,10);
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(r.run_id);
+  }
+  const days=[...byDay.keys()].sort();
+  const oldest=days[0]; // the p90-index day of a 7-day window
+  const extraRun=`${lane}-extra`; // a run the OLDEST day\x27s ledger carries but NO history event owns
+  const ms=new Date(oldest+"T12:00:00Z").getTime();
+  const base={schema:"dispatch_usage/1", run_id:extraRun, status:"done", started_at:Math.floor(ms/1000), ended_at:Math.floor(ms/1000)+5, runner:"claude", usage:{input_tokens:1,output_tokens:1}, usage_source:"provider_response", provider_session_id:`ps-${extraRun}`, requester:{member:null, session_id:"other-session", lane}};
+  // rows from the seed are JSON STRINGS: append the extra run as strings, never re-encode.
+  rows.push(JSON.stringify(base));
+  rows.push(JSON.stringify(Object.assign({}, base, {status:"running", ended_at:null})));
+  fs.writeFileSync(file, rows.join("\n")+"\n");
+  const hist=[];
+  for (const day of days) for (const runId of byDay.get(day)) {
+    hist.push(JSON.stringify({lane, id:`inv:ovlp-${runId}`, day, at:new Date(Number(now)).toISOString(), corr:runId}));
+  }
+  // One malformed row: valid lane/day/corr, NO event id. It must not register its corr.
+  hist.push(JSON.stringify({lane, corr:extraRun, day:oldest, at:new Date(Number(now)).toISOString()}));
+  fs.mkdirSync(path.dirname(histFile), { recursive: true });
+  fs.writeFileSync(histFile, hist.join("\n")+"\n");
+' "$STATE_DIR" ovlp9 "$NOW" "$HIST"
+mk ovlp11 "$(same_lane 11 ovlp9)"
+expect_allow ovlp11 'Engine: sonnet\nLane: ovlp9\ngo' "" "malformed-overlap: 11 dispatches are under the once-counted ceiling 12 (the id-less row's corr did not suppress the unowned ledger row to 9/day -> 11)"
+assert_not_contains "$__RUN_STDOUT" "lane_dispatch_max" "malformed-overlap: no lane warning at 11 of ceiling 12"
+mk ovlp12 "$(same_lane 12 ovlp9)"
+expect_deny ovlp12 'Engine: sonnet\nLane: ovlp9\ngo' "" "malformed-overlap: 12 dispatches trip the once-counted ceiling 12"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 12, p90-calibrated" "malformed-overlap: the day counts 10, not 9 — the malformed row registered no corr"
+
+# ---- incomplete-history fallback: a source that exists but yields no usable records falls back to the default --------
+# A COMPLETELY MALFORMED history file (every line broken JSON) carries no history at all: the calibration must NOT
+# silently succeed on it. The ledger source carries 7 quiet days of 1 dispatch (a lane that ran once a day): if the
+# malformed history file were treated as "no history", the count would silently calibrate on the surviving source —
+# p90 = 1, ceiling 1 — instead of throwing to the default ceiling 40. 2 dispatches trip ceiling 1 but pass 40.
+# The history append of THIS call would normally give the corrupt file one valid row; the live dir is made
+# non-private so ensurePrivateDir refuses the append and the file is read exactly as written (then restored).
+rm -f "$HIST"
+rm -f "$STATE_DIR"/dispatch-usage-*.jsonl
+seed_usage quietsrc '1,1,1,1,1,1,1'
+printf 'this is not json\n{{{broken\n' >"$HIST"
+chmod 777 "$(dirname "$HIST")"
+mk quietsrc2 "$(same_lane 2 quietsrc)"
+expect_allow quietsrc2 'Engine: sonnet\nLane: quietsrc\ngo' "" "malformed history: 2 dispatches pass the default 40 (the corrupt file did not silently calibrate ceiling 1 on the surviving quiet source)"
+assert_not_contains "$__RUN_STDOUT" "lane_dispatch_max" "malformed history: no lane warning at 2 of the default 40"
+mk quietsrc41 "$(same_lane 41 quietsrc)"
+expect_deny quietsrc41 'Engine: sonnet\nLane: quietsrc\ngo' "" "malformed history: 41 dispatches trip the default ceiling 40"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "malformed history: the warning names the default ceiling"
+chmod 700 "$(dirname "$HIST")"
+rm -f "$STATE_DIR"/dispatch-usage-*.jsonl
+
+# A corrupt MONTHLY ledger must fail even when an EARLIER file supplied valid rows (cross-month case): the window
+# spans two months, the older month is valid (7 days of 90) and the newer month is garbage. Per-file parse success
+# is the old check: the ledger days must not silently calibrate on the surviving file's 7 days (ceiling 112 would
+# deny at 113); the failure goes to the default ceiling 40 instead.
+# CLOCK SEAM: the suite clock (2026-09-21) puts the whole 14-day window in September, so an "older month" file
+# would collide with the newer one. This section runs at a clock early in September: the window then spans
+# 202608 (days 2..8 back) and 202609 (day 1 back), the valid rows land in dispatch-usage-202608.jsonl and the
+# garbage in dispatch-usage-202609.jsonl — two DIFFERENT files, and the base's global rows.length check masks
+# the corrupt newer file because the older one supplied valid rows.
+rm -f "$HIST"
+rm -f "$STATE_DIR"/dispatch-usage-*.jsonl
+NOW2=$(node -e 'console.log(new Date("2026-09-02T12:00:00Z").getTime())')
+export AUTOPILOT_SUBAGENT_BUDGET_NOW_MS=$NOW2
+node -e '
+  const fs=require("fs"), path=require("path");
+  const [dir,lane,now]=process.argv.slice(1);
+  fs.mkdirSync(dir, { recursive: true });
+  const rows=[];
+  for (let i=2;i<=8;i++) {
+    const ms=Number(now)-i*86400000;
+    for (let k=0;k<90;k++) {
+      const run_id=`${lane}-x${i}-${k}`;
+      rows.push(JSON.stringify({schema:"dispatch_usage/1", run_id, status:"done", started_at:Math.floor(ms/1000), ended_at:Math.floor(ms/1000)+5, runner:"claude", usage:{input_tokens:1,output_tokens:1}, usage_source:"provider_response", provider_session_id:`ps-${run_id}`, requester:{member:null, session_id:"other-session", lane}}));
+    }
+  }
+  const older=path.join(dir, `dispatch-usage-${new Date(Number(now)-8*86400000).toISOString().slice(0,7).replace("-","")}.jsonl`);
+  fs.writeFileSync(older, rows.join("\n")+"\n");
+  const newer=path.join(dir, `dispatch-usage-${new Date(Number(now)).toISOString().slice(0,7).replace("-","")}.jsonl`);
+  fs.writeFileSync(newer, "total garbage, not jsonl\n");
+' "$STATE_DIR" crosslane "$NOW2"
+mk cross41 "$(same_lane 41 crosslane)" "$NOW2"
+expect_deny cross41 'Engine: sonnet\nLane: crosslane\ngo' "" "cross-month: a corrupt monthly ledger fails even though an earlier file supplied valid rows (41 trips the default 40)"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40, default" "cross-month: the warning names the default ceiling"
+# Restore the suite clock and clean up: the garbage ledger and this lane's history must not leak into the sections below.
+export AUTOPILOT_SUBAGENT_BUDGET_NOW_MS=$NOW
+rm -f "$HIST"
+rm -f "$STATE_DIR"/dispatch-usage-*.jsonl
 
 # ---- explicit config wins over calibration (operator override first) ------------------------------------------------
 seed_hist cfg90 '90,90,90,90,90,90,90,90,90,90,90,90,90,90'

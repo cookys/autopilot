@@ -597,12 +597,15 @@ function p90NearestRank(values) {
 }
 
 // Every parsable row of the dispatch history. Torn or malformed lines are skipped silently (a truncated tail of one
-// append must not sink the calibration), but a FILE that exists yet cannot be read or parsed at all is a FAILURE,
-// not "no history": readHistoryRows() returns { rows, failed } and the caller propagates `failed` to the
-// default-ceiling branch (PARTIAL-HISTORY FALLBACK: a partial count that looks calm calibrates a restrictive
-// ceiling out of unreadable busy history). Only ENOENT (an absent optional file) is not a failure.
+// append must not sink the calibration), but the file is an all-or-nothing source: a FILE that exists yet cannot be
+// read, or whose EVERY nonempty line is malformed (no valid records at all), is a FAILURE, not "no history" —
+// readHistoryRows() returns { rows, failed } and the caller propagates `failed` to the default-ceiling branch. A
+// file with even one valid row counts as parsed (its bad lines stay skipped). Only ENOENT (an absent optional
+// file) is not a failure.
 function readHistoryRows() {
   const rows = [];
+  let sawLine = false;
+  let badLine = false;
   let raw;
   try {
     raw = fs.readFileSync(laneDispatchHistoryFile(), 'utf8');
@@ -613,12 +616,15 @@ function readHistoryRows() {
   for (const line of raw.split('\n')) {
     const s = line.trim();
     if (!s) continue;
+    sawLine = true;
     try {
       const row = JSON.parse(s);
       if (row && typeof row === 'object') rows.push(row);
-    } catch { /* skip malformed line */ }
+      else badLine = true;
+    } catch { badLine = true; /* skip malformed line */ }
   }
-  return { rows, failed: false };
+  // A file with content but not one parsable object carries no history at all: it failed, whatever it is.
+  return { rows, failed: sawLine && badLine && rows.length === 0 };
 }
 
 // Every parsable row of the dispatch-usage ledgers covering the calibration window, with the same failure
@@ -647,19 +653,21 @@ function readUsageRows(files, now) {
       continue;
     }
     let sawLine = false;
-    let badLine = false;
+    let fileRows = 0;
     for (const line of raw.split('\n')) {
       const s = line.trim();
       if (!s) continue;
       sawLine = true;
       try {
         const row = JSON.parse(s);
-        if (row && typeof row === 'object') rows.push(row);
-        else badLine = true;
-      } catch { badLine = true; /* one torn line: skipped, the rest of the file still counts */ }
+        if (row && typeof row === 'object') { rows.push(row); fileRows += 1; }
+      } catch { /* one torn line: skipped, the rest of the file still counts */ }
     }
-    // A file with content but not one parsable object is not a ledger: it failed, whatever it is.
-    if (sawLine && badLine && rows.length === 0) failed = true;
+    // Parse success is tracked PER FILE: a file that exists with content but not one parsable object is not a
+    // ledger, whatever the files before it yielded (a corrupt monthly file must not be masked by an earlier
+    // file's valid rows — that is a partial count of the window, and a partial count calibrates a restrictive
+    // ceiling out of unreadable busy history).
+    if (sawLine && fileRows === 0) failed = true;
   }
   return { rows, failed };
 }
@@ -670,8 +678,10 @@ function readUsageRows(files, now) {
 //      recorded for that lane-day. No global "already known today" filter: the window below excludes today, so this
 //      call's own event can never count twice, and an id that recurs on a completed day (an old transcript-named
 //      row) stays countable — a session spanning midnight keeps all seven of its historical days (HISTORY-DAY
-//      ISOLATION). A completed day's `corr` values (the ledger identity of the same dispatch) are collected per day,
-//      so source 2 can drop the rows that overlap it WITHOUT ever looking at which session requests the lane.
+//      ISOLATION). A completed day's `corr` values (the ledger identity of the same dispatch) are collected per
+//      day, so source 2 can drop the rows that overlap it WITHOUT ever looking at which session requests the lane.
+//      A corr is registered ONLY after the event's id validates: an event without a valid id is discarded, and its
+//      corr must never suppress a matching valid ledger row (premature correlation registration undercounts the day).
 //   2. the persistent dispatch-usage ledger: a row with a lane slug and a usable started_at is one lane dispatch,
 //      deduplicated by run_id (a start row and its finishing row are the same dispatch). A row whose run_id equals
 //      the corr of a history event on the SAME day is the SAME dispatch recorded in both sources and counts once —
@@ -693,13 +703,18 @@ function laneDayCounts(lane, now, windowDays = DISPATCH_CALIBRATION.windowDays) 
     return e;
   };
   const hist = readHistoryRows();
+  const histDayOk = /^\d{4}-\d{2}-\d{2}$/;
   for (const row of hist.rows) {
     if (!row || row.lane !== lane) continue;
     const day = typeof row.day === 'string' ? row.day.trim() : '';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-    if (typeof row.corr === 'string' && row.corr.trim()) events(day).corrs.add(row.corr.trim());
+    if (!histDayOk.test(day)) continue;
     const id = typeof row.id === 'string' ? row.id : null;
+    // An event the calibration can never use — no valid event id, or a non-string corr it could never dedupe on —
+    // is DISCARDED, and its corr is NEVER registered: registering it first would suppress the matching valid
+    // ledger row of the same day and undercount that day (premature correlation registration). Validate the id
+    // BEFORE the corr; only then does the corr count as this day's ledger identity.
     if (!id) continue;
+    if (typeof row.corr === 'string' && row.corr.trim()) events(day).corrs.add(row.corr.trim());
     events(day).ids.add(id);
   }
   if (hist.failed) throw new Error(`dispatch history exists but is unreadable: ${laneDispatchHistoryFile()}`);

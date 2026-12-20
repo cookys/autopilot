@@ -1689,12 +1689,12 @@ test('01MA4NE690-B (d): a command line reading the config dir directly still den
 test('01MA4NE690 removal round: the production hangar-arm-oneshot-repair invocation is allowed', () => {
   // The guard no longer reads any exemption list (hooks/lib/oneshot-tool-exemptions.json is deleted and
   // AUTOPILOT_ONESHOT_EXEMPTIONS_FILE is gone), so the command is allowed on its own merits: the command
-  // line names no config dir, and the production program is a root-owned sbin helper (做法 B). A test
-  // cannot stat the real /usr/local/sbin, so the sbin root is injected; the command string is verbatim.
+  // line names no config dir, and the production program is a root-owned sbin helper (做法 B). The production
+  // command is judged against the REAL sbin root (default /usr/local/sbin) with NO root override, so the
+  // trusted root can never mismatch the command's path and hand back a wrong verdict.
   const s = sbinSandbox('oneshot-rm-production');
   writeHelper(s.helper, 'echo repaired "$1"\n');
-  allowed(call('Bash', { command: 'sudo -n /usr/local/sbin/hangar-arm-oneshot-repair 01M9JRSX5DH4HDB4CAP9V7XVHE' },
-    { AUTOPILOT_CLAUDE_HOME_SBIN_ROOT: s.root }));
+  allowed(call('Bash', { command: 'sudo -n /usr/local/sbin/hangar-arm-oneshot-repair 01M9JRSX5DH4HDB4CAP9V7XVHE' }));
   // The same production command line against an injected fake sbin root whose fake helper stands in for
   // the real program: body scan skipped, command line judged — nothing on it names a config dir, so allow.
   allowed(call('Bash', { command: `sudo -n ${s.helper} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, SBIN_ENV(s.root)));

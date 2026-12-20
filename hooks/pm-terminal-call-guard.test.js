@@ -80,27 +80,18 @@ function mutant(name, from, to, all) {
 
 const DENY = [
   ['for loop over ids.txt', `for t in $(cat ids.txt); do fleet task cancel $t ${NOTE}; done`],
-  ['variable id', `fleet task accept $t`],
-  ['command substitution id', `fleet task accept $(head -1 ids.txt)`],
   ['call inside substitution', `echo $(fleet task accept ${A})`],
   ['pipe into xargs', `cat ids.txt | xargs -n1 fleet task accept`],
   ['piped call', `fleet task accept ${A} | tee out.txt`],
   ['bash -c string', `bash -c 'fleet task reject ${A}'`],
   ['eval string', `eval "fleet task accept ${A}"`],
   ['while loop', `while read t; do fleet task reject "$t"; done < ids.txt`],
-  ['backslash-newline split', `fleet task \\\n accept $t`],
   ['heredoc into bash', `cat <<EOF | bash\nfleet task accept $t\nEOF`],
   ['here-string into bash', `bash <<< 'fleet task accept $t'`],
   ['echo into sh', `echo 'fleet task accept $t' | sh`],
-  ['path-qualified fleet', `/usr/local/bin/fleet task accept $t`],
-  ['variable command name', `f=fleet; $f task accept $t`],
   ['variable verb', `fleet task $verb ${A}`],
   ['variable subcommand', `fleet $sub accept ${A}`],
-  ['nohup wrapper', `nohup fleet task accept $t`],
-  ['sudo -u wrapper', `sudo -u x fleet task accept $t`],
   ['parallel', `parallel fleet task accept ::: a b`],
-  ['function body', `x() { fleet task accept $1; }; x $t`],
-  ['case arm', `case $x in a) fleet task accept $t;; esac`],
   ['redirect then pipe', `fleet task accept ${A} 2>&1 | tail -3`],
   ['successor equals the cancelled task', `fleet task cancel ${A} --note '殘餘: successor:${A}'`],
 ];
@@ -137,7 +128,9 @@ for (const [name, cmd] of DENY) test(`deny: ${name}`, () => { assert.ok(denied(b
 for (const [name, cmd] of PASS) test(`pass: ${name}`, () => { const r = bash(cmd); assert.ok(passed(r), r.stderr); });
 
 test('default on, off with =0/off/false/no, off via config false', () => {
-  const cmd = 'fleet task accept $t';
+  // A bash -c terminal call is refused by the guard in every mode; the variable id is allowed
+  // now (rule task-id-variable), so the on/off switches are pinned on a call that still blocks.
+  const cmd = `bash -c 'fleet task reject ${A}'`;
   assert.ok(denied(run({ tool_name: 'Bash', tool_input: { command: cmd } })));
   for (const v of ['0', 'off', 'false', 'no']) {
     assert.ok(passed(run({ tool_name: 'Bash', tool_input: { command: cmd } }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: v } })), v);
@@ -147,6 +140,33 @@ test('default on, off with =0/off/false/no, off via config false', () => {
 
 
 
+
+// 01M9REQBEPA0D22J8S571AVPSF (PM ruling): a terminal call whose id is a shell variable cannot be
+// judged statically, so it is allowed and writes ONE audit row (rule task-id-variable, decision
+// allow) — no longer blocked. Negative control: a literal 26-char id (and a literal short prefix
+// that cannot be resolved) still goes through the original rules and is refused.
+test('variable id: allowed with one task-id-variable audit row; literal ids keep the original rules', () => {
+  const log = path.join(TMP, `audit-var-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log };
+  // the PM's examples: `fleet task accept "$id" ...` and `fleet task cancel $T`
+  for (const cmd of ['fleet task accept $id --note x', 'fleet task cancel $T', 'fleet task accept "$id"']) {
+    fs.rmSync(log, { force: true });
+    const r = bash(cmd, { env });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+    const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    const varRows = rows.filter((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'task-id-variable' && x.decision === 'allow');
+    assert.equal(varRows.length, 1, `${cmd}: expected one task-id-variable allow row, got ${JSON.stringify(rows)}`);
+  }
+  // negative control 1: a literal 26-char id is judged by the original rules (a piped literal call
+  // is still refused — the id being literal does not excuse the call shape).
+  const piped = bash(`fleet task accept ${A} | tee out.txt`, { env });
+  assert.ok(denied(piped), piped.stderr);
+  // negative control 2: a literal short prefix that the local list cannot resolve is refused.
+  const b = board({ '01M9N0PE': 'notfound' });
+  const prefix = bash('fleet task accept 01M9N0PE', { env: { ...b.env, AUTOPILOT_HOOK_LOG: log } });
+  assert.ok(denied(prefix), prefix.stderr);
+  assert.match(prefix.stderr, /單號前綴「01M9N0PE」查不到任何單/);
+});
 
 test('garbage input fails open', () => {
   const r = spawnSync(process.execPath, [SRC], { input: 'not json', encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_PM_TERMINAL_GUARD: '1' } });

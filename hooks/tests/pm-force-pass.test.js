@@ -143,11 +143,13 @@ function passLines(home) {
   return fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 
-// A command pm-terminal-call-guard refuses regardless of task state: two terminal calls in
-// one command (a deterministic red case). The (inert) --note rides the second call.
+// A command pm-terminal-call-guard refuses regardless of task state: a terminal call on the
+// side of a pipe (a deterministic red case; two plain calls in one command no longer block —
+// 2e21ee6edf dropped the multi-call rule — and the pipe rule is retired-log-only, so the case
+// below pins it with AUTOPILOT_GATE_ASSUME_BLOCK=1). The (inert) --note rides the second call.
 function twoCalls(note) {
   const suffix = note ? ` --note "${note}"` : '';
-  return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix}`;
+  return `fleet task accept ${ID26}; fleet task reject ${ID26}${suffix} | tee out.txt`;
 }
 
 // A Bash poll loop foreman-guard denies for ANY session (poll_scope=all, enforce-from in the
@@ -708,7 +710,7 @@ test('pm-terminal-call-guard: a PM seat Bash call with --note stays blocked (Bas
     writeDecisions(home, PM, []);
     const r = runHook('pm-terminal-call-guard.js',
       { tool_name: 'Bash', tool_input: { command: twoCalls('operator override') }, session_id: 'pm-note-term-b' },
-      { seat: PM, home });
+      { seat: PM, home, extra: { AUTOPILOT_GATE_ASSUME_BLOCK: '1' } });
     assert.equal(r.status, 2, `expected block (exit 2), got ${r.status}: ${r.stderr}`);
     assert.match(r.stderr, /BLOCKED/, `expected the block line, got ${r.stderr}`);
     assert.equal(passLines(home).length, 0, 'a Bash --note writes no audit line');

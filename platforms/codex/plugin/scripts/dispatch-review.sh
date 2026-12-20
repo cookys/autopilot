@@ -2357,6 +2357,7 @@ Do NOT echo the diff or instructions. Your VERY FIRST output character MUST be t
 
 Scan the whole diff for each defect class before answering, and list every site of that class. Do not stop at the first instance.
 Each finding carries class (short kebab-case label of the defect class) and class_sites (array of "path:line" strings: every place in this diff where the same class occurs, including the finding's own). A finding line may be one JSON object with those fields. A finding that lacks class, or whose class_sites is empty, is an invalid review.
+A MUST-FIX, Critical, or Major finding must also carry failure_scenario: one concrete reachable scenario (the input or state that leads to the wrong result).
 
 Bounded convergence contract:
 - Deliver a bounded keep/cut list and a minimum shippable version, not an unbounded hunt for more defects.

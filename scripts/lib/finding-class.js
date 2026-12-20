@@ -300,10 +300,12 @@ function escalateTarget(currentEngine, ladder) {
 
 // Rule 1 (review convergence guards) + depth0-R (PM ruling 01M9SS39Q6 item 3): a blocking severity
 // (Critical/Major) finding counts as a blocker only when it carries an attachable failure scenario
-// AND is not a test/coverage-shaped class. One that fails either test is demoted to a note:
-// severity "Minor", with the existing demotion vocabulary recorded (no_reachable_scenario /
-// coverage_class), so it never enters a fix round. The same no-scenario rule already governs the
-// plan loop (scripts/lib/plan-review-findings.js demoteNoReachableScenario).
+// AND is not a test/coverage-shaped class. A finding whose failure_scenario field is present and
+// judged unreachable (empty or whitespace) is demoted to a note: severity "Minor", with the
+// existing demotion vocabulary recorded (no_reachable_scenario / coverage_class), so it never
+// enters a fix round. A missing field is not evidence of unreachability: the original severity
+// stays, scenario_missing is marked, and the chair judges. The plan loop still demotes an empty
+// scenario after normalize fills the field (scripts/lib/plan-review-findings.js).
 // review astra D0R: the COVERAGE branch is gated on the generation cap (demotionDecision
 // `generationAtCap`) — below the cap a coverage-shaped finding with a written scenario stays
 // blocking; demoting it at admission weakened the first-round gate.
@@ -314,9 +316,20 @@ function isBlockingSeverity(severity) {
 // The failure scenario is its own field, carried by the seat's finding JSON (prompt contract:
 // "failure_scenario=<input or state -> wrong result>"). Prose in the claim text is not the field:
 // an unstructured body is exactly what the guard must not honour.
+function scenarioFieldPresent(finding) {
+  return Boolean(finding && typeof finding === 'object'
+    && Object.prototype.hasOwnProperty.call(finding, 'failure_scenario'));
+}
+
 function failureScenarioAttached(finding) {
   if (!finding || typeof finding !== 'object') return false;
   return typeof finding.failure_scenario === 'string' && finding.failure_scenario.trim() !== '';
+}
+
+// Present and judged unreachable: the seat filled the field, and the value is empty, whitespace,
+// or not a usable string. A missing key is not this case.
+function failureScenarioUnreachable(finding) {
+  return scenarioFieldPresent(finding) && !failureScenarioAttached(finding);
 }
 
 // depth0-R (PM ruling 01M9SS39Q6 item 3): a finding whose class is test/coverage-shaped is a
@@ -371,9 +384,15 @@ function demotionDecision(finding, opts = {}) {
   }
   const coverage = isCoverageClass(finding.class)
     && (opts.generationAtCap === true || opts.atGenerationFloor === true);
-  const noScenario = !failureScenarioAttached(finding);
+  // Only an explicitly filled unreachable scenario demotes. A missing field is scenario_missing:
+  // keep the original severity and leave the judgment to the chair.
+  const noScenario = failureScenarioUnreachable(finding);
   if (!coverage && !noScenario) {
-    return { demoted: false, reason: null };
+    return {
+      demoted: false,
+      reason: null,
+      scenario_missing: blocking && !scenarioFieldPresent(finding),
+    };
   }
   return { demoted: true, reason: coverage ? 'coverage_class' : 'no_reachable_scenario' };
 }
@@ -384,6 +403,9 @@ function demotionDecision(finding, opts = {}) {
 function demoteNoScenario(finding, opts = {}) {
   const decision = demotionDecision(finding, opts);
   if (!decision.demoted) {
+    if (decision.scenario_missing) {
+      return { finding: { ...finding, scenario_missing: true }, demoted: false };
+    }
     return { finding, demoted: false };
   }
   return {
@@ -552,6 +574,8 @@ module.exports = {
   escalateTarget,
   isBlockingSeverity,
   failureScenarioAttached,
+  failureScenarioUnreachable,
+  scenarioFieldPresent,
   isCoverageClass,
   demotionDecision,
   demoteNoScenario,

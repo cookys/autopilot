@@ -352,6 +352,7 @@ function buildPrompt(diffText) {
     '- Deliver a bounded keep/cut list and a minimum shippable version, not an unbounded hunt for more defects.',
     '- Judge only against the supplied frozen specification and the actual current diff/baseline. Do not invent requirements, turn preferences or nitpicks into defects, or demand an ideal architecture.',
     '- Prefix every item MUST-FIX or CUT/FOLLOW-UP. MUST-FIX requires a concrete in-scope failure, its impact, and the smallest concrete remediation. CUT/FOLLOW-UP names optional hardening or aspiration and why it is excluded from the current version; it never blocks.',
+    '- A MUST-FIX, Critical, or Major finding must also carry failure_scenario: one concrete reachable scenario (the input or state that leads to the wrong result).',
     '- An attack or edge case without a concrete failure and smallest concrete remediation is not a valid finding.',
     '- When the MUST-FIX list is empty and the supplied acceptance evidence passes, return SHIP-AS-IS. Do not prolong the loop with new wish-list items or renamed versions of requirements the current artifact already satisfies.',
     '- SHIP-AS-IS requires the exact anchored NO-FINDING-PROOF line shown above. Name the acceptance surfaces actually checked, concrete evidence observed, and the reason no MUST-FIX remains. Bare claims such as "none", "no findings", "looks good", or "all passed" are invalid. FIX-THEN-SHIP must omit this line.',

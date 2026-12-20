@@ -1821,16 +1821,15 @@ async function handleCollect(flags) {
             ? f.title.trim()
             : `${f.class} ${(f.class_sites || []).join(' ')}`);
         const id = deriveStructuredFindingId(res.seat.id, f, seenFindingIds);
-        // Rule 1 (review convergence guards): a blocking severity (Critical/Major) without an
-        // attachable failure_scenario (the input or state that leads to the wrong result) is
-        // demoted to a note AT ADMISSION (scripts/lib/finding-class.js demoteNoScenario — idempotent:
-        // validateReviewText may already have demoted it), and the note is recorded in findings.json
-        // so every consumer of the ledger (finalize verdict, fix-round, recheck) reads a note back,
-        // never an unattached blocker.
+        // Rule 1 (review convergence guards): a blocking severity (Critical/Major) whose
+        // failure_scenario field is present and judged unreachable is demoted to a note AT
+        // ADMISSION (scripts/lib/finding-class.js demoteNoScenario — idempotent: validateReviewText
+        // may already have demoted it). A missing field is not unreachability: the original
+        // severity stays, scenario_missing is recorded, and the chair judges.
         // The default severity is resolved FIRST: a missing or non-canonical severity defaults to
         // the conservative Major, so a finding that omits it or misspells it is judged by the same
-        // gate as an explicit Major and demoted here — not coerced to Major after demotion already
-        // ran and skipped it, which would file an unattached blocker and trigger a fix round.
+        // gate as an explicit Major — not coerced to Major after demotion already ran and skipped
+        // it, which would file an unattached blocker and trigger a fix round.
         const effectiveSeverity = SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major';
         // Admission demotes only the no-reachable-scenario case (generationAtCap stays false: a
         // coverage class is never demoted at admission, review astra D0R).
@@ -1852,6 +1851,7 @@ async function handleCollect(flags) {
             demoted_to_note: true,
             demotion_reason: admitted.demotion_reason,
           } : {}),
+          ...(admitted.scenario_missing === true ? { scenario_missing: true } : {}),
         };
       })
       : extractFindings(res.seat.id, findingsStr, seenFindingIds);

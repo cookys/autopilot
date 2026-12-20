@@ -1010,13 +1010,22 @@ RESUME_SESSION_ID=""
 # maybe_resume_on_timeout: the resumed run ATTACHES to its timed-out predecessor's identity
 # (same _cont_action resume semantics — the prior run id rides through, no new mechanism),
 # and the cap (one resume) is enforced by the marker, so a second timeout is terminal.
+# Finding [resume-opt-in]: the retry is OPT-IN via --resume-on-timeout ONLY. Inherited env
+# markers alone never enable it (AUTOPILOT_RESUME_REDISPATCH=1 with no flag must not
+# manufacture a first retry), and RESUMED_FROM_RUN is adopted only on a VALIDATED
+# continuation: an in-flight marker (AUTOPILOT_RESUME_REDISPATCH=1) together with a
+# predecessor id and a nonzero counter — an inherited predecessor id alone (ordinary
+# rehydration/redispatch) adds no resume metadata.
 RESUME_ON_TIMEOUT=0
 RESUME_COUNT=0
 RESUMED_FROM_RUN=""
-if [[ "${AUTOPILOT_RESUME_COUNT:-0}" =~ ^[1-9][0-9]*$ ]]; then
+if [[ "${AUTOPILOT_RESUME_COUNT:-0}" =~ ^[1-9][0-9]*$ ]] \
+    && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] \
+    && [ -n "${AUTOPILOT_RESUMED_FROM_RUN:-}" ]; then
   RESUME_COUNT="${AUTOPILOT_RESUME_COUNT}"
 fi
-if [ -n "${AUTOPILOT_RESUMED_FROM_RUN:-}" ] && [[ "${AUTOPILOT_RESUMED_FROM_RUN}" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
+if [ -n "${AUTOPILOT_RESUMED_FROM_RUN:-}" ] && [[ "${AUTOPILOT_RESUMED_FROM_RUN}" =~ ^[A-Za-z0-9._-]{1,128}$ ]] \
+    && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] && [ "${RESUME_COUNT:-0}" -ge 1 ]; then
   RESUMED_FROM_RUN="${AUTOPILOT_RESUMED_FROM_RUN}"
 fi
 PROVIDER_SESSION_ID=""
@@ -4708,13 +4717,48 @@ NODE
   rm -f -- "$out" "$cfg_path"
 }
 
+# _gb_abs_path <path> [base]: absolutize a path WITHOUT realpath (finding
+# [gate-bin-realpath]: the controlled PATH a gate-bin resolver reports on may itself lack
+# realpath, so the resolver must not depend on it). Deliberately lexical: the result KEEPS
+# any symlink in the matched path exactly as PATH named it — dereferencing would report the
+# target directory instead of the fixture-controlled PATH location. Empty and "." segments
+# and trailing slashes are dropped, ".." is kept as-is (a lexical join still answers with an
+# absolute path, which is the contract). A relative <path> joins <base>; when <base> is empty
+# the match is unresolved (return 1) — the caller pre-joins relative PATH components against
+# the worker cwd, never the dispatcher's. The result must start with "/" or the caller treats
+# the match as unresolved.
+_gb_abs_path() {
+  local p="${1:-}" base="${2:-}" out=""
+  [ -n "$p" ] || return 1
+  case "$p" in
+    /*) out="$p" ;;
+    *)  [ -n "$base" ] || return 1
+        out="$base/$p" ;;
+  esac
+  # Lexical normalize: split on "/", drop empty and "." segments, keep ".." as-is.
+  local -a _segs=() _parts=()
+  local _seg _pi=0 r=""
+  IFS='/' read -r -a _segs <<<"$out"
+  for _seg in "${_segs[@]}"; do
+    case "$_seg" in
+      ""|".") ;;
+      *) _parts+=("$_seg") ;;
+    esac
+  done
+  while [ "$_pi" -lt "${#_parts[@]}" ]; do
+    r="$r/${_parts[$_pi]}"
+    _pi=$((_pi + 1))
+  done
+  [ -n "$r" ] || r="/"
+  printf '%s' "$r"
+}
+
 # _gb_json_escape: JSON string-escape a value — backslash, double quote, and every JSON
 # control character (the C0 range 0x00–0x1F). A path value may legitimately carry control
 # bytes (an attacker-chosen worktree name); raw C0 inside a JSON string is invalid per
-# RFC 8259, so each is escaped (\n \r \t \b \f, else \u00XX). Node, when present, does the
-# C0 pass; the pure-bash fallback below does it too, so a node-less host still emits valid
-# JSON. Kept tiny and dependency-free so the gate-bins test can lift the pair verbatim out
-# of this script.
+# RFC 8259, so each is escaped (\n \r \t \b \f, else \u00XX). The pure-bash loop below does
+# the whole C0 range, so a node-less host still emits valid JSON. Kept tiny and
+# dependency-free so the gate-bins test can lift the pair verbatim out of this script.
 _gb_json_escape() {
   local s="$1" LC_ALL=C
   s="${s//\\/\\\\}"
@@ -4724,14 +4768,17 @@ _gb_json_escape() {
   s="${s//$'\t'/\\t}"
   s="${s//$'\b'/\\b}"
   s="${s//$'\f'/\\f}"
-  # Remaining C0 bytes -> \u00XX (lowercase hex, matching the node pass byte-for-byte).
-  # Finding [gate-json-control-bytes]: the node pass is a nicety, not a requirement — a
-  # node-less host must NOT leave unnamed C0 bytes (e.g. 0x1B) raw, or the whole result
-  # JSON is invalid. The fallback walks the string char-by-char and escapes every 0x01-0x1F
-  # the named replacements above did not already cover. 0x00 is unreachable (bash cannot
-  # hold a NUL in $1). No line inside this function may start with `}`: the gate-bins test
-  # lifts this function with a [\s\S]*?\n\} regex, which would truncate at any
-  # line-leading brace and emit a syntax error into the lifted harness.
+  # Remaining C0 bytes -> \u00XX (lowercase hex).
+  # Finding [gate-json-control-bytes]: a node-less host must NOT leave unnamed C0 bytes
+  # (e.g. 0x1B) raw, or the whole result JSON is invalid. This loop walks the string
+  # char-by-char and escapes every 0x01-0x1F the named replacements above did not already
+  # cover; it is the ONLY C0 pass (finding [gate-escape-node]: a second "node pass" was
+  # lossy — a node decoy that exits without printing replaced the escaped string with
+  # empty output — and redundant, since this loop already covers the full C0 range).
+  # 0x00 is unreachable (bash cannot hold a NUL in $1). No line inside this function may
+  # start with `}`: the gate-bins test lifts this function with a [\s\S]*?\n\} regex,
+  # which would truncate at any line-leading brace and emit a syntax error into the
+  # lifted harness.
   local _ch _code _esc _res="" _i
   for (( _i = 0; _i < ${#s}; _i++ )); do
     _ch="${s:_i:1}"
@@ -4744,9 +4791,6 @@ _gb_json_escape() {
     fi
   done
   s="$_res"
-  if command -v node >/dev/null 2>&1; then
-    s="$(printf '%s' "$s" | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write(d.replace(/[\x00-\x1f]/g,ch=>"\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"))));')" || true
-  fi
   printf '%s' "$s"
 }
 
@@ -4776,11 +4820,12 @@ sandbox_gate_bins_json() {
     check-unmerged-ship.js
   )
   # Worker cwd must be absolute: relative PATH components resolve against it, never
-  # against the dispatcher's working directory.
+  # against the dispatcher's working directory. Lexical absolutization only — no realpath
+  # (finding [gate-bin-realpath]: the controlled PATH under report may lack it).
   if [ -n "$_wcwd" ]; then
     case "$_wcwd" in
       /*) ;;
-      *) _wcwd="$(realpath -m -- "$_wcwd" 2>/dev/null || true)" ;;
+      *) _wcwd="$(_gb_abs_path "$_wcwd" "${PWD:-/}" 2>/dev/null || true)" ;;
     esac
     case "$_wcwd" in
       /*) ;;
@@ -4812,8 +4857,10 @@ sandbox_gate_bins_json() {
       fi
     done
     if [ -n "$_val" ]; then
-      # realpath collapses "." / relative joins into one absolute path.
-      _val="$(realpath -m -- "$_val" 2>/dev/null || true)"
+      # Lexical absolutization (no realpath — finding [gate-bin-realpath]): collapses "." /
+      # relative joins into one absolute path while KEEPING any symlink in the matched
+      # path exactly as the controlled PATH named it.
+      _val="$(_gb_abs_path "$_val" 2>/dev/null || true)"
       case "$_val" in
         /*) ;;
         *) _val="" ;;
@@ -5273,9 +5320,17 @@ maybe_resume_on_timeout() {
     esac
   done
   [ "$saw_base" -eq 1 ] || args+=(--base "$_cand")
-  # The timed-out attempt still owns the worktree (and its lock): close our fds so the
-  # child's --reuse-worktree flock cannot self-deadlock, then hand the path over — its
-  # HEAD IS candidate_ref, so the reuse checks (branch, HEAD == --base, clean) hold.
+  # Finding [resume-instance-handoff]: capture the ORIGINAL worktree instance and publish
+  # the residue record WHILE the worktree lock is still held. Releasing the lock first and
+  # hashing after it left a window in which a directory replacement could make the
+  # replacement's identity the "expected" identity, defeating the predecessor-instance
+  # check. The lock fds are released immediately before the re-exec below.
+  _inst="$(_wt_instance_hash "$WT" 2>/dev/null || true)"
+  [ -n "$_inst" ] || return 1
+  [[ "$_inst" =~ ^[0-9a-f]{64}$ ]] || return 1
+  _resume_timeout_residue_write "$WT" "$DISPATCH_RUN_ID" "$_inst" "$_cand" || return 1
+  args+=(--reuse-worktree "$WT")
+  args+=(--expected-worktree-instance "$_inst")
   if [ -n "${WT_LOCK_FD:-}" ]; then
     exec {WT_LOCK_FD}>&- || true
     WT_LOCK_FD=""
@@ -5284,25 +5339,6 @@ maybe_resume_on_timeout() {
     exec {WT_BUDGET_LOCK_FD}>&- || true
     WT_BUDGET_LOCK_FD=""
   fi
-  _inst="$(node - "$WT" <<'NODE'
-const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
-const worktree = path.resolve(process.argv[2]);
-const stat = fs.statSync(worktree, { bigint: true });
-process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
-  birthtime_ns: stat.birthtimeNs.toString(),
-  device: stat.dev.toString(),
-  inode: stat.ino.toString(),
-  schema: 1,
-  worktree,
-})).digest('hex'));
-NODE
-  )" || true
-  args+=(--reuse-worktree "$WT")
-  [ -n "$_inst" ] && args+=(--expected-worktree-instance "$_inst")
-  [ -n "$_inst" ] || return 1
-  _resume_timeout_residue_write "$WT" "$DISPATCH_RUN_ID" "$_inst" "$_cand" || return 1
   [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
   export AUTOPILOT_RESUME_REDISPATCH=1
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
@@ -6026,12 +6062,15 @@ else
 fi
 # depth0-H (c) — finding [resume-continuation]: the timeout resume re-engages through the
 # EXISTING continuation mechanism (the same re-exec-redispatch family the busy redispatch
-# uses — the prior run id rides AUTOPILOT_RESUMED_FROM_RUN, no new mechanism). Eligibility
-# therefore reads BOTH the --resume-on-timeout flag AND the in-flight resume marker: a
-# detached twin re-execs the parent's serialized argv, and any intermediate redispatch
-# rebuild can drop the flag while the resume lineage is already in flight. The one-resume
-# counter (RESUME_COUNT) stays the sole cap either way.
-if [ "$RESUME_ON_TIMEOUT" -ne 1 ] && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ]; then
+# uses — the prior run id rides AUTOPILOT_RESUMED_FROM_RUN, no new mechanism). Finding
+# [resume-opt-in]: the retry stays OPT-IN — only the --resume-on-timeout flag enables it.
+# An inherited AUTOPILOT_RESUME_REDISPATCH=1 alone never manufactures a first retry (a
+# plain re-exec rebuild that dropped the flag does not get one either: the cap is the
+# lineage's, and the lineage is entered by explicit request only). A VALIDATED continuation
+# (marker + predecessor id + nonzero counter) carries its own lineage and never needs this
+# flag back; the one-resume counter (RESUME_COUNT) stays the sole cap.
+if [ "$RESUME_ON_TIMEOUT" -ne 1 ] && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ] \
+    && [ "${RESUME_COUNT:-0}" -ge 1 ] && [ -n "${RESUMED_FROM_RUN:-}" ]; then
   RESUME_ON_TIMEOUT=1
 fi
 LINEAGE_PARENT="${AUTOPILOT_PARENT_RUN_ID:-}"

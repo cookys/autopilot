@@ -47,19 +47,36 @@ function which(name) {
   return (r.stdout || '').trim();
 }
 
+// Finding [gate-harness-path]: the resolver harness must NOT launch bash through the PATH
+// under test — the controlled-PATH fixtures plant a dispatcher-side bash decoy (and the
+// empty-PATH fixture has no bash at all). Resolve the harness interpreter through the
+// ORIGINAL PATH once and invoke it by absolute path.
+const REAL_BASH = (() => {
+  const r = cp.spawnSync('bash', ['-c', 'command -v bash'], {
+    encoding: 'utf8',
+    env: { ...process.env },
+  });
+  const p = (r.stdout || '').trim();
+  if (!p) throw new Error('test environment cannot resolve bash on the original PATH');
+  return p;
+})();
+
 // Run the lifted functions in a bare bash with SELF_DIR pointed at a fixture scripts/
 // dir; the PATH string is passed as an argument, so the resolver is fully controlled.
-function runResolver({ esc, fn, binDir, entries, workerCwd, spawnCwd }) {
+// The harness lifts _gb_abs_path too (finding [gate-bin-realpath]: the resolver absolutizes
+// lexically, without realpath — the lifted set must carry it or the harness breaks).
+function runResolver({ abs, esc, fn, binDir, entries, workerCwd, spawnCwd }) {
   const self = path.join(mk('gatebins-self-'), 'scripts');
   fs.mkdirSync(self, { recursive: true });
   for (const name of entries) fs.writeFileSync(path.join(self, name), `# fixture ${name}\n`, { encoding: 'utf8', mode: 0o755 });
   const harness = `set -u
 SELF_DIR="${self}"
+${abs}
 ${esc}
 ${fn}
 sandbox_gate_bins_json "$1" "$2"
 `;
-  const r = cp.spawnSync('bash', ['-c', harness, 'bash', binDir, workerCwd || ''], {
+  const r = cp.spawnSync(REAL_BASH, ['-c', harness, 'bash', binDir, workerCwd || ''], {
     encoding: 'utf8',
     cwd: spawnCwd || undefined,
     env: { ...process.env, PATH: binDir },
@@ -85,6 +102,7 @@ for (const script of SCRIPTS) {
     }
     const binDir = process.env.PATH;
     const bins = runResolver({
+      abs: lift(script, /_gb_abs_path\(\) \{[\s\S]*?\n\}/),
       esc: lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/),
       fn: lift(script, /sandbox_gate_bins_json\(\) \{[\s\S]*?\n\}/),
       binDir,
@@ -114,6 +132,7 @@ for (const script of SCRIPTS) {
       fs.symlinkSync(target, path.join(binDir, name));
     }
     const bins = runResolver({
+      abs: lift(script, /_gb_abs_path\(\) \{[\s\S]*?\n\}/),
       esc: lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/),
       fn: lift(script, /sandbox_gate_bins_json\(\) \{[\s\S]*?\n\}/),
       binDir,
@@ -123,6 +142,30 @@ for (const script of SCRIPTS) {
     // The siblings still resolve through the same controlled PATH.
     for (const name of ['git', 'bash', 'timeout']) {
       assert.ok(bins[name].startsWith(`${binDir}/`), `${name} must resolve inside the controlled PATH: ${JSON.stringify(bins[name])}`);
+    }
+  });
+
+  test(`${script}: the lifted resolver does NOT need realpath on the PATH under test (gate-bin-realpath)`, () => {
+    // Negative control for finding [gate-bin-realpath]: a controlled PATH holding ONLY the
+    // four gate bins (no realpath binary anywhere on it). The resolver must still report all
+    // four as absolute paths — it absolutizes lexically, never by invoking realpath, and
+    // KEEPS the matched symlink exactly as the fixture PATH named it (no dereference).
+    const binDir = mk('gatebins-noreal-');
+    for (const name of ['node', 'git', 'bash', 'timeout']) {
+      const target = which(name);
+      assert.ok(target, `test environment must have ${name} on PATH`);
+      fs.symlinkSync(target, path.join(binDir, name));
+    }
+    const bins = runResolver({
+      abs: lift(script, /_gb_abs_path\(\) \{[\s\S]*?\n\}/),
+      esc: lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/),
+      fn: lift(script, /sandbox_gate_bins_json\(\) \{[\s\S]*?\n\}/),
+      binDir,
+      entries: ENTRY_POINTS,
+    });
+    for (const name of ['node', 'git', 'bash', 'timeout']) {
+      assert.equal(bins[name], path.join(binDir, name),
+        `${name} must resolve to the symlink the fixture PATH named (no realpath dependency, no dereference), got ${JSON.stringify(bins[name])}`);
     }
   });
 
@@ -141,6 +184,7 @@ for (const script of SCRIPTS) {
       fs.writeFileSync(path.join(dispBin, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     }
     const bins = runResolver({
+      abs: lift(script, /_gb_abs_path\(\) \{[\s\S]*?\n\}/),
       esc: lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/),
       fn: lift(script, /sandbox_gate_bins_json\(\) \{[\s\S]*?\n\}/),
       binDir: './bin',
@@ -156,6 +200,7 @@ for (const script of SCRIPTS) {
       );
     }
     const emptyBins = runResolver({
+      abs: lift(script, /_gb_abs_path\(\) \{[\s\S]*?\n\}/),
       esc: lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/),
       fn: lift(script, /sandbox_gate_bins_json\(\) \{[\s\S]*?\n\}/),
       binDir: '',
@@ -181,7 +226,7 @@ for (const script of SCRIPTS) {
     }
     const esc = lift(script, /_gb_json_escape\(\) \{[\s\S]*?\n\}/);
     const raw = `${binDir}/git\u001bpath`;
-    const r = cp.spawnSync('bash', ['-c', `${esc}\n_gb_json_escape "$1"`, 'bash', raw], {
+    const r = cp.spawnSync(REAL_BASH, ['-c', `${esc}\n_gb_json_escape "$1"`, 'bash', raw], {
       encoding: 'utf8',
       env: { PATH: binDir, LC_ALL: 'C' },
     });

@@ -195,6 +195,7 @@
               "open",
               "awaiting_operator_action",
               "pending_dispatch",
+              "verifying",
               "closed"
             ]
           },
@@ -290,6 +291,29 @@
           "due_at": {
             "type": "string",
             "minLength": 1
+          },
+          "verify": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verifying_at": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verify_failed": {
+            "type": "boolean"
+          },
+          "verify_rc": {
+            "type": "integer"
+          },
+          "evidence": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "additionalProperties": true
+              }
+            ]
           }
         }
       }

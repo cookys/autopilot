@@ -29,7 +29,7 @@ const DECISION_SCHEMA = 'autopilot.decision/2';
 // The live cards of the project, split by state the way scripts/open-decision.js show does: { open, awaiting_operator_action, pending_dispatch } (closed
 // cards are records and are not returned). Only `open` is a pending question. Read failure => all empty.
 function decisionEntriesByState(cwd) {
-  const by = { open: [], awaiting_operator_action: [], pending_dispatch: [] };
+  const by = { open: [], awaiting_operator_action: [], pending_dispatch: [], verifying: [] };
   try {
     const fs = require('fs');
     const { scopeFromCwd } = require('../../status/project-key');
@@ -52,7 +52,7 @@ function decisionEntriesByState(cwd) {
     for (const k of Object.keys(by)) by[k].sort((a, b) => (Date.parse(a.opened_at) || 0) - (Date.parse(b.opened_at) || 0) || String(a.id).localeCompare(String(b.id)));
     return by;
   } catch {
-    return { open: [], awaiting_operator_action: [], pending_dispatch: [] };
+    return { open: [], awaiting_operator_action: [], pending_dispatch: [], verifying: [] };
   }
 }
 
@@ -66,7 +66,8 @@ function openDecisionCardLine(cwd) {
   const ids = (a) => a.map((e) => e.id).join(', ');
   return (by.open.length ? `\nOpen decision cards (${by.open.length}): ${ids(by.open)}` : '')
     + (by.awaiting_operator_action.length ? `\nAnswered, waiting for the operator's own step (${by.awaiting_operator_action.length}): ${ids(by.awaiting_operator_action)}` : '')
-    + (by.pending_dispatch.length ? `\nAnswered, not dispatched yet (${by.pending_dispatch.length}): ${ids(by.pending_dispatch)}` : '');
+    + (by.pending_dispatch.length ? `\nAnswered, not dispatched yet (${by.pending_dispatch.length}): ${ids(by.pending_dispatch)}` : '')
+    + (by.verifying.length ? `\nStep card verify running (${by.verifying.length}): ${ids(by.verifying)}` : '');
 }
 
 // PM seat only: open tasks stuck on the operator with no live decision card (scripts/operator-stuck-no-card.js, PM ruling 01M8AEPWKZ).

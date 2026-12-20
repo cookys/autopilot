@@ -240,7 +240,7 @@ function buildJobModel(inputs) {
   const pendingDispatch = allCards.filter((d) => d.status === 'pending_dispatch').map((d) => ({
     id: optText(d.id), question: d.question, answer: optText(d.answer), executor: optText(d.executor), asker: optText(d.asker), pending_dispatch_at: optText(d.pending_dispatch_at), opened_at: optText(d.opened_at),
   }));
-  const decisions = allCards.filter((d) => d.status !== 'awaiting_operator_action' && d.status !== 'pending_dispatch').map((d) => ({
+  const decisions = allCards.filter((d) => d.status !== 'awaiting_operator_action' && d.status !== 'pending_dispatch' && d.status !== 'verifying').map((d) => ({
     id: optText(d.id), ...(optText(d.title) ? { title: optText(d.title) } : {}), question: d.question, background: optText(d.background),
     options: (Array.isArray(d.options) ? d.options : []).filter(isObject)
       .map((x) => ({ label: String(x.label == null ? '' : x.label), description: String(x.description == null ? '' : x.description) })),

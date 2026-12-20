@@ -12,7 +12,7 @@
  *                                       (repeatable operator steps, or several steps in one value separated by newlines:
  *                                         what the operator must do himself after answering; stored as operator_steps)
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (prints the new id; --json: {ok,id,file,scope_key})
- *   node scripts/open-decision.js open  --category <c> --kind step --question <step text> --executor <address> [--device <what; physical:<x> or 實體<x> = physical non-host thing>] [--cookys-path-tried <26-char id of the failed cookys→sudo attempt; required when --hangar-path is none and the step is not identity/physical>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>]
+ *   node scripts/open-decision.js open  --category <c> --kind step --question <step text> --executor <address> [--verify <command>] [--device <what; physical:<x> or 實體<x> = physical non-host thing>] [--cookys-path-tried <26-char id of the failed cookys→sudo attempt; required when --hangar-path is none and the step is not identity/physical>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>]
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (operator action step: no --option or --not-authorized needed)
  *   open --category identity additionally REQUIRES --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login; all-allow-listed (C-442faf8d via PM_CONSTRAINTS_FILE keys allow_scope/allow_reversible/allow_signals) => exit 7, --not-covered-by C-442faf8d:<reason> forces the card
  *   node scripts/open-decision.js open ... --category <money|identity|presence|goal|public-release|unbackable-loss|authority>   (REQUIRED on every CLI open: the only seven kinds of question that go to the operator; anything else -> exit 7 with a 拒絕開卡 message, nothing written)
@@ -36,7 +36,7 @@
  *                                       (before any card change, claim, or send: `python3 $PM_DECISION_GATE register --key card:<id>#<item> --disposition <value|execute>`.
  *                                        The external script is the only judge of those values. Unset, missing, timeout, or any exit other than 0 refuses, exit 2, card unchanged.
  *                                        Exit 0 on an already-closed card prints `registered <key>` and stops. Without --item nothing changes.)
- *   node scripts/open-decision.js done  --id <id> [--note <evidence>]      (ends awaiting_operator_action; on an open --kind remind card: the reminder is done; with required --note, ends pending_dispatch executed without a dispatch)
+ *   node scripts/open-decision.js done  --id <id> [--note <evidence>] [--evidence <path-or-summary>]      (ends awaiting_operator_action; on an open --kind remind card: the reminder is done; with required --note, ends pending_dispatch executed without a dispatch; a --kind step card with stored --verify runs that command before close; a --kind step card without --verify requires --evidence)
  *   node scripts/open-decision.js show  [--root-run-id <id>] [--all] [--json] [--cwd <dir>]    (lists every live card: open questions, awaiting_operator_action, pending_dispatch; --all: closed ones too)
  *   node scripts/open-decision.js show  --id <id> [--json]     (ONE card, closed or not)      list = show without --id
  *   node scripts/open-decision.js backfill --from <file.jsonl> [--apply]   (dry run unless --apply)
@@ -103,7 +103,7 @@
  * --premise-source <file> and --premise-inferred are open-only. If that file contains `inferred` or `推算` (case-insensitive), or --premise-inferred is set, --question or --background must also contain `推算` or `inferred`. Library openDecision() does not apply these rules.
  * Other fields are optional text for the owner; an empty value is stored as null. Writes take a project-level open lock plus a scope lock and rename atomically;
  * the live-card duplicate check and append share the project lock across every root scope.
- * Card trail (BL cardtrail). Stored fields a reader (patrol, the panel) may rely on: status ('open' | 'awaiting_operator_action' | 'pending_dispatch' | 'closed';
+ * Card trail (BL cardtrail). Stored fields a reader (patrol, the panel) may rely on: status ('open' | 'awaiting_operator_action' | 'pending_dispatch' | 'verifying' | 'closed';
  * absent = open), answer (the answer text), closed_at (ISO UTC, set when status becomes closed), answered_at (set on awaiting_operator_action),
  * pending_dispatch_at (ISO UTC, set when status becomes pending_dispatch: patrol's "answered but not dispatched for 30 minutes" reads status + this),
  * dispatched_task_id (set by close --dispatched), dispatched_msg_id (set by close --dispatched-msg), closed_via ('fleet_message' when `close --dispatched-msg` closes it; 'done_without_dispatch' when `done --note` closes a pending_dispatch card),
@@ -134,7 +134,8 @@
  * Plain `close` (and `done` without `--note`) on a pending_dispatch card is refused (exit 2) with one reason line naming `--dispatched <task_id>`, `--dispatched-msg <message_id>`, and `done --id <id> --note <evidence>`.
  * done --id <id> [--note <evidence>]: ends awaiting_operator_action (`--note` optional; if given, trimmed and stored as `done_note`), or ends a
  * pending_dispatch card whose work was carried out without a dispatch (`--note` REQUIRED and non-empty, else exit 2; sets status closed, closed_at,
- * closed_via 'done_without_dispatch', done_note). Refuses an open card (exit 2).
+ * closed_via 'done_without_dispatch', done_note). Refuses an open decide/go card (exit 2). A --kind step card: `done` is accepted while open, awaiting_operator_action or verifying.
+ * If the card stored `verify` (`open --kind step --verify <command>`), status first becomes verifying, the command runs (timeout 120s), and evidence records rc, the last 20 stdout/stderr lines, and time; rc=0 closes the card; rc!=0 returns awaiting_operator_action with verify_failed and verify_rc. A step card with no verify requires `--evidence <path or command output summary>` (new log, rc, service state) or done is refused.
  * --awaiting-operator <step> (the CALLER decides, nothing is guessed): the answer is recorded but the card goes to awaiting_operator_action instead of
  * closed (with an executor the same dispatch JSON is printed, its task saying the operator still has a step); the panel shows it differently from a
  * question; `close` on such a card is refused (exit 2); `done --id <id> [--note <evidence>]` ends it. The same transition happens with no flag when the card has
@@ -182,7 +183,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { scopeFromCwd } = require('../src/status/project-key');
-const { scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, cardState, pickCards, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, dueState, dueRank } = require('../src/status/scope-key');
+const { scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, cardState, pickCards, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, isVerifyingEntry, dueState, dueRank } = require('../src/status/scope-key');
 const { withWriteLock } = require('./lib/jsonl-store');
 const { checkOperatorSteps } = require('./lib/operator-step-check');
 const { showTask } = require('./lib/pm-readback');
@@ -243,8 +244,8 @@ function usage(message, out = process.stderr) {
   out.write('usage: open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] --not-authorized <boundary>[:<why the owner must decide>] [--irreversible] [--from-request <r-id>] [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>] [--kind <decide|go|remind|step|look>] [--due <ISO time | +N(m|h|d|w)>] [--not-answered-before <why this differs from an answered question>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]... [--dry-run] [--root-run-id <id>]\n'
     + '       --category values: money（錢） identity（身分：操作員本人的登入、憑證、金鑰、scope） presence（到場） goal（改目標） public-release（對外） unbackable-loss（無備份的損失） authority（改授權）\n'
     + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
-    + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
-    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]   (close only; --disposition/--ref/--evidence need --item; registers card:<id>#<item> with $PM_DECISION_GATE before any card change, default disposition execute)\n       open-decision.js done --id <id> [--note <evidence>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated)\n');
+    + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--verify <command>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
+    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]   (close only; --disposition/--ref/--evidence need --item; registers card:<id>#<item> with $PM_DECISION_GATE before any card change, default disposition execute)\n       open-decision.js done --id <id> [--note <evidence>] [--evidence <path-or-summary>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated; --kind step may store --verify <command>, run on done)\n');
   return 2;
 }
 
@@ -790,7 +791,7 @@ function showText(entries, { all = false, nowMs = Date.now() } = {}) {
   const pending = entries.filter((e) => cardState(e) === 'open' && dueState(e, nowMs) !== 'not_due').length;
   const notDue = entries.filter((e) => live(e) && dueState(e, nowMs) === 'not_due').length;
   const out = [all ? `decisions: ${entries.length}` : `open decisions: ${pending}`];
-  for (const st of ['awaiting_operator_action', 'pending_dispatch', ...(all ? ['closed'] : [])]) if (n(st)) out.push(`${st}: ${n(st)}`);
+  for (const st of ['awaiting_operator_action', 'pending_dispatch', 'verifying', ...(all ? ['closed'] : [])]) if (n(st)) out.push(`${st}: ${n(st)}`);
   if (notDue) out.push(`not yet due: ${notDue}`);
   // the first line counts pending questions only; when other live states are listed below it, say how many cards the list holds so it does not read as the total
   if (!all && entries.length > pending) out.push(`listed below: ${entries.length} (待你決定 ${pending}，其餘為待你做一步或待派工)`);
@@ -907,7 +908,7 @@ function takeFreeText(argv) {
 // BL cardtrail flags are lifted out like --kind/--target (parse()'s valued Set stays byte-identical to the frozen ask stub).
 // -> { rest, extra: { answer, executor, asker, 'awaiting-operator', 'reask-after', from, dispatched, 'dispatched-msg', title, note, 'operator-step', all, apply } } | { error }
 // operator-step is repeatable and may hold several steps separated by newlines. parse()'s valued Set stays untouched (frozen ask stub).
-const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none', 'scope', 'reversible', 'signals', 'not-covered-by', 'item', 'disposition', 'ref', 'evidence', 'tier', 'hangar-path', 'cookys-path-tried', 'host', 'asset', 'action', 'token', 'device', 'location', 'screen-text', 'verification', 'task', 'rule-ref', 'assignee', 'go-ledger', 'daily-summary'];
+const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none', 'scope', 'reversible', 'signals', 'not-covered-by', 'item', 'disposition', 'ref', 'evidence', 'verify', 'tier', 'hangar-path', 'cookys-path-tried', 'host', 'asset', 'action', 'token', 'device', 'location', 'screen-text', 'verification', 'task', 'rule-ref', 'assignee', 'go-ledger', 'daily-summary'];
 const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of', 'execution-item'];
 const EXTRA_SWITCH = ['all', 'apply', 'irreversible', 'premise-inferred', 'panel-done', 'panel-dismiss', 'dry-run'];
 // M8 (plan 2026-12-02-mechanize-backlog-gates#M8): identity cards must say whether the question is already covered by C-442faf8d
@@ -1240,6 +1241,37 @@ function registerCloseItem(args, ex) {
   return null;
 }
 
+function tailLines(text, n = 20) {
+  const raw = String(text || '');
+  if (!raw) return [];
+  const lines = raw.replace(/\n$/, '').split('\n');
+  return lines.slice(-n);
+}
+
+function runStepVerify(command, cwd) {
+  const at = new Date().toISOString();
+  const r = spawnSync('/bin/sh', ['-c', String(command)], {
+    cwd: cwd || process.cwd(),
+    encoding: 'utf8',
+    timeout: 120000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 2 * 1024 * 1024,
+  });
+  let rc = 1;
+  if (r.error && r.error.code === 'ETIMEDOUT') rc = 124;
+  else if (typeof r.status === 'number') rc = r.status;
+  const stderr = r.stderr || (r.error && r.error.code !== 'ETIMEDOUT' ? r.error.message : (r.error ? 'timeout 120s' : ''));
+  return { at, rc, stdout_tail: tailLines(r.stdout), stderr_tail: tailLines(stderr) };
+}
+
+function isStepCard(e) {
+  return !!e && e.kind === 'step';
+}
+
+function stepDoneEligible(e) {
+  return isStepCard(e) && (isOpenEntry(e) || isAwaitingEntry(e) || isVerifyingEntry(e));
+}
+
 function main(argv) {
   siblingCloseSearch = false;
   // Help only in the command slot or right after it; elsewhere `--help` may be a flag's value.
@@ -1299,10 +1331,12 @@ function main(argv) {
   const ex = args.extra;
   const stray = (names) => names.find((n) => ex[n] !== undefined);
   if (cmd !== 'close') {
-    for (const name of ['item', 'disposition', 'ref', 'evidence']) {
+    for (const name of ['item', 'disposition', 'ref']) {
       if (ex[name] !== undefined) return usage(`--${name} is only a close argument`);
     }
+    if (ex.evidence !== undefined && cmd !== 'done') return usage('--evidence is only a close or done argument');
   }
+  if (ex.verify !== undefined && cmd !== 'open') return usage('--verify is only an open argument');
   if (cmd === 'show' || cmd === 'list') {
     if (cmd === 'list' && args.id !== undefined) return usage('list takes no --id (use `show --id <id>`)');
     const bad = stray(['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'operator-step', 'from', 'apply', 'dispatched', 'dispatched-msg', 'irreversible', 'from-request', 'note', 'category', 'since']);
@@ -1413,6 +1447,51 @@ function main(argv) {
       if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
       reportRelatedCards(args.cwd, { ...hit.entry, ...pdPatch });
       process.stdout.write(`closed ${args.id} (done without dispatch)\n`);
+      return 0;
+    }
+    if (stepDoneEligible(hit.entry)) {
+      const evidenceArg = typeof ex.evidence === 'string' ? ex.evidence.trim() : '';
+      if (ex.evidence !== undefined && !evidenceArg) return usage('done --evidence needs a non-empty path or command output summary');
+      const verifyCmd = typeof hit.entry.verify === 'string' ? hit.entry.verify.trim() : '';
+      if (verifyCmd) {
+        const verifyingPatch = { status: 'verifying', verifying_at: new Date().toISOString(), reask_at: undefined };
+        const vr = patchDecision(hit.file, args.id, verifyingPatch, { any: true, isOurs: stepDoneEligible });
+        if (vr.status === 'error') { process.stderr.write(`open-decision: ${vr.message}\n`); return 4; }
+        if (vr.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
+        const evidence = runStepVerify(verifyCmd, args.cwd || process.cwd());
+        if (evidence.rc === 0) {
+          const donePatch = { status: 'closed', closed_at: new Date().toISOString(), evidence, verify_failed: undefined, verify_rc: undefined, reask_at: undefined };
+          if (note) donePatch.done_note = note;
+          const r = patchDecision(hit.file, args.id, donePatch, { any: true, isOurs: isVerifyingEntry });
+          if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
+          if (r.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
+          const stale = closeStaleCopies(args.cwd, args.id, hit.file, donePatch);
+          if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
+          reportRelatedCards(args.cwd, { ...hit.entry, ...donePatch });
+          process.stdout.write(`closed ${args.id} (operator step done)\n`);
+          return 0;
+        }
+        const failPatch = { status: 'awaiting_operator_action', evidence, verify_failed: true, verify_rc: evidence.rc, reask_at: undefined };
+        const fr = patchDecision(hit.file, args.id, failPatch, { any: true, isOurs: isVerifyingEntry });
+        if (fr.status === 'error') { process.stderr.write(`open-decision: ${fr.message}\n`); return 4; }
+        process.stderr.write(`open-decision: ${args.id} verify_failed rc=${evidence.rc}\n`);
+        process.stdout.write(`verify_failed ${args.id} rc=${evidence.rc}\n`);
+        return 2;
+      }
+      if (!evidenceArg && isOpenEntry(hit.entry)) {
+        process.stderr.write(`open-decision: ${args.id} 是步驟卡且沒有 --verify：done 必須帶 --evidence <路徑或命令輸出摘要>，要附機器證據（新 log、rc、服務狀態）\n`);
+        return 2;
+      }
+      const donePatch = { status: 'closed', closed_at: new Date().toISOString(), reask_at: undefined };
+      if (evidenceArg) donePatch.evidence = evidenceArg;
+      if (note) donePatch.done_note = note;
+      const r = patchDecision(hit.file, args.id, donePatch, { any: true, isOurs: stepDoneEligible });
+      if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
+      if (r.status === 'absent') return usage(`${args.id} changed state meanwhile; run show --id ${args.id}`);
+      const stale = closeStaleCopies(args.cwd, args.id, hit.file, donePatch);
+      if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
+      reportRelatedCards(args.cwd, { ...hit.entry, ...donePatch });
+      process.stdout.write(`closed ${args.id} (operator step done)\n`);
       return 0;
     }
     if (!isAwaitingEntry(hit.entry)) return usage(`${args.id} is open, not awaiting_operator_action; \`done\` only ends that state (answer the card with \`close --answer\`)`);
@@ -1621,6 +1700,10 @@ function main(argv) {
   }
   const bad = ['answer', 'awaiting-operator', 'reask-after', 'from', 'all', 'apply', 'dispatched', 'dispatched-msg', 'note'].find((n) => ex[n] !== undefined);
   if (bad) return usage(`--${bad} is not an open argument`);
+  if (ex.verify !== undefined) {
+    if (args.kind !== 'step') return usage('--verify is only valid with --kind step');
+    if (!String(ex.verify).trim()) return usage('--verify needs a non-empty command');
+  }
   let lookTarget = null;
   if (ex['look-target'] !== undefined) {
     if (args.kind !== 'look') return usage('--look-target requires --kind look');
@@ -1697,7 +1780,7 @@ function main(argv) {
     cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: [backgroundText, nab !== undefined && String(nab).trim() ? `not-answered-before: ${String(nab).trim()}` : '', ex.category === 'identity' ? `identity: scope=${ex.scope} reversible=${ex.reversible} signals=${ex.signals}` : '', ex['not-covered-by'] !== undefined ? `not-covered-by: ${String(ex['not-covered-by']).trim()}` : ''].filter(Boolean).join('\n') || backgroundText,
     options, recommendation: args.recommendation, why: args.why, blocks: args.blocks, not_authorized: args['not-authorized'], source: args.source, kind: args.kind, category: ex.category, executor: ex.executor, asker: ex.asker, title: ex.title, due_at: dueAt,
     from_request: ex['from-request'], from_request_addr: fromRequestAddr, attachments: args.attachments, look_target: lookTarget,
-    operator_steps: operatorSteps, operator_step_none: ex['operator-step-none'], repeat_of: repeat === null ? undefined : repeat.entry.id, repeat_n: repeat === null ? undefined : repeat.repeat_n,
+    operator_steps: operatorSteps, operator_step_none: ex['operator-step-none'], verify: ex.verify, repeat_of: repeat === null ? undefined : repeat.entry.id, repeat_n: repeat === null ? undefined : repeat.repeat_n,
     not_duplicate_of: duplicateOverrides, not_duplicate_reason: ex['not-duplicate-reason'], supersede: ex.supersede, supersede_reason: ex['supersede-reason'], reject_duplicates: true, require_executor: true,
     dry_run: args.extra['dry-run'] !== undefined,
   });
@@ -1796,7 +1879,7 @@ function scratchCardRefusal(sf) {
   return `refused: the repo's git dir ${common} is under a scratch/temp path, so the courier would publish this card to the real hub and leave an orphan when the repo is deleted. Preview with a sandbox HOME and AUTOPILOT_CARD_NOTIFY=off (or AUTOPILOT_ALLOW_SCRATCH_CARD=1 to override).`;
 }
 
-function openDecision({ cwd, root, session, question, background, options, recommendation, why, blocks, not_authorized, source, origin, turn_tracked, kind, category, executor, asker, title, from_request, from_request_addr, due_at, attachments, look_target, operator_steps, operator_step_none, repeat_of, repeat_n, not_duplicate_of, not_duplicate_reason, supersede, supersede_reason, reject_duplicates, require_executor, dry_run }) {
+function openDecision({ cwd, root, session, question, background, options, recommendation, why, blocks, not_authorized, source, origin, turn_tracked, kind, category, executor, asker, title, from_request, from_request_addr, due_at, attachments, look_target, operator_steps, operator_step_none, verify, repeat_of, repeat_n, not_duplicate_of, not_duplicate_reason, supersede, supersede_reason, reject_duplicates, require_executor, dry_run }) {
   const routed = roleGate({ not_authorized, origin, kind });
   if (routed && routed.code === 4) return { status: 'error', code: 4, message: routed.message };
   if (['identity', 'presence'].includes(category) && !text(operator_step_none)) { // the operator must act himself: every caller (CLI and hooks) needs concrete steps (task 01M887PEJQ, 01M88ASYJ7)
@@ -1843,6 +1926,7 @@ function openDecision({ cwd, root, session, question, background, options, recom
     if (clean.length > 0) entry.attachments = clean;
   }
   if (look_target && typeof look_target === 'object' && !Array.isArray(look_target)) entry.look_target = look_target;
+  if (kind === 'step' && typeof verify === 'string' && verify.trim()) entry.verify = verify.trim();
   if (origin) entry.origin = origin;
   if (turn_tracked === true) entry.turn_tracked = true; // the asker's turn file existed at open time (hooks/ask-decision.js): only then is its absence later evidence the session ended
   // Shared by the dry-run path and the locked path so the two cannot drift. Reads cards; writes nothing.

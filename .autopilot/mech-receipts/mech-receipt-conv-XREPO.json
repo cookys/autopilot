@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-21-conv-XREPO.md@16269899342de9427cc8cb0907e2a724a4df6552#conv-XREPO",
+  "plan_base_sha": "16269899342de9427cc8cb0907e2a724a4df6552",
+  "trio_artifact": "trio-conv-XREPO.json",
+  "pm_ruling": "01MAA010RS0KN2X1TMTJWTG7E8",
+  "note": "PM ruling 01MAA010RS0KN2X1TMTJWTG7E8: one single-seat SHIP-AS-IS review (of de24fb81eab71ca9d6e118a6b14592ee8c5ee48f) counts as implements.",
+  "impl_review": {
+    "reviewer": "cursor/grok-4.7-low",
+    "verdict": "implements",
+    "mechanism_id": "conv-XREPO",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "de24fb81eab71ca9d6e118a6b14592ee8c5ee48f",
+    "review_verbatim": {
+      "runner": "cursor",
+      "model": "grok-4.7-low",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=_candidate_mainline_ref named-remote resolution in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; publish_candidate_branch ancestry call; test 2b unfetched-remote negative control; spec-supplied cross-repo-guard 27 assertions PASS and sync --check 0; evidence=named remote only probes refs/remotes/${remote}/develop then main then HEAD and returns 1 with no HEAD fallback; publish passes the remote into _candidate_ancestry_ok and returns 1 on unresolved mainline; test 2b adds orphan pointing at unrelated B with no refs/remotes/orphan/*, asserts rc 1, cross_repo_no_common_ancestor, cannot resolve a mainline, and that B gained neither refs/heads/feat/x nor the candidate object — a remaining HEAD fallback would merge-base against local A HEAD and push, so the control would fail; conclusion=g2 publish-mainline-fail-open is closed and the negative control is effective, so no MUST-FIX remains in this round's scope",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-sRZNJv",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4b6c34297ca0b9cd04ebb9631fb948b69f19581d044b7d0764be59abd2b650a3",
+      "head_sha": "de24fb81eab71ca9d6e118a6b14592ee8c5ee48f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "bdf44488986510ed6f61601e9f7ae2dfa7e69477",
+      "after": "b658c7847234dccde4e84c015f7880085cd204a4"
+    }
+  ]
+}

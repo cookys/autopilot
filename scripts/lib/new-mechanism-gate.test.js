@@ -514,46 +514,6 @@ test('trunk resolution: 4-step precedence (autopilot.trunk > origin/HEAD > origi
   assert.strictEqual(brokenOut.reason, 'gate_error');
 });
 
-test('trunk resolution: m6-pre-push.sh gates main-only repo and custom autopilot.trunk branch', () => {
-  const d = mkTmp('m6-prepush-trunk-');
-  const root = path.join(d, 'repo');
-  const home = path.join(d, 'home');
-  fs.mkdirSync(root); fs.mkdirSync(home);
-  const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_CONFIG_FILE: path.join(d, 'no-cfg.json'), AUTOPILOT_STOP_AUDIT: path.join(d, 'audit.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'patrol.jsonl') };
-  sh(root, ['init', '-q', '-b', 'main']);
-  put(root, 'scripts/lib/managed-paths.json', CFG);
-  put(root, 'hooks/old.js', 'process.exit(0);\n');
-  const base = commit(root, 'base');
-  sh(root, ['update-ref', 'refs/remotes/origin/main', base]);
-  put(root, 'hooks/new-gate.js', 'process.exit(2);\n');
-  const tip = commit(root, 'add hook');
-  copyGateTree(root);
-
-  // 1. Main-only repo push to refs/heads/main is blocked
-  const mainPush = spawnSync('bash', [path.join(root, '.githooks/lib/m6-pre-push.sh'), 'origin'], {
-    cwd: root, encoding: 'utf8', env,
-    input: `refs/heads/main ${tip} refs/heads/main ${base}\n`,
-  });
-  assert.strictEqual(mainPush.status, 1, mainPush.stdout + mainPush.stderr);
-  assert.match(mainPush.stderr, /m6-merge-gate:.*blocked/);
-
-  // 2. Unprotected feature branch is not gated
-  const featPush = spawnSync('bash', [path.join(root, '.githooks/lib/m6-pre-push.sh'), 'origin'], {
-    cwd: root, encoding: 'utf8', env,
-    input: `refs/heads/feat-x ${tip} refs/heads/feat-x ${base}\n`,
-  });
-  assert.strictEqual(featPush.status, 0, featPush.stdout + featPush.stderr);
-
-  // 3. Custom autopilot.trunk branch is gated
-  sh(root, ['config', 'autopilot.trunk', 'refs/remotes/origin/trunk-custom']);
-  const customPush = spawnSync('bash', [path.join(root, '.githooks/lib/m6-pre-push.sh'), 'origin'], {
-    cwd: root, encoding: 'utf8', env,
-    input: `refs/heads/trunk-custom ${tip} refs/heads/trunk-custom ${base}\n`,
-  });
-  assert.strictEqual(customPush.status, 1, customPush.stdout + customPush.stderr);
-  assert.match(customPush.stderr, /m6-merge-gate:.*blocked/);
-});
-
 test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo named pm-fleet', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
   const pmFleet = path.join(c.d, 'pm-fleet');
@@ -715,8 +675,6 @@ test('unregistered repo, unreadable plan repo: fail-open in both modes and the a
 const SRC_ROOT = path.resolve(__dirname, '..', '..');
 const GATE_COPY = [
   '.githooks/pre-push',
-  '.githooks/lib/m6-pre-push.sh',
-  'hooks/git/pre-push',
   'scripts/check-phase-review-receipt.js',
   'scripts/lib/review-chain-derive.js',
   'scripts/lib/exclude-allowlist.js',
@@ -735,6 +693,8 @@ const GATE_COPY = [
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',
+  'hooks/_shared/gate-registry.js',
+  'hooks/_shared/hook-log.js',
 ];
 function copyGateTree(root) {
   for (const f of GATE_COPY) {
@@ -743,13 +703,13 @@ function copyGateTree(root) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(path.join(SRC_ROOT, f), dest);
   }
-  for (const f of ['.githooks/pre-push', 'hooks/git/pre-push']) fs.chmodSync(path.join(root, f), 0o755);
+  fs.chmodSync(path.join(root, '.githooks/pre-push'), 0o755);
 }
 function gitRaw(cwd, args, env) {
   return spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null' } });
 }
 
-// Real fast-forward: pre-merge-commit does not run, so only pre-push can refuse the new mechanism.
+// Real fast-forward: pre-merge-commit does not run. pre-push must not refuse a new mechanism.
 function ffPush(change, after, hooksPath = '.githooks') {
   const d = mkTmp('m6-push-');
   const root = path.join(d, 'repo'); const bare = path.join(d, 'bare.git'); const home = path.join(d, 'home');
@@ -777,13 +737,13 @@ function ffPush(change, after, hooksPath = '.githooks') {
   return gitRaw(root, ['push', 'origin', 'develop'], env);
 }
 
-test('fast-forward onto develop is not stopped by pre-merge-commit; pre-push blocks the fake Plan', () => {
+test('fast-forward onto develop with a fake Plan is not blocked by M6 at push', () => {
   const pushed = ffPush((root) => {
     put(root, 'hooks/x.js', 'x\n');
     commit(root, 'add x\n\nPlan: pm:plan.md@deadbeef1#M6\n');
   });
-  assert.notStrictEqual(pushed.status, 0, pushed.stderr);
-  assert.match(`${pushed.stderr}\n${pushed.stdout}`, /m6-merge-gate: blocked/);
+  assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
+  assert.doesNotMatch(`${pushed.stderr}\n${pushed.stdout}`, /m6-merge-gate/);
 });
 
 test('negative control: a push with no new mechanism still succeeds', () => {
@@ -818,7 +778,7 @@ test('Fix-of: the merge-time tree check and the push check open one review ticke
   assert.strictEqual(fs.readFileSync(c.env.FLEET_LOG, 'utf8').match(/^task open/gm).length, 1);
 });
 
-test('a sync merge that adds a mechanism in the merge itself is still blocked', () => {
+test('a sync merge that adds a mechanism in the merge itself is not blocked by M6 at push', () => {
   const pushed = ffPush((root) => {
     put(root, 'docs/local.md', 'l\n'); commit(root, 'local docs');
   }, (root, env) => {
@@ -829,11 +789,11 @@ test('a sync merge that adds a mechanism in the merge itself is still blocked', 
     sh(root, ['merge', '-q', '--no-ff', '--no-commit', 'origin/develop']);
     put(root, 'hooks/smuggled.js', 'x\n'); commit(root, 'Merge origin/develop');
   });
-  assert.notStrictEqual(pushed.status, 0, pushed.stderr);
-  assert.match(pushed.stderr, /m6-merge-gate: blocked/);
+  assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
+  assert.doesNotMatch(`${pushed.stderr}\n${pushed.stdout}`, /m6-merge-gate/);
 });
 
-test('creating main from a commit already on another remote branch is still checked', () => {
+test('creating main from a commit already on another remote branch is not blocked by M6 at push', () => {
   let state;
   ffPush((root) => { put(root, 'docs/n.md', 'n\n'); commit(root, 'docs'); }, (root, env) => { state = { root, env }; });
   const { root, env } = state;
@@ -841,11 +801,11 @@ test('creating main from a commit already on another remote branch is still chec
   sh(root, ['add', 'hooks/side.js']); sh(root, ['commit', '-q', '-m', 'side']);
   assert.strictEqual(gitRaw(root, ['push', '-q', '--no-verify', 'origin', 'HEAD:side'], env).status, 0);
   const pushed = gitRaw(root, ['push', 'origin', 'HEAD:main'], env);
-  assert.notStrictEqual(pushed.status, 0, pushed.stderr);
-  assert.match(pushed.stderr, /m6-merge-gate: blocked/);
+  assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
+  assert.doesNotMatch(`${pushed.stderr}\n${pushed.stdout}`, /m6-merge-gate/);
 });
 
-test('a root commit is judged against the empty tree: docs-only passes, a new hook is blocked', () => {
+test('a root commit with a new hook is not blocked by M6 at push', () => {
   let state;
   ffPush((root) => { put(root, 'docs/n.md', 'n\n'); commit(root, 'docs'); }, (root, env) => { state = { root, env }; });
   const { root, env } = state;
@@ -863,18 +823,24 @@ test('a root commit is judged against the empty tree: docs-only passes, a new ho
   };
   const ok = rootPush('docs/a.md');
   assert.strictEqual(ok.status, 0, ok.stderr);
-  const bad = rootPush('hooks/a.js');
-  assert.notStrictEqual(bad.status, 0, bad.stderr);
-  assert.match(bad.stderr, /m6-merge-gate: blocked/);
+  const hook = rootPush('hooks/a.js');
+  assert.strictEqual(hook.status, 0, `${hook.stderr}\n${hook.stdout}`);
+  assert.doesNotMatch(`${hook.stderr}\n${hook.stdout}`, /m6-merge-gate/);
 });
 
-test('hooks/git/pre-push alone blocks the fake Plan and runs no other gate', () => {
-  const bad = ffPush((root) => { put(root, 'hooks/x.js', 'x\n'); commit(root, 'x\n\nPlan: pm:plan.md@deadbeef1#M6\n'); }, null, 'hooks/git');
-  assert.notStrictEqual(bad.status, 0, bad.stderr);
-  assert.match(bad.stderr, /m6-merge-gate: blocked/);
-  // evidence/ paths are refused by .githooks/pre-push; the M6-only hook lets them through
-  const ok = ffPush((root) => { put(root, 'evidence/e.txt', 'e\n'); commit(root, 'e'); }, null, 'hooks/git');
-  assert.strictEqual(ok.status, 0, ok.stderr);
+test('pushing a develop merge with a managed-path new mechanism and no Plan trailer is not blocked by M6', () => {
+  const pushed = ffPush((root) => {
+    put(root, 'docs/local.md', 'l\n'); commit(root, 'local docs');
+  }, (root, env) => {
+    sh(root, ['checkout', '-q', '-b', 'mech']);
+    put(root, 'hooks/new-gate.js', 'process.exit(2);\n');
+    commit(root, 'add managed mechanism, no Plan trailer');
+    sh(root, ['checkout', '-q', 'develop']);
+    const merged = gitRaw(root, ['merge', '--no-ff', '--no-verify', '-m', 'Merge mech', 'mech'], env);
+    assert.strictEqual(merged.status, 0, merged.stderr);
+  });
+  assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
+  assert.doesNotMatch(`${pushed.stderr}\n${pushed.stdout}`, /m6-merge-gate/);
 });
 
 // ---- negative controls: break a detector and the matching positive test must turn red ----

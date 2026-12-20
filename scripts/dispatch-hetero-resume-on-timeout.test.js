@@ -310,3 +310,131 @@ test('negative control: env markers alone cannot skip --keep-worktree', { timeou
   const combined = `${r.stdout || ''}\n${r.stderr || ''}`;
   assert.match(combined, /--reuse-worktree requires --keep-worktree/, combined);
 });
+
+// ---------------------------------------------------------------------------
+// Finding [detached-gate-helper]: the detach boundary serializes the functions the
+// detached child's emit path calls (dispatch_detached_run's `declare -f` list). The
+// resolver trio (_gb_abs_path/_gb_json_escape/sandbox_gate_bins_json) must ALL cross it,
+// or every executable match degrades to "missing" inside the detached child. Negative
+// control: without _gb_abs_path in the list the same detached run reports "missing".
+// Finding [detached-resume-output]: the parent relays the result; maybe_resume_on_timeout
+// EXEC-replaces it before the relay `cat` runs, so the predecessor's result must be
+// printed before the eligible re-exec — both attempts' JSONs on one stdout, in order.
+// ---------------------------------------------------------------------------
+
+// Lift the detached child's `declare -f` name lists out of the rail verbatim and check
+// the gate-bin resolver trio is on them (the child's emit -> sandbox_gate_bins_json ->
+// _gb_abs_path chain must survive the setsid boundary).
+test('both copies: detached declare -f list carries the gate-bin resolver trio', () => {
+  for (const scriptRel of [
+    'scripts/dispatch-hetero.sh',
+    'platforms/codex/plugin/scripts/dispatch-hetero.sh',
+  ]) {
+    const source = fs.readFileSync(path.join(ROOT, scriptRel), 'utf8');
+    const list = source.match(/declare -f ([^\n]*sandbox_gate_bins_json[^\n]*)/);
+    assert.ok(list, `${scriptRel}: no declare -f list mentions sandbox_gate_bins_json`);
+    const names = list[1].split(/\s+/);
+    for (const fn of ['sandbox_gate_bins_json', '_gb_json_escape', '_gb_abs_path']) {
+      assert.ok(names.includes(fn), `${scriptRel}: detached declare -f list lacks ${fn}`);
+    }
+  }
+});
+
+// Full detached end-to-end: same fixture rail as above with DISPATCH_DETACH=1 and the
+// ledger coordinates the rail requires for the setsid branch. The stub's PATH is a
+// relative component ("bin"), so resolution MUST walk _gb_abs_path — the negative
+// control below drops that function from the serialized set and expects "missing".
+function dispatchDetached(dir, env, branch, stubMode, opts = {}) {
+  const ledger = path.join(dir, 'ledger.jsonl');
+  const r = cp.spawnSync('bash', [path.join(ROOT, 'scripts', 'run-ledger.sh'), 'init', '--ledger', ledger], {
+    cwd: dir, env, encoding: 'utf8', timeout: 60000,
+  });
+  assert.equal(r.status, 0, `run-ledger init failed:\n${r.stderr}`);
+  const prompt = path.join(dir, 'prompt-detach.txt');
+  fs.writeFileSync(prompt, 'Make a small clean update.\n');
+  writeStub(envBinDir(env), stubMode);
+  const args = [
+    HETERO,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', branch,
+    '--effort', 'low',
+    '--timeout', '180s',
+    '--idle-timeout', '4s',
+    '--commit-quiet-secs', '0',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+    '--no-verify-tip',
+    '--ledger', ledger,
+    '--run-id', `hetero-detach-${branch.replace(/[^A-Za-z0-9_-]/g, '_')}`,
+    '--stage', 'implement',
+  ];
+  if (opts.resumeOnTimeout) args.push('--resume-on-timeout');
+  const res = cp.spawnSync('bash', args, {
+    encoding: 'utf8',
+    cwd: dir,
+    timeout: opts.timeoutMs || 300000,
+    env,
+  });
+  const results = [];
+  for (const line of (res.stdout || '').trim().split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    try {
+      const o = JSON.parse(line);
+      if (o && typeof o === 'object' && typeof o.status === 'string') results.push(o);
+    } catch { /* not a result line */ }
+  }
+  return { res, results };
+}
+
+// The rail's detach branch builds a state file that serializes `declare -f` lists; the
+// test-only seam below (read only in dispatch_detached_run) drops one named function so
+// the negative control can prove the child really needs it.
+test('detached (DISPATCH_DETACH=1): two-attempt resume contract and gate bins survive the boundary', { timeout: 300000 }, () => {
+  const dir = mk('resume-detach-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env);
+
+  // Positive: eligible timeout resume in detach mode — predecessor result AND resumed
+  // result on ONE stdout, in order (finding [detached-resume-output]).
+  const { res, results } = dispatchDetached(repo, env, 'feat/resume-detach-ok', 'resume-then-succeed', { resumeOnTimeout: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.equal(results.length, 2, `detached run must print BOTH attempts' results, got ${results.length}\n${combined}`);
+  const [first, second] = results;
+  assert.equal(first.status, 'failure', combined);
+  assert.equal(first.timed_out, true, combined);
+  assert.match(String(first.candidate_ref || ''), /^[0-9a-f]{40}$/, combined);
+  assert.equal(second.status, 'committed', `resumed run must commit\n${JSON.stringify(second)}\n${combined}`);
+  assert.equal(second.resumed_from_run, first.run_id, combined);
+  assert.equal(second.resume_count, 1, combined);
+  assert.equal(second.base, first.candidate_ref, combined);
+
+  // Finding [detached-gate-helper]: the detached child resolved the gate executables
+  // against the fixture PATH — an absolute node path, never "missing". (The fixture bin
+  // holds only the grok stub; node resolves from the inherited PATH — the point is that
+  // _gb_abs_path crossed the boundary, so the match survives instead of degrading.)
+  const gates = second.sandbox_gate_bins;
+  assert.ok(gates && typeof gates === 'object', `result must carry sandbox_gate_bins\n${JSON.stringify(second)}`);
+  assert.match(String(gates.node || ''), /^\//, `node must resolve to an absolute path through _gb_abs_path, got ${JSON.stringify(gates.node)}`);
+  assert.notEqual(gates.node, 'missing', combined);
+  assert.match(String(gates.git || ''), /^\//, `git must resolve too, got ${JSON.stringify(gates.git)}`);
+});
+
+test('negative control [detached-gate-helper]: without _gb_abs_path crossing, bins degrade to missing', { timeout: 300000 }, () => {
+  const dir = mk('resume-detach-neg-');
+  const { env } = railEnv(dir);
+  const repo = initRepo(dir, env);
+  // Seam (test-only, read in dispatch_detached_run; honoured only with the BL-0099
+  // switch): the child loses _gb_abs_path.
+  env.AUTOPILOT_TEST_ALLOW_HETERO_SEAMS = '1';
+  env.AUTOPILOT_TEST_DETACH_DROP_FUNC = '_gb_abs_path';
+  // Terminal mode: no resume — the single result is the one that must show the degradation.
+  const { res, results } = dispatchDetached(repo, env, 'feat/resume-detach-neg', 'hang-no-commit', {});
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.equal(results.length, 1, `expected one result, got ${results.length}\n${combined}`);
+  const gates = results[0].sandbox_gate_bins;
+  assert.ok(gates && typeof gates === 'object', combined);
+  assert.equal(gates.node, 'missing', `negative control must degrade node to missing when _gb_abs_path does not cross, got ${JSON.stringify(gates.node)}`);
+});

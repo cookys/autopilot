@@ -1,0 +1,59 @@
+# Readback — Fleet-Task: 01MA7A9WVFYTBD6ZWYFHF02945
+# [缺陷] develop 全套 38 支既有紅修綠
+#
+# role: readback (lane rb-01MA7A9WVFYTBD6ZWYFHF02945, engine qwen4-a3b)
+# date: 2026-12-20 (UTC+8)
+# live pin: 50761cdaed8a622efe27af1738aef939a8a1d87d (per PM 23:52Z ruling: 換版已上線)
+# worktree HEAD: 50761cdaed8a622efe27af1738aef939a8a1d87d — EXACT MATCH (git rev-parse HEAD)
+# branch: lane/rb5-01MA7A9WVF
+#
+# ## 方法 (method)
+# 本 worktree 與 live pin 同 SHA，故「在此 SHA 實跑 = 線上行為」(live 只跑 pin 住的 sha)。
+# 每一條紅單測試在本 worktree 以實際指令實跑（非讀程式碼）：
+#   - .test.sh -> `timeout -k 10 120 bash <file>`（runner 同款串行語義）
+#   - .test.js -> `timeout -k 10 120 node --test <file>`
+# 環境（沙箱化，測試不碰正式環境）：
+#   - HOME/TMPDIR/XDG_* -> worktree .rbwork/（沙箱 HOME，不讀 ~/.claude）
+#   - AUTOPILOT_TEST_RUN_GUARD=1, AUTOPILOT_CONFIG_FILE=空{}, AUTOPILOT_ACCOUNTS_DIR=不存在路徑
+#     （鏡像 hooks/tests/run.sh 的 env hygiene）
+#   - AUTOPILOT_TICKET_LOCK_DIR -> 沙箱 tmp（沙箱 /tmp 唯讀，rail 預設
+#     /tmp/autopilot-ticket-locks-<uid> 無法寫入；以 rail 自己的 env 覆蓋修正）
+#   - AUTOPILOT_TEST_TIMING_FACTOR=1（串行嚴格時限）
+# 判定：
+#   OK = rc 0
+#   FAIL = rc 非 0 且為真實產品斷言失敗（非沙箱因素）
+#   無法在沙箱驗 = rc 非 0 但失敗全部可歸因於沙箱環境（附證據行）
+# 沙箱硬限制（實測證據）：
+#   1. /tmp 唯讀（harness sandbox note + 實測 "Read-only file system"）
+#   2. / 之下每個一級目錄 owner=nobody(uid 65534)，非本 uid 亦非 root：
+#      bwrap private-dir 的「每個父目錄屬本用戶或 root」檢查（scripts/lib/runtime-paths.js:250）
+#      在沙箱內對任何路徑必敗 -> 需 bwrap private dir 的斷言無法在此驗（與修綠無關）
+#   3. 實測 top-level ownership: ls -la / -> 全 nobody（僅 dev 屬 seats-twgame）
+# 偏差聲明：
+#   - dispatch-hetero-part4/part5（自宣 suite-timeout-secs: 900）、
+#     dispatch-hetero-digest-lock（自宣 420，全局下限 600）超過 120s 指令上限，
+#     以該測試自宣上限（900/900/600s）在 driver 第二階段實跑並在此標注。
+#   - driver 以背景任務執行（harness run_in_background，2h 上限）；
+#     每支測試指令仍各自前綴 timeout -k 10 <cap>。
+#
+# ## 修紅池 ancestry（交付證據）
+# git log --grep="01MA7A9WVF" -> 13 commits（rt12/rt15/rt17/rt20/rt22/rt26 六支修紅合併，
+# 審查 grok/astra SHIP-AS-IS），全部為 HEAD(=live SHA) 之 ancestor（merge-base --is-ancestor 全過）。
+#
+# ## 結果表
+# 基準: /fast/seats-twgame/tmp/ap-lane/pm62-compare.tsv（41 行：39 both_red + 1 fixed + 1 both_green；
+# 單題名「38 支」與表內 both_red 39 行差 1，本讀回以表為准全數驗）。
+#
+# | # | 測試 | 表判定 | base_rc | merged_rc | 本讀回 rc | 秒 | 判定 | 備註/輸出摘錄 |
+# |---|------|--------|---------|-----------|-----------|-----|------|----------------|
+# FILL_AFTER_RUN
+#
+# 對照（非本單範圍，順手驗）：
+#   hooks/tests/repo-residue-auto.test.sh  fixed(base1->merged0)
+#   hooks/tests/role-kit-kimi.test.sh      both_green
+#
+# ## 未做 / 超出範圍 (NOT done / out of scope)
+# FILL_AFTER_RUN
+#
+# ## 工作區洁净驗證
+# 開工前 git status --porcelain: (clean)；收工後比對（見 FILL_AFTER_RUN）。

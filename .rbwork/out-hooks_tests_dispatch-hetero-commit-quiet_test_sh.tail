@@ -1,0 +1,25 @@
+DIAG out: dispatch-hetero: watch limits: idle=300s (default), hard=14400s (default), wall=12s (caller)
+DIAG out: dispatch-hetero: grok/grok-4.5 (effort=high) may run for MANY minutes — ensure a high Bash-tool timeout (BASH_DEFAULT_TIMEOUT_MS); the 120s default SIGTERMs long runs.
+DIAG out: autopilot: ERROR — nonclaude_home_deny_bwrap_unavailable: non-Claude worker (grok) bwrap probe failed (rc=1): bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap
+DIAG out: { "status": "precondition_failed", "fleet_task": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "runner": "grok", "model": "grok-4.5", "branch": "feat/cq-commit_sleep-25972", "base": "develop", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "nonclau
+DIAG json: { "status": "precondition_failed", "fleet_task": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "runner": "grok", "model": "grok-4.5", "branch": "feat/cq-commit_sleep-25972", "base": "develop", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "nonclaude_home_deny_bwrap_unavailable", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "off", "skills_injected": [], "run_id": "hetero-1797729458-130367-925f", "duplex": null, "retention_lease": null, "usage": null, "num_turns": null }
+DIAG runlog: none ()
+FAIL [dispatch-hetero-commit-quiet] disabled times out: expected 'true', got ''
+FAIL [dispatch-hetero-commit-quiet] 5 passed, 17 failed
+      - commit_sleep status: expected 'committed', got 'precondition_failed'
+      - commit_sleep note: expected 'ended_after_commit_quiet', got ''
+      - commit_sleep timed_out: expected 'false', got ''
+      - commit_sleep: no pidfile
+      - busy tool not timed out: expected 'false', got ''
+      - busy tool second commit kept: expected '2', got '0'
+      - detached status: expected 'committed', got 'precondition_failed'
+      - detached note: expected 'ended_after_commit_quiet', got ''
+      - detached timed_out: expected 'false', got ''
+      - commit_sleep: no pidfile
+      - late commit note: expected 'ended_after_commit_quiet', got ''
+      - late_commit: missing commit/term stamps (0/0)
+      - late_commit ended 0s after commit, want >= 5
+      - orphan times out: expected 'true', got ''
+      - chatter times out (not stopped early): expected 'true', got ''
+      - dirty times out: expected 'true', got ''
+      - disabled times out: expected 'true', got ''

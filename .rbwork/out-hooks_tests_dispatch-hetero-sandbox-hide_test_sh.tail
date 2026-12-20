@@ -1,0 +1,12 @@
+FAIL [dispatch-hetero-sandbox-hide] endpoint busy (--allow-cloud-fallback): runner is cloud rung agy: expected 'agy', got 'null'
+FAIL [dispatch-hetero-sandbox-hide] endpoint busy (--allow-cloud-fallback): fell_back records gpu1: expected 'gpu1', got 'null'
+FAIL [dispatch-hetero-sandbox-hide] endpoint busy (--allow-cloud-fallback): error_class is endpoint_busy: expected 'endpoint_busy', got 'null'
+FAIL [dispatch-hetero-sandbox-hide] endpoint unreachable (AUTOPILOT_ALLOW_CLOUD_FALLBACK=1): runner is cloud rung agy: expected 'agy', got 'null'
+FAIL [dispatch-hetero-sandbox-hide] endpoint unreachable (AUTOPILOT_ALLOW_CLOUD_FALLBACK=1): error_class is endpoint_unreachable: expected 'endpoint_unreachable', got 'null'
+SKIP: real bwrap userns unavailable in this outer sandbox; Part 1 SANDBOX_ARGV negative controls verified
+FAIL [dispatch-hetero-sandbox-hide] 21 passed, 5 failed
+      - endpoint busy (--allow-cloud-fallback): runner is cloud rung agy: expected 'agy', got 'null'
+      - endpoint busy (--allow-cloud-fallback): fell_back records gpu1: expected 'gpu1', got 'null'
+      - endpoint busy (--allow-cloud-fallback): error_class is endpoint_busy: expected 'endpoint_busy', got 'null'
+      - endpoint unreachable (AUTOPILOT_ALLOW_CLOUD_FALLBACK=1): runner is cloud rung agy: expected 'agy', got 'null'
+      - endpoint unreachable (AUTOPILOT_ALLOW_CLOUD_FALLBACK=1): error_class is endpoint_unreachable: expected 'endpoint_unreachable', got 'null'

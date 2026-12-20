@@ -795,6 +795,7 @@ assert_eq "$(find "$qo_cwd" -mindepth 1 | wc -l | tr -d ' ')" '0' 'qo-stub: the 
 # The ids below are 26 chars of the fleet base32 alphabet (no I/L/O/U): "01X" + 22 A's + a digit.
 X22="$(printf 'A%.0s' $(seq 1 22))"
 AF1="01F${X22}1" ; AF2="01G${X22}2"          # (a) in-flight / own-auto-branch control
+IG1="01D${X22}1" ; IS1="01W${X22}2" ; IF1="01X${X22}3"  # (ig-pipe / is-shadow / if-unreadable) must-fix round
 NF1="01M${X22}3" ; NF2="01N${X22}4"          # (b) no_op holds
 NF3="01P${X22}5" ; NF4="01T${X22}6" ; NF5="01V${X22}7"  # (b) controls
 SR1="01J${X22}8" ; SR2="01K${X22}9" ; SR3="01H${X22}0"  # (c) scratch root
@@ -882,6 +883,131 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_eq "$rc" '1' 'P1(a-pinned): the in-flight pinned ticket is refused non-zero'
 assert_contains "$out" "already_in_flight_branch=origin/fix/other-lane" 'P1(a-pinned): the refusal names the in-flight branch'
 assert_not_contains "$out" 'refill: dispatched' 'P1(a-pinned): nothing was dispatched'
+# (ig-pipe) MUST-FIX inflight-pipefail-head: the ahead-walk must not lose a REAL match when
+# the in-flight branch carries MORE THAN ONE trailer commit. Pre-fix the walk piped
+# `git log` into `head -n 1` under set -o pipefail: once the matched output is large enough
+# to flush more than once, head exits after line one, the next flush hits the closed pipe,
+# git log dies of SIGPIPE, `|| sha=""` clears the match, and refill re-dispatches live
+# in-flight work. The branch below carries 2000 trailer commits — the 32KB-of-x padding keeps
+# the walk slow enough that the SIGPIPE lands even on a warm object cache — and the repo is
+# otherwise healthy: the only defect is the second (and later) ahead trailer commit.
+mkdir -p "$TEST_TMP/repo-igpipe"
+git -C "$TEST_TMP/repo-igpipe" init -q
+git -C "$TEST_TMP/repo-igpipe" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-igpipe" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-igpipe" checkout -q -b fix/many origin/develop
+IG1_BASE="$(git -C "$TEST_TMP/repo-igpipe" rev-parse HEAD)"
+IG1_PAD="$(head -c 32768 /dev/zero | tr '\0' 'x')"
+{
+  printf 'blob\nmark :90000\ndata 0\n\n'
+  for ((i = 1; i <= 2000; i++)); do
+    IG1_MSG="work $i
+
+$IG1_PAD
+
+Fleet-Task: $IG1
+"
+    printf 'commit refs/heads/fix/many\nmark :%s\nauthor test <test@test> %s +0000\ncommitter test <test@test> %s +0000\ndata %s\n%s\n' "$i" "$i" "$i" "${#IG1_MSG}" "$IG1_MSG"
+    if (( i == 1 )); then printf 'from %s\n' "$IG1_BASE"; else printf 'from :%s\n' $((i-1)); fi
+    printf 'M 100644 :90000 f.txt\n'
+  done
+} | git -C "$TEST_TMP/repo-igpipe" fast-import --quiet 2>/dev/null
+git -C "$TEST_TMP/repo-igpipe" update-ref refs/remotes/origin/fix/many HEAD
+assert_eq "$(git -C "$TEST_TMP/repo-igpipe" rev-list --count refs/remotes/origin/develop..refs/remotes/origin/fix/many 2>/dev/null)" '2000' 'P1(ig-pipe): the fixture imported 2000 ahead trailer commits'
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$IG1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-igpipe" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(ig-pipe): the round exits 0 when the multi-commit in-flight ticket is skipped'
+assert_contains "$out" "already_in_flight_branch=origin/fix/many" 'P1(ig-pipe): a second ahead trailer commit still blocks (the SIGPIPE-loss shape)'
+assert_not_contains "$out" "dry-run seat=alpha task=$IG1" 'P1(ig-pipe): the multi-commit in-flight ticket is not dispatched'
+# (is-shadow) MUST-FIX inflight-own-auto-shadow: the walk must not let the ticket's OWN newer
+# auto-branch trailer commit shadow an OLDER foreign in-flight branch. git log is
+# newest-first, so pre-fix the taken SHA was the own-auto commit; the contains-walk then saw
+# only the auto ref, the name filter skipped it, and the ticket was dispatched while
+# fix/late was still ahead of develop. The own auto branch below carries the SAME trailer,
+# dated a day AFTER the foreign one — exactly the post-failure re-dispatch shape.
+IS1_ID8="$(printf '%s' "$IS1" | tr 'A-Z' 'a-z' | tail -c 9)"; IS1_ID8="${IS1_ID8: -8}"
+mkdir -p "$TEST_TMP/repo-shadow"
+git -C "$TEST_TMP/repo-shadow" init -q
+git -C "$TEST_TMP/repo-shadow" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-shadow" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-shadow" checkout -q -b fix/late origin/develop
+GIT_AUTHOR_DATE="2026-01-02T00:00:00 +0000" GIT_COMMITTER_DATE="2026-01-02T00:00:00 +0000" \
+  git -C "$TEST_TMP/repo-shadow" -c user.name=test -c user.email=test commit -q --allow-empty -m "late foreign work
+
+Fleet-Task: $IS1"
+git -C "$TEST_TMP/repo-shadow" update-ref refs/remotes/origin/fix/late HEAD
+git -C "$TEST_TMP/repo-shadow" checkout -q -b "feat/auto-$IS1_ID8" origin/develop
+GIT_AUTHOR_DATE="2026-01-03T00:00:00 +0000" GIT_COMMITTER_DATE="2026-01-03T00:00:00 +0000" \
+  git -C "$TEST_TMP/repo-shadow" -c user.name=test -c user.email=test commit -q --allow-empty -m "own auto newer
+
+Fleet-Task: $IS1"
+git -C "$TEST_TMP/repo-shadow" update-ref "refs/remotes/origin/feat/auto-$IS1_ID8" HEAD
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$IS1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-shadow" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(is-shadow): the round exits 0 when the shadowed foreign branch is named'
+assert_contains "$out" "already_in_flight_branch=origin/fix/late" 'P1(is-shadow): the older FOREIGN branch is named, not shadowed by the newer own-auto commit'
+assert_not_contains "$out" "dry-run seat=alpha task=$IS1" 'P1(is-shadow): not dispatched while a foreign branch is still ahead'
+# (if-unreadable) MUST-FIX inflight-git-fail-open: when the in-flight check's OWN git queries
+# fail, the candidate must be refused — not re-dispatched on the merged-check's word. The
+# fixture destroys the foreign branch's ahead-commit object: the ahead-walk dies on it
+# (bad object) while origin/develop stays fully readable, so the merged-check PASSES (the
+# trailer is not on develop) — pre-fix that was enough to dispatch a ticket whose in-flight
+# state is now undecidable. (for-each-ref and rev-parse --verify only read the ref store, so
+# they survive the destroyed object; it is the object-walking queries that die.)
+mkdir -p "$TEST_TMP/repo-ifail"
+git -C "$TEST_TMP/repo-ifail" init -q
+git -C "$TEST_TMP/repo-ifail" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-ifail" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-ifail" checkout -q -b fix/gone origin/develop
+git -C "$TEST_TMP/repo-ifail" -c user.name=test -c user.email=test commit -q --allow-empty -m "in-flight work
+
+Fleet-Task: $IF1"
+IF1_SHA="$(git -C "$TEST_TMP/repo-ifail" rev-parse HEAD)"
+git -C "$TEST_TMP/repo-ifail" update-ref refs/remotes/origin/fix/gone HEAD
+rm -f "$TEST_TMP/repo-ifail/.git/objects/${IF1_SHA:0:2}/${IF1_SHA:2}"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$IF1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-ifail" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'P1(if-unreadable): the round exits 0 when the undecidable candidate is skipped'
+assert_contains "$out" "reason=in_flight_check_unreadable" 'P1(if-unreadable): the git-failed in-flight check skips the candidate (fail closed)'
+assert_not_contains "$out" "dry-run seat=alpha task=$IF1" 'P1(if-unreadable): a ticket with an unreadable in-flight state is not dispatched'
+rm -f "$HOME/p1args" "$HOME/p1brief"   # the (b) section below asserts p1args absent after a refusal
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-ifail" --task "$IF1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'P1(if-unreadable): the pinned ticket is refused non-zero when the check is undecidable'
+assert_contains "$out" "in_flight_check_unreadable" 'P1(if-unreadable): the refusal names the undecidable check'
+assert_not_contains "$out" 'refill: dispatched' 'P1(if-unreadable): nothing was dispatched'
 # (b) manifests under the runs dir (the existing per-run record the rails write — no new store).
 # NF1: no_op kind=already_equivalent carried on the manifest itself → held.
 printf '{"schema":1,"run_id":"hetero-nf1","role":"implementer","fleet_task":"%s","final_status":"no_op","no_op_kind":"already_equivalent","started_epoch":1799999900,"ended_epoch":1800000000}\n' "$NF1" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf1.manifest.json"

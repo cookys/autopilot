@@ -54,7 +54,11 @@
 #   merged-check: (1) any origin branch — not the rail's own feat/auto-<id8>[-rN] names,
 #   whose rotation logic owns them — whose commits AHEAD of origin/develop carry the
 #   ticket's full 26-char `Fleet-Task: <id>` trailer is in flight: the candidate is skipped
-#   (pinned: refused non-zero) with the reason `already_in_flight_branch=<branch>` printed;
+#   (pinned: refused non-zero) with the reason `already_in_flight_branch=<branch>` printed.
+#   If that check's own git queries fail or time out (undecidable), the candidate is
+#   skipped/refused with the reason `in_flight_check_unreadable` — fail closed, the same way
+#   a failed merged-check refuses; a "not in flight" answer bought with a dead git could
+#   re-dispatch work that is on a foreign branch right now.
 #   (2) the ticket's LAST dispatch result, read from the EXISTING per-run record (the run
 #   manifests the rails write under the runs dir — no new storage) that is a no_op, holds
 #   the re-dispatch: a finished no_op run already spent the rail's one partner-seat
@@ -904,20 +908,39 @@ resolve_default_engine() {
 # in_flight_branch <id> — "already someone is doing it", part 1 (01MAABG6GCXMNHST5SP19J9SYR):
 # an origin branch — NOT the rail's own feat/auto-<id8>[-rN] names, whose rotation logic owns
 # them — whose commits AHEAD of origin/develop carry the ticket's full 26-char
-# `Fleet-Task: <id>` trailer. Prints the branch refname on stdout, rc 0; rc 1 when no such
-# branch (or the refs cannot be read — the caller's merged-check still runs and fails closed).
-# One pass over the union of every origin branch's ahead commits filtered on the ticket's OWN
-# trailer (the full id — a shorter or foreign id never matches); a merged (behind develop)
-# trailer is not in flight — that is the merged-check's own job.
+# `Fleet-Task: <id>` trailer. Prints the branch refname on stdout.
+#   rc 0 — such a branch exists; the caller skips (queue) or refuses (pinned) the dispatch.
+#   rc 1 — no such branch: the refs were read and the ahead-walk found no trailer commit.
+#   rc 2 — UNDECIDABLE: a git query (for-each-ref, rev-parse, log, branch --contains) failed or
+#          timed out. The caller must skip/refuse the candidate — fail closed, the same way the
+#          merged-check refuses on its own git failure — a "not in flight" answer bought with a
+#          dead git could re-dispatch work that is on a foreign branch right now.
+# The ticket's OWN auto refs are dropped from the walk BEFORE a SHA is taken: git log is
+# newest-first, so a newer own-auto trailer commit would otherwise shadow an older foreign
+# one — the contains-walk would then see only the auto ref, the name filter would skip it,
+# and the foreign branch would go unseen. (The filter in the contains-loop stays: the found
+# sha may sit on an auto ref AND a foreign ref at once.) One pass over the union of every
+# remaining origin branch's ahead commits filtered on the ticket's OWN trailer (the full id —
+# a shorter or foreign id never matches); a merged (behind develop) trailer is not in flight
+# — that is the merged-check's own job.
+# `git log -n 1`, never `| head -n 1`: under set -o pipefail a second ahead trailer commit
+# (enough output that git log flushes more than once) makes git log die of SIGPIPE once head
+# exits, the pipeline goes non-zero, and a `|| sha=""` fallback would clear a real match —
+# re-dispatching live in-flight work.
 in_flight_branch() { # <id>
-  local id="$1" refs sha ref id8
-  refs="$(timeout 15 git -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/remotes/origin/ 2>/dev/null)" || return 1
+  local id="$1" refs sha ref id8 contains
+  refs="$(timeout 15 git -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/remotes/origin/ 2>/dev/null)" || return 2
   [ -n "$refs" ] || return 1
-  timeout 15 git -C "$REPO_ROOT" rev-parse --verify -q origin/develop >/dev/null 2>&1 || return 1
-  sha="$(timeout 60 git -C "$REPO_ROOT" log --format='%H' --fixed-strings --grep="Fleet-Task: $id" $refs ^origin/develop 2>/dev/null | head -n 1)" || sha=""
-  [ -n "$sha" ] || return 1
+  timeout 15 git -C "$REPO_ROOT" rev-parse --verify -q origin/develop >/dev/null 2>&1 || return 2
   id8="$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
-  for ref in $(timeout 20 git -C "$REPO_ROOT" branch -r --contains "$sha" --format='%(refname)' 2>/dev/null); do
+  # the rail's own auto refs do not witness "someone else is doing it": excluded before the
+  # walk (newest-first shadowing), and only a definitive empty set means "no foreign branch"
+  refs="$(printf '%s\n' "$refs" | grep -Ev "^refs/remotes/origin/feat/auto-${id8}(-r.*)?$" || true)"
+  [ -n "$refs" ] || return 1
+  sha="$(timeout 60 git -C "$REPO_ROOT" log -n 1 --format='%H' --fixed-strings --grep="Fleet-Task: $id" $refs ^origin/develop 2>/dev/null)" || return 2
+  [ -n "$sha" ] || return 1
+  contains="$(timeout 20 git -C "$REPO_ROOT" branch -r --contains "$sha" --format='%(refname)' 2>/dev/null)" || return 2
+  for ref in $contains; do
     ref="${ref#refs/remotes/}"   # branch -r names them refs/remotes/origin/...; the report uses origin/...
     case "$ref" in
       "origin/HEAD"|"origin/feat/auto-$id8"|"origin/feat/auto-$id8"-r*) continue ;;
@@ -995,11 +1018,18 @@ noop_equivalent_holds() { # <id>
 # filesystem), and a stuck git would otherwise hang refill forever — with a slot already held on
 # the claim walk, cutting the global cap of N until the process dies. Any non-zero (124 too) skips.
 # The two "already in flight" gates above run FIRST: an in-flight branch and a finished no_op
-# result refuse the dispatch before the merged-check is even asked.
+# result refuse the dispatch before the merged-check is even asked. An in-flight check that is
+# itself UNDECIDABLE (git failed/timed out — in_flight_branch rc 2) skips the candidate too:
+# fail closed, the same way a failed merged-check does.
 candidate_is_startable() { # <id>
-  local ib np
-  if ib="$(in_flight_branch "$1")"; then
+  local ib ibrc np
+  ib="$(in_flight_branch "$1")"; ibrc=$?
+  if [ "$ibrc" -eq 0 ]; then
     echo "refill: skip task=$1 reason=already_in_flight_branch=$ib" >&2
+    return 1
+  fi
+  if [ "$ibrc" -ge 2 ]; then
+    echo "refill: skip task=$1 reason=in_flight_check_unreadable" >&2
     return 1
   fi
   if np="$(noop_equivalent_holds "$1")"; then
@@ -1361,8 +1391,13 @@ if [ -n "$TASK_PIN" ]; then
   # must see WHY the leased ticket was not dispatched — a generic merged-check refusal would
   # name the wrong cause). The same gates re-run inside candidate_is_startable below; on a hit
   # the explicit refusal above has already exited, so the re-run only pays for the clean case.
-  if ib="$(in_flight_branch "$pick_id")"; then
+  # An UNDECIDABLE in-flight check (rc 2: git failed/timed out) refuses too — fail closed, the
+  # same way the merged-check refusal below treats its own undecidability.
+  ib="$(in_flight_branch "$pick_id")"; ibrc=$?
+  if [ "$ibrc" -eq 0 ]; then
     pinned_refusal "already_in_flight_branch=$ib (a branch ahead of origin/develop carries the Fleet-Task trailer; not re-dispatched)"
+  elif [ "$ibrc" -ge 2 ]; then
+    pinned_refusal "in_flight_check_unreadable (the in-flight git check failed or timed out; fail closed, not re-dispatched)"
   fi
   if np="$(noop_equivalent_holds "$pick_id")"; then
     pinned_refusal "last dispatch result was no_op ($np); re-dispatch stopped"

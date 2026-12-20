@@ -5,11 +5,26 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { bin } = require('../fleet-task.js');
+const { ownAddr } = require('../seat-addr.js');
 
 const ID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/g;
 
+// 64 MiB: the PM seat's whole board runs past the old 4 MiB cap and spawnSync failed ENOBUFS, so the
+// in-flight list was silently dropped (01MAAE7WCHB0). The --assignee/--mine filter below keeps a single
+// seat's rows in play; this buffer only guards against a seat that still outgrows 4 MiB.
+const FLEET_MAX_BUFFER = 64 * 1024 * 1024;
+
+// The in-flight list must be scoped to this seat, never the whole fleet: an unfiltered `tasks --json` is the
+// multi-megabyte call that overflowed the buffer. `--assignee <this seat>` narrows at the hub (the live CLI
+// carries it, confirmed via `fleet tasks --help`); when this seat's own address is not resolvable from the
+// environment we fall back to `--mine` (the seat this shell runs under) instead of an unfiltered read.
+function taskFilterArgs(env = process.env) {
+  const addr = ownAddr(env);
+  return addr ? ['tasks', '--assignee', addr, '--json'] : ['tasks', '--mine', '--json'];
+}
+
 function run(cmd, args, { timeoutMs, cwd, env }) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, cwd, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, cwd, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: FLEET_MAX_BUFFER });
   if (r.error) return { ok: false, reason: r.error.code === 'ETIMEDOUT' ? `timeout ${timeoutMs}ms` : String(r.error.code || r.error.message) };
   if (r.status !== 0) return { ok: false, reason: `exit ${r.status}`, stdout: r.stdout || '' };
   return { ok: true, stdout: r.stdout || '' };
@@ -116,8 +131,8 @@ function inFlightSource(o) {
     data.schedules = ids || 'unknown';
     if (!ids) reasons.push('schedules shape');
   } else if (env.HANDOFF_SCHEDULES_FILE) reasons.push('schedules read_failed');
-  const tasks = fleet(['tasks', '--json'], o);
-  if (!tasks.ok && !tasks.stdout) { reasons.push(`tasks ${tasks.reason}`); }
+  const tasks = fleet(taskFilterArgs(env), o);
+  if (!tasks.ok && !tasks.stdout) { reasons.push(`在途清單讀取失敗：${tasks.reason}`); }
   else {
     try {
       const j = JSON.parse(tasks.stdout);
@@ -142,4 +157,4 @@ function inFlightBusy(section) {
   return false;
 }
 
-module.exports = { run, fleet, git, clipBytes, quota, cutSections, gitSource, inFlightSource, inFlightBusy, ID_RE };
+module.exports = { run, fleet, git, clipBytes, quota, cutSections, gitSource, inFlightSource, inFlightBusy, taskFilterArgs, FLEET_MAX_BUFFER, ID_RE };

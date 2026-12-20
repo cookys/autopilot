@@ -1609,11 +1609,13 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
         TIP_VERIFY="pass"
         IMPL_STEP_STATUS="ok"
         IMPL_PROCEEDS=1
-      else
-        # No tip to adopt: the busy shape stands and the semantic gate fails the round.
-        IMPL_STEP_STATUS="impl_failed"
+        return 0
       fi
-      return 0
+      # No tip to adopt: keep the busy shape and break to the post-loop semantic gate
+      # (it sets IMPL_PROCEEDS=0 and fails the round as impl_failed — an early return
+      # would leave IMPL_PROCEEDS unset under set -u for the retry helpers and the
+      # impl_failed gate that read it right after run_impl).
+      break
     fi
 
     [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] || break

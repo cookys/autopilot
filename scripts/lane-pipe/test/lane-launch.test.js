@@ -166,14 +166,23 @@ maybe_call_hook() {
   local receipt="$lane_runs/$rid/$aid/after-run.json"
   local hook_rc=0
   local tmo_num="\${hook_tmo%s}"
-  setsid timeout -k 10s "\${tmo_num:-600}" env \\
-    LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \\
-    LANE_DISPATCH_RC="$drc" LANE_REPO_ROOT="\${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \\
-    LANE_PREPARED_BRIEF="\${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \\
-    LANE_RECEIPT="$receipt" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \\
-    LANE_ATTEMPT_CLASS="$cls" \\
-    LANE_LOCK_HOLDER_PID="\${LANE_TEST_LOCK_HOLDER_PID:-}" LANE_LOCK_TASK="\${LANE_TEST_LOCK_TASK:-}" \\
-    "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+  # The child-status world (MUST-FIX premature-child-success) drives the closeout rc
+  # directly: LANE_TEST_HOOK_EXIT set nonzero makes the hook exit with that code (the
+  # real hook's own exit is the seam), so the receipt records closeout_failed /
+  # closeout_timeout and fleet_child_status can read error / timeout.
+  local forced="\${LANE_TEST_HOOK_EXIT:-0}"
+  if [ "\$forced" != 0 ]; then
+    hook_rc="\$forced"
+  else
+    setsid timeout -k 10s "\${tmo_num:-600}" env \\
+      LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \\
+      LANE_DISPATCH_RC="$drc" LANE_REPO_ROOT="\${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \\
+      LANE_PREPARED_BRIEF="\${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \\
+      LANE_RECEIPT="$receipt" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \\
+      LANE_ATTEMPT_CLASS="$cls" \\
+      LANE_LOCK_HOLDER_PID="\${LANE_TEST_LOCK_HOLDER_PID:-}" LANE_LOCK_TASK="\${LANE_TEST_LOCK_TASK:-}" \\
+      "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+  fi
   local hstatus="closeout_ok"
   case "$hook_rc" in 0) ;; 124|137) hstatus="closeout_timeout";; *) hstatus="closeout_failed";; esac
   mkdir -p "$(dirname "$receipt")"
@@ -250,6 +259,9 @@ function runLane(w, engineKey, opts = {}) {
     // default so the existing cases keep their shape; the self-lock case sets them.
     LANE_TEST_LOCK_HOLDER_PID: opts.lockHolderPid ?? '',
     LANE_TEST_LOCK_TASK: opts.lockTask ?? '',
+    // The child-status world (defect 1 / premature-child-success): a nonzero hook exit
+    // code the dispatch stub records on the receipt (closeout_failed / closeout_timeout).
+    LANE_TEST_HOOK_EXIT: String(opts.hookExit ?? 0),
   };
   const r = cp.spawnSync('bash', [opts.script || LANE_LAUNCH,
     '--config', opts.config || path.join(w.root, 'config.json'),
@@ -477,11 +489,17 @@ ev=""
 case "$ev" in
   start)
     [ -n "$eng" ] || exit 64
-    case " $eng " in *" claude "|*" codex "|*" grok "|*" glm "|*" kimi "|*" agy "|*" opencode "|*" qwen "|*" fleet "|exit 2 ;; esac
+    case " $eng " in
+      *" claude "|*" codex "|*" grok "|*" glm "|*" kimi "|*" agy "|*" opencode "|*" qwen "|*" fleet "|) : ;;
+      *) exit 2 ;;
+    esac
     ;;
   end)
     [ -n "$status" ] || exit 64
-    case " $status " in *" ok "|*" error "|*" killed "|*" timeout "|exit 2 ;; esac
+    case " $status " in
+      *" ok "|*" error "|*" killed "|*" timeout "|) : ;;
+      *) exit 2 ;;
+    esac
     ;;
 esac
 if [ "$1" = task ] && [ "$2" = show ]; then
@@ -536,9 +554,11 @@ test('defect 1: fleet child end carries a valid --status; start carries an in-en
   assert.match(end, /--status (ok|error|killed|timeout)/, `end must carry a valid --status\n${end}`);
   assert.ok(!/child_event_failed/.test(fs.readFileSync(path.join(w.root, 'runs', 'lane.log'), 'utf8')),
     'no child_event_failed may be logged');
-  // (b) engine key OUTSIDE the fleet enum with a runner outside it too (production
-  // "q27"/runner local): the whole pair is SKIPPED with one warning — a doomed call
-  // (start without --engine is usage rc=64; an out-of-enum value is rc=2) never fires.
+  // (b) engine key OUTSIDE the fleet enum but on the explicit local-alias map
+  // (production "q27"/runner local): the alias resolves the key to its Fleet engine
+  // (lane-pipe/common.sh LOCAL_FAMILY: q27 -> qwen), so the pair FIRES with
+  // --engine qwen instead of skipping — a local key is a Fleet engine identity, and
+  // skipping it dropped the child events for every local-route lane.
   const w2 = writeFleetRecordingWorld('child-q27-');
   const cfg2 = JSON.parse(fs.readFileSync(path.join(w2.root, 'config.json'), 'utf8'));
   cfg2.engines.q27 = { runner: 'local', prefix: 'qa', max_parallel: 1, fallback: [] };
@@ -546,9 +566,66 @@ test('defect 1: fleet child end carries a valid --status; start carries an in-en
   const r2 = runLane(w2, 'q27');
   assert.equal(r2.rc, 0, `committed run must exit 0\nstdout:${r2.stdout}\nstderr:${r2.stderr}`);
   const calls2 = readFleetCalls(w2);
-  assert.ok(!calls2.some((c) => c.startsWith('child ')), `no child call may fire for an out-of-enum engine\n${calls2.join('\n')}`);
+  const start2 = calls2.filter((c) => c.startsWith('child start'));
+  const end2 = calls2.filter((c) => c.startsWith('child end'));
+  assert.equal(start2.length, 1, `exactly one child start must fire through the alias\n${calls2.join('\n')}`);
+  assert.match(start2[0], /--engine qwen/, `the aliased start must carry --engine qwen\n${start2[0]}`);
+  assert.equal(end2.length, 1, `exactly one child end must fire through the alias\n${calls2.join('\n')}`);
+  assert.match(end2[0], /--status (ok|error|killed|timeout)/, `the aliased end must carry a valid --status\n${end2[0]}`);
   const log2 = fs.readFileSync(path.join(w2.root, 'runs', 'lane.log'), 'utf8');
-  assert.match(log2, /child_event_skipped start .* engine_not_in_fleet_enum q27/, `the skip must be logged\n${log2}`);
+  assert.ok(!/child_event_skipped/.test(log2), `the alias must not skip the pair\n${log2}`);
+  assert.ok(!/child_event_failed/.test(log2), `the alias must not fail the pair\n${log2}`);
+  // (c) engine key OUTSIDE the fleet enum AND off the alias map (runner local): the whole
+  // pair is SKIPPED with one warning — an unknown local identity invents nothing, and a
+  // doomed call (start without --engine is usage rc=64; an out-of-enum value is rc=2)
+  // never fires.
+  const w3 = writeFleetRecordingWorld('child-qzz-');
+  const cfg3 = JSON.parse(fs.readFileSync(path.join(w3.root, 'config.json'), 'utf8'));
+  cfg3.engines.qzz = { runner: 'local', prefix: 'qa', max_parallel: 1, fallback: [] };
+  fs.writeFileSync(path.join(w3.root, 'config.json'), JSON.stringify(cfg3, null, 2));
+  const r3 = runLane(w3, 'qzz');
+  assert.equal(r3.rc, 0, `committed run must exit 0\nstdout:${r3.stdout}\nstderr:${r3.stderr}`);
+  const calls3 = readFleetCalls(w3);
+  assert.ok(!calls3.some((c) => c.startsWith('child ')), `no child call may fire for an unaliased out-of-enum engine\n${calls3.join('\n')}`);
+  const log3 = fs.readFileSync(path.join(w3.root, 'runs', 'lane.log'), 'utf8');
+  assert.match(log3, /child_event_skipped start .* engine_not_in_fleet_enum qzz/, `the skip must be logged\n${log3}`);
+});
+
+// --- Defect 1 / MUST-FIX premature-child-success: the child END --status is derived
+// from the FINAL terminal outcome, not from the committed candidate alone. A closeout
+// that failed (hook exit nonzero) or timed out (exit 124/137) must report error /
+// timeout — never ok over a committed candidate whose closeout never landed. The
+// dispatch stub's LANE_TEST_HOOK_EXIT knob drives the hook exit code directly.
+test('defect 1: child end --status follows the closeout outcome (error on closeout_failed, timeout on closeout_timeout, ok on ok)', { timeout: 120000 }, () => {
+  // (a) a FAILED closeout (hook exit 1 -> closeout_failed): the child end must read
+  // error, and the launcher itself exits 3 (closeout_failed).
+  const wa = writeFleetRecordingWorld('child-status-fail-');
+  const ra = runLane(wa, 'alpha', { hookExit: 1 });
+  assert.equal(ra.rc, 3, `a failed closeout must exit 3\nstdout:${ra.stdout}\nstderr:${ra.stderr}`);
+  const callsA = readFleetCalls(wa);
+  const startA = callsA.find((c) => c.startsWith('child start'));
+  const endA = callsA.find((c) => c.startsWith('child end'));
+  assert.ok(startA, `a child start must fire\n${callsA.join('\n')}`);
+  assert.ok(endA, `a child end must fire on the failed-closeout path\n${callsA.join('\n')}`);
+  assert.match(endA, /--status error/, `a closeout_failed end must read error\n${endA}`);
+  // (b) a TIMED-OUT closeout (hook exit 137 -> closeout_timeout): the child end must
+  // read timeout. (Exit 137 is also the closeout stub's timeout mapping.)
+  const wb = writeFleetRecordingWorld('child-status-timeout-');
+  const rb = runLane(wb, 'alpha', { hookExit: 137 });
+  assert.equal(rb.rc, 3, `a timed-out closeout must exit 3\nstdout:${rb.stdout}\nstderr:${rb.stderr}`);
+  const callsB = readFleetCalls(wb);
+  const endB = callsB.find((c) => c.startsWith('child end'));
+  assert.ok(endB, `a child end must fire on the timeout path\n${callsB.join('\n')}`);
+  assert.match(endB, /--status timeout/, `a closeout_timeout end must read timeout\n${endB}`);
+  // (c) a clean closeout (hook exit 0 -> closeout_ok): the child end reads ok (the
+  // control — the committed candidate's closeout landed, so ok is honest).
+  const wc = writeFleetRecordingWorld('child-status-ok-');
+  const rc = runLane(wc, 'alpha', { hookExit: 0 });
+  assert.equal(rc.rc, 0, `a clean closeout must exit 0\nstdout:${rc.stdout}\nstderr:${rc.stderr}`);
+  const callsC = readFleetCalls(wc);
+  const endC = callsC.find((c) => c.startsWith('child end'));
+  assert.ok(endC, `a child end must fire on the ok path\n${callsC.join('\n')}`);
+  assert.match(endC, /--status ok/, `a clean closeout end must read ok\n${endC}`);
 });
 
 test('negative control N4: a mutant that omits --status on child end trips the contract-checking fleet stub (red on mutant)', { timeout: 120000 }, () => {
@@ -678,17 +755,40 @@ const writeHermeticTicketRunWorld = (prefix, holderPid) => {
 };
 
 // The F1 self-lock world: the REAL ticket-run state machine with every seam stubbed.
-// The rail stub answers lane_busy (holder = the test process) while a state file
-// exists; the closeout stand-in (the after-run adapter's ticket-run --from-branch
-// entry) removes the file — the release the rail's cleanup-before-hook fix makes —
-// and every LATER rail invocation commits on the branch (the re-dispatched fix round
-// ADMITS: the state file is gone, so the rail would no longer answer lane_busy).
-// Review ships, suites pass, hot-path judges non-hot (the REAL judge on the fixture
-// repo), and the direct merge lands --no-ff with the push skipped (--no-push), so the
-// round can reach a real merged terminal.
+// The rail stub answers lane_busy while a state file exists; the closeout stand-in
+// (the after-run adapter's ticket-run --from-branch entry) removes the file — the
+// release the rail's cleanup-before-hook fix makes — and every LATER rail invocation
+// commits on the branch (the re-dispatched fix round ADMITS: the state file is gone,
+// so the rail would no longer answer lane_busy). Review ships, suites pass, hot-path
+// judges non-hot (the REAL judge on the fixture repo), and the direct merge lands
+// --no-ff with the push skipped (--no-push), so the round can reach a real merged
+// terminal.
+//
+// The owning dispatch's result is ADOPTED from the branch tip: before this round runs,
+// the fixture pre-creates the branch tip in the repo (what the owning closeout's own
+// fix round committed). The adoption reads ${BRANCH}^{commit} and judges it like any
+// committed attempt — so the tip must exist BEFORE the busy probe, and the repo must
+// carry an `origin` remote (the direct merge fetches origin/develop by ancestry) whose
+// develop never moves (a local fixture: --no-push skips the push, and the fetch is a
+// no-op against the same repo).
 function writeSelfLockFixRoundWorld(prefix) {
   const w = makeWorld(prefix);
   writeRecordingFleet(w);
+  const repo = path.join(w.root, 'repo');
+  // The direct merge syncs by fetching `origin` (REMOTE_NAME from BASE's prefix) and
+  // requires the fetched develop to be an ancestor of / ancestor of local develop.
+  w.git(['remote', 'add', 'origin', repo]);
+  // The owning dispatch's delivered work: a branch tip already in the repo, one commit
+  // ahead of the base (makeWorld's `base` commit). The adoption reads this tip; the
+  // review receipt pins it; the triple check compares tip == receipt == gate sha.
+  w.git(['checkout', '-q', '-b', 'lane/x']);
+  fs.writeFileSync(path.join(repo, 'deliverable.txt'), 'shipped by the owning round\n');
+  w.git(['add', 'deliverable.txt']);
+  w.git(['-c', 'user.name=lane-test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'owning round(grok): edits on lane/x']);
+  const tipSha = cp.spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  assert.match(tipSha, /^[0-9a-f]{40}$/, `the fixture tip must be a 40-hex sha\n${tipSha}`);
+  // Back on develop: repo-root's checkout must NOT be the branch the merge moves.
+  w.git(['checkout', '-q', 'develop']);
   const state = path.join(w.root, 'rail-holds-lock');
   fs.writeFileSync(state, 'held\n');
   const hookEnvFile = path.join(w.root, 'hook-env.txt');
@@ -700,21 +800,17 @@ function writeSelfLockFixRoundWorld(prefix) {
   fs.writeFileSync(path.join(w.root, 'bin', 'rail-stub.sh'), `#!/usr/bin/env bash
 set -u
 printf 'call\\n' >> "${path.join(w.root, 'bin', 'rail-calls.txt')}"
-branch=""
-while [ $# -gt 0 ]; do
-  case "$1" in --branch) branch="$2"; shift 2 ;; *) shift ;; esac
-done
 if [ -f "${state}" ]; then
   printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\\n' "${TASK}" ${HOLDER_PID}
   exit 0
 fi
-git -C "$PWD" checkout -q --detach origin/develop 2>/dev/null || true
-git -C "$PWD" checkout -q -b "$branch" 2>/dev/null || true
-echo shipped > "$PWD/deliverable.txt"
-git -C "$PWD" add deliverable.txt
-git -C "$PWD" -c user.name=lane-test -c user.email=t@t commit -q -m "rail-stub(grok): edits on $branch"
-sha=$(git -C "$PWD" rev-parse HEAD)
-printf '{ "status": "committed", "runner": "grok", "branch": "%s", "base": "origin/develop", "commit": "%s", "tip_verify": {"status": "pass"} }\\n' "$branch" "$sha"
+git -C "${repo}" checkout -q --detach origin/develop 2>/dev/null || true
+git -C "${repo}" checkout -q -b "$2" 2>/dev/null || true
+echo shipped > "${repo}/deliverable.txt"
+git -C "${repo}" add deliverable.txt
+git -C "${repo}" -c user.name=lane-test -c user.email=t@t commit -q -m "rail-stub(grok): edits"
+sha=$(git -C "${repo}" rev-parse HEAD)
+printf '{ "status": "committed", "runner": "grok", "branch": "%s", "base": "origin/develop", "commit": "%s", "tip_verify": {"status": "pass"} }\\n' "$2" "$sha"
 exit 0
 `.replace('${HOLDER_PID}', String(process.pid)), { mode: 0o755 });
   fs.writeFileSync(ticketRunStub, `#!/usr/bin/env bash
@@ -768,16 +864,16 @@ process.exit(0);
 }
 
 // --- Defect 3 / F1 (ticket-run side): the same-round lane_busy self-lock must end in a
-// SUCCESSFUL closeout with a required fix round, while a foreign holder still waits.
-// Case (a) drives the REAL ticket-run state machine with stubbed seams: the rail stub
-// answers lane_busy with OUR pid while a state file exists; the closeout stand-in (the
-// after-run adapter's ticket-run --from-branch entry) removes the file — the release
-// the rail's cleanup-before-hook fix makes — and the re-dispatched fix round then
-// ADMITS (the state file is gone: the rail would have refused with lane_busy) and
-// commits. The round must reach a real merged terminal: review ships, suites pass,
-// hot-path judges non-hot, the direct merge lands --no-ff with the push skipped.
+// SUCCESSFUL closeout that ADOPTS the owning dispatch's delivered work, while a foreign
+// holder still waits. Case (a) drives the REAL ticket-run state machine with stubbed
+// seams: the rail stub answers lane_busy with OUR pid while a state file exists. The
+// same-round guard adopts the branch tip the owning round delivered (the fixture
+// pre-created it in the repo) — it does NOT re-dispatch — so the round proceeds to
+// review (SHIP-AS-IS on the adopted tip), suites (green stub), hot-path (the REAL judge
+// on the fixture repo: non-hot) and the direct merge (--no-ff, push skipped), ending
+// terminal merged. The break is announced and the loop never waits.
 test('defect 3: ticket-run breaks the lane-busy wait on a same-round holder pid; a mismatched pid still waits', { timeout: 180000 }, () => {
-  // (a) same round, SELF-LOCK shape (F1): successful closeout with a required fix round.
+  // (a) same round, SELF-LOCK shape (F1): the round adopts the tip and reaches merged.
   const w = writeSelfLockFixRoundWorld('tr-selflock-');
   const a = runTicketRunLaneBusy(w, {
     args: ['--ticket-lock-holder-pid', String(process.pid), '--ticket-lock-task', TASK, '--no-push'],
@@ -787,12 +883,13 @@ test('defect 3: ticket-run breaks the lane-busy wait on a same-round holder pid;
   assert.ok(a.state && a.state.terminal === 'merged', `terminal must be merged\n${a.stderr}\n${JSON.stringify(a.state)}`);
   assert.match(a.stderr, /lane busy with this round own ticket lock/, `the same-round break must be announced\n${a.stderr}`);
   assert.ok(!/waiting for it to release/.test(a.stderr), `the same-round break must NOT wait\n${a.stderr}`);
-  // The fix round really re-admitted: the rail was invoked TWICE (the busy probe +
-  // the admitted fix round) and the branch tip exists in the repo.
+  // The adoption does NOT re-dispatch: the rail answered lane_busy exactly once (the
+  // probe) and the round read the branch tip instead. The tip is the owning round's
+  // pre-created delivery; the merge commit (parent of which is that tip) now carries it.
   const railCalls = fs.readFileSync(path.join(w.root, 'bin', 'rail-calls.txt'), 'utf8').trim().split('\n').filter(Boolean);
-  assert.ok(railCalls.length >= 2, `the fix round must re-dispatch the rail\n${railCalls.join('\n')}`);
+  assert.equal(railCalls.length, 1, `the adopted round must dispatch the rail exactly once (the busy probe)\n${railCalls.join('\n')}`);
   const tip = cp.spawnSync('git', ['-C', path.join(w.root, 'repo'), 'rev-parse', '--verify', '--quiet', 'refs/heads/lane/x'], { encoding: 'utf8' });
-  assert.equal(tip.status, 0, `the fix round's branch tip must exist\n${tip.stderr}`);
+  assert.equal(tip.status, 0, `the adopted branch tip must exist\n${tip.stderr}`);
   // (b) a DIFFERENT holder pid: the exemption must not fire; the loop waits out the
   // bound and ends impl_failed with the lane_busy reason.
   writeRailBusyStub(w, '999999');
@@ -897,6 +994,41 @@ test('defect 4: another task closeout_failed marker does not refuse; the refusal
   assert.equal(r2.rc, 2, `a same-task marker must refuse with exit 2\nstdout:${r2.stdout}\nstderr:${r2.stderr}`);
   assert.match(r2.stderr, /refusing a new attempt: run lane-20251220T000000Z-2222 of task 01MA1HY7AEYEPF35RGCFV7XERG/,
     `the refusal must name the old run and its recorded task\n${r2.stderr}`);
+  // (c) marker attribution FALLS THROUGH to events.jsonl when run.json is malformed:
+  // a closeout_failed marker whose run.json is unparseable must still be attributed by
+  // its events.jsonl start line — the other task's marker does not refuse this task,
+  // and this task's marker refuses with the task read from the events (not <unattributable>).
+  const w3 = makeWorld('marker-fallthrough-other-');
+  writeConfig(w3, 'alpha');
+  writeStubs(w3);
+  const cfg3 = JSON.parse(fs.readFileSync(path.join(w3.root, 'config.json'), 'utf8'));
+  cfg3.branch_template = 'lane/{short}';
+  fs.writeFileSync(path.join(w3.root, 'config.json'), JSON.stringify(cfg3, null, 2));
+  makeMarkerRun(w3, 'lane-20251220T000000Z-4444', OTHER_TASK, 'lane/smoke', 'closeout_failed');
+  // Malform run.json (unparseable) so marker_task must fall through to events.jsonl.
+  fs.writeFileSync(path.join(w3.root, 'runs', 'lane-20251220T000000Z-4444', 'run.json'), '{ this is not json\n');
+  // The events.jsonl start line carries the run's recorded task (the attribution source).
+  fs.writeFileSync(path.join(w3.root, 'runs', 'lane-20251220T000000Z-4444', 'events.jsonl'),
+    `${JSON.stringify({ v: 1, event: 'start', run_id: 'lane-20251220T000000Z-4444', task: OTHER_TASK, short: 'smoke', engine: 'alpha', at: '2025-12-20T00:00:00Z' })}\n`);
+  const r3 = runLane(w3, 'alpha');
+  assert.equal(r3.rc, 0, `another task's marker (attributed via events) must not refuse\nstdout:${r3.stdout}\nstderr:${r3.stderr}`);
+  assert.ok(!/refusing a new attempt/.test(r3.stderr), `no refusal may print\n${r3.stderr}`);
+  // The same-task variant: the events.jsonl attribution makes THIS task's marker refuse,
+  // and the message names the task read from the events (not <unattributable>).
+  const w4 = makeWorld('marker-fallthrough-same-');
+  writeConfig(w4, 'alpha');
+  writeStubs(w4);
+  const cfg4 = JSON.parse(fs.readFileSync(path.join(w4.root, 'config.json'), 'utf8'));
+  cfg4.branch_template = 'lane/{short}';
+  fs.writeFileSync(path.join(w4.root, 'config.json'), JSON.stringify(cfg4, null, 2));
+  makeMarkerRun(w4, 'lane-20251220T000000Z-5555', TASK, 'lane/smoke', 'closeout_failed');
+  fs.writeFileSync(path.join(w4.root, 'runs', 'lane-20251220T000000Z-5555', 'run.json'), '{ this is not json\n');
+  fs.writeFileSync(path.join(w4.root, 'runs', 'lane-20251220T000000Z-5555', 'events.jsonl'),
+    `${JSON.stringify({ v: 1, event: 'start', run_id: 'lane-20251220T000000Z-5555', task: TASK, short: 'smoke', engine: 'alpha', at: '2025-12-20T00:00:00Z' })}\n`);
+  const r4 = runLane(w4, 'alpha');
+  assert.equal(r4.rc, 2, `this task's marker (attributed via events) must refuse with exit 2\nstdout:${r4.stdout}\nstderr:${r4.stderr}`);
+  assert.match(r4.stderr, /refusing a new attempt: run lane-20251220T000000Z-5555 of task 01MA1HY7AEYEPF35RGCFV7XERG/,
+    `the refusal must name the task read from the events\n${r4.stderr}`);
 });
 
 test('negative control N7: a mutant marker scan that ignores task attribution refuses another task run (red on mutant)', { timeout: 180000 }, () => {
@@ -930,7 +1062,7 @@ test('negative control N7: a mutant marker scan that ignores task attribution re
 // first attempt with an engine_unavailable result carrying an auth_failed
 // error_category (the lane.log 2026-12-20 shape: engine=glm engine_unavailable rc=1
 // ended without falling back); the second attempt commits.
-function writeAuthFailDispatchStub(w, modeFile) {
+function writeAuthFailDispatchStub(w, modeFile, mode = 'engine_unavailable') {
   const bin = path.join(w.root, 'bin');
   fs.writeFileSync(path.join(bin, 'dispatch-stub.sh'), `#!/usr/bin/env bash
 set -eu
@@ -964,28 +1096,37 @@ maybe_call_hook() {
   local receipt="$lane_runs/$rid/$aid/after-run.json"
   local hook_rc=0
   local tmo_num="\${hook_tmo%s}"
-  setsid timeout -k 10s "\${tmo_num:-600}" env \\
-    LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \\
-    LANE_DISPATCH_RC="$drc" LANE_REPO_ROOT="\${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \\
-    LANE_PREPARED_BRIEF="\${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \\
-    LANE_RECEIPT="$receipt" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \\
-    LANE_ATTEMPT_CLASS="$cls" \\
-    LANE_LOCK_HOLDER_PID="\${LANE_TEST_LOCK_HOLDER_PID:-}" LANE_LOCK_TASK="\${LANE_TEST_LOCK_TASK:-}" \\
-    "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+  # The child-status world (MUST-FIX premature-child-success) drives the closeout rc
+  # directly: LANE_TEST_HOOK_EXIT set nonzero makes the hook exit with that code (the
+  # real hook's own exit is the seam), so the receipt records closeout_failed /
+  # closeout_timeout and fleet_child_status can read error / timeout.
+  local forced="\${LANE_TEST_HOOK_EXIT:-0}"
+  if [ "\$forced" != 0 ]; then
+    hook_rc="\$forced"
+  else
+    setsid timeout -k 10s "\${tmo_num:-600}" env \\
+      LANE_IMPL_JSON="$impl" LANE_BRANCH="$branch" LANE_TICKET="$task" \\
+      LANE_DISPATCH_RC="$drc" LANE_REPO_ROOT="\${LANE_TEST_REPO_ROOT:-/}" LANE_HETERO_CLONE="$LANE_TEST_CLONE" \\
+      LANE_PREPARED_BRIEF="\${LANE_TEST_BRIEF:-/dev/null}" LANE_BASE_SHA="$base" LANE_TICKET_RUN="$tr" \\
+      LANE_RECEIPT="$receipt" LANE_RUN_ID="$rid" LANE_ATTEMPT_ID="$aid" \\
+      LANE_ATTEMPT_CLASS="$cls" \\
+      LANE_LOCK_HOLDER_PID="\${LANE_TEST_LOCK_HOLDER_PID:-}" LANE_LOCK_TASK="\${LANE_TEST_LOCK_TASK:-}" \\
+      "$hook" "$impl" "$branch" "$task" </dev/null >/dev/null 2>&1 || hook_rc=$?
+  fi
   local hstatus="closeout_ok"
   case "$hook_rc" in 0) ;; 124|137) hstatus="closeout_timeout";; *) hstatus="closeout_failed";; esac
   mkdir -p "$(dirname "$receipt")"
   printf '{ "status": "%s", "closeout_rc": %s, "attempt_class": "%s", "dispatch_rc": %s }\\n' \\
     "$hstatus" "$hook_rc" "$cls" "$drc" > "$receipt"
 }
-# Attempt counter: the FIRST attempt answers engine_unavailable/auth_failed (no
-# commit, known-unavailable reason); every later attempt commits on $branch.
+# Attempt counter: the FIRST attempt answers ${mode} (no commit, the reason below);
+# every later attempt commits on $branch.
 n=$(cat "${modeFile}" 2>/dev/null || echo 0)
 n=$((n + 1))
 printf '%s\\n' "$n" > "${modeFile}"
 if [ "$n" = 1 ]; then
-  printf '{ "status": "engine_unavailable", "runner": "grok", "branch": "%s", "base": "%s", "commit": null, "error": "auth failed", "error_category": "auth_failed", "run_id": "%s" }\\n' "$branch" "$base" "$run_id"
-  printf '{ "status": "engine_unavailable", "runner": "grok", "branch": "%s", "base": "%s", "commit": null, "error": "auth failed", "error_category": "auth_failed", "run_id": "%s" }\\n' "$branch" "$base" "$run_id" > "$impl"
+  printf '{ "status": "%s", "runner": "grok", "branch": "%s", "base": "%s", "commit": null, "error": "auth failed", "error_category": "auth_failed", "run_id": "%s" }\\n' "$mode" "$branch" "$base" "$run_id"
+  printf '{ "status": "%s", "runner": "grok", "branch": "%s", "base": "%s", "commit": null, "error": "auth failed", "error_category": "auth_failed", "run_id": "%s" }\\n' "$mode" "$branch" "$base" "$run_id" > "$impl"
   maybe_call_hook retryable_no_commit 1
   exit 1
 fi
@@ -1059,6 +1200,37 @@ test('negative control N8: a mutant that drops the retryable_no_commit arm ends 
   }
 });
 
+// --- MUST-FIX unavailable-still-terminal (launcher side): the launcher consumes the
+// dispatch stub's retryable_no_commit classification whatever the engine's status word
+// is. The rail-side backstop (the hook's own engine_unavailable arm, tested in
+// dispatch-hetero-lane.test.js) guarantees the retryable class; this case proves the
+// launcher then falls back within the run instead of ending terminal.
+test('defect 2b: a no-commit question_suspected verdict classified retryable_no_commit still falls back within the run', { timeout: 120000 }, () => {
+  const w = makeWorld('retryable-qs-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  const cfg = JSON.parse(fs.readFileSync(path.join(w.root, 'config.json'), 'utf8'));
+  cfg.engines.alpha.fallback = ['beta'];
+  cfg.engines.beta = { runner: 'grok', prefix: 'qb', max_parallel: 1, fallback: [] };
+  fs.writeFileSync(path.join(w.root, 'config.json'), JSON.stringify(cfg, null, 2));
+  const modeFile = path.join(w.root, 'attempt-count.txt');
+  // The stub's first attempt answers question_suspected (the no-commit status family the
+  // hook classifies through its known-reason set); the second commits.
+  writeAuthFailDispatchStub(w, modeFile, 'question_suspected');
+  const r = runLane(w, 'alpha');
+  assert.equal(r.rc, 0, `the fallback run must exit 0\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  assert.equal(fs.readFileSync(modeFile, 'utf8').trim(), '2', `exactly two attempts must have dispatched\nstderr:${r.stderr}`);
+  const log = fs.readFileSync(path.join(w.root, 'runs', 'lane.log'), 'utf8');
+  assert.match(log, /class=retryable_no_commit/, `the first attempt must classify retryable_no_commit\n${log}`);
+  assert.match(log, /class=candidate/, `the fallback attempt must classify candidate\n${log}`);
+  const run = runIdDir(w);
+  assert.ok(run, 'a run_id dir must exist under runs/');
+  const events = fs.readFileSync(path.join(run.dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(events.filter((e) => e.event === 'end').length, 1, 'exactly one end event for the whole run');
+  const end = events.find((e) => e.event === 'end');
+  assert.equal(end.terminal, 'committed', `the run must end committed on the fallback attempt\n${JSON.stringify(end)}`);
+});
+
 // --- Defect 5: the launcher runs the rail from paths.hetero_clone with NO --repo-root,
 // so the candidate branch is created in the CLONE, never in paths.repo (lane.log
 // 2026-12-20: lane/ctloff-p1d landed under paths.repo). The dispatch stub records
@@ -1083,6 +1255,13 @@ test('defect 5: dispatch runs from paths.hetero_clone with no --repo-root; the b
   assert.equal(inClone.status, 0, `refs/heads/${branch} must exist in the clone\n${inClone.stderr}`);
   const inRepo = cp.spawnSync('git', ['-C', path.join(w.root, 'repo'), 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { encoding: 'utf8' });
   assert.notEqual(inRepo.status, 0, `refs/heads/${branch} must NOT exist in paths.repo\n${inRepo.stderr}`);
+  // MUST-FIX repository-root-conflation (defect 2 / dispatch-intake-conflated): the
+  // configured intake repo (paths.repo) rides as --intake-repo-root so the rail's
+  // admission snapshot can name it for the hook's LANE_REPO_ROOT while execution stays
+  // in the clone. The flag must carry the REALPATH of paths.repo (distinct from the
+  // clone the rail runs in) — never the clone, never omitted.
+  assert.ok(hasArgPair(args, '--intake-repo-root', fs.realpathSync(path.join(w.root, 'repo'))),
+    `the dispatch argv must carry --intake-repo-root <realpath paths.repo>\n${args}`);
 });
 
 test('negative control N9: a mutant launcher that passes --repo-root from paths.repo shows the flag (red on mutant)', { timeout: 120000 }, () => {

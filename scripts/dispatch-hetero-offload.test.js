@@ -771,6 +771,10 @@ test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'refused', combined);
   assert.ok(parsed.offload && typeof parsed.offload === 'object', `missing offload block\n${combined}`);
+  // MUST-FIX offload-skipped-sync-field: a missing-artifact refusal without --repo-root
+  // still stamps repo_root_branch (null-on-skip).
+  assert.ok('repo_root_branch' in parsed, `missing-artifact refusal must stamp repo_root_branch\n${combined}`);
+  assert.strictEqual(parsed.repo_root_branch, null, combined);
 });
 
 // receipt sha binding: the branch is fast-forwarded by another round AFTER the
@@ -1503,4 +1507,17 @@ test('--publish-branch: push.followTags does not publish an unrelated annotated 
     `an unpublished annotated tag must stay local when push.followTags is enabled\n${combined}`);
   const localTag = git(cloneRepo, ['rev-parse', 'refs/tags/local-only-tag'], env);
   assert.ok(localTag, `the annotated tag must still exist locally\n${combined}`);
+});
+
+test('offload receipt deadline: watch and task show stay inside the remaining budget', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.match(src, /offload_capture timeout "\$remaining" "\$fleet_bin" task show/);
+  assert.doesNotMatch(src, /offload_capture timeout 60 "\$fleet_bin" task show/);
+  assert.doesNotMatch(src, /outer=\$\(\(secs \+ 60\)\)/);
+  assert.match(src, /produced the receipt pair after the original deadline/);
+});
+
+test('--publish-branch: SSH prompts are forced through the failing askpass helper', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.match(src, /SSH_ASKPASS=\/bin\/false SSH_ASKPASS_REQUIRE=force/);
 });

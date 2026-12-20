@@ -9118,15 +9118,13 @@ offload_wait_seconds_bound() {
   printf '%s' "$secs"
 }
 
-# The OUTER `timeout` for `fleet watch`: the effective watch bound plus a 60s grace for
-# the watch's own startup/teardown. The outer timeout must never be shorter than the
-# bound it wraps — a fixed 60s outer killed healthy multi-minute watches and refused
-# them as offload_wait_timeout before `fleet watch` itself ever hit its bound.
-offload_watch_outer_timeout() { # $1 = effective watch bound (seconds)
-  local secs="${1:-}" outer=""
+# The OUTER `timeout` for `fleet watch`: the remaining wait budget. Extra grace
+# past the original deadline would let a late artifact land after expiry
+# (MUST-FIX offload-receipt-deadline).
+offload_watch_outer_timeout() { # $1 = remaining wait budget (seconds)
+  local secs="${1:-}"
   [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
-  outer=$((secs + 60))
-  printf '%s' "$outer"
+  printf '%s' "$secs"
 }
 
 # Classify a destination string: URL-shaped (scheme://… or scp-style [user@]host:path)
@@ -9389,15 +9387,13 @@ offload_refuse() { # $1 reason  $2 detail
     # after submission is the duplicate-dispatch hazard this refuses.
     dispatcher_called="true"; model_calls="null"; mutation_attempts="null"; gate_attempts="null"; resources_created="null"
   fi
-  # Repository synchronization fields (MUST-FIX offload-repo-root): when the readback
-  # ran with --repo-root, the refusal carries the same repo_root_branch/repo_root_branch_error
-  # fields the local rail reports, so a post-verification refusal never hides the sync
-  # outcome. Empty when the sync never ran (no --repo-root, or a pre-verification refusal).
+  # Repository synchronization fields (MUST-FIX offload-repo-root / offload-skipped-sync-field):
+  # every controller-generated refusal stamps repo_root_branch from REPO_ROOT_BRANCH_JSON,
+  # defaulting to null when synchronization was skipped (no --repo-root, missing artifact,
+  # or a pre-verification refusal).
   local repo_root_fields=""
-  if [ -n "${REPO_ROOT_BRANCH_JSON:-}" ]; then
-    repo_root_fields=", \"repo_root_branch\": ${REPO_ROOT_BRANCH_JSON}"
-    [ -n "${REPO_ROOT_BRANCH_ERROR:-}" ] && repo_root_fields="${repo_root_fields}, \"repo_root_branch_error\": \"$(_flat_json_escape "$REPO_ROOT_BRANCH_ERROR")\""
-  fi
+  repo_root_fields=", \"repo_root_branch\": ${REPO_ROOT_BRANCH_JSON:-null}"
+  [ -n "${REPO_ROOT_BRANCH_ERROR:-}" ] && repo_root_fields="${repo_root_fields}, \"repo_root_branch_error\": \"$(_flat_json_escape "$REPO_ROOT_BRANCH_ERROR")\""
   printf '{ "status": "refused", "reason": "%s", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": %s, "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null, "offload": { "target": "%s", "source": "%s", "task": %s, "phase": "%s", "refused": "%s" }%s }\n' \
     "$(_flat_json_escape "$reason")" \
     "$(declare -F dispatch_fleet_task_json >/dev/null 2>&1 && dispatch_fleet_task_json "${PROMPT_FILE:-}" || printf 'null')" \
@@ -9576,11 +9572,10 @@ process.stdin.on("end", () => {
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
   # --- wait: fleet watch only (the repo's sanctioned wait; bound = contract wall) ---
-  # The OUTER timeout is derived from the effective watch bound (bound + 60s grace), so a
-  # healthy multi-minute watch is never killed prematurely by a fixed 60s outer. A watch
-  # failure is handled independently from the task-show below: a watch that fails for any
-  # other reason is a warning (the readback still proceeds — the receipt may already be on
-  # the task), while ONLY the outer-timeout kill (124) is the offload_wait_timeout refusal.
+  # Watch and task-show are both capped by the remaining budget to the original
+  # deadline (MUST-FIX offload-receipt-deadline). A watch failure other than the
+  # outer-timeout kill (124) is a warning (the readback still proceeds — the receipt
+  # may already be on the task); ONLY 124 is the offload_wait_timeout refusal.
   # MUST-FIX offload-receipt-race: a wakeup on the terminal progress update can land
   # before the separate [offload:json] comment. Keep watching and reading until BOTH
   # records are present or the original deadline expires — never refuse a healthy
@@ -9607,7 +9602,12 @@ process.stdin.on("end", () => {
     rc=0
 
     # --- read the task: terminal receipt line + [offload:json] ref ---
-    offload_capture timeout 60 "$fleet_bin" task show "$task_id" --json || rc=$?
+    now="$(date +%s)"
+    remaining=$((wait_deadline - now))
+    if [ "$remaining" -lt 1 ]; then
+      break
+    fi
+    offload_capture timeout "$remaining" "$fleet_bin" task show "$task_id" --json || rc=$?
     out="${OFFLOAD_CAP_OUT:-}"
     if [ "$rc" -ne 0 ]; then
       offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed (rc=${rc}): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
@@ -9655,9 +9655,19 @@ process.stdin.on("end", () => {
   if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
 });' 2>/dev/null)"
     if [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
+      now="$(date +%s)"
+      remaining=$((wait_deadline - now))
+      if [ "$remaining" -lt 1 ]; then
+        offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
+      fi
       break
     fi
   done
+  now="$(date +%s)"
+  remaining=$((wait_deadline - now))
+  if [ "$remaining" -lt 1 ] && [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
+    offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
+  fi
   if [ -z "$receipt_line" ] || [ -z "$artifact_ref" ]; then
     offload_refuse "offload_result_unreadable" "offload task ${task_id} carries no terminal receipt line / [offload:json] ref yet (receipt='${receipt_line:-<none>}' ref='${artifact_ref:-<none>}')"
   fi
@@ -15630,7 +15640,7 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
   # value can be re-interpreted as an option. `--no-follow-tags` keeps push.followTags from
   # publishing unrelated annotated tags (MUST-FIX publish-extra-tags).
   push_out="$(
-    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false \
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false SSH_ASKPASS_REQUIRE=force \
       timeout -k 5 "$remain" git push --no-follow-tags -- "$remote" "${commit}:refs/heads/${BRANCH}" 2>&1
   )" || push_rc=$?
   if [ "$push_rc" -eq 124 ] || [ "$push_rc" -eq 137 ]; then

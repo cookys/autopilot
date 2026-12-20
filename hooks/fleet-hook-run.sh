@@ -196,6 +196,111 @@ if [ "$name" = fleet-send-work-order-guard ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}
   fi
 fi
 
+# Fleet ticket 01M9V94HT5PSXH5PH9X1P428SF (hook hot-path): pm-resume-stop is the most expensive Stop hook per
+# turn (node startup + a ~200 KB require chain on EVERY Stop), yet the common path — every Stop after the
+# first reminder of the session — is a provable silence: decide() returns null once the marker records
+# `reminded`. This branch skips node when the payload cannot lead to a reminder, and it sits BEFORE the
+# opt-in scan and the gate lookup because those cost forks too (awk+date for the lookup, ~8-9 ms measured
+# with scripts/bench-pm-resume-stop.sh): a skip must cost the wrapper's own startup alone. The scan is
+# zero-fork pure sh — one bracket-class case for the opt-out (no `tr`), the `read` builtin for stdin (no
+# mktemp, no `cat`), one builtin read for the marker. Skip conditions, each mirroring one early-return of
+# decide() (hooks/pm-resume-stop.js); ANY doubt goes to node:
+#   1. opt-out: AUTOPILOT_PM_RESUME_STOP whose trimmed value is exactly false/0/off/no in any case shape
+#      (the bracket-class case covers every case shape; a padded or mixed value keeps the node path —
+#      node trims and lowercases, so only an exactly-matching word can skip on this condition).
+#   2. no session id: the payload carries no `"session_id"` value AND $CLAUDE_CODE_SESSION_ID is unset/empty
+#      (decide: sessionId = payload.session_id || env.CLAUDE_CODE_SESSION_ID; empty ⇒ null).
+#   3. reminded marker: $XDG_RUNTIME_DIR absolute, the session id made of [A-Za-z0-9_-] only (then the sh
+#      path equals markerFile()'s sanitised path — no substitution needed) and <base>/autopilot/pm-resume/
+#      <sid>.json contains the literal `"reminded":true`. writeMarker serialises { ...marker, reminded: true }
+#      with no spaces, and the only writer is this hook, so that literal appears iff reminded is true. When
+#      XDG is unset or unwritable, userRuntimeBase falls back to /tmp/autopilot-<uid>; the sh side does not
+#      reproduce that fallback (no fork for uid): the marker check simply does not fire and node decides.
+# The doubt path must hand node the ORIGINAL stdin bytes, and `read` consumed them. POSIX sh cannot give a
+# variable to a child as stdin without a file or a fork, so the doubt path pays ONE fork here — the rare
+# path (first Stop of a session, or a payload the scan cannot prove silent); the skip path (the common
+# path, every Stop after the first reminder) pays none. Byte-exactness: $ptsnl says whether the original
+# ended with a newline (read returning 1 = the line was the last, no trailing newline); the replay
+# re-adds exactly that. The fork is a subshell pipeline: printf (builtin) writes the bytes into the pipe
+# and node_fallback execs node on that stdin, so no temp file is created and nothing leaks into TMPDIR.
+# Rollback: AUTOPILOT_SH_EARLY_EXIT=0 restores the pre-wrap shape (every call goes to node).
+# Drift control: hooks/tests/pm-resume-stop-early-exit.test.sh — the has-work payloads must still reach
+# node and produce the real reminder text, stdin byte-exact.
+if [ "$name" = pm-resume-stop ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
+  ptopt="${AUTOPILOT_PM_RESUME_STOP-}"
+  ptopt="${ptopt#"${ptopt%%[![:space:]]*}"}"
+  ptopt="${ptopt%"${ptopt##*[![:space:]]}"}"
+  case $ptopt in
+    [Ff][Aa][Ll][Ss][Ee]) exit 0 ;;
+    [Oo][Ff][Ff]) exit 0 ;;
+    [Nn][Oo]) exit 0 ;;
+    0) exit 0 ;;
+  esac
+  # Consume stdin with the read builtin. A Stop payload is one line of JSON; `read` returns 1 on a final
+  # chunk without a newline yet still populates the variable, so the status cannot gate — emptiness of
+  # $ptsreplay is the test (an empty payload has no session_id needle and falls to node as a doubt case).
+  IFS= read -r ptsreplay || ptsnl=
+  ptsid=
+  case $ptsreplay in
+    *'"session_id"'*)
+      ptsrest=${ptsreplay#*'"session_id"'}
+      ptsrest=${ptsrest#*:}
+      ptsrest=${ptsrest#*\"}
+      case $ptsrest in
+        *\"*) ptsid=${ptsrest%%\"*} ;;
+      esac
+      ;;
+  esac
+  ptsfallback=${CLAUDE_CODE_SESSION_ID-}
+  ptsmarker=
+  if [ -z "$ptsid" ] && [ -z "$ptsfallback" ]; then
+    ptsmarker=x # decide(): no session id at all ⇒ null
+  else
+    [ -n "$ptsid" ] || ptsid=$ptsfallback
+    case $ptsid in
+      *[!A-Za-z0-9_-]*|'') ;;
+      *)
+        ptsxdg=${XDG_RUNTIME_DIR-}
+        case $ptsxdg in
+          /*)
+            ptsf="$ptsxdg/autopilot/pm-resume/$ptsid.json"
+            # One builtin read of the whole file (markers are a few hundred bytes). A file without a
+            # trailing newline makes read return 1 WITH the line populated, so the exit status cannot
+            # gate: the populated line itself is the test (read failure leaves it empty). A missing
+            # marker is the common doubt case, so the open error is silenced here and re-checked with
+            # -r afterwards (dash prints the redirect error even when read's stderr is redirected).
+            # No fork.
+            if [ -r "$ptsf" ]; then
+              IFS= read -r ptsline <"$ptsf" 2>/dev/null || :
+              if [ -n "$ptsline" ]; then
+                case $ptsline in
+                  *'"reminded":true'*) ptsmarker=x ;;
+                esac
+              fi
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
+  if [ -n "$ptsmarker" ]; then
+    exit 0 # the common path: zero forks after the wrapper's own startup
+  fi
+  # Doubt: replay the consumed stdin to node, byte-exact, through one pipeline. $ptsnl empty means the
+  # original ended with a newline (read succeeded); read returning 1 means it did not. node JSON.parses
+  # stdin and the hook fails open on any malformed payload, so a payload the scan cannot parse behaves
+  # exactly as it would unwrapped. The replay is a subshell pipeline (the one fork this rare path pays):
+  # printf (builtin) writes the original bytes into the pipe, node_fallback inside the subshell execs
+  # node on that stdin, keeping the gate-preload and enforce-default handling.
+  if [ -n "$ptsnl" ]; then
+    (printf '%s\n' "$ptsreplay" | node_fallback "$@")
+    exit $?
+  else
+    (printf '%s' "$ptsreplay" | node_fallback "$@")
+    exit $?
+  fi
+fi
+
 # S5a/S5b sh-side early exit (cpu4-plan S5): post-tool-chain registrations (--pre and --parallel) reach here on EVERY
 # tool call, but each member only acts when tool_name matches its matcher. When the payload names a tool no member
 # matcher matches, no member would run: exit 0 without spawning node. Pure sh: stdin is read into one variable and

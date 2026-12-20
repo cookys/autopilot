@@ -13,7 +13,7 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 //
 // The fleet CLI is a stub (style: ticket-run-completion-gates.test.js — a script
 // answering only the verbs the rail calls, recording every call); a local bare repo
-// is the origin. The stub also simulates the build-host executor: on `task create`
+// is the origin. The stub also simulates the build-host executor: on `dispatch`
 // it materialises the executor side (commit the branch on origin, push it, write the
 // result JSON artifact, answer on the task: terminal receipt line first, then the
 // `[offload:json]` comment — in that order).
@@ -152,7 +152,7 @@ function railEnv(dir, opts = {}) {
   return { env, bin };
 }
 
-// The executor simulation the stub runs on `task create`. Modes:
+// The executor simulation the stub runs on `dispatch`. Modes:
 //   ok        — commit the branch on origin, push it, publish the result JSON artifact,
 //               answer: terminal receipt line (task update) first, [offload:json] after.
 //   diverged  — same, plus a SECOND unrelated commit pushed to the same branch after
@@ -908,7 +908,7 @@ process.exit(0);
   assert.strictEqual('offload' in parsed, false, `offload block must be absent when the target is unset\n${combined}`);
   // No fleet task was sent to any target seat.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), `no fleet task create when the target is unset\n${calls}`);
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch when the target is unset\n${calls}`);
 });
 
 // ── review MUST-FIX round (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN) ──
@@ -1024,9 +1024,9 @@ test('offload strict contract: refused before task creation when the target is s
   assert.strictEqual(parsed.status, 'refused', `strict-contract offload must be refused, not dispatched\n${combined}`);
   const errText = `${parsed.error || ''} ${parsed.reason || ''}`;
   assert.match(errText, /strict|contract/i, `refusal must name the strict-contract binding\n${combined}`);
-  // BEFORE task creation: no fleet task create on the stub, no payload written.
+  // BEFORE task creation: no fleet dispatch on the stub, no payload written.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), `no fleet task create for a strict-contract offload\n${calls}`);
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch for a strict-contract offload\n${calls}`);
   assert.ok(!fs.existsSync(w.payload), 'no offload payload may be built for a strict-contract offload');
   // Refusal schema: branch null (the controller's own validator rejects a string branch
   // on a non-committed result) and no false activity counters.
@@ -1119,7 +1119,7 @@ process.exit(0);
   assert.match(errText, /dash|remote|option/i, `the refusal must name the dash/option problem\n${combined}`);
   // No engine ran and no push happened.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), combined);
+  assert.ok(!/^dispatch /m.test(calls), combined);
 });
 
 // ── review MUST-FIX round, take 2 (2026-12-20, Fleet-Task 01MA8BP95HTRAZFBRT3WK4MJRN):
@@ -1149,7 +1149,7 @@ test('offload publish guard: a pushurl diverging from origin is refused before t
   assert.strictEqual(parsed.reason, 'offload_publish_remote_mismatch', combined);
   // BEFORE task creation: the guard runs at payload time, not after submission.
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(!calls.includes('task create'), `no fleet task create for a divergent pushurl\n${calls}`);
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch for a divergent pushurl\n${calls}`);
   // Nothing landed in the "other" repository either.
   const otherHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-pushurl'],
     { cwd: otherDir, encoding: 'utf8', env });
@@ -1332,7 +1332,7 @@ test('offload publish guard: an SCP-style origin with a nested repository path i
   assert.notStrictEqual(parsed.reason, 'offload_publish_remote_mismatch',
     `an SCP-style nested origin must not be classified as a local path\n${combined}`);
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
-  assert.ok(calls.includes('task create'),
+  assert.ok(/^dispatch /m.test(calls),
     `the SCP-style origin must pass the publish guard and create a task\n${combined}\n${calls}`);
   assert.strictEqual(res.status, 0, `the hermetic SCP fetch must finish the run\n${combined}`);
   assert.strictEqual(parsed.status, 'committed',

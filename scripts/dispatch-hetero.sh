@@ -1329,7 +1329,7 @@ IS_PI=0
 IS_CNATIVE=0         # claude-native implementer (first-party Claude CLI, native auth) — owner-confirmation gated
 IS_QODER=0           # Qoder CLI CN. EXPLICIT only; auto never selects it
 CNATIVE_CONFIG_DIR=""  # seeded CLAUDE_CONFIG_DIR (only .credentials.json); removed on every exit path
-CNATIVE_CRED_SOURCE="" # class the seeded credentials came from (env|helper|default|none); recorded as credential_source in the result JSON
+CNATIVE_CRED_SOURCE="" # class the seeded credentials came from (env|helper|none); recorded as credential_source in the result JSON
 # G37 W3: account layer state for claude-native. Prints legacy (no registry, or mode off: the seeded
 # path below is unchanged) | active (registry present: the worker goes through claude-account.js run and
 # the seeded dir is never created) | invalid (registry broken: caller must refuse, nothing is spawned).
@@ -3320,7 +3320,7 @@ NODE
   fi
   local cred_source_fields=""
   case "${CNATIVE_CRED_SOURCE:-}" in
-    env|helper|default|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
+    env|helper|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
   esac
   hetero_log_fallback "$1"
   local _emit_json
@@ -9681,20 +9681,24 @@ fi
 # the frozen contract; refused/failed results carry no branch, so the artifact is the
 # only complete-result channel for them).
 #
-# RECEIVING END — NOT IN THIS REPO YET. The build-host intake adapter is a separate
-# prerequisite ticket (plan 2026-12-20-ctl-dispatch-offload.md §0/§4: the existing
-# scripts/lane-pipe intake supports none of the contract, and this repo deliberately
-# ships no resident receiver of its own). Until that adapter is deployed on the build
-# host, the target seat must be driven BY HAND from the task text:
-#   1. read the task on the target seat (the console / fleet inbox); the payload JSON
-#      is the LAST line of its text (schema 1, kind "hetero_dispatch");
-#   2. run scripts/dispatch-hetero.sh on the build host with the payload's fields as
-#      the corresponding rail flags (--branch, --runner, --model, --effort, --timeout,
-#      --idle-timeout, --publish-branch, …), writing payload.brief to a prompt file
-#      for --prompt-file;
+# RECEIVING END — scripts/offload-intake.js (the build-host intake adapter; the
+# existing scripts/lane-pipe intake supports none of this contract, so the build-host
+# lane drives the adapter, not the raw task text). The adapter does, for one fleet
+# task id:
+#   1. `fleet task show <id> --json`; the payload JSON is the LAST line of the task
+#      text (schema 1, kind "hetero_dispatch") — a mismatching schema/kind, a missing
+#      required field, or a payload whose repo is not a known clone on this host is
+#      DECLINED (reason written on the task, exit 2; the rail is never started and the
+#      adapter never clones a repo itself);
+#   2. runs scripts/dispatch-hetero.sh with the payload's fields as the corresponding
+#      rail flags (--branch, --runner, --model, --effort, --timeout, --idle-timeout,
+#      --hard-timeout, --publish-branch, --run-id, …), writing payload.brief (or the
+#      fleet-fetched brief_ref artifact) to a prompt file for --prompt-file; unknown
+#      payload fields are ignored, never spliced into the command line;
 #   3. after the rail ends: `fleet upload <result.json> --summary …`, then answer on
-#      the SAME task — the terminal receipt line first (`fleet task update`, the
+#      the SAME task — the terminal receipt line FIRST (`fleet task update`, the
 #      progress field), then the `[offload:json] <ref>` comment (`fleet task comment`).
+# Usage, exit codes and seams: the adapter's header; test: scripts/offload-intake.test.sh.
 
 offload_fleet_bin() {
   local b="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
@@ -13798,7 +13802,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       # (credential_source). A result line that is not that shape falls back to the bare-dir contract.
       if _cn_seed_json="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --json-source)"; then
         CNATIVE_CONFIG_DIR="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o.dir==="string"&&o.dir)process.stdout.write(o.dir)}catch{}})' 2>/dev/null || true)"
-        CNATIVE_CRED_SOURCE="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&["env","helper","default","none"].includes(o.source))process.stdout.write(o.source)}catch{}})' 2>/dev/null || true)"
+        CNATIVE_CRED_SOURCE="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&["env","helper","none"].includes(o.source))process.stdout.write(o.source)}catch{}})' 2>/dev/null || true)"
       fi
       if [ -z "${CNATIVE_CONFIG_DIR:-}" ]; then
         CNATIVE_CONFIG_DIR="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}")" || CNATIVE_CONFIG_DIR=""

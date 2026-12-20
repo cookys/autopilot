@@ -90,8 +90,12 @@
 //      (HEAD ancestor of --integration-ref, or the existing patch-id judge; unmerged_content
 //      must not fire), (b) porcelain-clean including untracked non-ignored files,
 //      (c) not live (no flock holder, no process cwd/exe/mapped file inside — the existing
-//      busy judge), (d) last HEAD or file activity older than the recent-activity window
-//      (default 24 h; AUTOPILOT_RESIDUE_RECENT_HOURS=0 leaves unmarked trees kept).
+//      busy judge), (d) AUTOPILOT_RESIDUE_RECENT_HOURS=0 still leaves unmarked trees kept
+//      (the off switch, why no_marker). With the window on, a clean-integrated unmarked tree
+//      is removed regardless of recent activity: its HEAD is inside the integration ref and
+//      its tree is clean, so removing the worktree loses nothing (fleet-co 41×no_marker,
+//      Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK). Recent activity only keeps UNINTEGRATED
+//      unmarked trees — the class gate above (why no_marker), never the window.
 //      Detached HEAD is allowed. Removal is `git worktree remove` (archive-pin first
 //      when HEAD is not a local branch tip, the cmdRemoveSafe path). The branch always stays.
 //      Reason: no_marker_integrated. Kept rows are not an --auto error: rc≠0 only on a real
@@ -1546,21 +1550,11 @@ function noMarkerWorktreeClean(worktree) {
   const lines = st.out ? st.out.split('\n').filter((l) => l) : [];
   return { state: lines.length === 0 ? 'clean' : 'dirty' };
 }
-function noMarkerIdleEnough(repo, w, nowMs) {
-  const rh = recentActivityHours();
-  // Window off (rh==0) keeps the legacy unmarked keep: existing auto suites disable the
-  // window and still assert no_marker. Production default is 24 h, so hangar still reaps.
-  if (!(rh > 0)) return false;
-  const last = recentActivityMs(repo, w.path, w.branch);
-  if (last === null) return false;
-  // Fleet hottree worktrees are build caches reaped by fleet target-lru
-  // (deploy/hot-tree-buildhost.sh and deploy/lib/target-lru.sh). Repeated checkout
-  // keeps rewriting the worktree dir, git HEAD, and index, so they stay inside
-  // the recent-activity window (no_marker_recent). Reap deliberately keeps them;
-  // capacity is fleet LRU's responsibility. Mainline ruling 2026-12-20;
-  // PM 01MA8S6R5N standing.
-  return nowMs - last >= rh * 3600 * 1000;
-}
+// The recent-activity window no longer gates the unmarked path: a clean-integrated unmarked
+// tree is removed regardless of age (Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK), and an unmarked
+// tree that is NOT clean-integrated never reaches the removal judgement (the class gate keeps
+// it with why no_marker). The knob's only remaining role is the rh==0 off switch, checked
+// inline in runAuto.
 // cmdRemoveSafe path: pin detached / non-tip HEAD under refs/archive, then `git worktree remove`
 // without --force so files written after the clean check are kept. When a lifetime lock file
 // exists, flock -n is held across the final cleanliness check, archival, and removal.
@@ -1830,7 +1824,13 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       const cleanNm = noMarkerWorktreeClean(w.path);
       if (cleanNm.state === 'error') { keep(cleanNm.why); failedWorktrees.add(w.path); continue; }
       if (cleanNm.state !== 'clean') { keep('dirty'); continue; }
-      if (!noMarkerIdleEnough(mainPath, w, nowMs)) { keep('no_marker'); continue; }
+      // Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK: the recent-activity window no longer keeps a
+      // clean-integrated unmarked tree — its HEAD is inside the integration ref and its tree
+      // is clean, so removing the worktree loses nothing (fleet-co: 41 clean-integrated
+      // worktrees read no_marker). Unintegrated unmarked trees are kept at the class gate
+      // above, so the window's only remaining role is the off switch: rh==0 keeps every
+      // unmarked tree with why no_marker (legacy behaviour, the existing auto suites).
+      if (!(recentActivityHours() > 0)) { keep('no_marker'); continue; }
       const livePidsNowNm = findLivePids(w.path, { procRoot: procRootDir() });
       const againNm = busyNow(w.path);
       if (livePidsNowNm.length > 0 || againNm.busy) {
@@ -1838,7 +1838,6 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
         keep(why, livePidsNowNm.length > 0 ? { live_pids: livePidsNowNm } : undefined);
         continue;
       }
-      if (!noMarkerIdleEnough(mainPath, w, Date.now())) { keep('no_marker'); continue; }
       const rNm = removeNoMarkerWorktree(mainPath, w, nowMs);
       if (rNm.ok) {
         removed.push({ kind: 'worktree', path: w.path, class: w.class, reason: 'no_marker_integrated', branch: w.branch || null });

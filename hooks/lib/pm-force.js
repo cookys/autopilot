@@ -48,14 +48,17 @@
  * The structural case in hooks/lib/pm-force.test.js pins the four-caller set against the whole
  * hooks/ tree, so a fifth caller fails the test.
  *
- * Audit: one JSON line per bypass at `<live-state base>/pm-force-audit.jsonl`, the base resolved
- * by scripts/lib/live-state-dir.js `resolveLiveDir` (the same live dir the statusline live files
- * live in). The fields are the fleet slice-H set:
+ * Audit: one JSON line per bypass at
+ * `${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/pm-force-audit.jsonl` — the persistent state
+ * home (the same base hooks/_shared/hook-log.js uses), NOT the RAM-backed live-state base, so the
+ * record survives a reboot. AUTOPILOT_PM_FORCE_AUDIT replaces the whole file path; an explicit
+ * AUTOPILOT_LIVE_DIR replaces the directory (the test-isolation knob; a refused override falls
+ * back to the state home). The fields are the fleet slice-H set:
  *   { namespace: 'autopilot', atMs: <ms since epoch>, actor: <PM seat address>,
  *     target: <26-char task id or seat address extracted from the call, else null>,
  *     op: <tool name>, skipped: [<guard names this call was forced through>], reason }
  * The write is best-effort: a failed audit (a refused AUTOPILOT_LIVE_DIR override, an
- * unresolvable live dir, EACCES) must never break a guard — audit() returns null and the
+ * unwritable state home, EACCES) must never break a guard — audit() returns null and the
  * bypass stands (a guard that cannot write its audit still makes its own decision).
  *
  * No new spawn of its own: the seat lookup goes through resolveFleetSeat, which reads the fleet
@@ -408,11 +411,29 @@ function decision(toolName, toolInput, env) {
   };
 }
 
-// The audit file: <live-state base>/pm-force-audit.jsonl, base from scripts/lib/live-state-dir.js.
-// Throws LiveDirRefusedError when an explicit AUTOPILOT_LIVE_DIR override fails its safety checks.
+// The audit file: ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/pm-force-audit.jsonl — the
+// persistent state home (the same base hooks/_shared/hook-log.js uses for hook-log.jsonl), NOT
+// the RAM-backed live-state base: an audit that vanishes on reboot cannot be read back.
+// Override order: AUTOPILOT_PM_FORCE_AUDIT (non-empty) replaces the whole file path; else
+// AUTOPILOT_LIVE_DIR (an explicit live-dir override, the test-isolation knob) replaces the
+// directory — a refused override falls back to the state home instead of throwing; else the
+// state home. The leaf directory is created 0700 and the file appended 0600 by audit().
+// auditFile itself never throws.
+const AUDIT_BASENAME = 'pm-force-audit.jsonl';
 function auditFile(env) {
   const e = env || process.env;
-  return path.join(resolveLiveDir({ env: e }).base, 'pm-force-audit.jsonl');
+  const ovr = String((e && e.AUTOPILOT_PM_FORCE_AUDIT) || '').trim();
+  if (ovr) return ovr;
+  const state = String((e && e.XDG_STATE_HOME) || '').trim()
+    || path.join(String((e && e.HOME) || require('os').homedir()), '.local', 'state');
+  if (e && e.AUTOPILOT_LIVE_DIR) {
+    try {
+      return path.join(resolveLiveDir({ env: e }).base, AUDIT_BASENAME);
+    } catch {
+      return path.join(state, NAMESPACE, AUDIT_BASENAME);
+    }
+  }
+  return path.join(state, NAMESPACE, AUDIT_BASENAME);
 }
 
 // Append one JSON audit line for a bypass and return the file written (null when the write

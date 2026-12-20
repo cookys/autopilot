@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-21-conv-INTAKE.md@0f5025ede8f4e6326788a471aa8ebc42bf61e656#conv-INTAKE",
+  "plan_base_sha": "0f5025ede8f4e6326788a471aa8ebc42bf61e656",
+  "trio_artifact": "trio-conv-INTAKE.json",
+  "pm_ruling": "01MAA0JY869ENRN20DW1QXPTKH",
+  "note": "PM ruling 01MAA0JY869ENRN20DW1QXPTKH: one single-seat SHIP-AS-IS review (of 0a75901a6744987d094edaffd88200085f756aac) counts as implements.",
+  "impl_review": {
+    "reviewer": "cursor/grok-4.7-low",
+    "verdict": "implements",
+    "mechanism_id": "conv-INTAKE",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0a75901a6744987d094edaffd88200085f756aac",
+    "review_verbatim": {
+      "runner": "cursor",
+      "model": "grok-4.7-low",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/offload-intake.test.sh make_repo git identity fixture, throwaway commit/HEAD sha used as payload base_sha, happy-path/wrong-kind/unknown-repo assertions, leak-guard email-pattern surface; evidence=user.email is now placeholder-id (not an address-shaped fixture); make_repo still sets user.name intake-test, commits base.txt, and returns rev-parse HEAD; the test never reads author email; payload A/C bind to SHA_KNOWN and unknown-repo decline still keys off that sha; spec reports main-line offload-intake.test.sh PASS and leak-guard clean; conclusion=the one-line fixture swap does not change test semantics or adapter behavior, prior b287504 SHIP-AS-IS adapter surface is unchanged, and no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-gKRt5G",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "df17f3f13bb6e6edfc56bcf06a1970c2eb22240b4b222b8500e2f706df5a883c",
+      "head_sha": "0a75901a6744987d094edaffd88200085f756aac"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "d1902942fffc80997d1ef8d08383fe316191c9fe",
+      "after": "0bce1aebc14cce48e266a5ca4d24061e9cc2f29c"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "0bab1c884c079c1911d969e0cd4a43302d6b4e43",
+      "after": "999cc77bc593f068355d7e9cf734170b8de1252b"
+    },
+    {
+      "path": "scripts/offload-intake.js",
+      "mode": "100755",
+      "before": null,
+      "after": "b877d1f2de137dae6c5e85225c9b897f61e869b1"
+    }
+  ]
+}

@@ -269,6 +269,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_PM_FORCE_AUDIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/pm-force.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_RESUME_TIMEOUT_S",
       "kind": "env",
       "audience": "internal",

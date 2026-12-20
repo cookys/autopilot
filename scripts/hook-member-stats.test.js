@@ -242,17 +242,29 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
 test('e2e: real guard-stats emitted by hook-log armStats pairs cleanly in hook-member-stats', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-e2e-pair-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // 3154cc728b (p0-audit-w3-hooks, 單 01MA7RFXMA8ZG3DVJ1KD75PP69) removed the
+  // work-order blocking from fleet-send-work-order-guard, so the block→allow
+  // transition now goes through the still-live dispatch Size check: the same
+  // dispatch (same session, tool, tool_input => same digest) is blocked with
+  // the pm-dispatch-plan-guard opt-in on and allowed with it off.
+  const pmwork = path.join(home, 'pmwork');
+  fs.mkdirSync(path.join(pmwork, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(pmwork, '.git', 'HEAD'), 'ref: refs/heads/develop\n');
+  fs.mkdirSync(path.join(pmwork, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(pmwork, '.claude', 'console.json'),
+    JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const hook = path.join(__dirname, '..', 'hooks', 'fleet-send-work-order-guard.js');
   const payload = JSON.stringify({
     session_id: 'e2e-pair-session',
-    tool_name: 'mcp__fleet__send',
-    tool_input: { to: 'a/b/c', content: '請做 X 然後回報 E2E_CANARY_NO_LEAK' },
+    cwd: pmwork,
+    tool_name: 'mcp__fleet__dispatch',
+    tool_input: { to: 'a/b/c', task: 'Engine: claude | Role: implementer | Lane: e2e\n\nE2E_CANARY_NO_LEAK' },
   });
-  // First call: blocked by guard
+  // First call: opt-in on, no Size -> blocked by guard
+  execFileSync(process.execPath, [hook], { input: payload, env: { ...env, AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1' }, encoding: 'utf8' });
+  // Second call: opt-in off, same digest -> allowed
   execFileSync(process.execPath, [hook], { input: payload, env, encoding: 'utf8' });
-  // Second call: same session, tool, digest within 60s, allowed
-  execFileSync(process.execPath, [hook], { input: payload, env: { ...env, AUTOPILOT_SEND_WORK_ORDER_GUARD: 'off' }, encoding: 'utf8' });
 
   const statsRaw = fs.readFileSync(path.join(home, '.local/state/autopilot/guard-stats.jsonl'), 'utf8');
   assert.ok(!statsRaw.includes('E2E_CANARY_NO_LEAK'));

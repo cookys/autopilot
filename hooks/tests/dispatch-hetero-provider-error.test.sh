@@ -10,6 +10,21 @@ unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT
 export AUTOPILOT_STRIKE_WRITER=off
 export ENGINE_CAPABILITY_DIR="$(mktemp -d "$TEST_TMP/cap.XXXXXX")"
 export DISPATCH_QUIET=1
+# lib.sh exports the shared stub AUTOPILOT_FLEET_TASK, so every dispatch-hetero run in this
+# suite resolves the SAME ticket. Without a per-suite lock dir they flock the machine-wide
+# default (/tmp/autopilot-ticket-locks-<uid>) and any concurrent holder of that stub ticket
+# (another parallel suite, a live dispatch) answers lane_busy exit 0 before the runner starts.
+# Pin a suite-owned dir, the same sanctioned override dispatch-hetero-ctl-no-local-gate uses.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+# 489214c616 made every non-Claude worker (opencode, agy) refuse unless a bwrap home-deny
+# sandbox can start. A host whose kernel forbids unprivileged user namespaces fails that
+# probe, and the suite would then go red for a reason unrelated to provider-error
+# classification. Probe once and disable the deny sandbox ONLY when bwrap cannot start —
+# the same isolation codex-effort-cap uses. Never a skip: every case still runs either way.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 SBX="$TEST_TMP/repo"

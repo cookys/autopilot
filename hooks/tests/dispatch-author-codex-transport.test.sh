@@ -18,6 +18,22 @@ printf '%s' "$PROMPT_SECRET" > "$PROMPT_FILE"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 
+# Hermetic worker isolation: this suite exercises the D0-T TRANSPORT contract (channel
+# separation, private artifacts, chrome anchoring, session projection) through a fake binary
+# whose observation files live in $TEST_TMP. On a host where bwrap can start, the
+# nonclaude-home-deny sandbox wraps the fake in `bwrap --ro-bind / /` with only the run dir,
+# CODEX_HOME and the deny scratch writable — every $TEST_TMP observation write then fails, and
+# the bash "Permission denied" lines land on the fake's stderr fd, i.e. INSIDE the retained
+# stderr artifact, polluting the chrome frame and reding the whole matrix (runner_failed,
+# zero runner attempts). The deny overlay is a different layer with its own suites; disable it
+# here (same convention as dispatch-foreman, codex-effort-cap, _keep-tmp). The mount-isolation
+# prefix is host-detected (private_ns / no_root / refuse) and would make the matrix depend on
+# the host's userns/sudo/capability state; pin no_root (empty prefix) like cursor-broker-runner
+# and dispatch-hetero-ticket-lock. The worker-mount sections below still test detection and the
+# prefixes explicitly — they scrub both pins with `env -u` for that reason.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+export WORKER_MOUNT_FORCE_MODE=no_root
+
 UUID_A="11111111-1111-4111-8111-111111111111"
 UUID_B="22222222-2222-4222-9222-222222222222"
 CANDIDATE_BYTES=$'TRANSPORT-CANDIDATE\r\nline-two'

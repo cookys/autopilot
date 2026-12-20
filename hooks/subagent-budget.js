@@ -672,6 +672,10 @@ function readUsageRows(files, now) {
   return { rows, failed };
 }
 
+// 已知限制（PM 01MA8S6R5N 裁定：不可達邊角，只記註解、不修）：歷史檔整檔損壞但仍可寫入時，每次派工的事件先
+// 寫入（recordLaneDispatch）後才由本函數解析，新寫入的有效行會掩蓋先前的壞行，整檔損壞不會被偵測——只要檔內
+// 還有一行有效，readHistoryRows 就不報 failed，近 7 天安靜時校準上限可能低到 1（floor(p90*1.25)）而不是預設 40。
+// 此檔只由本 hook 寫入，整檔損壞需磁碟故障或外部竄改，正常操作達不到。
 // Per-day dispatch counts of one lane over the DISPATCH_CALIBRATION COMPLETED days preceding `now` (today excluded:
 // the day's own growing count must not move the ceiling during the spike it is meant to catch). Two sources merge:
 //   1. the dispatch-history events of this hook: {lane, id, day, corr}. The daily count is the number of DISTINCT ids

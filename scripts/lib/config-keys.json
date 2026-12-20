@@ -13212,19 +13212,6 @@
       "note": "Overrides the scripts/lib/local-impl-slot.js path that redo-dispatch.js probes for a local engine; for isolated testing."
     },
     {
-      "name": "AUTOPILOT_ONESHOT_EXEMPTIONS_FILE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/claude-home-read-guard.js"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Overrides the oneshot tool-exemptions list read by claude-home-read-guard.js (default hooks/lib/oneshot-tool-exemptions.json); unreadable or malformed means no exemption (fail closed)."
-    },
-    {
       "name": "AUTOPILOT_OPENCODE_CHECK_ONLY",
       "kind": "env",
       "audience": "internal",

@@ -1,9 +1,16 @@
 /**
  * matcher-reachability.test.js — every hooks.json registration at 2997a67801
- * (the tree before the zero-classify patrol) must still run for the tools that
- * matcher selected. A stem counts as reached when a current command is that
- * script, or when a matching command starts opt-in-multiplexer (directly or as
- * a post-tool-chain member) and EVENT_TABLE names the stem for that tool.
+ * (the tree before the zero-classify patrol) whose hook script still ships in
+ * the tree must still run for the tools that matcher selected. A stem counts as
+ * reached when a current command is that script, or when a matching command
+ * starts opt-in-multiplexer (directly or as a post-tool-chain member) and
+ * EVENT_TABLE names the stem for that tool.
+ *
+ * A base stem whose script was deleted on purpose is exempt: waiting-typed-guard
+ * and fleet-quota-wait-guard were removed in e299289f10 (lane/h05) and
+ * fleet-dispatch-class in 8e3edb84ec (lane/h03), both P0 刪誤擋 removals under
+ * ticket 01MA7Q5280E081C83MCY7SBA7E. A stem that still ships a script but lost
+ * its registration is still a gap.
  *
  * A second opt-in-multiplexer command on PreToolUse or PostToolUse is not
  * added: the `.*` chain is already the one multiplexer registration for that
@@ -87,6 +94,11 @@ function loadJsonFromGit(rev, rel) {
   return JSON.parse(raw);
 }
 
+function stemStillShipped(stem) {
+  return fs.existsSync(path.join(ROOT, 'hooks', `${stem}.js`))
+    || fs.existsSync(path.join(ROOT, 'hooks', `${stem}.sh`));
+}
+
 function gapsFor(baseHooks, currentHooks) {
   const gaps = [];
   for (const event of Object.keys(baseHooks)) {
@@ -104,6 +116,7 @@ function gapsFor(baseHooks, currentHooks) {
       for (const tool of probesFor(group.matcher)) {
         const reached = reachedStems(currentHooks, event, tool);
         for (const stem of stems) {
+          if (!stemStillShipped(stem)) continue;
           if (!reached.has(stem)) {
             gaps.push(`${event} matcher=${group.matcher || '∅'} tool=${tool || '∅'} stem=${stem}`);
           }

@@ -371,6 +371,12 @@
 #                                              #   own hands/<run>/ namespace for every hand).
 #       [--retain-owner <id> --retain-reason <text> --retain-until <epoch>]
 #       [--reuse-worktree <absolute-path>]      # campaign repair: reuse an exact retained
+#       [--resume-on-timeout]                   # depth0-H (c): a timeout that left a clean
+#                                                # candidate commit re-dispatches ONCE on the
+#                                                # same branch from candidate_ref (worktree
+#                                                # HEAD); the final result carries
+#                                                # resumed_from_run + resume_count. A second
+#                                                # timeout is terminal (cap: one resume).
 #       [--reuse-branch]                        # re-dispatch onto a branch the branch owner
 #                                                # already created (ticket-run's round-2 ladder
 #                                                # and timeout re-dispatch; env
@@ -999,6 +1005,20 @@ case "$BRANCH_REUSE" in
 esac
 EXPECTED_WORKTREE_INSTANCE=""
 RESUME_SESSION_ID=""
+# depth0-H (c): timeout resume. RESUME_ON_TIMEOUT is the run's continue-dispatch flag
+# (--resume-on-timeout). RESUME_COUNT / RESUMED_FROM_RUN are re-exec markers set by
+# maybe_resume_on_timeout: the resumed run ATTACHES to its timed-out predecessor's identity
+# (same _cont_action resume semantics — the prior run id rides through, no new mechanism),
+# and the cap (one resume) is enforced by the marker, so a second timeout is terminal.
+RESUME_ON_TIMEOUT=0
+RESUME_COUNT=0
+RESUMED_FROM_RUN=""
+if [[ "${AUTOPILOT_RESUME_COUNT:-0}" =~ ^[1-9][0-9]*$ ]]; then
+  RESUME_COUNT="${AUTOPILOT_RESUME_COUNT}"
+fi
+if [ -n "${AUTOPILOT_RESUMED_FROM_RUN:-}" ] && [[ "${AUTOPILOT_RESUMED_FROM_RUN}" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
+  RESUMED_FROM_RUN="${AUTOPILOT_RESUMED_FROM_RUN}"
+fi
 PROVIDER_SESSION_ID=""
 PROVIDER_SESSION_REUSED=0
 WORKTREE_REUSED=0
@@ -3002,6 +3022,17 @@ NODE
   [ "${SANDBOX:-off}" = "bwrap" ] && sandbox_fields=", \"sandbox\": $(sandbox_json), \"sandbox_blocked_writes\": ${SANDBOX_BLOCKED:-0}, \"sandbox_blocked_samples\": ${SANDBOX_BLOCKED_SAMPLES:-[]}"
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && sandbox_fields="$sandbox_fields, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(_flat_json_escape "$ENDPOINT")\""
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ -n "${GATEWAY_TOKEN_SOURCE:-}" ] && sandbox_fields="$sandbox_fields, \"gateway_token\": \"$(_flat_json_escape "$GATEWAY_TOKEN_SOURCE")\""
+  # depth0-H (a): additive field — the tip-verify / repo-gate executables resolved against
+  # the PATH the worker runs with (under bwrap: the sandbox PATH, incl. the broker bin;
+  # otherwise the inherited PATH). Resolvable -> absolute path, else "missing". Existing
+  # fields are untouched; a resolution failure never fails the run (observation only).
+  local gate_bins_fields=", \"sandbox_gate_bins\": $(sandbox_gate_bins_json "${SANDBOX_GATE_PATH:-$PATH}")"
+  # depth0-H (c): additive — present ONLY on a resumed run (its timed-out predecessor's
+  # identity rides through, _cont_action resume semantics). First dispatch omits both keys.
+  local resume_fields=""
+  if [ -n "${RESUMED_FROM_RUN:-}" ]; then
+    resume_fields=", \"resumed_from_run\": \"$(_flat_json_escape "$RESUMED_FROM_RUN")\", \"resume_count\": ${RESUME_COUNT:-0}"
+  fi
   local fell_back_fields=""
   fell_back_fields="$(fell_back_json_suffix)"
   local tip_verify_fields=""
@@ -3065,7 +3096,7 @@ NODE
   fi
   hetero_log_fallback "$1"
   local _emit_json
-  _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
+  _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
     "$1" "$runner" "$(_flat_json_escape "$MODEL")" "$CONTAINMENT" "$contained_json" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
     "$commit_json" "${3:-0}" "${4:-0}" "${5:-0}" \
     "$wt_json" "$(_flat_json_escape "${LOG:-}")" "$err_json" \
@@ -3076,7 +3107,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}" "$gate_bins_fields$resume_fields")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -4021,6 +4052,7 @@ die_capability() {
 # is edit-only and the rail (outside the sandbox) does the commit. Network is untouched.
 SANDBOX_PREFLIGHT_ERROR=""
 SANDBOX_WT_PATH=""     # the worktree path kept for the result/manifest (WT is cleared when the worktree is reaped)
+SANDBOX_GATE_PATH=""     # depth0-H (a): the effective PATH the sandboxed worker runs with (bwrap: broker bin + inherited; set by sandbox_setup). Empty -> emit falls back to $PATH
 SANDBOX_TMP_PATH=""    # the scratch dir path kept for the result/manifest after SANDBOX_TMP is removed
 SANDBOX_OUTBOX_PATH="" # the outbox leaf kept for the result/manifest/lane end line (SANDBOX_OUTBOX is never reaped, so both name the same live dir)
 sandbox_preflight() {
@@ -4363,6 +4395,12 @@ sandbox_setup() {
   # sandbox_setup is only reached with them unset, but the deny-prefix path (and any future
   # env carrier) must not resurrect TMUX / TMUX_PANE / TMUX_TMPDIR inside the sandbox.
   SANDBOX_ARGV+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
+  # depth0-H (a): the PATH the sandboxed worker actually runs with. bwrap inherits the
+  # dispatcher's env (no --clearenv); the only PATH rewrite is the FLEET_READONLY broker
+  # bin, so the effective PATH is the broker bin (when present) over the inherited PATH.
+  # sandbox_gate_bins_json (in emit) resolves the gate executables against this.
+  SANDBOX_GATE_PATH="$PATH"
+  [ -n "${FLEET_BROKER_DIR:-}" ] && SANDBOX_GATE_PATH="$FLEET_BROKER_DIR/bin:$SANDBOX_GATE_PATH"
   SANDBOX_ARGV+=(--chdir "$WT" --)
   return 0
 }
@@ -4663,6 +4701,68 @@ NODE
   rm -f -- "$out" "$cfg_path"
 }
 
+# _gb_json_escape: JSON string-escape a value (backslash, then double quote). Gate-bin values
+# are absolute paths, so these two substitutions are sufficient (control characters do not
+# occur in paths). Kept tiny and dependency-free so the gate-bins test can lift the pair
+# verbatim out of this script.
+_gb_json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+# sandbox_gate_bins_json <PATH>: emit the additive `sandbox_gate_bins` result object —
+# depth0-H (a): the executables the tip verification and repo gates invoke, resolved against
+# the PATH the sandboxed worker runs with ($1; empty = current PATH):
+#   - node/git/bash/timeout: first executable match walking the PATH directories;
+#   - the repo scripts/ gate entry points: checked against $SELF_DIR (the host root is bound
+#     read-only into the bwrap sandbox, so they are visible at their host paths).
+# Each key maps to the resolved absolute path, or "missing" when unresolvable. Observation
+# only: never fails the run, never touches an existing result field.
+sandbox_gate_bins_json() {
+  local _path="${1:-$PATH}"
+  local _name _dir _rest _val _out="" _first=1
+  local -a _gate_bins=(node git bash timeout)
+  local -a _gate_scripts=(
+    affected-suites.js
+    completeness-scan.sh
+    check-redispatch-prompt.sh
+    check-phase-review-receipt.js
+    check-unmerged-ship.js
+  )
+  for _name in "${_gate_bins[@]}"; do
+    _val=""
+    _rest="$_path"
+    while [ -n "$_rest" ]; do
+      _dir="${_rest%%:*}"
+      case "$_rest" in *:*) _rest="${_rest#*:}" ;; *) _rest="" ;; esac
+      [ -n "$_dir" ] || continue
+      if [ -x "$_dir/$_name" ] && [ ! -d "$_dir/$_name" ]; then
+        _val="$_dir/$_name"
+        break
+      fi
+    done
+    if [ -n "$_val" ]; then
+      _val="$(_gb_json_escape "$_val")"
+    else
+      _val="missing"
+    fi
+    if [ "$_first" -eq 1 ]; then _first=0; else _out="$_out, "; fi
+    _out="$_out\"$_name\": \"$_val\""
+  done
+  for _name in "${_gate_scripts[@]}"; do
+    if [ -f "$SELF_DIR/$_name" ]; then
+      _val="$(_gb_json_escape "$SELF_DIR/$_name")"
+    else
+      _val="missing"
+    fi
+    if [ "$_first" -eq 1 ]; then _first=0; else _out="$_out, "; fi
+    _out="$_out\"$_name\": \"$_val\""
+  done
+  printf '{"%s"}' "$_out"
+}
+
 # sandbox_json: the `sandbox` object for the result JSON and the manifest.
 sandbox_json() {
   local denied="\"unknown\"" tmp="${SANDBOX_TMP_PATH:-<per-dispatch scratch dir>}"
@@ -4930,6 +5030,78 @@ maybe_redispatch_cloud_busy() {
   [ "${1:-}" = "engine_unavailable" ] || return 1
   [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] || return 1
   redispatch_cloud_default_busy
+}
+
+# depth0-H (c): timeout resume. A timeout that left a clean candidate commit
+# (candidate_ref == worktree HEAD, OUTCOME_STATUS failure + WORKER_TIMED_OUT) re-dispatches
+# ONCE on the same branch from candidate_ref when the run carried --resume-on-timeout.
+# Same rebuild-from-ORIG_ARGS + exec pattern as the redispatch re-execs above; the resumed
+# run ATTACHES to its predecessor (the _cont_action resume semantics: the prior run id rides
+# through AUTOPILOT_RESUMED_FROM_RUN, the child gets its own run id — --run-id is dropped),
+# and the cap is one: RESUME_COUNT is the lineage counter, so a second timeout sees
+# RESUME_COUNT>=1 and stays terminal (no further re-exec). The predecessor's result is
+# already on stdout; this re-exec's result is the final one and carries
+# resumed_from_run + resume_count (emit reads the markers).
+maybe_resume_on_timeout() {
+  [ "$OUTCOME_STATUS" = "failure" ] || return 1
+  [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] || return 1
+  [ -n "${OUTCOME_COMMIT:-}" ] || return 1     # candidate_ref non-empty
+  [ "$RESUME_ON_TIMEOUT" = "1" ] || return 1
+  [ "${RESUME_COUNT:-0}" -lt 1 ] || return 1   # cap: second timeout is terminal
+  [ -n "${WT:-}" ] && [ -d "${WT:-}" ] || return 1
+  [ -n "${DISPATCH_RUN_ID:-}" ] || return 1
+  local -a args=()
+  local i=0 a saw_base=0 _inst=""
+  while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
+    a="${ORIG_ARGS[$i]}"
+    case "$a" in
+      --base)
+        args+=(--base "$OUTCOME_COMMIT"); saw_base=1; i=$((i + 2)) ;;
+      --base=*)
+        args+=(--base "$OUTCOME_COMMIT"); saw_base=1; i=$((i + 1)) ;;
+      --run-id) i=$((i + 2)) ;;          # the child gets a fresh run id; the predecessor's
+      --run-id=*) i=$((i + 1)) ;;        # id rides in AUTOPILOT_RESUMED_FROM_RUN
+      *) args+=("$a"); i=$((i + 1)) ;;
+    esac
+  done
+  [ "$saw_base" -eq 1 ] || args+=(--base "$OUTCOME_COMMIT")
+  # The timed-out attempt still owns the worktree (and its lock): close our fds so the
+  # child's --reuse-worktree flock cannot self-deadlock, then hand the path over — its
+  # HEAD IS candidate_ref, so the reuse checks (branch, HEAD == --base, clean) hold.
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    exec {WT_LOCK_FD}>&- || true
+    WT_LOCK_FD=""
+  fi
+  if [ -n "${WT_BUDGET_LOCK_FD:-}" ]; then
+    exec {WT_BUDGET_LOCK_FD}>&- || true
+    WT_BUDGET_LOCK_FD=""
+  fi
+  _inst="$(node - "$WT" <<'NODE'
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const worktree = path.resolve(process.argv[2]);
+const stat = fs.statSync(worktree, { bigint: true });
+process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
+  birthtime_ns: stat.birthtimeNs.toString(),
+  device: stat.dev.toString(),
+  inode: stat.ino.toString(),
+  schema: 1,
+  worktree,
+})).digest('hex'));
+NODE
+  )" || true
+  args+=(--reuse-worktree "$WT")
+  [ -n "$_inst" ] && args+=(--expected-worktree-instance "$_inst")
+  [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
+  export AUTOPILOT_RESUME_REDISPATCH=1
+  export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
+  export AUTOPILOT_RESUMED_FROM_RUN="$DISPATCH_RUN_ID"
+  printf 'dispatch-hetero: resume-on-timeout: re-dispatching %s from candidate %s (predecessor run %s, resume %s/1)\n' \
+    "$BRANCH" "$OUTCOME_COMMIT" "$DISPATCH_RUN_ID" "${RESUME_COUNT:-0}" >&2
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+  exec "$0" "${args[@]}" < /dev/null
+  return 1
 }
 
 die_dev_flow_admission() {
@@ -5404,6 +5576,7 @@ while [ $# -gt 0 ]; do
     --retain-until) RETENTION_EXPIRES_AT="${2:-}"; shift 2 ;;
     --reuse-worktree) REUSE_WORKTREE="${2:-}"; shift 2 ;;
     --reuse-branch) REUSE_BRANCH=1; shift ;;
+    --resume-on-timeout) RESUME_ON_TIMEOUT=1; shift ;;
     --expected-worktree-instance) EXPECTED_WORKTREE_INSTANCE="${2:-}"; shift 2 ;;
     --resume-session) RESUME_SESSION_ID="${2:-}"; shift 2 ;;
     --skill-mode) SKILL_MODE="${2:-}"; shift 2 ;;
@@ -5426,10 +5599,11 @@ while [ $# -gt 0 ]; do
 done
 
 # --- lane closeout hook: flag validation (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
-# A redispatch re-exec (endpoint fallback, busy retry, bench-window) carries the hook flags but
+# A redispatch re-exec (endpoint fallback, busy retry, bench-window, timeout resume) carries
+# the hook flags but
 # the hook belongs to the FINAL accepted process only: a mid-run redispatch must not trigger
 # closeout (item 4). Mark it so the preconditions below and the hook gate both stand down.
-if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
+if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ] || [ "${AUTOPILOT_RESUME_REDISPATCH:-}" = "1" ]; then
   AFTER_RUN_REEXEC=1
 fi
 # A redispatch re-exec carries the hook flags but a NON-FINAL one stands down entirely (item 4):
@@ -6886,7 +7060,9 @@ fi
 if [ -n "$REUSE_WORKTREE" ]; then
   # busy_at_run reuses the worktree the failed local attempt already prepared.
   # That path is not an operator --keep-worktree lease.
-  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ]; then
+  # depth0-H (c): a timeout resume reuses the worktree the timed-out attempt left
+  # (candidate commit at its HEAD) — same non-lease reuse as busy_at_run.
+  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" != "1" ]; then
     [ "$KEEP" -eq 1 ] || die_precondition "--reuse-worktree requires --keep-worktree"
   fi
   [[ "$REUSE_WORKTREE" = /* ]] || die_precondition "--reuse-worktree must be absolute"
@@ -9403,7 +9579,9 @@ NODE
     || die_precondition "retained worktree root identity mismatch"
   # busy_at_run reuses the worktree this process just prepared. The failure path
   # stamps a residue lease; that stamp is not an operator --keep-worktree lease.
-  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ]; then
+  # depth0-H (c): the timeout resume carries AUTOPILOT_RESUME_REDISPATCH and skips the
+  # same lease match for the same reason (the residue stamp belongs to the predecessor).
+  if [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] && [ "${AUTOPILOT_RESUME_REDISPATCH:-}" != "1" ]; then
     [ "$_WT_MARKER_RETENTION_OWNER" = "$RETENTION_OWNER" ] \
       || die_precondition "retained worktree lease owner mismatch"
     [ "$_WT_MARKER_RETENTION_REASON_SHA256" = "$RETENTION_REASON_SHA256" ] \
@@ -14375,7 +14553,7 @@ dispatch_detached_run() {
       DISPATCH_WRITE_MODE_MISMATCH_JSON WRITE_MODE_WARNED DISPATCH_WRITE_MODE_MISMATCH_WARNED \
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
-      TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID 2>/dev/null
+      TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID SANDBOX_GATE_PATH RESUME_ON_TIMEOUT RESUME_COUNT RESUMED_FROM_RUN 2>/dev/null
     declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
     # Hands boundary gates (item (E)): the pre-hands main-checkout fingerprint MUST cross the
     # detach boundary as the parent measured it, and the push-blocking env with it.
@@ -14433,7 +14611,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
+    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
@@ -14509,6 +14687,22 @@ dispatch_detached_run() {
       if [ "$_busy_retry" = "1" ]; then
         CLASSIFIED_ERROR="endpoint_busy"
         maybe_redispatch_cloud_busy engine_unavailable
+      fi
+    fi
+    # depth0-H (c): the detach-mode twin of the inline-tail hook. The detached child has
+    # already emitted the result; when it is a timeout that left a candidate commit and the
+    # run asked for it, re-dispatch once from there. Cap still one: RESUME_COUNT rides the
+    # re-exec marker, so a timed-out RESUMED run stays terminal here as well.
+    if [ "${RESUME_ON_TIMEOUT:-0}" = "1" ]; then
+      _resume_seed="$(node -e 'let o; try { o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { o={}; } process.stdout.write(o.status==="failure" && o.timed_out===true && typeof o.commit==="string" && o.commit ? o.commit+" "+(typeof o.run_id==="string"?o.run_id:"") : "");' "$RESULT_FILE" 2>/dev/null || true)"
+      if [ -n "$_resume_seed" ]; then
+        OUTCOME_STATUS="failure"
+        WORKER_TIMED_OUT=1
+        read -r OUTCOME_COMMIT _resume_seed_run <<<"$_resume_seed"
+        if [ -n "${_resume_seed_run:-}" ]; then
+          DISPATCH_RUN_ID="$_resume_seed_run"   # the resumed run refers to the child's identity
+        fi
+        maybe_resume_on_timeout
       fi
     fi
     cat "$RESULT_FILE"; printf '\n'
@@ -14687,6 +14881,9 @@ fi
 manifest_stamp_usage "$OUTCOME_STATUS"
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || node "$SELF_DIR/lib/dispatch-strike.js" --task "$HETERO_FLEET_TASK_ID" >&2 || true
 maybe_redispatch_cloud_busy "$OUTCOME_STATUS"
+# depth0-H (c): after emit has published the timed-out attempt's result, re-dispatch once
+# from its candidate commit when the run asked for it (cap: one; second timeout is terminal).
+maybe_resume_on_timeout
 if [ -n "$RC_ALARM_LABEL" ]; then
   _rc_alarm_rc="$OUTCOME_EXIT"
   case "$OUTCOME_STATUS" in committed|no_op) ;; *) [ "$_rc_alarm_rc" -ne 0 ] || _rc_alarm_rc=1 ;; esac

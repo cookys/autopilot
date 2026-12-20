@@ -884,6 +884,43 @@ test('(m) --fleet + gateway: fleet merges first, remote counts survive, gw total
   }
 });
 
+test('--fleet parses live {name, seats:[...]} from metrics fleet and lists remote seats', async () => {
+  // Live CLI shape (courier/crates/cli/src/seat_metrics.rs execute_fleet): {"name", "seats":[get-row...]}.
+  // Each seats[] row is {seat, name, values, window_s, at_ms, age_s, stale, namespace, courier}.
+  const bin = fakeFleet(JSON.stringify({
+    name: 'seat.local_dispatch',
+    seats: [{
+      seat: 'remote-seat', name: 'seat.local_dispatch',
+      values: { running: 4, done_today: 9, refills_today: 2 },
+      window_s: 600, at_ms: 1, age_s: 1, stale: false, namespace: 'ns', courier: 'c1',
+    }],
+  }));
+  const dir = seed([row('seats-1', 'local-seat', { status: 'running', started_at: T(300), ended_at: null })]);
+  const env = { AUTOPILOT_FLEET_BIN: bin };
+  const out = await boardAsync(['--state-dir', dir, '--fleet'], env);
+  assert.strictEqual(cell(out, 'remote-seat').running_local, 4, 'the live seats[] row merged as a remote seat');
+  assert.strictEqual(cell(out, 'remote-seat').handed_in_today, 9);
+  assert.strictEqual(cell(out, 'remote-seat').refills_today, 2);
+  assert.strictEqual(cell(out, 'remote-seat').source, 'remote');
+  assert.strictEqual(out.fleet_local_used, 5);
+  const argv = fleetArgv(bin);
+  assert.match(argv, /^metrics fleet seat\.local_dispatch --json$/m);
+});
+
+test('--fleet empty live seats prints the no-publish hint, not unexpected shape', async () => {
+  const bin = fakeFleet(JSON.stringify({ name: 'seat.local_dispatch', seats: [] }));
+  const dir = seed([row('empty-1', 'local-seat', { status: 'running', started_at: T(300), ended_at: null })]);
+  const env = { AUTOPILOT_FLEET_BIN: bin };
+  const plain = await runAsync(['--state-dir', dir, '--fleet'], env);
+  assert.strictEqual(plain.status, 0, plain.stderr);
+  assert.match(plain.stderr, /^fleet 上尚無席位發佈 seat\.local_dispatch$/m, `empty seats hint: ${plain.stderr}`);
+  assert.doesNotMatch(plain.stderr, /unexpected JSON shape/, 'empty seats is a successful read, not a shape error');
+  assert.ok(plain.stdout.includes('local-seat'), 'the local board still prints');
+  const out = await boardAsync(['--state-dir', dir, '--fleet'], env);
+  assert.strictEqual(cell(out, 'local-seat').running_local, 1);
+  assert.strictEqual(out.seats.some((s) => s.source === 'remote'), false);
+});
+
 test('--fleet parses {rows:[...]} from metrics fleet and does not call metrics current', async () => {
   const bin = fakeFleet(JSON.stringify({
     rows: [{ seat: 'remote-seat', name: 'seat.local_dispatch', values: { running: 3, done_today: 1, refills_today: 0 }, window_s: 600, at_ms: 1, age_s: 1, stale: false }],

@@ -62,7 +62,11 @@ function commandStems(cmd) {
   if (chain) return chain.members.filter((stem) => stem !== 'opt-in-multiplexer');
   const wrapped = String(cmd).match(/fleet-hook-run\.sh\s+([A-Za-z0-9_-]+)/);
   if (wrapped) return [wrapped[1]];
-  const direct = String(cmd).match(/hooks\/([A-Za-z0-9_-]+)\.js/);
+  // A registration may run a pure-sh prefilter (hooks/<stem>.sh) that execs hooks/<stem>.js for
+  // every input it cannot prove silent (ticket 01M9V94HT5PSXH5PH9X1P428SF). The stem is the same
+  // either way, so match .js and .sh alike — the same shape check-hook-inventory.js and
+  // hook-harness-matrix.js use.
+  const direct = String(cmd).match(/hooks\/([A-Za-z0-9_-]+)\.(?:js|sh)\b/);
   if (!direct || direct[1] === 'opt-in-multiplexer') return [];
   return [direct[1]];
 }

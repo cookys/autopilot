@@ -119,7 +119,13 @@ function fetchRoute(runner, member, route, sinceId, maxPages, stats, gaps) {
   const pages = [];
   let args = first;
   for (let n = 0; n < maxPages; n += 1) {
-    const p = runner(args);
+    let p;
+    try {
+      p = runner(args);
+    } catch (e) {
+      gaps.push({ kind: '來源缺口', reason: String(e && e.message || e) });
+      break;
+    }
     stats.pages += 1;
     if (!p || !Array.isArray(p.messages)) break;
     pages.push(p);
@@ -186,16 +192,21 @@ function fill({ snapshot, runner, loadOriginal, path: file, maxPages = MAX_PAGES
 
   for (const u of snap.unread || []) consider(u, true);
 
-  let pages = [];
+  let sincePages = [];
   try {
-    const sincePages = fetchRoute(runner, member, 'since', snap.tail_id, maxPages, stats, gaps);
+    sincePages = fetchRoute(runner, member, 'since', snap.tail_id, maxPages, stats, gaps);
     stats.since_pages = sincePages.length;
-    const unseenPages = fetchRoute(runner, member, 'unseen', null, maxPages, stats, gaps);
-    stats.unseen_pages = unseenPages.length;
-    pages = [...sincePages, ...unseenPages];
   } catch (e) {
     gaps.push({ kind: '來源缺口', reason: String(e && e.message || e) });
   }
+  let unseenPages = [];
+  try {
+    unseenPages = fetchRoute(runner, member, 'unseen', null, maxPages, stats, gaps);
+    stats.unseen_pages = unseenPages.length;
+  } catch (e) {
+    gaps.push({ kind: '來源缺口', reason: String(e && e.message || e) });
+  }
+  const pages = [...sincePages, ...unseenPages];
 
   let highWater = typeof snap.high_seq === 'number' ? snap.high_seq : 0;
   const seenSeq = new Set();

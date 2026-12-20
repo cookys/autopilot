@@ -282,6 +282,47 @@ test('page cap: runner that always returns truncated/cut stops and reports a gap
   assert.ok(r.stats.pages >= 1);
 });
 
+test('partial fetch: --since pages stay injected when --unseen or later --before throws, times out, or returns non-JSON', () => {
+  const failures = [
+    { name: 'throw', fail: () => { throw new Error('fleet recent exit 1'); } },
+    { name: 'timeout', fail: () => { const e = new Error('spawnSync fleet ETIMEDOUT'); e.code = 'ETIMEDOUT'; throw e; } },
+    { name: 'non-JSON', fail: () => { JSON.parse('not-json'); } },
+  ];
+
+  for (const { name, fail } of failures) {
+    const file = tmpFile(`unseen-${name}.json`);
+    const tail = msg(10, { fyi: true, content: 'TAIL FYI KEEP' });
+    saveSnapshot({ page: page([msg(9), tail]), path: file });
+    const runner = (args) => {
+      if (args.includes('--unseen')) fail();
+      return page([tail, msg(11, { fyi: true, content: 'SINCE FYI KEEP' })], { high_water: 11 });
+    };
+    const r = fill({ snapshot: loadSnapshot(file), runner, loadOriginal: () => null, path: file });
+    assert.ok(r.items.some((i) => i.message_id === ID(10) && i.content === 'TAIL FYI KEEP'), `${name} unseen: tail FYI must stay`);
+    assert.ok(r.items.some((i) => i.message_id === ID(11) && i.content === 'SINCE FYI KEEP'), `${name} unseen: since FYI must stay`);
+    assert.ok(r.gaps.some((g) => g.kind === '來源缺口'), `${name} unseen: gap must be 來源缺口`);
+    assert.ok(r.stats.since_pages >= 1, `${name} unseen: since pages must be kept`);
+  }
+
+  for (const { name, fail } of failures) {
+    const file = tmpFile(`before-${name}.json`);
+    const tail = msg(10, { fyi: true, content: 'TAIL FYI PAGE1' });
+    const readFyi = msg(7, { fyi: true, content: 'READ FYI PAGE2' });
+    saveSnapshot({ page: page([msg(9), tail]), path: file });
+    const runner = (args) => {
+      if (args.includes('--unseen')) return page([]);
+      if (args.includes('--before') && args.includes(ID(7))) fail();
+      if (args.includes('--before')) return page([readFyi, msg(8)], { cut: true, high_water: 12 });
+      return page([tail, msg(11), msg(12)], { cut: true, high_water: 12 });
+    };
+    const r = fill({ snapshot: loadSnapshot(file), runner, loadOriginal: () => null, path: file });
+    assert.ok(r.items.some((i) => i.message_id === ID(10) && i.content === 'TAIL FYI PAGE1'), `${name} before: tail FYI must stay`);
+    assert.ok(r.items.some((i) => i.message_id === ID(7) && i.content === 'READ FYI PAGE2'), `${name} before: cross-page FYI must stay`);
+    assert.ok(r.gaps.some((g) => g.kind === '來源缺口'), `${name} before: gap must be 來源缺口`);
+    assert.ok(r.stats.since_pages >= 2, `${name} before: collected since pages must be kept`);
+  }
+});
+
 test('fill does not read process.env or HOME; unread is answered false or receipt unread', () => {
   const file = tmpFile('snap.json');
   const unreadReceipt = msg(2, { answered: true, receipt: 'unread', content: 'RECEIPT UNREAD' });

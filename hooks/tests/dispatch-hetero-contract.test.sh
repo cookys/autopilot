@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
+# Host pins (same pattern as dispatch-hetero-local-default.test.sh): the ticket-lock namespace
+# default /tmp/autopilot-ticket-locks-<uid> is not writable on a read-only-/tmp host (every
+# implementer dispatch dies "cannot open ticket lock metadata", added by 45cf003cfd per-ticket
+# lock), and this host's user namespaces are blocked, so the codex worker's bwrap Claude-home
+# deny probe fails closed. Both are host capabilities the contract behavior under test does not
+# exercise; AUTOPILOT_TICKET_LOCK_DIR and AUTOPILOT_NONCLAUDE_HOME_DENY=0 are the documented
+# test-only overrides (dispatch-hetero.sh, scripts/lib/nonclaude-home-deny.sh).
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 enable_legacy_scorecard_test_projection
 
 echo "--- Setting up contract dispatch test environment ---"

@@ -141,12 +141,14 @@ function credentialCandidates(env) {
     // grammar, else the <name> of a CLAUDE_CONFIG_DIR=.../.claude-profiles/<name> path. Pure
     // (no fs, no clock). The name is validated before it joins a path, so nothing from the
     // environment can escape the pools root; the root itself comes from the repo's
-    // pool-directory resolver (lib/pool-dir.js), never hardcoded here.
+    // pool-directory resolver (lib/pool-dir.js), never hardcoded here. The resolver takes ONE
+    // opts object — passing the env positionally would be read as { env, home } fields, ignoring
+    // a lowercase `env` variable and letting the seat's real environment win.
     ({ seatPool } = require('./pool-mech-route'));
     const { poolsDir } = require('./pool-dir');
     const poolName = seatPool(env);
     if (poolName && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(poolName)) {
-      list.push({ source: 'helper', file: path.join(poolsDir(env, home), poolName, '.credentials.json') });
+      list.push({ source: 'helper', file: path.join(poolsDir({ env, home }), poolName, '.credentials.json') });
     }
   } catch { /* helper unusable: fall through to the default */ }
   list.push({ source: 'default', file: path.join(home, '.claude', '.credentials.json') });

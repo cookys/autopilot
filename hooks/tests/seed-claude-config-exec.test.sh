@@ -236,6 +236,7 @@ printf '%s\n' '{"fake":"FAKE-helper-pool-value"}' > "$HELPROOT/helper-pool/.cred
 HELPER_SHA="$(sha256sum "$HELPROOT/helper-pool/.credentials.json" | cut -d' ' -f1)"
 assert_neq "$HELPER_SHA" "$(printf '%s' 'FAKE-default-value' | sha256sum | cut -d' ' -f1)" "l2: the helper fixture credential differs from the default fixture value"
 unset CLAUDE_CONFIG_DIR
+unset AUTOPILOT_CLAUDE_POOLS_DIR   # the caller seat may export an override; the config precedence below must see only the fixture config
 export AUTOPILOT_ACCOUNT="helper-pool"
 # The default pools root ($HOME/.claude-pools) holds NO credentials: a hardcoded root misses the
 # configured one and the seed fails closed (exit 2), so the resolver is what makes this green.
@@ -262,6 +263,15 @@ node "$SCRIPT" --check >/dev/null 2>&1
 assert_eq "$?" "2" "l2a: without the env the empty config root fails closed (the env tier is what made it green)"
 # the config tier again, for the --exec case below
 printf '%s\n' "{\"claude_pools_dir\":\"$HELPROOT\"}" > "$AUTOPILOT_CONFIG_FILE"
+# l2c. regression (fleet 01MA8P5YX9SNJ1BM7VSCN50GKZ review): an EXPLICITLY EMPTY override does not win —
+# the resolver only honours a non-empty value, so the config root still serves the helper tier. A mutant
+# that treated "" as "set" would return the empty root and fail closed, going red here.
+export AUTOPILOT_CLAUDE_POOLS_DIR=""
+JSONHC="$(node "$SCRIPT" --parent "$PARENT" --json-source 2>/dev/null)"
+assert_eq "$?" "0" "l2c: an explicitly empty override does not beat the config root"
+case "$JSONHC" in *'"source":"helper"'*) : ;; *) fail "l2c: the config root serves the helper tier with the empty override set: $JSONHC" ;; esac
+rm -rf "$(printf '%s' "$JSONHC" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).dir))')"
+unset AUTOPILOT_CLAUDE_POOLS_DIR
 # l2b. the native execution path: the stub child hashes the seeded credentials itself and writes
 # only the sha256; the wrapper must hand the child the CONFIGURED root's pool file (the default
 # $HOME/.claude-pools holds none), proving the resolver — not a hardcoded root — feeds --exec.
@@ -296,7 +306,7 @@ cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$MUTHDIR/"
 cp "$REPO_ROOT/scripts/lib/outbound-secret-scan.js" "$MUTHDIR/" 2>/dev/null || true
 cp "$REPO_ROOT/scripts/lib/local-sandbox-roster.js" "$MUTHDIR/" 2>/dev/null || true
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTHDIR/" 2>/dev/null || true
-sed_mutate "$MUTH" 's/path.join(poolsDir(env, home), poolName, /path.join(home, ".claude-pools", poolName, /'
+sed_mutate "$MUTH" 's/path.join(poolsDir({ env, home }), poolName, /path.join(home, ".claude-pools", poolName, /'
 rm -f "$TEST_TMP/helper-child-sha"
 JSONHNC="$(node "$MUTH" --parent "$PARENT" --json-source 2>/dev/null)"
 assert_eq "$?" "2" "l2-nc: the hardcoded-root mutant fails closed (exit 2) where the real resolver is green"

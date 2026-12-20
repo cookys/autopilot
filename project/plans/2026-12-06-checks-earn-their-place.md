@@ -89,7 +89,7 @@ Fleet-Task: 01M8XFDC44ZM2Q405EXSPRGWT1。依 CLAUDE.md「每個檢查要說出�
 | 7 | backlog gate: 其餘 finding | block 模式也只擋第 6 項，其餘只印字 | 同上 | 刪：只印字不擋，沒有防住任何失敗 |
 | 8 | M6 new-mechanism gate | 新機制無計畫與收據 | 120 秒上限 | 留（合併閘 5 次 pass，無擋） |
 | 9 | qc-gate 受保護路徑須帶 QC-Verdict | 未審先推 | 毫秒 | 留 |
-| 10 | outcome gate | 抽樣重跑測試 | 預算 600 秒；`.claude/qc-gate-config.md` 為 warn（owner 10-19 決定） | 只 warn 不擋卻可能花 600 秒：改為只在 `outcome: block` 時跑。這是 owner 決定的設定，需 PM 同意，本次不動 |
+| 10 | pre-push test re-run stage | 抽樣重跑測試 | 預算 600 秒；`.claude/qc-gate-config.md` 為 warn（owner 10-19 決定） | 只 warn 不擋卻可能花 600 秒：改為只在 `outcome: block` 時跑。這是 owner 決定的設定，需 PM 同意，本次不動 |
 
 #3、#10 的耗時是推測，需在 pre-push 內加分段計時才能確證，列為後續。
 
@@ -106,7 +106,7 @@ Fleet-Task: 01M8XFDC44ZM2Q405EXSPRGWT1。依 CLAUDE.md「每個檢查要說出�
 |---|---|
 | 刪 | pre-push #7 只印字的 finding；只測提示文字的 qc-hint 測試（已刪，見 D2） |
 | 改正誤報 | pm-backlog-stop-gate（已修）、owner-question-guard（5 個 fix 都是誤報）、subagent-budget 的 1139 筆 warn 噪音 |
-| 改只跑受影響範圍 | no-op-rerun-guard、pm-intake-c／pm-output-cap（非 PM 席空轉）、leak-guard tree、outcome gate、合併前 mode:full |
+| 改只跑受影響範圍 | no-op-rerun-guard、pm-intake-c／pm-output-cap（非 PM 席空轉）、leak-guard tree、pre-push test re-run stage、合併前 mode:full |
 | 留 | foreman-guard、depth0-delegate-gate、claude-home-read-guard、bash-test-timeout-guard、dispatch-model-guard、qc-gate、M6、leak-guard 範圍掃描 |
 
 ## D. 第二段（本分支已做）

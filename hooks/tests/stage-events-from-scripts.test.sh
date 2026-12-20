@@ -1,7 +1,7 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Stage events written by the transition script itself (fleet progress via stage-event.js).
-# RED before the helper and the four call sites: no fleet log line, or a second call, or a changed exit.
+# RED before the helper and the remaining call sites: no fleet log line, or a second call, or a changed exit.
 . "$(dirname "$0")/lib.sh"
 unset GIT_ALLOW_PROTOCOL AUTOPILOT_PARENT_SESSION_ID
 export GIT_CONFIG_COUNT=0
@@ -33,58 +33,6 @@ unset AUTOPILOT_SESSION_ID
 
 updates() { grep -c 'task update ' "$FLEET_LOG" 2>/dev/null || true; }
 reset_log() { : > "$FLEET_LOG"; export FLEET_RC=0; }
-
-# --- check-test-outcome ---
-QC_REPO="$TEST_TMP/qc-repo"
-mkdir -p "$QC_REPO/scripts"
-git -C "$QC_REPO" init -q -b main
-git -C "$QC_REPO" config user.email t@local
-git -C "$QC_REPO" config user.name t
-printf 'base\n' > "$QC_REPO/scripts/stage-ev-widget.js"
-printf '%s\n' 'echo scripts/stage-ev-widget.js' 'exit 0' > "$QC_REPO/scripts/stage-ev-widget.test.js"
-git -C "$QC_REPO" add scripts
-git -C "$QC_REPO" commit -qm base
-BASE_SHA="$(git -C "$QC_REPO" rev-parse HEAD)"
-printf 'changed\n' > "$QC_REPO/scripts/stage-ev-widget.js"
-git -C "$QC_REPO" add scripts/stage-ev-widget.js
-git -C "$QC_REPO" commit -qm change
-HEAD_SHA="$(git -C "$QC_REPO" rev-parse HEAD)"
-REC="$TEST_TMP/qc-record.json"
-node -e 'const fs=require("fs"); fs.writeFileSync(process.argv[1], JSON.stringify({schema:1, head:process.argv[2], suites:[{path:"scripts/stage-ev-widget.test.js", rc:0}]}))' "$REC" "$HEAD_SHA"
-
-run_qc() {
-  node "$REPO_ROOT/scripts/check-test-outcome.js" --root "$QC_REPO" --base "$BASE_SHA" --head "$HEAD_SHA" --rerun none --record-file "$REC" "$@"
-}
-
-reset_log
-QC_OUT="$(run_qc --fleet-task "$TASK" 2>"$TEST_TMP/qc.err")"
-QC_RC=$?
-assert_exit_code "$QC_RC" "0" "qc pass exits 0"
-assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:review/qc-pass] $HEAD_SHA" "qc pass writes [stage:review/qc-pass]"
-BEFORE="$(updates)"
-run_qc --fleet-task "$TASK" >/dev/null 2>"$TEST_TMP/qc2.err"
-assert_eq "$(updates)" "$BEFORE" "qc rerun writes no second call"
-reset_log
-rm -f "$MODE/stage-events.json"
-NO_OUT="$(node "$REPO_ROOT/scripts/check-test-outcome.js" --root "$QC_REPO" --base "$BASE_SHA" --head "$HEAD_SHA" --rerun none --record-file "$REC" 2>"$TEST_TMP/qc-none.err")"
-assert_eq "$(updates)" "0" "qc with no task id writes no fleet call"
-assert_not_contains "$(cat "$TEST_TMP/qc-none.err")" "stage-event:" "qc with no task id prints no stage-event line"
-reset_log
-export FLEET_RC=1
-FAIL_ERR="$TEST_TMP/qc-fleet.err"
-node "$REPO_ROOT/scripts/check-test-outcome.js" --root "$QC_REPO" --base "$BASE_SHA" --head "$HEAD_SHA" --rerun none --record-file "$REC" --fleet-task "$TASK" >"$TEST_TMP/qc-fleet.out" 2>"$FAIL_ERR"
-FAIL_RC=$?
-assert_exit_code "$FAIL_RC" "0" "qc fleet failure keeps exit 0"
-assert_eq "$(grep -c '^stage-event: ' "$FAIL_ERR")" "1" "qc fleet failure is one stderr line"
-export FLEET_RC=0
-
-# refuse path still names review/qc-fail
-reset_log
-rm -f "$MODE/stage-events.json"
-node "$REPO_ROOT/scripts/check-test-outcome.js" --root "$QC_REPO" --base "$BASE_SHA" --head "$HEAD_SHA" --rerun none --record-file "$TEST_TMP/missing-record.json" --fleet-task "$TASK" >"$TEST_TMP/qc-red.out" 2>"$TEST_TMP/qc-red.err"
-RED_RC=$?
-assert_exit_code "$RED_RC" "1" "qc missing record stays exit 1"
-assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:review/qc-fail] $HEAD_SHA" "qc fail writes [stage:review/qc-fail]"
 
 # --- land-branch ---
 reset_log

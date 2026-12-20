@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-20-depth0-h-detached.md@940973471124747ec8f9c02bb3cb253d62c36fc1#depth0-h-detached",
+  "plan_base_sha": "940973471124747ec8f9c02bb3cb253d62c36fc1",
+  "trio_artifact": "trio-depth0-h-detached.json",
+  "pm_ruling": "01MA8S6R5N4S3643Z08T0HEAZ6",
+  "note": "PM ruling 01MA8S6R5N4S3643Z08T0HEAZ6: one single-seat SHIP-AS-IS review (of 7aced5b9934ff96a780483af24a7b80e85a0910f) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "depth0-h-detached",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "7aced5b9934ff96a780483af24a7b80e85a0910f",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=指定的兩行註解及 Codex 鏡像同步;evidence=兩份 dispatch-hetero.sh 第 1940 行註解一致,位於抑制收尾判斷前,完整說明續派失敗造成收尾遺失及兩種人工補救方式;conclusion=指定註解符合 PM 裁定且不改變執行行為,未見範圍內必修缺陷",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SuL0rU",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c1b71fe947de9ac4635528fb41e8f41c54ba70bddfbcc313c0fc7b085ed42d3c",
+      "head_sha": "7aced5b9934ff96a780483af24a7b80e85a0910f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "67cf94aaa6c92d0156d33eb6779005b0b3f2113c",
+      "after": "7c83df500544dfb669aa5d411985ca6f4412a794"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "19e8d28a790caaafca36ab5fb925a67e51b88b36",
+      "after": "d812855f35ce9a4a1c0011a94cc07ba13f029090"
+    }
+  ]
+}

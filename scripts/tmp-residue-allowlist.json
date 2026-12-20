@@ -789,11 +789,6 @@
    "reason": "Offline-replay scratch dir; bare mktemp -d has no literal prefix to register, the EXIT trap on the next line rm -rf's it."
   },
   {
-   "file": "scripts/lane-pipe/test/owner.sh",
-   "match": "pool=$(mktemp -d)",
-   "reason": "Pool-union negative-control scratch dir; bare mktemp -d has no literal prefix, the EXIT trap on the next line rm -rf's it."
-  },
-  {
    "file": "scripts/lane-pipe/test/pipe.sh",
    "match": "export TMPDIR=${TMPDIR:-/tmp}",
    "reason": "Defaults the inherited TMPDIR when unset; reads/exports the value only, allocates nothing."

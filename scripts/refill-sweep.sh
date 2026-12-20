@@ -250,11 +250,16 @@ MACHINE_CAP="${AUTOPILOT_REFILL_MACHINE_CAP:-92}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
+usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N] [--gate-slots N]
        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
        bash scripts/refill-sweep.sh --writeback-report --seat MEMBER [--run-id ID] [--repo-root DIR] [--state-dir DIR]
        bash scripts/refill-sweep.sh --status [--seat MEMBER] [--runs-dir DIR] [--state-dir DIR] [--json]
        bash scripts/refill-sweep.sh --batch-read [--seat MEMBER] [--state-dir DIR] [--runs-dir DIR] [--window from_ms,to_ms] [--json]
+--gate-slots N caps how many starts one non-dry-run round of this sweep may make (the gate the
+astra side reads): the cap clamps the per-seat round cap, and a seat already at its water level
+(no headroom under PER_SEAT) starts nothing. Without the flag the sweep keeps its historic
+un-capped-per-seat behaviour; with it, the round's starts obey the gate on top of every other
+headroom check.
 --writeback-report aggregates this batch's ticket-run result records (the --out state files) into
 exactly ONE batch summary line plus ONE exception list for the main line; per-ticket results stay
 on the original tickets. It never creates a ticket and never comments (read-only aggregation).
@@ -286,6 +291,9 @@ BATCH_READ=0
 COMPLETION_RECOVERY=0
 RUN_ID=""
 MAX_PER_SEAT=2
+# --gate-slots N: the gate the sweep side reads (lane-pipe-cutover u1). Empty = the flag absent:
+# the sweep keeps its historic un-capped-per-seat start behaviour.
+GATE_SLOTS=""
 SEAT_FILTER=""
 RUNS_DIR_ARG=""
 OBS_WINDOW_ARG=""
@@ -305,6 +313,7 @@ while [ $# -gt 0 ]; do
     --run-id)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; RUN_ID="$2"; shift 2 ;;
     --state-dir)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPORT_STATE_DIR="$2"; shift 2 ;;
     --max-per-seat) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; MAX_PER_SEAT="$2"; shift 2 ;;
+    --gate-slots)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; GATE_SLOTS="$2"; shift 2 ;;
     -h|--help)      usage ;;
     *) echo "refill-sweep: unknown argument: $1" >&2; usage ;;
   esac
@@ -317,6 +326,12 @@ esac
 case "$MAX_PER_SEAT" in
   ''|*[!0-9]*) echo "refill-sweep: --max-per-seat must be a non-negative integer, got: $MAX_PER_SEAT" >&2; exit 2 ;;
 esac
+# The gate is the same grammar: a non-integer would make the clamp below fail open or closed.
+if [ -n "$GATE_SLOTS" ]; then
+  case "$GATE_SLOTS" in
+    ''|*[!0-9]*) echo "refill-sweep: --gate-slots must be a non-negative integer, got: $GATE_SLOTS" >&2; exit 2 ;;
+  esac
+fi
 case "$MACHINE_CAP" in
   ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_MACHINE_CAP must be a non-negative integer, got: $MACHINE_CAP" >&2; exit 2 ;;
 esac
@@ -1629,7 +1644,41 @@ sweep_seat() { # <member>
   local queue_rc=0
   local queue_err queue_crash="" queue_line=""
   queue_err="$(mktemp -t refill-queue-stderr-XXXXXX)" || return 0
-  queue_json="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>"$queue_err")" || queue_rc=$?
+  # The water-level source (lane-pipe-cutover u1): the CONTRACT flag `fleet task list --assignee
+  # <seat>` first; the shipped form `fleet tasks --assignee` when the contract form does not answer
+  # — either a non-zero exit or a non-array payload (the shipped CLI does not know the contract
+  # flag). The seat error names the command that actually failed, so a diagnostic never points at
+  # a form the CLI never answered.
+  local queue_cmd="fleet task list --assignee $seat --json"
+  local queue_shape_rc=0 queue_shape_file=""
+  queue_json="$(timeout 20 "$FLEET" task list --assignee "$seat" --json 2>"$queue_err")" || queue_rc=$?
+  if [ "$queue_rc" -eq 0 ]; then
+    queue_shape_file="$(refill_json_spill queue-shape "$queue_json")" || queue_shape_file=""
+    if [ -n "$queue_shape_file" ]; then
+      refill_node_retry node -e '
+        try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(Array.isArray(j) ? 0 : 1); } catch { process.exit(1); }
+      ' "$queue_shape_file" || queue_shape_rc=$?
+    else
+      queue_shape_rc=1
+    fi
+    if [ "$queue_shape_rc" -ne 0 ]; then
+      queue_rc=1
+    fi
+  else
+    # The contract form failed outright (rc != 0): fall back the same way, and treat the
+    # attempt as unanswered rather than as this seat's failure.
+    queue_rc=1
+  fi
+  if [ "$queue_rc" -ne 0 ]; then
+    # Not the contract's answer: fall back to the shipped form. The contract attempt's
+    # stderr is discarded — its non-answer is the fallback's signal, not a seat failure.
+    # queue_rc RESETS to 0 before the fallback: a successful fallback read is this seat's
+    # answer, and the contract attempt's rc must not survive into the seat error below.
+    : > "$queue_err"
+    queue_rc=0
+    queue_cmd="fleet tasks --assignee $seat --json"
+    queue_json="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>"$queue_err")" || queue_rc=$?
+  fi
   queue_crash="$(crash_line "$queue_err")"
   if [ -n "$queue_crash" ]; then
     # A crash signature matched (even at rc 0 — a wrapped native abort can exit 0 with its
@@ -1641,7 +1690,7 @@ sweep_seat() { # <member>
     queue_line="$(head -n 1 "$queue_err" 2>/dev/null)"
   fi
   if [ "$queue_rc" -ne 0 ] || [ -n "$queue_crash" ]; then
-    record_seat_error "fleet tasks --assignee $seat --json" "$queue_rc" "$queue_line"
+    record_seat_error "$queue_cmd" "$queue_rc" "$queue_line"
     queue_json=""
   else
     queue_ok=1
@@ -1758,6 +1807,11 @@ sweep_seat() { # <member>
   local max_start_per_round=$((PER_SEAT - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
   [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"
+  # --gate-slots (lane-pipe-cutover u1): the gate this sweep side reads caps the round's starts
+  # on top of every other headroom check. Absent flag = the historic behaviour, untouched.
+  if [ -n "$GATE_SLOTS" ] && [ "$max_start_per_round" -gt "$GATE_SLOTS" ]; then
+    max_start_per_round="$GATE_SLOTS"
+  fi
   # The start budget for this seat's collection (review round 1: the round cap alone is not
   # headroom — a seat with 1 slot left must not start max_start_per_round tickets). Clamp to
   # the per-seat headroom left (PER_SEAT - capacity_live) AND the machine headroom left
@@ -1768,6 +1822,9 @@ sweep_seat() { # <member>
   local seat_headroom=$((PER_SEAT - capacity_live))
   [ "$seat_headroom" -ge 0 ] || seat_headroom=0
   if [ "$start_budget" -gt "$seat_headroom" ]; then start_budget="$seat_headroom"; fi
+  # The gate clamps the collection budget too, not only the reported round cap: the starts the
+  # collection lists are what the starts block spawns.
+  if [ -n "$GATE_SLOTS" ] && [ "$start_budget" -gt "$GATE_SLOTS" ]; then start_budget="$GATE_SLOTS"; fi
   local machine_headroom=$((MACHINE_CAP - digest_total))
   [ "$machine_headroom" -ge 0 ] || machine_headroom=0
   if [ "$start_budget" -gt "$machine_headroom" ]; then start_budget="$machine_headroom"; fi
@@ -1919,20 +1976,27 @@ sweep_seat() { # <member>
   fi
 
   # ---- the starts (non-dry-run only) -------------------------------------------------------------------------------
-  # One detached dispatch-refill run per collected candidate (the cap and notes gates were
-  # applied during collection, so this list is already bounded). Each child:
+  # One admission round per collected candidate (the cap and notes gates were applied during
+  # collection, so this list is already bounded), and EVERY start goes through the shared
+  # water-level path (lane-pipe-cutover u1): each candidate is one
+  # `dispatch-refill.sh --target <water-level> --task <id>` PINNED-ADMISSION round, which takes
+  # the per-seat flock, recomputes active/reserved for the seat and reserves the ticket.
+  # The sweep keeps what only it knows:
   #   closes fd 9 (`9>&-`) so a started run never holds the sweep's single-instance lock
   #     against the next round (the retired pre-rfa2 fill loop closed it the same way);
-  #   claims digest:<id> inside dispatch-refill (TTL 6000) until its run ends — the next
-  #     round's lock census then sees the ticket in flight and the candidate loop skips it,
-  #     which is the no-restart guarantee;
-  #   logs under <state>/refill-sweep/ and appends one jsonl row to <state>/refill-sweep-
-  #     starts.jsonl. Start lines go to stderr: stdout carries the --json rows only.
+  #   the (ticket, version) claim: acquired here so a second starter cannot pass the gate, and
+  #     the claim token rides into the spawned run (ticket-run binds it);
+  #   logs under <state>/refill-sweep/refill-<id>.log and appends one jsonl row to <state>/
+  #     refill-sweep-starts.jsonl — the row is written from the --target round's verdict, so the
+  #     ledger and the census can never disagree about a start.
+  # Start lines go to stderr: stdout carries the --json rows only.
   if [ "$DRY_RUN" -ne 1 ] && [ -n "$start_ids" ]; then
-    local sid="" spawn_pid="" start_log=""
+    local sid="" spawn_pid="" start_log="" target_out="" target_rc=0 target_admitted="" target_token="" target_started=0
     if mkdir -p "$starts_log_dir" 2>/dev/null; then
       while IFS=$'\t' read -r sid srev; do
         [ -n "$sid" ] || continue
+        # The round cap is the sweep's own bound; the water-level path re-checks it per ticket.
+        [ "$target_started" -lt "$max_start_per_round" ] || break
         local claim_ver="" claim_token="" claim_rc=0
         claim_ver="$(bash "$CLAIM_SH" version --ticket "$sid" --revision "$srev")" || claim_rc=$?
         if [ "$claim_rc" -eq 0 ]; then
@@ -1945,20 +2009,48 @@ sweep_seat() { # <member>
           continue
         fi
         start_log="$starts_log_dir/refill-$sid.log"
+        # The shared admission round: --target is the seat's WATER LEVEL (PER_SEAT, the round's
+        # own bound: it admits while active + reserved < target and its census row records that
+        # target, which the Go/No-Go excess check compares against active+reserved). Passing a
+        # pre-computed headroom instead would make the round subtract the seat's live runs a
+        # SECOND time (once in the headroom, once in its own recompute) and the seat would
+        # converge at half its water level. The round's verdict on stdout is the authority:
+        # TARGET_ADMITTED=1 means the reservation is in the store and the sweep spawns the run
+        # with the reservation token; anything else means no start happened (the census row
+        # names why) and the sweep's claim is released, never left dangling.
+        target_out="$(REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+          timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --seat "$seat" --repo-root "$REPO_ROOT" \
+          --target "$PER_SEAT" --task "$sid" 2>&1 9>&-)"
+        target_rc=$?
+        target_admitted="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_ADMITTED=' | cut -d= -f2)"
+        target_token="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_RESERVE_TOKEN=' | cut -d= -f2)"
+        if [ "$target_rc" -ne 0 ] || [ "$target_admitted" != "1" ] || [ -z "$target_token" ]; then
+          echo "refill-sweep: no start task=$sid (target round rc=$target_rc)" >&2
+          bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome failed >/dev/null || true
+          continue
+        fi
+        # The admitted start: the detached run carries the reservation token, so its lease_try
+        # consumes the reservation the round wrote and rewrites the record as claimed (same
+        # token handoff the water-level round's own spawn uses). The sweep's claim token,
+        # version and run id ride along so ticket-run binds them.
         if command -v setsid >/dev/null 2>&1; then
-          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+          DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             setsid nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         else
-          REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+          DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         fi
         spawn_pid=$!
         disown 2>/dev/null || true
+        target_started=$((target_started + 1))
+        # Bind the sweep's claim to the spawned run: the second-starter gate and the completion
+        # writeback ride it; a bind failure stops the child and releases the claim.
         if ! bash "$CLAIM_SH" bind --ticket "$sid" --version "$claim_ver" --token "$claim_token" --executor "$spawn_pid" >/dev/null; then
           echo "refill-sweep: claim bind failed task=$sid; stopping the child" >&2
           kill "$spawn_pid" 2>/dev/null || true
           kill -- -"$spawn_pid" 2>/dev/null || true
           bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome failed >/dev/null || true
+          target_started=$((target_started - 1))
           continue
         fi
         started=$((started + 1))
@@ -1966,6 +2058,7 @@ sweep_seat() { # <member>
         # machine census with it, so the next seat in this walk budgets against the updated
         # total (the walk runs sweep_seat in the sweep's own shell — see the row-file capture).
         digest_total=$((digest_total + 1))
+        # The starts ledger keeps its shape: one row per start, same keys as before.
         printf '{"at":%d,"seat":"%s","task":"%s","log":"%s","pid":%d}\n' "$(date +%s%3N)" "$seat" "$sid" "$start_log" "$spawn_pid" >> "$starts_jsonl" 2>/dev/null || echo "refill-sweep: warn: cannot append $starts_jsonl" >&2
         echo "refill-sweep: started task=$sid seat=$seat log=$start_log" >&2
         if [ "$RESIDENT" -eq 1 ]; then

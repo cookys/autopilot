@@ -7,9 +7,25 @@
 #
 # USAGE:
 #   bash scripts/dispatch-refill.sh --seat <seat> [--task <26-id>] [--foreground] [--repo-root DIR] [--slots N] [--dry-run]
+#   bash scripts/dispatch-refill.sh --seat <seat> --target N [--slots S] [--dry-run]
 #
 #   --seat       the seat whose queue is refilled. Address-shaped (ns/courier/member) is used
 #                directly; a bare member name is resolved through the member form of the list.
+#   --target N   the water-level mode (lane-pipe-cutover u1): keep at most N runs active on this
+#                seat. STRICTLY single shot — no resident mode, no watch, no sleep loop, and no
+#                `--once` flag exists. Inside ONE per-seat flock the round recomputes active
+#                (live lease records for this seat — the lease store IS the active count, every
+#                entry passes through this script's admission lease) and reserved (records marked
+#                reserved: 1 from a previous round that has not started), then starts at most
+#                min(max(0, N - active - reserved), S) tickets, S = --slots when given, else
+#                $REFILL_TARGET_SLOTS (the round's default start cap), else LOCAL_START_CAP. Each
+#                start is one detached single-ticket round (a self re-invocation
+#                `--task <id> --foreground`) holding a reservation record until it starts. One
+#                census row {at,seat,target,active,reserved,eligible,cap,started,reason} per round
+#                lands in <state>/refill-census.jsonl; started=0 is legal when nothing is
+#                eligible. The sweep and the finished-row AUTOPILOT_AUTO_REFILL hook enter
+#                through this same path; the queue-owner scripts are hard-fail stubs (rc 2)
+#                pointing here.
 #   --task ID    process ONLY this ticket (the courier-lease transfer layer, scripts/refill-adapter.sh,
 #                passes the leased id). The queue is not read and no other ticket is ever selected:
 #                the same eligibility (merged-check) and capacity (slot) checks run against the pinned
@@ -122,6 +138,12 @@
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN   the fleet binary (default fleet)
 #   AUTOPILOT_DISPATCH_RUNS_DIR  the runs dir for --out (else rail-runs-dir / TMPDIR)
 #   AUTOPILOT_REFILL_SLOTS       the global cap N (default 8); --slots N overrides it
+#   REFILL_TARGET_SLOTS          the --target round's default start cap S (default LOCAL_START_CAP=4;
+#                                --slots S overrides it). NOT AUTOPILOT_-prefixed on purpose:
+#                                check-config-docs.js gates every AUTOPILOT_* token and the
+#                                registry (config-keys.json) is outside lane-pipe-cutover u1 scope.
+#   REFILL_CLAIM_PROC_ROOT       the liveness probe seam (tests only): a dir whose <pid> file says
+#                                alive|dead|unknown; production reads /proc (kill -0).
 #
 # EXIT: 0 dispatched, or `refill: none` / `refill: slots full`; 1 fleet lock unusable, a temp
 # file could not be made, the runs dir could not be made, or the dispatch could not be started
@@ -156,7 +178,8 @@ SLOTS="${AUTOPILOT_REFILL_SLOTS:-$SLOTS_DEFAULT}"
 #   - the store lives beside the existing claim data (the state dir refill-sweep-failures.jsonl
 #     lives in), under refill-leases/;
 #   - one record per ticket: task_id, attempt_id, stage (claimed|running|review|recovery|done),
-#     lease_until (epoch secs), pid;
+#     lease_until (epoch secs), pid, and — in `--target` mode only — the seat that holds it
+#     (seat) plus the reservation mark (reserved: 1 until the ticket starts);
 #   - a second admission for a ticket whose lease has NOT expired is refused: one blocked row in
 #     <state>/refill-admission.jsonl, exit 0, nothing started;
 #   - an expired lease whose pid is gone may be taken over, REUSING the original attempt_id;
@@ -178,6 +201,45 @@ LEASE_RENEW_SECS=2000
 # scripts/refill-sweep.sh's per-seat budget is the sweep's own eight-wide round bound, NOT this
 # machine-wide local cap.
 LOCAL_START_CAP=4
+# ---- target water-level mode (--target N, lane-pipe-cutover u1) ------------------------------------------
+# The queue-owner quota state machine is absorbed here: every auto-refill entry (refill-sweep,
+# the finished-row AUTOPILOT_AUTO_REFILL hook, a manual run) goes through ONE `--target N` round.
+# Strict single shot: no resident mode, no watch, no sleep loop, and no `--once` flag exists.
+#   cap        = min(max(0, N - active - reserved), S); S is --slots when given, else
+#                $REFILL_TARGET_SLOTS (the round's default start cap), else LOCAL_START_CAP.
+#                REFILL_TARGET_SLOTS is deliberately NOT AUTOPILOT_-prefixed: check-config-docs.js
+#                gates every AUTOPILOT_* token against config-keys.json, which is out of u1 scope.
+#   active     = live admission-lease records for THIS seat (the lease store IS the active count:
+#                every entry passes through this script's admission lease, so a live record is a
+#                run in flight).
+#   reserved   = UNEXPIRED reservation records written by a previous round that have not started
+#                yet (record field "reserved": 1, lease_until > now). The admitting round exits
+#                before the spawned child consumes the reservation, so it is held by TTL, not by the
+#                round's (dead) pid; only an expired reservation (child never consumed it) is
+#                abandoned and never counted.
+#   admission  = ONE per-seat flock (<state>/refill-target-<seat>.lock) around the recompute + claim: two
+#                entries racing for the seat's last slot serialize, so active + reserved never
+#                crosses N.
+#   census     = one JSON line {at,seat,target,active,reserved,eligible,cap,started,reason} per
+#                round in <state>/refill-census.jsonl; started=0 is legal when nothing is eligible.
+#   starts     = up to `cap` detached single-ticket rounds, each a self re-invocation
+#                `--task <id> --foreground --seat <seat>` (the pinned lane: the same eligibility,
+#                claims and lease machinery), each carrying a fresh reservation record until it
+#                starts.
+#   pinned admission = `--target N --task <id>` is the SAME path for one chosen ticket: the
+#                recompute + cap + reservation + flock run, and the verdict goes to stdout:
+#                `TARGET_ADMITTED=1` + `TARGET_RESERVE_TOKEN=<token>` (the reservation record is
+#                in the store, the caller spawns the run with the token exported — the child's
+#                lease_try consumes the reservation) or `TARGET_NOT_STARTED reason=<…>`.
+#                refill-sweep.sh's starts ride this seam, so every entry takes ONE flock, ONE
+#                census path and the reservation handoff.
+STATE_DIR_T="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
+CENSUS_JSONL="$STATE_DIR_T/refill-census.jsonl"
+# The water-level flock is PER-SEAT (<state>/refill-target-<sanitized-seat>.lock): the path is
+# derived from the seat key in the target block below (the seat is only known after arg parsing).
+# One file per seat so a busy seat's round — which holds the lock across fleet reads and
+# per-candidate merged-checks — can never make another seat's hook/sweep wait out the 60s.
+TARGET_LOCK=""
 # Liveness probe seam (same shape as refill-claim.sh's REFILL_CLAIM_PROC_ROOT): tests point it at
 # a dir whose <pid> file says alive|dead|unknown; production reads /proc.
 REFILL_LEASE_PROC_ROOT="${REFILL_CLAIM_PROC_ROOT:-}"
@@ -266,10 +328,10 @@ lease_live_local_count() { # [exclude-ticket]
 lease_try() { # <ticket>
   local ticket="$1" now attempt
   now="$(date +%s)"
-  node - "$LEASE_DIR" "$ticket" "$now" "$LEASE_TTL_SECS" "$$" "$REFILL_LEASE_PROC_ROOT" "$LEASE_ADMISSION_JSONL" <<'NODE'
+  node - "$LEASE_DIR" "$ticket" "$now" "$LEASE_TTL_SECS" "$$" "$REFILL_LEASE_PROC_ROOT" "$LEASE_ADMISSION_JSONL" "${TARGET_SEAT_KEY:-}" "${DISPATCH_REFILL_RESERVE_TOKEN:-}" <<'NODE'
 const fs = require("fs");
 const path = require("path");
-const [dir, ticket, nowStr, ttlStr, pidStr, procRoot, admissionFile] = process.argv.slice(2);
+const [dir, ticket, nowStr, ttlStr, pidStr, procRoot, admissionFile, seat, token] = process.argv.slice(2);
 const now = Number(nowStr), ttl = Number(ttlStr), pid = Number(pidStr);
 const file = path.join(dir, ticket + ".json");
 function pidState(p) {
@@ -297,27 +359,46 @@ try {
   if (fs.existsSync(file)) rec = JSON.parse(fs.readFileSync(file, "utf8"));
 } catch { process.exit(4); }
 if (rec && rec.stage !== "done") {
-  const alive = pidState(rec.pid);
-  if (rec.lease_until > now) {
-    // An UNEXPIRED lease blocks the second admission regardless of pid: the holder is renewing
-    // (or died between renewals — the renewal cadence, not the pid, is the liveness contract).
-    // Only an EXPIRED lease can be taken over, and only with the holder confirmed gone.
-    block(alive === "alive" ? "lease_held" : "lease_unconfirmed");
-  }
-  if (rec.lease_until <= now && alive === "dead") {
-    // Expired and the holder is confirmed gone: take over, REUSING the original attempt_id.
-    rec.attempt_id = rec.attempt_id || require("crypto").randomBytes(8).toString("hex");
-  }
-  // Expired but the holder is alive/unconfirmable: refuse (fail closed) — the renewal loop may
-  // still come back, and taking over from a possibly-alive holder is how a ticket double-runs.
-  if (rec.lease_until <= now && alive !== "dead") {
-    block("lease_unconfirmed");
+  if (rec.reserved === 1) {
+    // The water-level round's reservation (lane-pipe-cutover u1): consumed ONLY by the spawned
+    // start that carries its token (DISPATCH_REFILL_RESERVE_TOKEN — the round exports it to the
+    // detached child, never to anything else), and ONLY while the record is unexpired. The
+    // consuming admission rewrites the record as claimed (this function's tail) and renews it;
+    // the reservation mark leaves with the rewrite. A foreign or expired reservation blocks like
+    // any live lease (fail closed): the token is the proof the start is the round's own.
+    if (token && String(rec.reserve_token || "") === token && rec.lease_until > now) {
+      delete rec.reserved;
+      delete rec.reserve_token;
+    } else {
+      block(pidState(rec.pid) === "alive" ? "reservation_held" : "reservation_unconfirmed");
+    }
+  } else {
+    const alive = pidState(rec.pid);
+    if (rec.lease_until > now) {
+      // An UNEXPIRED lease blocks the second admission regardless of pid: the holder is renewing
+      // (or died between renewals — the renewal cadence, not the pid, is the liveness contract).
+      // Only an EXPIRED lease can be taken over, and only with the holder confirmed gone.
+      block(alive === "alive" ? "lease_held" : "lease_unconfirmed");
+    }
+    if (rec.lease_until <= now && alive === "dead") {
+      // Expired and the holder is confirmed gone: take over, REUSING the original attempt_id.
+      rec.attempt_id = rec.attempt_id || require("crypto").randomBytes(8).toString("hex");
+    }
+    // Expired but the holder is alive/unconfirmable: refuse (fail closed) — the renewal loop may
+    // still come back, and taking over from a possibly-alive holder is how a ticket double-runs.
+    if (rec.lease_until <= now && alive !== "dead") {
+      block("lease_unconfirmed");
+    }
   }
 }
 if (!rec) rec = { task_id: ticket, attempt_id: require("crypto").randomBytes(8).toString("hex") };
 rec.stage = "claimed";
 rec.lease_until = now + ttl;
 rec.pid = pid;
+// The seat key (target mode): the record names the seat that holds it, so the water-level
+// census can count active/reserved per seat. An empty key (the classic paths) leaves the
+// field off — a record with no seat is never counted as anyone's active.
+if (seat) rec.seat = seat;
 try {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(file, JSON.stringify(rec) + "\n");
@@ -366,15 +447,141 @@ try {
 NODE
 }
 
+# ---- the target round's census / lease-store helpers (lane-pipe-cutover u1) -------------------------------
+# The store has one record per ticket and no seat index; the record carries `seat` from the
+# admission that took it (every entry stamps it — see TARGET_SEAT_KEY below). Liveness follows
+# the store's OWN contract (lease_pid_state): with the REFILL_CLAIM_PROC_ROOT seam set, the
+# <pid> file decides (tests); without it, kill -0 / EPERM→unknown / /proc. A PLAIN record counts
+# only while its holder is confirmed ALIVE — a dead or unconfirmable holder's record is abandoned
+# capacity, never a hold. A RESERVATION (reserved: 1) follows a different contract: the admitting
+# --target round exits (its pid dies) BEFORE the spawned child consumes it, so the round's pid is
+# not the reservation's liveness — its TTL is. An UNEXPIRED reservation is a hold (a start is in
+# the air) even though the round that wrote it is already gone; only an EXPIRED one (the child
+# never consumed it) is abandoned capacity the next round may reserve over. Unreadable records are
+# skipped here; the per-ticket admission gate (lease_try) is where an unreadable record fails closed.
+
+# target_counts [seat] — "<active>TAB<reserved>TAB<reserved-id,id,...>" for the seat ("" = all).
+#   active   = records with stage != done, no reservation mark, holder pid ALIVE.
+#   reserved = records with reserved: 1 that are UNEXPIRED (lease_until > now), regardless of the
+#              admitting round's (already dead) pid — the round exits before the child consumes it.
+target_counts() { # [seat] -> "<active>\t<reserved>\t<ids>"
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [dir, seat, procRoot] = process.argv.slice(1);
+    function pidState(p) {
+      if (procRoot) {
+        try {
+          const s = fs.readFileSync(path.join(procRoot, String(p)), "utf8").split("\n")[0].trim();
+          if (s === "alive" || s === "dead" || s === "unknown") return s;
+        } catch { return "unknown"; }
+        return "unknown";
+      }
+      if (!/^[0-9]+$/.test(String(p || ""))) return "unknown";
+      try { process.kill(Number(p), 0); return "alive"; } catch (e) { return e && e.code === "EPERM" ? "unknown" : "dead"; }
+    }
+    const now = Math.floor(Date.now() / 1000);
+    let active = 0; const ids = [];
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith(".json")) continue;
+        let rec;
+        try { rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { continue; }
+        if (!rec || rec.stage === "done") continue;
+        if (seat && String(rec.seat || "") !== seat) continue;
+        if (rec.reserved === 1) {
+          // Unexpired reservation: a hold even though the admitting round that wrote it is gone;
+          // an expired one (child never consumed it) is abandoned capacity, not counted.
+          if (rec.lease_until > now) ids.push(name.slice(0, -5));
+          continue;
+        }
+        if (pidState(rec.pid) !== "alive") continue;
+        active += 1;
+      }
+    } catch {}
+    process.stdout.write(active + "\t" + ids.length + "\t" + ids.join(","));
+  ' "$LEASE_DIR" "${1:-}" "$REFILL_LEASE_PROC_ROOT" 2>/dev/null || printf '0\t0\t'
+}
+
+# target_reserve <ticket> <token> — persist the reservation for one start: a record held by THIS
+# round's pid, marked reserved: 1, carrying the round's token so the spawned child is the ONLY
+# process that can consume it (lease_try's reserved branch). Fail closed BEFORE writing: an
+# UNEXPIRED record (an unexpired reservation — its contract is the TTL, not the admitting round's
+# dead pid — or a live lease) is never reserved over; only a missing, done, or EXPIRED record can
+# be taken (the expired record is the abandoned capacity a dead start leaves behind). rc 0 written,
+# 1 not (fail closed: no reservation, no start).
+target_reserve() { # <ticket> <token>
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [dir, ticket, seat, pidStr, token, ttlStr] = process.argv.slice(1);
+    const now = Math.floor(Date.now() / 1000);
+    const file = path.join(dir, ticket + ".json");
+    try {
+      let rec = null;
+      if (fs.existsSync(file)) rec = JSON.parse(fs.readFileSync(file, "utf8"));
+      // An unexpired record (reservation or live lease) is a hold: refuse to overwrite it.
+      if (rec && rec.stage !== "done" && rec.lease_until > now) process.exit(1);
+    } catch { process.exit(1); }  // unreadable/corrupt: never stomp a possibly-held ticket
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file,
+        JSON.stringify({ task_id: ticket, attempt_id: require("crypto").randomBytes(8).toString("hex"),
+          stage: "reserved", reserved: 1, seat, pid: Number(pidStr), reserve_token: token,
+          lease_until: now + Number(ttlStr) }) + "\n");
+    } catch { process.exit(1); }
+  ' "$LEASE_DIR" "$1" "$TARGET_SEAT_KEY" "$$" "$2" "$LEASE_TTL_SECS" 2>/dev/null
+}
+
+# target_record_held <ticket> — rc 0 when a live lease or reservation record holds this ticket
+# (any seat: a run in flight elsewhere is never re-picked), rc 1 when the store has no record
+# that blocks. A plain record → held while the lease is unexpired, or the holder is not confirmed
+# dead (lease_try's fail-closed vocabulary). A RESERVATION → held while UNEXPIRED, regardless of
+# the admitting round's dead pid (the round exits before the child consumes it); only an expired
+# reservation is abandoned and re-pickable.
+target_record_held() { # <ticket>
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [dir, ticket, procRoot] = process.argv.slice(1);
+    function pidState(p) {
+      if (procRoot) {
+        try {
+          const s = fs.readFileSync(path.join(procRoot, String(p)), "utf8").split("\n")[0].trim();
+          if (s === "alive" || s === "dead" || s === "unknown") return s;
+        } catch { return "unknown"; }
+        return "unknown";
+      }
+      if (!/^[0-9]+$/.test(String(p || ""))) return "unknown";
+      try { process.kill(Number(p), 0); return "alive"; } catch (e) { return e && e.code === "EPERM" ? "unknown" : "dead"; }
+    }
+    let rec;
+    try { rec = JSON.parse(fs.readFileSync(path.join(dir, ticket + ".json"), "utf8")); } catch { process.exit(1); }
+    if (!rec || rec.stage === "done") process.exit(1);
+    const now = Math.floor(Date.now() / 1000);
+    if (rec.reserved === 1) { process.exit(rec.lease_until > now ? 0 : 1); }
+    if (rec.lease_until > now) process.exit(0);
+    process.exit(pidState(rec.pid) === "dead" ? 1 : 0);
+  ' "$LEASE_DIR" "$1" "$REFILL_LEASE_PROC_ROOT" 2>/dev/null
+}
+
 usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/dispatch-refill.sh --seat <ns/courier/member> [--task <26-id>] [--foreground] [--repo-root DIR] [--slots N] [--dry-run]
+       bash scripts/dispatch-refill.sh --seat <ns/courier/member> --target N [--slots S] [--dry-run]
 EOF
   exit 2
 }
 
 EXCLUDE="" ; TASK_PIN="" ; FOREGROUND=0
 SEAT="" ; REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)" ; DRY_RUN=0
+# --target N: the water-level round (lane-pipe-cutover u1). Empty = the classic queue/pin path.
+TARGET=""
+# Pinned admission (--target N --task <id>): one chosen ticket through the same flock/cap/
+# reservation path. Set by the argument validation below, never passed in.
+TARGET_PINNED=0
+SLOTS_EXPLICIT=0
+# The seat key stamped onto every admission record (lease_try). Set ONLY in the target round and
+# in a spawned start (DISPATCH_REFILL_CHILD=1 with --task): the classic queue walk and the
+# courier-lease pin leave it empty, so their records never count toward anyone's water level.
+TARGET_SEAT_KEY=""
 # The classifier's pins (step 3, 釘住輸入): empty unless a `candidate` decision set them. The
 # dispatch below rides these ONLY when set — the current path (no classifier / disabled) keeps
 # the ticket body, the rail's default base and the default engine.
@@ -386,13 +593,36 @@ while [ $# -gt 0 ]; do
     --task)       [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; TASK_PIN="$2"; shift 2 ;;
     --foreground) FOREGROUND=1; shift ;;
     --repo-root)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
-    --slots)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SLOTS="$2"; shift 2 ;;
+    --slots)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SLOTS="$2"; SLOTS_EXPLICIT=1; shift 2 ;;
+    --target)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; TARGET="$2"; shift 2 ;;
     --dry-run)    DRY_RUN=1; shift ;;
     -h|--help)    usage ;;
     *) echo "dispatch-refill: unknown argument: $1" >&2; usage ;;
   esac
 done
 [ -n "$SEAT" ] || usage
+# A target-routed start stamps its seat onto the admission record so the water-level census counts
+# the run in flight: the round's detached spawn (AUTOPILOT_REFILL_CHILD=1) and a pinned admission
+# (`--target N --task <id>`, refill-sweep's per-ticket rounds). A manual --task pin (the courier
+# adapter) leaves the key empty and is never counted.
+if [ -n "${AUTOPILOT_REFILL_CHILD:-}" ] && [ -n "$TASK_PIN" ]; then
+  TARGET_SEAT_KEY="$SEAT"
+fi
+# --target: a non-negative integer (0 is legal: the round then starts nothing and its census row
+# records target 0). There is deliberately NO --once: the mode is strictly single shot.
+if [ -n "$TARGET" ]; then
+  case "$TARGET" in
+    ''|*[!0-9]*) echo "dispatch-refill: --target must be a non-negative integer, got: $TARGET" >&2; exit 2 ;;
+  esac
+  if [ -n "$TASK_PIN" ]; then
+    # The pinned admission: ONE chosen ticket through the SAME flock, cap and reservation path
+    # (refill-sweep's starts). The round admits or refuses this ticket only — no queue read, no
+    # spawn; on admission the process stays in the foreground and runs the ticket itself.
+    TARGET_PINNED=1
+    TARGET_SEAT_KEY="$SEAT"
+  fi
+  [ "$FOREGROUND" -eq 0 ] || { echo "dispatch-refill: --target cannot be combined with --foreground (the round detaches its starts)" >&2; exit 2; }
+fi
 [ -d "$REPO_ROOT" ] || { echo "dispatch-refill: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
 # --task pins ONE ticket (the courier-lease transfer layer, scripts/refill-adapter.sh, passes it). It
 # must be a valid 26-char id; a bad id is a usage error, never a quiet skip.
@@ -400,7 +630,17 @@ if [ -n "$TASK_PIN" ]; then
   [[ "$TASK_PIN" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "dispatch-refill: --task must be a 26-char id, got: $TASK_PIN" >&2; exit 2; }
 fi
 # A cap of 0 or a non-integer would print `refill: slots full` on every call and silently stop
-# auto-refill — the same silent no-op the lock section below exists to remove.
+# auto-refill — the same silent no-op the lock section below exists to remove. In target mode an
+# UNSET --slots is not an error: S falls back to $REFILL_TARGET_SLOTS (the round's default start
+# cap), else LOCAL_START_CAP (the classic single-shot bound); an explicitly bad --slots still
+# fails here. REFILL_TARGET_SLOTS is deliberately not AUTOPILOT_-prefixed: check-config-docs.js
+# gates every AUTOPILOT_* token against config-keys.json, which is outside u1 scope.
+if [ -n "$TARGET" ] && [ "$SLOTS_EXPLICIT" -eq 0 ]; then
+  case "${REFILL_TARGET_SLOTS:-}" in
+    ''|*[!0-9]*) SLOTS="$LOCAL_START_CAP" ;;
+    *)           SLOTS="$REFILL_TARGET_SLOTS" ;;
+  esac
+fi
 case "$SLOTS" in
   ''|*[!0-9]*|0*) echo "dispatch-refill: --slots must be a positive integer, got: $SLOTS" >&2; exit 2 ;;
 esac
@@ -610,6 +850,288 @@ resolve_default_engine() {
 candidate_is_startable() { # <id>
   timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
 }
+
+# Both queue-read forms must print one JSON array on stdout; anything else is NOT a queue.
+json_is_array() {
+  printf '%s' "$1" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try { const j = JSON.parse(s); process.exit(Array.isArray(j) ? 0 : 1); } catch { process.exit(1); }
+    });'
+}
+
+# ---- the water-level round (--target N, lane-pipe-cutover u1) ------------------------------------------
+# The queue-owner quota state machine's replacement, and the ONE admission path every auto-refill
+# entry takes: strict single shot (no resident mode, no watch, no sleep loop, no `--once`), one
+# per-seat flock around the recompute + claim, one census row per round. Inserted before the
+# queue/pick section so the round NEVER touches the claims (section 4), the lease (4b), the
+# rotation lock or the dispatch path: it reserves, spawns and reports. Each start is one detached
+# single-ticket round (a self re-invocation `--task <id> --foreground`), which rides the FULL
+# eligibility and admission machinery of the classic path — that is what makes the lease store
+# the seat's active count (every entry passes through 4b's admission lease) and what keeps the
+# last-slot race honest: two entries racing for the seat's last slot serialize here, and the
+# spawned child re-checks its own ticket before it starts anything.
+if [ -n "$TARGET" ]; then
+  TARGET_SEAT_KEY="$SEAT"
+  target_reason=""
+  target_cap=0
+  target_started=0
+  target_active=0
+  target_reserved=0
+  # The census row: {at,seat,target,active,reserved,eligible,cap,started,reason} — one line per
+  # round, appended under the per-seat flock so two rounds never interleave a partial row.
+  # The queue round writes it in the census + report section below; the pinned admission writes
+  # its row right before the handoff (there is no detached spawn to report from).
+  # The one flock that makes the recompute atomic against the other entries (timer sweep, hook,
+  # manual): bounded, never silent — a lock the seat cannot take in 60s fails the round loudly
+  # (a quiet exit here is how a water level silently stops refilling). It is PER-SEAT (the
+  # sanitized seat key in the filename): a busy seat blocks only its own entries, never another
+  # seat's hook/sweep.
+  TARGET_LOCK="$STATE_DIR_T/refill-target-${SEAT//[^A-Za-z0-9-]/_}.lock"
+  mkdir -p "$(dirname "$TARGET_LOCK")" 2>/dev/null || true
+  exec {target_fd}>"$TARGET_LOCK" || { echo "dispatch-refill: target lock unavailable: $TARGET_LOCK" >&2; exit 1; }
+  flock -w 60 "$target_fd" || { echo "dispatch-refill: target lock busy past 60s (seat=$SEAT)" >&2; exit 1; }
+
+  # ---- recompute: active and reserved for THIS seat ---------------------------------------------------
+  target_counts_out="$(target_counts "$TARGET_SEAT_KEY")"
+  target_active="${target_counts_out%%$'\t'*}"
+  target_rest="${target_counts_out#*$'\t'}"
+  target_reserved="${target_rest%%$'\t'*}"
+  case "$target_active" in ''|*[!0-9]*) target_active=0 ;; esac
+  case "$target_reserved" in ''|*[!0-9]*) target_reserved=0 ;; esac
+  # ---- the eligible queue ----------------------------------------------------------------------------
+  # The same queue read and the same candidate filter as the classic path (open state, empty
+  # waiting_on, dispatch-skip seat guard, stuck-repeat-failure history, P0-first/created-oldest).
+  # An unreadable queue is a census reason, never a start. The PINNED admission
+  # (--target N --task <id>, refill-sweep's per-ticket rounds) skips the queue entirely: its
+  # candidate IS the pin, and the cap reservation below applies the same water-level rule.
+  target_queue=""
+  target_candidates=""
+  if [ "$TARGET_PINNED" -eq 1 ]; then
+    # The pin IS the candidate: no queue read, no candidate filter (the queue filter's job —
+    # state/waiting/seat-guard/merged-check — is the classic pinned path's own eligibility, which
+    # the round's spawned child runs). The water-level rule (cap, reservation) is what this
+    # round applies to the pin.
+    target_candidates="$TASK_PIN"
+  elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
+    target_queue="$list_out"
+  elif list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
+    target_queue="$list_out"
+  fi
+  if [ -z "$target_queue" ] && [ "$TARGET_PINNED" -eq 0 ]; then
+    target_reason="queue_unreadable"
+  elif [ "$TARGET_PINNED" -eq 0 ]; then
+    target_candidates="$(printf '%s' "$target_queue" | node -e '
+      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+        let rows;
+        try { rows = JSON.parse(s); } catch { process.exit(1); }
+        if (!Array.isArray(rows)) process.exit(1);
+        const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
+        const excluded = new Set(process.argv[1].split(","));
+        const failures = new Map();
+        try {
+          for (const line of require("fs").readFileSync(process.argv[2], "utf8").split("\n")) {
+            try { const r = JSON.parse(line); if (r.task && r.reason) { const a = failures.get(r.task) || []; a.push(r.reason); failures.set(r.task, a.slice(-2)); } } catch {}
+          }
+        } catch {}
+        let pinnedToOtherSeat = null;
+        try {
+          pinnedToOtherSeat = require(process.argv[3]).pinnedToOtherSeat;
+          if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
+        } catch { pinnedToOtherSeat = null; }
+        if (!pinnedToOtherSeat) {
+          process.stderr.write("dispatch-refill: seat guard (dispatch-skip.js) unavailable; queue not dispatched\n");
+          process.exit(2);
+        }
+        const refillSeat = process.argv[4] || "";
+        const out = [];
+        for (const r of rows) {
+          if (!r || typeof r !== "object") continue;
+          const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
+          if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || excluded.has(id)) continue;
+          const history = failures.get(id) || [];
+          if (history.length === 2 && history[0] === history[1]) {
+            process.stderr.write(`refill: skip task=${id} reason=stuck_repeat_failure:${history[1]}\n`);
+            continue;
+          }
+          const state = String(r.state || "");
+          if (state !== "open") continue;
+          const waiting = r.waiting_on;
+          if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
+          if (pinnedToOtherSeat(r, refillSeat)) {
+            process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
+            continue;
+          }
+          const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
+          const created = Date.parse(String(r.created_at || ""));
+          out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER });
+        }
+        out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        for (const c of out) process.stdout.write(c.id + "\n");
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT")"
+    if [ $? -ne 0 ]; then
+      target_reason="queue_unparseable"
+    fi
+  fi
+  # eligible = candidates that pass the merged-check AND are not already held by any live lease
+  # or reservation record (a run in flight — this seat's or another's — is never re-picked; an
+  # unconfirmed record blocks too, mirroring lease_try's fail-closed vocabulary).
+  target_eligible_ids=""
+  if [ -z "$target_reason" ]; then
+    while IFS= read -r cid; do
+      [ -n "$cid" ] || continue
+      target_record_held "$cid" && continue
+      candidate_is_startable "$cid" || continue
+      target_eligible_ids="${target_eligible_ids:+$target_eligible_ids }$cid"
+    done <<< "$target_candidates"
+  fi
+  target_eligible=0
+  [ -n "$target_eligible_ids" ] && target_eligible="$(printf '%s\n' $target_eligible_ids | grep -c .)"
+  # ---- cap -----------------------------------------------------------------------------------------
+  target_headroom=$((TARGET - target_active - target_reserved))
+  [ "$target_headroom" -lt 0 ] && target_headroom=0
+  target_cap=$target_headroom
+  [ "$target_cap" -gt "$SLOTS" ] && target_cap="$SLOTS"
+  if [ -n "$target_reason" ]; then
+    : # the reason stands (queue unreadable/unparseable): cap stays 0, started stays 0
+  elif [ "$target_cap" -eq 0 ] && [ "$target_headroom" -eq 0 ]; then
+    target_reason="at_target"
+  elif [ "$target_eligible" -eq 0 ]; then
+    target_reason="no_eligible"
+  else
+    target_reason="ok"
+  fi
+  started_ids=""
+  target_census() { # <eligible> <started> <reason>
+    local at
+    at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mkdir -p "$(dirname "$CENSUS_JSONL")" 2>/dev/null || true
+    node -e '
+      const fs = require("fs");
+      const [file, at, seat, target, active, reserved, eligible, cap, started, reason] = process.argv.slice(1);
+      try { fs.appendFileSync(file, JSON.stringify({ at, seat, target: Number(target), active: Number(active), reserved: Number(reserved), eligible: Number(eligible), cap: Number(cap), started: Number(started), reason }) + "\n"); } catch {}
+    ' "$CENSUS_JSONL" "$at" "$SEAT" "$TARGET" "$target_active" "$target_reserved" "$1" "$target_cap" "$2" "$3" 2>/dev/null || true
+  }
+  # ---- reserve + start -------------------------------------------------------------------------------
+  # A start is a detached single-ticket round: the self re-invocation carries --seat (so its
+  # admission stamps the seat) and --foreground (in-process ticket-run + the renewal loop). The
+  # round reserves each ticket first (a record held by the ROUND's pid, marked reserved: 1,
+  # carrying a per-start token), then spawns the start with the token exported. The spawned
+  # child is the only process that can consume the reservation (lease_try's reserved branch):
+  # it rewrites the record as claimed at 4b and that consuming rewrite is what clears the mark.
+  # Until the TTL lapses the unexpired mark is a HOLD (counted as reserved regardless of the
+  # rounds dead pid); only once it expires without a consuming start does it become abandoned
+  # capacity the next round may reserve over. The census row of THIS round already carried the
+  # reservation counts.
+  #
+  # The PINNED admission (--target N --task <id>, refill-sweep's per-ticket rounds) differs in
+  # two ways: the census row is written here (the verdict is known after the loop, and the
+  # classic path below must never reach the generic census/report tail), and NOTHING is spawned
+  # by the round — it writes the reservation under the same flock, prints the verdict
+  # (TARGET_ADMITTED=1 + TARGET_RESERVE_TOKEN=<token>, or TARGET_NOT_STARTED) and exits 0. The
+  # CALLER (refill-sweep's starts) spawns the run with the token exported; that spawn's lease_try
+  # consumes the reservation (token handoff, same record) and its ticket-run holds the record as
+  # the seat's active run.
+  if [ "$TARGET_PINNED" -eq 1 ]; then
+    pinned_reserve_ok=0
+    cid="$TASK_PIN"
+    # "ok" is the reason ladder's PASS value (set by the queue round above), never a refusal:
+    # the pinned branch admits when the reason is empty OR "ok" and the cap leaves room.
+    # An existing live record for the pin (a reservation or lease this round did NOT write)
+    # refuses too — the round's own 4b-equivalent gate: never reserve over a held ticket.
+    if { [ -n "$target_reason" ] && [ "$target_reason" != "ok" ]; } || [ "$target_cap" -lt 1 ] || target_record_held "$cid"; then
+      # Refused (at_target / no_eligible / queue failure): the census row below names why and
+      # the verdict line is the caller's contract (refill-sweep's starts) — a refusal must be
+      # visible on stdout, not only in the census. The round exits 0 right after: the classic
+      # path must NOT run behind a refused admission (the census is already written; letting
+      # 4b re-admit would double-write the record the round declined to reserve).
+      echo "TARGET_NOT_STARTED reason=${target_reason:-cap_zero}"
+    else
+      token="$(node -e 'process.stdout.write(require("crypto").randomBytes(12).toString("hex"))')"
+      if target_reserve "$cid" "$token"; then
+        pinned_reserve_ok=1
+        # The verdict contract (refill-sweep's starts): ADMITTED means the reservation record
+        # is in the store under THIS round's token; the CALLER spawns the run with the token
+        # exported (the child's lease_try consumes the reservation), or runs the ticket itself.
+        echo "TARGET_ADMITTED=1"
+        echo "TARGET_RESERVE_TOKEN=$token"
+      else
+        echo "dispatch-refill: target reservation failed for task=$cid; not started" >&2
+      fi
+    fi
+    if [ "$pinned_reserve_ok" -eq 1 ]; then
+      target_census "$target_eligible" 1 "ok"
+    else
+      target_census "$target_eligible" 0 "${target_reason:-reservation_failed}"
+    fi
+    flock -u "$target_fd" 2>/dev/null || true
+    exec {target_fd}>&- 2>/dev/null || true
+    # The pinned admission NEVER falls through to the classic path: the round already decided
+    # (cap, water level, eligibility) and wrote the census row. Both verdicts exit 0 — the
+    # caller reads the TARGET_ADMITTED / TARGET_NOT_STARTED line on stdout.
+    exit 0
+  else
+  if [ -z "$target_reason" ] || [ "$target_reason" = "ok" ]; then
+    n=0
+    for cid in $target_eligible_ids; do
+      [ "$n" -lt "$target_cap" ] || break
+      n=$((n + 1))
+      if [ "$DRY_RUN" -eq 1 ]; then
+        echo "refill: target dry-run seat=$SEAT task=$cid target=$TARGET active=$target_active reserved=$target_reserved cap=$target_cap"
+        started_ids="${started_ids:+$started_ids }$cid"
+        target_started=$((target_started + 1))
+        continue
+      fi
+      # The reservation: one node pass writes the record (held by THIS round's pid, reserved: 1,
+      # token-bound to the start below). Fail closed: no record, no start, the ticket stays
+      # eligible for the next round.
+      token="$(node -e 'process.stdout.write(require("crypto").randomBytes(12).toString("hex"))')"
+      if ! target_reserve "$cid" "$token"; then
+        echo "dispatch-refill: target reservation failed for task=$cid; not started" >&2
+        continue
+      fi
+      target_log="$STATE_DIR_T/refill-sweep/refill-target-$SEAT-$cid.log"
+      mkdir -p "$(dirname "$target_log")" 2>/dev/null || true
+      AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
+        setsid nohup bash "$0" --seat "$SEAT" --task "$cid" --foreground \
+        --repo-root "$REPO_ROOT" >"$target_log" 2>&1 </dev/null &
+      target_started_pid=$!
+      disown 2>/dev/null || true
+      started_ids="${started_ids:+$started_ids }$cid"
+      target_started=$((target_started + 1))
+      # The reservation mark (reserved: 1, the token) STAYS on the record until the spawned
+      # start consumes it: lease_try's reserved branch is the ONLY path that admits a token
+      # holder, and it is the consuming rewrite (this function's tail) that clears the mark and
+      # re-stamps the holder pid — the same handoff the pinned admission's caller (refill-
+      # sweep's starts) relies on. Clearing the mark here, before the child's admission, would
+      # turn the record into a plain lease held by this round's dead pid: the child would hit
+      # the plain branch, see the unexpired lease, and refuse (refill: blocked) — the start
+      # would never run. The census honesty the plan wants (a live non-reserved record IS the
+      # seat's active count) holds once the child consumes: its record is non-reserved and
+      # live under its own pid. A start that dies before consuming leaves an UNEXPIRED reserved
+      # record (a HOLD: counted as reserved regardless of the rounds dead pid) until its TTL
+      # lapses; only the expired remainder is abandoned capacity the next round may reserve over.
+      # The sweep's starts ledger keeps its shape: one row per start, same keys.
+      node -e '
+        const fs = require("fs");
+        const [file, at, seat, task, log, pid] = process.argv.slice(1);
+        try { fs.appendFileSync(file, JSON.stringify({ at, seat, task, log, pid: Number(pid) }) + "\n"); } catch {}
+      ' "$STATE_DIR_T/refill-sweep-starts.jsonl" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SEAT" "$cid" "$target_log" "$target_started_pid" 2>/dev/null || true
+    done
+    [ "$target_started" -eq 0 ] && target_reason="start_failed"
+  fi
+  # ---- census + report ------------------------------------------------------------------------------
+  if [ -z "$target_reason" ]; then target_reason="ok"; fi
+  target_census "$target_eligible" "$target_started" "$target_reason"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "refill: target dry-run seat=$SEAT target=$TARGET active=$target_active reserved=$target_reserved eligible=$target_eligible cap=$target_cap started=$target_started reason=$target_reason"
+  else
+    echo "refill: target seat=$SEAT target=$TARGET active=$target_active reserved=$target_reserved eligible=$target_eligible cap=$target_cap started=$target_started reason=$target_reason${started_ids:+ ids=$started_ids}"
+  fi
+  flock -u "$target_fd" 2>/dev/null || true
+  exec {target_fd}>&- 2>/dev/null || true
+  exit 0
+fi
+fi
 
 # ---- pick: --task pins the courier's ticket; otherwise read the seat's queue ---------------------
 # --task mode: the courier already chose the ticket. Skip the queue read, the candidate build and

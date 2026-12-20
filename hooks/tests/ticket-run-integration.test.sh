@@ -951,4 +951,122 @@ assert_eq "$(wb_field "$WB_D_OUT" reason)" "version_changed" "wb-d: the reason i
 assert_not_contains "$(fleet_log)" "[writeback]" "wb-d: version_changed posts no writeback comment"
 assert_contains "$(fleet_log)" "task comment" "wb-d: the fake fleet was reached (task comment ran)"
 rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 25. 01MA9T6KSYQ9FE812262ZW8WP7: a repo with NO local develop branch merges ----
+# The incident: ticket-run's merge step died terminal merge_failed with the log line
+# "fatal: '--detach' cannot be used with '-b/-B/--orphan'". Cause: the merge sync ran
+# `git checkout --detach develop` BEFORE any fetch; in a clone whose fetch refspec does
+# not create refs/heads/develop, git expanded the bare name with dwim into
+# `checkout -b develop --track`, which refuses --detach. Fix: fetch FIRST, then detach
+# onto an explicit sha — the fetched remote tip when no local develop branch exists.
+make_repo nodetach
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+# The fixture's shape: the clone carries origin/develop but NO local develop branch, and
+# the checkout sits on the feature branch (the fake implementer's default landing).
+# develop is deleted only AFTER the checkout leaves it (a checked-out branch cannot be
+# deleted), and the fake's landing checkout is forced: the fixture's HEAD may already
+# sit on feat/ticket, where a plain `git checkout` would refuse to switch branches.
+git -C "$WORK" checkout -q --force feat/ticket
+git -C "$WORK" branch -D develop >/dev/null 2>&1
+if git -C "$WORK" show-ref --verify --quiet refs/heads/develop; then
+  fail "case25: the fixture must have NO local develop branch"
+fi
+STATE="$TEST_TMP/state-nodetach.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "case25: the run exits 0 in a repo without a local develop branch"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "case25: terminal merged — the sync detaches onto the fetched remote tip, not the dwim-expanded name"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "case25: merge step ok"
+assert_not_contains "$(cat "$(step_field "$TICKET_OUT" merge log)" 2>/dev/null)" "'--detach' cannot be used" "case25: the merge log carries no detach/orphan conflict"
+# The merge commit rides the sync base (origin/develop's sha, detached in the run
+# worktree): the fake implementer commits on feat/ticket, the run merges --no-ff onto
+# the detached remote tip. With --no-push the merge commit stays in the object DB and
+# is reachable from the run worktree's HEAD; the branch tip itself is unchanged.
+MERGE_SHA_NODT="$(jfield "$TICKET_OUT" merge_sha)"
+assert_neq "" "$MERGE_SHA_NODT" "case25: the run recorded a merge sha"
+assert_contains "$(git -C "$WORK" log --format=%s "$MERGE_SHA_NODT" -1 2>/dev/null)" "Merge feat/ticket" "case25: the merge commit exists and names the branch"
+assert_eq "$(git -C "$WORK" rev-parse "$MERGE_SHA_NODT^2" 2>/dev/null)" "$(git -C "$WORK" rev-parse feat/ticket)" "case25: the merge's second parent is the branch tip"
+
+# Negative control: rebuild the pre-fix merge sync in a mutant copy — the bare-name
+# `checkout --detach develop` comes back BEFORE the fetch — and the SAME fixture must
+# die with the incident's fatal line. The mutant lives next to the real script (SELF_DIR
+# convention, as cases 20/22) and is deleted before the suite ends; never committed.
+MUT_NODT_DIR="$REPO_ROOT/scripts/.ticket-run-nodetach-mutant"
+MUT_NODT="$MUT_NODT_DIR/ticket-run.sh"
+mkdir -p "$MUT_NODT_DIR"
+cp "$SCRIPT" "$MUT_NODT"
+ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_NODT_DIR/lib"
+cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_NODT_DIR/refill-claim.sh"
+# Revert the fix: delete the fetch-first block between the MUTANT-ANCHOR markers and
+# restore the pre-fix bare-name `checkout --detach develop` where the block used to be.
+# The reconstruction is a throwaway python helper under TEST_TMP (never committed);
+# sed_mutant/sed_mutate refuse multi-command or ranged deletes, and a half-applied
+# anchor would silently produce a mutant that proves nothing.
+MUT_MK="$TEST_TMP/mkmutant-nodetach.py"
+cat > "$MUT_MK" <<'PYEOF'
+import sys
+import pathlib
+
+begin = "  # MUTANT-ANCHOR-BEGIN 01MA9T6KSYQ9FE812262ZW8WP7\n"
+end = "  # MUTANT-ANCHOR-END 01MA9T6KSYQ9FE812262ZW8WP7\n"
+mutant_line = '  wt_git checkout --detach develop >>"$MERGE_LOG" 2>&1 || merge_ok=0 # MUTANT: the pre-fix bare-name detach is back\n'
+gate = '  if [ "$merge_ok" -eq 1 ]; then\n'
+
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+lines = src.read_text().splitlines(keepends=True)
+try:
+    bi = lines.index(begin)
+    ei = lines.index(end)
+except ValueError:
+    sys.exit("anchor marker missing")
+if ei < bi:
+    sys.exit("anchor order wrong")
+mutant = lines[:bi] + lines[ei + 1:]
+insert_at = None
+for i in range(bi, len(mutant)):
+    if mutant[i] == gate:
+        insert_at = i
+        break
+if insert_at is None:
+    sys.exit("no merge_ok gate found after the block")
+mutant.insert(insert_at, mutant_line)
+dst.write_text("".join(mutant))
+PYEOF
+if ! python3 "$MUT_MK" "$SCRIPT" "$MUT_NODT"; then
+  fail "case25-neg: the mutant reconstruction failed (anchor markers missing)"
+fi
+if ! bash -n "$MUT_NODT" 2>/dev/null || ! grep -q 'checkout --detach develop' "$MUT_NODT"; then
+  fail "case25-neg: the mutant is not the pre-fix shape (reconstruction failed)"
+fi
+# The mutant's own fixture: the SAME shape rebuilt from scratch — a fresh clone whose
+# HEAD never sits on develop (the first run merged and moved refs), origin/develop with
+# no local develop branch, and the feature branch carrying a fresh commit to merge.
+make_repo nodetach_mut
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+git -C "$WORK" checkout -q --force feat/ticket
+git -C "$WORK" branch -D develop >/dev/null 2>&1
+if git -C "$WORK" show-ref --verify --quiet refs/heads/develop; then
+  fail "case25-neg: the mutant fixture must have NO local develop branch"
+fi
+rm -f "$MODE_DIR/review-calls"
+: > "$TEST_TMP/fake-args.txt"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$MUT_NODT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-nodetach-mut.json" --no-push
+) >"$TEST_TMP/ticket-run-nodetach-mut.out" 2>"$TEST_TMP/ticket-run-nodetach-mut.err"
+MUT_NODT_RC=$?
+MUT_NODT_OUT="$(cat "$TEST_TMP/ticket-run-nodetach-mut.out" 2>/dev/null)"
+assert_eq "1" "$MUT_NODT_RC" "case25-neg: RED (intended) — the pre-fix shape exits 1 in the same fixture"
+assert_eq "merge_failed" "$(jfield "$MUT_NODT_OUT" terminal)" "case25-neg: RED (intended) — the terminal is merge_failed, the incident's shape"
+assert_contains "$(cat "$(step_field "$MUT_NODT_OUT" merge log)" 2>/dev/null)" "'--detach' cannot be used" "case25-neg: the merge log carries the incident's fatal line"
+rm -rf "$MUT_NODT_DIR"
+rm -f "$TEST_TMP/fake-args.txt"
 finalize_test

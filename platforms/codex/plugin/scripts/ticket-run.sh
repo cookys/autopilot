@@ -115,8 +115,10 @@
 #              hot=true: review and gates already ran and passed, but the merge path is
 #              refused — exit 5, terminal hot_path, nothing merged, no push; the ticket is
 #              left for the train batch (typed wait train:<repo>, written by the lane, not
-#              here). hot=false: the run worktree checks out develop detached, fetches
-#              the remote develop and syncs ONLY by ancestry (develop an ancestor of the
+#              here). hot=false: the run worktree fetches the remote develop and detaches
+#              onto its explicit sha (never on the bare name develop: a repo without a local
+#              develop branch would let git dwim it into -b, which refuses --detach), syncing
+#              ONLY by ancestry (develop an ancestor of the
 #              fetch → onto the fetch; the fetch an ancestor of develop → stay; diverged →
 #              merge_ok=0, never an update-ref overwrite); then git merge --no-ff
 #              <review receipt head_sha> (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the
@@ -1409,7 +1411,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${DRY_REVIEW_RUNNER:+--runner $DRY_REVIEW_RUNNER} ${DRY_REVIEW_MODEL:+--model $DRY_REVIEW_MODEL} ${DRY_REVIEW_ENDPOINT:+--endpoint $DRY_REVIEW_ENDPOINT} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root <run worktree at $BRANCH tip> --base $BASE --fast --run   (cwd: detached worktree, repo-root never checked out)"
     echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config read from the $BASE ref via git show: .autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
-    echo "[dry-run] merge:   in the run worktree: git checkout --detach develop && git fetch <remote> develop (ancestry-only sync) && git merge --no-ff $BRANCH && git push origin HEAD:develop   (repo-root's develop moves only via merge --ff-only / update-ref when not checked out; message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
+    echo "[dry-run] merge:   in the run worktree: git fetch <remote> develop && git checkout --detach <explicit develop sha — refs/remotes/<remote>/develop or refs/heads/develop, never the bare name: a repo without a local develop branch would dwim it into -b, which refuses --detach> (ancestry-only sync) && git merge --no-ff $BRANCH && git push origin HEAD:develop   (repo-root's develop moves only via merge --ff-only / update-ref when not checked out; message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
     if [ "$NO_PUSH" -eq 0 ]; then
       echo "[dry-run] push:    git -C <run worktree> push origin HEAD:develop"
     else
@@ -3014,28 +3016,47 @@ else
 #   neither                               → diverged: merge_ok=0, fail closed.
   # The ancestry precheck above already decided for BOTH paths; this flag is kept only so
   # the merge sync below does not run on a refused precheck (merge_ok=0).
+  # FETCH FIRST, and every detach names an explicit sha or ref, never the bare name
+  # develop (01MA9T6KSYQ9FE812262ZW8WP7): the old order ran `checkout --detach develop`
+  # BEFORE the fetch, and in a repo with NO local develop branch git expanded the name
+  # with dwim into `checkout -b develop --track`, which refuses --detach ("fatal:
+  # '--detach' cannot be used with '-b/-B/--orphan'") — terminal merge_failed. When the
+  # local branch exists the shas below are exactly what the old bare-name checkouts
+  # resolved to; when it does not, the fetched remote tip carries the sync.
   if [ -n "${MERGE_ALREADY:-}" ] || [ -n "${MERGE_INDECIDE:-}" ]; then
     merge_ok=0
   fi
-  wt_git checkout --detach develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
+  # 01MA9T6KSYQ9FE812262ZW8WP7 merge sync: fetch the remote develop, then detach onto
+  # explicit shas (never the bare name — a repo without a local develop branch would
+  # dwim it into -b, which refuses --detach). The negative control in
+  # hooks/tests/ticket-run-integration.test.sh case 25 rebuilds the pre-fix shape by
+  # deleting this block (anchored on the MUTANT-ANCHOR markers below) and restoring the
+  # pre-fix bare-name detach line. Keep the markers unique.
+  # MUTANT-ANCHOR-BEGIN 01MA9T6KSYQ9FE812262ZW8WP7
   if [ "$merge_ok" -eq 1 ]; then
     if ! wt_git fetch "$REMOTE_NAME" develop >>"$MERGE_LOG" 2>&1; then
       merge_ok=0
     else
-      DEVELOP_REV="$(wt_git rev-parse develop 2>>"$MERGE_LOG")" || DEVELOP_REV=""
+      # The fetched remote tip: the tracking ref when this repo's fetch refspec covers
+      # develop, else FETCH_HEAD itself (a successful single-branch fetch sets it).
+      REMOTE_DEVELOP_REV="$(wt_git rev-parse --verify --quiet "refs/remotes/$REMOTE_NAME/develop" 2>>"$MERGE_LOG" | tr -d ' \n')" || REMOTE_DEVELOP_REV=""
+      [ -n "$REMOTE_DEVELOP_REV" ] || REMOTE_DEVELOP_REV=FETCH_HEAD
+      DEVELOP_REV="$(wt_git rev-parse --verify --quiet refs/heads/develop 2>>"$MERGE_LOG" | tr -d ' \n')" || DEVELOP_REV=""
       if [ -z "$DEVELOP_REV" ]; then
-        merge_ok=0
-        echo "ticket-run: rev-parse develop failed during the merge sync" >>"$MERGE_LOG"
+        # No local develop branch: the remote tip IS the sync base — detach onto its
+        # explicit sha (never the dwim-expanded bare name).
+        wt_git checkout --detach "$REMOTE_DEVELOP_REV" >>"$MERGE_LOG" 2>&1 || merge_ok=0
       elif wt_git merge-base --is-ancestor "$DEVELOP_REV" FETCH_HEAD >>"$MERGE_LOG" 2>&1; then
         wt_git checkout --detach FETCH_HEAD >>"$MERGE_LOG" 2>&1 || merge_ok=0
       elif wt_git merge-base --is-ancestor FETCH_HEAD "$DEVELOP_REV" >>"$MERGE_LOG" 2>&1; then
-        wt_git checkout --detach develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
+        wt_git checkout --detach "$DEVELOP_REV" >>"$MERGE_LOG" 2>&1 || merge_ok=0
       else
         merge_ok=0
         echo "ticket-run: develop and $REMOTE_NAME/develop diverged; refusing to merge over either side" >>"$MERGE_LOG"
       fi
     fi
   fi
+  # MUTANT-ANCHOR-END 01MA9T6KSYQ9FE812262ZW8WP7
   if [ "$merge_ok" -eq 1 ]; then
     # Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A: the direct merge takes the review receipt's
     # head_sha — the sha the SHIP-AS-IS verdict was actually given — not the mutable

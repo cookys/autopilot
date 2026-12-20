@@ -445,4 +445,61 @@ assert_eq "$(grep -c . "$HOME/ticket-calls" 2>/dev/null || true)" '2' 'pinseat: 
 assert_contains "$(sed -n '1p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-model qwen4-a3b' 'pinseat: first launch is local a3b'
 assert_contains "$(sed -n '2p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-runner cursor' 'pinseat: second launch uses cursor'
 assert_contains "$(sed -n '2p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-model grok-4.7-low' 'pinseat: second launch uses grok-4.7-low'
+# ---- pinseat (c): the configured chain keys (agy/grok/glm) REFUSE to resolve; cursor carries the retry
+# The live defect (fleet 01MA8AQTAHF2576FVR06953AYX): the chain is the FAMILY list
+# (scripts/lib/fallback-chain.js chains.implementer = agy grok glm), but resolve-dispatch only
+# knows the routing-table implementer engines (qwen4-35b-a3b, cursor-grok-4.7-low). A resolver
+# that exits 1 on the three family keys and serves --engine cursor: the retry must still reach
+# cursor (grok's routing-table alias). Without the fix the function retires with rc 1 and
+# silently — ticket-calls stays at one line and the second-launch assertions below go red.
+cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<'STUB'
+#!/usr/bin/env bash
+engine=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--engine" ]; then engine="$2"; shift 2; continue; fi
+  shift
+done
+if [ "$engine" = "cursor" ]; then
+  printf '%s\n' '{"runner":"cursor","model":"grok-4.7-low","mode":"default","agent":"","source":"test"}'
+  exit 0
+fi
+if [ -z "$engine" ]; then
+  printf '%s\n' '{"runner":"local","model":"qwen4-a3b","mode":"default","agent":"","source":"test"}'
+  exit 0
+fi
+echo "resolve-dispatch: engine $engine unavailable" >&2
+exit 1
+STUB
+chmod +x "$DISPATCH_REFILL_RESOLVE_DISPATCH"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+: > "$HOME/ticket-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pinseat (c): chain keys unresolvable still retries on the routing-table seat'
+assert_eq "$(grep -c . "$HOME/ticket-calls" 2>/dev/null || true)" '2' 'pinseat (c): a3b unavailable launches ticket-run twice'
+assert_contains "$(sed -n '1p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-model qwen4-a3b' 'pinseat (c): first launch is local a3b'
+assert_contains "$(sed -n '2p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-runner cursor' 'pinseat (c): second launch runner is cursor'
+assert_contains "$(sed -n '2p' "$HOME/ticket-calls" 2>/dev/null)" '--impl-model grok-4.7-low' 'pinseat (c): second launch uses grok-4.7-low'
+# Negative control: when the routing-table seat (cursor) also refuses to resolve, the retreat
+# prints one log line and does NOT retry — neither a silent no-op nor a third launch passes.
+cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<'STUB'
+#!/usr/bin/env bash
+engine=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--engine" ]; then engine="$2"; shift 2; continue; fi
+  shift
+done
+if [ -z "$engine" ]; then
+  printf '%s\n' '{"runner":"local","model":"qwen4-a3b","mode":"default","agent":"","source":"test"}'
+  exit 0
+fi
+echo "resolve-dispatch: engine $engine unavailable" >&2
+exit 1
+STUB
+chmod +x "$DISPATCH_REFILL_RESOLVE_DISPATCH"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+: > "$HOME/ticket-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pinseat (c): no resolvable engine returns the failed-run rc'
+assert_eq "$(grep -c . "$HOME/ticket-calls" 2>/dev/null || true)" '1' 'pinseat (c): no resolvable engine does not retry'
+assert_contains "$out" 'a3b fallback: no resolvable engine (tried agy grok glm cursor)' 'pinseat (c): total failure logs one line, not silent'
 finalize_test

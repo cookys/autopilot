@@ -1481,6 +1481,13 @@
    "owner": "scripts/cache-ttl-scan.test.js",
    "retention_days": 1,
    "reason": "Synthetic transcript scratch of the cache-ttl-scan suite (cts-probe-/cts-mix-/cts-chunk- and siblings); t.after rmSync removes each dir, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "offload-intake-*",
+   "kind": "scratch",
+   "owner": "scripts/offload-intake.js",
+   "retention_days": 1,
+   "reason": "Scratch dir of one offload-intake run (gate worktree or dispatch prompt/result); cleanup() rmSync's it on every return path and on process exit, age-reaped after a hard kill."
   }
  ]
 }

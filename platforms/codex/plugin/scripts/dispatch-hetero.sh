@@ -9035,6 +9035,22 @@ offload_fleet_bin() {
   printf '%s' "$b"
 }
 
+# Capture stdout and stderr separately so a diagnostic on stderr cannot corrupt
+# machine-readable stdout (MUST-FIX offload-mixed-output). Sets OFFLOAD_CAP_OUT
+# and OFFLOAD_CAP_ERR; returns the command's exit status. stdin is inherited.
+offload_capture() {
+  local outf="" errf="" rc=0
+  OFFLOAD_CAP_OUT=""
+  OFFLOAD_CAP_ERR=""
+  outf="$(mktemp -t 'dispatch-hetero-offload-out-XXXXXX')" || return 1
+  errf="$(mktemp -t 'dispatch-hetero-offload-err-XXXXXX')" || { rm -f "$outf"; return 1; }
+  "$@" >"$outf" 2>"$errf" || rc=$?
+  OFFLOAD_CAP_OUT="$(cat "$outf" 2>/dev/null || true)"
+  OFFLOAD_CAP_ERR="$(cat "$errf" 2>/dev/null || true)"
+  rm -f "$outf" "$errf"
+  return "$rc"
+}
+
 # Resolve the offload target seat through scripts/lib/offload-target.js (env > config >
 # null). Exit 2 from the resolver (set-but-malformed) is a HARD error here too: the
 # dispatch dies with the resolver's message, never runs local (a typo must not silently
@@ -9042,10 +9058,15 @@ offload_fleet_bin() {
 offload_resolve_target() {
   [ "${OFFLOAD_RESOLVED:-0}" -eq 1 ] && return 0
   OFFLOAD_RESOLVED=1
-  local out rc=0
-  out="$(node "$SELF_DIR/lib/offload-target.js" 2>&1)" || rc=$?
+  local out rc=0 err=""
+  offload_capture node "$SELF_DIR/lib/offload-target.js" || rc=$?
+  out="${OFFLOAD_CAP_OUT:-}"
+  err="${OFFLOAD_CAP_ERR:-}"
   if [ "$rc" -ne 0 ]; then
-    die_precondition "offload target invalid: ${out:-offload-target.js exited $rc} — fix it or unset it; a set-but-malformed target is a hard error, never treated as unset"
+    die_precondition "offload target invalid: ${err:-${out:-offload-target.js exited $rc}} — fix it or unset it; a set-but-malformed target is a hard error, never treated as unset"
+  fi
+  if [ -n "$err" ]; then
+    printf 'dispatch-hetero: warn: offload target resolver stderr: %s\n' "$(printf '%s' "$err" | head -n 1)" >&2
   fi
   local target="" source=""
   target="$(printf '%s' "$out" | node -e '
@@ -9526,10 +9547,15 @@ process.stdout.write(JSON.stringify(payload) + "\n");
   # offload_refuse. (MUST-FIX offload-create-uncertain.)
   local title="hetero offload: ${BRANCH:-<branch>}"
   OFFLOAD_PHASE="submitted"
-  out="$(timeout 60 "$fleet_bin" task create "$title" --to "$OFFLOAD_TARGET" <"$payload_file" 2>&1)" || rc=$?
+  rc=0
+  offload_capture timeout 60 "$fleet_bin" task create "$title" --to "$OFFLOAD_TARGET" <"$payload_file" || rc=$?
+  out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
+  fi
+  if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
+    printf 'dispatch-hetero: warn: fleet task create stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
   fi
   task_id="$(printf '%s' "$out" | node -e '
 let s = "";
@@ -9555,29 +9581,47 @@ process.stdin.on("end", () => {
   # failure is handled independently from the task-show below: a watch that fails for any
   # other reason is a warning (the readback still proceeds — the receipt may already be on
   # the task), while ONLY the outer-timeout kill (124) is the offload_wait_timeout refusal.
+  # MUST-FIX offload-receipt-race: a wakeup on the terminal progress update can land
+  # before the separate [offload:json] comment. Keep watching and reading until BOTH
+  # records are present or the original deadline expires — never refuse a healthy
+  # dispatch on the first incomplete read.
   watch_bound="$(offload_wait_seconds_bound)"
-  watch_outer="$(offload_watch_outer_timeout "$watch_bound")"
-  rc=0
-  out="$(timeout "$watch_outer" "$fleet_bin" watch --task "$task_id" --timeout "$watch_bound" 2>&1)" || rc=$?
-  if [ "$rc" -eq 124 ]; then
-    offload_refuse "offload_wait_timeout" "fleet watch on offload task ${task_id} exceeded its bound (${watch_bound}s, outer ${watch_outer}s); the remote run continues within its own limits — trace it on task ${task_id}"
-  elif [ "$rc" -ne 0 ]; then
-    printf 'dispatch-hetero: warn: fleet watch on task %s failed (rc=%s): %s — reading the task anyway\n' \
-      "$task_id" "$rc" "$(printf '%s' "$out" | head -n 1)" >&2
-  fi
-  rc=0
-
-  # --- read the task: terminal receipt line + [offload:json] ref ---
-  out="$(timeout 60 "$fleet_bin" task show "$task_id" --json 2>&1)" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed (rc=${rc}): $(printf '%s' "$out" | head -n 1)"
-  fi
-  rc=0
+  local wait_deadline remaining now
+  wait_deadline=$(( $(date +%s) + watch_bound ))
   local receipt_line="" artifact_ref=""
-  # The terminal line goes through `fleet task update` (the task's `progress` field); the
-  # [offload:json] ref comment goes through `fleet task comment` (the comments array). Read
-  # both channels so either one landing late is still seen.
-  receipt_line="$(printf '%s' "$out" | node -e '
+  while :; do
+    now="$(date +%s)"
+    remaining=$((wait_deadline - now))
+    if [ "$remaining" -lt 1 ]; then
+      break
+    fi
+    watch_outer="$(offload_watch_outer_timeout "$remaining")"
+    rc=0
+    out="$(timeout "$watch_outer" "$fleet_bin" watch --task "$task_id" --timeout "$remaining" 2>&1)" || rc=$?
+    if [ "$rc" -eq 124 ]; then
+      offload_refuse "offload_wait_timeout" "fleet watch on offload task ${task_id} exceeded its bound (${watch_bound}s, outer ${watch_outer}s); the remote run continues within its own limits — trace it on task ${task_id}"
+    elif [ "$rc" -ne 0 ]; then
+      printf 'dispatch-hetero: warn: fleet watch on task %s failed (rc=%s): %s — reading the task anyway\n' \
+        "$task_id" "$rc" "$(printf '%s' "$out" | head -n 1)" >&2
+    fi
+    rc=0
+
+    # --- read the task: terminal receipt line + [offload:json] ref ---
+    offload_capture timeout 60 "$fleet_bin" task show "$task_id" --json || rc=$?
+    out="${OFFLOAD_CAP_OUT:-}"
+    if [ "$rc" -ne 0 ]; then
+      offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed (rc=${rc}): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
+    fi
+    if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
+      printf 'dispatch-hetero: warn: fleet task show stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
+    fi
+    rc=0
+    receipt_line=""
+    artifact_ref=""
+    # The terminal line goes through `fleet task update` (the task's `progress` field); the
+    # [offload:json] ref comment goes through `fleet task comment` (the comments array). Read
+    # both channels so either one landing late is still seen.
+    receipt_line="$(printf '%s' "$out" | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
@@ -9595,7 +9639,7 @@ process.stdin.on("end", () => {
   const line = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop();
   if (line) process.stdout.write(line.trim());
 });' 2>/dev/null)"
-  artifact_ref="$(printf '%s' "$out" | node -e '
+    artifact_ref="$(printf '%s' "$out" | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
@@ -9610,6 +9654,10 @@ process.stdin.on("end", () => {
   const line = lines.filter((x) => x.trim().startsWith("[offload:json]")).pop();
   if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
 });' 2>/dev/null)"
+    if [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
+      break
+    fi
+  done
   if [ -z "$receipt_line" ] || [ -z "$artifact_ref" ]; then
     offload_refuse "offload_result_unreadable" "offload task ${task_id} carries no terminal receipt line / [offload:json] ref yet (receipt='${receipt_line:-<none>}' ref='${artifact_ref:-<none>}')"
   fi
@@ -9935,13 +9983,14 @@ doc.offload = {
 };
 // Repository synchronization contract (MUST-FIX offload-repo-root): the offload path
 // honors the same repo_root_branch/repo_root_branch_error fields the local rail reports
-// (the readback fetches into --repo-root and syncs the candidate branch there). The
-// fields are stamped only when the sync actually ran (REPO_ROOT was set); existing
+// (the readback fetches into --repo-root and syncs the candidate branch there).
+// MUST-FIX offload-skipped-sync-field: stamp repo_root_branch unconditionally,
+// defaulting to null when --repo-root was omitted or the sync was skipped. Existing
 // fields are never removed (KR3) — these are additive.
+try {
+  doc.repo_root_branch = JSON.parse(process.argv[11] || "null");
+} catch { doc.repo_root_branch = null; }
 if (process.argv[10] === "1") {
-  try {
-    doc.repo_root_branch = JSON.parse(process.argv[11] || "null");
-  } catch { doc.repo_root_branch = null; }
   const rrErr = process.argv[12] || "";
   if (rrErr) doc.repo_root_branch_error = rrErr;
 }
@@ -15556,11 +15605,38 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
     printf 'publish_candidate_branch: %s is not a configured remote in this checkout\n' "$remote"
     return 1
   fi
+  # MUST-FIX publish-unbounded-wait: bound the push by the remaining dispatch
+  # deadline and disable interactive prompting so a stalled remote or credential
+  # prompt cannot prevent the terminal receipt. Timeout is publication failure.
+  local remain="" now="" wall=""
+  now="$(date +%s)"
+  wall="${WATCHDOG_SOFT_S:-}"
+  if ! [[ "$wall" =~ ^[1-9][0-9]*$ ]]; then
+    wall="$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"
+  fi
+  [[ "$wall" =~ ^[1-9][0-9]*$ ]] || wall="540"
+  if [[ "${DISPATCH_STARTED_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+    remain=$((DISPATCH_STARTED_EPOCH + wall - now))
+  else
+    remain="$wall"
+  fi
+  if [ "$remain" -lt 1 ]; then
+    printf 'publish push timed out (remaining dispatch deadline exhausted)\n'
+    return 1
+  fi
   # Non-force, explicit refspec from the RECORDED commit: `<sha>:refs/heads/<branch>` on the
   # remote. No `+`, no --force: a diverged same-name remote branch makes git reject the push,
   # which is the refusal path. `--` terminates Git option parsing before the remote, so no
-  # value can be re-interpreted as an option.
-  push_out="$(git push -- "$remote" "${commit}:refs/heads/${BRANCH}" 2>&1)" || push_rc=$?
+  # value can be re-interpreted as an option. `--no-follow-tags` keeps push.followTags from
+  # publishing unrelated annotated tags (MUST-FIX publish-extra-tags).
+  push_out="$(
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false \
+      timeout -k 5 "$remain" git push --no-follow-tags -- "$remote" "${commit}:refs/heads/${BRANCH}" 2>&1
+  )" || push_rc=$?
+  if [ "$push_rc" -eq 124 ] || [ "$push_rc" -eq 137 ]; then
+    printf 'publish push timed out (rc=%s)\n' "$push_rc"
+    return 1
+  fi
   if [ "$push_rc" -ne 0 ]; then
     printf 'publish push failed (rc=%s): %s\n' "$push_rc" "$(printf '%s' "$push_out" | head -n 3 | tr '\n' ' ')"
     return 1

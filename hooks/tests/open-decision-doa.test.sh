@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # BL-0309 item 3: `open-decision.js open` needs --not-authorized <boundary>, and in an orchestrator (l3-l6) session a boundary the
 # DOA lets the session decide alone is refused (exit 3). owner-question-guard tells an autonomous session not to open a card.
 # Everything runs in TEST_TMP: its own HOME, marker dir and git repo; no model call.

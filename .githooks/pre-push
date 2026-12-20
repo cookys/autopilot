@@ -314,13 +314,6 @@ if [ -r "$__BL_GATE" ] && [ -r "$__BL_PATHS" ] && command -v node >/dev/null 2>&
   fi
 fi
 
-# --- M6 new-mechanism gate (before the qc-gate, whose `mode: off` exits 0) ---
-# One copy, shared with hooks/git/pre-push.
-__M6_RUN="$REPO_ROOT/.githooks/lib/m6-pre-push.sh"
-if [ -r "$__M6_RUN" ]; then
-  printf '%s\n' "$__PUSH_STDIN" | bash "$__M6_RUN" "$__PUSH_REMOTE" || exit 1
-fi
-
 # --- validate: scripts/validate.sh on the tip pushed to develop or main ---
 # affected-suites does not run this. A fast-forward or a priority push still hits this hook.
 # The tip is not the current worktree: check it out with `git worktree add --detach`, run

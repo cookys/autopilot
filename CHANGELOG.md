@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 關卡瘦身：移除 M6 在 push 端的硬擋（Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H，PM 01MAANW6RX 裁 A）。刪 `.githooks/pre-push` 的 M6 呼叫、`.githooks/lib/m6-pre-push.sh` 與 `hooks/git/pre-push` shim。`.githooks/pre-merge-commit` 的 M6 檢查不變。推 develop 的 merge 即使含 managed path 新機制且無 Plan trailer，也不再被 push 端 M6 擋下。
 - 關卡瘦身：整條刪除 pre-push outcome stage（Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H，PM 01MAANW6RX）。移除 `.githooks/pre-push` 的 outcome 段、`scripts/check-test-outcome.js` 與其測試、`resolve-qc-gate.sh` 的 outcome 解析、`qc-gate-config` 的 outcome 鍵。qc-gate 的 QC-Verdict 檢查不變。`affected-suites.js --record` 保留。
   prose-justification: PM 裁定移除未登記、未擋過真事故的關卡；dev-flow 只改寫既有 stage 列、刪掉已不存在的 qc-pass/fail 寫入者，canonical rules 維持 625。
 - offload 送單改用 fleet CLI 實際存在的 `fleet dispatch <target>`（單 01MA8BP95HTRAZFBRT3WK4MJRN）：原本呼叫的 `fleet task create` 子命令不存在（實 CLI 印 usage 並回非零），設了 `dispatch.train_build_host` 後每次試派都被拒 `offload_target_unavailable`。payload JSON 現以工作單文字最後一行（位置參數，fleet dispatch 無 --body-file/stdin）送出，解析出 size 時帶 `--size`（size 契約 never guessed，解析不出就不帶，hub 的 size 拒絕照舊經 `offload_target_unavailable` 浮現），並帶 `--parent <原單>`（無原單時 `--root new`）；建單 id 先讀成功 JSON 的 `message_id` 欄位，裸 id 掃描保留為 fallback。payload 契約、`offload_target_unavailable` 拒絕路徑與結果 JSON 的 `offload` 區塊欄位不變；接收端 intake adapter 仍是另一張前置單，建置主機現況需手動執行（手動步驟寫在 `scripts/dispatch-hetero.sh` 契約註解與 settings-reference）。測試 stub 以真 CLI 形狀回答被移除的 `task create`（usage + exit 2）作負對照：送出動詞回歸即紅、`dispatch <target>` payload 完整即綠、shim 回非零仍走 `offload_target_unavailable`。

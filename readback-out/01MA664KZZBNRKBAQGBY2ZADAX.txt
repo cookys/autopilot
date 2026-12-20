@@ -1,0 +1,104 @@
+讀回報告 — 單 01MA664KZZBNRKBAQGBY2ZADAX
+測試把 worktree 建在真的 /fast/seats-twgame/hetero-wt：dispatch-foreman cgroup、dispatch-hetero 系列測試留下 4990 個孤兒目錄，worktree parent 未沙箱化
+
+读回者：rb-01MA664KZZBNRKBAQGBY2ZADAX（readback lane）
+读回时间：2026-12-20（UTC+8）
+live pin：50761cdaed8a622efe27af1738aef939a8a1d87d（与本 worktree HEAD 同版）
+修复 commit：977818595b（fix(tests): 測試 worktree parent 沙箱化並守門），merge 91a582b1b4，收據 139af4b78c
+
+方法说明：本 worktree 在会话期间被并发进程反复外部还原（reflog 见 08:11 `reset: moving to HEAD`，三个文件一度回到修复前状态）。读回者不改产品码，故核心验证在沙箱可写目录用 `make_pre_tree` 建 HEAD 版本外部树实跑；dispatch 系列与真实主机目录对照直接在当前工作树（稳定窗口）实跑。所有指令前缀 `timeout -k 10 120`。
+
+================================================================
+done_when 逐条判定
+================================================================
+
+【1】测试套件不再往真实 /fast/<user>/hetero-wt 写孤儿目录（lib.sh 把 worktree parent 钉到 TEST_TMP）
+判定：OK
+实跑：bash hooks/tests/resolve-repo-placement.test.sh（HEAD 版本外部树 + 当前工作树各跑一次）
+输出前几行：
+  ok — lib.sh pins the parent under TEST_TMP despite a preset host AUTOPILOT_FAST_ROOT
+  ok — lib.sh pin: resolved worktree parent is under TEST_TMP
+  40 passed, 5 failed
+端到端实跑（env -u AUTOPILOT_FAST_ROOT 后 source lib.sh，再解析 worktree）：
+  FAST_ROOT=<TEST_TMP>/fast-root
+  ROOTS=<TEST_TMP>
+  resolved parent: <TEST_TMP>/fast-root/hetero-wt/hetero-pin-XXXXXX
+说明：lib.sh:557-558 钉 AUTOPILOT_TEST_TMP_ROOTS 与 AUTOPILOT_FAST_ROOT 到 TEST_TMP；解析器把 worktree parent 落在 TEST_TMP/fast-root/hetero-wt，不再落真实主机根。
+（5 条失败为既有环境性失败：behind/bare-repo/handoff 路径，修复前对照树跑同一套件同为这 5 条失败——32 passed 5 failed，与本修复无关，见【6】。）
+
+【2】守门：测试标记（AUTOPILOT_TEST_TMP_ROOTS）set 时，worktree parent 在测试根外 → 拦截（exit 3）
+判定：OK
+实跑（HEAD 版本外部树，负对照）：
+  env -u HOME AUTOPILOT_TEST_TMP_ROOTS=<TREE>/.scratch/only-here AUTOPILOT_FAST_ROOT=<TREE>/.scratch/outside node scripts/resolve-repo-placement.js worktree --prefix hetero --slug neg --from <repo>
+  NEG_RC=3
+守门测试断言（套件内）：
+  ok — guard: parent outside test roots exits 3
+  ok — guard: parent inside test roots passes   (POS_RC=0)
+  ok — guard: AUTOPILOT_FAST_ROOT=off passes     (off 时不拦)
+说明：scripts/resolve-repo-placement.js guardTestFastRoot() 在 roots set 且 parent 不在 roots 内时 process.exit(3) 并打印拦截信息。
+
+【3】正式席位／非测试环境不受影响（无测试标记 + 真实样式 HOME → 不拦）
+判定：OK
+实跑：
+  env -u AUTOPILOT_TEST_TMP_ROOTS HOME=/srv/example-nonsandbox AUTOPILOT_FAST_ROOT=<outside> node scripts/resolve-repo-placement.js worktree ...
+  REAL_RC=0
+守门测试断言：
+  ok — guard: non-sandbox HOME is not guarded
+沙箱 HOME 分支（无 roots 时以 HOME 特征识别测试环境）：
+  ok — guard: sandbox HOME + parent outside HOME exits 3   (负对照，实跑 neg-rc=3)
+  ok — guard: sandbox HOME + parent inside HOME passes     (实跑 pos 落 <HOME>/fr/hetero-wt/...)
+说明：guard 只在「测试标记 set」或「HOME 具沙箱特征（/tmp、/var/tmp、/fast/*/tmp、autopilot-test）」时生效；真实样式 HOME 且无测试标记时放行，正式席位不受影响（PM 01MA6AEK8Z 裁定：測試專用守門，正式席位不作用）。
+
+【4】dispatch 系列测试（foreman、hetero）跑起来不留孤儿
+判定：OK（守门层面）；dispatch-foreman 套件本身在沙箱跑不动（环境限制，见下）
+实跑：
+  - dispatch-hetero-closeout-contract（worktree 放置相关）：PASS [dispatch-hetero-closeout-contract] 11 assertions（含负对照 NEG-CONTROL: mutant removed the committed worktree (red as expected)）。跑完后真实主机目录零新增（comm -13 前后列表 = 0）。
+  - dispatch-foreman-cgroup：PASS [dispatch-foreman-cgroup] 1 assertions；case 3/4 因 host 无 systemd-run --user --scope 而 SKIP（预期，非守门问题）。
+  - dispatch-foreman 主套件：在沙箱内 timeout（rc=124），卡在 mktemp 权限——`<TEST_TMP>/intent-lib-repo/.git/autopilot-worktree-creation/re.*.tmp: Permission denied (os error 13)`。这是沙箱 git 元数据目录只读的环境限制，与守门修复无关；该套件依赖工作树 git 结构，无法在 make_pre_tree 外部树或本沙箱跑通。判定为「无法在沙箱完整实跑」，但其 worktree 放置路径与守门共用同一解析器，守门已由【1】【2】覆盖。
+
+【5】真实主机根 /fast/seats-twgame/hetero-wt 的孤儿目录：修复上线后零新增
+判定：OK
+实跑（只读观察，未写入）：
+  find /fast/seats-twgame/hetero-wt -maxdepth 1 -type d \( -name "foreman-*" -o -name "hetero-dispatch-*" -o -name "hetero-hetero-*" \) -printf '%TY-%Tm-%Td\n' | sort | uniq -c
+输出：
+     27 2026-12-16
+     60 2026-12-17
+    219 2026-12-18
+    150 2026-12-19
+  （孤儿形态目录共 456 个，全部在修复日 12-19 及之前）
+  find ... -newermt "2026-12-20 00:00" | wc -l  →  0
+说明：修复上线（12-19 合并、live pin 50761cdaed8a）后，真实主机根没有任何新增的 foreman/dispatch 形态孤儿目录。本读回会话跑测试期间，真实主机根的新增目录全是其他车道活动（hetero-rk-*、hetero-lane-*、hetero-fix-*、hetero-feat-*、hetero-p0-*），无一是本读回所跑测试产生。
+
+【6】守门断言的负对照（deliberately broken case 先红后绿）与既有失败归因
+判定：OK
+实跑（修复前对照，make_pre_tree 建 977818595b~1 版本树）：
+  bash <prefix-tree>/hooks/tests/resolve-repo-placement.test.sh
+  → 32 passed, 5 failed（失败：behind counts commits behind upstream、bare repo: temp-dir template、fallback says so on stderr、manual: a bare repo's worktrees share one path、manual: bare repo name）
+实跑（HEAD 版本）：
+  → 40 passed, 5 failed（同样 5 条失败 + 新增 8 条守门断言全绿）
+说明：修复净增 8 条守门断言（全绿），5 条失败在修复前后完全相同——是既有的环境性失败（只读文件系统、bare-repo/handoff 路径），与本修复无关。守门本身自带负对照：套件内 `guard: parent outside test roots exits 3` 即「故意把 parent 放到测试根外、确认被拦」的 red case。
+
+【7】codex 镜像同步
+判定：OK
+实跑：
+  diff platforms/codex/plugin/scripts/resolve-repo-placement.js scripts/resolve-repo-placement.js
+  → 仅差 guard 段（镜像含 guardTestFastRoot，主脚本同步含）；git show 977818595b 对两镜像的 hunk 相同（blob 8ddcdb5e3d，收據 139af4b78c no_finding_proof 载明 identical hunks）。
+  scripts/lib/config-keys.json 与 platforms/codex/plugin/scripts/lib/config-keys.json 均登记 AUTOPILOT_TEST_TMP_ROOTS（kind env, audience internal, class test_seam, default null, readers ["scripts/resolve-repo-placement.js"]）。
+
+================================================================
+无法在沙箱完整实跑的项（附原因）
+================================================================
+- dispatch-foreman 主套件：沙箱内 mktemp 权限失败（git 元数据目录只读），timeout rc=124。其 worktree 放置走同一解析器，守门已由【1】【2】覆盖；套件的 cgroup containment 部分由 dispatch-foreman-cgroup 覆盖（host 无 systemd-run，case 3/4 SKIP）。
+- dispatch-hetero 主套件（dispatch-hetero.test.sh）：有失败，但失败模式（grok-reuse-capture 缺失、/.autopilot-worktree.lock: Read-only file system、grok repair reuse）在修复前对照树跑同样失败——环境性失败（只读文件系统、grok CLI 捕获），与守门修复无关。
+
+================================================================
+结论
+================================================================
+done_when 各条「线上行为」均以实际指令验证（跑脚本、dry-run、沙箱 HOME 实跑），非只读代码：
+- 守门（测试标记 set + parent 在测试根外 → exit 3）：OK，实跑 NEG_RC=3，套件断言全绿。
+- lib.sh 钉 parent 到 TEST_TMP：OK，实跑解析落在 <TEST_TMP>/fast-root/hetero-wt。
+- 正式席位不受影响：OK，实跑 REAL_RC=0、非沙箱 HOME 断言绿。
+- 真实主机根孤儿：修复上线后零新增（456 个孤儿形态目录全在 12-19 及之前，12-20 为 0）。
+- codex 镜像同步：OK。
+- 既有 5 条失败归因：修复前对照证明与本修复无关。
+整体判定：SHIP-AS-IS 的线上行为在读回沙箱内复现，守门生效。

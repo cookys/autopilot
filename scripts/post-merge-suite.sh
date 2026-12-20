@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# post-merge-suite.sh — full affected run after a merge. Start it in the background; it never pushes or reverts.
+# post-merge-suite.sh — full affected run once per release train. Start it in the background; it never pushes or reverts.
 #
 # Usage:
 #   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>] [--max-min <n>]
@@ -35,7 +35,7 @@
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
 # AUTOPILOT_GATE_RECEIPT=off skips it. If the fleet binary is not on PATH, prints the line and exits 4.
 # Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 3 timed out, 4 fleet absent, 143/130 stopped by TERM/INT (child group killed, worktrees removed).
-# Contract: this header. Called by the lane right after a merge (CLAUDE.md Process rules).
+# Contract: this header. Called once per release train, not after each merge (CLAUDE.md Process rules).
 
 set -u
 

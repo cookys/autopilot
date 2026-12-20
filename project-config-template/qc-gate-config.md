@@ -21,9 +21,9 @@ bypass it; the goal is to flip the default, not to make bypass impossible.
 
 | Key | Values | Meaning |
 |-----|--------|---------|
-| `mode` | `block` \| `warn` \| `off` | `block` = pre-push exits non-zero when a protected-path commit in the push range lacks evidence (fail-closed). `warn` = print the un-reviewed commits, allow the push. `off` = no gate (process-only). |
+| `mode` | `block` \| `warn` \| `off` | `block` = on a `develop`/`main` push, pre-push exits non-zero when a first-parent merge touching protected paths lacks evidence on that merge commit (or a merge-free range lacks evidence); lane branch pushes skip the check (fail-closed). `warn` = print the un-reviewed merges, allow the push. `off` = no gate (process-only). |
 | `protected_paths` | comma-separated path prefixes | A push is gated only when its range touches one of these. Pure docs / CHANGELOG / INDEX changes don't trip it. |
-| `evidence` | `trailer` \| `artifact` \| `either` | `trailer` = a `QC-Verdict: PASS …` git trailer in some commit of the push range (added after qc passes). `artifact` = a `.qc/<sha>.verdict.json` file (reuses the `qc-panel.sh` verdict-artifact convention). `either` = accept either. |
+| `evidence` | `trailer` \| `artifact` \| `either` | `trailer` = a `QC-Verdict: PASS …` git trailer on each first-parent merge to `develop`/`main` (added after qc passes; lane commits need none). `artifact` = a `.qc/<sha>.verdict.json` file (reuses the `qc-panel.sh` verdict-artifact convention). `either` = accept either. |
 
 ## Defaults & fail-closed
 
@@ -40,5 +40,7 @@ landing commit carries the trailer:
 QC-Verdict: PASS (reviewer <agent-id>, <YYYY-MM-DD>)
 ```
 
-The pre-push hook greps the push range for this trailer (or the `.qc/` artifact) and
-enforces per `mode`. No trailer + protected path touched + `mode: block` ⇒ push refused.
+On `develop`/`main` pushes, the pre-push hook checks each first-parent merge in the range
+for this trailer (or the `.qc/` artifact) on that merge commit itself; a range with no merge
+checks the whole range, and tags keep the whole-range check. Lane branch pushes skip this check.
+Missing evidence + protected path touched + `mode: block` on `develop`/`main` ⇒ push refused.

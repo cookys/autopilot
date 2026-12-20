@@ -97,7 +97,7 @@ Autopilot coexists with the official OpenAI codex plugin on Claude Code hosts:
 |---------|-----------|--------------|------|
 | Peer consult | `dispatch-explore.sh` / `dispatch-author.sh` (any host) | `codex:codex-rescue` / companion `task` (~9s, thread-resumable) | Plugin preferred on CC when installed; rails are the portable fallback |
 | Code review | qc panels + `dispatch-review.sh` (calibrated: known-bad 10/10 bar) | `/codex:review` (Spark-locked, uncalibrated) | Autopilot rails stay authoritative; plugin review channel gated on calibration (BACKLOG) |
-| Stop-time gate | `.githooks/pre-push` qc-gate (QC-Verdict trailer) | optional stop-review-gate hook | Keep the plugin's gate DISABLED — one authoritative gate, not two |
+| Stop-time gate | `.githooks/pre-push` qc-gate (`QC-Verdict` trailer on `develop`/`main` first-parent merges; lane pushes skip) | optional stop-review-gate hook | Keep the plugin's gate DISABLED — one authoritative gate, not two |
 | Write/labor | `dispatch-hetero.sh` (worktree + cgroup + artifact verify) | `rescue --write` (sandbox posture unverified) | Labor stays on autopilot rails until the plugin's write path is spiked |
 | Repo hygiene | — | plugin install writes `.claude/settings.json` in cwd | gitignored since v2.31.19+ (`.claude/settings.json`) |
 

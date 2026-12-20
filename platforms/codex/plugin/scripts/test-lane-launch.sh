@@ -1119,9 +1119,9 @@ fi
 # --- kimi engine cases (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC) ---------------------------------------
 # A kimi world: the config carries a runner-kimi engine with model_by_size (the model
 # mapping lives in the config, never in the launcher), a fleet stub answering `task show`
-# with a configurable size, and paths.engine_stats. The dispatch stub records the env the
-# launcher gave it (LANE_TEST_ENV_FILE) so the AUTOPILOT_KIMI_LOCAL_ALLOW=1 default and
-# any config override are assertable.
+# with a configurable size, and paths.engine_stats. The dispatch stub records the argv AND
+# the env the launcher gave it, so the `--kimi-bin <binary>` pass-through (and the absence
+# of any local-allow env leak) are assertable.
 # set_clone_origin <clone> <repo> <slug> — the clone's origin URL becomes the GitHub slug the
 # kimi repo gate reads, while git still fetches from the local repo (url.insteadOf).
 set_clone_origin() {
@@ -1165,7 +1165,8 @@ fi
 exit 0
 STUB
   chmod +x "$w/bin/fleet"
-  # dispatch stub: record the launcher's env for this attempt (kimi local-allow assertion).
+  # dispatch stub: record the launcher's argv and env for this attempt (the --kimi-bin
+  # pass-through and the no-local-allow-env-leak assertions).
   cat > "$w/bin/dispatch-stub.sh" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -1426,6 +1427,111 @@ if [ "$rc" = 0 ]; then
   pass "kimi task lock: a different task runs unblocked"
 else
   fail "kimi task lock negative: rc=$rc out=$out"
+fi
+
+# --- Case kimi-bin (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC): a runner-kimi engine whose
+# config entry carries `binary` reaches the LOCAL kimi CLI. A broker-less host has no
+# socket, so without this pass-through the dispatch can only die_precondition on the
+# missing broker path ("kimi broker path missing: ..."). The fake dispatch stub records
+# argv; the kimi CLI itself is never called.
+#
+# arg_value <argv-file> <flag> — the value on the line AFTER <flag>, or the literal
+# <ABSENT> when the flag is not in the argv at all. Reading a value by position means a
+# missing flag cannot silently compare equal to the wanted path.
+arg_value() { # $1=argv file $2=flag
+  local f="$1" flag="$2" found=""
+  # grep -A1 prints a `--` group separator between matches, so the value is line 3
+  # when a separator precedes it; take the last line instead of a fixed index.
+  found="$(grep -A1 -x -F -- "$flag" "$f" 2>/dev/null | tail -n 1)" || true
+  printf '%s' "${found:-<ABSENT>}"
+}
+KIMI_BIN_FAKE="$TOP/kimibin-fake-cli"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$KIMI_BIN_FAKE"
+chmod +x "$KIMI_BIN_FAKE"
+
+# Positive: a runner-kimi engine under a key that is NOT literally "kimi" carries
+# `binary`, and the dispatch argv must still carry `--kimi-bin <that path>`. The key is
+# `kmoon` on purpose: the launcher's generic `--<key>-bin` spelling would emit
+# `--kmoon-bin` (a flag no runner accepts), so this case goes red unless the kimi runner
+# is special-cased onto `--kimi-bin`.
+w=$(make_world kimibin)
+write_kimi_world "$w"
+node -e '
+  const fs = require("fs");
+  const f = process.argv[1] + "/config.json";
+  const c = JSON.parse(fs.readFileSync(f, "utf8"));
+  c.engines.kmoon = { ...c.engines.kimi, binary: process.argv[2] };
+  fs.writeFileSync(f, JSON.stringify(c, null, 2));
+' "$w" "$KIMI_BIN_FAKE"
+rc=0
+out=$(LANE_SHORT=kibinpos LANE_TEST_FLEET_SIZE=S run_kimi "$w" kmoon --size S) || rc=$?
+kimi_bin_seen="$(arg_value "$w/args.txt" "--kimi-bin")"
+if [ "$rc" = 0 ] && [ "$kimi_bin_seen" = "$KIMI_BIN_FAKE" ]; then
+  pass "kimi binary: runner-kimi engine (key kmoon) -> dispatch argv has --kimi-bin $KIMI_BIN_FAKE"
+else
+  fail "kimi binary: rc=$rc seen='$kimi_bin_seen' want='$KIMI_BIN_FAKE' out=$out"
+fi
+# The launcher no longer injects the local-allow env: the dispatch env must not carry it.
+if [ "$(cat "$w/env.txt" 2>/dev/null)" = "kimi_local_allow=unset" ]; then
+  pass "kimi binary: no AUTOPILOT_KIMI_LOCAL_ALLOW injected into the dispatch env"
+else
+  fail "kimi binary env leak: env.txt='$(cat "$w/env.txt" 2>/dev/null)'"
+fi
+
+# Negative control: the SAME kmoon engine with `binary` removed dispatches WITHOUT
+# --kimi-bin (it stays on the broker arm). A launcher that always adds --kimi-bin fails
+# here; one that never adds it fails the case above.
+rm -rf "$w/runs"/* 2>/dev/null
+rm -f "$w/args.txt" "$w/env.txt"
+git -C "$w/clone" checkout -q --detach origin/develop 2>/dev/null || true
+git -C "$w/clone" branch -D lane/kibinnobin-01MA1HY7AEYEPF35RGCFV7XERG >/dev/null 2>&1 || true
+node -e '
+  const fs = require("fs");
+  const f = process.argv[1] + "/config.json";
+  const c = JSON.parse(fs.readFileSync(f, "utf8"));
+  delete c.engines.kmoon.binary;
+  fs.writeFileSync(f, JSON.stringify(c, null, 2));
+' "$w"
+rc=0
+out=$(LANE_SHORT=kibinnobin LANE_TEST_FLEET_SIZE=S run_kimi "$w" kmoon --size S) || rc=$?
+kimi_bin_absent="$(arg_value "$w/args.txt" "--kimi-bin")"
+if [ "$rc" = 0 ] && [ "$kimi_bin_absent" = "<ABSENT>" ]; then
+  pass "kimi binary negative control: no engine binary -> dispatch argv has no --kimi-bin"
+else
+  fail "kimi binary negative: rc=$rc seen='$kimi_bin_absent' out=$out"
+fi
+
+# Schema: `binary` must be an absolute path. A relative one is refused with the field
+# named (rc != 0); the absolute path validates. The config carries a size so the
+# model_by_size size rule does not mask the binary verdict.
+node -e '
+  const fs = require("fs");
+  const f = process.argv[1] + "/config.json";
+  const c = JSON.parse(fs.readFileSync(f, "utf8"));
+  c.size = "S";
+  c.engines.kimi.binary = "relative/kimi";
+  fs.writeFileSync(f, JSON.stringify(c, null, 2));
+' "$w"
+rc=0
+out=$(node "$LANE_CONFIG" validate --file "$w/config.json" --engine kimi 2>&1) || rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'binary'; then
+  pass "lane-config: engines.<key>.binary relative path refused"
+else
+  fail "lane-config relative binary: rc=$rc out=$out"
+fi
+node -e '
+  const fs = require("fs");
+  const f = process.argv[1] + "/config.json";
+  const c = JSON.parse(fs.readFileSync(f, "utf8"));
+  c.engines.kimi.binary = process.argv[2];
+  fs.writeFileSync(f, JSON.stringify(c, null, 2));
+' "$w" "$KIMI_BIN_FAKE"
+rc=0
+out=$(node "$LANE_CONFIG" validate --file "$w/config.json" --engine kimi 2>&1) || rc=$?
+if [ "$rc" = 0 ]; then
+  pass "lane-config: engines.<key>.binary absolute path accepted"
+else
+  fail "lane-config absolute binary: rc=$rc out=$out"
 fi
 
 # --- Case kimi-d: fleet child start/end carry the environment identity; without it they

@@ -32,8 +32,11 @@
 # unreadable. One task holds one lane lock (paths.state/tasks/<task>.lock) for
 # the whole admitted run — a second concurrent lane of the SAME task refuses
 # with `task_lane_busy` (a busy dispatcher result stays the lane_busy path).
-# An engine whose runner is `kimi` gets AUTOPILOT_KIMI_LOCAL_ALLOW=1 on its
-# dispatch (the local-CLI start path only; kimi login/config untouched).
+# A runner-kimi engine dispatches the LOCAL kimi CLI when its config entry carries a
+# `binary` (string path): the launcher passes `--kimi-bin <binary>`. A host with no kimi
+# broker has no socket, so the broker arm can only die_precondition on a missing broker
+# path; the binary field is what reaches a kimi CLI that is installed on the host. With
+# no `binary` the dispatch stays on the broker (unchanged default).
 # End of every run (kimi or not) appends one JSON line to paths.engine_stats
 # (engine-stats.jsonl): ts, task, short, engine, model, run_id, status,
 # duration_secs, seat. When paths.engine_stats is unset the launcher is silent.
@@ -906,31 +909,31 @@ attempt_loop() {
     # attempt (a lane_busy refusal returns before any event is written).
 
     # Engine env + config env: string→string only; the launcher never logs values.
-    # A runner-kimi engine dispatches through the local-CLI start path only:
-    # AUTOPILOT_KIMI_LOCAL_ALLOW=1 is set for THIS dispatch call (the broker path
-    # stays the default everywhere else). The engine's own env wins over this
-    # default (a config that sets the key explicitly keeps its value).
     local envargs=()
-    local kimi_local_set=0
     while IFS= read -r kv; do
       [ -n "$kv" ] && envargs+=("$kv")
-      case "$kv" in AUTOPILOT_KIMI_LOCAL_ALLOW=*) kimi_local_set=1 ;; esac
     done < <(node -e '
       const n=JSON.parse(require("fs").readFileSync(0,"utf8"));
       const e=n.engines[process.argv[1]]||{};
       for (const [k,v] of Object.entries(n.env||{})) process.stdout.write(k+"="+String(v)+"\n");
       for (const [k,v] of Object.entries(e.env||{})) process.stdout.write(k+"="+String(v)+"\n");
     ' "$cur" <"$CFG_NORM_FILE" 2>/dev/null || true)
-    if [ "$ENG_RUNNER" = "kimi" ] && [ "$kimi_local_set" -eq 0 ]; then
-      envargs+=(AUTOPILOT_KIMI_LOCAL_ALLOW=1)
-    fi
 
     local runner_args=(--runner "$ENG_RUNNER")
     [ -n "$ENG_MODEL" ] && runner_args+=(--model "$ENG_MODEL")
     [ -n "$ENG_ENDPOINT" ] && runner_args+=(--endpoint "$ENG_ENDPOINT")
     [ -n "$ENG_EFFORT" ] && runner_args+=(--effort "$ENG_EFFORT")
     [ -n "$ENG_SANDBOX" ] && runner_args+=(--sandbox "$ENG_SANDBOX")
-    [ -n "$ENG_BINARY" ] && runner_args+=("--$cur-bin" "$ENG_BINARY")
+    # A runner-kimi engine with a config `binary` dispatches the LOCAL kimi CLI via
+    # --kimi-bin (a broker-less host would otherwise die_precondition on the missing
+    # broker path). No `binary` keeps the broker arm — the unchanged default.
+    # Other runners keep their existing `--<key>-bin` spelling (lane-config validates
+    # the field as a string; the dispatcher decides whether a runner honors it).
+    if [ -n "$ENG_BINARY" ] && [ "$ENG_RUNNER" = "kimi" ]; then
+      runner_args+=(--kimi-bin "$ENG_BINARY")
+    elif [ -n "$ENG_BINARY" ]; then
+      runner_args+=("--$cur-bin" "$ENG_BINARY")
+    fi
     [ -n "$ENG_PIN" ] && runner_args+=(--pin-reason "$ENG_PIN")
 
     local flags=()

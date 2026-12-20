@@ -3073,8 +3073,7 @@
       "class": "test_seam",
       "default": null,
       "readers": [
-        "scripts/lib/kimi-local-stop.js",
-        "scripts/lane-launch.sh"
+        "scripts/lib/kimi-local-stop.js"
       ],
       "doc": null,
       "relates": [],

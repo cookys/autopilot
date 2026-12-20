@@ -41,6 +41,8 @@ check_dispatch() {
 
 private='http://[fd00::1]:8000'
 check_dispatch private-local local "$private" '' 0
+# glm_local is registry no_token=true (01MA8JJ0F257SGTV9FGK9PT0Z8): the local runner carries no
+# bearer even when the endpoint env has one — the worker gets the placeholder, never the token.
 check_dispatch private-key local "$private" explicit-key 0
 check_dispatch private-shim cc-shim "$private" '' 2
 check_dispatch loopback-local local http://127.0.0.1:8000 '' 0

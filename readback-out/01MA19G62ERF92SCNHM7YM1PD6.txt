@@ -1,0 +1,139 @@
+Live readback — 01MA19G62ERF92SCNHM7YM1PD6 (試點 (2) 常駐機制：ticket-run 常駐派單 + review manifest cache_creation)
+====================================================================================================================
+Role: readback. 不改產品碼；不讀 ~/.claude；不印憑證；不 fetch/push；不 commit（harness 提交本檔）。
+Live version verified: worktree HEAD = 50761cdaed8a622efe27af1738aef939a8a1d87d = live autopilot pin (PM 23:52Z 裁示)。
+All commands prefixed `timeout -k 10 120` (long suites 300). Scratch under the worktree (`.rbwatch/`, removed after),
+sandbox HOME per run, stub fleet via AUTOPILOT_FLEET_BIN/FLEET_BIN. No live fleet, no live courier touched.
+
+Deliverable map (plan 22d5041475 = project/plans/2026-12-16-ticket-run-resident.md, added 700abee0ed, grok SHIP-AS-IS):
+  D1 常駐化 + review manifest cache_creation — merge c5ae7959f8 (Fleet-Task 本單)
+  D2 claim key/revision、adapter 持鎖收尾 — merge 068833c393
+  D3 核對後回寫 + 批次報告 — merge cbb0bb9598
+  D4 批次讀數 + 兩席實跑驗收 — merge 74e4bcddb3
+  review-manifest usage 記帳 — merge 59195e2977 (Fleet-Task 01M9ZVJP4WS5VRV48E6HYR7X85, 本單前導)
+  全部為 HEAD 的 ancestor（git merge-base --is-ancestor 確認）。
+Codex mirror parity: scripts/{dispatch-ticket.sh,ticket-run.sh,refill-sweep.sh,lib/resident-intake.js} 與
+platforms/codex/plugin/scripts/ 同名檔 cmp 位元組相同（MIRROR-SAME x4）。
+
+Done_when [judgment] — 拆成可實跑的行為逐條驗：
+
+[1] OK — 常駐派單机制 test suites at live SHA（real scripts, isolated fixtures, no live courier）:
+  cmd: bash scripts/tests/resident-intake.test.sh        -> rc=0  PASS 34 assertions（D1：四桶排序、同級穩定、
+       證據快照可重播、負對照：缺 commit/讀不到線上版本/版本不可重讀/非 a3b 路由不判成功不派工）
+  cmd: bash scripts/tests/refill-resident-d2.test.sh     -> rc=0  PASS 24 assertions（D2：兩進程一認領、
+       兩席超過八項、完成一項補下一項、重啟不憑逾時重派、courier 入口繞不過認領 exit 10）
+  cmd: bash scripts/tests/resident-writeback.test.sh     -> rc=0  PASS 83 assertions（D3：重讀核對後回寫、
+       (run ID, 單號, 版本) 冪等鍵、超時先查再試不重複留言、一批恰一摘要一例外清單、零新單）
+  cmd: bash scripts/tests/resident-observability.test.sh -> rc=0  PASS 123 assertions（D4：兩席並發 --status
+       正確數字與原單號、陳舊 lease/失聯 worker/缺 token/零結案不算活躍不報零、新單數>0 驗收失败 exit 1）
+  Note: D3/D4 需 `unset GIT_ALLOW_PROTOCOL; export GIT_CONFIG_COUNT=0` — sandbox 注入
+  protocol.file.allow=never 挡掉 fixture 的本地 clone（git 沙箱環境，非產品行為；repo 內其他 git-fixture
+  suite 同此慣例，見 hooks/tests/task-fail-lines.test.sh:4-5）。
+
+[2] OK — 每張單在專屬 session 跑（one ticket-run per ticket, detached）:
+  cmd: dispatch-ticket.sh 01AAAAAAAAAAAAAAAAAAAAAAAA --impl-runner cc-shim --impl-model qwen4-a3b
+       --impl-endpoint qwen4_35b_local --dry-run（stub fleet + stub resolver）
+  rc=0，輸出「would run:」carries ONE `bash …/ticket-run.sh --fleet-task <id> --branch feat/aaaaaaaa …`
+  per ticket（dispatch-ticket.sh:731 起：同步 precheck 後 detached 背景啟動，每單一條 ticket-run）。
+  每單認領鍵 (ticket, version) 由 refill-claim.sh 保證同一時間只一個執行者（[1] D2 suite）。
+
+[3] OK — 主控四欄乾淨歸屬（three approaches + 直派 a3b 確認）:
+  a) 直派 a3b：DISPATCH_TICKET_REQUIRE_A3B=1 + --impl-runner grok --impl-model grok-4.7 --dry-run
+     -> rc=3 "dispatch-ticket: resolved seat is not a3b (runner=grok model=grok-4.7); nothing started"
+     （ticket-run 端 TICKET_RUN_REQUIRE_A3B=1 同形：rc=3 "ticket-run: implementer is not a3b …"）
+     a3b 路由（cc-shim/qwen4-a3b）-> rc=0 正常 dry-run；REQUIRE 未設時非 a3b 照舊放行（公開行為不變）。
+     設法：resident-intake.js dispatchA3b() 對每張單的 dispatch-ticket 呼叫注入
+     DISPATCH_TICKET_REQUIRE_A3B=1 + TICKET_RUN_REQUIRE_A3B=1（resident-intake.js:191-192）。
+  b) /l5 工頭：ticket 缺 done_when 文字 -> role=foreman（dispatch-ticket.sh:510-518 實跑驗證：
+     rc=0，輸出 "Role: foreman"、分支 foreman/aaaaaaaa、brief 首行「先補齊驗收條件寫回單上」路徑）。
+  c) 單子執行器：ticket-run.sh 是工作執行器，不自行挑單（plan §現況；實跑 --dry-run terminal=dry_run，
+     不揀單不補位）。
+  四欄歸屬：每單 writeback 記錄帶 run_id/owner/terminal/verdict（[1] D3 suite 83 assertions 驗證
+  owner=ticket assignee、per-item evidence、批次摘要只一則）；--status 每席列出 running tickets 的原單號
+  （[1] D4 suite）。三种做法各自的名稱空間（a3b 直派、foreman/ 分支、ticket-run 執行器）在 live SHA 可乾淨區分。
+
+[4] OK — review manifest cache_creation 欄位紀錄（production code path，直接實跑）:
+  寫入點：dispatch-review.sh write_review_manifest()（scripts/dispatch-review.sh:2229-2241）對
+  ["input_tokens","output_tokens","cache_read_tokens","cache_creation_tokens"] 逐一寫值，缺則 null +
+  missing["<key>"]="<source>: <key> unavailable"。
+  cmd（production transform 實跑）：stub codex-chrome log（"tokens used\n120" footer）->
+    node scripts/dispatch-status.js --log <log> --usage-only --format codex-chrome
+    -> {"total_tokens":120,…,"source":"codex-chrome"}
+    -> 再過 write_review_manifest 同款 node 轉換
+    -> {"source":"codex-chrome","missing":{"input_tokens":"codex-chrome: input_tokens unavailable",
+       "output_tokens":…,"cache_read_tokens":…,"cache_creation_tokens":"codex-chrome: cache_creation_tokens unavailable"},
+       "input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_creation_tokens":null,"total_tokens":120}
+  即 cache_creation_tokens 永遠在 manifest usage 物件裡（有值或 null+reason）。
+  伴隨 ledger：scripts/lib/dispatch-usage.js USAGE_KEYS 含 cache_creation_input_tokens（aliases
+  cache_write_tokens->cache_creation_input_tokens）；cmd: node --test scripts/lib/dispatch-usage.test.js
+  -> rc=0（26 pass / 0 fail），含 cache_creation_input_tokens -null 與 alias 斷言。
+  套件層：hooks/tests/dispatch-review-b/c.test.sh 有 cache_creation 斷言（agy: cache_creation_tokens null +
+  missing reason；codex NO_USAGE: 四鍵全 null + missing），但 b/c 全跑在 sandbox 紅——原因見 [5]。
+
+[5] 無法在沙箱驗（附原因）— dispatch-review.sh 端到端 codex/agy runner 路徑（含 manifest 落盤）:
+  兩個 sandbox 限制，與產品碼無關：
+  (a) bwrap user namespaces 被 core 挡：`bwrap --bind / / --dev-bind /dev /dev --proc /proc true` ->
+      rc=1 "No permissions to create a new namespace"。nonclaude-home-deny 的 bwrap probe fail closed ->
+      non-Claude runner（codex/agy）precondition_failed。AUTOPILOT_NONCLAUDE_HOME_DENY=0 可繞 probe，但：
+  (b) /run（本 worktree 所有父目錄）uid=65534 nobody:nogroup，runtime-paths.js 的 private-dir 檢查
+      （scripts/lib/runtime-paths.js:250「every parent of a private directory must belong to this user or root」）
+      挡掉任何 /run 下的 TMPDIR/runs dir -> manifest not written、temp directory unusable。
+      /fast 與 $HOME 在 sandbox 內 read-only，無替代可寫根。
+  已做的最接近實跑：[4] 的 production transform 直接餵 codex-chrome footer；ledger 測試綠；
+  merge 59195e2977 的 commit message 已記「dispatch-review-b/c 的紅在 develop 上同樣紅…非新紅」。
+  本 sandbox 的 b/c 紅與 merge message 所述一致（agy 路徑需 bwrap、cleanroom 路徑需 /run 父目錄可寫）。
+
+[6] OK — 常駐读回指令在 empty sandbox 的 actually-running 行為（live commands，非只讀碼）:
+  cmd: bash scripts/refill-sweep.sh --status --seat alpha（empty claim store）
+  rc=0  "[status] seat=alpha running=0 tickets=- stale=0 undecidable=0" + status-note（undecidable/stale
+       不算完成不算活躍）。
+  cmd: bash scripts/refill-sweep.sh --batch-read --json（no window）
+  rc=1  window.reason=batch_window_not_pinned、per_ticket=不可計算、
+        "[batch-read-failure] acceptance FAILS: batch window not usable …zero new tickets is unproven"
+       （與前次讀回 5883 同款拒絕，行為一致）。
+  cmd: bash scripts/refill-sweep.sh --writeback-report（no --seat）-> rc=2 "requires --seat"
+  cmd: bash scripts/refill-sweep.sh --writeback-report --seat alpha（no runs dir）-> rc=2
+       "needs --state-dir or AUTOPILOT_DISPATCH_RUNS_DIR"
+  cmd: bash scripts/refill-sweep.sh --intake-snapshot（no --seat）-> rc=2 "requires --seat"
+  正路：--batch-read 兩席 fixture（alpha 2 結、beta 1 結、usage 可歸屬）->
+    rc=0  "[batch-read] alpha … closed=2 tokens=1500 per_ticket=750"、
+          "[batch-read] beta … closed=1 tokens=400 per_ticket=400"、
+          "[batch-read] total … closed=3 tokens=1900 per_ticket=633.33"、
+          "[batch-read-new-tickets] count=0 query=ok"（stub source query 回 []）。
+  cmd: --intake-snapshot --seat alpha（stub fleet 兩單：一 implement/startable、一 readonly/awaiting_receipt）
+  rc=0  run_id=rb-run-1、ordered 含 startable/implement、exceptions=[{…reason:status_undecidable}]
+       （readonly 單同時掛 awaiting_receipt+startable 之外觀->不可判定，fail-closed 正確）、
+       implement=[{via:dispatch-ticket,dispatched:true}]、calls 記錄一次 dispatch。
+
+[7] OK — 相鄰 suite 綠燈（live SHA）:
+  cmd: bash scripts/tests/refill-sweep.test.sh        -> rc=0 PASS 145 assertions
+  cmd: bash scripts/tests/refill-claim-mustfix.test.sh -> rc=0 PASS 54 assertions
+  cmd: node --test scripts/ticket-run-lane.test.js scripts/ticket-run-completion-gates.test.js
+       scripts/ticket-run-completion-recovery.test.js -> rc=0（33 pass / 0 fail）
+  cmd: bash hooks/tests/refill-adapter-ticket.test.sh -> rc=1（41 pass / 1 fail）
+  唯一紅 case1 "the script own repo is never passed"：assert_not_contains 是子字串比對
+  （hooks/tests/lib.sh:771-776），本 sandbox 的 TMPDIR 在 worktree 內，TICKET_REPO 路徑
+  （$TMPDIR/ticket-repo）字面上包含 $REPO_ROOT，誤判「带了 script own repo」。同 fixture 在
+  worktree 外 TMPDIR 下（repo 標準跑法）TEST_TMP 不含 REPO_ROOT 子字串，斷言成立；手工重現
+  （scratch adapter-dbg）顯示 dispatch argv 帶的是 --repo-root <ticket-repo> 而非 script repo，
+  產品行為正確。屬 sandbox 路徑 artifact，非本單交付物缺陷。
+
+Sandbox fidelity notes
+- TMPDIR 必須避開 worktree 根 `.scratch/`：dispatch-hetero.sh:4455-4467 的 nested-repo scan 會
+  `rm -rf "$WT/.scratch"`（engine scratch 約定），跑測試時會把 TMPDIR 根連同挖掉。本讀回改用
+  `.rbwatch/`（非保留名），結束删除。
+- git fixture suites 需 `unset GIT_ALLOW_PROTOCOL; export GIT_CONFIG_COUNT=0`（sandbox 注入
+  protocol.*.allow=never，挡本地 clone/file transport）。
+- 所有 fleet 互動走 stub（AUTOPILOT_FLEET_BIN/FLEET_BIN）；無任何 live fleet/courier/憑證接觸。
+
+Changed files
+- readback-out/01MA19G62ERF92SCNHM7YM1PD6.txt — 本檔（readback evidence；harness 提交，trailer Fleet-Task: 01MA19G62ERF92SCNHM7YM1PD6）。
+
+Not done / out of scope（deferred）
+- 未改產品碼、未 commit/push（harness 提交本檔）、未讀 ~/.claude、未印憑證、未 fetch。
+- [5] dispatch-review 端到端 codex/agy runner 路徑留待有 bwrap namespaces 或可寫 /run 父目錄的主機復驗；
+  production transform 與 ledger 已在本 sandbox 實跑綠。
+- [7] refill-adapter-ticket case1 的 sandbox artifact 未「修」（readback role 不改產品碼/測試），
+  影響已述：僅限 worktree-內 TMPDIR 的子字串誤判。
+- 兩席實跑驗收（D4 done_when 的 fleet/autopilot 各一批真單）屬 live 主機行為，本 sandbox 以 fixture
+  與 stub source query 驗讀數邏輯，未對 live fleet 下任何讀取以外的動作（唯讀指令均 sandbox 化）。

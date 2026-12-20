@@ -46,7 +46,7 @@ nothing is prose. These are named here rather than left implied.
 |---|---|
 | Claude Code session (this repo) | `exec-boundary.js` (opt-in deny gate) + `branch-protection.js` (opt-in; force-push/protected commits) |
 | Hetero dispatched engines (L5/L6) | worktree containment + contained-branch-only deletion (`reap-dispatch-branches.sh`) + qc-gate pre-push (`.githooks/pre-push`) |
-| Anything touching protected paths | `QC-Verdict` trailer requirement (qc-gate, mode=block) |
+| A develop/main push whose range touches protected paths | `QC-Verdict` trailer on each first-parent merge, or on the range when there is no merge (qc-gate, mode=block) |
 
 ## Anti-cathedral constraints (standing)
 

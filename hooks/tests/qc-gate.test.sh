@@ -123,7 +123,8 @@ assert_contains "$OUT" "qc-gate: WARNING resolver" "hook: resolver missing -> st
 mv "$SBX/scripts/resolve-qc-gate.sh.off" "$SBX/scripts/resolve-qc-gate.sh"
 
 # T11: archive/* tag push is exempt from this gate only (historical snapshot, never merges);
-# a normal tag or branch push of the same range is still blocked.
+# a normal tag push of the same range is still blocked. A non-develop/main branch push skips
+# the QC-Verdict check (including a branch named archive/x).
 run_ref() { # <remote_ref> <local_sha> <remote_sha> <config>
   echo "$1 $2 $1 $3" | ( cd "$SBX" && QC_GATE_CONFIG_OVERRIDE="$4" bash .githooks/pre-push 2>&1 )
 }
@@ -134,7 +135,7 @@ OUT="$(run_ref refs/tags/v1 "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
 assert_eq "$EX" "1" "hook: normal tag push same range → still exit 1"
 assert_contains "$OUT" "without review evidence" "hook: normal tag push still prints banner"
 OUT="$(run_ref refs/heads/archive/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
-assert_eq "$EX" "1" "hook: branch named archive/x is not exempt"
+assert_eq "$EX" "0" "hook: branch named archive/x skips QC-Verdict (not develop/main)"
 
 archive=refs/archive/2026-12-09/fix/x
 zero=0000000000000000000000000000000000000000
@@ -153,12 +154,12 @@ assert_eq "$EX" "1" "hook: reject malformed archive name (commit that passes QC)
 assert_eq "$OUT" "qc-gate: archive ref refs/archive/notadate/x refused (create only, dated name)" "hook: malformed archive diagnostic"
 
 # T11b: a push of only the gate-receipt notes ref carries notes, not code: not range-checked.
-# Negative control: the same notes line next to a branch line is still checked and blocked.
+# Negative control: the same notes line next to a develop/main line is still checked and blocked.
 OUT="$(run_ref refs/notes/merge-gate-receipts "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
 assert_eq "$EX" "0" "hook: notes-only gate-receipt push → exit 0"
 assert_not_contains "$OUT" "without review evidence" "hook: notes-only push not range-checked"
-OUT="$(printf 'refs/notes/merge-gate-receipts %s refs/notes/merge-gate-receipts %s\nrefs/heads/x %s refs/heads/x %s\n' "$TIP" "$BASE" "$TIP" "$BASE" | ( cd "$SBX" && QC_GATE_CONFIG_OVERRIDE="$TEST_TMP/block.md" bash .githooks/pre-push 2>&1 ))"; EX=$?
-assert_eq "$EX" "1" "hook: notes line plus a branch line → still blocked"
+OUT="$(printf 'refs/notes/merge-gate-receipts %s refs/notes/merge-gate-receipts %s\nrefs/heads/main %s refs/heads/main %s\n' "$TIP" "$BASE" "$TIP" "$BASE" | ( cd "$SBX" && QC_GATE_CONFIG_OVERRIDE="$TEST_TMP/block.md" bash .githooks/pre-push 2>&1 ))"; EX=$?
+assert_eq "$EX" "1" "hook: notes line plus a main line → still blocked"
 
 # T12: PM adjudication at the generation cap counts; short of the cap, or a
 # missing/malformed required field, does not. A file with no basis still counts
@@ -205,5 +206,40 @@ TIP_G="$(commit scripts/pm-g.sh 'echo g' 'pm adjudicated message id with trailin
 write_verdict "$TIP_G" "{\"basis\":\"pm_adjudicated\",\"pm_message_id\":\"${PM_ID}\\n\",\"generation_cap\":3,\"generation\":3}"
 OUT="$(run_pre_push "$TIP_G" "$TIP_F" "$TEST_TMP/pmadj.md")"; EX=$?
 assert_eq "$EX" "1" "hook: pm_adjudicated pm_message_id with trailing newline → exit 1"
+
+# T13a: pushing a lane branch whose range has no QC-Verdict trailer is allowed.
+# Negative control: the same range pushed to develop/main is still gated (T1).
+OUT="$(run_ref refs/heads/lane/slim32 "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: lane branch push, range has no trailer → exit 0"
+assert_not_contains "$OUT" "without review evidence" "hook: lane branch push not blocked by qc-gate"
+
+# T13b/c: develop/main require the trailer on each first-parent merge commit itself.
+# A trailer only on the merged-in branch must not satisfy the merge; a trailer on the
+# merge must still pass when the merged-in commits (and a later receipt tip) have none.
+SBX_MAIN="$(git -C "$SBX" rev-parse --abbrev-ref HEAD)"
+DEV_BASE="$TIP_G"
+git -C "$SBX" checkout -q -b feat-qc-b "$DEV_BASE"
+FEAT_B="$(commit scripts/feat-b.sh 'echo feat-b' "feat b with trailer
+
+QC-Verdict: PASS (reviewer test, 2026-12-21)")"
+git -C "$SBX" checkout -q "$SBX_MAIN"
+git -C "$SBX" merge -q --no-ff feat-qc-b -m "merge b no trailer on merge commit"
+MERGE_B="$(git -C "$SBX" rev-parse HEAD)"
+OUT="$(run_ref refs/heads/develop "$MERGE_B" "$DEV_BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "1" "hook: develop merge without trailer on the merge commit → exit 1"
+assert_contains "$OUT" "without review evidence" "hook: develop merge without trailer prints banner"
+
+git -C "$SBX" checkout -q -b feat-qc-c "$DEV_BASE"
+FEAT_C="$(commit scripts/feat-c.sh 'echo feat-c' 'feat c no trailer')"
+git -C "$SBX" checkout -q "$SBX_MAIN"
+# Reset main back to DEV_BASE so merge c is independent of merge b.
+git -C "$SBX" reset -q --hard "$DEV_BASE"
+git -C "$SBX" merge -q --no-ff feat-qc-c -m "merge c with trailer
+
+QC-Verdict: PASS (reviewer test, 2026-12-21)"
+MERGE_C="$(git -C "$SBX" rev-parse HEAD)"
+RECEIPT_C="$(commit scripts/receipt-c.sh 'echo receipt' 'm6 receipt tip no trailer')"
+OUT="$(run_ref refs/heads/develop "$RECEIPT_C" "$DEV_BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: develop merge with trailer, merged-in commits and receipt tip without trailer → exit 0"
 
 finalize_test

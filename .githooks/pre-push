@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # pre-push — qc-gate anti-skip forcing function.
 #
-# Blocks (or warns on) a push whose commit range touches a PROTECTED path without
-# review evidence (a `QC-Verdict: PASS` trailer or a `.qc/<sha>.verdict.json`
-# artifact). Strength is per-project config, resolved by scripts/resolve-qc-gate.sh
-# (mode: block|warn|off). The goal: make "pushed without a qc gate" a loud,
-# deliberate act (push refused, or `--no-verify` bypass) instead of a silent default.
+# Blocks (or warns on) a push to refs/heads/develop or refs/heads/main whose commit
+# range touches a PROTECTED path without review evidence (a `QC-Verdict: PASS`
+# trailer or a `.qc/<sha>.verdict.json` artifact). Other branch pushes skip this
+# check; tags keep the original whole-range check. On develop/main, each
+# first-parent merge in the range must carry the trailer on that merge commit
+# itself; a range with no merge keeps the original whole-range check. Strength is
+# per-project config, resolved by scripts/resolve-qc-gate.sh (mode: block|warn|off).
+# The goal: make "pushed without a qc gate" a loud, deliberate act (push refused,
+# or `--no-verify` bypass) instead of a silent default.
 #
 # git feeds pushed refs on stdin as: <local_ref> <local_sha> <remote_ref> <remote_sha>
 #
@@ -469,9 +473,40 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   # empty range (nothing new) → skip
   [ -n "$(git rev-list -n1 "$range" 2>/dev/null)" ] || continue
 
+  # QC-Verdict: only develop/main and tags. Other branch pushes skip this check.
+  # On develop/main, each first-parent merge in the range must carry the trailer on
+  # that merge commit itself (`<sha>^!`); a later receipt tip is not the merge.
+  # A range with no merge keeps the original whole-range evidence check. Tags keep
+  # the original whole-range check.
+  __qc_do_evidence=0
+  __qc_merge_aware=0
+  case "${remote_ref:-}" in
+    refs/heads/develop|refs/heads/main) __qc_do_evidence=1; __qc_merge_aware=1 ;;
+    refs/tags/*|refs/archive/*) __qc_do_evidence=1 ;;
+  esac
+
   if touches_protected "$range"; then
-    if [ "$__qc_exempt" -eq 0 ] && ! has_evidence "$range"; then
-      violations="${violations}  • ${local_ref:-HEAD} (${range}) touches a protected path with no QC-Verdict evidence\n"
+    if [ "$__qc_exempt" -eq 0 ] && [ "$__qc_do_evidence" -eq 1 ]; then
+      __qc_missing=0
+      if [ "$__qc_merge_aware" -eq 1 ]; then
+        __qc_merges="$(git rev-list --first-parent --merges "$range" 2>/dev/null || true)"
+        if [ -n "$__qc_merges" ]; then
+          while read -r __qc_m; do
+            [ -n "$__qc_m" ] || continue
+            if ! has_evidence "${__qc_m}^!"; then
+              __qc_missing=1
+              break
+            fi
+          done <<< "$__qc_merges"
+        elif ! has_evidence "$range"; then
+          __qc_missing=1
+        fi
+      elif ! has_evidence "$range"; then
+        __qc_missing=1
+      fi
+      if [ "$__qc_missing" -eq 1 ]; then
+        violations="${violations}  • ${local_ref:-HEAD} (${range}) touches a protected path with no QC-Verdict evidence\n"
+      fi
     fi
   fi
 done <<< "$__PUSH_STDIN"

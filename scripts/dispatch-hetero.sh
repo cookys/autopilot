@@ -3455,6 +3455,19 @@ run_strict_contract_preflight() {
     die_precondition "caller --runner ($RUNNER) disagrees with checker resolved_engine.runner ($strict_runner)"
   fi
 
+  # The effective strict contract's forbidden_actions bind the publication step too
+  # (MUST-FIX publish-strict-forbidden-action). Both local closeout paths call
+  # publish_candidate_branch on status=committed; without this guard a contract that
+  # forbids `push` (every fixture-shaped strict contract does) would still have its
+  # candidate branch pushed by --publish-branch. This preflight runs BEFORE the detach
+  # fork, so refusing here covers BOTH the inline and the detached execution.
+  local forbidden_actions_json=""
+  forbidden_actions_json="$(read_contract_array_lines "$CONTRACT_FILE" "no_go.forbidden_actions" 2>/dev/null || true)"
+  if printf '%s\n' "$forbidden_actions_json" | grep -qx 'push'; then
+    [ -z "${PUBLISH_BRANCH:-}" ] \
+      || die_precondition "--publish-branch '${PUBLISH_BRANCH}' is refused: the effective strict contract's no_go.forbidden_actions forbids 'push'; a strict-contract run never publishes its candidate branch"
+  fi
+
   if [ "$TIMEOUT_SUPPLIED" -eq 0 ]; then
     TIMEOUT="${contract_wall_seconds}s"
     TIMEOUT_SOURCE="contract_wall"
@@ -8928,11 +8941,41 @@ process.stdin.on("end", () => {
     brief_field="$PROMPT_FILE"
   fi
 
+  # Publication remote must be origin-compatible (MUST-FIX offload-publish-remote). The
+  # payload forwards --publish-branch verbatim, but this controller's readback ALWAYS
+  # fetches the candidate branch back from `origin`. Publishing to a DIFFERENT repository
+  # therefore produces a successful push followed by a readback that cannot see it — a
+  # failed verification of a run that actually published. Require a destination whose URL
+  # matches origin's BEFORE submitting; an origin alias (a second remote name pointing at
+  # the same URL) is fine, a different repository is not.
+  local publish_remote="${PUBLISH_BRANCH:-}"
+  if [ -n "$publish_remote" ]; then
+    local origin_url="" pub_url=""
+    origin_url="$(base_repo_git remote get-url origin 2>/dev/null || true)"
+    pub_url="$(base_repo_git remote get-url "$publish_remote" 2>/dev/null || true)"
+    if [ -z "$pub_url" ]; then
+      # An unknown remote on the controller side is not automatically wrong (the target
+      # seat resolves remotes itself), but it cannot be proven origin-compatible here.
+      offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${publish_remote}: the controller has no such remote, so the publication destination cannot be proven origin-compatible; the readback fetches origin and would fail to see a branch published elsewhere"
+    elif [ -z "$origin_url" ] || [ "$pub_url" != "$origin_url" ]; then
+      offload_refuse "offload_publish_remote_mismatch" "--publish-branch ${publish_remote} resolves to a different URL (${pub_url:-<unreadable>}) than origin (${origin_url:-<unreadable>}); the controller reads the result back from origin, so publishing to another repository would verify as a failed readback"
+    fi
+  fi
+
   local wall_secs
   wall_secs="$(offload_wall_seconds)"
   payload_file="$(mktemp -t 'dispatch-hetero-offload-XXXXXX')" || offload_refuse "offload_payload_failed" "cannot allocate the offload payload temp"
   OFFLOAD_TMP_FILE="$payload_file"
   local base_sha="${BASE_SHA:-}"
+  # The run identity is MANDATORY on the wire (MUST-FIX offload-null-run-binding): the
+  # payload's run_id is what binds the readback pair to THIS round, and a null there
+  # downgrades the validator to "compare the pair to itself" — a mutually consistent
+  # receipt+artifact from another round then passes. DISPATCH_RUN_ID is generated above
+  # for every dispatch; if it is somehow empty here, generate one NOW rather than send a
+  # payload the validator cannot bind.
+  if [ -z "${DISPATCH_RUN_ID:-}" ]; then
+    DISPATCH_RUN_ID="hetero-offload-${DISPATCH_STARTED_EPOCH:-$(date -u '+%s')}-$$-$(head -c2 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  fi
   # The brief is read INSIDE the builder from its file path — never through shell command
   # substitution: $(cat ...) strips the file's trailing newlines (the contract is the prompt
   # byte-for-byte, invariant 4) and `|| true` there would also swallow a read failure.
@@ -8973,11 +9016,18 @@ process.stdout.write(JSON.stringify(payload) + "\n");
     || { rm -f "$payload_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_payload_failed" "cannot build the offload payload (the brief is read inline from its file; a read failure refuses, never shortens the contract)"; }
 
   # --- send: fleet task create on the target seat, body on stdin ---
+  # A create that fails or returns no id is AMBIGUOUS: the request reached the server, so
+  # the task may exist even though this process saw no id (timeout, lost reply, a non-zero
+  # exit after acceptance). Marking that "not dispatched, zero activity" is the
+  # duplicate-dispatch hazard: a caller reading the receipt would re-dispatch the same
+  # unit. From here on the phase is "submitted" and the counters unknown — see
+  # offload_refuse. (MUST-FIX offload-create-uncertain.)
   local title="hetero offload: ${BRANCH:-<branch>}"
+  OFFLOAD_PHASE="submitted"
   out="$(timeout 60 "$fleet_bin" task create "$title" --to "$OFFLOAD_TARGET" <"$payload_file" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} failed (rc=${rc}): $(printf '%s' "$out" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
   fi
   task_id="$(printf '%s' "$out" | node -e '
 let s = "";
@@ -8987,12 +9037,10 @@ process.stdin.on("end", () => {
   if (m) process.stdout.write(m[0]);
 });' 2>/dev/null)"
   if [ -z "$task_id" ]; then
-    # The create call may still have created a task server-side (an unreadable reply):
-    # from here on the receipt reports phase "submitted" and the unknown counters —
-    # never a false zero that could cause a duplicate dispatch.
-    OFFLOAD_PHASE="submitted"
+    # Same ambiguity as a failed create: no id back does not prove no task exists. The
+    # phase is already "submitted" (set above the call) and the counters stay unknown.
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} returned no task id: $(printf '%s' "$out" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet task create on ${OFFLOAD_TARGET} returned no task id; the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
   fi
   OFFLOAD_TASK_ID="$task_id"
   OFFLOAD_PHASE="submitted"
@@ -9063,10 +9111,39 @@ process.stdin.on("end", () => {
   if [ -z "$receipt_line" ] || [ -z "$artifact_ref" ]; then
     offload_refuse "offload_result_unreadable" "offload task ${task_id} carries no terminal receipt line / [offload:json] ref yet (receipt='${receipt_line:-<none>}' ref='${artifact_ref:-<none>}')"
   fi
-  local receipt_run_id="" receipt_status="" receipt_sha=""
-  receipt_run_id="$(printf '%s' "$receipt_line" | sed -nE 's/^\[dispatch:[^]]+\] ([^ ]+) .*/\1/p')"
-  receipt_status="$(printf '%s' "$receipt_line" | sed -nE 's/^\[dispatch:[^]]+\] [^ ]+ ([^ ]+) .*/\1/p')"
-  receipt_sha="$(printf '%s' "$receipt_line" | sed -nE 's/.*sha=([^ ]+).*/\1/p')"
+  local receipt_run_id="" receipt_status="" receipt_sha="" receipt_parsed=""
+  # Parse the terminal-line grammar ONCE, positionally:
+  #   [dispatch:<role>] <run_id> <status> sha=<sha|-> log=<path|->
+  # Three separate seds are not equivalent: `s/.*sha=([^ ]+).*/\1/p` is GREEDY and takes
+  # the LAST `sha=` anywhere on the line, so a log path containing `sha=` — or a receipt
+  # whose real sha field is `-` — lets that path override the actual field and binds the
+  # readback to a commit the receipt never named. (MUST-FIX offload-receipt-sha-field.)
+  receipt_parsed="$(printf '%s' "$receipt_line" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const m = String(s).match(/^\[dispatch:([^\]]+)\]\s+(\S+)\s+(\S+)\s+sha=(\S+)\s+log=(\S+)\s*$/);
+  if (!m) { process.stdout.write(JSON.stringify({ ok: false })); return; }
+  process.stdout.write(JSON.stringify({ ok: true, run_id: m[2], status: m[3], sha: m[4] }));
+});' 2>/dev/null)"
+  if ! printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = null; }
+process.exit(j && j.ok === true ? 0 : 1);
+' "$receipt_parsed" 2>/dev/null; then
+    offload_refuse "offload_result_unreadable" "terminal receipt line does not match the documented grammar '[dispatch:<role>] <run_id> <status> sha=<sha> log=<path|->': '${receipt_line}'"
+  fi
+  receipt_run_id="$(printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = {}; }
+process.stdout.write(String((j && j.run_id) || ""));
+' "$receipt_parsed" 2>/dev/null)"
+  receipt_status="$(printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = {}; }
+process.stdout.write(String((j && j.status) || ""));
+' "$receipt_parsed" 2>/dev/null)"
+  receipt_sha="$(printf '%s' "$receipt_parsed" | node -e '
+let j; try { j = JSON.parse(process.argv[1] || ""); } catch { j = {}; }
+process.stdout.write(String((j && j.sha) || ""));
+' "$receipt_parsed" 2>/dev/null)"
   [ -n "$receipt_status" ] || receipt_status="failure"
   { [ "$receipt_sha" = "-" ] || [ -z "$receipt_sha" ]; } && receipt_sha=""
   # Only a COMMITTED receipt names a commit: a "-" sha means nothing was published, and
@@ -9082,6 +9159,9 @@ process.stdin.on("end", () => {
   # --- fetch back the branch from origin, NO force; head must equal the receipt sha ---
   # Branch verification runs ONLY for committed receipts: every other status is read back
   # as-is (the executor's verdict stands; an unpublished sha must never trigger a fetch).
+  # This fetch is origin-BY-CONSTRUCTION: the publication guard above refuses any
+  # --publish-branch whose URL is not origin's before the task is submitted, so a
+  # successfully published run is always visible here. (MUST-FIX offload-publish-remote.)
   local fetch_rc=0 fetch_err="" head_sha="" stats_json=""
   if [ "$receipt_status" = "committed" ]; then
     if [ -z "$receipt_sha" ]; then
@@ -9101,11 +9181,21 @@ process.stdin.on("end", () => {
       # prevent this; only the sha equality can).
       offload_refuse "offload_receipt_binding_failed" "fetched head ${head_sha} != this round's receipt sha ${receipt_sha}; the branch moved after the receipt — refusing another round's commits as this round's result"
     fi
-    # Base binding: the fetched commit must DESCEND from the submitted base sha. The
-    # payload carried base_sha (the resolved base this round was dispatched against);
-    # an executor working from a stale checkout would otherwise return an accepted
-    # result whose commit never contained the base — accepted against the wrong base.
-    if [ -n "$base_sha" ] && ! git merge-base --is-ancestor "$base_sha" "$receipt_sha" 2>/dev/null; then
+    # Base binding, TWO parts (MUST-FIX offload-base-as-result):
+    # (a) the submitted base must be a RESOLVED sha. An empty `base_sha` means the base
+    #     was never resolved, and an unresolved base cannot prove descent — the ancestry
+    #     check below would be silently skipped.
+    # (b) git treats a commit as its OWN ancestor, so `merge-base --is-ancestor $base $c`
+    #     PASSES when $c IS the base: a candidate branch left pointing at the submitted
+    #     base verifies as "committed" and `git show` then attributes the BASE commit's
+    #     own changes to this dispatch. A committed receipt equal to the base is refused.
+    if [ -z "$base_sha" ]; then
+      offload_refuse "offload_base_binding_failed" "the submitted base sha is empty; descent from the base cannot be proven — refusing a committed receipt that cannot be bound to a base"
+    fi
+    if [ "$receipt_sha" = "$base_sha" ]; then
+      offload_refuse "offload_base_binding_failed" "the committed sha ${receipt_sha} EQUALS the submitted base; the candidate branch never advanced past the base — git would report the base commit's own changes as this round's result"
+    fi
+    if ! git merge-base --is-ancestor "$base_sha" "$receipt_sha" 2>/dev/null; then
       offload_refuse "offload_base_binding_failed" "fetched commit ${receipt_sha} does not descend from the submitted base ${base_sha}; the executor ran against a stale base — refusing the result as bound to the wrong base"
     fi
     # Local re-derivation of the stats (invariant 2: never trust the remote's numbers).
@@ -9187,12 +9277,20 @@ if (doc.error !== null && typeof doc.error !== "string") { console.log("bad:erro
 if (doc.status !== receiptStatus) { console.log("bad:status_mismatch"); process.exit(0); }
 if (submittedRunId) {
   // The submitted run id binds the WHOLE pair: the artifact AND the receipt line must
-  // both carry it. An artifact whose run_id merely matches a receipt from another run
-  // is still another run'"'"'s result.
+  // both carry it, UNCONDITIONALLY. An artifact whose run_id merely matches a receipt
+  // from another run is still another run'"'"'s result. (MUST-FIX offload-null-run-binding:
+  // the nullable form used to fall through to "compare the pair to itself", which a
+  // mutually consistent pair from ANOTHER round passes whenever the submitted id is
+  // empty — so the caller now guarantees a non-empty submitted id before sending.)
+  if (typeof doc.run_id !== "string" || !doc.run_id) { console.log("bad:run_id_missing"); process.exit(0); }
+  if (typeof receiptRunId !== "string" || !receiptRunId) { console.log("bad:receipt_run_id_missing"); process.exit(0); }
   if (doc.run_id !== submittedRunId) { console.log("bad:run_id_mismatch"); process.exit(0); }
   if (receiptRunId !== submittedRunId) { console.log("bad:receipt_run_id_mismatch"); process.exit(0); }
-} else if (receiptRunId && doc.run_id !== receiptRunId) {
-  console.log("bad:run_id_mismatch"); process.exit(0);
+} else {
+  // Unreachable by construction: offload_run generates DISPATCH_RUN_ID before it builds
+  // the payload. An empty submitted id here is a controller bug, not a tolerable input —
+  // fail closed rather than accept a self-consistent pair from another round.
+  console.log("bad:submitted_run_id_missing"); process.exit(0);
 }
 console.log("ok");
 ' "$result_file" "$receipt_run_id" "$receipt_status" "$receipt_sha" "${BRANCH:-}" "${DISPATCH_RUN_ID:-}" 2>/dev/null)"

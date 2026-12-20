@@ -41,7 +41,7 @@ const PEM_MARK = `BEGIN OPENSSH ${'PRIVATE KEY'}`;
 
 const dirs = [];
 function mk(prefix) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-ro-write-test-')));
   dirs.push(dir);
   return dir;
 }

@@ -53,7 +53,7 @@ test.after(() => {
 
 let sandboxSeq = 0;
 function sandbox() {
-  const root = fs.mkdtempSync(path.join(ROOT, 'gp-'));
+  const root = fs.mkdtempSync(path.join(ROOT, 'gate-prune-test-'));
   SANDBOXES.push(root);
   // XDG_STATE_HOME is the state ROOT (the script appends autopilot/ itself, same resolution as claude-account.js).
   const xdgState = path.join(root, 'state');

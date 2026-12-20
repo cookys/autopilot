@@ -1,8 +1,11 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # repo-residue-auto-nomarker.test.sh — reap --auto may remove an unmarked worktree only when it is
-# clean-integrated, porcelain-clean, idle (no flock, no process cwd/exe/maps), and older than the
-# 24 h recent-activity window. The branch always stays. Kept rows are not an --auto error.
+# clean-integrated and porcelain-clean and idle (no flock, no process cwd/exe/maps). Recent
+# activity no longer keeps an integrated tree (Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK: fleet-co's
+# 41 clean-integrated worktrees read no_marker): the window only keeps UNINTEGRATED unmarked
+# trees, and AUTOPILOT_RESIDUE_RECENT_HOURS=0 is the off switch. The branch always stays.
+# Kept rows are not an --auto error.
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
@@ -45,7 +48,8 @@ age_wt "$TEST_TMP/wt-nm-dirty" nm-dirty
 mk_wt nm-unmerged
 git -C "$TEST_TMP/wt-nm-unmerged" -c user.email=t@t -c user.name=t commit -q --allow-empty -m ahead-nm-unmerged
 age_wt "$TEST_TMP/wt-nm-unmerged" nm-unmerged
-# keep: unmarked, integrated, clean, but activity inside 24 h
+# reap: unmarked, integrated, clean, but activity inside 24 h — the window no longer keeps a
+# clean-integrated tree (Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK)
 mk_wt nm-recent
 # keep: unmarked, integrated, clean, aged, but a process cwd is inside
 mk_wt nm-busy
@@ -54,7 +58,7 @@ age_wt "$TEST_TMP/wt-nm-busy" nm-busy
 
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes --json)"; RC=$?
 assert_eq "$RC" "0" "auto: kept rows with no git/errors failure exit 0"
-assert_eq "$(jx "$OUT" 'j.kept.length>0')" "true" "auto: kept is non-empty on this fixture (dirty/unmerged/recent/busy remain)"
+assert_eq "$(jx "$OUT" 'j.kept.length>0')" "true" "auto: kept is non-empty on this fixture (dirty/unmerged/busy remain)"
 
 [ ! -d "$TEST_TMP/wt-nm-old" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "positive: aged clean integrated unmarked worktree must be removed"
 G rev-parse --verify -q refs/heads/nm-old >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "positive: branch nm-old must stay"
@@ -65,7 +69,9 @@ assert_eq "$(jx "$OUT" 'j.removed.some(r=>r.path&&r.path.endsWith("/wt-nm-det")&
 
 [ -d "$TEST_TMP/wt-nm-dirty" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked dirty worktree must stay"
 [ -d "$TEST_TMP/wt-nm-unmerged" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked unmerged worktree must stay"
-[ -d "$TEST_TMP/wt-nm-recent" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked worktree with activity inside 24 h must stay"
+[ ! -d "$TEST_TMP/wt-nm-recent" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "fix: fresh clean-integrated unmarked worktree must be removed even inside the 24 h window"
+G rev-parse --verify -q refs/heads/nm-recent >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "fix: branch nm-recent must stay"
+assert_eq "$(jx "$OUT" 'j.removed.some(r=>r.path&&r.path.endsWith("/wt-nm-recent")&&r.reason==="no_marker_integrated")')" "true" "fix: fresh integrated removal reason no_marker_integrated"
 [ -d "$TEST_TMP/wt-nm-busy" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "keep: unmarked worktree with a process cwd inside must stay"
 
 kill "$BUSY_PID" 2>/dev/null; wait "$BUSY_PID" 2>/dev/null

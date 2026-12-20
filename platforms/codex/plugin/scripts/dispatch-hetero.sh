@@ -883,9 +883,12 @@ note_first_gateway_request() {
 
 # Test seams: the HETERO_TEST_* knobs below (watchdog / containment fault injection) are
 # honoured only when the single test-mode switch is on. Without it any inherited knob is
-# dropped here, before it can reach a code path (BL-0099).
+# dropped here, before it can reach a code path (BL-0099). AUTOPILOT_TEST_DETACH_DROP_FUNC
+# is the detach-boundary negative-control knob (dispatch_detached_run drops one named
+# function from the serialized state; finding [detached-gate-helper]).
 if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" != "1" ]; then
-  unset HETERO_TEST_SYSTEMCTL_KILL_FAIL HETERO_TEST_NO_SETSID HETERO_TEST_NO_JOBCONTROL
+  unset HETERO_TEST_SYSTEMCTL_KILL_FAIL HETERO_TEST_NO_SETSID HETERO_TEST_NO_JOBCONTROL \
+    AUTOPILOT_TEST_DETACH_DROP_FUNC
 fi
 
 # tmux-session variables: a dispatch must never look like it runs inside a tmux session, and
@@ -5344,7 +5347,7 @@ maybe_resume_on_timeout() {
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
   export AUTOPILOT_RESUMED_FROM_RUN="$DISPATCH_RUN_ID"
   printf 'dispatch-hetero: resume-on-timeout: re-dispatching %s from candidate %s (predecessor run %s, resume %s/1)\n' \
-    "$BRANCH" "$_cand" "$DISPATCH_RUN_ID" "${RESUME_COUNT:-0}" >&2
+    "$BRANCH" "$_cand" "$DISPATCH_RUN_ID" "$AUTOPILOT_RESUME_COUNT" >&2
   [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
   exec "$0" "${args[@]}" < /dev/null
   return 1
@@ -14886,7 +14889,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
+    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
@@ -14909,7 +14912,32 @@ dispatch_detached_run() {
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
       dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step 2>/dev/null || true
-  } > "$state_file"
+  } > "$state_file.tmp"
+    # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
+    # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):
+    # AUTOPILOT_TEST_DETACH_DROP_FUNC names one function the serialized state must NOT
+    # carry, proving the detached child's behavior depends on that function crossing the
+    # boundary (finding [detached-gate-helper]: without _gb_abs_path every gate-bin match
+    # degrades to "missing"). Production never sets it. declare -f writes each function
+    # as a block — "name () " header, indented body, column-0 "}" terminator — so the
+    # seam deletes the whole block of the named function from the serialized state. (No
+    # body line may be a bare column-0 "}": the rail's functions keep bodies indented,
+    # the same assumption the gate-bins lift test relies on.) The file is then MOVED onto
+    # the state path (atomic) — the child sources the final file, never this temp.
+    if [ -n "${AUTOPILOT_TEST_DETACH_DROP_FUNC:-}" ]; then
+      _detach_drop="$(printf '%s' "${AUTOPILOT_TEST_DETACH_DROP_FUNC}" | tr -c 'A-Za-z0-9_-' '-')"
+      [[ "$_detach_drop" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && _detach_drop="${_detach_drop//[^A-Za-z0-9_]/}" || _detach_drop=""
+      if [ -n "$_detach_drop" ]; then
+        awk -v fn="$_detach_drop" '
+          $0 ~ ("^" fn " \\(\\)[[:space:]]*$") { skip = 1; next }
+          skip && $0 == "}" { skip = 0; next }
+          !skip
+        ' "$state_file.tmp" > "$state_file.tmp.dropped" \
+          && mv "$state_file.tmp.dropped" "$state_file.tmp"
+      fi
+      unset _detach_drop
+    fi
+    mv "$state_file.tmp" "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
   # AFTER_RUN_SIGNALLED marks the interrupt so the child's cleanup writes unknown, never calls.
@@ -14972,6 +15000,13 @@ dispatch_detached_run() {
     # timeout result construction selected — and requires a non-null string. A timeout
     # whose published candidate_ref is null is not eligible: recovering worktree HEAD
     # would treat an unchanged clean base as a candidate.
+    # Finding [detached-resume-output]: maybe_resume_on_timeout EXEC-replaces this parent
+    # when the resume is eligible, so the `cat` below would never run and the timed-out
+    # attempt's result would vanish from stdout — the two-attempt contract (predecessor
+    # result + resumed result) needs the predecessor printed exactly once BEFORE the
+    # eligible re-exec. Eligibility is re-derived here with the same node predicate the
+    # inline path's guards enforce; when re-derivation disagrees with maybe_resume_on_timeout
+    # (declined resume), the cat below still prints this result exactly once.
     if [ "${RESUME_ON_TIMEOUT:-0}" = "1" ]; then
       _resume_seed="$(node -e 'let o; try { o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { o={}; } process.stdout.write(o.status==="failure" && o.timed_out===true && typeof o.candidate_ref==="string" && o.candidate_ref ? o.candidate_ref+" "+(typeof o.run_id==="string"?o.run_id:"") : "");' "$RESULT_FILE" 2>/dev/null || true)"
       if [ -n "$_resume_seed" ]; then
@@ -14981,6 +15016,9 @@ dispatch_detached_run() {
         if [ -n "${_resume_seed_run:-}" ]; then
           DISPATCH_RUN_ID="$_resume_seed_run"   # the resumed run refers to the child's identity
         fi
+        # Print the predecessor result before the exec replaces this shell — exactly once.
+        # A declined resume exec never happens, so the cat below prints it (once) instead.
+        cat "$RESULT_FILE"; printf '\n'
         maybe_resume_on_timeout
       fi
     fi

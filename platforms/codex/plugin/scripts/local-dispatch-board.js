@@ -313,8 +313,24 @@ function buildBoard(o, now, dateStart, rows) {
 //     (the `metrics get` row; `metrics fleet` is every seat's latest of that shape)
 //   {"seat": <addr>, "values": {running, done_today, refills_today}}
 //   {"labels": {seat, ...}, "value": n} / {"labels": {...}, "values": {...}} / {"seat", "value"} / bare number
+// `metrics fleet` rows carry the seat's SHORT name plus separate namespace/courier fields. The merge key is the
+// full address `${namespace}/${courier}/${seat}` whenever all three are present — that is how a fleet row of
+// the same seat as a local one lands on the SAME key instead of printing two rows (01MA91JM51PJ51RS3W2TGGZ36E).
+// A seat that already carries `/` is used as-is (a full address from an older publisher); one of the three
+// fields missing keeps the bare seat name.
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
 const METRIC_KEYS = ['running', 'done_today', 'refills_today'];
+
+// The merge key for a `metrics fleet` row: namespace/courier/seat when all three fields are present (a short
+// seat name becomes the SAME full address the local board keys on, so the two sides merge into one row); a seat
+// that already carries `/` stays as-is; a missing seat field keeps the bare '(unknown)' name.
+const fullSeat = (seat, r) => {
+  if (seat === null) return '(unknown)';
+  const ns = str(r && r.namespace);
+  const cour = str(r && r.courier);
+  if (ns && cour && !seat.includes('/')) return `${ns}/${cour}/${seat}`;
+  return seat;
+};
 
 // One decoded row -> { seat, running, done_today, refills_today } with nulls for anything absent, or null.
 function decodeFleetRow(r) {
@@ -324,8 +340,8 @@ function decodeFleetRow(r) {
     return n === null ? null : { seat: '(unknown)', running: n, done_today: null, refills_today: null };
   }
   if (typeof r !== 'object' || Array.isArray(r)) return null;
-  const seat = str(r.seat) || (r.labels && typeof r.labels === 'object' ? str(r.labels.seat) : null) || '(unknown)';
-  const out = { seat, running: null, done_today: null, refills_today: null };
+  const seat = str(r.seat) || (r.labels && typeof r.labels === 'object' ? str(r.labels.seat) : null);
+  const out = { seat: fullSeat(seat, r), running: null, done_today: null, refills_today: null };
   const pick = (v, key) => {
     const n = num(v);
     if (n !== null && out[key] === null) out[key] = n;

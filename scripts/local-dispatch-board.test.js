@@ -886,7 +886,9 @@ test('(m) --fleet + gateway: fleet merges first, remote counts survive, gw total
 
 test('--fleet parses live {name, seats:[...]} from metrics fleet and lists remote seats', async () => {
   // Live CLI shape (courier/crates/cli/src/seat_metrics.rs execute_fleet): {"name", "seats":[get-row...]}.
-  // Each seats[] row is {seat, name, values, window_s, at_ms, age_s, stale, namespace, courier}.
+  // Each seats[] row is {seat, name, values, window_s, at_ms, age_s, stale, namespace, courier}. The short
+  // seat + namespace + courier key as the full address (01MA91JM51PJ51RS3W2TGGZ36E): the row the board lists
+  // is `ns/c1/remote-seat`, NOT the bare `remote-seat`.
   const bin = fakeFleet(JSON.stringify({
     name: 'seat.local_dispatch',
     seats: [{
@@ -898,10 +900,13 @@ test('--fleet parses live {name, seats:[...]} from metrics fleet and lists remot
   const dir = seed([row('seats-1', 'local-seat', { status: 'running', started_at: T(300), ended_at: null })]);
   const env = { AUTOPILOT_FLEET_BIN: bin };
   const out = await boardAsync(['--state-dir', dir, '--fleet'], env);
-  assert.strictEqual(cell(out, 'remote-seat').running_local, 4, 'the live seats[] row merged as a remote seat');
-  assert.strictEqual(cell(out, 'remote-seat').handed_in_today, 9);
-  assert.strictEqual(cell(out, 'remote-seat').refills_today, 2);
-  assert.strictEqual(cell(out, 'remote-seat').source, 'remote');
+  const remote = cell(out, 'ns/c1/remote-seat');
+  assert.ok(remote, `the full-address row exists: ${out.seats.map((s) => s.seat).join(',')}`);
+  assert.strictEqual(remote.running_local, 4, 'the live seats[] row merged as a remote seat');
+  assert.strictEqual(remote.handed_in_today, 9);
+  assert.strictEqual(remote.refills_today, 2);
+  assert.strictEqual(remote.source, 'remote');
+  assert.strictEqual(out.seats.some((s) => s.seat === 'remote-seat'), false, 'the bare short name never joins as a separate row');
   assert.strictEqual(out.fleet_local_used, 5);
   const argv = fleetArgv(bin);
   assert.match(argv, /^metrics fleet seat\.local_dispatch --json$/m);
@@ -1235,6 +1240,117 @@ test('(hd) end to end: the board resolves the gateway URL from hangar local-endp
     assert.strictEqual(out.gateway.ok, true);
     assert.strictEqual(out.gateway.url_source, 'hangar_endpoints');
     assert.strictEqual(out.gateway.total_in_use, 16, 'the read is the ordinary gateway read, only the URL source differs');
+  } finally {
+    await stub.close();
+  }
+});
+
+// ---- fleet rows carry a SHORT seat name: the merge key is the full address -------------------------------------------------
+// `fleet metrics fleet` answers each published seat with its SHORT name plus separate namespace/courier fields
+// ({seat, namespace, courier, ...}). The local board keys its rows by the full address namespace/courier/seat, so
+// before this fix the same seat printed as TWO rows — the short-name remote row and the full-address local row
+// (01MA91JM51PJ51RS3W2TGGZ36E). The fix builds the fleet row's key as namespace/courier/seat whenever all three
+// fields are present; a seat already carrying `/` stays as-is, a missing field keeps the bare name. The gw_*
+// merge then resolves the seat's lane:<member> identity once, so the seat's nonzero gateway counts stay on the
+// single merged row (never a second row carrying 0).
+const NS = 'cookys';
+const COUR = 'hosta-seats';
+const SEAT = 'autopilot--claude';
+const ADDR = `${NS}/${COUR}/${SEAT}`;
+
+test('(q) a short-name fleet row keys as namespace/courier/seat: same-seat local and fleet rows merge into ONE row', () => {
+  const { decodeFleetRow, mergeFleet } = require('./local-dispatch-board');
+  // The decode: short seat + both fields -> the full address; a seat already carrying `/` is left alone; a
+  // missing namespace/courier field keeps the bare seat name.
+  assert.strictEqual(
+    decodeFleetRow({ seat: SEAT, namespace: NS, courier: COUR, values: { running: 3, done_today: 75, refills_today: 3 } }).seat,
+    ADDR, 'all three fields present -> the full address');
+  assert.strictEqual(
+    decodeFleetRow({ seat: `${NS}/${COUR}/${SEAT}`, namespace: NS, courier: COUR }).seat,
+    ADDR, 'a seat that already carries `/` stays as-is');
+  assert.strictEqual(
+    decodeFleetRow({ seat: SEAT, namespace: NS, values: { running: 3 } }).seat,
+    SEAT, 'no courier field -> the bare name');
+  assert.strictEqual(
+    decodeFleetRow({ seat: SEAT, courier: COUR, values: { running: 3 } }).seat,
+    SEAT, 'no namespace field -> the bare name');
+  // The merge: the local row and the decoded fleet row land on the SAME key. Local counts win (this host just
+  // counted them); the merged row keeps the full address and source "local", and no short-name row remains.
+  const local = [{ seat: ADDR, running_local: 3, handed_in_today: 75, refills_today: 3 }];
+  const fleetRow = decodeFleetRow({ seat: SEAT, namespace: NS, courier: COUR, values: { running: 3, done_today: 75, refills_today: 3 } });
+  const merged = mergeFleet(local, [fleetRow]);
+  assert.strictEqual(merged.seats.length, 1, 'one row for the seat, not two');
+  assert.strictEqual(merged.seats[0].seat, ADDR, 'the merged row keeps the full address');
+  assert.strictEqual(merged.seats[0].source, 'local', 'local wins on a seat present in both');
+  assert.deepStrictEqual(
+    { running_local: merged.seats[0].running_local, handed_in_today: merged.seats[0].handed_in_today, refills_today: merged.seats[0].refills_today },
+    { running_local: 3, handed_in_today: 75, refills_today: 3 }, 'the local counts stay on the merged row');
+  assert.strictEqual(merged.fleetUsed, 3, 'the fleet-used sum counts the seat once');
+  assert.strictEqual(merged.total.running_local, 3, 'the TOTAL re-sums the merged seats');
+});
+
+test('(q2) end to end: same-seat fleet row + local row + gateway lane identity -> one row keeping the nonzero gw counts', async () => {
+  const { gatewayIdentityId } = require('./local-dispatch-board');
+  // The live `metrics fleet --json` shape: seats[] rows are {seat(short), name, values, window_s, at_ms, age_s,
+  // stale, namespace, courier}. The local ledger carries the same seat by its full address, and the gateway
+  // reports the seat's X-Lane identity (lane:<member>, member = the seat's last `/` segment) with nonzero 1h
+  // traffic — the shape that printed 兩列 before the fix (the short row's gw_req_1h read 0).
+  const bin = fakeFleet(JSON.stringify({
+    name: 'seat.local_dispatch',
+    seats: [{
+      seat: SEAT, name: 'seat.local_dispatch',
+      values: { running: 3, done_today: 75, refills_today: 3 },
+      window_s: 600, at_ms: 1, age_s: 1, stale: false, namespace: NS, courier: COUR,
+    }],
+  }));
+  const laneHash = gatewayIdentityId(`lane:${SEAT}`);
+  const stub = await stubGateway(serveJson({
+    backends: [{ name: 'glm-4.6', in_use: 1, state: 'up' }],
+    identities: [{
+      id: laneHash, label: '', in_flight: 1, queued: 0,
+      window_1h: { requests: 578, output_tokens: 57800, http_429: 0 },
+      window_24h: { requests: 578, output_tokens: 57800, http_429: 0 },
+    }],
+  }));
+  try {
+    const dir = seed([
+      row('q2-live', ADDR, { status: 'running', started_at: T(300), ended_at: null }),
+      row('q2-done-1', ADDR, { status: 'committed', started_at: T(1200), ended_at: T(1100) }),
+      row('q2-done-2', ADDR, { status: 'committed', started_at: T(900), ended_at: T(800) }),
+      row('q2-done-3', ADDR, { status: 'committed', started_at: T(600), ended_at: T(500) }),
+    ]);
+    const env = {
+      LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: '',
+      AUTOPILOT_FLEET_BIN: bin,
+    };
+    const out = await boardAsync(['--state-dir', dir, '--fleet'], env);
+    // ONE row for the seat: the full address, local counts, and the gateway's nonzero 1h requests — never a
+    // second short-name row, and never a 0 overwriting the 578.
+    assert.strictEqual(out.seats.length, 1, `one row per seat, got: ${out.seats.map((s) => s.seat).join(',')}`);
+    const s = cell(out, ADDR);
+    assert.ok(s, `the full-address row exists: ${out.seats.map((x) => x.seat).join(',')}`);
+    assert.strictEqual(s.running_local, 1, 'the local ledger\'s own live run');
+    assert.strictEqual(s.handed_in_today, 3);
+    assert.strictEqual(s.refills_today, 0, 'the fixture runs are 300/300 s apart — outside the 180 s window');
+    assert.strictEqual(s.source, 'local');
+    assert.strictEqual(s.gw_req_1h, 578, 'the lane identity resolved onto the single merged row, not a 0 twin');
+    assert.strictEqual(s.gw_out_tok_1h, 57800);
+    assert.strictEqual(s.gw_in_flight, 1);
+    assert.strictEqual(out.seats.some((x) => x.seat === SEAT), false, 'no short-name twin row');
+    assert.strictEqual(out.seats.some((x) => x.seat === laneHash), false, 'the identity rides on the seat, not its hash');
+    assert.deepStrictEqual(out.mismatches, [], 'the seat has traffic on both sides; nothing is inconsistent');
+    // The totals and the fleet-used line agree with the single merged row.
+    assert.strictEqual(out.total.gw_req_1h, 578);
+    assert.strictEqual(out.fleet_local_used, 1, 'fleetUsed is the sum of the merged seats\' running');
+    // Plain output: one row for the seat, the seat column carrying the full address, last line the fleet-used sum.
+    const plain = await runAsync(['--state-dir', dir, '--fleet'], env);
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    const lines = plain.stdout.trimEnd().split('\n');
+    assert.strictEqual(lines[lines.length - 1], '本機路數 已用 1 / 92', `merged fleet sum: ${lines[lines.length - 1]}`);
+    const seatLines = lines.filter((l) => l.includes(SEAT));
+    assert.strictEqual(seatLines.length, 1, `exactly one seat row on screen: ${JSON.stringify(seatLines)}`);
+    assert.ok(seatLines[0].startsWith(ADDR), `the row carries the full address: ${seatLines[0]}`);
+    assert.ok(seatLines[0].includes('578'), `the nonzero gateway count prints: ${seatLines[0]}`);
   } finally {
     await stub.close();
   }

@@ -24,7 +24,6 @@
  * Implementer/author briefs are also rewritten to the sonnet-foreman + pool-picked engine route
  * (lib/implementer-route.js, lib/implementer-pick.js; opt out per brief with `Implementer-exception: <reason>`).
  * Guards expensive engines during implementation dispatches (default: fable,opus via guarded_models_implementing).
- * Enforces self-declared engine headers on prompt line 1 matching the dispatch model (default: on via require_engine_header).
  * Requires a Cost line in the first 6 lines when the effective model is fable or opus
  * (default: on via require_cost_line). An `(intentional: …)` Engine header does not skip it.
  *
@@ -58,7 +57,6 @@ const {
   hasValidUsedBy,
   hasStagesHeader,
   stagesLineForSize,
-  headerDenialSuffix,
   missingCostLine,
   costLineFor,
   isOpusFableModel,
@@ -147,7 +145,6 @@ function briefLintWarning(prompt) {
 const DEFAULTS = {
   guarded_models: ['fable'],
   guarded_models_implementing: ['fable', 'opus'],
-  require_engine_header: 'on',
   require_cost_line: 'on',
   brief_size_used_by: 'warn', // D8b: warn by default; deny only after the PM flips it
   mode: 'remind', // v2.36.9: was 'ask' — remind the agent, never open a dialog
@@ -206,14 +203,7 @@ function loadConfig(cwd) {
     guardedImplementing = tokens.length ? tokens : DEFAULTS.guarded_models_implementing;
   }
 
-  // require_engine_header: on | off; garbage → on (fail-closed)
-  let requireEngineHeader = DEFAULTS.require_engine_header;
-  if (Object.prototype.hasOwnProperty.call(parsed, 'require_engine_header')) {
-    const v = String(parsed.require_engine_header || '').trim().toLowerCase();
-    requireEngineHeader = (v === 'on' || v === 'off') ? v : 'on';
-  }
-
-  // require_cost_line: on | off; garbage → on (fail-closed), same as require_engine_header
+  // require_cost_line: on | off; garbage → on (fail-closed)
   let requireCostLine = DEFAULTS.require_cost_line;
   if (Object.prototype.hasOwnProperty.call(parsed, 'require_cost_line')) {
     const v = String(parsed.require_cost_line || '').trim().toLowerCase();
@@ -237,7 +227,6 @@ function loadConfig(cwd) {
   return {
     guarded_models: guarded,
     guarded_models_implementing: guardedImplementing,
-    require_engine_header: requireEngineHeader,
     require_cost_line: requireCostLine,
     brief_size_used_by: briefSizeUsedBy,
     mode,
@@ -484,7 +473,7 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
   if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;
   if (role && CLAUDE_WORKER_ALLOW_ROLES.has(role)) return;
   // Sonnet-foreman exemption (fleet 01MA7EM0TY094ZEMSZSREM6AR0): Role foreman on sonnet passes
-  // here only; the Engine-header, Cost-line and other brief checks below still run untouched.
+  // here only; the Cost-line and other brief checks below still run untouched.
   if (isSonnetForemanExempt(toolInput.model, role)) return;
   const who = role ? `Role ${role}` : 'no Role';
   const detail = `dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} ${toolName} ${who} denied`;
@@ -1231,33 +1220,7 @@ try {
     }
   }
 
-  // require_engine_header check (model present)
-  if (config.require_engine_header === 'on') {
-
-    let headerMatch = false;
-    if (firstLine !== null) {
-      const m = firstLine.match(/^Engine:\s*(\S+)/);
-      if (m) {
-        const token = m[1].toLowerCase();
-        if (token === model || token.startsWith(model + '@')) {
-          headerMatch = true;
-        }
-      }
-    }
-
-    if (!headerMatch) {
-      const got = firstLine !== null ? firstLine : '(none)';
-      handleDeny(
-        `dispatch-model-guard: prompt line 1 must be "Engine: <model>…" matching model: ${modelRaw} (got: ${got}). `
-        + 'Generate the header with scripts/dispatch-brief-header.js.'
-        + headerDenialSuffix(promptRaw, modelRaw, { engineBy: 'self', laneBy: 'other' })
-        + gateHint('brief 第 1 行改成與 model: 一致的 "Engine: <model>"', 'hooks/README.md'),
-        config.mode
-      );
-    }
-  }
-
-  // Cost line, after the header check and before the guarded-engine allow.
+  // Cost line, before the guarded-engine allow.
   // `(intentional: …)` does not skip it: handleGuard's allow path is below.
   denyIfMissingCostLine(config, promptRaw, modelRaw);
 

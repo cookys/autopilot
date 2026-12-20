@@ -142,6 +142,15 @@ function preOpenOverreach(args, ex, env = process.env) {
   const anchor = redLineAnchorError(args['not-authorized'], env);
   if (anchor) return anchor;
   fillOpenDefaults(ex);
+  // Omitted --tier/--scope stay allowed (defaults fill them). A supplied value that is not in the allow-list is refused.
+  const badGate = [];
+  if (!['0', '1', '2'].includes(String(ex.tier))) badGate.push(`--tier 0|1|2（收到 "${ex.tier}"）`);
+  if (ex.scope !== undefined && String(ex.scope).trim() !== '' && !['fleet-internal', 'external'].includes(ex.scope)) {
+    badGate.push(`--scope fleet-internal|external（收到 "${ex.scope}"）`);
+  }
+  if (badGate.length) {
+    return { code: 7, message: `open-decision: 拒絕開卡：開卡前閘欄位無效 ${badGate.join('、')}；沒有寫入任何東西` };
+  }
   const hangarGiven = typeof ex['hangar-path'] === 'string' && Boolean(ex['hangar-path'].trim());
   const items = Array.isArray(ex['execution-item']) ? ex['execution-item'] : [];
   if (ex.category === 'presence' && (args.kind !== 'step' || items.length > 0 || (args.option && args.option.length))) {
@@ -182,7 +191,7 @@ function preOpenOverreach(args, ex, env = process.env) {
     return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}\n這樣寫就會過：node scripts/open-decision.js open --category public-release --scope external --tier 1 ...（改變外部看得到的東西、或要操作員本人動手時用；純機隊內部可回復的事請照上一行派工）` };
   }
   const signals = typeof ex.signals === 'string' ? ex.signals.split(',').map((s) => s.trim()).filter(Boolean) : [];
-  if (hangarGiven && ex.scope === 'fleet-internal' && ex.token === 'existing') {
+  if (ex.scope === 'fleet-internal' && ex.token === 'existing') {
     return { code: 7, message: `open-decision: 拒絕開卡：fleet-internal 既有 token，lane/hangar 原樣處理，不開操作員卡；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }
   if (hangarGiven && ex.scope === 'fleet-internal' && signals.length === 1 && signals[0] === 'none') {

@@ -1023,19 +1023,23 @@ function openPreflight(args, ex) {
 
 function identityFieldsGate(ex) {
   const scope = ex.scope; const reversible = ex.reversible; const signalsRaw = ex.signals;
-  const missing = [];
-  if (!IDENTITY_SCOPES.includes(scope)) missing.push(`--scope ${IDENTITY_SCOPES.join('|')}（收到 ${scope === undefined ? '沒有' : `"${scope}"`}）`);
-  if (!['yes', 'no'].includes(reversible)) missing.push(`--reversible yes|no（收到 ${reversible === undefined ? '沒有' : `"${reversible}"`}）`);
+  const supplied = (v) => v !== undefined && String(v).trim() !== '';
+  const invalid = [];
+  if (supplied(scope) && !IDENTITY_SCOPES.includes(scope)) invalid.push(`--scope ${IDENTITY_SCOPES.join('|')}（收到 "${scope}"）`);
+  if (supplied(reversible) && !['yes', 'no'].includes(reversible)) invalid.push(`--reversible yes|no（收到 "${reversible}"）`);
   const signals = typeof signalsRaw === 'string' ? signalsRaw.split(',').map((x) => x.trim()).filter(Boolean) : [];
-  if (signals.length === 0 || signals.some((x) => !IDENTITY_SIGNALS.includes(x)) || (signals.includes('none') && signals.length > 1)) missing.push(`--signals ${IDENTITY_SIGNALS.join('|')}（逗號多值；none 不可與其他並列；收到 ${signalsRaw === undefined ? '沒有' : `"${signalsRaw}"`}）`);
-  // --scope/--reversible/--signals stay optional: the identity question and options are enough for a person to decide.
-  if (missing.length > 0) return null;
+  if (supplied(signalsRaw) && (signals.length === 0 || signals.some((x) => !IDENTITY_SIGNALS.includes(x)) || (signals.includes('none') && signals.length > 1))) {
+    invalid.push(`--signals ${IDENTITY_SIGNALS.join('|')}（逗號多值；none 不可與其他並列；收到 "${signalsRaw}"）`);
+  }
+  if (invalid.length > 0) return { code: 7, message: `open-decision: 拒絕開卡：category=identity 欄位無效 ${invalid.join('；')}；沒有寫入任何東西\n` };
   const nc = ex['not-covered-by'];
   if (nc !== undefined) {
     const m = /^(C-[0-9a-f]{8}):(.*)$/s.exec(String(nc));
     if (!m || !m[2].trim()) return { code: 7, message: 'open-decision: 拒絕開卡：--not-covered-by 格式是 C-442faf8d:<理由>，理由必填；沒有寫入任何東西\n' };
-    return null;
   }
+  // --scope/--reversible/--signals stay optional: the identity question and options are enough for a person to decide.
+  if (!IDENTITY_SCOPES.includes(scope) || !['yes', 'no'].includes(reversible) || signals.length === 0) return null;
+  if (nc !== undefined) return null;
   const file = process.env.PM_CONSTRAINTS_FILE;
   if (!file) return null;
   const allow = readIdentityAllowList(file);

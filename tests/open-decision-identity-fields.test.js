@@ -40,6 +40,29 @@ function open(sb, extra, env = {}) {
 const ALLOWED = ['--scope', 'fleet-internal', '--reversible', 'yes', '--signals', 'none'];
 const wrote = (r) => r.status === 0 || r.status === 5;
 
+test('supplied invalid scope, reversible, or signals is refused; omission still opens', () => {
+  const sb = makeSandbox();
+  for (const extra of [
+    ['--scope', 'fleet_internal', '--reversible', 'yes', '--signals', 'none'],
+    ['--reversible', 'maybe'],
+    ['--signals', 'bogus'],
+    ['--signals', 'none,revoke'],
+  ]) {
+    const r = open(sb, extra);
+    assert.strictEqual(r.status, 7, `${extra.join(' ')} -> ${r.status} ${r.stderr}`);
+    assert.ok(r.stderr.includes('欄位無效') || r.stderr.includes('無效'), r.stderr);
+  }
+  const omitted = open(sb, []);
+  assert.ok(wrote(omitted), omitted.stderr);
+});
+
+test('malformed --not-covered-by is refused even when identity fields are incomplete', () => {
+  const sb = makeSandbox();
+  const r = open(sb, ['--not-covered-by', 'BAD']);
+  assert.strictEqual(r.status, 7, r.stderr);
+  assert.ok(r.stderr.includes('--not-covered-by'), r.stderr);
+});
+
 test('missing any of the three fields still opens', () => {
   const sb = makeSandbox();
   for (const [drop] of [[0, '--scope'], [2, '--reversible'], [4, '--signals']]) {
@@ -137,7 +160,23 @@ test('negative control: reversible ignored in match => reversible=no wrongly ref
 });
 test('negative control: --not-covered-by ignored => forced card is refused', () => {
   const sb = makeSandbox();
-  const s = mutated("if (nc !== undefined) {", "if (false) {");
+  const s = mutated('if (nc !== undefined) return null;', 'if (false) return null;');
   const r = openWith(s, sb, [...ALLOWED, '--not-covered-by', 'C-442faf8d:理由']);
   assert.strictEqual(r.status, 7);
+});
+test('negative control: --not-covered-by format skipped => malformed incomplete card opens', () => {
+  const sb = makeSandbox();
+  const s = mutated("if (!m || !m[2].trim()) return { code: 7, message: 'open-decision: 拒絕開卡：--not-covered-by 格式是 C-442faf8d:<理由>，理由必填；沒有寫入任何東西\\n' };", 'if (false) return { code: 7, message: \'skipped\' };');
+  const r = openWith(s, sb, ['--not-covered-by', 'BAD']);
+  assert.ok(wrote(r), `${r.status} ${r.stderr}`);
+  const good = openWith(SCRIPT, sb, ['--not-covered-by', 'BAD']);
+  assert.strictEqual(good.status, 7, good.stderr);
+});
+test('negative control: invalid identity fields treated as omitted => bogus signals open', () => {
+  const sb = makeSandbox();
+  const s = mutated('if (invalid.length > 0) return { code: 7, message: `open-decision: 拒絕開卡：category=identity 欄位無效', 'if (false && invalid.length > 0) return { code: 7, message: `open-decision: 拒絕開卡：category=identity 欄位無效');
+  const r = openWith(s, sb, ['--signals', 'bogus']);
+  assert.ok(wrote(r), `${r.status} ${r.stderr}`);
+  const good = openWith(SCRIPT, sb, ['--signals', 'bogus']);
+  assert.strictEqual(good.status, 7, good.stderr);
 });

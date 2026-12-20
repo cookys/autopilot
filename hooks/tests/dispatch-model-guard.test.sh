@@ -696,12 +696,17 @@ AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LA
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-empty-private-lanes-blocks"
 assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-empty-private-lanes-names-overload"
 
-# 01MAANREBRQW3A2VC299F3RWKS: Agent trio-seat marker is intentional and skips Model-Reason.
-# Negative control: without the marker, fable still requires Model-Reason.
+# 01MAANREBRQW3A2VC299F3RWKS: trio-seat is caller-controlled, so it must not skip
+# Model-Reason. Negative control: Engine: + trio-seat without Model-Reason is denied.
 PAYLOAD_TRIO_SEAT='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\ntrio-seat: claude-fable-5-2\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD_TRIO_SEAT"
-assert_eq 0 "$__RUN_EXIT" "trio-seat-exit"
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "trio-seat marker allows fable without Model-Reason"
+assert_eq 0 "$__RUN_EXIT" "trio-seat-spoof-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "trio-seat marker does not skip Model-Reason"
+assert_contains "$__RUN_STDOUT" "Model-Reason:" "trio-seat spoof denial names Model-Reason"
+PAYLOAD_TRIO_OK='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\ntrio-seat: claude-fable-5-2\nModel-Reason: hetero-panel in-session fable seat\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+run_hook dispatch-model-guard.js "$PAYLOAD_TRIO_OK"
+assert_eq 0 "$__RUN_EXIT" "trio-seat-with-reason-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "trio-seat with Model-Reason and Engine: line 1 is acknowledged"
 PAYLOAD_NO_TRIO='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD_NO_TRIO"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "fable without trio-seat still requires Model-Reason"

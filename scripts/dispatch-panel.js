@@ -635,6 +635,32 @@ function inSessionRouteLine(model, promptPath, outPath) {
   return `route=in-session-agent model=${model} prompt=${promptPath} out=${outPath}`;
 }
 
+// Chair Agent dispatch of the printed prompt= path is gated by dispatch-model-guard:
+// first non-blank line must be Engine:, and opus/fable still need Model-Reason in the
+// first 8 lines. trio-seat stays in that window as a routing hint, never as line 1.
+function rewriteInSessionSeatBrief(existing, model) {
+  const raw = String(existing == null ? '' : existing);
+  const lines = raw.split('\n');
+  let firstIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].trim().length > 0) {
+      firstIdx = i;
+      break;
+    }
+  }
+  if (firstIdx < 0 || !/^Engine:/.test(lines[firstIdx])) {
+    lines.unshift(`Engine: ${model}`);
+  }
+  const head = lines.slice(0, 8);
+  const inserts = [];
+  if (!head.some((line) => /^trio-seat:/.test(line))) inserts.push(`trio-seat: ${model}`);
+  if (!head.some((line) => /^Model-Reason:[ \t]*\S/.test(line))) {
+    inserts.push(`Model-Reason: hetero-panel in-session ${model} seat`);
+  }
+  if (inserts.length > 0) lines.splice(1, 0, ...inserts);
+  return lines.join('\n');
+}
+
 function safeOutPath(outDir, index, model) {
   const fileName = `${index}-${sanitizeOutName(model)}.out`;
   const target = path.resolve(outDir, fileName);
@@ -832,10 +858,10 @@ async function runPanel(opts, outDir, promptPath) {
       const outPath = safeOutPath(outDir, i, resolved.model);
       const useInSession = chairIsClaudeHarness() && isClaudeFamilySeat(resolved);
       if (useInSession) {
-        const marker = `trio-seat: ${resolved.model}\n`;
         const existing = fs.readFileSync(seatPrompt, 'utf8');
-        if (!existing.startsWith('trio-seat:')) {
-          fs.writeFileSync(seatPrompt, marker + existing, { mode: 0o600 });
+        const rewritten = rewriteInSessionSeatBrief(existing, resolved.model);
+        if (rewritten !== existing) {
+          fs.writeFileSync(seatPrompt, rewritten, { mode: 0o600 });
         }
         process.stdout.write(`${inSessionRouteLine(resolved.model, path.resolve(seatPrompt), outPath)}\n`);
       }
@@ -871,22 +897,27 @@ const outPath = process.argv[1];
 const resultFile = process.argv[2];
 const exitFile = process.argv[3];
 const seat = process.argv[4];
+function writeAtomic(filePath, content) {
+  const tmp = filePath + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, content);
+  fs.renameSync(tmp, filePath);
+}
 function land() {
   let st;
   try { st = fs.statSync(outPath); } catch { return false; }
   if (!st.isFile()) return false;
   let buf;
   try { buf = fs.readFileSync(outPath); } catch { return false; }
-  const ok = buf.length > 0;
+  if (buf.length === 0) return false;
   const record = {
     seat,
-    status: ok ? 'ok' : 'failed',
-    rc: ok ? 0 : 1,
-    out_path: ok ? outPath : null,
+    status: 'ok',
+    rc: 0,
+    out_path: outPath,
     bytes: buf.length,
   };
-  fs.writeFileSync(resultFile, JSON.stringify(record) + '\\n');
-  fs.writeFileSync(exitFile, String(record.rc));
+  writeAtomic(resultFile, JSON.stringify(record) + '\\n');
+  writeAtomic(exitFile, String(record.rc));
   process.exit(record.rc);
 }
 if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });

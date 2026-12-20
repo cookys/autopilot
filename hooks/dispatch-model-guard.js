@@ -780,8 +780,8 @@ function modelReasonFromBrief(prompt) {
   return null;
 }
 
-// Trio Claude-family seats are dispatched by the chair Agent tool. A `trio-seat:`
-// marker in the first 8 lines is intentional and does not need Model-Reason.
+// Trio Claude-family seats are dispatched by the chair Agent tool. The `trio-seat:`
+// marker is caller-controlled, so it never substitutes for Model-Reason.
 function trioSeatFromBrief(prompt) {
   for (const line of headLines(prompt, 8)) {
     if (/^trio-seat:/.test(line)) return true;
@@ -1080,9 +1080,8 @@ try {
   // (intentional: …) Engine header alone no longer suffices for opus/fable). Every
   // opus/fable dispatch reaching this gate appends one JSONL ledger line first, so the
   // report counts denied attempts (reason null) as well as allowed ones.
-  const trioSeat = (input.tool_name === 'Agent' || input.tool_name === 'Task') && trioSeatFromBrief(promptRaw);
   const brainReason = isOpusFableModel(modelRaw)
-    ? (modelReasonFromBrief(promptRaw) || (trioSeat ? 'trio-seat' : null))
+    ? modelReasonFromBrief(promptRaw)
     : null;
 
   // guarded models check (decided here so the ledger knows which model will run)

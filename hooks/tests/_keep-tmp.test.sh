@@ -33,8 +33,9 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
 # ticket-lock dir (the rail derives it from the uid alone, never TMPDIR — the default
 # /tmp/autopilot-ticket-locks-<uid> stays untouched on the host; this suite shares one private
 # dir instead).
-T_ROOT="/fast/seats-twgame/tmp/tmpdir/dispatch-hetero-sandbox-mKSqmf/scratch/keep-troot"
+T_ROOT="$REPO_ROOT/.t/dispatch-hetero-reuse-timeout-keep.$$"
 mkdir -p "$T_ROOT"
+trap 'rm -rf "$T_ROOT"' EXIT
 echo "KEPT T_ROOT=$T_ROOT" >&2
 export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"
 export AUTOPILOT_ORPHAN_STATE_DIR="$T_ROOT/orphans"; mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"

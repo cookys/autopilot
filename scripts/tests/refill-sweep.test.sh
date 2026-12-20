@@ -741,54 +741,49 @@ rm -f "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"/live-*.manifest.json
 mv "$FAKE_DIR/queue.saved" "$FAKE_DIR/queue"
 board_live 0
 # ---- live_error: a crashing live read is surfaced, never swallowed into an empty seat -------------------------------
-# The 2026-12-20 ctl incident: the fleet binary aborted with `free(): invalid next size (normal)`
-# (rc 134) while the sweep read the seat queue; the row said startable 0 / candidates 0 with no
-# hint of why. After the fix the row carries live_error (command + rc + first stderr line) and the
-# digest-lock census keeps counting. Negative control: remove record_live_error from the queue-read
-# failure branch (or the live_error key from the row) and the assertions go red; the healthy round
-# below proves the normal row is untouched.
+# The 2026-12-20 ctl incident: a live read aborted with `free(): invalid next size (normal)`
+# (rc 134); the row said startable 0 / candidates 0 with no hint of why. After the fix the row
+# carries live_error (command + rc + first stderr line), the crashed read's stdout is DISCARDED
+# (a failed board read must not supply a misleading live count), and the candidates survive:
+# with the board down but the seat queue readable, the task states and the digest-lock census
+# still judge eligibility. Negative control: remove the crash-signature check from the board
+# read (or the live_error key from the row) and these assertions go red; the healthy control
+# below proves the normal row is untouched. The crash targets the board — the command that
+# PRODUCES the live count — not the assignee read: crashing the assignee read only proves the
+# queue_unreadable branch, which the pre-fix fixture wrongly asserted instead.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 make_locks 1
-cat > "$FAKE_DIR/fleet" <<'FLEET'
-#!/usr/bin/env bash
-printf 'called\n' >> "$FAKE_DIR/fleet-calls"
-case "$1 $2" in
-  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
-  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
-  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
-  'lock list') cat "$FAKE_DIR/locks" ;;
-  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
-  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
-  'tasks --assignee') echo 'free(): invalid next size (normal)' >&2; exit 134 ;;
-  *) exit 1 ;;
-esac
-FLEET
-chmod +x "$FAKE_DIR/fleet"
-board_live 0
-out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/live-err-stderr")"
-assert_contains "$out" '"live_error":"fleet tasks --assignee ns/box/alpha --json rc=134: free(): invalid next size (normal)"' 'live_error: the crashed queue read is named with rc and first stderr line'
-assert_contains "$(cat "$TEST_TMP/live-err-stderr" 2>/dev/null)" 'free(): invalid next size (normal)' 'live_error: the crash line also reaches stderr'
-assert_contains "$out" '"reason":"queue_unreadable"' 'live_error: a crashed queue read is not read as an empty queue'
-assert_contains "$out" '"digest_locks":1' 'live_error: the digest census still counts while the queue read crashed'
-assert_file_absent "$FAKE_DIR/refill-called" 'live_error: a crashed queue read never dispatches'
-# Restore the default stub and gateway board for the cases below.
-cat > "$FAKE_DIR/fleet" <<'FLEET'
-#!/usr/bin/env bash
-printf 'called\n' >> "$FAKE_DIR/fleet-calls"
-case "$1 $2" in
-  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
-  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
-  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
-  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
-  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
-  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
-  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
-  *) exit 1 ;;
-esac
-FLEET
-chmod +x "$FAKE_DIR/fleet"
-# Negative control: with the queue read healthy again, the row is unchanged — no live_error key.
+# The board — the command that PRODUCES the live count — crashes natively: rc 134 and the
+# incident's stderr line. Its stdout stays EMPTY (nothing for a failed read to keep).
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+process.stderr.write('free(): invalid next size (normal)\n');
+process.exit(134);
+BOARD
+# The seat queue stays readable and eligible: the three open tickets must still become
+# candidates once the board is down.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/live-err-stderr")"
+assert_contains "$out" "\"live_error\":\"node $FAKE_DIR/board.js --json rc=134: free(): invalid next size (normal)\"" 'live_error: the crashed board read is named with rc and first stderr line'
+assert_contains "$(cat "$TEST_TMP/live-err-stderr" 2>/dev/null)" 'free(): invalid next size (normal)' 'live_error: the crash line also reaches stderr'
+assert_contains "$out" '"live_source":"unreadable"' 'live_error: the crashed board read leaves the source unreadable'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.live===0?0:1)' "$out"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'live_error: the crashed board stdout never supplies the live count'
+fi
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit((j.startable>0 && j.candidates.length>0)?0:1)' "$out"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'live_error: readable task states still produce candidates while the board crashed'
+fi
+assert_contains "$out" '"digest_locks":1' 'live_error: the digest census still counts while the board read crashed'
+assert_file_absent "$FAKE_DIR/refill-called" 'live_error: a dry run never dispatches'
+# Restore the default board stub for the cases below.
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
+BOARD
+# Negative control: with the board read healthy again, the row is unchanged — no live_error key.
 board_live 0
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"

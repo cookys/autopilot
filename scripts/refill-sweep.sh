@@ -92,14 +92,28 @@ fi
 # — or any non-zero exit with stderr), the row carries WHY: `live_error` in the JSON (command +
 # rc + first stderr line) and one stderr line. Candidates are then judged from the other readable
 # sources (task state, digest locks, manifests, …), never zeroed by the crashed read.
-# LIVE_ERROR stays EMPTY until the first crash of the current sweep round: the file is only
-# created lazily, so a normal round leaves no temp file behind (the contention-leak negative
-# control counts TEST_TMP files). record_round_errors prints the round's collected lines before
-# the walk starts (record_live_error itself writes to stderr the moment it records).
+# The sweep-global LIVE_ERROR carries the SHARED (pre-seat) board error only. Every seat starts
+# its own SEAT_LOCAL_ERROR from that shared value, so a seat whose queue read failed never
+# overwrites the sweep-global: the next healthy seat must not inherit this seat's failure, and
+# the shared board diagnostic stays the value the sweep prints. record_round_errors prints the
+# round's collected lines before the walk starts (record_live_error itself writes to stderr the
+# moment it records).
 LIVE_ERROR=""
 LIVE_ERROR_FILE=""
 LIVE_ERRORS_SEEN=0
-record_live_error() { # <command> <rc> <stderr-file> -> sets LIVE_ERROR, appends one line to the file, echoes to stderr
+# Crash signatures of an external read. A wrapped command can die NATIVELY while the wrapper
+# itself exits 0 (the shell's own abort message is swallowed): the captured stderr is then the
+# only place the crash shows. Both live read paths check it against these signatures before
+# accepting the read, and the first matching line is kept in live_error. The list is the
+# glibc/musl abort family plus the shell death reports — deliberately narrow: a plain "error:"
+# from a healthy tool must never masquerade as a crash.
+CRASH_SIG_RE='free\(\)|malloc\(\)|corrupted|double free|munmap_chunk|Segmentation fault|Aborted|core dumped|stack smashing|memory corruption'
+crash_line() { # <stderr-file> -> the first line matching a crash signature, or "" (no match)
+  local hit=""
+  hit="$(grep -m 1 -E "$CRASH_SIG_RE" "$1" 2>/dev/null)" || hit=""
+  printf '%s' "$hit"
+}
+record_live_error() { # <command> <rc> <stderr-file> -> sets the SHARED LIVE_ERROR, appends one line to the file, echoes to stderr
   local cmd="$1" rc="$2" errfile="$3" line=""
   if [ -z "$LIVE_ERROR_FILE" ]; then
     LIVE_ERROR_FILE="$(mktemp -t refill-sweep-live-error-XXXXXX)" || return 1
@@ -108,6 +122,16 @@ record_live_error() { # <command> <rc> <stderr-file> -> sets LIVE_ERROR, appends
   LIVE_ERROR="$cmd rc=$rc: ${line:-no stderr}"
   printf '%s\n' "$LIVE_ERROR" >> "$LIVE_ERROR_FILE" 2>/dev/null || true
   printf '%s\n' "$LIVE_ERROR" >&2
+}
+record_seat_error() { # <command> <rc> <stderr-file> -> sets only the SEAT-local error; the shared LIVE_ERROR is never touched
+  local cmd="$1" rc="$2" errfile="$3" line=""
+  if [ -z "$LIVE_ERROR_FILE" ]; then
+    LIVE_ERROR_FILE="$(mktemp -t refill-sweep-live-error-XXXXXX)" || return 1
+  fi
+  line="$(head -n 1 "$errfile" 2>/dev/null)"
+  SEAT_LOCAL_ERROR="$cmd rc=$rc: ${line:-no stderr}"
+  printf '%s\n' "$SEAT_LOCAL_ERROR" >> "$LIVE_ERROR_FILE" 2>/dev/null || true
+  printf '%s\n' "$SEAT_LOCAL_ERROR" >&2
 }
 record_round_errors() { # before the walk: print the round's collected crash lines once (idempotent)
   [ "$LIVE_ERRORS_SEEN" -eq 1 ] && return 0
@@ -1379,21 +1403,40 @@ merged_verdict() { # <id> -> merged | undecidable | clear
 
 # Read once per sweep; missing gateway data remains distinguishable from zero. A crashing or
 # failing board read (node crash, gateway fetch failure, a native abort inside the board) is
-# recorded as live_error — never silently swallowed into live_source "unreadable".
+# recorded as live_error — never silently swallowed into live_source "unreadable". Its stdout is
+# DISCARDED on a failed read: a crashed or failing board can leave partial or misleading output
+# on stdout, and that must never supply this round's live count. When the live data is
+# unreadable, eligibility falls back to the other readable sources — the seat queue (task
+# states), the digest-lock census and the running signals — so the crash never zeroes the
+# candidates.
 board_rc=0
 board_err="$(mktemp -t refill-board-stderr-XXXXXX)" || exit 1
 board_json="$(timeout 20 node "$BOARD_JS" --json 2>"$board_err")" || board_rc=$?
 if [ "$board_rc" -ne 0 ]; then
   record_live_error "node $BOARD_JS --json" "$board_rc" "$board_err"
+  board_json=""
 else
-  # The board answers fine but its gateway read failed: gateway.ok=false carries the reason.
-  board_gw_error="$(printf '%s' "$board_json" | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      try { const j = JSON.parse(s); if (j && j.gateway && j.gateway.ok === false) process.stdout.write(String(j.gateway.error || "gateway read failed")); } catch {}
-    });')"
-  if [ -n "$board_gw_error" ]; then
-    printf '%s\n' "$board_gw_error" >"$board_err"
-    record_live_error "node $BOARD_JS --json gateway" 0 "$board_err"
+  # The wrapper exited 0, but a wrapped native abort can still leave its diagnostic on stderr:
+  # check the captured stderr against the crash signatures BEFORE accepting the read, and keep
+  # the first crash line in live_error when it matches.
+  board_crash="$(crash_line "$board_err")"
+  if [ -n "$board_crash" ]; then
+    record_live_error "node $BOARD_JS --json" 0 "$board_err"
+    # The read is not trusted: discard the stdout, exactly as on a failed read.
+    board_json=""
+  else
+    # The board answers fine but its gateway read failed: gateway.ok=false carries the reason.
+    # The captured stderr is NEVER overwritten by the synthetic message: a wrapped native abort
+    # exits 0 with its diagnostic on stderr, and overwriting would lose it. The gateway reason
+    # becomes the recorded line only when the real stderr carries no crash signature — then the
+    # crash check above owns the line and the gateway reason is not recorded over it.
+    board_gw_error="$(printf '%s' "$board_json" | node -e '
+      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+        try { const j = JSON.parse(s); if (j && j.gateway && j.gateway.ok === false) process.stdout.write(String(j.gateway.error || "gateway read failed")); } catch {}
+      });')"
+    if [ -n "$board_gw_error" ] && [ -z "$board_crash" ]; then
+      record_live_error "node $BOARD_JS --json gateway" 0 /dev/null
+    fi
   fi
 fi
 rm -f "$board_err"
@@ -1410,6 +1453,11 @@ sweep_seat() { # <member>
   local seat="$member"
   local running=0 started=0 startable=0 reason="" notes="" reason_json="" queue_json="" queue_ok=0
   local m="" cid="" candidates="[]" start_ids=""
+  # Seat-local error: every seat starts from the SHARED board error (the sweep-global LIVE_ERROR
+  # stays read-only in here), so this seat's own failure never overwrites the shared value: a
+  # failed seat-queue read must not make a later healthy seat inherit it, and the shared board
+  # diagnostic must survive into every row.
+  local SEAT_LOCAL_ERROR="$LIVE_ERROR"
 
   # whoami names this member's own address, so use it; otherwise the bare member, which
   # dispatch-refill.sh resolves through the member form of the list.
@@ -1430,17 +1478,27 @@ sweep_seat() { # <member>
   # ticket returned to `queued` by task_requeue is already in queue_json and needs no separate
   # queued-by-state query; only the candidate filter decides which states are startable.
   # A crashed or failing queue read (rc != 0 — e.g. the fleet binary aborting with
-  # `free(): invalid next size (normal)`) is recorded as live_error, never silently read as an
-  # empty queue: the row still reports queue_unreadable, and the digest-lock census and the
-  # other running signals keep working so the crash never masquerades as a full or empty seat.
+  # `free(): invalid next size (normal)`) is recorded as a SEAT-local live_error, never silently
+  # read as an empty queue and never written into the sweep-global: the row still reports
+  # queue_unreadable, the digest-lock census and the other running signals keep working, and the
+  # next healthy seat does not inherit this seat's failure. The captured stderr is checked
+  # against the crash signatures even when the wrapper exits 0 — a wrapped native abort can
+  # leave its diagnostic there — and its stdout is discarded when the read is not accepted.
   local queue_rc=0
-  local queue_err
+  local queue_err queue_crash=""
   queue_err="$(mktemp -t refill-queue-stderr-XXXXXX)" || return 0
   queue_json="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>"$queue_err")" || queue_rc=$?
-  if [ "$queue_rc" -eq 0 ]; then
-    queue_ok=1
+  if [ "$queue_rc" -ne 0 ]; then
+    record_seat_error "fleet tasks --assignee $seat --json" "$queue_rc" "$queue_err"
+    queue_json=""
   else
-    record_live_error "fleet tasks --assignee $seat --json" "$queue_rc" "$queue_err"
+    queue_crash="$(crash_line "$queue_err")"
+    if [ -n "$queue_crash" ]; then
+      record_seat_error "fleet tasks --assignee $seat --json" "$queue_rc" "$queue_err"
+      queue_json=""
+    else
+      queue_ok=1
+    fi
   fi
   rm -f "$queue_err"
 
@@ -1709,7 +1767,7 @@ sweep_seat() { # <member>
       skipped_running: JSON.parse(skipped),
       ...(liveError ? { live_error: liveError } : {}),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$LIVE_ERROR" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" \
     2>/dev/null
 }
 
@@ -1740,7 +1798,8 @@ trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEE
 
 # Print the round's collected crash lines (if any) before the walk: the board read happens before
 # sweep_seat, so its live_error is already in the file; per-seat queue crashes land during the
-# walk and print live themselves.
+# walk and print live themselves (each seat's line stays seat-local: the shared board diagnostic
+# is never overwritten by one seat's failure).
 record_round_errors
 
 while IFS= read -r member; do

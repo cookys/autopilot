@@ -756,12 +756,12 @@
   {
    "file": "scripts/dispatch-refill.sh",
    "match": "mktemp \"$SCRATCH_ROOT/dispatch-refill-lockerr-XXXXXX\"",
-   "reason": "Allocates the registered dispatch-refill-lockerr-* prefix under scratch_root() (engine-sandbox-readable; not a TMPDIR literal, so the gate cannot extract the prefix). The release_all_claims EXIT trap removes it, age-reaped after a hard kill."
+   "reason": "Allocates the registered dispatch-refill-lockerr-* prefix under scratch_root() (engine-sandbox-readable; not a TMPDIR literal, so the gate cannot extract the prefix). An EXIT trap installed immediately after mktemp removes it on every exit, including slots-full and lock-unusable; after a slot is claimed, release_all_claims keeps that rm. Age-reaped after a hard kill."
   },
   {
    "file": "scripts/dispatch-refill.sh",
    "match": "mktemp \"$SCRATCH_ROOT/dispatch-refill-brief-XXXXXX\"",
-   "reason": "Allocates the registered dispatch-refill-brief-* prefix under scratch_root() (engine-sandbox-readable; not a TMPDIR literal, so the gate cannot extract the prefix). The wrapper/fg_cleanup trap removes it, age-reaped after a hard kill."
+   "reason": "Allocates the registered dispatch-refill-brief-* prefix under scratch_root() (engine-sandbox-readable; not a TMPDIR literal, so the gate cannot extract the prefix). The parent EXIT trap (release_all_claims) removes it on every parent exit until a verified detach; fg_cleanup or the wrapper cleanup trap removes it after that. Age-reaped after a hard kill."
   },
   {
    "file": "scripts/dispatch-refill.sh",

@@ -30,6 +30,10 @@
 #      live admission lease: blocked, exit 0).
 #  10c. a child that exits non-zero inside the detach window reports its rc AND the tail of its
 #      dispatch log verbatim — the real reason is never masked by a generic "log not started".
+#  16. negative control (false-cleanup-reason): early exits leave no dispatch-refill-lockerr-* /
+#      dispatch-refill-brief-* scratch. slots-full and lock-unusable used to leak the lockerr
+#      capture (created before the claim trap); a runs-dir mkdir failure used to leak the brief
+#      (created before fg_cleanup / the wrapper trap). Shown RED before GREEN.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/dispatch-refill-fixture.sh"
 
@@ -567,5 +571,98 @@ out15m="$(bash "$MUT15_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" 
 assert_eq "$rc15m" "1" "case15: RED — the open+queued-only mutant refuses the task_accepted pin"
 assert_contains "$out15m" "state not dispatchable" "case15: RED — the mutant refuses with the widened message"
 assert_eq "$([ -s "$TICKET_RUN_ARGS_FILE" ] && echo 1 || echo 0)" "0" "case15: RED — the mutant dispatched nothing"
+
+# ---- case 16 (negative control): early exits leave no lockerr/brief scratch -----------------------------
+# lockerr is allocated before any hold; slots-full (:1757) and lock-unusable (:1748) used to exit
+# before release_all_claims was trapped, leaving dispatch-refill-lockerr-*. The brief is allocated
+# before fg_cleanup / the wrapper trap; a runs-dir mkdir failure (:1943) used to leave
+# dispatch-refill-brief-*. Both prefixes must be gone on those normal exits. Shown RED before GREEN.
+count_scratch_prefix() { # $1 = glob under $TMPDIR
+  local n=0 f
+  for f in "$TMPDIR"/$1; do
+    [ -e "$f" ] && n=$((n + 1))
+  done
+  printf '%s' "$n"
+}
+clear_refill_scratch() {
+  rm -f "$TMPDIR"/dispatch-refill-lockerr-* "$TMPDIR"/dispatch-refill-brief-*
+}
+
+# 16a. slots full (exit 0) must not leave the lockerr capture.
+setup_fleet
+: > "$FLEET_MODE_DIR/lock_err"
+clear_refill_scratch
+printf 'full\n' > "$FLEET_MODE_DIR/slots"
+out16a="$(run_refill_stdout)"; rc16a=$?
+assert_eq "$rc16a" "0" "case16a: slots full exits 0"
+assert_eq "$out16a" "refill: slots full" "case16a: prints slots full"
+assert_eq "$(count_scratch_prefix 'dispatch-refill-lockerr-*')" "0" "case16a: GREEN — slots full leaves no dispatch-refill-lockerr-*"
+assert_eq "$(count_scratch_prefix 'dispatch-refill-brief-*')" "0" "case16a: slots full never allocated a brief"
+
+# 16b. lock unusable (exit 1) must not leave the lockerr capture.
+setup_fleet
+clear_refill_scratch
+printf '1\n' > "$FLEET_MODE_DIR/lock_err"
+out16b="$(run_refill)"; rc16b=$?
+assert_eq "$rc16b" "1" "case16b: lock unusable exits 1"
+assert_contains "$out16b" "fleet lock unusable" "case16b: says lock unusable"
+assert_eq "$(count_scratch_prefix 'dispatch-refill-lockerr-*')" "0" "case16b: GREEN — lock unusable leaves no dispatch-refill-lockerr-*"
+assert_eq "$(count_scratch_prefix 'dispatch-refill-brief-*')" "0" "case16b: lock unusable never allocated a brief"
+rm -f "$FLEET_MODE_DIR/lock_err"
+
+# 16c. runs-dir mkdir failure after the brief exists must not leave the brief (or lockerr).
+setup_fleet
+: > "$FLEET_MODE_DIR/lock_err"
+clear_refill_scratch
+rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR"
+printf 'not a dir\n' > "$AUTOPILOT_DISPATCH_RUNS_DIR"
+out16c="$(run_refill)"; rc16c=$?
+assert_eq "$rc16c" "1" "case16c: mkdir failure exits 1"
+assert_contains "$out16c" "cannot create runs dir" "case16c: says cannot create runs dir"
+assert_eq "$(count_scratch_prefix 'dispatch-refill-brief-*')" "0" "case16c: GREEN — mkdir failure leaves no dispatch-refill-brief-*"
+assert_eq "$(count_scratch_prefix 'dispatch-refill-lockerr-*')" "0" "case16c: mkdir failure leaves no dispatch-refill-lockerr-*"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+
+# RED: a mutant with no EXIT trap at all leaks both prefixes on the same early exits.
+MUTANT16_DIR="$TEST_TMP/mutant16-scripts"; mkdir -p "$MUTANT16_DIR"
+sed -e 's|^trap cleanup_lockerr_scratch EXIT$|:                              # MUTANT: no lockerr EXIT trap|' \
+    -e 's|^trap release_all_claims EXIT$|:                              # MUTANT: no EXIT trap|' \
+    -e 's|  \[ -n "${brief_file:-}" \] \&\& rm -f -- "$brief_file"|  : # MUTANT: brief not removed|' \
+    "$SCRIPT" > "$MUTANT16_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT16_DIR/dispatch-refill.sh"; then
+  fail "case16: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT16_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT16_DIR/lib"
+  setup_fleet
+  : > "$FLEET_MODE_DIR/lock_err"
+  clear_refill_scratch
+  printf 'full\n' > "$FLEET_MODE_DIR/slots"
+  bash "$MUTANT16_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" >/dev/null 2>&1
+  assert_neq "$(count_scratch_prefix 'dispatch-refill-lockerr-*')" "0" "case16: RED — the trapless mutant LEAKED dispatch-refill-lockerr-* on slots full"
+  setup_fleet
+  : > "$FLEET_MODE_DIR/lock_err"
+  clear_refill_scratch
+  rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  printf 'not a dir\n' > "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  bash "$MUTANT16_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" >/dev/null 2>&1
+  assert_neq "$(count_scratch_prefix 'dispatch-refill-brief-*')" "0" "case16: RED — the trapless mutant LEAKED dispatch-refill-brief-* on mkdir failure"
+  rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  # GREEN: the real script, same early exits, leaves neither prefix.
+  setup_fleet
+  : > "$FLEET_MODE_DIR/lock_err"
+  clear_refill_scratch
+  printf 'full\n' > "$FLEET_MODE_DIR/slots"
+  bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" >/dev/null 2>&1
+  assert_eq "$(count_scratch_prefix 'dispatch-refill-lockerr-*')" "0" "case16: GREEN — the real script left no lockerr on slots full"
+  setup_fleet
+  : > "$FLEET_MODE_DIR/lock_err"
+  clear_refill_scratch
+  rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  printf 'not a dir\n' > "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" >/dev/null 2>&1
+  assert_eq "$(count_scratch_prefix 'dispatch-refill-brief-*')" "0" "case16: GREEN — the real script left no brief on mkdir failure"
+  rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+fi
 
 finalize_test

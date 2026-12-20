@@ -23,8 +23,8 @@ function overreachActive(ex, env = process.env) {
 // Decide-card open no longer requires these flags. Fill what can be inferred; leave the rest empty.
 function fillOpenDefaults(ex) {
   if (ex.category === 'public-visibility') ex.category = 'public-release';
-  if (ex.tier === undefined || String(ex.tier).trim() === '') ex.tier = '2'; // default 2: omitted tier is not a lane-self 0/1 refusal
-  if (ex.scope === undefined || String(ex.scope).trim() === '') {
+  if (ex.tier === undefined) ex.tier = '2'; // default 2: omitted tier is not a lane-self 0/1 refusal
+  if (ex.scope === undefined) {
     if (ex.category === 'public-release' || ex.category === 'presence') ex.scope = 'external';
     else if (ex.category && ex.category !== 'identity') ex.scope = 'fleet-internal'; // identity scope is not inferred: allow-list needs the caller's own --scope
   }
@@ -142,10 +142,10 @@ function preOpenOverreach(args, ex, env = process.env) {
   const anchor = redLineAnchorError(args['not-authorized'], env);
   if (anchor) return anchor;
   fillOpenDefaults(ex);
-  // Omitted --tier/--scope stay allowed (defaults fill them). A supplied value that is not in the allow-list is refused.
+  // Omitted --tier/--scope stay allowed (defaults fill them). A supplied value, including blank, that is not in the allow-list is refused.
   const badGate = [];
   if (!['0', '1', '2'].includes(String(ex.tier))) badGate.push(`--tier 0|1|2（收到 "${ex.tier}"）`);
-  if (ex.scope !== undefined && String(ex.scope).trim() !== '' && !['fleet-internal', 'external'].includes(ex.scope)) {
+  if (ex.scope !== undefined && !['fleet-internal', 'external'].includes(ex.scope)) {
     badGate.push(`--scope fleet-internal|external（收到 "${ex.scope}"）`);
   }
   if (badGate.length) {

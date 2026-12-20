@@ -1023,7 +1023,7 @@ function openPreflight(args, ex) {
 
 function identityFieldsGate(ex) {
   const scope = ex.scope; const reversible = ex.reversible; const signalsRaw = ex.signals;
-  const supplied = (v) => v !== undefined && String(v).trim() !== '';
+  const supplied = (v) => v !== undefined;
   const invalid = [];
   if (supplied(scope) && !IDENTITY_SCOPES.includes(scope)) invalid.push(`--scope ${IDENTITY_SCOPES.join('|')}（收到 "${scope}"）`);
   if (supplied(reversible) && !['yes', 'no'].includes(reversible)) invalid.push(`--reversible yes|no（收到 "${reversible}"）`);

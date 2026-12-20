@@ -60,6 +60,22 @@ test('fleet-internal --token existing is refused even when --hangar-path is omit
   assert.ok(r.message.includes('既有 token'), r.message);
 });
 
+test('supplied blank --tier or --scope is refused; omission still passes', () => {
+  const blankTier = gate({ category: 'goal', tier: ' ', scope: 'external' }, 'goal-change');
+  assert.ok(blankTier);
+  assert.equal(blankTier.code, 7);
+  assert.ok(blankTier.message.includes('欄位無效'), blankTier.message);
+  const blankScope = gate({
+    category: 'identity', tier: '2', scope: ' ', token: 'existing',
+    reversible: 'yes', signals: 'own-login',
+  }, 'irreversible');
+  assert.ok(blankScope, 'blank --scope must not skip scope validation or the existing-token path');
+  assert.equal(blankScope.code, 7);
+  assert.ok(blankScope.message.includes('欄位無效'), blankScope.message);
+  const omitted = gate({ category: 'goal' }, 'goal-change');
+  assert.equal(omitted, null);
+});
+
 test('supplied invalid --tier or --scope is refused; omission still passes', () => {
   const badTier = gate({ category: 'goal', tier: '9', scope: 'external' }, 'goal-change');
   assert.ok(badTier);
@@ -74,6 +90,27 @@ test('supplied invalid --tier or --scope is refused; omission still passes', () 
   assert.ok(badScope.message.includes('欄位無效'), badScope.message);
   const omitted = gate({ category: 'goal' }, 'goal-change');
   assert.equal(omitted, null);
+});
+
+test('negative control: blank --scope treated as omitted lets --scope " " + --token existing through', () => {
+  const srcPath = require('path').join(__dirname, 'lib', 'card-overreach.js');
+  const src = require('fs').readFileSync(srcPath, 'utf8');
+  const find = "if (ex.scope !== undefined && !['fleet-internal', 'external'].includes(ex.scope)) {";
+  assert.ok(src.includes(find), 'mutation anchor missing');
+  const mutated = src.replace(find, "if (ex.scope !== undefined && String(ex.scope).trim() !== '' && !['fleet-internal', 'external'].includes(ex.scope)) {");
+  const f = require('path').join(__dirname, 'lib', `.od-blank-scope-mut-${process.pid}.js`);
+  require('fs').writeFileSync(f, mutated);
+  try {
+    delete require.cache[require.resolve(f)];
+    const { preOpenOverreach } = require(f);
+    const r = preOpenOverreach({ kind: 'decide', 'not-authorized': 'irreversible' }, {
+      category: 'identity', tier: '2', scope: ' ', token: 'existing',
+      reversible: 'yes', signals: 'own-login',
+    }, env);
+    assert.equal(r, null, 'the broken check must allow blank --scope, so the refusal above would go red');
+  } finally {
+    require('fs').rmSync(f, { force: true });
+  }
 });
 
 test('negative control: invalid --tier treated as omitted lets --tier 9 through', () => {

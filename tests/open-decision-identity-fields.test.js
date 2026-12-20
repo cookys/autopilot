@@ -40,6 +40,23 @@ function open(sb, extra, env = {}) {
 const ALLOWED = ['--scope', 'fleet-internal', '--reversible', 'yes', '--signals', 'none'];
 const wrote = (r) => r.status === 0 || r.status === 5;
 
+test('supplied blank scope, reversible, or signals is refused; omission still opens', () => {
+  const sb = makeSandbox();
+  for (const extra of [
+    ['--scope', ' '],
+    ['--scope', ' ', '--token', 'existing'],
+    ['--reversible', ' '],
+    ['--signals', ' '],
+    ['--tier', ' '],
+  ]) {
+    const r = open(sb, extra);
+    assert.strictEqual(r.status, 7, `${extra.join(' ')} -> ${r.status} ${r.stderr}`);
+    assert.ok(r.stderr.includes('欄位無效') || r.stderr.includes('無效'), r.stderr);
+  }
+  const omitted = open(sb, []);
+  assert.ok(wrote(omitted), omitted.stderr);
+});
+
 test('supplied invalid scope, reversible, or signals is refused; omission still opens', () => {
   const sb = makeSandbox();
   for (const extra of [
@@ -170,6 +187,14 @@ test('negative control: --not-covered-by format skipped => malformed incomplete 
   const r = openWith(s, sb, ['--not-covered-by', 'BAD']);
   assert.ok(wrote(r), `${r.status} ${r.stderr}`);
   const good = openWith(SCRIPT, sb, ['--not-covered-by', 'BAD']);
+  assert.strictEqual(good.status, 7, good.stderr);
+});
+test('negative control: blank identity fields treated as omitted => blank reversible opens', () => {
+  const sb = makeSandbox();
+  const s = mutated("const supplied = (v) => v !== undefined;", "const supplied = (v) => v !== undefined && String(v).trim() !== '';");
+  const r = openWith(s, sb, ['--reversible', ' ']);
+  assert.ok(wrote(r), `${r.status} ${r.stderr}`);
+  const good = openWith(SCRIPT, sb, ['--reversible', ' ']);
   assert.strictEqual(good.status, 7, good.stderr);
 });
 test('negative control: invalid identity fields treated as omitted => bogus signals open', () => {

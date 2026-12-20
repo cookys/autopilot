@@ -4,7 +4,9 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 EX="$ROOT/docs/examples/lane-launch.autopilot--claude.config.json"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T=""
+trap 'rm -rf "${T:-}"' EXIT
+T="$(mktemp -d -t test-lane-config-example-XXXXXX)"
 fail=0
 for e in grok terra; do
   node "$ROOT/scripts/lib/lane-config.js" validate --file "$EX" --engine "$e" >/dev/null 2>&1 \

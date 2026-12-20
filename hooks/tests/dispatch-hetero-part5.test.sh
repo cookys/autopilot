@@ -591,7 +591,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$HT_FLEET_STUB"
   --run-id ht-prog-1 --branch feat/ht-prog-1 --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-1.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero progress run exits 0"
 HT_ARGV="$(cat "$HT_FLEET_LOG" 2>/dev/null || true)"
-assert_contains "$HT_ARGV" "task update $HT_TASK_ID [dispatch:worker-lane] ht-prog-1 start" "hetero writes start progress line"
+assert_contains "$HT_ARGV" "task comment $HT_TASK_ID [dispatch:worker-lane] run_id=ht-prog-1 engine=grok/grok-4.5 branch=feat/ht-prog-1 base=" "hetero writes start note as a task comment"
 assert_contains "$HT_ARGV" "task update $HT_TASK_ID [dispatch:worker-lane] ht-prog-1 committed sha=" "hetero writes end progress line"
 assert_contains "$HT_ARGV" " log=" "hetero end progress line carries sha= and log="
 assert_not_contains "$HT_ARGV" " sha=- " "hetero committed end progress line records real commit sha"

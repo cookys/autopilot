@@ -23,7 +23,7 @@ const SCRIPTS = [
 
 const dirs = [];
 function mk(prefix) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `dispatch-hetero-gate-bins-${prefix}`)));
   dirs.push(dir);
   return dir;
 }

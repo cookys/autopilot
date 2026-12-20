@@ -87,6 +87,10 @@
    "reason": "The gate's own detection regexes and self-test fixtures name temp constructs as text; its self-test directory is removed in a finally block."
   },
   {
+   "file": "scripts/check-tmp-prefix.js",
+   "reason": "The prefix linter's own detection regexes and help strings name mktemp/mkdtemp as text; those lines allocate nothing."
+  },
+  {
    "file": "scripts/lib/tmp-residue.js",
    "reason": "Registry reader: resolves the temp root (opts.tmpdir / TMPDIR / os.tmpdir()) to list and classify entries; it allocates nothing."
   },
@@ -117,6 +121,16 @@
    "file": "scripts/dispatch-hetero.sh",
    "match": "mktemp -d \"${SANDBOX_TMP}/autopilot-managed-codex-home-XXXXXX\"",
    "reason": "Allocates the registered (test-lockgated) autopilot-managed-codex-home-* prefix inside the bwrap sandbox scratch dir; the ${SANDBOX_TMP}/ root shape is not prefix-extractable by the gate. Removed by cleanup_managed_codex_home after the worker and in abort_dispatch."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "relay_step_log mktemp failed",
+   "reason": "Failure printf naming the mktemp call above; this line allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "mktemp \"$_gb_root/dispatch-hetero-grok-boundary-XXXXXX\"",
+   "reason": "Allocates the registered dispatch-hetero-grok-boundary-* prefix under lib/big-tmp.js's root; the $_gb_root parent is not prefix-extractable, and mktemp -t is forbidden here because the log must stay on the big-scratch disk. cleanup() removes it on exit."
   },
   {
    "file": "src/runners/kimi.js",

@@ -32,8 +32,9 @@ help=$(python3 "$pm_script" --help 2>/dev/null) || { echo 'PM script help unavai
 [[ $help == *--summary-tsv* && $help == *--since* ]] || { echo 'PM script needs --since and --summary-tsv' >&2; exit 1; }
 umask 077
 mkdir -p "$(dirname "$out")"
+tmp=""
+trap 'rm -f -- "${tmp:-}"' EXIT
 tmp=$(mktemp "${out}.XXXXXX")
-trap 'rm -f -- "$tmp"' EXIT
 # Accept only the promised schema and numeric aggregates; never copy extra columns.
 python3 "$pm_script" --since "$since" --summary-tsv 2>/dev/null | awk -F '\t' '
   BEGIN { OFS="\t" }

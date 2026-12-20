@@ -1398,7 +1398,8 @@ OFFLOAD_TARGET=""          # resolved target seat address (ns/courier/member); e
 OFFLOAD_TARGET_SOURCE=""   # "env" | "config" | "" (where the target came from; provenance only)
 OFFLOAD_RESOLVED=0         # 1 once offload_resolve_target has run (idempotent guard)
 PUBLISH_BRANCH=""          # --publish-branch <remote>: non-force push the committed branch here before the closeout line
-OFFLOAD_TMP_FILE=""        # offload payload / artifact scratch path, reaped by cleanup (every mktemp here carries its own rm -f on success and every failure path)
+# offload payload / artifact scratch path, reaped by cleanup (every mktemp here carries its own rm -f on success and every failure path)
+OFFLOAD_TMP_FILE=""
 PROVIDER_ERROR_RUNNER=""
 PROVIDER_ERROR_STATUS=""
 PROVIDER_ERROR_FIELD=""
@@ -7544,7 +7545,7 @@ if [ "$SCRATCH" -eq 1 ]; then
   esac
   _scratch_parent="$(node "$SELF_DIR/lib/local-sandbox-parent.js" "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")" \
     || die_precondition "--scratch could not create a private parent outside git work trees"
-  SCRATCH_DIR="$(umask 077; mktemp -d "${_scratch_parent}/dispatch-hetero-scratch-XXXXXX")" \
+  SCRATCH_DIR="$(umask 077; TMPDIR="${_scratch_parent}" mktemp -d -t dispatch-hetero-scratch-XXXXXX)" \
     || die_precondition "--scratch could not create a fresh directory"
   chmod 700 "$SCRATCH_DIR" || die_precondition "--scratch could not secure its directory"
   SCRATCH_WORK_DIR="$SCRATCH_DIR/work"
@@ -13512,7 +13513,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # The inner shell opens the envelope for writing, so it must live in the one writable scratch dir.
     SANDBOX_FAIL=0
     [ -n "${SANDBOX_TMP:-}" ] || sandbox_setup || { echo "sandbox: could not set up the bwrap scratch dir; worker not started" > "$LOG"; sandbox_teardown; AGENT_EXIT=1; SANDBOX_FAIL=1; }
-    CCSHIM_ENVELOPE="$(mktemp "${SANDBOX_TMP:-${TMPDIR:-/tmp}}/dispatch-hetero-ccshim-envelope-XXXXXX")"
+    CCSHIM_ENVELOPE="$(TMPDIR="${SANDBOX_TMP:-${TMPDIR:-/tmp}}" mktemp -t dispatch-hetero-ccshim-envelope-XXXXXX)"
   else
     CCSHIM_ENVELOPE="$(mktemp -t dispatch-hetero-ccshim-envelope-XXXXXX)"
   fi
@@ -14097,8 +14098,8 @@ else
     if [ "${#SANDBOX_ARGV[@]}" -eq 0 ]; then
       sandbox_setup || { echo "sandbox: could not set up the bwrap scratch dir; worker not started" > "$LOG"; sandbox_teardown; AGENT_EXIT=1; return 0; }
     fi
-    AGY_ENVELOPE="$(mktemp "${SANDBOX_TMP}/dispatch-hetero-agy-envelope-XXXXXX")"
-    AGY_STDERR="$(mktemp "${SANDBOX_TMP}/dispatch-hetero-agy-stderr-XXXXXX")"
+    AGY_ENVELOPE="$(TMPDIR="${SANDBOX_TMP}" mktemp -t dispatch-hetero-agy-envelope-XXXXXX)"
+    AGY_STDERR="$(TMPDIR="${SANDBOX_TMP}" mktemp -t dispatch-hetero-agy-stderr-XXXXXX)"
   else
     AGY_ENVELOPE="$(mktemp -t dispatch-hetero-agy-envelope-XXXXXX)"
     AGY_STDERR="$(mktemp -t dispatch-hetero-agy-stderr-XXXXXX)"

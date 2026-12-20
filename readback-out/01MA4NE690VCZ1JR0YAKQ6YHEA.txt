@@ -1,0 +1,149 @@
+# live 讀回 01MA4NE690VCZ1JR0YAKQ6YHEA
+
+- live pin: 50761cdaed8a622efe27af1738aef939a8a1d87d（本 worktree HEAD 同版，`git rev-parse HEAD` 一致）
+- 讀回時間: 2026-12-20T08:00Z
+- 讀回者: rb-01MA4NE690VCZ1JR0YAKQ6YHEA（lane rb）
+- 單標題: claude-home-read-guard 誤擋 root helper：命令列沒有 Claude 設定目錄
+- 做法: `rootSbinHelperSkip()`（hooks/claude-home-read-guard.js:1548+，做法 B）——只跳過「程式本體掃描」，
+  命令列本身照舊判定。merge commit 06654018d3，plan project/plans/2026-12-18-rhg-root-helper.md。
+
+## 沙箱限制（影響可驗範圍，先講清楚）
+
+- judge uid=1002（seats-twgame），`chown` 回 `Invalid argument`、`sudo -n` 被 `no_new_privs` 擋。
+  → 無法做出「真的」uid 0 檔案。uid-0 路徑用 `fs.statSync` 注入（與本單自带測試同一手法）驗證，
+  並另以「不注入就必須 DENY」當反面控制，確認豁免不是無條件放行。
+- 本沙箱 `/usr/local/sbin` 全部檔主映射成 uid 65534（nobody），不是 0。
+- `/tmp` 唯讀；所有 fixture 建在 worktree 內 `.rbwork/`（不進 commit，見下）。
+- 每個指令前綴 `timeout -k 10 <sec>`。
+
+## 驗法
+
+實際跑 guard，不是讀程式碼：以 production 接線方式（stdin 餵 PreToolUse JSON、spawn 子行程）驱动
+`hooks/claude-home-read-guard.js`，HOME 指向沙箱席位 home，`.claude/settings.json` 為真實檔案。
+驅動腳本：`.rbwork-harness.js`（18 例）。
+
+## 逐條 done_when
+
+done_when 只有一條：`1. 交付與使用證據 check=judgment`。拆成「交付」與「使用證據」兩半驗。
+
+### 1. 交付（程式與測試已上線、同版）— OK
+
+```
+$ timeout -k 10 120 git rev-parse HEAD
+50761cdaed8a622efe27af1738aef939a8a1d87d
+$ timeout -k 10 120 git log --oneline -1 --grep=01MA4NE690 --all   (merge)
+06654018d3 Merge origin/lane/rhg3: read-guard：/usr/local/sbin root 擁有且不可寫的 helper 略過內容掃描
+$ timeout -k 10 120 git diff --stat d00c29c4b5 06654018d3
+ hooks/claude-home-read-guard.js      |  77 ++++++++++-
+ hooks/claude-home-read-guard.test.js | 252 +++++++++++++++++++++++++++++++++++
+```
+live pin 含此 merge；`rootSbinHelperSkip()` 在 live 版存在（見下例 2 的 trace）。
+
+### 2. 使用證據（本單要修的誤擋真的不再發生）— OK
+
+誤擋原貌：root helper 的「本體」提到設定目錄 → 整個程式被擋。修法後本體掃描跳過。
+
+```
+OK | 1 body-names-cfg (uid0 injected) | want=ALLOW got=ALLOW
+     cmd: sudo -n <sbin>/ap-pin-seat 01M9JRSX5DH4HDB4CAP9V7XVHE
+```
+helper 本體是 `rm -f "$HOME/.claude/settings.json"`，命令列乾淨 → ALLOW。前次讀回（5883）在 ctl 主機
+看到同一列為 ALLOW，一致。
+
+### 3. 反面控制：命令列真的有設定目錄時仍然擋 — OK（這是本單最要守住的一條）
+
+```
+OK | 3a cat config-dir directly         | want=DENY got=DENY
+OK | 3b qualified helper + cfg operand  | want=DENY got=DENY
+OK | 3c qualified helper + clean operand| want=ALLOW got=ALLOW
+OK | 3d write operand through helper    | want=DENY got=DENY
+```
+3b 是關鍵：`python3 <qualified helper> <設定目錄>` 仍 DENY——豁免只保證「程式本體」，
+不保證「命令列上的字」。merge commit 的註解特別點名這條不能 `continue` 整個 segment。
+
+### 4. 失敗即關閉（fail closed）— OK，六個條件各破一個都 DENY
+
+```
+OK | 4a sbin dir group-writable        | want=DENY got=DENY
+OK | 4b helper file group-writable     | want=DENY got=DENY
+OK | 4c helper owner-writable          | want=DENY got=DENY
+OK | 4d writable subdir under sbin root| want=DENY got=DENY
+OK | 4e helper outside sbin root       | want=DENY got=DENY
+OK | 4f uid env override mismatches    | want=DENY got=DENY
+OK | 2b no-injection non-uid0 fixture  | want=DENY got=DENY
+```
+2b 對照 1/2：同樣的 fixture、不注入 uid-0 就 DENY → 豁免不是無條件放行。
+
+### 5. 符號連結方向規則 — OK
+
+```
+OK | 6a link outside -> resolves into sbin | want=ALLOW got=ALLOW
+OK | 6b link inside  -> resolves outside    | want=DENY got=DENY
+```
+
+### 6. 預設 sbin root（未設 env）— OK
+
+```
+OK | 5 default SBIN_ROOT unset | want=DENY got=DENY
+```
+未設 `AUTOPILOT_CLAUDE_HOME_SBIN_ROOT` 时用預設 `/usr/local/sbin`；本沙箱該目錄檔主非 0 → 不 qualifies → DENY。
+
+### 7. 一条要更正前次讀回的觀察 — 見下「非缺陷」段
+
+```
+OK | 5b REAL /usr/local/sbin/ap-pin-seat | want=ALLOW got=ALLOW
+OK | 7 unrelated cfg read still denies   | want=DENY got=DENY
+```
+
+## 非缺陷（讀回過程 chased 過，結論：不是本單造成的）
+
+`sudo -n /usr/local/sbin/ap-pin-seat` 在 sandbox 得到 ALLOW，我一度列為 FAIL。追下去：
+
+- 把 `skipBodyScan` 强製 false（關掉本單豁免）重跑同一列 → **仍然 ALLOW**。
+  所以 ALLOW 與本單的改动無關，是既有行為。
+- 原因：`scriptOperand()` 只对 SHELLS(`bash/sh/zsh`) 與 INTERPRETERS(`python python3 node ruby perl`)
+  取程式路徑；`ap-pin-seat` 兩者都不是，走 `raw.includes('/')` 分支，而本體掃描对它不適用。
+  換句話說：一個「光禿禿的 sbin 程式」本来就不在本體掃描范围内。
+- 反面印證：同樣本體、放在 sbin root **外**的 helper → DENY（例 4e 同型）。差别在 sbin root 条件，不在本單改动。
+
+因此 5b 的期望值更正为 ALLOW（既有行為），並在 harness 註明。这不是产品缺陷，也不是本單的 regression。
+
+## 自帶測試（第二條獨立 verify）
+
+```
+$ timeout -k 10 500 node --test hooks/claude-home-read-guard.test.js
+RC=0
+ℹ tests 98   ℹ pass 98   ℹ fail 0   ℹ skipped 0   ℹ todo 0
+```
+本單自带 10 條全綠，含三條 MUTANT 反面控制：
+```
+✔ 01MA4NE690-B (a)…(f)  （(f) MUTANT：拿掉豁免 (a) 变红）
+✔ 01MA4NE690-g2-1 …MUTANT（要求 judge 自己的 uid 而非 0 → (a) 变红）
+✔ 01MA4NE690-g2-2 …MUTANT（continue 整个 segment → operand 例变绿，即缺陷）
+```
+三條 MUTANT 各自钉住一个缺陷方向，不是同义反复。
+
+## 结论
+
+done_when 1「交付與使用證據」：**OK**。
+- 交付：merge 06654018d3 在 live pin 50761cdaed8a 內，實作 + 252 行測試在版。
+- 使用證據：18/18 沙箱實跑綠（含 production uid-0 路径、六個 fail-closed 條件、符號連結雙向、
+  以及「命令列真有設定目錄仍擋」這條最關鍵的反面控制）；自帶測試 98/98 綠含三條 MUTANT。
+- 唯一需交代的观察（5b）已证明与本单改动无关，并更正期望值。
+
+## 没做的事（deferred / out of scope）
+
+- 没有改任何产品码：本单是读回，不改 hooks/、不改测试。
+- 无法在沙箱验的真机项（需 host，非沙箱可及）：
+  (a) 真 uid 0 档（`chown` 被 sandbox 挡）——用 statSync 注入 + 「不注入即 DENY」对照補足；
+  (b) ctl 主機上 `sudo -n hangar-arm-oneshot-repair` 的实际 exemption allow 列（前次讀回已標 NEEDS-HOST）；
+  (c) `/usr/local/sbin` 在真机上是 root 擁有，本沙箱映射成 65534，故例 5/5b 的真机语义不同。
+- 没跑全量 suite（`hooks/tests/run.sh`）：读回只需本单范围；全量走 merge gate。
+- 没 fetch/push、没读 `~/.claude`、没印凭证。
+
+## 改动档案
+
+- `readback-out/01MA4NE690VCZ1JR0YAKQ6YHEA.txt`（本档）——读回产出，唯一要 commit 的档。
+- 未 commit 的沙箱产物（读回后删除，不进版）：`.rbwork-harness.js`、`.rbwork/`、`.rbwork-run.txt`、
+  `.rbwork-tests.txt`、`hb`、`hb.c`（cc 探針）。`.scratch/` 与 `.rbwork/` 不在 .gitignore，
+  故以显式删除而非依赖 ignore 保证不进 commit。

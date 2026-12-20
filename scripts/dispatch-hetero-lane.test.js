@@ -638,9 +638,16 @@ test('item 11 (lane-repo-root-unspecified): the hook env carries the absolute ad
 
 test('item 11 negative control: a mutant that drops the distinctness refusal accepts the equal-roots case (red on mutant)', { timeout: 120000 }, () => {
   const w = makeWorld('lane-admission-neg-');
+  // MUST-FIX mutant-anchors: target the guard the runDispatch construction ACTUALLY
+  // exercises. runDispatch always passes --repo-root, so the equal-roots case lands
+  // on the REPO_ROOT arm (the `else` branch), not the --intake-repo-root arm — the
+  // old anchor replaced only the FIRST (intake) duplicate, leaving the exercised
+  // guard intact and the mutant green for the wrong reason. Anchor on the surrounding
+  // `LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"` line so the replacement hits the
+  // exercised guard explicitly.
   const farmRail = makeFarm((src) => src.replace(
-    '  if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then\n    die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"\n  fi',
-    '  : # NEGATIVE CONTROL: distinctness refusal removed',
+    '    LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"\n    if [ "$LANE_ADMISSION_REPO_ROOT" = "$LANE_ADMISSION_HETERO_CLONE" ]; then\n      die_precondition "--after-run refuses LANE_REPO_ROOT == LANE_HETERO_CLONE ($LANE_ADMISSION_REPO_ROOT): the intake repo and the dispatch clone must be distinct (MUST-FIX lane-repo-root-unspecified)"\n    fi',
+    '    LANE_ADMISSION_REPO_ROOT="${REPO_ROOT:-}"\n    : # NEGATIVE CONTROL: distinctness refusal removed',
   ));
   const lane = laneArgs(w, { runsDir: path.join(w.runs, 'neg') });
   // The mutant rail accepts the equal-roots case: it must NOT refuse with the distinctness
@@ -652,6 +659,321 @@ test('item 11 negative control: a mutant that drops the distinctness refusal acc
   const err = String((p && p.error) || r.out);
   assert.ok(!/LANE_REPO_ROOT == LANE_HETERO_CLONE|must be distinct/.test(err),
     `mutant must not carry the distinctness refusal\n${r.out}`);
+});
+
+// ---------- 5e. MUST-FIX repository-root-conflation (defect 2): --intake-repo-root ----------
+// The configured intake repo (paths.repo) rides to the rail as --intake-repo-root while
+// execution STAYS in the dispatch clone: the admission snapshot names it for the hook's
+// LANE_REPO_ROOT, and the two roots stay distinct and validated. runDispatch always passes
+// --repo-root (the rail runs INSIDE that repo), so the intake-root worlds drive the rail
+// WITHOUT it — the cwd clone is the execution root, the flag only names the hook's intake.
+
+function runDispatchIntake(railPath, w, extraArgs) {
+  // Like runDispatch but WITHOUT --repo-root: the rail runs entirely in the caller's
+  // checkout (the dispatch clone); --intake-repo-root names the hook's intake root.
+  const res = cp.spawnSync('bash', [
+    railPath,
+    '--no-verify-tip',
+    '--no-campaign',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+    '--timeout', '20s',
+    '--prompt-file', w.prompt,
+    '--runner', 'grok',
+    '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--effort', 'low',
+    '--fleet-task', TASK,
+    '--worktree-parent', w.worktrees,
+    ...extraArgs,
+  ], {
+    cwd: w.clone || w.repo,
+    env: { ...w.env },
+    encoding: 'utf8',
+    timeout: 120000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return {
+    rc: res.status,
+    stdout: res.stdout || '',
+    stderr: res.stderr || '',
+    out: `${res.stdout || ''}\n${res.stderr || ''}`,
+  };
+}
+
+test('--intake-repo-root: the hook env names the intake root distinct from the clone; execution stays in the clone', { timeout: 120000 }, () => {
+  const w = makeWorld('lane-intake-');
+  const lane = laneArgs(w, { runsDir: path.join(w.runs, 'intake') });
+  const intake = fs.realpathSync(w.repo);
+  const r = runDispatchIntake(HETERO, w, ['--branch', 'feat/lane-intake', `--intake-repo-root=${intake}`, ...lane.args]);
+  const combined = r.out;
+  assert.strictEqual(r.rc, 0, combined);
+  const parsed = resultJson(r.stdout);
+  assert.ok(parsed, combined);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  // The hook env carries the admission snapshot: LANE_REPO_ROOT is the INTAKE repo (the
+  // flag's value), LANE_HETERO_CLONE is the dispatch clone (the caller's cwd toplevel),
+  // and the two are distinct.
+  const call = JSON.parse(fs.readFileSync(path.join(w.root, 'hook-call.json'), 'utf8'));
+  assert.strictEqual(call.env.LANE_REPO_ROOT, intake,
+    `LANE_REPO_ROOT must be the --intake-repo-root value\n${combined}`);
+  assert.ok(call.env.LANE_HETERO_CLONE.startsWith('/'), `LANE_HETERO_CLONE not absolute: ${call.env.LANE_HETERO_CLONE}`);
+  assert.notStrictEqual(call.env.LANE_REPO_ROOT, call.env.LANE_HETERO_CLONE,
+    'the intake root and the dispatch clone must be distinct');
+  // The receipt records the SAME snapshot.
+  const runId = findRunDir(lane.runsDir, parsed.branch);
+  const receipt = readReceipt(lane.runsDir, runId, lane.attemptId);
+  assert.ok(receipt, combined);
+  assert.strictEqual(receipt.repo_root, intake, `receipt repo_root must be the intake root\n${combined}`);
+});
+
+test('--intake-repo-root: relative / nonexistent / mutually-exclusive values refuse with exit 2', { timeout: 120000 }, () => {
+  // (a) a RELATIVE value: the hook contract has no live fallback, so it must refuse.
+  const wa = makeWorld('lane-intake-rel-');
+  const laneA = laneArgs(wa, { runsDir: path.join(wa.runs, 'rel') });
+  const ra = runDispatchIntake(HETERO, wa, ['--branch', 'feat/lane-intake-rel', '--intake-repo-root', 'some/relative', ...laneA.args]);
+  assert.strictEqual(ra.rc, 2, `a relative --intake-repo-root must refuse\n${ra.out}`);
+  const pa = resultJson(ra.stdout);
+  assert.ok(pa && pa.status === 'precondition_failed', `expected precondition_failed JSON\n${ra.out}`);
+  assert.match(String(pa.error || ''), /must be an absolute path/, String(pa.error || ''));
+
+  // (b) a NONEXISTENT directory: must refuse (not an existing git repo).
+  const wb = makeWorld('lane-intake-noent-');
+  const laneB = laneArgs(wb, { runsDir: path.join(wb.runs, 'noent') });
+  const rb = runDispatchIntake(HETERO, wb, ['--branch', 'feat/lane-intake-noent', '--intake-repo-root', path.join(wb.root, 'does-not-exist'), ...laneB.args]);
+  assert.strictEqual(rb.rc, 2, `a nonexistent --intake-repo-root must refuse\n${rb.out}`);
+  const pb = resultJson(rb.stdout);
+  assert.ok(pb && pb.status === 'precondition_failed', `expected precondition_failed JSON\n${rb.out}`);
+  assert.match(String(pb.error || ''), /not an existing directory/, String(pb.error || ''));
+
+  // (c) MUTUALLY EXCLUSIVE with --repo-root: --repo-root runs the rail INSIDE the target
+  // repo; --intake-repo-root only names the hook's intake root. Both together must refuse.
+  // (runDispatch always passes --repo-root, so the pair is built here.)
+  const wc = makeWorld('lane-intake-conflict-');
+  const laneC = laneArgs(wc, { runsDir: path.join(wc.runs, 'conflict') });
+  const intakeC = fs.realpathSync(wc.repo);
+  const rc = runDispatch(HETERO, wc, {}, ['--branch', 'feat/lane-intake-conflict', `--intake-repo-root=${intakeC}`, ...laneC.args]);
+  assert.strictEqual(rc.rc, 2, `--intake-repo-root with --repo-root must refuse\n${rc.out}`);
+  const pc = resultJson(rc.stdout);
+  assert.ok(pc && pc.status === 'precondition_failed', `expected precondition_failed JSON\n${rc.out}`);
+  assert.match(String(pc.error || ''), /mutually exclusive/, String(pc.error || ''));
+});
+
+// The hook stub probes the ticket lock with `flock -n` and records whether the probe
+// SUCCEEDED (lock free when the hook ran) into hook-lock-probe.txt. A nonzero flock
+// exit means the lock was still held — the self-lock defect.
+// MUST-FIX invalid-flock-probe: the probe must open the ACTUAL ticket lock path on a
+// FRESH descriptor before probing it — `flock -n 9` without opening the file reports
+// held on a missing descriptor (every probe reads held, free or not) and an inherited
+// descriptor cannot test independent acquisition. MUST-FIX fixture-interpolation: the
+// world is an explicit argument (the old module-level template interpolated a test-local
+// `w` that did not exist at initialization, preventing the test file from loading) and
+// the record path rides with it.
+function hookProbeScript(w) {
+  return `#!/usr/bin/env bash
+# MUST-FIX invalid-flock-probe: the hook's argv is (impl_json, branch, ticket) — the
+# lock path is NOT an argument — so the probe opens the ACTUAL ticket lock file by
+# path (the world's lock dir + the fixture ticket) on a FRESH descriptor. Opening it
+# before probing is the point: flock -n on an unopened descriptor reports held even
+# when the ticket is free, and the inherited descriptor cannot test independent
+# acquisition.
+exec {probe_fd}>"${path.join(w.locks, 'autopilot-ticket-' + TASK + '.lock')}" 2>/dev/null || { echo "probe=open-failed" >> "${path.join(w.root, 'hook-lock-probe.txt')}"; exit 0; }
+if flock -n "$probe_fd"; then
+  echo "probe=free" >> "${path.join(w.root, 'hook-lock-probe.txt')}"
+else
+  echo "probe=held" >> "${path.join(w.root, 'hook-lock-probe.txt')}"
+fi
+exit 0
+`;
+}
+
+// Detach engages only when --ledger/--run-id/--stage are all supplied. DISPATCH_DETACH=1
+// alone stays on the inline path, which is why a hook-time flock probe can pass without
+// ever entering detached_main (MUST-FIX missing-detached-verification).
+function initDetachLedger(w, runId) {
+  const ledger = path.join(w.root, `${runId}.ledger.jsonl`);
+  const init = cp.spawnSync('bash', [path.join(SCRIPTS, 'run-ledger.sh'), 'init', '--ledger', ledger], {
+    encoding: 'utf8',
+    env: w.env,
+  });
+  assert.strictEqual(init.status, 0, `run-ledger init failed\n${init.stderr || ''}`);
+  return {
+    ledger,
+    runId,
+    stage: 'implement',
+    args: ['--ledger', ledger, '--run-id', runId, '--stage', 'implement'],
+    resultFile: `${ledger}.results/${runId}.implement.result.json`,
+  };
+}
+
+function detachedMainAlive() {
+  for (const pid of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(pid)) continue;
+    try {
+      if (fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('detached_main')) return true;
+    } catch { /* pid exited */ }
+  }
+  return false;
+}
+
+function independentTicketFlockRc(w) {
+  const lockPath = path.join(w.locks, `autopilot-ticket-${TASK}.lock`);
+  const r = cp.spawnSync('bash', ['-c', 'exec {fd}<>"$1" || exit 2; flock -n "$fd"', 'probe', lockPath], {
+    encoding: 'utf8',
+  });
+  return r.status;
+}
+
+function writeSlowGrok(w, marker, sleepMs) {
+  fs.writeFileSync(path.join(w.bin, 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+try { fs.writeFileSync(${JSON.stringify(marker)}, 'started'); } catch {}
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped from the lane fixture\\n');
+setTimeout(() => process.exit(0), ${sleepMs});
+`, { mode: 0o755 });
+}
+
+function waitUntil(pred, ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 50) { /* spin: Atomics.wait is unavailable in some sandboxes */ }
+  }
+  return pred();
+}
+
+function spawnDispatch(railPath, w, extraEnv, args) {
+  const child = cp.spawn('bash', [
+    railPath,
+    '--no-verify-tip',
+    '--no-campaign',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+    '--timeout', '30s',
+    '--prompt-file', w.prompt,
+    '--runner', 'grok',
+    '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--effort', 'low',
+    '--fleet-task', TASK,
+    '--repo-root', w.repo,
+    '--worktree-parent', w.worktrees,
+    ...args,
+  ], {
+    cwd: w.clone || w.repo,
+    env: { ...w.env, DISPATCH_DETACH: '1', ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  const done = new Promise((resolve) => {
+    child.once('exit', (code) => resolve({
+      rc: code,
+      stdout,
+      stderr,
+      out: `${stdout}\n${stderr}`,
+    }));
+  });
+  return { child, done };
+}
+
+// ---------- 5f. MUST-FIX self-lock-still-fails: the ticket lock is released BEFORE the hook ----------
+// The hook delegates to ticket-run --from-branch, whose fix rounds re-dispatch the SAME
+// ticket through this rail and probe it with flock -n. flock lives on the OPEN DESCRIPTOR,
+// so a hook called while the process still holds _ticket_lock_fd makes every fix-round
+// re-dispatch answer lane_busy. The fix releases the ticket fd (and truncates the lock
+// file) BEFORE the hook call. The proof: the hook stub probes the lock file with a
+// NON-BLOCKING flock at hook-call time — a successful probe means the lock was already
+// free when the hook ran.
+//
+// The negative control below restores the pre-fix shape by NEUTERING THE HELPER BODY
+// (`_ticket_lock_release` returns before doing anything), so NO site releases: the
+// descriptor is still held when the hook runs and the probe reads `held`.
+// (A one-site mutant at the hook call proves NOTHING and was measured green: cleanup()
+// releases at its own call site BEFORE it invokes the hook, so it covers the hook site
+// unconditionally — removing the hook-site call changes nothing the witness can see.
+// Moving the call is likewise unobservable for the same reason. Only removing the
+// release EVERYWHERE reproduces the defect the fix removes.)
+test('MUST-FIX self-lock: the hook sees the ticket lock already released (flock -n probe at hook-call time)', { timeout: 120000 }, async () => {
+  const w = makeWorld('lane-selflock-');
+  const marker = path.join(w.root, 'grok-started');
+  writeSlowGrok(w, marker, 5000);
+  const detach = initDetachLedger(w, 'lane-selflock');
+  const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
+  fs.writeFileSync(hookProbe, hookProbeScript(w), { mode: 0o755 });
+  const lane = laneArgs(w, { hook: hookProbe, runsDir: path.join(w.runs, 'selflock') });
+  const spawned = spawnDispatch(HETERO, w, {}, ['--branch', 'feat/lane-selflock', ...detach.args, ...lane.args]);
+  const started = waitUntil(() => fs.existsSync(marker) && detachedMainAlive(), 60000);
+  assert.ok(started, 'dispatch must enter detached_main and start the worker');
+  assert.strictEqual(independentTicketFlockRc(w), 1,
+    'an independent flock -n must fail while the detached worker still holds the ticket lock');
+  const r = await spawned.done;
+  const combined = r.out;
+  assert.strictEqual(r.rc, 0, combined);
+  assert.ok(fs.existsSync(detach.resultFile),
+    `detached_main must land the durable result file\n${combined}`);
+  const probeFile = path.join(w.root, 'hook-lock-probe.txt');
+  assert.ok(fs.existsSync(probeFile), `the hook must have run and probed the lock\n${combined}`);
+  const probe = fs.readFileSync(probeFile, 'utf8').trim();
+  assert.strictEqual(probe, 'probe=free',
+    `the hook must see the ticket lock ALREADY RELEASED (flock -n free), got: ${probe}\n${combined}`);
+});
+
+test('MUST-FIX self-lock negative control: neutering the release helper leaves the lock HELD at hook time (red on mutant)', { timeout: 120000 }, () => {
+  const w = makeWorld('lane-selflock-neg-');
+  // Mutant: the release helper becomes a no-op, so NO site releases before the hook —
+  // the pre-fix shape. Red witness: the hook's probe reads `held`.
+  // (makeFarm asserts the mutation matched, so a stale anchor fails here rather than
+  // silently passing. A one-site mutant at the hook call is NOT usable: cleanup()
+  // releases before it calls the hook and covers that site unconditionally, so the
+  // witness stays green and the control proves nothing — measured, not assumed.)
+  const farmRail = makeFarm((src) => {
+    const defAnchor = '_ticket_lock_release() {';
+    assert.ok(src.includes(defAnchor), '_ticket_lock_release definition anchor missing in dispatch-hetero.sh');
+    const neutered = src.replace(defAnchor, defAnchor + '\n  return 0 # NEGATIVE CONTROL: the release never runs');
+    assert.notEqual(neutered, src, 'release-helper mutation matched nothing');
+    // The mutation must disarm the helper ONLY — its three call sites stay wired, so
+    // the witness isolates "the release never happens", not "a call was deleted".
+    assert.equal((neutered.match(/^  _ticket_lock_release$/gm) || []).length,
+      (src.match(/^  _ticket_lock_release$/gm) || []).length,
+      'release-helper mutation must keep every call site');
+    return neutered;
+  });
+  const hookProbe = path.join(w.root, 'after-run-hook-probe.sh');
+  fs.writeFileSync(hookProbe, hookProbeScript(w), { mode: 0o755 });
+  const detach = initDetachLedger(w, 'lane-selflock-neg');
+  const lane = laneArgs(w, { hook: hookProbe, runsDir: path.join(w.runs, 'selflock-neg') });
+  const r = runDispatch(farmRail, w, { DISPATCH_DETACH: '1' }, ['--branch', 'feat/lane-selflock-neg', ...detach.args, ...lane.args]);
+  assert.ok(fs.existsSync(detach.resultFile),
+    `the mutant must still enter detached_main and land the durable result\n${r.out}`);
+  const probeFile = path.join(w.root, 'hook-lock-probe.txt');
+  assert.ok(fs.existsSync(probeFile), `the mutant hook must still have run\n${r.out}`);
+  const probe = fs.readFileSync(probeFile, 'utf8').trim();
+  // The control: with no release anywhere the lock is still held when the hook runs, so
+  // the probe reads "held" — proving the release is what makes it free.
+  assert.strictEqual(probe, 'probe=held',
+    `negative control failed: the mutant must see the lock STILL HELD at hook time, got: ${probe}\n${r.out}`);
+  // Same scenario on the FIXED rail: the probe reads free, so the witness above is
+  // produced by the release and not by the fixture.
+  const w2 = makeWorld('lane-selflock-neg2-');
+  const hookProbe2 = path.join(w2.root, 'after-run-hook-probe.sh');
+  fs.writeFileSync(hookProbe2, hookProbeScript(w2), { mode: 0o755 });
+  const detach2 = initDetachLedger(w2, 'lane-selflock-neg-fixed');
+  const lane2 = laneArgs(w2, { hook: hookProbe2, runsDir: path.join(w2.runs, 'selflock-neg-fixed') });
+  const r2 = runDispatch(HETERO, w2, { DISPATCH_DETACH: '1' }, ['--branch', 'feat/lane-selflock-neg-fixed', ...detach2.args, ...lane2.args]);
+  assert.ok(fs.existsSync(detach2.resultFile),
+    `the fixed rail must enter detached_main and land the durable result\n${r2.out}`);
+  const probe2File = path.join(w2.root, 'hook-lock-probe.txt');
+  assert.ok(fs.existsSync(probe2File), `the fixed hook must have run and probed the lock\n${r2.out}`);
+  assert.strictEqual(fs.readFileSync(probe2File, 'utf8').trim(), 'probe=free',
+    `the fixed rail must see the lock released in the same scenario\n${r2.out}`);
 });
 
 test('quota-shaped failure with no commit: class retryable_no_commit; hook still runs; dispatch rc unchanged', { timeout: 120000 }, () => {
@@ -682,6 +1004,77 @@ test('quota-shaped failure with no commit: class retryable_no_commit; hook still
   assert.strictEqual(receipt.attempt_class, 'retryable_no_commit', JSON.stringify(receipt));
   const call = JSON.parse(fs.readFileSync(path.join(w.root, 'hook-call.json'), 'utf8'));
   assert.strictEqual(call.env.LANE_ATTEMPT_CLASS, 'retryable_no_commit');
+});
+
+// ---------- 6b. MUST-FIX unavailable-still-terminal: the hook's classifier arms ----------
+// Production reachability note: classify_outcome upgrades a no-commit verdict to
+// engine_unavailable ONLY when the classified reason passes _is_engine_unavailable (the
+// closed set quota_exhausted|rate_limited|auth_failed|overloaded|endpoint_busy|
+// endpoint_unreachable). So the hook's `engine_unavailable)` arm — retryable_no_commit
+// REGARDLESS of the secondary reason — is a defensive backstop: production never emits
+// engine_unavailable with an unknown reason, but if a future classifier change ever did,
+// the arm must still retry instead of ending the run terminal (the lane.log 2026-12-20
+// shape: engine=glm engine_unavailable rc=1 ended without falling back).
+// The mutant below drops that arm (the pre-fix shape: engine_unavailable fell to the
+// `*) terminal` default) and the same dispatch must then classify terminal — the red
+// witness that the arm is load-bearing.
+test('MUST-FIX unavailable-still-terminal: a no-commit engine_unavailable verdict classifies retryable_no_commit whatever the secondary reason', { timeout: 120000 }, () => {
+  const w = makeWorld('lane-unavail-', {
+    // noFiles: the stub fails BEFORE writing anything — a quota-shaped failure with real
+    // edits would let the wrapper commit capture them (HEAD moves => the verdict becomes
+    // engine_unavailable WITH a commit: the hook's candidate arm, never this arm).
+    noFiles: true,
+    fail: true,
+    exitCode: 1,
+    stderrText: 'HTTP 429: rate limit reached, too many requests',
+  });
+  const lane = laneArgs(w);
+  const r = runDispatch(HETERO, w, {}, ['--branch', 'feat/lane-unavail', ...lane.args]);
+  const combined = r.out;
+  const parsed = resultJson(r.stdout);
+  assert.ok(parsed, combined);
+  // The stub exited non-zero with no commit and a 429 log: the rail upgrades the verdict
+  // to engine_unavailable (429 classifies rate_limited, inside the closed set).
+  assert.strictEqual(parsed.status, 'engine_unavailable', `expected engine_unavailable\n${combined}`);
+  assert.strictEqual(parsed.commit, null, `no commit expected\n${combined}`);
+  const runId = findRunDir(lane.runsDir, parsed.branch);
+  const receipt = readReceipt(lane.runsDir, runId, lane.attemptId);
+  assert.ok(receipt, `receipt missing\n${combined}`);
+  assert.strictEqual(receipt.attempt_class, 'retryable_no_commit',
+    `a no-commit engine_unavailable must retry whatever the secondary reason\n${combined}`);
+  const call = JSON.parse(fs.readFileSync(path.join(w.root, 'hook-call.json'), 'utf8'));
+  assert.strictEqual(call.env.LANE_ATTEMPT_CLASS, 'retryable_no_commit', combined);
+});
+
+test('negative control: dropping the engine_unavailable arm makes a no-commit unavailability terminal (red on mutant)', { timeout: 120000 }, () => {
+  const w = makeWorld('lane-unavail-neg-', {
+    noFiles: true,
+    fail: true,
+    exitCode: 1,
+    stderrText: 'HTTP 429: rate limit reached, too many requests',
+  });
+  // Mutant: the hook's `engine_unavailable)` arm is removed — the status falls to the
+  // `*) terminal` default (the pre-fix shape the MUST-FIX closed). makeFarm asserts the
+  // mutation matched, so a stale anchor fails here rather than silently passing.
+  const farmRail = makeFarm((src) => {
+    const anchor = '        engine_unavailable)\n' +
+      '          cls="retryable_no_commit" ;;\n';
+    assert.ok(src.includes(anchor), 'engine_unavailable arm anchor missing in dispatch-hetero.sh');
+    const mutated = src.replace(anchor, '        engine_unavailable_DROPPED)\n          cls="retryable_no_commit" ;;\n');
+    assert.notEqual(mutated, src, 'engine_unavailable arm mutation matched nothing');
+    return mutated;
+  });
+  const lane = laneArgs(w);
+  const r = runDispatch(farmRail, w, {}, ['--branch', 'feat/lane-unavail-neg', ...lane.args]);
+  const combined = r.out;
+  const parsed = resultJson(r.stdout);
+  assert.ok(parsed, combined);
+  assert.strictEqual(parsed.status, 'engine_unavailable', combined);
+  const runId = findRunDir(lane.runsDir, parsed.branch);
+  const receipt = readReceipt(lane.runsDir, runId, lane.attemptId);
+  assert.ok(receipt, `receipt missing\n${combined}`);
+  assert.strictEqual(receipt.attempt_class, 'terminal',
+    `the mutant must classify the same dispatch terminal — the control proves the arm is load-bearing\n${combined}`);
 });
 
 // ---------- 7. signal mid-run: unknown receipt, no hook call (item 6) ----------
@@ -794,8 +1187,8 @@ test('hook flag validation: relative --after-run, missing --attempt-id, non-exec
 test('negative control: removing the cleanup lane_after_run_hook call takes the receipt away (red on the mutant)', { timeout: 240000 }, () => {
   const w = makeWorld('lane-neg-');
   const farmRail = makeFarm((src) => src.replace(
-    '  lane_after_run_hook || true\n  # Release the digest:<ticket> fleet lock FIRST',
-    '  : # NEGATIVE CONTROL: cleanup hook call removed\n  # Release the digest:<ticket> fleet lock FIRST',
+    '  lane_after_run_hook || true\n  # Fleet relay step',
+    '  : # NEGATIVE CONTROL: cleanup hook call removed\n  # Fleet relay step',
   ));
   // Fixed rail: the receipt lands.
   const laneFixed = laneArgs(w, { runsDir: path.join(w.runs, 'fixed'), attemptId: 'attempt-fixed' });

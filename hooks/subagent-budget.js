@@ -66,7 +66,8 @@
  * dispatch counted by BOTH sources, independent of which session requests the lane>} — one line per EVENT, the
  * daily count is the number of DISTINCT ids, so the day never undercounts. A denied attempt records too: the
  * ceiling saw it. (2) The persistent dispatch-usage ledger (<state dir>/dispatch-usage-YYYYMM.jsonl,
- * scripts/lib/dispatch-usage.js schema dispatch_usage/1): rows with a requester.lane, deduplicated by run_id — a
+ * scripts/lib/dispatch-usage.js schema dispatch_usage/1): rows with a requester.lane (else the last segment of
+ * seat, else of requester.member — live rows shipped with requester.lane always null), deduplicated by run_id — a
  * lane with days of recorded dispatch activity is calibrated on day one instead of starting at the default. Rows
  * whose run_id equals a completed day's history corr is the same dispatch and counts once; the requesting session
  * is never the dedupe key (another session replaying the same dispatch must not count it twice). Before the
@@ -564,8 +565,9 @@ function laneDispatchHistoryFile() {
 }
 
 // The persistent dispatch-usage ledger (scripts/lib/dispatch-usage.js, schema dispatch_usage/1): every dispatch the
-// rails start appends one row with started_at, run_id and (when the rail knew it) requester.lane. This hook reads it
-// so a lane with days of recorded dispatch activity is calibrated on day one instead of starting at the default.
+// rails start appends one row with started_at, run_id and requester.lane. This hook reads it so a lane with days of
+// recorded dispatch activity is calibrated on day one instead of starting at the default. Old rows have
+// requester.lane null; usageRowLane then takes the last `/` segment of seat, else of requester.member.
 // Same dir resolution as the writer: an explicit AUTOPILOT_STATE_DIR wins; an AUTOPILOT_LIVE_DIR without it is the
 // test-isolation request the writer honours (lib/dispatch-usage.js ledgerDir).
 function dispatchUsageLedgerFiles(now) {
@@ -686,7 +688,8 @@ function readUsageRows(files, now) {
 //      day, so source 2 can drop the rows that overlap it WITHOUT ever looking at which session requests the lane.
 //      A corr is registered ONLY after the event's id validates: an event without a valid id is discarded, and its
 //      corr must never suppress a matching valid ledger row (premature correlation registration undercounts the day).
-//   2. the persistent dispatch-usage ledger: a row with a lane slug and a usable started_at is one lane dispatch,
+//   2. the persistent dispatch-usage ledger: a row with a lane slug (requester.lane, else seat / requester.member
+//      last segment) and a usable started_at is one lane dispatch,
 //      deduplicated by run_id (a start row and its finishing row are the same dispatch). A row whose run_id equals
 //      the corr of a history event on the SAME day is the SAME dispatch recorded in both sources and counts once —
 //      correlation, never the requesting session: another session replaying the same dispatch must not count it
@@ -696,6 +699,29 @@ function readUsageRows(files, now) {
 // [{ day, n }] newest-first. Throws when a source that EXISTS could not be read or parsed (PARTIAL-HISTORY
 // FALLBACK): a partial count that looks calm must not calibrate a restrictive ceiling — the caller propagates the
 // failure to the default-ceiling branch. An absent optional file is not a failure.
+// Lane slug of a dispatch-usage row. Prefer requester.lane. Live ledgers shipped with that field always null and
+// carry no lane_id / ticket / tag; runner is the engine, not the lane. seat and requester.member are fleet
+// addresses whose last segment is the dispatching lane slug (fleet--claude, autopilot--claude).
+const USAGE_LANE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function usageLaneSlug(v) {
+  if (typeof v !== 'string') return '';
+  const t = v.trim();
+  return USAGE_LANE_SLUG_RE.test(t) ? t : '';
+}
+function usageMemberSlug(addr) {
+  if (typeof addr !== 'string' || !addr.trim()) return '';
+  return usageLaneSlug(addr.trim().split('/').pop());
+}
+function usageRowLane(row) {
+  if (!row || typeof row !== 'object') return '';
+  const req = row.requester && typeof row.requester === 'object' ? row.requester : null;
+  const primary = req ? usageLaneSlug(req.lane) : '';
+  if (primary) return primary;
+  const fromSeat = usageMemberSlug(row.seat);
+  if (fromSeat) return fromSeat;
+  return req ? usageMemberSlug(req.member) : '';
+}
+
 function laneDayCounts(lane, now, windowDays = DISPATCH_CALIBRATION.windowDays) {
   if (!lane) return [];
   // day -> Set of distinct event ids (source 1) + set of counted run ids (source 2) + set of corr values of the
@@ -724,9 +750,7 @@ function laneDayCounts(lane, now, windowDays = DISPATCH_CALIBRATION.windowDays) 
   if (hist.failed) throw new Error(`dispatch history exists but is unreadable: ${laneDispatchHistoryFile()}`);
   const usage = readUsageRows(dispatchUsageLedgerFiles(now), now);
   for (const row of usage.rows) {
-    const req = row && row.requester && typeof row.requester === 'object' ? row.requester : null;
-    if (!req) continue;
-    const lane2 = typeof req.lane === 'string' ? req.lane.trim() : '';
+    const lane2 = usageRowLane(row);
     if (lane2 !== lane) continue;
     const ms = Number.isInteger(row.started_at) ? row.started_at * 1000
       : (Number.isInteger(row.ended_at) ? row.ended_at * 1000 : null);
@@ -1229,7 +1253,11 @@ function run(payload) {
   const laneMissing = needLane && !lane;
   // Only a brief that is not an Engine: brief falls back to the description; an Engine: brief with no lane stays
   // lane-less (root total only), so a missing Lane: is never billed to, or carded under, a description lane.
-  if (!lane && !needLane) lane = laneFromDescription(input.description);
+  let laneFromDesc = false;
+  if (!lane && !needLane) {
+    lane = laneFromDescription(input.description);
+    laneFromDesc = Boolean(lane);
+  }
   const reviewer = isReviewer(brief);
   const c = tally(entries, lane, now, COUNT_NESTED_DISPATCHES, ticket, cfg.lane_window_minutes, briefHashOf(brief));
 
@@ -1244,8 +1272,11 @@ function run(payload) {
   // sources no matter which session requests the lane. Calibration itself reads only the COMPLETED days, so today's
   // rows never move the ceiling during the day's own spike — and no global "already known today" filter is needed
   // (it would delete completed-day events whose ids recur today).
+  // Calibration and dispatch-history accounting key on a real Lane: (brief or inherited).
+  // An Agent description is not a lane identity and must not inherit that lane's calibrated ceiling.
+  const calibLane = laneFromDesc ? null : lane;
   const dispatchEventId = (function () {
-    if (!lane) return null;
+    if (!calibLane) return null;
     const tui = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
     if (tui) return `inv:${tui}`;
     try {
@@ -1254,10 +1285,10 @@ function run(payload) {
       return `inv:${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
     }
   })();
-  const countedDispatch = Boolean(lane) && !reviewer;
+  const countedDispatch = Boolean(calibLane) && !reviewer;
   const corr = countedDispatch ? dispatchCorrelationId(payload) : null;
-  if (countedDispatch) recordLaneDispatch(lane, dispatchEventId, now, corr);
-  const ceiling = laneDispatchCeiling(lane, cfg, laneDispatchMaxExplicit, now);
+  if (countedDispatch) recordLaneDispatch(calibLane, dispatchEventId, now, corr);
+  const ceiling = laneDispatchCeiling(calibLane, cfg, laneDispatchMaxExplicit, now);
 
   // Same Fleet-Task reopened 3 or more times inside 10 minutes: the only deny in warn mode.
   if (ticket && c.ticketStartsInWindow >= TICKET_REOPEN_BLOCK_AT) {

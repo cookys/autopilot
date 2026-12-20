@@ -960,3 +960,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-21 | [conv-CTLGATE](../plans/2026-12-21-conv-CTLGATE.md) | active | — | [plan](../plans/2026-12-21-conv-CTLGATE.md) |
 | 2026-12-21 | [conv-XREPO](../plans/2026-12-21-conv-XREPO.md) | active | — | [plan](../plans/2026-12-21-conv-XREPO.md) |
 | 2026-12-21 | [conv-REFDUP](../plans/2026-12-21-conv-REFDUP.md) | active | — | [plan](../plans/2026-12-21-conv-REFDUP.md) |
+| 2026-12-21 | [conv-SLIM33](../plans/2026-12-21-conv-SLIM33.md) | active | — | [plan](../plans/2026-12-21-conv-SLIM33.md) |

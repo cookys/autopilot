@@ -3,7 +3,7 @@
 # project/plans/2026-12-19-lane-pipe-cutover.md §3 (審查與修正迴圈).
 # Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV
 #
-# The seven named tests, each an isolated fixture:
+# The nine named tests, each an isolated fixture:
 #   fixcap-three-candidates-then-escalate   A、B、C 三候選，C 後禁 D
 #   fixcap-round2-switches-family           第 2 輪同時換審查者家族與 implementer 引擎
 #   fixcap-no-second-family-escalates       無合格異家族 reviewer／implementer 時升級
@@ -11,6 +11,8 @@
 #   fixcap-class-total-2                    跨 class（review/regate/conflict）合計上限 2
 #   skip-needs-review-escalation            dispatch-skip 視該 waiting_on 為不可派
 #   from-branch-integration                 以 after-run.sh 為入口，隔離整合
+#   from-branch-delivered-family            --from-branch 從 lane receipt 種下交付席，修復輪不同家族
+#   exhausted-budget-wait                   預算已盡時 red gate／merge_failed 仍寫升級 wait
 #
 # Round arithmetic (plan §3): 原始候選為第 0 輪（不算修復）；修復輪 1、2 允許；第 3 輪禁止預留。
 # 每票修復總上限 2. So a fresh ticket dispatches at most THREE candidates (A, B, C) and the
@@ -577,5 +579,149 @@ AR_ROUNDS="$(fixcap_rounds "$AR_STORE")"
 [ "$AR_ROUNDS" -le 2 ] || fail "from-branch-integration: the official entry spent $AR_ROUNDS repairs — the cap is 2"
 AR_FLEET="$(cat "$FAKE_FLEET_LOG" 2>/dev/null)"
 assert_contains "$AR_FLEET" "--waiting-on needs_review_escalation" "from-branch-integration: the escalation wait is written from the official entry"
+
+# ---- 8. from-branch-delivered-family --------------------------------------------------------
+# --from-branch skips the impl dispatch, so nothing in the process named the engine that
+# delivered the candidate; unseeded, the walk read "nothing to differ from" and a repair
+# round re-dispatched the delivered seat's family. The skip path now seeds the delivered
+# seat from the lane receipt (impl.json: runner/model/resolved_runner): the seat joins
+# IMPL_SEATS_RIDDEN and its family rides the walk's leave-family.
+# The ladder's rung 2 IS the delivered seat (codex/gpt-6.3-astra, openai): the unseeded
+# walk lands on it (the bug), the seeded walk refuses every same-family answer and
+# escalates with no dispatch when no different-family seat remains.
+make_repo fixcap_fbfamily
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'fix\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+FB_SHA="$(git -C "$WORK" rev-parse feat/ticket)"
+# The lane receipt: the dispatcher's result document carrying the delivered seat.
+FB_IMPL_JSON="$TEST_TMP/impl-fb.json"
+printf '{"status":"committed","branch":"feat/ticket","commit":"%s","runner":"codex","model":"gpt-6.3-astra"}\n' "$FB_SHA" > "$FB_IMPL_JSON"
+resolve_impl_reset
+# NEGATIVE CONTROL (the unseeded path — no receipt anywhere, exactly what the pre-fix code
+# saw): the walk has no ridden seat and no family to leave, so the first repair re-dispatches
+# the DELIVERED seat itself. If this no longer happens the fixture has stopped proving the bug.
+STATE_FB_NS="$TEST_TMP/state-fixcap-fb-ns.json"
+rm -f "$(fixcap_store "$STATE_FB_NS")"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+export TICKET_RUN_IMPL_RECEIPT="" LANE_IMPL_JSON=""
+run_fixcap "$WORK" "$STATE_FB_NS" "$LADDER_RESOLVE" --from-branch feat/ticket
+NS2_IMPL="$(impl_dispatch_count)"
+NS2_LINES="$(impl_dispatch_lines)"
+assert_eq "2" "${NS2_IMPL:-0}" "from-branch-delivered-family: unseeded path spends two repairs (the old behaviour)"
+case "$NS2_LINES" in
+  *gpt-6.3-astra*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "from-branch-delivered-family: NEGATIVE CONTROL — the unseeded walk never re-dispatched the delivered seat; the fixture no longer proves the bug" ;;
+esac
+# GREEN: the same fixture WITH the receipt. The delivered seat is ridden, its family is
+# left: no repair may ride codex/gpt-6.3-astra. The resolver's only different-family answers
+# get consumed by the walk from the delivered seat (its second walk refuses the from-seat),
+# so no qualified seat remains and the run escalates — with zero repair dispatches.
+STATE_FB="$TEST_TMP/state-fixcap-fb.json"
+rm -f "$(fixcap_store "$STATE_FB")"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+resolve_impl_reset
+export TICKET_RUN_IMPL_RECEIPT="$FB_IMPL_JSON"
+run_fixcap "$WORK" "$STATE_FB" "$LADDER_RESOLVE" --from-branch feat/ticket
+FB_RC=$?
+FB_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+FB_LINES="$(impl_dispatch_lines)"
+FB_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+assert_contains "$FB_ERR" "seeded the delivered seat from the lane receipt" "from-branch-delivered-family: the skip path reads the lane receipt"
+case "$FB_LINES" in
+  *gpt-6.3-astra*|*"--runner codex"*) fail "from-branch-delivered-family: a repair re-dispatched the delivered seat/family (codex/gpt-6.3-astra): $FB_LINES" ;;
+  *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+esac
+assert_eq "0" "$(impl_dispatch_count)" "from-branch-delivered-family: no repair dispatch when no qualified different-family seat remains"
+assert_eq "escalated" "$(jfield "$FB_OUT" terminal)" "from-branch-delivered-family: same-family refusal escalates"
+assert_eq "3" "$FB_RC" "from-branch-delivered-family: escalated exits 3"
+assert_eq "0" "$(fixcap_rounds "$(fixcap_store "$STATE_FB")")" "from-branch-delivered-family: no round spent on a refused seat"
+FB_FLEET="$(fleet_log)"
+assert_contains "$FB_FLEET" "--waiting-on needs_review_escalation" "from-branch-delivered-family: the refusal parks the ticket on the typed wait"
+
+# ---- 9. exhausted-budget-wait ----------------------------------------------------------------
+# When the shared budget is ALREADY exhausted, a red gate or a landing failure takes the
+# fixcap_*_spent exhausted return and (pre-fix) skipped fixcap_write_wait: the run finished
+# red/merge_failed with no needs_review_escalation, and refill-sweep / --target could pick
+# the ticket again. The wait is now written whenever the budget is exhausted after the
+# spend attempt — including when this call spent nothing.
+# STORE-KEY CAUTION: fixcap_key folds --out to its first 120 sanitized chars, and this
+# sandbox's TEST_TMP prefix already fills that budget — two different --out names in the
+# SAME sandbox share one store file. This case therefore drives ONE --out, in order, with
+# explicit keep/reset boundaries, and never assumes a sibling --out is independent.
+make_repo fixcap_exhw
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+STATE_EW="$TEST_TMP/state-fixcap-exhw.json"
+resolve_impl_reset
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+export TICKET_RUN_IMPL_RECEIPT="" LANE_IMPL_JSON=""
+# (a) FRESH budget, red gate: the gate spends one regate round, the budget is NOT exhausted —
+# the rule the wait must stay conditional on: a red gate with budget left keeps its own red
+# terminal and no wait (the next entry may still repair it).
+run_fixcap "$WORK" "$STATE_EW" "$LADDER_RESOLVE" --from-branch feat/ticket
+EW0_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "red" "$(jfield "$EW0_OUT" terminal)" "exhausted-budget-wait: a fresh-budget red gate still ends red"
+assert_eq "1" "$(fixcap_rounds "$(fixcap_store "$STATE_EW")")" "exhausted-budget-wait: the fresh budget spent one regate round"
+assert_not_contains "$(fleet_log)" "--waiting-on needs_review_escalation" "exhausted-budget-wait: budget left, no wait — the next entry may still repair"
+# (b) The ladder entry spends the whole cross-class budget (fresh store: the non-KEEP
+# run_fixcap resets the file first).
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'fix\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+resolve_impl_reset
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+run_fixcap "$WORK" "$STATE_EW" "$LADDER_RESOLVE" --from-branch feat/ticket
+assert_eq "2" "$(fixcap_rounds "$(fixcap_store "$STATE_EW")")" "exhausted-budget-wait: the ladder entry spent the whole cross-class budget"
+# (c) Re-entry, same ticket, same --out (KEEP_STORE): the review ships, the gate goes red.
+# The budget is already full — the regate spend is refused — but the ticket must still be
+# parked (the pre-fix code skipped the wait on the exhausted return).
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+KEEP_STORE=1 run_fixcap "$WORK" "$STATE_EW" "$LADDER_RESOLVE" --from-branch feat/ticket
+EW_RC=$?
+EW_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "red" "$(jfield "$EW_OUT" terminal)" "exhausted-budget-wait: an exhausted-budget red gate ends red"
+assert_eq "1" "$EW_RC" "exhausted-budget-wait: red exits 1"
+assert_eq "2" "$(fixcap_rounds "$(fixcap_store "$STATE_EW")")" "exhausted-budget-wait: the exhausted budget is not spent again"
+EW_FLEET="$(fleet_log)"
+assert_contains "$EW_FLEET" "--waiting-on needs_review_escalation" "exhausted-budget-wait: the already-exhausted budget still parks the ticket on the typed wait"
+# (d) The landing class: an already-exhausted budget + a conflict landing parks the ticket
+# too (the merge_failed terminal is the re-pick magnet the wait exists to kill). land-branch
+# is the merge path only with --known-red, so the known-red file rides the handoff (the
+# suites are green: nothing is absorbed, nothing is deducted).
+printf 'pass\n' > "$MODE_DIR/suites"
+KNOWN_RED_EW="$TEST_TMP/known-red-exhw.txt"
+printf '%s\n' 'hooks/tests/base-red.test.sh' 'hooks/tests/other-red.test.sh' > "$KNOWN_RED_EW"
+FAKE_LAND_EW="$TEST_TMP/fake-land-exhw.js"
+cat > "$FAKE_LAND_EW" <<'EOF'
+#!/usr/bin/env node
+const status = require('fs').readFileSync(process.env.FAKE_LAND_STATUS_FILE, 'utf8').trim();
+const payloads = {
+  conflict: { status: 'conflict', conflicted: ['a.txt'] },
+  merge_failed: { status: 'merge_failed', detail: 'merge blew up' },
+};
+process.stdout.write(JSON.stringify(payloads[status] || { status }) + '\n');
+process.exit(status === 'landed' ? 0 : 1);
+EOF
+printf 'conflict\n' > "$TEST_TMP/fake-land-exhw-status.txt"
+export FAKE_LAND_STATUS_FILE="$TEST_TMP/fake-land-exhw-status.txt" TICKET_RUN_LAND="$FAKE_LAND_EW"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+KEEP_STORE=1 run_fixcap "$WORK" "$STATE_EW" "$LADDER_RESOLVE" --from-branch feat/ticket --known-red "$KNOWN_RED_EW"
+EW3_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "merge_failed" "$(jfield "$EW3_OUT" terminal)" "exhausted-budget-wait: an exhausted-budget conflict ends merge_failed"
+assert_eq "2" "$(fixcap_rounds "$(fixcap_store "$STATE_EW")")" "exhausted-budget-wait: the exhausted budget is not spent on the landing either"
+assert_contains "$(fleet_log)" "--waiting-on needs_review_escalation" "exhausted-budget-wait: the landing failure with an exhausted budget parks the ticket on the typed wait"
+unset FAKE_LAND_STATUS_FILE TICKET_RUN_LAND
+unset TICKET_RUN_IMPL_RECEIPT LANE_IMPL_JSON
 
 finalize_test

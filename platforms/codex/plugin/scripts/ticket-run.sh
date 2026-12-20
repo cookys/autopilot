@@ -2268,6 +2268,35 @@ TIMEOUT_RETRIED=0
 IMPL_SEATS_RIDDEN=""
 if [ "$FROM_BRANCH" -eq 1 ]; then
   IMPL_STDOUT=""
+  # SEED THE DELIVERED SEAT (from-branch-impl-family): --from-branch skips the impl
+  # dispatch, so nothing in this process names the engine that delivered the candidate
+  # (IMPL_RUNNER/IMPL_MODEL are refused with the flag, the rail echo never runs). With
+  # both the ridden list and the impl family empty, the walk read "nothing to differ
+  # from" and a repair round could re-dispatch the SAME implementer family as the
+  # original candidate. The lane receipt (impl.json — the dispatcher's result document,
+  # on the official after-run entry's LANE_IMPL_JSON hook env; the
+  # TICKET_RUN_IMPL_RECEIPT seam points a fixture at it) already carries the seat, so
+  # read it ONCE here, before the ladder walks: the delivered seat joins
+  # IMPL_SEATS_RIDDEN (never re-dispatched) and rides IMPL_ACTUAL_* (the walk's
+  # from-seat and leave-family — a repair seat must cross it). resolved_runner is the
+  # local dispatch's real engine (its runner is the generic "local" name) and leads.
+  # A missing, unreadable or seat-less receipt seeds nothing: an entry that carries no
+  # receipt at all keeps the walk's current behaviour.
+  IMPL_RECEIPT="${TICKET_RUN_IMPL_RECEIPT:-${LANE_IMPL_JSON:-}}"
+  if [ -n "$IMPL_RECEIPT" ] && [ -f "$IMPL_RECEIPT" ] && [ -r "$IMPL_RECEIPT" ]; then
+    DELIVERED_SEAT="$(node -e '
+      try {
+        const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : "");
+        process.stdout.write([str(j.resolved_runner) || str(j.runner), str(j.model), str(j.endpoint)].join("\t"));
+      } catch { process.stdout.write(""); }
+    ' "$IMPL_RECEIPT" 2>/dev/null)" || DELIVERED_SEAT=""
+    IFS=$'\t' read -r IMPL_ACTUAL_RUNNER IMPL_ACTUAL_MODEL IMPL_ACTUAL_ENDPOINT <<< "${DELIVERED_SEAT:-}"
+    if [ -n "$IMPL_ACTUAL_RUNNER" ] || [ -n "$IMPL_ACTUAL_MODEL" ]; then
+      IMPL_SEATS_RIDDEN="$(printf '%s\t%s' "$IMPL_ACTUAL_RUNNER" "$IMPL_ACTUAL_MODEL")"
+      echo "ticket-run: --from-branch seeded the delivered seat from the lane receipt (runner=${IMPL_ACTUAL_RUNNER:-?} model=${IMPL_ACTUAL_MODEL:-?})" >&2
+    fi
+  fi
 else
   # The fall-through flag is per attempt, never sticky (grok g1 FIX-THEN-SHIP,
   # 01M9YNFBPRSPXK223V0R138HF2): cleared at the top of every round's impl/retry so a
@@ -3216,12 +3245,15 @@ if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
       if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_gate_failure_row "$HEAD_SHA" "known_red_not_absorbed: $KNOWN_RED_FRESH"; fi
       # The regate class spends from the SAME per-ticket budget as every other class (plan §3,
       # unit u2); a red outside the known-red list is a repair of the candidate exactly like a
-      # plain red gate. Escalation wait when the spend empties the budget.
+      # plain red gate. The wait is written whenever the budget is exhausted AFTER the spend
+      # attempt — including when it was ALREADY spent by an earlier class (two review
+      # repairs): fixcap_gate_spent then refuses the spend and returns, and the wait must
+      # still park the ticket, or the red terminal leaves it open for the next sweep.
       if fixcap_gate_spent; then
         FIXCAP_REGATE_SPENT="$FIXCAP_SPENT_ROUND"
-        if fixcap_exhausted; then
-          fixcap_write_wait "$(fixcap_note regate "a red outside the known-red list ended the gate")"
-        fi
+      fi
+      if fixcap_exhausted; then
+        fixcap_write_wait "$(fixcap_note regate "a red outside the known-red list ended the gate")"
       fi
       finish "red" "$TESTS_RC" "$(node -e '
         const [rc,log,freshJson,spent,cap] = process.argv.slice(1);
@@ -3249,16 +3281,17 @@ if [ "$TESTS_RC" -ne 0 ]; then
   if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_gate_failure_row "$HEAD_SHA" "tests_rc=$TESTS_RC log=$TESTS_LOG"; fi
   # THE REGATE CLASS (plan §3, unit u2): a red gate is a repair of this candidate, so it spends
   # from the SAME per-ticket budget the review ladder spends from — the cap is 2 across all
-  # three classes, never 2 per class. When the spend leaves the budget empty, the run also parks
-  # the ticket on the typed escalation wait: this gate is where the repair loop ends, so a run
-  # that spent the last round here stops re-dispatching instead of leaving an open ticket for the
-  # next sweep. A red gate WITH budget left keeps its own `red` terminal and no wait — the next
-  # entry may still repair it.
+  # three classes, never 2 per class. The run parks the ticket on the typed escalation wait
+  # whenever the budget is exhausted AFTER the spend attempt: when the spend empties it, and
+  # when it was ALREADY spent by an earlier class (two review repairs) — the exhausted
+  # fixcap_gate_spent return then spends nothing, and without the wait the red terminal would
+  # leave the ticket open for the next sweep. A red gate WITH budget left keeps its own `red`
+  # terminal and no wait — the next entry may still repair it.
   if fixcap_gate_spent; then
     FIXCAP_REGATE_SPENT="$FIXCAP_SPENT_ROUND"
-    if fixcap_exhausted; then
-      fixcap_write_wait "$(fixcap_note regate "the gate went red on the candidate")"
-    fi
+  fi
+  if fixcap_exhausted; then
+    fixcap_write_wait "$(fixcap_note regate "the gate went red on the candidate")"
   fi
   finish "red" 1 "$(node -e '
     const [rc,log,spent,cap] = process.argv.slice(1);
@@ -3516,17 +3549,19 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
     # conflict/merge_failed statuses, and any refusal land-branch did not name) is a repair of
     # this candidate — the candidate is still the same work, only its landing broke. It spends
     # from the SAME per-ticket budget as the review and regate classes (the cap is 2 across all
-    # three, never 2 per class), and when the spend empties the budget the run parks the ticket
-    # on the typed escalation wait so the next sweep stops re-dispatching it. A push failure and
-    # a suite refusal (new_red) are NOT a repair of the candidate: the work merged or the gate
-    # went red, so neither spends here.
+    # three, never 2 per class). The typed escalation wait is written whenever the budget is
+    # exhausted AFTER the spend attempt: when the spend empties it, and when it was ALREADY
+    # spent by an earlier class (the exhausted fixcap_landing_spent return spends nothing, and
+    # without the wait the merge_failed terminal would leave the ticket open for the next
+    # sweep). A push failure and a suite refusal (new_red) are NOT a repair of the candidate:
+    # the work merged or the gate went red, so neither spends here.
     case "$LAND_STATUS" in
       conflict|merge_failed|"")
         if fixcap_landing_spent; then
           FIXCAP_CONFLICT_SPENT="$FIXCAP_SPENT_ROUND"
-          if fixcap_exhausted; then
-            fixcap_write_wait "$(fixcap_note conflict "the landing of the candidate failed")"
-          fi
+        fi
+        if fixcap_exhausted; then
+          fixcap_write_wait "$(fixcap_note conflict "the landing of the candidate failed")"
         fi ;;
     esac
     # Unit 3: the refusal's stage lands on the durable row — merge_failed for a landing

@@ -73,7 +73,16 @@ eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
 export AUTOPILOT_LIVE_DIR="$(mktemp -d -p /dev/shm autopilot-test-dhsbx-XXXXXX)"
-trap 'rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
+cleanup_host_lock() {
+  if [ -n "${HOST_LOCK_HOLDER:-}" ]; then
+    kill "$HOST_LOCK_HOLDER" 2>/dev/null || true
+    wait "$HOST_LOCK_HOLDER" 2>/dev/null || true
+    HOST_LOCK_HOLDER=""
+  fi
+}
+trap 'cleanup_host_lock; rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 export DISPATCH_QUIET=1
@@ -225,26 +234,20 @@ rm -f "$TEST_TMP/host-lock.pid"
   exec 9<>"$HOST_LOCK_FILE" || exit 1
   flock -x 9 || exit 1
   echo $$ > "$TEST_TMP/host-lock.pid"
-  while :; do sleep 1; done
+  exec sleep 300
 ) &
 HOST_LOCK_HOLDER=$!
 for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  [ -s "$TEST_TMP/host-lock.pid" ] && break
+  { [ -s "$TEST_TMP/host-lock.pid" ] || ! flock -n "$HOST_LOCK_FILE" true; } && break
   sleep 0.1
 done
-if [ ! -s "$TEST_TMP/host-lock.pid" ]; then
-  kill "$HOST_LOCK_HOLDER" 2>/dev/null || true
-  echo "FAIL host ticket lock holder did not start" >&2
-  exit 1
-fi
 if flock -n "$HOST_LOCK_FILE" true; then
   kill "$HOST_LOCK_HOLDER" 2>/dev/null || true
   echo "FAIL host ticket lock was not held" >&2
   exit 1
 fi
 run_case none 0 --worktree-parent "$WTPARENT"
-kill "$HOST_LOCK_HOLDER" 2>/dev/null || true
-wait "$HOST_LOCK_HOLDER" 2>/dev/null || true
+cleanup_host_lock
 eq '"committed"' "$(status_of)" "host-lock held: a round still commits on the suite lock dir (rc=$RC, stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
 
 # Named-endpoint env for the fake seat. HOME is the test home, so resolve-endpoint

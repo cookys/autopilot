@@ -254,6 +254,61 @@ test('gitHasTaskTip queries git log once per repoRoot across 50 tickets', () => 
   assert.equal(fifty.refs.length, 1, 'one for-each-ref for fifty tickets (per-repo cache)')
 })
 
+test('failed batch is cached and each ticket uses an individual log', () => {
+  const { spawnSync } = require('node:child_process')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-skip-failed-batch-'))
+  const bin = path.join(root, 'bin')
+  const repo = path.join(root, 'repo')
+  const calls = path.join(root, 'calls')
+  fs.mkdirSync(bin)
+  fs.mkdirSync(repo)
+  fs.writeFileSync(path.join(bin, 'git'), [
+    '#!/usr/bin/env bash',
+    'printf "%s\\n" "$*" >> "$GIT_CALLS_FILE"',
+    'case " $* " in',
+    '  *" --format=%B%x1e "*) exit 1 ;;',
+    '  *) exit 0 ;;',
+    'esac',
+  ].join('\n') + '\n', { mode: 0o755 })
+  const script = "const s = require(process.argv[1]); for (let i = 0; i < 5; i++) s.collectTicketEvidence('TASK-' + i, { repoRoot: process.argv[2] })"
+  const r = spawnSync(process.execPath, ['-e', script, path.join(__dirname, 'dispatch-skip.js'), repo], {
+    encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, GIT_CALLS_FILE: calls },
+  })
+  assert.equal(r.status, 0, r.stderr)
+  const logs = fs.readFileSync(calls, 'utf8').split('\n').filter(line => /(^|\s)log(\s|$)/.test(line))
+  assert.equal(logs.filter(line => line.includes('--format=%B%x1e')).length, 1)
+  assert.equal(logs.filter(line => line.includes('--format=%H')).length, 5)
+})
+
+test('individual fallback matches whole trailer lines and escapes task regex', () => {
+  const { spawnSync } = require('node:child_process')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-skip-exact-trailer-'))
+  const repo = path.join(root, 'repo')
+  const bin = path.join(root, 'bin')
+  fs.mkdirSync(repo)
+  fs.mkdirSync(bin)
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim()
+  assert.ok(path.isAbsolute(realGit))
+  const git = args => {
+    const r = spawnSync(realGit, ['-C', repo, ...args], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+  }
+  git(['init', '-q', '-b', 'develop'])
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base'])
+  git(['checkout', '-q', '-b', 'fix/tip'])
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'tip', '-m', 'Fleet-Task: TASK-10\nrelated to Fleet-Task: TASK-2\nFleet-Task: TASK.A'])
+  fs.writeFileSync(path.join(bin, 'git'), '#!/usr/bin/env bash\ncase " $* " in *" --format=%B%x1e "*) exit 1 ;; esac\nexec "$REAL_GIT" "$@"\n', { mode: 0o755 })
+  const script = [
+    "const s = require(process.argv[1]);",
+    "for (const task of ['TASK-1', 'TASK-10', 'TASK-2', 'TASK.A', 'TASKXA']) console.log(s.collectTicketEvidence(task, { repoRoot: process.argv[2] }).committedTip)",
+  ].join('\n')
+  const r = spawnSync(process.execPath, ['-e', script, path.join(__dirname, 'dispatch-skip.js'), repo], {
+    encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, REAL_GIT: realGit },
+  })
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(r.stdout.trim().split('\n'), ['false', 'true', 'false', 'true', 'false'])
+})
+
 test('gitHasTaskTip falls back without origin/develop and still excludes develop', () => {
   const { spawnSync } = require('node:child_process')
   const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dispatch-skip-no-origin-'))

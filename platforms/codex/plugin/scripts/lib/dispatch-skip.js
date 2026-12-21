@@ -479,15 +479,15 @@ function gitTaskTips(repoRoot) {
 
 function gitHasTaskTip(task, repoRoot) {
   if (!repoRoot || !task) return false
-  let tips = gitTaskTipCache.get(repoRoot)
-  if (!tips) {
-    tips = gitTaskTips(repoRoot)
-    if (tips) gitTaskTipCache.set(repoRoot, tips)
+  if (!gitTaskTipCache.has(repoRoot)) {
+    gitTaskTipCache.set(repoRoot, gitTaskTips(repoRoot))
   }
+  const tips = gitTaskTipCache.get(repoRoot)
   if (tips) return tips.has(task)
   const excludes = ['refs/heads/develop', 'refs/remotes/origin/develop'].filter(ref =>
     gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', ref]) !== null)
-  const args = ['log', '--branches', '--remotes', '-1', '--format=%H', '--fixed-strings', `--grep=Fleet-Task: ${task}`]
+  const escapedTask = task.replace(/[\\.^$|?*+(){}\[\]]/g, '\\$&')
+  const args = ['log', '--branches', '--remotes', '-1', '--format=%H', '--extended-regexp', `--grep=^[[:space:]]*Fleet-Task: ${escapedTask}[[:space:]]*$`]
   if (excludes.length) args.push('--not', ...excludes)
   const result = gitOut(repoRoot, args)
   if (result === null) {

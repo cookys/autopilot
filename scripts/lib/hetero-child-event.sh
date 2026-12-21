@@ -21,9 +21,14 @@
 #     end --status killed. A runner that exited non-zero before dying is `error`, not `killed`.
 #   - Still running after HCE_RESEND_FIRST_S (900), the watcher re-sends start with the same id
 #     every HCE_RESEND_EVERY_S (600).
-# Never blocks or fails the runner: the watcher is a background process with all fds redirected;
-# each fleet call is `timeout 5 ... || true`, and a courier that cannot be read (missing socket,
-# unreachable, retired verb, exit 3) never blocks or fails the runner it is only reporting on.
+# Never blocks or fails the runner: the watcher is a background process with stdin/stdout redirected;
+# stderr stays open so a skip or a failed fleet call can print one NOTE. Each fleet call is
+# `timeout 5 ...`, and a courier that cannot be read (missing socket, unreachable, retired verb,
+# exit 3) never blocks or fails the runner it is only reporting on.
+# Seat member, in order: FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS, the autopilot-fleet-seat cache,
+# FLEET_SEAT (full namespace/courier/member, or a bare seat name composed with whoami
+# namespace/courier), then `fleet whoami`. A resolved member of fleet-cli is the CLI identity,
+# not a seat: skip it and try the next source.
 # Test hooks: AUTOPILOT_FLEET_BIN (stub fleet), HCE_POLL_S, HCE_RESEND_FIRST_S, HCE_RESEND_EVERY_S.
 
 _HCE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
@@ -40,10 +45,10 @@ hce_start() {
   [ "$epoch" -gt "$_HCE_LAST_EPOCH" ] || epoch=$((_HCE_LAST_EPOCH + 1))
   _HCE_LAST_EPOCH="$epoch"
   HCE_ID="${owner}-${epoch}"
-  HCE_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hce-XXXXXX" 2>/dev/null)" || { HCE_ID=""; return 0; }
+  HCE_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hce-XXXXXX" 2>/dev/null)" || { HCE_ID=""; _hce_note "hce_start: mktemp failed"; return 0; }
   (
     # A background process must not hold the runner's pipes or its lease locks.
-    exec </dev/null >/dev/null 2>&1
+    exec </dev/null >/dev/null
     [ -n "${WT_LOCK_FD:-}" ] && exec {WT_LOCK_FD}>&-
     [ -n "${WT_BUDGET_LOCK_FD:-}" ] && exec {WT_BUDGET_LOCK_FD}>&-
     trap '' INT TERM HUP
@@ -59,7 +64,9 @@ hce_end() {
   [ -n "$HCE_ID" ] || return 0
   local rc="${1:-1}"
   case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
-  { printf "%s" "$rc" > "$HCE_STATE_DIR/rc.tmp" && mv -f "$HCE_STATE_DIR/rc.tmp" "$HCE_STATE_DIR/rc"; } 2>/dev/null || true
+  if ! { printf "%s" "$rc" > "$HCE_STATE_DIR/rc.tmp" && mv -f "$HCE_STATE_DIR/rc.tmp" "$HCE_STATE_DIR/rc"; } 2>/dev/null; then
+    _hce_note "hce_end: could not write rc"
+  fi
   # The watcher normally removes the state dir. If it is already gone (SIGKILLed, never started),
   # nobody will: remove it here so an interrupted run leaves no hce-* behind.
   if [ -n "${_HCE_WATCHER_PID:-}" ] && ! kill -0 "$_HCE_WATCHER_PID" 2>/dev/null; then
@@ -89,7 +96,9 @@ _hce_send() {
     fleet_bin="$(command -v fleet 2>/dev/null || true)"
     [ -n "$fleet_bin" ] || fleet_bin="${HOME:-}/.local/bin/fleet"
   fi
-  timeout 5 "$fleet_bin" child "$@" >/dev/null 2>&1 || true
+  if ! timeout 5 "$fleet_bin" child "$@" >/dev/null 2>&1; then
+    _hce_note "fleet child ${1:-} failed"
+  fi
 }
 
 # rc -> the courier's status enum. A signal death is `killed`; a GNU `timeout` death is `timeout`;
@@ -106,13 +115,131 @@ _hce_status_of() {
   esac
 }
 
+_hce_note() {
+  printf 'NOTE: hetero-child-event: %s\n' "$1" >&2
+}
+
+_hce_member_of() {
+  local addr="${1%%@*}"
+  printf '%s' "${addr##*/}"
+}
+
+# fleet-cli is the shell CLI identity (`fleet whoami` with no session), never a dispatching seat.
+_hce_member_ok() {
+  case "${1:-}" in
+    ''|unknown|fleet-cli|*[[:space:]]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+_hce_fleet_bin() {
+  if [ -n "${AUTOPILOT_FLEET_BIN:-}" ]; then
+    printf '%s' "$AUTOPILOT_FLEET_BIN"
+  else
+    local fleet_bin
+    fleet_bin="$(command -v fleet 2>/dev/null || true)"
+    [ -n "$fleet_bin" ] || fleet_bin="${HOME:-}/.local/bin/fleet"
+    printf '%s' "$fleet_bin"
+  fi
+}
+
+_hce_whoami_addr() {
+  # Prints the bare namespace/courier/member address from whoami, or nothing.
+  local fleet_bin sid raw addr
+  fleet_bin="$(_hce_fleet_bin)"
+  # shellcheck source=agent-event-emit.sh
+  . "$_HCE_LIB_DIR/agent-event-emit.sh"
+  sid="${CLAUDE_CODE_SESSION_ID:-${AUTOPILOT_SESSION_ID:-}}"
+  addr=""
+  if [ -n "$sid" ]; then
+    raw="$(timeout 5 "$fleet_bin" whoami --session "$sid" --json 2>/dev/null || true)"
+    addr="$(printf '%s' "$raw" | _aee_addr_of || true)"
+  fi
+  if [ -z "$addr" ]; then
+    raw="$(timeout 5 "$fleet_bin" whoami --json 2>/dev/null || true)"
+    addr="$(printf '%s' "$raw" | _aee_addr_of || true)"
+  fi
+  printf '%s' "${addr%%@*}"
+}
+
+_hce_cache_file() {
+  local sid="${CLAUDE_CODE_SESSION_ID:-${AUTOPILOT_SESSION_ID:-}}"
+  printf '%s' "${TMPDIR:-/tmp}/autopilot-fleet-seat-${USER:-$(id -u)}-${sid:-nosession}.txt"
+}
+
+_hce_resolve_member() {
+  local addr member seat ns cour cache cached
+  addr="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"
+  addr="${addr%%@*}"
+  member="$(_hce_member_of "$addr")"
+  if _hce_member_ok "$member"; then
+    printf '%s' "$member"
+    return 0
+  fi
+  cache="$(_hce_cache_file)"
+  if [ -r "$cache" ]; then
+    cached="$(head -n 1 "$cache" 2>/dev/null | tr -d '\r\n')"
+    member="$(_hce_member_of "$cached")"
+    if _hce_member_ok "$member"; then
+      printf '%s' "$member"
+      return 0
+    fi
+  fi
+  # FLEET_SEAT before whoami: a full address is used as-is; a bare seat name is composed with
+  # whoami namespace/courier (hooks/lib/pm-resume.js reads FLEET_SEAT before whoami the same way).
+  seat="${FLEET_SEAT:-}"
+  seat="${seat%%@*}"
+  seat="${seat#"${seat%%[![:space:]]*}"}"
+  seat="${seat%"${seat##*[![:space:]]}"}"
+  if [ -n "$seat" ]; then
+    case "$seat" in
+      */*/*)
+        member="$(_hce_member_of "$seat")"
+        if _hce_member_ok "$member"; then
+          printf '%s' "$member"
+          return 0
+        fi
+        ;;
+      *)
+        if _hce_member_ok "$seat"; then
+          addr="$(_hce_whoami_addr)"
+          ns="${addr%%/*}"
+          cour="${addr#*/}"
+          cour="${cour%%/*}"
+          if [ -n "$ns" ] && [ -n "$cour" ] && [ "$ns" != "?" ] && [ "$cour" != "?" ] && [ "$ns" != "$addr" ]; then
+            addr="${ns}/${cour}/${seat}"
+            member="$(_hce_member_of "$addr")"
+          else
+            member="$seat"
+          fi
+          if _hce_member_ok "$member"; then
+            printf '%s' "$member"
+            return 0
+          fi
+        fi
+        ;;
+    esac
+  fi
+  addr="$(_hce_whoami_addr)"
+  member="$(_hce_member_of "$addr")"
+  if _hce_member_ok "$member"; then
+    printf '%s\n' "$addr" > "$(_hce_cache_file)" 2>/dev/null || true
+    printf '%s' "$member"
+    return 0
+  fi
+  return 1
+}
+
 _hce_watch() {
   local owner="$1" id="$2" runner="$3" detail="$4" dir="$5"
-  local seat member now next
+  local member now next
   # The seat is the dispatching seat's own member: the last segment of its fleet address.
-  seat="$(timeout 5 bash -c '. "$1"; _aee_resolve_seat' _ "$_HCE_LIB_DIR/agent-event-emit.sh" 2>/dev/null || true)"
-  member="${seat##*/}"
-  case "$member" in ''|unknown|*[[:space:]]*) rm -rf "$dir"; return 0 ;; esac   # no real seat: never invent one
+  member="$(_hce_resolve_member || true)"
+  if ! _hce_member_ok "$member"; then
+    _hce_note "no resolvable seat (member=${member:-empty})"
+    rm -rf "$dir"
+    return 0
+  fi
   # --session is "<runner>:<id>", per the courier's own upgrade note for the retired verb.
   local session="${runner}:${id}"
   local start_args=(start --seat "$member" --session "$session" --child "$id" --source external

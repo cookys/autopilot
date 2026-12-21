@@ -13398,7 +13398,7 @@ _wait_worker_with_watchdog() {
   declare -F agent_event_progress_watch_start >/dev/null 2>&1 || { . "${SELF_DIR:-}/lib/agent-event-emit.sh"; } 2>/dev/null || true
   # fleet console runner count: one start here, one end after the worker (lib/hetero-child-event.sh)
   # shellcheck source=lib/hetero-child-event.sh
-  { . "${SELF_DIR:-}/lib/hetero-child-event.sh" && hce_start "$(current_runner_name)" "$BRANCH"; } 2>/dev/null || true
+  { . "${SELF_DIR:-}/lib/hetero-child-event.sh" && hce_start "$(current_runner_name)" "$BRANCH"; } || true
   # lease progress: a new commit or a `progress:test` line becomes a fleet stage event (lib/agent-event-emit.sh)
   declare -F agent_event_progress_watch_start >/dev/null 2>&1 && { agent_event_progress_watch_start "${WT:-}" "${LOG:-}" || true; }
   if [ "${WATCHDOG_DISARMED:-0}" -ne 1 ]; then

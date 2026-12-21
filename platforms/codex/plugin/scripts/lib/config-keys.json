@@ -9879,6 +9879,21 @@
       "note": "Exported by child_session_mint, display only for fleet. review-seat for dispatch-review, hand for dispatch-author and dispatch-hetero, child when the caller gives none."
     },
     {
+      "name": "FLEET_SEAT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/hetero-child-event.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FLEET_ADDRESS"
+      ],
+      "note": "Seat identity for hetero child start/end when FLEET_ADDRESS is unset. A full namespace/courier/member value is used as-is; a bare seat name is composed with fleet whoami namespace/courier. Consulted before whoami. A resolved member of fleet-cli is skipped."
+    },
+    {
       "name": "ROUNDTABLE_FLEET_BIN",
       "kind": "env",
       "audience": "internal",

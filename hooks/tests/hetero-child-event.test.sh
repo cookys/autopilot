@@ -22,6 +22,14 @@ if [ "${1:-}" = "event" ] && [ "${2:-}" = "child" ]; then
   printf '{"error":"upgrade_required","detail":"fleet event child: retired"}\n' >&2
   exit 64
 fi
+if [ "${1:-}" = "whoami" ]; then
+  # Seat-resolution cases drive whoami through STUB_WHOAMI_JSON. Empty means the courier
+  # answered nothing, which is what case 6 already relies on.
+  if [ -n "${STUB_WHOAMI_JSON:-}" ]; then
+    printf '%s\n' "$STUB_WHOAMI_JSON"
+  fi
+  exit 0
+fi
 if [ "${1:-}" = "child" ] && { [ "${2:-}" = "start" ] || [ "${2:-}" = "end" ]; }; then
   # Shift only `child`, so the logged line keeps its `start`/`end` verb — the assertions below pin
   # `^start ` / `^end `, and dropping it made every case look like "no event" for the wrong reason.
@@ -179,6 +187,8 @@ for why in unreachable refused missing_bin; do
   [ $((SECONDS - t0)) -le 8 ] || fail "$why: runner was held for $((SECONDS - t0))s"
   unset STUB_EXIT
 done
+# Case 9's missing_bin iteration leaves AUTOPILOT_FLEET_BIN pointing at a non-existent path.
+export AUTOPILOT_FLEET_BIN="$STUB"
 
 # Case 10: the rc -> status enum the courier expects. 124 is what GNU `timeout` exits with, 128+n a
 # signal death; both have their own status, so a timeout is never reported as a plain error. 128 and
@@ -191,5 +201,124 @@ for pair in "0:ok" "3:error" "7:error" "124:timeout" "128:error" "137:killed" "1
 done
 # A non-numeric rc is never sent as a malformed status.
 assert_eq "error" "$(bash -c '. "$1"; _hce_status_of abc' _ "$LIB")" "status enum: a non-numeric rc is error"
+
+# Case 11: whoami member fleet-cli is the CLI identity, not a seat. With no other source,
+# do not register under fleet-cli, and print one NOTE. Negative control: a copy that still
+# treats fleet-cli as a seat registers --seat fleet-cli, so the green assertions go red.
+export STUB_FLEET_LOG="$TEST_TMP/c11.log"
+export STUB_WHOAMI_JSON='{"address":"ns/cour/fleet-cli","member":"fleet-cli","namespace":"ns","courier":"cour"}'
+C11_ERR="$TEST_TMP/c11.err"
+(
+  unset AUTOPILOT_FLEET_ADDRESS FLEET_ADDRESS FLEET_SEAT FLEET_MEMBER
+  export TMPDIR="$TEST_TMP/c11-seat"; mkdir -p "$TMPDIR"
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/cli"; sleep 0.5; exit 0' _ "$LIB"
+) 2>"$C11_ERR"
+sleep 1.5
+assert_eq "$(count "$STUB_FLEET_LOG" '^start ')" "0" "fleet-cli whoami: no event registered under fleet-cli"
+assert_not_contains "$(cat "$STUB_FLEET_LOG" 2>/dev/null || true)" "--seat fleet-cli" "fleet-cli whoami: never --seat fleet-cli"
+assert_contains "$(cat "$C11_ERR" 2>/dev/null || true)" "NOTE" "fleet-cli whoami: prints NOTE"
+C11_MUT_DIR="$TEST_TMP/c11-mut"
+mkdir -p "$C11_MUT_DIR"
+cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$C11_MUT_DIR/"
+sed_mutant "$LIB" "$C11_MUT_DIR/hetero-child-event.sh" \
+  's/|fleet-cli|/|fleet-cli-never|/'
+export STUB_FLEET_LOG="$TEST_TMP/c11-neg.log"
+(
+  unset AUTOPILOT_FLEET_ADDRESS FLEET_ADDRESS FLEET_SEAT FLEET_MEMBER
+  export TMPDIR="$TEST_TMP/c11-neg-seat"; mkdir -p "$TMPDIR"
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/cli"; sleep 0.5; exit 0' _ "$C11_MUT_DIR/hetero-child-event.sh"
+)
+wait_for "$STUB_FLEET_LOG" "^start " || fail "fleet-cli negative control: mutant sent no start (mutation missed)"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat fleet-cli" \
+  "negative control: without the fleet-cli skip, whoami registers --seat fleet-cli"
+unset STUB_WHOAMI_JSON
+
+# Case 12: a bare FLEET_SEAT name is composed with whoami namespace/courier and registered
+# under that seat, even when whoami's own member is fleet-cli. Negative control: a copy that
+# never reads FLEET_SEAT falls through to fleet-cli and registers nothing.
+export STUB_FLEET_LOG="$TEST_TMP/c12.log"
+export STUB_WHOAMI_JSON='{"address":"ns/cour/fleet-cli","member":"fleet-cli","namespace":"ns","courier":"cour"}'
+(
+  unset AUTOPILOT_FLEET_ADDRESS FLEET_ADDRESS FLEET_MEMBER
+  export FLEET_SEAT="lane-seat"
+  export TMPDIR="$TEST_TMP/c12-seat"; mkdir -p "$TMPDIR"
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/seat"; sleep 0.5; exit 0' _ "$LIB"
+)
+wait_for "$STUB_FLEET_LOG" "^start " || fail "FLEET_SEAT name: no start event"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat lane-seat" \
+  "FLEET_SEAT name: registers the composed seat member"
+assert_not_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat fleet-cli" \
+  "FLEET_SEAT name: does not register fleet-cli"
+C12_MUT_DIR="$TEST_TMP/c12-mut"
+mkdir -p "$C12_MUT_DIR"
+cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$C12_MUT_DIR/"
+sed_mutant "$LIB" "$C12_MUT_DIR/hetero-child-event.sh" \
+  's/seat="${FLEET_SEAT:-}"/seat=""/'
+export STUB_FLEET_LOG="$TEST_TMP/c12-neg.log"
+(
+  unset AUTOPILOT_FLEET_ADDRESS FLEET_ADDRESS FLEET_MEMBER
+  export FLEET_SEAT="lane-seat"
+  export TMPDIR="$TEST_TMP/c12-neg-seat"; mkdir -p "$TMPDIR"
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/seat"; sleep 0.5; exit 0' _ "$C12_MUT_DIR/hetero-child-event.sh"
+)
+sleep 1.5
+assert_eq "$(count "$STUB_FLEET_LOG" '^start ')" "0" \
+  "negative control: ignoring FLEET_SEAT registers nothing when whoami is fleet-cli"
+unset STUB_WHOAMI_JSON FLEET_SEAT
+
+# Case 13: FLEET_ADDRESS still outranks FLEET_SEAT. Negative control: a copy that ignores the
+# address env registers the FLEET_SEAT name instead.
+export STUB_FLEET_LOG="$TEST_TMP/c13.log"
+export STUB_WHOAMI_JSON='{"address":"ns/cour/fleet-cli","member":"fleet-cli","namespace":"ns","courier":"cour"}'
+(
+  unset AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER
+  export FLEET_ADDRESS="prio-ns/prio-cour/addr-seat"
+  export FLEET_SEAT="lane-seat"
+  export TMPDIR="$TEST_TMP/c13-seat"; mkdir -p "$TMPDIR"
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/prio"; sleep 0.5; exit 0' _ "$LIB"
+)
+wait_for "$STUB_FLEET_LOG" "^start " || fail "FLEET_ADDRESS priority: no start event"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat addr-seat" \
+  "FLEET_ADDRESS priority: registers the address member"
+assert_not_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat lane-seat" \
+  "FLEET_ADDRESS priority: does not use FLEET_SEAT when address is set"
+C13_MUT_DIR="$TEST_TMP/c13-mut"
+mkdir -p "$C13_MUT_DIR"
+cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$C13_MUT_DIR/"
+sed_mutant "$LIB" "$C13_MUT_DIR/hetero-child-event.sh" \
+  's/addr="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"/addr=""/'
+export STUB_FLEET_LOG="$TEST_TMP/c13-neg.log"
+(
+  unset AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER
+  export FLEET_ADDRESS="prio-ns/prio-cour/addr-seat"
+  export FLEET_SEAT="lane-seat"
+  export TMPDIR="$TEST_TMP/c13-neg-seat"; mkdir -p "$TMPDIR"
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/prio"; sleep 0.5; exit 0' _ "$C13_MUT_DIR/hetero-child-event.sh"
+)
+wait_for "$STUB_FLEET_LOG" "^start " || fail "FLEET_ADDRESS negative control: mutant sent no start"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat lane-seat" \
+  "negative control: ignoring FLEET_ADDRESS falls through to FLEET_SEAT"
+unset STUB_WHOAMI_JSON FLEET_SEAT FLEET_ADDRESS
+
+# Case 14: a failed fleet child start prints NOTE and leaves the runner rc unchanged.
+# Negative control: a copy that swallows the send failure prints no NOTE.
+export STUB_FLEET_LOG="$TEST_TMP/c14.log"
+C14_ERR="$TEST_TMP/c14.err"
+STUB_EXIT=3 bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/fail"; sleep 0.4; exit 7' _ "$LIB" 2>"$C14_ERR"
+assert_eq "$?" "7" "start failure: runner exit code untouched"
+wait_for "$C14_ERR" "NOTE" || fail "start failure: no NOTE on stderr"
+assert_contains "$(cat "$C14_ERR")" "NOTE" "start failure: prints NOTE"
+C14_MUT_DIR="$TEST_TMP/c14-mut"
+mkdir -p "$C14_MUT_DIR"
+cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$C14_MUT_DIR/"
+sed_mutant "$LIB" "$C14_MUT_DIR/hetero-child-event.sh" \
+  's/_hce_note "fleet child ${1:-} failed"/:/'
+C14_NEG_ERR="$TEST_TMP/c14-neg.err"
+STUB_EXIT=3 bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/fail"; sleep 0.4; exit 7' _ "$C14_MUT_DIR/hetero-child-event.sh" 2>"$C14_NEG_ERR"
+assert_eq "$?" "7" "start failure negative control: runner exit code untouched"
+sleep 0.5
+assert_not_contains "$(cat "$C14_NEG_ERR" 2>/dev/null || true)" "NOTE" \
+  "negative control: swallowing start failure prints no NOTE"
+unset STUB_EXIT
 
 finalize_test

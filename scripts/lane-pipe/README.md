@@ -33,8 +33,11 @@ absolute path of this checkout's `scripts/refill-sweep.sh`. After the unit
 files exist, a later install reports drift and exits non-zero when either
 file differs; it does not rewrite them. Enable the timer yourself with
 `systemctl --user daemon-reload` and
-`systemctl --user enable --now refill-sweep.timer`. `Persistent=true` and
-`OnBootSec=` bring the sweep back after reboot. Use Bash, Node 20.10+, flock and
+`systemctl --user enable --now refill-sweep.timer`. `OnActiveSec=30s` starts
+the first sweep after enable, including when the user manager comes up more
+than 30 seconds after boot. `OnBootSec=` still fires after reboot.
+`Persistent=true` is kept on the unit; it only catches missed runs when
+`OnCalendar=` is set. Use Bash, Node 20.10+, flock and
 GNU coreutils. The review pipeline needs the target's Fleet deploy scripts
 for regating. Missing gates block the lane. Ready and blocked results go to
 `queue-{ready,blocked}.txt` in the state directory. The owner does not merge

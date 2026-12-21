@@ -118,6 +118,7 @@ server.listen(0, '127.0.0.1', async () => {
     assert.match(service, new RegExp('^ExecStart=.*'+sweepAbs.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'m'))
     assert.ok(service.includes(sweepAbs), service)
     assert.match(timer, /^OnUnitActiveSec=60s$/m)
+    assert.match(timer, /^OnActiveSec=/m)
     assert.match(timer, /^Persistent=true$/m)
     assert.match(timer, /^WantedBy=timers\.target$/m)
     const rerun = await execFile('bash',[...args,'--apply'],{env:installEnv})

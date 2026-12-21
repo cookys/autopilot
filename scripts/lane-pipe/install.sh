@@ -130,6 +130,7 @@ Description=Lane-pipe periodic refill sweep timer
 
 [Timer]
 OnBootSec=30s
+OnActiveSec=30s
 OnUnitActiveSec=${SWEEP_INTERVAL_S}s
 Persistent=true
 Unit=refill-sweep.service

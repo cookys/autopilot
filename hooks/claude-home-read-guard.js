@@ -317,7 +317,32 @@ function protectedConfigDirs(homes) {
     dirs.add(lex);
     dirs.add(realOrLexical(lex));
   }
+  // a1-config-prefix: CLAUDE_CONFIG_DIR is a real config prefix only when it resolves
+  // onto one of the HOME/.claude roots above. A non-default profile path stays outside
+  // this set (existing allow). Workspace paths never enter this set.
+  const cfgEnv = process.env.CLAUDE_CONFIG_DIR;
+  if (cfgEnv) {
+    const resolved = realOrLexical(cfgEnv);
+    for (const cfg of [...dirs]) {
+      if (resolved === cfg || resolved.startsWith(cfg + path.sep)) {
+        dirs.add(resolved);
+        dirs.add(path.resolve(cfgEnv));
+        break;
+      }
+    }
+  }
   return [...dirs];
+}
+// a1-config-prefix: a glob walk is home/config-anchored only for real config prefixes,
+// this process HOME, and /home or /root. /fast, /tmp, repo and other workspace prefixes
+// stay workspace even when a sandbox HOME happens to live under them.
+function walkAnchoredOnHomeOrConfig(cur, homes, cfgDirs) {
+  if (!cur || isUnresolvedPath(cur)) return true;
+  if (configRoot(cur, homes, cfgDirs)) return true;
+  if (cur === '/' || cur === '/home' || cur === '/root') return true;
+  const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  if (cur === home || homes.some((h) => cur === h || cur === realOrLexical(h))) return true;
+  return false;
 }
 function configRoot(p, homes, cfgDirs = null) {
   if (isUnresolvedPath(p)) return p;
@@ -993,9 +1018,16 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     const prefix = `${p}/`;
     return cfgDirs.some((cfg) => cfg.startsWith(prefix));
   };
-  const inProtected = (p) => (payload
-    ? Boolean(targetDecision(p, payload, { ...targetOpts, homes, cfgDirs, resolved: true }))
-    : Boolean(configRoot(p, homes, cfgDirs)));
+  const inProtected = (p) => {
+    const hit = payload
+      ? Boolean(targetDecision(p, payload, { ...targetOpts, homes, cfgDirs, resolved: true }))
+      : Boolean(configRoot(p, homes, cfgDirs));
+    if (hit) return true;
+    // a1-config-prefix: a recursive/descend glob that resolves onto a home or config
+    // ancestor still denies, even when the next literal segment does not exist.
+    if (descend && (isCfgAncestor(p) || homes.some((h) => p === h))) return true;
+    return false;
+  };
   const matchLeaf = descend ? (p) => inProtected(p) || isCfgAncestor(p) : inProtected;
   if (configRoot(cur, homes, cfgDirs)) {
     if (inProtected(cur)) return true;
@@ -1024,7 +1056,8 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     // For reads below a disjoint fixed prefix, a single directory's listing size alone says
     // nothing about config access, while total directories, visited entries, multi-directory
     // scanned entries, and wall-clock time stay strictly bounded and fail closed.
-    const disjoint = !cfgDirs.some((cfg) => cfg === cur || cfg.startsWith(curPrefix) || cur.startsWith(cfg + '/'));
+    const homeAnchored = walkAnchoredOnHomeOrConfig(cur, homes, cfgDirs);
+    const disjoint = !homeAnchored && !cfgDirs.some((cfg) => cfg === cur || cfg.startsWith(curPrefix) || cur.startsWith(cfg + '/'));
     // A glob is not "maybe the config dir" just because it has `*`. The tight
     // write cap (fail closed past 256 matching names on the last glob segment,
     // or past 256 directory entries on an earlier wildcard segment) applies when
@@ -1038,16 +1071,21 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
       /^\/(?:home|root)(?:\/|$)/.test(pat) ||
       homes.some((h) => pat === h || pat.startsWith(`${h}/`))
     );
-    const bounded = Boolean(writeAnchored || !disjoint || rest.includes('**') || rest.includes('..'));
+    // a1-config-prefix: workspace reads (/fast, /tmp, repo) are not home-anchored, so a
+    // large listing is walked under the hard readdir cap instead of being labelled a
+    // config dir at 256 entries. Home/config walks keep the tight fail-closed caps.
+    const workspaceRead = !targetOpts?.write && !homeAnchored;
+    const bounded = Boolean(writeAnchored || (!workspaceRead && (!disjoint || rest.includes('**') || rest.includes('..'))));
     const budget = {
       bounded,
       descend,
       scanned: 0,
-      maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : GLOB_DISJOINT_MAX_SCANNED,
+      maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_READDIR_HARD_CAP : GLOB_DISJOINT_MAX_SCANNED),
       dirs: 0,
-      maxDirs: bounded ? GLOB_EXPAND_MAX_ENTRIES : GLOB_DISJOINT_MAX_DIRS,
+      maxDirs: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_READDIR_HARD_CAP : GLOB_DISJOINT_MAX_DIRS),
       visited: 0,
       maxVisited: bounded ? GLOB_EXPAND_MAX_ENTRIES * 2 : GLOB_DISJOINT_MAX_VISITED,
+      workspaceRead,
       deadline: targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS),
       seen: new Set(),
       // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
@@ -1179,7 +1217,14 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   const mark = `${cur}\0${rest.join('\0')}`;
   if (budget.seen.has(mark)) return false;
   budget.seen.add(mark);
-  budget.visited += 1;
+  // a1-config-prefix: a workspace listing of plain directories is not a config hit.
+  // Charge visited for symlink hops so a symlink overflow still fails closed.
+  let curIsLink = false;
+  if (budget.workspaceRead) {
+    try { curIsLink = fs.lstatSync(cur).isSymbolicLink(); } catch { curIsLink = false; }
+  }
+  if (!budget.workspaceRead || curIsLink) budget.visited += 1;
+  if (budget.descend && inProtected(cur)) return true;
   if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
   const seg = rest[0];
   const tail = rest.slice(1);
@@ -1235,6 +1280,7 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
       if ((!namesOnlyLeaf && matchLeaf(next)) || depth + 1 > GLOB_EXPAND_MAX_DEPTH) return true;
       continue;
     }
+    if (budget.workspaceRead && isSymlink) budget.visited += 1;
     if (budget.visited >= budget.maxVisited) return true;
     const next = isRegFile ? (cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`) : realOrLexical(ent.name, cur);
     if (isUnresolvedPath(next) || (tail.length ? inProtected(next) : matchLeaf(next))) return true;

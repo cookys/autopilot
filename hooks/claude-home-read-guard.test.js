@@ -650,9 +650,10 @@ test('large multi-segment disjoint glob fails closed promptly under traversal an
     }
   }
   const t0 = Date.now();
-  denied(call('Bash', { command: `cat ${big}/*/*/*` }));
+  // a1-config-prefix: a workspace glob that never resolves under a real config prefix is allowed.
+  allowed(call('Bash', { command: `cat ${big}/*/*/*` }));
   denied(call('Bash', { command: `cat ${big}/*/*/* ~/.claude/settings.json` }));
-  assert.ok(Date.now() - t0 < 2000, 'multi-segment disjoint glob must fail closed well under 2s');
+  assert.ok(Date.now() - t0 < 2000, 'multi-segment disjoint glob must finish well under 2s');
 
   // Wall-clock deadline must also fail closed even under a small directory count.
   const slow = path.join(cwd, 'deadline-dir');
@@ -2068,7 +2069,8 @@ test('entry-level readdir metadata failure fails closed, scandir failure on an u
 // directly) turns both checks below red.
 test('unreadable dirs still owe the directory counter: 300 unreadable siblings fail closed (astra g3)', (t) => {
   // 300 disjoint siblings, each unreadable to the hook (EACCES on the dir itself). The glob
-  // `ls D/*/*` walks every sibling; past the 256-dir disjoint cap the walk fails closed.
+  // `ls D/*/*` walks every sibling. a1-config-prefix: a workspace listing that never resolves
+  // under a real config prefix stays allowed; unreadable unrelated dirs are empty listings.
   const root = path.join(cwd, 'unreadable-siblings-g3');
   for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(root, `dir-${i}`), { recursive: true });
   // Control first, before any mock: a smaller fixture stays under the disjoint cap, so the
@@ -2085,7 +2087,7 @@ test('unreadable dirs still owe the directory counter: 300 unreadable siblings f
     }
     return readdir.apply(this, arguments);
   });
-  denied(call('Bash', { command: `ls ${root}/*/*` }));
+  allowed(call('Bash', { command: `ls ${root}/*/*` }));
 });
 
 // astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR) negative control, deadline half: a permission failure
@@ -2198,4 +2200,80 @@ test('01MA7Q5280 fix: symlink at default projects/<ownHash> does not redirect th
   denied(call('Write', { file_path: path.join(redirected, 'memory', 'x.md') }));
   // The resolved attacker target itself is not this seat's default own memory: denied.
   denied(call('Write', { file_path: path.join(attacker, 'memory', 'x.md') }));
+});
+
+// a1-config-prefix: classify a hit only when the resolved path is under a real config
+// prefix (HOME/.claude, other protected homes' .claude, or CLAUDE_CONFIG_DIR when that
+// resolves to one of those). Repo, /fast, /tmp and workspace globs stay allowed.
+test('a1-config-prefix: workspace paths including repo, /fast, /tmp and the plan-review glob stay allowed', () => {
+  const repoFile = path.join(cwd, 'hooks', 'claude-home-read-guard.js');
+  fs.mkdirSync(path.dirname(repoFile), { recursive: true });
+  fs.writeFileSync(repoFile, 'module.exports = {};\n');
+  const fastDir = path.join(temp, 'fast-ws');
+  const tmpDir = path.join(temp, 'tmp-ws');
+  fs.mkdirSync(fastDir, { recursive: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.writeFileSync(path.join(fastDir, 'note.txt'), 'ok\n');
+  fs.writeFileSync(path.join(tmpDir, 'note.txt'), 'ok\n');
+  const many = path.join(cwd, 'ws-many');
+  for (let i = 0; i < 300; i++) {
+    const d = path.join(many, `lane-${i}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, `plan-review-${i}-manifest.json`), '{}\n');
+  }
+
+  const allows = [
+    () => allowed(call('Read', { file_path: repoFile })),
+    () => allowed(call('Read', { file_path: 'hooks/claude-home-read-guard.js' })),
+    () => allowed(call('Bash', { command: 'grep x hooks/claude-home-read-guard.js' })),
+    () => allowed(call('Bash', { command: 'ls hooks/*.js' })),
+    () => allowed(call('Bash', { command: `cat ${repoFile}` })),
+    () => allowed(call('Bash', { command: `head ${repoFile}` })),
+    () => allowed(call('Read', { file_path: path.join(fastDir, 'note.txt') })),
+    () => allowed(call('Bash', { command: `cat ${fastDir}/note.txt` })),
+    () => allowed(call('Bash', { command: `ls ${fastDir}/*` })),
+    () => allowed(call('Read', { file_path: path.join(tmpDir, 'note.txt') })),
+    () => allowed(call('Bash', { command: `cat ${tmpDir}/note.txt` })),
+    () => allowed(call('Bash', { command: `ls ${tmpDir}/*` })),
+    () => allowed(call('Bash', { command: 'ls /tmp' })),
+    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp' })),
+    () => allowed(call('Read', { file_path: '/fast/seats-twgame/tmp/lanewt/hetero-lane-hca1d1221-NKAvVt/hooks/claude-home-read-guard.js' })),
+    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp/lanewt/*' })),
+    // Incident: ls with a glob over /fast/seats-twgame/tmp/*/plan-review*manifest*.json
+    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp/*/plan-review*manifest*.json' })),
+    () => allowed(call('Glob', { path: '/fast/seats-twgame/tmp', pattern: '*/plan-review*manifest*.json' })),
+    () => allowed(call('Bash', { command: `ls ${many}/*/plan-review*manifest*.json` })),
+    () => allowed(call('Bash', { command: `cat ${many}/*/plan-review*manifest*.json` })),
+    () => allowed(call('Grep', { path: cwd, pattern: 'allowed' })),
+    () => allowed(call('Bash', { command: `stat ${fastDir}/note.txt` })),
+  ];
+  for (const run of allows) run();
+});
+
+test('a1-config-prefix: real config-dir samples stay denied (settings, credentials, plugin cache)', () => {
+  const cfg = path.join(home, '.claude');
+  const opCfg = path.join(operator, '.claude');
+  fs.writeFileSync(path.join(cfg, 'settings.json'), '{}\n');
+  fs.writeFileSync(path.join(cfg, '.credentials.json'), '{}\n');
+  fs.writeFileSync(path.join(opCfg, 'settings.json'), '{}\n');
+  fs.writeFileSync(path.join(opCfg, '.credentials.json'), '{}\n');
+  fs.mkdirSync(path.join(cfg, 'plugins', 'cache'), { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'plugins', 'cache', 'pkg.json'), '{}\n');
+  fs.mkdirSync(path.join(opCfg, 'plugins', 'cache'), { recursive: true });
+  fs.writeFileSync(path.join(opCfg, 'plugins', 'cache', 'pkg.json'), '{}\n');
+  fs.writeFileSync(path.join(cfg, 'settings.local.json'), '{}\n');
+
+  denied(call('Read', { file_path: `${cfg}/settings.json` }));
+  denied(call('Read', { file_path: `${cfg}/.credentials.json` }));
+  denied(call('Read', { file_path: `${cfg}/plugins/cache/pkg.json` }));
+  denied(call('Read', { file_path: `${opCfg}/settings.json` }));
+  denied(call('Read', { file_path: `${opCfg}/.credentials.json` }));
+  denied(call('Read', { file_path: `${opCfg}/plugins/cache/pkg.json` }));
+  denied(call('Bash', { command: `cat ${cfg}/settings.json` }));
+  denied(call('Bash', { command: `cat ${cfg}/.credentials.json` }));
+  denied(call('Bash', { command: `cat ${opCfg}/plugins/cache/pkg.json` }));
+  denied(call('Bash', { command: 'cat ~/.claude/settings.json' }));
+  denied(call('Bash', { command: `ls ${cfg}` }));
+  denied(call('Grep', { path: opCfg, pattern: 'x' }));
+  denied(call('Read', { file_path: `${cfg}/settings.local.json` }));
 });

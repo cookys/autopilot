@@ -143,6 +143,10 @@ attempt="${aid:-${LANE_TEST_ATTEMPT_ID:-attempt-1}}"
 runs="${lane_runs:-${LANE_TEST_RUNS_DIR:-$PWD}}"
 mode="${DISPATCH_MODE:-committed}"
 impl="$runs/$run_id/$attempt/impl.json"
+# Real rail refusal shape: the hook runs only when the attempt dir already
+# existed at entry (the launcher used to pre-create it). Record that first.
+attempt_preexist=0
+[ -d "$runs/$run_id/$attempt" ] && attempt_preexist=1
 mkdir -p "$runs/$run_id/$attempt"
 emit() { printf '{ "status": "%s", "runner": "grok", "model": "grok-4.5", "branch": "%s", "base": "%s", "commit": %s, "error": %s, "run_id": "%s" }\n' \
   "$1" "$branch" "$base" "${2:-null}" "${3:-null}" "$run_id"; }
@@ -210,6 +214,18 @@ case "$mode" in
     printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$task"
     exit 0
     ;;
+  refused)
+    # Real rail already_merged: status refused, rc 3, no worker. If the launcher
+    # pre-created the attempt dir, cleanup treats it as accepted and writes an
+    # unknown receipt (closeout_rc 124) and may call the hook.
+    printf '{"status":"refused","reason":"already_merged","fleet_task":"%s"}\n' "$task"
+    if [ "$attempt_preexist" = 1 ]; then
+      printf '{ "status": "unknown", "closeout_rc": 124, "attempt_class": "unknown", "dispatch_rc": 3 }\n' \
+        > "$lane_runs/$rid/$aid/after-run.json"
+      maybe_call_hook unknown 3
+    fi
+    exit 3
+    ;;
   precond)
     # Real rail behaviour on a die_precondition under --after-run: no hook, an "unknown"
     # receipt with the sentinel closeout_rc 124, result JSON status precondition_failed.
@@ -246,6 +262,10 @@ if [ "${LANE_ATTEMPT_CLASS:-}" = candidate ] && [ -n "${LANE_TICKET:-}" ]; then
     --repo-root "${LANE_REPO_ROOT:-/}" ${LANE_BASE_SHA:+--base "$LANE_BASE_SHA"} \
     --out "$LANE_TEST_OUT_FILE" || exit $?
 fi
+if [ "${LANE_TEST_HOOK_SLEEP:-0}" != 0 ]; then
+  sleep "$LANE_TEST_HOOK_SLEEP" &
+  echo $! > "${LANE_TEST_HOOK_SLEEP_PID:-/dev/null}"
+fi
 exit 0
 STUB
   chmod +x "$w/bin/after-run-stub.sh"
@@ -271,6 +291,8 @@ run_lane() { # <world> <engine> [extra args...]
     ${LANE_TEST_SLOT_PROBE_FILE:+LANE_TEST_SLOT_PROBE_FILE="$LANE_TEST_SLOT_PROBE_FILE"} \
     LANE_TEST_STATE="$w/state" \
     LANE_TEST_RUNS_DIR="$w/runs" DISPATCH_MODE="${DISPATCH_MODE:-committed}" \
+    LANE_TEST_HOOK_SLEEP="${LANE_TEST_HOOK_SLEEP:-0}" \
+    LANE_TEST_HOOK_SLEEP_PID="${LANE_TEST_HOOK_SLEEP_PID:-/dev/null}" \
     bash "$LANE_LAUNCH" --config "$w/config.json" --engine "$engine" \
       --task "$task" --short "$short" --brief "$w/brief.md" "$@" 2>&1
 }
@@ -561,6 +583,35 @@ if [ ! -f "$w/hook-args.txt" ]; then
 else
   fail "lane_busy: hook was called on a refusal"
 fi
+
+# --- Case 2b: dispatch refused (already_merged, rc 3, no worker) is a rejection.
+# Must not call after-run, must not write a closeout_failed/unknown marker.
+w=$(make_world refused)
+write_config "$w"
+write_stubs "$w"
+rc=0
+set +e
+out=$(DISPATCH_MODE=refused run_lane "$w" alpha 2>&1)
+rc=$?
+set -e
+run_id=$(ls "$w/runs" | grep -v lane.log | head -1 || true)
+marker=0
+if [ -n "$run_id" ] && grep -R -l -E '"status": "(closeout_failed|unknown)"' "$w/runs/$run_id" >/dev/null 2>&1; then
+  marker=1
+fi
+if [ "$rc" = 0 ] && [ -n "$run_id" ] \
+  && grep -q '"event":"rejected"' "$w/runs/$run_id/events.jsonl" 2>/dev/null \
+  && ! grep -q '"event":"start"' "$w/runs/$run_id/events.jsonl" 2>/dev/null \
+  && [ ! -f "$w/hook-args.txt" ] && [ "$marker" = 0 ] \
+  && ! printf '%s' "$out" | grep -q closeout_failed; then
+  pass "refused already_merged: rejected event, exit 0, no hook, no closeout_failed marker"
+else
+  fail "refused already_merged: rc=$rc marker=$marker hook=$( [ -f "$w/hook-args.txt" ] && echo yes || echo no ) out=$out events=$(cat "$w/runs/$run_id/events.jsonl" 2>/dev/null)"
+fi
+# Negative control: a mutant that treats refused as an accepted attempt writes
+# closeout_failed (the pre-fix shape). Built after the green case by stripping
+# the refused-rejection arm; skipped here until that arm exists — the live red
+# of this case on the unfixed launcher is the first witness.
 
 # --- Case 3 (item 1): quota no-commit -> ordered fallback within the run.
 # The dispatch stub counts attempts: the FIRST is a quota no-commit, later
@@ -1563,7 +1614,9 @@ rc=0
 out=$(LANE_SHORT=childnoenv LANE_TEST_FLEET_SIZE=S run_kimi "$w2" kimi --size S) || rc=$?
 skipped="$(grep -c 'child_event_skipped' "$w2/runs/lane.log" 2>/dev/null || true)"
 dispatched="$(ls "$w2/runs" 2>/dev/null | grep -c '^lane-' || true)"
-if [ "$rc" = 0 ] && [ "$skipped" -ge 2 ] && [ "$dispatched" -ge 1 ]; then
+# A skipped start does not fire fleet end (one-to-one pair), so one skip line
+# is the contract: start skipped, end stays silent.
+if [ "$rc" = 0 ] && [ "$skipped" -ge 1 ] && [ "$dispatched" -ge 1 ]; then
   pass "kimi child events: no identity -> skipped with warning, dispatch proceeds (skipped=$skipped runs=$dispatched)"
 else
   fail "kimi child events no-identity: rc=$rc skipped=$skipped runs=$dispatched out=$out"
@@ -1901,6 +1954,17 @@ if [ "$rc" = 0 ] && [ -e "$w/args.txt" ]; then
 else
   fail "kimi repo gate autopilot: rc=$rc out=$out"
 fi
+# scp origin without user@ (host-alias:owner/repo) must also pass the gate.
+w=$(make_kimi_repo_world kimiscporigin)
+git -C "$w/clone" config remote.origin.url "host-alias:cookys/autopilot.git"
+git -C "$w/clone" config "url.$w/repo.insteadOf" "host-alias:cookys/autopilot.git"
+rc=0
+out=$(LANE_SHORT=scpok LANE_TEST_FLEET_SIZE=S run_kimi "$w" kimi --size S) || rc=$?
+if [ "$rc" = 0 ] && [ -e "$w/args.txt" ]; then
+  pass "kimi repo gate: scp origin without user@ passes to dispatch"
+else
+  fail "kimi repo gate scp origin: rc=$rc out=$out"
+fi
 # Negative control: a MUTANT launcher without the gate dispatches the hangar-like repo (red witness).
 mutg="$TOP/kimi-gate-mut"
 mkdir -p "$mutg"
@@ -2029,6 +2093,116 @@ if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q "config file not found: $mc/nop
   pass "flarb: missing lane-pipe config reports the file and how to create it"
 else
   fail "flarb missing lane-pipe config: rc=$rc out=$out"
+fi
+
+# --- Case no-branch marker: result.stdout without a branch field is attributed
+# by run.json task. Another task does not block; the same task fail-closes.
+w=$(make_world nobranch)
+write_config "$w"
+write_stubs "$w"
+mkdir -p "$w/runs/lane-20251220T000000Z-6111/a1"
+printf '{ "status": "closeout_failed", "closeout_rc": 1, "attempt_class": "unknown" }\n' \
+  > "$w/runs/lane-20251220T000000Z-6111/a1/after-run.json"
+printf '{ "status": "refused", "reason": "already_merged" }\n' \
+  > "$w/runs/lane-20251220T000000Z-6111/a1/result.stdout"
+printf '%s\n' '{"run_id":"lane-20251220T000000Z-6111","task":"01MA1HY7AEYEPF35RGCFV7XERH","short":"smoke"}' \
+  > "$w/runs/lane-20251220T000000Z-6111/run.json"
+rc=0
+out=$(run_lane "$w" alpha) || rc=$?
+if [ "$rc" = 0 ]; then
+  pass "no-branch marker: another task run.json does not refuse"
+else
+  fail "no-branch marker other task: rc=$rc out=$out"
+fi
+w=$(make_world nobranchsame)
+write_config "$w"
+write_stubs "$w"
+mkdir -p "$w/runs/lane-20251220T000000Z-6222/a1"
+printf '{ "status": "closeout_failed", "closeout_rc": 1, "attempt_class": "unknown" }\n' \
+  > "$w/runs/lane-20251220T000000Z-6222/a1/after-run.json"
+printf '{ "status": "refused", "reason": "already_merged" }\n' \
+  > "$w/runs/lane-20251220T000000Z-6222/a1/result.stdout"
+printf '%s\n' '{"run_id":"lane-20251220T000000Z-6222","task":"01MA1HY7AEYEPF35RGCFV7XERG","short":"smoke"}' \
+  > "$w/runs/lane-20251220T000000Z-6222/run.json"
+rc=0
+out=$(run_lane "$w" alpha) || rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'refusing a new attempt'; then
+  pass "no-branch marker: same task fail-closed"
+else
+  fail "no-branch marker same task: rc=$rc out=$out"
+fi
+
+# --- Case lock-inherit: a sleeping closeout child must not keep the task lock
+# after the lane ends.
+w=$(make_world lockinherit)
+write_config "$w"
+write_stubs "$w"
+node -e 'const fs=require("fs"); const p=process.argv[1]; const c=JSON.parse(fs.readFileSync(p,"utf8")); c.engines.alpha.max_parallel=2; fs.writeFileSync(p, JSON.stringify(c,null,2));' "$w/config.json"
+rc=0
+out=$(LANE_TEST_HOOK_SLEEP=15 LANE_TEST_HOOK_SLEEP_PID="$w/hook-sleep.pid" run_lane "$w" alpha) || rc=$?
+sleep_pid=$(cat "$w/hook-sleep.pid" 2>/dev/null || true)
+rc2=0
+out2=$(LANE_SHORT=smoke2 run_lane "$w" alpha) || rc2=$?
+[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true
+if [ "$rc" = 0 ] && [ "$rc2" = 0 ] && ! printf '%s' "$out2" | grep -q 'already has a live lane'; then
+  pass "task lock: sleeping closeout child does not hold the lock after lane end"
+else
+  fail "task lock inherit: rc=$rc rc2=$rc2 out2=$out2"
+fi
+# Negative control: mutant without the fd close leaves the child holding the lock.
+mutl="$TOP/lock-mut"
+mkdir -p "$mutl"
+cp "$SCRIPTS/lane-launch.sh" "$mutl/lane-launch.sh"
+ln -s "$SCRIPTS/lib" "$mutl/lib"
+sed -i 's/) >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" {TASK_LOCK_FD}>&- || rc=$?/) >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" || rc=$?/' "$mutl/lane-launch.sh"
+w=$(make_world lockinheritmut)
+write_config "$w"
+write_stubs "$w"
+node -e 'const fs=require("fs"); const p=process.argv[1]; const c=JSON.parse(fs.readFileSync(p,"utf8")); c.engines.alpha.max_parallel=2; fs.writeFileSync(p, JSON.stringify(c,null,2));' "$w/config.json"
+rc=0
+out=$(LANE_LAUNCH="$mutl/lane-launch.sh" LANE_TEST_HOOK_SLEEP=15 LANE_TEST_HOOK_SLEEP_PID="$w/hook-sleep.pid" run_lane "$w" alpha) || rc=$?
+sleep_pid=$(cat "$w/hook-sleep.pid" 2>/dev/null || true)
+rc2=0
+out2=$(LANE_LAUNCH="$mutl/lane-launch.sh" LANE_SHORT=smoke2 run_lane "$w" alpha) || rc2=$?
+[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true
+if [ "$rc2" = 2 ] && printf '%s' "$out2" | grep -q 'already has a live lane'; then
+  pass "task lock negative control: mutant child inherits the lock and blocks the next lane"
+else
+  fail "task lock negative control: rc2=$rc2 out2=$out2"
+fi
+
+# --- Case kimi-example-prefix: shipped example configs must name the CLI aliases
+# kimi-code/kimi-for-coding and kimi-code/k3.1-pro (the unprefixed forms are not
+# accepted by the local kimi CLI). Negative control: the unprefixed strings fail
+# this assertion.
+example_prefix_ok() {
+  local f="$1"
+  node -e '
+    const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const m = (c.engines && c.engines.kimi && c.engines.kimi.model_by_size) || {};
+    const want = { XS: "kimi-code/kimi-for-coding", S: "kimi-code/kimi-for-coding", M: "kimi-code/k3.1-pro", L: "kimi-code/k3.1-pro", XL: "kimi-code/k3.1-pro" };
+    for (const [k, v] of Object.entries(want)) if (m[k] !== v) process.exit(1);
+  ' "$f"
+}
+for ex in "$AP/references/lane-launch.example.json" "$AP/platforms/codex/plugin/references/lane-launch.example.json"; do
+  if example_prefix_ok "$ex"; then
+    pass "kimi example model_by_size carries kimi-code/ prefix ($ex)"
+  else
+    fail "kimi example model_by_size missing kimi-code/ prefix ($ex): $(node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify((c.engines.kimi||{}).model_by_size||{}))' "$ex")"
+  fi
+done
+# Negative control: an unprefixed copy must fail the same check (red witness).
+badex="$TOP/example-unprefixed.json"
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.engines.kimi.model_by_size = { XS: "kimi-for-coding", S: "kimi-for-coding", M: "k3.1-pro", L: "k3.1-pro", XL: "k3.1-pro" };
+  fs.writeFileSync(process.argv[2], JSON.stringify(c));
+' "$AP/references/lane-launch.example.json" "$badex"
+if example_prefix_ok "$badex"; then
+  fail "kimi example prefix negative control: unprefixed models were accepted"
+else
+  pass "kimi example prefix negative control: unprefixed models fail the check"
 fi
 
 printf '\n%s\n' "test-lane-launch: $FAILURES failure(s)"

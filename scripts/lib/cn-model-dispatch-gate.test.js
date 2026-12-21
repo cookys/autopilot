@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const gate = require('./cn-model-dispatch-gate');
+const { normalizeOriginSlug } = gate;
 const legacy = require('./fixtures/cn-gate-legacy.js');
 
 const clean = 'Brief-Class: clean-sandbox\nTask: Compose a cheerful summary.\nInputs: Public observations.\nOutput: A short overview.\nLimits: Keep it concise.\n';
@@ -160,6 +161,15 @@ test('(j) a whole-string harness case id skips the base64 rule; real base64 and 
   assert.equal(check(withInputs(`{"case_id":"${CASE_ID}${B64}"}`)).cls, 'restricted_operator_brief_scan', 'a case-id lookalike with a payload appended is refused');
   assert.equal(check(withInputs(`{"case_id":"x${CASE_ID}"}`)).cls, 'restricted_operator_brief_scan', 'a prefix before the case id is refused');
 }));
+test('normalizeOriginSlug accepts scp host:owner/repo without user@ and still rejects file/local paths', () => {
+  assert.equal(normalizeOriginSlug('host-alias:cookys/autopilot.git'), 'cookys/autopilot');
+  assert.equal(normalizeOriginSlug('github-autopilot:cookys/fleet.git'), 'cookys/fleet');
+  assert.equal(normalizeOriginSlug(['git', 'github-autopilot:cookys/autopilot.git'].join('@')), 'cookys/autopilot');
+  assert.equal(normalizeOriginSlug('https://github.com/cookys/autopilot.git'), 'cookys/autopilot');
+  assert.equal(normalizeOriginSlug('file:///tmp/cookys/autopilot.git'), '');
+  assert.equal(normalizeOriginSlug('/tmp/cookys/autopilot.git'), '');
+  assert.equal(normalizeOriginSlug('cookys/autopilot'), '');
+});
 test('(k) a placeholder source repo is taken only with the exam flag (PM 01M8YNKNRS)', () => fixture(({ root, check }) => {
   const ph = path.join(root, 'placeholder'); fs.mkdirSync(ph); execFileSync('git', ['init', '-q', ph]);
   fs.writeFileSync(path.join(ph, 'a.txt'), 'synthetic exam placeholder with a few distinct words only here\n');

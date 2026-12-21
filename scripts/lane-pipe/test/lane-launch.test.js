@@ -158,6 +158,8 @@ run_id="\${rid:-\${LANE_TEST_RUN_ID:-hetero-test-run}}"
 attempt="\${aid:-\${LANE_TEST_ATTEMPT_ID:-attempt-1}}"
 runs="\${lane_runs:-\${LANE_TEST_RUNS_DIR:-$PWD}}"
 impl="$runs/$run_id/$attempt/impl.json"
+attempt_preexist=0
+[ -d "$runs/$run_id/$attempt" ] && attempt_preexist=1
 mkdir -p "$runs/$run_id/$attempt"
 mode="\${DISPATCH_MODE:-committed}"
 maybe_call_hook() {
@@ -206,6 +208,15 @@ case "$mode" in
     printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\\n' "$task"
     exit 0
     ;;
+  refused)
+    printf '{"status":"refused","reason":"already_merged","fleet_task":"%s"}\\n' "$task"
+    if [ "$attempt_preexist" = 1 ]; then
+      printf '{ "status": "unknown", "closeout_rc": 124, "attempt_class": "unknown", "dispatch_rc": 3 }\\n' \\
+        > "$runs/$run_id/$attempt/after-run.json"
+      maybe_call_hook unknown 3
+    fi
+    exit 3
+    ;;
   no_commit)
     # A terminal NO-COMMIT verdict (Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E): the
     # attempt ends without a candidate commit, so the completion-queue write path
@@ -234,6 +245,10 @@ if [ "\${LANE_ATTEMPT_CLASS:-}" = candidate ] && [ -n "\${LANE_TICKET:-}" ]; the
     \${LANE_LOCK_HOLDER_PID:+--ticket-lock-holder-pid "$LANE_LOCK_HOLDER_PID"} \\
     \${LANE_LOCK_TASK:+--ticket-lock-task "$LANE_LOCK_TASK"} \\
     --out "$LANE_TEST_OUT_FILE" || exit $?
+fi
+if [ "\${LANE_TEST_HOOK_SLEEP:-0}" != 0 ]; then
+  sleep "\$LANE_TEST_HOOK_SLEEP" &
+  echo \$! > "\${LANE_TEST_HOOK_SLEEP_PID:-/dev/null}"
 fi
 exit 0
 `, { mode: 0o755 });
@@ -376,6 +391,31 @@ test('fleet seam: lane_busy is a rejection — rejected event, exit 0, no start,
   assert.ok(!events.some((e) => e.event === 'start'), 'no start event may be fabricated for a rejection');
   assert.ok(!events.some((e) => e.event === 'end'), 'no end event may be fabricated for a rejection');
   assert.ok(!fs.existsSync(path.join(w.root, 'hook-args.txt')), 'the hook must NOT be called on a refusal');
+});
+
+test('fleet seam: dispatch refused already_merged is a rejection — no hook, no closeout_failed marker', { timeout: 120000 }, () => {
+  const w = makeWorld('refused-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  const r = runLane(w, 'alpha', { dispatchMode: 'refused' });
+  assert.equal(r.rc, 0, `refused must exit 0\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  const run = runIdDir(w);
+  assert.ok(run, 'a run_id dir must exist even for a rejection');
+  const events = fs.readFileSync(path.join(run.dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(events.some((e) => e.event === 'rejected'), 'a rejected event must be written');
+  assert.ok(!events.some((e) => e.event === 'start'), 'no start event may be fabricated for a refusal');
+  assert.ok(!fs.existsSync(path.join(w.root, 'hook-args.txt')), 'the hook must NOT be called on a refusal');
+  const receipts = [];
+  const walk = (d) => {
+    for (const n of fs.readdirSync(d)) {
+      const p = path.join(d, n);
+      if (fs.statSync(p).isDirectory()) walk(p);
+      else if (n === 'after-run.json') receipts.push(JSON.parse(fs.readFileSync(p, 'utf8')));
+    }
+  };
+  walk(run.dir);
+  assert.ok(!receipts.some((x) => x.status === 'closeout_failed' || x.status === 'unknown'),
+    `no closeout_failed/unknown marker\n${JSON.stringify(receipts)}`);
 });
 
 test('negative control N2: a mutant lane-launch that fabricates a start on lane_busy passes the no-start check (red on mutant)', { timeout: 120000 }, () => {
@@ -1060,6 +1100,79 @@ test('defect 4: another task closeout_failed marker does not refuse; the refusal
   assert.equal(r4.rc, 2, `this task's marker (attributed via events) must refuse with exit 2\nstdout:${r4.stdout}\nstderr:${r4.stderr}`);
   assert.match(r4.stderr, /refusing a new attempt: run lane-20251220T000000Z-5555 of task 01MA1HY7AEYEPF35RGCFV7XERG/,
     `the refusal must name the task read from the events\n${r4.stderr}`);
+});
+
+test('negative control: a mutant that lets the closeout child inherit the task lock blocks the next same-task lane', { timeout: 180000 }, () => {
+  const w = makeWorld('lock-inherit-neg-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  const cfg = JSON.parse(fs.readFileSync(path.join(w.root, 'config.json'), 'utf8'));
+  cfg.engines.alpha.max_parallel = 2;
+  fs.writeFileSync(path.join(w.root, 'config.json'), JSON.stringify(cfg, null, 2));
+  const mutant = path.join(SCRIPTS, 'lane-launch-mutant.tmp.sh');
+  const src = fs.readFileSync(LANE_LAUNCH, 'utf8');
+  const closed = ') >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" {TASK_LOCK_FD}>&- || rc=$?';
+  assert.ok(src.includes(closed), 'task-lock close anchor missing');
+  fs.writeFileSync(mutant, src.replace(closed, ') >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" || rc=$?'), { mode: 0o755 });
+  const sleepPidFile = path.join(w.root, 'hook-sleep.pid');
+  try {
+    const r = runLane(w, 'alpha', { script: mutant, env: { LANE_TEST_HOOK_SLEEP: '20', LANE_TEST_HOOK_SLEEP_PID: sleepPidFile } });
+    assert.equal(r.rc, 0, `mutant first lane\n${r.stderr}`);
+    const r2 = runLane(w, 'alpha', { script: mutant, short: 'smoke2' });
+    assert.equal(r2.rc, 2, `mutant must refuse the second lane while the child holds the lock\n${r2.stderr}`);
+    assert.match(r2.stderr, /already has a live lane/);
+  } finally {
+    fs.rmSync(mutant, { force: true });
+    const sleepPid = fs.existsSync(sleepPidFile) ? fs.readFileSync(sleepPidFile, 'utf8').trim() : '';
+    if (sleepPid) try { process.kill(Number(sleepPid), 'SIGTERM'); } catch {}
+  }
+});
+
+test('task lock fd is not inherited by a sleeping closeout child', { timeout: 180000 }, () => {
+  const w = makeWorld('lock-inherit-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  const cfg = JSON.parse(fs.readFileSync(path.join(w.root, 'config.json'), 'utf8'));
+  cfg.engines.alpha.max_parallel = 2;
+  fs.writeFileSync(path.join(w.root, 'config.json'), JSON.stringify(cfg, null, 2));
+  const sleepPidFile = path.join(w.root, 'hook-sleep.pid');
+  const r = runLane(w, 'alpha', { env: { LANE_TEST_HOOK_SLEEP: '20', LANE_TEST_HOOK_SLEEP_PID: sleepPidFile } });
+  assert.equal(r.rc, 0, `first lane must finish\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  const sleepPid = fs.existsSync(sleepPidFile) ? fs.readFileSync(sleepPidFile, 'utf8').trim() : '';
+  try {
+    const r2 = runLane(w, 'alpha', { short: 'smoke2' });
+    assert.notEqual(r2.stderr.includes('already has a live lane'), true,
+      `second same-task lane must acquire the lock after the first lane ended\nstderr:${r2.stderr}`);
+    assert.equal(r2.rc, 0, `second lane rc\nstdout:${r2.stdout}\nstderr:${r2.stderr}`);
+  } finally {
+    if (sleepPid) try { process.kill(Number(sleepPid), 'SIGTERM'); } catch {}
+  }
+});
+
+test('no-branch marker: another task run.json does not refuse; same task fail-closed', { timeout: 180000 }, () => {
+  const plant = (w, runDirName, task) => {
+    const att = path.join(w.root, 'runs', runDirName, 'a1');
+    fs.mkdirSync(att, { recursive: true });
+    fs.writeFileSync(path.join(att, 'after-run.json'),
+      '{ "status": "closeout_failed", "closeout_rc": 1, "attempt_class": "unknown" }\n');
+    fs.writeFileSync(path.join(att, 'result.stdout'),
+      '{ "status": "refused", "reason": "already_merged" }\n');
+    fs.writeFileSync(path.join(w.root, 'runs', runDirName, 'run.json'),
+      `${JSON.stringify({ run_id: runDirName, task, short: 'smoke', engine: 'alpha', impl_status: 'refused', terminal: 'closeout_failed' })}\n`);
+  };
+  const w = makeWorld('nobranch-other-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  plant(w, 'lane-20251220T000000Z-6111', OTHER_TASK);
+  const r = runLane(w, 'alpha');
+  assert.equal(r.rc, 0, `another task's no-branch marker must not refuse\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  const w2 = makeWorld('nobranch-same-');
+  writeConfig(w2, 'alpha');
+  writeStubs(w2);
+  plant(w2, 'lane-20251220T000000Z-6222', TASK);
+  const r2 = runLane(w2, 'alpha');
+  assert.equal(r2.rc, 2, `same-task no-branch marker must fail-closed\nstdout:${r2.stdout}\nstderr:${r2.stderr}`);
+  assert.match(r2.stderr, /refusing a new attempt/);
 });
 
 test('negative control N7: a mutant marker scan that ignores task attribution refuses another task run (red on mutant)', { timeout: 180000 }, () => {

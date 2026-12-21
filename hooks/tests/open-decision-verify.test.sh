@@ -28,7 +28,7 @@ if (a[0] === 'decision' && a[1] === 'verify') {
 process.exit(1);
 JS
 chmod +x "$STUB/fleet"
-export STUB_DIR="$STUB" AUTOPILOT_FLEET_BIN="$STUB/fleet"
+export STUB_DIR="$STUB" AUTOPILOT_FLEET_BIN="$STUB/fleet" AUTOPILOT_PROBE_CACHE=0
 sha() { node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex"))' "$1"; }
 T1='d-fake0001｜Which path should we take? → B｜FAKEANS0000000000000000001
 (signed: console operator)'
@@ -71,4 +71,22 @@ NO_DECISION=1 v d-fake0001 $A1 "$T1"; assert_eq "$RC" 9 "fleet without decision:
 AUTOPILOT_FLEET_BIN="$TEST_TMP/nonexistent" v d-fake0001 $A1 "$T1"; assert_eq "$RC" 9 "no fleet binary: exit 9"
 node "$OD" verify --id d-fake0001 --answer-id $A1 --text-file "$TEST_TMP/missing" >/dev/null 2>&1 < /dev/null; assert_eq "$?" 2 "unreadable text file: usage exit 2"
 node "$OD" verify --id d-fake0001 --text-file "$TEST_TMP/t.txt" >/dev/null 2>&1 < /dev/null; assert_eq "$?" 2 "missing --answer-id: usage exit 2"
+
+# Step verification uses a separate sandbox ledger; no real decision store is touched.
+R="$TEST_TMP/repo"; mkdir -p "$R"
+git -c init.defaultBranch=develop -C "$R" init -q
+export AUTOPILOT_RUNS_WATCH_AUTOSTART=0 AUTOPILOT_AWAITING_OWNER=off
+step() { OUT="$(node "$OD" "$@" --cwd "$R" --root-run-id rt 2>"$TEST_TMP/step-err")"; RC=$?; ERR="$(cat "$TEST_TMP/step-err")"; }
+open_step() { step open --title "驗證" --category goal --kind step --executor ns/cc/exec--claude --question "$1" --not-authorized irreversible --verify "$2"; }
+open_step "成功指令" true; assert_eq "$RC" 0 "true step opens"; T="$OUT"
+step done --id "$T"; assert_eq "$RC" 0 "true verification closes"
+open_step "失敗指令" false; assert_eq "$RC" 0 "false step opens"; F="$OUT"
+step done --id "$F"; assert_eq "$RC" 2 "false verification fails"; assert_contains "$OUT" verify_failed "false reports verify_failed"
+open_step "舊格式文字" true; assert_eq "$RC" 0 "legacy fixture opens"; L="$OUT"
+STORE="$(find "$R/.git/autopilot/decisions" -name '*.json' -print -quit)"
+node -e 'const fs=require("fs"),p=process.argv[1],v=JSON.parse(fs.readFileSync(p));v.decisions.find(e=>e.id===process.argv[2]).verify="請確認服務正常";fs.writeFileSync(p,JSON.stringify(v))' "$STORE" "$L"
+step done --id "$L"; assert_eq "$RC" 2 "legacy text requires evidence"; assert_not_contains "$OUT$ERR" 'rc=127' "legacy text never executed"
+step done --id "$L" --evidence "確認完成"; assert_eq "$RC" 0 "legacy text closes with evidence"; assert_not_contains "$OUT$ERR" 'rc=127' "legacy text never reports command not found"
+step show --id "$L" --json; assert_contains "$OUT" 'verify_text' "legacy description retained"
+
 finalize_test

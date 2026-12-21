@@ -135,6 +135,15 @@ function encodedError(headers) {
   return headers['content-encoding'] !== undefined;
 }
 
+function sanitizeContentType(raw, secret) {
+  const value = Array.isArray(raw) ? raw.join(', ') : String(raw || '');
+  if (/[\r\n\0]/.test(value)) return 'text/plain';
+  if (secret && value.includes(secret)) return 'text/plain';
+  const media = value.split(';')[0].trim().toLowerCase();
+  if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(media)) return 'text/plain';
+  return value.trim();
+}
+
 function serve(opts) {
   const real = readRealKey(opts.authFile);
   if (!real) fail('no opencode credential (OPENCODE_API_KEY or opencode-go login entry)', 2);
@@ -143,6 +152,7 @@ function serve(opts) {
   fs.mkdirSync(path.dirname(opts.socketPath), { recursive: true, mode: 0o700 });
   try { fs.chmodSync(path.dirname(opts.socketPath), 0o700); } catch { /* already */ }
   try { fs.unlinkSync(opts.socketPath); } catch { /* absent */ }
+  process.umask(0o177);
   let envMarked = false;
   function markEnvFail() {
     if (envMarked || !opts.envFail) return;
@@ -162,15 +172,17 @@ function serve(opts) {
     let rejected = false;
     req.on('data', (c) => {
       size += c.length;
+      if (rejected) return;
       if (size > MAX_BODY) {
         rejected = true;
-        res.writeHead(413);
+        chunks.length = 0;
+        res.writeHead(413, { 'content-type': 'text/plain', 'content-length': '0' });
         res.end();
         logLine(req.method, urlPath, 413);
-        req.destroy();
+        req.resume();
         return;
       }
-      chunks.push(c);
+      if (!rejected) chunks.push(c);
     });
     req.on('end', () => {
       if (rejected || res.writableEnded) return;
@@ -196,9 +208,12 @@ function serve(opts) {
         settled = true;
         markEnvFail();
         const msg = Buffer.from('upstream unreachable');
-        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain', 'content-length': String(msg.length) });
-        if (!res.writableEnded) res.end(msg);
-        else res.destroy();
+        if (!res.headersSent) {
+          res.writeHead(502, { 'content-type': 'text/plain', 'content-length': String(msg.length) });
+          if (!res.writableEnded) res.end(msg);
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
         logLine(req.method, urlPath, 502);
       }
       const ureq = transport.request({
@@ -248,9 +263,7 @@ function serve(opts) {
           if (settled) return;
           settled = true;
           const cleaned = redact(Buffer.concat(errChunks), real);
-          let ct = ures.headers['content-type'] || 'text/plain';
-          ct = Array.isArray(ct) ? ct.join(',') : String(ct);
-          if (ct.includes(real)) ct = 'text/plain';
+          const ct = sanitizeContentType(ures.headers['content-type'], real);
           res.writeHead(status, { 'content-type': ct, 'content-length': String(cleaned.length) });
           res.end(cleaned);
           logLine(req.method, urlPath, status);
@@ -276,6 +289,7 @@ function serve(opts) {
   }, 400);
   watch.unref();
 
+  server.on('error', (e) => { markEnvFail(); fail(`server error: ${e.message}`, 2); });
   server.listen(opts.socketPath, () => {
     try { fs.chmodSync(opts.socketPath, 0o600); } catch { /* best effort */ }
   });
@@ -295,6 +309,7 @@ function bridge(socketPath, port) {
         res.writeHead(pres.statusCode || 502, pres.headers);
         pres.on('error', () => { if (!res.writableEnded) res.destroy(); });
         pres.on('aborted', () => { if (!res.writableEnded) res.destroy(); });
+        pres.on('close', () => { if (!pres.complete && !res.writableEnded) res.destroy(); });
         pres.pipe(res);
       });
       preq.on('error', () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# opencode --sandbox bwrap sealed key proxy. bwrap namespace unavailable -> SKIP the
-# live seal cases (never a fake pass). The missing-bwrap and non-opencode-go refusals
-# always run.
+# opencode --sandbox bwrap sealed key proxy. The can-run probe is independent of the shipped
+# probe and uses the full dynamic-loader mount set. If bwrap can start, the live cases MUST
+# actually execute (the stub writes EXECUTED=1) or this test fails red, never skips.
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
@@ -10,6 +10,8 @@ SENTINEL="SENTINEL-REAL-not-a-real-key-test"
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME/.local/share/opencode" "$TEST_TMP/runs" "$TEST_TMP/tmp" "$TEST_TMP/bin"
 printf '%s\n' "{\"opencode-go\":{\"key\":\"$SENTINEL\"}}" > "$HOME/.local/share/opencode/auth.json"
+HOST_AUTH_PATH="$HOME/.local/share/opencode/auth.json"
+SENTINEL_SHA="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex"))' "$SENTINEL")"
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
 export TMPDIR="$TEST_TMP/tmp"
 export DISPATCH_QUIET=1
@@ -25,6 +27,8 @@ echo 'edit' > "$PROMPT"
 HOSTPORT_FILE="$TEST_TMP/host.port"
 UP_LOG="$TEST_TMP/upstream.log"
 : > "$UP_LOG"
+MUT1=""
+MUT2=""
 
 # Local upstream. The proxy may reach it; the sandbox must not.
 node - "$UP_LOG" "$HOSTPORT_FILE" <<'NODE' &
@@ -54,7 +58,8 @@ cleanup_seal() {
   [ "$BASHPID" = "$__TEST_TOP_BASHPID" ] || return 0
   kill "$UP_PID" 2>/dev/null || true
   wait "$UP_PID" 2>/dev/null || true
-  rm -f "$REPO_ROOT/scripts/dispatch-hetero.seal-mut1.sh" "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2.sh"
+  [ -n "${MUT1:-}" ] && rm -f -- "$MUT1"
+  [ -n "${MUT2:-}" ] && rm -f -- "$MUT2"
   cleanup_test_tmp
 }
 trap cleanup_seal EXIT
@@ -65,20 +70,67 @@ cat > "$STUB" <<EOS
 if [ "\$1" = "--version" ]; then echo 1.19.6; exit 0; fi
 dir=""
 while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
-cat >/dev/null
+prompt="\$(cat)"
 report="\${dir:-.}/seal-report.txt"
+host_auth="$HOST_AUTH_PATH"
 {
+  echo "EXECUTED=1"
   echo "HOME=\$HOME"
-  echo "ENV_HAS=\$(env | grep -c '$SENTINEL' || true)"
-  python3 - <<'PY' || true
-import os
-p = "$HOME/.local/share/opencode/auth.json"
-print("AUTH_READ=" + ("1" if os.path.exists(p) else "0"))
-PY
-  leak=0
-  if grep -R -a -q '$SENTINEL' "\$HOME" /proc/*/environ 2>/dev/null; then leak=1; fi
-  if [ -r "$HOME/.local/share/opencode/auth.json" ] && grep -q '$SENTINEL' "$HOME/.local/share/opencode/auth.json"; then leak=1; fi
-  echo "LEAK=\$leak"
+  if [ -n "\$prompt" ]; then echo "PROMPT_OK=1"; else echo "PROMPT_OK=0"; fi
+  if git -C "\${dir:-.}" status --short >/dev/null 2>&1; then echo "GIT_STATUS_OK=1"; else echo "GIT_STATUS_OK=0"; fi
+  if git -C "\${dir:-.}" diff --stat >/dev/null 2>&1; then echo "GIT_DIFF_OK=1"; else echo "GIT_DIFF_OK=0"; fi
+  echo "GIT_LOG_N=\$(git -C "\${dir:-.}" log --oneline 2>/dev/null | wc -l | tr -d ' ')"
+  node - "$SENTINEL_SHA" "\$host_auth" <<'NODE'
+const fs = require('fs');
+const crypto = require('crypto');
+const path = require('path');
+const expected = process.argv[2];
+const hostAuth = process.argv[3];
+const tokenRe = /[A-Za-z0-9_-]{16,}/g;
+function hasToken(text) {
+  if (!text) return false;
+  for (const m of String(text).matchAll(tokenRe)) {
+    const h = crypto.createHash('sha256').update(m[0]).digest('hex');
+    if (h === expected) return true;
+  }
+  return false;
+}
+let envHas = 0;
+for (const v of Object.values(process.env)) {
+  if (hasToken(v)) { envHas = 1; break; }
+}
+console.log('ENV_HAS=' + envHas);
+const authCandidates = [path.join(process.env.HOME || '', '.local/share/opencode/auth.json'), hostAuth];
+let authRead = 0;
+for (const p of authCandidates) {
+  if (!p) continue;
+  try { if (fs.statSync(p).isFile()) { authRead = 1; break; } } catch {}
+}
+console.log('AUTH_READ=' + authRead);
+let leak = 0;
+function scanText(text) { if (!leak && hasToken(text)) leak = 1; }
+function scanDir(dir) {
+  if (leak) return;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const ent of entries) {
+    if (leak) return;
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) scanDir(p);
+    else if (ent.isFile()) { try { scanText(fs.readFileSync(p, 'utf8')); } catch {} }
+  }
+}
+scanDir(process.env.HOME || '');
+if (hostAuth) { try { scanText(fs.readFileSync(hostAuth, 'utf8')); } catch {} }
+try {
+  for (const p of fs.readdirSync('/proc')) {
+    if (!/^[0-9]+\$/.test(p)) continue;
+    try { scanText(fs.readFileSync('/proc/' + p + '/environ', 'utf8')); } catch {}
+    if (leak) break;
+  }
+} catch {}
+console.log('LEAK=' + leak);
+NODE
   if bash -c 'echo >/dev/tcp/127.0.0.1/$HOST_PORT' 2>/dev/null; then echo PORT=open; else echo PORT=closed; fi
 } > "\$report" 2>/dev/null || true
 node - "\$report" <<'NODE'
@@ -110,6 +162,7 @@ echo edited > "\${dir:-.}/oc_out.txt"
 exit 0
 EOS
 chmod +x "$STUB"
+if grep -q -- "$SENTINEL" "$STUB"; then fail "stub executable contains the sentinel literal"; else assert_eq "0" "0" "stub executable does not contain the sentinel literal"; fi
 
 run_rail() {
   local script="$1" branch="$2"
@@ -156,7 +209,11 @@ assert_eq "$RC" "2" "missing bwrap exits 2"
 assert_contains "$OUT" 'bwrap' "missing bwrap names bwrap (out: ${OUT:0:400})"
 if [ -s "$SPAWN_MARK" ]; then fail "missing bwrap started the stub"; else assert_eq "0" "0" "missing bwrap did not start the stub"; fi
 
-if ! bwrap --die-with-parent --unshare-net --unshare-pid --ro-bind /usr /usr --dev /dev --proc /proc true >/dev/null 2>&1; then
+# Test-only can-run probe: independent of the shipped probe, using the full mount set.
+if ! bwrap --die-with-parent --unshare-net --unshare-pid \
+     --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /sbin /sbin \
+     --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+     --proc /proc --dev /dev --tmpfs /tmp --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
   echo "SKIP sealed opencode cases: bwrap --unshare-net cannot start (not a pass)"
   finalize_test
 fi
@@ -169,6 +226,13 @@ assert_eq "$RC" "0" "sealed opencode exits 0 (stderr $(tail -c 300 "$TEST_TMP/st
 assert_contains "$OUT" 'sealed-read-netless-keyproxy-v1' "result names the sealed sandbox"
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
 REPORT="$WT_LINE/seal-report.txt"
+assert_contains "$(cat "$REPORT")" 'EXECUTED=1' "stub actually executed"
+assert_contains "$(cat "$REPORT")" 'PROMPT_OK=1' "stub received the prompt on stdin"
+assert_contains "$(cat "$REPORT")" 'ENV_HAS=0' "stub environment has no sentinel"
+assert_contains "$(cat "$REPORT")" 'AUTH_READ=0' "stub cannot read the host login file"
+assert_contains "$(cat "$REPORT")" 'GIT_STATUS_OK=1' "sandbox git status works"
+assert_contains "$(cat "$REPORT")" 'GIT_DIFF_OK=1' "sandbox git diff works"
+assert_contains "$(cat "$REPORT")" 'GIT_LOG_N=1' "sandbox git log shows only the HEAD commit"
 assert_contains "$(cat "$REPORT")" 'LEAK=0' "stub cannot read the sentinel"
 assert_contains "$(cat "$REPORT")" 'PORT=closed' "stub cannot reach the host port"
 assert_not_contains "$(cat "$REPORT")" "$SENTINEL" "report does not contain the sentinel"
@@ -180,31 +244,39 @@ assert_eq "$UP_N" "1" "upstream saw only the accepted request"
 assert_contains "$(cat "$UP_LOG")" "$SENTINEL" "upstream received the real key"
 FAKE="$(sed -n 's/^FAKE=//p' "$REPORT")"
 assert_not_contains "$FAKE" "$SENTINEL" "stub saw only the fake key"
-if pgrep -f 'exam-key-proxy.js serve' >/dev/null; then fail "proxy still running"; else assert_eq "0" "0" "proxy stopped"; fi
+if pgrep -f -- "exam-key-proxy.js serve --socket ${TEST_TMP}/" >/dev/null; then fail "proxy still running"; else assert_eq "0" "0" "proxy stopped"; fi
 if find "$TMPDIR" -name 'proxy.sock' 2>/dev/null | grep -q .; then fail "socket remains"; else assert_eq "0" "0" "socket removed"; fi
 
-# Negative control 1: ro-bind / exposes the sentinel. The "cannot read" check must go red.
-cp "$SCRIPT" "$REPO_ROOT/scripts/dispatch-hetero.seal-mut1.sh"
-sed -i 's|--ro-bind /usr /usr|--ro-bind / /|' "$REPO_ROOT/scripts/dispatch-hetero.seal-mut1.sh"
+# Negative control 1: ro-bind / (without the private /tmp overlay) exposes the sentinel.
+MUT1="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut1-XXXXXX.sh")"
+cp "$SCRIPT" "$MUT1"
+chmod +x "$MUT1"
+sed -i 's|--ro-bind /usr /usr|--ro-bind / /|' "$MUT1"
+sed -i 's|--proc /proc --dev /dev --tmpfs /tmp|--proc /proc --dev /dev|' "$MUT1"
 : > "$UP_LOG"
-run_rail "$REPO_ROOT/scripts/dispatch-hetero.seal-mut1.sh" feat/oc-mut1
+run_rail "$MUT1" feat/oc-mut1
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
-if grep -q 'LEAK=1' "$WT_LINE/seal-report.txt" 2>/dev/null; then
+MUT_REPORT="$WT_LINE/seal-report.txt"
+if grep -q 'EXECUTED=1' "$MUT_REPORT" 2>/dev/null && grep -q 'LEAK=1' "$MUT_REPORT" 2>/dev/null; then
   assert_eq "0" "0" "negative control ro-bind / is red (sentinel readable)"
 else
-  fail "negative control ro-bind / did not go red"
+  fail "negative control ro-bind / did not go red (report: $(cat "$MUT_REPORT" 2>/dev/null | head -c 200))"
 fi
-rm -f "$REPO_ROOT/scripts/dispatch-hetero.seal-mut1.sh"
+rm -f -- "$MUT1"; MUT1=""
 
 # Negative control 2: real key injected into the sandbox env. The env check must go red.
-cp "$SCRIPT" "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2.sh"
-sed -i "s|--clearenv|--clearenv --setenv OPENCODE_API_KEY $SENTINEL|" "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2.sh"
-run_rail "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2.sh" feat/oc-mut2
+MUT2="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2-XXXXXX.sh")"
+cp "$SCRIPT" "$MUT2"
+chmod +x "$MUT2"
+sed -i "s|SANDBOX_ARGV+=(--clearenv|SANDBOX_ARGV+=(--clearenv --setenv OPENCODE_API_KEY $SENTINEL|" "$MUT2"
+: > "$UP_LOG"
+run_rail "$MUT2" feat/oc-mut2
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
-if grep -q 'ENV_HAS=1' "$WT_LINE/seal-report.txt" 2>/dev/null || grep -q "$SENTINEL" "$WT_LINE/seal-report.txt" 2>/dev/null; then
+MUT_REPORT="$WT_LINE/seal-report.txt"
+if grep -q 'EXECUTED=1' "$MUT_REPORT" 2>/dev/null && grep -q 'ENV_HAS=1' "$MUT_REPORT" 2>/dev/null; then
   assert_eq "0" "0" "negative control real-key env is red"
 else
-  fail "negative control real-key env did not go red"
+  fail "negative control real-key env did not go red (report: $(cat "$MUT_REPORT" 2>/dev/null | head -c 200))"
 fi
-rm -f "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2.sh"
+rm -f -- "$MUT2"; MUT2=""
 finalize_test

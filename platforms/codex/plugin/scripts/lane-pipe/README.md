@@ -11,12 +11,33 @@ cd scripts/lane-pipe
   --repo "$HOME/src/target" --hetero-clone "$HOME/src/target-dispatch" \
   --worktree-root "$HOME/worktrees" --state-dir "$HOME/.local/state/lanes" \
   --endpoint qwen4_35b_local --model qwen4-a3b --quota 4
+./install.sh --seat host/seat --session "$FLEET_SESSION" \
+  --repo "$HOME/src/target" --hetero-clone "$HOME/src/target-dispatch" \
+  --worktree-root "$HOME/worktrees" --state-dir "$HOME/.local/state/lanes" \
+  --endpoint qwen4_35b_local --model qwen4-a3b --quota 4 --dry-run
+./install.sh --seat host/seat --session "$FLEET_SESSION" \
+  --repo "$HOME/src/target" --hetero-clone "$HOME/src/target-dispatch" \
+  --worktree-root "$HOME/worktrees" --state-dir "$HOME/.local/state/lanes" \
+  --endpoint qwen4_35b_local --model qwen4-a3b --quota 4 --apply
 ./queue-owner.sh --dry-run
 ./queue-owner-sup.sh
 ```
 
 The installer checks dispatch, Fleet, Node, Git and gateway reachability.
-Repeat the same flags to check for drift. Use Bash, Node 20.10+, flock and
+Repeat the same flags to check for drift. `--dry-run` prints the systemd
+`--user` refill-sweep unit files and writes nothing. `--apply` writes
+`refill-sweep.service` and `refill-sweep.timer` under
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`. The timer interval is
+`SWEEP_INTERVAL_S` from the seat config (default 60). `ExecStart` is the
+absolute path of this checkout's `scripts/refill-sweep.sh`. After the unit
+files exist, a later install reports drift and exits non-zero when either
+file differs; it does not rewrite them. Enable the timer yourself with
+`systemctl --user daemon-reload` and
+`systemctl --user enable --now refill-sweep.timer`. `OnActiveSec=30s` starts
+the first sweep after enable, including when the user manager comes up more
+than 30 seconds after boot. `OnBootSec=` still fires after reboot.
+`Persistent=true` is kept on the unit; it only catches missed runs when
+`OnCalendar=` is set. Use Bash, Node 20.10+, flock and
 GNU coreutils. The review pipeline needs the target's Fleet deploy scripts
 for regating. Missing gates block the lane. Ready and blocked results go to
 `queue-{ready,blocked}.txt` in the state directory. The owner does not merge
@@ -43,6 +64,9 @@ and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
   LIVE_SHA overrides it. Unknown deployment needs separate evidence.
 * LANE_TARGET is the quota for owner repairs. Set the hub's ticket-run quota
   accordingly. Only the hub supplies new tickets.
+* SWEEP_INTERVAL_S is the refill-sweep timer period in seconds. The installer
+  writes the default from `common.sh` and later reads the value back from the
+  seat config.
 
 For each hub ticket-run event, invoke
 `OWNER_MODE=1 ./launch.sh local TASK SHORT BRIEF [BASE]` or

@@ -80,10 +80,71 @@ server.listen(0, '127.0.0.1', async () => {
     assert.equal(fs.statSync(cfg).ino,before.ino)
     assert.equal(fs.statSync(cfg).mtimeMs,before.mtimeMs)
     assert.equal(fs.statSync(path.dirname(cfg)).mtimeMs,directory.mtimeMs)
-    await execFile('bash',['-euc','source common.sh; [[ "$WORKTREE_ROOT" == "$HOME/work trees" && "$LANE_TARGET" == 2 && "$SESSION" == example ]]'],{env})
+    await execFile('bash',['-euc','source common.sh; [[ "$WORKTREE_ROOT" == "$HOME/work trees" && "$LANE_TARGET" == 2 && "$SESSION" == example && "$SWEEP_INTERVAL_S" == 60 ]]'],{env})
     env.LANE_PIPE_CONFIG = root+'/custom.env'
     await install()
     assert.ok(fs.existsSync(env.LANE_PIPE_CONFIG))
+    env.LANE_PIPE_CONFIG = cfg
+    const unitDir = root+'/systemd/user'
+    const servicePath = unitDir+'/refill-sweep.service'
+    const timerPath = unitDir+'/refill-sweep.timer'
+    const sweepAbs = path.resolve('../..','scripts/refill-sweep.sh')
+    const installEnv = {...env, GIT_CONFIG_GLOBAL:root+'/.gitconfig'}
+    const snapshotTree = dir => {
+      if (!fs.existsSync(dir)) return []
+      const out = []
+      const walk = p => {
+        for (const name of fs.readdirSync(p)) {
+          const child = p+'/'+name
+          const st = fs.statSync(child)
+          out.push(child+':'+st.mtimeMs+':'+st.size)
+          if (st.isDirectory()) walk(child)
+        }
+      }
+      walk(dir)
+      return out.sort()
+    }
+    const beforeDry = snapshotTree(root)
+    const dry = await execFile('bash',[...args,'--dry-run'],{env:installEnv})
+    assert.match(dry.stdout,/refill-sweep\.service/)
+    assert.match(dry.stdout,/refill-sweep\.timer/)
+    assert.match(dry.stdout,new RegExp('ExecStart=.*'+sweepAbs.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')))
+    assert.deepEqual(snapshotTree(root), beforeDry, '--dry-run wrote files')
+    assert.ok(!fs.existsSync(servicePath) && !fs.existsSync(timerPath), '--dry-run created unit files')
+    const applied = await execFile('bash',[...args,'--apply'],{env:installEnv})
+    assert.ok(fs.existsSync(servicePath) && fs.existsSync(timerPath), applied.stdout)
+    const service = fs.readFileSync(servicePath,'utf8')
+    const timer = fs.readFileSync(timerPath,'utf8')
+    assert.match(service, new RegExp('^ExecStart=.*'+sweepAbs.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'m'))
+    assert.ok(service.includes(sweepAbs), service)
+    assert.match(timer, /^OnUnitActiveSec=60s$/m)
+    assert.match(timer, /^OnActiveSec=/m)
+    assert.match(timer, /^Persistent=true$/m)
+    assert.match(timer, /^WantedBy=timers\.target$/m)
+    const rerun = await execFile('bash',[...args,'--apply'],{env:installEnv})
+    assert.match(rerun.stdout,/unchanged/)
+    assert.doesNotMatch(rerun.stdout,/drift/)
+    const mutated = service.replace('Type=oneshot','Type=oneshotX')
+    assert.notEqual(mutated, service)
+    fs.writeFileSync(servicePath, mutated)
+    const drifted = await execFile('bash',[...args,'--apply'],{env:installEnv}).then(
+      ()=>{throw new Error('install succeeded despite mutated unit')},
+      e=>{
+        assert.notEqual(e.code,0)
+        assert.match(String(e.stdout)+String(e.stderr),/drift/)
+        return e
+      })
+    assert.ok(drifted)
+    fs.writeFileSync(servicePath, service)
+    fs.writeFileSync(cfg, fs.readFileSync(cfg,'utf8').replace(/SWEEP_INTERVAL_S=.*/,'SWEEP_INTERVAL_S=90'))
+    fs.unlinkSync(timerPath)
+    fs.unlinkSync(servicePath)
+    await execFile('bash',[...args,'--apply'],{env:installEnv})
+    assert.match(fs.readFileSync(timerPath,'utf8'), /^OnUnitActiveSec=90s$/m)
+    fs.writeFileSync(cfg, fs.readFileSync(cfg,'utf8').replace(/SWEEP_INTERVAL_S=.*/,'SWEEP_INTERVAL_S=60'))
+    fs.unlinkSync(timerPath)
+    fs.unlinkSync(servicePath)
+    await execFile('bash',[...args,'--apply'],{env:installEnv})
     server.close()
     await assert.rejects(install(),e=>e.code===1 && e.stdout.includes('gateway failed'))
     console.log('PASS installer')

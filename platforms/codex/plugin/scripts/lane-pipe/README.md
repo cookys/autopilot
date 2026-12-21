@@ -93,6 +93,48 @@ the child and hands only committed work to the pipe; a boundary_rejected
 receipt rides the retry chain and never reaches the pipe, whether or not it
 carried a commit.
 
+## 24h cutover and rollback
+
+Switch a seat onto the shared pipe only after the private schedulers are
+stopped. Order, from `project/plans/2026-12-19-lane-pipe-cutover.md` §5:
+
+1. Merge the shared path (u1–u4) before the window opens.
+2. Stop the private schedulers before enabling the shared sweep: `sched.sh`,
+   `refill.sh`, private `queue-owner*`, `pipe.sh`, `pipe2.sh`, `pipe3.sh`,
+   `pipe4.sh`, `pipe-queue.sh`, `repipe.sh`, and their timers. Confirm the
+   process count is 0 and `sched.log` is not growing. Archive the private
+   directory. Only then enable `refill-sweep.timer` and `--target`. The repo
+   `queue-owner*.sh` stubs are not started.
+3. Run 24 hours on the shared path, including one restart that does not drain
+   first: kill one in-flight pipe after its candidate commit exists and before
+   merge, then restart the seat. Record task, SHA, and child identity.
+4. Judge the window with the read-only table, not by memory:
+
+```bash
+node scripts/lane-pipe/readback.js --state "$STATE"
+```
+
+The script reads the state directory and prints nine rows (`cost`, `overage`,
+`refill_converge`, `redispatch`, `orphan`, `dual_run`, `repair`, `restart`,
+`readback`), each `pass` or `fail` with an evidence path, then `sample`, then
+`GO` or `NO-GO`. Exit 0 is `GO`. Exit 1 is `NO-GO`. It does not write the
+state directory. Fewer than five terminal tickets in `outs/` is `NO-GO`.
+
+Rollback, only after `NO-GO`, and only in this order:
+
+1. Freeze the shared timer and the hook's new admissions. Census must show
+   no reserved slot waiting to start.
+2. Reconcile in-flight work (committed tip, completion row, child identity)
+   before disposing leases.
+3. Confirm the shared scheduler process and timer are 0.
+4. Only then restore the archived private directory and start the private
+   scheduler.
+
+Starting the private scheduler while the shared pipe is still up is `NO-GO`
+(`dual_run`). After the private scheduler is up, the shared pipe must stay
+stopped. Evidence is `rollback-order.jsonl` (`shared_start`, `shared_stop`,
+`private_start`, `private_stop`) plus `process-audit.json`.
+
 ## Offline tests
 
 ```bash

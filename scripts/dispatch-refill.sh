@@ -51,10 +51,12 @@
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
 #   Nothing startable → exit 0 printing `refill: none`.
 #   "Already someone is doing it" (01MAABG6GCXMNHST5SP19J9SYR) is checked BEFORE the
-#   merged-check: (1) any origin branch — not the rail's own feat/auto-<id8>[-rN] names,
-#   whose rotation logic owns them — whose commits AHEAD of origin/develop carry the
-#   ticket's full 26-char `Fleet-Task: <id>` trailer is in flight: the candidate is skipped
-#   (pinned: refused non-zero) with the reason `already_in_flight_branch=<branch>` printed.
+#   merged-check: (1) any local or remote branch (`git for-each-ref refs/heads refs/remotes`)
+#   — not the rail's own feat/auto-<id8>[-rN] names, whose rotation logic owns them — whose
+#   commits AHEAD of origin/develop carry the ticket's full 26-char `Fleet-Task: <id>`
+#   trailer is in flight: the candidate is skipped (pinned: refused non-zero) with the
+#   reason `already_in_flight_branch=<ref>` printed. Local heads report as `<branch>`;
+#   remotes keep the origin-era `<remote>/<branch>` form.
 #   If that check's own git queries fail or time out (undecidable), the candidate is
 #   skipped/refused with the reason `in_flight_check_unreadable` — fail closed, the same way
 #   a failed merged-check refuses; a "not in flight" answer bought with a dead git could
@@ -67,6 +69,11 @@
 #   refused/unclassified stays re-dispatchable (the depth0-E engine swap is that path's own);
 #   an unresolvable kind fails closed, with the kind named in the printed reason when the
 #   records carry it. Pinned: refused with the reason; queue: the candidate is skipped.
+#   (3) the same runs-dir records (manifests and dispatch-ticket job files) are scanned for
+#   a SAME-ticket run whose status is not terminal and whose pid is still alive (kill -0;
+#   EPERM counts alive). A hit skips/refuses with `already_running_run=<run_id>`. A dead
+#   pid is not a live run. An unreadable scan fails closed with `in_flight_check_unreadable`,
+#   the same way (1) does.
 #
 # PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state rule runs against the
 #   pinned ticket's OWN `fleet task show <id> --json` row before any claim. The refillable states
@@ -905,13 +912,14 @@ resolve_default_engine() {
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
-# in_flight_branch <id> — "already someone is doing it", part 1 (01MAABG6GCXMNHST5SP19J9SYR):
-# an origin branch — NOT the rail's own feat/auto-<id8>[-rN] names, whose rotation logic owns
-# them — whose commits AHEAD of origin/develop carry the ticket's full 26-char
-# `Fleet-Task: <id>` trailer. Prints the branch refname on stdout.
+# in_flight_branch <id> — "already someone is doing it", part 1 (01MAABG6GCXMNHST5SP19J9SYR)
+# and part 4 (01MAB4TSQE24N4SFS0WMAHDZZD): any local or remote branch — NOT the rail's own
+# feat/auto-<id8>[-rN] names, whose rotation logic owns them — whose commits AHEAD of
+# origin/develop carry the ticket's full 26-char `Fleet-Task: <id>` trailer. Prints the
+# refname on stdout (local heads as `<branch>`, remotes as `<remote>/<branch>`).
 #   rc 0 — such a branch exists; the caller skips (queue) or refuses (pinned) the dispatch.
 #   rc 1 — no such branch: the refs were read and the ahead-walk found no trailer commit.
-#   rc 2 — UNDECIDABLE: a git query (for-each-ref, rev-parse, log, branch --contains) failed or
+#   rc 2 — UNDECIDABLE: a git query (for-each-ref, rev-parse, log, contains) failed or
 #          timed out. The caller must skip/refuse the candidate — fail closed, the same way the
 #          merged-check refuses on its own git failure — a "not in flight" answer bought with a
 #          dead git could re-dispatch work that is on a foreign branch right now.
@@ -920,34 +928,46 @@ resolve_default_engine() {
 # one — the contains-walk would then see only the auto ref, the name filter would skip it,
 # and the foreign branch would go unseen. (The filter in the contains-loop stays: the found
 # sha may sit on an auto ref AND a foreign ref at once.) One pass over the union of every
-# remaining origin branch's ahead commits filtered on the ticket's OWN trailer (the full id —
-# a shorter or foreign id never matches); a merged (behind develop) trailer is not in flight
-# — that is the merged-check's own job.
+# remaining local/remote branch's ahead commits filtered on the ticket's OWN trailer (the
+# full id — a shorter or foreign id never matches); a merged (behind develop) trailer is not
+# in flight — that is the merged-check's own job. Remotes are preferred when naming a hit so
+# an already-pushed origin branch keeps the historical `origin/<branch>` report.
 # `git log -n 1`, never `| head -n 1`: under set -o pipefail a second ahead trailer commit
 # (enough output that git log flushes more than once) makes git log die of SIGPIPE once head
 # exits, the pipeline goes non-zero, and a `|| sha=""` fallback would clear a real match —
 # re-dispatching live in-flight work.
 in_flight_branch() { # <id>
-  local id="$1" refs sha ref id8 contains
-  refs="$(timeout 15 git -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/remotes/origin/ 2>/dev/null)" || return 2
+  local id="$1" refs sha ref id8 contains report
+  refs="$(timeout 15 git -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/heads refs/remotes 2>/dev/null)" || return 2
   [ -n "$refs" ] || return 1
   timeout 15 git -C "$REPO_ROOT" rev-parse --verify -q origin/develop >/dev/null 2>&1 || return 2
   id8="$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
   # the rail's own auto refs do not witness "someone else is doing it": excluded before the
   # walk (newest-first shadowing), and only a definitive empty set means "no foreign branch"
-  refs="$(printf '%s\n' "$refs" | grep -Ev "^refs/remotes/origin/feat/auto-${id8}(-r.*)?$" || true)"
+  refs="$(printf '%s\n' "$refs" | grep -Ev "^refs/heads/feat/auto-${id8}(-r.*)?$|^refs/remotes/[^/]+/feat/auto-${id8}(-r.*)?$|^refs/remotes/[^/]+/HEAD$" || true)"
   [ -n "$refs" ] || return 1
   sha="$(timeout 60 git -C "$REPO_ROOT" log -n 1 --format='%H' --fixed-strings --grep="Fleet-Task: $id" $refs ^origin/develop 2>/dev/null)" || return 2
   [ -n "$sha" ] || return 1
-  contains="$(timeout 20 git -C "$REPO_ROOT" branch -r --contains "$sha" --format='%(refname)' 2>/dev/null)" || return 2
+  contains="$(timeout 20 git -C "$REPO_ROOT" for-each-ref --contains "$sha" --format='%(refname)' refs/remotes refs/heads 2>/dev/null)" || return 2
+  report=""
   for ref in $contains; do
-    ref="${ref#refs/remotes/}"   # branch -r names them refs/remotes/origin/...; the report uses origin/...
     case "$ref" in
-      "origin/HEAD"|"origin/feat/auto-$id8"|"origin/feat/auto-$id8"-r*) continue ;;
+      refs/remotes/*/HEAD|refs/heads/feat/auto-"$id8"|refs/heads/feat/auto-"$id8"-r*|refs/remotes/*/feat/auto-"$id8"|refs/remotes/*/feat/auto-"$id8"-r*) continue ;;
     esac
-    printf '%s' "$ref"
-    return 0
+    case "$ref" in
+      refs/remotes/*) report="${ref#refs/remotes/}" ;;
+      refs/heads/*)   [ -n "$report" ] || report="${ref#refs/heads/}" ;;
+      *) continue ;;
+    esac
+    # Prefer a remote name when the same SHA sits on both a remote and a local head.
+    case "$ref" in
+      refs/remotes/*) printf '%s' "$report"; return 0 ;;
+    esac
   done
+  if [ -n "$report" ]; then
+    printf '%s' "$report"
+    return 0
+  fi
   return 1
 }
 
@@ -1010,6 +1030,75 @@ noop_equivalent_holds() { # <id>
   ' "$1" "$REPO_ROOT" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
 }
 
+# live_running_run <id> — "already someone is doing it", part 3 (01MAB4TSQE24N4SFS0WMAHDZZD):
+# a same-ticket run whose EXISTING per-run record (the manifests and dispatch-ticket job
+# files under the runs dir — the same source part 2 reads) is not terminal AND whose pid
+# still answers kill -0. Prints the run_id on stdout.
+#   rc 0 — such a live run exists; the caller skips (queue) or refuses (pinned).
+#   rc 1 — no live run: records were read, none matched ticket+unterminated+live pid.
+#   rc 2 — UNDECIDABLE: a runs dir or record could not be read. Fail closed, same as
+#          in_flight_branch rc 2 (`in_flight_check_unreadable`).
+# A missing runs dir is "no records", not unreadable. A dead pid is not a live run.
+live_running_run() { # <id>
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [id, dirList] = process.argv.slice(1);
+    const alive = (pid) => {
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      try { process.kill(pid, 0); return true; }
+      catch (err) { return !!(err && err.code === "EPERM"); }
+    };
+    const pidOf = (v) => {
+      if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
+      if (typeof v === "string" && /^[0-9]+$/.test(v) && Number(v) > 0) return Number(v);
+      return 0;
+    };
+    const terminalManifest = (m) => {
+      if (m.ended_at !== null && m.ended_at !== undefined && String(m.ended_at) !== "") return true;
+      if (m.final_status !== null && m.final_status !== undefined && String(m.final_status) !== "") return true;
+      return false;
+    };
+    let hit = "";
+    for (const dir of dirList.split(":")) {
+      if (!dir) continue;
+      let names;
+      try { names = fs.readdirSync(dir); }
+      catch (err) {
+        if (err && err.code === "ENOENT") continue;
+        process.exit(2);
+      }
+      for (const n of names) {
+        const isManifest = n.endsWith(".manifest.json");
+        const isJob = /^dispatch-ticket-[0-9A-HJKMNP-TV-Z]{26}\.json$/.test(n);
+        if (!isManifest && !isJob) continue;
+        const p = path.join(dir, n);
+        let raw, m;
+        try { raw = fs.readFileSync(p, "utf8"); m = JSON.parse(raw); }
+        catch { process.exit(2); }
+        if (!m || typeof m !== "object" || Array.isArray(m)) process.exit(2);
+        if (isManifest) {
+          if (String(m.fleet_task || "") !== id) continue;
+          if (terminalManifest(m)) continue;
+          if (!alive(pidOf(m.pid))) continue;
+          hit = typeof m.run_id === "string" && m.run_id ? m.run_id : n.replace(/\.manifest\.json$/, "");
+          break;
+        }
+        const jobId = typeof m.ticket === "string" ? m.ticket : (typeof m.fleet_task === "string" ? m.fleet_task : n.slice("dispatch-ticket-".length, -".json".length));
+        if (jobId !== id) continue;
+        const term = typeof m.terminal === "string" ? m.terminal.trim() : "";
+        if (term && term !== "running") continue;
+        if (!alive(pidOf(m.pid))) continue;
+        hit = typeof m.run_id === "string" && m.run_id ? m.run_id : ("dispatch-ticket-" + id);
+        break;
+      }
+      if (hit) break;
+    }
+    if (!hit) process.exit(1);
+    process.stdout.write(hit);
+    process.exit(0);
+  ' "$1" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
+}
+
 # One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
 # failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
 # re-dispatch work that may already be merged. rc 3 = merged. The pick, the claim walk and the
@@ -1017,18 +1106,28 @@ noop_equivalent_holds() { # <id>
 # The timeout is load-bearing: the checker runs git against a possibly wedged index (or
 # filesystem), and a stuck git would otherwise hang refill forever — with a slot already held on
 # the claim walk, cutting the global cap of N until the process dies. Any non-zero (124 too) skips.
-# The two "already in flight" gates above run FIRST: an in-flight branch and a finished no_op
-# result refuse the dispatch before the merged-check is even asked. An in-flight check that is
-# itself UNDECIDABLE (git failed/timed out — in_flight_branch rc 2) skips the candidate too:
+# The "already in flight" gates above run FIRST: an in-flight branch, a live same-ticket
+# run, and a finished no_op result refuse the dispatch before the merged-check is even
+# asked. An in-flight check that is itself UNDECIDABLE (git failed/timed out —
+# in_flight_branch rc 2 — or the live-run scan unreadable) skips the candidate too:
 # fail closed, the same way a failed merged-check does.
 candidate_is_startable() { # <id>
-  local ib ibrc np
+  local ib ibrc lr lrrc np
   ib="$(in_flight_branch "$1")"; ibrc=$?
   if [ "$ibrc" -eq 0 ]; then
     echo "refill: skip task=$1 reason=already_in_flight_branch=$ib" >&2
     return 1
   fi
   if [ "$ibrc" -ge 2 ]; then
+    echo "refill: skip task=$1 reason=in_flight_check_unreadable" >&2
+    return 1
+  fi
+  lr="$(live_running_run "$1")"; lrrc=$?
+  if [ "$lrrc" -eq 0 ]; then
+    echo "refill: skip task=$1 reason=already_running_run=$lr" >&2
+    return 1
+  fi
+  if [ "$lrrc" -ne 1 ]; then
     echo "refill: skip task=$1 reason=in_flight_check_unreadable" >&2
     return 1
   fi
@@ -1387,17 +1486,24 @@ if [ -n "$TASK_PIN" ]; then
     pinned_to_other_seat) echo "refill: skip task=$pick_id reason=pinned_to_other_seat" >&2; pinned_refusal "pinned_to_other_seat" ;;
     *) pinned_refusal "state not dispatchable ($pinned_verdict)" ;;
   esac
-  # The two "already in flight" gates get their OWN refusal reason on the pinned path (the relay
+  # The "already in flight" gates get their OWN refusal reason on the pinned path (the relay
   # must see WHY the leased ticket was not dispatched — a generic merged-check refusal would
   # name the wrong cause). The same gates re-run inside candidate_is_startable below; on a hit
   # the explicit refusal above has already exited, so the re-run only pays for the clean case.
-  # An UNDECIDABLE in-flight check (rc 2: git failed/timed out) refuses too — fail closed, the
-  # same way the merged-check refusal below treats its own undecidability.
+  # An UNDECIDABLE in-flight check (git failed/timed out, or the live-run scan unreadable)
+  # refuses too — fail closed, the same way the merged-check refusal below treats its own
+  # undecidability.
   ib="$(in_flight_branch "$pick_id")"; ibrc=$?
   if [ "$ibrc" -eq 0 ]; then
     pinned_refusal "already_in_flight_branch=$ib (a branch ahead of origin/develop carries the Fleet-Task trailer; not re-dispatched)"
   elif [ "$ibrc" -ge 2 ]; then
     pinned_refusal "in_flight_check_unreadable (the in-flight git check failed or timed out; fail closed, not re-dispatched)"
+  fi
+  lr="$(live_running_run "$pick_id")"; lrrc=$?
+  if [ "$lrrc" -eq 0 ]; then
+    pinned_refusal "already_running_run=$lr (a same-ticket run is still alive; not re-dispatched)"
+  elif [ "$lrrc" -ne 1 ]; then
+    pinned_refusal "in_flight_check_unreadable (the live-run scan failed; fail closed, not re-dispatched)"
   fi
   if np="$(noop_equivalent_holds "$pick_id")"; then
     pinned_refusal "last dispatch result was no_op ($np); re-dispatch stopped"

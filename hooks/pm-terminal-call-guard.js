@@ -14,20 +14,23 @@
  * `task-id-variable`, 01M9REQBEPA0D22J8S571AVPSF PM ruling). Literal calls, queries and text that
  * merely quotes the words all pass.
  *
- * Task id (hook-slim C4, PM ruling 01M99DS50K point 7): a full 26-char id passes as before. A shorter id is a prefix:
- * it is matched ONLY against the local read cache (`tasks --all --json`, fresh <= 60 s, status 0) and never starts a
- * hub read (`fleet tasks` or `fleet task show`) for a short id. Exactly one task -> allowed, and the checks below use
- * the full id. No task or two or more tasks refuses the write; an unreadable id list allows and logs the reason.
+ * Task id (hook-slim C4, PM ruling 01M99DS50K point 7; narrowed in 01MAAYRZQ01EM3ZDA3YKX3DQ5V): a full 26-char id
+ * passes as before. A shorter id is a prefix matched ONLY against the local read cache (`tasks --all --json`, fresh
+ * <= 60 s, status 0) and never starts a hub read. Exactly one task -> allowed, and the checks below use the full id.
+ * Empty id, a non-prefix word, no match, several matches, or an unreadable list: the call is allowed and one
+ * `prefix-unknown` audit row is written; fleet itself refuses an unknown id (`task_unknown`, zero writes).
+ * `fleet task cancel|accept|reject --help|-h` is not a terminal call.
  *
  * Removed in C4 (format rules, 224 of 331 blocks in the PM audit): the 26-char requirement, the mandatory
  * `殘餘:` destination line of a cancel note and its one-destination / successor-format rules, and the refusal of an
  * accept whose closing text contains 建議 / 下一步 / 後續 without a follow-up task (false block 01M9673ZNBAV9Y1YJDVM5ATQRZ).
  * Removed in 01MA7R9VKD (del-pmacc lane): the accept pre-check that every done_when item carries an evidence
  * ref (attach first, then accept) and the whole waive channel that exempted an item from it — 16.9 blocks a
- * day, 0 true intercepts (astra trio H18). Kept: a `--successor` or MCP `successor` is upper-cased and must
- * already be the full 26 characters (a short value refuses this one call and is not prefix-resolved). A
- * successor named that way, or by a `殘餘: successor:` line, must not be the cancelled task itself, and the
- * show-based checks: cancel `併入 <id>` / `merge into <id>` / successor targets must exist and not be
+ * day, 0 true intercepts (astra trio H18). Removed in 01MAAYRZQ01EM3ZDA3YKX3DQ5V: the prefix-resolution
+ * refusals (empty / non-prefix / not found / not unique) and the successor 26-char refusal — fleet validates
+ * ids at the writer. Kept: a `--successor` or MCP `successor` is upper-cased; a successor named that way, or
+ * by a `殘餘: successor:` line, must not be the cancelled task itself (including a short prefix of it), and
+ * the show-based checks: cancel `併入 <id>` / `merge into <id>` / successor targets must exist and not be
  * terminal. Class: action-guard (docs/dev/hook-gate-classes.md): an unreadable `task show` in those checks
  * allows this call and logs the id and reason.
  *
@@ -69,8 +72,10 @@ function terminalCall(words) {
   let note = null;
   let successor;
   let dropReason;
+  let help = false;
   for (let m = k + 2; m < w.length; m += 1) {
     const t = w[m].text;
+    if (t === '--help' || t === '-h') { help = true; continue; }
     if (t === '--note' && w[m + 1]) { note = w[m + 1].text; m += 1; continue; }
     if (t.startsWith('--note=')) { note = t.slice(7); continue; }
     if (t === '--successor' || t.startsWith('--successor=')) {
@@ -88,6 +93,8 @@ function terminalCall(words) {
     if (t.startsWith('-')) continue;
     if (id === null) id = w[m];
   }
+  // `--help` / `-h` with no task id is a usage request, not a terminal write.
+  if (help && id === null) return null;
   return {
     verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note, successor, dropReason,
     dynVerb: verb === '?' || dynSub,
@@ -155,22 +162,32 @@ function cancelNote(note) {
   return ctxRaw || n;
 }
 
-// A successor flag or MCP field is not a prefix. Upper-case it and require the full 26 characters.
-// A short value is refused; it is not resolved from the cache. Empty is left for the caller to skip.
+// A successor flag or MCP field is upper-cased. Empty is left for the caller to skip.
+// Fleet validates that a named successor exists; this guard only keeps successor != cancelled task.
 function canonicalSuccessor(raw) {
   const shown = String(raw).trim();
-  const id = shown.toUpperCase();
-  if (!ID26.test(id)) return { refuse: `successor「${shown || '（空）'}」不是完整 26 碼單號。請改用完整 26 碼單號再試` };
-  return { id };
+  return { id: shown.toUpperCase() };
+}
+
+function sameTaskId(a, b) {
+  const x = String(a || '').trim().toUpperCase();
+  const y = String(b || '').trim().toUpperCase();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  // A short successor that is a prefix of the cancelled full id is still the same task.
+  if (ID26.test(x) && ID_PREFIX.test(y) && x.startsWith(y)) return true;
+  if (ID26.test(y) && ID_PREFIX.test(x) && y.startsWith(x)) return true;
+  return false;
 }
 
 // The `殘餘:` line is optional (C4). When a successor is named, by flag / MCP field or by that line, it must not be the
-// cancelled task itself; nothing else about the note's form is checked. Both ids are full 26-character upper-case
-// by the time this runs (the cancelled id may have been prefix-resolved; the successor is never prefix-resolved).
+// cancelled task itself; nothing else about the note's form is checked.
 function checkDisposition(c, problems) {
   const dests = destinations(cancelNote(c.note));
   const succ = c.successor !== undefined && c.successor !== null ? String(c.successor).trim().toUpperCase() : '';
-  if ((succ && succ === c.id) || dests.some((d) => d.kind === 'successor' && d.id === c.id)) problems.push('successor 不能等於被取消的單號');
+  if ((succ && sameTaskId(succ, c.id)) || dests.some((d) => d.kind === 'successor' && sameTaskId(d.id, c.id))) {
+    problems.push('successor 不能等於被取消的單號');
+  }
 }
 
 const ID_PREFIX = /^[0-9A-HJKMNP-TV-Z]{1,25}$/;
@@ -203,38 +220,39 @@ function listAllDefault(env) {
 }
 
 // A shorter id is a prefix resolved ONLY from the local id list (never starts a hub read).
-// Returns { id } (unique 26-char id) or { refuse: text, unknown?: boolean } (not found / ambiguous / list unreadable).
+// Returns { id } (unique 26-char id) or { unknown: true, refuse: text } (empty / not a prefix /
+// not found / ambiguous / list unreadable). Unresolved ids are allowed; fleet refuses unknown ids.
 function resolvePrefix(prefix, env, deps) {
-  const p = String(prefix || '').toUpperCase();
-  if (!ID_PREFIX.test(p)) return { refuse: `單號「${prefix || '（空）'}」查不到（不是單號或單號前綴）` };
+  const raw = String(prefix || '');
+  const p = raw.toUpperCase();
+  if (!p) return { unknown: true, refuse: '單號「（空）」無法解析成唯一完整單號' };
+  if (!ID_PREFIX.test(p)) return { unknown: true, refuse: `單號「${raw}」不是單號或單號前綴` };
   let listed;
   try { listed = (deps.listAll || listAllDefault)(env); } catch (e) { listed = { ok: false, why: e && e.message }; }
   if (!listed || listed.ok !== true) {
     const why = (listed && listed.why) || 'list unreadable';
-    return { unknown: true, refuse: `狀態未知：無法讀取本機任務清單（${why}），不能解析單號前綴「${prefix}」。請改寫完整 26 碼單號再試` };
+    return { unknown: true, refuse: `狀態未知：無法讀取本機任務清單（${why}），不能解析單號前綴「${prefix}」。` };
   }
   const hits = [...new Set(listed.ids.filter((id) => id.toUpperCase().startsWith(p)))];
   if (hits.length === 1) {
-    return ID26.test(hits[0]) ? { id: hits[0] } : { unknown: true, refuse: `狀態未知：單號前綴「${prefix}」對應到無效單號「${hits[0]}」，請改寫完整 26 碼單號再試` };
+    return ID26.test(hits[0]) ? { id: hits[0] } : { unknown: true, refuse: `狀態未知：單號前綴「${prefix}」對應到無效單號「${hits[0]}」` };
   }
-  if (hits.length > 1) return { refuse: `單號前綴「${prefix}」不唯一，有 ${hits.length} 張：${hits.slice(0, 8).join('、')}${hits.length > 8 ? ' …' : ''}。寫長一點再試` };
-  return { refuse: `單號前綴「${prefix}」查不到任何單（未啟動 hub 查詢）；請改寫完整 26 碼單號再試` };
+  if (hits.length > 1) return { unknown: true, refuse: `單號前綴「${prefix}」不唯一，有 ${hits.length} 張：${hits.slice(0, 8).join('、')}${hits.length > 8 ? ' …' : ''}` };
+  return { unknown: true, refuse: `單號前綴「${prefix}」查不到任何單（未啟動 hub 查詢）` };
 }
 
-// A full 26-char id is already canonical. Anything shorter is a prefix of a task id and must
-// become that full id before equality and show checks, or stay unresolved and be refused.
+// A full 26-char id is already canonical. Anything shorter is a prefix: unique match becomes
+// that full id; otherwise the call is allowed and one prefix-unknown audit row is written.
 function applyResolvedId(raw, assign, problems, env, deps) {
   const s = String(raw);
   if (ID26.test(s)) return;
   const r = resolvePrefix(s, env, deps);
-  if (r.refuse) {
-    if (r.unknown) {
-      audit('prefix-unknown', 'allow', false, env);
-      logUnreadable(s, r.refuse);
-    } else problems.push(r.refuse);
-  } else if (r.id) {
+  if (r.id) {
     assign(r.id);
+    return;
   }
+  audit('prefix-unknown', 'allow', false, env);
+  logUnreadable(s, (r && r.refuse) || 'unresolved prefix');
 }
 
 function checkCall(c, problems, env, deps = {}) {
@@ -251,15 +269,10 @@ function checkCall(c, problems, env, deps = {}) {
     } else {
       applyResolvedId(c.id, (id) => { c.id = id; }, problems, env, deps);
     }
-    // The successor is not a prefix. Leave an empty one alone. A short or non-26 value is
-    // refused with a retry; it is not resolved, so it cannot escape the self-successor check
-    // by failing to equal the cancelled task's full id.
+    // Leave an empty successor alone. A short value is upper-cased and still compared to the
+    // cancelled task (sameTaskId), so a prefix of self cannot escape the self-successor check.
     if (c.verb === 'cancel' && c.successor !== undefined && c.successor !== null && String(c.successor).trim() !== '') {
-      const n = canonicalSuccessor(c.successor);
-      if (n.refuse) {
-        problems.push(n.refuse);
-        c.successor = undefined;
-      } else c.successor = n.id;
+      c.successor = canonicalSuccessor(c.successor).id;
     }
   }
   if (c.verb === 'cancel') checkDisposition(c, problems);
@@ -667,6 +680,10 @@ function showCheckProblems(c, env, deps, problems) {
     for (const d of destinations(note)) if (d.kind === 'successor') ids.add(d.id);
     const succNorm = c.successor !== undefined && c.successor !== null ? String(c.successor).trim().toUpperCase() : '';
     if (succNorm && ID26.test(succNorm)) ids.add(succNorm);
+    else if (succNorm) {
+      const resolved = resolvePrefix(succNorm, env, deps);
+      if (resolved.id) ids.add(resolved.id);
+    }
     ids.delete(c.id);
     for (const id of ids) {
       const r = show(id);

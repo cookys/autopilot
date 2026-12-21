@@ -6,11 +6,12 @@
  * starts opt-in-multiplexer (directly or as a post-tool-chain member) and
  * EVENT_TABLE names the stem for that tool.
  *
- * Only the three documented intentional removals below are exempt, and only
+ * Only the documented intentional removals below are exempt, and only
  * while their script is still absent on disk (a restored script regains
  * coverage and is compared again): waiting-typed-guard and fleet-quota-wait-guard
  * were removed in e299289f10 (lane/h05) and fleet-dispatch-class in 8e3edb84ec
- * (lane/h03), both P0 刪誤擋 removals under ticket 01MA7Q5280E081C83MCY7SBA7E.
+ * (lane/h03), both P0 刪誤擋 removals under ticket 01MA7Q5280E081C83MCY7SBA7E;
+ * promise-needs-id-guard was removed under ticket 01MAAYRZQ01EM3ZDA3YKX3DQ5V.
  * There is no blanket missing-script exemption: a stem that still ships a
  * script but lost its registration is a gap, and any other base stem whose
  * script is gone is a gap too.
@@ -109,6 +110,7 @@ const INTENTIONALLY_REMOVED_STEMS = new Set([
   'waiting-typed-guard',
   'fleet-quota-wait-guard',
   'fleet-dispatch-class',
+  'promise-needs-id-guard',
 ]);
 
 function stemStillShipped(stem) {

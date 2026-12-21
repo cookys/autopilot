@@ -38,6 +38,4 @@ pm-intake-b	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-intake-
 pm-intake-c	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-intake-c.js
 pm-own-fault-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-own-fault-gate.js
 pm-terminal-call-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-terminal-call-guard.js
-promise-needs-id-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/promise-needs-id-guard.js
 subagent-budget	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/subagent-budget.js
-waiting-typed-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/waiting-typed-guard.js

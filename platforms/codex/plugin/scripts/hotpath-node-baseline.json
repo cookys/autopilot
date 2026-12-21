@@ -76,7 +76,6 @@
     "hooks/pm-terminal-call-guard.js",
     "hooks/post-tool-chain-lib.js",
     "hooks/post-tool-chain.js",
-    "hooks/promise-needs-id-guard.js",
     "hooks/prune-merged-branch-lib.js",
     "hooks/reload-watch.js",
     "hooks/residue-auto-reap-lib.js",

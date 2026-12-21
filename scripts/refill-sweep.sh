@@ -53,13 +53,15 @@
 # no numeric field at all, or ANY row in the window lacks usage: one unmeasured run makes the sum
 # an under-count, and an under-count divided by tickets reads as a real cost. An explicit numeric
 # 0 IS measured usage and still sums. New tickets during the window are counted through the
-# ticket-source query (RESIDENT_SOURCE_QUERY, default the fleet stub seam AUTOPILOT_FLEET_BIN/
-# FLEET_BIN `tasks --all --json` — the live fleet CLI has no server-side created-since flag, so the
-# reading filters the rows' created_at at or after the window start itself; `tasks --json` drops
-# terminal rows, so a ticket that closed before --batch-read would otherwise vanish); a non-zero count is
+# ticket-source query (RESIDENT_SOURCE_QUERY overrides; otherwise scripts/lane-pipe/resident-source.json
+# source_query, with {fleet} replaced by the fleet stub seam AUTOPILOT_FLEET_BIN/FLEET_BIN — the
+# shipped default is `tasks --all --json` because the live fleet CLI has no server-side created-since
+# flag, so the reading filters the rows' created_at at or after the window start itself; `tasks --json`
+# drops terminal rows, so a ticket that closed before --batch-read would otherwise vanish); a non-zero count is
 # an acceptance FAILURE (exit 1), not a note, and a reply holding a row that yields no ticket id
 # is unparseable rather than a shorter count. --window from_ms,to_ms pins the window (epoch ms,
-# to > from); when it is not usable the
+# to > from); the data file's window is the default when --window is omitted (null = still unpinned);
+# when it is not usable the
 # query is NOT run and acceptance fails with that window reason, because a zero measured against
 # no window proves nothing. Read-only: it starts, creates and comments on nothing.
 # RESIDENT_INTAKE_RESOLVE / RESIDENT_INTAKE_DISPATCH override the a3b resolver and the
@@ -82,7 +84,8 @@
 #   REFILL_CLAIM_STORE / REFILL_CLAIM_PROC_ROOT   the claim store and the liveness probe root
 #                            (--status reads both; REFILL_CLAIM_PROC_ROOT/<pid> = alive|dead|unknown)
 #   RESIDENT_SOURCE_QUERY    the ticket-source query --batch-read counts new tickets through
-#                            (default: $FLEET tasks --all --json — task rows, including recently
+#                            (overrides scripts/lane-pipe/resident-source.json source_query;
+#                            shipped default: $FLEET tasks --all --json — task rows, including recently
 #                            finished ones, that the reading filters by created_at >= window start;
 #                            the live CLI has no created-since flag, and `tasks --json` drops terminal rows)
 
@@ -681,6 +684,36 @@ if [ -n "$SEAT_FILTER" ]; then
 fi
 OBS_SEAT_ARGS=()
 for s in ${obs_seats[@]+"${obs_seats[@]}"}; do OBS_SEAT_ARGS+=(--seat "$s"); done
+# Defaults live in the data file (PM: settings in data, not hardcoded). Env still overrides
+# the query; --window still overrides the file window. A missing/unreadable file fails closed
+# for --batch-read when the env query is unset, rather than inventing a query.
+RESIDENT_SOURCE_CFG="$SELF_DIR/lane-pipe/resident-source.json"
+if [ "$BATCH_READ" -eq 1 ]; then
+  if [ ! -r "$RESIDENT_SOURCE_CFG" ]; then
+    echo "refill-sweep: resident source config unreadable: $RESIDENT_SOURCE_CFG" >&2
+    exit 2
+  fi
+  if [ -z "${RESIDENT_SOURCE_QUERY:-}" ]; then
+    RESIDENT_SOURCE_QUERY="$(timeout 10 node -e '
+      const fs = require("fs");
+      const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const fleet = process.argv[2] || "";
+      const q = cfg && typeof cfg.source_query === "string" ? cfg.source_query.trim() : "";
+      if (!q) process.exit(2);
+      process.stdout.write(q.replace(/\{fleet\}/g, JSON.stringify(fleet)));
+    ' "$RESIDENT_SOURCE_CFG" "$FLEET")" || { echo "refill-sweep: resident source_query missing in $RESIDENT_SOURCE_CFG" >&2; exit 2; }
+  fi
+  if [ -z "${OBS_WINDOW_ARG:-}" ]; then
+    OBS_WINDOW_ARG="$(timeout 10 node -e '
+      const fs = require("fs");
+      const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const w = cfg ? cfg.window : null;
+      if (w === null || w === undefined || w === "") process.exit(0);
+      if (typeof w !== "string") process.exit(2);
+      process.stdout.write(w);
+    ' "$RESIDENT_SOURCE_CFG")" || { echo "refill-sweep: resident window default unreadable in $RESIDENT_SOURCE_CFG" >&2; exit 2; }
+  fi
+fi
 
 # Deliverable 4a: --status. Read-only live reading — per seat, how many tickets are running
 # RIGHT NOW and which ones. Two independent sources are cross-checked and neither is trusted
@@ -810,25 +843,24 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
     // not zero, so the query does not run at all and the window reason is reported instead.
     // A row that carries no Crockford ULID is not "zero tickets": dropping it would silently
     // shorten the count, so the whole answer is unparseable.
-    // The default query is `fleet tasks --all --json`: the live fleet CLI has NO server-side
-    // created-since flag (`fleet tasks --created-since` dies on "unknown flag", rc 1 — the
-    // source_query_failed the 2026-12-20 pilot live run hit), and `tasks --json` drops terminal
-    // rows, so a ticket created in the window that already closed would never appear. `--all`
-    // still returns recently finished rows. The window scope is applied HERE:
-    // a row counts as new when its created_at is at or after the window start. A row whose
-    // created_at is absent or unparseable is NOT "before the window" — an unknown is never zero,
-    // so it counts (the count can only stay at-or-above truth, failing acceptance when it cannot
-    // prove zero, which is the direction that never invents a zero).
-    const defaultSourceQuery = fleetBin ? JSON.stringify(fleetBin) + " tasks --all --json" : null;
+    // The shipped default query is `fleet tasks --all --json` (resident-source.json): the live
+    // fleet CLI has NO server-side created-since flag (`fleet tasks --created-since` dies on
+    // "unknown flag", rc 1 — the source_query_failed the 2026-12-20 pilot live run hit), and
+    // `tasks --json` drops terminal rows, so a ticket created in the window that already closed
+    // would never appear. `--all` still returns recently finished rows. The window scope is
+    // applied HERE: a row counts as new when its created_at is at or after the window start. A
+    // row whose created_at is absent or unparseable is NOT "before the window" — an unknown is
+    // never zero, so it counts (the count can only stay at-or-above truth, failing acceptance
+    // when it cannot prove zero, which is the direction that never invents a zero).
     function newTicketQuery(window) {
-      const q = sourceQuery || defaultSourceQuery;
+      const q = sourceQuery;
       if (!q) return { ok: false, reason: "source_query_not_configured", count: null, rows: [] };
       if (!window || window.ok !== true) {
         return { ok: false, reason: (window && window.reason) || "batch_window_not_pinned", count: null, rows: [] };
       }
       try {
         const cmd = q.replace(/\{from_ms\}/g, String(window.from)).replace(/\{to_ms\}/g, String(window.to));
-        const text = execFileSync("/bin/sh", ["-c", cmd], { encoding: "utf8", timeout: 20000 });
+        const text = execFileSync("/bin/sh", ["-c", cmd], { encoding: "utf8", timeout: 20000, maxBuffer: 256 * 1024 * 1024 });
         let rows; try { rows = JSON.parse(text); } catch { return { ok: false, reason: "source_query_unparseable", count: null, rows: [] }; }
         if (!Array.isArray(rows)) return { ok: false, reason: "source_query_not_a_list", count: null, rows: [] };
         const ids = [];

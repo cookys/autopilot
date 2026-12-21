@@ -248,6 +248,49 @@ case "$MODE" in
     SHA="$(git rev-parse HEAD)"
     printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
     exit 0 ;;
+  nonff_r2)
+    # Round 1 commits on $TICKET_RUN_BRANCH. Round 2 leaves a sibling commit B on that
+    # branch, then commits C from the reviewed head on a suffixed ref and reports C.
+    # Adopting C must not move the branch off B.
+    cd "$TICKET_RUN_REPO" || exit 1
+    _het_n="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null || echo 0)"
+    if [ "$_het_n" -ge 2 ]; then
+      git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+      printf 'side-b\n' > side.txt
+      git add side.txt
+      git commit -qm "impl-side: $TICKET_RUN_FLEET"
+      printf '%s\n' "$(git rev-parse HEAD)" > "$TICKET_RUN_FAKE_MODE_DIR/side-sha"
+      git checkout -q -b "${TICKET_RUN_BRANCH}-AbC" HEAD^
+      printf 'round2-only\n' > cand.txt
+      git add cand.txt
+      git commit -qm "impl-candidate: $TICKET_RUN_FLEET"
+      SHA="$(git rev-parse HEAD)"
+      printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+      exit 0
+    fi
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
+  bad_commit_r2)
+    # Round 2 names a commit sha that does not exist in the repo.
+    cd "$TICKET_RUN_REPO" || exit 1
+    _het_n="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null || echo 0)"
+    if [ "$_het_n" -ge 2 ]; then
+      SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+      exit 0
+    fi
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
   r2_same_head)
     # Round 2 reports the branch tip again and adds no commit, so the delta is empty.
     cd "$TICKET_RUN_REPO" || exit 1

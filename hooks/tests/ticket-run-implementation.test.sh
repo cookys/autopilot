@@ -501,6 +501,34 @@ assert_eq "$CAND_SHA" "$(git -C "$WORK" rev-parse refs/heads/feat/ticket)" "cand
 assert_eq "0" "$(git -C "$WORK" merge-base --is-ancestor "$CAND_SHA" develop; echo $?)" "candidate ref: merge contains the candidate commit"
 rm -f "$R2_DIFF_SNAP"
 
+# ---- 4l2. a commit already on the branch and absent from the new history is not dropped ----
+make_repo nonff_r2
+printf 'nonff_r2\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/side-sha"
+run_ticket "$WORK" "$TEST_TMP/state-nonff-r2.json" --impl-runner cc-shim --impl-model qwen4-a3b
+SIDE_SHA="$(tr -d ' \n' < "$MODE_DIR/side-sha")"
+assert_eq "$TICKET_RC" "3" "nonff adopt: exits 3"
+assert_eq "$(jfield "$TICKET_OUT" terminal)" "escalated" "nonff adopt: terminal escalated"
+assert_eq "$(detail_field "$TICKET_OUT" reason)" "fast-forward of the branch onto the implementer commit failed" "nonff adopt: reason names the fast-forward failure"
+assert_eq "$(git -C "$WORK" rev-parse refs/heads/feat/ticket)" "$SIDE_SHA" "nonff adopt: the branch still points at the prior commit"
+
+# ---- 4l3. an adopt escalation records the previous review receipt path ----
+make_repo bad_commit_r2
+printf 'bad_commit_r2\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-bad-commit-r2.json" --impl-runner cc-shim --impl-model qwen4-a3b
+R1_REVIEW_LOG="$(step_field "$TICKET_OUT" review log)"
+assert_eq "$TICKET_RC" "3" "bad commit adopt: exits 3"
+assert_eq "$(jfield "$TICKET_OUT" terminal)" "escalated" "bad commit adopt: terminal escalated"
+assert_eq "$(detail_field "$TICKET_OUT" reason)" "implementer commit does not resolve at repo-root" "bad commit adopt: reason names the unresolvable commit"
+assert_contains "$(fleet_log)" "step=handin" "bad commit adopt: handin line is written"
+assert_contains "$(fleet_log)" "review=${R1_REVIEW_LOG}:FIX-THEN-SHIP" "bad commit adopt: handin carries the round-1 review receipt path"
+
 # ---- 4m. round 2 with no new content does not review again and does not merge ----
 make_repo r2_empty
 printf 'r2_same_head\n' > "$MODE_DIR/hetero"

@@ -48,6 +48,7 @@ MUTG="$SCRIPT_DIR/.refill-sweep-mutant.$$.sh"
 trap 'rm -f "$MUT5" "$MUTG"; cleanup_test_tmp' EXIT
 
 # ---- isolation: sandboxed HOME/state/TMPDIR, empty manifest dirs, fake fleet -------------------------------
+export XDG_CONFIG_HOME="$TEST_TMP/home/.config"
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
 mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR"
 assert_eq "${AUTOPILOT_STATE_DIR:-$AUTOPILOT_HOME/state}" "$TEST_TMP/home/state" 'state directory is isolated from the caller'
@@ -68,13 +69,13 @@ count_lines() { local n; n="$(grep -c . "$1" 2>/dev/null)"; printf '%s' "${n:-0}
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
-  'directory --local') printf 'alpha state=live\n' ;;
+  'directory --local') if [ "${TWO_SEATS:-0}" = 1 ]; then printf 'alpha state=live\nbeta state=live\n'; else printf 'alpha state=live\n'; fi ;;
   'peers --json') printf '[]\n' ;;
-  'whoami ') printf '  ns/box/alpha\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') cat "$FAKE_DIR/locked" 2>/dev/null || true ;;
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
-  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'tasks --assignee') if [ "${TWO_SEATS:-0}" = 1 ]; then case "$3" in */beta|beta) cat "$FAKE_DIR/queue-beta" ;; *) cat "$FAKE_DIR/queue-alpha" ;; esac; else cat "$FAKE_DIR/queue"; fi ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -90,12 +91,18 @@ cat > "$FAKE_DIR/dispatch-refill.sh" <<'REFILL'
 # line is invisible both to count_lines (grep -c .) and to the --task assertions.
 args_all="$*"
 task=""
+target=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --target) target=1; shift 2 ;;
     --task) task="${2:-}"; shift 2 ;;
     *) shift ;;
   esac
 done
+if [ "$target" -eq 1 ]; then
+  printf 'TARGET_ADMITTED=1\nTARGET_RESERVE_TOKEN=test-token\n'
+  exit 0
+fi
 printf '%s\n' "$args_all" >> "$FAKE_CALLS"
 if [ -n "$task" ]; then
   printf '{"name":"digest:%s","state":"ACTIVE","holder":"refill-sweep-start-test"}\n' "$task" >> "$FAKE_DIR/locked"
@@ -110,7 +117,7 @@ const fs = require('fs');
 process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
 BOARD
 export REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js"
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
 cat > "$FAKE_DIR/check.js" <<'CHECK'
 process.exit(0);
 CHECK
@@ -333,5 +340,46 @@ assert_eq "$rc_m" '0' 'mutant: exits 0 (the old early-exit shape)'
 assert_contains "$out_m" '"started":0' 'mutant: RED — nothing starts when the gate never collects'
 assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'mutant: RED — no dispatch call happens'
 assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$jsonl_before" 'mutant: RED — no new jsonl row is appended'
+
+
+# ---- seat-floor exclusion and controls: fresh state for each independent round ----
+export TWO_SEATS=1
+mkdir -p "$XDG_CONFIG_HOME/fleet"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"alpha task"}]' > "$FAKE_DIR/queue-alpha"
+printf '%s\n' '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"beta task"}]' > "$FAKE_DIR/queue-beta"
+run_floor_case() {
+  local name="$1"; shift
+  export AUTOPILOT_STATE_DIR="$TEST_TMP/floor-$name"
+  mkdir -p "$AUTOPILOT_STATE_DIR"
+  printf 'alpha\t%s\nbeta\t%s\n' "$REPO_ROOT" "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+  : > "$FAKE_DIR/locked"
+  : > "$FAKE_CALLS"
+  floor_out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json "$@" 2>"$TEST_TMP/floor-$name.stderr")"
+  floor_rc=$?
+  local i=0
+  while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt "${floor_expected_calls:-0}" ]; do i=$((i + 1)); sleep 0.05; done
+}
+printf '[seats."beta"]\nenabled = false # disabled\n' > "$XDG_CONFIG_HOME/fleet/seat-floor.toml"
+floor_expected_calls=1 run_floor_case excluded
+assert_eq "$floor_rc" '0' 'excluded: exits 0'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" '1' 'excluded: only alpha starts'
+assert_contains "$(cat "$FAKE_CALLS")" '--seat ns/box/alpha' 'excluded: alpha dispatched'
+assert_not_contains "$(cat "$FAKE_CALLS")" '--seat ns/box/beta' 'excluded: beta never dispatched'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '1' 'excluded: exactly one census row'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"seat_excluded"' 'excluded: census reason'
+assert_contains "$floor_out" '"seat":"ns/box/beta","started":0,"startable":0,"candidates":[],"reasons":[{"id":"-","reason":"seat_excluded"}]' 'excluded: JSON row'
+printf '[seats.beta]\nenabled = true\n' > "$XDG_CONFIG_HOME/fleet/seat-floor.toml"
+floor_expected_calls=2 run_floor_case enabled
+assert_eq "$floor_rc" '0' 'enabled: exits 0'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" '2' 'enabled: both seats start'
+rm "$XDG_CONFIG_HOME/fleet/seat-floor.toml"
+floor_expected_calls=2 run_floor_case absent
+assert_eq "$floor_rc" '0' 'absent: exits 0'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" '2' 'absent: both seats start'
+printf '[seats.beta]\nenabled = false\n' > "$XDG_CONFIG_HOME/fleet/seat-floor.toml"
+floor_expected_calls=0 run_floor_case dry --dry-run
+assert_eq "$floor_rc" '0' 'dry: exits 0'
+assert_contains "$floor_out" '"reason":"seat_excluded"' 'dry: exclusion is reported'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '0' 'dry: no census row written'
 
 finalize_test

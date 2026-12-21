@@ -438,17 +438,47 @@ function attemptIsBlocked(rec) {
   return detail.startsWith('blocked:') || String(rec.state || '') === 'blocked'
 }
 
+// One git log per repoRoot per process: every task-tip check on the same repo reads this set.
+// SEMANTIC DIFFERENCE from the old per-ref `git log -20 <ref>` walk: one command cannot cap
+// each ref at its last 20 commits, so this asks for every commit on refs/heads + refs/remotes
+// not reachable from origin/develop (also excluding local develop; */HEAD is not walked because
+// a remote HEAD symref duplicates its target branch's commits). That is a SUPERSET of the old
+// per-ref recent window: it still excludes develop/origin/develop and detached HEAD, and never
+// misses a recent trailer, but it can see older-than-20 commits ahead of develop on another
+// branch. When origin/develop is absent it falls back to excluding local develop if present
+// (or walking all branches/remotes when neither exists) and never throws.
+const gitTaskTipCache = new Map()
+
+function gitTaskTips(repoRoot) {
+  const tips = new Set()
+  const refs = gitOut(repoRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
+  if (!refs) return tips
+  const excludes = []
+  for (const ref of refs.split('\n').filter(Boolean)) {
+    if (ref === 'refs/heads/develop' || ref === 'refs/remotes/origin/develop') excludes.push(ref)
+  }
+  const args = ['log', '--branches', '--remotes', '--format=%B%x1e']
+  if (excludes.length) args.push('--not', ...excludes)
+  const log = gitOut(repoRoot, args)
+  if (!log) return tips
+  const prefix = 'Fleet-Task: '
+  for (const raw of log.split('\n')) {
+    const line = raw.trim()
+    if (!line.startsWith(prefix)) continue
+    const id = line.slice(prefix.length)
+    if (id) tips.add(id)
+  }
+  return tips
+}
+
 function gitHasTaskTip(task, repoRoot) {
   if (!repoRoot || !task) return false
-  const refs = gitOut(repoRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
-  if (!refs) return false
-  const needle = 'Fleet-Task: ' + task
-  for (const ref of refs.split('\n').filter(Boolean)) {
-    if (ref.endsWith('/HEAD') || ref === 'refs/heads/develop' || ref === 'refs/remotes/origin/develop') continue
-    const log = gitOut(repoRoot, ['log', '-20', '--format=%B%x1e', ref])
-    if (log && log.split('\n').some((l) => l.trim() === needle)) return true
+  let tips = gitTaskTipCache.get(repoRoot)
+  if (!tips) {
+    tips = gitTaskTips(repoRoot)
+    gitTaskTipCache.set(repoRoot, tips)
   }
-  return false
+  return tips.has(task)
 }
 
 function startsMention(task, stateDir) {

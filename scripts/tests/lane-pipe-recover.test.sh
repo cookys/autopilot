@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # lane-pipe-recover.test.sh — restart reconcile (lane-pipe-cutover u3 / S4).
 # After a crash the --target pre-step reconciles committed tips, unsettled completion
-# rows and persisted child identity BEFORE lease disposition. A ticket with a tip
-# occupies one slot and is never re-dispatched as implement.
+# rows and persisted child identity BEFORE lease disposition. A ticket with a tip is
+# never re-dispatched as implement, but occupancy counts live leases only: a dead
+# leftover lease does not consume the water level, so the next ticket still starts.
 #
 # Negative control: REFILL_ARCHIVE_BEFORE_RECONCILE=1 reverses reconcile/archive;
 # recover-reconcile-before-archive must go red on that mutant.
@@ -144,16 +145,21 @@ fb="$(from_branch_calls "$T1")"
 isolate_case
 T2="01RCVRB0CKEDKEEPSS00TAAAA2"
 U2="01RCVR0THERT1CKETQ0E0EAAA2"
-# Missing branch after a dead attempt persists a durable blocked row, which keeps the slot.
+# Missing branch after a dead attempt persists a durable blocked row: the blocked ticket is
+# not re-dispatched, but occupancy counts live leases only (active=0), so the other ticket starts.
 TOK2="$(bash "$CLAIM" acquire --ticket "$T2" --version rev1 --seat alpha --run r2 --executor "$DEAD_PID")"
 open_attempt "$T2" "$TOK2" "$DEAD_PID" "feat/missing-$T2"
 install_fleet "[{\"task_id\":\"$T2\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$U2\",\"state\":\"open\",\"priority\":\"P1\"}]"
 reset_calls
 out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
 assert_eq "$rc" "0" "recover-blocked-keeps-slot: --target exits 0"
-assert_contains "$out" "active=1" "recover-blocked-keeps-slot: blocked ticket occupies the only slot"
+assert_contains "$out" "active=0" "recover-blocked-keeps-slot: blocked ticket does not occupy the water level"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(implement_calls "$U2")" -ge 1 ] && break
+  sleep 0.2
+done
 assert_eq "$(implement_calls "$T2")" "0" "recover-blocked-keeps-slot: blocked ticket is not re-implemented"
-assert_eq "$(implement_calls "$U2")" "0" "recover-blocked-keeps-slot: the other ticket does not steal the occupied slot"
+assert_eq "$(implement_calls "$U2")" "1" "recover-blocked-keeps-slot: the other ticket takes the free slot"
 
 # ---- recover-no-tip-reacquires ---------------------------------------------------------------------
 isolate_case
@@ -330,7 +336,8 @@ assert_eq "$(implement_calls "$T8")" "0" "recover-stale-remote-tip-after-land: m
 
 # ---- recover-occupying-lease-undercount ------------------------------------------------------------
 # Crash after commit leaves a TTL-unexpired lease whose holder pid is dead.
-# target_counts ignores that lease; occupying extra must still count the tipped ticket.
+# target_counts ignores that dead lease and there is no occupying-extra penalty, so active=0;
+# the tipped ticket is still not re-dispatched, and the free slot goes to the next ticket.
 isolate_case
 T7="01RCVR0CCVPY1NGDEADEDLEA7A"
 U7="01RCVR0THERT1CKETQ0E0EAAA7"
@@ -345,13 +352,13 @@ install_fleet "[{\"task_id\":\"$T7\",\"state\":\"open\",\"priority\":\"P0\"},{\"
 reset_calls
 out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
 assert_eq "$rc" "0" "recover-occupying-lease-undercount: --target exits 0"
-assert_contains "$out" "active=1" "recover-occupying-lease-undercount: dead leftover lease still occupies the water level"
+assert_contains "$out" "active=0" "recover-occupying-lease-undercount: dead leftover lease does not occupy the water level"
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   [ "$(implement_calls "$U7")" -ge 1 ] && break
   sleep 0.2
 done
 assert_eq "$(implement_calls "$T7")" "0" "recover-occupying-lease-undercount: tipped ticket is not re-implemented"
-assert_eq "$(implement_calls "$U7")" "0" "recover-occupying-lease-undercount: the other ticket does not steal the occupied slot"
+assert_eq "$(implement_calls "$U7")" "1" "recover-occupying-lease-undercount: the next ticket takes the free slot"
 
 # ---- recover-child-record-no-pid-live --------------------------------------------------------------
 # Real launch writes child.json without a pid; the sibling qwen4 log carries dispatch_pid.

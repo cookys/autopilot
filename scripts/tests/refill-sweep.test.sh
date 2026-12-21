@@ -1055,4 +1055,59 @@ export PATH="$TEST_TMP/bin:/usr/bin:/bin"
 make_locks 0
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"seat":"ns/box/alpha"' 'home fleet fallback and lock warning'
+# ---- lock: children never inherit fd 9; killing the main releases the lock even with a live child -------
+# A round whose child is still alive after the main process is killed must leave the lock FREE for
+# the next round; negative control: while the main process lives, the next round gets
+# "already running". Old code let every child inherit fd 9, so a leftover child held the lock.
+LOCK_TEST_DIR="$TEST_TMP/lock-test"
+mkdir -p "$LOCK_TEST_DIR"
+printf '[]\n' > "$LOCK_TEST_DIR/queue"
+LOCK_FLEET="$TEST_TMP/lock-fleet"
+cat > "$LOCK_FLEET" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local')
+    if [ ! -f "$LOCK_TEST_DIR/bg-started" ]; then
+      : > "$LOCK_TEST_DIR/bg-started"
+      sleep 15 </dev/null >/dev/null 2>&1 &
+      printf '%s\n' "$!" > "$LOCK_TEST_DIR/bgpid"
+    fi
+    printf 'alpha state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list')
+    if [ ! -f "$LOCK_TEST_DIR/release" ]; then
+      while [ ! -f "$LOCK_TEST_DIR/release" ]; do sleep 0.1; done
+    fi
+    printf '\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$LOCK_TEST_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$LOCK_FLEET"
+export LOCK_TEST_DIR
+export AUTOPILOT_FLEET_BIN="$LOCK_FLEET"
+bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run >"$TEST_TMP/lock-round1.out" 2>"$TEST_TMP/lock-round1.err" &
+lock_main=$!
+i=0
+while [ "$i" -lt 100 ] && [ ! -s "$LOCK_TEST_DIR/bgpid" ]; do i=$((i + 1)); sleep 0.05; done
+[ -s "$LOCK_TEST_DIR/bgpid" ] || fail 'lock: the first round never spawned its background child'
+lock_bgpid="$(cat "$LOCK_TEST_DIR/bgpid")"
+# Negative control: the live main process still holds the lock.
+out="$(timeout 5 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'lock: a blocked second round exits 0'
+assert_contains "$out" 'already running' 'lock: while the main round is alive the next round cannot get the lock'
+# Kill ONLY the main process; its background child stays alive and must not hold the lock.
+kill -9 "$lock_main" 2>/dev/null || true
+wait "$lock_main" 2>/dev/null || true
+sleep 0.2
+: > "$LOCK_TEST_DIR/release"
+sleep 1
+kill -0 "$lock_bgpid" 2>/dev/null || fail 'lock: the background child exited before the next round ran'
+out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'lock: the next round after the main is killed exits 0'
+assert_not_contains "$out" 'already running' 'lock: a killed round releases the lock even with a live child behind it'
+assert_contains "$out" '"seat":"ns/box/alpha"' 'lock: the next round acquires the lock and runs'
+kill -9 "$lock_bgpid" 2>/dev/null || true
 finalize_test

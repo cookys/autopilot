@@ -321,13 +321,6 @@
         "model": "opencode-go/deepseek-v4.1-flash",
         "family": "deepseek",
         "cn_gate": true
-      },
-      "glimmer-1.5": {
-        "key": "glimmer-1.5",
-        "runner": "local",
-        "endpoint": "llmgw",
-        "model": "glimmer-1.5",
-        "family": "meta"
       }
     },
     "daily_run_targets": {

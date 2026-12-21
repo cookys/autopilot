@@ -204,15 +204,35 @@ function readProcStatus(procRoot, name) {
   }
 }
 
+// Login and session helpers that exist for every user and whose cwd is unreadable by
+// design. The status Name must match exactly; a prefix (systemd-foo) is a different process.
+const SYSTEM_PROC_NAMES = new Set(['systemd', '(sd-pam)', 'ssh-agent', 'sshd', 'sshd-session', 'gpg-agent']);
+
 function parseStatus(text) {
   const uid = /^Uid:\s+(\d+)\s+(\d+)/m.exec(text || '');
   const state = /^State:\s+(\S+)/m.exec(text || '');
+  const name = /^Name:\s+(\S+)/m.exec(text || '');
   return {
     real: uid ? Number(uid[1]) : null,
     eff: uid ? Number(uid[2]) : null,
     state: state ? state[1] : '',
+    name: name ? name[1] : '',
     kthread: /^Kthread:\s+1\b/m.test(text || ''),
   };
+}
+
+// Test proc roots inject a cwd failure via <pid>/cwd.err (the same seam reap-scratch uses).
+// A real /proc never carries that file; skip the extra stat on the live table.
+function readCwdLink(procRoot, name) {
+  if (procRoot !== '/proc') {
+    const errFile = path.join(procRoot, name, 'cwd.err');
+    if (fs.existsSync(errFile)) {
+      const err = new Error('cwd.err');
+      err.code = fs.readFileSync(errFile, 'utf8').trim() || 'UNKNOWN';
+      throw err;
+    }
+  }
+  return fs.readlinkSync(path.join(procRoot, name, 'cwd'));
 }
 
 function kernelThread(procRoot, name, parsed) {
@@ -229,11 +249,12 @@ function kernelThread(procRoot, name, parsed) {
 }
 
 // One pass over a /proc root. ENOENT/ESRCH, zombies, and kernel threads are not liveness.
-// Any other cwd-read failure for this uid (real or effective), or a status read that also
-// fails, marks the table unknown. Other uids are counted and skipped: their cwd is often
-// unreadable and must not freeze reaping.
+// Any other cwd-read failure for this uid (real or effective; gid is not identity), or a
+// status read that also fails, marks the table unknown. Exact system helper names are
+// counted in proc_unreadable_system and skipped. Other uids are counted and skipped:
+// their cwd is often unreadable and must not freeze reaping.
 function classifyProc(procRoot = '/proc') {
-  const meta = { unknown: false, proc_error: null, proc_unreadable_other_uid: 0 };
+  const meta = { unknown: false, proc_error: null, proc_unreadable_other_uid: 0, proc_unreadable_system: 0 };
   const cwds = new Map();
   let entries;
   try {
@@ -254,7 +275,7 @@ function classifyProc(procRoot = '/proc') {
     const pid = Number(name);
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
     try {
-      const raw = fs.readlinkSync(path.join(procRoot, name, 'cwd')).replace(/ \(deleted\)$/, '');
+      const raw = readCwdLink(procRoot, name).replace(/ \(deleted\)$/, '');
       if (raw) cwds.set(pid, raw);
       continue;
     } catch (e) {
@@ -270,6 +291,10 @@ function classifyProc(procRoot = '/proc') {
       const parsed = parseStatus(st.text);
       if (parsed.state === 'Z' || kernelThread(procRoot, name, parsed)) continue;
       const mine = myUid != null && (parsed.real === myUid || parsed.eff === myUid);
+      if (mine && SYSTEM_PROC_NAMES.has(parsed.name)) {
+        meta.proc_unreadable_system += 1;
+        continue;
+      }
       if (mine || parsed.real == null) {
         meta.unknown = true;
         if (!meta.proc_error) meta.proc_error = { pid, code };
@@ -294,11 +319,15 @@ function readProcCwds(procRoot = '/proc') {
 // statErr records why a stat read failed: 'ENOENT' = pid vanished (not a liveness signal),
 // anything else = unreadable (fail closed), mirroring the per-pid reads the fresh path does.
 function readProcSnapshot(procRoot = '/proc') {
+  const classified = classifyProc(procRoot);
   const snap = new Map();
+  // Callers that decide a directory is idle from this snapshot treat procUnknown as in use.
+  snap.procUnknown = classified.meta.unknown === true;
   let entries;
   try {
     entries = fs.readdirSync(procRoot);
   } catch {
+    snap.procUnknown = true;
     return snap; // unreadable proc root: the caller fails closed (busy), never reads "idle"
   }
   for (const name of entries) {
@@ -307,7 +336,7 @@ function readProcSnapshot(procRoot = '/proc') {
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
     const ent = { cwd: null, stat: null, statErr: null };
     try {
-      const raw = fs.readlinkSync(path.join(procRoot, name, 'cwd')).replace(/ \(deleted\)$/, '');
+      const raw = readCwdLink(procRoot, name).replace(/ \(deleted\)$/, '');
       if (raw) ent.cwd = raw;
     } catch { /* vanished or unreadable pid; skip */ }
     try {
@@ -324,6 +353,7 @@ function readProcSnapshot(procRoot = '/proc') {
 
 // Live pids whose cwd stands inside wtPath, judged from a snapshot taken by readProcSnapshot.
 function livePidsIn(wtPath, snapshot) {
+  if (snapshot && snapshot.procUnknown) return null;
   const prefixes = targetPrefixes(wtPath);
   if (prefixes.size === 0) return [];
   const exclude = new Set([process.pid]);
@@ -454,6 +484,9 @@ function findLivePids(wtPath, opts = {}) {
   const prefixes = targetPrefixes(wtPath);
   if (prefixes.size === 0) return [];
   const procRoot = (opts && typeof opts.procRoot === 'string' && opts.procRoot) || '/proc';
+  const classified = classifyProc(procRoot);
+  // null: the table is unknown, so the caller must treat the directory as in use.
+  if (classified.meta.unknown) return null;
   const exclude = new Set([process.pid]);
   if (opts && Array.isArray(opts.excludePids)) {
     for (const p of opts.excludePids) {
@@ -461,7 +494,7 @@ function findLivePids(wtPath, opts = {}) {
       if (Number.isSafeInteger(n) && n > 0) exclude.add(n);
     }
   }
-  const cwds = readProcCwds(procRoot);
+  const cwds = classified.cwds;
   const found = [];
   for (const [pid, cwdRaw] of cwds.entries()) {
     if (exclude.has(pid)) continue;
@@ -550,6 +583,21 @@ function main(argv) {
 
   if (cmd === 'check-live') {
     const pids = findLivePids(opts.path || '', { procRoot: opts.procRoot });
+    if (pids === null) {
+      if (opts.logSkip) {
+        logWorktreeRemoval({
+          remover: opts.remover || 'unknown',
+          path: opts.path || '',
+          branch: opts.branch || null,
+          reason: 'proc_unavailable',
+          lock: VALID_LOCKS.has(opts.lock) ? opts.lock : probeWorktreeLock(opts.path || ''),
+          live_pids: [],
+          outcome: 'skipped',
+        });
+      }
+      process.stdout.write('[]\n');
+      return 1;
+    }
     if (pids.length > 0 && opts.logSkip) {
       logWorktreeRemoval({
         remover: opts.remover || 'unknown',

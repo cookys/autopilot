@@ -123,17 +123,19 @@ function removeRetainedWorktree({
   }
   const lockState = probeWorktreeLock(absoluteWorktree);
   const livePids = findLivePids(absoluteWorktree);
-  if (livePids.length > 0) {
+  if (livePids === null || livePids.length > 0) {
     logWorktreeRemoval({
       remover: 'repair-lineage-cleanup.js',
       path: absoluteWorktree,
       branch: expectedBranch,
-      reason: 'live_process_cwd',
+      reason: livePids === null ? 'proc_unavailable' : 'live_process_cwd',
       lock: lockState,
-      live_pids: livePids,
+      live_pids: livePids || [],
       outcome: 'skipped',
     });
-    throw new Error(`retained worktree has live process cwd (${livePids.join(',')})`);
+    throw new Error(livePids === null
+      ? 'retained worktree process table is unreadable'
+      : `retained worktree has live process cwd (${livePids.join(',')})`);
   }
   const removed = git(cwd, ['worktree', 'remove', absoluteWorktree]);
   const ok = !removed.error && !removed.signal && removed.status === 0;

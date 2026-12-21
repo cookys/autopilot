@@ -912,10 +912,12 @@ function parseSchema2Marker(file) {
 // Unreadable /proc is UNKNOWN, and unknown is treated as in use (never cleanable): a missing or empty proc root,
 // or a cwd read that fails for a pid of this user (real or effective uid from /proc/<pid>/status; status itself
 // unreadable counts too). ENOENT/ESRCH, zombies (State Z) and kernel threads are not liveness. Another user's
-// unreadable cwd is normal and is only counted (proc_unreadable_other_uid), never unknown.
+// unreadable cwd is normal and is only counted (proc_unreadable_other_uid), never unknown. A same-uid
+// process whose status Name is exactly systemd, (sd-pam), ssh-agent, sshd, sshd-session, or gpg-agent
+// is counted in proc_unreadable_system and is not unknown. Identity is uid only.
 // The proc root is injectable (AUTOPILOT_RESIDUE_PROC_ROOT) so tests can simulate an unreadable or odd /proc.
 function procRootDir() { return process.env.AUTOPILOT_RESIDUE_PROC_ROOT || '/proc'; }
-let lastProcMeta = { unknown: false, proc_error: null, proc_unreadable_other_uid: 0 };
+let lastProcMeta = { unknown: false, proc_error: null, proc_unreadable_other_uid: 0, proc_unreadable_system: 0 };
 // One pass over /proc, shared by every worktree of a scan: null when unreadable, else { items: [{pid, via, file}] }.
 // sweep-cwd-realpath fix: the cwd side of every item is canonicalised through the shared
 // procCwdReal (strip " (deleted)" + realpath) BEFORE worktreeInUse compares it, exactly like the
@@ -1063,6 +1065,7 @@ function processGroupBusy(dir, procRoot, registered, snapshot = null) {
   let procReadable = true;
   let pids = [];
   if (snapshot) {
+    if (snapshot.procUnknown) return { busy: true, unknown: true, pids: [], why: 'proc_unavailable' };
     // An EMPTY snapshot is ambiguous: /proc legitimately has zero process entries only when the
     // read failed, and a failed read fails closed (finding 3). A non-empty snapshot is readable.
     procReadable = snapshot.size > 0;
@@ -1839,8 +1842,9 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     if (w.marker_valid === false) { keep('marker_invalid'); continue; }
     if (w.marker_valid !== true) {
       if (w.class === 'busy' || w.cwd_busy !== false) {
-        const livePidsNm = livePidsIn(w.path, scanSnapshot);
-        const why = w.cwd_busy === null
+        const livePidsNmRaw = livePidsIn(w.path, scanSnapshot);
+        const livePidsNm = Array.isArray(livePidsNmRaw) ? livePidsNmRaw : [];
+        const why = (w.cwd_busy === null || livePidsNmRaw === null)
           ? 'proc_unavailable'
           : (livePidsNm.length > 0 ? 'process_cwd_inside' : (w.in_use && w.in_use.via && w.in_use.via !== 'cwd' ? 'process_in_use' : 'process_cwd_inside'));
         const extraNm = {};
@@ -1866,9 +1870,11 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       if (!(recentActivityHours() > 0)) { keep('no_marker'); continue; }
       const livePidsNowNm = findLivePids(w.path, { procRoot: procRootDir() });
       const againNm = busyNow(w.path);
-      if (livePidsNowNm.length > 0 || againNm.busy) {
-        const why = livePidsNowNm.length > 0 ? 'process_cwd_inside' : (againNm.unknown ? 'proc_unavailable' : 'process_in_use');
-        keep(why, livePidsNowNm.length > 0 ? { live_pids: livePidsNowNm } : undefined);
+      if (livePidsNowNm === null || livePidsNowNm.length > 0 || againNm.busy) {
+        const why = (livePidsNowNm === null || (livePidsNowNm.length === 0 && againNm.unknown))
+          ? 'proc_unavailable'
+          : (livePidsNowNm.length > 0 ? 'process_cwd_inside' : 'process_in_use');
+        keep(why, livePidsNowNm && livePidsNowNm.length > 0 ? { live_pids: livePidsNowNm } : undefined);
         continue;
       }
       const rNm = removeNoMarkerWorktree(mainPath, w, nowMs);
@@ -1887,7 +1893,8 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
       continue;
     }
     const m = w.marker_strict;
-    const livePids = livePidsIn(w.path, scanSnapshot);
+    const livePidsRaw = livePidsIn(w.path, scanSnapshot);
+    const livePids = Array.isArray(livePidsRaw) ? livePidsRaw : [];
     // PM ruling g2 (a): a same-PGID/SID child of a dead rail parent is still "in use". The guarded
     // identity is the one this marker's residue record registered at closeout (run_pgid / run_sid);
     // a record WITHOUT a usable registration is in use, never idle (unregistered-cwd-idle fix,
@@ -1895,8 +1902,8 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     // needs-human, closeout) shares the one judgement.
     const registered = residueRecordRegisteredFamily(common, m.run_id);
     const group = processGroupBusy(w.path, procRootDir(), registered, scanSnapshot);
-    if (w.cwd_busy !== false || livePids.length > 0 || group.busy) {
-      const why = w.cwd_busy === null
+    if (w.cwd_busy !== false || livePidsRaw === null || livePids.length > 0 || group.busy) {
+      const why = (w.cwd_busy === null || livePidsRaw === null)
         ? 'proc_unavailable'
         : (livePids.length > 0
           ? 'process_cwd_inside'
@@ -1960,17 +1967,18 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     const livePidsNow = findLivePids(w.path, { procRoot: procRootDir() });
     const again = busyNow(w.path); // a process may have started since the scan above
     const groupNow = processGroupBusy(w.path, procRootDir(), registered); // PM ruling g2 (a): same re-check, group leg
-    if (livePidsNow.length > 0 || again.busy || groupNow.busy) {
-      const why = livePidsNow.length > 0 ? 'process_cwd_inside'
-        : (groupNow.busy ? (groupNow.why || 'live_process_group') : (again.unknown ? 'proc_unavailable' : 'process_in_use'));
-      const pids = livePidsNow.length > 0 ? livePidsNow
+    if (livePidsNow === null || livePidsNow.length > 0 || again.busy || groupNow.busy) {
+      const why = livePidsNow === null ? 'proc_unavailable'
+        : (livePidsNow.length > 0 ? 'process_cwd_inside'
+        : (groupNow.busy ? (groupNow.why || 'live_process_group') : (again.unknown ? 'proc_unavailable' : 'process_in_use')));
+      const pids = livePidsNow && livePidsNow.length > 0 ? livePidsNow
         : (groupNow.busy ? groupNow.pids : (typeof again.pid === 'number' ? [again.pid] : []));
       keep(why, pids.length > 0 ? { live_pids: pids } : undefined);
       logWorktreeRemoval({
         remover: 'repo-residue-sweep.js',
         path: w.path,
         branch: w.branch,
-        reason: livePidsNow.length > 0 ? 'live_process_cwd' : why,
+        reason: livePidsNow && livePidsNow.length > 0 ? 'live_process_cwd' : why,
         lock: 'free',
         live_pids: pids,
         outcome: 'skipped',
@@ -2220,7 +2228,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   annotateWorktrees(rows, cfg, Date.now(), readProcUse(), mainPath);
   branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha, integrationBranch);
   const tmp_prune = runTmpPrune(o, cfg);
-  const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, notes, anchors, ledger, tmp_prune, proc_unreadable_other_uid: lastProcMeta.proc_unreadable_other_uid || 0 };
+  const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, notes, anchors, ledger, tmp_prune, proc_unreadable_other_uid: lastProcMeta.proc_unreadable_other_uid || 0, proc_unreadable_system: lastProcMeta.proc_unreadable_system || 0 };
   const ctx = { mainPath, cfg, nowMs: Date.now(), sig, failedWorktrees, failedBranches, deleteBranches: branchDelete, common };
   attachNeedsHuman(report, rows, branches, ctx, 'measure', null);
   const tmp = `${resultPath}.tmp.${process.pid}`;
@@ -2661,16 +2669,16 @@ function main() {
     }
     if (w.class !== 'missing-dir') {
       const livePids = findLivePids(w.path, { procRoot: procRootDir() });
-      if (livePids.length > 0) {
-        const why = `in use by pid ${livePids[0]} (cwd: ${w.path})`;
+      if (livePids === null || livePids.length > 0) {
+        const why = livePids === null ? 'proc_unavailable' : `in use by pid ${livePids[0]} (cwd: ${w.path})`;
         actions.worktrees_kept.push({ path: w.path, class: 'busy', was: w.class, kept: true, why, live_pids: livePids });
         logWorktreeRemoval({
           remover: 'repo-residue-sweep.js',
           path: w.path,
           branch: w.branch,
-          reason: 'live_process_cwd',
+          reason: livePids === null ? 'proc_unavailable' : 'live_process_cwd',
           lock: w.lock_held === false ? 'free' : 'unavailable',
-          live_pids: livePids,
+          live_pids: livePids || [],
           outcome: 'skipped',
         });
         continue;

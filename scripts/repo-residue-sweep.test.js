@@ -11,6 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const SWEEP = path.join(__dirname, 'repo-residue-sweep.js');
+const orphanDirs = require('./lib/orphan-worktree-dirs');
 
 function git(cwd, args) {
   const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -1108,9 +1109,9 @@ test('auto reap keeps a worktree whose marker confirming lstat fails with a non-
   }
 });
 
-function writeStatus(pidDir, uid, state = 'S (sleeping)') {
+function writeStatus(pidDir, uid, state = 'S (sleeping)', name = 'fake', gid = uid) {
   fs.mkdirSync(pidDir, { recursive: true });
-  fs.writeFileSync(path.join(pidDir, 'status'), `Name:\tfake\nState:\t${state}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`);
+  fs.writeFileSync(path.join(pidDir, 'status'), `Name:\t${name}\nState:\t${state}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${gid}\t${gid}\t${gid}\t${gid}\n`);
 }
 
 function seatFleet(dir, members) {
@@ -1144,6 +1145,63 @@ test('auto reap keeps the worktree when this uid cannot read one pid cwd and ano
     assert.equal(fs.existsSync(wt), true);
     fs.chmodSync(hidden, 0o755);
   } finally { try { fs.chmodSync(path.join(root, 'proc', '7'), 0o755); } catch { /* gone */ } fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('auto reap still removes a clean integrated worktree when the only unreadable cwd is a same-uid systemd helper', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-systemd-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const wt = integratedWt(repo, root, 'systemd-wt');
+    const proc = fakeProc(root);
+    const helper = path.join(proc, '9');
+    writeStatus(helper, process.getuid(), 'S (sleeping)', 'systemd', process.getgid());
+    fs.symlinkSync('/tmp', path.join(helper, 'cwd'));
+    const hook = path.join(root, 'hook-systemd.js');
+    fs.writeFileSync(hook, `'use strict';
+const fs = require('fs');
+const orig = fs.readlinkSync;
+fs.readlinkSync = function (p) {
+  if (String(p).endsWith('/9/cwd')) { const e = new Error('eacces'); e.code = 'EACCES'; throw e; }
+  return orig.apply(this, arguments);
+};
+`);
+    const { report } = runAutoReap(repo, root, hook, {
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
+      AUTOPILOT_RESIDUE_PROC_ROOT: proc,
+    });
+    assert.ok(report.removed.some((r) => r.path === wt), JSON.stringify(report.kept));
+    assert.equal(fs.existsSync(wt), false);
+    assert.ok(report.proc_unreadable_system >= 1, JSON.stringify(report.proc_unreadable_system));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('auto reap keeps a worktree when a same-uid agy process has an unreadable cwd', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-agy-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const wt = integratedWt(repo, root, 'agy-wt');
+    const proc = fakeProc(root);
+    const agy = path.join(proc, '11');
+    const otherGid = process.getgid() === 65534 ? 1 : 65534;
+    writeStatus(agy, process.getuid(), 'S (sleeping)', 'agy', otherGid);
+    fs.symlinkSync('/tmp', path.join(agy, 'cwd'));
+    const hook = path.join(root, 'hook-agy.js');
+    fs.writeFileSync(hook, `'use strict';
+const fs = require('fs');
+const orig = fs.readlinkSync;
+fs.readlinkSync = function (p) {
+  if (String(p).endsWith('/11/cwd')) { const e = new Error('eacces'); e.code = 'EACCES'; throw e; }
+  return orig.apply(this, arguments);
+};
+`);
+    const { report } = runAutoReap(repo, root, hook, {
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
+      AUTOPILOT_RESIDUE_PROC_ROOT: proc,
+    });
+    const kept = report.kept.find((k) => k.path === wt);
+    assert.equal(kept && kept.why, 'proc_unavailable', JSON.stringify(report.kept));
+    assert.equal(fs.existsSync(wt), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('auto reap still removes a clean integrated worktree when only another uid has an unreadable cwd', () => {
@@ -1263,35 +1321,22 @@ fs.readdirSync = function (p, opts) {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('reap keeps a seat directory with no .git and removes an idle non-seat directory', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orphan-seat-'));
+test('a directory with no .git that has been idle 10 days is not listed and survives reap', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orphan-nogit-'));
   try {
-    const repo = makeAutoRepo(root);
     const orphanRoot = path.join(root, 'orphans');
-    const seat = path.join(orphanRoot, 'seat-plain');
     const idle = path.join(orphanRoot, 'idle-plain');
-    fs.mkdirSync(seat, { recursive: true });
     fs.mkdirSync(idle, { recursive: true });
-    fs.writeFileSync(path.join(seat, 'x'), 'x');
     fs.writeFileSync(path.join(idle, 'x'), 'x');
-    const fleet = seatFleet(root, [{ member: 'plain-seat', cwd: seat, host: 'h' }]);
-    const run = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--orphan-root', orphanRoot, '--orphan-min-age-days', '0'], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        HOME: path.join(root, 'home'),
-        AUTOPILOT_CONFIG_FILE: writeConfig(root, {}),
-        AUTOPILOT_FLEET_BIN: fleet,
-        AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
-        AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
-      },
-    });
-    assert.equal(run.status, 0, run.stderr + run.stdout);
-    const report = JSON.parse(run.stdout);
-    assert.equal(fs.existsSync(seat), true);
-    assert.equal(fs.existsSync(idle), false);
-    const kept = report.actions.orphan_worktree_dirs_kept.find((k) => k.path === seat);
-    assert.equal(kept && kept.why, 'seat_cwd');
+    const old = new Date(Date.now() - 10 * 86400000);
+    fs.utimesSync(path.join(idle, 'x'), old, old);
+    fs.utimesSync(idle, old, old);
+    const scan = orphanDirs.scanOrphanWorktreeDirs(orphanRoot, { minAgeDays: 3, nowMs: Date.now() });
+    assert.equal(scan.items.length, 0);
+    assert.equal(scan.items.some((item) => item.path === idle), false);
+    const reaped = orphanDirs.reapOrphanWorktreeDirs(scan, { nowMs: Date.now(), audit: () => {} });
+    assert.equal(reaped.removed.length, 0);
+    assert.equal(fs.existsSync(idle), true);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

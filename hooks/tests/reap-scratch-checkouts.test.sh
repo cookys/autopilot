@@ -130,6 +130,15 @@ OUT=$(INJ_PROC="$T9/proc" node "$INJ" --root "$T9/scratch" --repo "$T9/main" --a
 assert_file_absent "$T9/scratch/merged" "0700 ancestor owned by the caller lets --apply proceed"
 assert_contains "$OUT" "is mode 0700 owned by the caller" "output reports the rule that applied"
 
+# same-uid agy whose cwd cannot be read stays, even when a 0700 ancestor would excuse another uid
+T9B="$TEST_TMP/fx9b"; new_fixture "$T9B"; mkdir -p "$T9B/proc/55"
+printf 'EACCES\n' > "$T9B/proc/55/cwd.err"
+AGY_UID="$(id -u)"; AGY_GID="$(id -g)"; if [ "$AGY_GID" = 65534 ]; then AGY_GID=1; else AGY_GID=65534; fi
+printf 'Name:\tagy\nState:\tS (sleeping)\nUid:\t%s\t%s\t%s\t%s\nGid:\t%s\t%s\t%s\t%s\n' "$AGY_UID" "$AGY_UID" "$AGY_UID" "$AGY_UID" "$AGY_GID" "$AGY_GID" "$AGY_GID" "$AGY_GID" > "$T9B/proc/55/status"
+chmod 700 "$T9B"
+INJ_PROC="$T9B/proc" node "$INJ" --root "$T9B/scratch" --repo "$T9B/main" --apply > /dev/null 2>&1 < /dev/null
+assert_file_exists "$T9B/scratch/merged" "same-uid agy with unreadable cwd is not removed behind a 0700 ancestor"
+
 # negative control: re-read removed -> the late-entering process no longer protects the worktree
 MUT2="$TEST_TMP/mutant2.js"
 sed_mutant "$REAPER" "$MUT2" 's/const now = readLive();.*/const now = { failures: [], names: live };/'

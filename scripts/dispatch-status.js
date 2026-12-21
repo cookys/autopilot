@@ -912,16 +912,16 @@ function reapRuns(dir, days, dryRun) {
           } catch { /* best-effort branch read */ }
         }
         const livePids = findLivePids(wt);
-        if (livePids.length > 0) {
+        if (livePids === null || livePids.length > 0) {
           wtRemovalFailed = true;
           if (!dryRun) {
             logWorktreeRemoval({
               remover: 'dispatch-status.js',
               path: wt,
               branch: wtBranch,
-              reason: 'live_process_cwd',
+              reason: livePids === null ? 'proc_unavailable' : 'live_process_cwd',
               lock: 'free',
-              live_pids: livePids,
+              live_pids: livePids || [],
               outcome: 'skipped',
             });
           }

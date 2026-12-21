@@ -715,61 +715,6 @@ target_restart_reconcile() {
   target_reattach_completions
 }
 
-target_occupying_extra() { # <seat> — occupying tickets that are not already a live lease
-  node -e '
-    const fs = require("fs"), path = require("path");
-    const skip = require(process.argv[1]);
-    const [skipJs, stateDir, store, repo, seat, leaseDir, procRoot] = process.argv.slice(1);
-    function pidState(p) {
-      if (procRoot) {
-        try {
-          const s = fs.readFileSync(path.join(procRoot, String(p)), "utf8").split("\n")[0].trim();
-          if (s === "alive" || s === "dead" || s === "unknown") return s;
-        } catch { return "unknown"; }
-        return "unknown";
-      }
-      if (!/^[0-9]+$/.test(String(p || ""))) return "unknown";
-      try { process.kill(Number(p), 0); return "alive"; } catch (e) { return e && e.code === "EPERM" ? "unknown" : "dead"; }
-    }
-    const ids = new Set();
-    const add = (id) => { if (/^[A-Za-z0-9._-]{1,128}$/.test(id) && id !== "." && id !== "..") ids.add(id); };
-    try {
-      for (const name of fs.readdirSync(path.join(store, "completion"))) {
-        if (name !== "attempts" && name !== "repairs") add(name);
-      }
-    } catch {}
-    try {
-      for (const name of fs.readdirSync(path.join(store, "completion", "attempts"))) add(name);
-    } catch {}
-    try {
-      for (const name of fs.readdirSync(path.join(store, "active"))) add(name);
-    } catch {}
-    try {
-      for (const line of fs.readFileSync(path.join(stateDir, "refill-sweep-starts.jsonl"), "utf8").split("\n")) {
-        try { const r = JSON.parse(line); if (r && r.task) add(r.task); } catch {}
-      }
-    } catch {}
-    let extra = 0;
-    for (const id of ids) {
-      const ev = skip.collectTicketEvidence(id, {
-        stateDir, claimStore: store, repoRoot: repo,
-        runsDir: process.env.AUTOPILOT_DISPATCH_RUNS_DIR || "",
-        procRoot: process.env.REFILL_CLAIM_PROC_ROOT || "",
-        reconciled: true,
-      });
-      if (!skip.occupiesSlot(ev)) continue;
-      let liveLease = false;
-      try {
-        const rec = JSON.parse(fs.readFileSync(path.join(leaseDir, id + ".json"), "utf8"));
-        // Count extra unless target_counts would already count this lease: alive pid, not reserved.
-        if (rec && rec.stage !== "done" && rec.reserved !== 1 && pidState(rec.pid) === "alive") liveLease = true;
-      } catch {}
-      if (!liveLease) extra += 1;
-    }
-    process.stdout.write(String(extra));
-  ' "$SKIP_JS_T" "$STATE_DIR_T" "$CLAIM_STORE_T" "$REPO_ROOT" "${1:-}" "$LEASE_DIR" "$REFILL_LEASE_PROC_ROOT" 2>/dev/null || printf '0'
-}
-
 # target_record_held <ticket> — rc 0 when a live lease or reservation record holds this ticket
 # (any seat: a run in flight elsewhere is never re-picked), rc 1 when the store has no record
 # that blocks. A plain record → held while the lease is unexpired, or the holder is not confirmed
@@ -1450,9 +1395,6 @@ if [ -n "$TARGET" ]; then
   target_reserved="${target_rest%%$'\t'*}"
   case "$target_active" in ''|*[!0-9]*) target_active=0 ;; esac
   case "$target_reserved" in ''|*[!0-9]*) target_reserved=0 ;; esac
-  occ_extra="$(target_occupying_extra "$TARGET_SEAT_KEY")"
-  case "$occ_extra" in ''|*[!0-9]*) occ_extra=0 ;; esac
-  target_active=$((target_active + occ_extra))
   # ---- the eligible queue ----------------------------------------------------------------------------
   # The same queue read and the same candidate filter as the classic path (open state, empty
   # waiting_on, dispatch-skip seat guard, stuck-repeat-failure history, P0-first/created-oldest).

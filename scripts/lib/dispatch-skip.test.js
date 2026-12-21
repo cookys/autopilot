@@ -190,6 +190,24 @@ test('git-tip occupancy stays when no completion row exists yet', () => {
   assert.equal(occupiesSlot(ev), true)
 })
 
+test('git-tip occupancy survives more than two megabytes of matching commit messages', () => {
+  const { spawnSync } = require('node:child_process')
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dispatch-skip-large-'))
+  const task = '01LARGETASK000000000000001'
+  const { repo } = scratchGitRepo(root, task)
+  const git = (args) => {
+    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+  }
+  git(['checkout', '-q', '-b', 'fix/large', 'refs/remotes/origin/feat/auto-staletip'])
+  const message = path.join(root, 'message')
+  fs.writeFileSync(message, 'large commit\n\nFleet-Task: 01OTHERTASK000000000000001\n' + 'x'.repeat(1100000) + '\n')
+  for (let i = 0; i < 2; i++) {
+    git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-F', message])
+  }
+  assert.equal(collectTicketEvidence(task, { repoRoot: repo }).committedTip, true)
+})
+
 test('gitHasTaskTip queries git log once per repoRoot across 50 tickets', () => {
   const { spawnSync } = require('node:child_process')
   const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dispatch-skip-git-cache-'))

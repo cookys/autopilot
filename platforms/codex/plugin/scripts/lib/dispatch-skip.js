@@ -225,10 +225,10 @@ function pidStateOf(pid, procRoot) {
   }
 }
 
-function gitOut(repo, args) {
+function gitOut(repo, args, maxBuffer) {
   if (!repo) return null
   const r = require('child_process').spawnSync('git', ['-C', repo, ...args], {
-    encoding: 'utf8', timeout: 20000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+    encoding: 'utf8', timeout: 20000, ...(maxBuffer ? { maxBuffer } : {}), env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
   })
   if (r.status !== 0) return null
   return (r.stdout || '').trim()
@@ -438,17 +438,63 @@ function attemptIsBlocked(rec) {
   return detail.startsWith('blocked:') || String(rec.state || '') === 'blocked'
 }
 
+// One git log per repoRoot per process: every task-tip check on the same repo reads this set.
+// SEMANTIC DIFFERENCE from the old per-ref `git log -20 <ref>` walk: one command cannot cap
+// each ref at its last 20 commits, so this asks for every commit on refs/heads + refs/remotes
+// not reachable from origin/develop (also excluding local develop; */HEAD is not walked because
+// a remote HEAD symref duplicates its target branch's commits). That is a SUPERSET of the old
+// per-ref recent window: it still excludes develop/origin/develop and detached HEAD, and never
+// misses a recent trailer, but it can see older-than-20 commits ahead of develop on another
+// branch. When origin/develop is absent it falls back to excluding local develop if present
+// (or walking all branches/remotes when neither exists) and never throws.
+const gitTaskTipCache = new Map()
+
+function gitTaskTips(repoRoot) {
+  const tips = new Set()
+  const refs = gitOut(repoRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
+  if (refs === null) {
+    console.error('dispatch-skip: git for-each-ref failed; querying task individually')
+    return null
+  }
+  const excludes = []
+  for (const ref of refs.split('\n').filter(Boolean)) {
+    if (ref === 'refs/heads/develop' || ref === 'refs/remotes/origin/develop') excludes.push(ref)
+  }
+  const args = ['log', '--branches', '--remotes', '--format=%B%x1e', '--grep=^Fleet-Task:']
+  if (excludes.length) args.push('--not', ...excludes)
+  const log = gitOut(repoRoot, args, 256 * 1024 * 1024)
+  if (log === null) {
+    console.error('dispatch-skip: git log failed; querying task individually')
+    return null
+  }
+  const prefix = 'Fleet-Task: '
+  for (const raw of log.split('\n')) {
+    const line = raw.trim()
+    if (!line.startsWith(prefix)) continue
+    const id = line.slice(prefix.length)
+    if (id) tips.add(id)
+  }
+  return tips
+}
+
 function gitHasTaskTip(task, repoRoot) {
   if (!repoRoot || !task) return false
-  const refs = gitOut(repoRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
-  if (!refs) return false
-  const needle = 'Fleet-Task: ' + task
-  for (const ref of refs.split('\n').filter(Boolean)) {
-    if (ref.endsWith('/HEAD') || ref === 'refs/heads/develop' || ref === 'refs/remotes/origin/develop') continue
-    const log = gitOut(repoRoot, ['log', '-20', '--format=%B%x1e', ref])
-    if (log && log.split('\n').some((l) => l.trim() === needle)) return true
+  let tips = gitTaskTipCache.get(repoRoot)
+  if (!tips) {
+    tips = gitTaskTips(repoRoot)
+    if (tips) gitTaskTipCache.set(repoRoot, tips)
   }
-  return false
+  if (tips) return tips.has(task)
+  const excludes = ['refs/heads/develop', 'refs/remotes/origin/develop'].filter(ref =>
+    gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', ref]) !== null)
+  const args = ['log', '--branches', '--remotes', '-1', '--format=%H', '--fixed-strings', `--grep=Fleet-Task: ${task}`]
+  if (excludes.length) args.push('--not', ...excludes)
+  const result = gitOut(repoRoot, args)
+  if (result === null) {
+    console.error('dispatch-skip: individual git log failed; treating task as occupied')
+    return true
+  }
+  return Boolean(result)
 }
 
 function startsMention(task, stateDir) {

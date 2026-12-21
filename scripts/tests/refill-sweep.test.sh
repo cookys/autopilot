@@ -1065,6 +1065,7 @@ printf '[]\n' > "$LOCK_TEST_DIR/queue"
 LOCK_FLEET="$TEST_TMP/lock-fleet"
 cat > "$LOCK_FLEET" <<'FLEET'
 #!/usr/bin/env bash
+printf '%s\n' "${REFILL_SWEEP_LOCK_CHILD:-unset}" >> "$LOCK_TEST_DIR/child-env"
 case "$1 $2" in
   'directory --local')
     if [ ! -f "$LOCK_TEST_DIR/bg-started" ]; then
@@ -1094,6 +1095,7 @@ i=0
 while [ "$i" -lt 100 ] && [ ! -s "$LOCK_TEST_DIR/bgpid" ]; do i=$((i + 1)); sleep 0.05; done
 [ -s "$LOCK_TEST_DIR/bgpid" ] || fail 'lock: the first round never spawned its background child'
 lock_bgpid="$(cat "$LOCK_TEST_DIR/bgpid")"
+assert_eq "$(sort -u "$LOCK_TEST_DIR/child-env")" 'unset' 'lock: fleet does not inherit the lock child marker'
 # Negative control: the live main process still holds the lock.
 out="$(timeout 5 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'lock: a blocked second round exits 0'

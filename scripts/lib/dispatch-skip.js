@@ -225,10 +225,10 @@ function pidStateOf(pid, procRoot) {
   }
 }
 
-function gitOut(repo, args) {
+function gitOut(repo, args, maxBuffer) {
   if (!repo) return null
   const r = require('child_process').spawnSync('git', ['-C', repo, ...args], {
-    encoding: 'utf8', timeout: 20000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+    encoding: 'utf8', timeout: 20000, ...(maxBuffer ? { maxBuffer } : {}), env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
   })
   if (r.status !== 0) return null
   return (r.stdout || '').trim()
@@ -452,15 +452,21 @@ const gitTaskTipCache = new Map()
 function gitTaskTips(repoRoot) {
   const tips = new Set()
   const refs = gitOut(repoRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
-  if (!refs) return tips
+  if (refs === null) {
+    console.error('dispatch-skip: git for-each-ref failed; querying task individually')
+    return null
+  }
   const excludes = []
   for (const ref of refs.split('\n').filter(Boolean)) {
     if (ref === 'refs/heads/develop' || ref === 'refs/remotes/origin/develop') excludes.push(ref)
   }
-  const args = ['log', '--branches', '--remotes', '--format=%B%x1e']
+  const args = ['log', '--branches', '--remotes', '--format=%B%x1e', '--grep=^Fleet-Task:']
   if (excludes.length) args.push('--not', ...excludes)
-  const log = gitOut(repoRoot, args)
-  if (!log) return tips
+  const log = gitOut(repoRoot, args, 256 * 1024 * 1024)
+  if (log === null) {
+    console.error('dispatch-skip: git log failed; querying task individually')
+    return null
+  }
   const prefix = 'Fleet-Task: '
   for (const raw of log.split('\n')) {
     const line = raw.trim()
@@ -476,9 +482,19 @@ function gitHasTaskTip(task, repoRoot) {
   let tips = gitTaskTipCache.get(repoRoot)
   if (!tips) {
     tips = gitTaskTips(repoRoot)
-    gitTaskTipCache.set(repoRoot, tips)
+    if (tips) gitTaskTipCache.set(repoRoot, tips)
   }
-  return tips.has(task)
+  if (tips) return tips.has(task)
+  const excludes = ['refs/heads/develop', 'refs/remotes/origin/develop'].filter(ref =>
+    gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', ref]) !== null)
+  const args = ['log', '--branches', '--remotes', '-1', '--format=%H', '--fixed-strings', `--grep=Fleet-Task: ${task}`]
+  if (excludes.length) args.push('--not', ...excludes)
+  const result = gitOut(repoRoot, args)
+  if (result === null) {
+    console.error('dispatch-skip: individual git log failed; treating task as occupied')
+    return true
+  }
+  return Boolean(result)
 }
 
 function startsMention(task, stateDir) {

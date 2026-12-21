@@ -1198,6 +1198,7 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
   sweep_lock_rc=$?
   exit "$sweep_lock_rc"
 fi
+unset REFILL_SWEEP_LOCK_CHILD
 # Fail closed before any start: an unreadable claim store must not look like an empty one.
 # u3: every round reconciles committed tips / completion rows FIRST, then disposes leases,
 # then the walk below refills. TEST-ONLY REFILL_ARCHIVE_BEFORE_RECONCILE=1 reverses that.

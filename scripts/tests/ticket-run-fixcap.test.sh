@@ -724,4 +724,139 @@ assert_contains "$(fleet_log)" "--waiting-on needs_review_escalation" "exhausted
 unset FAKE_LAND_STATUS_FILE TICKET_RUN_LAND
 unset TICKET_RUN_IMPL_RECEIPT LANE_IMPL_JSON
 
+# ---- 10. after-run-three-candidates-then-escalate --------------------------------------------
+# S3: 以 after-run.sh 為入口的整合測。--from-branch 跳過原始候選的 impl 派工，所以
+# A 是已交付 tip，B、C 是兩輪修復；C 後禁 D。上限只讀 ticket-run 持久預算。
+make_repo fixcap_ar3
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'fix\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+resolve_impl_reset
+
+AR3_DIR="$TEST_TMP/after-run-three"
+mkdir -p "$AR3_DIR/scripts" "$AR3_DIR/work" "$AR3_DIR/state/briefs" "$AR3_DIR/clone" "$AR3_DIR/runs/lane-x/a1"
+cat > "$AR3_DIR/lane-pipe.env" <<CFG
+AP="$REPO_ROOT"
+REPO="$WORK"
+STATE="$AR3_DIR/state"
+WORKTREE_ROOT="$AR3_DIR/work"
+HETERO_CLONE="$AR3_DIR/clone"
+REVIEWERS=agy:gemini-4-neon-high
+SEAT=fixture/test
+SESSION=fixture
+ENDPOINT=fixture
+CFG
+AR3_SHA="$(git -C "$WORK" rev-parse feat/ticket)"
+AR3_BASE="$(git -C "$WORK" rev-parse develop)"
+printf '{ "status": "committed", "branch": "feat/ticket", "commit": "%s", "runner": "cc-shim", "model": "qwen4-a3b" }\n' "$AR3_SHA" > "$AR3_DIR/impl.json"
+printf '%s\n' 'do the thing' > "$AR3_DIR/brief.md"
+AR3_RECEIPT="$AR3_DIR/runs/lane-x/a1/after-run.json"
+AR3_RC=0
+env -i PATH="$FLEET_SENTINEL_DIR:/usr/bin:/bin:$(dirname "$(command -v node)")" \
+  HOME="$TEST_TMP/home" TMPDIR="$TEST_TMP" \
+  FAKE_FLEET_LOG="$FAKE_FLEET_LOG" TEST_TMP="$TEST_TMP" \
+  LANE_PIPE_CONFIG="$AR3_DIR/lane-pipe.env" \
+  LANE_IMPL_JSON="$AR3_DIR/impl.json" LANE_BRANCH="feat/ticket" LANE_TICKET="$FLEET_ID" \
+  LANE_DISPATCH_RC=0 LANE_REPO_ROOT="$WORK" LANE_HETERO_CLONE="$AR3_DIR/clone" \
+  LANE_PREPARED_BRIEF="$AR3_DIR/brief.md" LANE_BASE_SHA="$AR3_BASE" \
+  LANE_TICKET_RUN="$SCRIPT" LANE_RECEIPT="$AR3_RECEIPT" \
+  LANE_RUN_ID="lane-x" LANE_ATTEMPT_ID="a1" LANE_ATTEMPT_CLASS="candidate" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$LADDER_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$REPO_ROOT/scripts/lane-pipe/after-run.sh" "$AR3_DIR/impl.json" "feat/ticket" "$FLEET_ID" \
+  >"$TEST_TMP/after-run-three.out" 2>"$TEST_TMP/after-run-three.err" || AR3_RC=$?
+
+assert_eq "1" "$AR3_RC" "after-run-three: the adapter exits non-zero when ticket-run escalates"
+AR3_ADAPTER="$(cat "$AR3_RECEIPT.adapter.json" 2>/dev/null)"
+assert_contains "$AR3_ADAPTER" '"ticket_run_rc":3' "after-run-three: ticket-run escalated (rc=3)"
+AR3_OUT="$WORK/.lane-after-run-ticket.json"
+AR3_STORE="$(fixcap_store "$AR3_OUT")"
+assert_eq "2" "$(fixcap_rounds "$AR3_STORE")" "after-run-three: two repair rounds spent (A delivered, B and C repaired)"
+# --from-branch skips A's impl dispatch: B and C are the two repair dispatches; D is forbidden.
+AR3_IMPL="$(impl_dispatch_count)"
+assert_eq "2" "${AR3_IMPL:-0}" "after-run-three: B and C dispatched, D after C is forbidden"
+assert_contains "$(cat "$FAKE_FLEET_LOG" 2>/dev/null)" "--waiting-on needs_review_escalation" "after-run-three: C 後禁 D — escalation wait is on the ticket"
+# pipe4 carries no second counter. Restoring the name-pattern counting line
+# (`fix-cap reached`) is exactly the mutant below; the live file must not match.
+if grep -E 'fix_round|OWNER_MODE|fix-cap reached' "$REPO_ROOT/scripts/lane-pipe/pipe4.sh" >/dev/null; then
+  fail "after-run-three: pipe4.sh still names a local repair counter"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+
+# Negative control: restore one fix_round counting line into a mutant pipe4 and
+# drive the same candidate through the legacy after-run → pipe4 path. The mutant
+# writes a second counting receipt (`fix-cap reached`) that the live wrapper
+# never writes — a second counting system. The GREEN assertions above would
+# then see a cap decided by the restored name pattern, not ticket-run's budget.
+MUT_P4_DIR="$TEST_TMP/mutant-pipe4"
+mkdir -p "$MUT_P4_DIR"
+  cp "$REPO_ROOT/scripts/lane-pipe/common.sh" "$MUT_P4_DIR/common.sh"
+  cp "$REPO_ROOT/scripts/lane-pipe/after-run.sh" "$MUT_P4_DIR/after-run.sh"
+  cp "$REPO_ROOT/scripts/lane-pipe/pipe4.sh" "$MUT_P4_DIR/pipe4.sh"
+# Restore the one counting line the live wrapper deleted.
+python3 - "$MUT_P4_DIR/pipe4.sh" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+t = p.read_text()
+needle = 'record() { echo "$n $*" >> "$STATE/pipe.result"; }\n'
+insert = needle + 'if [[ $n =~ (gf-|fx-).*(gf-|fx-) ]]; then record "fix-cap reached"; exit 1; fi\n'
+if needle not in t:
+    raise SystemExit('mutant anchor missed')
+p.write_text(t.replace(needle, insert, 1))
+PY
+if cmp -s "$REPO_ROOT/scripts/lane-pipe/pipe4.sh" "$MUT_P4_DIR/pipe4.sh"; then
+  fail "after-run-three: mutant pipe4 identical (counting-line anchor missed)"
+else
+  # Legacy after-run calls $BIN/pipe4.sh; point the mutant world at the mutant dir.
+  MUT_STATE="$TEST_TMP/mutant-after-run-state"
+  mkdir -p "$MUT_STATE/runs" "$MUT_STATE/briefs" "$TEST_TMP/mutant-work"
+  cat > "$TEST_TMP/mutant-lane-pipe.env" <<CFG
+AP="$REPO_ROOT"
+REPO="$WORK"
+STATE="$MUT_STATE"
+WORKTREE_ROOT="$TEST_TMP/mutant-work"
+HETERO_CLONE="$WORK"
+REVIEWERS=agy:gemini-4-neon-high
+SEAT=fixture/test
+SESSION=fixture
+ENDPOINT=fixture
+CFG
+  # A committed receipt whose short name already carries two repair markers.
+  MUT_LOG="$MUT_STATE/runs/gf-x-fx-x.log"
+  MUT_WT="$TEST_TMP/mutant-work/gf-x-fx-x"
+  git -C "$WORK" branch -f impl/gf-x-fx-x feat/ticket
+  git -C "$WORK" worktree add -q "$MUT_WT" impl/gf-x-fx-x
+  printf '%s\n' '{"status":"committed","branch":"impl/gf-x-fx-x","worktree":"'"$MUT_WT"'"}' > "$MUT_LOG"
+  : > "$TEST_TMP/fake-args.txt"
+  MUT_RC=0
+  # Mutant after-run.sh lives next to the mutant pipe4, so $BIN/pipe4.sh is the
+  # restored counting wrapper. The live after-run.sh is unchanged.
+  PATH="$FLEET_SENTINEL_DIR:$PATH" LANE_PIPE_CONFIG="$TEST_TMP/mutant-lane-pipe.env" \
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$LADDER_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    bash "$MUT_P4_DIR/after-run.sh" "$FLEET_ID" gf "$MUT_LOG" "" local "" "$WORK" \
+    >"$TEST_TMP/mutant-after-run.out" 2>"$TEST_TMP/mutant-after-run.err" || MUT_RC=$?
+  # The restored counting line is a second cap: the mutant records fix-cap reached
+  # from the name pattern, which the live pipe4 cannot do.
+  if grep -Fx 'gf-x-fx-x fix-cap reached' "$MUT_STATE/pipe.result" 2>/dev/null; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "after-run-three: NEGATIVE CONTROL — restored counting line did not produce a second cap receipt (rc=$MUT_RC err=$(tr '\n' ' ' < "$TEST_TMP/mutant-after-run.err" | head -c 200))"
+  fi
+  git -C "$WORK" worktree remove --force "$MUT_WT" >/dev/null 2>&1 || true
+fi
+
 finalize_test

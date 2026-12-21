@@ -59,9 +59,31 @@ const PREFIX_GATES = [
 // finds no prefix.
 const RE_SHAPE6_CHAIN = /hook error:\s*\[node [^\]\n]*\/hooks\/post-tool-chain\.js[ \]]/;
 
+// Non-blocking hook errors (any exit other than 2) still write "hook error" into the
+// transcript, but the tool call ran. Counting them inflates blocked totals.
+function isNonBlockingHookError(text) {
+  return typeof text === 'string' && /non-blocking status code/i.test(text);
+}
+
+// Path-shaped labels such as scripts/dispatch-foreman.sh are command names, not gates.
+function isScriptPathLabel(name) {
+  if (typeof name !== 'string' || !name) return false;
+  return /(?:^|\/)scripts\/[^/\s]+\.sh$/.test(name) || /^scripts:[^:]+\.sh$/.test(name);
+}
+
+function looksLikeScriptPathHook(text) {
+  if (typeof text !== 'string' || !text) return false;
+  const firstLine = text.split('\n', 1)[0];
+  const m = /hook error:\s*\[([^\]]*)\]/.exec(firstLine);
+  if (!m) return false;
+  // Same one-level shape as isScriptPathLabel: scripts/<name>.sh, not any descendant .sh under scripts/.
+  return m[1].split(/\s+/).some((tok) => isScriptPathLabel(tok));
+}
+
 // Extract a gate name from a blocked tool_result text, or null when no shape matches.
 function extractGate(text) {
   if (typeof text !== 'string' || !text) return null;
+  if (isNonBlockingHookError(text) || looksLikeScriptPathHook(text)) return null;
   const firstLine = text.split('\n', 1)[0];
   let name = null;
   const m1 = RE_SHAPE1.exec(text);
@@ -87,6 +109,7 @@ function extractGate(text) {
   }
   // Free text can satisfy the character class (a long a-z0-9- run, an uppercase-only blob is caught by
   // the class itself); the length bound plus this final check keep non-names out of the output.
+  if (isScriptPathLabel(name)) return null;
   return typeof name === 'string' && GATE_RE.test(name) ? name : null;
 }
 
@@ -182,6 +205,7 @@ function analyzeTranscript(lines, window = RETRY_WINDOW) {
       // Only a hook's refusal is a gate block; an ordinary failed command ("Exit code 1") is not.
       const text = resultText(block.content);
       if (!text.includes('hook error')) continue;
+      if (isNonBlockingHookError(text) || looksLikeScriptPathHook(text)) continue;
       const gate = extractGate(text) || UNKNOWN;
       gateOf.set(idx, gate);
       bump(gate, 'blocked');
@@ -288,4 +312,4 @@ function main(argv) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { extractGate, analyzeTranscript, readLines, main };
+module.exports = { extractGate, analyzeTranscript, readLines, main, isNonBlockingHookError };

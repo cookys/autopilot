@@ -298,6 +298,36 @@ done
 assert_eq "$(implement_calls "$U6")" "1" "recover-stale-completion-journal: merged ticket frees the slot for the next ticket"
 assert_eq "$(implement_calls "$T6")" "0" "recover-stale-completion-journal: merged ticket is not re-implemented"
 
+# ---- recover-stale-remote-tip-after-land -----------------------------------------------------------
+# After land the local feat branch is gone, but origin/feat/auto-<id8> still carries
+# Fleet-Task. A journal-merged ticket must ignore that leftover git tip so the next
+# open ticket can start. Git-tip occupancy stays when no completion row exists yet
+# (recover-commit-before-completion-row / recover-occupying-lease-undercount).
+isolate_case
+T8="01RCVRSTALET1PREM0TEMERG8A"
+U8="01RCVR0THERT1CKETQ0E0EAAA8"
+commit_tip "$T8"
+BR8="feat/auto-$(id8_of "$T8")"
+SHA8="$(git -C "$TEST_TMP/repo" rev-parse "$BR8")"
+git -C "$TEST_TMP/repo" update-ref "refs/remotes/origin/$BR8" "$SHA8"
+git -C "$TEST_TMP/repo" branch -D "$BR8" >/dev/null
+mkdir -p "$REFILL_CLAIM_STORE/completion/$T8"
+printf '{"schema_version":1,"task":"%s","commit_sha":"%s","stage":"committed","branch":"%s"}\n' \
+  "$T8" "$SHA8" "$BR8" > "$REFILL_CLAIM_STORE/completion/$T8/$SHA8.json"
+printf '{"u":true,"task":"%s","commit_sha":"%s","state":{"stage":"merged"}}\n' \
+  "$T8" "$SHA8" > "$REFILL_CLAIM_STORE/completion/$T8/$SHA8.journal.jsonl"
+install_fleet "[{\"task_id\":\"$T8\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$U8\",\"state\":\"open\",\"priority\":\"P1\"}]"
+reset_calls
+out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" "0" "recover-stale-remote-tip-after-land: --target exits 0"
+assert_eq "$(from_branch_calls "$T8")" "0" "recover-stale-remote-tip-after-land: merged journal row is not reattached"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(implement_calls "$U8")" -ge 1 ] && break
+  sleep 0.2
+done
+assert_eq "$(implement_calls "$U8")" "1" "recover-stale-remote-tip-after-land: leftover remote tip does not keep the merged ticket occupying"
+assert_eq "$(implement_calls "$T8")" "0" "recover-stale-remote-tip-after-land: merged ticket is not re-implemented"
+
 # ---- recover-occupying-lease-undercount ------------------------------------------------------------
 # Crash after commit leaves a TTL-unexpired lease whose holder pid is dead.
 # target_counts ignores that lease; occupying extra must still count the tipped ticket.

@@ -140,6 +140,56 @@ test('journal-merged terminal completion is not unsettled occupancy', () => {
   assert.equal(occupiesSlot(ev), false)
 })
 
+function scratchGitRepo(root, task) {
+  const { spawnSync } = require('node:child_process')
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo, { recursive: true })
+  const git = (args) => {
+    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' })
+    assert.equal(r.status, 0, (r.stderr || '') + args.join(' '))
+    return (r.stdout || '').trim()
+  }
+  git(['init', '-q', '-b', 'develop'])
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base'])
+  git(['update-ref', 'refs/remotes/origin/develop', 'HEAD'])
+  git(['checkout', '-q', '-B', 'feat/auto-staletip'])
+  fs.writeFileSync(path.join(repo, 'tip'), task + '\n')
+  git(['add', 'tip'])
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'tip', '-m', 'Fleet-Task: ' + task])
+  const sha = git(['rev-parse', 'HEAD'])
+  git(['update-ref', 'refs/remotes/origin/feat/auto-staletip', sha])
+  git(['checkout', '-q', 'develop'])
+  git(['branch', '-D', 'feat/auto-staletip'])
+  return { repo, sha }
+}
+
+test('terminal completion ignores leftover remote git-tip occupancy', () => {
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dispatch-skip-stale-tip-'))
+  const store = path.join(root, 'store')
+  const task = '01RCVRSTALETIPREMOTEMERGED'
+  const { repo, sha } = scratchGitRepo(root, task)
+  fs.mkdirSync(path.join(store, 'completion', task), { recursive: true })
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.json`),
+    JSON.stringify({ task, commit_sha: sha, stage: 'committed' }) + '\n')
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.journal.jsonl`),
+    JSON.stringify({ u: true, task, commit_sha: sha, state: { stage: 'merged' } }) + '\n')
+  const ev = collectTicketEvidence(task, { claimStore: store, stateDir: root, repoRoot: repo, reconciled: true })
+  assert.equal(ev.unsettled, false)
+  assert.equal(ev.committedTip, false)
+  assert.equal(occupiesSlot(ev), false)
+})
+
+test('git-tip occupancy stays when no completion row exists yet', () => {
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dispatch-skip-git-tip-'))
+  const store = path.join(root, 'store')
+  const task = '01RCVRN0C0MPLET10NR0WG1TT1P'
+  const { repo } = scratchGitRepo(root, task)
+  fs.mkdirSync(store, { recursive: true })
+  const ev = collectTicketEvidence(task, { claimStore: store, stateDir: root, repoRoot: repo, reconciled: true })
+  assert.equal(ev.committedTip, true)
+  assert.equal(occupiesSlot(ev), true)
+})
+
 test('a no-pid child record is not live when the launch log pid is dead', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-skip-child-'))
   const runs = path.join(root, 'runs')

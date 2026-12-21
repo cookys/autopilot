@@ -176,6 +176,8 @@ const TERMINAL_COMPLETION = new Set(['merged', 'handed_in', 'readback'])
 // waiting_on is released (emptied). A live child or a committed tip always holds.
 // An unreconciled run occupies until the restart pass has reconciled it; after that,
 // only a tip, a blocked/unsettled completion row, or a live child keeps the slot.
+// A leftover remote feat ref is not a tip once that task's completion rows are all
+// terminal (merged/handed_in/readback).
 function occupiesSlot(ev) {
   if (!ev || typeof ev !== 'object') return false
   if (ev.committedTip) return true
@@ -489,14 +491,23 @@ function collectTicketEvidence(task, opts) {
   let committedTip = gitHasTaskTip(task, repoRoot)
   let blocked = attempts.some(attemptIsBlocked)
   let unsettled = false
+  let completionSeen = false
+  let completionAllTerminal = true
   for (const row of rows) {
     if (row.superseded_by) continue
+    completionSeen = true
     const stage = String(row.stage || '')
     if (TERMINAL_COMPLETION.has(stage)) continue
+    completionAllTerminal = false
     unsettled = true
     if (row.commit_sha) committedTip = true
     if (stage === 'blocked') blocked = true
   }
+  // After land the local feat branch is deleted, but origin/feat/auto-<id8> usually
+  // remains and still carries Fleet-Task. Once every completion row is terminal,
+  // that leftover git tip must not keep the seat water level. Keep git-tip
+  // occupancy when no completion row exists yet (crash after commit, before attach).
+  if (completionSeen && completionAllTerminal && !unsettled) committedTip = false
   const unreconciledRun = openAttempts.length > 0 || (child.present && !child.live) || startsMention(task, stateDir) || pipeResultMentions(task, stateDir)
   let deadAttempt = false
   if (openAttempts.length > 0) {

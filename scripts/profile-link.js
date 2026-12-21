@@ -11,6 +11,10 @@
  * ~/.claude/{settings.json,CLAUDE.md,skills,hooks,plugins,agents,commands} (entries that exist), creates the
  * profile dir if absent, and appends one run to <dir>/.profile-links.json (run_id, dir_created, links_added,
  * link metadata; no secrets). Never linked: .credentials.json, .claude.json, metrics/, projects/.
+ * Default apply links plugins and settings.json. A worker seat config dir must exclude those two
+ * (`apply --entries` without plugins,settings.json): sharing them loads the PM plugin source and its
+ * register-pm.ts entry. The PM seat installs separately from `scripts/pm-plugin-source.sh` output.
+ * Hangar owns which host and config dir actually install that source.
  * apply refuses an existing non-symlink (touches nothing); no relink, no --adopt. rollback undoes the newest run
  * (--all: every run, newest first): unlinks a link only when lstat says symlink and its target equals the record,
  * else skips and reports; never removes a profile dir; targets are never opened. status lists each link.

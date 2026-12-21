@@ -73,7 +73,17 @@ eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
 export AUTOPILOT_LIVE_DIR="$(mktemp -d -p /dev/shm autopilot-test-dhsbx-XXXXXX)"
-trap 'rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
+cleanup_host_lock() {
+  if [ -n "${HOST_LOCK_HOLDER:-}" ]; then
+    pkill -P "$HOST_LOCK_HOLDER" 2>/dev/null || true
+    kill "$HOST_LOCK_HOLDER" 2>/dev/null || true
+    wait "$HOST_LOCK_HOLDER" 2>/dev/null || true
+    HOST_LOCK_HOLDER=""
+  fi
+}
+trap 'cleanup_host_lock; rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 export DISPATCH_QUIET=1
@@ -213,6 +223,33 @@ process.stdout.write(v === undefined ? "<absent>" : JSON.stringify(v));
 ' "$1"
 }
 status_of() { printf '%s' "$OUT" | result_json | jfield status; }
+
+# Negative control: the fixture ULID's host-wide ticket lock is held by someone else.
+# This round must still commit, because the suite locks under TEST_TMP, not
+# /tmp/autopilot-ticket-locks-<uid>.
+HOST_LOCK_DIR="/tmp/autopilot-ticket-locks-$(id -u)"
+mkdir -p -m 700 "$HOST_LOCK_DIR" || { echo "FAIL cannot create host ticket lock dir $HOST_LOCK_DIR" >&2; exit 1; }
+HOST_LOCK_FILE="$HOST_LOCK_DIR/autopilot-ticket-${AUTOPILOT_FLEET_TASK}.lock"
+rm -f "$TEST_TMP/host-lock.pid"
+(
+  exec 9<>"$HOST_LOCK_FILE" || exit 1
+  flock -x 9 || exit 1
+  echo $$ > "$TEST_TMP/host-lock.pid"
+  exec sleep 300
+) </dev/null >/dev/null 2>&1 &
+HOST_LOCK_HOLDER=$!
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  { [ -s "$TEST_TMP/host-lock.pid" ] || ! flock -n "$HOST_LOCK_FILE" true; } && break
+  sleep 0.1
+done
+if flock -n "$HOST_LOCK_FILE" true; then
+  cleanup_host_lock
+  echo "FAIL host ticket lock was not held" >&2
+  exit 1
+fi
+run_case none 0 --worktree-parent "$WTPARENT"
+cleanup_host_lock
+eq '"committed"' "$(status_of)" "host-lock held: a round still commits on the suite lock dir (rc=$RC, stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
 
 # Named-endpoint env for the fake seat. HOME is the test home, so resolve-endpoint
 # never reads the real ~/.autopilot/endpoints.env. PREPROBE=off: no GET to the stub URL.

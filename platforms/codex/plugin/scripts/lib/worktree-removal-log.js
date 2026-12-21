@@ -31,6 +31,9 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+const GONE_CODES = new Set(['ENOENT', 'ESRCH']);
+const PF_KTHREAD = 0x00200000;
+
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const VALID_LOCKS = new Set(['held_by_us', 'free', 'unavailable']);
 const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed']);
@@ -188,27 +191,100 @@ function targetPrefixes(wtPath) {
   return out;
 }
 
-// Read /proc/<pid>/cwd via readlinkSync only. Skips unreadable or vanished PIDs.
-function readProcCwds(procRoot = '/proc') {
-  const map = new Map();
+function procErrorCode(err) {
+  return (err && err.code) || 'UNKNOWN';
+}
+
+function readProcStatus(procRoot, name) {
+  try {
+    return { ok: true, text: fs.readFileSync(path.join(procRoot, name, 'status'), 'utf8') };
+  } catch (e) {
+    const code = procErrorCode(e);
+    return { ok: false, code, gone: GONE_CODES.has(code) };
+  }
+}
+
+function parseStatus(text) {
+  const uid = /^Uid:\s+(\d+)\s+(\d+)/m.exec(text || '');
+  const state = /^State:\s+(\S+)/m.exec(text || '');
+  return {
+    real: uid ? Number(uid[1]) : null,
+    eff: uid ? Number(uid[2]) : null,
+    state: state ? state[1] : '',
+    kthread: /^Kthread:\s+1\b/m.test(text || ''),
+  };
+}
+
+function kernelThread(procRoot, name, parsed) {
+  if (parsed && parsed.kthread) return true;
+  try {
+    const text = fs.readFileSync(path.join(procRoot, name, 'stat'), 'utf8');
+    const close = text.lastIndexOf(')');
+    if (close < 0) return false;
+    const flags = Number(text.slice(close + 2).trim().split(/\s+/)[6]);
+    return Number.isSafeInteger(flags) && (flags & PF_KTHREAD) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+// One pass over a /proc root. ENOENT/ESRCH, zombies, and kernel threads are not liveness.
+// Any other cwd-read failure for this uid (real or effective), or a status read that also
+// fails, marks the table unknown. Other uids are counted and skipped: their cwd is often
+// unreadable and must not freeze reaping.
+function classifyProc(procRoot = '/proc') {
+  const meta = { unknown: false, proc_error: null, proc_unreadable_other_uid: 0 };
+  const cwds = new Map();
   let entries;
   try {
     entries = fs.readdirSync(procRoot);
-  } catch {
-    return map;
+  } catch (e) {
+    meta.unknown = true;
+    meta.proc_error = { pid: null, code: procErrorCode(e) };
+    return { cwds, meta };
   }
-  for (const name of entries) {
-    if (!/^[0-9]+$/.test(name)) continue;
+  const names = entries.filter((n) => /^[0-9]+$/.test(n));
+  if (names.length === 0) {
+    meta.unknown = true;
+    meta.proc_error = { pid: null, code: 'EMPTY' };
+    return { cwds, meta };
+  }
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  for (const name of names) {
     const pid = Number(name);
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
     try {
       const raw = fs.readlinkSync(path.join(procRoot, name, 'cwd')).replace(/ \(deleted\)$/, '');
-      if (raw) map.set(pid, raw);
-    } catch {
-      // Vanished or unreadable pid; skip.
+      if (raw) cwds.set(pid, raw);
+      continue;
+    } catch (e) {
+      const code = procErrorCode(e);
+      if (GONE_CODES.has(code)) continue;
+      const st = readProcStatus(procRoot, name);
+      if (!st.ok) {
+        if (st.gone) continue;
+        meta.unknown = true;
+        if (!meta.proc_error) meta.proc_error = { pid, code };
+        continue;
+      }
+      const parsed = parseStatus(st.text);
+      if (parsed.state === 'Z' || kernelThread(procRoot, name, parsed)) continue;
+      const mine = myUid != null && (parsed.real === myUid || parsed.eff === myUid);
+      if (mine || parsed.real == null) {
+        meta.unknown = true;
+        if (!meta.proc_error) meta.proc_error = { pid, code };
+      } else {
+        meta.proc_unreadable_other_uid += 1;
+      }
     }
   }
-  return map;
+  return { cwds, meta };
+}
+
+// Read /proc/<pid>/cwd via readlinkSync only. Vanished pids are omitted; a caller that
+// must fail closed uses classifyProc (unknown), not this map.
+function readProcCwds(procRoot = '/proc') {
+  return classifyProc(procRoot).cwds;
 }
 
 // Per-pid /proc snapshot for the process legs. ONE readdir + readlink of every pid's cwd + stat,
@@ -265,6 +341,113 @@ function livePidsIn(wtPath, snapshot) {
   }
   found.sort((a, b) => a - b);
   return found;
+}
+
+function loadSeatTable(env = process.env) {
+  const bin = (env && (env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN)) || 'fleet';
+  const r = spawnSync(bin, ['peers', '--json'], { encoding: 'utf8', timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
+  if (r.error || r.status !== 0 || !r.stdout) return { ok: false, members: [] };
+  let parsed;
+  try { parsed = JSON.parse(r.stdout); } catch { return { ok: false, members: [] }; }
+  if (!parsed || !Array.isArray(parsed.members)) return { ok: false, members: [] };
+  const members = [];
+  for (const m of parsed.members) {
+    if (!m || typeof m.cwd !== 'string' || !path.isAbsolute(m.cwd)) continue;
+    let real = m.cwd;
+    try { real = fs.realpathSync(m.cwd); } catch { /* compare the absolute path as given */ }
+    members.push({ member: typeof m.member === 'string' ? m.member : null, cwd: normalizeDir(real) });
+  }
+  return { ok: true, members };
+}
+
+function seatHit(dir, members) {
+  const prefixes = targetPrefixes(dir);
+  if (prefixes.size === 0 || !Array.isArray(members)) return null;
+  for (const m of members) {
+    if (!m || !m.cwd || m.cwd === '/') continue;
+    for (const prefix of prefixes) {
+      if (m.cwd === prefix || m.cwd.startsWith(`${prefix}/`)) return m;
+    }
+  }
+  return null;
+}
+
+function lockedWorktreeSet(repo) {
+  if (!repo) return new Set();
+  const r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+  if (r.error || r.status !== 0) return new Set();
+  const locked = new Set();
+  let cur = null;
+  let isLocked = false;
+  const flush = () => {
+    if (cur && isLocked) {
+      for (const p of targetPrefixes(cur)) locked.add(p);
+    }
+  };
+  for (const line of String(r.stdout || '').split('\n')) {
+    if (line.startsWith('worktree ')) {
+      flush();
+      cur = line.slice(9);
+      isLocked = false;
+    } else if (line === 'locked' || line.startsWith('locked ')) isLocked = true;
+  }
+  flush();
+  return locked;
+}
+
+function dirIsGitLocked(dir, lockedSet) {
+  const prefixes = targetPrefixes(dir);
+  for (const p of prefixes) if (lockedSet.has(p)) return true;
+  return false;
+}
+
+// Shared keep-check for every path that deletes a worktree directory. Seat table is the
+// caller's once-per-run snapshot (re-compared here). Process state and git worktree lock
+// are read at call time.
+function removalHold(dir, opts = {}) {
+  const seats = opts.seats;
+  if (!seats || seats.ok !== true) {
+    if (opts.blockOnSeatTable) return { hold: true, why: 'seat_table_unavailable', member: null, proc_error: null, live_pids: [], proc_unreadable_other_uid: 0 };
+  } else {
+    const hit = seatHit(dir, seats.members);
+    if (hit) return { hold: true, why: 'seat_cwd', member: hit.member, proc_error: null, live_pids: [], proc_unreadable_other_uid: 0 };
+  }
+  const procRoot = (opts && typeof opts.procRoot === 'string' && opts.procRoot) || '/proc';
+  const classified = classifyProc(procRoot);
+  const live = [];
+  const prefixes = targetPrefixes(dir);
+  const exclude = new Set([process.pid]);
+  for (const [pid, cwdRaw] of classified.cwds.entries()) {
+    if (exclude.has(pid)) continue;
+    const cwd = normalizeDir(cwdRaw);
+    if (!cwd || cwd === '/') continue;
+    for (const prefix of prefixes) {
+      if (cwd === prefix || cwd.startsWith(`${prefix}/`)) { live.push(pid); break; }
+    }
+  }
+  live.sort((a, b) => a - b);
+  if (classified.meta.unknown && live.length === 0) {
+    return {
+      hold: true, why: 'proc_unavailable', member: null, proc_error: classified.meta.proc_error,
+      live_pids: [], proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
+    };
+  }
+  if (live.length > 0) {
+    return {
+      hold: true, why: 'process_cwd_inside', member: null, proc_error: null, live_pids: live,
+      proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
+    };
+  }
+  if (opts.repo && dirIsGitLocked(dir, lockedWorktreeSet(opts.repo))) {
+    return {
+      hold: true, why: 'git_locked', member: null, proc_error: null, live_pids: [],
+      proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
+    };
+  }
+  return {
+    hold: false, why: null, member: null, proc_error: null, live_pids: [],
+    proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
+  };
 }
 
 function findLivePids(wtPath, opts = {}) {
@@ -406,6 +589,9 @@ module.exports = {
   MAX_LOG_BYTES,
   resolveRemovalLogPath,
   readProcCwds,
+  classifyProc,
+  loadSeatTable,
+  removalHold,
   readProcSnapshot,
   livePidsIn,
   findLivePids,

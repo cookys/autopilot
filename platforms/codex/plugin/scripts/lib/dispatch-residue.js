@@ -261,18 +261,15 @@ function procCwdReal(cwdRaw) {
 function livePids(worktree) {
   let root;
   try { root = fs.realpathSync(path.resolve(worktree)); } catch { root = path.resolve(worktree); }
+  const removal = require('./worktree-removal-log');
+  const classified = removal.classifyProc('/proc');
+  if (classified.meta.unknown) return null;
   const hits = [];
-  let entries = [];
-  try { entries = fs.readdirSync('/proc'); } catch { return null; }
   const self = new Set([process.pid, process.ppid]);
-  for (const ent of entries) {
-    if (!/^\d+$/.test(ent)) continue;
-    const pid = Number(ent);
+  for (const [pid, cwdRaw] of classified.cwds.entries()) {
     if (self.has(pid)) continue;
-    try {
-      const cwd = procCwdReal(fs.readlinkSync(path.join('/proc', ent, 'cwd')));
-      if (cwd === root || cwd.startsWith(`${root}/`)) hits.push(pid);
-    } catch { /* gone or hidden */ }
+    const cwd = procCwdReal(cwdRaw);
+    if (cwd === root || cwd.startsWith(`${root}/`)) hits.push(pid);
   }
   return hits;
 }
@@ -1217,7 +1214,7 @@ function applyCloseout(repo, input) {
         reasons.push('path_reused');
       } else {
         const pids = livePids(worktree);
-        if (pids.length) {
+        if (pids === null || pids.length) {
           worktreeKept = true;
           reasons.push('live_pid');
         } else if (tampered && gitdir) {

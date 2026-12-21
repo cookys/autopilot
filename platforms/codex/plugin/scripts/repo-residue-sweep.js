@@ -206,10 +206,12 @@ const seatStore = require('../src/engine/final-panel-seat-store');
 const { TERMINAL_STATES: MISSION_TERMINAL_STATES } = require('../src/engine/mission-convergence');
 const { loadResidueConfig } = require('./lib/residue-config');
 const {
-  readProcCwds,
+  classifyProc,
   readProcSnapshot,
   livePidsIn,
   findLivePids,
+  loadSeatTable,
+  removalHold,
   logWorktreeRemoval,
   logWorktreeRemovalDurable,
 } = require('./lib/worktree-removal-log');
@@ -907,12 +909,13 @@ function parseSchema2Marker(file) {
 // shell and are routinely stale (every shell started from a since-removed worktree carries it), so they would flag
 // processes that no longer depend on the directory, while the loads that do matter are already seen via cmdline,
 // maps and fd. The sweep's own pid is skipped for cmdline and fd only (its arguments name the target worktree).
-// Unreadable /proc is UNKNOWN, and unknown is treated as in use (never cleanable): a missing or empty proc root, or
-// NO item of NO pid readable at all (a sandbox hiding /proc). One readable item anywhere means the table is
-// readable; a single pid that is unreadable (non-dumpable system processes such as systemd --user, sshd-session,
-// ssh-agent are always EACCES for their own uid) is skipped, otherwise every host would be permanently "busy".
+// Unreadable /proc is UNKNOWN, and unknown is treated as in use (never cleanable): a missing or empty proc root,
+// or a cwd read that fails for a pid of this user (real or effective uid from /proc/<pid>/status; status itself
+// unreadable counts too). ENOENT/ESRCH, zombies (State Z) and kernel threads are not liveness. Another user's
+// unreadable cwd is normal and is only counted (proc_unreadable_other_uid), never unknown.
 // The proc root is injectable (AUTOPILOT_RESIDUE_PROC_ROOT) so tests can simulate an unreadable or odd /proc.
 function procRootDir() { return process.env.AUTOPILOT_RESIDUE_PROC_ROOT || '/proc'; }
+let lastProcMeta = { unknown: false, proc_error: null, proc_unreadable_other_uid: 0 };
 // One pass over /proc, shared by every worktree of a scan: null when unreadable, else { items: [{pid, via, file}] }.
 // sweep-cwd-realpath fix: the cwd side of every item is canonicalised through the shared
 // procCwdReal (strip " (deleted)" + realpath) BEFORE worktreeInUse compares it, exactly like the
@@ -920,10 +923,12 @@ function procRootDir() { return process.env.AUTOPILOT_RESIDUE_PROC_ROOT || '/pro
 // the kernel-resolved cwd as standing inside it.
 function readProcUse() {
   const root = procRootDir();
+  const classified = classifyProc(root);
+  lastProcMeta = classified.meta;
   let pids;
   try { pids = fs.readdirSync(root).filter((n) => /^[0-9]+$/.test(n)); } catch { return null; }
   if (pids.length === 0) return null;
-  const cwdMap = readProcCwds(root);
+  const cwdMap = classified.cwds;
   const items = [];
   let readable = 0;
   const clean = (p) => p.replace(/ \(deleted\)$/, '');
@@ -968,21 +973,40 @@ function readProcUse() {
       readable++;
     } catch { /* gone, or not readable by us */ }
   }
-  return readable === 0 ? null : { items };
+  if (readable === 0) return null;
+  return { items, unknown: classified.meta.unknown === true };
 }
 // -> { busy: false } | { busy: true, unknown: true, why } | { busy: true, pid, via, file, why }
 function worktreeInUse(procs, dir) {
-  if (procs === null) return { busy: true, unknown: true, why: 'process table unreadable: cannot tell whether a process uses it' };
+  if (procs === null) {
+    return { busy: true, unknown: true, why: 'process table unreadable: cannot tell whether a process uses it', proc_error: lastProcMeta.proc_error || null };
+  }
   let real = dir; try { real = fs.realpathSync(dir); } catch { /* missing */ }
   real = real.replace(/\/+$/, '');
   for (const it of procs.items) {
     const c = it.file.replace(/\/+$/, '');
     if (c === real || c.startsWith(`${real}/`)) return { busy: true, unknown: false, pid: it.pid, via: it.via, file: it.file, why: `in use by pid ${it.pid} (${it.via}: ${it.file})` };
   }
+  if (procs.unknown) return { busy: true, unknown: true, why: 'process table unreadable: cannot tell whether a process uses it', proc_error: lastProcMeta.proc_error || null };
   return { busy: false };
 }
 // a fresh look right before a deletion (the scan may be seconds old)
 function busyNow(dir) { return worktreeInUse(readProcUse(), dir); }
+
+// Once per run. blockOnSeatTable is set for reap --auto and close-session: an unreadable
+// seat table then refuses every worktree-directory delete. Proc and git-lock are re-read
+// inside removalHold at the moment of the delete.
+let removalCtx = { seats: { ok: true, members: [] }, blockOnSeatTable: false };
+function holdNow(dir, repo) {
+  return removalHold(dir, {
+    repo, seats: removalCtx.seats, procRoot: procRootDir(), blockOnSeatTable: removalCtx.blockOnSeatTable,
+  });
+}
+function refuseHeld(dir, repo) {
+  const hold = holdNow(dir, repo);
+  if (!hold.hold) return null;
+  return hold;
+}
 
 // Process-group / session leg of "no process uses the worktree" (PM ruling g2 (a), plan
 // project/plans/2026-12-17-worktree-lifecycle.md): a child dispatched from the worktree's rail
@@ -1144,7 +1168,7 @@ function annotateWorktrees(rows, cfg, nowMs, procs, repo, deadline = null) {
     const use = worktreeInUse(procs, w.path);
     w.in_use = use;
     w.cwd_busy = use.busy ? (use.unknown ? null : true) : false;
-    if (use.busy && (w.class === 'clean-integrated' || w.class === 'clean-unintegrated')) { w.class_before_busy = w.class; w.class = 'busy'; w.reason = `${w.reason}${w.reason ? '; ' : ''}${use.why}`; }
+    if (use.busy && !use.unknown && (w.class === 'clean-integrated' || w.class === 'clean-unintegrated')) { w.class_before_busy = w.class; w.class = 'busy'; w.reason = `${w.reason}${w.reason ? '; ' : ''}${use.why}`; }
     w.detached = !w.branch;
     if (w.branch) { const t = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${w.branch}`]); w.head_is_branch_tip = t.ok && t.out.trim() === w.head; }
     const m = w.marker_strict;
@@ -1559,6 +1583,8 @@ function noMarkerWorktreeClean(worktree) {
 // without --force so files written after the clean check are kept. When a lifetime lock file
 // exists, flock -n is held across the final cleanliness check, archival, and removal.
 function removeNoMarkerWorktree(mainPath, w, nowMs) {
+  const held = refuseHeld(w.path, mainPath);
+  if (held) return { ok: false, lock: 'free', outcome: 'skipped', why: held.why, member: held.member, proc_error: held.proc_error, live_pids: held.live_pids };
   if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, lock: 'free', outcome: 'skipped', why: 'tampered' };
   const lockPath = path.join(w.path, '.autopilot-worktree.lock');
   let lockExists = false;
@@ -1605,6 +1631,8 @@ function removeNoMarkerWorktree(mainPath, w, nowMs) {
 }
 
 function removeMarkerWorktree(mainPath, w) {
+  const held = refuseHeld(w.path, mainPath);
+  if (held) return { ok: false, outcome: 'skipped', why: held.why, member: held.member, proc_error: held.proc_error, live_pids: held.live_pids || [] };
   if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, outcome: 'skipped', why: 'tampered' };
   // Under the worktree's own lifetime lock: re-check cleanliness (ignoring the two marker files),
   // then remove. A rail that took the lock in the meantime makes flock -n fail: nothing removed.
@@ -1759,6 +1787,8 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     writeStdout(`${JSON.stringify(skipped)}\n`);
     return 0;
   }
+  const seats = loadSeatTable();
+  removalCtx = { seats, blockOnSeatTable: true };
   const procs = readProcUse();
   // The identity-verified pin is ONE develop_sha for the whole run (weak-merge-proof fix): the
   // remote tip is drawn once here, never per worktree — an ls-remote per candidate is pure cost
@@ -1813,7 +1843,10 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
         const why = w.cwd_busy === null
           ? 'proc_unavailable'
           : (livePidsNm.length > 0 ? 'process_cwd_inside' : (w.in_use && w.in_use.via && w.in_use.via !== 'cwd' ? 'process_in_use' : 'process_cwd_inside'));
-        keep(why, livePidsNm.length > 0 ? { live_pids: livePidsNm } : undefined);
+        const extraNm = {};
+        if (livePidsNm.length > 0) extraNm.live_pids = livePidsNm;
+        if (why === 'proc_unavailable' && lastProcMeta.proc_error) extraNm.proc_error = lastProcMeta.proc_error;
+        keep(why, Object.keys(extraNm).length ? extraNm : undefined);
         logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: why === 'process_cwd_inside' ? 'live_process_cwd' : why, lock: w.lock_held === false ? 'free' : 'unavailable', live_pids: livePidsNm, outcome: 'skipped' });
         continue;
       }
@@ -1843,7 +1876,11 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
         removed.push({ kind: 'worktree', path: w.path, class: w.class, reason: 'no_marker_integrated', branch: w.branch || null });
         logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: 'no_marker_integrated', lock: rNm.lock || 'free', live_pids: [], outcome: 'removed' });
       } else {
-        keep(rNm.why);
+        const extraFail = {};
+        if (rNm.member) extraFail.member = rNm.member;
+        if (rNm.proc_error) extraFail.proc_error = rNm.proc_error;
+        if (rNm.live_pids && rNm.live_pids.length) extraFail.live_pids = rNm.live_pids;
+        keep(rNm.why, Object.keys(extraFail).length ? extraFail : undefined);
         if (rNm.outcome === 'failed') failedWorktrees.add(w.path);
         logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: rNm.why || 'no_marker_integrated', lock: rNm.lock || 'unavailable', live_pids: [], outcome: rNm.outcome || 'failed' });
       }
@@ -1867,7 +1904,10 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
             ? (group.why || 'live_process_group')
             : (w.in_use && w.in_use.via && w.in_use.via !== 'cwd' ? 'process_in_use' : 'process_cwd_inside')));
       const whyPids = livePids.length > 0 ? livePids : group.pids;
-      keep(why, whyPids.length > 0 ? { live_pids: whyPids } : undefined);
+      const extraMk = {};
+      if (whyPids.length > 0) extraMk.live_pids = whyPids;
+      if (why === 'proc_unavailable' && lastProcMeta.proc_error) extraMk.proc_error = lastProcMeta.proc_error;
+      keep(why, Object.keys(extraMk).length ? extraMk : undefined);
       logWorktreeRemoval({
         remover: 'repo-residue-sweep.js',
         path: w.path,
@@ -2067,6 +2107,15 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     }
     const r = removeMarkerWorktree(mainPath, w);
     const reason = reason0;
+    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'process_cwd_inside')) {
+      const extraR = {};
+      if (r.member) extraR.member = r.member;
+      if (r.proc_error) extraR.proc_error = r.proc_error;
+      if (r.live_pids && r.live_pids.length) extraR.live_pids = r.live_pids;
+      keep(r.why, Object.keys(extraR).length ? extraR : undefined);
+      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: r.why, lock: 'free', live_pids: r.live_pids || [], outcome: 'skipped' });
+      continue;
+    }
     if (r.ok) {
       removed.push({ kind: 'worktree', path: w.path, class: w.class, reason, branch: w.branch });
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason, lock: r.lock, live_pids: [], outcome: 'removed' });
@@ -2171,7 +2220,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   annotateWorktrees(rows, cfg, Date.now(), readProcUse(), mainPath);
   branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha, integrationBranch);
   const tmp_prune = runTmpPrune(o, cfg);
-  const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, notes, anchors, ledger, tmp_prune };
+  const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, notes, anchors, ledger, tmp_prune, proc_unreadable_other_uid: lastProcMeta.proc_unreadable_other_uid || 0 };
   const ctx = { mainPath, cfg, nowMs: Date.now(), sig, failedWorktrees, failedBranches, deleteBranches: branchDelete, common };
   attachNeedsHuman(report, rows, branches, ctx, 'measure', null);
   const tmp = `${resultPath}.tmp.${process.pid}`;
@@ -2299,6 +2348,11 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
   const mine = ownedBranches(rows, o.session);
   const cfg = loadResidueConfig();
   const wts = listWorktrees(mainPath);
+  for (const w of wts) {
+    if (w.bare) continue;
+    const hold = holdNow(w.path, mainPath);
+    if (hold.why === 'seat_cwd') report.kept.push({ branch: w.branch || null, path: path.resolve(w.path), why: 'seat_cwd', member: hold.member });
+  }
   const checkedOut = new Map();
   for (const w of wts) if (w.branch) checkedOut.set(w.branch, path.resolve(w.path));
   const branches = classifyBranches(mainPath, wts.map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha, integrationBranch);
@@ -2319,7 +2373,10 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
     if (!b) continue; // already gone
     const keep = (why) => report.kept.push({ branch: name, why });
     if (b.class === 'integration-ref') { keep('integration_ref'); continue; }
-    if (checkedOut.has(name)) { keep('checked_out'); continue; }
+    if (checkedOut.has(name)) {
+      if (!report.kept.some((k) => k.why === 'seat_cwd' && k.branch === name)) keep('checked_out');
+      continue;
+    }
     const ptrs = pointers.get(name) || [];
     // ANY pointing worktree that is live, in use or under an unexpired lease keeps the branch
     if (ptrs.some((w) => w.class === 'live' || w.cwd_busy !== false || w.lease_expired === false)) { keep('live_or_in_use_or_unexpired_lease_worktree'); continue; }
@@ -2479,6 +2536,9 @@ function main() {
     writeStdout(`${JSON.stringify({ command: o.cmd, repo, integration_ref: reportedRef, integration_sha: null, worktrees: [], branches: [], final_panel_seats: [], needs_human: [], needs_human_count: 0, summary: { worktrees: {}, branches: {}, final_panel_seats: {} }, partial: true })}\n`);
     return 0;
   }
+  if (o.cmd === 'reap' || o.cmd === 'close-session') {
+    removalCtx = { seats: loadSeatTable(), blockOnSeatTable: o.cmd === 'close-session' || o.auto === true };
+  }
   if (o.cmd === 'close-session') {
     const rc = runCloseSession(o, mainPath, integrationSha.out, integrationBranch, common);
     if (o.yes) { // BL-0006: tell the owner when the main checkout lags after the push; silent when current
@@ -2550,7 +2610,7 @@ function main() {
       deadline.hit('annotateWorktrees'); // the crossing landed before the scan phases could start
       report.partial = true;
     }
-    if (o.orphanRoot) report.orphan_worktree_dirs = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
+    if (o.orphanRoot) report.orphan_worktree_dirs = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays, guard: (dir) => { const h = holdNow(dir, mainPath); return h.hold ? h : null; } });
     writeStdout(`${JSON.stringify(report)}\n`);
     return 0;
   }
@@ -2570,6 +2630,10 @@ function main() {
   // `reap --worktree <path>` (repeatable) narrows the run to those worktrees and skips the branch and seat phases; it never widens the candidate set
   const onlyWt = o.worktrees.map((p) => path.resolve(p));
   const removeManualWorktree = (w, force) => {
+    if (w.class !== 'missing-dir') {
+      const held = refuseHeld(w.path, mainPath);
+      if (held) return { ok: false, lock: 'free', outcome: 'skipped', err: held.why, why: held.why, member: held.member, proc_error: held.proc_error };
+    }
     if (w.class === 'tampered' || (w.class !== 'missing-dir' && !gitfileIntact(w.path, w.expected_gitdir))) {
       try {
         fs.rmSync(w.path, { recursive: true, force: true });
@@ -2652,6 +2716,14 @@ function main() {
       continue;
     }
     const r = removeManualWorktree(w, w.class === 'missing-dir');
+    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'process_cwd_inside')) {
+      const extra = { path: w.path, class: w.class, why: r.why };
+      if (r.member) extra.member = r.member;
+      if (r.proc_error) extra.proc_error = r.proc_error;
+      actions.worktrees_kept.push(extra);
+      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: w.path, branch: w.branch, reason: r.why, lock: 'free', live_pids: [], outcome: 'skipped' });
+      continue;
+    }
     if (r.ok || w.class === 'missing-dir') {
       if (!r.ok) git(mainPath, ['worktree', 'prune']);
       const stillPresent = w.class === 'missing-dir' && listWorktrees(mainPath).some((x) => path.resolve(x.path) === w.path);
@@ -2725,8 +2797,9 @@ function main() {
     else keep(`reap ${res.status}: ${res.reason}`);
   }
   if (o.orphanRoot && onlyWt.length === 0) {
-    const osc = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
-    const ores = orphanDirs.reapOrphanWorktreeDirs(osc);
+    const guard = (dir) => { const h = holdNow(dir, mainPath); return h.hold ? h : null; };
+    const osc = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays, guard });
+    const ores = orphanDirs.reapOrphanWorktreeDirs(osc, { guard });
     actions.orphan_worktree_dirs_removed = ores.removed;
     actions.orphan_worktree_dirs_kept = ores.kept;
   }

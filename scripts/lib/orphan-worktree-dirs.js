@@ -12,6 +12,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const removal = require('./worktree-removal-log');
 
 const DEFAULT_MIN_AGE_DAYS = 3;
 
@@ -60,6 +61,35 @@ function evaluateOrphanDir(dir, minAgeDays, nowMs) {
   return { kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: Math.round(ageDays * 100) / 100, decision: reap ? 'reap' : 'keep', why: reap ? `gitdir_missing_and_idle_${minAgeDays}d` : 'recent_activity' };
 }
 
+// A directory with no .git entry at all. A real checkout (.git file or directory) is not this case.
+function evaluateNoGitDir(dir, minAgeDays, nowMs) {
+  let dst;
+  try { dst = fs.lstatSync(dir); } catch { return null; }
+  if (!dst.isDirectory()) return null;
+  try {
+    const gst = fs.lstatSync(path.join(dir, '.git'));
+    if (gst.isFile() || gst.isDirectory()) return null;
+  } catch (e) {
+    if (!(e && e.code === 'ENOENT')) return null;
+  }
+  const newest = newestMtimeMs(dir);
+  if (newest === null) return { kind: 'orphan_worktree_dir', path: dir, gitdir: null, age_days: null, decision: 'keep', why: 'unreadable_tree' };
+  const ageDays = (nowMs - newest) / 86400000;
+  const reap = ageDays >= minAgeDays;
+  return { kind: 'orphan_worktree_dir', path: dir, gitdir: null, age_days: Math.round(ageDays * 100) / 100, decision: reap ? 'reap' : 'keep', why: reap ? `no_git_and_idle_${minAgeDays}d` : 'recent_activity' };
+}
+
+function applyGuard(item, guard) {
+  if (!item || item.decision !== 'reap' || typeof guard !== 'function') return item;
+  const held = guard(item.path);
+  if (!held) return item;
+  item.decision = 'keep';
+  item.why = held.why || 'in_use';
+  if (held.member) item.member = held.member;
+  if (held.proc_error) item.proc_error = held.proc_error;
+  return item;
+}
+
 function scanOrphanWorktreeDirs(root, opts = {}) {
   const minAgeDays = opts.minAgeDays === undefined || opts.minAgeDays === null ? DEFAULT_MIN_AGE_DAYS : opts.minAgeDays;
   const nowMs = opts.nowMs || Date.now();
@@ -68,8 +98,9 @@ function scanOrphanWorktreeDirs(root, opts = {}) {
   let names;
   try { names = fs.readdirSync(rootAbs); } catch { return { root: rootAbs, min_age_days: minAgeDays, count: 0, reapable: 0, kept: 0, items }; }
   for (const name of names.sort()) {
-    const item = evaluateOrphanDir(path.join(rootAbs, name), minAgeDays, nowMs);
-    if (item) items.push(item);
+    const full = path.join(rootAbs, name);
+    const item = evaluateOrphanDir(full, minAgeDays, nowMs) || evaluateNoGitDir(full, minAgeDays, nowMs);
+    if (item) items.push(applyGuard(item, opts.guard));
   }
   const reapable = items.filter((i) => i.decision === 'reap').length;
   return { root: rootAbs, min_age_days: minAgeDays, count: items.length, reapable, kept: items.length - reapable, items };
@@ -82,8 +113,10 @@ function reapOrphanWorktreeDirs(scan, opts = {}) {
   const removed = []; const kept = [];
   for (const it of scan.items) {
     if (it.decision !== 'reap') { kept.push({ path: it.path, why: it.why }); continue; }
-    const again = evaluateOrphanDir(it.path, scan.min_age_days, opts.nowMs || Date.now());
+    const again = evaluateOrphanDir(it.path, scan.min_age_days, opts.nowMs || Date.now()) || evaluateNoGitDir(it.path, scan.min_age_days, opts.nowMs || Date.now());
     if (!again || again.decision !== 'reap') { kept.push({ path: it.path, why: again ? again.why : 'no_longer_orphan' }); continue; }
+    const held = typeof opts.guard === 'function' ? opts.guard(it.path) : null;
+    if (held) { kept.push({ path: it.path, why: held.why || 'in_use', member: held.member || null, proc_error: held.proc_error || null }); continue; }
     audit(`reap: orphan_worktree_dir ${it.path} gitdir=${it.gitdir} age_days=${it.age_days}`);
     try { fs.rmSync(it.path, { recursive: true, force: true }); removed.push({ path: it.path, age_days: it.age_days }); } catch (e) { kept.push({ path: it.path, why: `rm failed: ${e.message}` }); }
   }

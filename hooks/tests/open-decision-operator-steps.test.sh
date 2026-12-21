@@ -34,7 +34,7 @@ if (a[0] === 'decision' && a[1] === 'verify') {
 process.exit(1);
 STUB
 chmod +x "$TEST_TMP/fleet"
-export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" STUBLOG
+export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" FLEET_BIN="$TEST_TMP/fleet" AUTOPILOT_PROBE_CACHE=0 STUBLOG
 export NO_DECISION=1
 OD="$REPO_ROOT/scripts/open-decision.js"
 HOOK="$REPO_ROOT/hooks/advisory-relay.js"
@@ -396,5 +396,34 @@ assert_neq "$(first_id "$OUT")" "$W" "legacy reask_at on closed card does not so
 od show --id "$W"
 assert_not_contains "$OUT" "re-ask due" "show --id on legacy closed card prints no re-ask due"
 assert_not_contains "$OUT" "reask_at:" "show --id on legacy closed card prints no reask_at"
+
+
+# A step with descriptive verification can be withdrawn after an answer.
+od open --category goal --kind step --executor "$EXEC" --question "執行文字步驟" --not-authorized irreversible --verify "請確認服務正常"
+assert_eq "$RC" 0 "description step opens"; W="$OUT"
+assert_contains "$ERR" "--verify 不是可執行指令，已當說明文字保存" "description warning"
+assert_eq "$(field "$W" verify_text)" "請確認服務正常" "description stored"
+od show --id "$W"; assert_contains "$OUT" "verify_text: 請確認服務正常" "description shown"
+od show --id "$W" --json; assert_contains "$OUT" "請確認服務正常" "description in JSON"
+od close --id "$W" --answer "已同意" --awaiting-operator "操作"
+assert_eq "$RC" 0 "step awaits operator"
+od close --id "$W" --answer "再回答"
+assert_eq "$RC" 2 "answer still refused while awaiting"
+od close --id "$W" --withdraw "不再需要" --by tester
+assert_eq "$RC" 0 "withdraw awaiting succeeds"
+assert_eq "$(field "$W" withdrawn_answer)" "已同意" "withdraw preserves answer"
+od show; assert_not_contains "$OUT" "$W" "withdrawn absent from live show"
+od show --all --json; assert_contains "$OUT" "$W" "withdrawn in all JSON"
+assert_eq "$(field "$W" status)" closed "withdraw status"
+assert_eq "$(field "$W" closed_via)" withdrawn "withdraw route"
+assert_eq "$(field "$W" withdraw_reason)" "不再需要" "withdraw reason"
+
+od open --category goal --kind step --executor "$EXEC" --question "撤回不可執行驗證" --not-authorized irreversible --verify "touch $TEST_TMP/verify-ran"
+assert_eq "$RC" 0 "command step opens"; WV="$OUT"
+od close --id "$WV" --answer "同意" --awaiting-operator "操作"
+assert_eq "$RC" 0 "command step awaits"
+od close --id "$WV" --withdraw "撤回" --by tester
+assert_eq "$RC" 0 "command step withdrawn"
+assert_file_absent "$TEST_TMP/verify-ran" "withdraw never runs verify"
 
 finalize_test

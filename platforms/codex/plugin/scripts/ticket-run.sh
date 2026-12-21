@@ -2409,9 +2409,11 @@ adopt_round_commit() {
   prev="${HEAD_SHA:-}"
   resolved="$(git_t rev-parse --verify --quiet "${COMMIT}^{commit}" 2>/dev/null)" || resolved=""
   if [[ ! "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"implementer commit does not resolve at repo-root",commit:process.argv[1]||null}}))' "$COMMIT")"
   fi
   if [[ ! "$prev" =~ ^[0-9a-f]{40}$ ]] || ! git_t merge-base --is-ancestor "$prev" "$resolved" >/dev/null 2>&1; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"implementer commit is not a descendant of the reviewed head",commit:process.argv[1]||null,reviewed_head:process.argv[2]||null}}))' "$resolved" "$prev")"
   fi
   tip="$(git_t rev-parse --verify --quiet "refs/heads/${BRANCH}^{commit}" 2>/dev/null)" || tip=""
@@ -2429,11 +2431,19 @@ adopt_round_commit() {
     # (same rule as the develop fast-forward below). update-ref would move the ref only.
     if ! ff_out="$(timeout "$TIMEOUT_GIT" git -C "$checked_out" merge --ff-only "$resolved" 2>&1)"; then
       printf '%s\n' "$ff_out" >&2
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
       escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
     fi
   else
-    # Not checked out anywhere: update-ref with the old value, so a concurrent move refuses.
-    if ! git_t update-ref "refs/heads/${BRANCH}" "$resolved" ${tip:+"$tip"} >/dev/null 2>&1; then
+    # Not checked out anywhere: move the ref only when the current tip is a
+    # fast-forward ancestor of the implementer commit. update-ref's oldvalue
+    # alone does not refuse a sibling (or an empty tip) and would drop it.
+    if ! { [ -n "$tip" ] && git_t merge-base --is-ancestor "$tip" "$resolved" >/dev/null 2>&1; }; then
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+      escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
+    fi
+    if ! git_t update-ref "refs/heads/${BRANCH}" "$resolved" "$tip" >/dev/null 2>&1; then
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
       escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
     fi
   fi

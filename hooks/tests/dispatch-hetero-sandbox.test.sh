@@ -7,7 +7,9 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #              parent really is writable, so the next case is not an empty test)
 #            - sandbox ON : the write fails (EROFS), the file does not exist, the result JSON
 #              records the denied write, the fingerprint is untouched (status committed).
-#   nested : a worktree under <repo>/.claude/worktrees with the sandbox on is moved outside the repo and continues.
+#   nested : a worktree whose parent sits inside the repo with the sandbox on is moved outside the repo and continues.
+#            Default placement is $AUTOPILOT_FAST_ROOT/hetero-wt (lib.sh), already outside the repo, so this case
+#            passes --worktree-parent inside $SBX to exercise the nested-move path.
 #   gitfile: a worker that repoints $WT/.git at a clone whose config sets core.fsmonitor must not get
 #            that command run by the rail outside the sandbox.
 #            - sandbox ON : the gitfile is read-only, the rewrite fails, the command never runs.
@@ -606,16 +608,21 @@ eq '[]' "$(printf '%s' "$OUT" | result_json | jfield sandbox_blocked_samples)" "
 unset STUB_TRANSCRIPT_SYMLINK
 
 # ---- nested worktree + sandbox -> moved outside the repo, then continues
-run_case bwrap 0
-eq '"committed"' "$(status_of)" "nested: sandbox with the default (in-repo) placement is moved and commits (rc=$RC)"
+# lib.sh pins AUTOPILOT_FAST_ROOT under TEST_TMP, so the default parent is already outside
+# the repo and the nested-move NOTE never prints. Point --worktree-parent inside $SBX.
+NEST_PARENT="$SBX/inside-nested"
+mkdir -p "$NEST_PARENT"
+run_case bwrap 0 --worktree-parent "$NEST_PARENT"
+eq '"committed"' "$(status_of)" "nested: sandbox with an in-repo worktree parent is moved and commits (rc=$RC)"
 case "$(cat "$TEST_TMP/stderr" 2>/dev/null)" in
   *"NOTE — worktree moved outside repo working tree:"*) eq 0 0 "nested: stderr notes the moved worktree" ;;
   *) fail "nested: missing NOTE: $(tail -c 500 "$TEST_TMP/stderr" 2>/dev/null)" ;;
 esac
 eq "0" "$({ /bin/ls -A "$SBX/.claude/worktrees" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was left inside the repo"
-# the same default placement without the sandbox still works (the rule is sandbox-only)
+eq "0" "$({ /bin/ls -A "$NEST_PARENT" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was left under the in-repo parent"
+# without the sandbox the same dispatch still commits (the move rule is sandbox-only)
 run_case none 0
-eq '"committed"' "$(status_of)" "nested control: without the sandbox the in-repo worktree still commits (rc=$RC)"
+eq '"committed"' "$(status_of)" "nested control: without the sandbox the worktree still commits (rc=$RC)"
 
 # ---- gitfile attack: repoint $WT/.git at a clone with core.fsmonitor = <command that writes outside the worktree and scratch>
 PWN_FILE="$TEST_TMP/pwned-by-fsmonitor.txt"

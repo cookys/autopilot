@@ -132,6 +132,13 @@ export const mainSteps = (list: readonly Step[]): Step[] => list.filter(s => !s.
 /** The last `n` main requests long enough to time; most steps of a working turn are a lone tool call with no rate. */
 export const recentTimed = (list: readonly Step[], n: number): Step[] => mainSteps(list).filter(s => s.tps !== null).slice(-n)
 
+/** The latest timed main-loop request as rounded tok/s, lower-bound flag and finish time; null when none was timed. */
+export function latestMainTps(list: readonly Step[]): { tps: number; floor: boolean; at_ms: number } | null {
+  const s = recentTimed(list, 1)[0]
+  if (s === undefined || s.tps === null) return null
+  return { tps: Math.round(s.tps), floor: s.floor === true, at_ms: s.at }
+}
+
 /** A count of a million or more in at most 5 cells: `1.2M`, `34M`, `5.6B`, `999T`; past a thousand trillion it is `>999T` (a stored sample can hold any number, the columns have a width). */
 function compact(n: number): string {
   let v = n / 1e6

@@ -293,7 +293,7 @@ test('session start: a viewer registration that fails does not stop the live mod
   const w = world(on)
   w.throwRegister = true
   await $.session.start({ surface: 'terminal', cwd: CWD })
-  expect(w.live, 'the live mod started').toBe(1)
+  expect(w.live, 'the core and live mods started').toBe(2)
   expect(w.chain, 'next(e) was called: the engine\'s own session.start ran').toBeGreaterThan(0)
   expect(w.registered.length).toBe(0)
 })

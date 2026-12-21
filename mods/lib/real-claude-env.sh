@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mods/lib/real-claude-env.sh - sourced by mods/{live,viewer,roundtable}/run-tests.sh; defines mods_run_plugin_test <tmp> [args].
+# mods/lib/real-claude-env.sh - sourced by mods/{core,live,viewer,roundtable}/run-tests.sh; defines mods_run_plugin_test <tmp> [args].
 #
 # The suite env puts a sentinel `claude` first on PATH (it exits 97) so no suite can reach a model. These three runners only need the
 # engine's plugin test runner, which makes no model call (the one model-shaped test, viewer/assist.test.ts, mocks model.complete).

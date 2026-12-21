@@ -40,11 +40,10 @@ import { makeFleetCache } from './fleetcache'
 import type { FleetCache, FleetCacheDeps } from './fleetcache'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { newTracker, parseAdvisories, takeNew } from './advisories'
 import { makeT, resolveLocale, T_EN } from './i18n'
 import type { T } from './i18n'
 import { atom, read, update } from 'claude-code'
-import type { AdvisoryTracker } from './advisories'
+import { readSteps, getLiveBaseSeen, setLiveBaseSeen, registerCore, startCore, resetCoreStart, ensureCoreStart, stopCoreTimer } from '../core/register'
 import { GLYPHS } from '../tux/glyphs.ts'
 import { DISMISS_PRESS, drawSeg, forgeBar, firstLocalAttachTarget, isTruecolorValue, setTruecolor, forgeFit, LOOK_PRESS, SHOW_PRESS, showTarget, stateOf } from './ui'
 import type { ForgeSegment } from './ui'
@@ -67,7 +66,7 @@ import { bandExpandOnPageChange, bandExpandOnRefresh, bandExpandOnResize, bandSl
 import type { BandExpandState, BandSegmentId, OneRowInput } from './band-onerow'
 import { normalizedPools } from './pages/quota-pick'
 import { consoleFleetCounts } from './pages/rows'
-import { KEEP_STEPS, petTag, serverToolMs, STEPS_SHAPE, stepRate, validSteps, windowTokenRates } from './speed'
+import { petTag, validSteps } from './speed'
 import type { Step } from './speed'
 import { COL_GAP, SPEED_ROWS, speedLabelParts, speedLayout } from './speedview'
 import { addrSuggestions, makeAddrFeed } from './addrcomplete'
@@ -144,11 +143,8 @@ const MAX_CAMPAIGN_ROOTS = 8 // session-mode.js CAMPAIGN_ROOTS_MAX
 let snapshot: LiveSnapshot | null = null
 // the 待決 tab's picks, notes and what was already sent, by decision id (the contract is types/index.d.ts, named by plugin.json)
 const DECIDE = atom({ plugin: 'autopilot', key: 'decide' } as const, NO_DECIDE)
-// the timed model requests (speed.ts); a list stored under another shape tag is dropped, it was timed by another method
-const STEPS = atom({ plugin: 'autopilot', key: 'steps' } as const, [] as Step[], { shape: STEPS_SHAPE })
 const DECIDE_KEEP_MS = 24 * 3600 * 1000 // a sent question the session never closed is forgotten after a day
 let timer: { cancel: () => void } | undefined
-let liveBaseSeen: string | null = null // the live base the pointer named on the last tick (codeforge's pet.json sits under it)
 let factsPrunedAt = -Infinity // band-facts cleanup runs at most once a minute; session.start resets it
 let petText: string | null = null // `Name Lv.N` from codeforge's pet.json, read every refresh; null draws no pet
 let paneTab: PaneTab = 'now'
@@ -444,7 +440,7 @@ export async function forgeAliveAt($: EngineInterface, liveBase: string, nowMs: 
   }
 }
 async function forgeBand($: EngineInterface, nowMs: number): Promise<boolean> {
-  return liveBaseSeen === null ? false : forgeAliveAt($, liveBaseSeen, nowMs)
+  return getLiveBaseSeen() === null ? false : forgeAliveAt($, getLiveBaseSeen() as string, nowMs)
 }
 let forgeSummaryRow = false // set by the tick from the heartbeat; the band's draw reads it, never the file
 async function fleetFor($: EngineInterface): Promise<FleetView | null> {
@@ -529,196 +525,6 @@ async function fleetTick($: EngineInterface): Promise<void> {
   kickFleet($, nowMs) // the band's own fleet segment reads the summary this publishes; the feed's TTL spaces the runs
   kickV74($, nowMs)
   await shellTick($, nowMs).catch(() => undefined)
-  void seatTpsTick($, nowMs).catch(() => undefined)
-}
-// seat.tps (fleet 01M959FHK3; S3 01MA2NT7CXBBXXWECXJG2EMNA3): computed IN the resident mod, never a spawn of scripts/seat-tps.js — the mod sandbox cannot require
-// CJS or node builtins (fleetcache.ts header), so the algorithm of scripts/seat-tps.js lives here, ported with identical output. Every SEAT_TPS_EVERY_MS the tick
-// computes this session's 60 s main/sub rates (speed.ts windowTokenRates, unchanged) and this seat's dispatch rate from the dispatch_usage/1 ledger (scripts/lib/
-// dispatch-usage.js rows, last row per run_id wins; overlap-weighted; running and usage-less rows are uncounted; a running row over 2 h is ignored), writes the
-// {at_ms, main, sub} hand-off file the script's --file mode still reads, and runs at most ONE `fleet metrics put` per SEAT_TPS_PUT_EVERY_MS. Tick only, never a render.
-// Idle: when main and sub are 0 and the last publish carried dispatch 0, no file and no put, but one publish at least every SEAT_TPS_IDLE_MS so the metric stays fresh.
-// The ledger read is incremental: the consumed character offset is remembered per file and only the newly appended tail is parsed; the accumulated rows are pruned
-// to the 2 h horizon, so neither the re-read nor the memory grows with the ledger. Seat names come from the env only (AUTOPILOT_REQUESTER_MEMBER, FLEET_ADDRESS):
-// the script's ownerAddress() whoami fallback is not portable here, and rows carrying requester.session_id are matched on $.session.id() anyway.
-const SEAT_TPS_EVERY_MS = 15_000
-const SEAT_TPS_IDLE_MS = 60_000
-const SEAT_TPS_PUT_EVERY_MS = 60_000 // `fleet metrics put` spawns at most once per seat per minute; the metric window is 60 s, so anything faster is dropped by fleet itself
-const SEAT_TPS_WINDOW_S = 60
-const SEAT_TPS_RUNNING_MAX_AGE_S = 2 * 3600
-const SEAT_TPS_LEDGER_MAX_BYTES = 4 * 1024 * 1024 // $.fs.read's cap: a ledger file over it is not read (same bound as .claude.json above)
-let seatTpsMs = -Infinity
-let seatTpsPublishedMs = -Infinity
-let seatTpsLastDispatchZero = false
-let seatTpsPutMs = -Infinity
-let seatTpsUnknownSeen = false // one unknown-subcommand answer per session: after it the put is skipped quietly, as in scripts/seat-tps.js
-// one ledger row as the dispatch math reads it; only the fields the port touches are typed, every read goes through the guards below
-type SeatTpsRow = { run_id?: unknown; schema?: unknown; started_at?: unknown; ended_at?: unknown; wall_secs?: unknown; usage?: unknown; requester?: unknown }
-// per-session ledger state: the rows read so far keyed by run_id (last row wins) and the consumed character offset per file
-// (a file no longer in the list — a month rollover — has its offset dropped)
-type SeatTpsLedger = { rows: Map<string, SeatTpsRow>; offsets: Map<string, number> }
-let seatTpsLedger: SeatTpsLedger = { rows: new Map(), offsets: new Map() }
-
-const seatTpsNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
-const seatTpsRound = (v: number | null): number | null => (v === null ? null : Math.round(v * 100) / 100)
-// scripts/seat-tps.js seatNames: the env's member names, each as the full address and its last `/` segment
-function seatTpsNames(requester: unknown, address: unknown): string[] {
-  const names: string[] = []
-  const add = (a: unknown): void => {
-    const m = String(a ?? '').trim().replace(/@.*$/, '')
-    if (m !== '') { names.push(m); names.push(m.split('/').pop() as string) }
-  }
-  add(requester)
-  add(address)
-  return names
-}
-// scripts/seat-tps.js dispatchRate, ported: `rows` is the accumulated Map (keyed by run_id, last row wins); `nowS` is epoch seconds; a null dispatch means
-// nothing was counted and at least one run is uncounted (the metric carries `null`, never an estimate). Returns the dispatch rate and whether any row overlapped.
-function seatTpsDispatch(rows: Iterable<SeatTpsRow>, me: string[], nowS: number, windowS: number, sessionId: string | null): { dispatch: number | null; uncounted: number; overlapped: boolean } {
-  const from = nowS - windowS
-  let sum = 0
-  let counted = 0
-  let uncounted = 0
-  let overlapped = false
-  for (const r of rows) {
-    if (!r || r.schema !== 'dispatch_usage/1') continue
-    const req = isObject(r.requester) ? r.requester as Json : {}
-    // a row that carries its requester session id is matched on it (members of different namespaces can share a name); only a row without one falls back to the member
-    const reqSid = typeof req.session_id === 'string' ? req.session_id : ''
-    if (reqSid !== '') { if (sessionId === null || reqSid !== sessionId) continue }
-    else if (typeof req.member !== 'string' || req.member === '' || !me.includes(req.member)) continue
-    const start = seatTpsNum(r.started_at)
-    if (start === null || start > nowS) continue
-    const ended = seatTpsNum(r.ended_at)
-    const usage = isObject(r.usage) ? r.usage : null
-    const tokens = usage === null ? null : seatTpsNum(usage.output_tokens)
-    if (ended === null) {
-      if (nowS - start <= SEAT_TPS_RUNNING_MAX_AGE_S) uncounted += 1
-      continue
-    }
-    const lo = Math.max(start, from)
-    const hi = Math.min(ended, nowS)
-    if (hi <= lo) continue
-    overlapped = true
-    const wall = seatTpsNum(r.wall_secs) ?? ended - start
-    if (tokens === null || wall <= 0) { uncounted += 1; continue }
-    counted += 1
-    sum += (tokens / wall) * (hi - lo)
-  }
-  return { dispatch: counted === 0 && uncounted > 0 ? null : sum / windowS, uncounted, overlapped }
-}
-// scripts/seat-tps.js build: total is the sum of the non-null parts, rounded to 2 decimals; partial is 1 when any part is null
-function seatTpsBuild(main: number | null, sub: number | null, dispatch: number | null, uncounted: number): { main: number | null; sub: number | null; dispatch: number | null; dispatch_uncounted: number; total: number; partial: number } {
-  const parts = [main, sub, dispatch]
-  const total = parts.reduce<number>((a, v) => a + (v === null ? 0 : v), 0)
-  return {
-    main: seatTpsRound(main), sub: seatTpsRound(sub), dispatch: seatTpsRound(dispatch),
-    dispatch_uncounted: uncounted, total: seatTpsRound(total), partial: parts.some(v => v === null) ? 1 : 0,
-  }
-}
-// scripts/seat-tps.js putArgs, byte for byte (the `fleet metrics put` argv the tests pin through isSeatTpsArgv)
-function seatTpsPutArgs(v: { main: number | null; sub: number | null; dispatch: number | null; dispatch_uncounted: number; total: number; partial: number }): string[] {
-  const f = (x: number | null): string => (x === null ? 'null' : String(x))
-  return ['metrics', 'put', 'seat.tps', `main=${f(v.main)}`, `sub=${f(v.sub)}`, `dispatch=${f(v.dispatch)}`,
-    `dispatch_uncounted=${v.dispatch_uncounted}`, `total=${v.total}`, `partial=${v.partial}`, '--window-s', String(SEAT_TPS_WINDOW_S)]
-}
-// scripts/seat-tps.js ledgerFiles: the previous month comes before the current one (a finished row in the new month must be read after its start row in the old one)
-function seatTpsLedgerFiles(dir: string, nowS: number): string[] {
-  const ym = (s: number): string => { const d = new Date(s * 1000); return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}` }
-  const names = new Set([ym(nowS - SEAT_TPS_RUNNING_MAX_AGE_S), ym(nowS)])
-  return [...names].sort().map(n => dir + '/dispatch-usage-' + n + '.jsonl')
-}
-// the state dir, in the scripts' order: AUTOPILOT_STATE_DIR, else AUTOPILOT_LIVE_DIR, else $XDG_STATE_HOME/autopilot, else HOME/.local/state/autopilot
-async function seatTpsDir($: EngineInterface): Promise<string | null> {
-  const text = (v: unknown): string => (typeof v === 'string' && v.trim() !== '' ? v.trim().replace(/\/+$/, '') : '') // $.env.get takes a literal name at every call site (L11)
-  const over = text(await $.env.get('AUTOPILOT_STATE_DIR').catch(() => undefined))
-  if (over !== '') return over
-  const live = text(await $.env.get('AUTOPILOT_LIVE_DIR').catch(() => undefined))
-  if (live !== '') return live
-  const xdg = text(await $.env.get('XDG_STATE_HOME').catch(() => undefined))
-  if (xdg !== '') return xdg.replace(/\/+$/, '') + '/autopilot'
-  const home = text(await $.env.get('HOME').catch(() => undefined))
-  return home !== '' ? home.replace(/\/+$/, '') + '/.local/state/autopilot' : null
-}
-// the incremental read: for every ledger file, stat it, read it whole (the engine's read has no offset parameter), parse ONLY the characters appended since the
-// last pass (the remembered offset), and remember the new offset. A file that shrank was rotated: its offset resets to 0. An unreadable, oversized or non-file
-// entry is skipped without moving its offset, so the next pass reads it again. Never throws.
-async function seatTpsLedgerPass($: EngineInterface, files: string[]): Promise<void> {
-  const keep = new Set(files)
-  for (const f of [...seatTpsLedger.offsets.keys()]) if (!keep.has(f)) seatTpsLedger.offsets.delete(f)
-  for (const f of files) {
-    const st = await $.fs.stat(f).catch(() => null)
-    if (st === null || st.kind !== 'file' || typeof st.size !== 'number' || st.size > SEAT_TPS_LEDGER_MAX_BYTES) continue
-    const text = await readText($, f)
-    if (text === null) continue
-    let from = seatTpsLedger.offsets.get(f) ?? 0
-    if (text.length < from) from = 0 // rotated or truncated under us: read it whole again
-    // grok ledger-partial-offset (01MA2NT7CXBBXXWECXJG2EMNA3): the offset only advances to the last FULL line. An unterminated last line is still being appended:
-    // it is left for the next pass instead of being consumed here and lost (the old code stored text.length while skipping the torn tail, so a dispatch_usage row
-    // torn across a tick was never read and the seat's dispatch stayed low for the rest of the session).
-    const end = text.endsWith('\n') ? text.length : text.lastIndexOf('\n') + 1 // 0 when the file holds no newline yet: the whole text is the one partial line
-    const lines = text.slice(from, end).split('\n')
-    for (const line of lines) {
-      if (line === '') continue
-      const parsed = parseJson(line)
-      if (!parsed.ok || !isObject(parsed.value)) continue // a torn line is skipped, as in the script
-      const row = parsed.value as SeatTpsRow
-      const key = typeof row.run_id === 'string' && row.run_id !== '' ? row.run_id : 'row-' + seatTpsLedger.rows.size
-      seatTpsLedger.rows.set(key, row) // last row wins, exactly like the script's byRun map
-    }
-    seatTpsLedger.offsets.set(f, end)
-  }
-  // the rows that can never enter a window again go, so the Map does not grow with the ledger. grok ledger-prune-overlap (01MA2NT7CXBBXXWECXJG2EMNA3): the 2 h horizon
-  // applies only to rows still running (a running row older than 2 h is a crashed run, ignored by seatTpsDispatch anyway); a finished row whose started_at is older than
-  // 2 h but whose ended_at is inside the 60 s window still overlaps it, and the old prune deleted it in this same pass before seatTpsDispatch could count its tokens.
-  // A finished row is deleted only once ended_at is before now - 60 s (no window can overlap it again); a row without a usable ended_at keeps the old 2 h rule.
-  const nowPruneS = Math.floor(Date.now() / 1000)
-  const horizon = nowPruneS - SEAT_TPS_RUNNING_MAX_AGE_S
-  const windowFloor = nowPruneS - SEAT_TPS_WINDOW_S
-  for (const [key, row] of seatTpsLedger.rows) {
-    const start = seatTpsNum(row.started_at)
-    const ended = seatTpsNum(row.ended_at)
-    if (ended === null) {
-      if (start !== null && start < horizon) seatTpsLedger.rows.delete(key)
-    } else if (ended < windowFloor) {
-      seatTpsLedger.rows.delete(key)
-    }
-  }
-}
-async function seatTpsTick($: EngineInterface, nowMs: number): Promise<void> {
-  if (liveBaseSeen === null || nowMs - seatTpsMs < SEAT_TPS_EVERY_MS) return
-  seatTpsMs = nowMs
-  const wallMs = Date.now()
-  const rates = windowTokenRates(validSteps(await read($, STEPS)), wallMs)
-  const sid = await $.session.id()
-  const nowS = Math.floor(wallMs / 1000)
-  const dir = await seatTpsDir($)
-  if (dir !== null) {
-    await seatTpsLedgerPass($, seatTpsLedgerFiles(dir, nowS)).catch(() => undefined)
-  }
-  const me = seatTpsNames(await $.env.get('AUTOPILOT_REQUESTER_MEMBER').catch(() => undefined), await $.env.get('FLEET_ADDRESS').catch(() => undefined))
-  const disp = seatTpsDispatch(seatTpsLedger.rows.values(), me, nowS, SEAT_TPS_WINDOW_S, sid)
-  // grok idle-latch-without-put (01MA2NT7CXBBXXWECXJG2EMNA3): the two put-throttle gates below must be checked BEFORE the idle floor latches, and the latch fields
-  // (seatTpsPublishedMs, seatTpsLastDispatchZero) are set ONLY on the tick that actually spawns the put. The old code set them before the 60 s put throttle
-  // returned, so a tick that did not spawn still opened the idle window and then blocked the later legal put (a zero dispatch at t=45 skipped the t=60 put and
-  // the next one waited until t=105, leaving the stale non-zero seat.tps in place). A tick under the put throttle keeps the hand-off file but leaves the latch
-  // fields untouched: the idle floor stays keyed to the last publish that really carried a put.
-  const putThrottled = nowMs - seatTpsPutMs < SEAT_TPS_PUT_EVERY_MS // at most one `fleet metrics put` per minute per seat (fleet itself throttles a second write within 5 s)
-  // the idle floor, unchanged: main and sub 0 and the last publish carried dispatch 0 -> no file and no put until SEAT_TPS_IDLE_MS has passed
-  if (rates.main === 0 && rates.sub === 0 && disp.dispatch === 0 && seatTpsLastDispatchZero && nowMs - seatTpsPublishedMs < SEAT_TPS_IDLE_MS) return
-  const file = liveBaseSeen + '/seat-tps/' + sanitizeSid(sid ?? '') + '.json'
-  await $.fs.write(file, JSON.stringify({ at_ms: wallMs, main: rates.main, sub: rates.sub }))
-  if (seatTpsUnknownSeen) return // an unknown subcommand: the put is skipped quietly for the rest of the session, as in scripts/seat-tps.js
-  if (putThrottled) return // the file was written; the latch fields wait for the tick that really spawns the put
-  seatTpsPutMs = nowMs
-  seatTpsPublishedMs = nowMs
-  seatTpsLastDispatchZero = disp.dispatch === 0
-  const values = seatTpsBuild(rates.main, rates.sub, disp.dispatch, disp.uncounted)
-  const bin = (await $.env.get('AUTOPILOT_FLEET_BIN').catch(() => undefined)) ?? ''
-  const argv = [...(typeof bin === 'string' && bin.trim() !== '' ? [bin.trim()] : ['fleet']), ...seatTpsPutArgs(values)]
-  void $.process.run(argv, { timeoutMs: 1000 }).then(r => {
-    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
-    if (r.exitCode !== 0 && /unknown (sub)?command|unrecognized (sub)?command|no such (sub)?command/i.test(out)) seatTpsUnknownSeen = true
-  }).catch(() => undefined)
 }
 // ---- the O4 shell (shell.ts): the render never reads a file; the tick keeps what it draws from while the shell is on screen ----
 const SHELL_SEEN_MS = 15_000 // the shell counts as open while it was drawn this recently
@@ -891,7 +697,6 @@ let lightBg = false // the host theme draws on a light background (themeLightBg,
 let pressSeq = 0 // one number per i press, taken before any await; only the latest press may assign paneTab or end the chain
 let decided: Promise<PaneTab> | null = null // the tab the latest unfinished press chose: a press landing meanwhile steps on from it (N rapid presses = N tabs)
 let previous: { scope: string; counts: Counts | null; acceptance: string | null } | null = null
-const advisories: AdvisoryTracker = newTracker() // P7a: advisory rows seen for the current session; advisories.count feeds a band chip
 const jobDates = new Map<string, string>()
 // earliest bound progress receipt per root: receipts only accumulate, so a found start never moves earlier
 const receiptStarts = new Map<string, number>()
@@ -1306,7 +1111,7 @@ async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: 
     return none(plain('unreadable', STATE_TEXT.unreadable))
   }
   const liveBase = parsed.value.live_base.replace(/\/+$/, '')
-  liveBaseSeen = liveBase
+  setLiveBaseSeen(liveBase)
   void flushPendingLogs($)
   const autopilotHome = typeof parsed.value.autopilot_home === 'string' && parsed.value.autopilot_home ? parsed.value.autopilot_home.replace(/\/+$/, '') : home + '/.autopilot'
 
@@ -1476,22 +1281,6 @@ async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: 
   }
 }
 
-// P7a advisory bridge: the rows the hooks appended to <live_base>/advisories/<sid>.jsonl, each new one a toast.
-async function pollAdvisories($: EngineInterface, nowMs: number): Promise<void> {
-  try {
-    const home = await $.env.get('HOME')
-    if (!home) return
-    const pointer = await readObject($, home + '/.autopilot/live-pointer.json')
-    if (pointer === null || pointer.schema !== POINTER_SCHEMA || typeof pointer.live_base !== 'string' || !pointer.live_base) return
-    const sid = await $.session.id()
-    if (!sid) return
-    const text = await readText($, pointer.live_base.replace(/\/+$/, '') + '/advisories/' + sanitizeSid(sid) + '.jsonl')
-    for (const row of takeNew(advisories, sid, parseAdvisories(text), nowMs)) $.ui.toast(row.text)
-  } catch (_e) {
-    // the bridge never takes the session down
-  }
-}
-
 // The background-work rows: the shells and watches scanned from the messages, each shell with its output file's last line and quiet time, then the
 // running subagents. Each source fails on its own: an unread transcript keeps the previous shell and watch rows; null = neither answered (the caller
 // keeps the previous rows). Only the rows the pane shows read their output file.
@@ -1650,7 +1439,6 @@ async function refresh($: EngineInterface): Promise<void> {
     const nowMs = await $.clock.now()
     tr = await resolveT($)
     lightBg = await themeLightBg($)
-    await pollAdvisories($, nowMs)
     await readAccountQuota($, nowMs)
     const built = await buildSnapshot($, nowMs, tr)
     let msgs: unknown = null
@@ -1683,10 +1471,10 @@ async function refresh($: EngineInterface): Promise<void> {
     } catch (_e) {
       // garnish too: keep the previous rows
     }
-    petText = petTag(liveBaseSeen === null ? null : await readText($, liveBaseSeen + '/codeforge/pet.json'))
+    petText = petTag(getLiveBaseSeen() === null ? null : await readText($, (getLiveBaseSeen() as string) + '/codeforge/pet.json'))
     snapshot = { ...built.snap, recent, activity, account: { account, quota } }
     bandExpand = bandExpandOnRefresh(bandExpand)
-    if (built.snap.state === 'ok' && liveBaseSeen !== null && sidOk && sid) await publishBandFacts($, liveBaseSeen, built.snap, sid, nowMs).catch(() => undefined)
+    if (built.snap.state === 'ok' && getLiveBaseSeen() !== null && sidOk && sid) await publishBandFacts($, getLiveBaseSeen() as string, built.snap, sid, nowMs).catch(() => undefined)
     await pruneDecide($, new Set(built.snap.pending.flatMap(d => (d.id === null ? [] : [d.id]))), built.snap.state === 'ok', nowMs).catch(() => undefined)
     $.ui.invalidate('ui.render')
     // toasts: only between two fresh snapshots of the same scope
@@ -1990,7 +1778,7 @@ const undoDeps = ($: EngineInterface): UndoDeps => ({
   pool: st => actionable(v74Pool(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), mergedDecide()), decideBatch.order.length > 0 ? decideBatch : bandBatch, st), // a reopened card the session already closed is kept in whichever batch is open
   claim: claimCard ?? claimWith($),
   onClaimFailed: (id, reason) => {
-    void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), liveBaseSeen, { ts, event: 'claim_failed', ids: [id], reason })).catch(() => undefined)
+    void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'claim_failed', ids: [id], reason })).catch(() => undefined)
   },
 })
 async function stopHoldTimerIfIdle($: EngineInterface): Promise<void> {
@@ -2054,7 +1842,7 @@ async function sendDecide($: EngineInterface, only: ReadonlySet<string>, preset?
       const oneLine = reason.replace(/[\r\n]+/g, ' ').trim()
       const truncated = oneLine.length > 120 ? oneLine.slice(0, 119) + '…' : oneLine
       $.ui.toast(t('decide.send_failed', { reason: truncated || '-' }))
-      void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), liveBaseSeen, { ts, event: 'post_refused', ids: failedIds, reason })).catch(() => undefined)
+      void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'post_refused', ids: failedIds, reason })).catch(() => undefined)
     },
   }, only)
   const typed = submitSuccessor(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), ids)
@@ -2153,9 +1941,9 @@ async function pruneDecide($: EngineInterface, listed: ReadonlySet<string>, ok: 
 // so a real-pane screenshot can be set against the rows the draw got. The file is rewritten whole (the plugin fs only writes); it keeps the last 200 lines. A failed write never stops the draw.
 async function logBandGeometry($: EngineInterface, maxRows: number, bodyColumns: number, shellRows: number, expanded = true): Promise<void> {
   const key = maxRows + 'x' + bodyColumns + 'x' + shellRows + (expanded ? 'e' : 'c')
-  if (key === geomSeen || liveBaseSeen === null) return
+  if (key === geomSeen || getLiveBaseSeen() === null) return
   geomSeen = key
-  const path = liveBaseSeen + '/band-geometry.log'
+  const path = (getLiveBaseSeen() as string) + '/band-geometry.log'
   if (geomLines === null) geomLines = ((await readText($, path)) ?? '').split('\n').filter(l => l !== '')
   geomLines.push(JSON.stringify({ ts: await $.clock.now(), maxRows, bodyColumns, shellRows, expanded }))
   if (geomLines.length > 200) geomLines.splice(0, geomLines.length - 200)
@@ -2166,11 +1954,11 @@ async function logBandGeometry($: EngineInterface, maxRows: number, bodyColumns:
 const appendLogs = new Map<string, string[]>()
 const pendingLogs: { name: string; row: Record<string, unknown> }[] = []
 async function flushPendingLogs($: EngineInterface): Promise<void> {
-  while (liveBaseSeen !== null && pendingLogs.length > 0) { const p = pendingLogs.shift() as { name: string; row: Record<string, unknown> }; await appendLog($, p.name, p.row) }
+  while (getLiveBaseSeen() !== null && pendingLogs.length > 0) { const p = pendingLogs.shift() as { name: string; row: Record<string, unknown> }; await appendLog($, p.name, p.row) }
 }
 async function appendLog($: EngineInterface, name: string, row: Record<string, unknown>): Promise<void> {
-  if (liveBaseSeen === null) { pendingLogs.push({ name, row }); return } // before the first snapshot names the live base: kept, written by flushPendingLogs
-  const path = liveBaseSeen + '/' + name
+  if (getLiveBaseSeen() === null) { pendingLogs.push({ name, row }); return } // before the first snapshot names the live base: kept, written by flushPendingLogs
+  const path = (getLiveBaseSeen() as string) + '/' + name
   let lines = appendLogs.get(name)
   if (lines === undefined) { lines = ((await readText($, path)) ?? '').split('\n').filter(l => l !== ''); appendLogs.set(name, lines) }
   lines.push(JSON.stringify({ ts: await $.clock.now(), ...row }))
@@ -2692,9 +2480,11 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
 let liveStarted = false
 let liveRearmed = false
 export function resetLiveStart(): void {
+  resetCoreStart()
   if (liveStarted) liveRearmed = true
 }
 export async function ensureLiveStart($: EngineInterface): Promise<void> {
+  await ensureCoreStart($)
   if (!liveRearmed) return
   liveRearmed = false
   liveStarted = true
@@ -2780,12 +2570,6 @@ export async function startLive($: EngineInterface): Promise<void> {
   consoleSeatEnabled = false
   consoleReadMs = -Infinity
   consoleFeed = makeConsoleFeed(undefined, undefined, consoleIngestFrom)
-  seatTpsMs = -Infinity // the seat.tps state is per session: the cadence, the idle floor and the ledger's consumed offsets do not carry across sessions
-  seatTpsPublishedMs = -Infinity
-  seatTpsLastDispatchZero = false
-  seatTpsPutMs = -Infinity
-  seatTpsUnknownSeen = false
-  seatTpsLedger = { rows: new Map(), offsets: new Map() }
   seenGate = makeSeenGate()
   bandCacheInstance = null // per session: a fresh cache object takes the new session's $ (the on-disk cache dir is shared across seats and sessions by design)
   barTab = null
@@ -2842,6 +2626,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
 
   // /clear ends the session but no session.start follows and the timer survives it (S7): only a real exit stops it.
   on('session.end', async ($, e, next) => {
+    stopCoreTimer(e.reason)
     if (e.reason !== 'clear' && timer !== undefined) {
       timer.cancel()
       timer = undefined
@@ -2851,48 +2636,6 @@ export function registerLive(on: Parameters<Register>[0]): void {
       holdTimer = undefined
     }
     return next(e)
-  })
-
-  // Time every model request from its stream (BL-0359): send -> first content chunk -> last chunk. The rate's window is picked by stepRate (speed.ts): hidden thinking is written
-  // before the first chunk, so it counts from send. Chunks are yielded unchanged; a request without usage records nothing.
-  on('turn.step', async function* ($, e, next) {
-    const sent = performance.now()
-    let first: number | null = null
-    let last: number | null = null
-    let thinkingStreamed = false
-    const stream = next(e)
-    for await (const chunk of stream) {
-      if (chunk.kind !== 'engine') {
-        const now = performance.now()
-        if (first === null) first = now
-        last = now
-        if (chunk.kind === 'thinking' && chunk.text.length > 0) thinkingStreamed = true
-      }
-      yield chunk
-    }
-    const result = await stream.result
-    // Measuring must never break the turn: whatever fails below (the rate, the state write, the redraw) is dropped, and the result is returned either way.
-    try {
-      const usage = result.usage
-      if (usage) {
-        const outTokens = usage.output_tokens ?? 0
-        const { decodeMs, tps } = stepRate({ sent, first, last, outTokens, thinkingStreamed, serverToolMs: serverToolMs(result.serverToolUses) })
-        let agent: string | undefined
-        if (e.agentId !== undefined) {
-          try {
-            const found = (await $.agent.list()).find(a => a.id === e.agentId)
-            const named = found?.description || found?.name || found?.type
-            if (named) agent = named.slice(0, 40)
-          } catch (_e) { /* no agent list: the sample is kept without a name */ }
-        }
-        const step: Step = { at: Date.now(), model: usage.model ?? e.model, isSubagent: e.agentId !== undefined, ttftMs: first !== null ? first - sent : null, decodeMs, outTokens, tps, ...(e.agentId !== undefined ? { agentId: e.agentId } : {}), ...(agent !== undefined ? { agent } : {}), ...(first !== null && !thinkingStreamed ? { floor: true } : {}) }
-        await update($, STEPS, list => [...validSteps(list), step].slice(-KEEP_STEPS))
-        await $.ui.invalidate('ui.render')
-      }
-    } catch (_e) {
-      // a sample lost is a sample lost; the turn goes on
-    }
-    return result
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -3015,7 +2758,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // One row. With a fetched fleet summary (and not in the console mode) the fleet segment is fitted onto that line, right after the verdict, and the speed shares its room.
     // Otherwise the label keeps the cells the indicator's narrowest form leaves it (at most FORGE_LABEL_MAX); none while no request was timed.
     let forge: ForgeSegment[] | null = null
-    const steps = validSteps(await read($, STEPS))
+    const steps = validSteps(await readSteps($))
     // the label sits on the left after the i (`│ ` + label) and a short forge tab joins the strip; the indicator keeps what it needs at its narrowest, the label gets the rest.
     // Console mode stays at FORGE_LABEL_MAX and never draws the pet (the console band's bytes stay what they were). Outside it, 48 holds a 5-step spark plus the pet: that label is 31 cells and 30 drops the pet.
     const indicatorMin = snapshot !== null && snapshot.band !== null ? Math.min(BAND_MIN_COLS, layoutBand(snapshot.band.slots, BAND_MIN_COLS).width) : BAND_MIN_COLS
@@ -3731,7 +3474,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree
@@ -3823,8 +3566,14 @@ export async function readTerminalColour($: any): Promise<void> {
 }
 
 export const register: Register = on => {
+  registerCore(on)
   registerLive(on)
   on('session.start', async ($, e, next) => {
+    try {
+      await startCore($)
+    } catch (_e) {
+      // core start must not stop the live band
+    }
     await sessionStart($)
     return next(e)
   })

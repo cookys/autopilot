@@ -149,7 +149,7 @@
 //   contrib:{ "<changed file>": {pulled, sole} }}.
 //   pulled = suites in `suites` that file pulled in; sole = those pulled in only by that file.
 //   In mode "full", `suites` is empty, so every changed file is {pulled:0, sole:0}.
-//   extra_runners = entry points outside run.sh that the diff needs (mods/live/**, mods/viewer/**, mods/register.ts => mods/live/run-tests.sh + mods/viewer/run-tests.sh);
+//   extra_runners = entry points outside run.sh that the diff needs (mods/core/**, mods/live/**, mods/viewer/**, mods/roundtable/**, mods/register.ts => the four mod run-tests.sh);
 //   present in both modes. Text output prints them as extra lines after the suites (or after FULL).
 //   mode "full" means: run the whole suite (hooks/tests/run.sh); `suites` is then empty.
 // Every --run appends `<utc iso> TAB <wall s> TAB <fast|full|selective> TAB <head sha|->` to gate-runs.tsv beside the durations file (scripts/gate-time-watch.js reads it).
@@ -265,9 +265,10 @@ const FULL_TRIGGERS = [
 // Entry points that run.sh does NOT run. Any changed path matching `re` adds `runner` to the result's
 // extra_runners (selective AND full: a full run.sh still skips them). [re, runner]
 // The live and viewer mods import each other's files (the viewer takes the live mod's locale choice and colour roles, the live mod's pressable file paths call the viewer's
-// show.ts). The roundtable pane imports the same colour roles and is composed from mods/register.ts, so a change under any of them runs all three runners.
-const MODS_RE = /^mods\/(live|viewer|roundtable)\/|^mods\/register\.ts$/;
+// show.ts). The roundtable pane imports the same colour roles and is composed from mods/register.ts. Live, viewer and roundtable import mods/core, so a change under any of them runs all four runners.
+const MODS_RE = /^mods\/(core|live|viewer|roundtable)\/|^mods\/register\.ts$/;
 const EXTRA_RUNNERS = [
+  [MODS_RE, 'mods/core/run-tests.sh'],
   [MODS_RE, 'mods/live/run-tests.sh'],
   [MODS_RE, 'mods/viewer/run-tests.sh'],
   [MODS_RE, 'mods/roundtable/run-tests.sh'],

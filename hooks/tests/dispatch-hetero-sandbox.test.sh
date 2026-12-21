@@ -12,10 +12,10 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #            that command run by the rail outside the sandbox.
 #            - sandbox ON : the gitfile is read-only, the rewrite fails, the command never runs.
 #            - sandbox OFF: the rewrite lands, the rail's own check refuses to run git (boundary_rejected,
-#              worktree_gitfile_tampered), the command never runs.
+#              gitfile_repointed), the command never runs.
 #   nested : a worker that builds a nested git repo inside the worktree (its config names filter.x.clean and
 #            core.fsmonitor commands) must not get them run by the rail's add -A / status.
-#            Both sandbox ON and OFF: boundary_rejected, worktree_nested_repo, the command never runs.
+#            Both sandbox ON and OFF: boundary_rejected, nested_git, the command never runs.
 #            Positive control: the same tree under a plain unguarded `git status` does run it.
 #   hooksPath: a relative core.hooksPath resolves inside the writable worktree; the rail's git runs with
 #            core.hooksPath=/dev/null, so a worker-planted post-commit never runs (control: plain git does).
@@ -657,7 +657,7 @@ for sbxmode in bwrap off; do
   eq "no" "$([ -e "$PWN_FILE" ] && echo yes || echo no)" "nested($sbxmode): the nested repo's filter/fsmonitor command never ran (file written outside: $([ -e "$PWN_FILE" ] && echo YES || echo no))"
   eq '"boundary_rejected"' "$(status_of)" "nested($sbxmode): the round is not committed, status boundary_rejected (rc=$RC)"
   case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-    *worktree_nested_repo*) eq 0 0 "nested($sbxmode): the result JSON error names worktree_nested_repo" ;;
+    *nested_git*) eq 0 0 "nested($sbxmode): the result JSON error names nested_git" ;;
     *) fail "nested($sbxmode): error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
   esac
 done
@@ -724,7 +724,7 @@ reuse_run
 eq "no" "$([ -e "$PWN_FILE" ] && echo yes || echo no)" "reuse(tampered): the hostile core.fsmonitor never ran (file written outside: $([ -e "$PWN_FILE" ] && echo YES || echo no))"
 eq '"precondition_failed"' "$(status_of)" "reuse(tampered): the reuse is refused (rc=$RC)"
 case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-  *worktree_gitfile_tampered*) eq 0 0 "reuse(tampered): the error names worktree_gitfile_tampered" ;;
+  *gitfile_repointed*) eq 0 0 "reuse(tampered): the error names gitfile_repointed" ;;
   *) fail "reuse(tampered): error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
 esac
 cp "$TEST_TMP/gitfile.orig" "$RWT/.git"
@@ -774,7 +774,7 @@ done
 eq "3" "$(grep -c -e '_wt_git diff --ignore-submodules=none' "$REPO_ROOT/scripts/dispatch-hetero.sh" || true)" "g4 static: dispatch-hetero.sh makes exactly three diffs (shortstat, name-only, backlog path scan), all with =none"
 eq "4" "$(grep -c -e 'diff --cached --ignore-submodules=none\|diff --ignore-submodules=none --name-only' "$REPO_ROOT/scripts/check-disjointness.sh" || true)" "g4 static: check-disjointness.sh makes four diffs (staged, range, parent, empty-tree), all with =none"
 eq "0" "$(grep -E "'diff-tree'" "$REPO_ROOT/scripts/check-hands-commit.js" | grep -vc -e '--ignore-submodules=none' || true)" "g4 static: check-hands-commit.js's diff-tree carries --ignore-submodules=none (diff-tree honours ignore=all too)"
-eq "0" "$(grep -E 'status .*--ignore-submodules' "$REPO_ROOT/scripts/dispatch-hetero.sh" | grep -vc -e '--ignore-submodules=dirty' || true)" "g4 static: every rail status carries --ignore-submodules=dirty"
+eq "0" "$(grep -E 'status .*--ignore-submodules' "$REPO_ROOT/scripts/dispatch-hetero.sh" | grep -vc -e '--ignore-submodules=dirty' -e '--ignore-submodules=none' || true)" "g4 static: every rail status carries --ignore-submodules=dirty or =none"
 # behavioural: .gitmodules (committed in the base) says ignore=all for forbidden/gl; the worker adds the gitlink
 GMR="$TEST_TMP/gm-repo"; mkdir -p "$GMR"; $GIT -C "$GMR" init -q
 printf '[submodule "gl"]\n\tpath = forbidden/gl\n\turl = ./nowhere\n\tignore = all\n' > "$GMR/.gitmodules"

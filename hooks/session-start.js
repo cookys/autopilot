@@ -672,7 +672,10 @@ function fleetRecentRunner(args) {
     err.code = 'ETIMEDOUT';
     throw err;
   }
-  const bin = require('../scripts/lib/fleet-task.js').bin(process.env);
+  const bin = require('../scripts/lib/fleet-task.js').bin({
+    FLEET_BIN: process.env.FLEET_BIN,
+    HOME: process.env.HOME,
+  });
   const r = spawnSync(bin, args, {
     encoding: 'utf8',
     timeout: Math.max(1, Math.min(RECENT_FILL_TIMEOUT_MS, remain)),

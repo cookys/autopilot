@@ -12,6 +12,14 @@
 //                    the class command resolves what the merge flags as unmerged
 //                    (conflictPaths); the merge is committed.
 //
+// Merged report (class kind): when the class command's LAST stdout line is
+// {"result":"merged","merge_sha":"<40 hex>"}, the tip is already merged into the
+// destination — the repair writes repair={status:'merged',merge_sha,at} + the row's
+// merge receipt (existing sha/destination/receipt names), finishes the reservation and
+// exits 0 with NO worktree repair and NO new row (the default class command
+// scripts/repair-class-ancestry.js answers exactly this; {"result":"not_merged"} and
+// every other output takes the existing worktree-dirty path).
+//
 // Reservation: (task, rejected_sha, class_key) is claimed atomically — at most ONE
 // repair per group, ever. The reservation file is created with O_EXCL (fs.openSync
 // 'wx') under the store lock: EEXIST is the refusal, and no rename ever replaces an
@@ -384,6 +392,21 @@ function parseClassCmd(opts) {
 
 function inside(real, root) { return real === root || real.startsWith(root + path.sep); }
 
+// The merged report (Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E): the class command's LAST
+// stdout line parsed as JSON of the shape {"result":"merged","merge_sha":"<40 hex>"}.
+// It is the class command declaring the rejected tip is ALREADY merged into the
+// destination (the default scripts/repair-class-ancestry.js ancestry check answers
+// this; any other command may too). Any other output — including repair-class-
+// ancestry.js's {"result":"not_merged"} — is not a merged report and falls through to
+// the existing worktree-dirty handling (a command that changed nothing lands no_change).
+function mergedReport(stdout) {
+  const last = String(stdout || '').trim().split('\n').pop() || '';
+  let j = null;
+  try { j = JSON.parse(last); } catch { return null; }
+  if (!j || typeof j !== 'object' || j.result !== 'merged' || !isSha(String(j.merge_sha || ''))) return null;
+  return { merge_sha: String(j.merge_sha).toLowerCase() };
+}
+
 // The repair worktree parent: an explicit --wt-parent, else TMPDIR (never the repo
 // root — the repair runs isolated; a TMPDIR that lies inside the repo is rejected).
 function wtParent(opts, repo) {
@@ -454,6 +477,28 @@ function runRepair(opts, store, task, rsha, ckey, operationId) {
       if (ran.status !== 0) {
         reservationFinish(store, task, rsha, ckey, { status: 'failed', detail: 'class_cmd_failed' });
         cleanup(); die(7, `class command failed rc=${ran.status}`);
+      }
+      // Merged report: the class command says the rejected tip is already merged into
+      // the destination. NO worktree repair happens — no add/commit, no new row, no
+      // supersede, no branch-ref move (the tip is on the destination already; the next
+      // run's ancestry precheck answers already_merged). The old row's repair record is
+      // written as {status:'merged',merge_sha,at} plus the merge receipt under the
+      // EXISTING field names (sha/destination/receipt, the same shape the merge path
+      // writes), the reservation finishes, and the run ends 0.
+      const merged = mergedReport(ran.stdout);
+      if (merged) {
+        const at = Date.now();
+        const mergeReceipt = { sha: merged.merge_sha, destination: 'origin/develop', receipt: `class_cmd:${ckey}` };
+        withStoreLock(store, () => {
+          writeRowUpdate(store, task, rsha, {
+            repair: { status: 'merged', merge_sha: merged.merge_sha, at },
+            merge: mergeReceipt,
+          });
+        });
+        reservationFinish(store, task, rsha, ckey, { status: 'merged', result_sha: merged.merge_sha, detail: 'class_cmd_reported_merged' });
+        cleanup();
+        process.stdout.write(JSON.stringify({ ok: true, reserved: true, changed: false, merged: true, merge_sha: merged.merge_sha, operation_id: operationId }) + '\n');
+        process.exit(0);
       }
       const dirty = git(wtPath, ['status', '--porcelain']);
       if (dirty.status !== 0) { reservationFinish(store, task, rsha, ckey, { status: 'failed', detail: 'git_status_failed' }); cleanup(); die(7, 'git status failed'); }

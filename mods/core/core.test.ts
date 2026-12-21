@@ -3,6 +3,7 @@
 import type { On } from 'claude-code'
 import { test, expect, mock } from 'claude-code/testing'
 import { resetCoreStart, stopCoreTimer } from './register'
+import type { Step } from './speed'
 
 const HOME = '/work/t'
 const AHOME = HOME + '/.autopilot'
@@ -112,6 +113,55 @@ test('seat.tps: a fixed turn.step input publishes matching main tok/s', async ($
   const doc = JSON.parse(w.bodies[file as string]) as { main: number; sub: number }
   expect(doc.main).toBe(100)
   expect(doc.sub).toBe(0)
+})
+
+const tpsStep = (at: number, over: Partial<Step> = {}): Step => ({
+  at, model: 'claude-opus-5-5', isSubagent: false, ttftMs: 100, decodeMs: 1000, outTokens: 100, tps: 100, ...over,
+})
+async function seatTpsDoc($: any, on: On, list: Step[]) {
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } }))
+  on('state.set', (_$, e, next) => {
+    if (e.key === 'steps' && e.value && typeof e.value === 'object') return next({ ...e, value: { shape: 'steps-2', value: list } })
+    return next(e)
+  })
+  const w = world(on, base())
+  await runTurn($, 6000)
+  await start($)
+  await w.clock.advance(10_000)
+  const file = w.writes.find(p => p === SEAT_TPS_FILE)
+  expect(file).toBeDefined()
+  return JSON.parse(w.bodies[file as string]) as { at_ms: number; main: number; sub: number; latest: { tps: number; floor: boolean; at_ms: number } | null }
+}
+const LATEST_AT = 1_700_000_000_000
+
+test('seat.tps latest: the file carries the most recent timed main sample', async ($, on) => {
+  const doc = await seatTpsDoc($, on, [
+    tpsStep(LATEST_AT - 2000, { tps: 100.4 }),
+    tpsStep(LATEST_AT, { tps: 83.6 }),
+    tpsStep(LATEST_AT + 1000, { tps: null }),
+  ])
+  expect(doc.latest).toEqual({ tps: 84, floor: false, at_ms: LATEST_AT })
+})
+
+test('seat.tps latest: a later subagent sample does not replace the main sample', async ($, on) => {
+  const doc = await seatTpsDoc($, on, [
+    tpsStep(LATEST_AT, { tps: 77.2 }),
+    tpsStep(LATEST_AT + 1000, { tps: 5, isSubagent: true, agentId: 'a1' }),
+  ])
+  expect(doc.latest).toEqual({ tps: 77, floor: false, at_ms: LATEST_AT })
+})
+
+test('seat.tps latest: no timed main sample leaves latest null, never 0', async ($, on) => {
+  const doc = await seatTpsDoc($, on, [
+    tpsStep(LATEST_AT, { tps: null }),
+    tpsStep(LATEST_AT + 1000, { tps: 50, isSubagent: true, agentId: 'a1' }),
+  ])
+  expect(doc.latest).toBeNull()
+})
+
+test('seat.tps latest: a floor sample reports floor true', async ($, on) => {
+  const doc = await seatTpsDoc($, on, [tpsStep(LATEST_AT, { tps: 42.6, floor: true })])
+  expect(doc.latest).toEqual({ tps: 43, floor: true, at_ms: LATEST_AT })
 })
 
 test('seat.tps: the tick computes every 15 s and spawns `fleet metrics put` at most once per 60 s', async ($, on) => {

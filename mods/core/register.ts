@@ -7,7 +7,7 @@ import { atom, read, update } from 'claude-code'
 
 import { newTracker, parseAdvisories, takeNew } from './advisories'
 import type { AdvisoryTracker } from './advisories'
-import { KEEP_STEPS, serverToolMs, STEPS_SHAPE, stepRate, validSteps, windowTokenRates } from './speed'
+import { KEEP_STEPS, latestMainTps, serverToolMs, STEPS_SHAPE, stepRate, validSteps, windowTokenRates } from './speed'
 import type { Step } from './speed'
 
 const TICK_MS = 5000
@@ -201,7 +201,9 @@ export async function seatTpsTick($: EngineInterface, nowMs: number): Promise<vo
   if (liveBaseSeen === null || nowMs - seatTpsMs < SEAT_TPS_EVERY_MS) return
   seatTpsMs = nowMs
   const wallMs = Date.now()
-  const rates = windowTokenRates(validSteps(await read($, STEPS)), wallMs)
+  const steps = validSteps(await read($, STEPS))
+  const rates = windowTokenRates(steps, wallMs)
+  const latest = latestMainTps(steps)
   const sid = await $.session.id()
   const nowS = Math.floor(wallMs / 1000)
   const dir = await seatTpsDir($)
@@ -213,7 +215,7 @@ export async function seatTpsTick($: EngineInterface, nowMs: number): Promise<vo
   const putThrottled = nowMs - seatTpsPutMs < SEAT_TPS_PUT_EVERY_MS
   if (rates.main === 0 && rates.sub === 0 && disp.dispatch === 0 && seatTpsLastDispatchZero && nowMs - seatTpsPublishedMs < SEAT_TPS_IDLE_MS) return
   const file = liveBaseSeen + '/seat-tps/' + sanitizeSid(sid ?? '') + '.json'
-  await $.fs.write(file, JSON.stringify({ at_ms: wallMs, main: rates.main, sub: rates.sub }))
+  await $.fs.write(file, JSON.stringify({ at_ms: wallMs, main: rates.main, sub: rates.sub, latest }))
   if (seatTpsUnknownSeen) return
   if (putThrottled) return
   seatTpsPutMs = nowMs

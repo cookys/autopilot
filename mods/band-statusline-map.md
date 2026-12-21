@@ -58,3 +58,12 @@ The plugin fs API has no rename, and a hooks module cannot reach `rename` throug
 At most once a minute, on a tick that read a valid live pointer (a non-ok snapshot still counts; a failed pointer read does not), the publisher lists `band-facts/`. It never rewrites this session's `<sanitised sid>.json`. Another `*.json` is retired when its session is not alive by `markerAlive` (the same rule as `resolveScope`: marker at `<autopilot_home>/session-mode/<sid>.json`, raw session id). The session id is the file's `session_id` when `sanitizeSid` of that value is the filename stem, otherwise the stem. A `*.json.tmp` whose `stat` mtime is older than 5 minutes is retired, including this session's temp. A name that contains a slash or `..` is left alone.
 
 Claude Code 2.1.322's plugin fs has `read`, `write`, `list`, `exists`, `stat` and `ancestors`. `$.fs.delete`, `$.fs.unlink` and `$.fs.remove` are not functions, and a hooks module cannot import `node:fs` or spawn a removal. Retire means `$.fs.write(path, '')` on that literal path. An empty file fails the reader's JSON parse and `v == 1` check, so the statusline treats it as absent. The directory entry remains.
+
+## Seat TPS file
+
+`<live_base>/seat-tps/<sanitised sid>.json` is written by `mods/core/register.ts` `seatTpsTick` (`<sanitised sid>` = `sanitizeSid(session_id)`). It has four fields:
+
+- `at_ms`: wall-clock ms when the file was written.
+- `main`: the main loop's 60 s window output-token rate, tokens per second.
+- `sub`: the subagents' 60 s window output-token rate, tokens per second.
+- `latest`: the newest main-loop request with a timed rate (`isSubagent === false`, `tps !== null`), as `{ tps, floor, at_ms }`, or `null` when no such sample exists. Never `0` as a stand-in. `tps` is rounded with `Math.round`; `floor` is a boolean and `at_ms` is that request's finish time. When `floor` is `true` the rate holds prompt processing and is only a lower bound: the statusline shows it with `≥`.

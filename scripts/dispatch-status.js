@@ -854,6 +854,28 @@ function worktreeOwnerRepo(wt) {
   }
 }
 
+function worktreeSafety(wt) {
+  const git = (...args) => spawnSync('git', ['-C', wt, ...args], {
+    encoding: 'utf8', timeout: 10000, env: cleanGitEnv(),
+  });
+  const gitdir = git('rev-parse', '--absolute-git-dir');
+  if (gitdir.status !== 0 || !fs.existsSync(gitdir.stdout.trim())) return 'state_unknown';
+  const status = git('status', '--porcelain', '--untracked-files=all', '-z');
+  if (status.status !== 0) return 'state_unknown';
+  for (const entry of status.stdout.split('\0')) {
+    if (!entry) continue;
+    const name = entry.slice(3);
+    if (name !== '.autopilot-worktree' && name !== '.autopilot-worktree.lock') return 'dirty';
+    if (/[RC]/.test(entry.slice(0, 2))) return 'dirty';
+  }
+  const head = git('rev-parse', '--verify', 'HEAD');
+  if (head.status !== 0) return 'state_unknown';
+  const refs = git('for-each-ref', '--format=%(refname)', '--contains', head.stdout.trim(),
+    'refs/remotes/', 'refs/tags/archive/');
+  if (refs.status !== 0) return 'state_unknown';
+  return refs.stdout.trim() ? null : 'unmerged';
+}
+
 function reapRuns(dir, days, dryRun) {
   const out = {
     schema: 1,
@@ -863,6 +885,7 @@ function reapRuns(dir, days, dryRun) {
     scanned: 0,
     reaped_manifests: [],
     reaped_worktrees: [],
+    kept_worktrees: [],
     skipped_live: 0,
     skipped_fresh: 0,
     errors: [],
@@ -912,14 +935,17 @@ function reapRuns(dir, days, dryRun) {
           } catch { /* best-effort branch read */ }
         }
         const livePids = findLivePids(wt);
-        if (livePids === null || livePids.length > 0) {
+        const why = livePids === null ? 'proc_unavailable' :
+          livePids.length > 0 ? 'live_process_cwd' : worktreeSafety(wt);
+        if (why) {
+          out.kept_worktrees.push({ path: wt, why });
           wtRemovalFailed = true;
           if (!dryRun) {
             logWorktreeRemoval({
               remover: 'dispatch-status.js',
               path: wt,
               branch: wtBranch,
-              reason: livePids === null ? 'proc_unavailable' : 'live_process_cwd',
+              reason: why,
               lock: 'free',
               live_pids: livePids || [],
               outcome: 'skipped',

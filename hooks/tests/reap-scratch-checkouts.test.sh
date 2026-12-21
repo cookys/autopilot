@@ -10,7 +10,7 @@ new_fixture() { # <dir>: main repo with worktrees in <dir>/scratch
   local d="$1" orphan
   mkdir -p "$d/scratch"
   git init -q -b develop "$d/main"
-  git -C "$d/main" config user.email test@example.com
+  git -C "$d/main" config user.email t@t
   git -C "$d/main" config user.name "Test User"
   printf '__pycache__/\n' > "$d/main/.gitignore"
   printf 'a\n' > "$d/main/f.txt"
@@ -105,7 +105,7 @@ JS
 export INJ_MOD="$REAPER"
 
 # g2: live cwds are re-read before each removal (a process that enters a candidate after classification keeps it)
-T7="$TEST_TMP/fx7"; new_fixture "$T7"; mkdir -p "$T7/proc"
+T7="$TEST_TMP/fx7"; new_fixture "$T7"; mkdir -p "$T7/proc/4000"; ln -s / "$T7/proc/4000/cwd"
 cat > "$T7/hook.sh" <<HOOK
 mkdir -p "$T7/proc/4242"
 ln -s "$T7/scratch/merged" "$T7/proc/4242/cwd"
@@ -142,11 +142,20 @@ assert_file_exists "$T9B/scratch/merged" "same-uid agy with unreadable cwd is no
 # negative control: re-read removed -> the late-entering process no longer protects the worktree
 MUT2="$TEST_TMP/mutant2.js"
 sed_mutant "$REAPER" "$MUT2" 's/const now = readLive();.*/const now = { failures: [], names: live };/'
-T10="$TEST_TMP/fx10"; new_fixture "$T10"; mkdir -p "$T10/proc"
+T10="$TEST_TMP/fx10"; new_fixture "$T10"; mkdir -p "$T10/proc/4000"; ln -s / "$T10/proc/4000/cwd"
 printf 'mkdir -p "%s/proc/4242"\nln -s "%s/scratch/merged" "%s/proc/4242/cwd"\n' "$T10" "$T10" "$T10" > "$T10/hook.sh"
 INJ_MOD="$MUT2" INJ_PROC="$T10/proc" INJ_HOOK="$T10/hook.sh" node "$INJ" --root "$T10/scratch" --repo "$T10/main" --apply < /dev/null > /dev/null
 if [ -d "$T10/scratch/merged" ]; then fail "negative control: stale-snapshot mutant kept the worktree (test cannot detect the break)"
 else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
+
+# An empty process table is unknown, so apply must leave every candidate intact.
+TEMPTY="$TEST_TMP/fx-empty"; new_fixture "$TEMPTY"; mkdir -p "$TEMPTY/proc"
+INJ_PROC="$TEMPTY/proc" node "$INJ" --root "$TEMPTY/scratch" --repo "$TEMPTY/main" --apply > /dev/null 2>&1 < /dev/null
+RC=$?
+assert_eq "$([ "$RC" -ne 0 ] && echo refused)" refused "empty process table refuses --apply"
+for n in merged ignored dirty untracked unreach kept aclone plain; do
+  assert_file_exists "$TEMPTY/scratch/$n" "empty process table keeps $n"
+done
 
 # g3: the CLI ignores the removed env seams; a live cwd still protects
 T11="$TEST_TMP/fx11"; new_fixture "$T11"; mkdir -p "$T11/emptyproc"; printf 'exit 0\n' > "$T11/nohook.sh"

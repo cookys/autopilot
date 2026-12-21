@@ -1117,9 +1117,176 @@ case "$brief_path" in
   "$TEST_TMP/c4fast/tmp/"*) : ;;
   *) fail "P1(c-neg): the brief is not in the fast-root alternate: $brief_path" ;;
 esac
+# ============================== live-run + local-branch refill skips (01MAB4TSQE24N4SFS0WMAHDZZD) ==============================
+# (3) a same-ticket run whose manifest is unfinished AND whose pid is still alive is already
+# being done: skip with already_running_run=<run_id>. A dead pid is not a live run.
+# (4) a LOCAL (unpushed) branch ahead of origin/develop carrying the ticket's full 26-char
+# Fleet-Task trailer is in flight the same way an origin branch is. Another ticket's trailer
+# on a local branch does not block.
+LR1="01R${X22}1" ; LR2="01S${X22}2"          # (3) live pid / dead pid
+LB1="01Y${X22}3" ; LB2="01Z${X22}4"          # (4) local trailer / other-ticket trailer
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/"*.manifest.json 2>/dev/null || true
+# (a) live pid on a same-ticket unfinished manifest → skip, name the run.
+mkdir -p "$TEST_TMP/repo-live"
+git -C "$TEST_TMP/repo-live" init -q
+git -C "$TEST_TMP/repo-live" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-live" update-ref refs/remotes/origin/develop HEAD
+sleep 120 &
+LR1_PID=$!
+printf '{"schema":1,"run_id":"hetero-lr1","role":"implementer","fleet_task":"%s","pid":%s,"ended_at":null,"final_status":null,"started_epoch":1799999900}\n' "$LR1" "$LR1_PID" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr1.manifest.json"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$LR1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-live" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'live(a): the round exits 0 when the live-run ticket is skipped'
+assert_contains "$out" "already_running_run=hetero-lr1" 'live(a): a live same-ticket run is skipped and the run_id is named'
+assert_not_contains "$out" "dry-run seat=alpha task=$LR1" 'live(a): the live-run ticket is not dispatched'
+# (b) the same ticket's manifest with a DEAD pid is not a live run: the ticket stays dispatchable.
+kill "$LR1_PID" 2>/dev/null || true
+wait "$LR1_PID" 2>/dev/null || true
+sleep 30 &
+LR2_PID=$!
+kill "$LR2_PID" 2>/dev/null || true
+wait "$LR2_PID" 2>/dev/null || true
+printf '{"schema":1,"run_id":"hetero-lr2","role":"implementer","fleet_task":"%s","pid":%s,"ended_at":null,"final_status":null,"started_epoch":1799999910}\n' "$LR2" "$LR2_PID" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr2.manifest.json"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr1.manifest.json"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$LR2\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-live" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'live(b): the round exits 0 when the dead-pid ticket is still dispatchable'
+assert_contains "$out" "dry-run seat=alpha task=$LR2" 'live(b): a same-ticket manifest whose pid is dead does not block'
+assert_not_contains "$out" "already_running_run=" 'live(b): a dead pid is not reported as a live run'
+# (c) a local unpushed branch ahead of origin/develop carrying THIS ticket's trailer → skip.
+mkdir -p "$TEST_TMP/repo-localbr"
+git -C "$TEST_TMP/repo-localbr" init -q
+git -C "$TEST_TMP/repo-localbr" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-localbr" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-localbr" -c user.name=test -c user.email=test checkout -q -b fix/local-only origin/develop
+git -C "$TEST_TMP/repo-localbr" -c user.name=test -c user.email=test commit -q --allow-empty -m "local unpushed work
+
+Fleet-Task: $LB1"
+# deliberately NOT update-ref'd onto origin: the branch exists only as refs/heads/fix/local-only
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$LB1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/"*.manifest.json 2>/dev/null || true
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-localbr" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'local(c): the round exits 0 when the unpushed in-flight ticket is skipped'
+assert_contains "$out" "already_in_flight_branch=fix/local-only" 'local(c): a local unpushed trailer branch is named and skipped'
+assert_not_contains "$out" "dry-run seat=alpha task=$LB1" 'local(c): the local-branch ticket is not dispatched'
+# (d) a local branch whose trailer is a DIFFERENT ticket does not block this one.
+mkdir -p "$TEST_TMP/repo-othertr"
+git -C "$TEST_TMP/repo-othertr" init -q
+git -C "$TEST_TMP/repo-othertr" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo-othertr" update-ref refs/remotes/origin/develop HEAD
+git -C "$TEST_TMP/repo-othertr" -c user.name=test -c user.email=test checkout -q -b fix/other-ticket origin/develop
+git -C "$TEST_TMP/repo-othertr" -c user.name=test -c user.email=test commit -q --allow-empty -m "other ticket work
+
+Fleet-Task: $LB1"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$LB2\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-othertr" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'local(d): the round exits 0 when the other-ticket trailer does not block'
+assert_contains "$out" "dry-run seat=alpha task=$LB2" 'local(d): a local branch carrying another ticket trailer does not block'
+assert_not_contains "$out" "already_in_flight_branch=" 'local(d): no in-flight refusal for a foreign trailer'
+# Negative controls: dropping (3) makes live(a) dispatch; dropping (4) makes local(c) dispatch.
+# Shown RED on the mutant, then the real script stays GREEN on the same fixtures.
+MUT_LIVE_DIR="$TEST_TMP/mutant-live-scripts"; mkdir -p "$MUT_LIVE_DIR"
+for f in "$REPO_ROOT/scripts/"*; do ln -sfn "$f" "$MUT_LIVE_DIR/$(basename "$f")"; done
+rm -f "$MUT_LIVE_DIR/dispatch-refill.sh"
+sed '/^live_running_run() { # <id>/a\  return 1' "$REPO_ROOT/scripts/dispatch-refill.sh" > "$MUT_LIVE_DIR/dispatch-refill.sh"
+if cmp -s "$REPO_ROOT/scripts/dispatch-refill.sh" "$MUT_LIVE_DIR/dispatch-refill.sh"; then
+  fail 'live(a-neg): mutation anchor missed (live_running_run)'
+fi
+sleep 120 &
+LR1_PID=$!
+printf '{"schema":1,"run_id":"hetero-lr1","role":"implementer","fleet_task":"%s","pid":%s,"ended_at":null,"final_status":null,"started_epoch":1799999900}\n' "$LR1" "$LR1_PID" > "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr1.manifest.json"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$LR1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$MUT_LIVE_DIR/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-live" --dry-run 2>&1)"; rc=$?
+assert_contains "$out" "dry-run seat=alpha task=$LR1" 'live(a-neg): RED — without the live-run check the mutant dispatches the live-run ticket'
+assert_not_contains "$out" "already_running_run=" 'live(a-neg): RED — the mutant does not print already_running_run'
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-live" --dry-run 2>&1)"; rc=$?
+assert_contains "$out" "already_running_run=hetero-lr1" 'live(a-neg): GREEN — the real script still skips the live-run ticket'
+kill "$LR1_PID" 2>/dev/null || true
+wait "$LR1_PID" 2>/dev/null || true
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr1.manifest.json"
+MUT_LOCAL_DIR="$TEST_TMP/mutant-local-scripts"; mkdir -p "$MUT_LOCAL_DIR"
+for f in "$REPO_ROOT/scripts/"*; do ln -sfn "$f" "$MUT_LOCAL_DIR/$(basename "$f")"; done
+rm -f "$MUT_LOCAL_DIR/dispatch-refill.sh"
+sed "s/for-each-ref --format='%(refname)' refs\/heads refs\/remotes/for-each-ref --format='%(refname)' refs\/remotes\/origin\//" "$REPO_ROOT/scripts/dispatch-refill.sh" > "$MUT_LOCAL_DIR/dispatch-refill.sh"
+if cmp -s "$REPO_ROOT/scripts/dispatch-refill.sh" "$MUT_LOCAL_DIR/dispatch-refill.sh"; then
+  fail 'local(c-neg): mutation anchor missed (local+remote for-each-ref)'
+fi
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$LB1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(bash "$MUT_LOCAL_DIR/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-localbr" --dry-run 2>&1)"; rc=$?
+assert_contains "$out" "dry-run seat=alpha task=$LB1" 'local(c-neg): RED — without the local-ref walk the mutant dispatches the unpushed-branch ticket'
+assert_not_contains "$out" "already_in_flight_branch=fix/local-only" 'local(c-neg): RED — the mutant does not name the local branch'
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-localbr" --dry-run 2>&1)"; rc=$?
+assert_contains "$out" "already_in_flight_branch=fix/local-only" 'local(c-neg): GREEN — the real script still skips the unpushed local branch'
 # clean up the section's state so a later run of the suite starts fresh
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf1.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf2.manifest.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf3.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf4a.manifest.json" \
-      "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf4b.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf5.manifest.json"
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf4b.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-nf5.manifest.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr1.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr2.manifest.json"
 rm -rf "$TEST_TMP/repo/.results"
 finalize_test

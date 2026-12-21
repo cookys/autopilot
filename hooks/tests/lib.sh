@@ -217,17 +217,55 @@ fi
 # Any send/dispatch that lands on the sentinel is recorded and fails finalize_test.
 for __v in $(compgen -e | grep '^FLEET_' || true); do unset "$__v"; done; unset __v
 FLEET_SENTINEL_DIR="$TEST_TMP/.fleet-sentinel"; mkdir -p "$FLEET_SENTINEL_DIR"
+# Digest lock state lives next to the sentinel so dispatch-hetero's digest:<ticket>
+# acquire stays inside TEST_TMP. A host session that exported AUTOPILOT_FLEET_BIN at
+# the real courier would otherwise take digest:<fixture ULID> on the hub.
 cat > "$FLEET_SENTINEL_DIR/fleet" <<'SH'
 #!/usr/bin/env bash
+state="$(dirname "$0")/locks"
+mkdir -p "$state"
+lock_file() { printf '%s/%s' "$state" "$(printf '%s' "$1" | tr '/:' '__')"; }
 case "$1" in
   send|dispatch|reply) printf '%s %s\n' "$1" "$2" >> "$(dirname "$0")/outbound"; printf '{"ok":true,"member":"%s","message_id":"01SENTINEL"}\n' "$2"; exit 0;;
   event) cat >/dev/null; exit 0;;
   --help) printf 'fleet\n\nUSAGE:\n  fleet send x\n'; exit 1;;
+  lock)
+    case "$2" in
+      acquire)
+        name="$3"
+        f="$(lock_file "$name")"
+        if [ -f "$f" ] && [ "$(cat "$f")" != test-suite ]; then
+          printf 'fleet lock: %s is held by %s\n' "$name" "$(cat "$f")" >&2
+          exit 1
+        fi
+        printf 'test-suite\n' > "$f"
+        printf 'acquired: %s holder=test-suite ttl=86400s\n' "$name"
+        exit 0
+        ;;
+      release)
+        name="$3"
+        rm -f "$(lock_file "$name")"
+        printf 'released: %s\n' "$name"
+        exit 0
+        ;;
+      list)
+        for f in "$state"/*; do
+          [ -f "$f" ] || continue
+          base="$(basename "$f")"
+          name="$(printf '%s' "$base" | sed 's/_/:/')"
+          printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":true}\n' "$name" "$(cat "$f")"
+        done
+        exit 0
+        ;;
+    esac
+    exit 1
+    ;;
   *) exit 1;;
 esac
 SH
 chmod +x "$FLEET_SENTINEL_DIR/fleet"
 export PATH="$FLEET_SENTINEL_DIR:$PATH"
+unset AUTOPILOT_FLEET_BIN
 # dispatch-hetero refuses (disk-guard) below 20% free on the worktree filesystem; a suite result must not depend on how full this host disk is.
 # A suite that tests the guard exports its own AUTOPILOT_DISK_GUARD_FAKE_STATFS.
 if [ -z "${AUTOPILOT_DISK_GUARD_FAKE_STATFS:-}" ]; then printf '{"free_pct":50}\n' > "$TEST_TMP/disk-guard-fake-statfs.json"; export AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/disk-guard-fake-statfs.json"; fi
@@ -237,6 +275,14 @@ unset AUTOPILOT_TOKEN_SEAT
 # A suite result must not depend on whether the host session exported a Fleet-Task id (attribution fixtures);
 # suites that need no id unset/override it themselves.
 export AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV
+# lib.sh pins that fixture ULID, so dispatch-hetero takes the per-ticket flock. The shipped
+# default dir is host-wide (/tmp/autopilot-ticket-locks-<uid>); a concurrent holder answers
+# lane_busy or stalls the suite. Pin a 0700 dir under TEST_TMP so every suite locks in its
+# own sandbox. A suite that needs a different namespace re-exports AUTOPILOT_TICKET_LOCK_DIR
+# after this line.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 # The foreman exam keeps a durable anti-rerun log; a test must never write the real one.
 export AUTOPILOT_FOREMAN_EVIDENCE_DIR="$TEST_TMP/foreman-evidence"
 # G37: a wired claude caller (dispatch-*, probe-*, qc-panel, eval runners ...) goes through the account layer when a

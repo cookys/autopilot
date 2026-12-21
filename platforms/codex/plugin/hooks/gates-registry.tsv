@@ -38,3 +38,4 @@ pm-intake-c	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-intake-
 pm-own-fault-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-own-fault-gate.js
 pm-terminal-call-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-terminal-call-guard.js
 subagent-budget	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/subagent-budget.js
+check-merge-review	fleet	1c94a48373（hangar develop merge 漏 Reviewed-Sha，live-hangar-update 擋下；無線上損害；單 01MAC41PBTWFJYBJ4SAQ2R9Q6Y）	2026-12-21	2027-01-04	1	0	fleet	script	deploy/check-merge-review.sh

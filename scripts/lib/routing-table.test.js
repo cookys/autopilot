@@ -1,0 +1,107 @@
+'use strict';
+// routing-table.test.js — pending_serve rows stay unselectable even when the
+// caller names the engine explicitly (CLI implementer-engine / resolve-dispatch
+// --engine). Fleet-Task 01MAC3914AHBHSPDR3QZWADZG0.
+// Run: node --test scripts/lib/routing-table.test.js
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const LIB_DIR = __dirname;
+const RT_JS = path.join(LIB_DIR, 'routing-table.js');
+const { implementerEngine } = require('./routing-table.js');
+
+const URL_ENV = 'AUTOPILOT_ENDPOINT_LLMGW_URL';
+const SET_URL = 'http://127.0.0.1:8080/v1';
+
+function envWithUrl() {
+  return { ...process.env, [URL_ENV]: SET_URL };
+}
+
+test('explicit glimmer-1.5 with pending_serve and URL set is not ready', () => {
+  const got = implementerEngine('glimmer-1.5', {
+    role: 'implementer',
+    explicit: true,
+    env: envWithUrl(),
+  });
+  assert.ok(got, 'explicit lookup must return a not-ready object, not null');
+  assert.equal(got.ready, false);
+  assert.equal(got.status, 'not ready');
+  assert.equal(got.reason, 'pending_serve');
+  assert.equal(got.engine, 'glimmer-1.5');
+});
+
+test('CLI implementer-engine glimmer-1.5 with URL set reports not ready', () => {
+  const res = spawnSync(process.execPath, [RT_JS, 'implementer-engine', 'glimmer-1.5', '--role', 'implementer'], {
+    encoding: 'utf8',
+    env: envWithUrl(),
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const got = JSON.parse(res.stdout.trim());
+  assert.equal(got.ready, false);
+  assert.equal(got.status, 'not ready');
+  assert.equal(got.reason, 'pending_serve');
+});
+
+test('non-explicit pending_serve glimmer-1.5 stays unselected', () => {
+  const got = implementerEngine('glimmer-1.5', {
+    role: 'implementer',
+    env: envWithUrl(),
+  });
+  assert.equal(got, null);
+});
+
+test('negative control: restoring the explicit status bypass makes pending_serve resolve ready', () => {
+  const src = fs.readFileSync(RT_JS, 'utf8');
+  const fixed = `if (!engineSelectable(matched)) {
+    return opts.explicit ? notReadyResult(matched, engineStatus(matched)) : null;
+  }`;
+  const bypass = `if (!opts.explicit && !engineSelectable(matched)) {
+    return null;
+  }`;
+  assert.ok(src.includes(fixed), 'live routing-table.js must keep the pending_serve status check');
+  const reverted = src.replace(fixed, bypass);
+  assert.notEqual(reverted, src, 'negative control must actually remove the status check');
+
+  const tmpRoot = (() => {
+    const candidates = [process.env.TMPDIR, path.join(LIB_DIR, '..', '..', '.scratch'), os.tmpdir()];
+    for (const root of candidates) {
+      if (!root) continue;
+      try {
+        fs.mkdirSync(root, { recursive: true });
+        return fs.mkdtempSync(path.join(root, 'rt-pending-serve-neg-'));
+      } catch (_err) {
+        // try the next writable root
+      }
+    }
+    throw new Error('no writable temp root for the pending_serve negative control');
+  })();
+  const dir = tmpRoot;
+  try {
+    for (const name of ['routing-table.json', 'local-sandbox-endpoints.json', 'local-sandbox-roster.js']) {
+      fs.copyFileSync(path.join(LIB_DIR, name), path.join(dir, name));
+    }
+    const patched = path.join(dir, 'routing-table.js');
+    fs.writeFileSync(patched, reverted);
+    const probe = spawnSync(process.execPath, ['-e', `
+      const table = require(${JSON.stringify(patched)});
+      const got = table.implementerEngine('glimmer-1.5', {
+        role: 'implementer',
+        explicit: true,
+        env: { ${JSON.stringify(URL_ENV)}: ${JSON.stringify(SET_URL)} },
+      });
+      process.stdout.write(JSON.stringify(got));
+    `], { encoding: 'utf8' });
+    assert.equal(probe.status, 0, probe.stderr);
+    const got = JSON.parse(probe.stdout);
+    assert.notEqual(got && got.ready, false, 'without the fix, explicit pending_serve must not report not ready');
+    assert.equal(got.engine, 'glimmer-1.5');
+    assert.equal(got.base_url, SET_URL);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

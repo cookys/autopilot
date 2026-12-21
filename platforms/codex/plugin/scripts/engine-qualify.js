@@ -577,6 +577,15 @@ function seatPreviewDocument(options) {
 
 function rewriteRoleFlagsFirst(argv) {
   if (!Array.isArray(argv) || argv.length === 0) return argv;
+  const first = String(argv[0] || '');
+  // Only hoist --role when argv[0] is a flag. Subcommands such as seat-preview
+  // must keep their position; --help/-h stay first so usage still prints.
+  // parseArgs never owned --role (this rewrite consumes it), so a kept
+  // subcommand still drops --role <role> without moving argv[0].
+  if (!first.startsWith('-') || first === '--help' || first === '-h') {
+    if (!argv.includes('--role')) return argv;
+    return argv.filter((arg, i) => arg !== '--role' && !(i > 0 && argv[i - 1] === '--role'));
+  }
   const roles = ['reviewer', 'owner', 'brain', 'verification_author', 'implementer', 'consult', 'discuss', 'foreman'];
   const roleIdx = argv.indexOf('--role');
   let role = roles.includes(argv[0]) ? argv[0] : '';

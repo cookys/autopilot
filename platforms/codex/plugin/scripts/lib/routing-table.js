@@ -150,8 +150,8 @@ function implementerEngine(name, opts = {}) {
     return null;
   }
   const env = opts.env || process.env;
-  if (!opts.explicit && !engineSelectable(matched)) {
-    return null;
+  if (!engineSelectable(matched)) {
+    return opts.explicit ? notReadyResult(matched, engineStatus(matched)) : null;
   }
   const urlEnv = typeof matched.url_env === 'string' ? matched.url_env.trim() : '';
   const baseUrl = readNamedEnv(env, urlEnv);

@@ -74,6 +74,12 @@
 #   EPERM counts alive). A hit skips/refuses with `already_running_run=<run_id>`. A dead
 #   pid is not a live run. An unreadable scan fails closed with `in_flight_check_unreadable`,
 #   the same way (1) does.
+#   (4) a ticket whose `size` is L or XL (case-insensitive) needs a plan first: skip with
+#   `reason=size_requires_plan size=<L|XL>`. A row with no size field stays pickable.
+#   (5) a ticket the refill seat opened for itself (`requester` matches the target seat by
+#   the same member compare dispatch-skip.js uses) stays with the opener while its
+#   `created_at` age is under `self_opened_skip_minutes` in scripts/lib/refill-defaults.json:
+#   skip with `reason=self_opened_recent age_min=<n>`. Another seat's ticket is unaffected.
 #
 # PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state rule runs against the
 #   pinned ticket's OWN `fleet task show <id> --json` row before any claim. The refillable states
@@ -231,6 +237,9 @@ LEASE_RENEW_SECS=2000
 # scripts/refill-sweep.sh's per-seat budget is the sweep's own eight-wide round bound, NOT this
 # machine-wide local cap.
 LOCAL_START_CAP=4
+# Queue PICK defaults (self-opened skip window). The minute count lives in the data file,
+# never as a literal in this script.
+REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
 # ---- target water-level mode (--target N, lane-pipe-cutover u1) ------------------------------------------
 # The queue-owner quota state machine is absorbed here: every auto-refill entry (refill-sweep,
 # the finished-row AUTOPILOT_AUTO_REFILL hook, a manual run) goes through ONE `--target N` round.
@@ -1221,15 +1230,28 @@ if [ -n "$TARGET" ]; then
           }
         } catch {}
         let pinnedToOtherSeat = null;
+        let seatMember = null;
         try {
-          pinnedToOtherSeat = require(process.argv[3]).pinnedToOtherSeat;
+          const skipMod = require(process.argv[3]);
+          pinnedToOtherSeat = skipMod.pinnedToOtherSeat;
+          seatMember = skipMod.seatMember;
           if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
-        } catch { pinnedToOtherSeat = null; }
-        if (!pinnedToOtherSeat) {
+          if (typeof seatMember !== "function") seatMember = null;
+        } catch { pinnedToOtherSeat = null; seatMember = null; }
+        if (!pinnedToOtherSeat || !seatMember) {
           process.stderr.write("dispatch-refill: seat guard (dispatch-skip.js) unavailable; queue not dispatched\n");
           process.exit(2);
         }
         const refillSeat = process.argv[4] || "";
+        let selfOpenedSkipMinutes = NaN;
+        try {
+          const defs = JSON.parse(require("fs").readFileSync(process.argv[5], "utf8"));
+          selfOpenedSkipMinutes = Number(defs.self_opened_skip_minutes);
+        } catch {}
+        if (!Number.isFinite(selfOpenedSkipMinutes) || selfOpenedSkipMinutes < 0) {
+          process.stderr.write("dispatch-refill: refill defaults unreadable; queue not dispatched\n");
+          process.exit(2);
+        }
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -1248,13 +1270,32 @@ if [ -n "$TARGET" ]; then
             process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
             continue;
           }
+          if (r.size !== null && r.size !== undefined && String(r.size).trim() !== "") {
+            const sizeUp = String(r.size).trim().toUpperCase();
+            if (sizeUp === "L" || sizeUp === "XL") {
+              process.stderr.write(`refill: skip task=${id} reason=size_requires_plan size=${sizeUp}\n`);
+              continue;
+            }
+          }
+          const requesterTok = seatMember(r.requester) || seatMember(r.requester_addr);
+          const refillMem = seatMember(refillSeat);
+          if (requesterTok && refillMem && requesterTok === refillMem) {
+            const opened = Date.parse(String(r.created_at || ""));
+            if (Number.isFinite(opened)) {
+              const ageMin = Math.max(0, Math.floor((Date.now() - opened) / 60000));
+              if (ageMin < selfOpenedSkipMinutes) {
+                process.stderr.write(`refill: skip task=${id} reason=self_opened_recent age_min=${ageMin}\n`);
+                continue;
+              }
+            }
+          }
           const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
           const created = Date.parse(String(r.created_at || ""));
           out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER });
         }
         out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         for (const c of out) process.stdout.write(c.id + "\n");
-      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT")"
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
     fi
@@ -1551,11 +1592,15 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       }
     } catch {}
     let pinnedToOtherSeat = null;
+    let seatMember = null;
     try {
-      pinnedToOtherSeat = require(process.argv[3]).pinnedToOtherSeat;
+      const skipMod = require(process.argv[3]);
+      pinnedToOtherSeat = skipMod.pinnedToOtherSeat;
+      seatMember = skipMod.seatMember;
       if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
-    } catch { pinnedToOtherSeat = null; }
-    if (!pinnedToOtherSeat) {
+      if (typeof seatMember !== "function") seatMember = null;
+    } catch { pinnedToOtherSeat = null; seatMember = null; }
+    if (!pinnedToOtherSeat || !seatMember) {
       // The seat guard could not be loaded: the queue pin state is undecidable, and an
       // undecidable guard must not make ANY ticket eligible (fail closed, 01MA8AQTAHF2576FVR06953AYX:
       // a missing module used to silently re-admit every other seat pinned ticket).
@@ -1563,6 +1608,15 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       process.exit(2);
     }
     const refillSeat = process.argv[4] || "";
+    let selfOpenedSkipMinutes = NaN;
+    try {
+      const defs = JSON.parse(require("fs").readFileSync(process.argv[5], "utf8"));
+      selfOpenedSkipMinutes = Number(defs.self_opened_skip_minutes);
+    } catch {}
+    if (!Number.isFinite(selfOpenedSkipMinutes) || selfOpenedSkipMinutes < 0) {
+      process.stderr.write("dispatch-refill: refill defaults unreadable; queue not dispatched\n");
+      process.exit(2);
+    }
 
     const out = [];
     for (const r of rows) {
@@ -1584,13 +1638,32 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
         continue;
       }
+      if (r.size !== null && r.size !== undefined && String(r.size).trim() !== "") {
+        const sizeUp = String(r.size).trim().toUpperCase();
+        if (sizeUp === "L" || sizeUp === "XL") {
+          process.stderr.write(`refill: skip task=${id} reason=size_requires_plan size=${sizeUp}\n`);
+          continue;
+        }
+      }
+      const requesterTok = seatMember(r.requester) || seatMember(r.requester_addr);
+      const refillMem = seatMember(refillSeat);
+      if (requesterTok && refillMem && requesterTok === refillMem) {
+        const opened = Date.parse(String(r.created_at || ""));
+        if (Number.isFinite(opened)) {
+          const ageMin = Math.max(0, Math.floor((Date.now() - opened) / 60000));
+          if (ageMin < selfOpenedSkipMinutes) {
+            process.stderr.write(`refill: skip task=${id} reason=self_opened_recent age_min=${ageMin}\n`);
+            continue;
+          }
+        }
+      }
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
       const created = Date.parse(String(r.created_at || ""));
       out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120) });
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure

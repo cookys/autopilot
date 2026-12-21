@@ -387,6 +387,7 @@ The merge gate reads a local clone of the plan repo when a `Plan:` trailer names
 | `AUTOPILOT_REFILL_PER_SEAT` | Per-seat cap on active `digest:<task-id>` fleet locks that refill-sweep.sh counts before dispatching more work for one seat. | `8` |  |
 | `AUTOPILOT_REFILL_MACHINE_CAP` | Fleet-wide cap on active `digest:<task-id>` fleet locks that refill-sweep.sh counts per machine before dispatching more work. | `92` |  |
 | `AUTOPILOT_REFILL_RUNNING_WINDOW_SECS` | Seconds of recent activity (worktree commits or progress comments) within which a ticket still counts as running for refill-sweep.sh; a non-negative integer, non-integer exits 2. | `1800` |  |
+| `refill.self_opened_skip_minutes` | Minutes after a seat opens a ticket for itself during which `dispatch-refill.sh` skips that ticket (`reason=self_opened_recent`). The shipped default lives in `scripts/lib/refill-defaults.json`. | `60` |  |
 | `role_endpoints` (config.json) | Per-role fallback endpoint lists for the implicit local implementer: a role considers only the intersection of its list with `endpoints`; without an entry every endpoint stays a candidate, and an empty intersection falls back to every endpoint. | unset |  |
 
 ## Claude accounts (G37)

@@ -54,6 +54,8 @@
 //   notDispatchable(r)      true when the row's title or explicit field carries the marker
 //   hasWait(w)              true when waiting_on demonstrably carries a wait
 //   namedSeat(row)          the ticket's named to/assignee seat, or '' when unnamed
+//   seatMember(value)       the last path segment of a seat token (the refill seat compare)
+//   sameSeat(a, b)          true when both tokens name the same member
 //   pinnedToOtherSeat(row, seat) true when namedSeat is a different seat than `seat`
 //   skipReason(row)         'state_waiting' | 'waiting_on' | 'not_dispatchable' | null
 //
@@ -149,6 +151,12 @@ function pinnedToOtherSeat(row, seat) {
   return Boolean(named && self && named !== self)
 }
 
+function sameSeat(a, b) {
+  const left = seatMember(a)
+  const right = seatMember(b)
+  return Boolean(left && right && left === right)
+}
+
 // One row -> the skip class, or null when nothing here says "skip". The caller decides which
 // states are pickable before calling this; a row in a non-pickable state is not this
 // module's business. Seat pinning is separate: skipReason stays seat-agnostic.
@@ -168,6 +176,8 @@ module.exports = {
   notDispatchable: marked,
   hasWait,
   namedSeat,
+  seatMember,
+  sameSeat,
   pinnedToOtherSeat,
   skipReason,
 }

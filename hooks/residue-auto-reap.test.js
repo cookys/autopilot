@@ -53,7 +53,9 @@ function fixture(opts = {}) {
   if (opts.config) fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify(opts.config));
   const sweep = stubSweep(root, opts.sweep);
   const env = {
-    PATH: process.env.PATH, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_RESIDUE_AUTO_SWEEP: sweep, ...(opts.env || {}),
+    PATH: process.env.PATH, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_RESIDUE_AUTO_SWEEP: sweep,
+    FLEET_BIN: fakeFleet(root), // rar-default-fake-fleet: never fall through to PATH fleet
+    ...(opts.env || {}),
   };
   return { root, home, live, repo, sweep, env, common: path.join(repo, '.git'), argvLog: path.join(root, 'argv.log') };
 }
@@ -673,6 +675,15 @@ function fleetCalls(fx) {
   try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch (_e) { return []; }
 }
 
+// claimTicket creates TICKET_STATE_NAME empty (O_EXCL) before the fleet open is logged; wait until
+// writeTicketState has replaced that claim with JSON so the parse below is not racing the child.
+function ticketStateReady(fx) {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME), 'utf8'));
+    return !!(s && typeof s.task_id === 'string');
+  } catch (_e) { return false; }
+}
+
 const opensOf = (fx) => fleetCalls(fx).filter((c) => c.startsWith('task open'));
 
 test('injection: no needs_human result (file absent, zero count, wrong schema) injects nothing', () => {
@@ -721,6 +732,7 @@ test('ticket: one fleet ticket per repo, deduplicated — a still-open ticket is
   // the ticket work happens in the DETACHED child now (must-fix 1): wait for it instead of reading
   // fleet.log the instant the hook returns
   assert.ok(waitFor(() => opensOf(fx).length === 1, 15000), `first session with leftovers opens ONE ticket (opens: ${opensOf(fx).length})`);
+  assert.ok(waitFor(() => ticketStateReady(fx), 5000), 'ticket marker JSON is written after the open');
   const opens1 = fleetCalls(fx).filter((c) => c.startsWith('task open'));
   const state1 = JSON.parse(fs.readFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME), 'utf8'));
   assert.strictEqual(state1.task_id, '01MA45CWV6YNMVG0D1305XGGGF');
@@ -857,6 +869,7 @@ process.exit(0);
     const r1 = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
     assert.strictEqual(r1.status, 0);
     assert.ok(waitFor(() => opensOf(fx).length === 1, 15000), 'the first session opens the ticket');
+    assert.ok(waitFor(() => ticketStateReady(fx), 5000), 'ticket marker JSON is written after the open');
     const state = JSON.parse(fs.readFileSync(path.join(fx.common, LIB.TICKET_STATE_NAME), 'utf8'));
     assert.strictEqual(state.task_id, '01MA45CWV6YNMVG0D1305XGGGF');
     // second session: the list call answers garbage (unknown). The old code treated null as falsy ->
@@ -1002,4 +1015,13 @@ test('NEG: the inline-fleet mutant (ticket call put back in-process) blocks whil
   } finally {
     fs.rmSync(mutant, { force: true });
   }
+});
+
+test('ticket: default fixture invokes the fake fleet (argv log has at least one line)', () => {
+  const fx = fixture({ sweep: { needs: 0 } });
+  seedResult(fx, { needs: 2 });
+  const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+  assert.strictEqual(r.status, 0);
+  assert.ok(waitFor(() => fleetCalls(fx).length >= 1, 15000),
+    `default fixture must call the fake fleet (argv lines: ${fleetCalls(fx).length})`);
 });

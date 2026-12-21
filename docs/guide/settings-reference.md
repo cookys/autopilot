@@ -298,7 +298,9 @@ The merge gate reads a local clone of the plan repo when a `Plan:` trailer names
 | `AUTOPILOT_RESIDUE_REAP_TICKET` | Set to 0, false, off or no to skip the fleet ticket the residue SessionStart hook opens for needs_human leftovers; the injected notice line stays. | on |  |
 | `residue.branch_prefixes` (config.json) | Extra branch prefixes the reaper treats as dispatch branches (letters, digits, . _ - and an optional trailing /). | `[]` |  |
 | `AUTOPILOT_TMP_LOG_RETENTION_DAYS` | Days dispatch scripts keep their temp logs; 0 disables the prune. | `3` |  |
-| `AUTOPILOT_DISK_GUARD_MIN_FREE_PCT` | Minimum free percent on disks smaller than 500 GiB; disks of 500 GiB or more require 100 GiB free instead. Before refusing to create a worktree, dispatch rails sweep declared idle build output and re-check. | `20` |  |
+| `AUTOPILOT_DISK_GUARD_MIN_FREE_PCT` | Explicit free-percent override on disks smaller than 500 GiB. Without it, the guard reserves the floor plus an estimate for this lane and each live lane on the same filesystem. Disks of 500 GiB or more require 100 GiB free. Before refusing, dispatch rails sweep declared idle build output and re-check. | unset |  |
+| `AUTOPILOT_DISK_GUARD_FLOOR_GB` | Small-disk free-space floor in GiB; invalid values use the default. | `25` |  |
+| `AUTOPILOT_DISK_GUARD_EST_GB` | Small-disk estimated GiB per lane, including this dispatch; invalid values use the default. | `5` |  |
 
 ## Dispatch, topology and endpoints
 

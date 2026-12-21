@@ -7,8 +7,10 @@
 //
 // Exit 0 ok, 3 refused (one-line reason on stderr: free %, threshold, biggest reclaimable declared
 // artifact dirs). Below the threshold it first runs `sweep` (non-dry) on the repo and re-checks.
-// Disks >= 500 GiB require 100 GiB free; smaller disks use --min-free-pct,
-// else AUTOPILOT_DISK_GUARD_MIN_FREE_PCT, else 20.
+// Disks >= 500 GiB require 100 GiB free. Smaller disks require a 25 GiB floor
+// plus 5 GiB per lane including this dispatch; both amounts are configurable.
+// An explicit --min-free-pct or AUTOPILOT_DISK_GUARD_MIN_FREE_PCT retains
+// the percentage rule. Percent-only test fixtures retain the 20% default.
 // --reclaim: a disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK). The threshold becomes
 // "at least 1 GiB free" — the percentage and 100 GiB rules do not apply — so a P0 reclaim ticket
 // can still be dispatched on a nearly full disk; below 1 GiB it still refuses.
@@ -19,6 +21,34 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const lib = require('./build-artifacts.js');
+const { runsDir } = require('./runtime-paths.js');
+const { probeAlive } = require('../dispatch-status.js');
+
+function inFlight(dir, target) {
+  let files;
+  try { files = fs.readdirSync(runsDir()); } catch { return { count: 0, unknown: true }; }
+  let count = 0;
+  const dev = fs.statSync(dir).dev;
+  for (const file of files) {
+    if (!file.endsWith('.manifest.json')) continue;
+    const p = path.join(runsDir(), file);
+    try {
+      if (Date.now() - fs.statSync(p).mtimeMs > 86400000) continue;
+      const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (!m || m.artifact_type === 'plan_review_panel_manifest' || m.ended_at || m.final_status || m.pid === process.ppid || !m.worktree) continue;
+      if (path.resolve(m.worktree) === path.resolve(target)) continue;
+      if (fs.statSync(m.worktree).dev === dev && probeAlive(m).alive === true) count++;
+    } catch { /* unreadable or vanished manifest/worktree */ }
+  }
+  return { count, unknown: false };
+}
+
+function configuredGb(name, fallback) {
+  const value = process.env[name];
+  if (value == null || !value.trim()) return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
 
 // Never du these (or anything under them). A size line for the directory itself is fine.
 const OCCUPANT_EXCLUDE = ['.claude', '.claude-pools', '.grok'];
@@ -186,8 +216,14 @@ function main(argv) {
   const repo = o.repo || lib.mainCheckoutOf(dir);
 
   const gib = 1024 ** 3;
-  const enough = (free) => reclaim ? free.bytes >= gib : free.total >= 500 * gib ? free.bytes >= 100 * gib : free.pct >= min;
   let free = freeSpace(dir);
+  const percent = o['min-free-pct'] != null || process.env.AUTOPILOT_DISK_GUARD_MIN_FREE_PCT != null || !Number.isFinite(free.total);
+  const floor = configuredGb('AUTOPILOT_DISK_GUARD_FLOOR_GB', 25);
+  const estimate = configuredGb('AUTOPILOT_DISK_GUARD_EST_GB', 5);
+  const flight = !reclaim && free.total < 500 * gib && !percent ? inFlight(dir, o.path) : { count: 0, unknown: false };
+  if (flight.unknown) process.stderr.write('disk-guard: in_flight unknown (manifest directory unreadable; assuming 0)\n');
+  const needed = floor + estimate * (1 + flight.count);
+  const enough = (space) => reclaim ? space.bytes >= gib : space.total >= 500 * gib ? space.bytes >= 100 * gib : percent ? space.pct >= min : space.bytes >= needed * gib;
   if (enough(free)) return 0;
   if (repo) {
     const r = lib.sweep(repo, { dryRun: false });
@@ -203,7 +239,7 @@ function main(argv) {
   }
   const reason = reclaim
     ? `free ${human(free.bytes)} < min 1G (reclaim)`
-    : free.total >= 500 * gib ? `free ${human(free.bytes)} < min 100G` : `free ${free.pct.toFixed(1)}% < min ${min}%`;
+    : free.total >= 500 * gib ? `free ${human(free.bytes)} < min 100G` : percent ? `free ${free.pct.toFixed(1)}% < min ${min}%` : `free ${human(free.bytes)} < need ${needed}G (floor ${floor}G, estimate ${estimate}G/lane, in_flight ${flight.unknown ? 'unknown' : flight.count})`;
   // A disk-cleanup dispatch must not be dead-locked out: name the way past this refusal too.
   const fixHint = reclaim
     ? 'this check ran with --reclaim (min 1 GiB free); free at least 1 GiB and rerun'
